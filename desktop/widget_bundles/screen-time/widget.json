@@ -12,7 +12,9 @@
   "visibility": "desktop",
   "allowed_visibilities": ["desktop"],
   "refresh": {
-    "mode": "polled",
+    "mode": "adaptive",
+    "base": "event",
+    "active": "polled",
     "interval_seconds": 300,
     "coalesce_seconds": 120
   },

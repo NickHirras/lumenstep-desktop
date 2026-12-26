@@ -4,6 +4,7 @@
 #import <sys/stat.h>
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenMenu.h"
+#import "../kit/LumenFormats.h"
 #import "../kit/LumenHelper.inc"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenChoice.h"
@@ -602,9 +603,8 @@ static NSArray *ImageTypes(void) {
         note = inTrash ? @"" : @"You can also drop an ISO, IMG, RAW or QCOW2 file here.";
     } else {
         heading = VMName([self items],selected);
-        sub = inTrash ? [NSString stringWithFormat:@"Moved to Trash on %@", [NSDateFormatter
-            localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:[[selected objectForKey:@"trashed"] doubleValue]]
-            dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterShortStyle]] : VMState(selected);
+        sub = inTrash ? [NSString stringWithFormat:@"Moved to Trash on %@", LMFormatDateTime(
+            [NSDate dateWithTimeIntervalSince1970:[[selected objectForKey:@"trashed"] doubleValue]],nil,LMDateYear)] : VMState(selected);
         if (live && ![[selected objectForKey:@"sandbox"] boolValue]) {
             NSString *acceleration = [selected objectForKey:@"acceleration"];
             if ([acceleration isEqual:@"kvm"]) sub = [sub stringByAppendingString:@" · Hardware acceleration"];
@@ -1681,7 +1681,7 @@ static NSArray *ImageTypes(void) {
 - (void)nameDuplicate:(NSDictionary *)point {
     NSString *machine = VMName([self items],selected);
     NSString *message = point ? [NSString stringWithFormat:@"Use “%@” from %@ on “%@” to make an independent machine. The new machine stays shut down, with its network offline.",
-        VMPointName([self points],point),VMPointDate(point,NSDateFormatterMediumStyle),machine] :
+        VMPointName([self points],point),VMPointDate(point,LMDateYear),machine] :
         [NSString stringWithFormat:@"Make an independent copy of “%@” with its current disk and settings. The copy stays shut down, with its network offline. Restore points stay with the original.",machine];
     NSString *name = [@"Copy of " stringByAppendingString:[selected objectForKey:@"name"]];
     if ([name length] > 80) name = [selected objectForKey:@"name"];
@@ -1693,7 +1693,7 @@ static NSArray *ImageTypes(void) {
 - (void)reviewPoint:(BOOL)restore {
     NSDictionary *point = [self selectedPoint];
     [self capturePointCommand:restore ? @"restore-point" : @"delete-point" point:point];
-    NSString *name = VMPointName([self points],point), *date = VMPointDate(point,NSDateFormatterMediumStyle);
+    NSString *name = VMPointName([self points],point), *date = VMPointDate(point,LMDateYear);
     NSString *machine = VMName([self items],reviewed);
     NSString *heading = [NSString stringWithFormat:restore ? @"Restore “%@”?" : @"Delete “%@” permanently?",name];
     NSString *message = restore ? [NSString stringWithFormat:

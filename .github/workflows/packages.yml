@@ -12,7 +12,9 @@ permissions:
 
 concurrency:
   group: packages-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  # A new push to a pull request replaces its build. On main the running build
+  # finishes and only the newest push waits behind it.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   prepare:
@@ -142,6 +144,9 @@ jobs:
             fi
           fi
       - run: ./lumen test
+      # Keyboard, pointer, clipboard and drawing in the Wayland backend. Packaging
+      # reuses the image this builds.
+      - run: bash wayland/run
       # amd64 also builds lumenstep-installer. The archive carries it so the
       # installer on a USB drive can update itself (docs/installer.md).
       - run: ./lumen packages

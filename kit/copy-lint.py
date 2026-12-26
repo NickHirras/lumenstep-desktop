@@ -26,6 +26,7 @@ JARGON = (
     'filesystem', 'filesystems', 'file system', 'file systems', 'bootloader', 'boot loader', 'boot', 'reboot',
     'root', 'swap', 'EFI', 'UEFI', 'ESP', 'BIOS', 'GRUB', 'kernel', 'Btrfs', 'subvolume', 'subvolumes',
     'initramfs', 'Calamares', 'sudo', 'terminal', 'command line', 'disk', 'disks', 'volume', 'volumes',
+    'keyring', 'keyrings',      # to a person these are their saved passwords
 )
 ENTRY = re.compile(r'"((?:[^"\\]|\\.)*)"\s*=\s*"((?:[^"\\]|\\.)*)"\s*;')
 SUFFIXES = ('.title', '.message', '.next')

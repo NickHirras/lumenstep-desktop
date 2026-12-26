@@ -3,9 +3,11 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build/wayland
-podman build -q -f wayland/Containerfile -t localhost/lumen-wayland .
+# A second session can test under its own tag without replacing this one.
+image=${LUMEN_WAYLAND_IMAGE:-localhost/lumen-wayland}
+python3 -B desktop/image_cache.py ensure "$image" wayland/Containerfile .
 exec podman run --rm --init --network=none \
    -v "$PWD/build/wayland:/out" -v "$PWD/wayland:/tests:ro" \
    -v "$PWD/build/Gallery.app:/work/build/Gallery.app:ro" \
    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
-   localhost/lumen-wayland xvfb-run -a -s '-screen 0 1440x960x24' bash /tests/test.sh
+   "$image" xvfb-run -a -s '-screen 0 1440x960x24' bash /tests/test.sh

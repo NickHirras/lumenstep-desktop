@@ -6,6 +6,7 @@
 #import <AppKit/AppKit.h>
 #import <GNUstepGUI/GSTheme.h>
 #import "../kit/LumenKit.h"
+#import "../kit/LumenFormats.h"
 #import "../kit/LumenPeople.h"
 #import "../kit/LumenChoice.h"
 #import "../kit/LumenLayout.h"
@@ -2835,7 +2836,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
 - (NSString *)countText {
     if (total <= 0) return [rows count] ? [NSString stringWithFormat:@"%lu messages", (unsigned long)[rows count]] : @"";
     NSString *unit = [query length] ? (total == 1 ? @"match" : @"matches") : (total == 1 ? @"message" : @"messages");
-    NSString *number = [NSNumberFormatter localizedStringFromNumber:[NSNumber numberWithLongLong:total] numberStyle:NSNumberFormatterDecimalStyle];
+    NSString *number = LMFormatInteger(total);
     return [NSString stringWithFormat:@"%@ %@", number, unit];
 }
 
@@ -4010,12 +4011,11 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         NSString *to = LMailString([d objectForKey:@"to"]), *subject = LMailString([d objectForKey:@"subject"]), *body = LMailString([d objectForKey:@"body"]);
         if ([q length] && [[[to stringByAppendingFormat:@" %@ %@", subject, body] lowercaseString] rangeOfString:q].location == NSNotFound) continue;
         NSDate *when = [NSDate dateWithTimeIntervalSince1970:[[d objectForKey:@"updated"] doubleValue]];
-        NSDateFormatter *df = [[[NSDateFormatter alloc] init] autorelease];
-        [df setDateFormat:[when timeIntervalSinceNow] > -72000 ? @"HH:mm" : @"MMM d"];
+        NSString *shown = [when timeIntervalSinceNow] > -72000 ? LMFormatTime(when, nil, NO) : LMFormatDate(when, nil, 0);
         [list addObject:[NSMutableDictionary dictionaryWithObjectsAndKeys:
             LMailString([d objectForKey:@"id"]), @"id", [self selectedSourceId], @"source",
             [subject length] ? subject : @"(No subject)", @"title",
-            [to length] ? to : @"No recipient", @"subtitle", [df stringFromDate:when] ?: @"", @"date",
+            [to length] ? to : @"No recipient", @"subtitle", shown, @"date",
             [state length] ? label : LMailCollapse(body), @"preview", body, @"detail", to, @"address",
             [NSNumber numberWithBool:YES], @"draft", [NSNumber numberWithBool:NO], @"unread", [NSNumber numberWithBool:NO], @"star", nil]];
     }

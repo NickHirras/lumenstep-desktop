@@ -130,8 +130,8 @@ static NSString *recentWhere(NSString *path, CGFloat width)
             [groups setObject:group forKey:[NSNumber numberWithUnsignedInteger:[visible count]]];
             last = group;
         }
-        [times setObject:[used descriptionWithCalendarFormat:[used compare:yesterday] == NSOrderedAscending
-            ? @"%b %e, %Y" : @"%H:%M"] forKey:path];
+        [times setObject:[used compare:yesterday] == NSOrderedAscending ? LMFormatDate(used,nil,LMDateYear)
+            : LMFormatTime(used,nil,NO) forKey:path];
         [visible addObject:node];
     }
     [recentTimes release]; recentTimes = [times copy];

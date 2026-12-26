@@ -26,16 +26,19 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+import email.utils
 from http.client import HTTPException
 import ipaddress
 import json
 import math
 import os
 from pathlib import Path
+import plistlib
 import re
 import resource
 import shutil
 import socket
+import sqlite3
 import stat
 import struct
 import subprocess
@@ -73,13 +76,17 @@ except ImportError:  # pragma: no cover
     clock_calendar = None
 
 from lumen_mcp import (
+    _MBOX_SEPARATOR,
     _PROTECTED_REL_PREFIXES,
     is_protected_credential_path as is_protected_path,
+    parse_mail_message,
     search_contacts_stores,
+    split_mbox,
 )
 import clock_format
 import my_place
 import widget_author
+import widget_network
 import widget_producers
 import widget_registry
 import widget_secrets
@@ -161,6 +168,23 @@ MPRIS_PREFIX = 'org.mpris.MediaPlayer2.'
 MPRIS_PATH = '/org/mpris/MediaPlayer2'
 MPRIS_PLAYER = 'org.mpris.MediaPlayer2.Player'
 DBUS_PROPERTIES = 'org.freedesktop.DBus.Properties'
+UPOWER_BUS_NAME = 'org.freedesktop.UPower'
+UPOWER_PATH = '/org/freedesktop/UPower'
+UPOWER_IFACE = 'org.freedesktop.UPower'
+UPOWER_DEVICE_IFACE = 'org.freedesktop.UPower.Device'
+UPOWER_DEVICES_PREFIX = '/org/freedesktop/UPower/devices/'
+UPOWER_SOURCE_TYPES = frozenset({'power.batteries', 'power.devices'})
+UPOWER_WATCHED_PROPERTIES = frozenset({
+    'Percentage', 'State', 'IsPresent', 'Online',
+    'WarningLevel', 'BatteryLevel', 'PowerSupply', 'Model', 'IconName',
+})
+SCREEN_TIME_STORE_REL = Path('.local') / 'state' / 'lumenstep' / 'widgets' / 'screen-time.json'
+SCREEN_TIME_MAX_SPAN_SEC = 4 * 3600
+SCREEN_TIME_MAX_DAYS = 14
+SCREEN_TIME_ROLLUP_SEC = 60.0
+SCREEN_TIME_IGNORED_APP_IDS = frozenset({'LumenWidgets', 'LumenShell', 'LumenMenus', 'LumenPanel'})
+MAIL_PEEK_MAX_FILE_BYTES = 2 * 1024 * 1024
+MAIL_PEEK_SKIP_FOLDERS = frozenset({'drafts', 'trash', 'sent', 'junk', 'spam'})
 MPRIS_ACTIONS = {
     'media.play_pause': 'PlayPause',
     'media.previous': 'Previous',
@@ -2406,7 +2430,7 @@ def validate_widget_bundle(
                 errors.append({
                     'path': f'grants.paths[{p_idx}]',
                     'error': f'Credential path {raw_p!r} is shielded in LumenStep.',
-                    'fix': 'Bind only normal user folders outside ~/.ssh, ~/.gnupg, keyrings and CLI auth.',
+                    'fix': 'Bind only normal user folders outside ~/.ssh, ~/.gnupg, ~/.local/share/keyrings and CLI auth.',
                 })
 
     settings_schema = bundle.get('settings')
@@ -3688,6 +3712,7 @@ def run_python_provider(
     args.extend([
         '--ro-bind', str(helper_path), '/opt/lumen_widget.py',
         '--ro-bind', str(helper_path.with_name('clock_format.py')), '/opt/clock_format.py',
+        '--ro-bind-try', str(helper_path.with_name('formats-locales.tsv')), '/opt/formats-locales.tsv',
         '--ro-bind', str(script_path.resolve()), '/widget/source.py',
         '--dev', '/dev',
         '--tmpfs', '/tmp',
@@ -3748,12 +3773,41 @@ TELEMETRY_SAMPLE = {
 TELEMETRY_THRESHOLDS = {'warning': 0.75, 'danger': 0.90}
 
 
+_BUILTIN_CATALOG_CACHE_LOCK = threading.Lock()
+_BUILTIN_CATALOG_CACHE_KEY: tuple[Any, ...] | None = None
+_BUILTIN_CATALOG_CACHE_VALUE: list[dict[str, Any]] | None = None
+
+
+def invalidate_builtin_catalog_cache() -> None:
+    global _BUILTIN_CATALOG_CACHE_KEY, _BUILTIN_CATALOG_CACHE_VALUE
+    with _BUILTIN_CATALOG_CACHE_LOCK:
+        _BUILTIN_CATALOG_CACHE_KEY = None
+        _BUILTIN_CATALOG_CACHE_VALUE = None
+
+
 def builtin_catalog() -> list[dict[str, Any]]:
     """Curated zero-code templates & Create My Widget prompt starters."""
-    tomorrow_10 = (datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0) + timedelta(days=1)).isoformat()
-    in_14_days = (datetime.now().astimezone().replace(hour=9, minute=0, second=0, microsecond=0) + timedelta(days=14)).isoformat()
-    match_kickoff = (datetime.now().astimezone().replace(hour=19, minute=30, second=0, microsecond=0) + timedelta(days=2)).isoformat()
-    docs_dir = str(Path.home() / 'Documents')
+    global _BUILTIN_CATALOG_CACHE_KEY, _BUILTIN_CATALOG_CACHE_VALUE
+    now_local = datetime.now().astimezone()
+    home_str = str(Path.home())
+    fmt_mode = clock_format.effective_clock_format()
+    reg_rev = PLUGIN_REGISTRY.revision
+    cache_key = (
+        id(PLUGIN_REGISTRY),
+        reg_rev,
+        now_local.year, now_local.month, now_local.day,
+        str(now_local.tzinfo), now_local.utcoffset(),
+        home_str,
+        fmt_mode,
+    )
+    with _BUILTIN_CATALOG_CACHE_LOCK:
+        if _BUILTIN_CATALOG_CACHE_KEY == cache_key and _BUILTIN_CATALOG_CACHE_VALUE is not None:
+            return list(_BUILTIN_CATALOG_CACHE_VALUE)
+
+    tomorrow_10 = (now_local.replace(hour=10, minute=0, second=0, microsecond=0) + timedelta(days=1)).isoformat()
+    in_14_days = (now_local.replace(hour=9, minute=0, second=0, microsecond=0) + timedelta(days=14)).isoformat()
+    match_kickoff = (now_local.replace(hour=19, minute=30, second=0, microsecond=0) + timedelta(days=2)).isoformat()
+    docs_dir = str(Path(home_str) / 'Documents')
     ten, half_two = (clock_format.format_value(t) for t in ('10:00', '14:30'))
 
     builtins: list[dict[str, Any]] = [
@@ -4560,7 +4614,10 @@ def builtin_catalog() -> list[dict[str, Any]]:
             'allowed_visibilities': allowed_vis,
             'refresh': bundle.get('refresh') if isinstance(bundle.get('refresh'), dict) else {'mode': 'event'},
         })
-    return out
+    with _BUILTIN_CATALOG_CACHE_LOCK:
+        _BUILTIN_CATALOG_CACHE_KEY = cache_key
+        _BUILTIN_CATALOG_CACHE_VALUE = out
+    return list(out)
 
 
 # ============================================================================
@@ -4654,7 +4711,7 @@ def _synthesize_gauge(text: str, low: str) -> tuple[dict[str, Any], str]:
     topics = [(name, symbol, key) for words, name, symbol, key in _TELEMETRY_TOPICS if words.search(low)]
     if not _OTHER_DEVICE.search(low):
         if len(topics) > 1 or _SYSTEM_WORDS.search(low):
-            bundle = next(item['bundle'] for item in builtin_catalog() if item['template_id'] == 'system-telemetry')
+            bundle = deepcopy(next(item['bundle'] for item in builtin_catalog() if item['template_id'] == 'system-telemetry'))
             return bundle, 'Here are live CPU and memory gauges for this computer, with its battery level.'
         if topics:
             name, symbol, key = topics[0]
@@ -5294,6 +5351,296 @@ class PlacedWidget:
         return rec
 
 
+class ActiveWindowTracker:
+    """Tracks foreground app durations from compositor window focus events."""
+
+    def __init__(
+        self,
+        store_path: Path | None,
+        *,
+        resolver: Any = None,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self._store_path = store_path
+        self._resolver = resolver
+        self._clock = clock or time.time
+        self._days: dict[str, dict[str, Any]] = {}
+        self._active_app: str | None = None
+        self._active_since: float | None = None
+        self._last_flush_ts: float = 0.0
+        self._has_live_events: bool = False
+        self._load()
+
+    @property
+    def active_app(self) -> str | None:
+        return self._active_app
+
+    @property
+    def has_live_data(self) -> bool:
+        return self._has_live_events or bool(self._days)
+
+    @staticmethod
+    def _valid_day_key(raw: Any) -> str | None:
+        key = str(raw or '').strip()
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', key):
+            return None
+        try:
+            date.fromisoformat(key)
+        except ValueError:
+            return None
+        return key
+
+    def _load(self) -> None:
+        if self._store_path is None or not self._store_path.is_file():
+            return
+        try:
+            payload = json.loads(self._store_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return
+        if not isinstance(payload, dict) or not isinstance(payload.get('days'), dict):
+            return
+        days: dict[str, dict[str, Any]] = {}
+        for raw_key, raw_day in payload['days'].items():
+            dkey = self._valid_day_key(raw_key)
+            if dkey is None or not isinstance(raw_day, dict):
+                continue
+            raw_apps = raw_day.get('apps_seconds')
+            if not isinstance(raw_apps, dict):
+                continue
+            cleaned: dict[str, float] = {}
+            for app_name, raw_sec in raw_apps.items():
+                name = str(app_name or '').strip()[:24]
+                if not name or isinstance(raw_sec, bool):
+                    continue
+                try:
+                    sec = float(raw_sec)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(sec) and sec > 0:
+                    cleaned[name] = sec
+            if cleaned:
+                days[dkey] = {'apps_seconds': cleaned}
+        self._days = self._prune_days(days)
+
+    @staticmethod
+    def _prune_days(days: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        keys = sorted(days.keys())
+        if len(keys) <= SCREEN_TIME_MAX_DAYS:
+            return days
+        keep = set(keys[-SCREEN_TIME_MAX_DAYS:])
+        return {k: v for k, v in days.items() if k in keep}
+
+    @staticmethod
+    def _apps_from_seconds(sec_map: dict[str, float]) -> tuple[int, list[dict[str, Any]]]:
+        total_min = int(round(sum(sec_map.values()) / 60.0)) if sec_map else 0
+        apps: list[dict[str, Any]] = []
+        for name, secs in sec_map.items():
+            mins = int(round(secs / 60.0))
+            if mins > 0:
+                apps.append({'name': name[:24], 'minutes': mins})
+        apps.sort(key=lambda entry: (-entry['minutes'], entry['name'].lower()))
+        return max(0, total_min), apps[:8]
+
+    def _save(self, now_ts: float) -> None:
+        if self._store_path is None:
+            return
+        self._days = self._prune_days(self._days)
+        today_key = datetime.fromtimestamp(now_ts).astimezone().date().isoformat()
+        existing: dict[str, Any] = {}
+        if self._store_path.is_file():
+            try:
+                loaded = json.loads(self._store_path.read_text(encoding='utf-8'))
+                if isinstance(loaded, dict):
+                    existing = loaded
+            except (OSError, ValueError):
+                existing = {}
+        preserved_keys = (
+            'goal_hours', 'active_range', 'streak_days',
+            'today_focus_minutes', 'focus_sessions_today', 'streak_extended_today',
+        )
+        payload: dict[str, Any] = {k: existing[k] for k in preserved_keys if k in existing}
+        today_secs = (self._days.get(today_key) or {}).get('apps_seconds') or {}
+        today_minutes, today_apps = self._apps_from_seconds(today_secs)
+        payload.update({
+            'version': 2,
+            'date': today_key,
+            'today_minutes': today_minutes,
+            'today_apps': today_apps,
+            'days': self._days,
+        })
+        try:
+            self._store_path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write_private(self._store_path, json.dumps(payload, indent=2).encode('utf-8'))
+        except OSError:
+            pass
+
+    def _extract_app_name(self, win: dict[str, Any]) -> str | None:
+        if win.get('minimized'):
+            return None
+        app_id = str(win.get('app_id') or '').strip()
+        if app_id in SCREEN_TIME_IGNORED_APP_IDS:
+            return None
+        title = str(win.get('title') or '').strip()
+        instance = str(win.get('instance') or '').strip()
+        if self._resolver is not None and callable(getattr(self._resolver, 'display_name', None)):
+            try:
+                resolved = str(self._resolver.display_name(app_id, title, instance) or '').strip()
+                if resolved:
+                    return resolved[:24]
+            except Exception:
+                pass
+        raw = app_id or instance or title
+        if not raw:
+            return None
+        if raw.endswith('.desktop'):
+            raw = raw[:-8]
+        if '.' in raw:
+            raw = raw.rsplit('.', 1)[-1]
+        if raw.startswith('Lumen') and len(raw) > 5 and raw[5].isupper():
+            raw = raw[5:]
+        if raw and raw == raw.lower():
+            raw = raw.capitalize()
+        raw = raw.strip()
+        return raw[:24] if raw else None
+
+    @staticmethod
+    def _add_span_into(
+        days: dict[str, dict[str, Any]], app_name: str, start_ts: float, end_ts: float,
+    ) -> float:
+        delta = end_ts - start_ts
+        if delta <= 0:
+            return 0.0
+        delta = min(delta, float(SCREEN_TIME_MAX_SPAN_SEC))
+        cursor = end_ts - delta
+        while cursor < end_ts:
+            dt = datetime.fromtimestamp(cursor).astimezone()
+            next_day = (dt + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            seg_end = min(end_ts, next_day.timestamp())
+            if seg_end <= cursor:
+                break
+            dkey = dt.date().isoformat()
+            apps_map = days.setdefault(dkey, {'apps_seconds': {}})['apps_seconds']
+            apps_map[app_name] = float(apps_map.get(app_name, 0.0)) + (seg_end - cursor)
+            cursor = seg_end
+        return delta
+
+    def _credit_span(self, app_name: str, start_ts: float, end_ts: float) -> float:
+        credited = self._add_span_into(self._days, app_name, start_ts, end_ts)
+        if credited > 0:
+            self._days = self._prune_days(self._days)
+        return credited
+
+    def on_windows_changed(self, windows: list[dict[str, Any]], *, now_ts: float | None = None) -> bool:
+        now = float(self._clock() if now_ts is None else now_ts)
+        focused = next(
+            (w for w in (windows or ()) if isinstance(w, dict) and w.get('focused') and not w.get('minimized')),
+            None,
+        )
+        new_app = self._extract_app_name(focused) if focused is not None else None
+        self._has_live_events = True
+        if new_app != self._active_app:
+            credited = 0.0
+            if self._active_app is not None and self._active_since is not None:
+                credited = self._credit_span(self._active_app, self._active_since, now)
+            self._active_app = new_app
+            self._active_since = now if new_app is not None else None
+            self._last_flush_ts = now
+            if credited > 0:
+                self._save(now)
+            return True
+        if (
+            self._active_app is not None
+            and self._active_since is not None
+            and (now - self._last_flush_ts) >= SCREEN_TIME_ROLLUP_SEC
+        ):
+            credited = self._credit_span(self._active_app, self._active_since, now)
+            self._active_since = now
+            self._last_flush_ts = now
+            if credited > 0:
+                self._save(now)
+            return True
+        return False
+
+    def flush(self, *, now_ts: float | None = None) -> bool:
+        if self._active_app is None or self._active_since is None:
+            return False
+        now = float(self._clock() if now_ts is None else now_ts)
+        credited = self._credit_span(self._active_app, self._active_since, now)
+        self._active_since = now
+        self._last_flush_ts = now
+        if credited > 0:
+            self._save(now)
+            return True
+        return False
+
+    def pause(self, *, now_ts: float | None = None) -> bool:
+        now = float(self._clock() if now_ts is None else now_ts)
+        credited = 0.0
+        if self._active_app is not None and self._active_since is not None:
+            credited = self._credit_span(self._active_app, self._active_since, now)
+        self._active_app = None
+        self._active_since = None
+        self._last_flush_ts = now
+        if credited > 0:
+            self._save(now)
+            return True
+        return False
+
+    def reset_today(self, *, now_ts: float | None = None) -> None:
+        now = float(self._clock() if now_ts is None else now_ts)
+        today_key = datetime.fromtimestamp(now).astimezone().date().isoformat()
+        self._days[today_key] = {'apps_seconds': {}}
+        if self._active_app is not None:
+            self._active_since = now
+            self._last_flush_ts = now
+        self._save(now)
+
+    def snapshot(self, *, now_ts: float | None = None) -> dict[str, Any]:
+        now = float(self._clock() if now_ts is None else now_ts)
+        days_copy: dict[str, dict[str, Any]] = {
+            k: {'apps_seconds': dict(v.get('apps_seconds') or {})}
+            for k, v in self._days.items()
+        }
+        if self._active_app is not None and self._active_since is not None and now > self._active_since:
+            self._add_span_into(days_copy, self._active_app, self._active_since, now)
+        today_date = datetime.fromtimestamp(now).astimezone().date()
+        today_key = today_date.isoformat()
+        yday_key = (today_date - timedelta(days=1)).isoformat()
+
+        def _bucket(sec_map: dict[str, float]) -> dict[str, Any]:
+            mins, apps = self._apps_from_seconds(sec_map)
+            return {'minutes': mins, 'apps': apps}
+
+        today_obj = _bucket((days_copy.get(today_key) or {}).get('apps_seconds') or {})
+        yday_entry = days_copy.get(yday_key)
+        yday_obj = _bucket(yday_entry['apps_seconds']) if yday_entry and yday_entry.get('apps_seconds') else None
+
+        week_keys = [(today_date - timedelta(days=offset)).isoformat() for offset in range(7)]
+        present_days = [
+            k for k in week_keys
+            if k in days_copy and (days_copy[k].get('apps_seconds') or {})
+        ]
+        if present_days:
+            day_count = len(present_days)
+            totals: dict[str, float] = {}
+            for dkey in present_days:
+                for name, secs in days_copy[dkey]['apps_seconds'].items():
+                    totals[name] = totals.get(name, 0.0) + float(secs)
+            avg_map = {name: secs / day_count for name, secs in totals.items()}
+            week_obj: dict[str, Any] | None = _bucket(avg_map)
+        else:
+            week_obj = None
+
+        return {
+            'has_live_data': self.has_live_data,
+            'active_app': self._active_app,
+            'date': today_key,
+            'today': today_obj,
+            'yesterday': yday_obj,
+            'week': week_obj,
+        }
+
+
 class WidgetBroker:
     """Session-wide Desktop Widgets broker, event scheduler & native UI socket bridge."""
 
@@ -5307,6 +5654,7 @@ class WidgetBroker:
         personal: bool = True,
         widgets_dir: Path | None = None,
         runtime_dir: Path | None = None,
+        home_dir: Path | None = None,
         secrets: Any = None,
     ) -> None:
         self.desktop = desktop
@@ -5315,7 +5663,7 @@ class WidgetBroker:
         self.theme = theme
         self.personal = personal
         self.secrets = secrets if secrets is not None else widget_secrets.open_store(personal)
-        self.home_dir = Path.home()
+        self.home_dir = Path(home_dir) if home_dir is not None else Path.home()
         self.telemetry = SystemTelemetry()
         self.widgets_dir = widgets_dir or default_widgets_dir()
         self.runtime_dir = runtime_dir or default_runtime_dir()
@@ -5340,6 +5688,26 @@ class WidgetBroker:
         self._wallpaper_drag_monitor: Any = None
         self._mpris_bus: Any = None
         self._mpris_subscriptions: list[int] = []
+        self._upower_bus: Any = None
+        self._upower_subscriptions: list[int] = []
+        self._upower_unavailable: bool = False
+        self._mail_monitors: dict[str, Any] = {}
+        self._screen_time_tracker = ActiveWindowTracker(
+            self._screen_time_store_path(),
+            resolver=getattr(getattr(self.desktop, 'switcher', None), 'resolver', None),
+        )
+        self._net_guard = widget_network.NetworkGuard()
+        self._rss_provider = widget_network.RssFeedProvider(
+            self._net_guard, self._widget_cache_path('news-rss-cache.json'),
+        )
+        self._stocks_service = widget_network.StocksQuoteService(
+            self._net_guard, self._widget_cache_path('stocks-finance-cache.json'),
+        )
+        self._gemini_provider: Any = None
+        self._gemini_live_enabled: bool = False
+        self._gemini_api_key: str = ''
+        self._gemini_endpoint: str = ''
+        self._network_futures: dict[str, Any] = {}
         self._continuity_hook: tuple[Any, Any, Any] | None = None
         self._continuity_attach_id = 0
         self._continuity_refresh_id = 0
@@ -5377,12 +5745,15 @@ class WidgetBroker:
         self._send_lock = threading.Lock()
         self._host_proc: subprocess.Popen[bytes] | None = None
         self._stopping = False
+        self._stop_event = threading.Event()
+        self._accept_thread: threading.Thread | None = None
         self._minute_timer_id: int = 0
         self._second_timer_id: int = 0
         self._polled_timer_id: int = 0
         self._polled_next_due: dict[str, float] = {}
         self._catalog_preview_state: dict[str, dict[str, Any]] = {}
         self._catalog_preview_cache: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
+        self._catalog_registry_sig: tuple[int, int] | None = None
         self._plugin_registry = PLUGIN_REGISTRY
         self._trigger_timer_id: int = 0
         self._file_monitors: dict[str, Any] = {}
@@ -6085,14 +6456,16 @@ class WidgetBroker:
     # ------------------------------------------------------------------
 
     def _arm_triggers(self) -> None:
-        if self.desktop is None or GLib is None:
+        if self.desktop is None:
             return
-        self._schedule_next_minute_tick()
-        self._watch_display_topology()
         # Event-driven compositor window listener (zero idle polling!)
         switcher = getattr(self.desktop, 'switcher', None)
         if switcher is not None and hasattr(switcher, 'add_windows_listener'):
             switcher.add_windows_listener(self._on_compositor_windows_changed)
+        if GLib is None:
+            return
+        self._schedule_next_minute_tick()
+        self._watch_display_topology()
         ws_ctrl = getattr(self.desktop, 'workspaces', None)
         if ws_ctrl is not None and hasattr(ws_ctrl, 'add_listener'):
             self._last_ws_count = max(1, int(getattr(ws_ctrl, 'count', 1) or 1))
@@ -6115,7 +6488,376 @@ class WidgetBroker:
         else:
             self._trigger_timer_id = GLib.timeout_add(300, self._poll_triggers)
 
-    def _on_compositor_windows_changed(self, _windows: list[dict[str, Any]]) -> None:
+    def _isolated_home_allowed(self) -> bool:
+        if self.personal:
+            return True
+        try:
+            return self.home_dir.resolve() != Path.home().resolve()
+        except OSError:
+            return False
+
+    def _screen_time_store_path(self) -> Path | None:
+        if not self._isolated_home_allowed():
+            return None
+        return self.home_dir / SCREEN_TIME_STORE_REL
+
+    def _widget_cache_path(self, filename: str) -> Path | None:
+        if not self._isolated_home_allowed():
+            return None
+        return self.home_dir / '.local' / 'state' / 'lumenstep' / 'widgets' / filename
+
+    def configure_news_rss(
+        self,
+        *,
+        enabled: bool | None = None,
+        transport: Any = None,
+        clock: Any = None,
+    ) -> None:
+        if transport is not None:
+            self._net_guard.set_transport(transport)
+        if clock is not None:
+            self._net_guard.set_clock(clock)
+        self._rss_provider.configure(enabled=enabled)
+
+    def configure_stocks_feed(
+        self,
+        *,
+        provider: Any = None,
+        endpoint: str | None = None,
+        api_key: str | None = None,
+        enabled: bool | None = None,
+        transport: Any = None,
+        clock: Any = None,
+    ) -> None:
+        if transport is not None:
+            self._net_guard.set_transport(transport)
+        if clock is not None:
+            self._net_guard.set_clock(clock)
+        self._stocks_service.configure(
+            provider=provider, endpoint=endpoint, api_key=api_key, enabled=enabled,
+        )
+
+    def set_gemini_provider(
+        self,
+        provider: Any = None,
+        *,
+        enabled: bool | None = None,
+        api_key: str | None = None,
+        endpoint: str | None = None,
+        transport: Any = None,
+    ) -> None:
+        with self._lock:
+            self._gemini_provider = provider
+            if enabled is not None:
+                self._gemini_live_enabled = bool(enabled)
+            if api_key is not None:
+                self._gemini_api_key = api_key.strip()
+            if endpoint is not None:
+                self._gemini_endpoint = endpoint.strip()
+        if transport is not None:
+            self._net_guard.set_transport(transport)
+
+    def get_news_rss_cached(self) -> dict[str, Any] | None:
+        return self._rss_provider.cached_payload()
+
+    def get_stocks_cached(self) -> dict[str, Any] | None:
+        return self._stocks_service.cached_payload()
+
+    def stocks_live_configured(self) -> bool:
+        return self._stocks_service.is_configured()
+
+    def has_live_gemini_provider(self) -> bool:
+        with self._lock:
+            if self._gemini_provider is not None:
+                return True
+            explicit_enabled = self._gemini_live_enabled
+            api_key = self._gemini_api_key
+        if self._author() is not None:
+            return True
+        return (
+            self._net_guard.live_network_opted_in(
+                extra_env='LUMEN_WIDGET_GEMINI_LIVE',
+                explicit_enabled=explicit_enabled,
+            )
+            and bool(api_key or (os.environ.get('LUMEN_GEMINI_API_KEY') or '').strip())
+        )
+
+    def _schedule_network_plugin_fetch(
+        self,
+        w: PlacedWidget,
+        eff_settings: dict[str, Any],
+        reason: str,
+    ) -> Any:
+        if self._stopping or self.is_locked() or w.retired:
+            return None
+        if w.occluded and reason not in ('install', 'action', 'retry'):
+            return None
+        src_type = self._source_type(w.bundle)
+        if src_type == 'news.rss_digest':
+            entry = self._plugin_registry.get('news-rss')
+            feeds_fn = getattr(entry.module, '_feeds', None) if entry is not None and entry.module is not None else None
+            feeds = feeds_fn(w.state) if callable(feeds_fn) else list(w.state.get('feeds') or [])
+            if not self._rss_provider.is_configured(feeds):
+                return None
+            fut = self._executor.submit(self._fetch_news_rss_async, w.widget_id, [dict(f) for f in feeds])
+            self._network_futures[w.widget_id] = fut
+            return fut
+        if src_type == 'finance.stocks':
+            if not self._stocks_service.is_configured():
+                return None
+            entry = self._plugin_registry.get('stocks-finance')
+            wl_fn = getattr(entry.module, '_watchlist', None) if entry is not None and entry.module is not None else None
+            if callable(wl_fn):
+                symbols = list(wl_fn(eff_settings, w.state))
+            else:
+                raw_wl = w.state.get('watchlist')
+                symbols = [str(s) for s in raw_wl] if isinstance(raw_wl, list) else ['AAPL', 'GOOGL', 'MSFT', 'NVDA', 'BTC']
+            fut = self._executor.submit(self._fetch_stocks_async, w.widget_id, symbols)
+            self._network_futures[w.widget_id] = fut
+            return fut
+        return None
+
+    def _fetch_news_rss_async(self, widget_id: str, feeds: list[dict[str, Any]]) -> None:
+        self._rss_provider.fetch_feeds(feeds, min_interval=900.0)
+        with self._lock:
+            w = self._placed.get(widget_id)
+            if w is None or w.retired or self._stopping or self.is_locked():
+                return
+            eff_settings = _effective_settings(w.bundle, w.settings)
+            handled, res = self._plugin_registry.resolve_source(
+                self._source_type(w.bundle), self, eff_settings, w.state,
+            )
+            if handled:
+                w.last_good_data = res
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+                self._save_persisted()
+        self._publish_soon()
+
+    def _fetch_stocks_async(self, widget_id: str, symbols: list[str]) -> None:
+        self._stocks_service.fetch(symbols)
+        with self._lock:
+            w = self._placed.get(widget_id)
+            if w is None or w.retired or self._stopping or self.is_locked():
+                return
+            eff_settings = _effective_settings(w.bundle, w.settings)
+            handled, res = self._plugin_registry.resolve_source(
+                self._source_type(w.bundle), self, eff_settings, w.state,
+            )
+            if handled:
+                w.last_good_data = res
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+                self._save_persisted()
+        self._publish_soon()
+
+    def dispatch_gemini_async(
+        self,
+        state: dict[str, Any],
+        settings: dict[str, Any],
+        prompt: str,
+        *,
+        mode: str = 'ask',
+    ) -> dict[str, Any] | None:
+        if self._stopping or self.is_locked() or not self.has_live_gemini_provider():
+            return None
+        with self._lock:
+            w = next((item for item in self._placed.values() if item.state is state and not item.retired), None)
+            if w is None:
+                return None
+            serial = int(w.state.get('_req_serial') or 0) + 1
+            w.state['_req_serial'] = serial
+            w.state['pending'] = True
+            w.state['last_prompt'] = prompt
+            w.state['last_mode'] = mode
+            w.state['provider_status'] = 'Thinking…'
+            w.state['last_response'] = 'Thinking…'
+            w.state['error_text'] = ''
+            wid = w.widget_id
+            fut = self._executor.submit(
+                self._run_gemini_async, wid, serial, prompt, mode, dict(settings),
+            )
+            self._network_futures[wid] = fut
+        return {'ok': True, 'pending': True, 'serial': serial, 'prompt': prompt, 'mode': mode}
+
+    def _query_gemini_https(self, prompt: str, mode: str, api_key: str, endpoint: str) -> dict[str, Any]:
+        url = endpoint or 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
+        safe_url = widget_network.validate_https_url(
+            url, allow_example=self._net_guard.has_custom_transport, resolve_dns=(not self._net_guard.has_custom_transport),
+        )
+        body_bytes = json.dumps({
+            'contents': [{'parts': [{'text': f'[{mode}] {prompt}' if mode != 'ask' else prompt}]}],
+        }).encode('utf-8')
+        req = Request(
+            safe_url,
+            data=body_bytes,
+            method='POST',
+            headers={
+                'Content-Type': 'application/json',
+                'x-goog-api-key': api_key,
+                'User-Agent': 'LumenStep-Widgets/1.0',
+            },
+        )
+        with build_opener().open(req, timeout=widget_network.DEFAULT_TIMEOUT_SEC) as resp:
+            raw = resp.read(widget_network.MAX_RESPONSE_BYTES + 1)
+        payload = json.loads(raw.decode('utf-8', errors='replace'))
+        candidates = payload.get('candidates') if isinstance(payload, dict) else None
+        text = ''
+        if isinstance(candidates, list) and candidates:
+            parts = ((candidates[0].get('content') or {}).get('parts') or [])
+            if isinstance(parts, list) and parts and isinstance(parts[0], dict):
+                text = str(parts[0].get('text') or '').strip()
+        if not text:
+            raise ValueError('Empty response from Gemini API.')
+        return {'text': text, 'model': 'Gemini API', 'status': 'Online', 'mode': mode}
+
+    def _run_gemini_async(
+        self,
+        widget_id: str,
+        serial: int,
+        prompt: str,
+        mode: str,
+        settings: dict[str, Any],
+    ) -> None:
+        entry = self._plugin_registry.get('ask-gemini')
+        mod = entry.module if entry is not None else None
+        clean_fn = getattr(mod, '_clean_text', lambda s, lim: ' '.join(str(s or '').split())[:lim])
+        hist_lim_fn = getattr(mod, '_history_limit', lambda _s: 8)
+        norm_hist_fn = getattr(mod, '_normalize_history', lambda raw, lim: list(raw or [])[:lim] if isinstance(raw, list) else [])
+        mode_labels = getattr(mod, '_MODE_LABELS', {'ask': 'Ask', 'summarize': 'Summarize', 'draft': 'Draft', 'explain': 'Explain', 'code': 'Code'})
+        stub_cls = getattr(mod, 'DefaultStubProvider', None)
+
+        error_text = ''
+        try:
+            with self._lock:
+                provider = self._gemini_provider
+                api_key = self._gemini_api_key or (os.environ.get('LUMEN_GEMINI_API_KEY') or '').strip()
+                endpoint = self._gemini_endpoint
+            if provider is not None:
+                raw_resp = provider.query(
+                    prompt,
+                    mode=mode,
+                    context={'response_style': str(settings.get('response_style') or 'concise')},
+                )
+                model_fallback = str(getattr(provider, 'model_name', 'Gemini') or 'Gemini')
+                if isinstance(raw_resp, dict):
+                    resp = {
+                        'text': clean_fn(raw_resp.get('text') or '', 240) or 'Empty response.',
+                        'model': clean_fn(raw_resp.get('model') or model_fallback, 32) or model_fallback,
+                        'status': clean_fn(raw_resp.get('status') or 'Online', 24) or 'Online',
+                        'mode': str(raw_resp.get('mode') or mode).strip().lower(),
+                    }
+                else:
+                    resp = {
+                        'text': clean_fn(raw_resp, 240) or 'Empty response.',
+                        'model': clean_fn(model_fallback, 32) or 'Gemini',
+                        'status': 'Online',
+                        'mode': mode,
+                    }
+            elif (author := self._author()) is not None:
+                import assistant_drivers
+
+                handle = assistant_drivers.BaseTurnHandle()
+                turn = assistant_drivers.TurnRequest(
+                    prompt=f'[{mode}] {prompt}' if mode != 'ask' else prompt,
+                    cwd=str(self.home_dir),
+                    full_access=False,
+                    mcp_command='',
+                    model=str(author.get('model') or ''),
+                    effort=str(author.get('effort') or ''),
+                )
+                callbacks = assistant_drivers.TurnCallbacks(on_permission_request=lambda *_: False)
+                turn_res = assistant_drivers.execute_provider_turn(
+                    author['spec'], turn, callbacks, handle, self.runtime_dir,
+                )
+                raw_text = (
+                    turn_res.get('text') or turn_res.get('response') or ''
+                    if isinstance(turn_res, dict)
+                    else getattr(turn_res, 'text', turn_res)
+                )
+                resp = {
+                    'text': clean_fn(raw_text, 240) or 'Empty response.',
+                    'model': clean_fn(self._author_label(author), 32) or 'Assistant',
+                    'status': 'Assistant',
+                    'mode': mode,
+                }
+            elif api_key:
+                resp = self._query_gemini_https(prompt, mode, api_key, endpoint)
+            else:
+                raise RuntimeError('No live Gemini provider configured.')
+        except Exception:
+            if stub_cls is not None:
+                stub_resp = stub_cls().query(
+                    prompt,
+                    mode=mode,
+                    context={'response_style': str(settings.get('response_style') or 'concise')},
+                )
+                resp = {
+                    'text': clean_fn(stub_resp.get('text') or '', 240),
+                    'model': clean_fn(stub_resp.get('model') or 'Gemini Stub', 32) or 'Gemini Stub',
+                    'status': 'Offline',
+                    'mode': mode,
+                }
+            else:
+                resp = {
+                    'text': 'Provider offline — stub preview unavailable.',
+                    'model': 'Gemini Stub',
+                    'status': 'Offline',
+                    'mode': mode,
+                }
+            error_text = 'Provider offline — showing stub preview'
+
+        resp_mode = resp['mode'] if resp['mode'] in mode_labels else 'ask'
+        with self._lock:
+            w = self._placed.get(widget_id)
+            if w is None or w.retired or self._stopping or w.state.get('_req_serial') != serial:
+                return
+            lim = hist_lim_fn(settings)
+            history = norm_hist_fn(w.state.get('history'), lim)
+            item = {
+                'id': f'q-{uuid.uuid4().hex[:8]}',
+                'prompt': prompt,
+                'response': resp['text'],
+                'mode': resp_mode,
+                'mode_label': mode_labels[resp_mode],
+                'model': resp['model'],
+                'status': resp['status'],
+                'at': datetime.now().astimezone().isoformat(timespec='seconds'),
+            }
+            w.state['history'] = [item, *history][:lim]
+            w.state['last_prompt'] = prompt
+            w.state['last_response'] = resp['text']
+            w.state['last_mode'] = resp_mode
+            w.state['model_name'] = resp['model']
+            w.state['provider_status'] = resp['status']
+            w.state['pending'] = False
+            w.state['error_text'] = error_text
+            eff_settings = _effective_settings(w.bundle, w.settings)
+            handled, resolved = self._plugin_registry.resolve_source(
+                self._source_type(w.bundle), self, eff_settings, w.state,
+            )
+            if handled:
+                w.last_good_data = resolved
+                w.last_updated_ts = time.time()
+            self._save_persisted()
+        self._publish_soon()
+
+    def get_screen_time_snapshot(self, *, now_ts: float | None = None) -> dict[str, Any]:
+        with self._lock:
+            return self._screen_time_tracker.snapshot(now_ts=now_ts)
+
+    def reset_screen_time_today(self, *, now_ts: float | None = None) -> None:
+        with self._lock:
+            self._screen_time_tracker.reset_today(now_ts=now_ts)
+
+    def _on_compositor_windows_changed(self, windows: list[dict[str, Any]]) -> None:
+        st_changed = False
+        if not self.is_locked():
+            with self._lock:
+                st_changed = self._screen_time_tracker.on_windows_changed(windows)
+        if st_changed:
+            self._refresh_all_visible(reason='screen_time')
+            self._schedule_refresh_timers()
         switcher = getattr(self.desktop, 'switcher', None) if self.desktop is not None else None
         if switcher is not None and hasattr(switcher, 'snapshot_session'):
             switcher.snapshot_session(self._on_session_geometry_snapshot)
@@ -6155,7 +6897,14 @@ class WidgetBroker:
         """Resolve the adaptive refresh policy for a placed widget."""
         src_t = self._source_type(w.bundle)
         eff_settings = _effective_settings(w.bundle, w.settings)
-        plugin_pol = self._plugin_registry.refresh_policy(src_t, eff_settings, w.state)
+        if src_t == 'finance.stocks' and self._stocks_service.is_configured():
+            return self._stocks_service.poll_policy()
+        policy_state = (
+            {**w.state, '_live_app_focused': self._screen_time_tracker.active_app is not None}
+            if src_t == 'usage.screen_time'
+            else w.state
+        )
+        plugin_pol = self._plugin_registry.refresh_policy(src_t, eff_settings, policy_state)
         if isinstance(plugin_pol, dict) and plugin_pol.get('mode') in REFRESH_MODES:
             pol = dict(plugin_pol)
         elif isinstance(w.bundle.get('refresh'), dict) and w.bundle['refresh'].get('mode') in REFRESH_MODES:
@@ -6278,6 +7027,8 @@ class WidgetBroker:
                 due = self._polled_next_due.get(w.widget_id, now_m)
                 if due <= now_m + coalesce:
                     self._polled_next_due[w.widget_id] = now_m + iv
+                    if self._source_type(w.bundle) == 'usage.screen_time':
+                        self._screen_time_tracker.flush()
                     self._refresh_widget(w, reason='polled_tick')
                     any_changed = True
         if any_changed:
@@ -6434,16 +7185,22 @@ class WidgetBroker:
         if self.is_locked() or not self._widgets_shown():
             return
         changed = self.compute_occlusion()
-        event_source = {'mpris': 'media.mpris', 'continuity': 'continuity.peer'}.get(reason)
+        event_sources = {
+            'mpris': ('media.mpris',),
+            'continuity': ('continuity.peer',),
+            'upower': tuple(UPOWER_SOURCE_TYPES),
+            'screen_time': ('usage.screen_time',),
+            'mail_store': ('mail.peek',),
+        }.get(reason)
         with self._lock:
             for w in self._placed.values():
-                if event_source and (w.bundle.get('source') or {}).get('type') != event_source:
+                if event_sources and self._source_type(w.bundle) not in event_sources:
                     if reason != 'continuity' or w.moment != 'continuity_paired':
                         continue
                 if not w.retired and not w.occluded and self._matches_context(w):
                     self._refresh_widget(w, reason=reason)
                     changed = True
-        if event_source and changed:
+        if event_sources and changed:
             self.publish_state()
 
     def _refresh_widget(
@@ -6466,6 +7223,10 @@ class WidgetBroker:
         w.wakeup_count += 1
         src_cfg = w.bundle.get('source') or {'type': 'none'}
         src_type = str(src_cfg.get('type') or ('python' if src_cfg.get('file') else 'none'))
+        if src_type in UPOWER_SOURCE_TYPES:
+            self._upower_connection()
+        elif src_type == 'mail.peek':
+            self._ensure_mail_store_watchers()
         eff_settings = _effective_settings(w.bundle, w.settings)
 
         try:
@@ -6583,6 +7344,8 @@ class WidgetBroker:
                 w.last_good_data = plugin_res[1]
                 w.last_updated_ts = time.time()
                 w.last_error = ''
+                if src_type in ('news.rss_digest', 'finance.stocks'):
+                    self._schedule_network_plugin_fetch(w, eff_settings, reason)
             elif src_type == 'python' or src_type in NETWORK_SOURCES:
                 if src_type == 'python' and w.crash_count >= 3 and reason not in ('hot_reload', 'retry', 'install'):
                     return
@@ -7106,6 +7869,350 @@ class WidgetBroker:
             if not {'Metadata', 'PlaybackStatus'}.intersection(changed.keys() | set(invalidated)):
                 return
         self._refresh_all_visible(reason='mpris')
+
+    def _upower_connection(self) -> Any:
+        if self._upower_bus is not None and not self._upower_bus.is_closed():
+            return self._upower_bus
+        if self._stopping or self._upower_unavailable or Gio is None:
+            return None
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        except Exception:
+            self._upower_unavailable = True
+            return None
+        if bus is None:
+            self._upower_unavailable = True
+            return None
+        subs: list[int] = []
+        try:
+            subs.append(bus.signal_subscribe(
+                UPOWER_BUS_NAME, UPOWER_IFACE, 'DeviceAdded', UPOWER_PATH, None,
+                Gio.DBusSignalFlags.NONE, self._on_upower_changed,
+            ))
+            subs.append(bus.signal_subscribe(
+                UPOWER_BUS_NAME, UPOWER_IFACE, 'DeviceRemoved', UPOWER_PATH, None,
+                Gio.DBusSignalFlags.NONE, self._on_upower_changed,
+            ))
+            subs.append(bus.signal_subscribe(
+                UPOWER_BUS_NAME, DBUS_PROPERTIES, 'PropertiesChanged', None, UPOWER_DEVICE_IFACE,
+                Gio.DBusSignalFlags.NONE, self._on_upower_changed,
+            ))
+        except Exception:
+            for subscription in subs:
+                try:
+                    bus.signal_unsubscribe(subscription)
+                except Exception:
+                    pass
+            self._upower_unavailable = True
+            return None
+        self._upower_bus = bus
+        self._upower_subscriptions = subs
+        return bus
+
+    def _detach_upower(self) -> None:
+        bus = self._upower_bus
+        subs = list(self._upower_subscriptions)
+        self._upower_subscriptions.clear()
+        self._upower_bus = None
+        if bus is not None:
+            for subscription in subs:
+                try:
+                    bus.signal_unsubscribe(subscription)
+                except Exception:
+                    pass
+
+    def _on_upower_changed(self, _bus: Any, _sender: str, path: str, _interface: str, signal: str,
+                           params: Any) -> None:
+        if self._stopping or self.is_locked():
+            return
+        if signal == 'PropertiesChanged':
+            if path and not path.startswith(UPOWER_DEVICES_PREFIX):
+                return
+            unpacked = params.unpack() if hasattr(params, 'unpack') else params
+            if not isinstance(unpacked, (tuple, list)) or len(unpacked) < 3:
+                return
+            iface_name, changed, invalidated = unpacked[0], unpacked[1], unpacked[2]
+            if iface_name and iface_name != UPOWER_DEVICE_IFACE:
+                return
+            changed_keys = set(changed.keys()) if isinstance(changed, dict) else set()
+            invalidated_keys = set(invalidated) if isinstance(invalidated, (list, tuple, set)) else set()
+            if not UPOWER_WATCHED_PROPERTIES.intersection(changed_keys | invalidated_keys):
+                return
+        elif signal not in ('DeviceAdded', 'DeviceRemoved'):
+            return
+        self._refresh_all_visible(reason='upower')
+        self._schedule_refresh_timers()
+
+    def _local_mail_dirs(self) -> list[Path]:
+        candidates: list[Path] = []
+        override = (os.environ.get('LUMEN_MAIL_LOCAL_DIR') or '').strip()
+        if override:
+            candidates.append(Path(override))
+        if self._isolated_home_allowed():
+            candidates.append(self.home_dir / 'Mailboxes')
+            candidates.append(self.home_dir / 'GNUstep' / 'Library' / 'LumenMail' / 'Mailboxes')
+        seen: set[Path] = set()
+        out: list[Path] = []
+        uid = os.getuid()
+        for raw_dir in candidates:
+            if '..' in raw_dir.parts:
+                continue
+            try:
+                if raw_dir.is_symlink():
+                    continue
+                resolved = raw_dir.resolve()
+                if is_protected_path(resolved) or is_protected_path(resolved, self.home_dir):
+                    continue
+                st = resolved.stat()
+            except OSError:
+                continue
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or resolved in seen:
+                continue
+            seen.add(resolved)
+            out.append(resolved)
+        return out
+
+    def _local_mail_sqlite_paths(self) -> list[Path]:
+        if not self._isolated_home_allowed():
+            return []
+        lib_root = self.home_dir / '.local' / 'share' / 'lumenstep' / 'library'
+        if not lib_root.is_dir():
+            return []
+        uid = os.getuid()
+        out: list[Path] = []
+        try:
+            db_paths = sorted(lib_root.glob('*/library.sqlite'))
+        except OSError:
+            return []
+        for db_path in db_paths:
+            try:
+                if db_path.is_symlink():
+                    continue
+                resolved = db_path.resolve()
+                if is_protected_path(resolved) or is_protected_path(resolved, self.home_dir):
+                    continue
+                st = resolved.stat()
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode) and st.st_uid == uid:
+                out.append(resolved)
+        return out
+
+    @staticmethod
+    def _format_mail_time(stamp: float, raw_date: str) -> str:
+        if stamp > 0:
+            try:
+                dt = datetime.fromtimestamp(stamp).astimezone()
+                today = datetime.now().astimezone().date()
+                if dt.date() == today:
+                    return dt.strftime('%H:%M')
+                if dt.date() == today - timedelta(days=1):
+                    return 'Yday'
+                return dt.strftime('%b %-d')
+            except (OverflowError, OSError, ValueError):
+                pass
+        return ' '.join(str(raw_date or '').split())[:12]
+
+    def read_local_mail_peek(self, *, max_messages: int = 25) -> dict[str, Any] | None:
+        """Read-only summary of local LumenStep Mail mbox and SQLite stores."""
+        items: list[tuple[float, int, dict[str, Any]]] = []
+        store_found = False
+        order_idx = 0
+        uid = os.getuid()
+
+        for mdir in self._local_mail_dirs():
+            flags: dict[str, Any] = {}
+            flags_path = mdir / '.lumen-flags.plist'
+            if flags_path.is_file() and not flags_path.is_symlink():
+                try:
+                    loaded_flags = plistlib.loads(flags_path.read_bytes())
+                    if isinstance(loaded_flags, dict):
+                        flags = loaded_flags
+                except Exception:
+                    flags = {}
+            try:
+                entries = sorted(mdir.iterdir(), key=lambda p: (p.name.casefold() != 'inbox', p.name.lower()))
+            except OSError:
+                continue
+            for mbox_file in entries[:64]:
+                name = mbox_file.name
+                if (
+                    name.startswith('.')
+                    or name.lower() in MAIL_PEEK_SKIP_FOLDERS
+                    or name.endswith(('.msf', '.lock', '.json', '.plist'))
+                ):
+                    continue
+                try:
+                    if mbox_file.is_symlink():
+                        continue
+                    resolved = mbox_file.resolve()
+                    if is_protected_path(resolved) or is_protected_path(resolved, self.home_dir):
+                        continue
+                    fd = os.open(resolved, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+                except OSError:
+                    continue
+                try:
+                    with os.fdopen(fd, 'rb') as handle:
+                        st = os.fstat(handle.fileno())
+                        if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+                            continue
+                        store_found = True
+                        tail = False
+                        if st.st_size > MAIL_PEEK_MAX_FILE_BYTES:
+                            handle.seek(st.st_size - MAIL_PEEK_MAX_FILE_BYTES)
+                            tail = True
+                        raw = handle.read(MAIL_PEEK_MAX_FILE_BYTES)
+                except OSError:
+                    continue
+                if tail:
+                    sep = _MBOX_SEPARATOR.search(raw, 1)
+                    raw = raw[sep.start():] if sep else b''
+                box_flags = flags.get(name) if isinstance(flags.get(name), dict) else {}
+                for idx, start, end in split_mbox(raw):
+                    msg_raw = raw[start:end]
+                    headers = re.split(rb'\r?\n\r?\n', msg_raw, maxsplit=1)[0]
+                    if not re.search(rb'(?im)^(?:From|Subject|Message-ID):', headers):
+                        continue
+                    try:
+                        parsed = parse_mail_message(msg_raw)
+                    except Exception:
+                        continue
+                    status = re.search(rb'(?im)^Status:[ \t]*([a-z]+)', headers)
+                    unread = not (status and re.search(rb'[RO]', status[1], re.I))
+                    flag_key = parsed.get('message_id') or f'idx:{idx}'
+                    override = box_flags.get(flag_key)
+                    if isinstance(override, dict) and type(override.get('unread')) is bool:
+                        unread = override['unread']
+                    disp_name, addr = email.utils.parseaddr(parsed.get('from') or '')
+                    sender = ' '.join((disp_name or addr or 'Unknown').split())[:80]
+                    subject = ' '.join((parsed.get('subject') or '(No subject)').split())[:140]
+                    snippet = ' '.join((parsed.get('body') or '').split())[:180]
+                    raw_date = parsed.get('date') or ''
+                    try:
+                        stamp = email.utils.parsedate_to_datetime(raw_date).timestamp() if raw_date else 0.0
+                    except (ValueError, TypeError, OverflowError, OSError):
+                        stamp = 0.0
+                    items.append((stamp, order_idx, {
+                        'id': f'mbox:{name}:{idx}',
+                        'sender': sender,
+                        'subject': subject,
+                        'snippet': snippet,
+                        'time': self._format_mail_time(stamp, raw_date),
+                        'unread': unread,
+                    }))
+                    order_idx += 1
+
+        for db_path in self._local_mail_sqlite_paths():
+            try:
+                conn = sqlite3.connect(f'file:{quote(str(db_path))}?mode=ro', uri=True, timeout=0.5)
+                try:
+                    cur = conn.execute('SELECT source, reply FROM pages LIMIT 80')
+                    rows_db = cur.fetchall()
+                    store_found = True
+                finally:
+                    conn.close()
+            except Exception:
+                continue
+            for src, reply_blob in rows_db:
+                src_low = str(src or '').lower()
+                if 'contact' in src_low or 'calendar' in src_low:
+                    continue
+                try:
+                    data = json.loads(reply_blob) if isinstance(reply_blob, (str, bytes)) else None
+                except ValueError:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                for row in data.get('rows') or ():
+                    if not isinstance(row, dict) or row.get('restricted'):
+                        continue
+                    subject = ' '.join(str(row.get('title') or '').split())[:140]
+                    sender = ' '.join(str(row.get('subtitle') or row.get('address') or '').split())[:80]
+                    snippet = ' '.join(str(row.get('detail') or row.get('preview') or '').split())[:180]
+                    if not (subject or sender):
+                        continue
+                    raw_date = str(row.get('date') or '').strip()
+                    try:
+                        stamp = email.utils.parsedate_to_datetime(raw_date).timestamp() if raw_date else 0.0
+                    except (ValueError, TypeError, OverflowError, OSError):
+                        stamp = 0.0
+                    row_id = str(row.get('id') or order_idx).strip()
+                    items.append((stamp, order_idx, {
+                        'id': f'hub:{db_path.parent.name}:{row_id}',
+                        'sender': sender or 'Unknown',
+                        'subject': subject or '(No subject)',
+                        'snippet': snippet,
+                        'time': self._format_mail_time(stamp, raw_date),
+                        'unread': bool(row.get('unread', False)),
+                    }))
+                    order_idx += 1
+
+        if not store_found:
+            return None
+
+        items.sort(key=lambda pair: (-pair[0], -pair[1]))
+        all_msgs = [entry for _stamp, _idx, entry in items]
+        unread_count = sum(1 for m in all_msgs if m['unread'])
+        return {
+            'messages': all_msgs[:max(1, int(max_messages))],
+            'unread_count': unread_count,
+            'total_count': len(all_msgs),
+            'source': 'local_mail',
+        }
+
+    def _ensure_mail_store_watchers(self) -> None:
+        if self._stopping or Gio is None:
+            return
+        with self._lock:
+            for mdir in self._local_mail_dirs():
+                key = f'dir:{mdir}'
+                if key in self._mail_monitors:
+                    continue
+                try:
+                    mon = Gio.File.new_for_path(str(mdir)).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+                    mon.connect('changed', self._on_mail_store_changed)
+                    self._mail_monitors[key] = mon
+                except Exception:
+                    pass
+            changed_marker = self.runtime_dir / 'library.changed'
+            marker_key = f'file:{changed_marker}'
+            if marker_key not in self._mail_monitors:
+                try:
+                    mmon = Gio.File.new_for_path(str(changed_marker)).monitor_file(
+                        Gio.FileMonitorFlags.WATCH_MOVES, None,
+                    )
+                    mmon.connect('changed', self._on_mail_store_changed)
+                    self._mail_monitors[marker_key] = mmon
+                except Exception:
+                    pass
+            for db_path in self._local_mail_sqlite_paths():
+                key = f'db:{db_path}'
+                if key in self._mail_monitors:
+                    continue
+                try:
+                    dmon = Gio.File.new_for_path(str(db_path)).monitor_file(
+                        Gio.FileMonitorFlags.WATCH_MOVES, None,
+                    )
+                    dmon.connect('changed', self._on_mail_store_changed)
+                    self._mail_monitors[key] = dmon
+                except Exception:
+                    pass
+
+    def _detach_mail_store_watchers(self) -> None:
+        with self._lock:
+            mons = list(self._mail_monitors.values())
+            self._mail_monitors.clear()
+        for mon in mons:
+            if hasattr(mon, 'cancel'):
+                try:
+                    mon.cancel()
+                except Exception:
+                    pass
+
+    def _on_mail_store_changed(self, *_args: Any) -> None:
+        if self._stopping or self.is_locked():
+            return
+        self._refresh_all_visible(reason='mail_store')
 
     def _active_mpris_player(self, bus: Any) -> tuple[str, dict[str, Any]] | None:
         flags = Gio.DBusCallFlags.NO_AUTO_START
@@ -8145,7 +9252,13 @@ class WidgetBroker:
             if self.personal and pw.kind == 'widget':
                 shutil.rmtree(self._bundle_dir(widget_id), ignore_errors=True)
             self._save_persisted()
+            has_upower_widget = any(self._source_type(w.bundle) in UPOWER_SOURCE_TYPES for w in self._placed.values())
+            has_mail_widget = any(self._source_type(w.bundle) == 'mail.peek' for w in self._placed.values())
 
+        if not has_upower_widget:
+            self._detach_upower()
+        if not has_mail_widget:
+            self._detach_mail_store_watchers()
         self._schedule_next_minute_tick()
         self.publish_state()
         self._retire_host_if_idle()
@@ -9503,7 +10616,7 @@ class WidgetBroker:
         for key, spec in secret_settings(bundle).items():
             what = str(spec.get('label') or 'key').strip()
             facts.append(f'Sends your {what} to {_secret_host(bundle, key)} and nowhere else. '
-                         'It is kept in your keyring, not in the widget.')
+                         'It is kept with your saved passwords, not in the widget.')
             if not saved.get(key):
                 facts.append(f'Add your {what} under Settings to see real data.')
         if kind == 'python':
@@ -9694,6 +10807,10 @@ class WidgetBroker:
             pass
 
     def _build_catalog_payload_locked(self) -> list[dict[str, Any]]:
+        reg_sig = (id(self._plugin_registry), self._plugin_registry.revision)
+        if self._catalog_registry_sig != reg_sig:
+            self._catalog_preview_cache.clear()
+            self._catalog_registry_sig = reg_sig
         now_local = datetime.now().astimezone()
         time_key = (
             now_local.year, now_local.month, now_local.day,
@@ -9717,7 +10834,7 @@ class WidgetBroker:
             pstate = self._catalog_preview_state.get(tid, {})
             state_key = json.dumps(pstate, sort_keys=True, default=str) if pstate else ''
             cache_key = (
-                tid, time_key, state_key, item['category'],
+                reg_sig, tid, time_key, state_key, item['category'],
                 bnd.get('name', ''), bnd.get('description', ''), bnd.get('version', ''),
                 tuple(sizes_list), pref_sz,
             )
@@ -9935,8 +11052,10 @@ class WidgetBroker:
         srv.bind(str(self.socket_path))
         os.chmod(self.socket_path, 0o600)
         srv.listen(8)
+        srv.settimeout(0.25)
         self._server_sock = srv
         t = threading.Thread(target=self._accept_loop, name='lumen-widgets-sock', daemon=True)
+        self._accept_thread = t
         t.start()
 
     def _verify_same_uid(self, conn: socket.socket) -> bool:
@@ -9948,10 +11067,21 @@ class WidgetBroker:
             return False
 
     def _accept_loop(self) -> None:
-        while not self._stopping and self._server_sock is not None:
+        while not self._stopping and not self._stop_event.is_set():
+            srv = self._server_sock
+            if srv is None:
+                break
             try:
-                conn, _ = self._server_sock.accept()
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
             except OSError:
+                break
+            if self._stopping or self._stop_event.is_set():
+                try:
+                    conn.close()
+                except OSError:
+                    pass
                 break
             if not self._verify_same_uid(conn):
                 conn.close()
@@ -10533,6 +11663,8 @@ class WidgetBroker:
                             ):
                                 self._refresh_widget(w, reason='action')
             self._cancel_refresh_timers()
+            with self._lock:
+                self._screen_time_tracker.pause()
             self._write_lock_screen_snapshot()
         else:
             self._clear_lock_screen_snapshot()
@@ -10543,6 +11675,7 @@ class WidgetBroker:
 
     def shutdown(self) -> None:
         self._stopping = True
+        self._stop_event.set()
         with self._lock:
             self._cancel_wallpaper_drop_timer()
         if self._wallpaper_drag_monitor is not None:
@@ -10553,6 +11686,10 @@ class WidgetBroker:
                 self._mpris_bus.signal_unsubscribe(subscription)
             self._mpris_subscriptions.clear()
             self._mpris_bus = None
+        self._detach_upower()
+        self._detach_mail_store_watchers()
+        with self._lock:
+            self._screen_time_tracker.pause()
         if self._continuity_hook is not None:
             svc, prior, on_change = self._continuity_hook
             if svc.on_change is on_change:
@@ -10594,15 +11731,28 @@ class WidgetBroker:
             self._clients.clear()
         for c in clients:
             try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
                 c.close()
             except OSError:
                 pass
-        if self._server_sock is not None:
+        srv = self._server_sock
+        self._server_sock = None
+        if srv is not None:
             try:
-                self._server_sock.close()
+                srv.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-            self._server_sock = None
+            try:
+                srv.close()
+            except OSError:
+                pass
+        accept_thread = self._accept_thread
+        self._accept_thread = None
+        if accept_thread is not None and accept_thread is not threading.current_thread():
+            accept_thread.join(timeout=1.0)
         try:
             self.socket_path.unlink(missing_ok=True)
         except OSError:

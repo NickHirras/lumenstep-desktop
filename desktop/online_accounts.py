@@ -121,7 +121,8 @@ class OnlineAccounts:
         # A failed read says why the list may be stale. A failed action stays visible
         # until the next one, even though the list reload that follows succeeds.
         self.accounts, self.error, self.problem, self.note = None, '', '', ''
-        # The switch the note or the problem is about, as (account, service), or nothing when it is about the page.
+        # The control the note or the problem answers, as (account, service), or nothing when it is about
+        # the page. Besides a service, ``add``, ``consent`` and ``remove`` name the buttons that ask for those.
         self.about = None
         self.writes = self.pending = self.added = 0
         self.reading = False
@@ -129,7 +130,7 @@ class OnlineAccounts:
         self.closed = False
 
     def snapshot(self):
-        """What the page shows. ``row`` is what one switch says, for under it; ``error`` and ``note`` are about the page."""
+        """What the page shows. ``row`` is what one control says, for under it; ``error`` and ``note`` are about the page."""
         said = self.problem or self.note
         row = dict(id=self.about[0], service=self.about[1], text=said, error=bool(self.problem)) if self.about and said else {}
         return dict(loaded=self.accounts is not None, accounts=self.accounts or [], row=row,
@@ -200,10 +201,11 @@ class OnlineAccounts:
             if op == 'toggle':
                 self.note = ''
             elif op == 'add':
+                # The form closes and the account's row goes, so these two are about the page.
                 self.added += 1
-                self.note = 'Account added.'
+                self.note, self.about = 'Account added.', None
             elif op == 'remove':
-                self.note = 'Account disconnected from LumenStep.'
+                self.note, self.about = 'Account disconnected from LumenStep.', None
         if write and (error or not isinstance(rows, list)):
             self.refresh()
         self.publish()
@@ -233,11 +235,11 @@ class OnlineAccounts:
     def remove(self, account_id):
         if self.known(account_id) is None:
             raise ValueError()
-        self.note, self.problem, self.about = '', '', None
+        self.note, self.problem, self.about = '', '', (account_id, 'remove')
         self._submit(dict(op='remove', id=account_id), WRITE_TIMEOUT, True)
 
     def add(self, form):
-        self.about = None
+        self.about = ('', 'add')
         try:
             request = mail_request(form)
         except ValueError as error:
@@ -253,7 +255,7 @@ class OnlineAccounts:
         """Open the provider's own browser sign-in window, then reload the list."""
         if self.consent_running():
             return
-        self.about = None
+        self.about = ('', 'consent')
         binary = shutil.which(self.consent_command)
         if not binary:
             self.problem = 'Install gnome-online-accounts-gtk to add Google or CalDAV accounts.'

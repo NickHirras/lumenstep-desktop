@@ -65,6 +65,8 @@ class RecentSettingsTest(unittest.TestCase):
         self.assertEqual(self.send('recent.add', str(private) + '/')['excluded'], [str(private)])
         self.assertEqual(self.send('recent.add', str(private))['excluded'], [str(private)])
         self.assertEqual(self.view.note, 'This folder is already excluded.')
+        # Settings puts it under the button that asked. Nothing went wrong, so it is not an error.
+        self.assertEqual((self.view.note_for, self.view.note_error), ('recent.add', False))
         self.assertEqual(self.send('recent.remove', str(private))['excluded'], [])
         self.assertEqual(self.send('undo')['excluded'], [str(private)])
         self.assertEqual(self.send('redo')['excluded'], [])
@@ -94,6 +96,7 @@ class RecentSettingsTest(unittest.TestCase):
             with self.subTest(key=key, value=value):
                 self.assertEqual(self.send(key, value), dict(enabled=True, days=30, excluded=[]))
                 self.assertTrue(self.view.note.startswith('Could not'))
+                self.assertEqual((self.view.note_for, self.view.note_error), (key, True))
         self.view.dispatch(object(), ['recent.enabled', 0])
         self.assertTrue(recent_history.recent_preferences()['enabled'])
         with patch.object(recent_history, 'set_recent_preferences', return_value=False):
@@ -115,6 +118,7 @@ class RecentSettingsTest(unittest.TestCase):
         undo_count = len(self.view.undo)
         self.assertEqual(self.send('recent.clear'), prefs)
         self.assertEqual(self.view.note, 'Recent file history cleared.')
+        self.assertEqual((self.view.note_for, self.view.note_error), ('recent.clear', False))
         self.assertEqual(len(self.view.undo), undo_count)
         self.assertEqual(json.loads(store.read_text())['items'], [])
         self.assertEqual(xbel.read_text(), '<xbel/>')

@@ -595,7 +595,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
                 NSString *line = trimWhitespace(rawLine);
                 if (![line length] || [line hasPrefix:@"#"]) continue;
                 if (![line hasPrefix:@"deb "] && ![line hasPrefix:@"deb-src "]) continue;
-                NSString *signedBy = @"System trusted keyring";
+                NSString *signedBy = @"Signing keys the system trusts";
                 NSString *rest = line;
                 NSRange ob = [line rangeOfString:@"["];
                 NSRange cb = [line rangeOfString:@"]"];
@@ -1584,7 +1584,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
         [preview setErrorMessage:@"Specify one or more valid components (e.g. main or main contrib)."];
     } else if (!digest) {
         [preview setOk:NO];
-        [preview setErrorMessage:@"A signing OpenPGP keyring file (.gpg or .asc) is required. Unauthenticated repositories are not permitted."];
+        [preview setErrorMessage:@"An OpenPGP signing key file (.gpg or .asc) is required. Unauthenticated repositories are not permitted."];
     } else {
         [preview setDigest:digest];
         [preview setRepoComponents:normCSV];
@@ -1592,13 +1592,13 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
             arguments:[NSArray arrayWithObjects:@"--batch", @"--no-tty", @"--show-keys", @"--with-fingerprint", keyring, nil]];
         if (![[preview digest] isEqual:fileDigest(keyring, 1 << 20)] || [gpgRes status] != 0 || [[gpgRes stdoutString] rangeOfString:@"pub "].location == NSNotFound) {
             [preview setOk:NO];
-            [preview setErrorMessage:@"Selected keyring file does not contain a valid OpenPGP public key."];
+            [preview setErrorMessage:@"The selected signing key file does not contain a valid OpenPGP public key."];
         } else {
             [preview setKeySummary:trimWhitespace([gpgRes stdoutString])];
             [preview setRawOutput:[NSString stringWithFormat:
-                @"Will install the selected keyring to /etc/apt/keyrings/lumen-store-%@.gpg\n"
+                @"Will install the selected signing key to /etc/apt/keyrings/lumen-store-%@.gpg\n"
                 @"Will write Deb822 source /etc/apt/sources.list.d/lumen-store-%@.sources\n"
-                @"URIs: %@\nSuites: %@\nComponents: %@\n\nKeyring details:\n%@",
+                @"URIs: %@\nSuites: %@\nComponents: %@\n\nSigning key details:\n%@",
                 repoId, repoId, uri, suite, normCSV, [preview keySummary]]];
             [preview setOk:YES];
         }
@@ -1631,7 +1631,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
         [preview setOk:[source length] && [[preview digest] isEqual:fileDigest(sourcePath(repoId), 1 << 20)]];
         if (![preview isOk]) [preview setErrorMessage:@"Source changed. Reload the catalog."];
         [preview setRawOutput:[NSString stringWithFormat:
-            @"Will remove /etc/apt/sources.list.d/lumen-store-%@.sources and its keyring, then refresh APT.", repoId]];
+            @"Will remove /etc/apt/sources.list.d/lumen-store-%@.sources and its signing key, then refresh APT.", repoId]];
     } else {
         [preview setOk:NO];
         [preview setErrorMessage:@"Invalid repository identifier."];

@@ -103,7 +103,7 @@ def attributes(key):
 def password(key):
     item = next(iter(keyring().search_items(attributes(key))), None)
     if not item:
-        raise Notice("The password was not found in your keyring.")
+        raise Notice("The password is not among your saved passwords.")
     return item.get_secret().decode()
 
 

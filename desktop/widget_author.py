@@ -163,7 +163,7 @@ When a service needs an API key, declare it as a setting and never write a key a
 "host" is the one host the key is sent to and must be in grants.hosts. A secret has no "default".
 Use it as "{secret.api_key}" in an address for that host, or in a header for that host:
   "source": {"headers": {"api.example.org": {"Authorization": "Bearer {secret.api_key}"}}, ...}
-The desktop keeps the key in the owner's keyring and fills it in itself. The script never sees it:
+The desktop keeps the key with the owner's saved passwords and fills it in itself. The script never sees it:
 ctx.settings has no such entry, and the script reads the answer with the address exactly as written in
 source.urls, "{secret.api_key}" included. Until the owner has entered the key the address is skipped:
 return None when ctx.fetched(url) is false, and the card asks for the key.

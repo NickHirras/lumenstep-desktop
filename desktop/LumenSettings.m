@@ -1942,7 +1942,12 @@ typedef enum {
     NSButton *back;
     NSMutableDictionary *controls, *nextControls;
     NSMutableArray *order;
-    NSString *appearanceError, *accountID, *aboutNote;
+    NSString *accountID;
+    // What rows say (HIG: What a row says). A sentence that answers one control goes under that control's row.
+    NSString *acting, *asker;       // the control whose action is running, and the last one that ran
+    NSMutableDictionary *askedBy;   // request → the control that sent it last
+    NSArray *answered;              // control, words, error: what Settings itself answered the last action with
+    NSMutableSet *spoken, *placed;  // rows that spoke on this visit, and the sentences under rows now
     NSColorPanel *accentPanel;
     BOOL syncingAccent;
     NSArray *decision;
@@ -1994,6 +1999,9 @@ typedef enum {
 }
 - (NSString *)message;
 - (void)send:(NSString *)key value:(id)value;
+- (void)send:(NSString *)key value:(id)value from:(NSString *)control;
+- (void)act:(NSControl *)sender key:(NSString *)key;
+- (void)placeNotes;
 - (NSString *)wallpaper;
 - (void)drawPane:(NSView *)pane;
 - (NSRect)rectForRow:(NSUInteger)i;
@@ -2973,7 +2981,7 @@ static NSArray *bundledProfileAvatars(void) {
     if (![p length]) return NO;
     [selectedPath autorelease]; selectedPath=[p copy];
     [self setNeedsDisplay:YES];
-    [owner send:@"user.photo" value:p];
+    [owner send:@"user.photo" value:p from:@"user.gallery"];
     return YES;
 }
 - (BOOL)activateRow:(NSUInteger)i { return [self selectRow:i]; }
@@ -4265,6 +4273,7 @@ static NSArray *bundledProfileAvatars(void) {
     [sourceMeter setToolTip:@"Microphone signal"];
     cardRows=[NSMutableArray new];
     ruleSource=-1;
+    askedBy=[NSMutableDictionary new]; spoken=[NSMutableSet new]; placed=[NSMutableSet new];
     scale=1; lastPage=-1; draft=[NSMutableDictionary new];
     controls=[NSMutableDictionary new]; order=[NSMutableArray new];
     list=[[[SettingsList alloc] initWithFrame:NSZeroRect] autorelease];
@@ -4801,7 +4810,11 @@ static NSArray *bundledProfileAvatars(void) {
         [self syncPairingSheet:next];
     }
 }
-- (void)send:(NSString *)key value:(id)value {
+- (void)send:(NSString *)key value:(id)value { [self send:key value:value from:acting]; }
+// The answer to a request goes under the row of the control that sent it. A request nobody on the page
+// sent, such as Undo from the menu, is answered in the strip.
+- (void)send:(NSString *)key value:(id)value from:(NSString *)control {
+    if (control) [askedBy setObject:control forKey:key]; else [askedBy removeObjectForKey:key];
     NSMutableData *data=[NSMutableData dataWithData:[NSJSONSerialization dataWithJSONObject:
         [NSArray arrayWithObjects:key,value ?: @"",nil] options:0 error:NULL]];
     [data appendBytes:"\n" length:1];
@@ -4830,6 +4843,7 @@ static NSArray *bundledProfileAvatars(void) {
     NSString *key=[decision firstObject];
     id value=[decision lastObject];
     if ([review confirmed]) {
+        acting=asker;       // the control that opened the sheet asked for what it confirms
         if ([key isEqual:@"accounts.remove"]) {
             for (NSDictionary *account in field(field(state,@"online"),@"accounts"))
                 if ([field(account,@"id") isEqual:value]) { [self send:key value:value]; break; }
@@ -4842,6 +4856,7 @@ static NSArray *bundledProfileAvatars(void) {
         } else if ([key isEqual:@"assistant.fullAccessDefault"] || [key isEqual:@"assistant.removeCustom"] || [key isEqual:@"assistant.model"]) {
             [self send:key value:value];
         } else [self send:key value:nil];
+        acting=nil;
     }
     [decision release]; decision=nil;
 }
@@ -4859,8 +4874,18 @@ static NSArray *bundledProfileAvatars(void) {
     }
 }
 - (void)action:(NSControl *)sender {
-    appearanceError=nil;
     NSString *key=[[controls allKeysForObject:sender] firstObject];
+    [asker autorelease]; asker=[key copy];
+    [answered release]; answered=nil;
+    acting=asker; [self act:sender key:key]; acting=nil;
+}
+// What Settings itself has to say to the control that was just used.
+- (void)answer:(NSString *)words error:(BOOL)error {
+    [answered release];
+    answered=asker ? [[NSArray alloc] initWithObjects:asker,words,[NSNumber numberWithBool:error],nil] : nil;
+    [self render];
+}
+- (void)act:(NSControl *)sender key:(NSString *)key {
     if (!key || [key isEqual:@"profiles"] || [key isEqual:@"typing"]) return;
     if ([key isEqual:@"password"]) key=@"join";
     if ([key isEqual:@"place.name"] || [key isEqual:@"place.set"]) {
@@ -4924,11 +4949,11 @@ static NSArray *bundledProfileAvatars(void) {
         [defaults setPersistentDomain:global forName:NSGlobalDomain];
         if (![defaults synchronize]) {
             [defaults setPersistentDomain:old forName:NSGlobalDomain];
-            appearanceError=@"Could not save Reduce motion. Check your home folder permissions.";
-        } else {
-            // The shell service tells the compositor and the shell (desktop/motion.py).
-            [self send:@"motion" value:[NSNumber numberWithBool:on]];
+            [self answer:@"Could not save Reduce motion. Check your home folder permissions." error:YES];
+            return;
         }
+        // The shell service tells the compositor and the shell (desktop/motion.py).
+        [self send:@"motion" value:[NSNumber numberWithBool:on]];
         [self render]; return;
     }
     if ([key hasPrefix:@"mode."]) { [self send:@"mode" value:[NSNumber numberWithInt:[[key pathExtension] intValue]]]; return; }
@@ -4954,8 +4979,7 @@ static NSArray *bundledProfileAvatars(void) {
         NSScanner *scanner=[NSScanner scannerWithString:[sender stringValue]];
         int value;
         if (![scanner scanInt:&value] || ![scanner isAtEnd] || value<[slider minValue] || value>[slider maxValue]) {
-            [status setStringValue:[NSString stringWithFormat:@"Enter a whole number from %d to %d.",(int)[slider minValue],(int)[slider maxValue]]];
-            [self layoutPanes];
+            [self answer:[NSString stringWithFormat:@"Enter a whole number from %d to %d.",(int)[slider minValue],(int)[slider maxValue]] error:YES];
             [self focusControl:sender]; return;
         }
         [sender setTag:0]; [self send:key value:[NSNumber numberWithInt:value]]; return;
@@ -4972,15 +4996,11 @@ static NSArray *bundledProfileAvatars(void) {
     if ([key isEqual:@"about.copy"]) {
         NSString *report=text(field(state,@"about"),@"copyText");
         BOOL copied=[report length] && LMCopyPlainText(report,sender,[sender bounds]);
-        aboutNote=copied ? @"System information copied to the clipboard." : @"Could not copy system information.";
-        [self render]; return;
-    }
-    if ([key isEqual:@"about.report"]) { [self reviewHardwareReport]; return; }
-    if ([key isEqual:@"about.refresh"] || [key isEqual:@"about.serial"]) {
-        aboutNote=nil;
-        [self send:key value:nil];
+        [self answer:copied ? @"System information copied to the clipboard." : @"Could not copy system information." error:!copied];
         return;
     }
+    if ([key isEqual:@"about.report"]) { [self reviewHardwareReport]; return; }
+    if ([key isEqual:@"about.refresh"] || [key isEqual:@"about.serial"]) { [self send:key value:nil]; return; }
     if ([key isEqual:@"bluetooth.scan"]) {
         BOOL scanning=number(field(state,@"bluetooth"),@"discovering");
         [self send:@"bluetooth.scan" value:[NSNumber numberWithBool:!scanning]];
@@ -5016,7 +5036,7 @@ static NSArray *bundledProfileAvatars(void) {
     if ([key isEqual:@"casting.address"] || [key isEqual:@"casting.addAddress"]) {
         NSString *typed=text(draft,@"castAddress");
         if (![[typed stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length]) {
-            [status setStringValue:@"Enter a TV IP address or hostname."];
+            [self answer:@"Enter a TV IP address or hostname." error:YES];
         } else {
             [self send:@"casting.addAddress" value:typed];
         }
@@ -5151,8 +5171,7 @@ static NSArray *bundledProfileAvatars(void) {
         NSString *cmd=[[mcpSrvCmdField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
         NSString *args=[[mcpSrvArgsField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
         if (![nm length] || ![cmd length]) {
-            [status setStringValue:@"Enter both a server name and a stdio executable command."];
-            [self layoutPanes];
+            [self answer:@"Enter both a server name and a stdio executable command." error:YES];
             return;
         }
         [draft removeObjectForKey:@"mcpSrvName"];
@@ -5217,8 +5236,7 @@ static NSArray *bundledProfileAvatars(void) {
         NSString *cmd=[[acpCmdField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
         NSString *args=[[acpArgsField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
         if (![nm length] || ![cmd length]) {
-            [status setStringValue:@"Enter both an agent name and an ACP executable command."];
-            [self layoutPanes];
+            [self answer:@"Enter both an agent name and an ACP executable command." error:YES];
             return;
         }
         addingCustomAgent=NO;
@@ -5341,8 +5359,8 @@ static NSArray *bundledProfileAvatars(void) {
     if ([key isEqual:@"accent"]) {
         NSString *hex=LMHexFromColor(LMColorFromHex([custom currentValue]));
         if (!hex) {
-            appearanceError=@"Enter a hex color such as #1766D8.";
-            [self render]; [self focusControl:custom]; return;
+            [self answer:@"Enter a hex color such as #1766D8." error:YES];
+            [self focusControl:custom]; return;
         }
         [[self window] makeFirstResponder:[controls objectForKey:@"accent"]];
         [custom setStringValue:hex]; [custom setTag:0];
@@ -5444,11 +5462,10 @@ static NSArray *bundledProfileAvatars(void) {
     else if ([key isEqual:@"printers.search"])
         [self send:key value:[NSNumber numberWithBool:!number(info,@"searching")]];
     else if ([key isEqual:@"printers.address"] || [key isEqual:@"printers.addAddress"]) {
-        NSTextField *address=[controls objectForKey:@"printers.address"];
         NSString *typed=text(draft,@"printerAddress");
         if (![[typed stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length]) {
-            [status setStringValue:@"Enter the printer’s host name, IP address or ipp:// address."];
-            [self focusControl:address];
+            [self answer:@"Enter the printer’s host name, IP address or ipp:// address." error:YES];
+            [self focusControl:[controls objectForKey:@"printers.address"]];
         } else if (!number(info,@"busy")) {
             [addressKnown release];
             addressKnown=[[NSSet setWithArray:[field(info,@"printers") valueForKey:@"id"] ?: [NSArray array]] retain];
@@ -6121,7 +6138,7 @@ static NSArray *bundledProfileAvatars(void) {
             } else if (j==3 && on) {
                 words=text(drive,@"status"); wrong=number(drive,@"attention");
             } else if (j==3 && offered) words=@"Turn on to see your Google Drive in Files.";
-            [form setNote:words error:wrong under:b key:key];
+            if ([form setNote:words error:wrong under:b key:key] && [words length]) [placed addObject:words];
             [b setToolTip:[NSString stringWithFormat:@"%@ for %@%@",name,email,offered ? @"" : @", unavailable"]];
         }
         NSButton *remove=[self button:@"Disconnect…" key:[@"accounts.remove." stringByAppendingString:identity]];
@@ -6411,7 +6428,7 @@ static NSArray *bundledProfileAvatars(void) {
     // What goes is what the sheet showed, whatever the page has learned since.
     NSString *words=[asked confirmed] ? [asked document] : nil;
     [decision release]; decision=nil;
-    if ([words length]) [self send:@"about.report.send" value:words];
+    if ([words length]) [self send:@"about.report.send" value:words from:asker];
 }
 - (void)bluetoothPage {
     NSDictionary *bt=field(state,@"bluetooth");
@@ -6714,7 +6731,7 @@ static NSArray *bundledProfileAvatars(void) {
 - (void)zoneAnswered:(LMOptionSheet *)asked {
     NSString *zone=[asked confirmed] ? LMPlaceZone([asked selectedKey]) : nil;
     [decision release]; decision=nil;
-    if ([zone length]) [self send:@"timeZone.set" value:zone];
+    if ([zone length]) [self send:@"timeZone.set" value:zone from:asker];
 }
 // A photo for the account, taken here. See "Take a photo" in docs/hig/workflows.md.
 // The camera is open only while the sheet shows the live picture.
@@ -6741,7 +6758,7 @@ static NSArray *bundledProfileAvatars(void) {
     if ([photo length]) {
         [userGallery clearSelection];
         photoSent=1;
-        [self send:@"user.photo" value:photo];
+        [self send:@"user.photo" value:photo from:asker];
     }
     [self focusControl:[controls objectForKey:@"user.camera"] ?: [controls objectForKey:@"user.photo"]];
 }
@@ -6759,7 +6776,7 @@ static NSArray *bundledProfileAvatars(void) {
             return;
         }
     }
-    [self send:@"user.photo" value:chosenPath];
+    [self send:@"user.photo" value:chosenPath from:asker];
 }
 - (void)placeRows {
     NSString *place=text(state,@"placeLabel");
@@ -7347,7 +7364,7 @@ static NSArray *bundledProfileAvatars(void) {
     int folderIdx=number(asst,@"defaultFolderModeIndex");
     if (folderIdx<0 || folderIdx>=(int)[folderModes count]) folderIdx=0;
     [self choice:@"New conversations can access"
-          detail:@"Attach any project folder per conversation. SSH, GPG and keyring secrets stay hidden in Safe Mode."
+          detail:@"Attach any project folder per conversation. SSH and GPG keys and your saved passwords stay hidden in Safe Mode."
              key:@"assistant.defaultFolderMode" items:folderModes index:folderIdx];
     if (folderIdx==2) {
         NSString *curFolder=[draft objectForKey:@"assistantCustomFolder"] ?: text(asst,@"customDefaultFolder");
@@ -7446,8 +7463,7 @@ static NSArray *bundledProfileAvatars(void) {
     [list publishRows:ids selected:visibleCount ? [ids objectAtIndex:selected] : nil];
     [back setTitle:filtering ? @"‹ Search results" : @"‹ All Settings"];
     if (page!=7 || !visibleCount) browsing=NO;
-    if (page!=4 || !visibleCount) { [accentPanel close]; custom=nil; appearanceError=nil; }
-    if (page!=14 || !visibleCount) aboutNote=nil;
+    if (page!=4 || !visibleCount) { [accentPanel close]; custom=nil; }
     aboutHeroRow=nil; aboutStorageRow=nil; zoneValue=nil; reportValue=nil;
     deviceTabsRow=nil; stickHeroRow=nil; userHeroRow=nil; userGalleryRow=nil; wallpaperHeroRow=nil;
     [form setGrouped:(page!=4)];
@@ -7462,7 +7478,8 @@ static NSArray *bundledProfileAvatars(void) {
         [draft removeObjectForKey:@"password"];
         [[controls objectForKey:@"draft.password"] setStringValue:@""];
     }
-    if (changed) [form forgetNotes];
+    if (changed) { [form forgetNotes]; [spoken removeAllObjects]; [answered release]; answered=nil; }
+    [placed removeAllObjects];
     [form beginUpdates]; [order removeAllObjects];
     nextControls=[NSMutableDictionary new];
     const SettingsPage *item=visibleCount ? visible[selected].item : NULL;
@@ -7482,6 +7499,7 @@ static NSArray *bundledProfileAvatars(void) {
     } else {
         [self help:browsing ? wallpaperName([self wallpaper]) : item->hint];
         [self buildPage];
+        [self placeNotes];
     }
     BOOL lostFocus=inForm && ![order containsObject:focus];
     if (lostFocus) [[self window] makeFirstResponder:nil];
@@ -7793,65 +7811,94 @@ static NSArray *bundledProfileAvatars(void) {
         if (row.destination) LMLabel(row.item->title,x,y+LMTypeLabelHeight*scale,width,LMTypeCaptionSize*scale,NO,p.muted);
     }
 }
+static NSString *const DODGE_HINT=@"Move the pointer to the bottom edge to reveal the dock.";
+// Puts words under the row of a control that is on the page, and says whether it did. A row says one thing.
+- (BOOL)say:(NSString *)words error:(BOOL)error under:(NSString *)key now:(NSMutableSet *)now {
+    NSView *control=key ? [nextControls objectForKey:key] : nil;
+    if (![words length] || ![control isKindOfClass:[NSView class]] || [now containsObject:key]) return NO;
+    if (![form setNote:words error:error under:control key:key]) return NO;
+    [now addObject:key]; [spoken addObject:key]; [placed addObject:words];
+    return YES;
+}
+// Every sentence that answers one control goes under that control's row. -message has what is left:
+// what is about the whole page, and what nobody on the page asked for.
+- (void)placeNotes {
+    NSMutableSet *now=[NSMutableSet set];
+    if (answered) [self say:[answered objectAtIndex:1] error:[[answered objectAtIndex:2] boolValue] under:[answered objectAtIndex:0] now:now];
+    if (number(state,@"notePage")==page) {
+        NSString *request=text(state,@"noteFor"), *key=[askedBy objectForKey:request];
+        // Remove My Place goes when the place does, so what it did is said where a place is set.
+        if ([request hasPrefix:@"place."] && ![nextControls objectForKey:key]) key=@"place.name";
+        [self say:text(state,@"note") error:number(state,@"noteError") under:key now:now];
+    }
+    if (page==7) {
+        NSDictionary *zone=field(state,@"timeZone");
+        NSString *result=text(zone,@"result");
+        [self say:[self timeZoneNote] error:!number(zone,@"busy") && [result length] && ![result isEqual:@"changed"]
+            under:@"timeZone.change" now:now];
+        if (number(state,@"dodge")) [self say:DODGE_HINT error:NO under:@"dodge" now:now];
+    } else if (page==9) {
+        NSDictionary *said=field(field(state,@"online"),@"row");
+        NSString *service=text(said,@"service");
+        [self say:formError error:YES under:@"accounts.submit" now:now];
+        [self say:text(said,@"text") error:number(said,@"error") under:[service isEqual:@"add"] ? @"accounts.submit" :
+            [service isEqual:@"consent"] ? @"accounts.consent" :
+            [service isEqual:@"remove"] ? [@"accounts.remove." stringByAppendingString:text(said,@"id")] : nil now:now];
+    } else if (page==11) {
+        NSDictionary *profile=field(state,@"profile");
+        [self say:text(profile,@"status") error:number(profile,@"statusError")
+            under:[askedBy objectForKey:text(profile,@"statusFor")] now:now];
+    }
+    // A row that has spoken keeps its room while the page is open, so nothing moves when it falls silent.
+    for (NSString *key in spoken) {
+        NSView *control=[nextControls objectForKey:key];
+        if (![now containsObject:key] && [control isKindOfClass:[NSView class]]) [form setNote:@"" error:NO under:control key:key];
+    }
+}
+// Whether the strip still has to say this: it is not already under a row.
+- (BOOL)strip:(NSString *)words { return [words length] && ![placed containsObject:words]; }
 - (NSString *)message {
     if (!visibleCount) return @"";
-    if (page==4 && appearanceError) return appearanceError;
-    if (page==14 && [aboutNote length]) return aboutNote;
-    if (page==15) {
-        NSString *btErr=text(field(state,@"bluetooth"),@"error");
-        if ([btErr length]) return btErr;
-    }
-    if (page==18) {
-        NSString *pErr=text(field(state,@"printers"),@"error");
-        if ([pErr length]) return pErr;
-    }
+    if (answered && [self strip:[answered objectAtIndex:1]]) return [answered objectAtIndex:1];
+    NSString *said=nil;
+#define SAID(words) if ([self strip:(said=(words))]) return said
+    if (page==15) SAID(text(field(state,@"bluetooth"),@"error"));
+    if (page==18) SAID(text(field(state,@"printers"),@"error"));
     if (page==10) {
-        NSString *dErr=text(field(state,@"dictation"),@"error");
-        if ([dErr length]) return dErr;
-        NSString *dNote=text(field(state,@"dictation"),@"note");
-        if ([dNote length]) return dNote;
+        SAID(text(field(state,@"dictation"),@"error"));
+        SAID(text(field(state,@"dictation"),@"note"));
     }
     if (page==16) {
-        NSString *cErr=text(field(state,@"continuity"),@"error");
-        if ([cErr length]) return cErr;
-        NSString *cNote=text(field(state,@"continuity"),@"note");
-        if ([cNote length]) return cNote;
+        SAID(text(field(state,@"continuity"),@"error"));
+        SAID(text(field(state,@"continuity"),@"note"));
     }
     if (page==20) {
-        NSString *cErr=text(field(state,@"casting"),@"error");
-        if ([cErr length]) return cErr;
-        NSString *cNote=text(field(state,@"casting"),@"note");
-        if ([cNote length]) return cNote;
+        SAID(text(field(state,@"casting"),@"error"));
+        SAID(text(field(state,@"casting"),@"note"));
     }
     if (page==17) {
-        NSString *aErr=text(field(state,@"assistant"),@"error");
-        if ([aErr length]) return aErr;
-        NSString *mErr=text(field(state,@"mcp"),@"error");
-        if ([mErr length]) return mErr;
-        if (number(state,@"notePage")==17 && [text(state,@"note") length]) return text(state,@"note");
-        NSString *modelNote=text(field(state,@"localModels"),@"status");
-        if ([modelNote length]) return modelNote;
-        NSString *aNote=text(field(state,@"assistant"),@"note");
-        if ([aNote length]) return aNote;
-        NSString *mNote=text(field(state,@"mcp"),@"note");
-        if ([mNote length]) return mNote;
+        SAID(text(field(state,@"assistant"),@"error"));
+        SAID(text(field(state,@"mcp"),@"error"));
+        if (number(state,@"notePage")==17) SAID(text(state,@"note"));
+        SAID(text(field(state,@"localModels"),@"status"));
+        SAID(text(field(state,@"assistant"),@"note"));
+        SAID(text(field(state,@"mcp"),@"note"));
     }
     if (page==9) {
         NSDictionary *online=field(state,@"online");
-        if ([formError length]) return formError;
-        if ([text(online,@"error") length]) return text(online,@"error");
-        // What a switch says is under it. Here only when that switch is not on the page.
-        NSDictionary *said=field(online,@"row");
-        if ([said count] && (adding || ![text(said,@"id") isEqual:accountID])) return text(said,@"text");
-        return text(online,@"note");
+        SAID(formError);
+        SAID(text(online,@"error"));
+        // What a control says is under it. Here only when that control is not on the page.
+        SAID(text(field(online,@"row"),@"text"));
+        SAID(text(online,@"note"));
     }
-    if (page==11) return text(field(state,@"profile"),@"status");
-    if (page==7 && [[self timeZoneNote] length]) return [self timeZoneNote];
-    NSString *message=number(state,@"notePage")==page ? text(state,@"note") : @"";
-    if (![message length] && page==7 && number(state,@"dodge")) message=@"Move the pointer to the bottom edge to reveal the dock.";
-    if (![message length] && page==3) message=text(field(state,@"screens"),@"message");
-    if (![message length] && !number(state,@"personal")) message=@"Preview changes last for this session.";
-    return message;
+    if (page==11) SAID(text(field(state,@"profile"),@"status"));
+    if (page==7) SAID([self timeZoneNote]);
+    if (number(state,@"notePage")==page) SAID(text(state,@"note"));
+    if (page==7 && number(state,@"dodge")) SAID(DODGE_HINT);
+    if (page==3) SAID(text(field(state,@"screens"),@"message"));
+#undef SAID
+    return number(state,@"personal") ? @"" : @"Preview changes last for this session.";
 }
 @end
 
@@ -7873,6 +7920,8 @@ static NSArray *bundledProfileAvatars(void) {
     [[[NSApp mainMenu] itemAtIndex:0] setTitle:@"System Settings"];
     [[menu addItemWithTitle:@"Search Settings" action:@selector(search) keyEquivalent:@"f"] setTarget:settings];
     [[menu addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@""] setTarget:settings];
+    // Asked to stop while it draws, Settings quits after the event, not inside the signal.
+    [[LMLifetime shared] handleTerminationOnMainThread];
     [window center]; [window makeKeyAndOrderFront:nil];
 }
 // A photo nobody is waiting for is not left behind.

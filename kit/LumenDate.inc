@@ -11,8 +11,7 @@
     if (!day || [day yearOfCommonEra]<1 || [day yearOfCommonEra]>9999) return;
     [day retain]; [cursor release]; cursor=day;
     NSCalendarDate *start=LMCivilDay([day yearOfCommonEra],[day monthOfYear],1);
-    NSInteger weekday=[[NSCalendar currentCalendar] firstWeekday];
-    NSInteger skip=([start dayOfWeek]+8-MAX(1,weekday))%7;
+    NSInteger skip=LMWeekColumn([start dayOfWeek]);
     [first release]; first=[[start addTimeInterval:-86400*skip] retain];
     [self setNeedsDisplay:YES];
     LMAccessibilityCollectionDidChange(self);
@@ -119,7 +118,7 @@
 }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i==42 || i==43) return i==42?@"Previous month":@"Next month";
-    return i<42?[[first addTimeInterval:i*86400] descriptionWithCalendarFormat:@"%A, %B %d, %Y"]:nil;
+    return i<42?LMFormatDate([first addTimeInterval:i*86400],nil,LMDateWeekday|LMDateLong|LMDateYear):nil;
 }
 - (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i { return i<42?[self cell:i+14]:i==42?[self cell:0]:i==43?[self cell:6]:NSZeroRect; }
 - (NSUInteger)lumenAccessibilityFocusIndex { return [cursor dayOfCommonEra]-[first dayOfCommonEra]; }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #import "LumenPlaces.h"
+#import "LumenFormats.h"
 
 NSString *LMPlacesTable(void) {
     const char *given = getenv("LUMEN_PLACES");
@@ -54,14 +55,10 @@ NSString *LMZoneTown(NSString *zone) {
 NSString *LMZoneClockIn(NSString *zone, NSDate *instant, NSString *locale, int hours) {
     NSTimeZone *found = LMPlaceTimeZone(zone);
     if (!found) return nil;
-    NSDateFormatter *formatter = LMPlaceFormatter(found, locale);
-    if (hours == 12 || hours == 24) {
-        [formatter setDateFormat:hours == 12 ? @"h:mm a" : @"HH:mm"];
-    } else {
-        [formatter setTimeStyle:NSDateFormatterShortStyle];
-        [formatter setDateStyle:NSDateFormatterNoStyle];
-    }
-    return [formatter stringFromDate:instant ?: [NSDate date]];
+    // The clock of the account unless one is asked for. The locale names the zone, not its hours.
+    NSCalendarDate *there = LMFormatsDay(instant ?: [NSDate date], found);
+    return LMFormatClockOf(hours == 12 || hours == 24 ? hours : LMClock24() ? 24 : 12,
+        [there hourOfDay], [there minuteOfHour], -1);
 }
 
 NSString *LMZoneClock(NSString *zone, NSDate *instant, NSString *locale) {

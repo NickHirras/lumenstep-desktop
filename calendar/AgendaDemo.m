@@ -9,6 +9,7 @@
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenChoice.h"
 #import "../kit/LumenDate.inc"
+#import "../kit/LumenFormats.h"
 #import "../kit/LumenSegments.inc"
 #import "../kit/LumenProgress.inc"
 #import "../kit/LumenTransition.inc"
@@ -381,7 +382,7 @@ static NSString *reminderSummary(AgendaItem *item) {
     if ([alarm isAbsoluteTrigger]) {
         id absDate=[alarm absoluteTrigger];
         if (absDate && [absDate respondsToSelector:@selector(calendarDate)])
-            return format([absDate calendarDate],@"%b %e %I:%M %p");
+            return LMFormatDateTime([absDate calendarDate],nil,0);
         return @"Scheduled";
     }
     return reminderLabelForOffset([alarm relativeTrigger]);
@@ -396,10 +397,7 @@ static NSInteger eventReminderMinutes(AgendaItem *item) {
     return (NSInteger)llround(-[alarm relativeTrigger]/60.0);
 }
 
-static NSString *clockText(NSCalendarDate *date) {
-    NSString *time=format(date,@"%I:%M %p");
-    return [time hasPrefix:@"0"]?[time substringFromIndex:1]:time;
-}
+static NSString *clockText(NSCalendarDate *date) { return LMFormatTime(date,nil,NO); }
 
 static NSString *eventTime(AgendaItem *item) {
     return [item allDay] ? @"All day" : clockText([item start]);
@@ -1337,7 +1335,7 @@ static NSColor *calPrintHexColor(int hex, BOOL mono) {
     NSDictionary *wkAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFont(8.5, YES), NSFontAttributeName, mutedCol, NSForegroundColorAttributeName, nil];
     for (int c = 0; c < 7; c++) {
-        [wk[c] drawAtPoint:NSMakePoint(NSMinX(box) + c * colW + 5.0, y) withAttributes:wkAttrs];
+        [wk[(c + LMWeekStart()) % 7] drawAtPoint:NSMakePoint(NSMinX(box) + c * colW + 5.0, y) withAttributes:wkAttrs];
     }
     y += 15.0;
 
@@ -1569,11 +1567,7 @@ static NSUInteger timelineMaxLanes(CGFloat colWidth) {
         CGFloat y=h*hourHeight;
         LMLine(timeGutter,y+.5,width,y+.5,rule,1);
         LMLine(timeGutter,y+hourHeight/2+.5,width,y+hourHeight/2+.5,themePal.dark?0xe6eaf0:0xf2f4f8,1);
-        if (h>0) {
-            int hr12=h%12; if (hr12==0) hr12=12;
-            NSString *ampm=h<12?@"AM":@"PM";
-            LMLabel([NSString stringWithFormat:@"%d %@",hr12,ampm],8,y-7,timeGutter-14,10,NO,muted);
-        }
+        if (h>0) LMLabel(LMFormatHour(h),8,y-7,timeGutter-14,10,NO,muted);
     }
     for (NSUInteger c=0;c<cols;c++) {
         CGFloat x=timeGutter+c*colWidth;
@@ -1725,7 +1719,7 @@ static NSUInteger timelineMaxLanes(CGFloat colWidth) {
         LMDrawLabel(format(day,@"%A"),
             LMLogicalRect(b,NSMakeRect(LMSpace4,62,w-2*LMSpace4,18),rtl),
             LMFont(LMTypeCaptionSize,YES),LMRawColor(p.accentText));
-        LMDrawLabel(format(day,@"%B %e, %Y"),
+        LMDrawLabel(LMFormatDate(day,nil,LMDateLong|LMDateYear),
             LMLogicalRect(b,NSMakeRect(LMSpace4,82,w-2*LMSpace4,26),rtl),
             LMFont(LMTypeHeadingSize,YES),LMRawColor(p.ink));
         NSArray *events=[surface eventsOn:day];
@@ -1756,7 +1750,7 @@ static NSUInteger timelineMaxLanes(CGFloat colWidth) {
     LMDrawLabel(@"WHEN",LMLogicalRect(b,NSMakeRect(LMSpace4,y,w-2*LMSpace4,16),rtl),
         LMFont(10.5,YES),LMRawColor(p.muted));
     y+=18;
-    LMDrawLabel(format([sel start],@"%A, %B %e, %Y"),
+    LMDrawLabel(LMFormatDate([sel start],nil,LMDateWeekday|LMDateLong|LMDateYear),
         LMLogicalRect(b,NSMakeRect(LMSpace4,y,w-2*LMSpace4,20),rtl),
         LMFont(LMTypeLabelSize,YES),LMRawColor(p.ink));
     y+=20;
@@ -1938,9 +1932,8 @@ static NSUInteger timelineMaxLanes(CGFloat colWidth) {
         CGFloat y=[[row objectForKey:@"y"] doubleValue], h=[[row objectForKey:@"h"] doubleValue];
         if ([kind isEqual:@"header"]) {
             BOOL isToday=sameDay(day,[surface today]);
-            NSString *heading=isToday
-                ?[NSString stringWithFormat:@"%@ · Today",format(day,@"%A, %B %e")]
-                :format(day,@"%A, %B %e");
+            NSString *heading=LMFormatDate(day,nil,LMDateWeekday|LMDateLong);
+            if (isToday) heading=[heading stringByAppendingString:@" · Today"];
             LMDrawLabel(heading,LMLogicalRect(bounds,NSMakeRect(inset,y+6,cardW,20),rtl),
                 LMFont(LMTypeActionSize,YES),LMRawColor(isToday?p.accentText:p.ink));
             [LMRawColor(p.border) setFill];
@@ -2171,7 +2164,7 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
         }
         LMFill(NSMakeRect(19,y+7,3,20),pal.mark,1.5);
         LMDrawLabel([ev summary],NSMakeRect(28,y+3,w-110,16),LMFont(11.5,YES),LMRawColor(p.ink));
-        NSString *sub=[NSString stringWithFormat:@"%@ · %@",format(day,@"%b %e"),eventTime(ev)];
+        NSString *sub=[NSString stringWithFormat:@"%@ · %@",LMFormatDate(day,nil,0),eventTime(ev)];
         LMDrawLabel(sub,NSMakeRect(28,y+18,w-110,14),LMFont(9.5,NO),LMRawColor(p.muted));
         NSString *rem=reminderSummary(ev)?:@"";
         LMDrawLabel(rem,NSMakeRect(w-82,y+10,64,14),LMFont(10,YES),LMRawColor(p.accentText));
@@ -2702,7 +2695,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
 - (CGFloat)contentGridTop { return toolbarBottom + 88; }
 
 - (NSCalendarDate *)weekStartFor:(NSCalendarDate *)day {
-    return shift(day,0,-[day dayOfWeek]);
+    return shift(day,0,-LMWeekColumn([day dayOfWeek]));
 }
 
 // ---- Events and calendars ----
@@ -3580,13 +3573,13 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (NSUInteger)weeksShown {
-    NSUInteger offset=[month dayOfWeek];
+    NSUInteger offset=LMWeekColumn([month dayOfWeek]);
     NSUInteger last=[shift(shift(month,1,0),0,-1) dayOfMonth];
     return (offset+last+6)/7;
 }
 
 - (NSCalendarDate *)firstVisibleDay {
-    return shift(month,0,-[month dayOfWeek]);
+    return shift(month,0,-LMWeekColumn([month dayOfWeek]));
 }
 
 - (void)selectDay:(NSCalendarDate *)day event:(AgendaItem *)event {
@@ -4531,7 +4524,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
         NSArray *evs = [self eventsOn:day];
         if (![evs count] && viewMode != AgendaDayView) continue;
         [sched appendAttributedString:[[[NSAttributedString alloc]
-            initWithString:[NSString stringWithFormat:@"%@\n", format(day, @"%A, %B %e, %Y")]
+            initWithString:[NSString stringWithFormat:@"%@\n", LMFormatDate(day, nil, LMDateWeekday | LMDateLong | LMDateYear)]
                 attributes:[NSDictionary dictionaryWithObjectsAndKeys:
                     LMFont(12.0, YES), NSFontAttributeName, inkCol, NSForegroundColorAttributeName,
                     dayHeadPara, NSParagraphStyleAttributeName, nil]] autorelease]];
@@ -4774,7 +4767,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
     CGFloat dy=compact?LMSizeTarget:23;
     static NSString *const shortDays[]={@"S",@"M",@"T",@"W",@"T",@"F",@"S"};
     for (int col=0;col<7;col++)
-        LMDrawLabel(shortDays[col],NSMakeRect(24+dx*col,112,20,14),LMFont(10,YES),LMRawColor(p.muted));
+        LMDrawLabel(shortDays[(col+LMWeekStart())%7],NSMakeRect(24+dx*col,112,20,14),LMFont(10,YES),LMRawColor(p.muted));
     NSCalendarDate *first=[self firstVisibleDay];
     for (NSUInteger i=0;i<7*[self weeksShown];i++) {
         NSCalendarDate *day=shift(first,0,i);
@@ -4916,7 +4909,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
     [offset translateXBy:0 yBy:-62]; [offset concat];
     if (compact && viewMode==AgendaWeekView) {
         NSCalendarDate *first=[self weekStartFor:selectedDay];
-        LMDrawLabel([NSString stringWithFormat:@"%@ – %@",format(first,@"%b %e"),format(shift(first,0,6),@"%b %e")],
+        LMDrawLabel([NSString stringWithFormat:@"%@ – %@",LMFormatDate(first,nil,0),LMFormatDate(shift(first,0,6),nil,0)],
             NSMakeRect(16,70,width-32,20),LMFont(LMTypeLabelSize,YES),LMRawColor(p.ink));
         for (NSInteger i=0;i<7;i++) {
             NSCalendarDate *date=shift(first,0,i);
@@ -4951,7 +4944,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
     NSRectFill(NSMakeRect(17,divider,MAX(0,width-34),LMStrokeRule));
     LMDrawLabel(format(selectedDay,@"%A"),NSMakeRect(19,divider+15,width-38,16),
         LMFont(12,YES),LMRawColor(p.accentText));
-    NSString *dayLabel=[NSString stringWithFormat:@"%@ %ld",format(selectedDay,@"%B"),(long)[selectedDay dayOfMonth]];
+    NSString *dayLabel=LMFormatDate(selectedDay,nil,LMDateLong);
     LMDrawLabel(dayLabel,NSMakeRect(18,divider+32,width-36,30),
         LMFont(LMTypeTitleSize,YES),LMRawColor(p.ink));
     NSArray *events=[self eventsOn:selectedDay];
@@ -5041,7 +5034,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
     }
     BOOL week=viewMode==AgendaWeekView;
     CGFloat col=(w-timeGutter-16)/(week?7:1);
-    NSInteger index=week?[selectedDay dayOfWeek]:0;
+    NSInteger index=week?LMWeekColumn([selectedDay dayOfWeek]):0;
     if ([selectedEvent allDay]) {
         for (NSDictionary *entry in [self allDayCells])
             if ([[entry objectForKey:@"item"] isEqual:selectedEvent] && sameDay([entry objectForKey:@"day"],selectedDay))
@@ -5096,7 +5089,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
         NSArray *list=[self eventsOn:selectedDay];
         NSString *summary=selectedEvent?[NSString stringWithFormat:@"%@   ·   %@   ·   %@",eventTimeRange(selectedEvent),
             [selectedEvent summary],[selectedEvent calendarName]]:[NSString stringWithFormat:@"%@   ·   %lu %@",
-            format(selectedDay,@"%A, %B %e"),(unsigned long)[list count],[list count]==1?@"event":@"events"];
+            LMFormatDate(selectedDay,nil,LMDateWeekday|LMDateLong),(unsigned long)[list count],[list count]==1?@"event":@"events"];
         CGFloat trailPad=(![syncProgress isHidden] && NSMinY([syncProgress frame])>=sy)?116:LMSpace5;
         LMDrawLabel(summary,
             LMLogicalRect(bounds,NSMakeRect((compact?0:side)+LMSpace5,sy+10,MAX(40,span-LMSpace5-trailPad),18),rtl),
@@ -5166,8 +5159,9 @@ static NSString *agendaPercentDecode(NSString *raw) {
     static NSString *const weekNames[]={@"Sun",@"Mon",@"Tue",@"Wed",@"Thu",@"Fri",@"Sat"};
     for (int col=0;col<7;col++) {
         CGFloat x=dLeft+col*colWidth;
-        LMDrawLabel(weekNames[col],NSMakeRect(x+10,headBase+60,colWidth-18,16),
-            LMFont(12,YES),LMRawColor((col==0||col==6)?p.muted:p.mutedStrong));
+        NSInteger weekday=(col+LMWeekStart())%7;
+        LMDrawLabel(weekNames[weekday],NSMakeRect(x+10,headBase+60,colWidth-18,16),
+            LMFont(12,YES),LMRawColor((weekday==0||weekday==6)?p.muted:p.mutedStrong));
     }
 
     NSCalendarDate *first=[self firstVisibleDay];
@@ -5229,9 +5223,12 @@ static NSString *agendaPercentDecode(NSString *raw) {
     if (viewMode==AgendaWeekView) {
         NSCalendarDate *start=[self weekStartFor:selectedDay];
         NSCalendarDate *end=shift(start,0,6);
-        NSString *range=([start monthOfYear]==[end monthOfYear])
-            ?[NSString stringWithFormat:@"%@ %ld – %ld",format(start,@"%B"),(long)[start dayOfMonth],(long)[end dayOfMonth]]
-            :[NSString stringWithFormat:@"%@ %ld – %@ %ld",format(start,@"%b"),(long)[start dayOfMonth],format(end,@"%b"),(long)[end dayOfMonth]];
+        // December 20 – 26, or 20 – 26 December where the day comes first.
+        BOOL dayFirst=[LMFormatDate(start,nil,0) hasPrefix:[NSString stringWithFormat:@"%ld",(long)[start dayOfMonth]]];
+        NSString *range=([start monthOfYear]!=[end monthOfYear])
+            ?[NSString stringWithFormat:@"%@ – %@",LMFormatDate(start,nil,0),LMFormatDate(end,nil,0)]
+            :dayFirst?[NSString stringWithFormat:@"%ld – %ld %@",(long)[start dayOfMonth],(long)[end dayOfMonth],format(start,@"%B")]
+            :[NSString stringWithFormat:@"%@ %ld – %ld",format(start,@"%B"),(long)[start dayOfMonth],(long)[end dayOfMonth]];
         LMDrawLabel(range,NSMakeRect(dLeft+22,headBase+10,MAX(40,dWidth-140),34),
             LMFont(28,YES),LMRawColor(p.ink));
         CGFloat rw=[range sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(28,YES) forKey:NSFontAttributeName]].width;
@@ -5249,8 +5246,9 @@ static NSString *agendaPercentDecode(NSString *raw) {
                 [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x+4,headBase+52,colWidth-8,30) xRadius:8 yRadius:8] fill];
             }
             BOOL narrow=colWidth<82;
-            LMDrawLabel(weekNames[col],NSMakeRect(x+(narrow?2:12),headBase+59,32,16),
-                LMFont(narrow?10:11.5,YES),LMRawColor((col==0||col==6)?p.muted:p.mutedStrong));
+            NSInteger weekday=[d dayOfWeek];
+            LMDrawLabel(weekNames[weekday],NSMakeRect(x+(narrow?2:12),headBase+59,32,16),
+                LMFont(narrow?10:11.5,YES),LMRawColor((weekday==0||weekday==6)?p.muted:p.mutedStrong));
             if (now) {
                 [LMRawColor(p.accentFill) setFill];
                 [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x+(narrow?29:46),headBase+55,24,24)] fill];
@@ -5261,7 +5259,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
                 LMFont(12,now||sel),LMRawColor(now?p.onAccent:(sel?p.accentText:p.ink)));
         }
     } else {
-        NSString *title=[NSString stringWithFormat:@"%@, %@ %ld",format(selectedDay,@"%A"),format(selectedDay,@"%B"),(long)[selectedDay dayOfMonth]];
+        NSString *title=LMFormatDate(selectedDay,nil,LMDateWeekday|LMDateLong);
         LMDrawLabel(title,NSMakeRect(dLeft+22,headBase+12,MAX(40,dWidth-160),34),
             LMFont(28,YES),LMRawColor(p.ink));
         CGFloat tw=[title sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(28,YES) forKey:NSFontAttributeName]].width;
@@ -5516,9 +5514,31 @@ static NSString *lmFormatClockMinutes(int totalMinutes) {
     int clamped=totalMinutes%1440;
     if (clamped<0) clamped+=1440;
     int h24=clamped/60, m=clamped%60;
-    int h12=h24%12;
-    if (h12==0) h12=12;
-    return [NSString stringWithFormat:@"%d:%02d %@",h12,m,(h24>=12)?@"PM":@"AM"];
+    return LMFormatClock(h24,m);
+}
+
+// The hour of an event is chosen on the clock of the place: 1 to 12 with AM or
+// PM beside it, or 00 to 23 with nothing beside it. The menu holds which it was
+// filled as, so a sheet that is open keeps its clock.
+static void fillClockHours(NSPopUpButton *hour, NSPopUpButton *period) {
+    BOOL full=LMClock24();
+    for (int h=full?0:1;h<=(full?23:12);h++) {
+        [hour addItemWithTitle:[NSString stringWithFormat:full?@"%02d":@"%d",h]];
+        [[hour lastItem] setTag:h];
+    }
+    [period addItemWithTitle:@"AM"]; [[period lastItem] setTag:0];
+    [period addItemWithTitle:@"PM"]; [[period lastItem] setTag:1];
+    [period setHidden:full];
+}
+static BOOL clockHoursFull(NSPopUpButton *hour) { return [hour numberOfItems]==24; }
+// The hour chosen, from 0 to 23.
+static NSInteger clockHour(NSPopUpButton *hour, NSPopUpButton *period) {
+    NSInteger tag=[[hour selectedItem] tag];
+    return clockHoursFull(hour)?tag:tag%12+([[period selectedItem] tag]?12:0);
+}
+static void selectClockHour(NSPopUpButton *hour, NSPopUpButton *period, NSInteger h24) {
+    [hour selectItemWithTag:clockHoursFull(hour)?h24:(h24%12?:12)];
+    [period selectItemWithTag:h24>=12];
 }
 
 static NSString *lmFormatDurationMinutes(int minutes) {
@@ -5816,12 +5836,10 @@ static void themeAppointmentTextView(NSScrollView *sv) {
 }
 
 - (int)selectedStartMinutes {
-    int h12=(int)[[hourPop selectedItem] tag];
-    if (h12<1 || h12>12) h12=9;
+    int h24=[hourPop selectedItem]?(int)clockHour(hourPop,periodPop):9;
     int m=(int)[[minutePop selectedItem] tag];
     if (m<0 || m>59) m=0;
-    BOOL pm=([[periodPop selectedItem] tag]==1);
-    return ((h12%12)+(pm?12:0))*60+m;
+    return h24*60+m;
 }
 
 - (int)selectedDurationMinutes {
@@ -5902,10 +5920,8 @@ static void themeAppointmentTextView(NSScrollView *sv) {
         if (durMin>1440) durMin=1440;
     }
     int h24=startMin/60, m=startMin%60;
-    int h12=h24%12; if (h12==0) h12=12;
-    [hourPop selectItemWithTag:h12];
+    selectClockHour(hourPop,periodPop,h24);
     [self selectMinute:m];
-    [periodPop selectItemWithTag:(h24>=12)?1:0];
     [self selectDurationMinutes:durMin];
     [allDayBtn setState:isAllDay?NSOnState:NSOffState];
 
@@ -5915,10 +5931,10 @@ static void themeAppointmentTextView(NSScrollView *sv) {
     [freqPop selectItemWithTag:freq];
     if (rr && [rr until] && [[rr until] calendarDate]) {
         [untilCheck setState:NSOnState];
-        [untilField setStringValue:isoDay([[rr until] calendarDate])];
+        [untilField setStringValue:LMFormatCivilDay([[rr until] calendarDate])];
     } else {
         [untilCheck setState:NSOffState];
-        [untilField setStringValue:isoDay(shift(baseDay,1,0))];
+        [untilField setStringValue:LMFormatCivilDay(shift(baseDay,1,0))];
     }
     [self updateControlStates];
     CalendarLog(@"Calendar appointment opened: %@ (%@)%@",
@@ -5970,10 +5986,6 @@ static void themeAppointmentTextView(NSScrollView *sv) {
     [content addSubview:titleField];
 
     hourPop=[self makePopUp:NSMakeRect(96,338,58,26) action:@selector(startTimeChanged:)];
-    for (int h=1;h<=12;h++) {
-        [hourPop addItemWithTitle:[NSString stringWithFormat:@"%d",h]];
-        [[hourPop lastItem] setTag:h];
-    }
     [content addSubview:hourPop];
 
     colonLabel=[self makeLabel:NSMakeRect(154,341,10,20) text:@":" align:NSCenterTextAlignment size:13 bold:YES];
@@ -5987,8 +5999,7 @@ static void themeAppointmentTextView(NSScrollView *sv) {
     [content addSubview:minutePop];
 
     periodPop=[self makePopUp:NSMakeRect(232,338,68,26) action:@selector(startTimeChanged:)];
-    [periodPop addItemWithTitle:@"AM"]; [[periodPop lastItem] setTag:0];
-    [periodPop addItemWithTitle:@"PM"]; [[periodPop lastItem] setTag:1];
+    fillClockHours(hourPop,periodPop);
     [content addSubview:periodPop];
 
     allDayBtn=[[[NSButton alloc] initWithFrame:NSMakeRect(338,340,79,22)] autorelease];
@@ -6388,10 +6399,8 @@ static NSString *liveFieldString(NSTextField *field) {
 }
 
 - (void)fillHours:(NSPopUpButton *)hour minutes:(NSPopUpButton *)minute period:(NSPopUpButton *)period {
-    for (int h=1;h<=12;h++) { [hour addItemWithTitle:[NSString stringWithFormat:@"%d",h]]; [[hour lastItem] setTag:h]; }
+    fillClockHours(hour,period);
     for (int m=0;m<60;m+=5) { [minute addItemWithTitle:[NSString stringWithFormat:@"%02d",m]]; [[minute lastItem] setTag:m]; }
-    [period addItemWithTitle:@"AM"]; [[period lastItem] setTag:0];
-    [period addItemWithTitle:@"PM"]; [[period lastItem] setTag:1];
 }
 
 - (void)selectMinute:(int)value in:(NSPopUpButton *)pop {
@@ -6405,10 +6414,8 @@ static NSString *liveFieldString(NSTextField *field) {
 }
 
 - (void)setTimeOf:(NSCalendarDate *)date hour:(NSPopUpButton *)hour minute:(NSPopUpButton *)minute period:(NSPopUpButton *)period {
-    int h24=(int)[date hourOfDay], h12=h24%12;
-    [hour selectItemWithTag:h12==0?12:h12];
+    selectClockHour(hour,period,[date hourOfDay]);
     [self selectMinute:(int)[date minuteOfHour] in:minute];
-    [period selectItemWithTag:h24>=12?1:0];
 }
 
 #include "AgendaTime.inc"
@@ -6618,12 +6625,12 @@ static NSString *liveFieldString(NSTextField *field) {
         [zonePop titleOfSelectedItem]?:[[NSTimeZone localTimeZone] name],@"zone",
         liveFieldString(startDayField),@"startDay",
         liveFieldString(endDayField),@"endDay",
-        [NSNumber numberWithInteger:[[startHour selectedItem] tag]],@"startHour",
+        [NSNumber numberWithInteger:clockHour(startHour,startPeriod)%12?:12],@"startHour",
         [NSNumber numberWithInteger:[[startMinute selectedItem] tag]],@"startMinute",
-        [NSNumber numberWithInteger:[[startPeriod selectedItem] tag]],@"startPeriod",
-        [NSNumber numberWithInteger:[[endHour selectedItem] tag]],@"endHour",
+        [NSNumber numberWithInteger:clockHour(startHour,startPeriod)>=12],@"startPeriod",
+        [NSNumber numberWithInteger:clockHour(endHour,endPeriod)%12?:12],@"endHour",
         [NSNumber numberWithInteger:[[endMinute selectedItem] tag]],@"endMinute",
-        [NSNumber numberWithInteger:[[endPeriod selectedItem] tag]],@"endPeriod",
+        [NSNumber numberWithInteger:clockHour(endHour,endPeriod)>=12],@"endPeriod",
         sf,@"startFold",
         ef,@"endFold",nil];
 }
@@ -6728,12 +6735,12 @@ static NSString *liveFieldString(NSTextField *field) {
         [zonePop selectItemWithTitle:zoneName];
     [startDayField setStringValue:[draft objectForKey:@"startDay"]?:@""];
     [endDayField setStringValue:[draft objectForKey:@"endDay"]?:@""];
-    [startHour selectItemWithTag:[[draft objectForKey:@"startHour"] integerValue]];
+    selectClockHour(startHour,startPeriod,[[draft objectForKey:@"startHour"] integerValue]%12
+        +([[draft objectForKey:@"startPeriod"] integerValue]?12:0));
     [self selectMinute:[[draft objectForKey:@"startMinute"] intValue] in:startMinute];
-    [startPeriod selectItemWithTag:[[draft objectForKey:@"startPeriod"] integerValue]];
-    [endHour selectItemWithTag:[[draft objectForKey:@"endHour"] integerValue]];
+    selectClockHour(endHour,endPeriod,[[draft objectForKey:@"endHour"] integerValue]%12
+        +([[draft objectForKey:@"endPeriod"] integerValue]?12:0));
     [self selectMinute:[[draft objectForKey:@"endMinute"] intValue] in:endMinute];
-    [endPeriod selectItemWithTag:[[draft objectForKey:@"endPeriod"] integerValue]];
     [self refreshOffsets:YES preserving:nil];
     [self refreshOffsets:NO preserving:nil];
     NSString *sf=[draft objectForKey:@"startFold"];
@@ -6772,7 +6779,7 @@ static NSString *liveFieldString(NSTextField *field) {
         if (st) {
             NSDate *en=[st dateByAddingTimeInterval:[durNum integerValue]*60.0];
             NSCalendarDate *endCal=[en dateWithCalendarFormat:nil timeZone:[NSTimeZone localTimeZone]];
-            [endDayField setStringValue:isoDay(endCal)];
+            [endDayField setStringValue:LMFormatCivilDay(endCal)];
             [self setTimeOf:endCal hour:endHour minute:endMinute period:endPeriod];
         }
     }
@@ -6860,8 +6867,8 @@ static NSString *liveFieldString(NSTextField *field) {
     }
     syncing=YES;
     [allDayButton setState:allDay?NSOnState:NSOffState];
-    [startDayField setStringValue:isoDay(start)];
-    [endDayField setStringValue:isoDay(end)];
+    [startDayField setStringValue:LMFormatCivilDay(start)];
+    [endDayField setStringValue:LMFormatCivilDay(end)];
     [self setTimeOf:start hour:startHour minute:startMinute period:startPeriod];
     [self setTimeOf:end hour:endHour minute:endMinute period:endPeriod];
     [self refreshOffsets:YES preserving:item?start:nil];
@@ -6881,7 +6888,8 @@ static NSString *liveFieldString(NSTextField *field) {
     for (NSTextField *label in labels) if ([[label stringValue] isEqual:@"Time zone"] || [[label stringValue] isEqual:@":"]) [label setHidden:allDay];
     for (NSPopUpButton *pop in [NSArray arrayWithObjects:startHour,startMinute,startPeriod,endHour,endMinute,endPeriod,nil]) {
         [pop setEnabled:timed];
-        [pop setHidden:allDay];
+        // A clock of 24 hours has no AM or PM to choose.
+        [pop setHidden:allDay || ((pop==startPeriod || pop==endPeriod) && clockHoursFull(startHour))];
     }
     [self applyTheme];
 }
@@ -7050,7 +7058,7 @@ static NSString *liveFieldString(NSTextField *field) {
         LMInZone([end addTimeInterval:delta],[self zone]);
     [lastStart release]; lastStart=[start retain];
     syncing=YES;
-    [endDayField setStringValue:isoDay(moved)];
+    [endDayField setStringValue:LMFormatCivilDay(moved)];
     [self setTimeOf:moved hour:endHour minute:endMinute period:endPeriod];
     [self refreshOffsets:NO preserving:moved];
     syncing=NO;

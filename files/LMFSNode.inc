@@ -3,6 +3,7 @@
 #pragma once
 #import "LMFSNode.h"
 #import "../kit/LumenArchive.inc"
+#import "../kit/LumenFormats.h"
 #include <dirent.h>
 #include <errno.h>
 #include <grp.h>
@@ -16,7 +17,6 @@
 static pthread_mutex_t lmFSNodeCacheLock = PTHREAD_MUTEX_INITIALIZER;
 static NSMutableDictionary *lmFSNodeOwnerCache = nil;
 static NSMutableDictionary *lmFSNodeGroupCache = nil;
-static NSDateFormatter *lmFSNodeDateFormatter = nil;
 
 static NSString *lmLookupUserName(uid_t uid)
 {
@@ -89,16 +89,7 @@ static NSString *lmLookupGroupName(gid_t gid)
 static NSString *lmFormatFSNodeDate(NSDate *date)
 {
     if (!date) return @"—";
-    pthread_mutex_lock(&lmFSNodeCacheLock);
-    if (!lmFSNodeDateFormatter) {
-        lmFSNodeDateFormatter = [[NSDateFormatter alloc] init];
-        [lmFSNodeDateFormatter setLocale:[NSLocale currentLocale]];
-        [lmFSNodeDateFormatter setDateStyle:NSDateFormatterMediumStyle];
-        [lmFSNodeDateFormatter setTimeStyle:NSDateFormatterShortStyle];
-    }
-    NSString *str = [lmFSNodeDateFormatter stringFromDate:date];
-    pthread_mutex_unlock(&lmFSNodeCacheLock);
-    return str ?: @"—";
+    return LMFormatDateTime(date, nil, LMDateYear);
 }
 
 @implementation LMFSNode

@@ -219,8 +219,10 @@ def check_preferences(d):
     d.key('ctrl+z')
     d.key('ctrl+shift+z')
     assert d.messages() == [['undo', ''], ['redo', '']]
-    d.send(dict(notifications=delivery, notePage=12,
-                note='Could not save notification preferences. Check the notification service and try again.'))
+    # Undo and Redo came from the menu. The failure answers the chime switch, so it is said under that switch.
+    failed = 'Could not save notification preferences. Check the notification service and try again.'
+    d.send(dict(notifications=delivery, notePage=12, noteFor='notifications', noteError=True, note=failed))
+    d.under('chime', failed, error=True)
     d.shot('notifications-failed')
     d.key('Tab')
     d.key('space')
@@ -294,7 +296,12 @@ def main():
         d.key('Tab')
         d.key('space')
         expect(d.messages(), 'accounts.remove', GOOGLE)
-        print('Verified Disconnect asks first, Cancel keeps the account and confirming sends its id')
+        # An account that could not be disconnected says so under its own Disconnect button.
+        d.send(state(row=dict(id=GOOGLE, service='remove', text="That didn't work. Try again.", error=True)))
+        d.under(f'accounts.remove.{GOOGLE}', "That didn't work. Try again.", error=True)
+        d.shot('accounts-disconnect-failed')
+        d.send(state())
+        print('Verified Disconnect asks first, Cancel keeps the account, confirming sends its id and a failure is under the button')
         d.click_key('accounts.mail')
         time.sleep(.3)
         d.shot('accounts-mail-form')
@@ -328,6 +335,7 @@ def main():
         d.messages(.1)
         d.click_key('accounts.submit')  # Add Account before entering a password
         assert not [m for m in d.messages(.4) if m[0] == 'accounts.add'], 'an incomplete form must not be sent'
+        d.under('accounts.submit', 'Enter your email address, both server names and your password.', error=True)
         d.shot('accounts-mail-form-incomplete')
         d.click_key('draft.password')
         d.type('correct-horse')
@@ -339,13 +347,19 @@ def main():
         assert sent['smtp_host'] == 'smtp.example.invalid' and sent['password'] == 'correct-horse', sent
         assert sent['protocol'] == 'imap', sent
         print('Verified Return submits the form with the password and protocol')
-        d.send(state(busy=True, note='Checking the mail server…'))
+        # What became of Add Account is under Add Account.
+        def adding(words, error=False, **more):
+            return state(row=dict(id='', service='add', text=words, error=error), **more)
+        d.send(adding('Checking the mail server…', busy=True))
+        d.under('accounts.submit', 'Checking the mail server…')
         d.shot('accounts-adding')
-        d.send(state(error='Could not sign in. Check the password and server.'))
-        time.sleep(.5)
+        d.send(adding('Could not sign in. Check the password and server.', error=True))
+        d.under('accounts.submit', 'Could not sign in. Check the password and server.', error=True)
         d.shot('accounts-add-failed')
         assert d.process.poll() is None
+        # The form closes, so that the account was added is said to the page.
         d.send(state(added=1, note='Account added.'))
+        assert d.said()['strip'] == 'Account added.', d.said()
         d.shot('accounts-added')
         print('Verified a successful add closes the form')
         d.messages(.1)
@@ -355,7 +369,12 @@ def main():
         time.sleep(.3)
         d.click_key('accounts.consent')
         expect(d.messages(), 'accounts.consent')
-        print('Verified Google/CalDAV setup request')
+        missing = 'Could not open the account sign-in window.'
+        d.send(state(row=dict(id='', service='consent', text=missing, error=True)))
+        d.under('accounts.consent', missing, error=True)
+        d.shot('accounts-consent-failed')
+        d.send(state())
+        print('Verified Google/CalDAV setup request, and that a window which did not open is said under its button')
         d.appearance('dark')
         d.send(state(note='Account disconnected from LumenStep.'))
         d.shot('accounts-dark')

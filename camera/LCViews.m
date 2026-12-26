@@ -12,12 +12,27 @@
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenLayout.h"
 #import "../kit/LumenClipboard.h"
+#import "../kit/LumenFormats.h"
 #import <GNUstepGUI/GSTheme.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 static inline BOOL LCRTL(NSView *v) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"LumenRightToLeft"] || LMViewIsRTL(v);
+}
+
+// A photo keeps when it was taken as 2026-12-12 14:05 or 2026-12-12, which names
+// its folder and goes to other programs. This is the same for a person to read:
+// 12 Dec 2026, 14:05. Anything else, such as "On USB Camera", is shown as it is.
+static NSString *LCShownDate(NSString *stamp) {
+    int year, month, day, hour = -1, minute = 0, used = 0;
+    int found = stamp ? sscanf([stamp UTF8String], "%4d-%2d-%2d%n %2d:%2d%n", &year, &month, &day, &used, &hour, &minute, &used) : 0;
+    if (found < 3 || (NSUInteger)used != [stamp length] || found == 4) return stamp;
+    // The camera's clock had no zone, so none is applied to it.
+    NSCalendarDate *taken = [NSCalendarDate dateWithYear:year month:month day:day hour:MAX(hour, 0) minute:minute second:0
+        timeZone:[NSTimeZone timeZoneForSecondsFromGMT:0]];
+    if (!taken) return stamp;
+    return found == 5 ? LMFormatDateTime(taken, nil, LMDateYear) : LMFormatDate(taken, nil, LMDateYear);
 }
 
 @interface LCWindow : LMDocumentWindow
@@ -211,7 +226,7 @@ typedef struct {
     if (i >= [[owner visibleItems] count]) return nil;
     LCPhotoItem *it = [[owner visibleItems] objectAtIndex:i];
     return [NSString stringWithFormat:@"%@, %@, %@, %@, %lu of %lu",[it filename],
-        [it captureDateDisplay] ?: @"Undated",[it cameraDisplayName] ?: [it format],
+        LCShownDate([it captureDateDisplay]) ?: @"Undated",[it cameraDisplayName] ?: [it format],
         [it isImported] ? @"Imported" : @"New",(unsigned long)i+1,(unsigned long)layout.count];
 }
 - (void)drawRect:(NSRect)dirty {
@@ -269,7 +284,7 @@ typedef struct {
     if (strip) return;
     CGFloat y = NSMaxY(r) - LMSizeTouchTarget + LMSpace2;
     LMLabel([it filename],NSMinX(r),y,NSWidth(r),LMTypeLabelSize,YES,p.ink);
-    NSString *meta = [NSString stringWithFormat:@"%@  ·  %@",[it isImported] ? @"Imported" : [it captureDateDay] ?: @"Undated",[it formattedFileSize]];
+    NSString *meta = [NSString stringWithFormat:@"%@  ·  %@",[it isImported] ? @"Imported" : LCShownDate([it captureDateDay]) ?: @"Undated",[it formattedFileSize]];
     LMLabel(meta,NSMinX(r),y+LMTypeLabelHeight,NSWidth(r),LMTypeCaptionSize,NO,[it isImported] ? p.success : p.mutedStrong);
 }
 - (void)mouseDown:(NSEvent *)event {
@@ -906,7 +921,7 @@ static const CGFloat LCInspectorTextTop = 652;
             rect:NSMakeRect(NSMinX(cell),NSMinY(cell)+20,NSWidth(cell),24) size:14 bold:YES color:p.ink];
     }
     NSArray *names = [@"Focal length|Captured|Dimensions|Format|Size|SHA-256|Folder" componentsSeparatedByString:@"|"];
-    NSArray *values = [NSArray arrayWithObjects:[it focalLength] ?: @"—",[it captureDateDisplay] ?: @"—",[it pixelWidth] ?
+    NSArray *values = [NSArray arrayWithObjects:[it focalLength] ?: @"—",LCShownDate([it captureDateDisplay]) ?: @"—",[it pixelWidth] ?
         [NSString stringWithFormat:@"%ld × %ld",(long)[it pixelWidth],(long)[it pixelHeight]] : @"—",
         [it format] ?: @"—",[it formattedFileSize],[it shortHash],[it relativeFolder] ?: @"—",nil];
     for (NSUInteger i=0;i<[names count];i++) {

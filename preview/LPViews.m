@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LPViews.h"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenFormats.h"
 #import "../kit/LumenTabStrip.inc"
 #import "../kit/LumenSegments.inc"
 #import "../kit/LumenTransition.inc"
@@ -2163,9 +2164,7 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
     y = [self drawKV:@"Format" value:[doc formatLabel] atY:y];
     y = [self drawKV:@"File Size" value:[LPDocument humanReadableFileSize:[doc fileSizeBytes]] atY:y];
     if ([doc fileModifiedDate]) {
-        NSDateFormatter *df = [[[NSDateFormatter alloc] init] autorelease];
-        [df setDateFormat:@"yyyy-MM-dd HH:mm"];
-        y = [self drawKV:@"Modified" value:[df stringFromDate:[doc fileModifiedDate]] atY:y];
+        y = [self drawKV:@"Modified" value:LMFormatDateTime([doc fileModifiedDate], nil, LMDateYear) atY:y];
     }
     y = [self drawKV:@"Folder" value:[[doc filePath] stringByDeletingLastPathComponent] atY:y];
 

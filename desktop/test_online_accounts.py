@@ -208,6 +208,12 @@ class ModelTests(Fixture):
         model.action('refresh', '')
         self.settle(model)
         self.assertEqual((model.snapshot()['error'], model.snapshot()['row']['text']), (O.FAILED, "That didn't work. Try again."))
+        # An account that could not be disconnected says so under its own Disconnect button.
+        model.action('remove', ACCOUNT['id'])
+        self.settle(model)
+        self.settle(model)
+        self.assertEqual(model.snapshot()['row'], dict(id=ACCOUNT['id'], service='remove', error=True, text=O.FAILED))
+        self.assertEqual(len(model.snapshot()['accounts']), 1)
         self.hub.write_text(hub)
         model.action('refresh', '')
         self.settle(model)
@@ -230,12 +236,14 @@ class ModelTests(Fixture):
         form = dict(FORM)
         model.action('add', form)
         self.assertNotIn('password', form)
+        self.assertEqual(model.snapshot()['row'], dict(id='', service='add', error=False, text='Checking the mail server…'))
         self.settle(model)
         sent = [r for r in self.requests() if r['op'] == 'add'][0]
         self.assertEqual((sent['host'], sent['port'], sent['smtp_port'], sent['password']),
                          ('imap.example.invalid', 993, 587, 'secret value'))
         snap = model.snapshot()
-        self.assertEqual((snap['added'], snap['error'], snap['note']), (1, '', 'Account added.'))
+        # The form closes when the account is added, so that is said to the page.
+        self.assertEqual((snap['added'], snap['row'], snap['error'], snap['note']), (1, {}, '', 'Account added.'))
         self.assertEqual([a['id'] for a in snap['accounts']], ['google:1', 'new'])
 
     def test_add_failure_and_local_validation(self):
@@ -246,15 +254,17 @@ class ModelTests(Fixture):
         self.settle(model)
         self.settle(model)  # The reload queued by the failed add
         snap = model.snapshot()
-        self.assertEqual((snap['added'], snap['error'], snap['note']), (0, 'Could not sign in.', ''))
+        # Why the account was not added answers Add Account, so it is for under that button.
+        refused = dict(id='', service='add', error=True, text='Could not sign in.')
+        self.assertEqual((snap['added'], snap['row'], snap['error'], snap['note']), (0, refused, '', ''))
         # The error survives the reload that follows it, and the list is current.
         self.assertEqual([r['op'] for r in self.requests()][-2:], ['add', 'list'])
         self.assertEqual(len(snap['accounts']), 1)
         model.action('refresh', '')
         self.settle(model)
-        self.assertEqual(model.snapshot()['error'], 'Could not sign in.')
+        self.assertEqual(model.snapshot()['row'], refused)
         model.action('add', dict(FORM, email='bad'))
-        self.assertEqual(model.snapshot()['error'], 'Enter a complete email address.')
+        self.assertEqual(model.snapshot()['row'], dict(refused, text='Enter a complete email address.'))
         self.assertEqual(len([r for r in self.requests() if r['op'] == 'add']), 1)
 
     def test_stale_read_is_dropped(self):
@@ -276,7 +286,9 @@ class ModelTests(Fixture):
     def test_consent_without_the_tool(self):
         model = self.model()
         model.action('consent', '')
-        self.assertIn('gnome-online-accounts-gtk', model.snapshot()['error'])
+        said = model.snapshot()['row']
+        self.assertIn('gnome-online-accounts-gtk', said['text'])
+        self.assertEqual((said['id'], said['service'], said['error']), ('', 'consent', True))
         self.assertFalse(model.snapshot()['consent'])
 
     def test_consent_runs_one_window_and_refreshes_after_it_closes(self):

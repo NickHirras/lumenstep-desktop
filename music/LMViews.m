@@ -9,6 +9,7 @@
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenLayout.h"
+#import "../kit/LumenFormats.h"
 #import "../kit/LumenScroll.inc"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenCheckpoint.inc"
@@ -43,13 +44,11 @@ static NSString *programTimeText(LMTrack *t) {
     NSTimeZone *tz=[NSTimeZone localTimeZone];
     NSDate *start=[NSDate dateWithTimeIntervalSince1970:[[[t source] objectForKey:@"start"] doubleValue]];
     NSDate *end=[NSDate dateWithTimeIntervalSince1970:[[[t source] objectForKey:@"end"] doubleValue]];
-    if (live) return [end descriptionWithCalendarFormat:@"● Live until %H:%M" timeZone:tz locale:nil];
+    if (live) return [@"● Live until " stringByAppendingString:LMFormatTime(end,tz,NO)];
     NSString *today=[[NSDate date] descriptionWithCalendarFormat:@"%Y-%m-%d" timeZone:tz locale:nil];
     NSString *day=[[start descriptionWithCalendarFormat:@"%Y-%m-%d" timeZone:tz locale:nil] isEqual:today]?@"Today":
         [start descriptionWithCalendarFormat:@"%a" timeZone:tz locale:nil];
-    return [NSString stringWithFormat:@"%@ · %@–%@",day,
-        [start descriptionWithCalendarFormat:@"%H:%M" timeZone:tz locale:nil],
-        [end descriptionWithCalendarFormat:@"%H:%M" timeZone:tz locale:nil]];
+    return [NSString stringWithFormat:@"%@ · %@–%@",day,LMFormatTime(start,tz,NO),LMFormatTime(end,tz,NO)];
 }
 
 @interface MusicSegments : LMSegments {

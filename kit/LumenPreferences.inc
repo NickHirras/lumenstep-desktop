@@ -109,18 +109,21 @@ static CGFloat lmPrefChoiceWidth(NSPopUpButton *popup, NSFont *font, CGFloat sca
 @interface LMPreferences : NSView {
     NSMutableArray *entries;
     NSMutableDictionary *said, *saying, *room;
+    NSMutableSet *present;
     LMPreferenceRow *spoke;
     BOOL grouped;
 }
 // What one row has to say about itself now: what it does, that it is waiting, what it needs or
 // that it failed. The words sit under the row, across its width, and belong to it: an error is
 // in the danger role with a mark, anything else is muted. Give every row that can speak its
-// note at each update, empty when it has nothing to say, under a key of its own. Words that
-// take the place of others are announced once. What a row says when the page opens is not.
+// note at each update, empty when it has nothing to say, under a key of its own. New words
+// under a row that was already on the page are announced once. What a row says when it first
+// shows, as when the page opens, is read with the page and is not announced. The control may
+// be the row's own or a view inside it. The answer is NO when the control is in no row.
 // A note opens room under its row, and the row keeps the room of the tallest thing it has said
 // until -forgetNotes, so shorter words, or none, move nothing. A row that says something in
 // every state has its room from the start.
-- (void)setNote:(NSString *)text error:(BOOL)error under:(NSView *)control key:(NSString *)key;
+- (BOOL)setNote:(NSString *)text error:(BOOL)error under:(NSView *)control key:(NSString *)key;
 // Leaving the page: rows give back the room their notes opened.
 - (void)forgetNotes;
 // The last row whose note changed in the last update, to bring wholly into view, or an empty rectangle.
@@ -145,6 +148,7 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
     if ((self=[super initWithFrame:frame])) {
         entries=[NSMutableArray new]; [self setAutoresizesSubviews:NO];
         said=[NSMutableDictionary new]; saying=[NSMutableDictionary new]; room=[NSMutableDictionary new];
+        present=[NSMutableSet new];
     }
     return self;
 }
@@ -154,17 +158,18 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
     [self setNeedsDisplay:YES];
 }
 - (BOOL)isGrouped { return grouped; }
-- (void)dealloc { [entries release]; [said release]; [saying release]; [room release]; [super dealloc]; }
+- (void)dealloc { [entries release]; [said release]; [saying release]; [room release]; [present release]; [super dealloc]; }
 - (BOOL)isFlipped { return YES; }
 - (void)beginUpdates { [entries removeAllObjects]; [saying removeAllObjects]; spoke=nil; }
 - (LMPreferenceRow *)entryWith:(NSView *)view {
     for (LMPreferenceRow *row in entries)
-        if ([row->controls containsObject:view]) return row;
+        for (NSView *control in row->controls)
+            if (view==control || [view isDescendantOf:control]) return row;
     return nil;
 }
-- (void)setNote:(NSString *)text error:(BOOL)error under:(NSView *)control key:(NSString *)key {
+- (BOOL)setNote:(NSString *)text error:(BOOL)error under:(NSView *)control key:(NSString *)key {
     LMPreferenceRow *row=[self entryWith:control];
-    if (!row || ![key length]) return;
+    if (!row || ![key length]) return NO;
     text=text ?: @"";
     // Everything this row has said on this visit: it keeps room for the tallest at any width.
     NSMutableArray *words=[room objectForKey:key];
@@ -175,13 +180,14 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
     [row->noteRoom release]; row->noteRoom=[words copy];
     [row->noteKey release]; row->noteKey=[key copy];
     [saying setObject:text forKey:key];
-    if (![words count]) return;
+    if (![words count]) return YES;
     if (!row->note) row->note=[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect];
     [row->note setStringValue:text]; [row->note setToolTip:[text length] ? text : nil];
     row->noteError=error && [text length];
     if (row->noteError && !row->mark) row->mark=[[LMPreferenceMark alloc] initWithFrame:NSZeroRect];
+    return YES;
 }
-- (void)forgetNotes { [room removeAllObjects]; [said removeAllObjects]; }
+- (void)forgetNotes { [room removeAllObjects]; [said removeAllObjects]; [present removeAllObjects]; }
 - (NSTextField *)noteUnder:(NSView *)control error:(BOOL *)error {
     LMPreferenceRow *row=[self entryWith:control];
     if (!row || ![[row->note stringValue] length]) return nil;
@@ -201,15 +207,22 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
         if (row->noteError) { [self addSubview:row->mark]; [live addObject:row->mark]; }
         [live addObjectsFromArray:row->controls];
     }
-    // Say words that took the place of others once, in the order of the rows.
+    // Say new words once, in the order of the rows, for a row that was here before they were.
+    NSMutableSet *here=[NSMutableSet set];
     for (LMPreferenceRow *row in entries) {
-        NSString *text=row->note ? [row->note stringValue] : @"", *before=row->noteKey ? [said objectForKey:row->noteKey] : nil;
-        if (![text length] || !before || [before isEqual:text]) continue;
+        BOOL known=NO;
+        for (NSView *control in row->controls) {
+            NSValue *one=[NSValue valueWithNonretainedObject:control];
+            known=known || [present containsObject:one];
+            [here addObject:one];
+        }
+        NSString *text=row->note ? [row->note stringValue] : @"";
+        if (![text length] || !known || [[said objectForKey:row->noteKey] isEqual:text]) continue;
         spoke=row;
         NSAccessibilityPostNotificationWithUserInfo(row->note,NSAccessibilityAnnouncementRequestedNotification,
             [NSDictionary dictionaryWithObject:text forKey:NSAccessibilityAnnouncementKey]);
     }
-    [said setDictionary:saying];
+    [said setDictionary:saying]; [present setSet:here];
     NSWindow *win=[self window];
     id responder=[win firstResponder];
     NSText *editor=win ? [win fieldEditor:NO forObject:nil] : nil;

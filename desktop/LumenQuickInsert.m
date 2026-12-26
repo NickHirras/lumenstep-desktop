@@ -9,6 +9,7 @@
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenMenu.h"
+#import "../kit/LumenFormats.h"
 #include <cairo/cairo.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -1418,13 +1419,7 @@ static NSString *qiRelativeTime(time_t mtime, time_t now) {
     if (diff < 3600) return [NSString stringWithFormat:@"%ldm ago", diff / 60];
     if (diff < 86400) return [NSString stringWithFormat:@"%ldh ago", diff / 3600];
     if (diff < 172800) return @"Yesterday";
-    struct tm tmBuf;
-    if (localtime_r(&mtime, &tmBuf)) {
-        char buf[32];
-        strftime(buf, sizeof(buf), "%b %d", &tmBuf);
-        return [NSString stringWithUTF8String:buf];
-    }
-    return @"Recent";
+    return LMFormatDate([NSDate dateWithTimeIntervalSince1970:mtime], nil, 0);
 }
 
 static QICaptureItem *qiLoadVerifiedPNG(NSString *fullPath, NSString *filename, time_t mtime, time_t now) {

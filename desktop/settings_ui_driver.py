@@ -37,8 +37,8 @@ class Driver:
         self.xdo('windowmove', self.window, '10', '10', 'windowsize', self.window, str(width), str(height), 'sleep', '.5')
 
     def push(self, printers, wait=0.4, **kw):
-        self.mine.sendall(json.dumps(dict(accounts=0, personal=1, seat=1, manager=0, inputs={}, note='',
-                                          printers=printers, **kw)).encode() + b'\n')
+        self.mine.sendall(json.dumps(dict(dict(accounts=0, personal=1, seat=1, manager=0, inputs={}, note='',
+                                               printers=printers), **kw)).encode() + b'\n')
         return self.messages(wait)
 
     def messages(self, wait=0.5):
@@ -78,6 +78,36 @@ class Driver:
         self.key(*names)
         self.last = self.messages()
         return self.last
+
+    def frame(self, key):
+        """Where the control with this key is in the window: centre x, centre y, width and height."""
+        return json.loads(Path(OUT, 'settings-frames.json').read_text())[key]
+
+    def click(self, key, dx=0):
+        """Everything a click on this control sends."""
+        x, y, _, _ = self.frame(key)
+        self.messages(0.1)
+        self.xdo('mousemove', '--window', self.window, str(x + dx), str(y), 'sleep', '.1',
+                 'mousedown', '1', 'sleep', '.1', 'mouseup', '1', 'sleep', '.3')
+        self.last = self.messages()
+        return self.last
+
+    def said(self):
+        """What the strip under the page says, and what each row says under itself."""
+        time.sleep(0.4)
+        return json.loads(Path(OUT, 'settings-notes.json').read_text())
+
+    def under(self, key, words, error=False):
+        """The row of this control says these words under itself, as an error or not, and the strip does not.
+        A screen reader finds them too. The HIG calls this What a row says."""
+        said = self.said()
+        row = said['rows'].get(key)
+        assert row and (row['words'], row['error']) == (words, error), (key, words, error, said)
+        assert said['strip'] != words, said
+        _, y, _, height = self.frame(key)
+        assert row['top'] >= y + height / 2 - 1, (key, row, self.frame(key))
+        assert words in self.names(), (words, self.names())
+        return row
 
     def shot(self, name):
         time.sleep(0.5)
@@ -132,7 +162,11 @@ class Driver:
 
     def close(self):
         self.process.terminate()
-        self.process.wait(5)
+        try:
+            self.process.wait(5)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            raise AssertionError('System Settings did not stop when asked') from None
 
 
 def appearance(mode, accent='4263EB', tint=0):

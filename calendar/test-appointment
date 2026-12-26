@@ -139,7 +139,33 @@ kill -0 "$pid"
 set_appearance light; sleep .45; kill -0 "$pid"
 set_appearance dark;  sleep .45; kill -0 "$pid"
 
-if grep -Ei 'exception|unrecognized selector|segmentation' /tmp/cal-out/run.log /tmp/cal-out/restart.log; then
+# 9. Britain's formats, as region-formats gives them to a session: the week starts on Monday and the clock has 24 hours.
+kill -KILL "$pid"
+wait "$pid" 2>/dev/null || true
+pid=''
+set_appearance light
+# The kit reads the names and its own table, so the test image needs no British locale and bash's warning is not ours.
+export LC_TIME=en_GB.UTF-8 LC_NUMERIC=en_GB.UTF-8 LC_PAPER=en_GB.UTF-8 LC_MEASUREMENT=en_GB.UTF-8 2>/dev/null
+launch_calendar /tmp/cal-out/british.log
+# The second cell of the third week was Monday the 14th. Here it is Tuesday the 15th, and Monday comes first.
+xdotool mousemove --window "$win" 445 485 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
+grep -q 'selected 2026-12-15' /tmp/cal-out/british.log
+xdotool mousemove --window "$win" 300 529 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
+grep -q 'selected 2026-12-14, Evening review' /tmp/cal-out/british.log
+xdotool key a sleep .5
+ed=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)
+grep -q 'Calendar appointment opened: 21:30 (1 hr 15 min)' /tmp/cal-out/british.log
+# The hour is read from a menu of 00 to 23 with no AM or PM beside it: a longer event still starts at 21:30.
+xdotool mousemove --window "$ed" 250 85 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .2
+grep -q 'Calendar appointment time: 21:30 (1 hr 30 min)' /tmp/cal-out/british.log
+xdotool windowclose "$ed" sleep .4
+wait_no_editor
+if grep -E '[0-9] [AP]M' /tmp/cal-out/british.log; then
+    echo 'A 12-hour time under British formats' >&2
     exit 1
 fi
-echo 'Verified Edit appointment locale time controls, All day toggle, persistence, and live Light/Dark close/reopen regression.'
+
+if grep -Ei 'exception|unrecognized selector|segmentation' /tmp/cal-out/run.log /tmp/cal-out/restart.log /tmp/cal-out/british.log; then
+    exit 1
+fi
+echo 'Verified Edit appointment locale time controls, All day toggle, persistence, live Light/Dark close/reopen and British formats.'

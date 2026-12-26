@@ -114,6 +114,13 @@ def may_send_hardware_report():
     return bool(hardware_report.stand_in() or (PERSONAL and SEAT and os.getenv('LUMEN_INSTALLED') == '1'))
 
 
+def say(self, words, key, error=False):
+    """Say what became of one request. Settings shows it under the row of the control that asked
+    (HIG: What a row says) and looks like an error only when the request did not happen."""
+    self.note, self.note_for, self.note_error = words, key, bool(error)
+    self.note_page = setting_page(key)
+
+
 def setting_page(key):
     prefix = key.partition('.')[0]
     if prefix in ('sink', 'source', 'webcam'):
@@ -277,6 +284,7 @@ class Settings:
         self.networks = self.saved = []
         self.network_busy = False
         self.note = ''
+        self.note_for, self.note_error = '', False
         self.note_page = 0
         self.place_busy = False
         self.time_zone = time_zone.TimeZoneService(enabled=may_change_time_zone())
@@ -1279,30 +1287,27 @@ class Settings:
             return
         if not (SEAT and PERSONAL and os.getenv('LUMEN_INSTALLED') == '1'
                 and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ):
-            self.note_page = PAGES['about']
-            self.note = 'Hardware serial lookup is available only in an installed session.'
+            say(self, 'Hardware serial lookup is available only in an installed session.', 'about.serial')
             self.publish()
             return
         pool = getattr(getattr(self, 'desktop', None), 'wall_pool', None) or getattr(self, 'pool', None)
         if pool is None:
             return
         self.system_info_busy = True
-        self.note_page = PAGES['about']
-        self.note = 'Waiting for administrator authorization…'
+        say(self, 'Waiting for administrator authorization…', 'about.serial')
         self.publish()
 
         def finish(task):
             self.system_info_busy = False
             exc = task.exception()
             if exc is not None:
-                self.note_page = PAGES['about']
-                self.note = str(exc) if isinstance(exc, ValueError) else 'Could not read the hardware serial number.'
+                say(self, str(exc) if isinstance(exc, ValueError) else 'Could not read the hardware serial number.',
+                    'about.serial', error=True)
                 if self.channel:
                     self.publish()
                 return
             self.revealed_serial = task.result()
-            self.note_page = PAGES['about']
-            self.note = ''
+            say(self, '', 'about.serial')
             self.refresh_system_info()
 
         pool.submit(system_info.reveal_hardware_serial).add_done_callback(
@@ -1372,8 +1377,8 @@ class Settings:
         def finish(task):
             ok = not task.exception() and bool(task.result())
             if not ok:
-                self.note_page = PAGES['power']
-                self.note = 'Could not change power mode. Check power-profiles-daemon permissions.'
+                say(self, 'Could not change power mode. Check power-profiles-daemon permissions.',
+                    'powerProfile', error=True)
             self.refresh_once()
 
         self.pool.submit(power.set_power_profile, profile, enabled=True).add_done_callback(
@@ -1442,7 +1447,7 @@ class Settings:
         else:
             mode, duration = manager.stay_awake.mode, power.STAY_AWAKE_DURATIONS[value]
         if not manager.set_stay_awake(mode, duration):
-            self.note = 'The battery is too low. Connect a power source first.'
+            say(self, 'The battery is too low. Connect a power source first.', key, error=True)
         self.power_changed()
 
     def _set_charge_limit(self, enabled):
@@ -1454,15 +1459,15 @@ class Settings:
             raise ValueError('Seat service unavailable')
         limit = 80 if enabled else 100
         self.charge_limit_pending = True
-        self.note = 'Waiting for permission to change the charge limit…'
+        say(self, 'Waiting for permission to change the charge limit…', 'chargeLimit')
 
         def finish(reply):
             self.charge_limit_pending = False
-            self.note_page = PAGES['power']
             if reply and reply.get('accepted'):
-                self.note = ('Charging stops at 80%.' if limit == 80 else 'Charging continues to 100%.')
+                say(self, 'Charging stops at 80%.' if limit == 80 else 'Charging continues to 100%.', 'chargeLimit')
             else:
-                self.note = (reply or {}).get('error') or 'Could not change the charge limit. Try again.'
+                say(self, (reply or {}).get('error') or 'Could not change the charge limit. Try again.',
+                    'chargeLimit', error=True)
             self.publish()
             self.refresh_once()
 
@@ -1584,7 +1589,8 @@ class Settings:
                         else []
                     ),
                     seat=SEAT, accounts=self.online.enabled, online=self.online.snapshot(),
-                    note=self.note, notePage=self.note_page, defaults=self.defaults,
+                    note=self.note, notePage=self.note_page, noteFor=getattr(self, 'note_for', ''),
+                    noteError=bool(getattr(self, 'note_error', False)), defaults=self.defaults,
                     defaultSections=prefs.sections,
                     clipboard=dict(enabled=history.enabled, images=history.images, panel=history.panel,
                                    clearOnLock=history.clear_on_lock, persist=history.persist,
@@ -1681,14 +1687,14 @@ class Settings:
         if action == 'clear':
             try:
                 my_place.write_place(None, personal=PERSONAL)
-                self.note = 'My place was removed.'
+                say(self, 'My place was removed.', 'place.clear')
                 self._place_changed()
             except OSError:
-                self.note = 'Could not remove My place. Try again.'
+                say(self, 'Could not remove My place. Try again.', 'place.clear', error=True)
         elif action == 'set' and not self.place_busy:
             typed = ' '.join(str(value or '').split())[:80]
             if not typed:
-                self.note = 'Type a town or city, such as “Lisbon” or “Springfield, IL”.'
+                say(self, 'Type a town or city, such as “Lisbon” or “Springfield, IL”.', 'place.set', error=True)
             else:
                 self.place_busy = True
                 threading.Thread(target=self._find_place, args=(typed,), daemon=True).start()
@@ -1711,13 +1717,13 @@ class Settings:
         if found is not None:
             try:
                 found = my_place.write_place(found, personal=PERSONAL)
-                self.note = f'My place is {my_place.label(found)}.'
+                say(self, f'My place is {my_place.label(found)}.', 'place.set')
                 self._place_changed()
             except OSError:
-                self.note = 'Could not save My place. Try again.'
+                say(self, 'Could not save My place. Try again.', 'place.set', error=True)
         else:
-            self.note = error
-        self.note_page, self.last = PAGES['desktop'], None
+            say(self, error, 'place.set', error=True)
+        self.last = None
         if self.channel is not None:
             self.publish()
         return False
@@ -1807,7 +1813,7 @@ class Settings:
         if self.network_busy or not self.data.get('manager'):
             raise ValueError()
         if key in ('join', 'scan', 'connect') and not wifi.can_scan(self.data):
-            self.note = 'Turn on Wi-Fi and try again.'
+            say(self, 'Turn on Wi-Fi and try again.', key, error=True)
             return
         if key == 'wireless':
             if not (self.data.get('wifiHardware') and self.data.get('wifiAllowed') and value in (0, 1)):
@@ -1837,20 +1843,19 @@ class Settings:
             if self.channel is not channel:
                 self.publish()
                 return
-            self.note_page = PAGES['network']
             if result.exception():
-                self.note = 'NetworkManager could not finish. Check access and try again.'
+                say(self, 'NetworkManager could not finish. Check access and try again.', key, error=True)
             elif key in ('scan', 'saved'):
                 setattr(self, 'networks' if key == 'scan' else 'saved', result.result())
-                self.note = 'Select a network.' if result.result() else (
-                    'No saved Wi-Fi networks.' if key == 'saved' else 'No networks found. Try scanning again.')
+                say(self, 'Select a network.' if result.result() else (
+                    'No saved Wi-Fi networks.' if key == 'saved' else 'No networks found. Try scanning again.'), key)
             else:
-                self.note = 'Network updated.'
+                say(self, 'Network updated.', key)
                 self.saved = self.networks = []
             self.publish()
         self.network_busy = True
         self.saved = self.networks = []
-        self.note = 'Contacting NetworkManager…'
+        say(self, 'Contacting NetworkManager…', key)
         self.pool.submit(task).add_done_callback(lambda result: GLib.idle_add(finish, result))
 
     def gallery_previews(self, channel, value):
@@ -1870,8 +1875,8 @@ class Settings:
         def finish(task):
             if task.exception():
                 if channel is self.channel:
-                    self.note_page = PAGES['desktop']
-                    self.note = 'Could not read or save this background. Check the file and permissions.'
+                    say(self, 'Could not read or save this background. Check the file and permissions.',
+                        'gallery.' + action, error=True)
             else:
                 result = task.result()
                 if action == 'pick' and self.desktop.background != result['current']:
@@ -1887,20 +1892,25 @@ class Settings:
     def user_action(self, action, value):
         if not (SEAT and PERSONAL and os.getenv('LUMEN_INSTALLED') == '1') or self.profile_busy:
             return
+
+        def told(words, error=False):
+            # What became of this request, for the row of the control that asked.
+            self.profile.update(status=words, statusFor='user.' + action, statusError=error)
+
         if action == 'password':
             try:
                 subprocess.Popen(
                     ['/usr/bin/lumen-terminal', '--hold', '-T', 'Change Password', '-e', '/usr/bin/passwd'],
                     env=dict(os.environ, LUMEN_CHANGE_PASSWORD='1'),
                 )
-                self.profile['status'] = 'Follow the prompts in Terminal. Passwords stay hidden as you type.'
+                told('Follow the prompts in Terminal. Passwords stay hidden as you type.')
             except OSError:
-                self.profile['status'] = 'Install lumenstep-terminal to change your password here.'
+                told('Install lumenstep-terminal to change your password here.', error=True)
             self.publish()
             return
         self.profile_busy = True
         self.profile['busy'] = True
-        self.profile['status'] = 'Loading profile…' if action == 'read' else 'Saving…'
+        told('Loading profile…' if action == 'read' else 'Saving…')
         self.publish()
 
         def finish(result):
@@ -1909,11 +1919,11 @@ class Settings:
             try:
                 self.profile = result.result()
                 if action != 'read':
-                    self.profile['status'] = 'Profile updated.'
+                    told('Profile updated.')
             except ValueError as error:
-                self.profile['status'] = str(error)
+                told(str(error), error=True)
             except (OSError, GLib.Error, KeyError):
-                self.profile['status'] = 'Could not access your profile. Check AccountsService and permissions.'
+                told('Could not access your profile. Check AccountsService and permissions.', error=True)
             if self.channel:
                 self.publish()
 
@@ -2059,6 +2069,7 @@ class Settings:
                 self.desktop.ambient_changed()
         elif key.startswith('input.') and self.inputs:
             self.note = self.inputs.change(key[6:], value)
+            self.note_error = self.note == input_devices.REFUSED
         elif key == 'dictation.enabled':
             dictation = getattr(self.desktop, 'dictation', None)
             if dictation is None or value not in (0, 1, False, True):
@@ -2240,7 +2251,7 @@ class Settings:
         self.note_page = setting_page(next(iter(new)))
         for key, value in expected.items():
             if self.values_for_edit(key, value)[key] != value:
-                self.note = 'This preference changed elsewhere. Review its current value.'
+                say(self, 'This preference changed elsewhere. Review its current value.', key)
                 source.pop()
                 return
         for key, value in new.items():
@@ -2282,10 +2293,9 @@ class Settings:
         try:
             # Background refreshes must never clear the result of a user action.
             if key not in ('gallery.previews', 'accounts.refresh'):
-                self.note = ''
+                say(self, '', key)
                 self.time_zone_result = ''
                 self.last = None
-                self.note_page = setting_page(key)
             if key.startswith('user.'):
                 return self.user_action(key[5:], value)
             if key == 'about.refresh':
@@ -2398,8 +2408,7 @@ class Settings:
                     except ValueError as err:
                         assistant._last_error = str(err)
                         assistant._last_note = ''
-                        self.note_page = PAGES['actions']
-                        self.note = str(err)
+                        say(self, str(err), key, error=True)
             elif key == 'assistant.mcpRemove' and isinstance(value, str):
                 assistant = getattr(self.desktop, 'assistant', None)
                 if assistant is not None:
@@ -2437,8 +2446,7 @@ class Settings:
                     except ValueError as err:
                         assistant._last_error = str(err)
                         assistant._last_note = ''
-                        self.note_page = PAGES['actions']
-                        self.note = str(err)
+                        say(self, str(err), key, error=True)
             elif key == 'mcp.copyConfig':
                 mcp = getattr(self.desktop, 'mcp', None)
                 snippet = mcp.snapshot().get('configSnippet', '') if mcp is not None else ''
@@ -2454,8 +2462,7 @@ class Settings:
                         )
                     except OSError:
                         pass
-                    self.note_page = PAGES['actions']
-                    self.note = 'Copied lumen-mcp configuration JSON to the clipboard.'
+                    say(self, 'Copied lumen-mcp configuration JSON to the clipboard.', key)
             elif key.startswith('accounts.'):
                 self.online.action(key[9:], value)
             elif key == 'lock' and SEAT:
@@ -2619,6 +2626,7 @@ class Settings:
                 if is_default_setting_key(key):
                     self.defaults = prefs.defaults()
         except (TypeError, ValueError, KeyError, IndexError, OSError, GLib.Error, D.DisplayError):
+            self.note_error = True
             self.note = {
                 'notifications': 'Could not save notification preferences. Check the notification service and try again.',
                 'recent.enabled': 'Could not change whether recent files are remembered. Try again.',

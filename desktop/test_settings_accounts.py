@@ -97,8 +97,11 @@ class SettingsAccountsTest(unittest.TestCase):
         self.assertEqual(mail['mode'], 'off')
         self.assertIn('changed elsewhere', stub.note)
         self.assertEqual(stub.note_page, settings.PAGES['notifications'])
+        # It is about the preference, not about Undo, so it belongs with that preference's row.
+        self.assertEqual((stub.note_for, stub.note_error), ('notifications', False))
         stub.dispatch(stub.channel, ['accounts.refresh', ''])
         self.assertIn('changed elsewhere', stub.note)
+        self.assertEqual(stub.note_for, 'notifications')
 
     def test_quiet_topics_preserve_app_exceptions_and_undo(self):
         stub = self.stub()
@@ -170,6 +173,11 @@ class SettingsAccountsTest(unittest.TestCase):
         stub.online.action.side_effect = ValueError()
         stub.dispatch(stub.channel, ['accounts.toggle', 'nonsense'])
         self.assertIn('Could not apply', stub.note)
+        self.assertEqual((stub.note_for, stub.note_error), ('accounts.toggle', True))
+        # The next request starts clean: an error is never carried over to another row.
+        stub.online.action.side_effect = None
+        stub.dispatch(stub.channel, ['accounts.toggle', ['id', 'mail', True]])
+        self.assertEqual((stub.note, stub.note_for, stub.note_error), ('', 'accounts.toggle', False))
 
     def test_pages_open_by_name_and_refresh_accounts(self):
         self.assertEqual(settings.PAGES['accounts'], 9)

@@ -4,6 +4,7 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenClipboard.h"
+#import "../kit/LumenFormats.h"
 #import "../kit/LumenBar.inc"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenForm.inc"
@@ -1036,7 +1037,9 @@ enum { ColumnCount = 8 };
     else if ([defaults boolForKey:@"TreeView"]) displayMode = LAProcessListTree;
     else displayMode = LAProcessListFlat;
     NSString *tempPref = [defaults stringForKey:@"TemperatureUnit"];
-    useFahrenheit = [tempPref isEqualToString:@"F"] || [@"fahrenheit" isEqualToString:[tempPref lowercaseString]];
+    // Until someone chooses in the View menu, the unit of the place: Fahrenheit in the United States.
+    useFahrenheit = [tempPref length] ? [tempPref isEqualToString:@"F"] || [@"fahrenheit" isEqualToString:[tempPref lowercaseString]]
+        : LMUnitsUS();
     recorder = [NSMutableArray new];
     recorderIndex = NSNotFound;
     target = MAX(touch ? LMSizeTouchTarget : LMSizeTarget,ceil(LMTypeLabelHeight*scale)+LMSpace3);
@@ -1818,8 +1821,7 @@ enum { ColumnCount = 8 };
     clock_gettime(CLOCK_BOOTTIME,&boot);
     NSDate *start = [NSDate dateWithTimeIntervalSinceNow:
         (double)[entry startTimeTicks]/sysconf(_SC_CLK_TCK)-boot.tv_sec-boot.tv_nsec/1e9];
-    NSString *started = [NSDateFormatter localizedStringFromDate:start dateStyle:NSDateFormatterShortStyle
-        timeStyle:NSDateFormatterMediumStyle];
+    NSString *started = LMFormatDateTime(start,nil,LMDateFigures|LMDateSeconds);
     NSString *body = [NSString stringWithFormat:@"PID %d   ·   %@\nStarted %@\n\n%@",
         [entry pid],[entry user],started,hard ?
         @"SIGKILL stops this process immediately. Unsaved work will be lost." :

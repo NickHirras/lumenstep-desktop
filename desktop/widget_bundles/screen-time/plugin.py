@@ -20,19 +20,23 @@ ACTION_PREFIXES: tuple[str, ...] = ('screentime.',)
 PRIVATE_SOURCE: bool = True
 
 REFRESH_POLICY: dict[str, Any] = {
-    'mode': 'polled',
+    'mode': 'adaptive',
+    'base': 'event',
+    'active': 'polled',
     'interval_seconds': 300,
     'coalesce_seconds': 120,
 }
 
 READS: dict[str, str] = {
     'usage.screen_time': (
-        'Tracks local desktop usage totals, top apps, and focus streaks in widget state '
-        'and an isolated local JSON file under ~/.local/state/lumenstep/widgets/screen-time.json.'
+        'Tracks foreground app durations from compositor window focus events in '
+        '~/.local/state/lumenstep/widgets/screen-time.json (with offline mock fallback).'
     ),
 }
 WAKES: dict[str, str] = {
-    'usage.screen_time': 'Polled every 5 minutes (coalesced within 120 s); no background threads or timers.',
+    'usage.screen_time': (
+        'Event-driven on focus changes (0 idle timers at rest); coalesced 5-minute rollup while a window is focused.'
+    ),
 }
 
 _STORE_REL_PATH = Path('.local') / 'state' / 'lumenstep' / 'widgets' / 'screen-time.json'
@@ -87,11 +91,14 @@ _DEFAULT_STREAK_DAYS = 5
 
 
 def refresh_policy(settings: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+    focused = bool(state.get('_live_app_focused', False))
     return {
-        'mode': 'polled',
+        'mode': 'adaptive',
+        'base': 'event',
+        'active': 'polled',
         'interval_seconds': 300,
         'coalesce_seconds': 120,
-        'effective_mode': 'polled',
+        'effective_mode': 'polled' if focused else 'event',
     }
 
 
@@ -320,9 +327,47 @@ def _range_snapshot(tracker: dict[str, Any]) -> tuple[str, int, list[dict[str, A
     return 'today', max(0, int(tracker['today_minutes'])), apps
 
 
+def _live_screen_time_snapshot(broker: Any, state: dict[str, Any]) -> dict[str, Any] | None:
+    if _is_preview(broker, state):
+        return None
+    getter = getattr(broker, 'get_screen_time_snapshot', None)
+    if not callable(getter):
+        return None
+    try:
+        snap = getter()
+    except Exception:
+        return None
+    if isinstance(snap, dict) and snap.get('has_live_data'):
+        return snap
+    return None
+
+
 def resolve(broker: Any, settings: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
     tracker, _ = _load_tracker(broker, settings, state)
-    active_range, active_minutes, apps = _range_snapshot(tracker)
+    live = _live_screen_time_snapshot(broker, state)
+    if live is not None:
+        active_range = tracker['active_range']
+        if active_range == 'yesterday':
+            bucket = live.get('yesterday') or {'minutes': 0, 'apps': []}
+            apps = _normalize_apps(list(bucket.get('apps') or []))
+            active_minutes = max(0, int(bucket.get('minutes') or 0))
+        elif active_range == 'week':
+            bucket = live.get('week') or {'minutes': 0, 'apps': []}
+            apps = _normalize_apps(list(bucket.get('apps') or []))
+            active_minutes = max(0, int(bucket.get('minutes') or 0))
+        else:
+            active_range = 'today'
+            bucket = live.get('today') or {'minutes': 0, 'apps': []}
+            apps = _normalize_apps(list(bucket.get('apps') or []))
+            active_minutes = max(0, int(bucket.get('minutes') or 0))
+            manual_mins = _normalize_nonneg_int(state.get('manual_focus_minutes'), 0)
+            if manual_mins > 0:
+                active_minutes += manual_mins
+                apps = _add_focus_app_minutes(apps, manual_mins)
+        default_feedback = 'Live compositor tracker · Desktop only'
+    else:
+        active_range, active_minutes, apps = _range_snapshot(tracker)
+        default_feedback = 'Local desktop log · Desktop only'
 
     goal_hours = tracker['goal_hours']
     goal_minutes = goal_hours * 60
@@ -372,7 +417,7 @@ def resolve(broker: Any, settings: dict[str, Any], state: dict[str, Any]) -> dic
         top_app_share = '0%'
         top_apps_footer = 'No app usage logged yet'
 
-    feedback = str(state.get('feedback') or '').strip() or 'Local desktop log · Desktop only'
+    feedback = str(state.get('feedback') or '').strip() or default_feedback
 
     return {
         'active_range': active_range,
@@ -447,6 +492,7 @@ def on_action(
         tracker['today_focus_minutes'] += _FOCUS_INCREMENT_MIN
         tracker['focus_sessions_today'] += 1
         tracker['today_apps'] = _add_focus_app_minutes(tracker['today_apps'], _FOCUS_INCREMENT_MIN)
+        state['manual_focus_minutes'] = _normalize_nonneg_int(state.get('manual_focus_minutes'), 0) + _FOCUS_INCREMENT_MIN
         if not tracker['streak_extended_today']:
             tracker['streak_days'] += 1
             tracker['streak_extended_today'] = True
@@ -476,6 +522,11 @@ def on_action(
         tracker['focus_sessions_today'] = 0
         tracker['streak_extended_today'] = False
         tracker['today_apps'] = []
+        state['manual_focus_minutes'] = 0
+        if not _is_preview(broker, state):
+            reset_fn = getattr(broker, 'reset_screen_time_today', None)
+            if callable(reset_fn):
+                reset_fn()
         state['feedback'] = 'Today usage reset to 0m'
         _save_tracker(path, state, tracker)
         return {

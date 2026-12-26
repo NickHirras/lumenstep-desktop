@@ -51,6 +51,11 @@ int main(int argc, const char **argv) {
     setenv("LC_PAPER", "de_DE.UTF-8", 1);
     unsetenv("LUMEN_DEFAULT_PAPER");
     assert([LMDefaultPaperID() isEqualToString:@"a4"]);
+    // Chile prints on Letter too. Its name does not say so; the table of formats does.
+    setenv("LC_PAPER", "es_CL.UTF-8", 1);
+    assert([LMDefaultPaperID() isEqualToString:@"letter"]);
+    setenv("LC_PAPER", "en_GB.UTF-8", 1);
+    assert([LMDefaultPaperID() isEqualToString:@"a4"]);
     setenv("LC_PAPER", "en_US.UTF-8", 1);
     assert([LMDefaultPaperID() isEqualToString:@"letter"]);
     NSSize portrait = LMPaperSizeForID(@"letter", NO);

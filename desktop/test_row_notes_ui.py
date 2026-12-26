@@ -1,0 +1,369 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Drive System Settings page by page and check that what a setting says is under its own row.
+
+The HIG calls this What a row says: a sentence that answers one control goes under that control's
+row, an error looks like an error, and the strip at the bottom of the window keeps only what is
+about the whole page. The shell's side is hand-written state on the private socket.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sys
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+if __name__ != '__main__':
+    raise unittest.SkipTest('a scripted session, run by desktop/row-notes-ui-test')
+import testenv
+testenv.isolate(integration=True)
+
+from settings_ui_driver import OUT, Driver
+
+PAGES = dict(network=0, lock=2, appearance=4, typography=5, power=6, desktop=7, input=10, users=11, about=14,
+             actions=17, printers=18, privacy=19, casting=20)
+PREVIEW = 'Preview changes last for this session.'
+
+
+def expect(messages, key, value=None):
+    for message in messages:
+        if message[0] == key and (value is None or message[1] == value):
+            return message
+    raise AssertionError(f'{key} {value} not in {messages}')
+
+
+class Page:
+    """One page as the shell describes it, and the shell's answers to what the person does there."""
+    def __init__(self, d, name, **state):
+        self.d, self.name, self.state = d, name, dict(state, page=PAGES[name])
+        self.show()
+
+    def show(self, **changes):
+        self.state.update(changes)
+        return self.d.push({}, **self.state)
+
+    def answer(self, words, request, error=False, **changes):
+        """What the shell says became of one request."""
+        return self.show(note=words, noteFor=request, noteError=error, notePage=self.state['page'], **changes)
+
+    def under(self, key, words, error=False):
+        return self.d.under(key, words, error)
+
+    def strip(self, words=''):
+        said = self.d.said()
+        assert said['strip'] == words, (self.name, words, said)
+
+    def shot(self, name=None):
+        self.d.shot(name or self.name)
+
+
+def check_desktop(d):
+    zone = dict(zone='America/Chicago', editable=True, reason='', busy=False, result='')
+    page = Page(d, 'desktop', wallpaper='Dusk', size=1, dodge=0, clockFormat=1, startups=['Restore my session', 'None'],
+                startup=0, widgetsEnabled=1, widgetsCount=0, placeLabel='', timeZone=zone)
+    hint = 'Move the pointer to the bottom edge to reveal the dock.'
+    assert 'dodge' not in d.said()['rows'], d.said()
+    still = d.frame('dodge')
+    # The dock's hint is about the dock's row.
+    page.show(dodge=1)
+    page.under('dodge', hint)
+    assert d.frame('dodge') == still, (still, d.frame('dodge'))
+    page.strip()
+    # A time zone that was not changed: under the Time zone row, as an error.
+    below = d.frame('place.name')[1]
+    page.show(timeZone=dict(zone, busy=True))
+    page.under('timeZone.change', 'Waiting for permission to change the time zone…')
+    page.show(timeZone=dict(zone, result='denied'))
+    refused = d.said()['rows']['timeZone.change']
+    assert refused['error'] and refused['words'].startswith('The time zone was not changed. It is still '), refused
+    assert refused['words'].endswith('Changing it needs an administrator’s password.'), refused
+    page.strip()
+    # My place: the lookup's answer is under the field that was typed in.
+    d.click('place.name')
+    d.type('Lisbon')
+    expect(d.press('Return'), 'place.set', 'Lisbon')
+    failed = 'Could not look that up. Check your connection and try again.'
+    page.answer(failed, 'place.set', error=True)
+    page.under('place.name', failed, error=True)
+    page.shot('desktop-dock')
+    page.answer('My place is Lisbon, Portugal.', 'place.set', placeLabel='Lisbon, Portugal')
+    page.under('place.name', 'My place is Lisbon, Portugal.')
+    # Remove My Place goes when the place does. What it did is said where a place is set.
+    expect(d.click('place.clear'), 'place.clear')
+    page.answer('My place was removed.', 'place.clear', placeLabel='')
+    page.under('place.name', 'My place was removed.')
+    page.strip()
+    # Every row kept its room: nothing above moved, and what is below the time zone only went down.
+    assert d.frame('dodge') == still, (still, d.frame('dodge'))
+    assert d.frame('place.name')[1] >= below, (below, d.frame('place.name'))
+    print('Desktop & Dock: the dock hint, the time zone and My place speak under their own rows')
+
+
+def check_appearance(d):
+    page = Page(d, 'appearance', accent='1766D8', tinted=0, mode=0, lightTime='07:00', darkTime='19:00')
+    d.click('custom')
+    d.key('ctrl+a')
+    d.type('zz')
+    assert d.press('Return') == [], d.last
+    page.under('custom', 'Enter a hex color such as #1766D8.', error=True)
+    page.strip()
+    page.shot('theme-colors')
+    # The next thing the person does takes the sentence away, and the row keeps its room.
+    row = d.frame('tint')
+    d.key('ctrl+a')
+    d.type('#2F9E44')
+    expect(d.press('Return'), 'accent', '#2F9E44')
+    page.show(accent='2F9E44')
+    assert 'custom' not in d.said()['rows'], d.said()
+    assert d.frame('tint') == row, (row, d.frame('tint'))
+    print('Theme & Colors: a color that cannot be read is refused under the color field')
+
+
+def check_typography(d):
+    page = Page(d, 'typography', font_size=14, terminalSize=12, family=0, families=['Inter'], terminalFont=0,
+                terminalFonts=['Monospace'])
+    d.click('exact.terminalSize')
+    d.key('ctrl+a')
+    d.type('14')
+    expect(d.press('Return'), 'terminalSize', 14)
+    page.answer('Restart Terminal to apply its new font.', 'terminalSize', terminalSize=14)
+    page.under('exact.terminalSize', 'Restart Terminal to apply its new font.')
+    # A number the slider cannot take is refused under that slider, and the other row goes on saying its own.
+    d.click('exact.fontSize')
+    d.key('ctrl+a')
+    d.type('99')
+    assert d.press('Return') == [], d.last
+    page.under('exact.fontSize', 'Enter a whole number from 10 to 22.', error=True)
+    page.under('exact.terminalSize', 'Restart Terminal to apply its new font.')
+    page.strip()
+    page.shot('fonts')
+    print('Fonts & Text Size: a number out of range and the Terminal note are under their sliders')
+
+
+def check_lock(d):
+    page = Page(d, 'lock', idle=1, lock=1, idleChoices=['1 minute', '5 minutes'], lockChoices=['Immediately', 'After 1 minute'])
+    keys = [key for key in json.loads(Path(OUT, 'settings-frames.json').read_text()) if key in ('idle', 'lock')]
+    assert keys, 'the Lock Screen page shows neither delay'
+    key = keys[0]
+    d.click(key)
+    sent = d.press('Down', 'Return')
+    assert sent and sent[0][0] == key, sent
+    failed = 'Could not apply this setting. Check the value and availability.'
+    page.answer(failed, key, error=True)
+    page.under(key, failed, error=True)
+    page.strip()
+    page.shot('lock-screen')
+    print('Lock Screen: a setting that could not be applied says so under itself')
+
+
+def check_power(d):
+    power = dict(battery='82% · On battery', source='battery', chargeLimitSupported=1, chargeLimited=0, chargeLimitPending=0)
+    page = Page(d, 'power', batteryPresent=1, power=power)
+    sent = d.click('chargeLimit')
+    assert sent and sent[0][0] == 'chargeLimit' and sent[0][1] in (1, True), sent
+    waiting = 'Waiting for permission to change the charge limit…'
+    page.answer(waiting, 'chargeLimit', power=dict(power, chargeLimitPending=1))
+    page.under('chargeLimit', waiting)
+    still = d.frame('chargeLimit')
+    page.answer('Charging stops at 80%.', 'chargeLimit', power=dict(power, chargeLimited=1))
+    page.under('chargeLimit', 'Charging stops at 80%.')
+    assert d.frame('chargeLimit') == still, (still, d.frame('chargeLimit'))
+    page.strip()
+    page.shot('power')
+    failed = 'Could not change the charge limit. Try again.'
+    page.answer(failed, 'chargeLimit', error=True, power=power)
+    page.under('chargeLimit', failed, error=True)
+    print('Power: the charge limit waits, succeeds and fails under its own switch')
+
+
+def check_input(d):
+    inputs = {'layoutNames': ['System default', 'English (US)', 'German'], 'layout': 1,
+              'secondNames': ['None', 'French', 'Spanish'], 'second': 0,
+              'composeNames': ['System default', 'Right Alt', 'Caps Lock'], 'compose': 1, 'repeatRate': 25,
+              'repeatDelay': 600, 'summonNames': ['Super+F12', 'F12', 'Ctrl+`'], 'summon': 0, 'summonHeight': 55}
+    page = Page(d, 'input', tab=0, font_size=14, inputs=inputs)
+    d.click('input.second')
+    expect(d.press('Down', 'Return'), 'input.second', 1)
+    later = 'Layout and Compose changes take effect at your next login.'
+    page.answer(later, 'input.second', inputs=dict(inputs, second=1))
+    page.under('input.second', later)
+    page.strip()
+    page.shot('keyboard')
+    refused = 'Choose a different primary layout first.'
+    page.answer(refused, 'input.second', error=True, inputs=inputs)
+    page.under('input.second', refused, error=True)
+    print('Keyboard & Input: what changing a layout did is under that layout')
+
+
+def check_about(d):
+    about = dict(brand=dict(id='generic', badge='SAMPLE', vendor='Sample', accent='1766D8'), model='Sample Laptop 16',
+                 vendor='Sample', modelNumber='SL16', chassis='Laptop', serial='', serialProtected=True, canRevealSerial=True,
+                 cpu='Sample CPU (8 cores)', architecture='x86_64', gpus=['Sample GPU'], memory='32 GB',
+                 displays=['Built-in Display · 2880 × 1800 @ 60 Hz'], disks=['Sample SSD · 2 TB'],
+                 storage=dict(percent=40, summary='800 GB of 2 TB used'), desktop='LumenStep', os='Debian GNU/Linux 13 (trixie)',
+                 kernel='Linux 6.12', windowing='Wayland (native)', renderer='AppKit (native)', hostname='sample',
+                 uptime='3 hours', heroSpecs='Sample CPU · 32 GB · 2 TB', heroSubtitle='Sample · Laptop · sample',
+                 heroOs='LumenStep · Debian GNU/Linux 13 (trixie)', busy=False,
+                 copyText='Sample Laptop 16\nOS: Debian GNU/Linux 13 (trixie)')
+    page = Page(d, 'about', about=about)
+    d.messages(0.6)
+    assert d.click('about.copy') == [], d.last
+    said = d.said()['rows'].get('about.copy')
+    assert said and said['words'] in ('System information copied to the clipboard.', 'Could not copy system information.'), d.said()
+    assert said['error'] == said['words'].startswith('Could not'), said
+    page.strip()
+    page.shot('about-copy')
+    # The serial number needs an administrator. What became of asking is under Reveal….
+    expect(d.click('about.serial'), 'about.serial')
+    page.answer('Waiting for administrator authorization…', 'about.serial')
+    page.under('about.serial', 'Waiting for administrator authorization…')
+    failed = 'Could not read the hardware serial number.'
+    page.answer(failed, 'about.serial', error=True)
+    page.under('about.serial', failed, error=True)
+    page.strip()
+    page.shot('about')
+    print('About: what Copy System Info and Reveal… did is under their own buttons')
+
+
+def check_privacy(d):
+    recent = dict(enabled=True, days=30, excluded=[], retention=[1, 7, 30, 90, 0], limit=200)
+    page = Page(d, 'privacy', recent=recent)
+    assert d.click('recent.clear') == [], d.last
+    expect(d.press('Tab', 'space'), 'recent.clear')
+    page.answer('Recent file history cleared.', 'recent.clear')
+    page.under('recent.clear', 'Recent file history cleared.')
+    page.strip()
+    page.shot('privacy')
+    failed = 'Could not clear recent file history. Try again.'
+    page.answer(failed, 'recent.clear', error=True)
+    page.under('recent.clear', failed, error=True)
+    print('Privacy: clearing recent files answers under its button, after the sheet')
+
+
+def check_users(d):
+    profile = dict(login='alex', name='Alex Rivera', email='alex@example.com', admin=True, photo='', removable=False)
+    page = Page(d, 'users', profile=profile, webcam=dict(devices=[], selected=None))
+    expect(d.click('user.password'), 'user.password')
+    words = 'Follow the prompts in Terminal. Passwords stay hidden as you type.'
+    page.show(profile=dict(profile, status=words, statusFor='user.password', statusError=False))
+    page.under('user.password', words)
+    page.strip()
+    page.shot('users')
+    words = 'Install lumenstep-terminal to change your password here.'
+    page.show(profile=dict(profile, status=words, statusFor='user.password', statusError=True))
+    page.under('user.password', words, error=True)
+    # A change nobody on the page asked for is said to the page.
+    page.show(profile=dict(profile, status='Loading profile…', statusFor='user.read', statusError=False))
+    page.strip('Loading profile…')
+    print('Users: what a button did is under it, and a reload is said to the page')
+
+
+def check_printers(d):
+    printers = dict(available=True, reason='', loading=False, busy=False, searching=False, error='', canAdvanced=True,
+                    default='', printers=[], jobs=[], nearby=[])
+    page = Page(d, 'printers')
+    d.push(printers, page=PAGES['printers'])
+    assert d.click('printers.addAddress') == [], d.last
+    words = 'Enter the printer’s host name, IP address or ipp:// address.'
+    page.d.under('printers.address', words, error=True)
+    page.strip()
+    page.shot('printers')
+    print('Printers: an empty address is refused under the address field')
+
+
+def check_casting(d):
+    casting = dict(enabled=True, isolated=False, scanning=False, devices=[], session={}, error='', note='')
+    page = Page(d, 'casting', casting=casting)
+    assert d.click('casting.addAddress') == [], d.last
+    page.under('casting.address', 'Enter a TV IP address or hostname.', error=True)
+    page.strip()
+    page.shot('casting')
+    print('Casting: an empty address is refused under the address field')
+
+
+def check_actions(d):
+    page = Page(d, 'actions', assistant={}, mcp={})
+    d.click('assistant.toggleAddCustom')
+    assert d.click('assistant.saveCustom') == [], d.last
+    page.under('assistant.saveCustom', 'Enter both an agent name and an ACP executable command.', error=True)
+    page.strip()
+    page.shot('actions-ai')
+    print('Actions & AI: an agent with no name or command is refused under Add Agent')
+
+
+def check_network(d):
+    page = Page(d, 'network', manager=1, canScan=1, wireless=1, wifiHardware=1, wifiAllowed=1, connection='Wired',
+                internet='Full', ip='192.0.2.10', gateway='192.0.2.1', networks=[], joinModes=[], saved=[])
+    expect(d.click('scan'), 'scan')
+    page.answer('Contacting NetworkManager…', 'scan', networkBusy=1)
+    said = d.said()
+    assert said['strip'] == '' and any(row['words'] == 'Contacting NetworkManager…' for row in said['rows'].values()), said
+    page.answer('No networks found. Try scanning again.', 'scan', networkBusy=0)
+    page.under('scan', 'No networks found. Try scanning again.')
+    page.strip()
+    page.shot('network')
+    failed = 'NetworkManager could not finish. Check access and try again.'
+    page.answer(failed, 'scan', error=True)
+    page.under('scan', failed, error=True)
+    print('Network: what a scan found is under the scan button')
+
+
+def check_preview(d):
+    """What is about the whole app stays in the strip."""
+    d.push({}, page=PAGES['lock'], personal=0, idle=1, lock=1)
+    assert d.said()['strip'] == PREVIEW, d.said()
+    d.shot('preview-strip')
+    print('A preview session: its one sentence is about the whole app and stays in the strip')
+
+
+def check_stopping(d):
+    """Asked to stop while it draws, Settings stops: it quits after the event, not inside the signal."""
+    zone = dict(zone='America/Chicago', editable=True, reason='', busy=False, result='')
+    for turn in range(15):
+        d = d if not turn else Driver()
+        d.push({}, wait=0.3, page=PAGES['desktop'], wallpaper='Dusk', size=1, dodge=0, clockFormat=1,
+               startups=['Restore my session', 'None'], startup=0, widgetsEnabled=1, widgetsCount=0, placeLabel='',
+               timeZone=zone)
+        for page in ('network', 'appearance', 'typography', 'power', 'desktop', 'about'):
+            d.mine.sendall(json.dumps(dict(page=PAGES[page])).encode() + b'\n')
+            time.sleep(0.01 * (turn % 7))
+        d.close()
+    print('Asked to stop while it draws a page, Settings stops, fifteen times of fifteen')
+
+
+CHECKS = [check_desktop, check_appearance, check_typography, check_lock, check_power, check_input, check_about,
+          check_privacy, check_users, check_printers, check_casting, check_actions, check_network, check_preview,
+          check_stopping]
+
+
+def main():
+    only = os.environ.get('ROW_NOTES_ONLY', '').split()
+    failed = []
+    for check in CHECKS:
+        if only and check.__name__[6:] not in only:
+            continue
+        d = Driver()
+        try:
+            check(d)
+        except Exception as error:
+            if not os.environ.get('ROW_NOTES_EXPLORE'):
+                print('last messages:', d.last)
+                d.shot('failure')
+                raise
+            failed.append(check.__name__)
+            print(f'FAILED {check.__name__}: {error!r}'[:1500])
+            try:
+                print('  controls:', sorted(json.loads(Path(OUT, 'settings-frames.json').read_text())))
+                print('  said:', d.said())
+                d.shot('failure-' + check.__name__[6:])
+            except Exception as again:
+                print('  ', again)
+        finally:
+            d.close()
+    assert not failed, failed
+    print('Verified what each row says, page by page')
+
+
+main()

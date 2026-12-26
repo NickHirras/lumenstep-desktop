@@ -15,13 +15,14 @@ if [[ ${1:-} != inside ]]; then
     image=${LUMEN_FORMATS_TEST_IMAGE:-localhost/lumen-formats-test}
     podman build -q -t "$image" -f desktop/Containerfile.formats-test desktop
     exec podman run --rm --init --network=none --cpus=4 -v "$PWD/desktop:/desktop:ro" \
-        -v "$PWD/installer/engine/finish:/finish:ro" \
+        -v "$PWD/installer/engine/finish:/finish:ro" -v "$PWD/kit/LumenFormatsTable.h:/kit/LumenFormatsTable.h:ro" \
         "$image" timeout 1200 bash /desktop/formats-test inside "${1:-all}"
 fi
 
 # The checkout can be private to its owner, and the step is installed owned by root.
-mkdir -p /usr/lib/lumenstep/desktop /test
-install -m644 /desktop/{formats.tsv,places.tsv,clock_format.py,testenv.py,test_region_formats.py} /usr/lib/lumenstep/desktop/
+mkdir -p /usr/lib/lumenstep/desktop /usr/lib/lumenstep/kit /test
+install -m644 /desktop/{formats.tsv,formats-locales.tsv,places.tsv,clock_format.py,testenv.py,test_region_formats.py} /usr/lib/lumenstep/desktop/
+install -m644 /kit/LumenFormatsTable.h /usr/lib/lumenstep/kit/
 install -m755 /desktop/{region_formats.py,formats.py} /usr/lib/lumenstep/desktop/
 ln -s desktop/region_formats.py /usr/lib/lumenstep/region-formats
 cd /usr/lib/lumenstep/desktop
@@ -29,7 +30,7 @@ cd /usr/lib/lumenstep/desktop
 echo '=== The table, against this Debian ==='
 python3 -B -m unittest -q test_region_formats.py
 nice -n 15 ./formats.py --check
-echo 'desktop/formats.tsv is what CLDR and glibc say here'
+echo 'The three tables are what CLDR and glibc say here'
 
 if grep -qv '^ *lo:' <(tail -n +3 /proc/net/dev); then echo 'This container has a network' >&2; exit 1; fi
 

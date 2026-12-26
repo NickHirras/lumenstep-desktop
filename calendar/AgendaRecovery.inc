@@ -234,8 +234,7 @@ static BOOL expiredEntry(NSDictionary *entry) {
     NSArray *entries=[self trashEntries];
     for (NSDictionary *entry in [entries reverseObjectEnumerator]) {
         NSString *title=[NSString stringWithFormat:@"Restore %@ — %@ · %@",[entry objectForKey:@"title"],
-            [entry objectForKey:@"store"],[NSDateFormatter localizedStringFromDate:[entry objectForKey:@"deleted"]
-                dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterShortStyle]];
+            [entry objectForKey:@"store"],LMFormatDateTime([entry objectForKey:@"deleted"],nil,LMDateFigures)];
         NSMenuItem *action=(id)[menu addItemWithTitle:title action:@selector(restoreEvent:) keyEquivalent:@""];
         [action setTarget:self]; [action setRepresentedObject:[entry objectForKey:@"token"]];
     }

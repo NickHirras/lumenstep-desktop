@@ -176,7 +176,7 @@ int main(void) {
     NSCAssert([speaking->note superview]==page && [[speaking->note stringValue] isEqual:plain] && ![speaking->mark superview] &&
         [[speaking->note textColor] isEqual:LMRawColor(palette.muted)] && ![[speaking->note textColor] isEqual:danger],
         @"Plain words are muted, with no mark and no red");
-    NSCAssert(NSIsEmptyRect([page rowWithNewNote]),@"What a row says when it first shows is not announced");
+    NSCAssert(NSEqualRects([page rowWithNewNote],speaking->frame),@"New words under a row that was on the page are announced");
     CGFloat roomy=NSMinY([below frame]), line=NSHeight([speaking->note frame]);
     NSCAssert(roomy>next,@"The words open room under their row");
     say(failed,YES,680);
@@ -200,6 +200,19 @@ int main(void) {
     [page forgetNotes];
     say(nil,NO,680);
     NSCAssert(NSMinY([below frame])==next && !speaking->note,@"Leaving the page gives the room back");
+    [page forgetNotes];
+    say(plain,NO,680);
+    NSCAssert(NSIsEmptyRect([page rowWithNewNote]),@"What a row says when the page opens is not announced");
+    NSButton *inside=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [sw addSubview:inside];
+    [page beginUpdates];
+    speaking=[page addRow:@"Files" controls:[NSArray arrayWithObject:sw]];
+    [page setNote:failed error:YES under:inside key:@"files"];
+    [page endUpdates];
+    NSCAssert([[speaking->note stringValue] isEqual:failed] && NSEqualRects([page rowWithNewNote],speaking->frame),
+        @"A view inside a row's control speaks for the row");
+    [inside removeFromSuperview];
+    [page forgetNotes];
     [page fitWidth:680 minimumHeight:300 scale:1 rtl:YES];
     say(failed,YES,680);
     [page fitWidth:680 minimumHeight:300 scale:1 rtl:YES];

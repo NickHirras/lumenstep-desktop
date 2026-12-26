@@ -4,6 +4,7 @@
 #import "LROPMLCodec.h"
 #import <GNUstepGUI/GSTheme.h>
 #import "../kit/LumenUtility.inc"
+#import "../kit/LumenFormats.h"
 #import "../kit/LumenBar.inc"
 #import "../kit/LumenTransition.inc"
 #import "../kit/LumenSegments.inc"
@@ -582,16 +583,12 @@ static NSString *lrRelativeTimeString(NSDate *date) {
     if (diff < 3600) return [NSString stringWithFormat:@"%dm ago", (int)(diff / 60)];
     if (diff < 86400) return [NSString stringWithFormat:@"%dh ago", (int)(diff / 3600)];
     if (diff < 172800) return @"Yesterday";
-    NSDateFormatter *df = [[[NSDateFormatter alloc] init] autorelease];
-    [df setDateFormat:@"MMM d"];
-    return [df stringFromDate:date] ?: @"";
+    return LMFormatDate(date, nil, 0);
 }
 
 static NSString *lrFullDateString(NSDate *date) {
     if (!date) return @"";
-    NSDateFormatter *df = [[[NSDateFormatter alloc] init] autorelease];
-    [df setDateFormat:@"MMM d, yyyy · HH:mm"];
-    return [df stringFromDate:date] ?: @"";
+    return [NSString stringWithFormat:@"%@ · %@", LMFormatDate(date, nil, LMDateYear), LMFormatTime(date, nil, NO)];
 }
 
 // ============================================================================

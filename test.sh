@@ -12,6 +12,17 @@ sleep .9
 xdotool windowfocus "$win"
 import -window "$win" build/overview.png
 click() { xdotool mousemove --window "$win" "$1" "$2" sleep 0.06 mousedown 1 sleep 0.08 mouseup 1; sleep .22; }
+# A slow computer answers late, and under Xvfb a release can wait unread until
+# the next event. Keep the pointer moving within the control while waiting.
+seen() {
+    local i
+    for i in {1..50}; do
+        grep -Eq "$1" build/gallery.log && return
+        xdotool mousemove_relative -- "$((i%2 ? 1 : -1))" 0
+        sleep .1
+    done
+    echo "Gallery never reported: $1"; return 1
+}
 click 560 40
 i=1
 for name in buttons text selection indicators data containers panels overview2; do
@@ -36,13 +47,13 @@ xdotool type ' Demo'
 sleep .25
 import -window "$win" build/interaction.png
 click 990 39
-for p in {0..7}; do grep -q "Page $p Lumen" build/gallery.log; done
-grep -q 'Page 0 GNUstep' build/gallery.log
-grep -q 'Pressed Primary' build/gallery.log
-grep -q 'Copies 4' build/gallery.log
-grep -q "Storage Cloud" build/gallery.log
-grep -q "Edited name" build/gallery.log
-grep -Eq 'Volume (19|20|21)' build/gallery.log
+for p in {0..7}; do seen "Page $p Lumen"; done
+seen 'Page 0 GNUstep'
+seen 'Pressed Primary'
+seen 'Copies 4'
+seen "Storage Cloud"
+seen "Edited name"
+seen 'Volume (19|20|21)'
 
 # Workflows use the live kit components. Exercise the same window across
 # reflow, sheet cancellation, a palette change and compact navigation.
@@ -50,10 +61,10 @@ click 80 416
 click 80 491
 xdotool key Return
 sleep .35
-grep -q 'Reading time 5' build/gallery.log
+seen 'Reading time 5'
 click 295 128
 click 400 128
-grep -q 'Preview 320 scale 2' build/gallery.log
+seen 'Preview 320 scale 2'
 import -window "$win" build/form-compact.png
 click 80 526
 click 330 310
@@ -66,24 +77,24 @@ sleep .45
 import -window "$win" build/review.png
 xdotool key Escape
 sleep .4
-grep -q 'Review kept' build/gallery.log
+seen 'Review kept'
 click 80 636
 click 1004 634
 xdotool key Return
 sleep .25
-grep -q "Motion 260 ms ×5" build/gallery.log
+seen "Motion 260 ms ×5"
 import -window "$win" build/motion.png
 click 666 146
+seen "Motion 260 ms ×5 Sheet"
 sleep 1.2
-grep -q "Motion 260 ms ×5 Sheet" build/gallery.log
 click 772 146
 sleep .54
-grep -q "Motion 420 ms ×5 Mode" build/gallery.log
+seen "Motion 420 ms ×5 Mode"
 import -window "$win" build/motion-mode.png
-grep -q "Page 13 Lumen" build/gallery.log
+seen "Page 13 Lumen"
 click 80 600
 click 320 228
-grep -q 'Copied Sidebar · #EEF2F7' build/gallery.log
+seen 'Copied Sidebar · #EEF2F7'
 import -window "$win" build/colors.png
 echo 'dark 4263eb 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
 sleep .8
@@ -94,13 +105,17 @@ for variant in colors colors-dark; do
     convert "build/$variant.png" -crop 12x12+225+2 -colorspace Gray -format '%[fx:mean]\n' info:
 done | awk 'NR==1 {light=$1} NR==2 {dark=$1} END {exit !(NR==2 && light>.75 && dark<.35)}'
 click 720 228
-grep -q 'Copied Sidebar · #1D212A' build/gallery.log
-for p in {8..12}; do grep -q "Page $p Lumen" build/gallery.log; done
+seen 'Copied Sidebar · #1D212A'
+for p in {8..12}; do seen "Page $p Lumen"; done
 xdotool windowsize "$win" 320 620
 sleep .4
 click 75 20
 click 80 490
 import -window "$win" build/form-narrow.png
+for i in {1..50}; do
+    grep 'Page ' build/gallery.log | tail -1 | grep -q 'Page 9 Lumen' && break
+    sleep .1
+done
 grep 'Page ' build/gallery.log | tail -1 | grep -q 'Page 9 Lumen'
 xdotool key ctrl+w
 for i in {1..40}; do kill -0 "$pid" 2>/dev/null || break; sleep .1; done

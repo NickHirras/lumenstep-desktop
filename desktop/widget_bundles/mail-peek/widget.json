@@ -12,9 +12,7 @@
   "visibility": "desktop",
   "allowed_visibilities": ["desktop"],
   "refresh": {
-    "mode": "polled",
-    "interval_seconds": 300,
-    "coalesce_seconds": 120
+    "mode": "event"
   },
   "source": {
     "type": "mail.peek"
@@ -91,7 +89,7 @@
     "selected_id": "msg-1",
     "last_opened_label": "Opened: None yet",
     "preview_count_label": "Showing up to 3 rows",
-    "refresh_label": "Polled every 5 min · Desktop only",
+    "refresh_label": "Event-driven · Desktop only",
     "read_only_note": "Read-only preview · No send or delete"
   },
   "empty": "No messages in inbox",

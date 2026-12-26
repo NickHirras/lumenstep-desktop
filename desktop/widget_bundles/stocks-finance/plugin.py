@@ -157,13 +157,49 @@ def _normalize_chart_style(raw: Any) -> str:
     return val if val in ('area', 'line') else 'area'
 
 
-def _parse_symbol_list(raw: Any) -> list[str]:
+def _live_quotes(broker: Any, state: dict[str, Any]) -> tuple[dict[str, dict[str, Any]] | None, str]:
+    if _is_preview(broker, state):
+        return None, 'Offline mock feed · Refreshes every 5 min'
+    getter = getattr(broker, 'get_stocks_cached', None)
+    if not callable(getter):
+        return None, 'Offline mock feed · Refreshes every 5 min'
+    try:
+        cached = getter()
+    except Exception:
+        return None, 'Offline mock feed · Refreshes every 5 min'
+    if not isinstance(cached, dict) or not isinstance(cached.get('quotes'), dict) or not cached['quotes']:
+        return None, 'Offline mock feed · Refreshes every 5 min'
+    merged: dict[str, dict[str, Any]] = {}
+    for raw_sym, entry in cached['quotes'].items():
+        sym = _normalize_symbol(raw_sym)
+        if not _SYMBOL_RE.match(sym) or not isinstance(entry, dict):
+            continue
+        series = entry.get('series') if isinstance(entry.get('series'), dict) else {}
+        if not all(isinstance(series.get(rk), list) and series.get(rk) for rk in RANGES):
+            continue
+        merged[sym] = entry
+    if not merged:
+        return None, 'Offline mock feed · Refreshes every 5 min'
+    caption = 'Live quotes · Market hours' if cached.get('live') else 'Cached quotes · Offline'
+    return merged, caption
+
+
+def _live_enabled(broker: Any, state: dict[str, Any]) -> bool:
+    if _is_preview(broker, state):
+        return False
+    fn = getattr(broker, 'stocks_live_configured', None)
+    return bool(callable(fn) and fn())
+
+
+def _parse_symbol_list(raw: Any, known: dict[str, dict[str, Any]] | None = None, *, allow_any: bool = False) -> list[str]:
+    pool = known if known is not None else MARKET_FEED
     items = raw if isinstance(raw, list) else str(raw or '').split(',')
     out: list[str] = []
     seen: set[str] = set()
     for item in items:
         sym = _normalize_symbol(item)
-        if sym in MARKET_FEED and sym not in seen:
+        valid = bool(_SYMBOL_RE.match(sym)) if allow_any else (sym in pool)
+        if valid and sym not in seen:
             out.append(sym)
             seen.add(sym)
             if len(out) >= MAX_WATCHLIST:
@@ -171,16 +207,22 @@ def _parse_symbol_list(raw: Any) -> list[str]:
     return out
 
 
-def _default_watchlist(settings: dict[str, Any]) -> list[str]:
-    parsed = _parse_symbol_list(settings.get('default_symbols'))
+def _default_watchlist(settings: dict[str, Any], known: dict[str, dict[str, Any]] | None = None) -> list[str]:
+    parsed = _parse_symbol_list(settings.get('default_symbols'), known)
     return parsed if parsed else list(DEFAULT_WATCHLIST)
 
 
-def _watchlist(settings: dict[str, Any], state: dict[str, Any]) -> list[str]:
+def _watchlist(
+    settings: dict[str, Any],
+    state: dict[str, Any],
+    known: dict[str, dict[str, Any]] | None = None,
+    *,
+    allow_any: bool = False,
+) -> list[str]:
     if 'watchlist' in state and isinstance(state['watchlist'], list):
         # Preserve an intentionally emptied list until the user adds or resets.
-        return _parse_symbol_list(state['watchlist'])
-    return _default_watchlist(settings)
+        return _parse_symbol_list(state['watchlist'], known, allow_any=allow_any)
+    return _default_watchlist(settings, known)
 
 
 def _active_range(settings: dict[str, Any], state: dict[str, Any]) -> str:
@@ -209,8 +251,9 @@ def _format_price(value: float, compact: bool = False) -> str:
     return f'${value:,.2f}'
 
 
-def _series_metrics(symbol: str, range_key: str) -> dict[str, Any]:
-    entry = MARKET_FEED[symbol]
+def _series_metrics(symbol: str, range_key: str, quotes_map: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    pool = quotes_map if quotes_map is not None else MARKET_FEED
+    entry = pool[symbol]
     series = [float(v) for v in entry['series'][range_key]]
     start = series[0]
     current = series[-1]
@@ -235,11 +278,15 @@ def _series_metrics(symbol: str, range_key: str) -> dict[str, Any]:
     }
 
 
-def _build_watchlist_rows(watchlist: list[str], range_key: str) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+def _build_watchlist_rows(
+    watchlist: list[str],
+    range_key: str,
+    quotes_map: dict[str, dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     rows: list[dict[str, str]] = []
     compact_rows: list[dict[str, str]] = []
     for sym in watchlist:
-        m = _series_metrics(sym, range_key)
+        m = _series_metrics(sym, range_key, quotes_map)
         rows.append({
             'title': f"{sym} {m['price_text']}",
             'detail': m['delta_text'],
@@ -251,28 +298,32 @@ def _build_watchlist_rows(watchlist: list[str], range_key: str) -> tuple[list[di
     return rows, compact_rows
 
 
-def _available_text(watchlist: list[str]) -> str:
-    remaining = [sym for sym in MARKET_FEED if sym not in watchlist]
+def _available_text(watchlist: list[str], quotes_map: dict[str, dict[str, Any]] | None = None) -> str:
+    pool = quotes_map if quotes_map is not None else MARKET_FEED
+    remaining = [sym for sym in pool if sym not in watchlist]
     if not remaining:
-        return 'All 8 mock symbols added'
+        return f'All {len(pool)} mock symbols added'
     return 'Available: ' + ', '.join(remaining)
 
 
 def resolve(broker: Any, settings: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
-    _is_preview(broker, state)
-    watchlist = _watchlist(settings, state)
+    live_map, offline_caption = _live_quotes(broker, state)
+    quotes_map = {**MARKET_FEED, **live_map} if live_map is not None else MARKET_FEED
+    allow_any = _live_enabled(broker, state)
+    watchlist = _watchlist(settings, state, quotes_map, allow_any=allow_any)
+    watchlist = [sym for sym in watchlist if sym in quotes_map]
     active_range = _active_range(settings, state)
     chart_style = _normalize_chart_style(settings.get('chart_style'))
     use_area = chart_style == 'area'
-    rows, compact_rows = _build_watchlist_rows(watchlist, active_range)
+    rows, compact_rows = _build_watchlist_rows(watchlist, active_range, quotes_map)
     range_subtitle = _RANGE_LABELS[active_range]
-    available_text = _available_text(watchlist)
+    available_text = _available_text(watchlist, quotes_map)
     feedback = str(state.get('feedback') or '').strip()
 
     if watchlist:
         focus_idx = _focus_index(watchlist, state)
         focus_sym = watchlist[focus_idx]
-        m = _series_metrics(focus_sym, active_range)
+        m = _series_metrics(focus_sym, active_range, quotes_map)
         is_up = m['is_up']
         has_focus = True
         no_focus = False
@@ -323,7 +374,7 @@ def resolve(broker: Any, settings: dict[str, Any], state: dict[str, Any]) -> dic
         remove_label = 'Remove'
         default_feedback = 'Watchlist empty · Add a symbol'
 
-    movers_up = sum(1 for sym in watchlist if _series_metrics(sym, active_range)['is_up'])
+    movers_up = sum(1 for sym in watchlist if _series_metrics(sym, active_range, quotes_map)['is_up'])
     movers_down = len(watchlist) - movers_up
     market_subtitle = f'{active_range} · {movers_up} up, {movers_down} down' if watchlist else f'{active_range} · Watchlist empty'
 
@@ -368,7 +419,7 @@ def resolve(broker: Any, settings: dict[str, Any], state: dict[str, Any]) -> dic
         'remove_focus_label': remove_label,
         'available_symbols_text': available_text,
         'edit_feedback': feedback or default_feedback,
-        'offline_caption': 'Offline mock feed · Refreshes every 5 min',
+        'offline_caption': offline_caption,
     }
 
 
@@ -382,8 +433,10 @@ def on_action(
     dropped_paths: list[str] | None = None,
     dropped_text: str | None = None,
 ) -> dict[str, Any] | None:
-    _is_preview(broker, state)
-    watchlist = _watchlist(settings, state)
+    allow_any = _live_enabled(broker, state)
+    live_map, _ = _live_quotes(broker, state)
+    quotes_map = {**MARKET_FEED, **live_map} if live_map is not None else MARKET_FEED
+    watchlist = _watchlist(settings, state, quotes_map, allow_any=allow_any)
 
     if action == 'stocks.cycle_range':
         requested = str(args.get('range') or '').strip().upper()
@@ -427,7 +480,7 @@ def on_action(
             msg = 'Enter a valid ticker symbol (1-6 letters).'
             state['feedback'] = msg
             return {'ok': False, 'error': msg}
-        if sym not in MARKET_FEED:
+        if not allow_any and sym not in quotes_map:
             msg = f'Unknown symbol {sym}. Try AMZN, SPY, TSLA, or AAPL.'
             state['feedback'] = msg
             return {'ok': False, 'error': msg}

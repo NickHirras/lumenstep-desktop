@@ -16,9 +16,9 @@ NSString *LMPlacesTable(void);
 NSString *LMZoneName(NSString *zone, NSString *locale);
 // "Chicago": the town tzdata names the zone after.
 NSString *LMZoneTown(NSString *zone);
-// "10:05 AM": the wall clock in a zone at an instant.
+// "10:05 AM" or "10:05": the wall clock in a zone at an instant, on the clock of the account (LumenFormats.h).
 NSString *LMZoneClock(NSString *zone, NSDate *instant, NSString *locale);
-// The same on the clock someone chose: hours is 12 or 24, or 0 for the locale's own.
+// The same on a clock someone chose: hours is 12 or 24, or 0 for the account's own.
 NSString *LMZoneClockIn(NSString *zone, NSDate *instant, NSString *locale, int hours);
 // Text without case or accents, so "zurich" finds "Zürich".
 NSString *LMPlaceFold(NSString *text);

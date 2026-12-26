@@ -15,6 +15,10 @@ mkdir -m700 "$XDG_RUNTIME_DIR"
         -o /tmp/keyboard-test /tests/keyboard-test.m Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
         $(gnustep-config --gui-libs) -lxkbcommon
     /tmp/keyboard-test
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -IHeaders -I. $(pkg-config --cflags cairo) \
+        -o /tmp/seat-test /tests/seat-test.m Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
+        $(gnustep-config --gui-libs) -lwayland-client -lwayland-server
+    /tmp/seat-test
     gcc $(gnustep-config --objc-flags) -ITools /tests/test-pasteboard.m -o /tmp/test-pasteboard \
         $(gnustep-config --gui-libs) -lwayland-client
     /tmp/test-pasteboard
@@ -31,6 +35,12 @@ for i in {1..100}; do
     kill -0 "$server" || { tail /out/weston.log; exit 1; }
     sleep .05
 done
+# A slow computer answers late. Wait for a line in a log, or fail and name it.
+seen() {
+    local i
+    for i in {1..100}; do grep -q "$1" "$2" && return; sleep .1; done
+    echo "Never reported in $2: $1"; return 1
+}
 env -u DISPLAY /tmp/clip-test -GSBackend libgnustep-wayland -GSSuppressAppIcon YES
 env -u DISPLAY /tmp/glyphs-test /out/glyphs.png -GSBackend libgnustep-wayland -GSSuppressAppIcon YES
 # A real wheel through Weston: one event per notch, counted once, whatever the
@@ -38,9 +48,11 @@ env -u DISPLAY /tmp/glyphs-test /out/glyphs.png -GSBackend libgnustep-wayland -G
 env -u DISPLAY WAYLAND_DEBUG=client /tmp/scroll-live -GSBackend libgnustep-wayland -GSSuppressAppIcon YES \
     >/out/scroll-live.log 2>/out/scroll-live.err &
 probe=$!
-for i in {1..100}; do grep -q '^ready' /out/scroll-live.log && break; kill -0 "$probe"; sleep .1; done
+seen '^ready' /out/scroll-live.log
 sleep 1
-xdotool mousemove 700 500 sleep .3 click 5 sleep .2 click 5 sleep .2 click 4 sleep .2 click --repeat 4 --delay 3 5 sleep .5
+xdotool mousemove 700 500 sleep .3 click 5 sleep .2 click 5 sleep .2 click 4 sleep .2 click --repeat 4 --delay 3 5
+for i in {1..50}; do [[ $(grep -c '^scroll ' /out/scroll-live.log) -ge 7 ]] && break; sleep .1; done
+sleep .5 # Any wheel event counted twice would follow by now.
 kill "$probe"
 grep -c '^scroll ' /out/scroll-live.log | grep -qx 7
 grep -q 'axis_discrete' /out/scroll-live.err
@@ -74,8 +86,8 @@ click 841 224
 xdotool key End type " Demo"
 sleep .35
 click 93 164
+seen 'Pressed Primary' /out/client.log
+seen 'Edited name' /out/client.log
+seen 'Page 1 Lumen' /out/client.log
 import -window root /out/buttons.png
-grep -q 'Pressed Primary' /out/client.log
-grep -q 'Edited name' /out/client.log
-grep -q 'Page 1 Lumen' /out/client.log
 echo 'Lumen rendered a Wayland window and handled typing, button and sidebar clicks.'

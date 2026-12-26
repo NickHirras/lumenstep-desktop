@@ -126,11 +126,22 @@ class WidgetRegistry:
         self._by_source: dict[str, WidgetPluginEntry] = {}
         self._by_action_prefix: list[tuple[str, WidgetPluginEntry]] = []
         self._loaded = False
+        self._revision: int = 0
+
+    def _rebuild_indexes(self) -> None:
+        by_source: dict[str, WidgetPluginEntry] = {}
+        by_action_prefix: list[tuple[str, WidgetPluginEntry]] = []
+        for entry in self._entries.values():
+            for st_name in entry.source_types:
+                by_source[st_name] = entry
+            for prefix in entry.action_prefixes:
+                by_action_prefix.append((prefix, entry))
+        by_action_prefix.sort(key=lambda pair: len(pair[0]), reverse=True)
+        self._by_source = by_source
+        self._by_action_prefix = by_action_prefix
 
     def reload(self) -> None:
         entries: dict[str, WidgetPluginEntry] = {}
-        by_source: dict[str, WidgetPluginEntry] = {}
-        by_action_prefix: list[tuple[str, WidgetPluginEntry]] = []
 
         for root, trusted in _search_roots(self._extra_roots):
             for child in sorted(root.iterdir()):
@@ -208,16 +219,32 @@ class WidgetRegistry:
                     wakes=wakes,
                 )
                 entries[tid] = entry
-                for st_name in source_types:
-                    by_source[st_name] = entry
-                for prefix in action_prefixes:
-                    by_action_prefix.append((prefix, entry))
 
-        by_action_prefix.sort(key=lambda pair: len(pair[0]), reverse=True)
         self._entries = entries
-        self._by_source = by_source
-        self._by_action_prefix = by_action_prefix
+        self._rebuild_indexes()
         self._loaded = True
+        self._revision += 1
+
+    @property
+    def revision(self) -> int:
+        self.ensure_loaded()
+        return self._revision
+
+    def register(self, entry: WidgetPluginEntry) -> int:
+        self.ensure_loaded()
+        self._entries[entry.template_id] = entry
+        self._rebuild_indexes()
+        self._revision += 1
+        return self._revision
+
+    def unregister(self, template_id: str) -> bool:
+        self.ensure_loaded()
+        if template_id not in self._entries:
+            return False
+        self._entries.pop(template_id, None)
+        self._rebuild_indexes()
+        self._revision += 1
+        return True
 
     def ensure_loaded(self) -> None:
         if not self._loaded:

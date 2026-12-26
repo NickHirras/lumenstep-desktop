@@ -128,6 +128,34 @@ fi
 test ! -e /etc/apt/sources.list.d/lumen-store-unsigned-test.sources
 test ! -e /etc/apt/keyrings/lumen-store-unsigned-test.gpg
 
+# The helper works from its own private copy of the reviewed key. A file that is
+# not the reviewed one is refused, and so is a link to one.
+ln -s "$work/fixture-repo.asc" "$work/key-link.asc"
+for key in "$work/fixture-repo.gpg" "$work/key-link.asc"; do
+    rc=0; "$helper" sources add-repo swap-test "file://$work/repo" trixie main "$key" "$key_digest" 2>>helper-tests.log || rc=$?
+    if [[ $rc != 42 ]]; then echo "FAIL: helper took a signing key nobody reviewed ($rc): $key" >&2; exit 1; fi
+done
+# Swap the key for a link to a file only root can read, right after GnuPG has
+# checked it. The reviewed key must be installed, never the other file.
+echo "only root may read this" > "$work/root-only"
+chmod 600 "$work/root-only"
+cp "$work/fixture-repo.gpg" "$work/swap.gpg"
+mv /usr/bin/gpg /usr/bin/gpg.real
+cat > /usr/bin/gpg <<SWAP
+#!/bin/bash
+/usr/bin/gpg.real "\$@"; rc=\$?
+ln -sf "$work/root-only" "$work/swap.gpg"
+exit \$rc
+SWAP
+chmod 755 /usr/bin/gpg
+rc=0; "$helper" sources add-repo swap-test "file://$work/repo" trixie main "$work/swap.gpg" "$(digest "$work/swap.gpg")" >>helper-tests.log 2>&1 || rc=$?
+mv /usr/bin/gpg.real /usr/bin/gpg
+test -L "$work/swap.gpg"
+if [[ $rc != 0 ]] || ! cmp -s /etc/apt/keyrings/lumen-store-swap-test.gpg "$work/fixture-repo.gpg"; then
+    echo "FAIL: a signing key swapped during its check reached the helper ($rc)" >&2; exit 1
+fi
+"$helper" sources remove-repo swap-test "$(digest /etc/apt/sources.list.d/lumen-store-swap-test.sources)" >>helper-tests.log 2>&1
+
 # Signed fixture repo MUST succeed, expose lumen-repo-widget, install & remove it, and remove repo cleanly!
 "$helper" sources add-repo fixture-repo "file://$work/repo" trixie main "$work/fixture-repo.asc" "$key_digest" >>helper-tests.log 2>&1
 if "$helper" sources add-repo fixture-repo "file://$work/badrepo" trixie main "$work/fixture-repo.asc" "$key_digest" 2>>helper-tests.log; then

@@ -13,6 +13,7 @@
 #import "../../kit/LumenSetup.inc"
 #import "../../kit/LumenHelper.inc"
 #import "../../kit/LumenMenu.h"
+#import "../../kit/LumenFormats.h"
 
 static NSString *const LRChecking = @"checking", *const LRChoose = @"choose", *const LRAsk = @"ask",
     *const LRWorking = @"working", *const LRDone = @"done";
@@ -69,15 +70,14 @@ static NSString *LRFormat(NSString *key, ...) {
 // "Today, 1:38 PM" in a list, and "Wednesday, December 23 at 1:38 PM" when asking.
 - (NSString *)when:(BOOL)full {
     if (!date) return @"";
-    NSInteger hour = [date hourOfDay];
-    NSString *time = [NSString stringWithFormat:@"%ld:%02ld\u00a0%@", (long)(hour % 12 ?: 12),
-        (long)[date minuteOfHour], hour < 12 ? @"AM" : @"PM"];
+    // 1:33 PM stays on one line.
+    NSString *time = [LMFormatTime(date, nil, NO) stringByReplacingOccurrencesOfString:@" " withString:@"\u00a0"];
     NSCalendarDate *now = [NSCalendarDate calendarDate];
     NSInteger days = [now dayOfCommonEra] - [date dayOfCommonEra];
-    if (full) return LRFormat(@"when.long", [date descriptionWithCalendarFormat:@"%A, %B %e"], time);
+    if (full) return LRFormat(@"when.long", LMFormatDate(date, nil, LMDateWeekday | LMDateLong), time);
     if (days == 0) return LRFormat(@"when.today", time);
     if (days == 1) return LRFormat(@"when.yesterday", time);
-    return LRFormat(@"when.day", [date descriptionWithCalendarFormat:days > 0 && days < 7 ? @"%A" : @"%B %e"], time);
+    return LRFormat(@"when.day", days > 0 && days < 7 ? [date descriptionWithCalendarFormat:@"%A"] : LMFormatDate(date, nil, LMDateLong), time);
 }
 - (NSInteger)icon {
     if ([kind isEqual:@"before-update"] || [kind isEqual:@"after-update"]) return LMIconPackage;
