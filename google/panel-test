@@ -229,10 +229,16 @@ def check():
             media_cfg = Path.home() / '.config/lumenstep-media.json'
             wait_until(lambda: media_cfg.is_file() and json.loads(media_cfg.read_text()).get('webcam') == '/dev/video2')
 
-            # Escape twice more: back to the first view, then closed.
+            # Escape twice more: back to the first view, then closed. The shell knows of the first
+            # view a moment before the popover is told, and an Escape that arrives in between only
+            # goes back again. So give it that moment, and press again if it is still open.
             subprocess.run(['wtype', '-k', 'Escape'], check=True)
             wait_until(lambda: quick.view == 'main' and quick.native_output == 'HEADLESS-1')
-            subprocess.run(['wtype', '-k', 'Escape'], check=True)
+            for _ in range(5):
+                time.sleep(.4)
+                if quick.native_output is None:
+                    break
+                subprocess.run(['wtype', '-k', 'Escape'], check=True)
             wait_until(lambda: quick.native_output is None)
             ui_call(lambda: desktop.settings.show(2))
             wait_page('Lock Screen')
