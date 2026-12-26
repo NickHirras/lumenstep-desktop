@@ -65,6 +65,8 @@ from assistant_playbooks import PlaybookCatalog, default_playbooks_dir
 CONFIG_FILENAME = 'lumenstep-assistant.json'
 THREADS_REL_PATH = 'lumenstep/assistant/threads.json'
 SOCKET_FILENAME = 'lumen-assistant.sock'
+# The quiet line under a reply made while the person keeps desktop tools off.
+TOOLS_OFF_LINE = 'Looking things up in your apps is turned off. Turn it on in System Settings → Actions & AI.'
 TRIGGER_FILENAME = 'show-assistant'
 
 FOLDER_MODES: tuple[str, ...] = ('scratch', 'home', 'custom')
@@ -1256,9 +1258,10 @@ class AssistantBroker(CheckpointActions):
         self.config.full_access_default = bool(enabled)
         self.config.save(self.pref_path, personal=self.personal)
         if enabled:
+            # Full Access skips the questions. It does not undo a switch the person turned off.
             mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
             if mcp is not None and not mcp.config.enabled:
-                mcp.set_enabled(True)
+                mcp.turn_on_unless_kept_off()
         self._emit_change()
 
     def add_custom_agent(self, name: str, command: str, args: str = '') -> dict:
@@ -2708,9 +2711,14 @@ class AssistantBroker(CheckpointActions):
                 raise ValueError(f'{prov_name} accepts up to {limit // 1024} KB per message. '
                                  'Remove an attachment or choose another agent.')
 
-            # Ensure Desktop MCP is auto-enabled when user actively submits in LumenAssistant
+            # A request in Assistant turns desktop tools on, until the person has turned them off.
+            # Then they stay off and the reply says so. A model on this computer is offered none;
+            # an agent keeps its thread, which its own approvals need, and is refused each tool.
+            tools_off = False
             if console_revision is None and mcp is not None and not mcp.config.enabled:
-                mcp.set_enabled(True)
+                tools_off = not mcp.turn_on_unless_kept_off()
+                if tools_off and inference:
+                    mcp = None
 
             if thread['title'] == 'New Thread':
                 if clean_prompt:
@@ -2769,6 +2777,8 @@ class AssistantBroker(CheckpointActions):
                 import local_context
                 asst_msg['provenance'] = local_context.provenance(
                     recognized=from_image, vision=bool(pixels), offline=thread['provider'] == 'local')
+            if tools_off:
+                asst_msg['provenance'] = ' · '.join(filter(None, (asst_msg.get('provenance'), TOOLS_OFF_LINE)))
             thread['messages'].append(asst_msg)
             # Keep the local draft for retry until the worker completes.
             # Console attachments have a separate lifetime and review flow.

@@ -4965,6 +4965,10 @@ static NSButton *findConfirmButtonInView(NSView *v) {
         [c toggleSafetyMode:nil];
         return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
     }
+    if ([action isEqualToString:@"click_tools_chip"]) {
+        [c mcpChipClicked:nil];
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+    }
     if ([action isEqualToString:@"set_composer"]) {
         NSString *txt = dictStr(args, @"text");
         [c->composerText setString:txt];

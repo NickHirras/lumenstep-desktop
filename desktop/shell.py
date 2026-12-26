@@ -309,7 +309,7 @@ class Desktop:
         self.mcp = MCPController(
             self,
             personal=PERSONAL,
-            on_change=lambda: self.settings.publish() if self.settings.channel else None,
+            on_change=self._desktop_tools_changed,
         )
         self.assistant = AssistantBroker(
             self,
@@ -568,6 +568,14 @@ class Desktop:
 
     def logout(self):
         self.leaving.request(self.leaving.logout_action)
+
+    def _desktop_tools_changed(self):
+        """Settings and Assistant's window both show whether desktop tools are on."""
+        if self.settings.channel:
+            self.settings.publish()
+        assistant = getattr(self, 'assistant', None)
+        if assistant is not None:
+            assistant._broadcast_state()
 
     def watch_updates(self, **files):
         """Say once when updates need a restart or a new login to finish.

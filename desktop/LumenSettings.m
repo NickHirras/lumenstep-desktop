@@ -7575,7 +7575,7 @@ static NSArray *bundledProfileAvatars(void) {
     BOOL fullAccess=number(asst,@"fullAccessDefault");
 
     [self check:@"Work with open apps & windows"
-         detail:@"Turns on when you message Assistant and pauses automatically whenever your screen is locked."
+         detail:@"Turns on the first time you message Assistant. Once you turn it off here, it stays off. Pauses while your screen is locked."
             key:@"mcp.enabled" on:mcpEnabled];
 
     [[self check:@"Read open windows, notes & screen text"

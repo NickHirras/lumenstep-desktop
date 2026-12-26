@@ -2,8 +2,9 @@
 """LumenStep Desktop MCP (`lumen-mcp`) stdio server and shell service broker.
 
 Security & privacy invariants:
-- Off by default (`enabled = False`). Rejects all external calls until enabled
-  in System Settings -> Actions & AI (or Full Access is explicitly armed).
+- Off by default (`enabled = False`). A request in Assistant turns it on until the
+  person has turned it off in System Settings -> Actions & AI. From then it stays
+  off, in Full Access too, until they turn it on themselves.
 - Rejects all requests immediately while the session is locked (`$LUMEN_RUN/locked`).
 - Authenticates local UNIX domain socket peers (`$XDG_RUNTIME_DIR/lumen-mcp.sock`,
   mode `0600`) via `SO_PEERCRED` same-UID verification.
@@ -194,9 +195,16 @@ def external_mcp_config_snippet(command_path: str = '/usr/bin/lumen-mcp') -> str
     )
 
 
+# What a model is told when it asks for a tool while the switch is off, in words it can pass on.
+TOOLS_OFF = ('Working with apps and windows is turned off on this computer, so nothing can be looked up or opened. '
+             'Only the person can turn it on, with “Work with open apps & windows” in System Settings → Actions & AI.')
+
+
 @dataclass
 class MCPConfig:
     enabled: bool = False
+    # The person turned it off. Only they turn it on again: a request in Assistant no longer does.
+    kept_off: bool = False
     tier_read: bool = True
     tier_draft: bool = True
     tier_write: str = 'ask'  # 'ask' | 'off'
@@ -225,6 +233,10 @@ class MCPConfig:
         tw = data.get('tierWrite')
         if tw in ('ask', 'off'):
             cfg.tier_write = tw
+        # A file from before this was kept says off only where somebody turned it off: nothing
+        # else is saved while it is off, since the rows under the switch are disabled then.
+        kept = data.get('keptOff')
+        cfg.kept_off = not cfg.enabled and (kept if isinstance(kept, bool) else data.get('enabled') is False)
         return cfg
 
     def save(self, path: Path | None = None, *, personal: bool = True) -> bool:
@@ -234,6 +246,7 @@ class MCPConfig:
         payload = json.dumps(
             {
                 'enabled': bool(self.enabled),
+                'keptOff': bool(self.kept_off and not self.enabled),
                 'tierRead': bool(self.tier_read),
                 'tierDraft': bool(self.tier_draft),
                 'tierWrite': self.tier_write if self.tier_write in ('ask', 'off') else 'ask',
@@ -4354,9 +4367,19 @@ class MCPController:
         }
 
     def set_enabled(self, enabled: bool) -> None:
+        """The person's own choice, in Settings or by the control in Assistant's window. Off is kept."""
         self.config.enabled = bool(enabled)
+        self.config.kept_off = not enabled
         self.config.save(self.pref_path, personal=self.personal)
         self._emit_change()
+
+    def turn_on_unless_kept_off(self) -> bool:
+        """What a request in Assistant does by itself: on, unless the person turned it off. Says whether it is on."""
+        if not self.config.enabled and not self.config.kept_off:
+            self.config.enabled = True
+            self.config.save(self.pref_path, personal=self.personal)
+            self._emit_change()
+        return bool(self.config.enabled)
 
     def set_tier_read(self, enabled: bool) -> None:
         self.config.tier_read = bool(enabled)
@@ -4645,11 +4668,10 @@ class MCPController:
                 return {'behavior': 'allow', 'updatedInput': tool_input}
             return {'behavior': 'deny', 'message': f'User denied {target_tool}.'}
 
+        # Off is off in every mode. Full Access skips the questions, not the person's switch.
+        if not self.config.enabled:
+            raise PermissionError(TOOLS_OFF)
         if not full_access:
-            if not self.config.enabled:
-                raise PermissionError(
-                    'Desktop MCP is turned off. Enable Desktop MCP in System Settings → Actions & AI.'
-                )
             if is_external and not self.config.allow_external_clis:
                 raise PermissionError(
                     'External Terminal & IDE access to lumen-mcp is turned off in System Settings → Actions & AI.'

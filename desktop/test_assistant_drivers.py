@@ -636,6 +636,89 @@ for line in sys.stdin:
             os.environ.clear()
             os.environ.update(orig_env)
 
+    def test_desktop_tools_the_person_turned_off_stay_off(self):
+        """A request turns the tools on only until the person has chosen. Their off holds, in Full Access too."""
+        import assistant_broker
+        import lumen_mcp
+        orig_env = os.environ.copy()
+        os.environ.update(HOME=str(self.home), LUMEN_RUN=str(self.runtime), XDG_RUNTIME_DIR=str(self.runtime),
+                          LUMEN_ASSISTANT_TEST='1')
+        pref = self.home / '.config/lumenstep-mcp.json'
+
+        class DummyDesktop:
+            pass
+
+        def start():
+            desk = DummyDesktop()
+            desk.mcp = MCPController(desk, runtime_dir=self.runtime, pref_path=pref, home_dir=self.home, personal=True)
+            desk.assistant = AssistantBroker(
+                desk, runtime_dir=self.runtime, out_dir=self.runtime,
+                pref_path=self.home / '.config/lumenstep-assistant.json',
+                threads_path=self.home / '.local/share/lumenstep/assistant/threads.json',
+                home_dir=self.home, personal=True)
+            return desk
+
+        def ask(desk, mode='safe'):
+            """One request whose agent looks up the calendar. Returns the reply."""
+            broker = desk.assistant
+            thread = broker.threads[0]
+            thread['mode'] = mode
+            broker.send_prompt(thread['id'], 'What is on my calendar?')
+            deadline = time.monotonic() + 8.0
+            while thread.get('running') and time.monotonic() < deadline:
+                time.sleep(0.04)
+            self.assertFalse(thread.get('running'))
+            return thread['messages'][-1]
+
+        (self.runtime / 'lumen-assistant-test.json').write_text(json.dumps({
+            'mcp_calls': [{'name': 'calendar_list_events', 'arguments': {}}],
+            'reply': 'Done.', 'append_tool_output': True}), encoding='utf-8')
+        desk = start()
+        try:
+            # Nobody has chosen yet: the first request turns the tools on, as before.
+            self.assertFalse(desk.mcp.config.enabled)
+            reply = ask(desk)
+            self.assertTrue(desk.mcp.config.enabled)
+            self.assertEqual(reply['tools'][0]['state'], 'done')
+            self.assertFalse(reply.get('provenance'))
+
+            # The person turns the switch off in Settings. A request leaves it off and says so.
+            desk.mcp.set_enabled(False)
+            for mode in ('safe', 'full_access'):
+                with self.subTest(mode=mode):
+                    reply = ask(desk, mode)
+                    self.assertFalse(desk.mcp.config.enabled, 'a request turned on what the person turned off')
+                    self.assertEqual(reply['tools'][0]['state'], 'error')
+                    self.assertIn('Only the person can turn it on', reply['text'])
+                    self.assertEqual(reply['provenance'], assistant_broker.TOOLS_OFF_LINE)
+            self.assertNotRegex(assistant_broker.TOOLS_OFF_LINE + lumen_mcp.TOOLS_OFF, r'(?i)\bMCP\b|lumen-mcp|tier')
+
+            # Arming Full Access for new conversations does not undo it either.
+            desk.assistant.set_full_access_default(True)
+            self.assertFalse(desk.mcp.config.enabled)
+            desk.assistant.set_full_access_default(False)
+        finally:
+            desk.assistant.shutdown()
+            desk.mcp.shutdown()
+        try:
+            # After a restart it is still off, and still theirs to turn on.
+            desk = start()
+            self.assertFalse(desk.mcp.config.enabled)
+            self.assertEqual(ask(desk)['tools'][0]['state'], 'error')
+            self.assertFalse(desk.mcp.config.enabled)
+
+            # The control in Assistant's own window is the person's act: on, and it works.
+            desk.assistant._dispatch_ui_op({'op': 'enable_mcp'})
+            self.assertTrue(desk.mcp.config.enabled)
+            reply = ask(desk)
+            self.assertEqual(reply['tools'][0]['state'], 'done')
+            self.assertFalse(reply.get('provenance'))
+        finally:
+            desk.assistant.shutdown()
+            desk.mcp.shutdown()
+            os.environ.clear()
+            os.environ.update(orig_env)
+
     def test_context_starters_ask_question_and_outcomes_broker(self):
         # 1. Pure deterministic context-aware starter prompts
         s_default = starter_prompts_for_thread({'attachments': [], 'attached_folders': []}, home_dir=self.home)
@@ -2900,6 +2983,47 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         harness.wait(lambda: selected('LumenAssistant'), timeout=5)
         assistant_ui_perform('click_outcome', {'index': 0})
         harness.wait(lambda: selected('LumenEditor'), timeout=6)
+
+        # ----------------------------------------------------------------
+        # 6b. Desktop tools the person turned off stay off, and the reply says so
+        # ----------------------------------------------------------------
+        import assistant_broker
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenAssistant'], check=False)
+        harness.wait(lambda: selected('LumenAssistant'), timeout=5)
+        assert desktop.mcp.config.enabled
+        desktop.settings.apply_preference('mcp.enabled', 0)     # the switch in Settings → Actions & AI
+        harness.wait(lambda: assistant_ui_ctx().get('mcp_enabled') is False, timeout=5)
+        fixture = run_dir / 'lumen-assistant-test.json'
+        earlier = fixture.read_text(encoding='utf-8')
+        fixture.write_text(json.dumps({
+            'mcp_calls': [{'name': 'calendar_list_events', 'arguments': {}}],
+            'reply': 'I could not look at your calendar.', 'append_tool_output': True}), encoding='utf-8')
+
+        def ask_about_today():
+            assistant_ui_perform('new_thread', {})
+            harness.wait(lambda: assistant_ui_ctx().get('message_count') == 0, timeout=5)
+            assistant_ui_perform('set_composer', {'text': 'What is on my calendar today?'})
+            assistant_ui_perform('send', {})
+            harness.wait(lambda: assistant_ui_ctx().get('message_count') == 2
+                         and not assistant_ui_ctx().get('running', True), timeout=10)
+            harness.pump(0.4)
+            thread = desktop.assistant._find_thread_locked(desktop.assistant.active_thread_id)
+            return thread['messages'][-1]
+
+        reply = ask_about_today()
+        assert not desktop.mcp.config.enabled, 'A request turned on the tools the person turned off'
+        assert reply['tools'][0]['state'] == 'error' and 'Only the person can turn it on' in reply['text'], reply
+        assert assistant_ui_ctx().get('last_provenance') == assistant_broker.TOOLS_OFF_LINE, assistant_ui_ctx()
+        both_shots('assistant-tools-turned-off')
+        # The control in Assistant's own window is the person's act: on, and the next request works.
+        assistant_ui_perform('click_tools_chip', {})
+        harness.wait(lambda: desktop.mcp.config.enabled and assistant_ui_ctx().get('mcp_enabled') is True, timeout=5)
+        reply = ask_about_today()
+        assert reply['tools'][0]['state'] == 'done' and not assistant_ui_ctx().get('last_provenance'), reply
+        save_shot('assistant-tools-on-again-light')
+        fixture.write_text(earlier, encoding='utf-8')
+        print('Verified desktop tools the person turned off stay off at a request and are said under the reply, '
+              'and that Assistant\'s own control turns them on', flush=True)
 
         # ----------------------------------------------------------------
         # 7. Dropped & Pasted Files, Playbooks, Branching & Markdown Export

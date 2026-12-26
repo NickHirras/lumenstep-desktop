@@ -178,6 +178,40 @@ class LumenMCPUnitTests(unittest.TestCase):
         snippet = json.loads(external_mcp_config_snippet('/usr/bin/lumen-mcp'))
         self.assertEqual(snippet['mcpServers']['lumenstep']['command'], '/usr/bin/lumen-mcp')
 
+    def test_a_switch_the_person_turned_off_is_kept_off(self):
+        def restarted():
+            self.ctrl.shutdown()
+            self.ctrl = MCPController(None, runtime_dir=self.runtime, pref_path=self.pref, home_dir=self.home,
+                                      personal=True)
+            return self.ctrl
+
+        # Nobody has chosen: a request in Assistant turns the tools on.
+        self.assertFalse(self.pref.exists())
+        self.assertTrue(self.ctrl.turn_on_unless_kept_off())
+        self.assertTrue(restarted().config.enabled)
+
+        # Off by the person holds over requests and restarts, and in Full Access.
+        self.ctrl.set_enabled(False)
+        self.assertTrue(self.ctrl.config.kept_off)
+        self.assertFalse(self.ctrl.turn_on_unless_kept_off())
+        self.assertFalse(restarted().turn_on_unless_kept_off())
+        for mode in ('safe', 'full_access'):
+            tok = self.ctrl.register_session(thread_id=f't-{mode}', mode_getter=lambda mode=mode: mode)
+            with self.subTest(mode=mode), self.assertRaisesRegex(PermissionError, 'Only the person can turn it on'):
+                self.ctrl.execute_tool('windows_list', {}, session_token=tok)
+
+        # On by the person works again, and forgets the off.
+        self.ctrl.set_enabled(True)
+        self.assertFalse(self.ctrl.config.kept_off)
+        self.assertIn('windows', self.ctrl.execute_tool('windows_list', {}, session_token=tok))
+
+        # A file from before the choice was recorded: off there was somebody's off, so it is kept.
+        self.pref.write_text(json.dumps({'enabled': False, 'tierRead': True}), encoding='utf-8')
+        self.assertFalse(restarted().turn_on_unless_kept_off())
+        self.pref.write_text(json.dumps({'enabled': True}), encoding='utf-8')
+        self.assertTrue(restarted().config.enabled)
+        self.assertFalse(self.ctrl.config.kept_off)
+
     def test_screen_lock_blocks_all_tiers_including_full_access(self):
         self.ctrl.set_enabled(True)
         tok = self.ctrl.register_session(thread_id='t-yolo', mode_getter=lambda: 'full_access')
