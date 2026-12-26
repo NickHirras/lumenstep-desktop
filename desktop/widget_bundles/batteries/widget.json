@@ -1,0 +1,310 @@
+{
+  "widget": 1,
+  "id": "batteries",
+  "name": "Batteries",
+  "description": "Host and wireless peripheral battery rings with charging indicators and configurable low-power alerts.",
+  "category": "system_media",
+  "order": 12,
+  "keywords": ["battery", "batteries", "power", "charge", "charging", "bluetooth", "headphones", "mouse", "trackpad", "peripheral", "low", "alert", "ring"],
+  "prompt_card": "Monitor laptop and Bluetooth peripheral battery levels with charging indicators and low-power alerts",
+  "sizes": ["small", "medium", "large"],
+  "preferred_size": "medium",
+  "visibility": "both",
+  "allowed_visibilities": ["desktop", "lock_screen", "both"],
+  "refresh": {
+    "mode": "polled",
+    "interval_seconds": 60,
+    "coalesce_seconds": 30
+  },
+  "source": {
+    "type": "power.batteries"
+  },
+  "grants": {},
+  "settings": {
+    "low_threshold": {
+      "type": "choice",
+      "label": "Low battery threshold (%)",
+      "choices": ["15", "20", "25"],
+      "default": "20"
+    },
+    "alerts_enabled": {
+      "type": "choice",
+      "label": "Low-power alerts",
+      "choices": ["on", "off"],
+      "default": "on"
+    },
+    "hide_full": {
+      "type": "choice",
+      "label": "Hide full peripherals",
+      "choices": ["off", "on"],
+      "default": "off"
+    }
+  },
+  "sample": {
+    "dev1_visible": true,
+    "dev1_name": "Laptop",
+    "dev1_pct": 82,
+    "dev1_sublabel": "Charging",
+    "dev1_charging": true,
+    "dev1_show_normal": false,
+    "dev1_show_charging": true,
+    "dev1_show_low": false,
+
+    "dev2_visible": true,
+    "dev2_name": "Headphones",
+    "dev2_pct": 18,
+    "dev2_sublabel": "Low battery",
+    "dev2_charging": false,
+    "dev2_show_normal": false,
+    "dev2_show_charging": false,
+    "dev2_show_low": true,
+
+    "dev3_visible": true,
+    "dev3_name": "Mouse",
+    "dev3_pct": 64,
+    "dev3_sublabel": "Discharging",
+    "dev3_charging": false,
+    "dev3_show_normal": true,
+    "dev3_show_charging": false,
+    "dev3_show_low": false,
+
+    "dev4_visible": true,
+    "dev4_name": "Trackpad",
+    "dev4_pct": 100,
+    "dev4_sublabel": "Full",
+    "dev4_charging": false,
+    "dev4_show_normal": true,
+    "dev4_show_charging": false,
+    "dev4_show_low": false,
+    "dev4_show_ok": true,
+
+    "any_charging": true,
+    "alert_active": true,
+    "banner_normal": false,
+    "alert_title": "Low alert",
+    "alert_short": "Low: 18%",
+    "alert_banner": "Low: Headphones 18% (≤ 20%)",
+    "status_title": "Charging",
+    "status_banner": "Charging · Laptop 82%",
+    "header_status": "4 devices · 1 low",
+    "count_short": "4 devices",
+    "lowest_label": "HP 18%",
+    "alerts_enabled": true,
+    "hide_full": false,
+    "threshold_pct": 20,
+    "threshold_short": "≤ 20%",
+    "threshold_label": "Threshold: 20%",
+    "poll_badge": "30s poll",
+    "alerts_status": "Alert active · Poll 30s",
+    "alerts_detail": "Alert when discharging at or below 20%",
+    "hide_full_detail": "Keep host laptop visible; hide 100% peripherals",
+    "source_summary": "Sample peripherals · Offline",
+    "device_rows": [
+      {"title": "Laptop", "detail": "82% Chg", "icon": "bolt"},
+      {"title": "Headphones", "detail": "18% Low", "icon": "bolt"},
+      {"title": "Mouse", "detail": "64%", "icon": "check"},
+      {"title": "Trackpad", "detail": "100% Full", "icon": "check"}
+    ]
+  },
+  "empty": "No batteries detected",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Devices",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "row",
+              "gap": 6,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "gauge", "style": "ring", "current": "$dev1_pct", "min": 0, "max": 100, "label": "$dev1_name", "tone": "success", "showIf": "$dev1_show_normal", "keep": 1},
+                {"type": "gauge", "style": "ring", "current": "$dev1_pct", "min": 0, "max": 100, "label": "$dev1_name", "tone": "accent", "showIf": "$dev1_show_charging", "keep": 1},
+                {"type": "gauge", "style": "ring", "current": "$dev1_pct", "min": 0, "max": 100, "label": "$dev1_name", "tone": "danger", "showIf": "$dev1_show_low", "keep": 1},
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "Charging", "role": "caption", "tone": "accent", "showIf": "$dev1_charging", "keep": 2},
+                    {"type": "text", "text": "$alert_short", "role": "caption", "tone": "danger", "showIf": "$alert_active", "keep": 1},
+                    {"type": "text", "text": "$lowest_label", "role": "caption", "tone": "secondary", "keep": 2},
+                    {"type": "text", "text": "$count_short", "role": "caption", "tone": "secondary", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 6,
+              "sizes": ["medium", "wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$alert_title", "role": "caption", "tone": "danger", "showIf": "$alert_active", "keep": 1},
+                    {"type": "text", "text": "$lowest_label", "role": "caption", "tone": "danger", "showIf": "$alert_active", "keep": 1},
+                    {"type": "text", "text": "$status_title", "role": "caption", "tone": "accent", "showIf": "$banner_normal", "keep": 1},
+                    {"type": "text", "text": "$count_short", "role": "caption", "tone": "secondary", "keep": 2},
+                    {"type": "text", "text": "$threshold_short", "role": "caption", "tone": "secondary", "showIf": "$alert_active", "keep": 3}
+                  ]
+                },
+                {"type": "gauge", "style": "ring", "current": "$dev1_pct", "min": 0, "max": 100, "label": "$dev1_name", "tone": "success", "showIf": "$dev1_show_normal", "keep": 1},
+                {"type": "gauge", "style": "ring", "current": "$dev1_pct", "min": 0, "max": 100, "label": "$dev1_name", "tone": "accent", "showIf": "$dev1_show_charging", "keep": 1},
+                {"type": "gauge", "style": "ring", "current": "$dev1_pct", "min": 0, "max": 100, "label": "$dev1_name", "tone": "danger", "showIf": "$dev1_show_low", "keep": 1},
+                {"type": "gauge", "style": "ring", "current": "$dev2_pct", "min": 0, "max": 100, "label": "$dev2_name", "tone": "success", "showIf": "$dev2_show_normal", "keep": 1},
+                {"type": "gauge", "style": "ring", "current": "$dev2_pct", "min": 0, "max": 100, "label": "$dev2_name", "tone": "accent", "showIf": "$dev2_show_charging", "keep": 1},
+                {"type": "gauge", "style": "ring", "current": "$dev2_pct", "min": 0, "max": 100, "label": "$dev2_name", "tone": "danger", "showIf": "$dev2_show_low", "keep": 1},
+                {"type": "gauge", "style": "ring", "current": "$dev3_pct", "min": 0, "max": 100, "label": "$dev3_name", "tone": "success", "showIf": "$dev3_show_normal", "keep": 1},
+                {"type": "gauge", "style": "ring", "current": "$dev3_pct", "min": 0, "max": 100, "label": "$dev3_name", "tone": "accent", "showIf": "$dev3_show_charging", "keep": 1},
+                {"type": "gauge", "style": "ring", "current": "$dev3_pct", "min": 0, "max": 100, "label": "$dev3_name", "tone": "danger", "showIf": "$dev3_show_low", "keep": 1},
+                {"type": "gauge", "style": "ring", "current": "$dev4_pct", "min": 0, "max": 100, "label": "$dev4_name", "tone": "success", "showIf": "$dev4_show_ok", "keep": 1},
+                {"type": "gauge", "style": "ring", "current": "$dev4_pct", "min": 0, "max": 100, "label": "$dev4_name", "tone": "danger", "showIf": "$dev4_show_low", "keep": 1}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "Batteries", "role": "heading", "tone": "ink", "keep": 1},
+                    {"type": "text", "text": "$header_status", "role": "caption", "tone": "secondary", "keep": 1}
+                  ]
+                },
+                {"type": "text", "text": "$alert_banner", "role": "caption", "tone": "danger", "showIf": "$alert_active", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 10,
+                  "keep": 1,
+                  "children": [
+                    {"type": "gauge", "style": "ring", "current": "$dev1_pct", "min": 0, "max": 100, "label": "$dev1_name", "sublabel": "$dev1_sublabel", "tone": "success", "showIf": "$dev1_show_normal", "keep": 1},
+                    {"type": "gauge", "style": "ring", "current": "$dev1_pct", "min": 0, "max": 100, "label": "$dev1_name", "sublabel": "$dev1_sublabel", "tone": "accent", "showIf": "$dev1_show_charging", "keep": 1},
+                    {"type": "gauge", "style": "ring", "current": "$dev1_pct", "min": 0, "max": 100, "label": "$dev1_name", "sublabel": "$dev1_sublabel", "tone": "danger", "showIf": "$dev1_show_low", "keep": 1},
+                    {"type": "gauge", "style": "ring", "current": "$dev2_pct", "min": 0, "max": 100, "label": "$dev2_name", "sublabel": "$dev2_sublabel", "tone": "success", "showIf": "$dev2_show_normal", "keep": 1},
+                    {"type": "gauge", "style": "ring", "current": "$dev2_pct", "min": 0, "max": 100, "label": "$dev2_name", "sublabel": "$dev2_sublabel", "tone": "accent", "showIf": "$dev2_show_charging", "keep": 1},
+                    {"type": "gauge", "style": "ring", "current": "$dev2_pct", "min": 0, "max": 100, "label": "$dev2_name", "sublabel": "$dev2_sublabel", "tone": "danger", "showIf": "$dev2_show_low", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 10,
+                  "keep": 2,
+                  "children": [
+                    {"type": "gauge", "style": "ring", "current": "$dev3_pct", "min": 0, "max": 100, "label": "$dev3_name", "sublabel": "$dev3_sublabel", "tone": "success", "showIf": "$dev3_show_normal", "keep": 2},
+                    {"type": "gauge", "style": "ring", "current": "$dev3_pct", "min": 0, "max": 100, "label": "$dev3_name", "sublabel": "$dev3_sublabel", "tone": "accent", "showIf": "$dev3_show_charging", "keep": 2},
+                    {"type": "gauge", "style": "ring", "current": "$dev3_pct", "min": 0, "max": 100, "label": "$dev3_name", "sublabel": "$dev3_sublabel", "tone": "danger", "showIf": "$dev3_show_low", "keep": 2},
+                    {"type": "gauge", "style": "ring", "current": "$dev4_pct", "min": 0, "max": 100, "label": "$dev4_name", "sublabel": "$dev4_sublabel", "tone": "success", "showIf": "$dev4_show_normal", "keep": 2},
+                    {"type": "gauge", "style": "ring", "current": "$dev4_pct", "min": 0, "max": 100, "label": "$dev4_name", "sublabel": "$dev4_sublabel", "tone": "accent", "showIf": "$dev4_show_charging", "keep": 2},
+                    {"type": "gauge", "style": "ring", "current": "$dev4_pct", "min": 0, "max": 100, "label": "$dev4_name", "sublabel": "$dev4_sublabel", "tone": "danger", "showIf": "$dev4_show_low", "keep": 2}
+                  ]
+                },
+                {"type": "text", "text": "$source_summary", "role": "caption", "tone": "secondary", "keep": 3}
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Alerts",
+        "view": {
+          "type": "column",
+          "gap": 6,
+          "children": [
+            {
+              "type": "column",
+              "gap": 2,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "toggle", "label": "Low alerts", "checked": "$alerts_enabled", "style": "switch", "action": "batteries.toggle_alerts", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$threshold_short", "style": "tonal", "action": "batteries.cycle_threshold", "keep": 1},
+                    {"type": "button", "label": "Refresh", "style": "outlined", "action": "batteries.refresh", "keep": 1}
+                  ]
+                },
+                {"type": "toggle", "label": "Hide full", "checked": "$hide_full", "style": "switch", "action": "batteries.toggle_hide_full", "keep": 2}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium", "wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 10,
+                  "keep": 1,
+                  "children": [
+                    {"type": "toggle", "label": "Low alerts", "checked": "$alerts_enabled", "style": "switch", "action": "batteries.toggle_alerts", "keep": 1},
+                    {"type": "toggle", "label": "Hide full", "checked": "$hide_full", "style": "switch", "action": "batteries.toggle_hide_full", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$threshold_label", "style": "tonal", "action": "batteries.cycle_threshold", "keep": 1},
+                    {"type": "button", "label": "Refresh", "icon": "refresh", "style": "outlined", "action": "batteries.refresh", "keep": 1}
+                  ]
+                },
+                {"type": "text", "text": "$alerts_status", "role": "caption", "tone": "danger", "showIf": "$alert_active", "keep": 2},
+                {"type": "text", "text": "$alerts_status", "role": "caption", "tone": "secondary", "showIf": "$banner_normal", "keep": 2}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "Battery Alerts", "role": "heading", "tone": "ink", "keep": 1},
+                    {"type": "text", "text": "$poll_badge", "role": "caption", "tone": "accent", "icon": "clock", "keep": 2}
+                  ]
+                },
+                {"type": "text", "text": "$alert_banner", "role": "caption", "tone": "danger", "showIf": "$alert_active", "keep": 1},
+                {"type": "toggle", "label": "Low-power alerts", "detail": "$alerts_detail", "checked": "$alerts_enabled", "style": "switch", "action": "batteries.toggle_alerts", "keep": 1},
+                {"type": "toggle", "label": "Hide full peripherals", "detail": "$hide_full_detail", "checked": "$hide_full", "style": "switch", "action": "batteries.toggle_hide_full", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$threshold_label", "style": "tonal", "action": "batteries.cycle_threshold", "keep": 1},
+                    {"type": "button", "label": "Refresh", "icon": "refresh", "style": "outlined", "action": "batteries.refresh", "keep": 1}
+                  ]
+                },
+                {"type": "list", "items": "$device_rows", "max": 4, "emptyText": "No batteries detected", "keep": 2}
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
