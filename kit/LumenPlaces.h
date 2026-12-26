@@ -54,6 +54,10 @@ NSString *LMPlaceZone(NSString *key);
 - (BOOL)knowsCountry:(NSString *)code;
 // The country a zone belongs to, as its two-letter code, when the table has it.
 - (NSString *)countryOfZone:(NSString *)zone;
+// "United Kingdom" for "GB", as the table names it. nil for a country with no town in it.
+- (NSString *)countryNamed:(NSString *)code;
+// Every country the table has a town in: its name by its two-letter code.
+- (NSDictionary *)countryNames;
 // The zones worth offering for a country, from east to west: the ones most of
 // its towns keep, and no more than LMPlaceZonesOffered. Zones that go by the
 // same name and show the same time now are offered once. Every other zone is

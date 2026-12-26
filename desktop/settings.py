@@ -12,8 +12,10 @@ import displays as D
 import media
 import power
 import wifi
+import account_formats
 import clock_format
 import my_place
+import region_formats
 import time_zone
 import bluetooth
 import printers
@@ -39,6 +41,7 @@ import re
 
 SEAT = 'LUMEN_LOGIN' in os.environ
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
+INSTALLED = PERSONAL and os.getenv('LUMEN_INSTALLED') == '1'
 RUNTIME = Path(os.getenv('LUMEN_RUN', os.environ['XDG_RUNTIME_DIR']))
 WIDGETS_STATE = Path.home() / '.config/lumenstep/widgets-state.json'
 
@@ -150,7 +153,7 @@ def setting_page(key):
         return PAGES['appearance']
     if key in ('family', 'fontSize', 'terminalSize', 'terminalFont', 'resetFont'):
         return PAGES['typography']
-    if prefix in ('gallery', 'startup', 'size', 'dodge', 'clock', 'timeZone', 'widgets', 'place'):
+    if prefix in ('gallery', 'startup', 'size', 'dodge', 'clock', 'timeZone', 'formats', 'widgets', 'place'):
         return PAGES['desktop']
     if key in ('brightness', 'kbdBrightness', 'suspend', 'powerProfile', 'autoSaver', 'stayAwake',
                'stayAwakeDuration', 'chargeLimit', *POWER_CHOICES):
@@ -306,6 +309,10 @@ class Settings:
         self.time_zone_follower = time_zone.Follower(self._time_zone_changed)
         # A stand-in's zone is this session's from the start, as /etc/localtime is a login's.
         time_zone.apply_to_process(self.time_zone_follower.zone)
+        self.formats_busy = False
+        self.formats_result = ''
+        # The formats this account chose, for every app the session opens.
+        account_formats.enter_session(personal=PERSONAL, installed=INSTALLED, runtime=RUNTIME)
         self.undo, self.redo = [], []
         self.appearance = ShellAppearance(None, None, PERSONAL)
         # The session restored Reduce motion before the compositor started.
@@ -1653,6 +1660,7 @@ class Settings:
                     casting=self.casting_service.snapshot() if getattr(self, 'casting_service', None) is not None else {},
                     vpns=list(self.data.get('vpns') or ()),
                     **self.widget_state(), **self.place_state(), **self.time_zone_state(),
+                    **self.formats_state(),
                     **self.hardware_report_state())
         if page is not None:
             data['page'] = page
@@ -1799,6 +1807,63 @@ class Settings:
         if self.channel is not None:
             self.last = None
             self.publish()
+
+    def formats_state(self):
+        """The country whose formats the account has. Settings names it and writes its examples."""
+        if not hasattr(self, 'formats_busy'):
+            return {}
+        service = getattr(self, 'time_zone', None)
+        speaks = account_formats.language()
+        return {'formats': dict(country=account_formats.country(service.zone() or '' if service else ''),
+                                language=speaks,
+                                # A language other than English writes its own dates and numbers, whatever the country.
+                                words=not region_formats.english(speaks),
+                                busy=self.formats_busy, result=self.formats_result)}
+
+    def set_formats(self, country):
+        """Give the account a country's formats. Nobody is asked for a password: the choice is the account's own."""
+        if self.formats_busy:
+            return
+        try:
+            wanted = account_formats.choose(country)
+        except (LookupError, OSError):
+            self.formats_result = 'failed'
+            self.publish()
+            return
+        # The desktop's own parts read the choice itself, so they change now.
+        self._formats_changed()
+        self.formats_busy = True
+        self.formats_result = ''
+        threading.Thread(target=self._prepare_formats, args=(country, wanted), daemon=True).start()
+        self.publish()
+
+    def _prepare_formats(self, country, wanted):
+        # Apps written for other desktops need the computer's own data for the country. Making it takes a while.
+        try:
+            account_formats.prepare(country, installed=INSTALLED)
+        except Exception:
+            pass
+        GLib.idle_add(self._formats_prepared, wanted)
+
+    def _formats_prepared(self, wanted):
+        kept = account_formats.export(wanted, installed=INSTALLED)
+        self.formats_busy = False
+        self.formats_result = 'kept' if kept else 'changed'
+        if self.channel is not None:
+            self.last = None
+            self.publish()
+        return False
+
+    def _formats_changed(self):
+        """The account's formats changed. Everything of the shell's that writes a date, a time or a number reads again."""
+        clock_format.sync_gsettings_clock_format(clock_format.effective_clock_format())
+        layers = getattr(self.desktop, 'layers', None)
+        if layers is not None:
+            layers.panel.redraw()
+        for name in ('clock_popover', 'widgets'):
+            clock = getattr(self.desktop, name, None)
+            if clock is not None:
+                clock.on_clock_format_changed()
 
     def widgets_action(self, action, value):
         broker = self.widget_host()
@@ -2312,6 +2377,7 @@ class Settings:
             if key not in ('gallery.previews', 'accounts.refresh'):
                 say(self, '', key)
                 self.time_zone_result = ''
+                self.formats_result = ''
                 self.last = None
             if key.startswith('user.'):
                 return self.user_action(key[5:], value)
@@ -2329,6 +2395,8 @@ class Settings:
                 return self.place_action(key[6:], value)
             if key == 'timeZone.set':
                 return self.set_time_zone(value)
+            if key == 'formats.set':
+                return self.set_formats(value)
             before = self.values_for_edit(key, value)
             if key in ('undo', 'redo'):
                 self.reverse_edit(key == 'redo')

@@ -151,6 +151,20 @@ A preview or nested desktop cannot change the host's time zone: the row is shown
 
 Dates, the clock, the first day of the week, numbers, paper, units and money follow the place the computer is in, and the language stays English. The installer sets them from the country of the time zone, without asking: see [Formats](../docs/installer.md#formats) for the table and how it is decided. A system installed before this, or with `docs/install.sh`, keeps what it has.
 
+### For one account
+
+**System Settings → Desktop & Dock → Formats** shows whose formats the account has, with a date and a time written in them, and **Change…** asks one question: the country or region, with the one in use and the one the clock is in on top. The sheet shows what the highlighted country looks like before anything changes: a date, the time, a number, the day the week starts on and the paper. It never shows the name of a locale, and it never changes the language.
+
+The choice belongs to the account, not to the computer, so nobody is asked for a password and nobody else's dates change. It is one small file, `~/.config/lumenstep-formats.conf`: the country and a locale name for each of the seven variables, from the same table the installer reads ([account_formats.py](../desktop/account_formats.py)). An account without the file has the computer's formats. What follows it, and when:
+
+- **At once:** the panel, Date & Clock, notifications, widgets and every open LumenStep app. They read the file before the session's own variables ([clock_format.py](../desktop/clock_format.py), [LumenFormats.h](../kit/LumenFormats.h)), and the theme draws every window of an open app again when the file changes.
+- **The next time they are opened:** apps written for other desktops, such as Firefox, LibreOffice, GTK and Qt apps and Terminal. They read `LC_TIME` and the rest when they start. The shell puts the account's names into the session's environment and the session bus's, and does so again at every sign-in. The sheet says this.
+- **What the computer does for it:** those apps need the C library's data for each locale, and a country nobody chose before may not have it yet. The shell has the computer make it with `pkexec /usr/lib/lumenstep/desktop/region_formats.py make --country XX`. [org.lumenstep.formats.policy](../desktop/org.lumenstep.formats.policy) lets a person at the computer run exactly that without a password: it adds locales from the data the `locales` package installed, writes nothing else and takes nothing but a country. Away from the computer, as over SSH, it asks for an administrator. A locale that still cannot be used is not handed to any app, so nothing starts with a locale that fails. The desktop's own parts follow all the same, and the row says, under itself, that other apps keep the formats they had.
+
+A Preview session keeps the choice in a file that goes with the session and writes nothing to a home folder. `python3 -B -m unittest desktop/test_account_formats.py` covers the file, what follows it and the policy. `bash desktop/formats-ui-test` drives the row and the sheet by keyboard and pointer with sample data, then runs the shell, the panel, the bridge and Settings together with stand-ins for the computer's locales and the helper. `bash desktop/formats-test` runs the helper with Debian's real locale tools and the real polkit in a disposable container.
+
+### For the computer
+
 One step does it, and it stays on the installed system in `lumenstep-shell`:
 
 ```bash

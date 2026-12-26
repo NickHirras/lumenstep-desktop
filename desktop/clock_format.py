@@ -3,11 +3,16 @@
 
 How a place writes a date and a time comes from one table,
 `formats-locales.tsv` beside this file: the order of day, month and year, the
-12 or 24 hour clock and the day a week starts on, for the locale named by
-LC_ALL, LC_TIME or LANG. LumenStep's apps read the same table through
-kit/LumenFormats.h, so the panel and an app never disagree. The installer
-sets the locale for the place: see region_formats.py, and formats.py for how
-the table is made.
+12 or 24 hour clock and the day a week starts on, for a locale by its name.
+LumenStep's apps read the same table through kit/LumenFormats.h, so the panel
+and an app never disagree. The installer sets the computer's locale for the
+place: see region_formats.py, and formats.py for how the table is made.
+
+The name is LC_ALL's, then the one the person chose for their account under
+Formats in System Settings (`lumenstep-formats.conf`, written by
+account_formats.py), then the session's LC_TIME or LANG, then the computer's.
+The account's choice comes before the session's variables so that a change
+shows at once, in a session that was started before it.
 
 `auto` follows that table. A `12h` or `24h` choice is a desktop preference in
 `lumenstep-clock.json`; the system locale and LC_TIME are never written.
@@ -28,12 +33,16 @@ from typing import Any, Mapping, NamedTuple
 
 VALID_CLOCK_FORMATS = ('auto', '12h', '24h')
 PREFERENCE_FILE = 'lumenstep-clock.json'
+ACCOUNT_FILE = 'lumenstep-formats.conf'
 SYSTEM_LOCALE_FILES = (Path('/etc/locale.conf'), Path('/etc/default/locale'))
 INTERFACE_SCHEMA = 'org.gnome.desktop.interface'
 CONVENTIONS_FILE = Path(__file__).with_name('formats-locales.tsv')
 _WALL_TIME = re.compile(r'(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp])\.?[Mm]\.?)?')
 
+_ACCOUNT_LINE = re.compile(r'(COUNTRY|LC_[A-Z]+)=([A-Za-z0-9_.@-]{1,40})')
+
 _session_mode: str | None = None  # Preview sessions keep the choice here and write nothing
+_account_read: tuple | None = None
 
 
 class Conventions(NamedTuple):
@@ -77,11 +86,11 @@ def conventions(name: str) -> Conventions:
     return _conventions_table().get(re.split(r'[.@]', name or '', maxsplit=1)[0], UNITED_STATES)
 
 
-def _locale_name(env: Mapping[str, str]) -> str:
-    return next((env[key] for key in ('LC_ALL', 'LC_TIME', 'LANG') if env.get(key)), '')
+def _locale_name(env: Mapping[str, str], category: str = 'LC_TIME') -> str:
+    return next((env[key] for key in ('LC_ALL', category, 'LANG') if env.get(key)), '')
 
 
-def _system_locale_name() -> str:
+def _system_locale_name(category: str = 'LC_TIME') -> str:
     """The configured default, for a session started without locale variables."""
     for path in SYSTEM_LOCALE_FILES:
         try:
@@ -89,17 +98,69 @@ def _system_locale_name() -> str:
         except (OSError, ValueError):
             continue
         pairs = (line.strip().partition('=') for line in lines if '=' in line and not line.lstrip().startswith('#'))
-        if name := _locale_name({key.strip(): value.strip().strip('"\'') for key, _, value in pairs}):
+        if name := _locale_name({key.strip(): value.strip().strip('"\'') for key, _, value in pairs}, category):
             return name
     return ''
 
 
+def account_formats_path(config_home: Path | None = None) -> Path:
+    """Where an account keeps its choice of formats. LUMEN_FORMATS_FILE names another file, for tests."""
+    named = os.environ.get('LUMEN_FORMATS_FILE', '')
+    if named and config_home is None:
+        return Path(named)
+    return Path(config_home or os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / ACCOUNT_FILE
+
+
+def account_formats(config_home: Path | None = None) -> dict[str, str]:
+    """What the person chose under Formats: COUNTRY and a locale name for each LC_ variable.
+
+    Empty while they have left the formats to the computer. Read again only
+    when the file changes, so asking is cheap.
+    """
+    global _account_read
+    path = account_formats_path(config_home)
+    try:
+        status = path.stat()
+        key = (str(path), status.st_mtime_ns, status.st_size, status.st_ino)
+        if _account_read is not None and _account_read[0] == key:
+            return _account_read[1]
+        lines = path.read_text(encoding='utf-8').splitlines()
+    except (OSError, ValueError):
+        return {}
+    found = {match[1]: match[2] for line in lines if (match := _ACCOUNT_LINE.fullmatch(line.strip()))}
+    _account_read = (key, found)
+    return found
+
+
+def write_account_formats(record: Mapping[str, str] | None, config_home: Path | None = None) -> None:
+    """Keep the account's choice: COUNTRY and its locale names, or None to leave it to the computer again."""
+    path = account_formats_path(config_home)
+    if record is None:
+        path.unlink(missing_ok=True)
+    else:
+        record = {key: value for key, value in record.items() if _ACCOUNT_LINE.fullmatch(f'{key}={value}')}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix='.lumenstep-formats.', dir=path.parent)  # mode 0600
+        try:
+            with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+                stream.write(''.join(f'{key}={value}\n' for key, value in record.items()))
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
+
+
+def locale_name(category: str = 'LC_TIME') -> str:
+    """The locale whose formats this account has for LC_TIME, LC_NUMERIC, LC_PAPER or LC_MEASUREMENT."""
+    return (os.environ.get('LC_ALL') or account_formats().get(category) or os.environ.get(category)
+            or os.environ.get('LANG') or _system_locale_name(category))
+
+
 def time_conventions(env: Mapping[str, str] | None = None) -> Conventions:
-    """How the user's LC_ALL, LC_TIME or LANG writes dates and times."""
-    name = _locale_name(os.environ if env is None else env)
-    if not name and env is None:
-        name = _system_locale_name()
-    return conventions(name)
+    """How the account writes dates and times. With `env`, how those variables alone would."""
+    return conventions(locale_name() if env is None else _locale_name(env))
 
 
 def date_order(env: Mapping[str, str] | None = None) -> str:

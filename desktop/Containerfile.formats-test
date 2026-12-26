@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# A bare Debian 13 with the locale data and tools an installed system has, and
-# ICU for desktop/formats.py. For desktop/formats-test. Nothing here is packaged.
+# A bare Debian 13 with the locale data and tools an installed system has, ICU
+# for desktop/formats.py, and polkit for the one command an account may run
+# without a password. For desktop/formats-test. Nothing here is packaged.
 FROM docker.io/library/debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        libicu76 locales python3 tzdata util-linux \
+        dbus libicu76 locales pkexec polkitd python3 tzdata util-linux \
     && rm -rf /var/lib/apt/lists/* \
     && sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen && locale-gen \
     && update-locale LANG=en_US.UTF-8

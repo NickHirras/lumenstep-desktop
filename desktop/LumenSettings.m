@@ -197,6 +197,7 @@ static const Destination destinations[]={
     {7,@"dodge",@"Dock visibility",@"dodge windows always visible hide auto-hide autohide"},
     {7,@"clock.format",@"Clock format",@"time format clock 12-hour 24-hour 12h 24h hour am/pm am pm military locale"},
     {7,@"timeZone.change",@"Time zone",@"timezone time zone clock date travel moving daylight saving region town city"},
+    {7,@"formats.change",@"Formats",@"formats region country date time number decimal week monday sunday paper a4 letter units celsius fahrenheit locale"},
     {7,@"place.name",@"My place",@"location town city where i am home region weather widgets local"},
     {7,@"startup",@"When I log in",@"startup login open restore previous session reopen windows crash recovery empty desktop"},
     {8,@"Terminal",@"Terminal",@"console shell emulator alacritty xterm btop"},
@@ -1989,6 +1990,9 @@ typedef enum {
     LMPlaces *places;               // The table of towns, read when a time zone is first asked for
     LMPlaceOptions *zoneOptions;    // What the time zone sheet lists
     LMPreferenceLabel *zoneValue;   // The time zone row's value, while the page shows it
+    NSDictionary *formatRows;       // A locale for each kind of format by country: the installer's table
+    LMPreferenceLabel *formatsValue;    // The formats row's value, while the page shows it
+    NSArray *formatOptions;         // What the formats sheet lists while nothing is typed
     LMPreferenceLabel *reportValue; // The hardware report row's value, while the page shows one
     NSTimer *minute;                // Turns that row's clock, and the sheet's
     DisplaySheet *sheet;
@@ -2024,6 +2028,12 @@ typedef enum {
 - (void)settleAddress;
 - (NSString *)timeZoneNote;
 - (void)timeZoneRow;
+- (NSString *)formatsNote;
+- (NSString *)formatsSummary;
+- (void)formatsRow;
+- (void)changeFormats;
+- (NSArray *)formatOptionsFor:(NSString *)typed;
+- (void)formatsChosen:(LMOptionSheet *)asked;
 - (void)turnMinute;
 - (void)changeTimeZone;
 - (void)hardwareReportRows;
@@ -4898,6 +4908,7 @@ static NSArray *bundledProfileAvatars(void) {
     }
     if ([key isEqual:@"place.clear"]) { [self send:key value:[NSNull null]]; return; }
     if ([key isEqual:@"timeZone.change"]) { [self changeTimeZone]; return; }
+    if ([key isEqual:@"formats.change"]) { [self changeFormats]; return; }
     if ([key isEqual:@"user.camera"]) { [self takePhoto]; return; }
     if ([key isEqual:@"recent.days"]) {
         NSInteger index=[(NSPopUpButton *)sender indexOfSelectedItem];
@@ -6681,7 +6692,16 @@ static NSArray *bundledProfileAvatars(void) {
     minute=nil;
     LMReview *review=[LMReview activeIn:[self window]];
     BOOL asking=[review isKindOfClass:[LMOptionSheet class]];
-    if (asking) [self zoneChosen:(LMOptionSheet *)review];
+    BOOL formats=asking && [[decision lastObject] isEqual:@"formats.set"];
+    if (formats) [self formatsChosen:(LMOptionSheet *)review];
+    else if (asking) [self zoneChosen:(LMOptionSheet *)review];
+    if (formatsValue) {
+        NSString *summary=[self formatsSummary];
+        if (![[formatsValue stringValue] isEqual:summary]) {
+            [formatsValue setStringValue:summary]; [formatsValue setToolTip:summary];
+            [self layoutPanes];
+        }
+    }
     if (zoneValue) {
         NSString *summary=[self zoneSummary];
         if (![[zoneValue stringValue] isEqual:summary]) {
@@ -6689,7 +6709,7 @@ static NSArray *bundledProfileAvatars(void) {
             [self layoutPanes];
         }
     }
-    if (zoneValue || asking) [self turnMinute];
+    if (zoneValue || formatsValue || asking) [self turnMinute];
     // A timer is not an input event. Tell the accessibility bridge the words changed.
     [[self window] update];
 }
@@ -6733,6 +6753,163 @@ static NSArray *bundledProfileAvatars(void) {
     NSString *zone=[asked confirmed] ? LMPlaceZone([asked selectedKey]) : nil;
     [decision release]; decision=nil;
     if ([zone length]) [self send:@"timeZone.set" value:zone from:asker];
+}
+// Formats: the country whose dates, times and numbers the account has. One
+// decision and no password. See "Formats" in docs/hig/workflows.md. The shell
+// keeps the choice (desktop/account_formats.py). The examples here are written
+// by the kit from the table the installer reads, as every app writes them.
+- (NSArray *)formatsOf:(NSString *)country {
+    if (!formatRows) {
+        NSString *path=[[LMPlacesTable() stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"formats.tsv"];
+        NSString *table=[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+        NSMutableDictionary *rows=[NSMutableDictionary dictionary];
+        for (NSString *line in [table componentsSeparatedByString:@"\n"]) {
+            NSArray *fields=[line componentsSeparatedByString:@"\t"];
+            if (![line hasPrefix:@"#"] && [fields count]==7) [rows setObject:fields forKey:[fields objectAtIndex:0]];
+        }
+        formatRows=[rows copy];
+    }
+    return [country length] ? [formatRows objectForKey:country] : nil;
+}
+- (NSDictionary *)countryNames {
+    if (!places) places=[[LMPlaces alloc] initWithTable:[NSString stringWithContentsOfFile:LMPlacesTable()
+        encoding:NSUTF8StringEncoding error:NULL] ?: @"" locale:[[NSLocale currentLocale] localeIdentifier]];
+    return [places countryNames];
+}
+// "25/12/2026 · 14:05" for a row, and for the sheet the whole of what a country
+// changes. A country the table does not have is written as the account is now.
+- (NSString *)formatsExample:(NSString *)country whole:(BOOL)whole {
+    NSArray *row=[self formatsOf:country];
+    NSDictionary *info=field(state,@"formats");
+    NSString *language=text(info,@"language");
+    if (row) {
+        // A column the table leaves to the language, and a language that writes its own dates and numbers.
+        NSString *names[5];
+        for (NSUInteger column=1; column<5; column++) {
+            NSString *name=[row objectAtIndex:column];
+            names[column]=[name isEqual:@"-"] || (column<3 && number(info,@"words")) ? language : name;
+        }
+        LMFormatsPreview(names[1],names[2],names[3],names[4]);
+    }
+    NSDate *now=[NSDate date];
+    // The clock chosen in the row above, as the panel has it. Automatic is the country's own.
+    int chosen=number(state,@"clockFormat");
+    NSCalendarDate *day=LMFormatsDay(now,nil);
+    NSString *clock=LMFormatClockOf(chosen==1 ? 12 : chosen==2 ? 24 : LMFormatsFor("LC_TIME")->hours,
+        [day hourOfDay],[day minuteOfHour],-1);
+    NSString *example;
+    if (whole) {
+        static NSString *const days[]={@"Sunday",@"Monday",@"Tuesday",@"Wednesday",@"Thursday",@"Friday",@"Saturday"};
+        // Two lines, which is the room a sheet keeps under its list, also at 320 units.
+        example=[NSString stringWithFormat:@"%@ · %@ · %@\nWeek starts %@ · %@ paper",LMFormatDateFigures(now,nil),clock,
+            LMFormatNumber(1234.56,2),days[LMWeekStart()],LMPaperLetter() ? @"Letter" : @"A4"];
+    } else example=[NSString stringWithFormat:@"%@ · %@",LMFormatDateFigures(now,nil),clock];
+    if (row) LMFormatsEndPreview();
+    return example;
+}
+// "United Kingdom · 25/12/2026 · 14:05": whose formats the account has, and what they look like now.
+- (NSString *)formatsSummary {
+    NSString *country=text(field(state,@"formats"),@"country"), *name=[[self countryNames] objectForKey:country];
+    NSString *example=[self formatsExample:country whole:NO];
+    return [name length] ? [NSString stringWithFormat:@"%@ · %@",name,example] : example;
+}
+// What the row says under itself: what it is for, then what became of the last change.
+// See "What a row says" in docs/hig/controls.md. Only a change that did not happen is an error.
+- (NSString *)formatsNote {
+    NSDictionary *info=field(state,@"formats");
+    if (number(info,@"busy")) return @"Getting other apps ready for the new formats…";
+    NSString *result=text(info,@"result");
+    if (![result length]) return @"How dates, times and numbers are written for you. The language stays the same.";
+    if ([result isEqual:@"changed"])
+        return @"Changed. Other apps, such as Firefox, follow the next time you open them.";
+    if ([result isEqual:@"kept"])
+        return @"Changed for the desktop and LumenStep’s apps. Other apps, such as Firefox, keep the formats they "
+            @"had, because this computer could not get them ready.";
+    return @"The formats were not changed. Try again.";
+}
+- (void)formatsRow {
+    NSDictionary *info=field(state,@"formats");
+    if (!info) return;
+    NSString *summary=[self formatsSummary];
+    formatsValue=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
+    [formatsValue setStringValue:summary]; [formatsValue setToolTip:summary];
+    NSButton *change=[self control:[SettingsObjectButton class] key:@"formats.change"];
+    [change setTitle:@"Change…"]; [change setToolTip:@"Change formats"];
+    [change setEnabled:!number(info,@"busy")];
+    LMPreferenceRow *row=[form addRow:@"Formats" controls:[NSArray arrayWithObjects:formatsValue,change,nil]];
+    row->minimum=LMLayoutNavigationMin; row->gap=LMSpace4;
+    NSString *result=text(info,@"result");
+    NSString *words=[self formatsNote];
+    if ([form setNote:words error:[result length] && ![result isEqual:@"changed"] && ![result isEqual:@"kept"]
+        && !number(info,@"busy") under:change key:@"formats.change"]) [placed addObject:words];
+    [self turnMinute];
+}
+// One question: the country. The likely answers come first, the country in use and the one the
+// clock is in, and then every country the installer knows, by name.
+- (void)changeFormats {
+    NSDictionary *info=field(state,@"formats");
+    if (decision || sheet || pairingSheet || !info || number(info,@"busy")) return;
+    NSDictionary *names=[self countryNames];
+    NSString *inUse=text(info,@"country"), *here=[places countryOfZone:text(field(state,@"timeZone"),@"zone")];
+    NSMutableArray *codes=[NSMutableArray array];
+    if ([inUse length]) [codes addObject:inUse];
+    if ([here length] && ![codes containsObject:here]) [codes addObject:here];
+    for (NSString *code in [names keysSortedByValueUsingSelector:@selector(localizedCaseInsensitiveCompare:)])
+        if (![codes containsObject:code]) [codes addObject:code];
+    NSMutableArray *options=[NSMutableArray array];
+    LMOption *current=nil;
+    NSString *country=text(info,@"country");
+    for (NSString *code in codes) {
+        if (![self formatsOf:code] || ![names objectForKey:code]) continue;
+        LMOption *option=[LMOption optionWithKey:code title:[names objectForKey:code] detail:nil];
+        if ([code isEqual:country]) current=option;
+        [options addObject:option];
+    }
+    LMOptionSheet *asked=[LMOptionSheet presentOptionsIn:[self window] header:0 title:@"Change Formats"
+        explanation:@"Choose the country or region whose dates, times and numbers you are used to. The language stays "
+            @"the same. Other apps, such as Firefox, follow the next time you open them."
+        name:@"Country or region" confirm:@"Change" target:self action:@selector(formatsAnswered:)];
+    if (!asked) return;
+    decision=[[NSArray alloc] initWithObjects:@"formats.set",nil];
+    // The last sheet's picker may still be leaving the window. Its list goes with it.
+    [formatOptions release];
+    formatOptions=[options copy];
+    [asked setChoiceAction:@selector(formatsChosen:)];
+    [[asked picker] setPlaceholder:@"Search for a country or region"
+        empty:@"No countries match. Check the spelling, or choose a country nearby that writes dates the same way."];
+    [[asked picker] setSource:self options:@selector(formatOptionsFor:) hint:nil];
+    if (current) [asked setCurrent:current];
+    [asked setTextScale:scale touch:NO rightToLeft:rtl];
+    [self formatsChosen:asked];
+    [self turnMinute];
+}
+// What the sheet lists for what was typed, best first: "ja" is Jamaica and Japan before Azerbaijan,
+// and "india" is India before the British Indian Ocean Territory. A name that begins with it, then
+// one with a word that does, then one that has it anywhere. Nothing typed lists every country.
+- (NSArray *)formatOptionsFor:(NSString *)typed {
+    NSString *query=LMPlaceFold([typed stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]);
+    if (![query length]) return formatOptions;
+    NSString *inside=[@" " stringByAppendingString:query];
+    NSMutableArray *begins=[NSMutableArray array], *words=[NSMutableArray array], *anywhere=[NSMutableArray array];
+    for (LMOption *option in formatOptions) {
+        NSString *name=LMPlaceFold(option->title);
+        NSUInteger at=[name rangeOfString:query].location;
+        if (at==NSNotFound) continue;
+        [at==0 ? begins : [name rangeOfString:inside].location!=NSNotFound ? words : anywhere addObject:option];
+    }
+    [begins addObjectsFromArray:words];
+    [begins addObjectsFromArray:anywhere];
+    return begins;
+}
+// Under the list: what the highlighted country's dates, times and numbers look like now.
+- (void)formatsChosen:(LMOptionSheet *)asked {
+    LMOption *option=[asked selectedOption];
+    [asked setCaption:option ? [self formatsExample:option->key whole:YES] : @""];
+}
+- (void)formatsAnswered:(LMOptionSheet *)asked {
+    NSString *country=[asked confirmed] ? [asked selectedKey] : nil;
+    [decision release]; decision=nil;
+    if ([country length]) [self send:@"formats.set" value:country from:asker];
 }
 // A photo for the account, taken here. See "Take a photo" in docs/hig/workflows.md.
 // The camera is open only while the sheet shows the live picture.
@@ -7465,7 +7642,7 @@ static NSArray *bundledProfileAvatars(void) {
     [back setTitle:filtering ? @"‹ Search results" : @"‹ All Settings"];
     if (page!=7 || !visibleCount) browsing=NO;
     if (page!=4 || !visibleCount) { [accentPanel close]; custom=nil; }
-    aboutHeroRow=nil; aboutStorageRow=nil; zoneValue=nil; reportValue=nil;
+    aboutHeroRow=nil; aboutStorageRow=nil; zoneValue=nil; formatsValue=nil; reportValue=nil;
     deviceTabsRow=nil; stickHeroRow=nil; userHeroRow=nil; userGalleryRow=nil; wallpaperHeroRow=nil;
     [form setGrouped:(page!=4)];
     [cardRows removeAllObjects];
@@ -7593,6 +7770,7 @@ static NSArray *bundledProfileAvatars(void) {
             if (field(state,@"clockFormat"))
                 [self choice:@"Clock format" key:@"clock.format" items:words(@"Automatic (Locale)|12-Hour (AM/PM)|24-Hour") index:number(state,@"clockFormat")];
             [self timeZoneRow];
+            [self formatsRow];
 
             if (personal) {
                 [self heading:@"Sign-In & Recovery"];

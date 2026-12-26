@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!--
+  A person who chooses formats for their own account in System Settings is
+  asked for no password. Apps written for other desktops need the C library's
+  data for the country, and only root can add it, so someone at the computer
+  may run the one command that does: region-formats make and a country. It
+  adds locales from the data the locales package installed and changes
+  nothing else. See desktop/account_formats.py.
+
+  pkexec matches the path and the first argument. region-formats apply, which
+  changes the computer's own formats, matches nothing here and falls back to
+  polkit's org.freedesktop.policykit.exec, which asks for an administrator.
+-->
+<policyconfig>
+  <vendor>LumenStep Desktop</vendor>
+  <vendor_url>https://github.com/NickHirras/lumenstep-desktop</vendor_url>
+
+  <action id="org.lumenstep.formats.make">
+    <description>Add a country's date, time and number formats to this computer</description>
+    <message>Authentication is required to add a country's formats to this computer.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/lumenstep/desktop/region_formats.py</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">make</annotate>
+  </action>
+</policyconfig>

@@ -22,13 +22,15 @@ fi
 # The checkout can be private to its owner, and the step is installed owned by root.
 mkdir -p /usr/lib/lumenstep/desktop /usr/lib/lumenstep/kit /test
 install -m644 /desktop/{formats.tsv,formats-locales.tsv,places.tsv,clock_format.py,testenv.py,test_region_formats.py} /usr/lib/lumenstep/desktop/
+install -m644 /desktop/{account_formats.py,widget_weather.py,test_account_formats.py,org.lumenstep.formats.policy} /usr/lib/lumenstep/desktop/
+install -Dm644 /desktop/org.lumenstep.formats.policy /usr/share/polkit-1/actions/org.lumenstep.formats.policy
 install -m644 /kit/LumenFormatsTable.h /usr/lib/lumenstep/kit/
 install -m755 /desktop/{region_formats.py,formats.py} /usr/lib/lumenstep/desktop/
 ln -s desktop/region_formats.py /usr/lib/lumenstep/region-formats
 cd /usr/lib/lumenstep/desktop
 
 echo '=== The table, against this Debian ==='
-python3 -B -m unittest -q test_region_formats.py
+python3 -B -m unittest -q test_region_formats.py test_account_formats.py
 nice -n 15 ./formats.py --check
 echo 'The three tables are what CLDR and glibc say here'
 
@@ -57,6 +59,80 @@ eval "$step"
 [[ $(grep -v '^#' /etc/locale.conf) == LANG=en_US.UTF-8 ]]
 rm -rf "$root"
 echo 'Germany from Europe/Berlin, and an unknown zone and an older desktop change nothing'
+
+echo '=== For an account: a country is made usable, and the computer keeps its own formats ==='
+# What System Settings has the computer do when a person chooses formats for
+# their own account (desktop/account_formats.py). The helper is the installed
+# one, with Debian's own locale-gen, and polkit is the real one.
+helper=/usr/lib/lumenstep/desktop/region_formats.py
+policy=/usr/share/polkit-1/actions/org.lumenstep.formats.policy
+state() { sha256sum /etc/locale.conf; locale -a; }
+before=$(state)
+# It takes a country and nothing else, so nobody can point it anywhere.
+for wrong in 'make' 'make --country' 'make --country in' 'make --country=IN' 'make --zone Asia/Kolkata' \
+    'make --country IN --root /' 'make --root / --country IN' 'make --country IN apply'; do
+    code=0; "$helper" $wrong 2>/dev/null || code=$?
+    [[ $code == 2 && $(state) == "$before" ]] || { echo "region-formats $wrong ended with $code" >&2; exit 1; }
+done
+code=0; "$helper" make --country ZZ 2>/dev/null || code=$?
+[[ $code == 3 && $(state) == "$before" ]]
+"$helper" make --country IN
+locale -a | grep -qx 'en_IN.utf8'
+[[ $(sha256sum /etc/locale.conf) == "${before%%$'\n'*}" ]]
+[[ $(grep -v '^#' /etc/locale.conf) == LANG=en_US.UTF-8 ]]
+# Asked again, there is nothing to make.
+made=$(state; stat -c %y /usr/lib/locale/locale-archive /etc/locale.gen)
+"$helper" make --country IN
+[[ $(state; stat -c %y /usr/lib/locale/locale-archive /etc/locale.gen) == "$made" ]]
+echo 'India made usable by root, the computer still the United States, and every other form refused'
+
+useradd -m ada
+mkdir -p /run/dbus
+dbus-daemon --system --fork
+/usr/lib/polkit-1/polkitd --no-debug >/tmp/polkitd.log 2>&1 &
+polkitd=$!
+for _ in $(seq 1 40); do pkaction --action-id org.lumenstep.formats.make >/dev/null 2>&1 && break; sleep .25; done
+pkaction --verbose --action-id org.lumenstep.formats.make | grep -Eq 'implicit active: +yes'
+pkaction --verbose --action-id org.lumenstep.formats.make | grep -Eq 'implicit any: +auth_admin'
+# pkexec with nobody to ask: no terminal and no agent.
+ada() { setsid runuser -u ada -- env HOME=/home/ada "$@" </dev/null >/tmp/ada.out 2>&1; }
+# Nobody is "at the computer" in a container, so polkit goes by allow_any: as shipped, someone
+# who is not at the computer is asked for an administrator, and with nobody to ask is refused.
+made=$(state)
+if ada pkexec "$helper" make --country DE; then echo 'made for someone who is not at the computer' >&2; exit 1; fi
+[[ $(state) == "$made" ]]
+# The same policy with allow_any := allow_active, to stand in for a person in a local session.
+sed -i 's|<allow_any>auth_admin</allow_any>|<allow_any>yes</allow_any>|' "$policy"
+for _ in $(seq 1 60); do pkaction --verbose --action-id org.lumenstep.formats.make | grep -Eq 'implicit any: +yes' && break; sleep .25; done
+ada pkexec "$helper" make --country DE || { cat /tmp/ada.out >&2; exit 1; }
+locale -a | grep -qx 'de_DE.utf8' && locale -a | grep -qx 'en_GB.utf8'
+[[ $(grep -v '^#' /etc/locale.conf) == LANG=en_US.UTF-8 ]]
+# Only that. Changing the computer's own formats, or any other form, still needs an administrator.
+made=$(state)
+for wrong in 'apply --country JP' 'make --country JP --root /home/ada' 'show'; do
+    if ada pkexec "$helper" $wrong; then echo "pkexec region-formats $wrong was allowed" >&2; exit 1; fi
+done
+[[ $(state) == "$made" ]]
+# As System Settings does it, for that account: the choice is the account's own file, the computer is asked
+# to make what Japan needs, and apps opened afterwards are given names that work.
+runuser -u ada -- env HOME=/home/ada LANG=en_US.UTF-8 python3 -B -c "
+import os, subprocess, sys
+sys.path.insert(0, '/usr/lib/lumenstep/desktop')
+import account_formats, clock_format
+wanted = account_formats.choose('JP')
+assert clock_format.time_conventions().order == 'YMD'
+assert account_formats.unusable(wanted.values()) == ['en_DK.UTF-8', 'ja_JP.UTF-8'], account_formats.unusable(wanted.values())
+assert account_formats.prepare('JP', installed=True)
+assert account_formats.export(wanted) == []
+shown = subprocess.run(['bash', '-c', 'locale 2>&1 >/dev/null; date -d \"2026-12-25 14:05\" \"+%x %X\"; locale height'],
+                       capture_output=True, text=True).stdout.split('\n')
+assert shown[:2] == ['2026-12-25 14:05:00', '297'], shown
+"
+grep -qx 'COUNTRY=JP' /home/ada/.config/lumenstep-formats.conf
+[[ $(stat -c %a /home/ada/.config/lumenstep-formats.conf) == 600 ]]
+[[ $(grep -v '^#' /etc/locale.conf) == LANG=en_US.UTF-8 ]]
+kill "$polkitd"
+echo 'Someone at the computer: Germany and Japan made usable without a password, and nothing else allowed'
 
 echo '=== A country at a time, with no network ==='
 exec python3 -B - "$2" <<'PY'

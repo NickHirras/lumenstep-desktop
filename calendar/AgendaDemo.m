@@ -1152,6 +1152,7 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 - (id)initWithFrame:(NSRect)frame controller:(id)anApp manager:(id)aManager day:(NSCalendarDate *)day;
 - (void)recordChange:(id)event previous:(NSData *)previous name:(NSString *)name;
 - (void)storeChanged:(NSNotification *)note;
+- (void)formatsChanged:(NSNotification *)note;
 - (void)updateTrash;
 - (BOOL)saveTrash:(NSArray *)entries;
 #ifdef CALENDAR_TEST_FIXTURES
@@ -2613,6 +2614,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         [center addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
         [center addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
         [center addObserver:self selector:@selector(locationModeChanged:) name:AgendaLocationModeDidChangeNotification object:nil];
+        [center addObserver:self selector:@selector(formatsChanged:) name:LMFormatsDidChangeNotification object:nil];
 
         // Online calendars exist only in an installed personal session.
         if ([LMAccountClient available]) {
@@ -4339,6 +4341,14 @@ static NSString *agendaPercentDecode(NSString *raw) {
     }
 }
 
+// The account's formats changed while Calendar is open (System Settings, Formats or Clock format). The week may
+// start on another day, and every title and label that was written is written again.
+- (void)formatsChanged:(NSNotification *)note {
+    if (remindersOpen) [remindersPopover reloadUpcoming];
+    [self layoutControls];
+    [self setNeedsDisplay:YES];
+    [timelineView setNeedsDisplay:YES];
+}
 - (void)storeChanged:(NSNotification *)note {
     if (![NSThread isMainThread]) {
         [self performSelectorOnMainThread:_cmd withObject:note waitUntilDone:NO];

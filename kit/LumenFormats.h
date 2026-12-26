@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #pragma once
 #import <Foundation/Foundation.h>
+#include <limits.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #import "LumenFormatsTable.h"
 
 // The formats of the place: how this account writes a date, a time and a
@@ -14,7 +17,8 @@
 //
 // One table decides: LumenFormatsTable.h, generated with the panel's copy
 // (desktop/formats-locales.tsv) by desktop/formats.py. The locale is the one
-// named by LC_ALL, then the category (LC_TIME, LC_NUMERIC, LC_PAPER,
+// named by LC_ALL, then the one the person chose for their account in System
+// Settings (Formats), then the category (LC_TIME, LC_NUMERIC, LC_PAPER,
 // LC_MEASUREMENT), then LANG, as the session was given them, and the
 // computer's when it was given none. No locale anywhere, the C locale and a
 // name the table does not have are written the way the language is: the
@@ -23,6 +27,13 @@
 //
 // The 12 or 24 hour clock is the place's unless the person chose one in
 // System Settings (Clock format), which this reads too.
+//
+// Both choices are small files in the account's settings folder, written by
+// the shell (desktop/account_formats.py, desktop/clock_format.py). Each is
+// read again when it changes, so the next thing an open app writes is in the
+// new formats. The theme watches the same files, draws every window again
+// and posts LMFormatsDidChangeNotification for an app that keeps what it wrote.
+#define LMFormatsDidChangeNotification @"LMFormatsDidChangeNotification"
 
 static inline const LMFormatsLocale *LMFormatsNamed(const char *name) {
     static const LMFormatsLocale unitedStates = {"en_US", 'M', '/', 12, 0, ".", ",", 3, 1, 1};
@@ -41,6 +52,23 @@ static inline const LMFormatsLocale *LMFormatsNamed(const char *name) {
     return &unitedStates;
 }
 
+// The NAME=value lines of a file such as /etc/locale.conf: the LC_ variables, LANG and COUNTRY.
+static inline NSDictionary *LMFormatsLines(NSString *file) {
+    NSMutableDictionary *found = [NSMutableDictionary dictionary];
+    NSCharacterSet *space = [NSCharacterSet whitespaceCharacterSet];
+    NSCharacterSet *quotes = [NSCharacterSet characterSetWithCharactersInString:@"\"' \t"];
+    NSString *text = [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:NULL];
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+        NSRange equals = [line rangeOfString:@"="];
+        if (equals.location == NSNotFound) continue;
+        NSString *key = [[line substringToIndex:equals.location] stringByTrimmingCharactersInSet:space];
+        NSString *value = [[line substringFromIndex:NSMaxRange(equals)] stringByTrimmingCharactersInSet:quotes];
+        if (([key hasPrefix:@"LC_"] || [key isEqual:@"LANG"] || [key isEqual:@"COUNTRY"]) && [value length])
+            [found setObject:value forKey:key];
+    }
+    return found;
+}
+
 // A session that was started with no locale at all is the computer's, as the
 // panel has it: the same three names in /etc/locale.conf, read again at most
 // every other second. LUMEN_LOCALE_FILE names another file, for tests.
@@ -53,20 +81,8 @@ static inline const LMFormatsLocale *LMFormatsOfComputer(const char *category) {
         const char *other = getenv("LUMEN_LOCALE_FILE");
         NSArray *files = other && *other ? [NSArray arrayWithObject:[NSString stringWithUTF8String:other]]
             : [NSArray arrayWithObjects:@"/etc/locale.conf", @"/etc/default/locale", nil];
-        NSMutableDictionary *found = [NSMutableDictionary dictionary];
-        NSCharacterSet *space = [NSCharacterSet whitespaceCharacterSet];
-        NSCharacterSet *quotes = [NSCharacterSet characterSetWithCharactersInString:@"\"' \t"];
-        for (NSString *file in files) {
-            NSString *text = [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:NULL];
-            for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
-                NSRange equals = [line rangeOfString:@"="];
-                if (equals.location == NSNotFound) continue;
-                NSString *key = [[line substringToIndex:equals.location] stringByTrimmingCharactersInSet:space];
-                NSString *value = [[line substringFromIndex:NSMaxRange(equals)] stringByTrimmingCharactersInSet:quotes];
-                if (([key hasPrefix:@"LC_"] || [key isEqual:@"LANG"]) && [value length]) [found setObject:value forKey:key];
-            }
-            if ([found count]) break;
-        }
+        NSDictionary *found = nil;
+        for (NSString *file in files) if ([(found = LMFormatsLines(file)) count]) break;
         [said release];
         said = [found copy];
     }
@@ -75,28 +91,98 @@ static inline const LMFormatsLocale *LMFormatsOfComputer(const char *category) {
     return LMFormatsNamed([name UTF8String]);
 }
 
+// Where an account keeps a setting of the desktop's: file in its settings
+// folder, or the path in the variable called named when a test sets one.
+static inline void LMFormatsSettingsPath(char *path, size_t size, const char *named, const char *file) {
+    const char *given = named ? getenv(named) : NULL, *config = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+    if (given && *given) snprintf(path, size, "%s", given);
+    else if (config && *config) snprintf(path, size, "%s/%s", config, file);
+    else snprintf(path, size, "%s/.config/%s", home && *home ? home : [NSHomeDirectory() fileSystemRepresentation], file);
+}
+// Whether a file is another than when it was last asked about. One stat, so asking often is cheap.
+typedef struct { long long seconds, nanoseconds, size, inode; } LMFormatsStamp;
+static inline BOOL LMFormatsChanged(const char *path, LMFormatsStamp *seen) {
+    struct stat now;
+    LMFormatsStamp next = {0, 0, 0, 0};
+    if (!stat(path, &now))
+        next = (LMFormatsStamp){now.st_mtim.tv_sec, now.st_mtim.tv_nsec + 1, now.st_size, now.st_ino};
+    if (next.seconds == seen->seconds && next.nanoseconds == seen->nanoseconds && next.size == seen->size
+        && next.inode == seen->inode) return NO;
+    *seen = next;
+    return YES;
+}
+
+enum { LMFormatsTime, LMFormatsNumeric, LMFormatsPaper, LMFormatsMeasurement, LMFormatsCategories };
+static inline int LMFormatsCategory(const char *category) {
+    return !strcmp(category, "LC_TIME") ? LMFormatsTime : !strcmp(category, "LC_NUMERIC") ? LMFormatsNumeric
+        : !strcmp(category, "LC_PAPER") ? LMFormatsPaper : LMFormatsMeasurement;
+}
+static inline NSString *LMFormatsCategoryName(int category) {
+    return category == LMFormatsTime ? @"LC_TIME" : category == LMFormatsNumeric ? @"LC_NUMERIC"
+        : category == LMFormatsPaper ? @"LC_PAPER" : @"LC_MEASUREMENT";
+}
+
+// What the person chose under Formats in System Settings: a locale for each
+// category, or NULL while they leave it to the computer. LUMEN_FORMATS_FILE
+// names another file, for tests.
+static inline const LMFormatsLocale **LMFormatsOfAccount(void) {
+    static LMFormatsStamp seen;
+    static const LMFormatsLocale *chosen[LMFormatsCategories];
+    char path[PATH_MAX];
+    LMFormatsSettingsPath(path, sizeof path, "LUMEN_FORMATS_FILE", "lumenstep-formats.conf");
+    if (LMFormatsChanged(path, &seen)) {
+        NSDictionary *said = LMFormatsLines([NSString stringWithUTF8String:path]);
+        for (int category = 0; category < LMFormatsCategories; category++) {
+            NSString *name = [said objectForKey:LMFormatsCategoryName(category)];
+            chosen[category] = name ? LMFormatsNamed([name UTF8String]) : NULL;
+        }
+    }
+    return chosen;
+}
+
+// Another place's formats, to show what a choice would look like before it is
+// made, as the Formats sheet of System Settings does. Until it is ended,
+// everything this file writes is in the formats of those locale names.
+static inline const LMFormatsLocale **LMFormatsShown(void) {
+    static const LMFormatsLocale *shown[LMFormatsCategories];
+    return shown;
+}
+static inline void LMFormatsPreview(NSString *time, NSString *numeric, NSString *paper, NSString *measurement) {
+    const LMFormatsLocale **shown = LMFormatsShown();
+    shown[LMFormatsTime] = LMFormatsNamed([time UTF8String]);
+    shown[LMFormatsNumeric] = LMFormatsNamed([numeric UTF8String]);
+    shown[LMFormatsPaper] = LMFormatsNamed([paper UTF8String]);
+    shown[LMFormatsMeasurement] = LMFormatsNamed([measurement UTF8String]);
+}
+static inline void LMFormatsEndPreview(void) {
+    memset(LMFormatsShown(), 0, LMFormatsCategories * sizeof(const LMFormatsLocale *));
+}
+
 // category is "LC_TIME", "LC_NUMERIC", "LC_PAPER" or "LC_MEASUREMENT".
 static inline const LMFormatsLocale *LMFormatsFor(const char *category) {
+    int which = LMFormatsCategory(category);
+    const LMFormatsLocale *found = LMFormatsShown()[which];
+    if (found) return found;
     const char *name = getenv("LC_ALL");
-    if (!name || !*name) name = getenv(category);
+    if (name && *name) return LMFormatsNamed(name);
+    // Before the session's own variables, so that an app that was open when the choice was made follows it.
+    if ((found = LMFormatsOfAccount()[which])) return found;
+    name = getenv(category);
     if (!name || !*name) name = getenv("LANG");
     return name && *name ? LMFormatsNamed(name) : LMFormatsOfComputer(category);
 }
 
 // 12 or 24 when the person chose a clock in System Settings, 0 when they left
 // it to the place. The shell writes the choice (desktop/clock_format.py). It
-// is read again at most every other second, so an open app follows a change.
+// is read again when it changes, so an open app follows.
 static inline int LMClockChoice(void) {
-    static NSTimeInterval read;
+    static LMFormatsStamp seen;
     static int choice;
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (read && now - read < 2 && now >= read) return choice;
-    read = now;
+    char path[PATH_MAX];
+    LMFormatsSettingsPath(path, sizeof path, NULL, "lumenstep-clock.json");
+    if (!LMFormatsChanged(path, &seen)) return choice;
     choice = 0;
-    const char *config = getenv("XDG_CONFIG_HOME");
-    NSString *folder = config && *config ? [NSString stringWithUTF8String:config]
-        : [NSHomeDirectory() stringByAppendingPathComponent:@".config"];
-    NSData *data = [NSData dataWithContentsOfFile:[folder stringByAppendingPathComponent:@"lumenstep-clock.json"]];
+    NSData *data = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:path]];
     id saved = [data length] ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
     id mode = [saved isKindOfClass:[NSDictionary class]] ? [saved objectForKey:@"clock_format"] : nil;
     if ([mode isEqual:@"12h"]) choice = 12;

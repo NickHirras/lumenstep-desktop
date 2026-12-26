@@ -185,6 +185,14 @@ static NSInteger LMPlaceMostTowns(id a, id b, void *counts) {
     return nil;
 }
 
+- (NSDictionary *)countryNames {
+    NSMutableDictionary *found = [NSMutableDictionary dictionary];
+    for (LMPlaceTown *place in towns)
+        if ([place->code length] && [place->country length] && ![found objectForKey:place->code])
+            [found setObject:place->country forKey:place->code];
+    return found;
+}
+
 - (LMPlaceChoice *)choiceForZone:(NSString *)zone {
     NSString *name = [self nameOfZone:zone];
     if (!name) return nil;

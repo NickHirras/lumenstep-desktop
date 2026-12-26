@@ -15,6 +15,8 @@ from datetime import date
 from typing import Any, Callable
 from urllib.parse import urlencode
 
+import clock_format
+
 SOURCE = 'weather.forecast'
 GEOCODING_HOST = 'geocoding-api.open-meteo.com'
 FORECAST_HOST = 'api.open-meteo.com'
@@ -117,6 +119,8 @@ def default_units(env: dict[str, str] | None = None) -> str:
     e = os.environ if env is None else env
     tags = [e.get(name, '') for name in ('LC_ALL', 'LC_MEASUREMENT', 'LANG')]
     if env is None:
+        # The country chosen under Formats in System Settings comes before the session's own.
+        tags.insert(1, clock_format.account_formats().get('LC_MEASUREMENT', ''))
         try:
             tags.append(locale.getlocale()[0] or '')
         except (TypeError, ValueError):

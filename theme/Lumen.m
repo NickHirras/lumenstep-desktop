@@ -15,6 +15,7 @@
 #import "../kit/LumenScroll.h"
 #import "../kit/LumenKit.h"
 #import "../kit/LumenIcons.h"
+#import "../kit/LumenFormats.h"
 #import "../kit/LumenAccessibleCollection.h"
 
 #define R NSMakeRect
@@ -3249,9 +3250,30 @@ static void publishText(NSTextView *editor, BOOL cut, id sender) {
     [self redrawAllWindows];
 }
 
+// The account's formats and its clock can change while an app runs: System
+// Settings has the shell write the choice (desktop/account_formats.py,
+// desktop/clock_format.py). kit/LumenFormats.h reads either again as soon as
+// it changes, so drawing every window again shows the new dates, times and
+// numbers. An app that keeps text it wrote earlier listens for
+// LMFormatsDidChangeNotification, which comes first.
+- (void)checkFormats {
+    static LMFormatsStamp formats, clock;
+    static BOOL known;
+    char path[PATH_MAX];
+    LMFormatsSettingsPath(path, sizeof path, "LUMEN_FORMATS_FILE", "lumenstep-formats.conf");
+    BOOL changed = LMFormatsChanged(path, &formats);
+    LMFormatsSettingsPath(path, sizeof path, NULL, "lumenstep-clock.json");
+    changed = LMFormatsChanged(path, &clock) || changed;
+    if (!known) { known = YES; return; }    // The app started with these.
+    if (!changed) return;
+    [[NSNotificationCenter defaultCenter] postNotificationName:LMFormatsDidChangeNotification object:nil];
+    [self redrawAllWindows];
+}
+
 - (void)checkAppearance:(NSTimer *)timer {
     if (!active || refreshing) return;
     [self checkTimeZone];
+    [self checkFormats];
     LMAppearance next = applicationAppearance();
     if (!hasAppearance || !LMAppearanceEqual(appearance, next)) {
         appearance = next;

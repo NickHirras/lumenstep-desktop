@@ -20,13 +20,19 @@ static void live(NSString *country, const char *time, const char *numbers, const
     setenv("LC_MEASUREMENT", regional, 1);
 }
 
-// The person's own choice of clock, as the shell saves it. It is read again after two seconds at most.
+// The person's own choice of clock, as the shell saves it. It is read again as soon as it changes.
 static void choose(NSString *clock) {
     NSString *path = [config stringByAppendingPathComponent:@"lumenstep-clock.json"];
     if (clock) [[NSString stringWithFormat:@"{\"clock_format\": \"%@\"}\n", clock] writeToFile:path atomically:YES
         encoding:NSUTF8StringEncoding error:NULL];
     else [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
-    [NSThread sleepForTimeInterval:2.1];
+}
+
+// The country chosen under Formats in System Settings, as the shell keeps it for the account.
+static void account(NSString *lines) {
+    NSString *path = [config stringByAppendingPathComponent:@"lumenstep-formats.conf"];
+    if (lines) [lines writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    else [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
 }
 
 // Every form a date is shown in is read back as the same day.
@@ -213,6 +219,36 @@ int main(void) {
     setenv("LANG", "en_US.UTF-8", 1);
     CHECK(LMFormatDateTime(moment, nil, LMDateFigures), @"12/25/2026, 2:05 PM");
     [[NSFileManager defaultManager] removeItemAtPath:computer error:NULL];
+
+    // The country a person chose for their account comes before what the session was started with, so an app
+    // that is open follows the choice the next time it writes. Here the session is the United States'.
+    live(@"the account's choice", "en_US.UTF-8", "en_US.UTF-8", "en_US.UTF-8");
+    account(@"COUNTRY=DE\nLC_TIME=en_GB.UTF-8\nLC_NUMERIC=en_US.UTF-8\nLC_PAPER=de_DE.UTF-8\nLC_MEASUREMENT=de_DE.UTF-8\n"
+        "LC_MONETARY=de_DE.UTF-8\n");
+    CHECK(LMFormatDateTime(moment, nil, LMDateFigures), @"25/12/2026, 14:05");
+    CHECK(LMFormatNumber(1234.56, 2), @"1,234.56");
+    NSCAssert(LMWeekStart() == 1 && !LMPaperLetter() && !LMUnitsUS(), @"Germany's week, paper and units");
+    account(@"COUNTRY=JP\nLC_TIME=en_DK.UTF-8\n");
+    CHECK(LMFormatDateTime(moment, nil, LMDateFigures), @"2026-12-25, 14:05");
+    NSCAssert(LMPaperLetter() && LMUnitsUS(), @"a kind the choice does not name is the session's");
+    // What a choice would look like, before it is made: the sheet's example, and the account's own again after it.
+    LMFormatsPreview(@"en_IN.UTF-8", @"en_IN.UTF-8", @"en_IN.UTF-8", @"en_IN.UTF-8");
+    CHECK(LMFormatDateTime(moment, nil, LMDateFigures), @"25/12/2026, 2:05 PM");
+    CHECK(LMFormatNumber(1234567.5, 1), @"12,34,567.5");
+    NSCAssert(!LMPaperLetter() && !LMUnitsUS() && LMWeekStart() == 0, @"India's paper, units and week");
+    LMFormatsEndPreview();
+    CHECK(LMFormatDateTime(moment, nil, LMDateFigures), @"2026-12-25, 14:05");
+    // LC_ALL is for whoever tests one program, and still comes first.
+    setenv("LC_ALL", "en_US.UTF-8", 1);
+    CHECK(LMFormatDateTime(moment, nil, LMDateFigures), @"12/25/2026, 2:05 PM");
+    unsetenv("LC_ALL");
+    // A damaged file and one that is gone leave the session's.
+    account(@"COUNTRY\nLC_TIME\n=\n\x01\n");
+    CHECK(LMFormatDateTime(moment, nil, LMDateFigures), @"12/25/2026, 2:05 PM");
+    account(@"LC_TIME=en_GB.UTF-8\n");
+    CHECK(LMFormatCivilDay(day), @"25/12/2026");
+    account(nil);
+    CHECK(LMFormatDateTime(moment, nil, LMDateFigures), @"12/25/2026, 2:05 PM");
 
     // LC_ALL comes before the category, and a modifier or a codeset is no part of the name.
     live(@"LC_ALL", "en_US.UTF-8", "en_US.UTF-8", "en_US.UTF-8");

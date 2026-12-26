@@ -39,8 +39,9 @@ check_qt_menu() {
         --method com.canonical.AppMenu.Registrar.GetMenus | grep -q '/MenuBar/'
 }
 native_launch() {
-    # Eight pins between All Apps and Settings, in 56-pixel slots centered on the 1600-pixel headless output.
-    local x=604 app
+    # Eight pins between All Apps and Settings, with Trash after it: eleven 56-pixel slots centered on
+    # the 1600-pixel headless output.
+    local x=576 app
     for app in LumenFiles LumenCalendar LumenContacts LumenMail LumenEditor LumenAssistant Gallery LumenStore; do
         if [[ $app == "$1" ]]; then launch "$x" "$app"; return; fi
         x=$((x+56))

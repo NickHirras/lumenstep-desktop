@@ -197,7 +197,7 @@ The installer asks nothing about formats. The installed system starts with the f
   - *Hong Kong and the Philippines.* glibc spells their dates out in words. The desktop writes 25/12/2026 and 12/25/2026.
 - **No locale at all** (a session started without one, the C locale, a name the table does not have) is written the way the language is, the United States', in the panel and in apps. A session that was given no locale variables is read from `/etc/locale.conf` first.
 - **When nothing is known.** A zone no table places, a country not in the table, a USB drive whose desktop predates the step and a step that fails all leave the formats as the language has them, which is what every installation had before. None of them fails the installation.
-- **Changing them later.** `sudo /usr/lib/lumenstep/region-formats apply --country GB` does it, and the next sign-in has them. The step is part of `lumenstep-shell`, so it stays on the installed system and can be run again: see [Formats](../login/README.md#formats). System Settings has no row for it yet. Changing the time zone never changes the formats.
+- **Changing them later.** Each person chooses for their own account in **System Settings → Desktop & Dock → Formats**, by naming a country, with no password: see [Formats](../login/README.md#formats). What the installer chose is the computer's, and is what an account has until then. `sudo /usr/lib/lumenstep/region-formats apply --country GB` changes the computer's, from the next sign-in. The step is part of `lumenstep-shell`, so it stays on the installed system and can be run again. Changing the time zone never changes the formats.
 
 What follows them today, and what does not, is listed in [Formats](../login/README.md#formats).
 

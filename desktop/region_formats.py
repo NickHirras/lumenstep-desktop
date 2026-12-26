@@ -6,6 +6,7 @@
   region-formats apply --country DE            The same, for a country by its two-letter code.
   region-formats show                          What is in effect, and the country it belongs to.
   region-formats show --country DE             What a country would get. Changes nothing.
+  region-formats make --country DE             Make this computer able to use a country's formats.
 
 The language is left alone. Only the formats change: LC_TIME, LC_NUMERIC,
 LC_PAPER, LC_MEASUREMENT, LC_MONETARY, LC_TELEPHONE and LC_ADDRESS in the
@@ -18,6 +19,13 @@ the data the `locales` package installed, and has update-locale write the
 file. Nothing is written before every locale it needs can be used, and
 running it again with the same place changes nothing. It takes effect at the
 next sign-in. --root names a system mounted elsewhere, entered with chroot.
+
+`make` does the first half of that and stops: the locales exist afterwards
+and the computer's own formats are as they were. It is for a person who
+chooses formats for their own account in System Settings
+(account_formats.py), where no password is asked: polkit lets someone at the
+computer run exactly `make --country XX` as root
+(org.lumenstep.formats.policy), so it takes a country and nothing else.
 
 Exit status: 0 the formats are the place's; 1 it failed, and the message says
 what was left as it was; 2 it was asked wrongly; 3 the place is not known, so
@@ -75,6 +83,11 @@ def table(path: Path = TABLE) -> dict[str, tuple[str, ...]]:
     return rows
 
 
+def english(language: str) -> bool:
+    """Whether the table's choices for dates and numbers, which are English, suit a language."""
+    return re.split(r'[_.@]', language, maxsplit=1)[0] in ('en', 'C', 'POSIX', '')
+
+
 def settings(country: str, language: str = LANGUAGE, rows: dict | None = None) -> dict[str, str] | None:
     """What each variable becomes for a country, or None for one the table does not have.
 
@@ -84,11 +97,10 @@ def settings(country: str, language: str = LANGUAGE, rows: dict | None = None) -
     row = (table() if rows is None else rows).get(country)
     if row is None:
         return None
-    english = re.split(r'[_.@]', language, maxsplit=1)[0] in ('en', 'C', 'POSIX', '')
     found = {}
     for names, locale in zip(COLUMNS, row):
         for name in names:
-            found[name] = language if locale == '-' or (name in WORDS and not english) else locale
+            found[name] = language if locale == '-' or (name in WORDS and not english(language)) else locale
     return found
 
 
@@ -161,11 +173,15 @@ def in_effect(root: Path = Path('/'), rows: dict | None = None) -> list[str]:
     may match what someone chose by hand. The likeliest is the one the money
     is named after: the United States for en_US.
     """
-    rows = table() if rows is None else rows
     configured = read_locale_file(root)
     language = configured.get('LANG') or LANGUAGE
-    now = {name: configured.get(name) or language for name in VARIABLES}
-    named = re.split(r'[.@]', now['LC_MONETARY'])[0].rpartition('_')[2]
+    return matching({name: configured.get(name) or language for name in VARIABLES}, language, rows)
+
+
+def matching(now: dict[str, str], language: str = LANGUAGE, rows: dict | None = None) -> list[str]:
+    """The countries that give exactly these variables, the likeliest first."""
+    rows = table() if rows is None else rows
+    named = re.split(r'[.@]', now.get('LC_MONETARY', ''))[0].rpartition('_')[2]
     return sorted((country for country in rows if settings(country, language, rows) == now),
                   key=lambda country: (country != named, country))
 
@@ -179,7 +195,7 @@ def _gen_line(locale: str, supported: str) -> str | None:
     return None
 
 
-def _missing(locales: list[str], root: Path, run) -> list[str]:
+def unusable(locales: list[str], root: Path = Path('/'), run=subprocess.run) -> list[str]:
     """Those of the locales that this system cannot use yet."""
     listed = run(_inside(root, ['locale', '-a']), capture_output=True, text=True, check=False)
     usable = {name.lower() for name in listed.stdout.split()}
@@ -191,12 +207,11 @@ def _inside(root: Path, command: list[str]) -> list[str]:
     return (env if Path(root) == Path('/') else ['/usr/sbin/chroot', str(root), *env]) + command
 
 
-def apply(country: str, root: Path = Path('/'), run=subprocess.run, rows: dict | None = None) -> dict[str, str]:
-    """Give the system at `root` a country's formats. Returns what the variables are now.
+def make(country: str, root: Path = Path('/'), run=subprocess.run, rows: dict | None = None) -> dict[str, str]:
+    """Make the system at `root` able to use a country's formats. Returns what the variables would be.
 
     Raises LookupError for a country the table does not have and FormatsError
-    when the system could not be changed. Either way the formats in effect
-    are the ones from before.
+    when a locale could not be made. The formats in effect are not touched.
     """
     root = Path(root)
     language = read_locale_file(root).get('LANG') or LANGUAGE
@@ -208,7 +223,7 @@ def apply(country: str, root: Path = Path('/'), run=subprocess.run, rows: dict |
         supported = (root / SUPPORTED).read_text(encoding='utf-8')
         with open(root / LOCALE_GEN, 'r+', encoding='utf-8') as file:
             fcntl.flock(file, fcntl.LOCK_EX)            # one run at a time makes locales
-            if missing := _missing(needed, root, run):
+            if missing := unusable(needed, root, run):
                 lines = file.read().splitlines()
                 for name in missing:
                     line = _gen_line(name, supported)
@@ -227,12 +242,24 @@ def apply(country: str, root: Path = Path('/'), run=subprocess.run, rows: dict |
                 file.flush()
                 os.fsync(file.fileno())
                 made = run(_inside(root, ['locale-gen', '--keep-existing']), capture_output=True, text=True, check=False)
-                if still := _missing(missing, root, run):
+                if still := unusable(missing, root, run):
                     raise FormatsError(f"Could not make {', '.join(still)}. The formats were not changed.\n"
                                        + (made.stderr or made.stdout).strip())
     except OSError as error:
         raise FormatsError(f'{error.filename or LOCALE_GEN}: {error.strerror}. Changing the formats needs an '
                            'administrator and the locales package. They were not changed.') from None
+    return wanted
+
+
+def apply(country: str, root: Path = Path('/'), run=subprocess.run, rows: dict | None = None) -> dict[str, str]:
+    """Give the system at `root` a country's formats. Returns what the variables are now.
+
+    Raises LookupError for a country the table does not have and FormatsError
+    when the system could not be changed. Either way the formats in effect
+    are the ones from before.
+    """
+    root = Path(root)
+    wanted = make(country, root, run, rows)
     if {name: read_locale_file(root).get(name) for name in VARIABLES} != wanted:
         written = run(_inside(root, ['update-locale', *(f'{name}={wanted[name]}' for name in VARIABLES)]),
                       capture_output=True, text=True, check=False)
@@ -242,6 +269,21 @@ def apply(country: str, root: Path = Path('/'), run=subprocess.run, rows: dict |
 
 
 def main(arguments: list[str] | None = None) -> int:
+    given = sys.argv[1:] if arguments is None else list(arguments)
+    if given[:1] == ['make']:
+        # Run as root for anyone at the computer, so only the one form is taken.
+        if len(given) != 3 or given[1] != '--country' or not _COUNTRY.fullmatch(given[2]):
+            print('region-formats: make takes --country and a two-letter code, and nothing else', file=sys.stderr)
+            return MISUSED
+        try:
+            make(given[2])
+        except LookupError:
+            print(f'region-formats: no formats are known for {given[2]}. Nothing was changed.', file=sys.stderr)
+            return UNKNOWN
+        except (FormatsError, OSError) as failure:
+            print(f'region-formats: {failure}', file=sys.stderr)
+            return FAILED
+        return DONE
     parser = argparse.ArgumentParser(prog='region-formats', description=__doc__.split('\n\n')[0])
     parser.add_argument('action', choices=('apply', 'show'))
     place = parser.add_mutually_exclusive_group()
