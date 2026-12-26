@@ -160,7 +160,7 @@
         NSArray *saved = [[NSUserDefaults standardUserDefaults] stringArrayForKey:@"FilesSavedServers"];
         if (![saved count]) return;
         LMFormSheet *forget = [LMFormSheet presentFormIn:[self window] header:[self reviewHeaderHeight]
-            title:@"Forget a Saved Server" explanation:@"This removes the address from Files. It leaves open connections and keyring passwords alone."
+            title:@"Forget a Saved Server" explanation:@"This removes the address from Files. It leaves open connections and saved passwords alone."
             confirm:@"Forget" target:self action:@selector(forgetServer:)];
         LMChoice *choice = [self serverChoice:saved];
         if ([saved containsObject:[sheet stringForKey:@"address"]]) [choice selectItemWithTitle:[sheet stringForKey:@"address"]];
@@ -219,7 +219,7 @@
         [sheet addSecureField:@"password" label:@"Password" help:nil remedy:@"Enter your password."];
     if (flags & G_ASK_PASSWORD_SAVING_SUPPORTED)
         [sheet addControl:@"save" label:@"Remember password" control:[self serverChoice:
-            [NSArray arrayWithObjects:@"Never", @"Until I sign out", @"In my keyring", nil]] help:nil];
+            [NSArray arrayWithObjects:@"Never", @"Until I sign out", @"Always", nil]] help:nil];
     if (flags & G_ASK_PASSWORD_NEED_DOMAIN) {
         [sheet addDetailsDisclosure:@"Workplace domain"];
         [sheet addField:@"domain" label:@"Domain" required:NO value:server->domain help:nil remedy:@"Check the domain."];
