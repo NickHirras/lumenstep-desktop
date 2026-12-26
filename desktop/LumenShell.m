@@ -774,6 +774,14 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
         sendEvent([NSDictionary dictionaryWithObject:@"launcherClosed" forKey:@"kind"]);
         LayerWindow *dock = [docks objectForKey:[message objectForKey:@"output"]];
         [(Dock *)[dock contentView] focusSlot:0];
+    } else if ([kind isEqual:@"dockDropHighlight"]) {
+        NSString *target = [message objectForKey:@"target"] ?: @"";
+        NSString *outName = [message objectForKey:@"output"] ?: @"";
+        for (NSString *name in docks) {
+            LayerWindow *dock = [docks objectForKey:name];
+            NSString *use = (![outName length] || [name isEqual:outName]) ? target : @"";
+            [(Dock *)[dock contentView] setExternalDropHighlight:use];
+        }
     } else if ([kind isEqual:@"dock"]) {
         [dockState release];
         dockState = [message retain];

@@ -358,7 +358,7 @@ def resolve_snap_target(
                     return cand
 
     # 3. Edge snap zones (left/right -> Side by side, top/bottom -> Stacked).
-    edge_w = max(TILE_EDGE, min(140, ow // 6))
+    edge_w = TILE_CORNER + 4
     top_zone = max(TILE_EDGE, int(work_area[1]) + 36)
     bottom_zone = 48
     layout = cell = None

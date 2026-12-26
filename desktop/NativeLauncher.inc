@@ -47,6 +47,10 @@ static LMIcon launcherIcon(NSString *name) {
     if ([name isEqual:@"clock"]) return LMIconClock;
     if ([name isEqual:@"person"]) return LMIconPerson;
     if ([name isEqual:@"star"]) return LMIconStar;
+    if ([name isEqual:@"globe"]) return LMIconGlobe;
+    if ([name isEqual:@"sliders"]) return LMIconSliders;
+    if ([name isEqual:@"folder"]) return LMIconFolder;
+    if ([name isEqual:@"arrow-up-left"]) return LMIconArrowUpLeft;
     return LMIconDocument;
 }
 
@@ -357,7 +361,18 @@ static LMIcon launcherIcon(NSString *name) {
     else if (key == NSCarriageReturnCharacter || key == NSEnterCharacter) {
         if (context || !([event modifierFlags] & NSShiftKeyMask) || ![self ask]) [self activate:NO];
     }
-    else if (key == NSTabCharacter) [self move:([event modifierFlags]&NSShiftKeyMask) ? -1 : 1];
+    else if (key == NSTabCharacter) {
+        if (!context && !([event modifierFlags]&NSShiftKeyMask) && selected >= 0 && selected < [self visibleCount] && ![self isApp:selected]) {
+            NSString *fill = [[self item:selected] objectForKey:@"fillQuery"];
+            if ([fill isKindOfClass:[NSString class]] && [fill length]) {
+                [query setString:fill];
+                selected = start = pendingAction = 0;
+                [self request];
+                return;
+            }
+        }
+        [self move:([event modifierFlags]&NSShiftKeyMask) ? -1 : 1];
+    }
     else if (key == NSDownArrowFunctionKey) [self move:[self columns]];
     else if (key == NSUpArrowFunctionKey) [self move:-[self columns]];
     else if (context) return;
@@ -562,6 +577,17 @@ static LMIcon launcherIcon(NSString *name) {
         return;
     }
     if (wasRow >= 0 && wasRow < [self visibleCount] && NSPointInRect(p, [self row:wasRow])) {
+        if (!context && ![self isApp:wasRow]) {
+            NSDictionary *extra = [self item:wasRow];
+            NSString *fill = [extra objectForKey:@"fillQuery"];
+            NSRect rr = [self row:wasRow];
+            if ([fill isKindOfClass:[NSString class]] && [fill length] && p.x >= NSMaxX(rr) - 42.0) {
+                [query setString:fill];
+                selected = start = pendingAction = 0;
+                [self request];
+                return;
+            }
+        }
         selected = wasRow;
         [self activate:NO];
     }
@@ -573,7 +599,18 @@ static LMIcon launcherIcon(NSString *name) {
     LMDrawIcon(launcherIcon([extra objectForKey:@"icon"]), NSMakeRect(NSMinX(r)+13, round(NSMidY(r)-9), 18, 18),
                prominent || launcherIsAnswer(extra) ? accent : muted, LMViewIsRTL(self));
     CGFloat right = NSMaxX(r)-12;
-    if (prominent || calc || quiet) {
+    NSString *fillQuery = [extra objectForKey:@"fillQuery"];
+    BOOL hasFill = [fillQuery isKindOfClass:[NSString class]] && [fillQuery length];
+    if (hasFill) {
+        NSRect fillBtn = NSMakeRect(right - 28, round(NSMidY(r) - 14), 28, 28);
+        if (prominent) {
+            [[ink colorWithAlphaComponent:LMOpacityHover] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:fillBtn xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+        }
+        LMDrawIcon(LMIconArrowUpLeft, NSMakeRect(NSMinX(fillBtn)+6, NSMinY(fillBtn)+6, 16, 16),
+                   prominent ? accent : muted, LMViewIsRTL(self));
+        right = NSMinX(fillBtn) - 8;
+    } else if (prominent || calc || quiet) {
         NSString *hint = [extra objectForKey:@"hint"];
         NSDictionary *font = shellFont(LMTypeCaptionSize, NO, muted);
         CGFloat width = ceil([hint sizeWithAttributes:font].width);
@@ -643,7 +680,7 @@ static LMIcon launcherIcon(NSString *name) {
         LMDrawIcon(LMIconSearch, searchIcon, hasQuery ? accent : muted, LMViewIsRTL(self));
         NSRect textBox = NSMakeRect(NSMinX(field)+39,NSMinY(field),NSWidth(field)-188,42);
         if (hasQuery) drawSearchText(query, preedit, textBox, shellFont(16, NO, ink));
-        else shellText(@"Search apps", textBox, shellFont(16, NO, muted));
+        else shellText(@"Search apps, files, settings, web and more…", textBox, shellFont(16, NO, muted));
 
         BOOL hasCats = [[state objectForKey:@"groups"] count] > 1;
         NSRect catBox = [self categoryRect];

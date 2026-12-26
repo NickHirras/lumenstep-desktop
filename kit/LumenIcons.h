@@ -15,7 +15,8 @@ typedef enum {
     LMIconPlay, LMIconStop, LMIconMinus, LMIconInfo,
     LMIconSliders, LMIconDrive, LMIconEject, LMIconPrinter, LMIconHistory,
     LMIconStar, LMIconKeyboard, LMIconWifi, LMIconPerson, LMIconLock,
-    LMIconClock, LMIconWarning, LMIconComputer, LMIconCast
+    LMIconClock, LMIconWarning, LMIconComputer, LMIconCast,
+    LMIconGlobe, LMIconArrowUpLeft
 } LMIcon;
 
 static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
@@ -186,6 +187,14 @@ static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
             [path appendBezierPathWithArcWithCenter:NSMakePoint(3.0,15.5) radius:4.2
                 startAngle:270 endAngle:360 clockwise:NO];
             LM_OVAL(2.5,14.5,1.4,1.4); break;
+        case LMIconGlobe:
+            LM_OVAL(2.5,2.5,15,15);
+            LM_MOVE(2.5,10); LM_LINE(17.5,10);
+            LM_MOVE(10,2.5); LM_CURVE(10,17.5, 5.2,6.2, 5.2,13.8);
+            LM_MOVE(10,2.5); LM_CURVE(10,17.5, 14.8,6.2, 14.8,13.8); break;
+        case LMIconArrowUpLeft:
+            LM_MOVE(14.5,14.5); LM_LINE(5.5,5.5);
+            LM_MOVE(5.5,12.5); LM_LINE(5.5,5.5); LM_LINE(12.5,5.5); break;
     }
 #undef LM_MOVE
 #undef LM_LINE

@@ -141,10 +141,13 @@ typedef struct {
     LayerWindow *tip;
     int dropSlot;
     BOOL dropPinZone;
+    BOOL dropTrashHighlight;
+    BOOL dropPinHighlight;
 }
 - (id)initWithState:(NSDictionary *)message;
 - (void)focusSlot:(int)i;
 - (void)continueMotionFrom:(Dock *)other;
+- (void)setExternalDropHighlight:(NSString *)target;
 @end
 @implementation Dock
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -298,11 +301,23 @@ typedef struct {
     NSString *key = [self keyAt:i];
     return [key isKindOfClass:[NSString class]] && [key hasPrefix:@"pair:"];
 }
+- (BOOL)isTrashAt:(int)i {
+    return i >= 0 && i < (int)[images count] && [[self keyAt:i] isEqual:@":trash"];
+}
+- (void)setExternalDropHighlight:(NSString *)target {
+    BOOL trash = [target isEqual:@"trash"];
+    BOOL pin = [target isEqual:@"pin"];
+    if (trash != dropTrashHighlight || pin != dropPinHighlight) {
+        dropTrashHighlight = trash;
+        dropPinHighlight = pin;
+        [self setNeedsDisplay:YES];
+    }
+}
 - (BOOL)isTileDraggableAt:(int)i {
     if (i < 1 || i >= (int)[images count]) return NO;
     NSString *key = [self keyAt:i];
     if (![key isKindOfClass:[NSString class]]) return NO;
-    if ([key isEqual:@":apps"] || [key isEqual:@":more"] ||
+    if ([key isEqual:@":apps"] || [key isEqual:@":more"] || [key isEqual:@":trash"] ||
         [key isEqual:@"org.lumenstep.settings.desktop"] ||
         [key hasPrefix:@"folder:"] || [key hasPrefix:@"pair:"]) return NO;
     return YES;
@@ -340,7 +355,7 @@ typedef struct {
     if (paths) {
         NSPoint p = [self convertPoint:[sender draggingLocation] fromView:nil];
         for (int i = 0; i < (int)[images count]; i++) {
-            if ([self isFolderAt:i] && NSPointInRect(p, [self slot:i])) {
+            if (([self isTrashAt:i] || [self isFolderAt:i]) && NSPointInRect(p, [self slot:i])) {
                 nextSlot = i;
                 break;
             }
@@ -385,6 +400,12 @@ typedef struct {
     dropPinZone = NO;
     [self setNeedsDisplay:YES];
     if (!paths) return NO;
+    if (slot >= 0 && slot < (int)[images count] && [self isTrashAt:slot]) {
+        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+            @"launcherTrashFiles", @"kind",
+            paths, @"paths", nil]);
+        return YES;
+    }
     if (slot >= 0 && slot < (int)[images count] && [self isFolderAt:slot]) {
         BOOL move = (([sender draggingSourceOperationMask] & NSDragOperationMove) != 0) &&
                     (([sender draggingSourceOperationMask] & NSDragOperationCopy) == 0);
@@ -533,6 +554,8 @@ typedef struct {
 - (void)rightMouseDown:(NSEvent *)event { [self invoke:[self hit:event] context:YES]; }
 - (int)target:(NSEvent *)event {
     NSPoint p = [event locationInWindow];
+    int lastIdx = (int)[images count] - 1;
+    if (lastIdx >= 0 && [self isTrashAt:lastIdx] && NSPointInRect(p, [self slot:lastIdx])) return lastIdx;
     if (p.y < 0 || p.y > NSHeight([self bounds]) ||
         p.x < NSMinX([self slot:1])-1 || p.x > NSMaxX([self slot:pinned-1])+1) return -1;
     CGFloat slot = pressed + (p.x-start.x)/pitch;
@@ -584,10 +607,15 @@ typedef struct {
     [self setNeedsDisplay:YES];
 }
 - (void)finishDrag:(int)target {
+    BOOL droppedOnTrash = (target >= 0 && [self isTrashAt:target]);
     dragging = NO;
     [(LayerWindow *)[self window] setKeyboardActive:NO];
-    [self moveGap:target];
-    if (target >= 0 && target != pressed) {
+    [self moveGap:droppedOnTrash ? -1 : target];
+    if (droppedOnTrash && pressed >= 1 && pressed < pinned) {
+        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+            @"launcherUnpinItem", @"kind",
+            [self keyAt:pressed], @"key", nil]);
+    } else if (target >= 0 && target != pressed) {
         motion[pressed].target = (target-pressed)*pitch;
         sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"reorder", @"kind",
             [self keyAt:pressed], @"key", [self keyAt:target], @"target", nil]);
@@ -710,7 +738,7 @@ typedef struct {
         [[NSColor colorWithCalibratedWhite:1 alpha:.16] setFill];
         [[NSBezierPath bezierPathWithRoundedRect:[self slot:gapIndex] xRadius:13 yRadius:13] fill];
     }
-    if (dropPinZone) {
+    if (dropPinZone || dropPinHighlight) {
         int lastIdx = MAX(0, (int)[images count] - 1);
         NSRect pinHint = NSMakeRect(NSMinX([self slot:lastIdx]) - 5.0, LMSizeDockInset + 4, 3.0, size + 8);
         [rgba([state objectForKey:@"accent"]) setFill];
@@ -721,8 +749,8 @@ typedef struct {
         int i = k == [images count] ? pressed : k;
         DockMotion *m = &motion[i];
         NSRect slot = NSOffsetRect([self slot:i], round(m->x), 0);
-        if (dropSlot == i) {
-            [[rgba([state objectForKey:@"accent"]) colorWithAlphaComponent:0.20] setFill];
+        if (dropSlot == i || (dropTrashHighlight && [self isTrashAt:i])) {
+            [[rgba([state objectForKey:@"accent"]) colorWithAlphaComponent:0.22] setFill];
             NSBezierPath *dropPath = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(slot, 1, 1) xRadius:13 yRadius:13];
             [dropPath fill];
             [dropPath setLineWidth:2.0];
@@ -747,7 +775,8 @@ typedef struct {
             [ring stroke];
         }
         NSString *key = [self keyAt:i];
-        CGFloat baseInset = (i == 0 || i == [images count]-1 || [key isEqual:@":more"]) ? 12 : 8;
+        CGFloat baseInset = (i == 0 || [key isEqual:@"org.lumenstep.settings.desktop"] ||
+                             [key isEqual:@":trash"] || [key isEqual:@":more"]) ? 12 : 8;
         NSRect iconRect = NSInsetRect(slot, baseInset, baseInset);
         CGFloat liftY = 0.0;
         if (!dragging && canAnimate) {

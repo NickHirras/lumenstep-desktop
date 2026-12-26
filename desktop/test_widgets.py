@@ -3845,6 +3845,71 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
             _widget_rpc(sock_path, {'op': 'widget_remove', 'widget_id': wm['widget_id']})
         _wait_until(lambda: _pgrep_widgets() == [], timeout=8.0)
 
+        # 8c. Home Screen launchers, named & unnamed app groups, new clock/calendar widgets,
+        #     permanent Dock Trash & Super Launcher universal search (Light + Dark captures).
+        subprocess.run(['/usr/bin/lumen', 'theme', 'light'], check=True)
+        (Path.home() / 'Documents' / 'Budget2026.md').write_text('# 2026 Budget Plan\n', encoding='utf-8')
+        trash_sample = Path(os.environ['LUMEN_TRASH']) / 'OldDraft.txt'
+        trash_sample.parent.mkdir(parents=True, exist_ok=True)
+        trash_sample.write_text('sample trashed note\n', encoding='utf-8')
+        _widget_rpc(sock_path, {'op': 'place_app', 'desktop_id': 'org.lumenstep.files.desktop', 'x': 24, 'y': 60})
+        _widget_rpc(sock_path, {'op': 'place_app', 'desktop_id': 'org.lumenstep.terminal.desktop', 'x': 24, 'y': 156})
+        # Unnamed 4-app group
+        for did in ('org.lumenstep.mail.desktop', 'org.lumenstep.calendar.desktop',
+                    'org.lumenstep.contacts.desktop', 'org.lumenstep.editor.desktop'):
+            _widget_rpc(sock_path, {'op': 'place_app', 'desktop_id': did, 'x': 24, 'y': 252})
+        # Named 3-app group
+        g_res = None
+        for did in ('org.lumenstep.notes.desktop', 'org.lumenstep.calculator.desktop',
+                    'org.lumenstep.settings.desktop'):
+            g_res = _widget_rpc(sock_path, {'op': 'place_app', 'desktop_id': did, 'x': 24, 'y': 348})
+        hs_snap = _widget_rpc(sock_path)
+        named_gid = next(w['widget_id'] for w in hs_snap['widgets']
+                         if w.get('kind') == 'group' and 'org.lumenstep.notes.desktop' in (w.get('group_apps') or []))
+        _widget_rpc(sock_path, {'op': 'group_rename', 'widget_id': named_gid, 'name': 'Daily Tools'})
+        unnamed_gid = next(w['widget_id'] for w in hs_snap['widgets']
+                           if w.get('kind') == 'group' and w['widget_id'] != named_gid)
+        assert hs_snap['widgets'] and unnamed_gid != named_gid
+        for tpl in ('scallop-clock', 'stacked-digital-clock', 'month-calendar', 'day-year-progress'):
+            _widget_rpc(sock_path, {'op': 'place_template', 'template_id': tpl, 'customize_first': False})
+        _wait_until(lambda: len(_pgrep_widgets()) == 1, timeout=8.0)
+        time.sleep(0.9)
+        hs_placed = _widget_rpc(sock_path)['widgets']
+        # Confirm strictly zero overlap across all Home Screen launchers, groups and widgets.
+        for i in range(len(hs_placed)):
+            for j in range(i + 1, len(hs_placed)):
+                a, b = hs_placed[i], hs_placed[j]
+                if a.get('output') != b.get('output') or not a.get('visible') or not b.get('visible'):
+                    continue
+                assert not (a['x'] < b['x'] + b['width'] and b['x'] < a['x'] + a['width']
+                            and a['y'] < b['y'] + b['height'] and b['y'] < a['y'] + a['height']), (a, b)
+        _grim(shots_dir / 'home-screen-light.png')
+        # Expand named group popover & capture
+        _widget_rpc(sock_path, {'op': 'activate_item', 'widget_id': named_gid})
+        _wait_until(lambda: _widget_rpc(sock_path).get('expanded_group_id') == named_gid, timeout=4.0)
+        time.sleep(0.6)
+        _grim(shots_dir / 'home-screen-group-popover-light.png')
+        _widget_rpc(sock_path, {'op': 'group_close'})
+        _wait_until(lambda: _widget_rpc(sock_path).get('expanded_group_id') == '', timeout=4.0)
+        # Extract one app back to the desktop ungrouped
+        _widget_rpc(sock_path, {'op': 'group_extract_app', 'widget_id': unnamed_gid, 'index': 0, 'place': True})
+        time.sleep(0.5)
+        # Dark Home Screen capture
+        subprocess.run(['/usr/bin/lumen', 'theme', 'dark'], check=True)
+        time.sleep(0.7)
+        _grim(shots_dir / 'home-screen-dark.png')
+        # Super Launcher Universal Search capture (Settings + local file + web suggestions + Search in Apps)
+        (out_dir / 'show-apps').touch()
+        time.sleep(0.7)
+        subprocess.run(['wtype', 'budget'], check=True)
+        time.sleep(0.9)
+        _grim(shots_dir / 'home-screen-universal-search-dark.png')
+        subprocess.run(['wtype', '-k', 'Escape'], check=True)
+        time.sleep(0.4)
+        for wm in _widget_rpc(sock_path)['widgets']:
+            _widget_rpc(sock_path, {'op': 'widget_remove', 'widget_id': wm['widget_id']})
+        _wait_until(lambda: _pgrep_widgets() == [], timeout=8.0)
+
         # 2x Fractional/HiDPI Output Verification on AppKit
         subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', '2240x1400', '--scale', '2'], check=True)
         _widget_rpc(sock_path, {'op': 'place_template', 'template_id': 'someones-sky', 'customize_first': False})

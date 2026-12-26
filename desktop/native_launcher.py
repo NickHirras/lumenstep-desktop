@@ -8,13 +8,25 @@ from pathlib import Path
 import re
 import sqlite3
 import threading
+from urllib.parse import quote
 
-from gi.repository import GLib
+from gi.repository import Gio, GLib
 
 import lumen_mcp
 import recall
 import reference_mcp
-from launcher import GRID, MORE, SETTINGS, animations, dock_layout
+from launcher import GRID, MORE, SETTINGS, TRASH, animations, dock_layout
+from desktop_trash import (
+    open_trash_in_files,
+    trash_accessible_label,
+    trash_item_count,
+)
+from launcher_search import (
+    FileNameSearch,
+    WebSuggestSearch,
+    search_in_apps_rows,
+    search_settings,
+)
 from dock_stacks import (
     MAX_STACK_ITEMS,
     POPOVER_WIDTH,
@@ -329,7 +341,7 @@ def instant_answer(query):
 # ============================================================================
 
 MIN_RECALL_CHARS = 3  # As in Super+/.
-MAX_RECALL_ROWS = 3
+MAX_RECALL_ROWS = 8
 RECALL_WAIT = .005
 _RECALL_ICONS = {'note': 'document', 'pdf': 'document', 'recording': 'audio', 'article': 'list',
                  'event': 'clock', 'contact': 'person', 'mail': 'document'}
@@ -387,7 +399,7 @@ class RecallSearch:
             try:
                 if self.reader is None:
                     self.reader = self._index()
-                hits = self.reader.search(query, limit=MAX_RECALL_ROWS, cached_only=True)
+                hits = self.reader.search(query, limit=MAX_RECALL_ROWS, per_kind_limit=3, cached_only=True)
             except (OSError, sqlite3.Error):
                 hits = []  # No Recall rows is better than a failed search.
             with self.changed:
@@ -438,6 +450,8 @@ class NativeLauncher:
         self.menu_rows = None
         self.targets = {}
         self.recall = RecallSearch(self._recall_ready)
+        self.files = FileNameSearch(self._recall_ready)
+        self.web = WebSuggestSearch(self._recall_ready)
 
     @property
     def apps(self):
@@ -473,6 +487,14 @@ class NativeLauncher:
 
     def tile(self, key):
         scale = max(self.layers.scales.values(), default=1)
+        if key == TRASH:
+            identity = (key, scale, trash_item_count() > 0)
+            if identity not in self.images:
+                if len(self.images) >= 128:
+                    self.images.clear()
+                self.images[identity] = artwork(self.apps.art(key, 52, scale))
+            return dict(key=key, title='Trash', image=self.images[identity],
+                        accessibleLabel=trash_accessible_label())
         if is_pair_key(key):
             pair = self.apps.pins.get_pair(pair_id_from_key(key))
             scheme = self.desktop.settings.appearance.effective_scheme()
@@ -550,23 +572,25 @@ class NativeLauncher:
             (k, tuple((o['offer_id'], o['source_name'], o.get('title', '')) for o in v))
             for k, v in sorted(handoffs.items())
         )
+        trash_count = trash_item_count()
         signature = (tuple(self.layers.sizes.items()), tuple(self.layers.scales.items()), tuple(pins),
-                     tuple(transient), pair_sigs, folder_sigs, status, act_sig, handoff_sig, d.preferences.size, d.preferences.dodge,
+                     tuple(transient), pair_sigs, folder_sigs, status, act_sig, handoff_sig, trash_count,
+                     d.preferences.size, d.preferences.dodge,
                      appearance.effective_scheme(), appearance.effective_accent(), appearance.state['tinted'], animate)
         if self.signature == signature:
             return
         palette = appearance.effective_palette()
         scale = max(self.layers.scales.values(), default=1)
-        for key in (GRID, MORE, SETTINGS):
+        for key in (GRID, MORE, SETTINGS, TRASH):
             self.images.pop((key, scale), None)
         layouts = {}
         self.overflow.clear()
         trailing = [*transient, *pair_keys, *folder_keys]
         for output, (width, _) in self.layers.sizes.items():
-            fixed, running, overflow = dock_layout(width, d.preferences.size, pins, trailing)
+            fixed, running, overflow = dock_layout(width, d.preferences.size, pins, trailing, fixed_slots=3)
             self.overflow[output] = overflow
             tiles = []
-            for key in [GRID, *fixed, *running, *([MORE] if overflow else []), SETTINGS]:
+            for key in [GRID, *fixed, *running, *([MORE] if overflow else []), SETTINGS, TRASH]:
                 count, active = status.get(key, (0, False))
                 tile = dict(self.tile(key), count=count, active=active)
                 summary = act_summaries.get(key)
@@ -687,6 +711,8 @@ class NativeLauncher:
         self.search = dict(output=output or next(iter(self.layers.sizes), None),
                            query='', group=0, start=0, sequence=0)
         self.recall.forget()
+        self.files.forget()
+        self.web.forget()
         self.results(show=True)
         if not _locked():
             # The first `define` would otherwise wait while the word index is read.
@@ -753,7 +779,21 @@ class NativeLauncher:
                 f"{found['entries'][0]['database']} · Open in Dictionary", 'document', 'Enter  Open',
                 lambda: self._open_word(head))
         notices = getattr(self.desktop, 'notifications', None)
-        if (self._personal() and not (notices and notices.private()) and not answer and len(''.join(query.split())) >= MIN_RECALL_CHARS
+        private = bool(notices and notices.private())
+        universal = getattr(getattr(self.desktop, 'preferences', None), '_is_preferences', False) is True
+        if universal:
+            for item in search_settings(query, limit=3):
+                add('setting', f"extra:setting:{item['key']}", item['title'],
+                    f"System Settings · {item['page'].title()}", 'sliders', 'Enter  Open',
+                    lambda p=item['page'], k=item['key']: self.desktop.settings.show(p, focus_key=k))
+            if self._personal() and not private and len(''.join(query.split())) >= 2:
+                for fhit in self.files.find(query):
+                    fkey = 'extra:file:' + hashlib.sha256(fhit['path'].encode('utf-8', 'replace')).hexdigest()[:16]
+                    add('file', fkey, fhit['name'], fhit['parent'],
+                        'folder' if fhit['is_dir'] else 'document', 'Enter  Open',
+                        lambda fp=fhit['path'], isd=fhit['is_dir']: (
+                            open_folder_in_files(self.desktop, fp) if isd else open_item_default(self.desktop, fp)))
+        if (self._personal() and not private and not answer and len(''.join(query.split())) >= MIN_RECALL_CHARS
                 and any(c.isalnum() for c in query)):
             for hit in self.recall.find(query):
                 identity = '\0'.join(str(hit[key]) for key in ('kind', 'path', 'item_id', 'title', 'page'))
@@ -764,10 +804,45 @@ class NativeLauncher:
                     detail = f"{hit['subtitle']} · {hint} — {hit['snippet']}"
                 add('recall', key, hit['title'], detail, _RECALL_ICONS[hit['kind']], 'Enter  Open',
                     lambda hit=hit: self._open_recall(hit))
+        if universal and self._personal() and not private and getattr(self.desktop.preferences, 'web_suggestions', False):
+            for sug in self.web.find(query):
+                skey = 'extra:web:' + hashlib.sha256(sug.encode('utf-8', 'replace')).hexdigest()[:16]
+                add('web', skey, sug, 'Web suggestion', 'globe', 'Tab  Fill',
+                    lambda s=sug: self._open_web_search(s), fillQuery=sug)
+        if universal and not answer:
+            for srow in search_in_apps_rows(query, self.apps.catalog.apps)[:4]:
+                add('search_app', f"extra:search_app:{srow['id']}", srow['title'], srow['detail'],
+                    srow['icon'], 'Enter  Open',
+                    lambda rid=srow['id'], q=query: self._search_in_app(rid, q))
         shown = query if len(query) <= 80 else query[:79].rstrip() + '…'
         add('assistant', 'extra:assistant', f'Ask Assistant: “{shown}”', '', 'star', 'Shift+Enter',
             lambda: self._ask(query))
         return rows
+
+    def _open_web_search(self, query):
+        url = f'https://duckduckgo.com/?q={quote(query, safe="")}'
+        try:
+            Gio.AppInfo.launch_default_for_uri(url, None)
+            return
+        except Exception:
+            pass
+        self._launch('web', [url])
+
+    def _search_in_app(self, target_id, query):
+        if target_id == 'web':
+            self._open_web_search(query)
+        elif target_id == 'settings':
+            self.desktop.settings.show(0)
+        elif target_id == 'files':
+            self._launch('files', [])
+        elif target_id == 'contacts':
+            self._launch('contacts', [])
+        elif target_id == 'mail':
+            self._launch('mail', [])
+        elif target_id == 'store':
+            self._launch('store', [])
+        elif target_id == 'dictionary':
+            self._open_word(query)
 
     def _recall_ready(self, query):
         if self.search is not None and self.search['query'].strip() == query:
@@ -879,6 +954,9 @@ class NativeLauncher:
         elif kind == 'activate':
             if key == GRID:
                 self.toggle(message['output'])
+            elif key == TRASH:
+                self.close_stack()
+                open_trash_in_files(self.desktop)
             elif is_pair_key(key):
                 self.close_stack()
                 tp = getattr(self.desktop, 'tile_pairs', None)
@@ -922,6 +1000,12 @@ class NativeLauncher:
             paths = message.get('paths') or []
             if target_path and isinstance(paths, list):
                 self.apps.drop_on_folder(target_path, paths, move=bool(message.get('move')))
+        elif kind == 'launcherTrashFiles':
+            paths = message.get('paths') or []
+            if isinstance(paths, list) and paths and hasattr(self.apps, 'trash_files'):
+                self.apps.trash_files(paths)
+        elif kind == 'launcherUnpinItem':
+            self._unpin_any(key)
         elif kind == 'launcherPinFolder':
             for path in (message.get('paths') or ()):
                 if isinstance(path, str) and os.path.isdir(path):
@@ -958,13 +1042,53 @@ class NativeLauncher:
                     if 0 <= index < len(pins):
                         self.change(key, pins[index])
 
+    def _unpin_any(self, key):
+        if not key or key in (GRID, MORE, SETTINGS, TRASH):
+            return False
+        if is_folder_key(key):
+            path = folder_path_from_key(key)
+            return bool(path and self.apps.unpin_folder(path))
+        if is_pair_key(key):
+            tp = getattr(self.desktop, 'tile_pairs', None)
+            if tp is not None:
+                tp.unpin_pair(pair_id_from_key(key))
+                return True
+            return False
+        if key in self.keys():
+            self.change(key)
+            return True
+        return False
+
+    def _dock_drop_zone(self, out, x, y):
+        if out not in self.layers.sizes:
+            return None
+        ow, oh = self.layers.sizes[out]
+        size = int(getattr(self.desktop.preferences, 'size', 40))
+        pitch = size + 16
+        pins = self.keys()
+        trailing = [*self.apps._transient_order, *self._pair_keys(), *self._folder_keys()]
+        fixed, running, overflow = dock_layout(ow, size, pins, trailing, fixed_slots=3)
+        count = 1 + len(fixed) + len(running) + (1 if overflow else 0) + 2
+        sep = 12 if running else 0
+        dock_w = 8 + count * pitch + sep
+        dock_h = pitch + 8
+        dock_left = (ow - dock_w) * 0.5
+        dock_top = oh - dock_h - 8
+        if dock_top - 12 <= y <= oh and dock_left - 8 <= x <= dock_left + dock_w + 8:
+            trash_left = dock_left + 4 + (count - 1) * pitch + sep
+            return 'trash' if x >= trash_left else 'pin'
+        return None
+
     def _dispatch_tile_drag(self, message):
         tp = getattr(self.desktop, 'tile_pairs', None)
-        if tp is None:
-            return
+        widgets_svc = getattr(self.desktop, 'widgets', None)
         phase = message.get('phase')
         if phase == 'cancel':
-            tp.cancel_drag()
+            self.layers.send('dockDropHighlight', target='')
+            if tp is not None:
+                tp.cancel_drag()
+            if widgets_svc is not None and hasattr(widgets_svc, 'cancel_external_app_drag'):
+                widgets_svc.cancel_external_app_drag()
             return
         out = message.get('output') or next(iter(self.layers.sizes), None)
         ow, oh = self.layers.sizes.get(out, (1280, 800))
@@ -984,11 +1108,79 @@ class NativeLauncher:
             x = float(message.get('x', -1))
             y = float(message.get('y', -1))
         key = message.get('key')
-        if phase == 'move':
-            if tp._drag is None and key and key in self.apps.catalog.apps:
-                tp.start_drag(key, output_name=out, source=source, dock_rect=dock_rect)
-            tp.update_drag(x, y, output_name=out, dock_rect=dock_rect)
-        elif phase == 'drop':
+        zone = self._dock_drop_zone(out, x, y)
+
+        # Priority 1: Trash target on the Dock.
+        if zone == 'trash':
+            if tp is not None:
+                tp.cancel_drag()
+            if widgets_svc is not None and hasattr(widgets_svc, 'cancel_external_app_drag'):
+                widgets_svc.cancel_external_app_drag()
+            if phase == 'move':
+                self.layers.send('dockDropHighlight', target='trash', output=out)
+            elif phase == 'drop':
+                self.layers.send('dockDropHighlight', target='')
+                if source == 'dock':
+                    self._unpin_any(key)
+                else:
+                    self.search = None
+            return
+
+        # Priority 2: Pin target on the Dock (from All Apps).
+        if zone == 'pin' and source == 'launcher':
+            if tp is not None:
+                tp.cancel_drag()
+            if widgets_svc is not None and hasattr(widgets_svc, 'cancel_external_app_drag'):
+                widgets_svc.cancel_external_app_drag()
+            if phase == 'move':
+                self.layers.send('dockDropHighlight', target='pin', output=out)
+            elif phase == 'drop':
+                self.layers.send('dockDropHighlight', target='')
+                self.search = None
+                if key and key in self.apps.catalog.apps and key not in self.keys() and key != SETTINGS:
+                    self.change(key)
+            return
+
+        self.layers.send('dockDropHighlight', target='')
+
+        # Priority 3: Edge / corner / vacant tile snap target.
+        if tp is not None:
+            from tile_pairs import resolve_snap_target
+            work_area = (0, 36, ow, max(100, oh - 116))
+            try:
+                live = list(self.desktop.switcher.windows) if hasattr(self.desktop, 'switcher') else []
+                ws = int(getattr(getattr(self.desktop, 'workspaces', None), 'active', 0) or 0)
+                snap = resolve_snap_target(
+                    x, y, (ow, oh), work_area, live,
+                    active_workspace=ws, output_name=out or '', dock_rect=dock_rect,
+                )
+            except Exception:
+                snap = None
+            if snap is not None:
+                if widgets_svc is not None and hasattr(widgets_svc, 'cancel_external_app_drag'):
+                    widgets_svc.cancel_external_app_drag()
+                if phase == 'move':
+                    if tp._drag is None and key and key in self.apps.catalog.apps:
+                        tp.start_drag(key, output_name=out, source=source, dock_rect=dock_rect)
+                    tp.update_drag(x, y, output_name=out, dock_rect=dock_rect)
+                elif phase == 'drop':
+                    if source == 'launcher':
+                        self.search = None
+                    tp.commit_drag(x, y)
+                return
+            if phase == 'move' and tp._drag is not None:
+                tp.cancel_drag()
+
+        # Priority 4: Interior desktop space -> place as desktop app launcher / group.
+        if widgets_svc is not None and key and key in self.apps.catalog.apps and key != SETTINGS:
+            if phase == 'move' and hasattr(widgets_svc, 'preview_external_app_drag'):
+                widgets_svc.preview_external_app_drag(key, out or '', int(round(x)), int(round(y)))
+            elif phase == 'drop' and hasattr(widgets_svc, 'place_app_from_drag'):
+                if source == 'launcher':
+                    self.search = None
+                widgets_svc.place_app_from_drag(key, out or '', int(round(x)), int(round(y)))
+            return
+        if phase == 'drop' and tp is not None and tp._drag is not None:
             if source == 'launcher':
                 self.search = None
             tp.commit_drag(x, y)

@@ -278,6 +278,187 @@ static void wDrawGlyph(NSArray *glyph, NSRect r, NSColor *color) {
     [NSGraphicsContext restoreGraphicsState];
 }
 
+// Small decode cache for base64 app icons sent by the broker.
+static NSImage *wDecodeIconB64(NSString *b64) {
+    static NSMutableDictionary *cache = nil;
+    if (![b64 isKindOfClass:[NSString class]] || ![b64 length]) return nil;
+    NSString *key = [b64 length] > 96
+        ? [NSString stringWithFormat:@"%lu:%@:%@", (unsigned long)[b64 length],
+           [b64 substringToIndex:32], [b64 substringFromIndex:[b64 length] - 32]]
+        : b64;
+    id hit = [cache objectForKey:key];
+    if (!hit) {
+        if (!cache) cache = [NSMutableDictionary new];
+        if ([cache count] >= 128) [cache removeAllObjects];
+        NSData *data = [[[NSData alloc] initWithBase64EncodedString:b64 options:0] autorelease];
+        hit = data ? ([[[NSImage alloc] initWithData:data] autorelease] ?: (id)[NSNull null]) : (id)[NSNull null];
+        [cache setObject:hit forKey:key];
+    }
+    return [hit isKindOfClass:[NSImage class]] ? hit : nil;
+}
+
+static void wDrawRoundedMonogram(NSString *title, NSRect r, LMPalette pal) {
+    NSBezierPath *tile = [NSBezierPath bezierPathWithRoundedRect:r xRadius:11 yRadius:11];
+    [LMRawColor(pal.accentSoft) setFill];
+    [tile fill];
+    [LMRawColor(pal.accentBorder) setStroke];
+    [tile setLineWidth:1.0];
+    [tile stroke];
+    NSString *letter = [title length] ? [[title substringToIndex:1] uppercaseString] : @"A";
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(MAX(10, NSHeight(r) * 0.45), 600), NSFontAttributeName,
+        LMRawColor(pal.accentText), NSForegroundColorAttributeName, nil];
+    NSSize sz = [letter sizeWithAttributes:attrs];
+    [letter drawAtPoint:NSMakePoint(round(NSMidX(r) - sz.width * 0.5), round(NSMidY(r) - sz.height * 0.5))
+         withAttributes:attrs];
+}
+
+static void wDrawPillLabel(NSString *text, CGFloat centerX, CGFloat topY, CGFloat maxWidth, LMPalette pal) {
+    if (![text length] || maxWidth <= 8) return;
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(10.5, 500), NSFontAttributeName,
+        LMRawColor(pal.ink), NSForegroundColorAttributeName, nil];
+    NSString *fit = LMFit(text, maxWidth - 8.0, attrs);
+    NSSize sz = [fit sizeWithAttributes:attrs];
+    CGFloat pw = MIN(maxWidth, ceil(sz.width) + 8.0);
+    CGFloat ph = 16.0;
+    NSRect pill = NSMakeRect(round(centerX - pw * 0.5), round(topY), pw, ph);
+    NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:pill xRadius:ph * 0.5 yRadius:ph * 0.5];
+    [[LMRawColor(pal.controlBg) colorWithAlphaComponent:0.84] setFill];
+    [bp fill];
+    [[LMRawColor(pal.border) colorWithAlphaComponent:0.45] setStroke];
+    [bp setLineWidth:0.75];
+    [bp stroke];
+    [fit drawAtPoint:NSMakePoint(round(NSMidX(pill) - sz.width * 0.5), round(NSMidY(pill) - sz.height * 0.5))
+      withAttributes:attrs];
+}
+
+static void wDrawClockFace(NSDictionary *node, LMPalette pal) {
+    NSRect fr = wFrame(node);
+    CGFloat x = fr.origin.x, y = fr.origin.y, w = fr.size.width, h = fr.size.height;
+    NSString *style = wStr(node, @"style");
+    if (![style length]) style = @"scallop";
+    NSColor *accent = wToneColor(wStr(node, @"tone"), pal);
+    NSColor *ink = LMRawColor(pal.ink);
+    NSColor *muted = LMRawColor(pal.muted);
+
+    if ([style isEqualToString:@"stacked"]) {
+        CGFloat cx = x + w * 0.5, mid = y + h * 0.5;
+        NSString *ht = wStr(node, @"hourText"); if (![ht length]) ht = @"12";
+        NSString *mt = wStr(node, @"minuteText"); if (![mt length]) mt = @"00";
+        CGFloat dsize = MAX(24.0, MIN(52.0, h * 0.38));
+        wDrawTabular(ht, cx, mid - dsize * 0.44, w, 0.5, dsize, 600, ink);
+        wDrawTabular(mt, cx, mid + dsize * 0.44, w, 0.5, dsize, 600, accent);
+        NSString *dateLbl = wStr(node, @"dateLabel");
+        if ([dateLbl length]) {
+            wDrawTabular(dateLbl, x + w - 2.0, y + 8.0, w * 0.6, 1.0, 11.0, 500, muted);
+        }
+        return;
+    }
+
+    CGFloat cx = x + w * 0.5, cy = y + h * 0.5;
+    CGFloat rad = MAX(20.0, MIN(w, h) * 0.46);
+    if ([style isEqualToString:@"scallop"]) {
+        NSBezierPath *face = [NSBezierPath bezierPath];
+        const int steps = 96;
+        for (int i = 0; i <= steps; i++) {
+            double ang = ((double)i / (double)steps) * (2.0 * M_PI);
+            double r = rad * (0.93 + 0.07 * cos(12.0 * ang));
+            NSPoint pt = NSMakePoint(cx + r * cos(ang), cy + r * sin(ang));
+            if (i == 0) [face moveToPoint:pt];
+            else [face lineToPoint:pt];
+        }
+        [face closePath];
+        [[accent colorWithAlphaComponent:0.16] setFill];
+        [face fill];
+        [[accent colorWithAlphaComponent:0.45] setStroke];
+        [face setLineWidth:1.2];
+        [face stroke];
+    } else {
+        NSBezierPath *disc = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - rad, cy - rad, rad * 2, rad * 2)];
+        [LMRawColor(pal.controlBg) setFill];
+        [disc fill];
+        [LMRawColor(pal.outline) setStroke];
+        [disc setLineWidth:1.4];
+        [disc stroke];
+        for (int idx = 0; idx < 12; idx++) {
+            double ang = idx * (2.0 * M_PI / 12.0) - M_PI * 0.5;
+            BOOL major = (idx % 3 == 0);
+            double rIn = rad * (major ? 0.76 : 0.84);
+            NSBezierPath *tick = [NSBezierPath bezierPath];
+            [tick moveToPoint:NSMakePoint(cx + rIn * cos(ang), cy + rIn * sin(ang))];
+            [tick lineToPoint:NSMakePoint(cx + rad * 0.92 * cos(ang), cy + rad * 0.92 * sin(ang))];
+            [(major ? ink : muted) setStroke];
+            [tick setLineWidth:(major ? 2.0 : 1.2)];
+            [tick stroke];
+        }
+    }
+
+    double hourVal = fmod([node objectForKey:@"hour"] ? wDouble(node, @"hour") : 10.0, 12.0) +
+                     ([node objectForKey:@"minute"] ? wDouble(node, @"minute") : 10.0) / 60.0;
+    double minVal = [node objectForKey:@"minute"] ? wDouble(node, @"minute") : 10.0;
+    double hAng = hourVal * (2.0 * M_PI / 12.0) - M_PI * 0.5;
+    double mAng = minVal * (2.0 * M_PI / 60.0) - M_PI * 0.5;
+
+    BOOL isScallop = [style isEqualToString:@"scallop"];
+    NSBezierPath *hHand = [NSBezierPath bezierPath];
+    [hHand moveToPoint:NSMakePoint(cx, cy)];
+    [hHand lineToPoint:NSMakePoint(cx + rad * 0.50 * cos(hAng), cy + rad * 0.50 * sin(hAng))];
+    [hHand setLineCapStyle:NSRoundLineCapStyle];
+    [hHand setLineWidth:(isScallop ? MAX(3.0, rad * 0.11) : MAX(2.2, rad * 0.07))];
+    [ink setStroke];
+    [hHand stroke];
+
+    NSBezierPath *mHand = [NSBezierPath bezierPath];
+    [mHand moveToPoint:NSMakePoint(cx, cy)];
+    [mHand lineToPoint:NSMakePoint(cx + rad * 0.72 * cos(mAng), cy + rad * 0.72 * sin(mAng))];
+    [mHand setLineCapStyle:NSRoundLineCapStyle];
+    [mHand setLineWidth:(isScallop ? MAX(2.4, rad * 0.08) : MAX(1.8, rad * 0.05))];
+    [accent setStroke];
+    [mHand stroke];
+
+    CGFloat capR = MAX(3.0, rad * 0.08);
+    [ink setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - capR, cy - capR, capR * 2, capR * 2)] fill];
+}
+
+static void wDrawCalendarGrid(NSDictionary *node, LMPalette pal) {
+    NSRect fr = wFrame(node);
+    CGFloat x = fr.origin.x, y = fr.origin.y, w = fr.size.width, h = fr.size.height;
+    wDrawTabular(wStr(node, @"monthTitle"), x, y + 8.0, w, 0.0, 12.0, 600, LMRawColor(pal.ink));
+    NSArray *weekdays = wArr(node, @"weekdays");
+    if ([weekdays count] < 7) weekdays = [NSArray arrayWithObjects:@"Su", @"Mo", @"Tu", @"We", @"Th", @"Fr", @"Sa", nil];
+    CGFloat colW = w / 7.0;
+    for (NSUInteger c = 0; c < 7; c++) {
+        wDrawTabular([[weekdays objectAtIndex:c] description], x + (c + 0.5) * colW, y + 24.0, colW, 0.5,
+                     10.0, 400, LMRawColor(pal.muted));
+    }
+    NSArray *cells = wArr(node, @"cells");
+    CGFloat rowTop = y + 34.0;
+    CGFloat rowH = MAX(14.0, (h - 34.0) / 6.0);
+    NSUInteger limit = MIN([cells count], 42);
+    for (NSUInteger idx = 0; idx < limit; idx++) {
+        NSDictionary *cell = [cells objectAtIndex:idx];
+        if (![cell isKindOfClass:[NSDictionary class]]) continue;
+        NSUInteger rIdx = idx / 7, cIdx = idx % 7;
+        CGFloat cx = x + (cIdx + 0.5) * colW;
+        CGFloat cy = rowTop + (rIdx + 0.5) * rowH;
+        BOOL isToday = wBool(cell, @"isToday");
+        BOOL inMonth = [cell objectForKey:@"inMonth"] ? wBool(cell, @"inMonth") : YES;
+        if (isToday) {
+            CGFloat rad = MIN(colW, rowH) * 0.44;
+            [LMRawColor(pal.accentFill) setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - rad, cy - rad, rad * 2, rad * 2)] fill];
+        }
+        NSColor *dayCol = isToday ? LMRawColor(pal.onAccent) : (inMonth ? LMRawColor(pal.ink) : LMRawColor(pal.muted));
+        wDrawTabular(wStr(cell, @"day"), cx, cy, colW, 0.5, 10.5, isToday ? 600 : 400, dayCol);
+        if (wBool(cell, @"hasEvents") && !isToday) {
+            [LMRawColor(pal.accentText) setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 1.8, cy + rowH * 0.36 - 1.8, 3.6, 3.6)] fill];
+        }
+    }
+}
+
 @class WidgetAppController;
 
 // ============================================================================
@@ -385,7 +566,7 @@ static NSString *wSafeFileStem(NSString *name) {
 - (void)pollIncoming;
 @end
 
-@class WidgetCardView, WidgetDragPreviewWindow, WidgetLayerWindow;
+@class WidgetCardView, WidgetDragPreviewWindow, WidgetLayerWindow, WidgetGroupPopoverWindow, WidgetWorkspaceStripWindow;
 
 @interface WidgetAppController : NSObject {
 @public
@@ -394,6 +575,7 @@ static NSString *wSafeFileStem(NSString *name) {
     NSWindow *peekBarWindow;
     LMWindow *studioWindow;
     NSTimer *socketTimer;
+    NSTimer *motionTimer;        // 60 Hz only while at least one spring is moving
     BOOL currentPeekMode;
     NSString *selectedCategory;
     NSString *searchQuery;
@@ -403,19 +585,34 @@ static NSString *wSafeFileStem(NSString *name) {
     WidgetCardView *draggedCard; // the card holding the pointer, until its drop is settled
     WidgetDragPreviewWindow *dragPreview;         // click-through copy that follows the pointer
     WidgetDragPreviewWindow *retiringDragPreview; // stays on the last display until the next one paints
+    NSString *dragLastSentKey;
+    NSPoint dragLastPointerLocal;
     NSString *chosenPlacement;   // display picked in the studio, or nil to follow the display in use
     NSMutableDictionary *wallpaperDropWindows; // output -> TOP window, only while an eligible drag is in flight
     NSArray *reportedOutputs;    // connectors the broker last heard about
     BOOL quitDeferred;
+    WidgetGroupPopoverWindow *groupPopoverWindow;
+    NSString *focusGroupNameID;
+    WidgetWorkspaceStripWindow *workspaceStripWindow;
+    NSString *workspaceStripOutput;
+    NSInteger workspaceHoverSlot; // -1 none, 0..N-1 desk, count == +New
+    NSTimeInterval workspaceHoverStart;
+    BOOL workspaceHoverSwitched;
+    int edgeDwellDir;             // -1 left, 0 none, +1 right
+    NSTimeInterval edgeDwellStart;
+    NSTimeInterval edgeDwellLastFire;
 }
 - (void)applyBrokerState:(NSDictionary *)state;
 - (void)openCardMenuAt:(NSPoint)point output:(NSString *)output;
 - (void)quitForIdle;
 - (void)openStudioInMode:(NSString *)mode widgetID:(NSString *)wid;
 - (void)beginCardDrag:(WidgetCardView *)card;
-- (void)moveCardDragToOutput:(NSString *)output x:(int)x y:(int)y snap:(NSPoint)snap;
+- (void)moveCardDragToOutput:(NSString *)output x:(int)x y:(int)y snap:(NSPoint)snap pointerLocal:(NSPoint)ptr global:(NSPoint)global;
 - (void)dragPreviewPainted:(WidgetDragPreviewWindow *)preview;
 - (void)endCardDrag;
+- (void)ensureMotionTimer;
+- (void)requestRenameForGroup:(NSString *)groupID;
+- (NSInteger)workspaceDropTargetForGlobal:(NSPoint)global output:(NSString *)output;
 - (NSString *)placementOutput;
 - (void)updateWallpaperDrop:(NSDictionary *)state;
 - (void)commitWallpaperDrop:(NSArray *)paths forOutput:(NSString *)output;
@@ -649,16 +846,24 @@ static NSImage *wCachedImage(NSString *path) {
     BOOL dragHovering;
     BOOL draggingCard;
     BOOL cardLifted;             // the drag preview shows this card; leave a faint placeholder here
+    BOOL isAppHovering;
+    BOOL isAppPressed;
+    NSTrackingRectTag hoverTracking;
     NSPoint dragGrabOffset;      // where the pointer holds the card
     NSPoint dragStartGlobal;
     NSString *dragTargetOutput;
     NSPoint dragTargetSnap;
+    NSPoint dragCurrentPos;
     NSString *dropAction;
     NSDictionary *dropArgs;
     WidgetApertureOverlayView *apertureOverlay;
     unsigned int formPaletteKey;  // the palette and size the settings form was built for
     NSSize formSize;
+    LMSpring morphSpring;
+    BOOL morphInitialized;
 }
+- (NSString *)itemKind;
+- (BOOL)isLauncherTile;
 - (void)configureWithModel:(NSDictionary *)model draft:(BOOL)draft peek:(BOOL)peek;
 - (void)setCardLifted:(BOOL)lifted;
 - (void)collectAccessibleTextFromNode:(NSDictionary *)node into:(NSMutableArray *)parts;
@@ -718,11 +923,17 @@ static NSImage *wCachedImage(NSString *path) {
     NSString *outputName;
     unsigned layerRole;
     int posX, posY;
+    int renderedX, renderedY;
+    LMSpring springX, springY;
+    BOOL springsReady;
     BOOL keyboardEnabled;   // Quick Peek, or a card showing its back: a click may give it the keyboard.
     BOOL surfaceClosed; // The compositor closed it, usually because its display left.
 }
 - (id)initForWidget:(NSDictionary *)model layer:(unsigned)layer peek:(BOOL)peek;
 - (void)updatePositionX:(int)x y:(int)y keyboard:(BOOL)kb;
+- (void)updatePositionX:(int)x y:(int)y keyboard:(BOOL)kb animated:(BOOL)animated;
+- (void)seedSpringX:(double)x y:(double)y;
+- (BOOL)advanceSpringsAt:(NSTimeInterval)now;
 @end
 
 // Menus are drawn inside a window by the theme, and a card is smaller than its own menu.
@@ -904,12 +1115,66 @@ static NSImage *wCachedImage(NSString *path) {
 }
 
 - (void)dealloc {
+    if (hoverTracking) {
+        [self removeTrackingRect:hoverTracking];
+        hoverTracking = 0;
+    }
     [widgetModel release];
     [dropAction release];
     [dropArgs release];
     [apertureOverlay release];
     [dragTargetOutput release];
     [super dealloc];
+}
+
+- (NSString *)itemKind {
+    NSString *k = wStr(widgetModel, @"kind");
+    return [k length] ? k : @"widget";
+}
+
+- (BOOL)isLauncherTile {
+    NSString *k = [self itemKind];
+    return [k isEqualToString:@"app"] || [k isEqualToString:@"group"];
+}
+
+- (void)refreshHoverTracking {
+    if (hoverTracking) {
+        [self removeTrackingRect:hoverTracking];
+        hoverTracking = 0;
+    }
+    if (!isPreviewDraft && [self isLauncherTile] && [self window] && !NSIsEmptyRect([self bounds])) {
+        hoverTracking = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+    }
+}
+
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    [self refreshHoverTracking];
+}
+
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    if (!newWindow && hoverTracking) {
+        [self removeTrackingRect:hoverTracking];
+        hoverTracking = 0;
+    }
+    [super viewWillMoveToWindow:newWindow];
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    (void)event;
+    if ([self isLauncherTile]) {
+        isAppHovering = YES;
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    if (isAppHovering) {
+        isAppHovering = NO;
+        isAppPressed = NO;
+        [self setNeedsDisplay:YES];
+    }
 }
 
 - (void)setCardLifted:(BOOL)lifted {
@@ -919,10 +1184,21 @@ static NSImage *wCachedImage(NSString *path) {
 }
 
 - (NSString *)accessibilityRole {
-    return NSAccessibilityGroupRole;
+    return [self isLauncherTile] ? NSAccessibilityButtonRole : NSAccessibilityGroupRole;
 }
 
 - (NSString *)accessibilityLabel {
+    NSString *kind = [self itemKind];
+    if ([kind isEqualToString:@"app"]) {
+        NSString *t = wStr(widgetModel, @"app_title");
+        return [t length] ? t : wStr(widgetModel, @"name");
+    }
+    if ([kind isEqualToString:@"group"]) {
+        NSString *gn = wStr(widgetModel, @"group_name");
+        NSUInteger n = [wArr(widgetModel, @"group_items") count];
+        if ([gn length]) return [NSString stringWithFormat:@"%@, app group, %lu apps", gn, (unsigned long)n];
+        return [NSString stringWithFormat:@"App group, %lu apps", (unsigned long)n];
+    }
     NSString *name = wStr(widgetModel, @"name");
     NSMutableArray *parts = [NSMutableArray array];
     if ([name length]) [parts addObject:[NSString stringWithFormat:@"%@ widget", name]];
@@ -997,6 +1273,20 @@ static NSImage *wCachedImage(NSString *path) {
 
     LMPalette pal = LMPaletteCurrent();
     NSString *wid = draft ? @"__draft__" : wStr(model, @"widget_id");
+
+    if ([self isLauncherTile]) {
+        double targetBloom = wBool(model, @"is_merge_target") ? 1.0 : 0.0;
+        if (!morphInitialized) {
+            morphSpring = (LMSpring){.value = targetBloom, .destination = targetBloom, .spec = LMSpringSpatialFast, .quantum = 0.005};
+            morphInitialized = YES;
+        } else if (fabs(morphSpring.destination - targetBloom) > 0.001) {
+            LMSpringTargetSpec(&morphSpring, targetBloom, LMMotionNow(), LMSpringSpatialFast, LMReducedMotion());
+            if (!LMReducedMotion()) [(WidgetAppController *)[NSApp delegate] ensureMotionTimer];
+        }
+        [self refreshHoverTracking];
+        [self setNeedsDisplay:YES];
+        return;
+    }
 
     if (wBool(model, @"flipped")) {
         // Back face: Provenance + Auto-generated LMForm settings + Edit + Done
@@ -1317,8 +1607,155 @@ static NSImage *wCachedImage(NSString *path) {
         nil]];
 }
 
+- (void)addAppToDock:(id)sender {
+    (void)sender;
+    NSString *did = wStr(widgetModel, @"desktop_id");
+    if (![did length]) return;
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"pin_app_to_dock", @"op",
+        did, @"desktop_id",
+        nil]];
+}
+
+- (void)openGroupPopover:(id)sender {
+    (void)sender;
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"activate_item", @"op",
+        wStr(widgetModel, @"widget_id"), @"widget_id",
+        nil]];
+}
+
+- (void)renameGroupFromMenu:(id)sender {
+    (void)sender;
+    NSString *wid = wStr(widgetModel, @"widget_id");
+    [(WidgetAppController *)[NSApp delegate] requestRenameForGroup:wid];
+    if (![wStr(((WidgetAppController *)[NSApp delegate])->latestState, @"expanded_group_id") isEqualToString:wid]) {
+        [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"activate_item", @"op", wid, @"widget_id", nil]];
+    }
+}
+
+- (void)ungroupApps:(id)sender {
+    (void)sender;
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"group_ungroup", @"op",
+        wStr(widgetModel, @"widget_id"), @"widget_id",
+        nil]];
+}
+
+- (void)setWorkspaceFromMenu:(NSMenuItem *)item {
+    id val = [item representedObject];
+    if (!val) return;
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"widget_set_workspace", @"op",
+        wStr(widgetModel, @"widget_id"), @"widget_id",
+        val, @"workspace",
+        nil]];
+}
+
+- (void)appendDisplayAndWorkspaceItemsToMenu:(NSMenu *)menu {
+    NSDictionary *state = [WidgetBrokerClient shared]->delegate->latestState;
+    NSArray *displays = wArr(state, @"outputs");
+    if ([displays count] >= 2) {
+        NSString *current = wStr(widgetModel, @"output");
+        for (NSDictionary *display in displays) {
+            NSString *name = wStr(display, @"name");
+            BOOL here = [name isEqualToString:current];
+            NSString *title = [NSString stringWithFormat:(here ? @"Display: %@" : @"Move to %@"), wStr(display, @"label")];
+            NSMenuItem *di = [[[NSMenuItem alloc] initWithTitle:title
+                                                         action:@selector(moveToDisplay:)
+                                                  keyEquivalent:@""] autorelease];
+            [di setTarget:self];
+            [di setRepresentedObject:name];
+            [di setState:here ? NSOnState : NSOffState];
+            [menu addItem:di];
+        }
+        [menu addItem:[NSMenuItem separatorItem]];
+    }
+    NSInteger curWs = [widgetModel objectForKey:@"workspace"] ? wInt(widgetModel, @"workspace") : -1;
+    NSMenuItem *allWs = [[[NSMenuItem alloc] initWithTitle:@"Show on All Workspaces"
+                                                    action:@selector(setWorkspaceFromMenu:)
+                                             keyEquivalent:@""] autorelease];
+    [allWs setTarget:self];
+    [allWs setRepresentedObject:[NSNumber numberWithInteger:-1]];
+    [allWs setState:(curWs == -1 ? NSOnState : NSOffState)];
+    [menu addItem:allWs];
+
+    NSArray *workspaces = wArr(state, @"workspaces");
+    for (NSDictionary *ws in workspaces) {
+        NSInteger idx = wInt(ws, @"index");
+        NSString *nm = wStr(ws, @"name");
+        if (![nm length]) nm = [NSString stringWithFormat:@"Desk %ld", (long)(idx + 1)];
+        NSMenuItem *wi = [[[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Move to %@", nm]
+                                                     action:@selector(setWorkspaceFromMenu:)
+                                              keyEquivalent:@""] autorelease];
+        [wi setTarget:self];
+        [wi setRepresentedObject:[NSNumber numberWithInteger:idx]];
+        [wi setState:(curWs == idx ? NSOnState : NSOffState)];
+        [menu addItem:wi];
+    }
+    if ([workspaces count] < 8) {
+        NSMenuItem *nw = [[[NSMenuItem alloc] initWithTitle:@"Move to New Desktop"
+                                                     action:@selector(setWorkspaceFromMenu:)
+                                              keyEquivalent:@""] autorelease];
+        [nw setTarget:self];
+        [nw setRepresentedObject:@"new"];
+        [menu addItem:nw];
+    }
+}
+
 - (NSMenu *)buildContextMenu {
     if (isPreviewDraft) return nil;
+    NSString *kind = [self itemKind];
+    if ([kind isEqualToString:@"app"]) {
+        NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"App"] autorelease];
+        NSMenuItem *openItem = [[[NSMenuItem alloc] initWithTitle:@"Open"
+                                                           action:@selector(openGroupPopover:)
+                                                    keyEquivalent:@""] autorelease];
+        [openItem setTarget:self];
+        [menu addItem:openItem];
+        NSMenuItem *dockItem = [[[NSMenuItem alloc] initWithTitle:@"Add to Dock"
+                                                           action:@selector(addAppToDock:)
+                                                    keyEquivalent:@""] autorelease];
+        [dockItem setTarget:self];
+        [menu addItem:dockItem];
+        [menu addItem:[NSMenuItem separatorItem]];
+        [self appendDisplayAndWorkspaceItemsToMenu:menu];
+        [menu addItem:[NSMenuItem separatorItem]];
+        NSMenuItem *remItem = [[[NSMenuItem alloc] initWithTitle:@"Remove from Desktop"
+                                                          action:@selector(removeWidget:)
+                                                   keyEquivalent:@""] autorelease];
+        [remItem setTarget:self];
+        [menu addItem:remItem];
+        return menu;
+    }
+    if ([kind isEqualToString:@"group"]) {
+        NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"App Group"] autorelease];
+        NSMenuItem *openItem = [[[NSMenuItem alloc] initWithTitle:@"Open Group"
+                                                           action:@selector(openGroupPopover:)
+                                                    keyEquivalent:@""] autorelease];
+        [openItem setTarget:self];
+        [menu addItem:openItem];
+        NSMenuItem *renItem = [[[NSMenuItem alloc] initWithTitle:@"Rename Group…"
+                                                          action:@selector(renameGroupFromMenu:)
+                                                   keyEquivalent:@""] autorelease];
+        [renItem setTarget:self];
+        [menu addItem:renItem];
+        NSMenuItem *ungItem = [[[NSMenuItem alloc] initWithTitle:@"Ungroup Apps"
+                                                          action:@selector(ungroupApps:)
+                                                   keyEquivalent:@""] autorelease];
+        [ungItem setTarget:self];
+        [menu addItem:ungItem];
+        [menu addItem:[NSMenuItem separatorItem]];
+        [self appendDisplayAndWorkspaceItemsToMenu:menu];
+        [menu addItem:[NSMenuItem separatorItem]];
+        NSMenuItem *remItem = [[[NSMenuItem alloc] initWithTitle:@"Remove Group from Desktop"
+                                                          action:@selector(removeWidget:)
+                                                   keyEquivalent:@""] autorelease];
+        [remItem setTarget:self];
+        [menu addItem:remItem];
+        return menu;
+    }
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Widget"] autorelease];
     BOOL flipped = wBool(widgetModel, @"flipped");
     // A card has the keyboard only in Quick Peek, so that is the only place its menu names shortcuts.
@@ -1354,23 +1791,8 @@ static NSImage *wCachedImage(NSString *path) {
 
     [menu addItem:[NSMenuItem separatorItem]];
 
-    NSArray *displays = wArr([WidgetBrokerClient shared]->delegate->latestState, @"outputs");
-    if ([displays count] >= 2) {
-        NSString *current = wStr(widgetModel, @"output");
-        for (NSDictionary *display in displays) {
-            NSString *name = wStr(display, @"name");
-            BOOL here = [name isEqualToString:current];
-            NSString *title = [NSString stringWithFormat:(here ? @"Display: %@" : @"Move to %@"), wStr(display, @"label")];
-            NSMenuItem *di = [[[NSMenuItem alloc] initWithTitle:title
-                                                         action:@selector(moveToDisplay:)
-                                                  keyEquivalent:@""] autorelease];
-            [di setTarget:self];
-            [di setRepresentedObject:name];
-            [di setState:here ? NSOnState : NSOffState];
-            [menu addItem:di];
-        }
-        [menu addItem:[NSMenuItem separatorItem]];
-    }
+    [self appendDisplayAndWorkspaceItemsToMenu:menu];
+    [menu addItem:[NSMenuItem separatorItem]];
 
     NSMenuItem *allSc = [[[NSMenuItem alloc] initWithTitle:@"Show in All Scenes"
                                                     action:@selector(showInAllScenes:)
@@ -1482,6 +1904,10 @@ static NSImage *wCachedImage(NSString *path) {
     [(WidgetAppController *)[NSApp delegate] endCardDrag];
     dragGrabOffset = [self convertPoint:[event locationInWindow] fromView:nil];
     dragStartGlobal = [self globalPointForEvent:event window:(WidgetLayerWindow *)[self window]];
+    if ([self isLauncherTile]) {
+        isAppPressed = YES;
+        [self setNeedsDisplay:YES];
+    }
 }
 
 - (void)mouseDragged:(NSEvent *)event {
@@ -1491,6 +1917,7 @@ static NSImage *wCachedImage(NSString *path) {
     NSPoint pointer = [self globalPointForEvent:event window:lw];
     if (!draggingCard) {
         if (hypot(pointer.x - dragStartGlobal.x, pointer.y - dragStartGlobal.y) < LMDragThreshold) return;
+        isAppPressed = NO;
         [app beginCardDrag:self];
     }
     // A display the broker cannot place in the desktop keeps the card to itself.
@@ -1498,42 +1925,82 @@ static NSImage *wCachedImage(NSString *path) {
     if (wDisplayNamed(app->latestState, lw->outputName))
         display = wDisplayContainingGlobalPoint(app->latestState, pointer.x, pointer.y, display);
     NSString *output = wStr(display, @"name");
+    NSString *useOut = [output length] ? output : lw->outputName;
     NSSize size = [lw frame].size;
     int x = (int)round(pointer.x - wDouble(display, @"x") - dragGrabOffset.x);
     int y = (int)round(pointer.y - wDouble(display, @"y") - dragGrabOffset.y);
     x = MAX(8, MIN((int)(wDouble(display, @"width") - size.width) - 8, x));
     y = MAX(LMSizePanel + 8, MIN((int)(wDouble(display, @"height") - size.height) - 8, y));
+    NSPoint ptrLocal = NSMakePoint(pointer.x - wDouble(display, @"x"), pointer.y - wDouble(display, @"y"));
     [dragTargetOutput autorelease];
-    dragTargetOutput = [([output length] ? output : lw->outputName) copy];
+    dragTargetOutput = [useOut copy];
+    dragCurrentPos = NSMakePoint(x, y);
     dragTargetSnap = wSnapGridCoord(x, y, size, display);
-    [app moveCardDragToOutput:dragTargetOutput x:x y:y snap:dragTargetSnap];
+    [app moveCardDragToOutput:dragTargetOutput x:x y:y snap:dragTargetSnap pointerLocal:ptrLocal global:pointer];
 }
 
 - (void)mouseUp:(NSEvent *)event {
-    if (!draggingCard) return;
+    (void)event;
+    if (isAppPressed) {
+        isAppPressed = NO;
+        [self setNeedsDisplay:YES];
+    }
+    if (!draggingCard) {
+        if (!isPreviewDraft && [self isLauncherTile]) {
+            [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"activate_item", @"op",
+                wStr(widgetModel, @"widget_id"), @"widget_id",
+                nil]];
+        }
+        return;
+    }
     WidgetLayerWindow *lw = (WidgetLayerWindow *)[self window];
     WidgetAppController *app = (WidgetAppController *)[NSApp delegate];
     draggingCard = NO;
+    NSPoint pointer = [self globalPointForEvent:event window:lw];
+    NSInteger wsSlot = [app workspaceDropTargetForGlobal:pointer output:dragTargetOutput];
+    NSArray *wsList = wArr(app->latestState, @"workspaces");
+    id dropWorkspace = nil;
+    if (wsSlot >= 0) {
+        if (wsSlot < (NSInteger)[wsList count]) {
+            dropWorkspace = [NSNumber numberWithInteger:wInt([wsList objectAtIndex:wsSlot], @"index")];
+        } else if ([wsList count] < 8) {
+            dropWorkspace = @"new";
+        }
+    }
+    NSDictionary *dockTarget = wSub(app->latestState, @"drag_dock_target");
+    NSString *dockZone = dockTarget ? wStr(dockTarget, @"zone") : @"";
+    NSString *dropZone = [dockZone isEqualToString:@"trash"] ? @"trash"
+        : ([dockZone length] && [[self itemKind] isEqualToString:@"app"] ? @"dock" : @"");
+
     int x = (int)dragTargetSnap.x, y = (int)dragTargetSnap.y;
     if (![wLiveOutputs() containsObject:dragTargetOutput]) { // That display left before the release.
         [app endCardDrag];
+        [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"widget_drag_end" forKey:@"op"]];
         return;
     }
-    if ([dragTargetOutput isEqualToString:lw->outputName]) {
-        [lw updatePositionX:x y:y keyboard:lw->keyboardEnabled];
+    if ([dropZone length] || dropWorkspace != nil) {
+        [app endCardDrag];
+    } else if ([dragTargetOutput isEqualToString:lw->outputName]) {
+        [lw seedSpringX:dragCurrentPos.x y:dragCurrentPos.y];
+        [lw updatePositionX:x y:y keyboard:lw->keyboardEnabled animated:YES];
         [app endCardDrag];
     } else {
         // Hold the preview in its new cell until the broker's state builds the card there.
-        [app moveCardDragToOutput:dragTargetOutput x:x y:y snap:dragTargetSnap];
+        [app moveCardDragToOutput:dragTargetOutput x:x y:y snap:dragTargetSnap
+                     pointerLocal:NSMakePoint(-100, -100) global:pointer];
         [app performSelector:@selector(endCardDrag) withObject:nil afterDelay:1.0];
     }
-    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+    NSMutableDictionary *op = [NSMutableDictionary dictionaryWithObjectsAndKeys:
         @"widget_move", @"op",
         wStr(widgetModel, @"widget_id"), @"widget_id",
         [NSNumber numberWithInt:x], @"x",
         [NSNumber numberWithInt:y], @"y",
-        dragTargetOutput, @"output",
-        nil]];
+        dragTargetOutput ?: lw->outputName, @"output",
+        nil];
+    if ([dropZone length]) [op setObject:dropZone forKey:@"drop_zone"];
+    if (dropWorkspace != nil) [op setObject:dropWorkspace forKey:@"workspace"];
+    [[WidgetBrokerClient shared] sendOp:op];
 }
 
 // Wayland Bi-Directional Drag-and-Drop
@@ -1591,6 +2058,94 @@ static NSImage *wCachedImage(NSString *path) {
     (void)dirtyRect;
     LMPalette pal = LMPaletteCurrent();
     NSRect bounds = [self bounds];
+    NSString *kind = [self itemKind];
+    if ([kind isEqualToString:@"app"] || [kind isEqualToString:@"group"]) {
+        if (cardLifted) {
+            NSBezierPath *ph = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(13, 4, 46, 46) xRadius:13 yRadius:13];
+            [[LMRawColor(pal.windowBg) colorWithAlphaComponent:0.22] setFill];
+            [ph fill];
+            return;
+        }
+        double bloom = morphInitialized ? MAX(0.0, MIN(1.0, morphSpring.value)) : (wBool(widgetModel, @"is_merge_target") ? 1.0 : 0.0);
+        if (dragHovering) bloom = MAX(bloom, 0.7);
+        double liftY = (isAppHovering && !isAppPressed && !draggingCard) ? -1.5 : 0.0;
+        double scale = isAppPressed ? 0.94 : 1.0;
+
+        [NSGraphicsContext saveGraphicsState];
+        NSAffineTransform *tx = [NSAffineTransform transform];
+        [tx translateXBy:36.0 yBy:27.0 + liftY];
+        [tx scaleBy:scale];
+        [tx translateXBy:-36.0 yBy:-27.0];
+        [tx concat];
+
+        if ([kind isEqualToString:@"app"]) {
+            if (bloom > 0.02) {
+                CGFloat ws = 46.0 + 4.0 * bloom;
+                CGFloat rx = 13.0 + 3.0 * bloom;
+                NSRect haloR = NSMakeRect(36.0 - ws * 0.5, 27.0 - ws * 0.5, ws, ws);
+                NSBezierPath *halo = [NSBezierPath bezierPathWithRoundedRect:haloR xRadius:rx yRadius:rx];
+                [[LMRawColor(pal.accentSoft) colorWithAlphaComponent:0.55 * bloom] setFill];
+                [halo fill];
+                [[LMRawColor(pal.accentFocus) colorWithAlphaComponent:bloom] setStroke];
+                [halo setLineWidth:1.8];
+                [halo stroke];
+            }
+            NSRect iconR = NSMakeRect(36.0 - LMSizeDesktopIcon * 0.5, 27.0 - LMSizeDesktopIcon * 0.5,
+                                      LMSizeDesktopIcon, LMSizeDesktopIcon);
+            NSImage *img = wDecodeIconB64(wStr(widgetModel, @"app_icon"));
+            if (img) {
+                [img drawInRect:iconR fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1.0
+                 respectFlipped:YES hints:nil];
+            } else {
+                wDrawRoundedMonogram(wStr(widgetModel, @"app_title"), iconR, pal);
+            }
+        } else {
+            CGFloat ws = 46.0 + 4.0 * bloom;
+            CGFloat rx = 13.0 + 3.0 * bloom;
+            NSRect wellR = NSMakeRect(36.0 - ws * 0.5, 27.0 - ws * 0.5, ws, ws);
+            NSBezierPath *well = [NSBezierPath bezierPathWithRoundedRect:wellR xRadius:rx yRadius:rx];
+            [[LMRawColor(pal.controlBg) colorWithAlphaComponent:(0.72 + 0.16 * bloom)] setFill];
+            [well fill];
+            if (bloom > 0.02) {
+                [[LMRawColor(pal.accentFocus) colorWithAlphaComponent:bloom] setStroke];
+                [well setLineWidth:1.8];
+            } else {
+                [[LMRawColor(pal.border) colorWithAlphaComponent:0.75] setStroke];
+                [well setLineWidth:1.0];
+            }
+            [well stroke];
+
+            NSArray *items = wArr(widgetModel, @"group_items");
+            NSUInteger count = MIN([items count], 4);
+            CGFloat mini = LMSizeDesktopGroupMini;
+            CGFloat gap = 3.0;
+            CGFloat cluster = mini * 2.0 + gap;
+            CGFloat ox = 36.0 - cluster * 0.5;
+            CGFloat oy = 27.0 - cluster * 0.5;
+            for (NSUInteger i = 0; i < count; i++) {
+                NSDictionary *it = [items objectAtIndex:i];
+                CGFloat ix = ox + (i % 2) * (mini + gap);
+                CGFloat iy = oy + (i / 2) * (mini + gap);
+                NSRect mr = NSMakeRect(ix, iy, mini, mini);
+                NSImage *mi = wDecodeIconB64(wStr(it, @"icon"));
+                if (mi) {
+                    [mi drawInRect:mr fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1.0
+                     respectFlipped:YES hints:nil];
+                } else {
+                    wDrawRoundedMonogram(wStr(it, @"title"), mr, pal);
+                }
+            }
+        }
+        [NSGraphicsContext restoreGraphicsState];
+
+        NSString *label = [kind isEqualToString:@"group"] ? wStr(widgetModel, @"group_name") : wStr(widgetModel, @"app_title");
+        if (![label length] && [kind isEqualToString:@"app"]) label = wStr(widgetModel, @"name");
+        if ([label length]) {
+            wDrawPillLabel(label, 36.0, 52.0, NSWidth(bounds) - 2.0, pal);
+        }
+        return;
+    }
+
     BOOL recessed = !isQuickPeek && !draggingCard;
     NSRect card = recessed
         ? NSMakeRect(0.75, 0.75, NSWidth(bounds) - 1.5, NSHeight(bounds) - 2.0)
@@ -1850,6 +2405,16 @@ static NSImage *wCachedImage(NSString *path) {
         return;
     }
 
+    if ([ntype isEqualToString:@"clockFace"]) {
+        wDrawClockFace(node, pal);
+        return;
+    }
+
+    if ([ntype isEqualToString:@"calendarGrid"]) {
+        wDrawCalendarGrid(node, pal);
+        return;
+    }
+
     if ([ntype isEqualToString:@"sparkline"]) {
         NSDictionary *lb = wSub(node, @"labelBox"), *db = wSub(node, @"deltaBox"), *cb = wSub(node, @"currentBox");
         CGFloat mid = fr.origin.y + 7.5;
@@ -1953,16 +2518,19 @@ static NSImage *wCachedImage(NSString *path) {
         [self release];
         return nil;
     }
-    CGFloat w = MAX(120, wDouble(model, @"width"));
-    CGFloat h = MAX(80, wDouble(model, @"height"));
+    CGFloat w = MAX(LMSizeDesktopCell, wDouble(model, @"width"));
+    CGFloat h = MAX(LMSizeDesktopCell, wDouble(model, @"height"));
     NSRect rect = NSMakeRect(0, 0, w, h);
 
     if ((self = [super initWithContentRect:rect styleMask:NSBorderlessWindowMask backing:NSBackingStoreBuffered defer:NO])) {
         widgetID = [wStr(model, @"widget_id") copy];
         outputName = [chosenOut copy];
         layerRole = layer;
-        posX = (int)wInt(model, @"x");
-        posY = (int)wInt(model, @"y");
+        posX = renderedX = (int)wInt(model, @"x");
+        posY = renderedY = (int)wInt(model, @"y");
+        springX = (LMSpring){.value = posX, .destination = posX, .spec = LMSpringSpatialDefault, .quantum = 0.25};
+        springY = (LMSpring){.value = posY, .destination = posY, .spec = LMSpringSpatialDefault, .quantum = 0.25};
+        springsReady = YES;
         keyboardEnabled = peek || wBool(model, @"flipped");
         [self setReleasedWhenClosed:NO];
         [self setOpaque:NO];
@@ -1998,10 +2566,66 @@ static NSImage *wCachedImage(NSString *path) {
 }
 
 - (void)updatePositionX:(int)x y:(int)y keyboard:(BOOL)kb {
+    [self updatePositionX:x y:y keyboard:kb animated:NO];
+}
+
+- (void)seedSpringX:(double)x y:(double)y {
+    springX = (LMSpring){.value = x, .destination = x, .velocity = 0, .spec = LMSpringSpatialDefault, .quantum = 0.25};
+    springY = (LMSpring){.value = y, .destination = y, .velocity = 0, .spec = LMSpringSpatialDefault, .quantum = 0.25};
+    renderedX = (int)llround(x);
+    renderedY = (int)llround(y);
+    springsReady = YES;
+    [GSCurrentServer() desktopKeyboard:(keyboardEnabled ? 2 : 0) forWindow:[self windowNumber] top:renderedY left:renderedX];
+}
+
+- (void)updatePositionX:(int)x y:(int)y keyboard:(BOOL)kb animated:(BOOL)animated {
+    BOOL kbChanged = (keyboardEnabled != kb);
     posX = x;
     posY = y;
     keyboardEnabled = kb;
-    [GSCurrentServer() desktopKeyboard:(kb ? 2 : 0) forWindow:[self windowNumber] top:posY left:posX];
+    BOOL instant = !animated || !springsReady || LMReducedMotion();
+    if (instant) {
+        springX = (LMSpring){.value = x, .destination = x, .spec = LMSpringSpatialDefault, .quantum = 0.25};
+        springY = (LMSpring){.value = y, .destination = y, .spec = LMSpringSpatialDefault, .quantum = 0.25};
+        springsReady = YES;
+        if (renderedX != x || renderedY != y || kbChanged) {
+            renderedX = x;
+            renderedY = y;
+            [GSCurrentServer() desktopKeyboard:(kb ? 2 : 0) forWindow:[self windowNumber] top:posY left:posX];
+        }
+        return;
+    }
+    NSTimeInterval now = LMMotionNow();
+    LMSpringTargetSpec(&springX, x, now, LMSpringSpatialDefault, NO);
+    LMSpringTargetSpec(&springY, y, now, LMSpringSpatialDefault, NO);
+    if (kbChanged) {
+        [GSCurrentServer() desktopKeyboard:(kb ? 2 : 0) forWindow:[self windowNumber] top:renderedY left:renderedX];
+    }
+    [(WidgetAppController *)[NSApp delegate] ensureMotionTimer];
+}
+
+- (BOOL)advanceSpringsAt:(NSTimeInterval)now {
+    BOOL moving = NO;
+    if (springsReady) {
+        BOOL mx = LMSpringAdvance(&springX, now);
+        BOOL my = LMSpringAdvance(&springY, now);
+        int nx = (int)llround(springX.value);
+        int ny = (int)llround(springY.value);
+        if (nx != renderedX || ny != renderedY) {
+            renderedX = nx;
+            renderedY = ny;
+            [GSCurrentServer() desktopKeyboard:(keyboardEnabled ? 2 : 0) forWindow:[self windowNumber] top:ny left:nx];
+        }
+        moving |= mx || my;
+    }
+    WidgetCardView *cv = (WidgetCardView *)[self contentView];
+    if ([cv isKindOfClass:[WidgetCardView class]] && cv->morphInitialized) {
+        if (LMSpringAdvance(&cv->morphSpring, now)) {
+            [cv setNeedsDisplay:YES];
+            moving = YES;
+        }
+    }
+    return moving;
 }
 
 // Secondary click means the card everywhere on it, including over its buttons and fields.
@@ -2029,6 +2653,419 @@ static NSImage *wCachedImage(NSString *path) {
 - (void)layerEnteredOutput:(NSString *)name {
     [outputName autorelease];
     outputName = [name copy];
+}
+@end
+
+// ============================================================================
+// Expanded App Group Popover (`LMWLayerOverlay`) & Workspace Drop Strip
+// ============================================================================
+
+@interface WidgetWorkspaceStripView : NSView {
+@public
+    NSArray *workspaces;
+    NSInteger activeIndex;
+    NSInteger hoverSlot; // -1 none, 0..N-1 desk, count == +New
+}
+@end
+@implementation WidgetWorkspaceStripView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return NO; }
+- (void)dealloc { [workspaces release]; [super dealloc]; }
+
++ (CGFloat)pillWidth { return 86.0; }
++ (CGFloat)pillGap { return 6.0; }
++ (CGFloat)stripHeight { return 42.0; }
++ (CGFloat)stripWidthForCount:(NSUInteger)count {
+    NSUInteger slots = count + (count < 8 ? 1 : 0);
+    return 12.0 + slots * [self pillWidth] + MAX(0, (NSInteger)slots - 1) * [self pillGap];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    LMPalette pal = LMPaletteCurrent();
+    NSRect outer = NSInsetRect([self bounds], 0.5, 0.5);
+    NSBezierPath *bar = [NSBezierPath bezierPathWithRoundedRect:outer xRadius:21 yRadius:21];
+    [[LMRawColor(pal.headerBg) colorWithAlphaComponent:0.95] setFill];
+    [bar fill];
+    [LMRawColor(pal.border) setStroke];
+    [bar setLineWidth:1.0];
+    [bar stroke];
+
+    NSUInteger count = [workspaces count];
+    NSUInteger slots = count + (count < 8 ? 1 : 0);
+    CGFloat pw = [WidgetWorkspaceStripView pillWidth];
+    CGFloat gap = [WidgetWorkspaceStripView pillGap];
+    for (NSUInteger i = 0; i < slots; i++) {
+        BOOL isNew = (i == count);
+        NSInteger wsIdx = isNew ? -2 : wInt([workspaces objectAtIndex:i], @"index");
+        BOOL isActive = (!isNew && wsIdx == activeIndex);
+        BOOL isHover = ((NSInteger)i == hoverSlot);
+        NSRect pill = NSMakeRect(6.0 + i * (pw + gap), 6.0, pw, 30.0);
+        NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:pill xRadius:15 yRadius:15];
+        if (isHover) {
+            [LMRawColor(pal.accentFill) setFill];
+            [bp fill];
+        } else if (isActive) {
+            [LMRawColor(pal.accentSoft) setFill];
+            [bp fill];
+        } else {
+            [[LMRawColor(pal.controlBg) colorWithAlphaComponent:0.55] setFill];
+            [bp fill];
+        }
+        NSString *title = isNew ? @"+ New" : wStr([workspaces objectAtIndex:i], @"name");
+        if (![title length]) title = [NSString stringWithFormat:@"Desk %lu", (unsigned long)(i + 1)];
+        NSColor *fg = isHover ? LMRawColor(pal.onAccent) : (isActive ? LMRawColor(pal.accentText) : LMRawColor(pal.ink));
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFontWeight(12.0, (isHover || isActive) ? 600 : 500), NSFontAttributeName,
+            fg, NSForegroundColorAttributeName, nil];
+        NSString *fit = LMFit(title, pw - 12.0, attrs);
+        NSSize sz = [fit sizeWithAttributes:attrs];
+        [fit drawAtPoint:NSMakePoint(round(NSMidX(pill) - sz.width * 0.5), round(NSMidY(pill) - sz.height * 0.5))
+          withAttributes:attrs];
+    }
+}
+@end
+
+@interface WidgetWorkspaceStripWindow : WidgetSurfaceWindow {
+@public
+    NSString *outputName;
+    WidgetWorkspaceStripView *stripView;
+}
+@end
+@implementation WidgetWorkspaceStripWindow
+- (void)dealloc { [outputName release]; [super dealloc]; }
+@end
+
+@class WidgetGroupPopoverCardView;
+
+@interface WidgetGroupMemberTileView : NSView {
+@public
+    WidgetGroupPopoverCardView *owner;
+    NSString *groupID;
+    NSString *desktopID;
+    NSString *title;
+    NSString *iconB64;
+    NSInteger index;
+    BOOL hovering;
+    BOOL pressed;
+    BOOL dragging;
+    NSPoint dragStart;
+    NSPoint dragCur;
+}
+@end
+
+@interface WidgetGroupPopoverCardView : NSView <NSTextFieldDelegate> {
+@public
+    WidgetGroupPopoverWindow *popoverWindow;
+    NSString *groupID;
+    NSString *outputName;
+    NSArray *items;
+    NSTextField *nameField;
+    NSInteger cols;
+    BOOL draggingMember;
+}
+- (void)configureGroup:(NSDictionary *)groupModel output:(NSString *)output focusName:(BOOL)focusName;
+- (void)memberDragFinished:(WidgetGroupMemberTileView *)tile atWindowPoint:(NSPoint)wp;
+@end
+
+@interface WidgetGroupPopoverWindow : WidgetSurfaceWindow {
+@public
+    NSString *groupID;
+    NSString *outputName;
+    WidgetGroupPopoverCardView *cardView;
+}
+- (void)dismissPopover;
+@end
+
+@interface WidgetGroupBackdropView : NSView {
+@public
+    WidgetGroupPopoverWindow *popover;
+}
+@end
+@implementation WidgetGroupBackdropView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return NO; }
+- (void)drawRect:(NSRect)dirtyRect {
+    [[NSColor clearColor] setFill];
+    NSRectFillUsingOperation(dirtyRect, NSCompositeCopy);
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (popover && popover->cardView && !NSPointInRect(p, [popover->cardView frame])) {
+        [popover dismissPopover];
+        return;
+    }
+    [super mouseDown:event];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *chars = [event charactersIgnoringModifiers];
+    if ([event keyCode] == 53 || ([chars length] && [chars characterAtIndex:0] == 27)) {
+        [popover dismissPopover];
+        return;
+    }
+    [super keyDown:event];
+}
+@end
+
+@implementation WidgetGroupMemberTileView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return NO; }
+- (void)dealloc { [groupID release]; [desktopID release]; [title release]; [iconB64 release]; [super dealloc]; }
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    LMPalette pal = LMPaletteCurrent();
+    if (hovering || pressed) {
+        NSBezierPath *bg = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect([self bounds], 2, 2) xRadius:10 yRadius:10];
+        [[LMRawColor(pal.accentSoft) colorWithAlphaComponent:(pressed ? 0.65 : 0.40)] setFill];
+        [bg fill];
+    }
+    NSRect iconR = NSMakeRect(36.0 - LMSizeDesktopIcon * 0.5, 6.0, LMSizeDesktopIcon, LMSizeDesktopIcon);
+    NSImage *img = wDecodeIconB64(iconB64);
+    if (img) {
+        [img drawInRect:iconR fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1.0
+         respectFlipped:YES hints:nil];
+    } else {
+        wDrawRoundedMonogram(title, iconR, pal);
+    }
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(11.5, 500), NSFontAttributeName,
+        LMRawColor(pal.ink), NSForegroundColorAttributeName, nil];
+    NSString *fit = LMFit(title ?: @"", NSWidth([self bounds]) - 4.0, attrs);
+    NSSize sz = [fit sizeWithAttributes:attrs];
+    [fit drawAtPoint:NSMakePoint(round(NSMidX([self bounds]) - sz.width * 0.5), 54.0) withAttributes:attrs];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    dragging = NO;
+    pressed = YES;
+    dragStart = [event locationInWindow];
+    dragCur = dragStart;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    dragCur = [event locationInWindow];
+    if (!dragging && hypot(dragCur.x - dragStart.x, dragCur.y - dragStart.y) >= LMDragThreshold) {
+        dragging = YES;
+        pressed = NO;
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    NSPoint wp = [event locationInWindow];
+    pressed = NO;
+    [self setNeedsDisplay:YES];
+    if (dragging) {
+        dragging = NO;
+        [owner memberDragFinished:self atWindowPoint:wp];
+        return;
+    }
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"launch_app", @"op",
+        desktopID ?: @"", @"desktop_id",
+        [NSNumber numberWithBool:YES], @"close_group",
+        nil]];
+}
+
+- (void)menuOpen:(id)sender {
+    (void)sender;
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"launch_app", @"op",
+        desktopID ?: @"", @"desktop_id",
+        [NSNumber numberWithBool:YES], @"close_group",
+        nil]];
+}
+
+- (void)menuAddToDock:(id)sender {
+    (void)sender;
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"pin_app_to_dock", @"op",
+        desktopID ?: @"", @"desktop_id",
+        nil]];
+}
+
+- (void)menuMoveToDesktop:(id)sender {
+    (void)sender;
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"group_extract_app", @"op",
+        groupID ?: @"", @"widget_id",
+        [NSNumber numberWithInteger:index], @"index",
+        [NSNumber numberWithBool:YES], @"place",
+        nil]];
+}
+
+- (void)menuRemoveFromGroup:(id)sender {
+    (void)sender;
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"group_extract_app", @"op",
+        groupID ?: @"", @"widget_id",
+        [NSNumber numberWithInteger:index], @"index",
+        [NSNumber numberWithBool:NO], @"place",
+        nil]];
+}
+
+- (void)rightMouseDown:(NSEvent *)event {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Group App"] autorelease];
+    NSMenuItem *openIt = [[[NSMenuItem alloc] initWithTitle:@"Open" action:@selector(menuOpen:) keyEquivalent:@""] autorelease];
+    [openIt setTarget:self]; [menu addItem:openIt];
+    NSMenuItem *dockIt = [[[NSMenuItem alloc] initWithTitle:@"Add to Dock" action:@selector(menuAddToDock:) keyEquivalent:@""] autorelease];
+    [dockIt setTarget:self]; [menu addItem:dockIt];
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *deskIt = [[[NSMenuItem alloc] initWithTitle:@"Move to Desktop" action:@selector(menuMoveToDesktop:) keyEquivalent:@""] autorelease];
+    [deskIt setTarget:self]; [menu addItem:deskIt];
+    NSMenuItem *remIt = [[[NSMenuItem alloc] initWithTitle:@"Remove from Group" action:@selector(menuRemoveFromGroup:) keyEquivalent:@""] autorelease];
+    [remIt setTarget:self]; [menu addItem:remIt];
+    WidgetAppController *app = (WidgetAppController *)[NSApp delegate];
+    NSPoint local = [event locationInWindow];
+    NSPoint topPt = NSMakePoint(local.x, NSHeight([[self window] frame]) - local.y);
+    [WidgetMenuWindow openMenu:menu forCard:self
+                       display:wMenuDisplay(app->latestState, owner->outputName) output:owner->outputName
+                            at:topPt fromKeyboard:NO];
+}
+@end
+
+@implementation WidgetGroupPopoverCardView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return NO; }
+- (void)dealloc { [groupID release]; [outputName release]; [items release]; [nameField release]; [super dealloc]; }
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    LMPalette pal = LMPaletteCurrent();
+    NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect([self bounds], 0.5, 0.5) xRadius:20 yRadius:20];
+    [[LMRawColor(pal.controlBg) colorWithAlphaComponent:0.96] setFill];
+    [plate fill];
+    [LMRawColor(pal.border) setStroke];
+    [plate setLineWidth:1.0];
+    [plate stroke];
+}
+
+- (void)commitName:(id)sender {
+    (void)sender;
+    NSString *nm = [nameField stringValue] ?: @"";
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"group_rename", @"op",
+        groupID ?: @"", @"widget_id",
+        nm, @"name",
+        nil]];
+}
+
+- (void)controlTextDidEndEditing:(NSNotification *)note {
+    (void)note;
+    [self commitName:nameField];
+}
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)commandSelector {
+    (void)control; (void)textView;
+    if (commandSelector == @selector(cancelOperation:)) {
+        [popoverWindow dismissPopover];
+        return YES;
+    }
+    if (commandSelector == @selector(insertNewline:)) {
+        [self commitName:nameField];
+        [[self window] makeFirstResponder:[self superview]];
+        return YES;
+    }
+    return NO;
+}
+
+- (void)configureGroup:(NSDictionary *)groupModel output:(NSString *)output focusName:(BOOL)focusName {
+    [groupID release]; groupID = [wStr(groupModel, @"widget_id") copy];
+    [outputName release]; outputName = [output copy];
+    [items release]; items = [wArr(groupModel, @"group_items") retain];
+    NSUInteger count = [items count];
+    cols = (NSInteger)MIN(4, MAX(3, ceil(sqrt(MAX(1.0, (double)count)))));
+    CGFloat pad = 16.0, tileW = 72.0, tileH = 74.0, gap = 8.0, headerH = 42.0;
+    NSInteger rows = MAX(1, (NSInteger)((count + cols - 1) / cols));
+    CGFloat cardW = pad * 2 + cols * tileW + (cols - 1) * gap;
+    CGFloat cardH = pad + headerH + 8.0 + rows * tileH + MAX(0, rows - 1) * gap + pad;
+
+    NSArray *existing = [[[self subviews] copy] autorelease];
+    for (NSView *sv in existing) {
+        if (sv != nameField) [sv removeFromSuperview];
+    }
+    if (!nameField) {
+        nameField = [[NSTextField alloc] initWithFrame:NSMakeRect(pad, pad, cardW - pad * 2, 32.0)];
+        [nameField setFont:LMFontWeight(15.0, 600)];
+        [nameField setAlignment:NSCenterTextAlignment];
+        [nameField setDrawsBackground:NO];
+        [nameField setBackgroundColor:[NSColor clearColor]];
+        [nameField setBezeled:NO];
+        [nameField setDelegate:self];
+        [nameField setTarget:self];
+        [nameField setAction:@selector(commitName:)];
+        [[nameField cell] setPlaceholderString:@"Group Name"];
+        [self addSubview:nameField];
+    }
+    [nameField setFrame:NSMakeRect(pad, pad, cardW - pad * 2, 32.0)];
+    [nameField setTextColor:LMRawColor(LMPaletteCurrent().ink)];
+    if ([[self window] firstResponder] != nameField && [[self window] firstResponder] != [nameField currentEditor]) {
+        [nameField setStringValue:wStr(groupModel, @"group_name")];
+    }
+
+    CGFloat gy0 = pad + headerH + 8.0;
+    for (NSUInteger i = 0; i < count; i++) {
+        NSDictionary *it = [items objectAtIndex:i];
+        NSInteger r = (NSInteger)(i / (NSUInteger)cols);
+        NSInteger c = (NSInteger)(i % (NSUInteger)cols);
+        WidgetGroupMemberTileView *tv = [[[WidgetGroupMemberTileView alloc]
+            initWithFrame:NSMakeRect(pad + c * (tileW + gap), gy0 + r * (tileH + gap), tileW, tileH)] autorelease];
+        tv->owner = self;
+        tv->groupID = [groupID copy];
+        tv->desktopID = [wStr(it, @"desktop_id") copy];
+        tv->title = [wStr(it, @"title") copy];
+        tv->iconB64 = [wStr(it, @"icon") copy];
+        tv->index = (NSInteger)i;
+        [self addSubview:tv];
+    }
+    [self setFrameSize:NSMakeSize(cardW, cardH)];
+    [self setNeedsDisplay:YES];
+    if (focusName) {
+        [[self window] makeFirstResponder:nameField];
+    }
+}
+
+- (void)memberDragFinished:(WidgetGroupMemberTileView *)tile atWindowPoint:(NSPoint)wp {
+    NSPoint localInCard = [self convertPoint:wp fromView:nil];
+    if (NSPointInRect(localInCard, [self bounds])) {
+        CGFloat pad = 16.0, tileW = 72.0, tileH = 74.0, gap = 8.0, gy0 = pad + 42.0 + 8.0;
+        NSInteger c = MAX(0, MIN(cols - 1, (NSInteger)((localInCard.x - pad) / (tileW + gap))));
+        NSInteger r = MAX(0, (NSInteger)((localInCard.y - gy0) / (tileH + gap)));
+        NSInteger targetIdx = MAX(0, MIN((NSInteger)[items count] - 1, r * cols + c));
+        if (targetIdx != tile->index) {
+            [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"group_reorder", @"op",
+                groupID ?: @"", @"widget_id",
+                [NSNumber numberWithInteger:tile->index], @"from",
+                [NSNumber numberWithInteger:targetIdx], @"to",
+                nil]];
+        }
+        return;
+    }
+    // Dragged outside the popover: extract onto the desktop at the release point.
+    CGFloat winH = NSHeight([[self window] frame]);
+    int dx = (int)round(wp.x - 36.0);
+    int dy = (int)round((winH - wp.y) - 36.0);
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"group_extract_app", @"op",
+        groupID ?: @"", @"widget_id",
+        [NSNumber numberWithInteger:tile->index], @"index",
+        [NSNumber numberWithInt:dx], @"x",
+        [NSNumber numberWithInt:dy], @"y",
+        outputName ?: @"", @"output",
+        [NSNumber numberWithBool:YES], @"place",
+        nil]];
+    [popoverWindow dismissPopover];
+}
+@end
+
+@implementation WidgetGroupPopoverWindow
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (void)dealloc { [groupID release]; [outputName release]; [cardView release]; [super dealloc]; }
+- (void)dismissPopover {
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"group_close" forKey:@"op"]];
 }
 @end
 
@@ -3418,8 +4455,39 @@ static const CGFloat ChatPad = 12.0;
         quitDeferred = YES;
         return;
     }
+    [motionTimer invalidate];
+    [motionTimer release];
+    motionTimer = nil;
     [socketTimer invalidate];
     [NSApp terminate:nil];
+}
+
+- (void)ensureMotionTimer {
+    if (motionTimer || LMReducedMotion()) return;
+    motionTimer = [[NSTimer scheduledTimerWithTimeInterval:(1.0 / 60.0)
+                                                    target:self
+                                                  selector:@selector(tickMotion:)
+                                                  userInfo:nil
+                                                   repeats:YES] retain];
+}
+
+- (void)tickMotion:(NSTimer *)t {
+    (void)t;
+    NSTimeInterval now = LMMotionNow();
+    BOOL moving = NO;
+    for (WidgetLayerWindow *lw in [surfaceWindows allValues]) {
+        moving |= [lw advanceSpringsAt:now];
+    }
+    if (!moving) {
+        [motionTimer invalidate];
+        [motionTimer release];
+        motionTimer = nil;
+    }
+}
+
+- (void)requestRenameForGroup:(NSString *)groupID {
+    [focusGroupNameID release];
+    focusGroupNameID = [groupID copy];
 }
 
 - (void)menuBrowse:(id)sender { [self openStudioInMode:@"browse" widgetID:@""]; }
@@ -3510,14 +4578,145 @@ static const CGFloat ChatPad = 12.0;
     [self endCardDrag];
     draggedCard = [card retain];
     card->draggingCard = YES;
+    workspaceHoverSlot = -1;
+    workspaceHoverSwitched = NO;
+    edgeDwellDir = 0;
+    dragLastPointerLocal = NSMakePoint(-1e6, -1e6);
 }
 
-- (void)moveCardDragToOutput:(NSString *)output x:(int)x y:(int)y snap:(NSPoint)snap {
+- (NSRect)workspaceStripRectForOutput:(NSString *)output count:(NSUInteger)count {
+    NSDictionary *display = wMenuDisplay(latestState, output);
+    CGFloat dw = wDouble(display, @"width");
+    CGFloat sw = [WidgetWorkspaceStripView stripWidthForCount:count];
+    CGFloat sh = [WidgetWorkspaceStripView stripHeight];
+    return NSMakeRect(floor((dw - sw) * 0.5), LMSizePanel + 10.0, sw, sh);
+}
+
+- (NSInteger)workspaceDropTargetForGlobal:(NSPoint)global output:(NSString *)output {
+    NSArray *wsList = wArr(latestState, @"workspaces");
+    if (![wsList count] || ![output length]) return -1;
+    NSDictionary *display = wDisplayNamed(latestState, output) ?: wMenuDisplay(latestState, output);
+    CGFloat lx = global.x - wDouble(display, @"x");
+    CGFloat ly = global.y - wDouble(display, @"y");
+    NSRect sr = [self workspaceStripRectForOutput:output count:[wsList count]];
+    if (!NSPointInRect(NSMakePoint(lx, ly), NSInsetRect(sr, -4, -6))) return -1;
+    CGFloat pw = [WidgetWorkspaceStripView pillWidth];
+    CGFloat gap = [WidgetWorkspaceStripView pillGap];
+    NSInteger slots = (NSInteger)[wsList count] + ([wsList count] < 8 ? 1 : 0);
+    CGFloat relX = lx - sr.origin.x - 6.0;
+    if (relX < 0) return -1;
+    NSInteger slot = (NSInteger)(relX / (pw + gap));
+    return (slot >= 0 && slot < slots) ? slot : -1;
+}
+
+- (void)hideWorkspaceDropStrip {
+    [self closeDragSurface:(NSWindow **)&workspaceStripWindow];
+    [workspaceStripOutput release];
+    workspaceStripOutput = nil;
+    workspaceHoverSlot = -1;
+    workspaceHoverSwitched = NO;
+    edgeDwellDir = 0;
+}
+
+- (void)updateWorkspaceDropStripForOutput:(NSString *)output global:(NSPoint)global {
+    NSArray *wsList = wArr(latestState, @"workspaces");
+    if (![wsList count] || ![output length]) {
+        [self hideWorkspaceDropStrip];
+        return;
+    }
+    NSRect sr = [self workspaceStripRectForOutput:output count:[wsList count]];
+    if (workspaceStripWindow && (![workspaceStripOutput isEqualToString:output] ||
+        fabs(NSWidth([workspaceStripWindow frame]) - sr.size.width) > 1.0)) {
+        [self hideWorkspaceDropStrip];
+    }
+    if (!workspaceStripWindow) {
+        WidgetWorkspaceStripView *sv = [[[WidgetWorkspaceStripView alloc]
+            initWithFrame:NSMakeRect(0, 0, sr.size.width, sr.size.height)] autorelease];
+        sv->workspaces = [wsList retain];
+        sv->activeIndex = wInt(latestState, @"active_workspace");
+        sv->hoverSlot = -1;
+        WidgetWorkspaceStripWindow *win = [self newDragSurface:[WidgetWorkspaceStripWindow class] content:sv
+                                                        output:output layer:LMWLayerOverlay
+                                                     namespace:@"lumenstep-widget-ws-strip"
+                                                             x:(int)sr.origin.x y:(int)sr.origin.y];
+        if (win) {
+            win->outputName = [output copy];
+            win->stripView = sv;
+            workspaceStripWindow = win;
+            workspaceStripOutput = [output copy];
+        }
+    }
+    NSInteger slot = [self workspaceDropTargetForGlobal:global output:output];
+    if (workspaceStripWindow && workspaceStripWindow->stripView) {
+        WidgetWorkspaceStripView *sv = workspaceStripWindow->stripView;
+        [sv->workspaces release];
+        sv->workspaces = [wsList retain];
+        sv->activeIndex = wInt(latestState, @"active_workspace");
+        if (sv->hoverSlot != slot) {
+            sv->hoverSlot = slot;
+            [sv setNeedsDisplay:YES];
+        }
+    }
+    NSTimeInterval now = LMMotionNow();
+    if (slot != workspaceHoverSlot) {
+        workspaceHoverSlot = slot;
+        workspaceHoverStart = now;
+        workspaceHoverSwitched = NO;
+    } else if (slot >= 0 && slot < (NSInteger)[wsList count] && !workspaceHoverSwitched && now - workspaceHoverStart >= 0.45) {
+        NSInteger targetWs = wInt([wsList objectAtIndex:slot], @"index");
+        if (targetWs != wInt(latestState, @"active_workspace")) {
+            [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"workspace_switch", @"op",
+                [NSNumber numberWithInteger:targetWs], @"index",
+                nil]];
+        }
+        workspaceHoverSwitched = YES;
+    }
+    // Check non-seam outer left/right edges for 500 ms workspace flip dwell.
+    NSDictionary *display = wDisplayNamed(latestState, output) ?: wMenuDisplay(latestState, output);
+    CGFloat lx = global.x - wDouble(display, @"x");
+    CGFloat dw = wDouble(display, @"width");
+    int dir = 0;
+    if (lx <= 16.0) {
+        BOOL hasNeighbor = NO;
+        for (NSDictionary *other in wArr(latestState, @"outputs")) {
+            if (![wStr(other, @"name") isEqualToString:output] && wDouble(other, @"x") + wDouble(other, @"width") <= wDouble(display, @"x") + 8.0) {
+                hasNeighbor = YES; break;
+            }
+        }
+        if (!hasNeighbor) dir = -1;
+    } else if (lx >= dw - 16.0) {
+        BOOL hasNeighbor = NO;
+        for (NSDictionary *other in wArr(latestState, @"outputs")) {
+            if (![wStr(other, @"name") isEqualToString:output] && wDouble(other, @"x") >= wDouble(display, @"x") + dw - 8.0) {
+                hasNeighbor = YES; break;
+            }
+        }
+        if (!hasNeighbor) dir = 1;
+    }
+    if (dir != edgeDwellDir) {
+        edgeDwellDir = dir;
+        edgeDwellStart = now;
+    } else if (dir != 0 && now - edgeDwellStart >= 0.50 && now - edgeDwellLastFire >= 0.60) {
+        edgeDwellLastFire = now;
+        [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"workspace_switch", @"op",
+            [NSNumber numberWithInt:dir], @"delta",
+            nil]];
+    }
+}
+
+- (void)moveCardDragToOutput:(NSString *)output x:(int)x y:(int)y snap:(NSPoint)snap pointerLocal:(NSPoint)ptr global:(NSPoint)global {
     WidgetLayerWindow *source = (WidgetLayerWindow *)[draggedCard window];
     NSSize size = [source frame].size;
     BOOL peek = source->layerRole == LMWLayerOverlay;
-    // The ghost comes first, so the card stays above it when both share a layer.
-    [self updateSnapGhostOutput:output size:size layer:source->layerRole x:(int)snap.x y:(int)snap.y];
+    BOOL overDock = wSub(latestState, @"drag_dock_target") != nil;
+    if (overDock) {
+        [self hideSnapGhost];
+    } else {
+        // The ghost comes first, so the card stays above it when both share a layer.
+        [self updateSnapGhostOutput:output size:size layer:source->layerRole x:(int)snap.x y:(int)snap.y];
+    }
     if (dragPreview && [dragPreview->outputName isEqualToString:output]) {
         if (dragPreview->posX != x || dragPreview->posY != y)
             [GSCurrentServer() desktopKeyboard:0 forWindow:[dragPreview windowNumber] top:y left:x];
@@ -3537,6 +4736,20 @@ static const CGFloat ChatPad = 12.0;
     }
     dragPreview->posX = x;
     dragPreview->posY = y;
+
+    if (ptr.x >= 0 && ptr.y >= 0 && hypot(ptr.x - dragLastPointerLocal.x, ptr.y - dragLastPointerLocal.y) >= 4.0) {
+        dragLastPointerLocal = ptr;
+        [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"widget_drag_move", @"op",
+            wStr(draggedCard->widgetModel, @"widget_id"), @"widget_id",
+            output ?: @"", @"output",
+            [NSNumber numberWithInt:x], @"x",
+            [NSNumber numberWithInt:y], @"y",
+            [NSNumber numberWithDouble:ptr.x], @"pointer_x",
+            [NSNumber numberWithDouble:ptr.y], @"pointer_y",
+            nil]];
+    }
+    [self updateWorkspaceDropStripForOutput:output global:global];
 }
 
 - (void)dragPreviewPainted:(WidgetDragPreviewWindow *)preview {
@@ -3547,6 +4760,7 @@ static const CGFloat ChatPad = 12.0;
 
 - (void)endCardDrag {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(endCardDrag) object:nil];
+    [self hideWorkspaceDropStrip];
     if (!draggedCard) return;
     // Paint the card before its preview goes.
     WidgetCardView *card = [draggedCard autorelease];
@@ -3761,6 +4975,94 @@ static const CGFloat ChatPad = 12.0;
     [window close];
 }
 
+- (void)reconcileGroupPopover:(NSDictionary *)state {
+    NSString *expandedID = wBool(state, @"locked") ? @"" : wStr(state, @"expanded_group_id");
+    NSDictionary *groupModel = nil;
+    if ([expandedID length]) {
+        for (NSDictionary *wm in wArr(state, @"widgets")) {
+            if ([wStr(wm, @"widget_id") isEqualToString:expandedID] &&
+                [wStr(wm, @"kind") isEqualToString:@"group"] &&
+                !wBool(wm, @"parked") && wBool(wm, @"visible")) {
+                groupModel = wm;
+                break;
+            }
+        }
+    }
+    if (!groupModel) {
+        if (groupPopoverWindow) {
+            WidgetGroupPopoverWindow *old = groupPopoverWindow;
+            groupPopoverWindow = nil;
+            [old orderOut:nil];
+            [old close];
+            [old autorelease];
+        }
+        return;
+    }
+    NSString *output = wStr(groupModel, @"output");
+    if (![wLiveOutputs() containsObject:output]) return;
+    NSDictionary *display = wMenuDisplay(state, output);
+    CGFloat dw = wDouble(display, @"width"), dh = wDouble(display, @"height");
+    BOOL focusName = [focusGroupNameID isEqualToString:expandedID];
+    if (focusName) {
+        [focusGroupNameID release];
+        focusGroupNameID = nil;
+    }
+    if (groupPopoverWindow && ![groupPopoverWindow->outputName isEqualToString:output]) {
+        WidgetGroupPopoverWindow *old = groupPopoverWindow;
+        groupPopoverWindow = nil;
+        [old orderOut:nil];
+        [old close];
+        [old autorelease];
+    }
+    if (!groupPopoverWindow) {
+        NSRect full = NSMakeRect(0, 0, dw, dh);
+        WidgetGroupPopoverWindow *pw = [[WidgetGroupPopoverWindow alloc] initWithContentRect:full
+                                                                                   styleMask:NSBorderlessWindowMask
+                                                                                     backing:NSBackingStoreBuffered
+                                                                                       defer:NO];
+        pw->groupID = [expandedID copy];
+        pw->outputName = [output copy];
+        [pw setReleasedWhenClosed:NO];
+        [pw setOpaque:NO];
+        [pw setBackgroundColor:[NSColor clearColor]];
+        WidgetGroupBackdropView *bg = [[[WidgetGroupBackdropView alloc] initWithFrame:full] autorelease];
+        bg->popover = pw;
+        WidgetGroupPopoverCardView *cv = [[WidgetGroupPopoverCardView alloc] initWithFrame:NSMakeRect(0, 0, 280, 180)];
+        cv->popoverWindow = pw;
+        pw->cardView = cv;
+        [cv configureGroup:groupModel output:output focusName:focusName];
+        NSSize initSize = [cv frame].size;
+        CGFloat igx = wDouble(groupModel, @"x"), igy = wDouble(groupModel, @"y");
+        CGFloat ipx = MAX(24.0, MIN(dw - initSize.width - 24.0, igx - initSize.width * 0.5 + 36.0));
+        CGFloat ipy = igy + 78.0;
+        if (ipy + initSize.height > dh - 84.0) ipy = MAX(LMSizePanel + 12.0, igy - initSize.height - 8.0);
+        [cv setFrameOrigin:NSMakePoint(round(ipx), round(ipy))];
+        [bg addSubview:cv];
+        [pw setContentView:bg];
+        GSDisplayServer *server = GSCurrentServer();
+        if (![server setDesktopLayer:LMWLayerOverlay forWindow:[pw windowNumber] output:output
+                           namespace:@"lumenstep-widget-group" anchors:LMWAnchorTopLeft size:full.size
+                                zone:-1 bottom:0 clickThrough:NO]) {
+            [pw close];
+            [pw release];
+            return;
+        }
+        [pw orderFront:nil];
+        [server desktopKeyboard:1 forWindow:[pw windowNumber] top:0 left:0];
+        groupPopoverWindow = pw;
+    }
+    [groupPopoverWindow->cardView configureGroup:groupModel output:output focusName:focusName];
+    NSSize cs = [groupPopoverWindow->cardView frame].size;
+    CGFloat gx = wDouble(groupModel, @"x"), gy = wDouble(groupModel, @"y");
+    CGFloat px = MAX(24.0, MIN(dw - cs.width - 24.0, gx - cs.width * 0.5 + 36.0));
+    CGFloat py = gy + 78.0;
+    if (py + cs.height > dh - 84.0) {
+        py = MAX(LMSizePanel + 12.0, gy - cs.height - 8.0);
+    }
+    [groupPopoverWindow->cardView setFrameOrigin:NSMakePoint(round(px), round(py))];
+    [[groupPopoverWindow contentView] setNeedsDisplay:YES];
+}
+
 - (void)applyBrokerState:(NSDictionary *)state {
     [latestState autorelease];
     latestState = [state retain];
@@ -3788,8 +5090,8 @@ static const CGFloat ChatPad = 12.0;
         [keepIDs addObject:wid];
 
         WidgetLayerWindow *existing = [surfaceWindows objectForKey:wid];
-        CGFloat w = MAX(120, wDouble(wm, @"width"));
-        CGFloat h = MAX(80, wDouble(wm, @"height"));
+        CGFloat w = MAX(LMSizeDesktopCell, wDouble(wm, @"width"));
+        CGFloat h = MAX(LMSizeDesktopCell, wDouble(wm, @"height"));
         int nx = (int)wInt(wm, @"x");
         int ny = (int)wInt(wm, @"y");
 
@@ -3813,8 +5115,9 @@ static const CGFloat ChatPad = 12.0;
                 // The front of a card at rest is passive and never has the keyboard. Its back is a
                 // small form: a click on it may take the keyboard, as a click on any window does.
                 BOOL keys = peek || wBool(wm, @"flipped");
-                if (existing->posX != nx || existing->posY != ny || existing->keyboardEnabled != keys) {
-                    [existing updatePositionX:nx y:ny keyboard:keys];
+                BOOL isSelfDragged = (draggedCard != nil && [existing contentView] == draggedCard && draggedCard->draggingCard);
+                if (!isSelfDragged && (existing->posX != nx || existing->posY != ny || existing->keyboardEnabled != keys)) {
+                    [existing updatePositionX:nx y:ny keyboard:keys animated:!layerChanged];
                 }
                 WidgetCardView *cv = (WidgetCardView *)[existing contentView];
                 [cv configureWithModel:wm draft:NO peek:peek];
@@ -3865,7 +5168,11 @@ static const CGFloat ChatPad = 12.0;
         [studioWindow orderOut:nil];
     }
 
+    [self reconcileGroupPopover:state];
     [self updateWallpaperDrop:state];
+    if (draggedCard && draggedCard->draggingCard) {
+        if (wSub(state, @"drag_dock_target") != nil) [self hideSnapGhost];
+    }
     if (quitDeferred && ![wallpaperDropWindows count]) {
         quitDeferred = NO;
         if (!placedCount && !wantStudio && !peek) [self quitForIdle];

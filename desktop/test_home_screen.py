@@ -1,0 +1,273 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Unit tests for Home Screen launchers, app groups, smart reflow, Trash & universal search."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import random
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import testenv
+testenv.isolate()
+
+import desktop_trash
+import launcher
+import launcher_search
+import recall
+import tile_pairs
+import widgets
+
+
+class _FakeWorkspaces:
+    def __init__(self, count: int = 3, active: int = 0):
+        self.count = count
+        self.active = active
+        self.listeners = []
+
+    @property
+    def workspaces(self):
+        return [{'index': i, 'name': f'Desk {i + 1}', 'active': i == self.active} for i in range(self.count)]
+
+    def add_listener(self, fn):
+        self.listeners.append(fn)
+
+    def remove_listener(self, fn):
+        if fn in self.listeners:
+            self.listeners.remove(fn)
+
+    def switch(self, *, index: int | None = None, **_):
+        if index is not None and 0 <= index < self.count:
+            self.active = index
+            for fn in list(self.listeners):
+                fn({'count': self.count, 'active': self.active})
+            return True
+        return False
+
+    def switch_relative(self, delta: int) -> bool:
+        return self.switch(index=max(0, min(self.count - 1, self.active + delta)))
+
+    def create(self, name: str | None = None, switch: bool = True) -> bool:
+        if self.count >= 8:
+            return False
+        self.count += 1
+        if switch:
+            self.active = self.count - 1
+        for fn in list(self.listeners):
+            fn({'count': self.count, 'active': self.active})
+        return True
+
+    def shrink(self, new_count: int) -> None:
+        self.count = max(1, new_count)
+        self.active = min(self.active, self.count - 1)
+        for fn in list(self.listeners):
+            fn({'count': self.count, 'active': self.active})
+
+
+class HomeScreenTests(unittest.TestCase):
+    def _broker(self, workspaces=None):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        desktop = SimpleNamespace(workspaces=workspaces) if workspaces is not None else None
+        broker = widgets.WidgetBroker(desktop, personal=True, widgets_dir=root / 'widgets', runtime_dir=root / 'run')
+        self.addCleanup(broker.shutdown)
+        broker.set_mock_outputs([{'name': 'eDP-1', 'display_id': 'edid-1', 'label': 'Built-in', 'width': 1440, 'height': 900, 'primary': True}])
+        return broker, root
+
+    def test_app_launchers_groups_and_undo(self):
+        broker, _ = self._broker(_FakeWorkspaces())
+        r1 = broker.install_app_launcher('org.lumenstep.files.desktop', x=48, y=72, output='eDP-1')
+        self.assertTrue(r1['ok'])
+        a1 = r1['widget_id']
+        self.assertEqual(broker._placed[a1].kind, 'app')
+        self.assertEqual(broker._placed[a1].size, 'icon')
+
+        # Drop second app onto first -> unnamed 2-app group.
+        r2 = broker.install_app_launcher('org.lumenstep.mail.desktop', x=48, y=72, output='eDP-1', allow_merge=True)
+        self.assertTrue(r2['ok'] and r2.get('merged'))
+        gid = r2['widget_id']
+        self.assertEqual(gid, a1)
+        self.assertEqual(broker._placed[gid].kind, 'group')
+        self.assertEqual(broker._placed[gid].group_name, '')
+        self.assertEqual(broker._placed[gid].group_apps, ['org.lumenstep.files.desktop', 'org.lumenstep.mail.desktop'])
+
+        # Duplicate drop does not duplicate entry; adding 3rd, 4th, 5th appends.
+        broker.install_app_launcher('org.lumenstep.mail.desktop', x=48, y=72, output='eDP-1', allow_merge=True)
+        for did in ('org.lumenstep.notes.desktop', 'org.lumenstep.calendar.desktop', 'org.lumenstep.contacts.desktop'):
+            broker.install_app_launcher(did, x=48, y=72, output='eDP-1', allow_merge=True)
+        self.assertEqual(len(broker._placed[gid].group_apps), 5)
+
+        # Rename strips control characters; reorder moves entries.
+        broker.group_rename(gid, 'Work\nApps\t')
+        self.assertEqual(broker._placed[gid].group_name, 'WorkApps')
+        broker.group_reorder(gid, 0, 2)
+        self.assertEqual(broker._placed[gid].group_apps[2], 'org.lumenstep.files.desktop')
+
+        # Remove & undo preserves group_name and group_apps without bundle dir.
+        broker.remove_widget(gid)
+        self.assertNotIn(gid, broker._placed)
+        restored = broker.undo_remove_widget()
+        self.assertTrue(restored['ok'])
+        self.assertEqual(broker._placed[gid].group_name, 'WorkApps')
+        self.assertEqual(len(broker._placed[gid].group_apps), 5)
+
+        # Remove from group until 1 left -> collapses to standalone app.
+        for _ in range(3):
+            broker.group_extract_app(gid, 0, place_on_desktop=False)
+        self.assertEqual(broker._placed[gid].kind, 'group')
+        broker.group_extract_app(gid, 0, place_on_desktop=False)
+        self.assertEqual(broker._placed[gid].kind, 'app')
+        self.assertEqual(broker._placed[gid].group_name, '')
+
+        # Extract from a fresh group back onto the desktop.
+        broker.install_app_launcher('org.lumenstep.editor.desktop', x=broker._placed[gid].x, y=broker._placed[gid].y, output='eDP-1')
+        self.assertEqual(broker._placed[gid].kind, 'group')
+        res_u = broker.group_ungroup(gid)
+        self.assertTrue(res_u['ok'])
+        self.assertNotIn(gid, broker._placed)
+        self.assertEqual(len(res_u['placed']), 2)
+
+    def test_zero_overlap_smart_reflow_invariant(self):
+        broker, _ = self._broker(_FakeWorkspaces())
+        cat = {c['template_id']: c['bundle'] for c in widgets.builtin_catalog()}
+        rng = random.Random(42)
+        for _ in range(5):
+            broker.install_widget(cat['scallop-clock'], size='small', output='eDP-1')
+        for idx in range(6):
+            broker.install_app_launcher(f'app{idx}.desktop', output='eDP-1')
+
+        # Randomly drop widgets and resize — never allow overlap on same output/workspace.
+        ids = list(broker._placed.keys())
+        for _ in range(30):
+            wid = rng.choice(ids)
+            w = broker._placed[wid]
+            tx = rng.randrange(24, 1100, 24)
+            ty = rng.randrange(60, 620, 24)
+            broker._handle_client_op({'op': 'widget_move', 'widget_id': wid, 'x': tx, 'y': ty, 'output': 'eDP-1'})
+            ids = list(broker._placed.keys())
+            rects = [
+                (item.widget_id, item.x, item.y, *widgets.ITEM_SIZE_DIMENSIONS[item.size])
+                for item in broker._placed.values()
+                if not item.retired and item.output == 'eDP-1'
+            ]
+            for i in range(len(rects)):
+                for j in range(i + 1, len(rects)):
+                    _, ax, ay, aw, ah = rects[i]
+                    _, bx, by, bw, bh = rects[j]
+                    self.assertFalse(
+                        broker._rects_overlap(ax, ay, aw, ah, bx, by, bw, bh, pad=0),
+                        f'Overlap between {rects[i]} and {rects[j]}',
+                    )
+
+    def test_all_24_builtin_widgets_validate_fast(self):
+        catalog = widgets.builtin_catalog()
+        self.assertGreaterEqual(len(catalog), 24)
+        for item in catalog:
+            val = widgets.validate_widget_bundle(item['bundle'])
+            self.assertTrue(val['valid'], f"{item['template_id']}: {val.get('errors')}")
+            self.assertLess(val['elapsed_ms'], 100.0, item['template_id'])
+            for cell in val['cells']:
+                self.assertEqual(cell['overlap_px'], 0.0)
+                self.assertEqual(cell['clip_px'], 0.0)
+
+    def test_workspace_scoping_and_shrink_migration(self):
+        ws = _FakeWorkspaces(count=3, active=0)
+        broker, _ = self._broker(ws)
+        a0 = broker.install_app_launcher('a0.desktop', output='eDP-1')['widget_id']
+        a_all = broker.install_app_launcher('all.desktop', output='eDP-1')['widget_id']
+        broker.set_widget_workspace(a_all, -1)
+        a2 = broker.install_app_launcher('a2.desktop', output='eDP-1', workspace=2)['widget_id']
+
+        snap0 = {w['widget_id']: w['visible'] for w in broker.snapshot_for_ui()['widgets']}
+        self.assertTrue(snap0[a0])
+        self.assertTrue(snap0[a_all])
+        self.assertFalse(snap0[a2])
+
+        ws.shrink(2)
+        self.assertEqual(broker._placed[a2].workspace, 1)
+        self.assertEqual(broker._placed[a_all].workspace, -1)
+
+    def test_dock_trash_keep_both_trashinfo_and_refusals(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tfiles = root / 'Trash' / 'files'
+            src1 = root / 'notes.txt'
+            src2 = root / 'sub' / 'notes.txt'
+            src2.parent.mkdir()
+            src1.write_text('first')
+            src2.write_text('second')
+            ssh = root / '.ssh'
+            ssh.mkdir()
+            key = ssh / 'id_ed25519'
+            key.write_text('secret')
+
+            with patch.dict(os.environ, {'LUMEN_TRASH': str(tfiles), 'HOME': str(root)}):
+                self.assertEqual(desktop_trash.trash_accessible_label(), 'Trash, empty')
+                moved, errs = desktop_trash.move_paths_to_trash([str(src1), str(src2)])
+                self.assertEqual(len(moved), 2)
+                self.assertEqual(errs, [])
+                self.assertTrue((tfiles / 'notes.txt').is_file())
+                self.assertTrue((tfiles / 'notes (2).txt').is_file())
+                info1 = (root / 'Trash' / 'info' / 'notes.txt.trashinfo').read_text()
+                self.assertIn('[Trash Info]', info1)
+                self.assertIn('DeletionDate=', info1)
+                self.assertEqual(desktop_trash.trash_item_count(), 2)
+                self.assertEqual(desktop_trash.trash_accessible_label(), 'Trash, 2 items')
+
+                # Refuse root, Trash itself, and protected credential path.
+                _, ref_errs = desktop_trash.move_paths_to_trash(['/', str(tfiles), str(key)])
+                self.assertEqual(len(ref_errs), 3)
+                self.assertTrue(key.is_file())
+
+                removed, e_errs = desktop_trash.empty_trash_now()
+                self.assertEqual((removed, e_errs), (2, []))
+                self.assertEqual(desktop_trash.trash_item_count(), 0)
+
+        # dock_layout default fixed_slots=2 vs fixed_slots=3.
+        f2, _, _ = launcher.dock_layout(500, 40, ['a', 'b', 'c', 'd', 'e', 'f', 'g'], [], fixed_slots=2)
+        f3, _, _ = launcher.dock_layout(500, 40, ['a', 'b', 'c', 'd', 'e', 'f', 'g'], [], fixed_slots=3)
+        self.assertEqual(len(f2), len(f3) + 1)
+
+        # Tightened edge_w leaves column 0 interior space free for desktop drops.
+        self.assertIsNotNone(tile_pairs.resolve_snap_target(20, 400, (1440, 900), (0, 36, 1440, 792), []))
+        self.assertIsNone(tile_pairs.resolve_snap_target(72, 400, (1440, 900), (0, 36, 1440, 792), []))
+
+    def test_universal_launcher_search_and_web_suggestions(self):
+        # Settings search covers new pages.
+        hits = launcher_search.search_settings('bluetooth')
+        self.assertTrue(hits and hits[0]['page'] == 'bluetooth')
+        self.assertTrue(any(h['key'] == 'launcher.webSuggestions' for h in launcher_search.search_settings('web suggestions')))
+
+        # Filename search honors excluded folders and ignores dotfiles.
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            docs = home / 'Documents'
+            secret_dir = docs / 'Private'
+            secret_dir.mkdir(parents=True)
+            (docs / 'Budget2026.pdf').write_text('ok')
+            (secret_dir / 'BudgetSecret.pdf').write_text('skip')
+            (docs / '.BudgetHidden').write_text('skip')
+            found = launcher_search.scan_filenames('budget', home_dir=home, excluded=[secret_dir])
+            self.assertEqual([f['name'] for f in found], ['Budget2026.pdf'])
+
+        # Web suggestions fixture parses OpenSearch list JSON.
+        fixture = json.dumps(['lumen', ['lumen linux', 'lumen desktop', 'lumenstep os']])
+        with patch.dict(os.environ, {'LUMEN_WEB_SUGGEST_FIXTURE': fixture}):
+            self.assertEqual(launcher_search.fetch_web_suggestions('lumen'), ['lumen linux', 'lumen desktop', 'lumenstep os'])
+            self.assertEqual(launcher_search.fetch_web_suggestions('l'), [])
+
+        # Search in Apps returns Web + Settings + optional known apps.
+        srows = launcher_search.search_in_apps_rows('turbine', {'org.lumenstep.files.desktop'})
+        ids = [r['id'] for r in srows]
+        self.assertIn('web', ids)
+        self.assertIn('settings', ids)
+        self.assertIn('files', ids)
+        self.assertNotIn('mail', ids)
+
+
+if __name__ == '__main__':
+    unittest.main()

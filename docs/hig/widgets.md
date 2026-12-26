@@ -20,7 +20,7 @@ Widgets compose a small set of semantic primitives—never pixel coordinates, ra
 | Category | Primitives | Behavior |
 | --- | --- | --- |
 | Layout | `column`, `row`, `grid`, `stack`, `spacer` | Adaptive token spacing and priority-ordered `keep` collapse (`keep: 1` dropped last) |
-| Readouts | `text`, `number`, `countdown`, `symbol`, `image`, `progress`, `gauge`, `sparkline`, `list` | Optical `Inter` / `Inter Display` sizing, uniform tabular digits (`LMDrawTabularString`), vector symbols (`LumenIcons.h`), `LMProgress` bars/rings, `gauge` dials and `LMChart` traces |
+| Readouts | `text`, `number`, `countdown`, `symbol`, `image`, `progress`, `gauge`, `sparkline`, `list`, `clockFace`, `calendarGrid` | Optical `Inter` / `Inter Display` sizing, uniform tabular digits (`LMDrawTabularString`), vector symbols (`LumenIcons.h`), `LMProgress` bars/rings, `gauge` dials, `LMChart` traces, scalloped/chronograph/stacked clock faces and 7-column month calendars |
 | Controls | `button`, `switch`, `dropTarget` | `32 × 32` minimum targets, `spatialFast` press feedback, typed action IDs and reversible file/text drop intents |
 
 * **One view, three sizes.** Any node may carry `"sizes": ["wide", "large"]`. It is laid out only at those card sizes, so one view can show a single reading when Small and a forecast when Large without a second bundle.
@@ -227,6 +227,15 @@ Each connected display is its own widget bay. A widget belongs to the monitor th
 * **Event-driven inventory.** The broker caches the display list. It refreshes at startup, on display topology events, and on an explicit `outputs_changed` or `hello`, never on a timer.
 
 ## Acceptance
+
+## 5. Home Screen launchers, app groups & smart reflow
+
+Alongside widgets, the Home Screen holds `72 × 72` app launchers and app groups (`LMSizeDesktopCell`, `LMSizeDesktopIcon = 44`, `LMSizeDesktopGroupWell = 48`, `LMSizeDesktopGroupMini = 17`) with no milled aperture well:
+
+* **Adding & removing.** Drag an app out of **All Apps (`Super`)** or the **Dock** onto interior wallpaper (or choose **Add to Desktop** in its context menu). Drag a desktop launcher onto the Dock to pin it. Remove apps, groups or widgets via their right-click menu or by dragging them onto the permanent **Trash** icon at the end of the Dock (`:trash`), which also moves dragged files to Trash with `Keep Both` naming and opens Trash in **Files**.
+* **App groups.** Dropping one desktop app onto another creates an unnamed group displaying a `2 × 2` cluster of member mini-icons. Optional group names appear underneath only when set inside the expanded popover; unnamed groups show nothing below. Dragging apps out returns them to the desktop ungrouped (collapsing back to a standalone app at one item and removing at zero).
+* **Non-overlapping smart reflow & virtual desktops.** Home Screen items never overlap or partially cover one another; moving or resizing pushes colliding neighbors along the grid with velocity-preserving analytical springs (`LMSpringSpatialDefault` / `LMSpringSpatialFast`, instant under **Reduce motion**). Items belong to the workspace where they are placed (or **Show on All Workspaces**), and dragging across displays or onto the transient top-center **Workspace Drop Strip** moves them across monitors and virtual desktops (`450 ms` hover switch, `500 ms` outer-edge dwell).
+* **Additional built-in widgets.** Ten new ready-made cards cover aesthetic clocks (`scallop-clock`, `studio-analog-clock`, `stacked-digital-clock`), multi-city clocks (`world-clocks-multi`), `month-calendar`, `quick-note`, `photo-frame`, `focus-timer`, `battery-devices` and `day-year-progress`.
 
 | Exercise | Pass condition |
 | --- | --- |

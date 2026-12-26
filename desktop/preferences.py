@@ -227,10 +227,24 @@ def load(personal, programs):
     return 40, 'Automatic', False
 
 
+def load_web_suggestions(personal):
+    if personal:
+        try:
+            data = json.loads(PROFILE.read_text())
+            if isinstance(data, dict) and 'web_suggestions' in data:
+                return bool(data['web_suggestions'])
+        except (ValueError, OSError):
+            pass
+    return bool(personal)
+
+
 class Preferences:
+    _is_preferences = True
+
     def __init__(self, desktop, personal, programs):
         self.desktop, self.personal = desktop, personal
         self.size, self.startup, self.dodge = load(personal, programs)
+        self.web_suggestions = load_web_suggestions(personal)
         self.startups = [ASK_RESTORE, ALWAYS_RESTORE, 'None', 'Automatic', *programs]
         self.choices = {}
         self.companions = {}
@@ -460,12 +474,19 @@ class Preferences:
         elif key == 'dodge' and value in (0, 1):
             self.dodge = bool(value)
             self.desktop.configure_dock()
+        elif key == 'launcher.webSuggestions' and value in (0, 1, True, False):
+            self.web_suggestions = bool(value)
         elif key == 'startup' and self.personal:
             self.startup = self.startups[value]
         else:
             raise ValueError()
         if self.personal:
             PROFILE.parent.mkdir(parents=True, exist_ok=True)
-            PROFILE.write_text(json.dumps(dict(size=self.size, startup=self.startup, dodge=self.dodge)) + '\n')
+            PROFILE.write_text(json.dumps(dict(
+                size=self.size,
+                startup=self.startup,
+                dodge=self.dodge,
+                web_suggestions=self.web_suggestions,
+            )) + '\n')
             if key == 'startup':
                 self.desktop.startup_changed()

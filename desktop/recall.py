@@ -824,6 +824,7 @@ class RecallIndex:
         return conn
 
     def search(self, query: str, *, kinds=None, limit: int = 8,
+               per_kind_limit: int | None = None,
                allowed_roots: list[Path] | None = None, allow_app_stores: bool = True,
                safe_mode: bool = True, refresh: bool = True, cached_only: bool = False,
                semantic: bool = True) -> list[dict]:
@@ -883,7 +884,10 @@ class RecallIndex:
                 f"WHERE fts MATCH ? AND {' AND '.join(where)} ORDER BY weight, d.id LIMIT {MAX_CANDIDATE_ROWS}",
                 params).fetchall()
             hits, seen = [], set()
+            kind_counts: dict[str, int] = {}
             for row_id, kind, title, detail, path, item_id, page, category, weight in rows:
+                if per_kind_limit is not None and kind_counts.get(kind, 0) >= per_kind_limit:
+                    continue
                 source = Path(path)
                 identity = (kind, path if kind in FILE_KINDS else (item_id or (title, detail)))
                 if identity in seen or _is_within(source, excluded) or not source.is_file():
@@ -917,6 +921,7 @@ class RecallIndex:
                     hits[-1]['category'] = category
                     if source.parent.name != category:
                         hits[-1]['suggestion'] = recall_concepts.suggestion(category)
+                kind_counts[kind] = kind_counts.get(kind, 0) + 1
                 if len(hits) >= limit:
                     break
         self._check_unlocked()

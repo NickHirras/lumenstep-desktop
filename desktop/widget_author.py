@@ -107,6 +107,8 @@ Nodes are objects with a "type". Bind a value with "$field" (from the data), "$s
 - gauge: "style" ring or arc, "current" with "min" and "max" (or "fraction" 0..1), "value", "label", "unit",
   "sublabel", "target" 0..1, "thresholds" {"warning": 0.75, "danger": 0.9}. About 84 high or more.
 - sparkline: "values" (numbers, oldest first), "style" area, line or bars, "label", "current", "delta". 54 high.
+- clockFace: "style" scallop, chronograph or stacked, "hour", "minute", "dateLabel", optional "timeFormat".
+- calendarGrid: "monthTitle", "weekdays", "cells" (array of day cells with "day", "inMonth", "isToday", "hasEvents").
 - list: "items" bound to a list of {"title", "detail", "icon"} objects or strings, "max" 1..6 rows,
   "emptyText". Each row is 26 high plus a gap of 4. "detail" is short, at most about 9 characters.
 - button: "label", optional "icon", "style": primary, tonal, outlined or subtle, "action". 32 high.
@@ -119,7 +121,8 @@ give secondary lines keep 2 or more. Offer "small" only if the widget still make
 Sources
 - {"type": "none"}: the card shows "sample" and its settings. Only for widgets with nothing to look up.
 - Built-in sources need no script. The ready-made widgets below show each one with the fields it provides:
-  clock, world_clock, sky.daylight, calendar.next, files.folder, habit.checkin, system.disk,
+  clock, world_clock, sky.daylight, calendar.next, calendar.month, files.folder, files.photos,
+  habit.checkin, focus.timer, time.progress, power.devices, system.disk,
   system.telemetry, media.mpris, activities.live, bookmark.work and weather.forecast.
   Prefer adapting a ready-made widget when one already has the data. For weather always use
   {"type": "weather.forecast"} with its two hosts and its "location" and "units" settings.

@@ -98,11 +98,19 @@ SIZE_DIMENSIONS: dict[str, tuple[int, int]] = {
     'wide': (360, 168),
     'large': (360, 360),
 }
+ITEM_SIZE_DIMENSIONS: dict[str, tuple[int, int]] = {
+    'icon': (72, 72),
+    **SIZE_DIMENSIONS,
+}
 GRID_GAP = 24
+CELL_STRIDE = 96
+MERGE_RADIUS = 26
 PANEL_RESERVATION = 36
 DOCK_RESERVATION = 72
 CARD_PADDING = 14
 DEFAULT_OUTPUT_SIZE = (1440, 900)
+ITEM_KINDS = frozenset({'widget', 'app', 'group'})
+CLOCK_FACE_STYLES = frozenset({'scallop', 'chronograph', 'stacked'})
 # Display ids without EDID identity. `primary` follows the first display and
 # `connector:NAME` follows a port. Any other id names one physical monitor.
 PRIMARY_DISPLAY_ID = 'primary'
@@ -141,6 +149,7 @@ PRIMITIVE_TYPES = frozenset({
     'column', 'row', 'grid', 'stack', 'spacer',
     'text', 'number', 'countdown', 'symbol', 'image',
     'progress', 'gauge', 'sparkline', 'list',
+    'clockFace', 'calendarGrid',
     'button', 'switch', 'dropTarget',
 })
 
@@ -183,12 +192,17 @@ BUILTIN_SOURCES = frozenset({
     'clock',
     'world_clock',
     'calendar.next',
+    'calendar.month',
     'files.folder',
+    'files.photos',
     'contact.card',
     'sky.daylight',
     'activities.live',
     'bookmark.work',
     'habit.checkin',
+    'focus.timer',
+    'time.progress',
+    'power.devices',
     'system.disk',
     'system.telemetry',
     'media.mpris',
@@ -205,7 +219,9 @@ REFRESH_RETRY_SECONDS = 300   # after a failed fetch, while the card is visible
 
 PRIVATE_LOCAL_SOURCES = frozenset({
     'calendar.next',
+    'calendar.month',
     'files.folder',
+    'files.photos',
     'contact.card',
     'bookmark.work',
     'continuity.peer',
@@ -884,6 +900,17 @@ def _check_schema_node(node: Any, path: str, errors: list[dict[str, str]], depth
             errors.append({'path': f'{path}.deltaTone', 'error': f'Invalid deltaTone {dtone!r}.', 'fix': f'Allowed tones: {sorted(TONE_ROLES)}'})
         _check_numeric_keys(node, ('min', 'max'), path, errors)
         _check_numeric_range(node, path, errors, node.get('min'), node.get('max'))
+    elif ntype == 'clockFace':
+        cstyle = node.get('style', 'scallop')
+        if not isinstance(cstyle, str) or cstyle not in CLOCK_FACE_STYLES:
+            errors.append({'path': f'{path}.style', 'error': f'Invalid clockFace style {cstyle!r}.',
+                           'fix': 'Use "scallop", "chronograph", or "stacked".'})
+        tfmt = node.get('timeFormat', 'auto')
+        if not _is_binding(tfmt) and tfmt not in clock_format.VALID_CLOCK_FORMATS:
+            errors.append({'path': f'{path}.timeFormat', 'error': f'Invalid timeFormat {tfmt!r}.',
+                           'fix': 'Use "auto", "12h", "24h" or a $binding.'})
+    elif ntype == 'calendarGrid':
+        pass
     elif ntype == 'button':
         bstyle = node.get('style', 'tonal')
         if bstyle not in BUTTON_STYLES:
@@ -1219,6 +1246,10 @@ def _measure_intrinsic_height(node: dict[str, Any], avail_w: float, context: dic
         return _gauge_height(node, avail_w, context, GAUGE_DIAL_HEIGHT)
     if ntype == 'sparkline':
         return 54.0
+    if ntype == 'clockFace':
+        return min(140.0, max(88.0, avail_w * 0.85))
+    if ntype == 'calendarGrid':
+        return 140.0
     if ntype == 'list':
         raw_items = _resolve_path_value(node.get('items', []), context)
         items = raw_items if isinstance(raw_items, list) else []
@@ -1658,6 +1689,63 @@ def _layout_node(
 
     if ntype == 'sparkline':
         return _resolve_sparkline(node, frame, context)
+
+    if ntype == 'clockFace':
+        now_local = datetime.now().astimezone()
+        raw_hour = _resolve_path_value(node.get('hour'), context)
+        raw_min = _resolve_path_value(node.get('minute'), context)
+        hour_i = int(raw_hour) if isinstance(raw_hour, (int, float)) else now_local.hour
+        min_i = int(raw_min) if isinstance(raw_min, (int, float)) else now_local.minute
+        style = node.get('style', 'scallop')
+        if style not in CLOCK_FACE_STYLES:
+            style = 'scallop'
+        tfmt = _time_mode(_resolve_path_value(node.get('timeFormat', 'auto'), context))
+        use_24h = (tfmt == '24h') if tfmt in ('12h', '24h') else (clock_format.effective_clock_format() == '24h')
+        disp_h = hour_i if use_24h else (hour_i % 12 or 12)
+        day_lbl = str(_resolve_path_value(node.get('dateLabel', ''), context) or now_local.strftime('%a %d'))
+        city_lbl = str(_resolve_path_value(node.get('label', ''), context) or '')
+        return {
+            'type': 'clockFace',
+            'frame': frame,
+            'style': style,
+            'hour': hour_i % 24,
+            'minute': min_i % 60,
+            'hourText': f'{disp_h:02d}',
+            'minuteText': f'{min_i % 60:02d}',
+            'meridiem': '' if use_24h else ('AM' if hour_i < 12 else 'PM'),
+            'dateLabel': _truncate_text_to_width(day_lbl, max(24.0, w), 11),
+            'label': _truncate_text_to_width(city_lbl, max(24.0, w), 12),
+            'tone': node.get('tone', 'accent'),
+        }
+
+    if ntype == 'calendarGrid':
+        now_d = date.today()
+        month_title = str(_resolve_path_value(node.get('monthTitle', ''), context) or now_d.strftime('%B %Y'))
+        raw_wk = _resolve_path_value(node.get('weekdays', []), context)
+        if isinstance(raw_wk, list) and len(raw_wk) == 7:
+            weekdays = [str(d)[:2] for d in raw_wk]
+        else:
+            short = ('Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa')
+            fw = clock_format.first_weekday()
+            weekdays = [short[(fw + i) % 7] for i in range(7)]
+        raw_cells = _resolve_path_value(node.get('cells', []), context)
+        if isinstance(raw_cells, list) and len(raw_cells) >= 28:
+            cells = raw_cells[:42]
+        elif clock_calendar is not None:
+            grid = clock_calendar.build_month_grid(now_d.year, now_d.month, now_d, now_d, ())
+            month_title = grid['monthTitle']
+            weekdays = grid['weekdays']
+            cells = grid['cells']
+        else:
+            cells = []
+        return {
+            'type': 'calendarGrid',
+            'frame': frame,
+            'monthTitle': _truncate_text_to_width(month_title, max(24.0, w), 12),
+            'weekdays': weekdays,
+            'cells': cells[:42],
+            'tone': node.get('tone', 'accent'),
+        }
 
     if ntype == 'list':
         raw_items = _resolve_path_value(node.get('items', []), context)
@@ -2165,6 +2253,122 @@ def _paint_gauge_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: float, pal
     ctx.restore()
 
 
+def _paint_clock_face_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: float, pal: dict[str, str]) -> None:
+    fr = node['frame']
+    x, y, w, h = ox + fr['x'], oy + fr['y'], fr['w'], fr['h']
+    style = node.get('style', 'scallop')
+    accent = _hex_to_rgb(pal.get(node.get('tone', 'accent'), pal['accent']))
+    ink = _hex_to_rgb(pal['ink'])
+    muted = _hex_to_rgb(pal['secondary'])
+    ctx.save()
+    if style == 'stacked':
+        cx = x + w * 0.5
+        mid = y + h * 0.5
+        ht = str(node.get('hourText') or '12')
+        mt = str(node.get('minuteText') or '00')
+        dsize = max(24.0, min(52.0, h * 0.38))
+        _cairo_text(ctx, ht, cx, mid - dsize * 0.44, dsize, pal['ink'], w, bold=True, align=0.5)
+        _cairo_text(ctx, mt, cx, mid + dsize * 0.44, dsize, pal.get(node.get('tone', 'accent'), pal['accent']), w, bold=True, align=0.5)
+        if node.get('dateLabel'):
+            _cairo_text(ctx, str(node['dateLabel']), x + w - 2.0, y + 8.0, 11, pal['secondary'], w * 0.6, align=1.0)
+        ctx.restore()
+        return
+
+    cx = x + w * 0.5
+    cy = y + h * 0.5
+    rad = max(20.0, min(w, h) * 0.46)
+    if style == 'scallop':
+        ctx.new_path()
+        steps = 96
+        for i in range(steps + 1):
+            ang = (i / steps) * math.tau
+            r = rad * (0.93 + 0.07 * math.cos(12.0 * ang))
+            px, py = cx + r * math.cos(ang), cy + r * math.sin(ang)
+            if i == 0:
+                ctx.move_to(px, py)
+            else:
+                ctx.line_to(px, py)
+        ctx.close_path()
+        ctx.set_source_rgba(*accent, 0.16)
+        ctx.fill_preserve()
+        ctx.set_source_rgba(*accent, 0.45)
+        ctx.set_line_width(1.2)
+        ctx.stroke()
+    else:
+        ctx.new_path()
+        ctx.arc(cx, cy, rad, 0.0, math.tau)
+        ctx.set_source_rgb(*_hex_to_rgb(pal['surface']))
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*_hex_to_rgb(pal['outline']))
+        ctx.set_line_width(1.4)
+        ctx.stroke()
+        for idx in range(12):
+            ang = idx * (math.tau / 12.0) - math.pi * 0.5
+            r_in = rad * (0.76 if idx % 3 == 0 else 0.84)
+            ctx.set_source_rgb(*(ink if idx % 3 == 0 else muted))
+            ctx.set_line_width(2.0 if idx % 3 == 0 else 1.2)
+            ctx.move_to(cx + r_in * math.cos(ang), cy + r_in * math.sin(ang))
+            ctx.line_to(cx + rad * 0.92 * math.cos(ang), cy + rad * 0.92 * math.sin(ang))
+            ctx.stroke()
+
+    hour_val = (float(node.get('hour', 10)) % 12.0) + float(node.get('minute', 10)) / 60.0
+    min_val = float(node.get('minute', 10))
+    h_ang = hour_val * (math.tau / 12.0) - math.pi * 0.5
+    m_ang = min_val * (math.tau / 60.0) - math.pi * 0.5
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.set_source_rgb(*ink)
+    ctx.set_line_width(max(3.0, rad * 0.11) if style == 'scallop' else max(2.2, rad * 0.07))
+    ctx.move_to(cx, cy)
+    ctx.line_to(cx + rad * 0.50 * math.cos(h_ang), cy + rad * 0.50 * math.sin(h_ang))
+    ctx.stroke()
+    ctx.set_source_rgb(*accent)
+    ctx.set_line_width(max(2.4, rad * 0.08) if style == 'scallop' else max(1.8, rad * 0.05))
+    ctx.move_to(cx, cy)
+    ctx.line_to(cx + rad * 0.72 * math.cos(m_ang), cy + rad * 0.72 * math.sin(m_ang))
+    ctx.stroke()
+    ctx.new_path()
+    ctx.arc(cx, cy, max(3.0, rad * 0.08), 0.0, math.tau)
+    ctx.set_source_rgb(*ink)
+    ctx.fill()
+    ctx.restore()
+
+
+def _paint_calendar_grid_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: float, pal: dict[str, str]) -> None:
+    fr = node['frame']
+    x, y, w, h = ox + fr['x'], oy + fr['y'], fr['w'], fr['h']
+    ctx.save()
+    _cairo_text(ctx, str(node.get('monthTitle') or ''), x, y + 8.0, 12, pal['ink'], w, bold=True)
+    weekdays = node.get('weekdays') or ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa']
+    col_w = w / 7.0
+    wy = y + 24.0
+    for c_idx, wd in enumerate(weekdays[:7]):
+        _cairo_text(ctx, str(wd), x + (c_idx + 0.5) * col_w, wy, 10, pal['secondary'], col_w, align=0.5)
+    cells = node.get('cells') or []
+    row_top = y + 34.0
+    row_h = max(14.0, (h - 34.0) / 6.0)
+    for idx, cell in enumerate(cells[:42]):
+        if not isinstance(cell, dict):
+            continue
+        r_idx, c_idx = divmod(idx, 7)
+        cx = x + (c_idx + 0.5) * col_w
+        cy = row_top + (r_idx + 0.5) * row_h
+        is_today = bool(cell.get('isToday'))
+        in_month = bool(cell.get('inMonth', True))
+        if is_today:
+            ctx.new_path()
+            ctx.arc(cx, cy, min(col_w, row_h) * 0.44, 0.0, math.tau)
+            ctx.set_source_rgb(*_hex_to_rgb(pal['accentFill']))
+            ctx.fill()
+        day_col = pal['onFill'] if is_today else (pal['ink'] if in_month else pal['secondary'])
+        _cairo_text(ctx, str(cell.get('day', '')), cx, cy, 10.5, day_col, col_w, bold=is_today, align=0.5)
+        if cell.get('hasEvents') and not is_today:
+            ctx.new_path()
+            ctx.arc(cx, cy + row_h * 0.36, 1.8, 0.0, math.tau)
+            ctx.set_source_rgb(*_hex_to_rgb(pal['accent']))
+            ctx.fill()
+    ctx.restore()
+
+
 def _paint_sparkline_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: float, pal: dict[str, str]) -> None:
     fg = _hex_to_rgb(pal.get(node['tone'], pal['accent']))
     mid = oy + node['frame']['y'] + 7.5
@@ -2398,6 +2602,10 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
         _paint_gauge_cairo(ctx, node, ox, oy, pal)
     elif ntype == 'sparkline':
         _paint_sparkline_cairo(ctx, node, ox, oy, pal)
+    elif ntype == 'clockFace':
+        _paint_clock_face_cairo(ctx, node, ox, oy, pal)
+    elif ntype == 'calendarGrid':
+        _paint_calendar_grid_cairo(ctx, node, ox, oy, pal)
     elif ntype == 'list':
         ctx.save()
         rows = node.get('rows') or []
@@ -3548,6 +3756,296 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 },
             },
         },
+        {
+            'template_id': 'scallop-clock',
+            'category': 'clock',
+            'prompt_card': 'Place a scalloped analog clock with rounded hands and date on my desktop',
+            'bundle': {
+                'widget': 1,
+                'name': 'Scallop Clock',
+                'description': 'Expressive scalloped analog dial synced to the shared minute tick.',
+                'sizes': ['small', 'wide', 'large'],
+                'source': {'type': 'clock'},
+                'grants': {},
+                'settings': {
+                    'time_format': {'type': 'choice', 'label': 'Time format', 'choices': ['auto', '12h', '24h'], 'default': 'auto'},
+                },
+                'sample': {'hour': 10, 'minute': 10, 'day_date': 'Fri, Dec 25'},
+                'empty': 'Clock unavailable',
+                'view': {
+                    'type': 'column',
+                    'gap': 4,
+                    'children': [
+                        {'type': 'clockFace', 'style': 'scallop', 'hour': '$hour', 'minute': '$minute',
+                         'dateLabel': '$day_date', 'timeFormat': '$settings.time_format', 'tone': 'accent', 'keep': 1},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'studio-analog-clock',
+            'category': 'clock',
+            'prompt_card': 'Show a minimal analog chronograph clock with crisp baton hour markers',
+            'bundle': {
+                'widget': 1,
+                'name': 'Studio Chronograph',
+                'description': 'Precision baton analog clock with clean tabular date caption.',
+                'sizes': ['small', 'wide', 'large'],
+                'source': {'type': 'clock'},
+                'grants': {},
+                'settings': {
+                    'time_format': {'type': 'choice', 'label': 'Time format', 'choices': ['auto', '12h', '24h'], 'default': 'auto'},
+                },
+                'sample': {'hour': 10, 'minute': 10, 'day_date': 'Fri, Dec 25'},
+                'empty': 'Clock unavailable',
+                'view': {
+                    'type': 'column',
+                    'gap': 4,
+                    'children': [
+                        {'type': 'clockFace', 'style': 'chronograph', 'hour': '$hour', 'minute': '$minute',
+                         'dateLabel': '$day_date', 'timeFormat': '$settings.time_format', 'tone': 'accent', 'keep': 1},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'stacked-digital-clock',
+            'category': 'clock',
+            'prompt_card': 'Add an oversized stacked digital clock showing hours above minutes',
+            'bundle': {
+                'widget': 1,
+                'name': 'Stacked Clock',
+                'description': 'Two-story typographic clock in Inter Display with local date.',
+                'sizes': ['small', 'wide'],
+                'source': {'type': 'clock'},
+                'grants': {},
+                'settings': {
+                    'time_format': {'type': 'choice', 'label': 'Time format', 'choices': ['auto', '12h', '24h'], 'default': 'auto'},
+                },
+                'sample': {'hour': 10, 'minute': 10, 'day_date': 'Fri, Dec 25'},
+                'empty': 'Clock unavailable',
+                'view': {
+                    'type': 'column',
+                    'gap': 4,
+                    'children': [
+                        {'type': 'clockFace', 'style': 'stacked', 'hour': '$hour', 'minute': '$minute',
+                         'dateLabel': '$day_date', 'timeFormat': '$settings.time_format', 'tone': 'accent', 'keep': 1},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'world-clocks-multi',
+            'category': 'clock',
+            'prompt_card': 'Show live times for London, Tokyo, and New York side by side',
+            'bundle': {
+                'widget': 1,
+                'name': 'World Clocks',
+                'description': 'Offline times and day/night indicators across multiple cities.',
+                'sizes': ['small', 'wide', 'large'],
+                'source': {'type': 'world_clock'},
+                'grants': {},
+                'settings': {
+                    'cities': {'type': 'text', 'label': 'Cities (comma-separated)', 'default': 'New York, London, Tokyo, Sydney'},
+                    'time_format': {'type': 'choice', 'label': 'Time format', 'choices': ['auto', '12h', '24h'], 'default': 'auto'},
+                },
+                'sample': {
+                    'cities_rows': [
+                        {'title': 'New York', 'detail': '09:10', 'icon': 'sun'},
+                        {'title': 'London', 'detail': '14:10', 'icon': 'sun'},
+                        {'title': 'Tokyo', 'detail': '23:10', 'icon': 'moon'},
+                        {'title': 'Sydney', 'detail': '01:10', 'icon': 'moon'},
+                    ],
+                },
+                'empty': 'Add cities on the back',
+                'view': {
+                    'type': 'column',
+                    'gap': 4,
+                    'children': [
+                        {'type': 'text', 'text': 'WORLD CLOCKS', 'role': 'caption', 'tone': 'accent', 'icon': 'clock', 'keep': 1},
+                        {'type': 'list', 'items': '$cities_rows', 'max': 4, 'emptyText': 'No cities set', 'keep': 1},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'month-calendar',
+            'category': 'dates',
+            'prompt_card': 'Show a clean month calendar highlighting today and days with events',
+            'bundle': {
+                'widget': 1,
+                'name': 'Month Calendar',
+                'description': 'Locale-aware month grid with Calendar event dots.',
+                'sizes': ['small', 'wide', 'large'],
+                'source': {'type': 'calendar.month'},
+                'grants': {'local_sources': ['calendar.month']},
+                'sample': {
+                    'monthTitle': 'December 2026',
+                    'weekdays': ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'],
+                    'cells': [
+                        {'day': d, 'inMonth': True, 'isToday': d == 25, 'hasEvents': d in (3, 12, 18, 25)}
+                        for d in range(1, 32)
+                    ],
+                },
+                'empty': 'Calendar unavailable',
+                'view': {
+                    'type': 'column',
+                    'gap': 2,
+                    'children': [
+                        {'type': 'calendarGrid', 'monthTitle': '$monthTitle', 'weekdays': '$weekdays',
+                         'cells': '$cells', 'tone': 'accent', 'keep': 1},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'quick-note',
+            'category': 'productivity',
+            'prompt_card': 'Pin a sticky quick note card where I can jot reminders or drop snippets',
+            'bundle': {
+                'widget': 1,
+                'name': 'Quick Note',
+                'description': 'Lightweight desktop scratchpad that accepts dropped text.',
+                'sizes': ['small', 'wide', 'large'],
+                'source': {'type': 'none'},
+                'grants': {},
+                'settings': {
+                    'title': {'type': 'text', 'label': 'Note heading', 'default': 'Scratchpad'},
+                    'body': {'type': 'text', 'label': 'Note text', 'default': 'Capture ideas, reminders, or drop text here.'},
+                },
+                'sample': {
+                    'title': 'Scratchpad',
+                    'body': 'Capture ideas, reminders, or drop text here.',
+                },
+                'empty': 'Flip to write a note',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'text', 'text': '$settings.title', 'role': 'caption', 'tone': 'accent', 'icon': 'bookmark', 'keep': 1},
+                        {'type': 'text', 'text': '$settings.body', 'role': 'label', 'tone': 'ink', 'maxLines': 3, 'keep': 1},
+                        {'type': 'dropTarget', 'label': 'Drop text snippet to append', 'accept': 'text', 'action': 'note.append_text', 'keep': 3},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'photo-frame',
+            'category': 'habits',
+            'prompt_card': 'Display a favorite local photo from my Pictures folder in a rounded frame',
+            'bundle': {
+                'widget': 1,
+                'name': 'Photo Frame',
+                'description': 'Shows a local image from ~/Pictures with zero network access.',
+                'sizes': ['small', 'wide', 'large'],
+                'source': {'type': 'files.photos'},
+                'grants': {'local_sources': ['files.photos']},
+                'settings': {
+                    'caption': {'type': 'text', 'label': 'Caption', 'default': 'Recent Photo'},
+                    'image_path': {'type': 'text', 'label': 'Image path (optional)', 'default': ''},
+                },
+                'sample': {'photo_path': '', 'caption': 'Recent Photo'},
+                'empty': 'Add a photo in ~/Pictures or flip to pick one',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'image', 'path': '$photo_path', 'width': 140, 'height': 104, 'radius': 10,
+                         'fallbackIcon': 'photo', 'alt': '$caption', 'showIf': '$layout.compact', 'keep': 1},
+                        {'type': 'image', 'path': '$photo_path', 'width': 332, 'height': 280, 'radius': 12,
+                         'fallbackIcon': 'photo', 'alt': '$caption', 'showIf': '$layout.large', 'keep': 1},
+                        {'type': 'text', 'text': '$caption', 'role': 'caption', 'tone': 'secondary', 'keep': 2},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'focus-timer',
+            'category': 'productivity',
+            'prompt_card': 'Add a 25-minute Pomodoro focus timer ring with start and reset controls',
+            'bundle': {
+                'widget': 1,
+                'name': 'Focus Timer',
+                'description': 'Quick 25-minute or 45-minute focus sprint ring.',
+                'sizes': ['small', 'wide'],
+                'source': {'type': 'focus.timer'},
+                'grants': {},
+                'settings': {
+                    'minutes': {'type': 'number', 'label': 'Minutes', 'default': 25},
+                },
+                'sample': {'remaining': '25:00', 'pct': 100, 'status': 'Ready'},
+                'empty': 'Timer ready',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'gauge', 'style': 'ring', 'current': '$pct', 'value': '$remaining',
+                         'sublabel': '$status', 'tone': 'accent', 'keep': 1},
+                        {'type': 'row', 'gap': 6, 'keep': 2, 'children': [
+                            {'type': 'button', 'label': 'Start', 'style': 'primary', 'action': 'focus.toggle', 'keep': 2},
+                            {'type': 'button', 'label': 'Reset', 'style': 'tonal', 'action': 'focus.reset', 'keep': 3},
+                        ]},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'battery-devices',
+            'category': 'tools',
+            'prompt_card': 'Show battery percentages for my computer, paired phone, and Bluetooth devices',
+            'bundle': {
+                'widget': 1,
+                'name': 'Battery & Devices',
+                'description': 'Consolidated battery readout for local hardware and paired devices.',
+                'sizes': ['small', 'wide'],
+                'source': {'type': 'power.devices'},
+                'grants': {},
+                'sample': {
+                    'headline': '2 devices',
+                    'devices': [
+                        {'title': 'This computer', 'detail': '84%'},
+                        {'title': 'Paired phone', 'detail': '72%'},
+                    ],
+                },
+                'empty': 'AC power · No battery devices',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'text', 'text': 'BATTERIES', 'role': 'caption', 'tone': 'accent', 'icon': 'bolt', 'keep': 1},
+                        {'type': 'list', 'items': '$devices', 'max': 4, 'emptyText': 'AC power', 'keep': 1},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'day-year-progress',
+            'category': 'dates',
+            'prompt_card': 'Track how much of the day, month, and year has passed with progress bars',
+            'bundle': {
+                'widget': 1,
+                'name': 'Time Progress',
+                'description': 'Calm daylight, month, and year progress bars synced to the minute.',
+                'sizes': ['small', 'wide'],
+                'source': {'type': 'time.progress'},
+                'grants': {},
+                'sample': {
+                    'day_pct': 58, 'day_label': 'Day',
+                    'month_pct': 81, 'month_label': 'Month',
+                    'year_pct': 98, 'year_label': 'Year',
+                },
+                'empty': 'Progress unavailable',
+                'view': {
+                    'type': 'column',
+                    'gap': 8,
+                    'children': [
+                        {'type': 'progress', 'value': '$day_pct', 'max': 100, 'label': '$day_label', 'style': 'linear', 'tone': 'accent', 'keep': 1},
+                        {'type': 'progress', 'value': '$month_pct', 'max': 100, 'label': '$month_label', 'style': 'linear', 'tone': 'success', 'keep': 1},
+                        {'type': 'progress', 'value': '$year_pct', 'max': 100, 'label': '$year_label', 'style': 'linear', 'tone': 'warning', 'keep': 1},
+                    ],
+                },
+            },
+        },
     ]
 
 
@@ -3575,7 +4073,14 @@ _HABIT_WORDS = re.compile(
 _SPORTS_WORDS = re.compile(r'\b(?:soccer|football|match(?:es)?|games?|kickoff|arsenal|lakers|f1|teams?|scores?)\b')
 _COUNTDOWN_WORDS = re.compile(
     r'\b(?:countdown|count down|days until|how long until|trips?|vacation|flights?|launch|deadline|birthday|exams?|parcel)\b')
-_SKY_WORDS = re.compile(r'\b(?:world clock|time ?zones?|time in|daylight|sky|sunrise|sunset)\b')
+_SKY_WORDS = re.compile(r'\b(?:world clocks?|time ?zones?|time in|daylight|sky|sunrise|sunset)\b')
+_ANALOG_CLOCK_WORDS = re.compile(r'\b(?:analog|scallop(?:ed)?|chronograph|round|dial)\s+clock\b|\bclock\s+(?:widget|face)\b|\bstacked\s+clock\b')
+_MONTH_CAL_WORDS = re.compile(r'\b(?:month|monthly)\s+calendar\b|\bcalendar\s+grid\b')
+_NOTE_WORDS = re.compile(r'\b(?:sticky\s+note|quick\s+note|scratchpad|notepad)\b')
+_PHOTO_WORDS = re.compile(r'\b(?:photo\s+frame|picture\s+frame|favorite\s+photo)\b')
+_FOCUS_TIMER_WORDS = re.compile(r'\b(?:focus\s+timer|pomodoro\s+timer|sprint\s+timer)\b')
+_TIME_PROGRESS_WORDS = re.compile(r'\b(?:year\s+progress|day\s+progress|month\s+progress|time\s+progress)\b')
+_BATTERY_DEVICES_WORDS = re.compile(r'\b(?:device\s+batter(?:y|ies)|battery\s+(?:and|&)\s+devices|bluetooth\s+battery)\b')
 _CALENDAR_WORDS = re.compile(r'\b(?:calendar|meetings?|appointments?|agenda|schedule|next event)\b')
 _FOLDER_WORDS = re.compile(r'\b(?:folders?|downloads|documents|dropbox|drop zone|recent files)\b')
 _BOOKMARK_WORDS = re.compile(r'\b(?:bookmark|where i left off|resume work|scene)\b')
@@ -3729,6 +4234,13 @@ def local_topics(prompt: str) -> list[str]:
     gauge = (_GAUGE_WORDS.search(low) or _SYSTEM_WORDS.search(low)) is not None and 'countdown' not in low
     found = [
         ('gauge', gauge and not (wants_python or habit or storage)),
+        ('analog_clock', _ANALOG_CLOCK_WORDS.search(low) is not None),
+        ('month_calendar', _MONTH_CAL_WORDS.search(low) is not None),
+        ('quick_note', _NOTE_WORDS.search(low) is not None),
+        ('photo_frame', _PHOTO_WORDS.search(low) is not None),
+        ('focus_timer', _FOCUS_TIMER_WORDS.search(low) is not None),
+        ('time_progress', _TIME_PROGRESS_WORDS.search(low) is not None),
+        ('battery_devices', _BATTERY_DEVICES_WORDS.search(low) is not None),
         ('weather', _WEATHER_WORDS.search(low) is not None and not wants_python),
         ('sports', _SPORTS_WORDS.search(low) is not None and not wants_python),
         ('countdown', _COUNTDOWN_WORDS.search(low) is not None and not wants_python),
@@ -3777,6 +4289,40 @@ def synthesize_widget_locally(
         bnd, summary = _synthesize_gauge(text, low)
         _style_views(bnd['view'], low)
         return bnd, None, summary
+
+    if topic == 'analog_clock':
+        if 'stacked' in low:
+            tid = 'stacked-digital-clock'
+        elif 'chronograph' in low:
+            tid = 'studio-analog-clock'
+        else:
+            tid = 'scallop-clock'
+        bnd = json.loads(json.dumps(catalog[tid]['bundle']))
+        return bnd, None, f"Here is a {bnd['name']} widget synced to the minute."
+
+    if topic == 'month_calendar':
+        bnd = json.loads(json.dumps(catalog['month-calendar']['bundle']))
+        return bnd, None, 'Here is a Month Calendar widget with event dots.'
+
+    if topic == 'quick_note':
+        bnd = json.loads(json.dumps(catalog['quick-note']['bundle']))
+        return bnd, None, 'Here is a Quick Note scratchpad widget. Flip it to edit the note.'
+
+    if topic == 'photo_frame':
+        bnd = json.loads(json.dumps(catalog['photo-frame']['bundle']))
+        return bnd, None, 'Here is a local Photo Frame widget.'
+
+    if topic == 'focus_timer':
+        bnd = json.loads(json.dumps(catalog['focus-timer']['bundle']))
+        return bnd, None, 'Here is a Focus Timer ring widget.'
+
+    if topic == 'time_progress':
+        bnd = json.loads(json.dumps(catalog['day-year-progress']['bundle']))
+        return bnd, None, 'Here is a Time Progress widget tracking day, month, and year.'
+
+    if topic == 'battery_devices':
+        bnd = json.loads(json.dumps(catalog['battery-devices']['bundle']))
+        return bnd, None, 'Here is a Battery & Devices readout widget.'
 
     if topic == 'weather':
         place = widget_weather.place_from_prompt(text)
@@ -4142,7 +4688,7 @@ class PlacedWidget:
     display_id: str = ''  # monitor identity that follows the display between ports
     x: int = 24
     y: int = 60
-    workspace: int = -1  # -1 = all workspaces
+    workspace: int = 0  # -1 = all workspaces, 0..7 = specific desktop
     scene: str = ''      # '' = all scenes
     moment: str = 'always'
     flipped: bool = False
@@ -4162,15 +4708,25 @@ class PlacedWidget:
     retired: bool = False
     wakeup_count: int = 0
     parked_display: bool = False  # its display is disconnected; derived, never stored
+    # Home Screen item kind: 'widget' | 'app' | 'group'
+    kind: str = 'widget'
+    desktop_id: str = ''
+    group_name: str = ''
+    group_apps: list[str] = field(default_factory=list)
     # A removed widget's keys with the host each goes to, until Undo or the end of the session.
     held_secrets: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     @classmethod
     def from_record(cls, entry: dict[str, Any], bundle: dict[str, Any], source_py: str | None = None) -> PlacedWidget:
+        raw_kind = str(entry.get('kind') or 'widget')
+        kind = raw_kind if raw_kind in ITEM_KINDS else 'widget'
+        default_size = 'icon' if kind in ('app', 'group') else (bundle.get('sizes') or ['small'])[0]
+        raw_apps = entry.get('group_apps')
+        group_apps = [str(a) for a in raw_apps if isinstance(a, str) and a.strip()] if isinstance(raw_apps, list) else []
         return cls(
             widget_id=str(entry.get('widget_id') or '').strip(),
             bundle=bundle,
-            size=entry.get('size') if entry.get('size') in SIZE_DIMENSIONS else (bundle.get('sizes') or ['small'])[0],
+            size=entry.get('size') if entry.get('size') in ITEM_SIZE_DIMENSIONS else default_size,
             output=str(entry.get('output') or ''),
             display_id=str(entry.get('display_id') or ''),
             x=int(entry.get('x', 24)),
@@ -4183,10 +4739,14 @@ class PlacedWidget:
             source_py=source_py,
             completed=bool(entry.get('completed', False)),
             retired=bool(entry.get('retired', False)),
+            kind=kind,
+            desktop_id=str(entry.get('desktop_id') or ''),
+            group_name=str(entry.get('group_name') or ''),
+            group_apps=group_apps,
         )
 
     def to_record(self) -> dict[str, Any]:
-        return {
+        rec: dict[str, Any] = {
             'widget_id': self.widget_id,
             'size': self.size,
             'output': self.output,
@@ -4202,6 +4762,14 @@ class PlacedWidget:
             'completed': self.completed,
             'retired': self.retired,
         }
+        if self.kind != 'widget':
+            rec['kind'] = self.kind
+        if self.desktop_id:
+            rec['desktop_id'] = self.desktop_id
+        if self.kind == 'group':
+            rec['group_name'] = self.group_name
+            rec['group_apps'] = list(self.group_apps)
+        return rec
 
 
 class WidgetBroker:
@@ -4294,6 +4862,19 @@ class WidgetBroker:
         self._session_geometry: dict[int, list[int]] = {}
         self._debounce_timers: dict[str, float] = {}
         self._surface_commit_serial: int = 0
+        self._expanded_group_id: str = ''
+        self._drag_item_id: str = ''
+        self._drag_external_key: str = ''
+        self._drag_base_positions: dict[str, tuple[int, int, str, int]] = {}
+        self._drag_preview_positions: dict[str, tuple[int, int]] = {}
+        self._drag_merge_target_id: str = ''
+        self._drag_output: str = ''
+        self._drag_dock_target: dict[str, Any] | None = None
+        self._ws_listener: Callable[[dict[str, Any]], None] | None = None
+        self._last_ws_count: int = 1
+        self._focus_timer_running: bool = False
+        self._focus_timer_end: float = 0.0
+        self._focus_timer_total: int = 25 * 60
 
         # Output inventory, refreshed only at startup and on display changes.
         self.output_provider: Callable[[], list[dict[str, Any]]] | None = None
@@ -4676,7 +5257,7 @@ class WidgetBroker:
                 if w.retired or not self._matches_context(w):
                     new_occ = True
                 else:
-                    cw, ch = SIZE_DIMENSIONS.get(w.size, SIZE_DIMENSIONS['small'])
+                    cw, ch = ITEM_SIZE_DIMENSIONS.get(w.size, SIZE_DIMENSIONS['small'])
                     wx1, wy1, wx2, wy2 = w.x, w.y, w.x + cw, w.y + ch
                     new_occ = False
                     for win in windows:
@@ -4798,6 +5379,11 @@ class WidgetBroker:
             wid = str(entry.get('widget_id') or '').strip()
             if not wid:
                 continue
+            raw_kind = str(entry.get('kind') or 'widget')
+            if raw_kind in ('app', 'group'):
+                pw = PlacedWidget.from_record(entry, self._launcher_item_bundle(raw_kind, entry.get('desktop_id', ''), entry.get('group_name', '')))
+                self._placed[wid] = pw
+                continue
             bdir = self._bundle_dir(wid)
             mpath = bdir / 'widget.json'
             if not mpath.is_file():
@@ -4820,7 +5406,7 @@ class WidgetBroker:
             return
         with self._lock:
             for w in self._placed.values():
-                if w.retired:
+                if w.retired or w.kind != 'widget':
                     continue
                 bdir = self._bundle_dir(w.widget_id)
                 bdir.mkdir(parents=True, exist_ok=True)
@@ -4952,13 +5538,18 @@ class WidgetBroker:
                 self.publish_state()
                 return {'ok': False, 'error': w.last_error, 'validation': val, 'kept_last_good': True}
 
+            src_unchanged = (cand_src == w.source_py and cand_bundle.get('source') == w.bundle.get('source'))
+            is_python = (cand_bundle.get('source') or {}).get('type') == 'python'
             w.bundle = cand_bundle
             w.source_py = cand_src
             w.crash_count = 0
             w.last_error = ''
             if w.size not in (cand_bundle.get('sizes') or ['small']):
                 w.size = (cand_bundle.get('sizes') or ['small'])[0]
-            self._refresh_widget(w, reason='hot_reload', sync_python=True)
+            if is_python and src_unchanged and w.last_good_data is not None:
+                w.last_updated_ts = time.time()
+            else:
+                self._refresh_widget(w, reason='hot_reload', sync_python=True)
 
         self.publish_state()
         return {
@@ -4979,6 +5570,11 @@ class WidgetBroker:
         switcher = getattr(self.desktop, 'switcher', None)
         if switcher is not None and hasattr(switcher, 'add_windows_listener'):
             switcher.add_windows_listener(self._on_compositor_windows_changed)
+        ws_ctrl = getattr(self.desktop, 'workspaces', None)
+        if ws_ctrl is not None and hasattr(ws_ctrl, 'add_listener'):
+            self._last_ws_count = max(1, int(getattr(ws_ctrl, 'count', 1) or 1))
+            self._ws_listener = self._on_workspaces_changed
+            ws_ctrl.add_listener(self._ws_listener)
         # Event-driven trigger directory monitor (`Gio.FileMonitor`)
         if Gio is not None:
             try:
@@ -5045,12 +5641,16 @@ class WidgetBroker:
 
     def _widget_uses_clock(self, w: PlacedWidget) -> bool:
         """Whether the shared minute tick has work for this widget: a clock reading or a source on an interval."""
+        if w.kind != 'widget':
+            return False
         src_t = str((w.bundle.get('source') or {}).get('type') or 'none')
-        if src_t in ('clock', 'world_clock', 'calendar.next', 'sky.daylight', 'system.telemetry'):
+        if src_t in ('clock', 'world_clock', 'calendar.next', 'calendar.month', 'sky.daylight',
+                     'system.telemetry', 'focus.timer', 'time.progress', 'power.devices'):
             return True
         if self._refresh_interval(w.bundle):
             return True
-        return '"countdown"' in json.dumps(w.bundle.get('view') or {})
+        view_dump = json.dumps(w.bundle.get('view') or {})
+        return '"countdown"' in view_dump or '"clockFace"' in view_dump
 
     def _on_minute_tick(self) -> bool:
         self._minute_timer_id = 0
@@ -5231,6 +5831,8 @@ class WidgetBroker:
                 sample.update({
                     'clock': clock_format.format_time(now_local, mode=_time_mode(eff_settings.get('time_format'))),
                     'day_date': clock_format.format_date(now_local, weekday=True),
+                    'hour': now_local.hour,
+                    'minute': now_local.minute,
                     'target_iso': str(t_raw),
                     'date_subtitle': f"{str(t_raw)[:10]} · Local",
                 })
@@ -5238,11 +5840,44 @@ class WidgetBroker:
                 w.last_updated_ts = time.time()
                 w.last_error = ''
             elif src_type in ('world_clock', 'sky.daylight'):
-                city = str(eff_settings.get('city') or 'Tokyo')
-                if src_type == 'sky.daylight' and city.strip().lower() not in WORLD_CITIES:
-                    w.last_good_data = {'phase': 'Daylight unavailable'}
+                raw_cities = str(eff_settings.get('cities') or '').strip()
+                if raw_cities:
+                    city_list = [c.strip() for c in raw_cities.split(',') if c.strip()][:4]
+                    rows = []
+                    for c_name in city_list:
+                        sky = compute_solar_sky(c_name, time_format=eff_settings.get('time_format'))
+                        rows.append({
+                            'title': sky['city'],
+                            'detail': sky['clock'],
+                            'icon': sky['symbol'],
+                        })
+                    w.last_good_data = {'cities_rows': rows}
                 else:
-                    w.last_good_data = compute_solar_sky(city, time_format=eff_settings.get('time_format'))
+                    city = str(eff_settings.get('city') or 'Tokyo')
+                    if src_type == 'sky.daylight' and city.strip().lower() not in WORLD_CITIES:
+                        w.last_good_data = {'phase': 'Daylight unavailable'}
+                    else:
+                        w.last_good_data = compute_solar_sky(city, time_format=eff_settings.get('time_format'))
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type == 'calendar.month':
+                w.last_good_data = self._resolve_calendar_month()
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type == 'files.photos':
+                w.last_good_data = self._resolve_files_photos(eff_settings)
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type == 'power.devices':
+                w.last_good_data = self._resolve_power_devices()
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type == 'focus.timer':
+                w.last_good_data = self._resolve_focus_timer(w, eff_settings)
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type == 'time.progress':
+                w.last_good_data = self._resolve_time_progress()
                 w.last_updated_ts = time.time()
                 w.last_error = ''
             elif src_type == 'calendar.next':
@@ -6010,46 +6645,404 @@ class WidgetBroker:
     # CRUD, Placement, Drop-to-Bind, Bi-Directional Drops & Actions
     # ------------------------------------------------------------------
 
+    def _active_workspace_index(self) -> int:
+        if self.desktop is not None and getattr(self.desktop, 'workspaces', None) is not None:
+            return max(0, int(getattr(self.desktop.workspaces, 'active', 0) or 0))
+        return 0
+
+    def _workspace_list(self) -> list[dict[str, Any]]:
+        ws_ctrl = getattr(self.desktop, 'workspaces', None) if self.desktop is not None else None
+        if ws_ctrl is not None and getattr(ws_ctrl, 'workspaces', None):
+            return [
+                {'index': i, 'name': str(d.get('name') or f'Desk {i + 1}')}
+                for i, d in enumerate(ws_ctrl.workspaces)
+            ]
+        return [{'index': 0, 'name': 'Desk 1'}]
+
+    def _workspaces_overlap(self, ws_a: int, ws_b: int) -> bool:
+        return ws_a == ws_b or ws_a == -1 or ws_b == -1
+
+    def _on_workspaces_changed(self, state: dict[str, Any]) -> None:
+        count = max(1, int(state.get('count', 1) or 1))
+        migrated = False
+        with self._lock:
+            if count < self._last_ws_count:
+                target_ws = max(0, count - 1)
+                for w in self._placed.values():
+                    if not w.retired and w.workspace >= count:
+                        w.workspace = target_ws
+                        if not w.parked_display:
+                            others = self._occupied_rects(w.output, exclude=w, workspace=target_ws)
+                            if self._collides(w.x, w.y, w.size, others):
+                                w.x, w.y = self._free_grid_position(w.size, w.output, others) or (w.x, w.y)
+                        migrated = True
+                if migrated:
+                    self._save_registry()
+            self._last_ws_count = count
+            self._expanded_group_id = ''
+        self.compute_occlusion()
+        self._refresh_all_visible(reason='workspace_switch')
+        self._schedule_next_minute_tick()
+        self.publish_state()
+
+    def _resolve_calendar_month(self) -> dict[str, Any]:
+        today_d = date.today()
+        event_days: set[str] = set()
+        if clock_calendar is not None:
+            g_start, g_end = clock_calendar.month_bounds(today_d.year, today_d.month)
+            evs = clock_calendar.read_local_events_in_range(g_start, g_end, home=self.home_dir)
+            for ev in evs:
+                occ = ev.get('start')
+                if isinstance(occ, datetime):
+                    event_days.add(occ.date().isoformat())
+            grid = clock_calendar.build_month_grid(today_d.year, today_d.month, today_d, today_d, event_days)
+            return {
+                'monthTitle': grid['monthTitle'],
+                'weekdays': grid['weekdays'],
+                'cells': grid['cells'],
+            }
+        return {'monthTitle': today_d.strftime('%B %Y'), 'weekdays': ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'], 'cells': []}
+
+    def _resolve_files_photos(self, settings: dict[str, Any]) -> dict[str, Any] | None:
+        raw_path = str(settings.get('image_path') or '').strip()
+        caption = str(settings.get('caption') or 'Recent Photo').strip()
+        if raw_path:
+            safe = _local_image(raw_path, self.home_dir)
+            if safe:
+                return {'photo_path': safe, 'caption': caption or Path(safe).stem}
+        pics_dir = self.home_dir / 'Pictures'
+        if pics_dir.is_dir() and not is_protected_path(pics_dir):
+            exts = {'.png', '.jpg', '.jpeg', '.webp'}
+            best: tuple[float, Path] | None = None
+            try:
+                for child in pics_dir.iterdir():
+                    if child.name.startswith('.') or child.suffix.lower() not in exts:
+                        continue
+                    try:
+                        st = child.stat()
+                    except OSError:
+                        continue
+                    if stat.S_ISREG(st.st_mode) and (best is None or st.st_mtime > best[0]):
+                        best = (st.st_mtime, child)
+            except OSError:
+                pass
+            if best is not None:
+                return {'photo_path': str(best[1]), 'caption': caption or best[1].stem}
+        return None
+
+    def _resolve_power_devices(self) -> dict[str, Any] | None:
+        devices: list[dict[str, str]] = []
+        tel = self.telemetry.read()
+        if isinstance(tel, dict) and tel.get('battery_pct') is not None:
+            devices.append({'title': 'This computer', 'detail': f"{int(round(float(tel['battery_pct'])))}%"})
+        peer = self._resolve_continuity_peer()
+        if isinstance(peer, dict) and peer.get('device'):
+            devices.append({'title': str(peer['device']), 'detail': f"{int(round(float(peer.get('battery', 0))))}%"})
+        bt = getattr(getattr(self.desktop, 'settings', None), 'bluetooth_controls', None) if self.desktop is not None else None
+        if bt is not None and isinstance(getattr(bt, 'state', None), dict):
+            for dev in bt.state.get('connected') or ():
+                if isinstance(dev, dict) and dev.get('battery') is not None:
+                    devices.append({'title': str(dev.get('name') or 'Device'), 'detail': f"{int(dev['battery'])}%"})
+        if not devices:
+            return None
+        return {'headline': f"{len(devices)} {'device' if len(devices) == 1 else 'devices'}", 'devices': devices[:4]}
+
+    def _resolve_focus_timer(self, w: PlacedWidget, settings: dict[str, Any]) -> dict[str, Any]:
+        total = max(60, int(settings.get('minutes') or 25) * 60)
+        end_ts = float(w.state.get('focus_end') or 0.0)
+        running = bool(w.state.get('focus_running')) and end_ts > time.time()
+        if running:
+            rem = max(0, int(round(end_ts - time.time())))
+            mins, secs = divmod(rem, 60)
+            return {
+                'remaining': f'{mins:02d}:{secs:02d}',
+                'pct': int(round((rem / max(1, total)) * 100)),
+                'status': 'Focusing',
+            }
+        w.state['focus_running'] = False
+        mins = total // 60
+        return {'remaining': f'{mins:02d}:00', 'pct': 100, 'status': 'Ready'}
+
+    def _resolve_time_progress(self) -> dict[str, Any]:
+        now = datetime.now().astimezone()
+        day_frac = (now.hour * 3600 + now.minute * 60 + now.second) / 86400.0
+        next_month = (now.replace(day=28) + timedelta(days=4)).replace(day=1)
+        days_in_month = (next_month - now.replace(day=1)).days
+        month_frac = ((now.day - 1) + day_frac) / max(1, days_in_month)
+        y_start = now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+        y_end = y_start.replace(year=now.year + 1)
+        year_frac = (now - y_start).total_seconds() / max(1.0, (y_end - y_start).total_seconds())
+        return {
+            'day_pct': int(round(day_frac * 100)), 'day_label': 'Day',
+            'month_pct': int(round(month_frac * 100)), 'month_label': 'Month',
+            'year_pct': int(round(year_frac * 100)), 'year_label': 'Year',
+        }
+
+    def _launcher_item_bundle(self, kind: str, desktop_id: str = '', group_name: str = '') -> dict[str, Any]:
+        name = group_name if kind == 'group' else self._app_display_title(desktop_id)
+        return {
+            'widget': 1,
+            'name': (name or ('Group' if kind == 'group' else 'App'))[:32],
+            'sizes': ['icon'],
+            'source': {'type': 'none'},
+            'grants': {},
+            'sample': {},
+            'empty': '',
+            'view': {'type': 'spacer'},
+        }
+
+    def _app_display_title(self, desktop_id: str) -> str:
+        launcher = getattr(self.desktop, 'launcher', None) if self.desktop is not None else None
+        if launcher is not None and desktop_id in getattr(getattr(launcher, 'catalog', None), 'apps', {}):
+            return str(launcher.title(desktop_id))
+        stem = str(desktop_id or 'App').removesuffix('.desktop').split('.')[-1]
+        return stem.replace('-', ' ').replace('_', ' ').title() or 'App'
+
+    def _app_icon_b64(self, desktop_id: str) -> str:
+        layers = getattr(self.desktop, 'layers', None) if self.desktop is not None else None
+        if layers is not None and getattr(layers, 'launcher', None) is not None:
+            try:
+                tile = layers.launcher.tile(desktop_id)
+                img = tile.get('image')
+                if isinstance(img, str):
+                    return img
+            except Exception:
+                pass
+        return ''
+
     def _grid_bounds(self, size_name: str, output: str = '') -> tuple[int, int, int, int]:
         """First and last grid cells for a card on one display, in that display's own coordinates."""
         out = next((out for out in self._outputs if out['name'] == output), self._outputs[0])
-        cw, ch = SIZE_DIMENSIONS.get(size_name, SIZE_DIMENSIONS['small'])
+        cw, ch = ITEM_SIZE_DIMENSIONS.get(size_name, SIZE_DIMENSIONS['small'])
         min_x, min_y = GRID_GAP, PANEL_RESERVATION + GRID_GAP
         cols = max(0, out['width'] - cw - GRID_GAP - min_x) // GRID_GAP
         rows = max(0, out['height'] - DOCK_RESERVATION - ch - GRID_GAP - min_y) // GRID_GAP
         return min_x, min_y, min_x + cols * GRID_GAP, min_y + rows * GRID_GAP
 
-    def _occupied_rects(self, output: str = '', exclude: PlacedWidget | None = None) -> list[tuple[int, int, int, int]]:
+    def _occupied_rects(
+        self,
+        output: str = '',
+        exclude: PlacedWidget | None = None,
+        *,
+        workspace: int | None = None,
+    ) -> list[tuple[int, int, int, int]]:
         name = output or self._outputs[0]['name']
+        ws = self._active_workspace_index() if workspace is None else workspace
         return [
-            (w.x, w.y, *SIZE_DIMENSIONS.get(w.size, SIZE_DIMENSIONS['small']))
+            (w.x, w.y, *ITEM_SIZE_DIMENSIONS.get(w.size, SIZE_DIMENSIONS['small']))
             for w in self._placed.values()
             if w is not exclude and not w.retired and not w.parked_display
             and (w.output == name or not self._outputs_known)
+            and self._workspaces_overlap(w.workspace, ws)
         ]
 
     @staticmethod
-    def _collides(x: int, y: int, size_name: str, occupied: list[tuple[int, int, int, int]]) -> bool:
-        cw, ch = SIZE_DIMENSIONS.get(size_name, SIZE_DIMENSIONS['small'])
+    def _rects_overlap(ax: int, ay: int, aw: int, ah: int,
+                       bx: int, by: int, bw: int, bh: int,
+                       pad: int = 0) -> bool:
+        return (ax < bx + bw + pad and bx < ax + aw + pad
+                and ay < by + bh + pad and by < ay + ah + pad)
+
+    @staticmethod
+    def _collides(x: int, y: int, size_name: str, occupied: list[tuple[int, int, int, int]],
+                  *, pad: int = 0) -> bool:
+        cw, ch = ITEM_SIZE_DIMENSIONS.get(size_name, SIZE_DIMENSIONS['small'])
         return any(
-            min(x + cw, ox + ow) - max(x, ox) > 4 and min(y + ch, oy + oh) - max(y, oy) > 4
+            WidgetBroker._rects_overlap(x, y, cw, ch, ox, oy, ow, oh, pad=pad)
             for ox, oy, ow, oh in occupied
         )
 
     def _free_grid_position(self, size_name: str, output: str,
                             occupied: list[tuple[int, int, int, int]]) -> tuple[int, int] | None:
         min_x, min_y, max_x, max_y = self._grid_bounds(size_name, output)
-        stride = SIZE_DIMENSIONS['small'][0] + GRID_GAP  # 192 units
-        # Prefer the trailing column, leaving leading icons and windows clear.
-        for gx in reversed(range(min_x, max_x + 1, stride)):
-            for gy in range(min_y, max_y + 1, stride):
-                if not self._collides(gx, gy, size_name, occupied):
-                    return (gx, gy)
+        stride = CELL_STRIDE if size_name == 'icon' else (SIZE_DIMENSIONS['small'][0] + GRID_GAP)
+        # Prefer leading column for single app icons, trailing column for widgets.
+        xs = list(range(min_x, max_x + 1, stride))
+        if size_name != 'icon':
+            xs.reverse()
+        for pad in (GRID_GAP, 0):
+            for gx in xs:
+                for gy in range(min_y, max_y + 1, stride):
+                    if not self._collides(gx, gy, size_name, occupied, pad=pad):
+                        return (gx, gy)
+            # Fall back to fine 24-unit grid scan if coarse stride is packed.
+            for gx in (range(min_x, max_x + 1, GRID_GAP) if size_name == 'icon' else reversed(range(min_x, max_x + 1, GRID_GAP))):
+                for gy in range(min_y, max_y + 1, GRID_GAP):
+                    if not self._collides(gx, gy, size_name, occupied, pad=pad):
+                        return (gx, gy)
         return None
 
-    def _next_grid_position(self, size_name: str, output: str = '') -> tuple[int, int]:
-        return (self._free_grid_position(size_name, output, self._occupied_rects(output))
+    def _next_grid_position(self, size_name: str, output: str = '', workspace: int | None = None) -> tuple[int, int]:
+        return (self._free_grid_position(size_name, output, self._occupied_rects(output, workspace=workspace))
                 or self._grid_bounds(size_name, output)[:2])
+
+    def _merge_target_at(
+        self,
+        target_x: int,
+        target_y: int,
+        size_name: str,
+        output: str,
+        workspace: int,
+        *,
+        exclude_id: str = '',
+        base_positions: dict[str, tuple[int, int, str, int]] | None = None,
+    ) -> str:
+        cw, ch = ITEM_SIZE_DIMENSIONS.get(size_name, SIZE_DIMENSIONS['small'])
+        cx, cy = target_x + cw * 0.5, target_y + ch * 0.5
+        best_id, best_dist = '', float(MERGE_RADIUS) + 0.01
+        for wid, w in self._placed.items():
+            if w.retired or w.parked_display or wid == exclude_id or w.kind not in ('app', 'group'):
+                continue
+            if w.output != output and self._outputs_known:
+                continue
+            if not self._workspaces_overlap(w.workspace, workspace):
+                continue
+            bx, by, _, _ = base_positions[wid] if (base_positions and wid in base_positions) else (w.x, w.y, w.size, w.workspace)
+            bw, bh = ITEM_SIZE_DIMENSIONS.get(w.size, ITEM_SIZE_DIMENSIONS['icon'])
+            d = math.hypot(cx - (bx + bw * 0.5), cy - (by + bh * 0.5))
+            if d <= best_dist:
+                best_dist = d
+                best_id = wid
+        return best_id
+
+    def solve_reflow(
+        self,
+        moving_id: str,
+        moving_size: str,
+        target_x: int,
+        target_y: int,
+        output: str,
+        workspace: int,
+        *,
+        base_positions: dict[str, tuple[int, int, str, int]] | None = None,
+        pad: int = GRID_GAP,
+    ) -> tuple[tuple[int, int], dict[str, tuple[int, int]]] | None:
+        """Compute non-overlapping positions for `moving_id` at `(target_x, target_y)`
+        by smartly pushing colliding neighbours along grid steps.
+        Returns `((placed_x, placed_y), {displaced_id: (nx, ny)})`, or None if full.
+        """
+        sx, sy = self.snap_position(target_x, target_y, moving_size, output)
+        mw, mh = ITEM_SIZE_DIMENSIONS.get(moving_size, SIZE_DIMENSIONS['small'])
+        items: dict[str, tuple[int, int, int, int, str]] = {}
+        for wid, w in self._placed.items():
+            if w.retired or w.parked_display or wid == moving_id:
+                continue
+            if w.output != output and self._outputs_known:
+                continue
+            if base_positions and wid in base_positions:
+                bx, by, bsz, bws = base_positions[wid]
+            else:
+                bx, by, bsz, bws = w.x, w.y, w.size, w.workspace
+            if not self._workspaces_overlap(bws, workspace):
+                continue
+            bw, bh = ITEM_SIZE_DIMENSIONS.get(bsz, SIZE_DIMENSIONS['small'])
+            items[wid] = (bx, by, bw, bh, bsz)
+
+        # Fast path: zero collisions with the resting layout.
+        if not any(self._rects_overlap(sx, sy, mw, mh, bx, by, bw, bh, pad=pad) for bx, by, bw, bh, _ in items.values()):
+            return (sx, sy), {}
+
+        # Cascade colliding items outward via BFS over valid grid cells.
+        placed: dict[str, tuple[int, int, int, int]] = {'__moving__': (sx, sy, mw, mh)}
+        displaced: dict[str, tuple[int, int]] = {}
+        pending = [wid for wid, (bx, by, bw, bh, _) in items.items()
+                   if self._rects_overlap(sx, sy, mw, mh, bx, by, bw, bh, pad=pad)]
+        # Stable items first.
+        pending_set = set(pending)
+        for wid, (bx, by, bw, bh, _) in items.items():
+            if wid not in pending_set:
+                placed[wid] = (bx, by, bw, bh)
+
+        queue = list(pending)
+        seen_displaced = set(pending)
+        while queue:
+            wid = queue.pop(0)
+            ox, oy, ow, oh, osz = items[wid]
+            min_x, min_y, max_x, max_y = self._grid_bounds(osz, output)
+            # Build candidate ring around resting position biased away from the mover center.
+            dx0 = (ox + ow * 0.5) - (sx + mw * 0.5)
+            dy0 = (oy + oh * 0.5) - (sy + mh * 0.5)
+            dirs = [(0, 1), (0, -1), (1, 0), (-1, 0)]
+            dirs.sort(key=lambda d: -(d[0] * dx0 + d[1] * dy0))
+            found: tuple[int, int] | None = None
+            for step_sz in (CELL_STRIDE, GRID_GAP):
+                for dist in range(1, 14):
+                    candidates = []
+                    for d_x, d_y in dirs:
+                        candidates.append((ox + d_x * dist * step_sz, oy + d_y * dist * step_sz))
+                    for d_x, d_y in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+                        candidates.append((ox + d_x * dist * step_sz, oy + d_y * dist * step_sz))
+                    for cx, cy in candidates:
+                        nx, ny = self.snap_position(cx, cy, osz, output)
+                        if not (min_x <= nx <= max_x and min_y <= ny <= max_y):
+                            continue
+                        if not any(self._rects_overlap(nx, ny, ow, oh, px, py, pw, ph, pad=pad)
+                                   for k, (px, py, pw, ph) in placed.items() if k != wid):
+                            found = (nx, ny)
+                            break
+                    if found is not None:
+                        break
+                if found is not None:
+                    break
+            if found is None:
+                # Could not place without colliding — fail this pad pass.
+                return None
+            placed[wid] = (found[0], found[1], ow, oh)
+            displaced[wid] = found
+            # Any stable item colliding with the new spot also joins the cascade.
+            for other_id, (px, py, pw, ph) in list(placed.items()):
+                if other_id in ('__moving__', wid) or other_id in seen_displaced:
+                    continue
+                if self._rects_overlap(found[0], found[1], ow, oh, px, py, pw, ph, pad=pad):
+                    seen_displaced.add(other_id)
+                    del placed[other_id]
+                    queue.append(other_id)
+
+        return (sx, sy), displaced
+
+    def plan_home_screen_drop(
+        self,
+        moving_id: str,
+        moving_kind: str,
+        moving_size: str,
+        target_x: int,
+        target_y: int,
+        output: str,
+        workspace: int,
+        *,
+        allow_merge: bool = True,
+        base_positions: dict[str, tuple[int, int, str, int]] | None = None,
+    ) -> dict[str, Any]:
+        if allow_merge and moving_kind == 'app':
+            hit = self._merge_target_at(
+                target_x, target_y, moving_size, output, workspace,
+                exclude_id=moving_id, base_positions=base_positions,
+            )
+            if hit:
+                return {'mode': 'merge', 'target_id': hit, 'pos': (target_x, target_y), 'displacements': {}}
+        for pad in (GRID_GAP, 0):
+            res = self.solve_reflow(
+                moving_id, moving_size, target_x, target_y, output, workspace,
+                base_positions=base_positions, pad=pad,
+            )
+            if res is not None:
+                return {'mode': 'place', 'target_id': '', 'pos': res[0], 'displacements': res[1]}
+        # Full fallback: nearest strictly free position on this output/workspace.
+        occ = [
+            (
+                base_positions[wid][0] if (base_positions and wid in base_positions) else w.x,
+                base_positions[wid][1] if (base_positions and wid in base_positions) else w.y,
+                *ITEM_SIZE_DIMENSIONS.get(base_positions[wid][2] if (base_positions and wid in base_positions) else w.size, SIZE_DIMENSIONS['small']),
+            )
+            for wid, w in self._placed.items()
+            if wid != moving_id and not w.retired and not w.parked_display
+            and (w.output == output or not self._outputs_known)
+            and self._workspaces_overlap(base_positions[wid][3] if (base_positions and wid in base_positions) else w.workspace, workspace)
+        ]
+        free = self._free_grid_position(moving_size, output, occ)
+        if free is not None:
+            return {'mode': 'place', 'target_id': '', 'pos': free, 'displacements': {}}
+        return {'mode': 'reject', 'target_id': '', 'pos': (target_x, target_y), 'displacements': {}}
 
     def snap_position(self, x: int, y: int, size_name: str, output: str = '') -> tuple[int, int]:
         min_x, min_y, max_x, max_y = self._grid_bounds(size_name, output)
@@ -6068,6 +7061,7 @@ class WidgetBroker:
         y: int | None = None,
         output: str = '',
         display_id: str = '',
+        workspace: int | None = None,
         settings: dict[str, Any] | None = None,
         restored: PlacedWidget | None = None,
     ) -> dict[str, Any]:
@@ -6087,6 +7081,8 @@ class WidgetBroker:
             pref = size or bundle.get('preferred_size') or allowed_sizes[0]
             chosen_size = pref if pref in allowed_sizes else allowed_sizes[0]
             existing = restored or self._placed.get(wid)
+            target_ws = (workspace if workspace is not None
+                         else (existing.workspace if existing is not None else self._active_workspace_index()))
             saved_bay = bool(display_id)
             if existing is not None and not output and not display_id:
                 output, display_id, saved_bay = existing.output, existing.display_id, True
@@ -6095,12 +7091,18 @@ class WidgetBroker:
             home = self._live_output(output, display_id)
             parked = home is None and self._outputs_known and saved_bay
             home = home or self._outputs[0]
+            displacements: dict[str, tuple[int, int]] = {}
             if parked:
                 gx, gy = (24 if x is None else x), (60 if y is None else y)
             elif x is not None and y is not None:
-                gx, gy = self.snap_position(x, y, chosen_size, home['name'])
+                plan = self.plan_home_screen_drop(wid, 'widget', chosen_size, x, y, home['name'], target_ws, allow_merge=False)
+                if plan['mode'] == 'place':
+                    gx, gy = plan['pos']
+                    displacements = plan['displacements']
+                else:
+                    gx, gy = self._next_grid_position(chosen_size, home['name'], workspace=target_ws)
             else:
-                gx, gy = self._next_grid_position(chosen_size, home['name'])
+                gx, gy = self._next_grid_position(chosen_size, home['name'], workspace=target_ws)
 
             pw = PlacedWidget(
                 widget_id=wid,
@@ -6110,6 +7112,7 @@ class WidgetBroker:
                 display_id=display_id,
                 x=gx if existing is None or x is not None else existing.x,
                 y=gy if existing is None or y is not None else existing.y,
+                workspace=target_ws,
                 scene=restored.scene if restored else str(bundle.get('scene') or (existing.scene if existing else '')),
                 moment=restored.moment if restored else str(
                     bundle.get('moment') or (existing.moment if existing else 'always')),
@@ -6120,6 +7123,9 @@ class WidgetBroker:
             )
             if not parked:
                 self._assign_output(pw, home)
+                for did, (dx, dy) in displacements.items():
+                    if did in self._placed:
+                        self._placed[did].x, self._placed[did].y = dx, dy
             if str((bundle.get('source') or {}).get('type') or '') == 'bookmark.work' and not pw.state.get('snapshot'):
                 pw.state['snapshot'] = self._capture_live_workspace_snapshot()
 
@@ -6135,7 +7141,324 @@ class WidgetBroker:
         self._ensure_host_process()
         self.publish_state()
         return {'ok': True, 'widget_id': wid, 'size': chosen_size, 'x': pw.x, 'y': pw.y,
-                'output': pw.output, 'display_id': pw.display_id, 'validation': val}
+                'output': pw.output, 'display_id': pw.display_id, 'workspace': pw.workspace, 'validation': val}
+
+    def install_app_launcher(
+        self,
+        desktop_id: str,
+        *,
+        x: int | None = None,
+        y: int | None = None,
+        output: str = '',
+        workspace: int | None = None,
+        allow_merge: bool = True,
+    ) -> dict[str, Any]:
+        """Place a 72×72 desktop app launcher on the Home Screen, merging into a group if dropped on one."""
+        if self.is_locked():
+            return {'ok': False, 'error': 'Session is locked.'}
+        did = str(desktop_id or '').strip()
+        if not did or did in (':apps', ':more', ':trash'):
+            return {'ok': False, 'error': 'Invalid application id.'}
+        with self._lock:
+            target_ws = self._active_workspace_index() if workspace is None else int(workspace)
+            out_name = self._preferred_placement_output(output) if self._outputs_known else (output or self._outputs[0]['name'])
+            home = self._live_output(out_name, '') or self._outputs[0]
+            out_name = home['name']
+            wid = f'a-{uuid.uuid4().hex[:8]}'
+            displacements: dict[str, tuple[int, int]] = {}
+            if x is not None and y is not None:
+                plan = self.plan_home_screen_drop(
+                    wid, 'app', 'icon', int(x), int(y), out_name, target_ws, allow_merge=allow_merge,
+                )
+                if plan['mode'] == 'merge':
+                    target = self._placed.get(plan['target_id'])
+                    if target is not None:
+                        return self._merge_app_into_item(target, did)
+                if plan['mode'] == 'reject':
+                    return {'ok': False, 'error': 'No free space on this display.'}
+                gx, gy = plan['pos']
+                displacements = plan['displacements']
+            else:
+                gx, gy = self._next_grid_position('icon', out_name, workspace=target_ws)
+            pw = PlacedWidget(
+                widget_id=wid,
+                bundle=self._launcher_item_bundle('app', did),
+                size='icon',
+                output=out_name,
+                x=gx,
+                y=gy,
+                workspace=target_ws,
+                kind='app',
+                desktop_id=did,
+            )
+            self._assign_output(pw, home)
+            for other_id, (dx, dy) in displacements.items():
+                if other_id in self._placed:
+                    self._placed[other_id].x, self._placed[other_id].y = dx, dy
+            self._placed[wid] = pw
+            self._save_registry()
+        self._ensure_host_process()
+        self.publish_state()
+        return {'ok': True, 'widget_id': wid, 'kind': 'app', 'desktop_id': did,
+                'x': pw.x, 'y': pw.y, 'output': pw.output, 'workspace': pw.workspace}
+
+    def _merge_app_into_item(self, target: PlacedWidget, desktop_id: str) -> dict[str, Any]:
+        if target.kind == 'app':
+            apps = [target.desktop_id]
+            if desktop_id not in apps:
+                apps.append(desktop_id)
+            target.kind = 'group'
+            target.desktop_id = ''
+            target.group_name = ''  # Unnamed until the user names it inside the expanded group.
+            target.group_apps = apps
+            target.bundle = self._launcher_item_bundle('group', '', '')
+        elif target.kind == 'group':
+            if desktop_id not in target.group_apps:
+                target.group_apps.append(desktop_id)
+        else:
+            return {'ok': False, 'error': 'Cannot group onto a widget.'}
+        self._save_registry()
+        self.publish_state()
+        return {'ok': True, 'merged': True, 'widget_id': target.widget_id,
+                'kind': 'group', 'group_apps': list(target.group_apps), 'group_name': target.group_name}
+
+    def group_rename(self, group_id: str, name: str) -> dict[str, Any]:
+        if self.is_locked():
+            return {'ok': False, 'error': 'Session is locked.'}
+        clean = ''.join(ch for ch in str(name or '') if ord(ch) >= 0x20 and ord(ch) != 0x7f).strip()[:40]
+        with self._lock:
+            w = self._placed.get(group_id)
+            if w is None or w.kind != 'group':
+                return {'ok': False, 'error': 'Group not found.'}
+            w.group_name = clean
+            w.bundle = self._launcher_item_bundle('group', '', clean)
+            self._save_registry()
+        self.publish_state()
+        return {'ok': True, 'widget_id': group_id, 'group_name': clean}
+
+    def group_reorder(self, group_id: str, from_index: int, to_index: int) -> dict[str, Any]:
+        if self.is_locked():
+            return {'ok': False, 'error': 'Session is locked.'}
+        with self._lock:
+            w = self._placed.get(group_id)
+            if w is None or w.kind != 'group':
+                return {'ok': False, 'error': 'Group not found.'}
+            n = len(w.group_apps)
+            if not (0 <= from_index < n and 0 <= to_index < n):
+                return {'ok': False, 'error': 'Index out of range.'}
+            item = w.group_apps.pop(from_index)
+            w.group_apps.insert(to_index, item)
+            self._save_registry()
+        self.publish_state()
+        return {'ok': True, 'group_apps': list(w.group_apps)}
+
+    def _collapse_group_if_small(self, w: PlacedWidget) -> None:
+        if w.kind != 'group':
+            return
+        if len(w.group_apps) == 1:
+            sole = w.group_apps[0]
+            w.kind = 'app'
+            w.desktop_id = sole
+            w.group_apps = []
+            w.group_name = ''
+            w.bundle = self._launcher_item_bundle('app', sole)
+            if self._expanded_group_id == w.widget_id:
+                self._expanded_group_id = ''
+        elif len(w.group_apps) == 0:
+            self._placed.pop(w.widget_id, None)
+            if self._expanded_group_id == w.widget_id:
+                self._expanded_group_id = ''
+
+    def group_extract_app(
+        self,
+        group_id: str,
+        index: int,
+        *,
+        x: int | None = None,
+        y: int | None = None,
+        output: str = '',
+        workspace: int | None = None,
+        place_on_desktop: bool = True,
+    ) -> dict[str, Any]:
+        if self.is_locked():
+            return {'ok': False, 'error': 'Session is locked.'}
+        with self._lock:
+            w = self._placed.get(group_id)
+            if w is None or w.kind != 'group' or not (0 <= index < len(w.group_apps)):
+                return {'ok': False, 'error': 'Group item not found.'}
+            did = w.group_apps.pop(index)
+            out_name = output or w.output
+            ws = w.workspace if workspace is None else int(workspace)
+            self._collapse_group_if_small(w)
+            self._save_registry()
+        if not place_on_desktop:
+            self.publish_state()
+            self._retire_host_if_idle()
+            return {'ok': True, 'removed_desktop_id': did}
+        return self.install_app_launcher(did, x=x, y=y, output=out_name, workspace=ws, allow_merge=(x is not None and y is not None))
+
+    def group_ungroup(self, group_id: str) -> dict[str, Any]:
+        if self.is_locked():
+            return {'ok': False, 'error': 'Session is locked.'}
+        with self._lock:
+            w = self._placed.get(group_id)
+            if w is None or w.kind != 'group':
+                return {'ok': False, 'error': 'Group not found.'}
+            apps = list(w.group_apps)
+            out, ws, gx, gy = w.output, w.workspace, w.x, w.y
+            self._placed.pop(group_id, None)
+            if self._expanded_group_id == group_id:
+                self._expanded_group_id = ''
+            self._save_registry()
+        placed_ids = []
+        for idx, did in enumerate(apps):
+            res = self.install_app_launcher(
+                did, x=(gx if idx == 0 else None), y=(gy if idx == 0 else None),
+                output=out, workspace=ws, allow_merge=False,
+            )
+            if res.get('ok'):
+                placed_ids.append(res['widget_id'])
+        return {'ok': True, 'placed': placed_ids}
+
+    def set_widget_workspace(self, widget_id: str, workspace: int | str) -> dict[str, Any]:
+        if self.is_locked():
+            return {'ok': False, 'error': 'Session is locked.'}
+        target_ws: int
+        if workspace == 'new':
+            ws_ctrl = getattr(self.desktop, 'workspaces', None) if self.desktop is not None else None
+            if ws_ctrl is None or getattr(ws_ctrl, 'count', 1) >= 8:
+                return {'ok': False, 'error': 'Cannot create another workspace.'}
+            target_ws = int(ws_ctrl.count)
+            ws_ctrl.create(switch=False)
+        else:
+            target_ws = int(workspace)
+            if target_ws < -1 or target_ws >= 8:
+                return {'ok': False, 'error': 'Invalid workspace index.'}
+        with self._lock:
+            w = self._placed.get(widget_id)
+            if w is None or w.retired:
+                return {'ok': False, 'error': 'Item not found.'}
+            w.workspace = target_ws
+            if not w.parked_display:
+                plan = self.plan_home_screen_drop(widget_id, w.kind, w.size, w.x, w.y, w.output, target_ws, allow_merge=False)
+                if plan['mode'] == 'place':
+                    w.x, w.y = plan['pos']
+                    for did, (dx, dy) in plan['displacements'].items():
+                        if did in self._placed:
+                            self._placed[did].x, self._placed[did].y = dx, dy
+            self._save_registry()
+        self.compute_occlusion()
+        self._schedule_next_minute_tick()
+        self.publish_state()
+        return {'ok': True, 'widget_id': widget_id, 'workspace': target_ws, 'x': w.x, 'y': w.y}
+
+    def _begin_drag_session(self, item_id: str, external_key: str = '') -> None:
+        if self._drag_item_id == item_id and self._drag_external_key == external_key and self._drag_base_positions:
+            return
+        self._drag_item_id = item_id
+        self._drag_external_key = external_key
+        self._drag_base_positions = {
+            wid: (w.x, w.y, w.size, w.workspace)
+            for wid, w in self._placed.items()
+            if not w.retired and not w.parked_display
+        }
+        self._drag_preview_positions = {}
+        self._drag_merge_target_id = ''
+        self._drag_dock_target = None
+
+    def _clear_drag_session(self) -> None:
+        self._drag_item_id = ''
+        self._drag_external_key = ''
+        self._drag_base_positions = {}
+        self._drag_preview_positions = {}
+        self._drag_merge_target_id = ''
+        self._drag_output = ''
+        self._drag_dock_target = None
+        layers = getattr(self.desktop, 'layers', None) if self.desktop is not None else None
+        if layers is not None:
+            layers.send('dockDropHighlight', target='')
+
+    def _dock_hit_at(self, output: str, x: float, y: float) -> dict[str, Any] | None:
+        if self.desktop is None:
+            return None
+        layers = getattr(self.desktop, 'layers', None)
+        launcher = getattr(self.desktop, 'launcher', None)
+        if layers is None or launcher is None:
+            return None
+        ow, oh = layers.sizes.get(output, (1440, 900))
+        size = int(getattr(self.desktop.preferences, 'size', 40))
+        pitch = size + 16
+        pins = launcher._pinned_keys()
+        trailing = [*launcher._transient_order, *launcher._pair_keys(), *launcher._folder_keys()]
+        from launcher import dock_layout
+        fixed, running, overflow = dock_layout(ow, size, pins, trailing, fixed_slots=3)
+        count = 1 + len(fixed) + len(running) + (1 if overflow else 0) + 2
+        sep = 12 if running else 0
+        dock_w = 8 + count * pitch + sep
+        dock_h = pitch + 8
+        dock_left = (ow - dock_w) * 0.5
+        dock_top = oh - dock_h - 8
+        if dock_top - 12 <= y <= oh and dock_left - 8 <= x <= dock_left + dock_w + 8:
+            trash_left = dock_left + 4 + (count - 1) * pitch + sep
+            if x >= trash_left:
+                return {'zone': 'trash', 'output': output}
+            return {'zone': 'pin', 'output': output}
+        return None
+
+    def preview_external_app_drag(self, desktop_id: str, output: str, x: int, y: int) -> dict[str, Any]:
+        with self._lock:
+            self._begin_drag_session('__ext__', external_key=desktop_id)
+            self._drag_output = output
+            ws = self._active_workspace_index()
+            plan = self.plan_home_screen_drop(
+                '__ext__', 'app', 'icon', x - 36, y - 36, output, ws,
+                allow_merge=True, base_positions=self._drag_base_positions,
+            )
+            self._drag_merge_target_id = plan['target_id'] if plan['mode'] == 'merge' else ''
+            self._drag_preview_positions = plan['displacements']
+        self.publish_state()
+        return plan
+
+    def cancel_external_app_drag(self) -> None:
+        with self._lock:
+            if not self._drag_external_key:
+                return
+            self._clear_drag_session()
+        self.publish_state()
+
+    def place_app_from_drag(self, desktop_id: str, output: str, x: int, y: int) -> dict[str, Any]:
+        with self._lock:
+            self._clear_drag_session()
+        return self.install_app_launcher(desktop_id, x=x - 36, y=y - 36, output=output, allow_merge=True)
+
+    def _pin_app_to_dock(self, desktop_id: str) -> bool:
+        launcher = getattr(self.desktop, 'launcher', None) if self.desktop is not None else None
+        if launcher is None or not desktop_id:
+            return False
+        if desktop_id not in launcher.pins.order and desktop_id in launcher.catalog.apps:
+            launcher.change(desktop_id)
+            return True
+        return False
+
+    def activate_item(self, widget_id: str) -> dict[str, Any]:
+        if self.is_locked():
+            return {'ok': False, 'error': 'Session is locked.'}
+        with self._lock:
+            w = self._placed.get(widget_id)
+            if w is None:
+                return {'ok': False, 'error': 'Item not found.'}
+            kind, did = w.kind, w.desktop_id
+        if kind == 'group':
+            with self._lock:
+                self._expanded_group_id = '' if self._expanded_group_id == widget_id else widget_id
+            self.publish_state()
+            return {'ok': True, 'expanded_group_id': self._expanded_group_id}
+        if kind == 'app' and did:
+            launcher = getattr(self.desktop, 'launcher', None) if self.desktop is not None else None
+            if launcher is not None:
+                launcher.activate_app(did)
+                return {'ok': True, 'launched': did}
+        return {'ok': False, 'error': 'Cannot activate item.'}
 
     def remove_widget(self, widget_id: str) -> dict[str, Any]:
         if self.is_locked():
@@ -6144,13 +7467,15 @@ class WidgetBroker:
             pw = self._placed.pop(widget_id, None)
             if pw is None:
                 return {'ok': False, 'error': f'Widget {widget_id!r} not found.'}
+            if self._expanded_group_id == widget_id:
+                self._expanded_group_id = ''
             self._drop_secrets(pw, hold=True)
             self._removed_undo.append(pw)
             for prefix in ('', 'cal:', 'folder:', 'store:', *(f'{name}:' for name in ONLINE_CALENDAR_REVISIONS)):
                 mon = self._file_monitors.pop(prefix + widget_id, None)
                 if mon is not None and hasattr(mon, 'cancel'):
                     mon.cancel()
-            if self.personal:
+            if self.personal and pw.kind == 'widget':
                 shutil.rmtree(self._bundle_dir(widget_id), ignore_errors=True)
             self._save_persisted()
 
@@ -6160,6 +7485,35 @@ class WidgetBroker:
         return {'ok': True, 'removed': widget_id}
 
     def undo_remove_widget(self) -> dict[str, Any]:
+        with self._lock:
+            if not self._removed_undo:
+                return {'ok': False, 'error': 'Nothing to undo.'}
+            pw = self._removed_undo[-1]
+            if pw.kind in ('app', 'group'):
+                out_name = self._preferred_placement_output(pw.output) if self._outputs_known else (pw.output or self._outputs[0]['name'])
+                home = self._live_output(out_name, pw.display_id) or self._outputs[0]
+                pw.output = home['name']
+                self._assign_output(pw, home)
+                if not pw.parked_display:
+                    plan = self.plan_home_screen_drop(
+                        pw.widget_id, pw.kind, pw.size, pw.x, pw.y, pw.output, pw.workspace, allow_merge=False,
+                    )
+                    if plan['mode'] == 'place':
+                        pw.x, pw.y = plan['pos']
+                        for did, (dx, dy) in plan['displacements'].items():
+                            if did in self._placed:
+                                self._placed[did].x, self._placed[did].y = dx, dy
+                self._placed[pw.widget_id] = pw
+                self._removed_undo.pop()
+                self._save_registry()
+                restored = {'ok': True, 'widget_id': pw.widget_id, 'kind': pw.kind,
+                            'x': pw.x, 'y': pw.y, 'output': pw.output, 'workspace': pw.workspace}
+            else:
+                restored = None
+        if restored is not None:
+            self._ensure_host_process()
+            self.publish_state()
+            return restored
         with self._lock:
             if not self._removed_undo:
                 return {'ok': False, 'error': 'Nothing to undo.'}
@@ -6520,6 +7874,35 @@ class WidgetBroker:
             if act == 'bookmark.restore' and not is_draft and w is not None:
                 res = self._restore_workspace_snapshot(w, target_settings)
                 return res
+
+            if act == 'note.append_text' and not is_draft and w is not None and dropped_text:
+                cur = str(w.settings.get('body') or target_settings.get('body') or '').strip()
+                added = dropped_text.strip()[:240]
+                w.settings['body'] = f'{cur}\n{added}' if cur else added
+                self._refresh_widget(w, reason='action')
+                self._save_persisted()
+                self.publish_state()
+                return {'ok': True}
+
+            if act == 'focus.toggle' and not is_draft and w is not None:
+                total = max(60, int(target_settings.get('minutes') or 25) * 60)
+                if w.state.get('focus_running') and float(w.state.get('focus_end') or 0) > time.time():
+                    w.state['focus_running'] = False
+                else:
+                    w.state['focus_running'] = True
+                    w.state['focus_end'] = time.time() + total
+                self._refresh_widget(w, reason='action')
+                self._save_persisted()
+                self.publish_state()
+                return {'ok': True}
+
+            if act == 'focus.reset' and not is_draft and w is not None:
+                w.state['focus_running'] = False
+                w.state['focus_end'] = 0.0
+                self._refresh_widget(w, reason='action')
+                self._save_persisted()
+                self.publish_state()
+                return {'ok': True}
 
             if act == 'widget.retire' and not is_draft and w is not None:
                 return self.remove_widget(w.widget_id)
@@ -7255,12 +8638,17 @@ class WidgetBroker:
             'clock': 'Reads system clock.',
             'world_clock': 'Computes solar daylight locally from city timezone.',
             'calendar.next': 'Reads your upcoming Calendar events, including online accounts.',
+            'calendar.month': 'Reads this month\'s Calendar events locally.',
             'files.folder': f"Reads folder {paths[0] if paths else 'in your account'}.",
+            'files.photos': 'Reads image files in your chosen Photos folder locally.',
             'contact.card': 'Reads selected Contact card.',
             'sky.daylight': 'Reads pinned contact details and estimates daylight for the selected city.',
             'activities.live': 'Reads active desktop Live Activities.',
             'bookmark.work': 'Reads saved window layout snapshot.',
             'habit.checkin': 'Stores daily check-ins privately on this device.',
+            'focus.timer': 'Tracks a local focus countdown timer.',
+            'time.progress': 'Computes day and year progress from the system clock.',
+            'power.devices': 'Reads battery levels on this computer and paired devices.',
             'system.disk': 'Reads local volume free space.',
             'system.telemetry': 'Reads CPU, memory and battery levels on this computer.',
             'media.mpris': 'Reads playback state and local album artwork.',
@@ -7275,11 +8663,16 @@ class WidgetBroker:
             'world_clock': 'Wakes once per minute while visible.',
             'sky.daylight': 'Wakes once per minute while visible.',
             'calendar.next': 'Wakes when calendar events change.',
+            'calendar.month': 'Wakes on day change or calendar updates.',
             'files.folder': 'Wakes on folder file changes (inotify).',
+            'files.photos': 'Wakes on folder changes or slideshow step.',
             'contact.card': 'Wakes on interaction or drop.',
             'activities.live': 'Wakes on Live Activity transitions.',
             'bookmark.work': 'Wakes only on Capture or Resume.',
             'habit.checkin': 'Wakes only when you tap.',
+            'focus.timer': 'Ticks once per minute while running and visible.',
+            'time.progress': 'Wakes once per minute while visible.',
+            'power.devices': 'Wakes once per minute while visible.',
             'system.disk': 'Wakes when revealed.',
             'system.telemetry': 'Wakes once per minute while visible.',
             'media.mpris': 'Wakes when the player, track or playback state changes.',
@@ -7484,6 +8877,49 @@ class WidgetBroker:
             for w in self._placed.values():
                 if w.retired:
                     continue
+                px, py = self._drag_preview_positions.get(w.widget_id, (w.x, w.y))
+                if w.kind in ('app', 'group'):
+                    visible_now = self._widgets_shown() and self._matches_context(w) and not (locked and False)
+                    entry: dict[str, Any] = {
+                        'widget_id': w.widget_id,
+                        'kind': w.kind,
+                        'name': w.group_name if w.kind == 'group' else self._app_display_title(w.desktop_id),
+                        'size': 'icon',
+                        'sizes': ['icon'],
+                        'width': 72,
+                        'height': 72,
+                        'x': px,
+                        'y': py,
+                        'output': w.output,
+                        'display_id': w.display_id,
+                        'display_label': '' if w.parked_display else labels.get(w.output, ''),
+                        'workspace': w.workspace,
+                        'parked': w.parked_display,
+                        'visible': visible_now,
+                        'occluded': w.occluded,
+                        'flipped': False,
+                        'completed': False,
+                        'scene': w.scene,
+                        'moment': w.moment,
+                        'is_merge_target': (w.widget_id == self._drag_merge_target_id),
+                    }
+                    if w.kind == 'app':
+                        entry['desktop_id'] = w.desktop_id
+                        entry['app_title'] = self._app_display_title(w.desktop_id)
+                        entry['app_icon'] = self._app_icon_b64(w.desktop_id)
+                    else:
+                        entry['group_name'] = w.group_name
+                        entry['group_apps'] = list(w.group_apps)
+                        entry['group_items'] = [
+                            {
+                                'desktop_id': did,
+                                'title': self._app_display_title(did),
+                                'icon': self._app_icon_b64(did),
+                            }
+                            for did in w.group_apps
+                        ]
+                    widgets_payload.append(entry)
+                    continue
                 src_type = (w.bundle.get('source') or {}).get('type')
                 personal = self._is_private_widget(w)
                 visible_now = (self._widgets_shown() and self._matches_context(w)
@@ -7510,16 +8946,18 @@ class WidgetBroker:
                 )
                 widgets_payload.append({
                     'widget_id': w.widget_id,
+                    'kind': 'widget',
                     'name': str(w.bundle.get('name') or 'Widget'),
                     'size': w.size,
                     'sizes': list(w.bundle.get('sizes') or ['small']),
                     'width': solved['width'],
                     'height': solved['height'],
-                    'x': w.x,
-                    'y': w.y,
+                    'x': px,
+                    'y': py,
                     'output': w.output,
                     'display_id': w.display_id,
                     'display_label': '' if w.parked_display else labels.get(w.output, ''),
+                    'workspace': w.workspace,
                     'parked': w.parked_display,
                     'visible': visible_now,
                     'occluded': w.occluded,
@@ -7534,6 +8972,7 @@ class WidgetBroker:
                                         **self._secret_flags(w.bundle, w.widget_id)},
                     'settings_hints': self._setting_hints(w.bundle),
                     'wakeup_count': w.wakeup_count,
+                    'is_merge_target': False,
                 })
 
             draft_payload = self._draft_snapshot()
@@ -7568,6 +9007,12 @@ class WidgetBroker:
                 ],
                 'outputs': self.list_active_outputs(),
                 'placement_output': self._preferred_placement_output(),
+                'workspaces': self._workspace_list(),
+                'active_workspace': self._active_workspace_index(),
+                'expanded_group_id': '' if locked else self._expanded_group_id,
+                'drag_active': bool(self._drag_item_id and not self._drag_external_key),
+                'drag_output': self._drag_output,
+                'drag_dock_target': self._drag_dock_target,
                 'widgets': widgets_payload,
                 'draft': draft_payload,
                 'can_undo_remove': len(self._removed_undo) > 0,
@@ -7794,19 +9239,153 @@ class WidgetBroker:
             return self.reveal_widget_files(str(msg.get('widget_id') or ''))
         elif op == 'widget_move':
             wid = str(msg.get('widget_id') or '')
+            drop_ws = msg.get('workspace')
+            target_zone = str(msg.get('drop_zone') or '')
             with self._lock:
+                self._clear_drag_session()
                 w = self._placed.get(wid)
+                if w is None:
+                    return None
+                if target_zone == 'trash':
+                    self.remove_widget(wid)
+                    return {'ok': True, 'removed': wid}
+                if target_zone == 'dock' and w.kind == 'app' and w.desktop_id:
+                    self._pin_app_to_dock(w.desktop_id)
+                    self.publish_state()
+                    return {'ok': True, 'pinned': w.desktop_id}
                 out = next((out for out in self._outputs if out['name'] == msg.get('output')), None)
-                if w is not None and w.parked_display and out is None:
+                if w.parked_display and out is None:
                     return {'ok': False, 'error': 'That widget\'s display is disconnected.'}
-                if w is not None:
-                    if out is not None and (w.parked_display or out['name'] != w.output):
-                        w.display_id = ''
-                        self._assign_output(w, out)
-                    w.x, w.y = self.snap_position(int(msg.get('x', w.x)), int(msg.get('y', w.y)), w.size, w.output)
-                    self._save_registry()
+                if out is not None and (w.parked_display or out['name'] != w.output):
+                    w.display_id = ''
+                    self._assign_output(w, out)
+                if drop_ws is not None:
+                    if drop_ws == 'new':
+                        ws_ctrl = getattr(self.desktop, 'workspaces', None)
+                        if ws_ctrl is not None and getattr(ws_ctrl, 'count', 1) < 8:
+                            w.workspace = int(ws_ctrl.count)
+                            ws_ctrl.create(switch=False)
+                    else:
+                        w.workspace = max(-1, min(7, int(drop_ws)))
+                tx, ty = int(msg.get('x', w.x)), int(msg.get('y', w.y))
+                plan = self.plan_home_screen_drop(
+                    wid, w.kind, w.size, tx, ty, w.output, w.workspace,
+                    allow_merge=(w.kind == 'app' and not target_zone),
+                )
+                if plan['mode'] == 'merge' and w.kind == 'app':
+                    target = self._placed.get(plan['target_id'])
+                    if target is not None and target is not w:
+                        did = w.desktop_id
+                        self._placed.pop(wid, None)
+                        return self._merge_app_into_item(target, did)
+                if plan['mode'] == 'place':
+                    w.x, w.y = plan['pos']
+                    for did, (dx, dy) in plan['displacements'].items():
+                        if did in self._placed:
+                            self._placed[did].x, self._placed[did].y = dx, dy
+                self._save_registry()
             self.compute_occlusion()
             self.publish_state()
+        elif op == 'widget_drag_move':
+            wid = str(msg.get('widget_id') or '')
+            out_name = str(msg.get('output') or '')
+            tx, ty = int(msg.get('x', 0)), int(msg.get('y', 0))
+            px, py = float(msg.get('pointer_x', tx)), float(msg.get('pointer_y', ty))
+            with self._lock:
+                w = self._placed.get(wid)
+                if w is None:
+                    return None
+                self._begin_drag_session(wid)
+                self._drag_output = out_name or w.output
+                dock_hit = self._dock_hit_at(self._drag_output, px, py)
+                self._drag_dock_target = dock_hit
+                if dock_hit is not None:
+                    self._drag_merge_target_id = ''
+                    self._drag_preview_positions = {}
+                    layers = getattr(self.desktop, 'layers', None) if self.desktop is not None else None
+                    if layers is not None:
+                        layers.send('dockDropHighlight', target=dock_hit['zone'], output=self._drag_output)
+                else:
+                    layers = getattr(self.desktop, 'layers', None) if self.desktop is not None else None
+                    if layers is not None:
+                        layers.send('dockDropHighlight', target='')
+                    ws = self._active_workspace_index()
+                    plan = self.plan_home_screen_drop(
+                        wid, w.kind, w.size, tx, ty, self._drag_output, ws,
+                        allow_merge=(w.kind == 'app'), base_positions=self._drag_base_positions,
+                    )
+                    self._drag_merge_target_id = plan['target_id'] if plan['mode'] == 'merge' else ''
+                    self._drag_preview_positions = plan['displacements']
+            self.publish_state()
+        elif op == 'widget_drag_end':
+            with self._lock:
+                self._clear_drag_session()
+            self.publish_state()
+        elif op == 'place_app':
+            return self.install_app_launcher(
+                str(msg.get('desktop_id') or ''),
+                x=int(msg['x']) if 'x' in msg and msg['x'] is not None else None,
+                y=int(msg['y']) if 'y' in msg and msg['y'] is not None else None,
+                output=str(msg.get('output') or ''),
+                workspace=int(msg['workspace']) if 'workspace' in msg and msg['workspace'] is not None else None,
+            )
+        elif op == 'activate_item':
+            return self.activate_item(str(msg.get('widget_id') or ''))
+        elif op == 'launch_app':
+            if self.is_locked():
+                return {'ok': False, 'error': 'Session is locked.'}
+            did = str(msg.get('desktop_id') or '')
+            if msg.get('close_group'):
+                with self._lock:
+                    self._expanded_group_id = ''
+                self.publish_state()
+            launcher = getattr(self.desktop, 'launcher', None) if self.desktop is not None else None
+            if launcher is not None and did:
+                launcher.activate_app(did)
+                return {'ok': True, 'launched': did}
+            return {'ok': False, 'error': 'Cannot launch app.'}
+        elif op == 'workspace_switch':
+            if self.is_locked():
+                return {'ok': False, 'error': 'Session is locked.'}
+            ws_ctrl = getattr(self.desktop, 'workspaces', None) if self.desktop is not None else None
+            if ws_ctrl is None:
+                return {'ok': False, 'error': 'Workspaces unavailable.'}
+            if 'delta' in msg:
+                return {'ok': bool(ws_ctrl.switch_relative(int(msg['delta'])))}
+            idx_val = msg.get('index')
+            if idx_val == 'new':
+                if getattr(ws_ctrl, 'count', 1) >= 8:
+                    return {'ok': False, 'error': 'Maximum workspaces reached.'}
+                return {'ok': bool(ws_ctrl.create(switch=True))}
+            if idx_val is not None:
+                return {'ok': bool(ws_ctrl.switch(index=int(idx_val)))}
+            return {'ok': False, 'error': 'Missing workspace index.'}
+        elif op == 'group_close':
+            with self._lock:
+                self._expanded_group_id = ''
+            self.publish_state()
+        elif op == 'group_rename':
+            return self.group_rename(str(msg.get('widget_id') or ''), str(msg.get('name') or ''))
+        elif op == 'group_reorder':
+            return self.group_reorder(str(msg.get('widget_id') or ''), int(msg.get('from', 0)), int(msg.get('to', 0)))
+        elif op == 'group_extract_app':
+            return self.group_extract_app(
+                str(msg.get('widget_id') or ''),
+                int(msg.get('index', 0)),
+                x=int(msg['x']) if 'x' in msg and msg['x'] is not None else None,
+                y=int(msg['y']) if 'y' in msg and msg['y'] is not None else None,
+                output=str(msg.get('output') or ''),
+                workspace=int(msg['workspace']) if 'workspace' in msg and msg['workspace'] is not None else None,
+                place_on_desktop=bool(msg.get('place', True)),
+            )
+        elif op == 'group_ungroup':
+            return self.group_ungroup(str(msg.get('widget_id') or ''))
+        elif op == 'pin_app_to_dock':
+            ok = self._pin_app_to_dock(str(msg.get('desktop_id') or ''))
+            return {'ok': ok}
+        elif op == 'widget_set_workspace':
+            ws_val = msg.get('workspace')
+            return self.set_widget_workspace(str(msg.get('widget_id') or ''), ws_val if ws_val == 'new' else int(ws_val or 0))
         elif op == 'widget_set_output':
             return self.set_widget_output(str(msg.get('widget_id') or ''), str(msg.get('output') or ''))
         elif op == 'widget_resize':
@@ -7814,12 +9393,17 @@ class WidgetBroker:
             sz = str(msg.get('size') or '')
             with self._lock:
                 w = self._placed.get(wid)
-                if w is not None and sz in SIZE_DIMENSIONS:
+                if w is not None and w.kind == 'widget' and sz in SIZE_DIMENSIONS:
                     if sz not in (w.bundle.get('sizes') or []):
                         w.bundle.setdefault('sizes', []).append(sz)
                     w.size = sz
                     if not w.parked_display:
-                        w.x, w.y = self.snap_position(w.x, w.y, sz, w.output)
+                        plan = self.plan_home_screen_drop(wid, 'widget', sz, w.x, w.y, w.output, w.workspace, allow_merge=False)
+                        if plan['mode'] == 'place':
+                            w.x, w.y = plan['pos']
+                            for did, (dx, dy) in plan['displacements'].items():
+                                if did in self._placed:
+                                    self._placed[did].x, self._placed[did].y = dx, dy
                     self._save_persisted()
             self.compute_occlusion()
             self.publish_state()
@@ -7975,7 +9559,12 @@ class WidgetBroker:
         self.publish_state()
 
     def _shows_wall_time(self, w: PlacedWidget) -> bool:
-        if (w.bundle.get('source') or {}).get('type') in ('clock', 'world_clock', 'calendar.next', 'bookmark.work'):
+        if (w.bundle.get('source') or {}).get('type') in (
+            'clock', 'world_clock', 'calendar.next', 'calendar.month',
+            'bookmark.work', 'focus.timer', 'time.progress',
+        ):
+            return True
+        if 'clockFace' in json.dumps(w.bundle.get('views') or {}):
             return True
         # Rerun only the scripts that read the preference. `"format": "time"` views need no refresh.
         return re.search(r'\b(?:format_time|time_format|use_24h)\b', w.source_py or '') is not None
@@ -8041,6 +9630,10 @@ class WidgetBroker:
         if self.desktop is not None and getattr(self.desktop, 'switcher', None) is not None:
             if hasattr(self.desktop.switcher, 'remove_windows_listener'):
                 self.desktop.switcher.remove_windows_listener(self._on_compositor_windows_changed)
+        if self._ws_listener is not None and self.desktop is not None and getattr(self.desktop, 'workspaces', None) is not None:
+            if hasattr(self.desktop.workspaces, 'remove_listener'):
+                self.desktop.workspaces.remove_listener(self._ws_listener)
+            self._ws_listener = None
         for source, handler in self._display_signals:
             source.disconnect(handler)
         self._display_signals.clear()

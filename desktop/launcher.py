@@ -33,9 +33,19 @@ from dock_stacks import (
     scan_folder_stack,
     transfer_files_to_folder,
 )
+from desktop_trash import (
+    confirm_and_empty_trash,
+    move_paths_to_trash,
+    open_trash_in_files,
+    render_trash_icon,
+    trash_accessible_label,
+    trash_dir,
+    trash_item_count,
+)
 
 GRID = ':apps'
 MORE = ':more'
+TRASH = ':trash'
 SETTINGS = 'org.lumenstep.settings.desktop'
 
 
@@ -61,11 +71,11 @@ def animations():
             and Gtk.Settings.get_default().get_property('gtk-enable-animations'))
 
 
-def dock_layout(width, size, pins, transient):
+def dock_layout(width, size, pins, transient, *, fixed_slots=2):
     """Keep fixed targets and a full-sized overflow slot on compact outputs."""
     keys = pins + transient
-    available = max(3, (width - 24 - (12 if transient else 0)) // (size + 16))
-    shown = len(keys) if len(keys) + 2 <= available else available - 3
+    available = max(fixed_slots + 1, (width - 24 - (12 if transient else 0)) // (size + 16))
+    shown = len(keys) if len(keys) + fixed_slots <= available else max(0, available - fixed_slots - 1)
     return pins[:shown], transient[:max(0, shown - len(pins))], keys[shown:]
 
 
@@ -342,6 +352,8 @@ class Launcher:
         self._folder_monitors = {}
         self._folder_snapshots = {}
         self._dock_file_monitor = None
+        self._trash_monitor = None
+        self._trash_count = trash_item_count()
         self.names = WindowNames()
         desktop.global_menu.window_items = self.app_windows
         self._live_windows = []
@@ -371,8 +383,35 @@ class Launcher:
             if self.catalog.tree is not None:
                 self.catalog.tree.connect('changed', self.refresh)
         self._setup_dock_watch()
+        self._setup_trash_watch()
         self._sync_folder_monitors()
         self.desktop.switcher.add_windows_listener(self.update_windows)
+
+    def _setup_trash_watch(self):
+        tdir = trash_dir()
+        try:
+            mon = Gio.File.new_for_path(str(tdir)).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+            mon.connect('changed', self._on_trash_changed)
+            self._trash_monitor = mon
+        except GLib.Error:
+            self._trash_monitor = None
+
+    def _on_trash_changed(self, *_):
+        self.refresh_trash()
+
+    def refresh_trash(self):
+        count = trash_item_count()
+        if count != self._trash_count:
+            self._trash_count = count
+            self._sync_windows(rebuild=True)
+
+    def trash_files(self, paths):
+        moved, errors = move_paths_to_trash(list(paths or ()))
+        if errors and hasattr(self.desktop, 'settings'):
+            self.desktop.settings.error('; '.join(errors[:3]))
+        if moved:
+            self.refresh_trash()
+        return moved, errors
 
     def _setup_dock_watch(self):
         watch_path = getattr(self.pins, 'watch_path', None)
@@ -517,6 +556,12 @@ class Launcher:
             except Exception:
                 pass
             self._dock_file_monitor = None
+        if self._trash_monitor is not None:
+            try:
+                self._trash_monitor.cancel()
+            except Exception:
+                pass
+            self._trash_monitor = None
         for mon in list(self._folder_monitors.values()):
             try:
                 mon.cancel()
@@ -737,6 +782,8 @@ class Launcher:
             return 'All Apps'
         if key == MORE:
             return 'More Apps'
+        if key == TRASH:
+            return 'Trash'
         if key == SETTINGS:
             return 'System Settings'
         if is_pair_key(key):
@@ -765,6 +812,9 @@ class Launcher:
             palette = self.desktop.settings.appearance.effective_palette()
             return render_folder_stack_icon(snap, size, scale, palette)
         resolver = self.desktop.switcher.resolver
+        if key == TRASH:
+            palette = self.desktop.settings.appearance.effective_palette()
+            return render_trash_icon(trash_item_count() > 0, size, scale, palette)
         if key in (GRID, MORE, SETTINGS):
             from media_keys import _load_symbolic_surface
             ink = self.desktop.settings.appearance.effective_palette()['fg_primary']
@@ -783,6 +833,8 @@ class Launcher:
         return resolver.icon_surface(ident, self.title(key), size, scale, meta.get('instance', ''))
 
     def status(self, key):
+        if key == TRASH:
+            return 0, False
         if is_pair_key(key):
             pair = self.pins.get_pair(pair_id_from_key(key))
             tp = getattr(self.desktop, 'tile_pairs', None)
@@ -885,6 +937,13 @@ class Launcher:
                 elif hidden in self._pinned_keys():
                     choices.append((hidden, self.title(hidden), lambda k=hidden: self.activate_app(k)))
             return choices
+        if key == TRASH:
+            tcount = trash_item_count()
+            items = [('trash-open', 'Open Trash', lambda: open_trash_in_files(self.desktop))]
+            if tcount > 0:
+                items.append(('trash-empty', 'Empty Trash…',
+                              lambda: confirm_and_empty_trash(self.desktop, on_done=self.refresh_trash)))
+            return items
         if is_pair_key(key):
             pid = pair_id_from_key(key)
             pair = self.pins.get_pair(pid)
@@ -975,6 +1034,10 @@ class Launcher:
                 ))
         if key != SETTINGS and app:
             choices.append(('pin', self.pin_label(key), lambda: self.change(key)))
+            widgets_svc = getattr(self.desktop, 'widgets', None)
+            if widgets_svc is not None and hasattr(widgets_svc, 'install_app_launcher'):
+                choices.append(('add-to-desktop', 'Add to Desktop',
+                                lambda k=key: widgets_svc.install_app_launcher(k)))
         if windows:
             ids = [w['id'] for w in windows]
             choices.append(('close', 'Close All' if len(ids) > 1 else 'Close',

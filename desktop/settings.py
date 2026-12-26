@@ -124,7 +124,7 @@ def setting_page(key):
         return PAGES['input']
     if prefix in ('recent', 'demo'):
         return PAGES['privacy']
-    if prefix in ('assistant', 'mcp', 'actions', 'ai', 'ambient') or key == 'localPerformance':
+    if prefix in ('assistant', 'mcp', 'actions', 'ai', 'ambient', 'launcher') or key == 'localPerformance':
         return PAGES['actions']
     if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme', 'motion'):
         return PAGES['appearance']
@@ -1042,7 +1042,7 @@ class Settings:
         self.updating = False
         return False
 
-    def show(self, page=0):
+    def show(self, page=0, *, focus_key=None):
         tab = None
         if isinstance(page, str):
             norm = page.strip().lower()
@@ -1085,7 +1085,10 @@ class Settings:
         if workspace is not None:
             workspace.skip_prompt()
         if self.channel and self.process.poll() is None:
-            self.publish(page, tab=tab)
+            if focus_key is not None:
+                self.publish(page, tab=tab, focus_key=focus_key)
+            else:
+                self.publish(page, tab=tab)
             subprocess.Popen(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'])
             return
         if self.channel:
@@ -1525,7 +1528,7 @@ class Settings:
         if host is not None:
             host.clear_hazard(key)
 
-    def publish(self, page=None, *, tab=None):
+    def publish(self, page=None, *, tab=None, focus_key=None):
         history = getattr(self.desktop, "clipboard", None)
         if history is not None:
             history.sync_appearance()
@@ -1611,6 +1614,7 @@ class Settings:
                     idle=idle_index(),
                     idleFailed=(RUNTIME / 'idle-failed').exists(), wallpaper=self.desktop.background, gallery=self.gallery,
                     dodge=int(prefs.dodge),
+                    webSuggestions=int(bool(getattr(prefs, 'web_suggestions', False))),
                     clockFormat=clock_format.VALID_CLOCK_FORMATS.index(clock_format.read_clock_format_pref()),
                     # What Automatic comes to here, so the page's own clocks read as the panel's does.
                     clockHours=12 if clock_format.effective_clock_format() == '12h' else 24,
@@ -1635,8 +1639,10 @@ class Settings:
             data['page'] = page
         if tab is not None:
             data['tab'] = tab
+        if focus_key:
+            data['focusKey'] = str(focus_key)
         payload = json.dumps(data).encode() + b'\n'
-        if self.last != payload or page is not None or tab is not None:
+        if self.last != payload or page is not None or tab is not None or focus_key:
             try:
                 self.channel.sendall(payload)
                 self.last = payload
@@ -1950,6 +1956,8 @@ class Settings:
             return {key: snap.get(sub)}
         if key == 'clock.format':
             return {key: clock_format.VALID_CLOCK_FORMATS.index(clock_format.read_clock_format_pref())}
+        if key == 'launcher.webSuggestions':
+            return {key: int(bool(getattr(self.desktop.preferences, 'web_suggestions', False)))}
         if key in ('size', 'dodge', 'startup'):
             prefs = self.desktop.preferences
             return {'size': list(SIZES.values()).index(prefs.size), 'dodge': int(prefs.dodge),
