@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -317,8 +318,24 @@ def check_preview(d):
     print('A preview session: its one sentence is about the whole app and stays in the strip')
 
 
+def check_stopping(d):
+    """Asked to stop while it draws, Settings stops: it quits after the event, not inside the signal."""
+    zone = dict(zone='America/Chicago', editable=True, reason='', busy=False, result='')
+    for turn in range(15):
+        d = d if not turn else Driver()
+        d.push({}, wait=0.3, page=PAGES['desktop'], wallpaper='Dusk', size=1, dodge=0, clockFormat=1,
+               startups=['Restore my session', 'None'], startup=0, widgetsEnabled=1, widgetsCount=0, placeLabel='',
+               timeZone=zone)
+        for page in ('network', 'appearance', 'typography', 'power', 'desktop', 'about'):
+            d.mine.sendall(json.dumps(dict(page=PAGES[page])).encode() + b'\n')
+            time.sleep(0.01 * (turn % 7))
+        d.close()
+    print('Asked to stop while it draws a page, Settings stops, fifteen times of fifteen')
+
+
 CHECKS = [check_desktop, check_appearance, check_typography, check_lock, check_power, check_input, check_about,
-          check_privacy, check_users, check_printers, check_casting, check_actions, check_network, check_preview]
+          check_privacy, check_users, check_printers, check_casting, check_actions, check_network, check_preview,
+          check_stopping]
 
 
 def main():

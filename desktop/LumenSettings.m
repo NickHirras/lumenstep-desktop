@@ -7920,6 +7920,8 @@ static NSString *const DODGE_HINT=@"Move the pointer to the bottom edge to revea
     [[[NSApp mainMenu] itemAtIndex:0] setTitle:@"System Settings"];
     [[menu addItemWithTitle:@"Search Settings" action:@selector(search) keyEquivalent:@"f"] setTarget:settings];
     [[menu addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@""] setTarget:settings];
+    // Asked to stop while it draws, Settings quits after the event, not inside the signal.
+    [[LMLifetime shared] handleTerminationOnMainThread];
     [window center]; [window makeKeyAndOrderFront:nil];
 }
 // A photo nobody is waiting for is not left behind.

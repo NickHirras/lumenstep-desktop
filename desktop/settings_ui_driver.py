@@ -162,7 +162,11 @@ class Driver:
 
     def close(self):
         self.process.terminate()
-        self.process.wait(5)
+        try:
+            self.process.wait(5)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            raise AssertionError('System Settings did not stop when asked') from None
 
 
 def appearance(mode, accent='4263EB', tint=0):
