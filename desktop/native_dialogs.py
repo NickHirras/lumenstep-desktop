@@ -48,7 +48,7 @@ class NativeDialogs:
                      width=layout.canvas_w, height=layout.canvas_h, layout=asdict(layout),
                      animate=Gtk.Settings.get_default().get_property('gtk-enable-animations'))
         scale = self.layers.scales.get(s.output_name, 1)
-        signature = (s.output_name, scale, layout, s.windows)
+        signature = (s.output_name, scale, layout, s.windows, s.resolver.settings_icon_ink())
         if self.tiles != signature:
             self.tiles = signature
             apps = [s.resolver.display_name(w.get('app_id', ''), w.get('title', ''), w.get('instance', ''))

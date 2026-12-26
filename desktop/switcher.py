@@ -605,7 +605,7 @@ class AppResolver:
 
     def __init__(self, desktop=None):
         self.desktop = desktop
-        self._cache: dict[tuple[str, str, int, int], cairo.ImageSurface] = {}
+        self._cache: dict[tuple, cairo.ImageSurface] = {}
         self._builtin_cf = {k.casefold(): (k, v) for k, v in BUILTIN_APPS.items()}
         self._desktop_map_cf = {k.casefold(): v for k, v in APP_ID_TO_DESKTOP.items()}
         self._headless_theme: Gtk.IconTheme | None = None
@@ -772,9 +772,15 @@ class AppResolver:
             return tail[:1].upper() + tail[1:] if tail else 'Window'
         return (title or 'Window').strip()[:32]
 
+    def settings_icon_ink(self):
+        appearance = getattr(getattr(self.desktop, 'settings', None), 'appearance', None)
+        if appearance is not None:
+            return (*(channel / 255 for channel in appearance.effective_palette()['fg_primary']), 1)
+
     def icon_surface(self, app_id: str, app_name: str, size: int, scale: int = 1, instance: str = '') -> cairo.ImageSurface:
         scale = max(1, int(scale))
-        cache_key = (app_id or app_name, instance or '', size, scale)
+        ink = self.settings_icon_ink()
+        cache_key = (app_id or app_name, instance or '', size, scale, ink)
         cached = self._cache.get(cache_key)
         if cached is not None:
             return cached
@@ -1006,20 +1012,24 @@ class AppResolver:
         return surfs[0], surfs[1], 'monogram'
 
     def _build_icon_surface(self, app_id: str, app_name: str, size: int, scale: int, instance: str = '') -> cairo.ImageSurface:
-        # The Dock can tint the stock Settings symbol. Standalone app artwork
-        # needs its own contrast against both light and dark surfaces.
         desktop_id, info = self.resolve_desktop_entry(app_id, instance)
+        icon = info.get_icon() if info is not None else None
         builtin_key = None
-        if info is not None:
-            icon = info.get_icon()
-            if (desktop_id == 'org.lumenstep.settings.desktop'
-                    and isinstance(icon, Gio.ThemedIcon)
-                    and icon.get_names()[0] == 'preferences-system-symbolic'):
-                builtin_key = 'settings'
-            else:
-                surf = self._load_gicon(icon, size, scale)
+        stock_symbol = 'preferences-system-symbolic'
+        if desktop_id == 'org.lumenstep.settings.desktop' and (
+                icon is None or (isinstance(icon, Gio.ThemedIcon)
+                                 and icon.get_names()[:1] == [stock_symbol])):
+            from media_keys import _load_symbolic_surface
+            ink = self.settings_icon_ink()
+            if ink is not None:
+                surf = _load_symbolic_surface(stock_symbol, size, scale, ink)
                 if surf is not None:
                     return surf
+            builtin_key = 'settings'
+        elif icon is not None:
+            surf = self._load_gicon(icon, size, scale)
+            if surf is not None:
+                return surf
 
         # 2. Built-in art.py Cairo icons for core LumenStep dock apps.
         if app_id in BUILTIN_APPS:

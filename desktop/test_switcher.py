@@ -94,9 +94,7 @@ class TestSwitcherHelpers(unittest.TestCase):
             self.assertEqual(surf.get_height(), 64 * scale)
             self.assertTrue(any(bytes(surf.get_data())))
 
-    def test_settings_uses_app_artwork_for_stock_symbol(self):
-        resolver = switcher.AppResolver()
-        expected = resolver.icon_surface('LumenSettings', 'System Settings', 64, 2)
+    def test_settings_tints_stock_symbol_and_preserves_custom_icon(self):
         for icon_name in ('preferences-system-symbolic', 'custom-settings'):
             with self.subTest(icon=icon_name):
                 keyfile = switcher.GLib.KeyFile()
@@ -108,11 +106,18 @@ class TestSwitcherHelpers(unittest.TestCase):
                 installed = switcher.AppResolver()
                 with (patch.object(installed, 'resolve_desktop_entry',
                                    return_value=('org.lumenstep.settings.desktop', info)),
-                      patch.object(installed, '_load_gicon', return_value=object()) as load):
+                      patch.object(installed, '_load_gicon', return_value=object()) as load,
+                      patch.object(installed, 'settings_icon_ink') as ink,
+                      patch('media_keys._load_symbolic_surface') as symbolic):
+                    ink.return_value = (1, 1, 1, 1)
                     actual = installed.icon_surface('LumenSettings', 'System Settings', 64, 2)
                     if icon_name == 'preferences-system-symbolic':
                         load.assert_not_called()
-                        self.assertEqual(bytes(actual.get_data()), bytes(expected.get_data()))
+                        symbolic.assert_called_once_with(icon_name, 64, 2, ink.return_value)
+                        self.assertIs(actual, symbolic.return_value)
+                        ink.return_value = (0, 0, 0, 1)
+                        installed.icon_surface('LumenSettings', 'System Settings', 64, 2)
+                        symbolic.assert_called_with(icon_name, 64, 2, ink.return_value)
                     else:
                         load.assert_called_once()
                         self.assertIs(actual, load.return_value)
