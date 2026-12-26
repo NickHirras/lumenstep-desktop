@@ -1,0 +1,305 @@
+{
+  "widget": 1,
+  "id": "photo-frame-slideshow",
+  "name": "Photo Frame",
+  "description": "Local slideshow from ~/Pictures with timed rotation, crossfade toggle, cadence control, and an offline curated fallback deck — strictly Desktop-only.",
+  "category": "productivity",
+  "order": 14,
+  "keywords": ["photo", "frame", "slideshow", "pictures", "gallery", "memories", "album", "crossfade"],
+  "prompt_card": "Display a local photo slideshow from ~/Pictures with auto-rotate, crossfade, and cadence controls",
+  "sizes": ["small", "large"],
+  "preferred_size": "large",
+  "visibility": "desktop",
+  "allowed_visibilities": ["desktop"],
+  "refresh": {
+    "mode": "polled",
+    "interval_seconds": 60,
+    "coalesce_seconds": 30
+  },
+  "source": {
+    "type": "photos.slideshow"
+  },
+  "grants": {},
+  "settings": {
+    "autoplay": {
+      "type": "choice",
+      "label": "Auto-rotate",
+      "choices": ["on", "off"],
+      "default": "on"
+    },
+    "interval_seconds": {
+      "type": "choice",
+      "label": "Slide interval (seconds)",
+      "choices": ["30", "60", "300"],
+      "default": "60"
+    },
+    "crossfade": {
+      "type": "choice",
+      "label": "Crossfade transition",
+      "choices": ["on", "off"],
+      "default": "on"
+    }
+  },
+  "sample": {
+    "photo_path": "",
+    "fallback_icon": "photo",
+    "slide_index": 0,
+    "slide_count": 4,
+    "slide_counter": "1 / 4",
+    "slide_title": "Morning Fog over Marin",
+    "slide_caption": "Coastal ridge light at sunrise",
+    "slide_date": "Oct 12, 2026",
+    "slide_location": "Marin Headlands",
+    "slide_caption_line": "Coastal ridge light at sunrise · Marin Headlands",
+    "slide_meta_line": "1 of 4 · Oct 12, 2026 · Auto 1m · Crossfade",
+    "autoplay_on": true,
+    "autoplay_paused": false,
+    "autoplay_detail": "Advances every 1m while Desktop is visible",
+    "crossfade_on": true,
+    "transition_state": "crossfade",
+    "transition_short": "Crossfade",
+    "transition_label": "Soft dissolve on slide change",
+    "transition_seq": 0,
+    "prev_slide_title": "",
+    "interval_seconds": 60,
+    "interval_label": "1m",
+    "interval_button_label": "Every 1m",
+    "deck_source": "curated",
+    "is_local_deck": false,
+    "is_curated_deck": true,
+    "album_heading": "CURATED DECK · 4 SLIDES",
+    "album_rows": [
+      {"title": "Morning Fog over Marin", "detail": "Showing", "icon": "photo"},
+      {"title": "Cedar Cabin Dusk", "detail": "Nov 03", "icon": "photo"},
+      {"title": "Harbor Reflection", "detail": "Nov 19", "icon": "photo"},
+      {"title": "Alpine Meadow Trail", "detail": "Dec 04", "icon": "photo"}
+    ]
+  },
+  "empty": "No photos found in ~/Pictures",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Frame",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "image",
+                      "path": "$photo_path",
+                      "width": 60,
+                      "height": 60,
+                      "radius": 10,
+                      "fallbackIcon": "photo",
+                      "alt": "$slide_title",
+                      "keep": 1
+                    },
+                    {
+                      "type": "column",
+                      "gap": 2,
+                      "keep": 1,
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "$slide_title",
+                          "role": "caption",
+                          "tone": "ink",
+                          "maxLines": 2,
+                          "keep": 1
+                        },
+                        {
+                          "type": "text",
+                          "text": "$slide_counter",
+                          "role": "caption",
+                          "tone": "accent",
+                          "keep": 1
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "photoframe.prev", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "primary", "action": "photoframe.next", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "image",
+                  "path": "$photo_path",
+                  "width": 332,
+                  "height": 176,
+                  "radius": 10,
+                  "fallbackIcon": "photo",
+                  "alt": "$slide_title",
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "$slide_title",
+                  "role": "heading",
+                  "tone": "ink",
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "$slide_caption_line",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "keep": 2
+                },
+                {
+                  "type": "text",
+                  "text": "$slide_meta_line",
+                  "role": "caption",
+                  "tone": "accent",
+                  "icon": "photo",
+                  "keep": 2
+                },
+                {"type": "spacer", "flex": true},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "photoframe.prev", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "primary", "action": "photoframe.next", "keep": 1},
+                    {"type": "spacer", "flex": true},
+                    {"type": "button", "label": "Pause", "style": "outlined", "action": "photoframe.toggle_autoplay", "showIf": "$autoplay_on", "keep": 1},
+                    {"type": "button", "label": "Play", "style": "outlined", "action": "photoframe.toggle_autoplay", "showIf": "$autoplay_paused", "keep": 1}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Controls",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 2,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "toggle",
+                  "label": "Auto-rotate",
+                  "checked": "$autoplay_on",
+                  "style": "switch",
+                  "action": "photoframe.toggle_autoplay",
+                  "keep": 1
+                },
+                {
+                  "type": "toggle",
+                  "label": "Crossfade",
+                  "checked": "$crossfade_on",
+                  "style": "switch",
+                  "action": "photoframe.toggle_crossfade",
+                  "keep": 1
+                },
+                {
+                  "type": "button",
+                  "label": "$interval_button_label",
+                  "style": "tonal",
+                  "action": "photoframe.cycle_interval",
+                  "keep": 1
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "text",
+                  "text": "SLIDESHOW CONTROLS",
+                  "role": "caption",
+                  "tone": "accent",
+                  "icon": "clock",
+                  "keep": 1
+                },
+                {
+                  "type": "toggle",
+                  "label": "Auto-rotate",
+                  "detail": "$autoplay_detail",
+                  "checked": "$autoplay_on",
+                  "style": "switch",
+                  "action": "photoframe.toggle_autoplay",
+                  "keep": 1
+                },
+                {
+                  "type": "toggle",
+                  "label": "Crossfade transition",
+                  "detail": "$transition_label",
+                  "checked": "$crossfade_on",
+                  "style": "switch",
+                  "action": "photoframe.toggle_crossfade",
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$interval_button_label", "style": "tonal", "action": "photoframe.cycle_interval", "keep": 1},
+                    {"type": "button", "label": "Prev", "style": "outlined", "action": "photoframe.prev", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "primary", "action": "photoframe.next", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "$album_heading",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "icon": "folder",
+                  "keep": 2
+                },
+                {
+                  "type": "list",
+                  "items": "$album_rows",
+                  "max": 3,
+                  "emptyText": "No photos in ~/Pictures",
+                  "keep": 2
+                },
+                {"type": "spacer", "flex": true}
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
