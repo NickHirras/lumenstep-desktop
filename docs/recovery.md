@@ -106,7 +106,7 @@ These live in GitHub's settings, not in the repository. Check them after a trans
 
 - **Rulesets.** Only the maintainer can create, change or delete branches and tags. `dependabot/**` branches are excluded so Dependabot can open pull requests. Two more rulesets have no exceptions: nobody can force-push or delete `main`, or move or delete a `v*` tag.
 - **Actions.** Only actions by GitHub, pinned to a full commit SHA. The workflow token is read-only by default. Every pull request from an outside contributor waits for approval before it runs. Never add a `pull_request_target` workflow that checks out a contributor's code.
-- **Environments.** `apt-signing` holds the signing subkey and allows only `v*` tags. `iso-release` is described above.
+- **Environments.** `apt-signing` holds the signing subkey and allows only `v*` tags. `iso-release` is described above. `google-release` holds Drive's registration with Google for builds of `main` and of `v*` tags, with no required reviewer ([google/RELEASE.md](../google/RELEASE.md#building-with-the-registration)).
 - **Scanning.** Secret scanning with push protection, Dependabot alerts and security updates, private vulnerability reports, and CodeQL for Python, C, C++ and workflows. CodeQL does not read Objective-C.
 - **Leave immutable releases off.** The ISO is attached after its release is published, which that setting would block.
 
