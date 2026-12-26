@@ -9,13 +9,14 @@
 - (void)displayFocusChanged:(VMDisplay *)view;
 @end
 
-// The guest gets input only while its screen is the first responder. The
-// window handles local escape shortcuts before offering keys to the view.
+// The guest gets input only while its screen is the first responder. While
+// captured it inhibits host compositor shortcuts, and tapping Left Ctrl+Alt
+// with no other key or click releases input.
 @interface VMDisplay : NSView {
     id<VMDisplayDelegate> delegate;
     VMGuestLink *link;
     NSBitmapImageRep *bitmap;
-    BOOL held[256], inputDisabled;
+    BOOL held[256], inputDisabled, releaseChordArmed, releaseChordTainted;
     BOOL automaticResize, soundEnabled, previewOnly;
     BOOL resizeSupported, resizePending, resizeUnavailable, soundSupported, soundActive;
     NSSize requestedSize;

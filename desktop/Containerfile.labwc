@@ -12,7 +12,8 @@ COPY desktop/greeter-background.patch desktop/arrange.patch desktop/session-wind
      desktop/window-spring.patch desktop/pip-cursor.patch desktop/workspaces-ipc.patch \
      desktop/overview-gestures.patch desktop/input.patch desktop/unified.patch \
      desktop/dock.patch desktop/windows.patch desktop/switcher.patch \
-     desktop/unresponsive.patch desktop/dock-windows.patch desktop/frames.patch desktop/undock.patch /tmp/
+     desktop/unresponsive.patch desktop/dock-windows.patch desktop/frames.patch desktop/undock.patch \
+     desktop/shortcuts-inhibit.patch /tmp/
 RUN tar xzf /labwc-src/labwc.tar.gz --strip-components=1 && \
     patch -p1 < /tmp/input.patch && patch -p1 < /tmp/unified.patch && patch -p1 < /tmp/dock.patch && \
     patch -p1 < /tmp/windows.patch && patch -p1 < /tmp/switcher.patch && patch -p1 < /tmp/unresponsive.patch && \
@@ -23,6 +24,7 @@ RUN tar xzf /labwc-src/labwc.tar.gz --strip-components=1 && \
     patch -p1 < /tmp/window-spring.patch && patch -p1 < /tmp/pip-cursor.patch && \
     patch -p1 < /tmp/workspaces-ipc.patch && patch -p1 < /tmp/overview-gestures.patch && \
     patch -p1 < /tmp/greeter-background.patch && patch -p1 < /tmp/undock.patch && \
+    patch -p1 < /tmp/shortcuts-inhibit.patch && \
     meson setup out --prefix=/usr --wrap-mode=nofallback -Dxwayland=disabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
     ninja -C out -j 6 && \
     meson setup compat --prefix=/usr --wrap-mode=nofallback -Dxwayland=enabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \

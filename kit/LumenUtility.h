@@ -8,6 +8,7 @@
 - (BOOL)isToplevelMaximized:(int)number;
 - (void)setToplevel:(int)number fullScreen:(BOOL)flag;
 - (BOOL)isToplevelFullScreen:(int)number;
+- (BOOL)setToplevel:(int)number inhibitsShortcuts:(BOOL)flag;
 @end
 
 // The compositor owns this state. Screen frames use output pixels, so on a
@@ -32,6 +33,11 @@ static inline BOOL LMWindowIsFullScreen(NSWindow *window) {
 static inline void LMWindowSetFullScreen(NSWindow *window, BOOL flag) {
     if (LMWindowSupportsFullScreen())
         [GSCurrentServer() setToplevel:(int)[window windowNumber] fullScreen:flag];
+}
+static inline BOOL LMWindowSetInhibitsShortcuts(NSWindow *window, BOOL flag) {
+    GSDisplayServer *server = GSCurrentServer();
+    return window && [server respondsToSelector:@selector(setToplevel:inhibitsShortcuts:)] &&
+        [server setToplevel:(int)[window windowNumber] inhibitsShortcuts:flag];
 }
 
 // Common scroll routing and restoration without prescribing document lifetime.

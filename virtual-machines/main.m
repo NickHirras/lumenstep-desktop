@@ -240,8 +240,7 @@ static NSArray *ImageTypes(void) {
     fullItem = [self menu:view title:@"Enter Full Screen" action:@selector(toggleFullScreen:)
         key:[NSString stringWithFormat:@"%C",(unichar)NSF11FunctionKey]];
     [fullItem setKeyEquivalentModifierMask:0];
-    [self menu:view title:@"Release Keyboard" action:@selector(releaseKeyboard:) key:@"g"].keyEquivalentModifierMask =
-        NSCommandKeyMask | NSAlternateKeyMask;
+    [self menu:view title:@"Release Keyboard" action:@selector(releaseKeyboard:) key:@""];
     [self menu:view title:@"Save Guest Screenshot" action:@selector(saveScreenshot:) key:@"s"];
     [self menu:view title:@"Play Guest Sound" action:@selector(toggleSound:) key:@""];
     [self menu:view title:@"Match Window Size" action:@selector(toggleResize:) key:@""];
@@ -486,7 +485,7 @@ static NSArray *ImageTypes(void) {
 - (void)help:(id)sender {
     [display releaseInput];
     [LMReview presentIn:window header:[self inset] title:@"Using Virtual Machines"
-        explanation:@"Choose an image or download a verified installer. An installer sees only the virtual disk. After installing, shut down inside the guest and choose Installation Finished. For an existing IMG, RAW or QCOW2 disk, choose the image itself.\n\nClick the screen to type. The pointer is always free. Click Release Keyboard or press Ctrl+Alt+G to return here. F11 switches full screen.\n\nClosing the screen leaves the machine running. Shut it down from inside the guest before logging out."
+        explanation:@"Choose an image or download a verified installer. An installer sees only the virtual disk. After installing, shut down inside the guest and choose Installation Finished. For an existing IMG, RAW or QCOW2 disk, choose the image itself.\n\nClick the screen to type. Desktop shortcuts such as Alt+Tab and Super go to the guest while captured. The pointer is always free. Click Release Keyboard or tap Left Ctrl+Alt to return here. F11 switches full screen.\n\nClosing the screen leaves the machine running. Shut it down from inside the guest before logging out."
         confirm:nil target:nil action:NULL];
 }
 - (void)showProblem:(NSString *)message {
@@ -878,7 +877,7 @@ static NSArray *ImageTypes(void) {
     trailing -= kw;
     [keyboard setFrame:LMLogicalRect(area,NSMakeRect(trailing,y,kw,LMSizeTarget),rtl)];
     [keyboard setEnabled:!paused && [display isConnected]];
-    [keyboard setToolTip:focused ? @"Release Keyboard (Ctrl+Alt+G)" : @"Use Keyboard"];
+    [keyboard setToolTip:focused ? @"Release Keyboard (Left Ctrl+Alt)" : @"Use Keyboard"];
     [library setFrame:LMLogicalRect(area,NSMakeRect(gap,y,lw,LMSizeTarget),rtl)];
     [library setEnabled:!job];
     CGFloat installWidth = VMStyle(guestFinish,@"Installation Finished…",LMIconEject,NO);
@@ -891,7 +890,7 @@ static NSArray *ImageTypes(void) {
     }
     // Preserve the release hint and full-screen escape route at every width.
     // The same actions remain in the menu when there is no room here.
-    CGFloat reserve = lw+5*gap+LMStableTextWidth(focused ? @"Ctrl+Alt+G releases the keyboard" :
+    CGFloat reserve = lw+5*gap+LMStableTextWidth(focused ? @"Left Ctrl+Alt releases the keyboard" :
         @"Click the screen to type",LMTypeLabelSize,LMTypeBoldWeight);
     CGFloat soundWidth = VMStyle(soundButton,soundOn ? @"Mute" : @"Unmute",LMIconAudio,NO);
     CGFloat shotWidth = VMStyle(shotButton,@"Save Guest Screenshot",LMIconImage,YES);
@@ -909,10 +908,10 @@ static NSArray *ImageTypes(void) {
         [shotButton setToolTip:@"Save Guest Screenshot (Ctrl+S)"];
     }
     CGFloat labelWidth = trailing-lw-4*gap;
-    NSString *status = paused ? @"Paused" : focused ? @"Ctrl+Alt+G releases the keyboard" :
+    NSString *status = paused ? @"Paused" : focused ? @"Left Ctrl+Alt releases the keyboard" :
         [shutdownID isEqual:[selected objectForKey:@"id"]] ? @"Shutdown requested" : @"Click the screen to type";
     if (focused && LMStableTextWidth(status,LMTypeLabelSize,LMTypeBoldWeight) > labelWidth)
-        status = @"Ctrl+Alt+G";
+        status = @"Left Ctrl+Alt";
     NSString *label = fs ? [NSString stringWithFormat:@"%@  ·  %@",VMName([self items],selected),status] : status;
     if (LMStableTextWidth(label,LMTypeLabelSize,LMTypeBoldWeight) > labelWidth) label = status;
     [guestLabel setHidden:LMStableTextWidth(label,LMTypeLabelSize,LMTypeBoldWeight) > labelWidth];
@@ -963,7 +962,7 @@ static NSArray *ImageTypes(void) {
     area.size.height -= inset;
     BOOL focused = viewing && [window firstResponder] == display;
     NSString *caption = !viewing ? AppTitle : [NSString stringWithFormat:@"%@  —  %@",
-        focused ? @"Ctrl+Alt+G releases keyboard" : AppTitle, VMName([self items],selected)];
+        focused ? @"Left Ctrl+Alt releases keyboard" : AppTitle, VMName([self items],selected)];
     if (viewing && [[selected objectForKey:@"sandbox"] boolValue])
         caption = [caption stringByAppendingString:[[selected objectForKey:@"guest_commands"] boolValue] ?
             @"  ·  Sandbox · Guest commands on" : @"  ·  Sandbox"];
@@ -1981,13 +1980,8 @@ static NSArray *ImageTypes(void) {
         if (down) [self toggleFullScreen:nil];
         return YES;
     }
-    if (viewing && [window firstResponder] == display) {
-        if (control && (flags & NSAlternateKeyMask) && (key == 'g' || key == 'G' || [event keyCode] == 42)) {
-            if (down) [self releaseKeyboard:nil];
-            return YES;
-        }
+    if (viewing && [window firstResponder] == display)
         return [display handleKeyEvent:event];
-    }
     if (!down) return NO;
     if (key == 27) {
         if (transferVerb && job) [self stopTransfer:nil];

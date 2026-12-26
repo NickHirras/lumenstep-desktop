@@ -75,16 +75,136 @@ id=$(lumen-vm list | awk '/running/ {print $1}')
 test -n "$id"
 sha256sum -c original
 sleep .6
+active_title() { wlrctl toplevel list state:active | grep -Fx "LumenVirtualMachines: $1"; }
+# Send real evdev keycodes via zwp_virtual_keyboard_v1 (wtype assigns 1,2,...).
+evdev_keys() {
+    python3 - "$@" <<'PY'
+import array, os, socket, struct, sys, time
+
+KEYMAP = b"""xkb_keymap {
+  xkb_keycodes {
+    minimum = 8; maximum = 255;
+    <TAB> = 23; <LCTL> = 37; <AC05> = 42; <LALT> = 64; <LEFT> = 113; <LWIN> = 133;
+  };
+  xkb_types { include "complete" };
+  xkb_compatibility { include "complete" };
+  xkb_symbols {
+    key <TAB>  { [ Tab ] };
+    key <LCTL> { [ Control_L ] };
+    key <AC05> { [ g, G ] };
+    key <LALT> { [ Alt_L ] };
+    key <LEFT> { [ Left ] };
+    key <LWIN> { [ Super_L ] };
+    modifier_map Control { <LCTL> };
+    modifier_map Mod1 { <LALT> };
+    modifier_map Mod4 { <LWIN> };
+  };
+};\0"""
+MODS = {29: 4, 56: 8, 125: 64}  # Control, Mod1 (Alt), Mod4 (Logo)
+NAMES = {"ctrl": 29, "alt": 56, "super": 125, "tab": 15, "g": 34, "left": 105}
+
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"]))
+def send(obj, op, payload=b"", fds=()):
+    msg = struct.pack("<II", obj, (len(payload) + 8) << 16 | op) + payload
+    if fds:
+        s.sendmsg([msg], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))])
+    else:
+        s.sendall(msg)
+def recv_until(cb_id):
+    buf = b""
+    globals_map = {}
+    while True:
+        chunk = s.recv(4096)
+        if not chunk: break
+        buf += chunk
+        while len(buf) >= 8:
+            obj, word = struct.unpack_from("<II", buf, 0)
+            size, op = word >> 16, word & 0xffff
+            if len(buf) < size: break
+            body, buf = buf[8:size], buf[size:]
+            if obj == 2 and op == 0:
+                name, slen = struct.unpack_from("<II", body, 0)
+                iface = body[8:8+slen-1].decode()
+                ver = struct.unpack_from("<I", body, 8 + ((slen + 3) & ~3))[0]
+                globals_map[iface] = (name, ver)
+            elif obj == cb_id and op == 0:
+                return globals_map
+send(1, 1, struct.pack("<I", 2))  # display.get_registry -> 2
+send(1, 0, struct.pack("<I", 3))  # display.sync -> 3
+g = recv_until(3)
+def bind(iface, new_id, ver=1):
+    name, avail = g[iface]
+    enc = iface.encode() + b"\0"
+    pad = enc + b"\0" * ((-len(enc)) % 4)
+    send(2, 0, struct.pack("<II", name, len(enc)) + pad + struct.pack("<II", min(ver, avail), new_id))
+bind("wl_seat", 4, 1)
+bind("zwp_virtual_keyboard_manager_v1", 5, 1)
+send(5, 0, struct.pack("<II", 4, 6))  # create_virtual_keyboard(seat=4, id=6)
+fd = os.memfd_create("keymap")
+os.write(fd, KEYMAP)
+os.lseek(fd, 0, os.SEEK_SET)
+send(6, 0, struct.pack("<II", 1, len(KEYMAP)), fds=[fd])  # keymap(xkb_v1, fd, size)
+os.close(fd)
+send(1, 0, struct.pack("<I", 7))
+recv_until(7)
+depressed = 0
+t = 1
+for arg in sys.argv[1:]:
+    down = arg.startswith("+")
+    code = NAMES[arg[1:]]
+    send(6, 1, struct.pack("<III", t, code, 1 if down else 0))  # key
+    if code in MODS:
+        depressed = (depressed | MODS[code]) if down else (depressed & ~MODS[code])
+        send(6, 2, struct.pack("<IIII", depressed, 0, 0, 0))  # modifiers
+    t += 20
+    time.sleep(0.03)
+send(1, 0, struct.pack("<I", 8))
+recv_until(8)
+send(6, 3)  # destroy
+s.close()
+PY
+}
 wtype -s 250 -k F11
 wait_for wlrctl toplevel find app_id:LumenVirtualMachines state:fullscreen
 click 640 420
-wait_for title_contains 'Ctrl+Alt+G releases keyboard'
+wait_for title_contains 'Left Ctrl+Alt releases keyboard'
 grim /out/full.png
+# While captured, host shortcuts (Alt+Tab, Super, Super+Left) are inhibited and
+# Ctrl+Alt+<key> stays inside the guest. Tapping Left Ctrl+Alt alone releases.
+evdev_keys +alt +tab -tab -alt
+sleep .3
+title_contains 'Left Ctrl+Alt releases keyboard'
+wlrctl toplevel find app_id:LumenVirtualMachines state:fullscreen state:active
+evdev_keys +super -super
+sleep .3
+title_contains 'Left Ctrl+Alt releases keyboard'
+evdev_keys +super +left -left -super
+sleep .3
+title_contains 'Left Ctrl+Alt releases keyboard'
+evdev_keys +ctrl +alt +g -g -alt -ctrl
+sleep .3
+title_contains 'Left Ctrl+Alt releases keyboard'
+evdev_keys +ctrl +alt -alt -ctrl
+wait_for title_contains 'Virtual Machines  —  Trial'
 # Both escape routes remain pointer-accessible at this width.
+click 640 420
+wait_for title_contains 'Left Ctrl+Alt releases keyboard'
 click 900 24
 wait_for title_contains 'Virtual Machines  —  Trial'
 click 1200 24
 wait_for wlrctl toplevel find app_id:LumenVirtualMachines state:-fullscreen
+# Capture in windowed mode too so screenshots cover both window and full screen.
+click 640 420
+wait_for title_contains 'Left Ctrl+Alt releases keyboard'
+grim /out/captured-windowed.png
+evdev_keys +alt +ctrl -ctrl -alt
+wait_for title_contains 'Virtual Machines  —  Trial'
+# Once released, host shortcuts such as Alt+Tab switch windows again.
+evdev_keys +alt +tab -tab -alt
+wait_for active_title 'Virtual Machines'
+evdev_keys +alt +tab -tab -alt
+wait_for active_title 'Virtual Machines  —  Trial'
 # Closing the screen leaves one process and its Activity. A second launcher
 # must reactivate that same process, even if the guest was started elsewhere.
 wtype -s 250 -M ctrl -k w -m ctrl

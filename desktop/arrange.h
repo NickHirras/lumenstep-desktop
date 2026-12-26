@@ -809,7 +809,7 @@ tile_key(struct server *s, uint32_t sym, uint32_t mods)
 		? (mods & WLR_MODIFIER_SHIFT ? -1 : 1) : 0;
 	bool enter = sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter;
 	struct view *v = s->active_view;
-	if ((dx || dy) && mods == WLR_MODIFIER_LOGO && v && !v->inhibits_keybinds
+	if ((dx || dy) && mods == WLR_MODIFIER_LOGO && v && !seat_keyboard_shortcuts_inhibited(s)
 			&& output_is_usable(v->output)) {
 		dismiss();
 		ui.owner = v->lumen_id;

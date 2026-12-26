@@ -1,0 +1,160 @@
+--- a/include/labwc.h
++++ b/include/labwc.h
+@@ -375,6 +375,9 @@ struct server {
+ 	struct wlr_pointer_constraints_v1 *constraints;
+ 	struct wl_listener new_constraint;
+ 
++	struct wlr_keyboard_shortcuts_inhibit_manager_v1 *keyboard_shortcuts_inhibit;
++	struct wl_listener new_keyboard_shortcuts_inhibitor;
++
+ 	struct wlr_tearing_control_manager_v1 *tearing_control;
+ 	struct wl_listener tearing_new_object;
+ 
+@@ -591,4 +594,8 @@ void create_constraint(struct wl_listener *listener, void *data);
+ void constrain_cursor(struct server *server, struct wlr_pointer_constraint_v1
+ 	*constraint);
+ 
++void handle_new_keyboard_shortcuts_inhibitor(struct wl_listener *listener, void *data);
++void seat_update_keyboard_shortcuts_inhibit(struct server *server);
++bool seat_keyboard_shortcuts_inhibited(struct server *server);
++
+ #endif /* LABWC_H */
+--- a/src/input/keyboard.c
++++ b/src/input/keyboard.c
+@@ -204,9 +204,8 @@ match_keybinding_for_sym(struct server *server, uint32_t modifiers,
+ 		if (modifiers ^ keybind->modifiers) {
+ 			continue;
+ 		}
+-		if (server->seat.nr_inhibited_keybind_views
+-				&& server->active_view
+-				&& server->active_view->inhibits_keybinds
++		if (seat_keyboard_shortcuts_inhibited(server)
++				&& !keybind->allow_when_locked
+ 				&& !actions_contain_toggle_keybinds(&keybind->actions)) {
+ 			continue;
+ 		}
+--- a/src/seat.c
++++ b/src/seat.c
+@@ -6,6 +6,7 @@
+ #include <wlr/backend/libinput.h>
+ #include <wlr/types/wlr_input_device.h>
+ #include <wlr/types/wlr_keyboard.h>
++#include <wlr/types/wlr_keyboard_shortcuts_inhibit_v1.h>
+ #include <wlr/types/wlr_pointer.h>
+ #include <wlr/types/wlr_touch.h>
+ #include <wlr/util/log.h>
+@@ -506,6 +507,71 @@ new_virtual_keyboard(struct wl_listener *listener, void *data)
+ 	seat_add_device(seat, input);
+ }
+ 
++void
++seat_update_keyboard_shortcuts_inhibit(struct server *server)
++{
++	if (!server->keyboard_shortcuts_inhibit) {
++		return;
++	}
++	struct wlr_surface *focused = NULL;
++	if (!server->session_lock_manager->locked
++			&& server->input_mode == LAB_INPUT_STATE_PASSTHROUGH) {
++		focused = server->seat.seat->keyboard_state.focused_surface;
++	}
++	struct wlr_keyboard_shortcuts_inhibitor_v1 *inhibitor;
++	wl_list_for_each(inhibitor,
++			&server->keyboard_shortcuts_inhibit->inhibitors, link) {
++		bool active = focused
++			&& inhibitor->seat == server->seat.seat
++			&& inhibitor->surface == focused;
++		if (active && !inhibitor->active) {
++			wlr_keyboard_shortcuts_inhibitor_v1_activate(inhibitor);
++		} else if (!active && inhibitor->active) {
++			wlr_keyboard_shortcuts_inhibitor_v1_deactivate(inhibitor);
++		}
++	}
++}
++
++void
++handle_new_keyboard_shortcuts_inhibitor(struct wl_listener *listener, void *data)
++{
++	struct server *server = wl_container_of(listener, server,
++		new_keyboard_shortcuts_inhibitor);
++	(void)data;
++	seat_update_keyboard_shortcuts_inhibit(server);
++}
++
++bool
++seat_keyboard_shortcuts_inhibited(struct server *server)
++{
++	if (server->session_lock_manager->locked) {
++		return false;
++	}
++	if (server->seat.nr_inhibited_keybind_views
++			&& server->active_view
++			&& server->active_view->inhibits_keybinds) {
++		return true;
++	}
++	if (!server->keyboard_shortcuts_inhibit) {
++		return false;
++	}
++	struct wlr_surface *focused =
++		server->seat.seat->keyboard_state.focused_surface;
++	if (!focused) {
++		return false;
++	}
++	struct wlr_keyboard_shortcuts_inhibitor_v1 *inhibitor;
++	wl_list_for_each(inhibitor,
++			&server->keyboard_shortcuts_inhibit->inhibitors, link) {
++		if (inhibitor->active
++				&& inhibitor->seat == server->seat.seat
++				&& inhibitor->surface == focused) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ static void
+ focus_change_notify(struct wl_listener *listener, void *data)
+ {
+@@ -515,6 +580,8 @@ focus_change_notify(struct wl_listener *listener, void *data)
+ 	struct wlr_surface *surface = event->new_surface;
+ 	struct view *view = surface ? view_from_wlr_surface(surface) : NULL;
+ 
++	seat_update_keyboard_shortcuts_inhibit(server);
++
+ 	/*
+ 	 * Prevent focus switch to non-view surface (e.g. layer-shell
+ 	 * or xwayland-unmanaged) from updating view state
+--- a/src/server.c
++++ b/src/server.c
+@@ -14,6 +14,7 @@
+ #include <wlr/types/wlr_foreign_toplevel_management_v1.h>
+ #include <wlr/types/wlr_fractional_scale_v1.h>
+ #include <wlr/types/wlr_gamma_control_v1.h>
++#include <wlr/types/wlr_keyboard_shortcuts_inhibit_v1.h>
+ #include <wlr/types/wlr_presentation_time.h>
+ #include <wlr/types/wlr_primary_selection_v1.h>
+ #include <wlr/types/wlr_screencopy_v1.h>
+@@ -664,6 +665,13 @@ server_init(struct server *server)
+ 	wl_signal_add(&server->constraints->events.new_constraint,
+ 		&server->new_constraint);
+ 
++	server->keyboard_shortcuts_inhibit =
++		wlr_keyboard_shortcuts_inhibit_v1_create(server->wl_display);
++	server->new_keyboard_shortcuts_inhibitor.notify =
++		handle_new_keyboard_shortcuts_inhibitor;
++	wl_signal_add(&server->keyboard_shortcuts_inhibit->events.new_inhibitor,
++		&server->new_keyboard_shortcuts_inhibitor);
++
+ 	server->foreign_toplevel_manager =
+ 		wlr_foreign_toplevel_manager_v1_create(server->wl_display);
+ 
+@@ -769,6 +777,9 @@ server_finish(struct server *server)
+ 	if (sighup_source) {
+ 		wl_event_source_remove(sighup_source);
+ 	}
++	if (server->keyboard_shortcuts_inhibit) {
++		wl_list_remove(&server->new_keyboard_shortcuts_inhibitor.link);
++	}
+ 	lumen_unresponsive_finish(server);
+ 	lumen_overview_finish(server);
+ 	lumen_workspaces_finish(server);

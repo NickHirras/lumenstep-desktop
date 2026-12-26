@@ -149,6 +149,7 @@ typedef struct _WaylandConfig
   struct org_kde_kwin_appmenu_manager *appmenu_manager;
   uint32_t beside_name;
   struct xdg_activation_v1 *activation;
+  struct zwp_keyboard_shortcuts_inhibit_manager_v1 *shortcutsInhibitManager;
 
 // keyboard
   struct zwp_text_input_manager_v3 *textManager;
@@ -223,6 +224,8 @@ struct window
   BOOL maximized, fullscreen, toplevel_state_changed;
   struct zxdg_toplevel_decoration_v1 *decoration;
   struct org_kde_kwin_appmenu *appmenu;
+  struct zwp_keyboard_shortcuts_inhibitor_v1 *shortcutsInhibitor;
+  BOOL shortcutsInhibited;
   BOOL moving;
   BOOL resizing;
   BOOL ignoreMouse;

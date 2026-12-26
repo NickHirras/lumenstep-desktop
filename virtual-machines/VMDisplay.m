@@ -3,6 +3,11 @@
 #define _GNU_SOURCE
 #endif
 #import "VMDisplay.h"
+#if __has_include("../kit/LumenUtility.h")
+#import "../kit/LumenUtility.h"
+#else
+#import <LumenStep/LumenUtility.h>
+#endif
 #include <errno.h>
 #include <linux/input-event-codes.h>
 #include <poll.h>
@@ -592,6 +597,7 @@ static uint8_t guestKey(unsigned code) {
 - (void)reportFocus { [delegate displayFocusChanged:self]; }
 - (BOOL)becomeFirstResponder {
     if (previewOnly) return NO;
+    LMWindowSetInhibitsShortcuts([self window], YES);
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(reportFocus) object:nil];
     [self reportFocus];
     return YES;
@@ -600,7 +606,7 @@ static uint8_t guestKey(unsigned code) {
 - (NSString *)accessibilityLabel { return previewOnly ? @"Virtual machine preview" : @"Virtual machine screen"; }
 - (NSString *)accessibilityRole { return NSAccessibilityImageRole; }
 - (NSString *)accessibilityHelp {
-    return previewOnly ? nil : @"Press to use the keyboard here. Ctrl+Alt+G returns to LumenStep.";
+    return previewOnly ? nil : @"Press to use the keyboard here. Tap Left Ctrl+Alt to return to LumenStep.";
 }
 - (BOOL)accessibilityPerformPress { return [self acceptsFirstResponder] && [[self window] makeFirstResponder:self]; }
 
@@ -746,21 +752,54 @@ static uint8_t guestKey(unsigned code) {
     if (!held[guestKey(KEY_RIGHTALT)]) [self key:KEY_LEFTALT down:(flags & NSAlternateKeyMask) != 0];
 }
 
+- (BOOL)otherKeyHeld {
+    for (int i = 1; i < 256; i++)
+        if (i != KEY_LEFTCTRL && i != KEY_LEFTALT && held[i]) return YES;
+    return NO;
+}
+
 - (BOOL)handleKeyEvent:(NSEvent *)event {
     NSEventType type = [event type];
     if (![self acceptsFirstResponder] || [[self window] firstResponder] != self ||
         (type != NSKeyDown && type != NSKeyUp && type != NSFlagsChanged)) return NO;
     if (type == NSFlagsChanged) {
         [self syncModifiers:[event modifierFlags]];
+        if (!held[KEY_LEFTCTRL] && !held[KEY_LEFTALT])
+            releaseChordArmed = releaseChordTainted = NO;
         return YES;
     }
-    if ([event isARepeat]) return YES;
+    if ([event isARepeat] || [event keyCode] < 8) return YES;
     unsigned code = [event keyCode] - 8;
+    BOOL down = type == NSKeyDown;
+    BOOL isReleaseMod = code == KEY_LEFTCTRL || code == KEY_LEFTALT;
+    if (!isReleaseMod) {
+        releaseChordArmed = NO;
+        if (held[KEY_LEFTCTRL] || held[KEY_LEFTALT]) releaseChordTainted = YES;
+    }
     // Wayland reports an individual modifier before the aggregate changes.
     if (code != KEY_LEFTSHIFT && code != KEY_RIGHTSHIFT && code != KEY_LEFTCTRL &&
         code != KEY_RIGHTCTRL && code != KEY_LEFTALT && code != KEY_RIGHTALT)
         [self syncModifiers:[event modifierFlags]];
-    [self key:guestKey(code) down:type == NSKeyDown];
+    [self key:guestKey(code) down:down];
+    if (isReleaseMod) {
+        if (down) {
+            if ([self otherKeyHeld]) {
+                releaseChordArmed = NO;
+                releaseChordTainted = YES;
+            } else if (held[KEY_LEFTCTRL] && held[KEY_LEFTALT] && !releaseChordTainted) {
+                releaseChordArmed = YES;
+            }
+        } else if (!held[KEY_LEFTCTRL] && !held[KEY_LEFTALT]) {
+            BOOL shouldRelease = releaseChordArmed && !releaseChordTainted;
+            releaseChordArmed = releaseChordTainted = NO;
+            if (shouldRelease) {
+                if ([(id)delegate respondsToSelector:@selector(releaseKeyboard:)])
+                    [(id)delegate performSelector:@selector(releaseKeyboard:) withObject:self];
+                else
+                    [self releaseInput];
+            }
+        }
+    }
     return YES;
 }
 
@@ -775,9 +814,11 @@ static uint8_t guestKey(unsigned code) {
     if (buttons) [self sendPointer:0];
     buttons = 0;
     wheel = 0;
+    releaseChordArmed = releaseChordTainted = NO;
 }
 
 - (BOOL)resignFirstResponder {
+    LMWindowSetInhibitsShortcuts([self window], NO);
     [self clearInput];
     // GNUstep updates firstResponder just after this callback returns.
     [self performSelector:@selector(reportFocus) withObject:nil afterDelay:0];
@@ -785,6 +826,7 @@ static uint8_t guestKey(unsigned code) {
 }
 
 - (void)releaseInput {
+    LMWindowSetInhibitsShortcuts([self window], NO);
     [self clearInput];
     if ([[self window] firstResponder] == self) [[self window] makeFirstResponder:nil];
 }
@@ -827,6 +869,10 @@ static uint8_t guestKey(unsigned code) {
     pointerX = MIN(w - 1, MAX(0, (int)((p.x - NSMinX(rect)) * w / NSWidth(rect))));
     pointerY = MIN(h - 1, MAX(0, (int)((NSMaxY(rect) - p.y) * h / NSHeight(rect))));
     [self syncModifiers:[event modifierFlags]];
+    if (press || [event type] == NSScrollWheel) {
+        releaseChordArmed = NO;
+        if (held[KEY_LEFTCTRL] || held[KEY_LEFTALT]) releaseChordTainted = YES;
+    }
     buttons = (buttons | press) & ~release;
     if ([event type] == NSScrollWheel) {
         wheel += MAX(-12, MIN(12, [event deltaY]));

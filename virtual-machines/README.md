@@ -26,7 +26,7 @@ If a machine won’t start, open **Startup Help** in its details or the screen�
 
 ## Return to the desktop
 
-Click the screen or **Use Keyboard** to type inside the guest. The pointer always moves back to the host controls. Choose **Release Keyboard** or press **Ctrl+Alt+G**. In full screen, **Leave Full Screen** stays at the top. **F11** also switches between views on LumenStep. Use the **…** menu to send F11 or Ctrl+Alt+Delete to the guest.
+Click the screen or **Use Keyboard** to type inside the guest. While captured, desktop shortcuts such as **Alt+Tab** and **Super** go to the guest; the pointer always moves back to the host controls. Choose **Release Keyboard** or tap **Left Ctrl+Alt** (with no other key pressed) to return to LumenStep. In full screen, **Leave Full Screen** stays at the top. **F11** also switches between views on LumenStep. Use the **…** menu to send F11 or Ctrl+Alt+Delete to the guest.
 
 **Machines** brings the library forward. Each guest has a separate window. The selected machine shows a silent live preview. Closing a screen or the library leaves running guests in Activities. Select **Show Screen** to return. **Pause** keeps the machine’s memory in use. Before logging out, save your work and shut down inside each guest. **Shut Down** sends a power button request. Check the screen for prompts. **Force Off…** loses unsaved guest work.
 

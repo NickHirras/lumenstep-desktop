@@ -58,6 +58,7 @@
 #include "TextInput.inc"
 #include "Beside.inc"
 #include "Activation.inc"
+#include "ShortcutsInhibit.inc"
 
 // Labwc honors server-side mode in the nested desktop.
 static void decoration_mode(void *data, struct zxdg_toplevel_decoration_v1 *decoration,
@@ -101,6 +102,9 @@ handle_global(void *data, struct wl_registry *registry, uint32_t name,
     wlconfig->beside_name = name;
   else if (strcmp(interface, xdg_activation_v1_interface.name) == 0)
     wlconfig->activation = wl_registry_bind(registry, name, &xdg_activation_v1_interface, 1);
+  else if (strcmp(interface, zwp_keyboard_shortcuts_inhibit_manager_v1_interface.name) == 0)
+    wlconfig->shortcutsInhibitManager = wl_registry_bind(registry, name,
+      &zwp_keyboard_shortcuts_inhibit_manager_v1_interface, 1);
   else if (getenv("LUMEN_DESKTOP") && strcmp(interface, zxdg_decoration_manager_v1_interface.name) == 0)
     wlconfig->decorations = wl_registry_bind(registry, name, &zxdg_decoration_manager_v1_interface, 1);
   else if (strcmp(interface, org_kde_kwin_appmenu_manager_interface.name) == 0)
@@ -1296,6 +1300,7 @@ WaylandServer (SurfaceRoles)
   if (window->wlconfig->pointer.focus == window) window->wlconfig->pointer.focus = NULL;
   if (window->wlconfig->pointer.captured == window) window->wlconfig->pointer.captured = NULL;
   if (window->wlconfig->textWindow == window) endSearchInput(window->wlconfig);
+  lm_clear_shortcuts_inhibitor(window);
   if (window->wlconfig->keyboard_focus == window)
     {
       WLStopKeyRepeat(window->wlconfig);

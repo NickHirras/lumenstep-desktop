@@ -211,6 +211,12 @@ static void testExtensions(VMDisplay *screen, int server, NSString *path) {
     close(preview);
 }
 
+static NSEvent *physKey(NSWindow *window, NSEventType t, int code, NSUInteger flags) {
+    return [NSEvent keyEventWithType:t location:NSZeroPoint modifierFlags:flags
+        timestamp:0 windowNumber:[window windowNumber] context:nil
+        characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:code+8];
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
@@ -267,6 +273,68 @@ int main(void) {
         assert([screen handleKeyEvent:altGr]);
         checkKey(fd, 0xb8, !i);
     }
+    // Super and Alt+Tab reach the guest directly without releasing input.
+    for (int i = 0; i < 2; i++) {
+        NSEvent *superKey = [NSEvent keyEventWithType:i ? NSKeyUp : NSKeyDown location:NSZeroPoint
+            modifierFlags:0 timestamp:0 windowNumber:[window windowNumber] context:nil
+            characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:125+8];
+        assert([screen handleKeyEvent:superKey]);
+        checkKey(fd, 0xdb, !i);
+    }
+    assert(observer->focused);
+
+    // Left Ctrl+Alt+G and Left Ctrl+Alt+T pass through without releasing input.
+    assert([screen handleKeyEvent:physKey(window, NSKeyDown, 29, 0)]); checkKey(fd, 29, YES);
+    assert([screen handleKeyEvent:physKey(window, NSKeyDown, 56, NSCommandKeyMask)]); checkKey(fd, 56, YES);
+    assert([screen handleKeyEvent:physKey(window, NSKeyDown, 34, NSCommandKeyMask | NSAlternateKeyMask)]); checkKey(fd, 34, YES);
+    assert([screen handleKeyEvent:physKey(window, NSKeyUp, 34, NSCommandKeyMask | NSAlternateKeyMask)]); checkKey(fd, 34, NO);
+    assert([screen handleKeyEvent:physKey(window, NSKeyUp, 56, NSCommandKeyMask)]); checkKey(fd, 56, NO);
+    assert([screen handleKeyEvent:physKey(window, NSKeyUp, 29, 0)]); checkKey(fd, 29, NO);
+    pump();
+    assert(observer->focused);
+
+    // Left Ctrl + Right Alt (AltGr) never releases input.
+    assert([screen handleKeyEvent:physKey(window, NSKeyDown, 29, 0)]); checkKey(fd, 29, YES);
+    assert([screen handleKeyEvent:physKey(window, NSKeyDown, 100, NSCommandKeyMask)]); checkKey(fd, 0xb8, YES);
+    assert([screen handleKeyEvent:physKey(window, NSKeyUp, 100, NSCommandKeyMask)]); checkKey(fd, 0xb8, NO);
+    assert([screen handleKeyEvent:physKey(window, NSKeyUp, 29, 0)]); checkKey(fd, 29, NO);
+    pump();
+    assert(observer->focused);
+
+    // Left Ctrl+Alt + pointer click passes through without releasing input.
+    assert([screen handleKeyEvent:physKey(window, NSKeyDown, 29, 0)]); checkKey(fd, 29, YES);
+    assert([screen handleKeyEvent:physKey(window, NSKeyDown, 56, NSCommandKeyMask)]); checkKey(fd, 56, YES);
+    [screen mouseDown:[NSEvent mouseEventWithType:NSLeftMouseDown location:NSMakePoint(310, 270)
+        modifierFlags:NSCommandKeyMask | NSAlternateKeyMask timestamp:0 windowNumber:[window windowNumber]
+        context:nil eventNumber:10 clickCount:1 pressure:1]];
+    checkPointer(fd, 1, 3, 0);
+    [screen mouseUp:[NSEvent mouseEventWithType:NSLeftMouseUp location:NSMakePoint(310, 270)
+        modifierFlags:NSCommandKeyMask | NSAlternateKeyMask timestamp:0 windowNumber:[window windowNumber]
+        context:nil eventNumber:11 clickCount:1 pressure:0]];
+    checkPointer(fd, 0, 3, 0);
+    assert([screen handleKeyEvent:physKey(window, NSKeyUp, 56, NSCommandKeyMask)]); checkKey(fd, 56, NO);
+    assert([screen handleKeyEvent:physKey(window, NSKeyUp, 29, 0)]); checkKey(fd, 29, NO);
+    pump();
+    assert(observer->focused);
+
+    // Tapping Left Ctrl + Left Alt alone releases input on release (either order).
+    assert([screen handleKeyEvent:physKey(window, NSKeyDown, 29, 0)]); checkKey(fd, 29, YES);
+    assert([screen handleKeyEvent:physKey(window, NSKeyDown, 56, NSCommandKeyMask)]); checkKey(fd, 56, YES);
+    assert([screen handleKeyEvent:physKey(window, NSKeyUp, 56, NSCommandKeyMask)]); checkKey(fd, 56, NO);
+    assert(observer->focused);
+    assert([screen handleKeyEvent:physKey(window, NSKeyUp, 29, 0)]); checkKey(fd, 29, NO);
+    pump();
+    assert(!observer->focused);
+
+    assert([window makeFirstResponder:screen] && observer->focused);
+    assert([screen handleKeyEvent:physKey(window, NSKeyDown, 56, 0)]); checkKey(fd, 56, YES);
+    assert([screen handleKeyEvent:physKey(window, NSKeyDown, 29, NSAlternateKeyMask)]); checkKey(fd, 29, YES);
+    assert([screen handleKeyEvent:physKey(window, NSKeyUp, 29, NSAlternateKeyMask)]); checkKey(fd, 29, NO);
+    assert([screen handleKeyEvent:physKey(window, NSKeyUp, 56, 0)]); checkKey(fd, 56, NO);
+    pump();
+    assert(!observer->focused);
+
+    assert([window makeFirstResponder:screen] && observer->focused);
     NSEvent *key = [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:NSCommandKeyMask
         timestamp:0 windowNumber:[window windowNumber] context:nil characters:@"w"
         charactersIgnoringModifiers:@"w" isARepeat:NO keyCode:17+8];
