@@ -1,0 +1,376 @@
+{
+  "widget": 1,
+  "id": "sticky-notes",
+  "name": "Sticky Notes",
+  "description": "Color-coded personal sticky notes with quick switching, inline editing, font sizing, and local JSON storage — strictly Desktop-only.",
+  "category": "productivity",
+  "order": 6,
+  "keywords": ["sticky", "notes", "memo", "scratchpad", "jot", "reminders", "color", "text"],
+  "prompt_card": "Pin color-coded sticky notes with quick switching, inline editing, and font size toggle",
+  "sizes": ["small", "medium", "large"],
+  "preferred_size": "medium",
+  "visibility": "desktop",
+  "allowed_visibilities": ["desktop"],
+  "refresh": {
+    "mode": "event"
+  },
+  "source": {
+    "type": "notes.sticky"
+  },
+  "grants": {},
+  "settings": {
+    "default_color": {
+      "type": "choice",
+      "label": "Default note color",
+      "choices": ["indigo", "amber", "mint", "rose", "slate"],
+      "default": "amber"
+    },
+    "default_font_size": {
+      "type": "choice",
+      "label": "Default text size",
+      "choices": ["compact", "large"],
+      "default": "compact"
+    }
+  },
+  "sample": {
+    "has_notes": true,
+    "notes_count": 3,
+    "active_index": 0,
+    "color_id": "amber",
+    "color_label": "Amber",
+    "is_indigo": false,
+    "is_amber": true,
+    "is_mint": false,
+    "is_rose": false,
+    "is_slate": false,
+    "font_size": "compact",
+    "is_compact_font": true,
+    "is_large_font": false,
+    "note_header": "Amber · 1/3",
+    "note_header_full": "Amber · Note 1 of 3 · Desktop only",
+    "note_body": "Pick up oat milk, coffee beans, and fresh sourdough after work.",
+    "note_meta": "Compact text · 3 notes saved locally",
+    "edit_header": "Editing Amber · 1/3",
+    "all_heading": "3 NOTES · DESKTOP ONLY",
+    "notes_count_label": "3 notes",
+    "action_error": "",
+    "has_error": false,
+    "no_error": true,
+    "notes_rows": [
+      {"title": "Pick up oat milk, coffee beans, and fresh…", "detail": "Amber", "icon": "bookmark"},
+      {"title": "Share release checklist with design team", "detail": "Indigo", "icon": "bookmark"},
+      {"title": "Water monstera and basil on balcony", "detail": "Mint", "icon": "bookmark"}
+    ],
+    "notes_rows_compact": [
+      {"title": "Pick up oat milk, coffee…", "detail": "", "icon": "bookmark"},
+      {"title": "Share release checklist…", "detail": "", "icon": "bookmark"},
+      {"title": "Water monstera and basil…", "detail": "", "icon": "bookmark"}
+    ]
+  },
+  "empty": "No sticky notes yet",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Note",
+        "view": {
+          "type": "column",
+          "gap": 2,
+          "children": [
+            {
+              "type": "column",
+              "gap": 2,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$note_header", "role": "caption", "tone": "accent", "icon": "bookmark", "showIf": "$is_indigo", "keep": 1},
+                {"type": "text", "text": "$note_header", "role": "caption", "tone": "warning", "icon": "bookmark", "showIf": "$is_amber", "keep": 1},
+                {"type": "text", "text": "$note_header", "role": "caption", "tone": "success", "icon": "bookmark", "showIf": "$is_mint", "keep": 1},
+                {"type": "text", "text": "$note_header", "role": "caption", "tone": "danger", "icon": "bookmark", "showIf": "$is_rose", "keep": 1},
+                {"type": "text", "text": "$note_header", "role": "caption", "tone": "ink", "icon": "bookmark", "showIf": "$is_slate", "keep": 1},
+                {"type": "text", "text": "$note_body", "role": "body", "tone": "ink", "maxLines": 2, "showIf": "$is_compact_font", "keep": 1},
+                {"type": "text", "text": "$note_body", "role": "heading", "tone": "ink", "maxLines": 2, "showIf": "$is_large_font", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "‹", "style": "tonal", "action": "sticky.prev_note", "keep": 1},
+                    {"type": "button", "label": "›", "style": "tonal", "action": "sticky.next_note", "keep": 1},
+                    {"type": "button", "label": "Color", "style": "outlined", "action": "sticky.cycle_color", "keep": 2}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 2,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$note_header_full", "role": "caption", "tone": "accent", "icon": "bookmark", "showIf": "$is_indigo", "keep": 1},
+                {"type": "text", "text": "$note_header_full", "role": "caption", "tone": "warning", "icon": "bookmark", "showIf": "$is_amber", "keep": 1},
+                {"type": "text", "text": "$note_header_full", "role": "caption", "tone": "success", "icon": "bookmark", "showIf": "$is_mint", "keep": 1},
+                {"type": "text", "text": "$note_header_full", "role": "caption", "tone": "danger", "icon": "bookmark", "showIf": "$is_rose", "keep": 1},
+                {"type": "text", "text": "$note_header_full", "role": "caption", "tone": "ink", "icon": "bookmark", "showIf": "$is_slate", "keep": 1},
+                {"type": "text", "text": "$note_body", "role": "body", "tone": "ink", "maxLines": 2, "showIf": "$is_compact_font", "keep": 1},
+                {"type": "text", "text": "$note_body", "role": "heading", "tone": "ink", "maxLines": 2, "showIf": "$is_large_font", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "sticky.prev_note", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "tonal", "action": "sticky.next_note", "keep": 1},
+                    {"type": "button", "label": "Color", "style": "outlined", "action": "sticky.cycle_color", "keep": 1},
+                    {"type": "button", "label": "Large", "style": "outlined", "action": "sticky.toggle_font_size", "showIf": "$is_compact_font", "keep": 2},
+                    {"type": "button", "label": "Compact", "style": "tonal", "action": "sticky.toggle_font_size", "showIf": "$is_large_font", "keep": 2}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 8,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$note_header_full", "role": "caption", "tone": "accent", "icon": "bookmark", "showIf": "$is_indigo", "keep": 1},
+                    {"type": "text", "text": "$note_header_full", "role": "caption", "tone": "warning", "icon": "bookmark", "showIf": "$is_amber", "keep": 1},
+                    {"type": "text", "text": "$note_header_full", "role": "caption", "tone": "success", "icon": "bookmark", "showIf": "$is_mint", "keep": 1},
+                    {"type": "text", "text": "$note_header_full", "role": "caption", "tone": "danger", "icon": "bookmark", "showIf": "$is_rose", "keep": 1},
+                    {"type": "text", "text": "$note_header_full", "role": "caption", "tone": "ink", "icon": "bookmark", "showIf": "$is_slate", "keep": 1}
+                  ]
+                },
+                {"type": "text", "text": "$note_body", "role": "body", "tone": "ink", "maxLines": 3, "showIf": "$is_compact_font", "keep": 1},
+                {"type": "text", "text": "$note_body", "role": "heading", "tone": "ink", "maxLines": 3, "showIf": "$is_large_font", "keep": 1},
+                {"type": "text", "text": "$note_meta", "role": "caption", "tone": "secondary", "keep": 2},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "sticky.prev_note", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "tonal", "action": "sticky.next_note", "keep": 1},
+                    {"type": "button", "label": "Color", "style": "outlined", "action": "sticky.cycle_color", "keep": 1},
+                    {"type": "button", "label": "+ New", "style": "primary", "action": "sticky.add_note", "keep": 2}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 2,
+                  "children": [
+                    {"type": "toggle", "label": "Large text", "checked": "$is_large_font", "style": "switch", "action": "sticky.toggle_font_size", "keep": 2},
+                    {"type": "button", "label": "Delete", "style": "outlined", "action": "sticky.delete_note", "showIf": "$has_notes", "keep": 2}
+                  ]
+                },
+                {"type": "text", "text": "$all_heading", "role": "caption", "tone": "secondary", "keep": 3},
+                {"type": "list", "items": "$notes_rows", "max": 2, "emptyText": "No saved notes", "keep": 3}
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Edit",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$note_header", "role": "caption", "tone": "accent", "icon": "bookmark", "showIf": "$is_indigo", "keep": 1},
+                {"type": "text", "text": "$note_header", "role": "caption", "tone": "warning", "icon": "bookmark", "showIf": "$is_amber", "keep": 1},
+                {"type": "text", "text": "$note_header", "role": "caption", "tone": "success", "icon": "bookmark", "showIf": "$is_mint", "keep": 1},
+                {"type": "text", "text": "$note_header", "role": "caption", "tone": "danger", "icon": "bookmark", "showIf": "$is_rose", "keep": 1},
+                {"type": "text", "text": "$note_header", "role": "caption", "tone": "ink", "icon": "bookmark", "showIf": "$is_slate", "keep": 1},
+                {
+                  "type": "textInput",
+                  "stateKey": "draft_note",
+                  "placeholder": "Note…",
+                  "submitLabel": "Save",
+                  "action": "sticky.save_text",
+                  "maxLength": 240,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "+ New", "style": "primary", "action": "sticky.add_note", "keep": 1},
+                    {"type": "button", "label": "Del", "style": "outlined", "action": "sticky.delete_note", "showIf": "$has_notes", "keep": 2}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$edit_header", "role": "caption", "tone": "accent", "icon": "bookmark", "showIf": "$is_indigo", "keep": 1},
+                {"type": "text", "text": "$edit_header", "role": "caption", "tone": "warning", "icon": "bookmark", "showIf": "$is_amber", "keep": 1},
+                {"type": "text", "text": "$edit_header", "role": "caption", "tone": "success", "icon": "bookmark", "showIf": "$is_mint", "keep": 1},
+                {"type": "text", "text": "$edit_header", "role": "caption", "tone": "danger", "icon": "bookmark", "showIf": "$is_rose", "keep": 1},
+                {"type": "text", "text": "$edit_header", "role": "caption", "tone": "ink", "icon": "bookmark", "showIf": "$is_slate", "keep": 1},
+                {
+                  "type": "textInput",
+                  "stateKey": "draft_note",
+                  "placeholder": "Type updated note text…",
+                  "submitLabel": "Save",
+                  "action": "sticky.save_text",
+                  "maxLength": 240,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "+ New", "style": "primary", "action": "sticky.add_note", "keep": 1},
+                    {"type": "button", "label": "Color", "style": "tonal", "action": "sticky.cycle_color", "keep": 1},
+                    {"type": "button", "label": "Delete", "style": "outlined", "action": "sticky.delete_note", "showIf": "$has_notes", "keep": 2},
+                    {"type": "button", "label": "Large", "style": "outlined", "action": "sticky.toggle_font_size", "showIf": "$is_compact_font", "keep": 2},
+                    {"type": "button", "label": "Compact", "style": "tonal", "action": "sticky.toggle_font_size", "showIf": "$is_large_font", "keep": 2}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$edit_header", "role": "caption", "tone": "accent", "icon": "bookmark", "showIf": "$is_indigo", "keep": 1},
+                    {"type": "text", "text": "$edit_header", "role": "caption", "tone": "warning", "icon": "bookmark", "showIf": "$is_amber", "keep": 1},
+                    {"type": "text", "text": "$edit_header", "role": "caption", "tone": "success", "icon": "bookmark", "showIf": "$is_mint", "keep": 1},
+                    {"type": "text", "text": "$edit_header", "role": "caption", "tone": "danger", "icon": "bookmark", "showIf": "$is_rose", "keep": 1},
+                    {"type": "text", "text": "$edit_header", "role": "caption", "tone": "ink", "icon": "bookmark", "showIf": "$is_slate", "keep": 1}
+                  ]
+                },
+                {"type": "text", "text": "$note_body", "role": "body", "tone": "ink", "maxLines": 2, "showIf": "$is_compact_font", "keep": 1},
+                {"type": "text", "text": "$note_body", "role": "heading", "tone": "ink", "maxLines": 2, "showIf": "$is_large_font", "keep": 1},
+                {"type": "text", "text": "$action_error", "role": "caption", "tone": "danger", "icon": "bolt", "showIf": "$has_error", "keep": 1},
+                {
+                  "type": "textInput",
+                  "stateKey": "draft_note",
+                  "placeholder": "Replace active note text…",
+                  "submitLabel": "Save",
+                  "action": "sticky.save_text",
+                  "maxLength": 240,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                },
+                {
+                  "type": "textInput",
+                  "stateKey": "new_note",
+                  "placeholder": "Or add a brand-new note…",
+                  "submitLabel": "Add",
+                  "action": "sticky.add_note",
+                  "maxLength": 240,
+                  "clearOnSubmit": true,
+                  "keep": 2
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Color", "style": "tonal", "action": "sticky.cycle_color", "keep": 1},
+                    {"type": "toggle", "label": "Large text", "checked": "$is_large_font", "style": "switch", "action": "sticky.toggle_font_size", "keep": 2},
+                    {"type": "button", "label": "Delete", "style": "outlined", "action": "sticky.delete_note", "showIf": "$has_notes", "keep": 2}
+                  ]
+                },
+                {"type": "text", "text": "$all_heading", "role": "caption", "tone": "secondary", "keep": 3},
+                {"type": "list", "items": "$notes_rows", "max": 2, "emptyText": "No saved notes", "keep": 3}
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "All",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$notes_count_label", "role": "caption", "tone": "accent", "icon": "bookmark", "keep": 1},
+                {"type": "list", "items": "$notes_rows_compact", "max": 2, "emptyText": "No notes yet", "keep": 1}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {"type": "list", "items": "$notes_rows", "max": 2, "emptyText": "No sticky notes yet", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "sticky.prev_note", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "tonal", "action": "sticky.next_note", "keep": 1},
+                    {"type": "button", "label": "+ New", "style": "primary", "action": "sticky.add_note", "keep": 1},
+                    {"type": "button", "label": "Delete", "style": "outlined", "action": "sticky.delete_note", "showIf": "$has_notes", "keep": 2}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$all_heading", "role": "caption", "tone": "accent", "icon": "bookmark", "keep": 1},
+                {"type": "list", "items": "$notes_rows", "max": 6, "emptyText": "No sticky notes yet", "keep": 1},
+                {"type": "spacer", "flex": true},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "sticky.prev_note", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "tonal", "action": "sticky.next_note", "keep": 1},
+                    {"type": "button", "label": "+ New", "style": "primary", "action": "sticky.add_note", "keep": 1},
+                    {"type": "button", "label": "Delete", "style": "outlined", "action": "sticky.delete_note", "showIf": "$has_notes", "keep": 2}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
