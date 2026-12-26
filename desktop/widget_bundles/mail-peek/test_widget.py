@@ -220,12 +220,51 @@ class MailPeekBundleTest(unittest.TestCase):
         # Unknown / forbidden actions are rejected or ignored.
         self.assertIsNone(mod.on_action(live_broker, 'mail.send', {}, {}, state))
 
-        # Preview flag also prevents launch even when personal=True.
+        # Preview flag or _preview state key also prevents launch even when personal=True.
         flagged_preview = _LiveMockBroker(personal=True, is_preview=True)
         r_prev = mod.on_action(flagged_preview, 'mail_peek.open_message', {}, {}, state)
         self.assertTrue(r_prev['ok'])
         self.assertFalse(r_prev['launched'])
         self.assertEqual(flagged_preview.launches, [])
+
+        r_prev_state = mod.on_action(live_broker, 'mail_peek.open_inbox', {}, {}, {'_preview': True})
+        self.assertTrue(r_prev_state['ok'])
+        self.assertFalse(r_prev_state['launched'])
+
+        # Real WidgetBroker preview ('__preview__:mail-peek') MUST NOT launch even when personal=True.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            broker = widgets.WidgetBroker(
+                widgets_dir=root / 'widgets', runtime_dir=root / 'run', personal=False,
+            )
+            try:
+                broker.personal = True
+                launches: list[tuple[str, list[str]]] = []
+                broker._launch_desktop_target = lambda cmd, launch_args: launches.append((cmd, list(launch_args)))
+
+                rp_inbox = broker.perform_widget_action('__preview__:mail-peek', 'mail_peek.open_inbox', {})
+                self.assertTrue(rp_inbox['ok'], rp_inbox)
+                self.assertFalse(rp_inbox['launched'])
+                self.assertEqual(launches, [])
+                self.assertEqual(rp_inbox['last_opened']['target'], 'inbox')
+
+                rp_msg = broker.perform_widget_action(
+                    '__preview__:mail-peek', 'mail_peek.open_message', {'message_id': 'msg-1'},
+                )
+                self.assertTrue(rp_msg['ok'], rp_msg)
+                self.assertFalse(rp_msg['launched'])
+                self.assertEqual(launches, [])
+                self.assertEqual(rp_msg['last_opened']['message_id'], 'msg-1')
+
+                # Placed widget on the same personal broker invokes the launch hook.
+                inst = broker.install_widget(self.manifest, size='medium', visibility='desktop')
+                self.assertTrue(inst['ok'], inst)
+                rl_inbox = broker.perform_widget_action(inst['widget_id'], 'mail_peek.open_inbox', {})
+                self.assertTrue(rl_inbox['ok'], rl_inbox)
+                self.assertTrue(rl_inbox['launched'])
+                self.assertEqual(launches, [('Mail', [])])
+            finally:
+                broker.shutdown()
 
     def test_empty_inbox_state(self) -> None:
         mod = self.plugin.module

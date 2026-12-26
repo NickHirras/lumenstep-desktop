@@ -156,13 +156,16 @@ def _selected_index(state: dict[str, Any], total: int) -> int:
     return idx % total
 
 
-def _maybe_launch_mail(broker: Any, launch_args: list[str]) -> bool:
+def _maybe_launch_mail(broker: Any, state: dict[str, Any], launch_args: list[str]) -> bool:
     """Launch Mail only on a live non-preview broker that exposes the hook."""
     if broker is None:
         return False
     if not bool(getattr(broker, 'personal', False)):
         return False
-    if bool(getattr(broker, 'is_preview', False)):
+    if bool(state.get('_preview')) or bool(getattr(broker, 'is_preview', False)):
+        return False
+    preview_map = getattr(broker, '_catalog_preview_state', None)
+    if isinstance(preview_map, dict) and any(v is state for v in preview_map.values()):
         return False
     launcher = getattr(broker, '_launch_desktop_target', None)
     if not callable(launcher):
@@ -304,7 +307,7 @@ def on_action(
     if action == 'mail_peek.open_inbox':
         record: dict[str, Any] = {'target': 'inbox', 'app': 'Mail', 'message_id': None}
         state['last_opened'] = record
-        launched = _maybe_launch_mail(broker, [])
+        launched = _maybe_launch_mail(broker, state, [])
         return {'ok': True, 'opened': 'inbox', 'last_opened': record, 'launched': launched}
 
     if action == 'mail_peek.open_message':
@@ -324,7 +327,7 @@ def on_action(
             'subject': target_msg['subject'],
         }
         state['last_opened'] = record
-        launched = _maybe_launch_mail(broker, ['--message', target_msg['id']])
+        launched = _maybe_launch_mail(broker, state, ['--message', target_msg['id']])
         return {
             'ok': True,
             'opened': 'message',
