@@ -1,0 +1,432 @@
+{
+  "widget": 1,
+  "id": "screen-time",
+  "name": "Screen Time",
+  "description": "Daily active desktop usage, focus streak, top apps breakdown, and daily goal tracking — strictly Desktop-only.",
+  "category": "productivity",
+  "order": 15,
+  "keywords": ["screen time", "usage", "focus", "streak", "apps", "goal", "productivity", "desktop"],
+  "prompt_card": "Track daily desktop usage, top apps, focus streak, and daily goals",
+  "sizes": ["small", "medium", "large"],
+  "preferred_size": "medium",
+  "visibility": "desktop",
+  "allowed_visibilities": ["desktop"],
+  "refresh": {
+    "mode": "polled",
+    "interval_seconds": 300,
+    "coalesce_seconds": 120
+  },
+  "source": {
+    "type": "usage.screen_time"
+  },
+  "grants": {},
+  "settings": {
+    "daily_goal_hours": {
+      "type": "choice",
+      "label": "Daily goal",
+      "choices": ["4", "6", "8"],
+      "default": "6"
+    },
+    "default_range": {
+      "type": "choice",
+      "label": "Default range",
+      "choices": ["today", "yesterday", "week"],
+      "default": "today"
+    }
+  },
+  "sample": {
+    "active_range": "today",
+    "range_label": "Today",
+    "range_subtitle": "Today · Desktop usage",
+    "apps_heading": "Today · Top apps",
+    "active_minutes": 258,
+    "active_time_text": "4h 18m",
+    "goal_hours": 6,
+    "goal_minutes": 360,
+    "goal_fraction": 0.7167,
+    "goal_percent": 72,
+    "goal_met": false,
+    "goal_in_progress": true,
+    "goal_button_label": "Goal: 6h",
+    "goal_status_text": "72% of 6h goal",
+    "goal_pct_short": "72% · 5d streak",
+    "streak_days": 5,
+    "streak_extended_today": false,
+    "streak_text": "5-day focus streak",
+    "streak_short": "5-day streak",
+    "focus_minutes": 90,
+    "focus_time_text": "1h 30m",
+    "focus_sessions_today": 2,
+    "focus_detail_short": "1h 30m focus today",
+    "sessions_text": "2 sessions",
+    "focus_subtitle": "Focused today · 2 sessions logged",
+    "focus_feedback": "Local desktop log · Desktop only",
+    "top_app_label": "Top app: Code",
+    "top_app_summary": "Code 43%",
+    "top_app_share": "43%",
+    "top_apps_values": [112, 68, 42, 22, 14],
+    "top_apps_rows": [
+      {"title": "Code · 43%", "detail": "1h 52m"},
+      {"title": "Browser · 26%", "detail": "1h 08m"},
+      {"title": "Terminal · 16%", "detail": "42m"},
+      {"title": "Mail · 9%", "detail": "22m"},
+      {"title": "Notes · 5%", "detail": "14m"}
+    ],
+    "top_apps_rows_compact": [
+      {"title": "Code", "detail": "1h 52m"},
+      {"title": "Browser", "detail": "1h 08m"},
+      {"title": "Terminal", "detail": "42m"},
+      {"title": "Mail", "detail": "22m"},
+      {"title": "Notes", "detail": "14m"}
+    ],
+    "focus_meta_line": "5-day focus streak · 2 sessions",
+    "top_apps_footer": "Top app: Code · 43% of active time"
+  },
+  "empty": "Usage data unavailable",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Summary",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 2,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$active_time_text", "role": "title", "tone": "ink", "keep": 1},
+                {
+                  "type": "progress",
+                  "value": "$active_minutes",
+                  "max": "$goal_minutes",
+                  "style": "linear",
+                  "tone": "accent",
+                  "showIf": "$goal_in_progress",
+                  "keep": 1
+                },
+                {
+                  "type": "progress",
+                  "value": "$active_minutes",
+                  "max": "$goal_minutes",
+                  "style": "linear",
+                  "tone": "success",
+                  "showIf": "$goal_met",
+                  "keep": 1
+                },
+                {"type": "text", "text": "$goal_pct_short", "role": "caption", "tone": "secondary", "keep": 2},
+                {"type": "button", "label": "$range_label", "style": "tonal", "action": "screentime.cycle_range", "keep": 2}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "column",
+                      "gap": 2,
+                      "keep": 1,
+                      "children": [
+                        {"type": "text", "text": "$range_subtitle", "role": "caption", "tone": "accent", "icon": "clock", "keep": 1},
+                        {"type": "text", "text": "$active_time_text", "role": "title", "tone": "ink", "keep": 1}
+                      ]
+                    },
+                    {"type": "button", "label": "$range_label", "style": "tonal", "action": "screentime.cycle_range", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "progress",
+                  "value": "$active_minutes",
+                  "max": "$goal_minutes",
+                  "style": "linear",
+                  "tone": "accent",
+                  "showIf": "$goal_in_progress",
+                  "keep": 1
+                },
+                {
+                  "type": "progress",
+                  "value": "$active_minutes",
+                  "max": "$goal_minutes",
+                  "style": "linear",
+                  "tone": "success",
+                  "showIf": "$goal_met",
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 2,
+                  "children": [
+                    {"type": "text", "text": "$goal_status_text", "role": "caption", "tone": "secondary", "keep": 2},
+                    {"type": "text", "text": "$streak_text", "role": "caption", "tone": "accent", "icon": "trophy", "keep": 2}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$range_subtitle", "role": "caption", "tone": "accent", "icon": "clock", "keep": 1},
+                    {"type": "button", "label": "$range_label", "style": "tonal", "action": "screentime.cycle_range", "keep": 1}
+                  ]
+                },
+                {"type": "text", "text": "$active_time_text", "role": "display", "tone": "ink", "keep": 1},
+                {
+                  "type": "progress",
+                  "value": "$active_minutes",
+                  "max": "$goal_minutes",
+                  "style": "linear",
+                  "tone": "accent",
+                  "showIf": "$goal_in_progress",
+                  "keep": 1
+                },
+                {
+                  "type": "progress",
+                  "value": "$active_minutes",
+                  "max": "$goal_minutes",
+                  "style": "linear",
+                  "tone": "success",
+                  "showIf": "$goal_met",
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$goal_status_text", "role": "caption", "tone": "secondary", "keep": 1},
+                    {"type": "text", "text": "$streak_text", "role": "caption", "tone": "accent", "icon": "trophy", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "sparkline",
+                  "style": "bars",
+                  "label": "$top_app_label",
+                  "current": "$top_app_share",
+                  "values": "$top_apps_values",
+                  "tone": "accent",
+                  "keep": 2
+                },
+                {
+                  "type": "list",
+                  "items": "$top_apps_rows",
+                  "max": 3,
+                  "emptyText": "No usage logged yet",
+                  "keep": 2
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Top Apps",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "sparkline",
+                  "style": "bars",
+                  "label": "$range_label",
+                  "current": "$top_app_share",
+                  "values": "$top_apps_values",
+                  "tone": "accent",
+                  "keep": 1
+                },
+                {
+                  "type": "list",
+                  "items": "$top_apps_rows_compact",
+                  "max": 1,
+                  "emptyText": "No usage yet",
+                  "keep": 1
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 10,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "sparkline",
+                  "style": "bars",
+                  "label": "$range_label",
+                  "current": "$active_time_text",
+                  "values": "$top_apps_values",
+                  "tone": "accent",
+                  "keep": 1
+                },
+                {
+                  "type": "list",
+                  "items": "$top_apps_rows_compact",
+                  "max": 3,
+                  "emptyText": "No usage yet",
+                  "keep": 1
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 8,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$apps_heading", "role": "caption", "tone": "accent", "icon": "chart", "keep": 1},
+                    {"type": "button", "label": "$range_label", "style": "tonal", "action": "screentime.cycle_range", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "sparkline",
+                  "style": "bars",
+                  "label": "Active minutes",
+                  "current": "$active_time_text",
+                  "values": "$top_apps_values",
+                  "tone": "accent",
+                  "keep": 1
+                },
+                {
+                  "type": "list",
+                  "items": "$top_apps_rows",
+                  "max": 5,
+                  "emptyText": "No usage logged yet",
+                  "keep": 1
+                },
+                {"type": "spacer", "flex": true},
+                {"type": "text", "text": "$top_apps_footer", "role": "caption", "tone": "secondary", "keep": 2}
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Focus",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$streak_short", "role": "caption", "tone": "accent", "icon": "trophy", "keep": 1},
+                {"type": "text", "text": "$focus_time_text", "role": "heading", "tone": "ink", "keep": 1},
+                {"type": "button", "label": "Log +15m", "style": "primary", "action": "screentime.log_focus", "keep": 1}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$focus_meta_line", "role": "caption", "tone": "accent", "icon": "trophy", "keep": 1},
+                    {"type": "text", "text": "$focus_detail_short", "role": "heading", "tone": "ink", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Log +15m", "style": "primary", "action": "screentime.log_focus", "keep": 1},
+                    {"type": "button", "label": "$goal_button_label", "style": "tonal", "action": "screentime.cycle_goal", "keep": 1},
+                    {"type": "button", "label": "Reset", "style": "outlined", "action": "screentime.reset_today", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 8,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$streak_text", "role": "caption", "tone": "accent", "icon": "trophy", "keep": 1},
+                {"type": "text", "text": "$focus_time_text", "role": "display", "tone": "ink", "keep": 1},
+                {"type": "text", "text": "$focus_subtitle", "role": "body", "tone": "secondary", "keep": 1},
+                {
+                  "type": "progress",
+                  "value": "$active_minutes",
+                  "max": "$goal_minutes",
+                  "style": "linear",
+                  "tone": "accent",
+                  "showIf": "$goal_in_progress",
+                  "keep": 1
+                },
+                {
+                  "type": "progress",
+                  "value": "$active_minutes",
+                  "max": "$goal_minutes",
+                  "style": "linear",
+                  "tone": "success",
+                  "showIf": "$goal_met",
+                  "keep": 1
+                },
+                {"type": "text", "text": "$goal_status_text", "role": "caption", "tone": "secondary", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Log +15m", "style": "primary", "action": "screentime.log_focus", "keep": 1},
+                    {"type": "button", "label": "$goal_button_label", "style": "tonal", "action": "screentime.cycle_goal", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Reset today", "style": "outlined", "action": "screentime.reset_today", "keep": 1}
+                  ]
+                },
+                {"type": "spacer", "flex": true},
+                {"type": "text", "text": "$focus_feedback", "role": "caption", "tone": "secondary", "keep": 2}
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
