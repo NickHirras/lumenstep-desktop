@@ -294,7 +294,9 @@ def resolve(broker: Any, settings: dict[str, Any], state: dict[str, Any]) -> dic
     provider_status = _clean_text(state.get('provider_status'), 24) or default_status
     base_status = _provider_status_text(model_name, provider_status)
     last_mode = str(state.get('last_mode') or '').strip().lower()
-    if last_mode in QUICK_ACTIONS and history:
+    if state.get('pending'):
+        status_line = f'{model_name} · Thinking…'
+    elif last_mode in QUICK_ACTIONS and history:
         status_line = f'{base_status} · {QUICK_ACTIONS[last_mode]["label"]}'
     else:
         status_line = base_status
@@ -355,6 +357,12 @@ def on_action(
             err = 'Enter a prompt to ask Gemini.'
             state['error_text'] = err
             return {'ok': False, 'error': err}
+        if _ACTIVE_PROVIDER is None and not _is_preview(broker, state):
+            dispatcher = getattr(broker, 'dispatch_gemini_async', None)
+            if callable(dispatcher):
+                pending_res = dispatcher(state, settings, prompt, mode='ask')
+                if pending_res is not None:
+                    return pending_res
         return _record_prompt(state, settings, prompt, mode='ask')
 
     if action == 'gemini.quick_action':
@@ -368,9 +376,17 @@ def on_action(
         prompt = _clean_text(raw, _MAX_PROMPT_LEN)
         if not prompt:
             prompt = _clean_text(state.get('last_prompt'), _MAX_PROMPT_LEN) or spec['default_prompt']
+        if _ACTIVE_PROVIDER is None and not _is_preview(broker, state):
+            dispatcher = getattr(broker, 'dispatch_gemini_async', None)
+            if callable(dispatcher):
+                pending_res = dispatcher(state, settings, prompt, mode=mode)
+                if pending_res is not None:
+                    return pending_res
         return _record_prompt(state, settings, prompt, mode=mode)
 
     if action == 'gemini.clear':
+        state['_req_serial'] = int(state.get('_req_serial') or 0) + 1
+        state['pending'] = False
         state['history'] = []
         state['last_prompt'] = ''
         state['last_response'] = ''

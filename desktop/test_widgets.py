@@ -3851,6 +3851,351 @@ def load(ctx):
             finally:
                 broker.shutdown()
 
+    def test_news_rss_live_fetch_cache_backoff_and_offline_fallback(self) -> None:
+        plugin = widgets.PLUGIN_REGISTRY.get('news-rss')
+        self.assertIsNotNone(plugin)
+        manifest = json.loads((plugin.bundle_dir / 'widget.json').read_text(encoding='utf-8'))
+
+        rss_xml = (
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b'<rss version="2.0"><channel><title>Tech Feed</title>'
+            b'<item><title>Kernel &amp; Wayland Pacing</title>'
+            b'<link>https://news.example.org/post-1</link>'
+            b'<description>&lt;b&gt;Fast&lt;/b&gt; desktop frames.</description>'
+            b'<pubDate>Sat, 26 Dec 2026 05:30:00 +0000</pubDate></item>'
+            b'<item><title>Unsafe Link</title>'
+            b'<link>javascript:alert(1)</link>'
+            b'<description>Should be dropped.</description></item>'
+            b'</channel></rss>'
+        )
+        atom_xml = (
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b'<feed xmlns="http://www.w3.org/2005/Atom"><title>Science Feed</title>'
+            b'<entry><title>Duplicate Link Item</title>'
+            b'<link rel="alternate" href="https://news.example.org/post-1/"/>'
+            b'<summary>Older duplicate should dedupe.</summary>'
+            b'<updated>2026-12-26T04:00:00Z</updated></entry>'
+            b'<entry><title>Exoplanet Spectrum Map</title>'
+            b'<link rel="alternate" href="https://science.example.org/exo"/>'
+            b'<summary>Infrared carbon signatures.</summary>'
+            b'<updated>2026-12-26T05:45:00Z</updated></entry>'
+            b'</feed>'
+        )
+
+        # Opt-in default stays strictly offline with mock stories.
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {'LUMEN_WIDGETS_LIVE_NETWORK': '', 'LUMEN_WIDGET_NEWS_LIVE': '', 'LUMEN_WIDGETS_OFFLINE': ''}):
+            root = Path(td)
+            broker = widgets.WidgetBroker(
+                widgets_dir=root / 'widgets', runtime_dir=root / 'run', home_dir=root, personal=False,
+            )
+            try:
+                inst = broker.install_widget(manifest, size='large', visibility='desktop')
+                self.assertTrue(inst['ok'], inst)
+                pw = broker._placed[inst['widget_id']]
+                self.assertEqual(pw.last_good_data['refresh_label'], 'Polled every 15 min · Coalesced 5 min')
+                self.assertEqual(pw.last_good_data['selected_title'], 'Wayland cuts frame lag across laptops')
+            finally:
+                broker.shutdown()
+
+        # Live RSS + Atom fetch, deduplication, cache persistence, and HTTP 503 exponential backoff.
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {'LUMEN_WIDGETS_LIVE_NETWORK': '', 'LUMEN_WIDGET_NEWS_LIVE': '', 'LUMEN_WIDGETS_OFFLINE': ''}):
+            root = Path(td)
+            now_box = [datetime(2026, 12, 26, 6, 0, 0, tzinfo=timezone.utc).timestamp()]
+            calls: list[str] = []
+            mode_box = ['ok']
+
+            def transport(url: str, _headers: dict, _timeout: float):
+                calls.append(url)
+                if mode_box[0] == 'fail':
+                    return (503, {}, b'Unavailable')
+                if 'tech' in url:
+                    return (200, {}, rss_xml)
+                return (200, {}, atom_xml)
+
+            broker = widgets.WidgetBroker(
+                widgets_dir=root / 'widgets', runtime_dir=root / 'run', home_dir=root, personal=False,
+            )
+            try:
+                broker.configure_news_rss(enabled=True, transport=transport, clock=lambda: now_box[0])
+                inst = broker.install_widget(manifest, size='large', visibility='desktop')
+                self.assertTrue(inst['ok'], inst)
+                wid = inst['widget_id']
+                pw = broker._placed[wid]
+                init_fut = broker._network_futures.get(wid)
+                if init_fut is not None:
+                    init_fut.result(timeout=5.0)
+                calls.clear()
+                pw.state['feeds'] = [
+                    {'id': 'f-tech', 'name': 'Tech Wire', 'category': 'Tech', 'url': 'https://tech.example.org/rss.xml', 'enabled': True},
+                    {'id': 'f-sci', 'name': 'Sci Wire', 'category': 'Science', 'url': 'https://science.example.org/atom.xml', 'enabled': True},
+                ]
+                broker._refresh_widget(pw, reason='action')
+                fut = broker._network_futures.get(wid)
+                self.assertIsNotNone(fut)
+                fut.result(timeout=5.0)
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(pw.last_good_data['refresh_label'], 'Live RSS · 15 min')
+                self.assertEqual(pw.last_good_data['story_count_label'], '2 stories')
+                self.assertEqual(pw.last_good_data['selected_title'], 'Exoplanet Spectrum Map')
+                cache_file = root / '.local' / 'state' / 'lumenstep' / 'widgets' / 'news-rss-cache.json'
+                self.assertTrue(cache_file.is_file())
+
+                # Category filter and click-through open hook work on live stories.
+                broker.perform_widget_action(wid, 'newsrss.set_category', {'category': 'Tech'})
+                self.assertEqual(pw.last_good_data['selected_title'], 'Kernel & Wayland Pacing')
+                res_open = broker.perform_widget_action(wid, 'newsrss.open_article', {})
+                self.assertTrue(res_open['ok'])
+                self.assertEqual(res_open['url'], 'https://news.example.org/post-1')
+
+                # HTTP 503 failure triggers exponential backoff and serves stale cache.
+                mode_box[0] = 'fail'
+                now_box[0] += 901.0
+                calls.clear()
+                broker._fetch_news_rss_async(wid, pw.state['feeds'])
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(pw.last_good_data['refresh_label'], 'Cached RSS · Offline')
+                st1 = broker._net_guard.status_for('rss:https://tech.example.org/rss.xml')
+                self.assertEqual(st1['failures'], 1)
+                self.assertAlmostEqual(st1['next_allowed_ts'] - now_box[0], 30.0, delta=0.1)
+
+                # Immediate retry inside cooldown must not hit transport.
+                calls.clear()
+                broker._fetch_news_rss_async(wid, pw.state['feeds'])
+                self.assertEqual(calls, [])
+
+                # Second failure after 30s doubles backoff to 60s.
+                now_box[0] += 31.0
+                broker._fetch_news_rss_async(wid, pw.state['feeds'])
+                st2 = broker._net_guard.status_for('rss:https://tech.example.org/rss.xml')
+                self.assertEqual(st2['failures'], 2)
+                self.assertAlmostEqual(st2['next_allowed_ts'] - now_box[0], 60.0, delta=0.1)
+            finally:
+                broker.shutdown()
+
+    def test_stocks_finance_live_quotes_rate_limit_throttle_and_fallback(self) -> None:
+        from urllib.error import HTTPError
+
+        plugin = widgets.PLUGIN_REGISTRY.get('stocks-finance')
+        self.assertIsNotNone(plugin)
+        manifest = json.loads((plugin.bundle_dir / 'widget.json').read_text(encoding='utf-8'))
+
+        # Unconfigured broker falls back cleanly to offline mock feed.
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {'LUMEN_WIDGETS_LIVE_NETWORK': '', 'LUMEN_WIDGET_STOCKS_LIVE': '', 'LUMEN_WIDGET_STOCKS_ENDPOINT': '', 'LUMEN_WIDGETS_OFFLINE': ''}):
+            empty_root = Path(td)
+            broker = widgets.WidgetBroker(
+                widgets_dir=empty_root / 'widgets', runtime_dir=empty_root / 'run', home_dir=empty_root, personal=False,
+            )
+            try:
+                inst = broker.install_widget(manifest, size='large', visibility='desktop')
+                self.assertTrue(inst['ok'], inst)
+                pw = broker._placed[inst['widget_id']]
+                self.assertEqual(pw.last_good_data['focus_price'], '$192.42')
+                self.assertEqual(pw.last_good_data['offline_caption'], 'Offline mock feed · Refreshes every 5 min')
+            finally:
+                broker.shutdown()
+
+        # Live pluggable provider, market-hours throttling, coalescing, HTTP 429 Retry-After, and disk cache reload.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            wed_open = datetime(2026, 12, 23, 16, 0, 0, tzinfo=timezone.utc).timestamp()  # 11:00 EST
+            sat_closed = datetime(2026, 12, 26, 16, 0, 0, tzinfo=timezone.utc).timestamp()  # Sat 11:00 EST
+            now_box = [wed_open]
+            call_count = [0]
+            mode_box = ['ok']
+
+            class _FakeQuoteProvider:
+                def fetch_quotes(self, symbols: list[str]) -> dict:
+                    call_count[0] += 1
+                    if mode_box[0] == '429':
+                        raise HTTPError(
+                            'https://quotes.example.org/v1', 429, 'Too Many Requests',
+                            {'Retry-After': '180'}, None,
+                        )
+                    return {
+                        'AAPL': {'name': 'Apple Inc.', 'price': 210.50, 'series': {
+                            '1D': [205.0, 208.0, 210.5],
+                            '1W': [200.0, 206.0, 210.5],
+                            '1M': [195.0, 204.0, 210.5],
+                        }},
+                    }
+
+            broker = widgets.WidgetBroker(
+                widgets_dir=root / 'widgets', runtime_dir=root / 'run', home_dir=root, personal=False,
+            )
+            try:
+                broker.configure_stocks_feed(
+                    provider=_FakeQuoteProvider(), enabled=True, clock=lambda: now_box[0],
+                )
+                inst = broker.install_widget(manifest, size='large', visibility='desktop')
+                self.assertTrue(inst['ok'], inst)
+                wid = inst['widget_id']
+                pw = broker._placed[wid]
+                fut = broker._network_futures.get(wid)
+                self.assertIsNotNone(fut)
+                fut.result(timeout=5.0)
+
+                self.assertEqual(call_count[0], 1)
+                self.assertEqual(pw.last_good_data['focus_price'], '$210.50')
+                self.assertEqual(pw.last_good_data['offline_caption'], 'Live quotes · Market hours')
+                cache_file = root / '.local' / 'state' / 'lumenstep' / 'widgets' / 'stocks-finance-cache.json'
+                self.assertTrue(cache_file.is_file())
+
+                # Market-hours throttling: 300s open vs 900s closed.
+                self.assertEqual(broker.effective_refresh_policy(pw)['interval_seconds'], 300)
+                now_box[0] = sat_closed
+                pol_closed = broker.effective_refresh_policy(pw)
+                self.assertEqual(pol_closed['interval_seconds'], 900)
+                self.assertEqual(pol_closed['coalesce_seconds'], 300)
+
+                # Coalescing guard skips duplicate fetch inside min_interval.
+                now_box[0] = wed_open + 120.0
+                broker._fetch_stocks_async(wid, ['AAPL'])
+                self.assertEqual(call_count[0], 1)
+
+                # HTTP 429 honors Retry-After and keeps cached quote visible.
+                now_box[0] = wed_open + 305.0
+                mode_box[0] = '429'
+                broker._fetch_stocks_async(wid, ['AAPL'])
+                self.assertEqual(call_count[0], 2)
+                st = broker._net_guard.status_for('stocks:quotes')
+                self.assertEqual(st['last_status'], 429)
+                self.assertAlmostEqual(st['next_allowed_ts'] - now_box[0], 180.0, delta=0.1)
+                self.assertEqual(pw.last_good_data['focus_price'], '$210.50')
+                self.assertEqual(pw.last_good_data['offline_caption'], 'Cached quotes · Offline')
+            finally:
+                broker.shutdown()
+
+            # Fresh offline broker reloads persisted disk cache.
+            offline_broker = widgets.WidgetBroker(
+                widgets_dir=root / 'widgets', runtime_dir=root / 'run', home_dir=root, personal=False,
+            )
+            try:
+                inst2 = offline_broker.install_widget(manifest, size='large', visibility='desktop')
+                pw2 = offline_broker._placed[inst2['widget_id']]
+                self.assertEqual(pw2.last_good_data['focus_price'], '$210.50')
+                self.assertEqual(pw2.last_good_data['offline_caption'], 'Cached quotes · Offline')
+            finally:
+                offline_broker.shutdown()
+
+    def test_ask_gemini_async_bridge_event_mode_privacy_and_fallback(self) -> None:
+        from types import SimpleNamespace
+
+        plugin = widgets.PLUGIN_REGISTRY.get('ask-gemini')
+        self.assertIsNotNone(plugin)
+        manifest = json.loads((plugin.bundle_dir / 'widget.json').read_text(encoding='utf-8'))
+
+        # Unconfigured broker falls back to offline stub synchronously with 0 idle timers.
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {'LUMEN_WIDGETS_LIVE_NETWORK': '', 'LUMEN_WIDGET_GEMINI_LIVE': '', 'LUMEN_GEMINI_API_KEY': ''}):
+            root = Path(td)
+            broker = widgets.WidgetBroker(
+                widgets_dir=root / 'widgets', runtime_dir=root / 'run', home_dir=root, personal=False,
+            )
+            try:
+                denied = broker.install_widget(manifest, size='wide', visibility='lock_screen')
+                self.assertFalse(denied['ok'])
+                inst = broker.install_widget(manifest, size='wide', visibility='desktop')
+                self.assertTrue(inst['ok'], inst)
+                wid = inst['widget_id']
+                pw = broker._placed[wid]
+                self.assertEqual(broker.snapshot_for_lock_screen()['widgets'], [])
+                self.assertEqual(broker.effective_refresh_policy(pw)['effective_mode'], 'event')
+                self.assertEqual((broker._minute_timer_id, broker._second_timer_id, broker._polled_timer_id), (0, 0, 0))
+
+                res_stub = broker.perform_widget_action(wid, 'gemini.submit', {'text': 'Hello offline'})
+                self.assertTrue(res_stub['ok'])
+                self.assertEqual(pw.last_good_data['status_line'], 'Gemini Stub · Offline')
+                self.assertIn('Hello offline', pw.last_good_data['response_preview'])
+            finally:
+                broker.shutdown()
+
+        # Gated async GeminiProvider returns immediately, then publishes result on completion.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            gate = threading.Event()
+            mode_box = ['ok']
+
+            class _AsyncGeminiProvider:
+                model_name = 'Gemini Live'
+
+                def query(self, prompt: str, *, mode: str = 'ask', context: dict | None = None) -> dict:
+                    gate.wait(timeout=3.0)
+                    if mode_box[0] == 'fail':
+                        raise ConnectionError('network down')
+                    return {
+                        'text': f'Live[{mode}]: {prompt}',
+                        'model': self.model_name,
+                        'status': 'Online',
+                        'mode': mode,
+                    }
+
+            broker = widgets.WidgetBroker(
+                widgets_dir=root / 'widgets', runtime_dir=root / 'run', home_dir=root, personal=False,
+            )
+            try:
+                broker.set_gemini_provider(_AsyncGeminiProvider(), enabled=True)
+                inst = broker.install_widget(manifest, size='wide', visibility='desktop')
+                wid = inst['widget_id']
+                pw = broker._placed[wid]
+                with patch.object(broker, '_publish_soon') as pub:
+                    res = broker.perform_widget_action(wid, 'gemini.submit', {'text': 'Summarize build'})
+                    self.assertTrue(res['ok'])
+                    self.assertTrue(res['pending'])
+                    self.assertEqual(pw.last_good_data['status_line'], 'Gemini Stub · Thinking…')
+                    gate.set()
+                    broker._network_futures[wid].result(timeout=5.0)
+                pub.assert_called()
+                self.assertEqual(pw.last_good_data['response_preview'], 'Live[ask]: Summarize build')
+                self.assertEqual(pw.last_good_data['status_line'], 'Gemini Live · Online')
+                self.assertEqual(broker.effective_refresh_policy(pw)['effective_mode'], 'event')
+                self.assertEqual((broker._minute_timer_id, broker._second_timer_id, broker._polled_timer_id), (0, 0, 0))
+
+                # Failing live provider falls back cleanly to stub preview with offline error.
+                mode_box[0] = 'fail'
+                broker.perform_widget_action(wid, 'gemini.submit', {'text': 'Offline fallback'})
+                broker._network_futures[wid].result(timeout=5.0)
+                self.assertEqual(pw.last_good_data['provider_status'], 'Offline')
+                self.assertTrue(pw.last_good_data['has_error'])
+                self.assertIn('Offline fallback', pw.last_good_data['response_preview'])
+            finally:
+                gate.set()
+                broker.shutdown()
+
+        # Connected local LumenAssistant bridge routes prompts through assistant_drivers.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_assistant = SimpleNamespace(
+                provider_id='local',
+                provider_name='Local Agent',
+                model='gemma-3',
+                model_label='Gemma 3',
+                effort='',
+                provider_spec={'id': 'local', 'name': 'Local Agent', 'binary': 'local', 'protocol': 'local'},
+            )
+            fake_desktop = SimpleNamespace(assistant=fake_assistant)
+            import assistant_drivers
+
+            broker = widgets.WidgetBroker(
+                desktop=fake_desktop,
+                widgets_dir=root / 'widgets',
+                runtime_dir=root / 'run',
+                home_dir=root,
+                personal=False,
+            )
+            try:
+                inst = broker.install_widget(manifest, size='wide', visibility='desktop')
+                wid = inst['widget_id']
+                pw = broker._placed[wid]
+                with patch.object(assistant_drivers, 'execute_provider_turn', return_value={'text': 'Assistant answer'}) as exec_turn:
+                    res = broker.perform_widget_action(wid, 'gemini.quick_action', {'mode': 'explain', 'text': 'Layer shell'})
+                    self.assertTrue(res['ok'])
+                    self.assertTrue(res['pending'])
+                    broker._network_futures[wid].result(timeout=5.0)
+                exec_turn.assert_called_once()
+                self.assertEqual(pw.last_good_data['response_preview'], 'Assistant answer')
+                self.assertEqual(pw.last_good_data['provider_status'], 'Assistant')
+            finally:
+                broker.shutdown()
+
 
 def _counter_widget(title: str = 'Sprint Counter') -> tuple[dict, str]:
     """A scripted widget with state, two actions and a wall time."""

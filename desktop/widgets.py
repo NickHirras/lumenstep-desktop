@@ -86,6 +86,7 @@ from lumen_mcp import (
 import clock_format
 import my_place
 import widget_author
+import widget_network
 import widget_producers
 import widget_registry
 import widget_secrets
@@ -5695,6 +5696,18 @@ class WidgetBroker:
             self._screen_time_store_path(),
             resolver=getattr(getattr(self.desktop, 'switcher', None), 'resolver', None),
         )
+        self._net_guard = widget_network.NetworkGuard()
+        self._rss_provider = widget_network.RssFeedProvider(
+            self._net_guard, self._widget_cache_path('news-rss-cache.json'),
+        )
+        self._stocks_service = widget_network.StocksQuoteService(
+            self._net_guard, self._widget_cache_path('stocks-finance-cache.json'),
+        )
+        self._gemini_provider: Any = None
+        self._gemini_live_enabled: bool = False
+        self._gemini_api_key: str = ''
+        self._gemini_endpoint: str = ''
+        self._network_futures: dict[str, Any] = {}
         self._continuity_hook: tuple[Any, Any, Any] | None = None
         self._continuity_attach_id = 0
         self._continuity_refresh_id = 0
@@ -6488,6 +6501,347 @@ class WidgetBroker:
             return None
         return self.home_dir / SCREEN_TIME_STORE_REL
 
+    def _widget_cache_path(self, filename: str) -> Path | None:
+        if not self._isolated_home_allowed():
+            return None
+        return self.home_dir / '.local' / 'state' / 'lumenstep' / 'widgets' / filename
+
+    def configure_news_rss(
+        self,
+        *,
+        enabled: bool | None = None,
+        transport: Any = None,
+        clock: Any = None,
+    ) -> None:
+        if transport is not None:
+            self._net_guard.set_transport(transport)
+        if clock is not None:
+            self._net_guard.set_clock(clock)
+        self._rss_provider.configure(enabled=enabled)
+
+    def configure_stocks_feed(
+        self,
+        *,
+        provider: Any = None,
+        endpoint: str | None = None,
+        api_key: str | None = None,
+        enabled: bool | None = None,
+        transport: Any = None,
+        clock: Any = None,
+    ) -> None:
+        if transport is not None:
+            self._net_guard.set_transport(transport)
+        if clock is not None:
+            self._net_guard.set_clock(clock)
+        self._stocks_service.configure(
+            provider=provider, endpoint=endpoint, api_key=api_key, enabled=enabled,
+        )
+
+    def set_gemini_provider(
+        self,
+        provider: Any = None,
+        *,
+        enabled: bool | None = None,
+        api_key: str | None = None,
+        endpoint: str | None = None,
+        transport: Any = None,
+    ) -> None:
+        with self._lock:
+            self._gemini_provider = provider
+            if enabled is not None:
+                self._gemini_live_enabled = bool(enabled)
+            if api_key is not None:
+                self._gemini_api_key = api_key.strip()
+            if endpoint is not None:
+                self._gemini_endpoint = endpoint.strip()
+        if transport is not None:
+            self._net_guard.set_transport(transport)
+
+    def get_news_rss_cached(self) -> dict[str, Any] | None:
+        return self._rss_provider.cached_payload()
+
+    def get_stocks_cached(self) -> dict[str, Any] | None:
+        return self._stocks_service.cached_payload()
+
+    def stocks_live_configured(self) -> bool:
+        return self._stocks_service.is_configured()
+
+    def has_live_gemini_provider(self) -> bool:
+        with self._lock:
+            if self._gemini_provider is not None:
+                return True
+            explicit_enabled = self._gemini_live_enabled
+            api_key = self._gemini_api_key
+        if self._author() is not None:
+            return True
+        return (
+            self._net_guard.live_network_opted_in(
+                extra_env='LUMEN_WIDGET_GEMINI_LIVE',
+                explicit_enabled=explicit_enabled,
+            )
+            and bool(api_key or (os.environ.get('LUMEN_GEMINI_API_KEY') or '').strip())
+        )
+
+    def _schedule_network_plugin_fetch(
+        self,
+        w: PlacedWidget,
+        eff_settings: dict[str, Any],
+        reason: str,
+    ) -> Any:
+        if self._stopping or self.is_locked() or w.retired:
+            return None
+        if w.occluded and reason not in ('install', 'action', 'retry'):
+            return None
+        src_type = self._source_type(w.bundle)
+        if src_type == 'news.rss_digest':
+            entry = self._plugin_registry.get('news-rss')
+            feeds_fn = getattr(entry.module, '_feeds', None) if entry is not None and entry.module is not None else None
+            feeds = feeds_fn(w.state) if callable(feeds_fn) else list(w.state.get('feeds') or [])
+            if not self._rss_provider.is_configured(feeds):
+                return None
+            fut = self._executor.submit(self._fetch_news_rss_async, w.widget_id, [dict(f) for f in feeds])
+            self._network_futures[w.widget_id] = fut
+            return fut
+        if src_type == 'finance.stocks':
+            if not self._stocks_service.is_configured():
+                return None
+            entry = self._plugin_registry.get('stocks-finance')
+            wl_fn = getattr(entry.module, '_watchlist', None) if entry is not None and entry.module is not None else None
+            if callable(wl_fn):
+                symbols = list(wl_fn(eff_settings, w.state))
+            else:
+                raw_wl = w.state.get('watchlist')
+                symbols = [str(s) for s in raw_wl] if isinstance(raw_wl, list) else ['AAPL', 'GOOGL', 'MSFT', 'NVDA', 'BTC']
+            fut = self._executor.submit(self._fetch_stocks_async, w.widget_id, symbols)
+            self._network_futures[w.widget_id] = fut
+            return fut
+        return None
+
+    def _fetch_news_rss_async(self, widget_id: str, feeds: list[dict[str, Any]]) -> None:
+        self._rss_provider.fetch_feeds(feeds, min_interval=900.0)
+        with self._lock:
+            w = self._placed.get(widget_id)
+            if w is None or w.retired or self._stopping or self.is_locked():
+                return
+            eff_settings = _effective_settings(w.bundle, w.settings)
+            handled, res = self._plugin_registry.resolve_source(
+                self._source_type(w.bundle), self, eff_settings, w.state,
+            )
+            if handled:
+                w.last_good_data = res
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+                self._save_persisted()
+        self._publish_soon()
+
+    def _fetch_stocks_async(self, widget_id: str, symbols: list[str]) -> None:
+        self._stocks_service.fetch(symbols)
+        with self._lock:
+            w = self._placed.get(widget_id)
+            if w is None or w.retired or self._stopping or self.is_locked():
+                return
+            eff_settings = _effective_settings(w.bundle, w.settings)
+            handled, res = self._plugin_registry.resolve_source(
+                self._source_type(w.bundle), self, eff_settings, w.state,
+            )
+            if handled:
+                w.last_good_data = res
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+                self._save_persisted()
+        self._publish_soon()
+
+    def dispatch_gemini_async(
+        self,
+        state: dict[str, Any],
+        settings: dict[str, Any],
+        prompt: str,
+        *,
+        mode: str = 'ask',
+    ) -> dict[str, Any] | None:
+        if self._stopping or self.is_locked() or not self.has_live_gemini_provider():
+            return None
+        with self._lock:
+            w = next((item for item in self._placed.values() if item.state is state and not item.retired), None)
+            if w is None:
+                return None
+            serial = int(w.state.get('_req_serial') or 0) + 1
+            w.state['_req_serial'] = serial
+            w.state['pending'] = True
+            w.state['last_prompt'] = prompt
+            w.state['last_mode'] = mode
+            w.state['provider_status'] = 'Thinking…'
+            w.state['last_response'] = 'Thinking…'
+            w.state['error_text'] = ''
+            wid = w.widget_id
+            fut = self._executor.submit(
+                self._run_gemini_async, wid, serial, prompt, mode, dict(settings),
+            )
+            self._network_futures[wid] = fut
+        return {'ok': True, 'pending': True, 'serial': serial, 'prompt': prompt, 'mode': mode}
+
+    def _query_gemini_https(self, prompt: str, mode: str, api_key: str, endpoint: str) -> dict[str, Any]:
+        url = endpoint or 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
+        safe_url = widget_network.validate_https_url(
+            url, allow_example=self._net_guard.has_custom_transport, resolve_dns=(not self._net_guard.has_custom_transport),
+        )
+        body_bytes = json.dumps({
+            'contents': [{'parts': [{'text': f'[{mode}] {prompt}' if mode != 'ask' else prompt}]}],
+        }).encode('utf-8')
+        req = Request(
+            safe_url,
+            data=body_bytes,
+            method='POST',
+            headers={
+                'Content-Type': 'application/json',
+                'x-goog-api-key': api_key,
+                'User-Agent': 'LumenStep-Widgets/1.0',
+            },
+        )
+        with build_opener().open(req, timeout=widget_network.DEFAULT_TIMEOUT_SEC) as resp:
+            raw = resp.read(widget_network.MAX_RESPONSE_BYTES + 1)
+        payload = json.loads(raw.decode('utf-8', errors='replace'))
+        candidates = payload.get('candidates') if isinstance(payload, dict) else None
+        text = ''
+        if isinstance(candidates, list) and candidates:
+            parts = ((candidates[0].get('content') or {}).get('parts') or [])
+            if isinstance(parts, list) and parts and isinstance(parts[0], dict):
+                text = str(parts[0].get('text') or '').strip()
+        if not text:
+            raise ValueError('Empty response from Gemini API.')
+        return {'text': text, 'model': 'Gemini API', 'status': 'Online', 'mode': mode}
+
+    def _run_gemini_async(
+        self,
+        widget_id: str,
+        serial: int,
+        prompt: str,
+        mode: str,
+        settings: dict[str, Any],
+    ) -> None:
+        entry = self._plugin_registry.get('ask-gemini')
+        mod = entry.module if entry is not None else None
+        clean_fn = getattr(mod, '_clean_text', lambda s, lim: ' '.join(str(s or '').split())[:lim])
+        hist_lim_fn = getattr(mod, '_history_limit', lambda _s: 8)
+        norm_hist_fn = getattr(mod, '_normalize_history', lambda raw, lim: list(raw or [])[:lim] if isinstance(raw, list) else [])
+        mode_labels = getattr(mod, '_MODE_LABELS', {'ask': 'Ask', 'summarize': 'Summarize', 'draft': 'Draft', 'explain': 'Explain', 'code': 'Code'})
+        stub_cls = getattr(mod, 'DefaultStubProvider', None)
+
+        error_text = ''
+        try:
+            with self._lock:
+                provider = self._gemini_provider
+                api_key = self._gemini_api_key or (os.environ.get('LUMEN_GEMINI_API_KEY') or '').strip()
+                endpoint = self._gemini_endpoint
+            if provider is not None:
+                raw_resp = provider.query(
+                    prompt,
+                    mode=mode,
+                    context={'response_style': str(settings.get('response_style') or 'concise')},
+                )
+                model_fallback = str(getattr(provider, 'model_name', 'Gemini') or 'Gemini')
+                if isinstance(raw_resp, dict):
+                    resp = {
+                        'text': clean_fn(raw_resp.get('text') or '', 240) or 'Empty response.',
+                        'model': clean_fn(raw_resp.get('model') or model_fallback, 32) or model_fallback,
+                        'status': clean_fn(raw_resp.get('status') or 'Online', 24) or 'Online',
+                        'mode': str(raw_resp.get('mode') or mode).strip().lower(),
+                    }
+                else:
+                    resp = {
+                        'text': clean_fn(raw_resp, 240) or 'Empty response.',
+                        'model': clean_fn(model_fallback, 32) or 'Gemini',
+                        'status': 'Online',
+                        'mode': mode,
+                    }
+            elif (author := self._author()) is not None:
+                import assistant_drivers
+
+                handle = assistant_drivers.BaseTurnHandle()
+                turn = assistant_drivers.TurnRequest(
+                    prompt=f'[{mode}] {prompt}' if mode != 'ask' else prompt,
+                    cwd=str(self.home_dir),
+                    full_access=False,
+                    mcp_command='',
+                    model=str(author.get('model') or ''),
+                    effort=str(author.get('effort') or ''),
+                )
+                callbacks = assistant_drivers.TurnCallbacks(on_permission_request=lambda *_: False)
+                turn_res = assistant_drivers.execute_provider_turn(
+                    author['spec'], turn, callbacks, handle, self.runtime_dir,
+                )
+                raw_text = (
+                    turn_res.get('text') or turn_res.get('response') or ''
+                    if isinstance(turn_res, dict)
+                    else getattr(turn_res, 'text', turn_res)
+                )
+                resp = {
+                    'text': clean_fn(raw_text, 240) or 'Empty response.',
+                    'model': clean_fn(self._author_label(author), 32) or 'Assistant',
+                    'status': 'Assistant',
+                    'mode': mode,
+                }
+            elif api_key:
+                resp = self._query_gemini_https(prompt, mode, api_key, endpoint)
+            else:
+                raise RuntimeError('No live Gemini provider configured.')
+        except Exception:
+            if stub_cls is not None:
+                stub_resp = stub_cls().query(
+                    prompt,
+                    mode=mode,
+                    context={'response_style': str(settings.get('response_style') or 'concise')},
+                )
+                resp = {
+                    'text': clean_fn(stub_resp.get('text') or '', 240),
+                    'model': clean_fn(stub_resp.get('model') or 'Gemini Stub', 32) or 'Gemini Stub',
+                    'status': 'Offline',
+                    'mode': mode,
+                }
+            else:
+                resp = {
+                    'text': 'Provider offline — stub preview unavailable.',
+                    'model': 'Gemini Stub',
+                    'status': 'Offline',
+                    'mode': mode,
+                }
+            error_text = 'Provider offline — showing stub preview'
+
+        resp_mode = resp['mode'] if resp['mode'] in mode_labels else 'ask'
+        with self._lock:
+            w = self._placed.get(widget_id)
+            if w is None or w.retired or self._stopping or w.state.get('_req_serial') != serial:
+                return
+            lim = hist_lim_fn(settings)
+            history = norm_hist_fn(w.state.get('history'), lim)
+            item = {
+                'id': f'q-{uuid.uuid4().hex[:8]}',
+                'prompt': prompt,
+                'response': resp['text'],
+                'mode': resp_mode,
+                'mode_label': mode_labels[resp_mode],
+                'model': resp['model'],
+                'status': resp['status'],
+                'at': datetime.now().astimezone().isoformat(timespec='seconds'),
+            }
+            w.state['history'] = [item, *history][:lim]
+            w.state['last_prompt'] = prompt
+            w.state['last_response'] = resp['text']
+            w.state['last_mode'] = resp_mode
+            w.state['model_name'] = resp['model']
+            w.state['provider_status'] = resp['status']
+            w.state['pending'] = False
+            w.state['error_text'] = error_text
+            eff_settings = _effective_settings(w.bundle, w.settings)
+            handled, resolved = self._plugin_registry.resolve_source(
+                self._source_type(w.bundle), self, eff_settings, w.state,
+            )
+            if handled:
+                w.last_good_data = resolved
+                w.last_updated_ts = time.time()
+            self._save_persisted()
+        self._publish_soon()
+
     def get_screen_time_snapshot(self, *, now_ts: float | None = None) -> dict[str, Any]:
         with self._lock:
             return self._screen_time_tracker.snapshot(now_ts=now_ts)
@@ -6543,6 +6897,8 @@ class WidgetBroker:
         """Resolve the adaptive refresh policy for a placed widget."""
         src_t = self._source_type(w.bundle)
         eff_settings = _effective_settings(w.bundle, w.settings)
+        if src_t == 'finance.stocks' and self._stocks_service.is_configured():
+            return self._stocks_service.poll_policy()
         policy_state = (
             {**w.state, '_live_app_focused': self._screen_time_tracker.active_app is not None}
             if src_t == 'usage.screen_time'
@@ -6988,6 +7344,8 @@ class WidgetBroker:
                 w.last_good_data = plugin_res[1]
                 w.last_updated_ts = time.time()
                 w.last_error = ''
+                if src_type in ('news.rss_digest', 'finance.stocks'):
+                    self._schedule_network_plugin_fetch(w, eff_settings, reason)
             elif src_type == 'python' or src_type in NETWORK_SOURCES:
                 if src_type == 'python' and w.crash_count >= 3 and reason not in ('hot_reload', 'retry', 'install'):
                     return

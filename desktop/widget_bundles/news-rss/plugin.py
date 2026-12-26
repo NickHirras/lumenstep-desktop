@@ -239,7 +239,45 @@ def _feed_name_from_url(url: str) -> str:
     return label.title()[:20] if label else 'Custom Feed'
 
 
-def _stories(state: dict[str, Any]) -> list[dict[str, str]]:
+def _live_stories(broker: Any, state: dict[str, Any]) -> tuple[list[dict[str, str]] | None, str]:
+    if _is_preview(broker, state) or isinstance(state.get('stories'), list):
+        return None, 'Polled every 15 min · Coalesced 5 min'
+    getter = getattr(broker, 'get_news_rss_cached', None)
+    if not callable(getter):
+        return None, 'Polled every 15 min · Coalesced 5 min'
+    try:
+        cached = getter()
+    except Exception:
+        return None, 'Polled every 15 min · Coalesced 5 min'
+    if not isinstance(cached, dict) or not isinstance(cached.get('stories'), list) or not cached['stories']:
+        return None, 'Polled every 15 min · Coalesced 5 min'
+    out: list[dict[str, str]] = []
+    for idx, item in enumerate(cached['stories']):
+        if not isinstance(item, dict):
+            continue
+        url = _validate_https_url(item.get('url'))
+        if not url:
+            continue
+        cat = _normalize_category(item.get('category'), allow_all=False) or 'Tech'
+        icon = item.get('icon') if item.get('icon') in ('bolt', 'sparkle', 'star', 'bookmark') else 'bookmark'
+        out.append({
+            'id': str(item.get('id') or f'story-{idx + 1}').strip(),
+            'feed_id': str(item.get('feed_id') or '').strip(),
+            'category': cat,
+            'source': str(item.get('source') or 'RSS Feed').strip(),
+            'age': str(item.get('age') or '').strip(),
+            'icon': str(icon),
+            'title': str(item.get('title') or 'Untitled story').strip(),
+            'summary': str(item.get('summary') or '').strip(),
+            'url': url,
+        })
+    if not out:
+        return None, 'Polled every 15 min · Coalesced 5 min'
+    label = 'Live RSS · 15 min' if cached.get('live') else 'Cached RSS · Offline'
+    return out, label
+
+
+def _stories(state: dict[str, Any], broker: Any = None) -> list[dict[str, str]]:
     raw = state.get('stories')
     if isinstance(raw, list):
         out: list[dict[str, str]] = []
@@ -263,14 +301,21 @@ def _stories(state: dict[str, Any]) -> list[dict[str, str]]:
                 'url': url,
             })
         return out
+    live, _ = _live_stories(broker, state)
+    if live is not None:
+        return live
     return [dict(s) for s in DEFAULT_STORIES]
 
 
-def _visible_stories(settings: dict[str, Any], state: dict[str, Any]) -> tuple[list[dict[str, str]], list[dict[str, Any]], str]:
+def _visible_stories(
+    settings: dict[str, Any],
+    state: dict[str, Any],
+    broker: Any = None,
+) -> tuple[list[dict[str, str]], list[dict[str, Any]], str]:
     feeds = _feeds(state)
     enabled_ids = {f['id'] for f in feeds if f['enabled']}
     cat = _active_category(settings, state)
-    all_stories = _stories(state)
+    all_stories = _stories(state, broker=broker)
     visible = [
         s for s in all_stories
         if (not s['feed_id'] or s['feed_id'] in enabled_ids)
@@ -290,7 +335,8 @@ def _selected_index(state: dict[str, Any], total: int) -> int:
 
 
 def resolve(broker: Any, settings: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
-    visible, feeds, cat = _visible_stories(settings, state)
+    _, refresh_label = _live_stories(broker, state)
+    visible, feeds, cat = _visible_stories(settings, state, broker=broker)
     limit = _max_headlines(settings)
     active_feeds = sum(1 for f in feeds if f['enabled'])
     story_count = len(visible)
@@ -415,7 +461,7 @@ def resolve(broker: Any, settings: dict[str, Any], state: dict[str, Any]) -> dic
         'feed_error': feed_error,
         'has_feed_error': has_feed_error,
         'no_feed_error': not has_feed_error,
-        'refresh_label': 'Polled every 15 min · Coalesced 5 min',
+        'refresh_label': refresh_label,
     }
 
 
@@ -445,7 +491,7 @@ def on_action(
         return {'ok': True, 'category': target}
 
     if action in ('newsrss.prev_story', 'newsrss.next_story'):
-        visible, _, _ = _visible_stories(settings, state)
+        visible, _, _ = _visible_stories(settings, state, broker=broker)
         if not visible:
             state['story_index'] = 0
             return {'ok': True, 'story_index': 0, 'story_id': None}
@@ -455,8 +501,8 @@ def on_action(
         return {'ok': True, 'story_index': new_idx, 'story_id': visible[new_idx]['id']}
 
     if action == 'newsrss.open_article':
-        visible, _, _ = _visible_stories(settings, state)
-        all_stories = _stories(state)
+        visible, _, _ = _visible_stories(settings, state, broker=broker)
+        all_stories = _stories(state, broker=broker)
         explicit_url = args.get('url') if 'url' in args else None
         if explicit_url is not None:
             url = _validate_https_url(explicit_url)
