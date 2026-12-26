@@ -177,7 +177,7 @@ test -f /etc/apt/sources.list.d/lumen-store-fixture-repo.sources
 test -f /etc/apt/keyrings/lumen-store-fixture-repo.gpg
 grep -Fq 'Signed-By: /etc/apt/keyrings/lumen-store-fixture-repo.gpg' /etc/apt/sources.list.d/lumen-store-fixture-repo.sources
 ! grep -qi 'trusted' /etc/apt/sources.list.d/lumen-store-fixture-repo.sources
-apt-cache show lumen-repo-widget | grep -Fq 'Package: lumen-repo-widget'
+grep -Fq 'Package: lumen-repo-widget' <<<"$(apt-cache show lumen-repo-widget)"
 
 # Nothing but the digest of the reviewed plan will do: not words, not the
 # plan's own records as earlier versions passed them, not another plan's digest.

@@ -69,11 +69,14 @@ static BOOL restartIsWaiting(void) {
 - (BOOL)isUpdateAll:(StoreTransactionPreview *)preview { return [[preview action] isEqual:@"upgrade-all"]; }
 
 // One update is opened and reviewed as itself, as one firmware update is.
+// While an installation is unfinished, Finish Installing has this place:
+// nothing can be updated before it.
 - (BOOL)showsUpdateAllButton {
-    return catalogLoaded && batchCount > 1 && activeCategory == StoreCategoryUpdates && ![searchQuery length];
+    return catalogLoaded && batchCount > 1 && activeCategory == StoreCategoryUpdates && ![searchQuery length] &&
+        ![self showsFinishOffer];
 }
 
-- (BOOL)canUpdateAll { return batchCount > 1 && [self canPlan]; }
+- (BOOL)canUpdateAll { return batchCount > 1 && !unfinished && [self canPlan]; }
 
 - (void)updateAll:(id)sender {
     if (![self canUpdateAll]) return;

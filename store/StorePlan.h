@@ -15,6 +15,9 @@ static inline int store_plan_record(const char *line) {
 #define STORE_BUSY 43
 // The person cancelled while the helper was still waiting. Nothing was changed.
 #define STORE_CANCELLED 44
+// An earlier installation was cut off and has to be finished before any
+// other change. Nothing was changed.
+#define STORE_UNFINISHED 45
 
 // A reviewed plan is named by the SHA-256 of its records, each followed by a
 // newline, in APT's order. Store works it out from the simulation it showed

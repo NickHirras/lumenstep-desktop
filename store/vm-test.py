@@ -24,7 +24,14 @@ checks what store/auth-test can only imitate:
       confirmation;
     - with thousands of updates, and another program installing software,
       Update All still has one review and one password, waits, can be canceled
-      while it waits with nothing changed, and then installs them all.
+      while it waits with nothing changed, and then installs them all;
+    - an update whose setup failed is finished by Finish Installing once the
+      fault is gone, with no second password within the five minutes;
+    - the power goes during an installation: the machine is stopped where it
+      stands and started again, Store opens on its offer, and Finish
+      Installing sets up what was left after one password.
+
+`store/vm-test.py power-cut` runs only the last of these.
 
 The packages come from archives made and signed inside the machine
 (store/sample-updates makes the one with updates in it). Nothing leaves it: it
@@ -208,7 +215,7 @@ def sample_updates(run):
             >/etc/apt/sources.list.d/store-updates.sources''', seconds=180)
 
 
-def store(run):
+def store(run, only=None):
     machine = run.machine
     login = iso.LOGIN
     uid = run.guest(f'id -u {login}')
@@ -369,6 +376,64 @@ def store(run):
                  f'the run took {ran:.0f} s, one password; making the archive and installing the first '
                  f'versions took {made:.0f} s, which is not Store\'s work')
 
+    def power_cut():
+        """The power goes while a package is being set up. Nothing is shut
+        down: the machine is stopped where it stands, as QEMU's quit does, and
+        started again from the same drive."""
+        nonlocal machine
+        run.guest(f'LUMEN_SAMPLE_UPDATES_ANYWHERE=1 bash /run/lumentest/sample-updates unfinished {UPDATES} 1.0 && '
+                  'apt-get -qq update && touch /etc/lumen-sample-hang', seconds=180)
+        states = ("dpkg-query -W -f='${db:Status-Abbrev}${binary:Package} ' lumen-sample-slow lumen-sample-onslow; "
+                  "ls /var/lib/dpkg/updates | grep -c '^[0-9]*$'")
+        open_store()
+        review('onslow', 'power-cut-review')
+        confirm()
+        wait_prompt('power-cut-install-password')
+        password(iso.PASSWORD)
+        run.wait_for('pgrep -f lumen-sample-slow.postinst >/dev/null', 120, 'the installation to reach a setup step')
+        time.sleep(3)
+        run.shot('power-cut-installing')
+        disks = list(machine.disks)
+        run.stop()
+        run.start(disks=disks, network='none')
+        machine = run.machine
+        machine.wait_agent(240)
+        # dpkg lists them by name. Its journal holds one entry or more, as the cut found it.
+        left = run.guest(states, check=False).split()
+        assert left[:4] == ['iU', 'lumen-sample-onslow', 'iF', 'lumen-sample-slow'] and int(left[4]) > 0, \
+            f'the power cut left: {left}'
+        left = ' '.join(left)
+        refused = run.guest('apt-get -y install lumen-sample-spare 2>&1 | tail -1', check=False)
+        assert 'dpkg --configure -a' in refused, refused
+        run.note(f'power cut during an installation left: {left} journal entries; '
+                 f'APT then answers every change with: {refused}')
+        # The cause of the wait is gone, as a service that would not start is after a restart.
+        run.guest('rm -f /etc/lumen-sample-hang')
+        iso.sign_in(run)
+        open_store()
+        # The sentence, in the page's own text: the button's white on blue is not read from a picture.
+        offer = see('Store can finish it now', 'power-cut-offer', 40)
+        words = ' '.join(vm.ocr(offer).split())
+        assert 'dpkg' not in words and 'configure' not in words, words
+        machine.key('ctrl', 'shift', 'f')
+        wait_prompt('power-cut-password')
+        password(iso.PASSWORD)
+        run.wait_for("journalctl -b -t lumen-store-helper --no-pager | "
+                     f"grep -q 'uid {uid} through polkit: packages finish ended with status 0'", 120, 'Finish Installing to end')
+        time.sleep(8)
+        done = ' '.join(vm.ocr(run.shot('power-cut-finished')).split())
+        whole = ' '.join(run.guest(states + '; dpkg --audit', check=False).split())
+        assert whole == 'ii lumen-sample-onslow ii lumen-sample-slow 0', f'after Finish Installing: {whole}'
+        assert 'finish it now' not in done, 'the offer is still there'
+        assert prompts() == 1, f'{prompts()} passwords since the restart, expected one'
+        run.note('after the power cut Store opened on its offer; Finish Installing asked for one password at the '
+                 'real dialog, set up both packages and the offer was gone'
+                 + ('' if 'installation is finished' in done else '; the result\'s sentence was not read from the picture'))
+
+    if only == 'power-cut':
+        power_cut()
+        return
+
     # 1. A first start. No lists, and nobody is asked for them.
     lists = run.guest("ls /var/lib/apt/lists | grep -c _Packages || true")
     run.note(f'package lists on the installed drive before Store opened: {lists}')
@@ -463,7 +528,19 @@ def store(run):
     run.shot('update-all-partly-failed')
     run.note('administrator: one password for Update All, none for the next one; '
              'a failed update was named and the rest were installed')
-    run.guest('rm -f /etc/lumen-sample-fail; dpkg --configure -a >/dev/null', seconds=180)
+    # The update that failed is left half set up, and Store offers to finish
+    # it. With the fault gone, Finish Installing does, in the same five minutes.
+    # Its keys only do anything while Store has found something unfinished.
+    run.guest('rm -f /etc/lumen-sample-fail')
+    machine.key('ctrl', 'shift', 'f')
+    finished = "journalctl -b -t lumen-store-helper --no-pager | grep -q 'through polkit: packages finish ended with status 0'"
+    run.wait_for(finished, 120, 'Finish Installing to end')
+    time.sleep(8)
+    assert at('3.0', UPDATED), 'Finish Installing left the failed update unfinished'
+    assert prompts() == 3, 'Finish Installing within five minutes asked again'
+    assert not run.guest('dpkg --audit'), 'something is still half-way'
+    run.shot('finish-after-failure')
+    run.note('the update that failed was finished by Finish Installing once the fault was gone, with no second password')
 
     # 5. A computer that was off for months, while its own automatic updates
     # are at work. A new Store shows one review and asks for one password.
@@ -564,6 +641,12 @@ def store(run):
     with open(os.path.join(run.dir, 'authorization.log'), 'w') as kept:
         kept.write(record + '\n')
 
+    # 9. Last, because the machine is stopped and started again. The owner is
+    # an administrator again and the only account, as on the installed drive:
+    # the sign-in screen then opens on their password, and the dialog asks for it.
+    run.guest(f'gpasswd -a {login} sudo >/dev/null && userdel -rf {ADMIN} >/dev/null 2>&1; ! id {ADMIN} >/dev/null 2>&1')
+    power_cut()
+
 
 def main():
     base = os.path.join(iso.OUT, 'installed.qcow2')
@@ -582,7 +665,7 @@ def main():
         run.guest("pkaction --verbose --action-id org.lumenstep.store.manage-packages | "
                   "grep -Eq 'implicit active: +auth_admin_keep'")
         iso.sign_in(run)
-        store(run)
+        store(run, sys.argv[1] if len(sys.argv) > 1 else None)
         print(f'store: passed ({run.count} screenshots in build/iso/test/store/shots)', flush=True)
     except (vm.Failure, AssertionError) as problem:
         try:

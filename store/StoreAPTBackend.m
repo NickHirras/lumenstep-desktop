@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -338,11 +339,85 @@ static NSString *sourcePath(NSString *repo) {
     return [NSString stringWithFormat:@"/etc/apt/sources.list.d/lumen-store-%@.sources", repo];
 }
 
+// Whether another program is changing packages at this moment: it holds the
+// lock every package manager takes first. Only root may open that file, but
+// anyone may see its number and the kernel's list of locks. The file system
+// is not compared, because Btrfs names it differently in the two places.
+static BOOL packageSystemBusy(void) {
+    struct stat lock;
+    if (stat("/var/lib/dpkg/lock-frontend", &lock)) return NO;
+    NSString *number = [NSString stringWithFormat:@"%llu", (unsigned long long)lock.st_ino];
+    NSString *locks = [NSString stringWithContentsOfFile:@"/proc/locks" encoding:NSUTF8StringEncoding error:NULL];
+    for (NSString *line in [locks componentsSeparatedByString:@"\n"])
+        for (NSString *word in [line componentsSeparatedByString:@" "]) {
+            NSArray *file = [word componentsSeparatedByString:@":"];
+            if ([file count] == 3 && [[file lastObject] isEqual:number]) return YES;
+        }
+    return NO;
+}
+
+// An installation that was cut off, by a power cut or a crash, as dpkg's own
+// records tell it. Nil when the packages are whole, and nil while another
+// program is at work, because half-way is then where they should be.
+//   journal  dpkg's note of a run that never ended: until it is cleared,
+//            APT refuses every change
+//   setUp    packages that are unpacked and were never set up, or whose
+//            setup did not end. Setting them up finishes them.
+//   repair   packages that setting up cannot finish, named as APT is told of
+//            them: "name" is only partly there and is installed again,
+//            "name-" was being removed and is removed
+// The helper reads the same records as root and decides by them, not by this.
+static NSDictionary *unfinishedState(void) {
+    BOOL journal = NO;
+    NSCharacterSet *other = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet];
+    for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/var/lib/dpkg/updates" error:NULL])
+        journal |= [name length] && [name rangeOfCharacterFromSet:other].location == NSNotFound;
+    StoreTaskResult *listed = [StoreTaskResult runExecutable:@"/usr/bin/dpkg-query"
+        arguments:[NSArray arrayWithObjects:@"-W", @"-f=${db:Status-Abbrev}\t${binary:Package}\n", nil]];
+    NSMutableArray *setUp = [NSMutableArray array], *repair = [NSMutableArray array];
+    for (NSString *line in [[listed stdoutString] componentsSeparatedByString:@"\n"]) {
+        // Three letters: what is wanted, what is there, and R for "install again".
+        NSRange tab = [line rangeOfString:@"\t"];
+        if (tab.location < 3 || tab.location == NSNotFound) continue;
+        unichar want = [line characterAtIndex:0], state = [line characterAtIndex:1];
+        NSString *name = [line substringFromIndex:NSMaxRange(tab)];
+        BOOL pending = state == 'U' || state == 'F' || state == 'W' || state == 't';
+        BOOL again = [line characterAtIndex:2] == 'R';
+        BOOL leaving = !again && (want == 'r' || want == 'p') && (pending || state == 'H');
+        if (leaving) [repair addObject:[name stringByAppendingString:@"-"]];
+        else if (again || state == 'H') [repair addObject:name];
+        else if (pending) [setUp addObject:name];
+    }
+    if ((!journal && ![setUp count] && ![repair count]) || packageSystemBusy()) return nil;
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:journal], @"journal",
+        setUp, @"setUp", repair, @"repair", nil];
+}
+
 static StoreTaskResult *simulation(NSString *action, NSString *target) {
     NSMutableArray *args = [NSMutableArray arrayWithObjects:@"-s", @"--no-show-upgraded",
         @"-o", @"APT::Get::AllowUnauthenticated=false",
         @"-o", @"Acquire::AllowInsecureRepositories=false",
         @"-o", @"Acquire::AllowDowngradeToInsecureRepositories=false", nil];
+    NSArray *repair = [action isEqual:@"repair"] || [action isEqual:@"install-deb"]
+        ? [unfinishedState() objectForKey:@"repair"] : nil;
+    // What setting up could not finish, put right by APT: the packages named
+    // are installed again or removed, and it decides the rest. The helper
+    // names them from its own reading of dpkg's records.
+    if ([action isEqual:@"repair"]) {
+        [args addObject:@"--fix-broken"];
+        if ([repair count]) [args addObject:@"--reinstall"];
+        [args addObject:@"install"];
+        if ([repair count]) [args addObject:@"--"];
+        [args addObjectsFromArray:repair];
+        return [StoreTaskResult runExecutable:@"/usr/bin/apt-get" arguments:args];
+    }
+    // A package that is only partly there and that no source has can be
+    // installed again from its file, if APT is told the file is not "already
+    // the newest version". The helper adds this by the same rule.
+    for (NSString *name in repair) if (![name hasSuffix:@"-"]) {
+        [args addObject:@"--reinstall"];
+        break;
+    }
     // Update All: every update at once, and APT's upgrade never removes a package.
     if ([action isEqual:@"upgrade-all"]) {
         [args addObjectsFromArray:[NSArray arrayWithObjects:@"--no-remove", @"--with-new-pkgs", @"upgrade", nil]];
@@ -510,6 +585,23 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     NS_HANDLER
     NS_ENDHANDLER
     return YES;
+}
+
+// A byte on the helper's line, once it has begun to set packages up, asks it
+// to end the step that is running now and go on with the rest. The helper
+// decides what that step is. A helper that has gone is no error here.
+- (BOOL)stopSetupStep {
+    BOOL asked = NO;
+    [txLock lock];
+    if (activeTxTask != nil && activeTxCommitted && activeTxCancelLine >= 0) {
+        int flags = fcntl(activeTxCancelLine, F_GETFL);
+        if (flags >= 0) fcntl(activeTxCancelLine, F_SETFL, flags | O_NONBLOCK);
+        sig_t earlier = signal(SIGPIPE, SIG_IGN);
+        asked = write(activeTxCancelLine, "S", 1) == 1;
+        signal(SIGPIPE, earlier);
+    }
+    [txLock unlock];
+    return asked;
 }
 
 // Closing the line is all there is to it. Nothing is assumed about the answer.
@@ -867,7 +959,18 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     // A new installation has no lists at all. That is a catalog still to be
     // downloaded, with the installed packages already known, and not a failure.
     BOOL unreadable = [pkgListPaths count] && ![availData length];
-    if ([dpkgRes status] || unreadable || [upRes status]) {
+    // Looked at with the same reading of the computer as the lists it is shown
+    // beside. APT plans no upgrade while a package is half-way and needs
+    // something: that is then what there is to say, not a failure to look.
+    NSDictionary *unfinished = [self unfinishedInstallation];
+    // Every package can be whole and one still lack what it needs, if it was
+    // installed by force. APT says that with a command to type. Here it is the
+    // same offer, with nothing to set up and a repair to review.
+    if (!unfinished && [upRes status] && !packageSystemBusy() &&
+        [[upRes combinedOutput] rangeOfString:@"--fix-broken install"].location != NSNotFound)
+        unfinished = [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"journal",
+            [NSArray array], @"setUp", [NSArray array], @"repair", nil];
+    if ([dpkgRes status] || unreadable || ([upRes status] && !unfinished)) {
         NSString *reason = [dpkgRes status] ? @"Could not read installed packages." :
             (unreadable ? @"No package indexes available." : @"Could not check for upgrades.");
         [self performSelectorOnMainThread:@selector(catalogFailed:) withObject:reason waitUntilDone:NO];
@@ -885,7 +988,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
         [ordered addObject:[byName objectForKey:k]];
     }
 
-    NSDictionary *result = [NSDictionary dictionaryWithObjectsAndKeys:
+    NSMutableDictionary *result = [NSMutableDictionary dictionaryWithObjectsAndKeys:
         ordered, @"packages",
         byName, @"byName",
         repos, @"repositories",
@@ -893,6 +996,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
         [NSNumber numberWithUnsignedInteger:upgradableCount], @"upgradableCount",
         [NSNumber numberWithUnsignedInteger:batchCount], @"batchCount",
         nil];
+    if (unfinished) [result setObject:unfinished forKey:@"unfinished"];
 
     [self performSelectorOnMainThread:@selector(deliverCatalog:) withObject:result waitUntilDone:NO];
     [pool drain];
@@ -1483,6 +1587,28 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     return [shown length] ? shown : name;
 }
 
+- (NSDictionary *)unfinishedInstallation { return unfinishedState(); }
+
+- (void)previewRepairAsync {
+    [NSThread detachNewThreadSelector:@selector(previewRepairWorker:) toTarget:self withObject:nil];
+}
+
+// The plan for what setting up could not finish. It is a repair only if it
+// installs or removes something: the helper refuses any other.
+- (void)previewRepairWorker:(id)unused {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    StoreTransactionPreview *preview = [[[StoreTransactionPreview alloc] init] autorelease];
+    [preview setAction:@"repair"];
+    [preview setTitle:@"Finish Installing"];
+    parseAptSimulation(simulation(@"repair", nil), preview);
+    if ([preview isOk] && ![[preview toInstall] count] && ![[preview toUpgrade] count] && ![[preview toRemove] count]) {
+        [preview setOk:NO];
+        [preview setErrorMessage:@"Nothing can be installed again or removed to finish it."];
+    }
+    [self performSelectorOnMainThread:@selector(deliverPreview:) withObject:preview waitUntilDone:NO];
+    [pool drain];
+}
+
 - (void)previewUpdateAllAsync {
     [NSThread detachNewThreadSelector:@selector(previewUpdateAllWorker:) toTarget:self withObject:nil];
 }
@@ -1917,7 +2043,23 @@ static double monotonicSecondsNow(void) {
             NSString *aptLine = [payload substringFromIndex:11];
             // Format: <kind>:<pkg_or_id>:<percent>:<human_message>
             NSArray *parts = [aptLine componentsSeparatedByString:@":"];
-            if ([parts count] >= 4) {
+            // dpkg's own lines, when it sets up what an earlier run left:
+            // "processing: configure: NAME" and "status: NAME: installed".
+            NSString *first = [parts firstObject];
+            if ([first isEqual:@"processing"] && [parts count] >= 3 &&
+                [trimWhitespace([parts objectAtIndex:1]) isEqual:@"configure"]) {
+                NSString *unit = trimWhitespace([parts objectAtIndex:2]);
+                [state setObject:[NSNumber numberWithInt:StoreTxPhaseApplying] forKey:@"phase"];
+                if ([StoreValidators isValidPackageName:unit]) {
+                    [state setObject:unit forKey:@"unit"];
+                    [state setObject:[NSString stringWithFormat:@"Setting up %@", unit] forKey:@"step"];
+                }
+            } else if ([first isEqual:@"status"] && [parts count] >= 3 &&
+                       [trimWhitespace([parts lastObject]) isEqual:@"installed"]) {
+                [state setObject:[NSNumber numberWithInteger:
+                    [[state objectForKey:@"unitsDone"] integerValue] + 1] forKey:@"unitsDone"];
+                [state removeObjectForKey:@"unit"];
+            } else if ([parts count] >= 4) {
                 NSString *kind = [parts objectAtIndex:0];
                 double pct = [[parts objectAtIndex:2] doubleValue];
                 NSInteger clamped = (NSInteger)llround(pct < 0.0 ? 0.0 : (pct > 100.0 ? 100.0 : pct));
@@ -2084,8 +2226,9 @@ static void consumeStreamLines(NSMutableData *pendingBytes,
     if ([action isEqual:@"install-pkg"] || [action isEqual:@"remove-pkg"] || [action isEqual:@"upgrade-pkg"]) {
         [helperArgs addObject:action];
         [helperArgs addObject:[preview targetName]];
-    } else if ([action isEqual:@"upgrade-all"]) {
-        [helperArgs addObject:@"upgrade-all"];
+    } else if ([action isEqual:@"upgrade-all"] || [action isEqual:@"finish"] || [action isEqual:@"repair"]) {
+        // "finish" has no plan and so no digest: the helper takes no argument for it.
+        [helperArgs addObject:action];
     } else if ([action isEqual:@"install-deb"]) {
         [helperArgs addObject:@"install-deb"];
         [helperArgs addObject:[preview targetPath]];
@@ -2209,6 +2352,9 @@ static void consumeStreamLines(NSMutableData *pendingBytes,
             char chunk[16384];
             StoreTxPhase lastDeliveredPhase = [[telemetry objectForKey:@"phase"] intValue];
             double lastDeliverAt = 0.0;
+            // What was read and not yet passed on. A step that then says
+            // nothing for minutes must not keep its own name back.
+            BOOL undelivered = NO;
 
             while (outOpen || errOpen) {
                 fd_set rfds;
@@ -2257,8 +2403,10 @@ static void consumeStreamLines(NSMutableData *pendingBytes,
 
                 StoreTxPhase curPhase = [[telemetry objectForKey:@"phase"] intValue];
                 double now = monotonicSecondsNow();
-                if ((stateChanged || logChanged) &&
+                undelivered |= stateChanged || logChanged;
+                if (undelivered &&
                     (curPhase != lastDeliveredPhase || (now - lastDeliverAt) >= 0.10)) {
+                    undelivered = NO;
                     lastDeliveredPhase = curPhase;
                     lastDeliverAt = now;
                     NSMutableDictionary *snap = [NSMutableDictionary dictionaryWithDictionary:telemetry];

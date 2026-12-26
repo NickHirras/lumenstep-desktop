@@ -17,7 +17,7 @@ policy=/usr/share/polkit-1/actions/org.lumenstep.store.policy
 work=/tmp/auth
 out=/out/auth
 record=$work/record
-sudo_log=/var/log/sudo.log
+sudo_asked=/var/log/sudo-asked.log
 export DISPLAY=:77 LUMEN_STORE_TEST=1 LC_ALL=C.UTF-8
 unset LUMEN_STORE_PREVIEW LUMEN_STORE_OFFLINE
 
@@ -61,7 +61,7 @@ installed() { dpkg-query -W -f='${Status}\n' "$1" 2>/dev/null | grep -Fq 'instal
 digest() { sha256sum -- "$1" | cut -d' ' -f1; }
 as() { local user=$1; shift; runuser -u "$user" -- env HOME="/home/$user" "$@"; }
 
-echo "=== [1/10] An archive signed on the spot, and no package lists ==="
+echo "=== [1/11] An archive signed on the spot, and no package lists ==="
 mkdir -p "$work"/repo/{pool/main,dists/trixie/main/binary-amd64} "$work/gnupg" "$work/bad/dists/trixie/main/binary-amd64"
 chmod 700 "$work/gnupg"
 for name in one two three four five six; do
@@ -138,7 +138,7 @@ with open(sys.argv[1], 'ab', buffering=0) as record:
 PY
 for _ in $(seq 1 40); do [[ -S /dev/log ]] && break; sleep .1; done
 
-echo "=== [2/10] The helper's own guards, as root ==="
+echo "=== [2/11] The helper's own guards, as root ==="
 "$helper" check-policy | grep -Fxq 'OK uid=0 euid=0 file_repos=0 caller=root:0'
 PKEXEC_UID=1234 "$helper" check-policy | grep -Fq 'caller=polkit:1234'
 SUDO_UID=1234 "$helper" check-policy | grep -Fq 'caller=sudo:1234'
@@ -247,7 +247,7 @@ grep -Eq 'lumen-store-helper\[[0-9]+\]: uid 0 through root: packages install-pkg
 grep -Eq 'uid 0 through root: packages install-pkg lumen-auth-one ended with status 0$' "$work/syslog"
 grep -Eq 'uid 0 through root: packages install-pkg lumen-auth-one ended with status 42$' "$work/syslog"
 
-echo "=== [3/10] Made-up accounts and what sudo says about each ==="
+echo "=== [3/11] Made-up accounts and what sudo says about each ==="
 useradd -m -s /bin/bash -G sudo sam     # may be root without a password
 useradd -m -s /bin/bash -G sudo ada     # an administrator with a password
 useradd -m -s /bin/bash kit             # a standard account
@@ -255,9 +255,20 @@ echo 'ada:ada-pass' | chpasswd
 echo 'kit:kit-pass' | chpasswd
 echo 'sam:sam-pass' | chpasswd
 echo 'sam ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/sam
-echo "Defaults logfile=$sudo_log" >/etc/sudoers.d/log
-chmod 440 /etc/sudoers.d/sam /etc/sudoers.d/log
-: >"$sudo_log"
+chmod 440 /etc/sudoers.d/sam
+# The sudo an installed system has is sudo-rs. It keeps no log file of its own
+# and writes nothing about a question it refuses, so every question put to
+# /usr/bin/sudo is counted on its way to the real one. What sudo lets run it
+# writes to the system log, which is kept already.
+sudo_is=$(sudo --version 2>&1 | sed -n 1p || true)
+echo "$sudo_is" >"$out/sudo-version.txt"
+[[ $sudo_is == sudo-rs\ * ]] || fail "the accounts would use '$sudo_is', and an installed system has sudo-rs"
+real_sudo=$(readlink -f /usr/bin/sudo)
+: >"$sudo_asked"
+chmod 666 "$sudo_asked"
+rm /usr/bin/sudo
+printf '#!/bin/sh\necho "$(id -un) : $*" >>%s\nexec %s "$@"\n' "$sudo_asked" "$real_sudo" >/usr/bin/sudo
+chmod 755 /usr/bin/sudo
 uid_sam=$(id -u sam) uid_ada=$(id -u ada) uid_kit=$(id -u kit)
 
 # An ordinary account cannot run the helper itself, and a set-user-ID copy
@@ -288,9 +299,9 @@ rc=0; as sam sudo -k -n -- "$helper" packages install-pkg lumen-auth-one stale 2
 test "$rc" = 42
 grep -Fxq "@@LUMEN_STORE:CALLER:sudo:$uid_sam" "$work/sam-stale"
 grep -Eq "uid $uid_sam through sudo: packages install-pkg lumen-auth-one ended with status 42\$" "$work/syslog"
-: >"$sudo_log"
+: >"$sudo_asked"
 
-echo "=== [4/10] polkit as shipped, then as for a person at the computer ==="
+echo "=== [4/11] polkit as shipped, then as for a person at the computer ==="
 mkdir -p /run/dbus
 dbus-daemon --system --fork
 # Ubuntu's polkit 127 starts the PAM helper through a socket. There is no
@@ -394,10 +405,10 @@ def at_the_computer(action):
 open(sys.argv[2], 'w').write(re.sub(r'<action .*?</action>', at_the_computer, text, flags=re.S))
 PY
 for _ in $(seq 1 60); do
-    pkaction --verbose --action-id org.lumenstep.store.manage-packages | grep -Eq 'implicit any: +auth_admin_keep' && break
+    grep -Eq 'implicit any: +auth_admin_keep' <<<"$(pkaction --verbose --action-id org.lumenstep.store.manage-packages)" && break
     sleep .25
 done
-pkaction --verbose --action-id org.lumenstep.store.manage-packages | grep -Eq 'implicit any: +auth_admin_keep'
+grep -Eq 'implicit any: +auth_admin_keep' <<<"$(pkaction --verbose --action-id org.lumenstep.store.manage-packages)"
 : >"$record"
 
 start_asker keeper ada
@@ -437,7 +448,7 @@ cp "$record" "$out/prompts-command-line.txt"
 : >"$record"
 # The keeper goes on waiting. Section 8 comes back to it after five minutes.
 
-echo "=== [5/10] A catalog on day one ==="
+echo "=== [5/11] A catalog on day one ==="
 Xvfb "$DISPLAY" -screen 0 1440x960x24 -ac -nolisten tcp >/dev/null 2>&1 &
 for _ in $(seq 1 40); do xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep .25; done
 
@@ -572,14 +583,14 @@ gui_apply() {  # prints nothing; the status is the last transaction-done line
 }
 last_route() { grep -F 'Store: preview-ready' "$log" | tail -1 | sed 's/.*route=//'; }
 
-echo "=== [6/10] An account that may already be root without a password ==="
+echo "=== [6/11] An account that may already be root without a password ==="
 old_lists
 start_store sam sam
 # Nobody is asked anything, so an automatic refresh has no question to put
 # either: polkit says yes to a person at the computer.
 wait_count "$log" 'Store: list-refresh outcome=ok automatic=1' 1
 wait_count "$log" 'Store: catalog-loaded' 2
-test "$(count "$sudo_log" 'sam :')" = 0 || fail "Store asked sudo before any review"
+test "$(count "$sudo_asked" 'sam :')" = 0 || fail "Store asked sudo before any review"
 gui_review lumen-auth-one
 test "$(last_route)" = sudo || fail "sam's review took the $(last_route) route"
 shot review-no-password
@@ -587,7 +598,7 @@ gui_apply
 test "$last_status" = 0 || fail "sam's install ended with $last_status"
 installed lumen-auth-one
 expect_prompts 0 "an account with passwordless root is never asked"
-grep -Fq "COMMAND=$helper packages install-pkg lumen-auth-one" "$sudo_log"
+grep -Fq "COMMAND=$helper packages install-pkg lumen-auth-one" "$work/syslog"
 grep -Eq "uid $uid_sam through sudo: packages install-pkg lumen-auth-one ended with status 0\$" "$work/syslog"
 shot installed-no-password
 # The rule is taken away while a review is open. Nothing is installed, and the
@@ -604,9 +615,9 @@ gui_review lumen-auth-two
 test "$(last_route)" = polkit || fail "after sudo's refusal the review took the $(last_route) route"
 xdotool key Escape
 install -m 440 "$work/sam.rule" /etc/sudoers.d/sam
-: >"$sudo_log"
+: >"$sudo_asked"
 
-echo "=== [7/10] An administrator with a password, then a standard account ==="
+echo "=== [7/11] An administrator with a password, then a standard account ==="
 old_lists
 start_store ada ada
 start_agent ada "$store_pid" ada ada-pass
@@ -627,7 +638,7 @@ installed lumen-auth-three
 expect_prompts 1 "ada's second install in a row is not asked again"
 grep -Fq 'org.lumenstep.store.manage-packages | Authentication is required to install, update or remove software. | ada' "$record"
 grep -Eq "uid $uid_ada through polkit: packages install-pkg lumen-auth-three ended with status 0\$" "$work/syslog"
-test "$(count "$sudo_log" 'ada : a password is required')" = 1 || fail "sudo was asked about ada $(count "$sudo_log" 'ada :') times in one run"
+test "$(count "$sudo_asked" 'ada :')" = 1 || fail "sudo was asked about ada $(count "$sudo_asked" 'ada :') times in one run"
 # Closing Store ends the keeping. A new Store asks again, and remembers
 # sudo's earlier "no" instead of asking sudo a second time.
 start_store ada-again ada
@@ -637,7 +648,7 @@ gui_apply
 test "$last_status" = 0
 installed lumen-auth-four
 expect_prompts 2 "a new Store process is asked again"
-test "$(count "$sudo_log" 'ada :')" = 1 || fail "sudo's refusal of ada was not remembered"
+test "$(count "$sudo_asked" 'ada :')" = 1 || fail "sudo's refusal of ada was not remembered"
 stop_agent
 cp "$record" "$out/prompts-ada.txt"
 : >"$record"
@@ -684,13 +695,13 @@ xdotool key alt+shift+r
 wait_count "$log" 'Store: list-refresh outcome=ok automatic=0 status=0' 1
 expect_prompts 3 "kit checks for updates"
 grep -Eq "uid $uid_kit through polkit: catalog refresh ended with status 0\$" "$work/syslog"
-test "$(count "$sudo_log" 'kit')" = 0 || fail "a standard account was put to sudo"
+test "$(count "$sudo_asked" 'kit :')" = 0 || fail "a standard account was put to sudo"
 stop_agent
 stop_store
 cp "$record" "$out/prompts-kit.txt"
 : >"$record"
 
-echo "=== [8/10] Update All: one review, at most one password, one run ==="
+echo "=== [8/11] Update All: one review, at most one password, one run ==="
 # Made-up apps and what works behind them, each with an update. An update of
 # studio would remove plugin, so Update All must leave both alone.
 sample=(atlas engine darkroom ledger fonts data fragile core plugin studio)
@@ -886,6 +897,39 @@ batch_said() {  # TEXT...: what Store said once it had looked at the computer ag
     for text in "$@"; do grep -Fq -- "$text" <<<"$said" || fail "after the run Store said: $said (expected: $text)"; done
     sleep .6
 }
+finish_installing() {  # STATUS WHOLE: Finish Installing by its keys, to the end of setting up and Store's look at the result
+    local done_before settles reviews; done_before=$(count "$log" 'Store: transaction-done'); settles=$(count "$log" 'Store: finish settled')
+    reviews=$(count "$log" 'Store: repair review')
+    xdotool key alt+shift+f
+    wait_count "$log" 'Store: transaction-done' $((done_before + 1)) 240
+    grep -F 'Store: transaction-done' "$log" | tail -1 | grep -Fq "action=finish status=$1" \
+        || fail "Finish Installing: $(grep -F 'Store: transaction-done' "$log" | tail -1), expected status $1"
+    wait_count "$log" 'Store: finish settled' $((settles + 1))
+    grep -F 'Store: finish settled' "$log" | tail -1 | grep -Fq "whole=$2 status=$1 repair=0" \
+        || fail "after Finish Installing: $(grep -F 'Store: finish settled' "$log" | tail -1)"
+    sleep .8
+    if [[ $2 == 1 ]]; then
+        grep -F 'Store: unfinished ' "$log" | tail -1 | grep -Fq 'Store: unfinished none' || fail "still unfinished: $(unfinished_line)"
+        test "$(count "$log" 'Store: repair review')" = "$reviews" || fail "a review followed a finished installation"
+    fi
+}
+repair_review() {  # N TEXT: the Nth review of a repair in this Store, which follows a setup that was not enough
+    wait_count "$log" 'Store: preview-ready action=repair' "$1"
+    grep -F 'Store: repair review' "$log" | tail -1 | grep -Fq -- "$2" || fail "the repair's review: $(grep -F 'Store: repair review' "$log" | tail -1)"
+    sleep .5
+}
+unfinished_line() { grep -F 'Store: unfinished ' "$log" | tail -1; }
+repair_apply() {  # confirm the open review and wait for the repair and Store's look at the result
+    local done_before settles; done_before=$(count "$log" 'Store: transaction-done'); settles=$(count "$log" 'Store: finish settled')
+    xdotool key Tab space
+    wait_count "$log" 'Store: transaction-done' $((done_before + 1)) 240
+    grep -F 'Store: transaction-done' "$log" | tail -1 | grep -Fq 'action=repair status=0' \
+        || fail "the repair: $(grep -F 'Store: transaction-done' "$log" | tail -1)"
+    wait_count "$log" 'Store: finish settled' $((settles + 1))
+    grep -F 'Store: finish settled' "$log" | tail -1 | grep -Fq 'whole=1 status=0 repair=1' \
+        || fail "after the repair: $(grep -F 'Store: finish settled' "$log" | tail -1)"
+    sleep .6
+}
 close_activity() {  # a failed run opens Activity. Photograph it and go back to Store.
     local activity; activity=$(timeout 10 xdotool search --sync --onlyvisible --name '^Store Activity$' | head -1)
     sleep .5
@@ -899,7 +943,7 @@ close_activity() {  # a failed run opens Activity. Photograph it and go back to 
 publish 3.0 kernel
 touch /etc/lumen-sample-restart
 rm -f /run/reboot-required
-: >"$sudo_log"
+: >"$sudo_asked"
 start_store sam-batch sam
 updates_page 9 1
 shot update-all-list
@@ -941,7 +985,7 @@ installed linux-image-0.0.0-lumen-sample
 untouched
 test -e /run/reboot-required || fail "the sample update did not ask for a restart"
 expect_prompts 0 "Update All for an account with passwordless root"
-test "$(count "$sudo_log" "COMMAND=$helper packages upgrade-all")" = 2 || fail "sudo ran the helper $(count "$sudo_log" 'packages upgrade-all') times for one cancelled Update All and one that ran"
+test "$(count "$sudo_asked" "$helper packages upgrade-all")" = 2 || fail "sudo ran the helper $(count "$sudo_asked" 'packages upgrade-all') times for one cancelled Update All and one that ran"
 grep -Eq "uid $uid_sam through sudo: packages upgrade-all ended with status 0\$" "$work/syslog"
 # One update is left, the one that would remove something. Update All is gone
 # with the work, and its keys do nothing.
@@ -984,11 +1028,23 @@ all_at 4.0 atlas engine darkroom ledger fonts data core codec
 if installed lumen-sample-fragile; then fail "the failed update counts as installed"; fi
 untouched
 grep -Eq "uid $uid_ada through polkit: packages upgrade-all ended with status 100\$" "$work/syslog"
-# The fault is mended and there are updates again. The same Store is not asked
-# a second time within the five minutes.
+# The update that failed is left half set up, and Store offers to finish it.
+# While the fault is there it cannot, and says what to do without a command to
+# type. Once the fault is mended the same action finishes it. All of it within
+# the keeping: nobody is asked again.
+unfinished_line | grep -Fq 'journal=0 set-up=lumen-sample-fragile repair=' || fail "after the failed update: $(unfinished_line)"
+finish_installing 1 0
+wait_count "$log" 'Store: unfinished left said=<Store could not finish setting up lumen-sample-fragile. Restart this computer, then choose Finish Installing again. If that does not help, choose Copy Log in Activity and give it to whoever helps you with this computer.>' 1
+close_activity finish-failed-activity
+shot finish-failed
+if installed lumen-sample-fragile; then fail "a setup that failed counts as finished"; fi
 rm -f /etc/lumen-sample-fail
-dpkg --configure -a >>"$out/helper.log" 2>&1
+finish_installing 0 1
+shot finish-after-failure
 all_at 4.0 fragile
+expect_prompts 1 "finishing twice within the keeping"
+grep -Eq "uid $uid_ada through polkit: packages finish ended with status 1\$" "$work/syslog"
+grep -Eq "uid $uid_ada through polkit: packages finish ended with status 0\$" "$work/syslog"
 publish 5.0
 loads=$(count "$log" 'Store: catalog-loaded')
 xdotool key alt+r
@@ -1049,7 +1105,7 @@ free_lock
 expect_prompts 2 "a cancelled install within the keeping"
 tail -1 "$record" | grep -Fq '| ada'
 grep -Eq "uid $uid_kit through polkit: packages upgrade-all ended with status 0\$" "$work/syslog"
-test "$(count "$sudo_log" 'kit')" = 0 || fail "a standard account was put to sudo"
+test "$(count "$sudo_asked" 'kit :')" = 0 || fail "a standard account was put to sudo"
 stop_agent
 stop_store
 cp "$record" "$out/prompts-update-all-kit.txt"
@@ -1059,7 +1115,7 @@ many=${LUMEN_STORE_LARGE_BATCH:-3000}
 if (( many > 0 )); then
     # With them comes lumen-sample-fonts, which was on hold until a moment ago.
     total=$(( many + 1 ))
-    echo "=== [9/10] Update All with $total updates: one review, one password, one run ==="
+    echo "=== [9/11] Update All with $total updates: one review, one password, one run ==="
     # A computer left off for months, or one installed from an old ISO. A plan of
     # this size was once refused: it is several times what the kernel lets one
     # argument hold, and now it crosses to the helper as 64 characters.
@@ -1155,10 +1211,149 @@ Large batch: $total updates in one Update All.
 NUMBERS
 
 else
-    echo "=== [9/10] The large batch was left out (LUMEN_STORE_LARGE_BATCH=0) ==="
+    echo "=== [9/11] The large batch was left out (LUMEN_STORE_LARGE_BATCH=0) ==="
 fi
 
-echo "=== [10/10] The keeping ends five minutes after the password ==="
+echo "=== [10/11] An installation that was cut off, and Finish Installing ==="
+# Packages whose installation can be cut off at each stage, made to fail or
+# made to hang (store/sample-updates), in two versions.
+bash /demo/sample-updates unfinished "$work/updates" 1.0
+bash /demo/sample-updates unfinished "$work/updates" 2.0
+apt_get_update
+pool=$work/updates/repo/pool
+refused_class catalog finish
+refused_class sources finish
+refused_class firmware finish
+refused_class packages finish now
+refused_class packages finish lumen-sample-spare
+refused_class sources repair plan
+refused_class packages repair
+refused_class packages repair plan extra
+
+# 10a. The helper, state by state: a cut at each stage, a dependent package, a
+# script that fails, hangs or will not be told, the lock wait and its cancel,
+# the repair and its digest, a removal, a configuration file, a caller that
+# hands over blocked signals and an open file, and the finishing itself cut
+# off. The second helper ends a stubborn step sooner.
+gcc -std=gnu11 -O2 -DSTORE_STOP_GRACE=2 -o "$work/helper-quick" /demo/lumen-store-helper.c
+python3 -B /demo/unfinished-test.py "$helper" "$work/helper-quick" "$work/updates" | tee "$out/unfinished.txt" \
+    || fail "the helper left an interrupted installation unfinished"
+test "$(grep -c '^unfinished: ' "$out/unfinished.txt")" = 13
+rm -f "$work/helper-quick"
+
+cut_off() {  # FLAG SCRIPT COMMAND...: the command is ended at once while that script of it waits, as by a power cut
+    local flag=/etc/lumen-sample-$1 script=$2 job; shift 2
+    touch "$flag"
+    "$@" >/dev/null 2>&1 &
+    job=$!
+    for _ in $(seq 1 150); do pgrep -f "$script" >/dev/null && break; sleep .1; done
+    pgrep -f "$script" >/dev/null || fail "$* never reached $script"
+    kill -9 "$job" 2>/dev/null || true
+    pkill -9 -x dpkg || true
+    pkill -9 -f "$script" || true
+    wait "$job" 2>/dev/null || true
+    sleep 1.2
+    rm -f "$flag"
+}
+state() { dpkg-query -W -f='${db:Status-Abbrev}' "lumen-sample-$1" 2>/dev/null | tr -d ' '; }
+
+# 10b. An account that may already be root. One package is cut off during its
+# setup, with one that needs it waiting, and another while it is unpacked.
+# Store opens on the offer. Setting up needs no review and no password, and
+# finishes two of them. The third is only partly there: its repair is shown
+# for review, and installs it again.
+cut_off hang lumen-sample-slow.postinst apt-get -y install lumen-sample-onslow
+cut_off prehang preinst dpkg -i "$pool/lumen-sample-pre_2.0_all.deb"
+test "$(state pre)" = iHR && test "$(state slow)" = iF && test "$(state onslow)" = iU || fail "the cuts left $(state pre) $(state slow) $(state onslow)"
+start_store sam-finish sam
+wait_count "$log" 'Store: view=Updates' 1
+unfinished_line | grep -Fq 'journal=1 set-up=lumen-sample-onslow,lumen-sample-slow repair=lumen-sample-pre' || fail "Store found: $(unfinished_line)"
+shot finish-offer
+finish_installing 0 0
+all_at 2.0 slow onslow
+repair_review 1 'Install again | lumen-sample-pre   2.0 |  | Nothing is removed.'
+test "$(last_route)" = sudo || fail "sam's repair took the $(last_route) route"
+shot finish-review-no-password
+repair_apply
+wait_count "$log" 'Store: unfinished none' 1
+shot finish-done
+all_at 2.0 pre slow onslow
+expect_prompts 0 "an account that needs no password is asked none"
+grep -Eq "uid $uid_sam through sudo: packages finish ended with status 0\$" "$work/syslog"
+grep -Eq "uid $uid_sam through sudo: packages repair ended with status 0\$" "$work/syslog"
+
+# 10c. An administrator with a password. A package was unpacked without the
+# one it needs. Another package manager is at work when Finish Installing is
+# chosen: the password is asked once, Cancel ends the wait with nothing
+# changed, and the next try is not asked again. Setting up is not enough, so
+# the repair is reviewed, and it installs what was missing.
+dpkg --purge lumen-sample-pre lumen-sample-onslow lumen-sample-slow >/dev/null
+if installed lumen-sample-spare; then fail "lumen-sample-spare is here before it is needed"; fi
+dpkg --unpack "$pool/lumen-sample-needs_1.0_all.deb" >/dev/null
+start_store ada-finish ada LUMEN_STORE_SLOW_STEP=3
+start_agent ada "$store_pid" ada ada-pass
+wait_count "$log" 'Store: view=Updates' 1
+unfinished_line | grep -Fq 'journal=0 set-up=lumen-sample-needs repair=' || fail "Store found: $(unfinished_line)"
+hold_lock 120
+xdotool key alt+shift+f
+wait_count "$log" 'Store: waiting for another package manager holder=python3' 1 240
+sleep 1
+shot finish-waiting
+xdotool mousemove --window "$win" 934 753 sleep .1 mousedown 1 sleep .1 mouseup 1
+wait_count "$log" 'Store: cancel asked auth=0 wait=1' 1
+wait_count "$log" 'Store: transaction-done action=finish status=44' 1 80
+kill -0 "$lock_pid" || fail "Cancel disturbed the other package manager"
+test "$(state needs)" = iU
+sleep .6
+shot finish-cancelled
+free_lock
+expect_prompts 1 "the password before the wait"
+finish_installing 1 0
+repair_review 1 'Install | lumen-sample-spare   1.0 |  | Nothing is removed.'
+test "$(last_route)" = polkit
+shot finish-review-password
+repair_apply
+all_at 1.0 needs spare
+expect_prompts 1 "one password for the wait, the setting up and the repair"
+grep -Eq "uid $uid_ada through polkit: packages finish ended with status 44\$" "$work/syslog"
+grep -Eq "uid $uid_ada through polkit: packages repair ended with status 0\$" "$work/syslog"
+
+# A setup step that does not end. After a while Activity offers to stop that
+# one step. The package stays as it was, the other one is set up, and Store
+# says what to do next. With the cause gone the same action finishes it.
+touch /etc/lumen-sample-hang
+dpkg --purge lumen-sample-needs lumen-sample-spare >/dev/null
+dpkg --unpack "$pool/lumen-sample-slow_1.0_all.deb" "$pool/lumen-sample-spare_1.0_all.deb" >/dev/null
+loads=$(count "$log" 'Store: catalog-loaded')
+xdotool key alt+r
+wait_count "$log" 'Store: catalog-loaded' $((loads + 1))
+unfinished_line | grep -Fq 'set-up=lumen-sample-slow,lumen-sample-spare' || fail "Store found: $(unfinished_line)"
+xdotool key alt+shift+f
+for _ in $(seq 1 100); do pgrep -f lumen-sample-slow.postinst >/dev/null && break; sleep .1; done
+pgrep -f lumen-sample-slow.postinst >/dev/null || fail "the setup step never started"
+sleep 4.5
+xdotool mousemove --window "$win" 1024 752 sleep .1 mousedown 1 sleep .1 mouseup 1
+activity=$(timeout 10 xdotool search --sync --onlyvisible --name '^Store Activity$' | head -1)
+sleep 1.2
+import -window "$activity" "$out/finish-slow-step.png"
+xdotool windowfocus "$activity" sleep .3 key Tab space
+wait_count "$log" 'Store: stop setup step unit=lumen-sample-slow asked=1' 1
+wait_count "$log" 'Store: transaction-done action=finish status=1' 1 80
+if pgrep -f lumen-sample-slow.postinst >/dev/null; then fail "the step that was stopped is still running"; fi
+wait_count "$log" 'Store: unfinished left said=<Store could not finish setting up lumen-sample-slow. Restart this computer, then choose Finish Installing again.' 1
+test "$(state slow)" = iF && installed lumen-sample-spare || fail "stopping one step left $(state slow) and $(state spare)"
+close_activity finish-stopped-activity
+shot finish-stopped
+rm -f /etc/lumen-sample-hang
+finish_installing 0 1
+all_at 1.0 slow spare
+expect_prompts 1 "all of it within the keeping"
+stop_agent
+cp "$record" "$out/prompts-finish-ada.txt"
+: >"$record"
+dpkg --purge lumen-sample-slow lumen-sample-spare >/dev/null
+
+echo "=== [11/11] The keeping ends five minutes after the password ==="
 start_agent ada "$(cat "$work/keeper/pid")" ada ada-pass
 held=$(( $(date +%s) - kept_from ))
 if (( held < 270 )); then
@@ -1173,13 +1368,15 @@ expect_prompts 1 "asked again once five minutes have passed"
 end_asker keeper
 stop_agent
 
-cp "$sudo_log" "$out/sudo.log"
+cp "$sudo_asked" "$out/sudo-asked.log"
 cp "$work/syslog" "$out/helper-audit.log"
 cp "$work/transcript" "$out/agent-transcript.txt"
 if grep -Ei 'exception|unrecognized selector' "${store_logs[@]}"; then fail "a Store run logged an exception"; fi
 for image in catalog-downloading catalog-ready catalog-offline catalog-partial updates-page review-no-password review-password review-standard-account \
     update-all-list update-all-review-no-password update-all-review-password update-all-done update-all-partial \
-    update-all-waiting update-all-cancelled install-cancelled update-all-many-review update-all-many-review-compact update-all-many-done; do
+    update-all-waiting update-all-cancelled install-cancelled update-all-many-review update-all-many-review-compact update-all-many-done \
+    finish-failed finish-after-failure finish-offer finish-review-no-password finish-done finish-waiting finish-cancelled \
+    finish-review-password finish-slow-step finish-stopped; do
     test -s "$out/$image.png"
 done
 chmod -R a+rX "$out"

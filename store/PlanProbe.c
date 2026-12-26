@@ -73,16 +73,22 @@ int main(void) {
     assert(simulate(idle, NULL, false, &facts) && !batch_facts(&facts));
 
     // The command that is simulated and then applied.
-    char *argv[16];
-    package_command(argv, "upgrade-pkg", true, "app=2:1.0~rc1-3+b1");
+    char *argv[PLAN_ARGV];
+    package_command(argv, "upgrade-pkg", true, false, "app=2:1.0~rc1-3+b1");
     assert(!strcmp(argv[1], "-s") && !strcmp(argv[9], "--no-remove") && !strcmp(argv[10], "--only-upgrade"));
     assert(!strcmp(argv[11], "install") && !strcmp(argv[12], "--") && !strcmp(argv[13], "app=2:1.0~rc1-3+b1") && !argv[14]);
-    package_command(argv, "install-pkg", false, "app=2");
+    package_command(argv, "install-pkg", false, false, "app=2");
     assert(!strcmp(argv[9], "install") && !strcmp(argv[11], "app=2") && !argv[12]);
-    package_command(argv, "install-deb", true, "/tmp/app.deb");
-    assert(!strcmp(argv[9], "--no-remove") && !strcmp(argv[12], "/tmp/app.deb"));
-    package_command(argv, "remove-pkg", false, "app");
+    package_command(argv, "install-deb", true, true, "/tmp/app.deb");
+    assert(!strcmp(argv[9], "--no-remove") && !strcmp(argv[10], "--reinstall") && !strcmp(argv[13], "/tmp/app.deb") && !argv[14]);
+    package_command(argv, "remove-pkg", false, false, "app");
     assert(!strcmp(argv[9], "remove") && !strcmp(argv[11], "app") && !argv[12]);
+
+    // Names from dpkg's database go to APT as they are, so only what a
+    // package can be called passes.
+    assert(valid_installed_name("libc6:amd64") && valid_installed_name("g++-14") && !valid_installed_name("-o"));
+    assert(!valid_installed_name("a") && !valid_installed_name("lib c6") && !valid_installed_name("Libc6"));
+    assert(!valid_installed_name("libc6=2.41") && !valid_installed_name("libc6/stable"));
 
     // A helper with no pipe as standard input has nobody to cancel it.
     assert(!cancel_requested());

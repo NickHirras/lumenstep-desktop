@@ -2,6 +2,7 @@
 // Compiled into the offline probe only. The real backend performs read-only
 // simulations. Never invoke the helper, pkexec, or a network service here.
 #import "StoreViews.m"
+#include <sys/wait.h>
 
 @interface ProbeBackend : StoreAPTBackend {
     BOOL mockPolkitWaiting;
@@ -11,6 +12,8 @@
     StoreTransactionPreview *mockWaiting;
     BOOL mockBegun;
 }
+- (void)emitMockSetup:(StoreTransactionPreview *)tx;
+- (void)completeFinish:(StoreTransactionPreview *)tx;
 @end
 @implementation ProbeBackend
 - (BOOL)requiresPolkitAuthorization {
@@ -118,8 +121,41 @@
     // A second delivery must not change the recorded result.
     [delegate backend:self didFinishTransaction:tx status:0 output:@"Duplicate completion"];
 }
+// Finish Installing. What is unfinished is real here, in the container the
+// offline test runs in, and so is the plan of a repair. The run is a stand-in:
+// it says what the helper would, and then the test's own command changes the
+// container (LUMEN_PROBE_FINISH for setting up, LUMEN_PROBE_REPAIR for a
+// repair, LUMEN_PROBE_INSTALL for a package file), so that the result is
+// read from a real package system.
+- (void)emitMockSetup:(StoreTransactionPreview *)tx {
+    BOOL repair = [[tx action] isEqual:@"repair"];
+    NSString *unit = [[[self unfinishedInstallation] objectForKey:@"setUp"] lastObject] ?: @"lumen-sample-needs";
+    [self performSelector:@selector(deliverTransactionUpdate:) withObject:[NSDictionary dictionaryWithObjectsAndKeys:
+        tx, @"preview", [NSNumber numberWithInt:StoreTxPhaseApplying], @"phase",
+        [NSNumber numberWithBool:YES], @"helperStarted", [NSNumber numberWithBool:YES], @"committed",
+        unit, @"unit", [NSString stringWithFormat:@"Setting up %@", unit], @"step",
+        [NSString stringWithFormat:repair ? @"Unpacking %@ (1.0) ..." : @"Setting up %@ (1.0) ...", unit], @"liveOutput", nil]];
+}
+- (void)completeFinish:(StoreTransactionPreview *)tx {
+    const char *command = getenv([[tx action] isEqual:@"repair"] ? "LUMEN_PROBE_REPAIR" :
+        [[tx action] isEqual:@"install-deb"] ? "LUMEN_PROBE_INSTALL" : "LUMEN_PROBE_FINISH");
+    int status = command ? system(command) : 0;
+    [delegate backend:self didFinishTransaction:tx status:WIFEXITED(status) ? WEXITSTATUS(status) : 1
+        output:@"The stand-in ran the test's command."];
+}
+- (BOOL)stopSetupStep {
+    NSLog(@"mock stop setup step");
+    return YES;
+}
 - (void)executeTransactionAsync:(StoreTransactionPreview *)tx {
     NSLog(@"mock dispatch %@",[tx action]);
+    if ([[tx action] isEqual:@"finish"] || [[tx action] isEqual:@"repair"] ||
+        ([[tx action] isEqual:@"install-deb"] && getenv("LUMEN_PROBE_INSTALL"))) {
+        [self performSelector:@selector(emitMockSetup:) withObject:tx afterDelay:0.15];
+        [self performSelector:@selector(completeFinish:) withObject:tx
+                   afterDelay:atof(getenv("LUMEN_PROBE_FINISH_AFTER") ?: "1.5")];
+        return;
+    }
     const char *polkit = getenv("LUMEN_PROBE_POLKIT_WAIT");
     if (polkit && polkit[0] == '1') {
         mockPolkitWaiting = YES;
@@ -185,6 +221,8 @@
               [[StoreAPTBackend helperClassForAction:@"remove-pkg"] isEqual:@"packages"] &&
               [[StoreAPTBackend helperClassForAction:@"upgrade-pkg"] isEqual:@"packages"] &&
               [[StoreAPTBackend helperClassForAction:@"upgrade-all"] isEqual:@"packages"] &&
+              [[StoreAPTBackend helperClassForAction:@"finish"] isEqual:@"packages"] &&
+              [[StoreAPTBackend helperClassForAction:@"repair"] isEqual:@"packages"] &&
               [[StoreAPTBackend helperClassForAction:@"fwupd-update-all"] isEqual:@"firmware"] &&
               [[StoreAPTBackend helperClassForAction:@"install-deb"] isEqual:@"sources"] &&
               [[StoreAPTBackend helperClassForAction:@"add-repo"] isEqual:@"sources"] &&
@@ -273,7 +311,8 @@
     NSCAssert(LMHeaderLeadingInset() == 48 && (LMHeaderControlsInset() + LMSizeDragMin) == 164, @"48-unit header reservations");
     NSCAssert([back isOutlined] && [reload isOutlined] && [activityButton isOutlined] &&
               [cancel isOutlined] && ![cancel isDestructive], @"Cancel stops a check and is never red");
-    if (activeCategory==StoreCategoryDiscover) {
+    // The walk through Discover, unless Store was opened on a package's own page.
+    if (activeCategory==StoreCategoryDiscover && !detailPackage) {
         NSCAssert([results lumenAccessibilityFocusAtIndex:2],@"Third package accessible");
         NSCAssert([results selectRow:2],@"Third package selectable");
         NSString *key = [results selected];
@@ -427,8 +466,18 @@
     // shown only where there is more than one update to install.
     NSCAssert(([updateAllButton isHidden] || [self showsUpdateAllButton]) &&
               ([heading isHidden] || [updateAllButton isHidden] == ![self showsUpdateAllButton]) &&
-              [self showsUpdateAllButton] == (activeCategory == StoreCategoryUpdates && batchCount > 1 && ![searchQuery length]),
+              [self showsUpdateAllButton] == (activeCategory == StoreCategoryUpdates && batchCount > 1 && ![searchQuery length] &&
+                                              ![self showsFinishOffer]),
               @"Update All is absent unless it has work");
+    // Finish Installing has that place while an installation is unfinished,
+    // and is reached by Tab in the same way.
+    NSCAssert(([finishButton isHidden] || [self showsFinishOffer]) &&
+              ([heading isHidden] || [finishButton isHidden] == ![self showsFinishOffer]) &&
+              (!unfinished || ![self canUpdateAll]), @"Finish Installing is offered while an installation is unfinished");
+    if (![finishButton isHidden])
+        NSCAssert([[finishButton previousKeyView] nextKeyView] == finishButton && [finishButton nextKeyView] &&
+                  [finishButton acceptsFirstResponder] && [finishButton isEnabled] == [self canFinishInstalling],
+                  @"Finish Installing by Tab");
     if (![updateAllButton isHidden]) {
         // Whatever is shown before it at this size and text scale leads to it.
         NSCAssert([[updateAllButton previousKeyView] nextKeyView] == updateAllButton && [updateAllButton nextKeyView] &&

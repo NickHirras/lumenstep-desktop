@@ -90,6 +90,13 @@ typedef enum {
 - (void)previewPackageActionAsync:(NSString *)action packageName:(NSString *)pkgName;
 // Update All: one plan for every update that removes nothing.
 - (void)previewUpdateAllAsync;
+// An installation that was cut off (StoreUnfinished.inc). What dpkg's records
+// say is left, or nil; it also comes with every catalog. The plan for what
+// setting up cannot finish. And a request to end the setup step that is
+// running, which the helper takes only once it has begun.
+- (NSDictionary *)unfinishedInstallation;
+- (void)previewRepairAsync;
+- (BOOL)stopSetupStep;
 // The launcher a person knows an installed package by: a visible desktop
 // entry it ships, and the name that entry shows. Nil when it has none.
 + (NSString *)desktopEntryForPackage:(NSString *)name architecture:(NSString *)architecture;

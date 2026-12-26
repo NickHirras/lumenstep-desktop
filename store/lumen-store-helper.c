@@ -8,6 +8,7 @@
 #define _GNU_SOURCE
 #include <ctype.h>
 #include "StorePlan.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -42,6 +43,13 @@
 #ifndef STORE_HOLD_LIMIT
 #define STORE_HOLD_LIMIT 300
 #endif
+// A setup step that was asked to stop is given this long, in seconds, before it is ended.
+#ifndef STORE_STOP_GRACE
+#define STORE_STOP_GRACE 10
+#endif
+// The longest command the helper builds: a repair names the packages to install again.
+#define REPAIR_NAMES 64
+#define PLAN_ARGV (16 + REPAIR_NAMES)
 
 static char *const SAFE_ENV[] = {
     "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
@@ -293,6 +301,23 @@ static int wait_for_package_managers(void) {
     }
 }
 
+// A caller chooses which signals it blocks and ignores and which files it has
+// open, and a program it starts inherits all three, through sudo and pkexec
+// too. The limits here count on SIGALRM, ending a setup step on SIGTERM, and
+// every status on SIGCHLD being delivered. A file left open would be open in
+// APT, dpkg and every package script as well.
+static void inherit_nothing(void) {
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, NULL);
+    for (int sig = 1; sig < NSIG; sig++)
+        if (sig != SIGKILL && sig != SIGSTOP) signal(sig, SIG_DFL);
+    if (close_range(3, ~0U, 0) != 0) {
+        long limit = sysconf(_SC_OPEN_MAX);
+        for (int fd = 3; fd < (limit > 0 && limit < 1 << 20 ? limit : 1 << 20); fd++) close(fd);
+    }
+}
+
 static void ensure_standard_fds(void) {
     for (int fd = 0; fd <= 2; fd++) {
         if (fcntl(fd, F_GETFD) < 0 && errno == EBADF) {
@@ -352,47 +377,164 @@ static int exit_status(pid_t pid) {
     return 1;
 }
 
-// Becomes APT, which reports its progress on descriptor 3. `lock_timeout` is
-// how long APT may wait for dpkg's locks. Returns only if that failed.
-static void exec_apt(char *const base_argv[], char *lock_timeout, int progress) {
-    char *apt_argv[24];
+// Becomes another program, which reports its progress on descriptor 3 and
+// has nothing to read. Returns only if that failed.
+static void become(char *const argv[], int progress) {
+    redirect_stdin_devnull();
+    if (progress == 3) {
+        if (fcntl(3, F_SETFD, 0) < 0) return;
+    } else if (dup2(progress, 3) < 0) return;
+    execve(argv[0], argv, SAFE_ENV);
+    fprintf(stderr, "execve(%s) failed: %s\n", argv[0], strerror(errno));
+}
+
+// A question about a configuration file has nobody to answer it here, and
+// dpkg would stop at it with the package half set up. So it is told the
+// answer a person who was not asked would want: keep the file as they have
+// it, and take the new one only where they never changed the old. The new
+// one is left beside it (.dpkg-dist).
+#define KEEP_CONFIGURATION "--force-confdef", "--force-confold"
+
+// Becomes APT. A run that changes packages does not wait for a lock (see
+// attempt). A refresh of the lists may wait half a minute.
+static void exec_apt(char *const base_argv[], bool changing, int progress) {
+    char *apt_argv[PLAN_ARGV + 12];
     size_t out = 0;
     apt_argv[out++] = base_argv[0];
     apt_argv[out++] = "-o";
     apt_argv[out++] = "APT::Status-Fd=3";
     apt_argv[out++] = "-o";
-    apt_argv[out++] = lock_timeout;
+    apt_argv[out++] = changing ? "DPkg::Lock::Timeout=0" : "DPkg::Lock::Timeout=30";
+    if (changing) {
+        static char *const keep[] = { KEEP_CONFIGURATION };
+        for (size_t i = 0; i < sizeof(keep) / sizeof(*keep); i++) {
+            static char option[2][48];
+            snprintf(option[i], sizeof(option[i]), "Dpkg::Options::=%s", keep[i]);
+            apt_argv[out++] = "-o";
+            apt_argv[out++] = option[i];
+        }
+    }
     for (size_t i = 1; base_argv[i] != NULL; i++) {
         if (out + 1 >= sizeof(apt_argv) / sizeof(apt_argv[0])) return;
         apt_argv[out++] = base_argv[i];
     }
     apt_argv[out] = NULL;
-    redirect_stdin_devnull();
-    if (progress == 3) {
-        if (fcntl(3, F_SETFD, 0) < 0) return;
-    } else if (dup2(progress, 3) < 0) return;
-    execve(apt_argv[0], apt_argv, SAFE_ENV);
-    fprintf(stderr, "execve(%s) failed: %s\n", apt_argv[0], strerror(errno));
+    become(apt_argv, progress);
 }
 
-// Passes APT's progress on to the requester line by line, until APT closes
-// its end. `watch_locks` is for an APT that may be waiting for a lock: until
-// it says something, who holds the lock is said for it.
-static void relay_apt_status(int progress, bool watch_locks) {
+// Becomes dpkg, to set up every package that was unpacked and not set up, or
+// whose setup was cut off. It takes no name from anyone, installs nothing new
+// and removes nothing, and it is what clears dpkg's journal of a run that was
+// interrupted. Run again after it was itself interrupted, it goes on from
+// where that left the packages.
+static void exec_setup(int progress) {
+    char *argv[] = { "/usr/bin/dpkg", "--status-fd", "3", KEEP_CONFIGURATION, "--configure", "--pending", NULL };
+    become(argv, progress);
+}
+
+// A setup step that does not end. The requester may ask, after the run has
+// begun, for the step that is running now to be stopped: the processes dpkg
+// started for it are told to end, and ended if they have not after a while.
+// dpkg itself is never signalled. It records that the package's setup failed,
+// which is the state the package was in before, and goes on with the others.
+// Programs a step started that no longer belong to it, such as a service,
+// are not among dpkg's descendants and are left alone.
+struct step_process {
+    pid_t pid;
+    unsigned long long started;
+};
+static struct step_process stopping[64];
+static size_t stopping_count;
+static time_t stopping_until;
+
+// When this process was started, as the kernel counts it, or 0 if it is gone.
+static unsigned long long process_started(pid_t pid) {
+    char path[64], text[1024];
+    snprintf(path, sizeof(path), "/proc/%ld/stat", (long)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    text[n] = '\0';
+    // The name may hold anything. The numbered fields follow its last bracket.
+    char *field = strrchr(text, ')');
+    for (int i = 0; field && i < 20; i++) field = strchr(field + 1, ' ');
+    return field ? strtoull(field + 1, NULL, 10) : 0;
+}
+
+static void collect_step(pid_t parent, int depth) {
+    char path[96], text[2048];
+    snprintf(path, sizeof(path), "/proc/%ld/task/%ld/children", (long)parent, (long)parent);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    ssize_t n = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    if (n <= 0) return;
+    text[n] = '\0';
+    char *rest = text;
+    for (char *word; (word = strsep(&rest, " \n")) != NULL; ) {
+        long pid = strtol(word, NULL, 10);
+        if (pid <= 1 || stopping_count >= sizeof(stopping) / sizeof(*stopping)) continue;
+        struct step_process found = { (pid_t)pid, process_started((pid_t)pid) };
+        if (!found.started) continue;
+        stopping[stopping_count++] = found;
+        if (depth < 16) collect_step((pid_t)pid, depth + 1);
+    }
+}
+
+static void stop_setup_step(pid_t dpkg) {
+    stopping_count = 0;
+    collect_step(dpkg, 0);
+    for (size_t i = 0; i < stopping_count; i++) kill(stopping[i].pid, SIGTERM);
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    stopping_until = now.tv_sec + STORE_STOP_GRACE;
+    fprintf(stderr, stopping_count ? "The setup step that was running was asked to stop.\n"
+                                   : "No setup step was running.\n");
+}
+
+static void end_stopped_step(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (!stopping_count || now.tv_sec < stopping_until) return;
+    // Only what was told to stop, and only if it is still that process.
+    for (size_t i = 0; i < stopping_count; i++)
+        if (process_started(stopping[i].pid) == stopping[i].started) kill(stopping[i].pid, SIGKILL);
+    stopping_count = 0;
+}
+
+// Passes a run's progress on to the requester line by line, until the run
+// closes its end. `watch_locks` is for an APT that may be waiting for a lock:
+// until it says something, who holds the lock is said for it. `setup` is a
+// dpkg that is setting packages up: a byte on the requester's line then asks
+// for the step that is running to be stopped. A line that is closed asks for
+// nothing, because Store may simply have been closed while the run goes on.
+static void relay_status(int progress, bool watch_locks, pid_t setup) {
     char line_buf[1024];
     size_t line_len = 0;
     bool saw_status = false;
-    struct pollfd pfd = { .fd = progress, .events = POLLIN };
+    struct pollfd watched[2] = {
+        { .fd = progress, .events = POLLIN },
+        { .fd = setup > 0 ? cancel_fd : -1, .events = POLLIN },
+    };
     for (;;) {
-        int pr = poll(&pfd, 1, saw_status || !watch_locks ? -1 : 1500);
+        int pr = poll(watched, 2, stopping_count ? 1000 : saw_status || !watch_locks ? -1 : 1500);
         if (pr < 0) {
             if (errno == EINTR) continue;
             break;
         }
+        end_stopped_step();
         if (pr == 0) {
-            report_apt_locks();
+            if (!saw_status && watch_locks) report_apt_locks();
             continue;
         }
+        if (watched[1].revents) {
+            char asked;
+            if ((watched[1].revents & POLLIN) && read(watched[1].fd, &asked, 1) == 1) stop_setup_step(setup);
+            else watched[1].fd = -1;
+        }
+        if (!watched[0].revents) continue;
         char chunk[512];
         ssize_t n = read(progress, chunk, sizeof(chunk));
         if (n <= 0) {
@@ -439,11 +581,11 @@ static int run_apt_with_status(char *const base_argv[]) {
         return 127;
     }
     if (pid == 0) {
-        exec_apt(base_argv, "DPkg::Lock::Timeout=30", status_pipe[1]);
+        exec_apt(base_argv, false, status_pipe[1]);
         _exit(127);
     }
     close(status_pipe[1]);
-    relay_apt_status(status_pipe[0], true);
+    relay_status(status_pipe[0], true, 0);
     return exit_status(pid);
 }
 
@@ -683,8 +825,9 @@ static bool reviewed(const struct plan_facts *facts, const char *digest) {
     return !strcmp(facts->digest, digest);
 }
 
-// The command for one package, a simulation until "-s" is made "-y".
-static void package_command(char *argv[16], const char *action, bool no_remove, char *subject) {
+// The command for one package, a simulation until "-s" is made "-y". `again`
+// lets it install a version that is there already.
+static void package_command(char *argv[PLAN_ARGV], const char *action, bool no_remove, bool again, char *subject) {
     char *base[] = {
         "/usr/bin/apt-get", "-s", "--no-show-upgraded",
         "-o", "APT::Get::AllowUnauthenticated=false",
@@ -694,6 +837,7 @@ static void package_command(char *argv[16], const char *action, bool no_remove, 
     memcpy(argv, base, sizeof(base));
     size_t i = sizeof(base) / sizeof(*base);
     if (no_remove) argv[i++] = "--no-remove";
+    if (again) argv[i++] = "--reinstall";
     if (!strcmp(action, "upgrade-pkg")) argv[i++] = "--only-upgrade";
     argv[i++] = !strcmp(action, "remove-pkg") ? "remove" : "install";
     argv[i++] = "--";
@@ -713,6 +857,79 @@ static bool batch_facts(const struct plan_facts *facts) {
     return facts->installs && !facts->removals;
 }
 
+// An earlier run that was cut off, as APT itself tells: dpkg writes each step
+// to a numbered file here and takes it away when the step is done. While one
+// is left APT refuses every change and names a command to type.
+static bool dpkg_interrupted(void) {
+    DIR *journal = opendir("/var/lib/dpkg/updates");
+    if (!journal) return false;
+    bool left = false;
+    for (struct dirent *entry; !left && (entry = readdir(journal)) != NULL; ) {
+        const char *c = entry->d_name;
+        while (isdigit((unsigned char)*c)) c++;
+        left = c != entry->d_name && !*c;
+    }
+    closedir(journal);
+    return left;
+}
+
+// A package as dpkg-query names it, with its architecture where it has one.
+static bool valid_installed_name(const char *s) {
+    size_t length = strlen(s);
+    if (length < 2 || length > 128 || !(islower((unsigned char)s[0]) || isdigit((unsigned char)s[0]))) return false;
+    for (size_t i = 0; i < length; i++)
+        if (!islower((unsigned char)s[i]) && !isdigit((unsigned char)s[i]) && !strchr("+.-:", s[i])) return false;
+    return true;
+}
+
+// The packages that setting up cannot finish, as APT is to be told of them:
+//   NAME    its files are only partly there, because it was cut off while it
+//           was unpacked or dpkg marked it as needing to be installed again.
+//           APT installs one again only if it is named.
+//   NAME-   it was being removed when the run was cut off. The removal the
+//           person asked for is finished, not undone.
+// The names come from dpkg's own database, never from the requester.
+// Returns how many, or -1 if they cannot be listed or are too many to name.
+static int broken_packages(char names[REPAIR_NAMES][136]) {
+    int out[2];
+    if (pipe2(out, O_CLOEXEC) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(out[0]);
+        close(out[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        char *argv[] = { "/usr/bin/dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${binary:Package}\n", NULL };
+        redirect_stdin_devnull();
+        if (dup2(out[1], STDOUT_FILENO) < 0) _exit(126);
+        execve(argv[0], argv, SAFE_ENV);
+        _exit(127);
+    }
+    close(out[1]);
+    FILE *list = fdopen(out[0], "r");
+    int count = list ? 0 : -1;
+    char line[512];
+    while (list && fgets(line, sizeof(line), list)) {
+        // Three letters: what is wanted, what is there, and R for "install again".
+        char *name = strchr(line, '\t');
+        if (!name || name - line < 3) continue;
+        bool again = line[2] == 'R';
+        bool leaving = !again && strchr("rp", line[0]) && strchr("HUFWt", line[1]);
+        if (!again && !leaving && line[1] != 'H') continue;
+        name++;
+        name[strcspn(name, "\n")] = '\0';
+        if (count < 0 || count >= REPAIR_NAMES || !valid_installed_name(name)) {
+            count = -1;
+            continue;
+        }
+        snprintf(names[count++], 136, "%s%s", name, leaving ? "-" : "");
+    }
+    if (list) fclose(list);
+    else close(out[0]);
+    return exit_status(pid) == 0 ? count : -1;
+}
+
 // The command that carries out the reviewed plan, as a simulation until "-s"
 // is made "-y". False if what it would do is not what was reviewed.
 // For one package, or one local file:
@@ -722,9 +939,36 @@ static bool batch_facts(const struct plan_facts *facts) {
 // 2. Constrain the real invocation as well: the reviewed version and no
 //    other, and no removal unless one was reviewed. Simulate exactly that
 //    command and compare again.
-static bool reviewed_command(char *argv[16], char pinned[PATH_MAX], const char *action, char *target,
+//
+// A repair is the plan APT makes to put right what setting up could not: the
+// packages that are only partly there are installed again and those that were
+// being removed are removed, by the names dpkg gives (broken_packages), and
+// what else is broken is left to APT. It may install and remove,
+// so it is reviewed like any change and must have the reviewed digest. A plan
+// that would only set packages up again is no repair and is refused.
+static bool reviewed_command(char *argv[PLAN_ARGV], char pinned[PATH_MAX], const char *action, char *target,
                              const char *digest) {
     struct plan_facts asked, constrained;
+    if (!strcmp(action, "repair")) {
+        static char names[REPAIR_NAMES][136];
+        int count = broken_packages(names);
+        if (count < 0) return false;
+        char *repair[] = {
+            "/usr/bin/apt-get", "-s", "--no-show-upgraded",
+            "-o", "APT::Get::AllowUnauthenticated=false",
+            "-o", "Acquire::AllowInsecureRepositories=false",
+            "-o", "Acquire::AllowDowngradeToInsecureRepositories=false",
+            "--fix-broken"
+        };
+        memcpy(argv, repair, sizeof(repair));
+        size_t i = sizeof(repair) / sizeof(*repair);
+        if (count) argv[i++] = "--reinstall";
+        argv[i++] = "install";
+        if (count) argv[i++] = "--";
+        for (int n = 0; n < count; n++) argv[i++] = names[n];
+        argv[i] = NULL;
+        return simulate(argv, NULL, false, &asked) && (asked.installs || asked.removals) && reviewed(&asked, digest);
+    }
     if (!strcmp(action, "upgrade-all")) {
         char *batch[] = {
             "/usr/bin/apt-get", "-s", "--no-show-upgraded",
@@ -737,13 +981,22 @@ static bool reviewed_command(char *argv[16], char pinned[PATH_MAX], const char *
         return simulate(argv, NULL, false, &asked) && batch_facts(&asked) && reviewed(&asked, digest);
     }
     bool remove = !strcmp(action, "remove-pkg"), local = !strcmp(action, "install-deb");
-    package_command(argv, action, false, target);
+    // A package that was cut off while it was unpacked, and that no source
+    // has, can only be installed again from its file. APT takes the file for
+    // "already the newest version" unless it is told to install it again.
+    bool again = false;
+    if (local) {
+        static char names[REPAIR_NAMES][136];
+        int count = broken_packages(names);
+        for (int n = 0; n < count; n++) again |= names[n][strlen(names[n]) - 1] != '-';
+    }
+    package_command(argv, action, false, again, target);
     if (!simulate(argv, local ? NULL : target, remove, &asked) || !reviewed(&asked, digest) ||
         (!local && asked.hits != 1)) return false;
     bool pin = !local && !remove;
     if (pin && snprintf(pinned, PATH_MAX, "%s=%s", target, asked.version) >= PATH_MAX) return false;
     if (pin || !asked.removals) {
-        package_command(argv, action, !asked.removals, pin ? pinned : target);
+        package_command(argv, action, !asked.removals, again, pin ? pinned : target);
         if (!simulate(argv, NULL, false, &constrained) || !reviewed(&constrained, digest)) return false;
     }
     return true;
@@ -777,13 +1030,20 @@ static int hold_package_system(void) {
 // One attempt at a reviewed change, in a process of its own that ends as APT:
 // 1. Hold the package system still. If another program got there first, say
 //    so and leave with nothing done.
-// 2. Simulate and compare (reviewed_command) with the locks held.
-// 3. Pass the point of no return, or leave because a cancel was asked.
-// 4. Become APT, still holding the locks, with "-s" made "-y". APT is told
+// 2. Leave if an earlier run was cut off (dpkg_interrupted): APT would refuse
+//    the change and tell the person to type a command. Store offers to
+//    finish that run first.
+// 3. Simulate and compare (reviewed_command) with the locks held.
+// 4. Pass the point of no return, or leave because a cancel was asked.
+// 5. Become APT, still holding the locks, with "-s" made "-y". APT is told
 //    not to wait for a lock: the only one it could find taken is dpkg's own,
 //    by a program that ignores the lock all others take first.
 // So no package manager that keeps to the locks can change packages or lists
 // between the comparison and the run. This process relays APT's progress.
+// "finish" is the one action with nothing reviewed: it only sets up what an
+// earlier run left (exec_setup), so steps 2 and 3 do not apply to it, and the
+// process ends as dpkg. Whatever runs from here has no terminal to ask on:
+// the process leaves its session first.
 // False if another program had a lock, which means: wait again. Otherwise
 // *status is how the attempt ended.
 static bool attempt(const char *action, char *target, const char *digest, int *status) {
@@ -811,6 +1071,7 @@ static bool attempt(const char *action, char *target, const char *digest, int *s
         // requester that stops listening must not keep every other package
         // manager out for as long as it likes, so the wait for it is bounded.
         alarm(STORE_HOLD_LIMIT);
+        setsid();
 #ifdef STORE_TEST_PAUSE_MS  // for store/auth-test: time for another program to get in first
         usleep(STORE_TEST_PAUSE_MS * 1000);
 #endif
@@ -825,16 +1086,24 @@ static bool attempt(const char *action, char *target, const char *digest, int *s
             (void)!write(began[1], "R", 1);
             _exit(0);
         }
-        char *argv[16];
+        bool finishing = !strcmp(action, "finish");
+        if (!finishing && dpkg_interrupted()) {
+            fprintf(stderr, "An earlier installation was left half-way and has to be finished first. Nothing was changed.\n");
+            _exit(STORE_UNFINISHED);
+        }
+        char *argv[PLAN_ARGV];
         char pinned[PATH_MAX];
-        if (!reviewed_command(argv, pinned, action, target, digest)) _exit(stale());
+        if (!finishing && !reviewed_command(argv, pinned, action, target, digest)) _exit(stale());
 #ifdef STORE_TEST_PAUSE_MS  // and time to see that nobody can
         usleep(STORE_TEST_PAUSE_MS * 1000);
 #endif
         if (!begin_changes()) _exit(cancelled());
         alarm(0);
-        argv[1] = "-y";
-        exec_apt(argv, "DPkg::Lock::Timeout=0", progress[1]);
+        if (finishing) exec_setup(progress[1]);
+        else {
+            argv[1] = "-y";
+            exec_apt(argv, true, progress[1]);
+        }
         _exit(127);
     }
     close(began[1]);
@@ -843,7 +1112,7 @@ static bool attempt(const char *action, char *target, const char *digest, int *s
     char said = 0;
     while (read(began[0], &said, 1) < 0 && errno == EINTR) {}
     close(began[0]);
-    relay_apt_status(progress[0], false);
+    relay_status(progress[0], false, !strcmp(action, "finish") ? pid : 0);
     *status = exit_status(pid);
     if (*status == 128 + SIGALRM) {
         fprintf(stderr, "Checking the plan took too long to keep other programs waiting. Nothing was changed.\n");
@@ -852,11 +1121,12 @@ static bool attempt(const char *action, char *target, const char *digest, int *s
     return said != 'R';
 }
 
-// A reviewed package change: one package, one local file, or every update.
-// Wait for other package managers, where a cancel is honored, then attempt
-// it, and wait again if one of them took a lock in between.
+// A reviewed package change: one package, one local file, every update or a
+// repair. Or "finish", which has no plan and no digest. Wait for other
+// package managers, where a cancel is honored, then attempt it, and wait
+// again if one of them took a lock in between.
 static int apply_plan(const char *action, char *target, const char *digest) {
-    if (!valid_digest(digest)) return stale();
+    if (strcmp(action, "finish") && !valid_digest(digest)) return stale();
     for (;;) {
         int status = wait_for_package_managers();
         if (status || attempt(action, target, digest, &status)) return status;
@@ -1494,6 +1764,8 @@ static const struct { const char *class, *command; int argc; } COMMANDS[] = {
     { "packages", "remove-pkg", 5 },
     { "packages", "upgrade-pkg", 5 },
     { "packages", "upgrade-all", 4 },
+    { "packages", "finish", 3 },
+    { "packages", "repair", 4 },
     { "firmware", "fwupd-refresh", 3 },
     { "firmware", "fwupd-update", 6 },
     { "firmware", "fwupd-update-all", 4 },
@@ -1553,8 +1825,12 @@ static int run_command(int argc, char **argv) {
         if (!valid_pkg_name(argv[2])) return 2;
         return apply_plan(cmd, argv[2], argv[3]);
     }
-    if (strcmp(cmd, "upgrade-all") == 0 && argc == 3) {
+    if ((strcmp(cmd, "upgrade-all") == 0 || strcmp(cmd, "repair") == 0) && argc == 3) {
         return apply_plan(cmd, NULL, argv[2]);
+    }
+    // No argument: nothing the requester says decides what is set up.
+    if (strcmp(cmd, "finish") == 0 && argc == 2) {
+        return apply_plan(cmd, NULL, NULL);
     }
     if (strcmp(cmd, "install-deb") == 0 && argc == 5) {
         return with_snapshot(argv, true);
@@ -1578,6 +1854,7 @@ static int run_command(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+    inherit_nothing();
     ensure_standard_fds();
     if (argc < 2) {
         fprintf(stderr, "Usage: lumen-store-helper check-policy | <catalog|packages|firmware|sources> <command> ...\n");
@@ -1606,8 +1883,10 @@ int main(int argc, char **argv) {
     if (chdir("/") != 0) return 126;
 
     // Package names are checked before use and are the only argument logged.
-    // Update All names none: its third argument is the reviewed plan's digest.
-    bool named = !strcmp(argv[1], "packages") && strcmp(argv[2], "upgrade-all") && valid_pkg_name(argv[3]);
+    // Update All and a repair name none: their third argument is the reviewed
+    // plan's digest. Finishing has no third argument.
+    bool named = !strcmp(argv[1], "packages") && strcmp(argv[2], "upgrade-all") && strcmp(argv[2], "repair") &&
+        valid_pkg_name(argv[3]);
     const char *subject = named ? argv[3] : "", *space = named ? " " : "";
     openlog("lumen-store-helper", LOG_PID, LOG_AUTHPRIV);
     syslog(LOG_NOTICE, "uid %ld through %s: %s %s%s%s", who.uid, who.route, argv[1], argv[2], space, subject);

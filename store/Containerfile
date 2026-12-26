@@ -3,9 +3,10 @@ FROM localhost/lumen-dev:latest
 ARG DEBIAN_FRONTEND=noninteractive
 # Keep /var/lib/apt/lists populated so LumenStore browses and searches the
 # real Ubuntu APT catalog immediately inside the disposable container.
+# sudo-rs is the sudo an installed system answers with, so the tests ask it.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libglib2.0-bin appstream apt-config-icons \
-    python3-pil python3-gi gir1.2-flatpak-1.0 flatpak curl ca-certificates gnupg apt-utils python3 pkexec sudo procps \
+    python3-pil python3-gi gir1.2-flatpak-1.0 flatpak curl ca-certificates gnupg apt-utils python3 pkexec sudo sudo-rs procps \
     && apt-get update \
     && mkdir -p /usr/libexec /etc/apt/keyrings /usr/share/polkit-1/actions \
     && if id ubuntu >/dev/null 2>&1; then userdel -r ubuntu; fi \

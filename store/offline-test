@@ -594,4 +594,207 @@ key alt+w
 closed
 if grep -q 'mock dispatch' "$log"; then exit 1; fi
 echo 'light 4263EB 1' > /tmp/lumen-appearance
+
+# Finish Installing. What is left half-way is real, in this container, and so
+# is the plan for a repair. Only the run is the probe's stand-in: it says what
+# the helper would and then runs the command given here, so that the result is
+# read from a real package system. store/auth-test runs the helper itself.
+bash /work/store/sample-updates unfinished /tmp/updates 1.0
+apt-get -qq update
+rm -rf "$XDG_STATE_HOME"
+pool=/tmp/updates/repo/pool
+export LUMEN_PROBE_FINISH='dpkg --force-confdef --force-confold --configure --pending >/dev/null 2>&1'
+export LUMEN_PROBE_REPAIR='apt-get -qq -y --fix-broken install >/dev/null 2>&1'
+left_said='Store could not finish setting up lumen-sample-brittle. Restart this computer, then choose Finish Installing again. If that does not help, choose Copy Log in Activity and give it to whoever helps you with this computer.'
+
+# A package that needs one that is not there: Store opens on the offer, sets
+# up what it can without a review, and shows the rest for review like any change.
+finish_round() {  # SUFFIX: the offer, progress, the review of what is left and the result
+    dpkg --unpack "$pool/lumen-sample-needs_1.0_all.deb" >/dev/null
+    probe "finish$1"
+    await_log 'unfinished journal=0 set-up=lumen-sample-needs repair='
+    await_log 'view=Updates'
+    if [[ $1 == -compact ]]; then xdotool windowsize "$win" 320 610; fi
+    snap "finish-offer$1"
+    key alt+shift+f
+    await_log 'finish asked setup=1'
+    await_log 'mock dispatch finish'
+    snap "finish-progress$1"
+    await_log 'finish settled whole=0 status=1 repair=0'
+    await_log 'preview-ready action=repair'
+    grep -Fq 'repair review <Setting up what was left is not enough to finish. To finish, Store would make these changes. |  | Install | lumen-sample-spare   1.0 |  | Nothing is removed.' "$log"
+    snap "finish-review$1"
+    # Escape leaves everything as it was, and the offer with it.
+    key Escape
+    sleep .5
+    if grep -Fq 'mock dispatch repair' "$log"; then echo 'A repair ran without its review' >&2; exit 1; fi
+    key alt+shift+f
+    await_count 'finish settled whole=0 status=1 repair=0' 2
+    await_count 'preview-ready action=repair' 2
+    key Tab space
+    await_log 'mock dispatch repair'
+    await_log 'finish settled whole=1 status=0 repair=1'
+    await_log 'unfinished none'
+    snap "finish-done$1"
+    key alt+w
+    closed
+    dpkg --purge lumen-sample-needs lumen-sample-spare >/dev/null
+}
+finish_round ''
+finish_round -compact
+echo 'dark 4263EB 1' > /tmp/lumen-appearance
+finish_round -dark
+echo 'light 4263EB 1' > /tmp/lumen-appearance
+
+# On a package's own page the offer is the first thing to choose.
+dpkg --unpack "$pool/lumen-sample-slow_1.0_all.deb" >/dev/null
+probe finishpage -Package lumen-sample-atlas
+await_log 'detail=lumen-sample-atlas'
+await_log 'unfinished journal=0 set-up=lumen-sample-slow repair='
+if grep -Fq 'view=Updates' "$log"; then echo 'Store left the page it was opened for' >&2; exit 1; fi
+snap finish-offer-page
+key Tab space
+await_log 'finish asked setup=1'
+await_log 'finish settled whole=1 status=0 repair=0'
+await_log 'unfinished none'
+if grep -Fq 'preview-ready' "$log"; then echo 'A review followed a finished installation' >&2; exit 1; fi
+snap finish-done-page
+key alt+w
+closed
+
+# A setup step that says nothing for a long time. Activity says so and offers
+# to end that one step.
+dpkg --purge lumen-sample-slow >/dev/null
+dpkg --unpack "$pool/lumen-sample-slow_1.0_all.deb" >/dev/null
+LUMEN_STORE_SLOW_STEP=2 LUMEN_PROBE_FINISH_AFTER=9 probe finishslow
+await_log 'view=Updates'
+key alt+shift+f
+await_log 'mock dispatch finish'
+click 1024 752
+focus 'Store Activity'
+sleep 2.6
+snap finish-slow-activity
+key Tab space
+await_log 'stop setup step unit=lumen-sample-slow asked=1'
+grep -Fq 'mock stop setup step' "$log"
+snap finish-stop-asked
+key alt+w
+focus 'Lumen Store'
+await_log 'finish settled whole=1 status=0 repair=0'
+key alt+w
+closed
+test "$(grep -c 'mock stop setup step' "$log")" = 1
+dpkg --purge lumen-sample-slow >/dev/null
+
+# Something is left half-way after Store looked. The check of another change
+# then meets APT's own sentence, with a command to type: Store shows the
+# review of the repair instead, and the sentence only in the log.
+probe finishmet -Package lumen-sample-atlas
+await_log 'detail=lumen-sample-atlas'
+await_log 'unfinished none'
+dpkg --unpack "$pool/lumen-sample-needs_1.0_all.deb" >/dev/null
+# Open comes first on the page of an app that is installed, then the update.
+key Tab Tab space
+await_log 'a repair is needed first action=upgrade-pkg'
+await_log 'preview-ready action=repair'
+grep -Fq 'repair review <Setting up what was left is not enough to finish. To finish, Store would make these changes. |  | Install | lumen-sample-spare   1.0 |  | Nothing is removed.' "$log"
+if grep -Fq 'preview-ready action=upgrade-pkg' "$log"; then echo 'An update was reviewed around a package left half-way' >&2; exit 1; fi
+snap finish-met
+key Tab space
+await_log 'mock dispatch repair'
+await_log 'finish settled whole=1 status=0 repair=1'
+await_log 'unfinished none'
+key alt+w
+closed
+dpkg --purge lumen-sample-needs lumen-sample-spare >/dev/null
+
+# Every package whole, and one installed by force without what it needs.
+# There is nothing to set up, so Finish Installing goes to the review at once.
+dpkg --force-depends -i "$pool/lumen-sample-needs_1.0_all.deb" >/dev/null 2>&1
+test "$(dpkg-query -W -f '${db:Status-Abbrev}' lumen-sample-needs)" = 'ii '
+probe finishforced
+await_log 'unfinished journal=0 set-up= repair='
+await_log 'view=Updates'
+key alt+shift+f
+await_log 'finish asked setup=0'
+await_log 'preview-ready action=repair'
+if grep -Fq 'mock dispatch finish' "$log"; then echo 'Setting up ran with nothing to set up' >&2; exit 1; fi
+key Tab space
+await_log 'mock dispatch repair'
+await_log 'finish settled whole=1 status=0 repair=1'
+await_log 'unfinished none'
+key alt+w
+closed
+dpkg --purge lumen-sample-needs lumen-sample-spare >/dev/null
+
+# A setup that fails and that nothing can repair: what Store says last, and
+# where it sends a person. The same action finishes it once the cause is gone.
+touch /etc/lumen-sample-brittle
+dpkg --unpack "$pool/lumen-sample-brittle_1.0_all.deb" >/dev/null
+probe finishleft
+await_log 'view=Updates'
+key alt+shift+f
+await_log 'finish settled whole=0 status=1 repair=0'
+await_log "unfinished left said=<$left_said>"
+focus 'Store Activity'
+await_log "activity says <$left_said>"
+snap finish-left-activity
+key alt+w
+focus 'Lumen Store'
+snap finish-left
+if grep -Fq 'preview-ready' "$log"; then echo 'A repair was offered where there is none' >&2; exit 1; fi
+rm /etc/lumen-sample-brittle
+key alt+shift+f
+await_count 'mock dispatch finish' 2
+await_log 'finish settled whole=1 status=0 repair=0'
+await_log 'unfinished none'
+snap finish-left-done
+key alt+w
+closed
+dpkg --purge lumen-sample-brittle >/dev/null
+
+# A package file whose installation was cut off while it was unpacked, and
+# that no source has. Setting up cannot finish it and there is nothing to
+# review, so Store asks for the file. Opened again, the file installs it.
+mkdir -p /tmp/lonely/DEBIAN
+sed 's/lumen-fieldwork/lumen-lonely/; s/Fieldwork notebook/Lonely notebook/' /tmp/sample/DEBIAN/control >/tmp/lonely/DEBIAN/control
+printf '#!/bin/sh\nwhile [ -e /tmp/lonely-wait ]; do sleep 1; done\n' >/tmp/lonely/DEBIAN/preinst
+chmod 755 /tmp/lonely/DEBIAN/preinst
+dpkg-deb --build --root-owner-group /tmp/lonely /tmp/lonely.deb >/dev/null
+touch /tmp/lonely-wait
+dpkg -i /tmp/lonely.deb >/dev/null 2>&1 &
+cut=$!
+for _ in {1..100}; do pgrep -f /var/lib/dpkg/tmp.ci/preinst >/dev/null && break; sleep .1; done
+pkill -9 -x dpkg
+pkill -9 -f /var/lib/dpkg/tmp.ci/preinst
+wait "$cut" || true
+sleep 1.2
+rm /tmp/lonely-wait
+lonely_said='lumen-lonely was only partly installed, and none of this computer’s software sources has it to install again. If you have the file it came from, open it in Store and install it again. If that does not help, choose Copy Log in Activity and give it to whoever helps you with this computer.'
+probe finishlonely
+await_log 'unfinished journal=1 set-up= repair=lumen-lonely'
+key alt+shift+f
+await_log 'finish settled whole=0 status=0 repair=0'
+await_log "unfinished left said=<$lonely_said>"
+focus 'Store Activity'
+snap finish-no-source-activity
+key alt+w
+focus 'Lumen Store'
+snap finish-no-source
+key alt+w
+closed
+if grep -Fq 'preview-ready' "$log"; then echo 'A repair was offered for a package no source has' >&2; exit 1; fi
+LUMEN_PROBE_INSTALL='dpkg -i /tmp/lonely.deb >/dev/null 2>&1' probe finishfile -LocalDeb /tmp/lonely.deb
+await_log 'local-deb pkg=lumen-lonely ok=1'
+await_log 'unfinished journal=0 set-up= repair=lumen-lonely'
+snap finish-file
+review
+key Tab space
+await_log 'mock dispatch install-deb'
+await_log 'transaction-done action=install-deb status=0'
+await_log 'unfinished none'
+snap finish-file-done
+key alt+w
+closed
+dpkg --purge lumen-lonely >/dev/null
 echo 'Store offline checks passed'

@@ -16,6 +16,10 @@
 #                                             of them apps: a first version to
 #                                             install, a later one for a very
 #                                             large Update All
+#   store/sample-updates unfinished DIR VERSION
+#                                             packages whose installation can be
+#                                             cut off or made to fail, for the
+#                                             tests of Finish Installing
 #
 # DIR/repo is the archive (suite trixie, component main) and DIR/key.gpg its
 # public key. The packages hold a line of text each:
@@ -27,8 +31,20 @@
 #   lumen-sample-studio, lumen-sample-plugin  an update of studio would remove plugin
 #   lumen-sample-codec                        new: an update of darkroom needs it
 #   lumen-sample-spare                        never updated: something to install and remove
+#
+# and from "unfinished", each waiting or failing only while its file exists:
+#
+#   lumen-sample-slow                         its setup waits while /etc/lumen-sample-hang exists
+#   lumen-sample-onslow                       needs -slow
+#   lumen-sample-stubborn                     waits while /etc/lumen-sample-stubborn exists and will not be told to stop
+#   lumen-sample-pre                          waits before it is unpacked while /etc/lumen-sample-prehang exists
+#   lumen-sample-brittle                      its setup fails while /etc/lumen-sample-brittle exists
+#   lumen-sample-onbrittle                    needs -brittle
+#   lumen-sample-needs                        needs -spare
+#   lumen-sample-conf                         has a configuration file, /etc/lumen-sample-conf.conf
+#   lumen-sample-leaving                      waits before it is removed while /etc/lumen-sample-leaving exists
 set -euo pipefail
-mode=${1:?build, publish or many}
+mode=${1:?build, publish, many or unfinished}
 dir=${2:?a directory}
 version=${3:-1.0}
 extra=${4:-}
@@ -41,7 +57,7 @@ repo=$dir/repo
 index=$repo/dists/trixie/main/binary-amd64/Packages
 export GNUPGHOME=$dir/gnupg
 
-package() {  # NAME APP-NAME|- [CONTROL-LINE...]; a postinst in $postinst
+package() {  # NAME APP-NAME|- [CONTROL-LINE...]; scripts in $preinst, $postinst and $prerm, a configuration file in $conffile
     local name=$1 app=$2; shift 2
     local src=$dir/src${worker:-} deb=pool/${name}_${version}_all.deb
     rm -rf "$src"
@@ -58,9 +74,16 @@ package() {  # NAME APP-NAME|- [CONTROL-LINE...]; a postinst in $postinst
         printf '[Desktop Entry]\nType=Application\nName=%s\nExec=/bin/true\nIcon=application-x-executable\n' "$app" \
             >"$src/usr/share/applications/$name.desktop"
     fi
-    if [[ -n ${postinst:-} ]]; then
-        printf '#!/bin/sh\n%s\nexit 0\n' "$postinst" >"$src/DEBIAN/postinst"
-        chmod 755 "$src/DEBIAN/postinst"
+    local script
+    for script in preinst postinst prerm; do
+        [[ -n ${!script:-} ]] || continue
+        printf '#!/bin/sh\n%s\nexit 0\n' "${!script}" >"$src/DEBIAN/$script"
+        chmod 755 "$src/DEBIAN/$script"
+    done
+    if [[ -n ${conffile:-} ]]; then
+        mkdir -p "$src/etc"
+        echo "$conffile" >"$src/etc/$name.conf"
+        echo "/etc/$name.conf" >"$src/DEBIAN/conffiles"
     fi
     dpkg-deb --build --root-owner-group "$src" "$repo/$deb" >/dev/null
     rm -rf "$src"
@@ -132,8 +155,38 @@ if [[ $mode == many && -d $repo ]]; then
     exit 0
 fi
 
-[[ $mode == publish && -d $repo ]] || { echo "Usage: store/sample-updates build DIR | publish DIR VERSION [kernel] | many DIR COUNT VERSION" >&2; exit 2; }
-postinst=
+if [[ $mode == unfinished && -d $repo ]]; then
+    wait_while() { printf '[ "$1" = %s ] && while [ -e /etc/lumen-sample-%s ]; do sleep 1; done' "$1" "$2"; }
+    # Whether anything run from here can reach a terminal to ask on.
+    postinst="if (: </dev/tty) 2>/dev/null; then echo terminal; else echo none; fi >/run/lumen-sample-asked
+$(wait_while configure hang)"
+    package lumen-sample-slow -
+    postinst=
+    package lumen-sample-onslow - 'Depends: lumen-sample-slow'
+    postinst="trap '' TERM INT
+$(wait_while configure stubborn)"
+    package lumen-sample-stubborn -
+    postinst=
+    preinst=$(wait_while install prehang; echo; wait_while upgrade prehang)
+    package lumen-sample-pre -
+    preinst=
+    postinst='[ "$1" = configure ] && [ -e /etc/lumen-sample-brittle ] && exit 1'
+    package lumen-sample-brittle -
+    postinst=
+    package lumen-sample-onbrittle - 'Depends: lumen-sample-brittle'
+    package lumen-sample-needs - 'Depends: lumen-sample-spare'
+    conffile="setting=$version"
+    package lumen-sample-conf -
+    conffile=
+    prerm=$(wait_while remove leaving)
+    package lumen-sample-leaving -
+    prerm=
+    sign
+    exit 0
+fi
+
+[[ $mode == publish && -d $repo ]] || { echo "Usage: store/sample-updates build DIR | publish DIR VERSION [kernel] | many DIR COUNT VERSION | unfinished DIR VERSION" >&2; exit 2; }
+postinst= preinst= prerm= conffile=
 package lumen-sample-engine -
 package lumen-sample-atlas Atlas "Depends: lumen-sample-engine (>= $version)"
 package lumen-sample-codec -

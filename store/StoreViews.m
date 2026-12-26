@@ -28,6 +28,8 @@ static NSString *const kCancelTooLate = @"Too late to cancel, it had begun";
 // Said in the main window to send a person to Activity, and left out there.
 static NSString *const kActivityHasReason = @" Activity has the reason.";
 static NSString *const kActivityHasDetails = @" Activity has the details.";
+// The offer of StoreUnfinished.inc, said in the list, in the footer and on a package's page.
+static NSString *const kUnfinishedOffer = @"An installation didn’t finish. Store can finish it now.";
 static CGFloat controlHeight(CGFloat scale) {
     return MAX(LMSizeTarget, ceil(LMTypeActionHeight * scale) + LMSpace3);
 }
@@ -1763,7 +1765,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [localPreview release]; [pending release];
     [txStep release]; [txLockHolder release]; [txLiveOutput release]; [recoveryRecord release];
     [launchCommand release]; [outcome release]; [diagnostic release]; [checkpoint release];
-    [listsRefreshed release]; [refreshOutcome release];
+    [listsRefreshed release]; [refreshOutcome release]; [unfinished release];
     [super dealloc];
 }
 
@@ -1916,6 +1918,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [[browse addItemWithTitle:@"Reload Catalog" action:@selector(refreshCatalog:) keyEquivalent:@"r"] setTarget:self];
     [[browse addItemWithTitle:@"Check for Updates" action:@selector(checkForUpdates:) keyEquivalent:@"R"] setTarget:self];
     [[browse addItemWithTitle:@"Update System Packages…" action:@selector(updateAll:) keyEquivalent:@"U"] setTarget:self];
+    [[browse addItemWithTitle:@"Finish Installing" action:@selector(finishInstalling:) keyEquivalent:@"F"] setTarget:self];
     [browse addItem:[NSMenuItem separatorItem]];
     for (NSUInteger i = 0; i < categoryCount; i++) {
         StoreCategory cat = categories[i];
@@ -1934,6 +1937,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if ([item action] == @selector(refreshCatalog:)) return !loading && !refreshing;
     if ([item action] == @selector(checkForUpdates:)) return [self canCheckForUpdates];
     if ([item action] == @selector(updateAll:)) return [self canUpdateAll];
+    if ([item action] == @selector(finishInstalling:)) return [self canFinishInstalling];
     if ([item action] == @selector(menuCategory:)) [item setState:[item tag] == activeCategory && ![searchQuery length]];
     return YES;
 }
@@ -2018,6 +2022,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     checkButton = barButton(surface, @"Download the latest software lists (Ctrl+Shift+R)", @"Check for Updates", LMIconDown, YES, self, @selector(checkForUpdates:));
     updateAllButton = barButton(surface, @"Review system package updates (Ctrl+Shift+U)", @"Update System Packages…", LMIconUp, NO, self, @selector(updateAll:));
     [updateAllButton setPrimary:YES];
+    finishButton = barButton(surface, @"Finish the installation that was cut off (Ctrl+Shift+F)", @"Finish Installing", LMIconForward, NO, self, @selector(finishInstalling:));
+    [finishButton setPrimary:YES];
 
     filter = [[[StoreSegments alloc] initWithFrame:NSMakeRect(0, 0, 240, LMSizeTarget)
         labels:[NSArray arrayWithObjects:@"All", @"Installed", @"Available", nil]
@@ -2162,6 +2168,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if ([catalogError length]) return @"Catalog unavailable";
     if ([self missingCatalogHeading]) return [self missingCatalogHeading];
     if ([searchQuery length]) return @"No matching packages";
+    // No update can be planned around a package that is half-way, so none is known.
+    if (activeCategory == StoreCategoryUpdates && unfinished) return @"Finish the installation first";
     if (activeCategory == StoreCategoryUpdates) return @"No updates listed";
     return @"No packages in this section";
 }
@@ -2174,6 +2182,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if ([catalogError length]) return catalogError;
     if ([self missingCatalogHeading]) return [self missingCatalogDetail];
     if ([searchQuery length]) return @"Press Escape to clear search or try another filter.";
+    if (activeCategory == StoreCategoryUpdates && unfinished) return @"Updates are shown here once it is finished.";
     if (activeCategory == StoreCategoryUpdates) return getenv("LUMEN_STORE_PREVIEW")
         ? @"The preview does not look for newer versions." : @"Choose Check for Updates to look for newer versions.";
     return @"Choose another category or adjust the status filter.";
@@ -2293,18 +2302,24 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     BOOL showCheck = list && !navOnly && [self showsCheckButton];
     BOOL showFilter = list && !navOnly && !showCheck && (searching || activeCategory < StoreCategoryInstalled || (activeCategory >= StoreCategoryAPT && activeCategory <= StoreCategoryFlatpak));
     // Update All sits after Check for Updates, as Update All Firmware does on its page.
+    // While an installation is unfinished, Finish Installing has that place.
+    BOOL showFinish = list && !navOnly && [self showsFinishOffer];
     BOOL showAll = list && !navOnly && [self showsUpdateAllButton];
+    LMBarButton *allButton = showFinish ? finishButton : updateAllButton;
     [checkButton setHidden:!showCheck];
     [checkButton setEnabled:[self canCheckForUpdates]];
     [updateAllButton setHidden:!showAll];
     [updateAllButton setEnabled:[self canUpdateAll]];
+    [finishButton setHidden:!showFinish];
+    [finishButton setEnabled:[self canFinishInstalling]];
+    showAll |= showFinish;
     [filter setHidden:!showFilter];
     [filter setEnabled:canNav];
     [heading setHidden:navOnly || !list];
     [subtitle setHidden:navOnly || !list];
     if (list && !navOnly) {
         CGFloat checkW = showCheck ? barButtonWidth([checkButton title], [checkButton icon], scale, LMSpace3) : 0;
-        CGFloat allW = showAll ? barButtonWidth([updateAllButton title], [updateAllButton icon], scale, LMSpace3) : 0;
+        CGFloat allW = showAll ? barButtonWidth([allButton title], [allButton icon], scale, LMSpace3) : 0;
         CGFloat gap = showCheck && showAll ? LMSpace2 : 0;
         BOOL wrapAll = gap > 0 && checkW + gap + allW > width;
         CGFloat fw = MIN(width, !(showCheck || showAll) ? ceil(248 * scale) :
@@ -2325,6 +2340,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             hint = catalogError ?: @"Reading software lists…";
         } else if (loading && !results->grid.count) {
             hint = @"Reading software lists…";
+        } else if ([self showsFinishOffer]) {
+            hint = kUnfinishedOffer;
         } else if ([self listsHint]) {
             hint = [self listsHint];
         } else if (searchTimer != nil && !results->grid.count) {
@@ -2359,7 +2376,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             if (wrapAll) allLocal.origin.y += buttonH + LMSpace2;
             else allLocal.origin.x += checkW + gap;
             if (showCheck) [checkButton setFrame:LMLogicalRect(detailBand, checkLocal, rtl)];
-            if (showAll) [updateAllButton setFrame:LMLogicalRect(detailBand, allLocal, rtl)];
+            if (showAll) [allButton setFrame:LMLogicalRect(detailBand, allLocal, rtl)];
         } else [filter setFrame:LMLogicalRect(detailBand, filterLocal, rtl)];
         if (stack) y += (wrapAll ? 2 : 1) * (buttonH + LMSpace2);
     }
@@ -2389,7 +2406,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         NSView *prior = nil, *first = nil;
         NSView *filterStop = ![filter isHidden] ? [filter selectedButton] : nil;
         NSArray *candidates = [NSArray arrayWithObjects:
-            navigation, back, searchField, clear, reload, checkButton, updateAllButton,
+            navigation, back, searchField, clear, reload, checkButton, updateAllButton, finishButton,
             filterStop ?: (NSView *)[NSNull null],
             results, activityButton, cancel, nil];
         for (id item in candidates) {
@@ -2427,8 +2444,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (detailPackage) {
         StorePackage *pkg = detailPackage;
         BOOL local = [[pkg localDebPath] length] > 0;
+        BOOL blocked = ![pkg edition] && [self blockedByUnfinished:local];
         [page packageHeader:pkg local:local];
         if ([pkg edition]) enabled = [self canNavigate] && !needsReload;
+        [self renderFinishOffer:blocked];
         if (local) {
             [page line:@"path" text:[pkg localDebPath]];
             [page line:@"trust" text:@"Local files can run administrator scripts. Verify the source and checksum before installing."];
@@ -2436,7 +2455,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [page beginActions];
             if ([localPreview isOk]) {
                 [[page action:@"Review Install…" selector:@selector(change:) key:@"install-deb"
-                         icon:LMIconDown primary:YES] setEnabled:enabled];
+                         icon:LMIconDown primary:!blocked] setEnabled:enabled && !blocked];
             }
             [page action:@"Choose Another File…" selector:@selector(openLocal:) key:@"local"
                     icon:LMIconFolder primary:NO];
@@ -2457,11 +2476,11 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
                 [[page action:[pkg isInstalled] ? (switchChannel ? @"Review Switch…" : @"Review Update…") : @"Review Install…"
                      selector:@selector(change:) key:@"change"
                          icon:[pkg isInstalled] ? LMIconUp : LMIconDown
-                      primary:YES] setEnabled:enabled];
+                      primary:!blocked] setEnabled:enabled && !blocked];
             }
             if ([pkg isInstalled]) {
                 [[page action:@"Review Removal…" selector:@selector(remove:) key:@"remove"
-                         icon:LMIconTrash primary:NO] setEnabled:enabled];
+                         icon:LMIconTrash primary:NO] setEnabled:enabled && !blocked];
             }
             [page endActions];
             [self renderLiveTransactionOnPage];
@@ -2928,6 +2947,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     navigation->installed = installedCount = [[catalog objectForKey:@"installedCount"] unsignedIntegerValue];
     navigation->updates = upgradableCount = [[catalog objectForKey:@"upgradableCount"] unsignedIntegerValue];
     batchCount = [[catalog objectForKey:@"batchCount"] unsignedIntegerValue];
+    // A preview changes nothing, so it has nothing to finish.
+    replace(&unfinished, getenv("LUMEN_STORE_PREVIEW") ? nil : [catalog objectForKey:@"unfinished"]);
     NSMutableArray *featured = [NSMutableArray array];
     for (NSString *key in [StoreValidators featuredPackageNames]) {
         StorePackage *pkg = [packagesByName objectForKey:key];
@@ -2939,7 +2960,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         for (StorePackage *pkg in allPackages)
             if (![pkg isInstalled] && [featured count] < 8) [featured addObject:pkg];
     replace(&featuredPackages, featured);
-    if ([self settleUpdateAll]) {
+    if ([self settleUpdateAll] || [self settleFinishing]) {
         recovering = NO;
     } else if (recovering) {
         recovering = NO;
@@ -2951,6 +2972,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     } else if (needsReload && failed) {
         [self reconcileRecoveryWithCatalog];
     }
+    [self noteUnfinished];
     if (detailPackage && [self canNavigate] && ![detailPackage edition] && ![[detailPackage localDebPath] length]) {
         StorePackage *updated = [packagesByName objectForKey:[detailPackage name]];
         [self leaveDetail];
@@ -2979,6 +3001,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     loading = recovering = catalogProgressVisible = NO;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealCatalogProgress) object:nil];
     replace(&catalogError, F(@"%@ Choose Reload to try again.", reason));
+    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: catalog-failed %@", reason);
     [results setNeedsDisplay:YES];
     [self layoutMainWindow];
 }
@@ -3241,6 +3264,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     NSString *clock = formatElapsedClock(txStartedAt > 0 ? (now - txStartedAt) : 0);
     BOOL fwJob = [[pending action] hasPrefix:@"fwupd-"];
     if ([self isUpdateAll:pending]) return [self updateAllHeading];
+    if ([self isFinishing:pending]) return [self finishHeading];
     if (cancelingAuth) return F(@"Canceling authorization · %@", clock);
     if (cancelingWait) return F(@"Canceling · %@", clock);
     switch (txPhase) {
@@ -3267,6 +3291,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (NSString *)liveApplyingSummary {
     if (sourceApplying) return sourceProgress ?: [job label];
     if ([self isUpdateAll:pending]) return [self updateAllSummary];
+    if ([self isFinishing:pending]) return [self finishSummary];
     NSString *title = [pending title] ?: @"Transaction";
     if (cancelTooLate) title = F(@"%@ · %@", title, kCancelTooLate);
     NSTimeInterval now = LMMotionNow();
@@ -3328,6 +3353,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (NSString *)liveTransactionGuidance {
     if (sourceApplying) return @"You can close Store. Activity will show how the change finishes.";
     if ([self isUpdateAll:pending]) return [self updateAllGuidance];
+    if ([self isFinishing:pending]) return [self finishGuidance];
     NSTimeInterval now = LMMotionNow();
     NSTimeInterval elapsed = txStartedAt > 0 ? MAX(0.0, now - txStartedAt) : 0.0;
     NSTimeInterval quiet = txLastUpdateAt > 0 ? MAX(0.0, now - txLastUpdateAt) : elapsed;
@@ -3366,6 +3392,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
 }
 - (NSString *)livePipelineText {
+    if ([self isFinishing:pending]) return [self finishStages];
     BOOL fwJob = [[pending action] hasPrefix:@"fwupd-"];
     BOOL repoJob = [[pending action] isEqual:@"add-repo"] || [[pending action] isEqual:@"remove-repo"];
     StoreAuthRoute route = [backend authorizationRoute];
@@ -3418,6 +3445,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [page action:@"Cancel" selector:@selector(stop:) key:@"live.cancel"
                 icon:LMIconClose primary:NO];
     }
+    if ([self canStopSetupStep]) {
+        [page action:F(@"Stop Setting Up %@", txUnit) selector:@selector(stopSetupStep:) key:@"live.stopstep"
+                icon:LMIconClose primary:NO];
+    }
     NSTimeInterval quiet = txLastUpdateAt > 0 ? MAX(0.0, LMMotionNow() - txLastUpdateAt) : 0.0;
     if ((txPhase == StoreTxPhaseWaitingLock || quiet >= 15.0) && [activityMonitorLaunchArguments() count]) {
         [page action:@"Activity Monitor" selector:@selector(openActivityMonitor:) key:@"live.monitor"
@@ -3453,7 +3484,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 - (void)beginJob:(NSString *)label canStop:(BOOL)safe {
     NSAssert(!job, @"Concurrent Store transaction");
-    batchUnfinished = NO;
+    batchUnfinished = finishLeft = NO;
     replace(&issueEdition, nil);
     job = [LMActivity begin:label owner:self show:@selector(reopen:) stop:safe ? @selector(cancelJob:) : NULL];
     [job setAppIdentifier:@"org.lumenstep.store"];
@@ -3509,7 +3540,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 - (void)recordFailure:(NSString *)message details:(NSString *)details {
     failed = YES;
-    batchUnfinished = NO;
+    batchUnfinished = finishLeft = NO;
     replace(&outcome, message);
     replace(&diagnostic, details);
     [self layoutMainWindow];
@@ -3608,6 +3639,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [activityPage action:@"Cancel" selector:@selector(stop:) key:@"stop"
                             icon:LMIconClose primary:NO];
         }
+        if ([self canStopSetupStep]) {
+            [activityPage action:F(@"Stop Setting Up %@", txUnit) selector:@selector(stopSetupStep:) key:@"stopstep"
+                            icon:LMIconClose primary:NO];
+        }
         if (applying && [txLiveOutput length]) {
             [activityPage action:@"Copy Live Log" selector:@selector(copyTransactionLog:) key:@"copylog"
                             icon:LMIconCopy primary:NO];
@@ -3629,13 +3664,15 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     } else {
         if (catalogError && outcome) [activityPage line:@"issue" text:outcome];
         [activityPage beginActions];
-        if (failed || catalogError) {
+        // Store has already read what is installed after trying to finish an
+        // installation. What is left to do there is to pass the log on.
+        if ((failed || catalogError) && !finishLeft) {
             [[activityPage action:@"Reload Catalog" selector:@selector(recover:) key:@"recover"
                              icon:-1 primary:YES] setEnabled:!loading];
         }
         if ([diagnostic length]) {
             [activityPage action:@"Copy Log" selector:@selector(copyTransactionLog:) key:@"copylog"
-                            icon:LMIconCopy primary:NO];
+                            icon:LMIconCopy primary:finishLeft];
         }
         if (failed && [activityMonitorLaunchArguments() count]) {
             [activityPage action:@"Activity Monitor" selector:@selector(openActivityMonitor:) key:@"monitor"
@@ -3645,7 +3682,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
                         icon:-1 primary:NO];
         [activityPage endActions];
         if (failed || catalogError) {
-            [activityPage line:@"help" text:batchUnfinished ?
+            [activityPage line:@"help" text:finishLeft ?
+                @"What could be finished is finished. The details below say what stopped the rest." :
+                batchUnfinished ?
                 @"Updates that were installed stay installed. The details below say what stopped the others. When that is put right, choose Update System Packages again." :
                 needsReload ?
                 @"Store could not tell how this ended. Reload Catalog reads what is installed now, and Installed shows it. Then review the change again: Store checks a plan once more before it changes anything." :
@@ -3837,7 +3876,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if ([detailPackage edition]) {
         [self requestChange:[detailPackage isInstalled] ? @"update" : @"install"]; return;
     }
-    if (![self canPlan] || !detailPackage) return;
+    if (![self canPlan] || !detailPackage || [self blockedByUnfinished:localPreview != nil]) return;
     if (localPreview) { [self showReview:localPreview]; return; }
     [self beginJob:F(@"Checking dependencies for %@…", [detailPackage name]) canStop:YES];
     [backend previewPackageActionAsync:[detailPackage isInstalled] ? @"upgrade-pkg" : @"install-pkg"
@@ -3845,14 +3884,15 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 - (void)remove:(id)sender {
     if ([detailPackage edition]) { [self requestChange:@"remove"]; return; }
-    if (![self canPlan] || ![detailPackage isInstalled]) return;
+    if (![self canPlan] || ![detailPackage isInstalled] || [self blockedByUnfinished:NO]) return;
     [self beginJob:F(@"Checking removal of %@…", [detailPackage name]) canStop:YES];
     [backend previewPackageActionAsync:@"remove-pkg" packageName:[detailPackage name]];
 }
 - (void)backend:(StoreAPTBackend *)b didPreparePreview:(StoreTransactionPreview *)preview {
     if (!job || applying || pending || [self discardCanceled]) return;
     [self finishJob];
-    if ([self explainUpdateAllStop:preview]) return;
+    if ([self explainUpdateAllStop:preview] || [self explainRepairStop:preview] ||
+        [self offerRepairInstead:preview]) return;
     if (![preview isOk]) {
         if (editingRepo) [form showResult:[preview errorMessage]];
         [self recordFailure:[preview errorMessage] details:[preview rawOutput]];
@@ -3935,6 +3975,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     } else if ([self isUpdateAll:preview]) {
         verb = @"Update";
         [body appendFormat:@"\n\n%@", [self updateAllExplanation:preview]];
+    } else if ([action isEqual:@"repair"]) {
+        verb = @"Finish Installing";
+        [body appendFormat:@"\n\n%@", [self repairExplanation:preview]];
     } else {
         if ([action isEqual:@"remove-pkg"]) verb = @"Remove";
         if ([action isEqual:@"upgrade-pkg"]) verb = @"Update";
@@ -3978,7 +4021,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     LMReview *sheet = [LMReview presentIn:window header:LMHeaderClass() ? LMSizeHeader : 0
         title:[self isUpdateAll:preview] ? @"Update System Packages?" : [preview title] explanation:body confirm:simulation ? nil : verb target:self action:@selector(reviewed:)];
     // Removing software or a source is the loss this sheet confirms. Installing and checking lose nothing.
-    [sheet setConstructive:![verb hasPrefix:@"Remove"]];
+    [sheet setConstructive:![verb hasPrefix:@"Remove"] && !([action isEqual:@"repair"] && [[preview toRemove] count])];
     if ([self isUpdateAll:preview]) {
         // The names and versions of every package, for whoever asks. A preview has no second button to ask with.
         if (batchExpanded || simulation) [sheet setDocument:[self updateAllDocument:preview]];
@@ -4028,7 +4071,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (void)backend:(StoreAPTBackend *)b checked:(StoreTransactionPreview *)preview current:(BOOL)current {
     if (pending != preview || !job || applying || [self discardCanceled]) return;
     [self finishJob];
-    NSString *uncertain = F(@"%@ · Outcome unknown. Verify the system before starting a new review.", [preview title]);
+    NSString *uncertain = [self isFinishing:preview] ? @"Store was closed before the installation was finished."
+        : F(@"%@ · Outcome unknown. Verify the system before starting a new review.", [preview title]);
     if (!current || ![self saveCheckpointForPreview:preview issue:uncertain]) {
         replace(&pending, nil);
         needsReload = YES;
@@ -4038,7 +4082,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         return;
     }
     applying = YES;
-    cancelingAuth = cancelingWait = cancelTooLate = txCommitted = NO;
+    cancelingAuth = cancelingWait = cancelTooLate = txCommitted = stopAsked = NO;
     BOOL usesPolkit = [backend requiresPolkitAuthorization];
     txPhase = usesPolkit ? StoreTxPhaseAuthorizing : StoreTxPhaseVerifying;
     txCompleted = txTotal = 0;
@@ -4064,6 +4108,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     replace(&txLockHolder, [info objectForKey:@"lockHolder"]);
     if ([info objectForKey:@"liveOutput"]) replace(&txLiveOutput, [info objectForKey:@"liveOutput"]);
     txUnitsDone = [[info objectForKey:@"unitsDone"] integerValue];
+    if (![txUnit isEqual:[info objectForKey:@"unit"]]) stopAsked = NO;
     replace(&txUnit, [info objectForKey:@"unit"]);
 
     BOOL helperStarted = [[info objectForKey:@"helperStarted"] boolValue];
@@ -4163,6 +4208,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [self finishUpdateAll:preview status:code output:output];
         return;
     }
+    if ([self isFinishing:preview]) {
+        [self finishedFinishing:preview status:code output:output];
+        return;
+    }
 
     NSString *message = nil;
     if (!code) {
@@ -4172,6 +4221,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
     else if (code == STORE_STALE) {
         message = @"The reviewed plan changed before changes were applied. Reload Catalog and review again.";
+    }
+    else if (code == STORE_UNFINISHED) {
+        // The helper found an earlier run cut off, and changed nothing. The catalog read below finds it too.
+        message = kUnfinishedOffer;
     }
     else if (code == 126 && geteuid() != 0) {
         message = @"Authorization canceled or unavailable. Check the log, then reload.";
@@ -4188,7 +4241,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     else {
         message = F(@"%@ · Failed or interrupted. Check Details and installed state before continuing.", [preview title]);
     }
-    failed = needsReload = code != 0;
+    failed = needsReload = code != 0 && code != STORE_UNFINISHED;
     if (![self saveCheckpointForPreview:preview issue:failed ? message : nil]) {
         message = F(@"%@ Recovery status could not be saved.", message);
         failed = YES;
@@ -4381,3 +4434,4 @@ static NSDictionary *bridgeError(NSString *text) {
 #include "StoreSources.inc"
 #include "StoreCatalogRefresh.inc"
 #include "StoreUpdateAll.inc"
+#include "StoreUnfinished.inc"

@@ -96,6 +96,16 @@
     BOOL batchUnfinished;           // the result on show is of an Update All that did not install everything
     NSInteger txUnitsDone;
     NSString *txUnit;
+
+    // StoreUnfinished.inc: an installation that was cut off.
+    LMBarButton *finishButton;
+    NSDictionary *unfinished;       // what dpkg's records say is left, with the catalog, or nil
+    BOOL unfinishedLooked;          // a catalog has been read since launch
+    BOOL finishSettling;            // a run ended and the catalog is being read again
+    BOOL finishWasRepair;
+    int finishStatus;
+    BOOL finishLeft;                // the result on show says what could not be finished
+    BOOL stopAsked;                 // the setup step that is running was asked to stop
 }
 - (StoreAPTBackend *)newBackend;
 - (BOOL)saveIssue:(NSString *)issue;
@@ -173,4 +183,26 @@
 - (NSString *)updateAllGuidance;
 - (void)finishUpdateAll:(StoreTransactionPreview *)preview status:(int)code output:(NSString *)output;
 - (BOOL)settleUpdateAll;
+@end
+
+// StoreUnfinished.inc: an installation that was cut off, and Finish Installing.
+@interface StoreAppController (Unfinished)
+- (void)finishInstalling:(id)sender;
+- (BOOL)canFinishInstalling;
+- (BOOL)showsFinishOffer;
+- (BOOL)isFinishing:(StoreTransactionPreview *)preview;
+- (BOOL)blockedByUnfinished:(BOOL)localFile;
+- (void)renderFinishOffer:(BOOL)blocked;
+- (NSString *)repairExplanation:(StoreTransactionPreview *)preview;
+- (BOOL)explainRepairStop:(StoreTransactionPreview *)preview;
+- (BOOL)offerRepairInstead:(StoreTransactionPreview *)preview;
+- (BOOL)canStopSetupStep;
+- (void)stopSetupStep:(id)sender;
+- (NSString *)finishHeading;
+- (NSString *)finishSummary;
+- (NSString *)finishGuidance;
+- (NSString *)finishStages;
+- (void)finishedFinishing:(StoreTransactionPreview *)preview status:(int)code output:(NSString *)output;
+- (BOOL)settleFinishing;
+- (void)noteUnfinished;
 @end
