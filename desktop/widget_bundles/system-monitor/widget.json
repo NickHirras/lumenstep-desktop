@@ -1,0 +1,813 @@
+{
+  "widget": 1,
+  "id": "system-monitor",
+  "name": "System Monitor",
+  "description": "Live CPU, memory, GPU, disk I/O, and network gauges and sparklines with pause and history reset.",
+  "category": "system_media",
+  "order": 11,
+  "keywords": ["system", "monitor", "cpu", "ram", "memory", "gpu", "disk", "network", "io", "sparkline", "gauge", "telemetry", "conky", "rainmeter"],
+  "prompt_card": "Show live CPU, RAM, GPU, disk I/O, and network gauges with rolling sparklines",
+  "sizes": ["small", "medium", "large", "wide"],
+  "preferred_size": "wide",
+  "visibility": "desktop",
+  "allowed_visibilities": ["desktop", "lock_screen", "both"],
+  "refresh": {
+    "mode": "polled",
+    "interval_seconds": 15,
+    "coalesce_seconds": 15
+  },
+  "source": {
+    "type": "monitor.system"
+  },
+  "grants": {},
+  "settings": {
+    "live_monitoring": {
+      "type": "choice",
+      "label": "Live polling",
+      "choices": ["on", "off"],
+      "default": "on"
+    },
+    "history_samples": {
+      "type": "choice",
+      "label": "Sparkline samples",
+      "choices": ["8", "12", "16"],
+      "default": "16"
+    }
+  },
+  "sample": {
+    "live": true,
+    "paused": false,
+    "status_label": "Live · 15s",
+    "cpu_fraction": 0.42,
+    "cpu_pct": "42%",
+    "cpu_sub": "42% load",
+    "cpu_delta": "+4%",
+    "cpu_history": [28, 31, 35, 33, 38, 44, 41, 39, 46, 42, 40, 37, 36, 38, 40, 42],
+    "ram_fraction": 0.64,
+    "ram_pct": "64%",
+    "ram_sub": "10.2 / 16G",
+    "ram_history": [58, 59, 60, 61, 61, 62, 63, 62, 63, 64, 64, 63, 63, 64, 64, 64],
+    "gpu_fraction": 0.28,
+    "gpu_pct": "28%",
+    "gpu_sub": "28% busy",
+    "gpu_delta": "-3%",
+    "gpu_history": [16, 18, 22, 24, 30, 34, 29, 27, 33, 31, 26, 29, 32, 31, 29, 28],
+    "gpu_line": "GPU 28%",
+    "disk_rate": "18.4 MB/s",
+    "disk_rw": "R 12 · W 6",
+    "disk_history": [4.2, 6.8, 12.1, 8.4, 15.6, 22.0, 11.3, 9.8, 14.5, 19.2, 16.0, 13.4, 21.8, 17.5, 15.9, 18.4],
+    "net_rate": "3.6 MB/s",
+    "net_rxtx": "↓ 2.9 · ↑ 0.7",
+    "net_history": [1.1, 1.4, 2.2, 1.8, 3.1, 4.8, 2.9, 2.1, 3.4, 4.2, 3.8, 2.7, 3.9, 3.3, 3.2, 3.6],
+    "io_line": "D 18.4 · N 3.6M",
+    "summary_compact": "GPU 28% · D 18M",
+    "compute_compact": "CPU 42 · GPU 28",
+    "compute_footer": "16 samples · Live 15s polling",
+    "overview_rows": [
+      {"title": "GPU", "detail": "28%", "icon": "bolt"},
+      {"title": "Disk", "detail": "18.4M", "icon": "disk"},
+      {"title": "Net", "detail": "3.6M", "icon": "chart"}
+    ],
+    "io_rows": [
+      {"title": "Disk I/O", "detail": "18.4M", "icon": "disk"},
+      {"title": "Network", "detail": "3.6M", "icon": "chart"}
+    ]
+  },
+  "empty": "Telemetry unavailable",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Overview",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "gauge",
+                      "style": "arc",
+                      "fraction": "$cpu_fraction",
+                      "label": "CPU",
+                      "tone": "accent",
+                      "thresholds": {"warning": 0.75, "danger": 0.90},
+                      "keep": 1
+                    },
+                    {
+                      "type": "gauge",
+                      "style": "arc",
+                      "fraction": "$ram_fraction",
+                      "label": "RAM",
+                      "tone": "accent",
+                      "thresholds": {"warning": 0.75, "danger": 0.90},
+                      "keep": 1
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "$summary_compact",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "maxLines": 1,
+                  "keep": 2
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 8,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "gauge",
+                  "style": "arc",
+                  "fraction": "$cpu_fraction",
+                  "label": "CPU",
+                  "tone": "accent",
+                  "thresholds": {"warning": 0.75, "danger": 0.90},
+                  "keep": 1
+                },
+                {
+                  "type": "gauge",
+                  "style": "arc",
+                  "fraction": "$ram_fraction",
+                  "label": "RAM",
+                  "tone": "accent",
+                  "thresholds": {"warning": 0.75, "danger": 0.90},
+                  "keep": 1
+                },
+                {
+                  "type": "column",
+                  "gap": 4,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "sparkline",
+                      "style": "area",
+                      "values": "$cpu_history",
+                      "label": "CPU",
+                      "current": "$cpu_pct",
+                      "min": 0,
+                      "max": 100,
+                      "tone": "accent",
+                      "keep": 1
+                    },
+                    {
+                      "type": "text",
+                      "text": "$gpu_line",
+                      "role": "caption",
+                      "tone": "secondary",
+                      "icon": "bolt",
+                      "maxLines": 1,
+                      "keep": 2
+                    },
+                    {
+                      "type": "text",
+                      "text": "$io_line",
+                      "role": "caption",
+                      "tone": "secondary",
+                      "icon": "disk",
+                      "maxLines": 1,
+                      "keep": 2
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 10,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "gauge",
+                  "style": "arc",
+                  "fraction": "$cpu_fraction",
+                  "label": "CPU",
+                  "tone": "accent",
+                  "thresholds": {"warning": 0.75, "danger": 0.90},
+                  "keep": 1
+                },
+                {
+                  "type": "gauge",
+                  "style": "arc",
+                  "fraction": "$ram_fraction",
+                  "label": "RAM",
+                  "tone": "accent",
+                  "thresholds": {"warning": 0.75, "danger": 0.90},
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "area",
+                  "values": "$cpu_history",
+                  "label": "CPU",
+                  "current": "$cpu_pct",
+                  "min": 0,
+                  "max": 100,
+                  "tone": "accent",
+                  "keep": 1
+                },
+                {
+                  "type": "list",
+                  "items": "$overview_rows",
+                  "max": 3,
+                  "emptyText": "No telemetry",
+                  "keep": 1
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 12,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "gauge",
+                      "style": "arc",
+                      "fraction": "$cpu_fraction",
+                      "label": "CPU",
+                      "sublabel": "$cpu_sub",
+                      "tone": "accent",
+                      "thresholds": {"warning": 0.75, "danger": 0.90},
+                      "keep": 1
+                    },
+                    {
+                      "type": "gauge",
+                      "style": "arc",
+                      "fraction": "$ram_fraction",
+                      "label": "RAM",
+                      "sublabel": "$ram_sub",
+                      "tone": "accent",
+                      "thresholds": {"warning": 0.75, "danger": 0.90},
+                      "keep": 1
+                    }
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 10,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "sparkline",
+                      "style": "area",
+                      "values": "$cpu_history",
+                      "label": "CPU",
+                      "current": "$cpu_pct",
+                      "min": 0,
+                      "max": 100,
+                      "tone": "accent",
+                      "keep": 1
+                    },
+                    {
+                      "type": "sparkline",
+                      "style": "line",
+                      "values": "$ram_history",
+                      "label": "RAM",
+                      "current": "$ram_pct",
+                      "min": 0,
+                      "max": 100,
+                      "tone": "success",
+                      "keep": 1
+                    }
+                  ]
+                },
+                {
+                  "type": "list",
+                  "items": "$overview_rows",
+                  "max": 3,
+                  "emptyText": "No telemetry",
+                  "keep": 2
+                },
+                {
+                  "type": "text",
+                  "text": "$compute_footer",
+                  "role": "caption",
+                  "tone": "accent",
+                  "icon": "bolt",
+                  "showIf": "$live",
+                  "maxLines": 1,
+                  "keep": 3
+                },
+                {
+                  "type": "text",
+                  "text": "$compute_footer",
+                  "role": "caption",
+                  "tone": "warning",
+                  "icon": "pause",
+                  "showIf": "$paused",
+                  "maxLines": 1,
+                  "keep": 3
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Compute",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "gauge",
+                      "style": "arc",
+                      "fraction": "$cpu_fraction",
+                      "label": "CPU",
+                      "tone": "accent",
+                      "thresholds": {"warning": 0.75, "danger": 0.90},
+                      "keep": 1
+                    },
+                    {
+                      "type": "gauge",
+                      "style": "arc",
+                      "fraction": "$gpu_fraction",
+                      "label": "GPU",
+                      "tone": "accent",
+                      "thresholds": {"warning": 0.75, "danger": 0.90},
+                      "keep": 1
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "$compute_compact",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "maxLines": 1,
+                  "keep": 2
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 8,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "gauge",
+                  "style": "arc",
+                  "fraction": "$cpu_fraction",
+                  "label": "CPU",
+                  "tone": "accent",
+                  "thresholds": {"warning": 0.75, "danger": 0.90},
+                  "keep": 1
+                },
+                {
+                  "type": "gauge",
+                  "style": "arc",
+                  "fraction": "$gpu_fraction",
+                  "label": "GPU",
+                  "tone": "accent",
+                  "thresholds": {"warning": 0.75, "danger": 0.90},
+                  "keep": 1
+                },
+                {
+                  "type": "column",
+                  "gap": 4,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "sparkline",
+                      "style": "bars",
+                      "values": "$gpu_history",
+                      "label": "GPU",
+                      "current": "$gpu_pct",
+                      "min": 0,
+                      "max": 100,
+                      "tone": "warning",
+                      "keep": 1
+                    },
+                    {
+                      "type": "text",
+                      "text": "$cpu_sub",
+                      "role": "caption",
+                      "tone": "secondary",
+                      "icon": "chart",
+                      "maxLines": 1,
+                      "keep": 2
+                    },
+                    {
+                      "type": "text",
+                      "text": "$status_label",
+                      "role": "caption",
+                      "tone": "accent",
+                      "icon": "bolt",
+                      "showIf": "$live",
+                      "maxLines": 1,
+                      "keep": 2
+                    },
+                    {
+                      "type": "text",
+                      "text": "$status_label",
+                      "role": "caption",
+                      "tone": "warning",
+                      "icon": "pause",
+                      "showIf": "$paused",
+                      "maxLines": 1,
+                      "keep": 2
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 10,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "gauge",
+                  "style": "arc",
+                  "fraction": "$cpu_fraction",
+                  "label": "CPU",
+                  "tone": "accent",
+                  "thresholds": {"warning": 0.75, "danger": 0.90},
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "area",
+                  "values": "$cpu_history",
+                  "label": "CPU",
+                  "current": "$cpu_pct",
+                  "min": 0,
+                  "max": 100,
+                  "tone": "accent",
+                  "keep": 1
+                },
+                {
+                  "type": "gauge",
+                  "style": "arc",
+                  "fraction": "$gpu_fraction",
+                  "label": "GPU",
+                  "tone": "accent",
+                  "thresholds": {"warning": 0.75, "danger": 0.90},
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "bars",
+                  "values": "$gpu_history",
+                  "label": "GPU",
+                  "current": "$gpu_pct",
+                  "min": 0,
+                  "max": 100,
+                  "tone": "warning",
+                  "keep": 1
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 12,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "gauge",
+                      "style": "ring",
+                      "fraction": "$cpu_fraction",
+                      "label": "CPU",
+                      "sublabel": "$cpu_sub",
+                      "tone": "accent",
+                      "thresholds": {"warning": 0.75, "danger": 0.90},
+                      "keep": 1
+                    },
+                    {
+                      "type": "gauge",
+                      "style": "ring",
+                      "fraction": "$gpu_fraction",
+                      "label": "GPU",
+                      "sublabel": "$gpu_sub",
+                      "tone": "accent",
+                      "thresholds": {"warning": 0.75, "danger": 0.90},
+                      "keep": 1
+                    }
+                  ]
+                },
+                {
+                  "type": "sparkline",
+                  "style": "area",
+                  "values": "$cpu_history",
+                  "label": "CPU Utilization",
+                  "current": "$cpu_pct",
+                  "delta": "$cpu_delta",
+                  "min": 0,
+                  "max": 100,
+                  "tone": "accent",
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "bars",
+                  "values": "$gpu_history",
+                  "label": "GPU Utilization",
+                  "current": "$gpu_pct",
+                  "delta": "$gpu_delta",
+                  "min": 0,
+                  "max": 100,
+                  "tone": "warning",
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "$compute_footer",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "icon": "chart",
+                  "maxLines": 1,
+                  "keep": 2
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "I/O",
+        "view": {
+          "type": "column",
+          "gap": 6,
+          "children": [
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "text",
+                  "text": "$io_line",
+                  "role": "caption",
+                  "tone": "ink",
+                  "icon": "disk",
+                  "maxLines": 1,
+                  "keep": 1
+                },
+                {
+                  "type": "toggle",
+                  "label": "Live",
+                  "checked": "$live",
+                  "style": "switch",
+                  "action": "sysmon.toggle_live",
+                  "keep": 1
+                },
+                {
+                  "type": "button",
+                  "label": "Reset",
+                  "style": "tonal",
+                  "action": "sysmon.reset_history",
+                  "keep": 1
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "sparkline",
+                      "style": "area",
+                      "values": "$disk_history",
+                      "label": "Disk",
+                      "current": "$disk_rate",
+                      "min": 0,
+                      "tone": "accent",
+                      "keep": 1
+                    },
+                    {
+                      "type": "sparkline",
+                      "style": "line",
+                      "values": "$net_history",
+                      "label": "Net",
+                      "current": "$net_rate",
+                      "min": 0,
+                      "tone": "success",
+                      "keep": 1
+                    }
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "toggle",
+                      "label": "Live",
+                      "checked": "$live",
+                      "style": "switch",
+                      "action": "sysmon.toggle_live",
+                      "keep": 1
+                    },
+                    {
+                      "type": "spacer",
+                      "flex": true
+                    },
+                    {
+                      "type": "button",
+                      "label": "Reset",
+                      "style": "tonal",
+                      "action": "sysmon.reset_history",
+                      "keep": 1
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 10,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "sparkline",
+                  "style": "area",
+                  "values": "$disk_history",
+                  "label": "Disk I/O",
+                  "current": "$disk_rate",
+                  "min": 0,
+                  "tone": "accent",
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "line",
+                  "values": "$net_history",
+                  "label": "Network",
+                  "current": "$net_rate",
+                  "min": 0,
+                  "tone": "success",
+                  "keep": 1
+                },
+                {
+                  "type": "column",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "toggle",
+                      "label": "Live",
+                      "checked": "$live",
+                      "style": "switch",
+                      "action": "sysmon.toggle_live",
+                      "keep": 1
+                    },
+                    {
+                      "type": "button",
+                      "label": "Reset",
+                      "style": "tonal",
+                      "action": "sysmon.reset_history",
+                      "keep": 1
+                    },
+                    {
+                      "type": "text",
+                      "text": "$status_label",
+                      "role": "caption",
+                      "tone": "secondary",
+                      "maxLines": 1,
+                      "keep": 2
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "sparkline",
+                  "style": "area",
+                  "values": "$disk_history",
+                  "label": "Disk I/O",
+                  "current": "$disk_rate",
+                  "delta": "$disk_rw",
+                  "min": 0,
+                  "tone": "accent",
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "line",
+                  "values": "$net_history",
+                  "label": "Network",
+                  "current": "$net_rate",
+                  "delta": "$net_rxtx",
+                  "min": 0,
+                  "tone": "success",
+                  "keep": 1
+                },
+                {
+                  "type": "list",
+                  "items": "$io_rows",
+                  "max": 2,
+                  "emptyText": "No I/O counters",
+                  "keep": 2
+                },
+                {
+                  "type": "text",
+                  "text": "$status_label",
+                  "role": "caption",
+                  "tone": "accent",
+                  "icon": "bolt",
+                  "showIf": "$live",
+                  "maxLines": 1,
+                  "keep": 2
+                },
+                {
+                  "type": "text",
+                  "text": "$status_label",
+                  "role": "caption",
+                  "tone": "warning",
+                  "icon": "pause",
+                  "showIf": "$paused",
+                  "maxLines": 1,
+                  "keep": 2
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "toggle",
+                      "label": "Live polling",
+                      "checked": "$live",
+                      "style": "switch",
+                      "action": "sysmon.toggle_live",
+                      "keep": 1
+                    },
+                    {
+                      "type": "spacer",
+                      "flex": true
+                    },
+                    {
+                      "type": "button",
+                      "label": "Reset",
+                      "style": "tonal",
+                      "action": "sysmon.reset_history",
+                      "keep": 1
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
