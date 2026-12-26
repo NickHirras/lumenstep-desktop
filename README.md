@@ -338,7 +338,7 @@ The next empty cell may offer other open windows on this display. Click one or p
 
 The compositor fits the outer frames between the panel and dock. If a display shrinks, it keeps valid tiles and fits oversized floating windows as far as their minimum sizes allow. After a display reconnects, windows you moved in the meantime stay where you put them. Session restoration skips ambiguous group matches.
 
-The [arrangement guidelines](docs/hig/tiling.md) cover the interaction and geometry rules. With the desktop image and theme built, run `bash desktop/arrange-test`, `bash desktop/arrange-ui-test`, `bash desktop/beside-test` and `bash desktop/maximize-test`. The last one checks Maximize and Restore in native headers at 100%, 150% and 200% scale. Set `LUMEN_TEST_IMAGE` to use a private desktop image. These tests use disposable headless sessions. The UI test writes captures under `build/arrange-*` and checks screen reader focus when Orca and Xvfb are installed.
+The [arrangement guidelines](docs/hig/tiling.md) cover the interaction and geometry rules. With the desktop image and theme built, run `bash desktop/arrange-test`, `bash desktop/arrange-ui-test`, `bash desktop/beside-test` and `bash desktop/maximize-test`. The last one checks Maximize and Restore in native headers at 100%, 150% and 200% scale. The first one also opens a window that draws with two buffers, as Chromium and Electron do, and checks that it keeps drawing when a saved workspace puts it back maximized. Set `LUMEN_TEST_IMAGE` to use a private desktop image. These tests use disposable headless sessions. The UI test writes captures under `build/arrange-*` and checks screen reader focus when Orca and Xvfb are installed.
 
 ### Workspaces
 

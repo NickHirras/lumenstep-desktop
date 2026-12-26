@@ -447,6 +447,11 @@ lumen_view_anim_arm(struct view *view)
 		++a->arm_depth;
 		return;
 	}
+	/* This change replaces one still waiting for the client's own size.
+	 * Give up its picture: the client never gets a buffer held here back,
+	 * and one that draws with a fixed set of buffers then stops drawing. */
+	lumen_drop_armed(a);
+	a->pending_late_start = false;
 	if (!getenv("LUMEN_SESSION") || !view->mapped || !view->been_mapped
 			|| view->minimized || view->fullscreen
 			|| !view->scene_tree || !view->content_tree

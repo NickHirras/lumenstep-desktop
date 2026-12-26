@@ -240,6 +240,40 @@ def run():
     client('Second', 'close')
     print('Scoped restoration and stale undo passed')
 
+    # A browser that opens maximized by itself, in a saved workspace that asks
+    # for maximized again, must get back every buffer it handed over.
+    swap = subprocess.Popen([sys.executable, '-B', '/desktop/swap_client.py', 'Swap'], text=True,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def drawing():
+        counts = []
+        for _ in range(2):
+            swap.stdin.write('\n')
+            swap.stdin.flush()
+            counts.append(int(swap.stdout.readline()))
+            time.sleep(.3)
+        return counts[1] > counts[0]
+
+    for _ in range(50):
+        if state().get('Swap', {}).get('maximized'):
+            break
+        time.sleep(.1)
+    assert drawing(), state()
+    for maximized in (1, 0, 1):
+        w = state()['Swap']
+        area = w['placement'][:3]
+        box = [0, 0, *area[1:]] if maximized else [80, 60, 640, 400]
+        sock.sendall(f"restore_view {w['id']} {' '.join(map(str, area + box))} {maximized} 0\n".encode())
+        time.sleep(1)
+        restored = state()['Swap']
+        assert restored['maximized'] == bool(maximized), restored
+        assert maximized or restored['placement'][5:] == [640, 400], restored
+        assert drawing(), ('stopped drawing', maximized, restored)
+    swap.stdin.close()
+    swap.wait(2)
+    time.sleep(.1)
+    print('A client with two buffers kept drawing through restoration')
+
     client('D')
     key('-M', 'logo', '-k', 'z', '-m', 'logo')
     assert panel and not panel['choices'][0]['error']
