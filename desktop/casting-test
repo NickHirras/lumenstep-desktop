@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Headless verification for Wireless Casting (Google Cast, AirPlay 2 & Miracast):
 #   - Compiles LumenSettings.app and LumenShell.app into build/casting/ (no podman build)
-#   - Suite 1: Crypto, Google Cast TLS, Cast Streaming against a stand-in receiver, AirPlay 2 HAP/SRP,
+#   - Suite 1: Crypto, Google Cast TLS, Cast Streaming and AirPlay mirroring against stand-in receivers,
+#              AirPlay 2 HAP/SRP,
 #              Miracast MICE+WFD RTSP, NM WifiP2P, Privacy/Activities/lock contracts,
 #              and test_runtime_isolation.py
 #   - Suite 2: System Settings -> Casting on Xvfb (Light, Dark, PIN sheet, Ctrl+F, 320px)
@@ -61,6 +62,7 @@ podman run --rm --init --network=none --cpus=4 \
             cd /desktop
             python3 -B test_casting.py unit
             python3 -B -m unittest test_cast_streaming.py
+            python3 -B -m unittest test_airplay_mirroring.py
             python3 -B -m unittest test_runtime_isolation.py
         "
     '

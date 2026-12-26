@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# UxPlay, an AirPlay receiver written by other people, for desktop/airplay-test.
+# It announces itself through Avahi, which here has no network to announce on.
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       uxplay avahi-daemon dbus ffmpeg python3 libssl3 \
+       gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav \
+    && rm -rf /var/lib/apt/lists/*

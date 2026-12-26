@@ -37,6 +37,7 @@ import casting_crypto as crypto
 import casting_media
 import casting_protocols as proto
 import privacy
+import test_airplay_mirroring as airplay_receiver
 from test_cast_streaming import CAPTURE_PROGRAM, StandInReceiver, read_frame
 
 
@@ -380,6 +381,7 @@ class MockAppleTVServer:
                         'deviceid': 'AA:BB:CC:DD:EE:01',
                         'name': 'Living Room Apple TV',
                         'model': 'AppleTV14,1',
+                        'features': 0x3C177FDE4A7FDFD5,     # an Apple TV 4K's
                         'statusFlags': 0x08 if self.require_pin else 0x00,
                     }
                     self._send_http(out_sock, 200, 'OK',
@@ -1166,6 +1168,102 @@ class CastingUnitTests(unittest.TestCase):
                     self.assertIn(b'ftyp', mock.live_prefix)
                     svc.stop()
                     self.assertEqual(svc.snapshot()['session']['state'], 'idle')
+
+    def test_airplay_mirrors_the_screen_to_a_receiver_of_the_original_kind(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            receiver = airplay_receiver.StandInReceiver()
+            self.addCleanup(receiver.close)
+            log = tmp_path / 'capture.log'
+            asked = []
+
+            def command(video, **where):
+                asked.append((video, where))
+                return airplay_receiver.capture_command(log)
+
+            desk = type('Desktop', (), {})()
+            priv_ctrl = privacy.PrivacyController(desk, backend=privacy.SystemProbeBackend(runtime_dir=tmp_path / 'priv'))
+            desk.privacy = priv_ctrl
+            self.addCleanup(priv_ctrl.shutdown)
+            svc = casting.CastingService(enabled=True, desktop=desk, runtime_dir=tmp_path / 'cast', start_socket=False)
+            self.addCleanup(svc.shutdown)
+            svc.register_targets([proto.CastTarget(
+                id='uxplay-1', name='Den Projector', protocol='airplay2', host='127.0.0.1', port=receiver.port,
+            )])
+
+            with patch.object(casting, 'screencast_command', command), \
+                 patch.object(casting, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')), \
+                 patch.object(svc, '_apply_local_mute') as muted:
+                self.assertTrue(svc.start_screen_cast('uxplay-1', source_mode='screen', include_audio=True))
+                self._wait_state(svc, 'casting')
+                self.assertEqual(asked, [((1920, 1080, 30, 4000000),
+                                          {'source_mode': 'screen', 'output_name': '', 'region': None})])
+                self.assertTrue(receiver.paired)
+                self.assertTrue(receiver.wait_for(lambda: len(receiver.frames) >= 30))
+                frames = receiver.frames
+                self.assertTrue(all(frame['whole'] for frame in frames))
+                self.assertEqual([frame['number'] for frame in frames], list(range(len(frames))))
+                delays = sorted(frame['arrived'] - frame['captured'] for frame in frames)
+                self.assertLess(delays[len(delays) // 2], 0.05, delays)
+                self.assertEqual(receiver.configs[0]['size'], (1728.0, 1080.0))
+                self.assertTrue(priv_ctrl.snapshot().get('screen_sharing'))
+                # Only the picture travels, so this computer keeps playing its sound, and says so.
+                muted.assert_not_called()
+                self.assertEqual(svc.snapshot()['note'], 'Sound stays on this computer while Den Projector shows the screen.')
+                self.assertNotIn('/play', ' '.join(receiver.requests))
+
+                # Stopping tells the receiver, and ends the capture.
+                sender = svc._mirroring.proc
+                svc.stop()
+                self.assertTrue(receiver.torn_down.wait(3.0))
+                self.assertIsNotNone(sender.poll())
+                self.assertFalse(priv_ctrl.snapshot().get('screen_sharing'))
+
+            # The receiver goes away under a running cast: the cast ends and says why.
+            receiver = airplay_receiver.StandInReceiver()
+            self.addCleanup(receiver.close)
+            svc.register_targets([proto.CastTarget(
+                id='uxplay-2', name='Den Projector', protocol='airplay2', host='127.0.0.1', port=receiver.port,
+            )])
+            with patch.object(casting, 'screencast_command', command), \
+                 patch.object(casting, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')):
+                self.assertTrue(svc.start_screen_cast('uxplay-2', include_audio=False))
+                self._wait_state(svc, 'casting')
+                self.assertEqual(svc.snapshot()['note'], '')
+                receiver.hang_up()
+                self._wait_state(svc, 'idle', 5.0)
+                self.assertIn(svc.error, ('The TV closed the picture.', 'The TV ended the session.'))
+                self.assertFalse(priv_ctrl.snapshot().get('screen_sharing'))
+
+    def test_airplay_plays_the_screen_as_video_where_it_cannot_mirror(self):
+        # An Apple TV pairs the HomeKit way, which the mirroring sender leaves alone.
+        steady = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-re', '-f', 'lavfi',
+                  '-i', 'testsrc2=size=320x180:rate=30', '-c:v', 'libx264', '-preset', 'ultrafast',
+                  '-tune', 'zerolatency', '-g', '15', '-f', 'h264', '-']
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            mock = MockAppleTVServer(require_pin=False)
+            self.addCleanup(mock.stop)
+            svc = casting.CastingService(enabled=True, runtime_dir=tmp_path / 'cast', start_socket=False)
+            self.addCleanup(svc.shutdown)
+            svc.register_targets([proto.CastTarget(
+                id='atv-1', name='Living Room Apple TV', protocol='airplay2', host='127.0.0.1', port=mock.port,
+            )])
+            with patch.object(casting, 'screencast_command', lambda video, **where: ['true']), \
+                 patch.object(casting, 'probe_screencast', return_value=(1280, 720, 'libx264', '-')), \
+                 patch.object(casting_media, 'pulse_monitor_available', return_value=False), \
+                 patch.object(casting_media, 'screencast_command', lambda video, **where: steady):
+                self.assertTrue(svc.start_screen_cast('atv-1'))
+                self._wait_state(svc, 'casting', 20.0)
+                self.assertEqual(svc.error, '')
+                self.assertIsNone(svc._mirroring)
+                paths = [path for _, path, _ in mock.requests]
+                self.assertEqual(paths[0], '/info')              # the mirroring sender asked, and stepped aside
+                self.assertNotIn('/fp-setup', paths)
+                self.assertIn('/play', paths)
+                self.assertIn(b'#EXTM3U', mock.fetched_hls)
+                svc.stop()
+                self.assertEqual(svc.snapshot()['session']['state'], 'idle')
 
     def test_screen_pipelines_take_encoded_frames_and_only_pack_them(self):
         with tempfile.TemporaryDirectory() as tmp, \

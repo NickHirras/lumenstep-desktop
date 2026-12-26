@@ -668,21 +668,23 @@ class ScreenCastPipeline:
 
 
 class MirroringProcess:
-    """The media half of a Cast Streaming session (cast_streaming.py), in a
-    process of its own: it sends a burst of packets every 10 ms and must never
-    wait for the shell. Its events come back through `on_event`, with
-    {'event': 'closed'} when it ends without having said why.
+    """A mirroring sender in a process of its own: the media half of a Cast
+    Streaming session (cast_streaming.py), which sends a burst of packets every
+    10 ms and must never wait for the shell, or a whole AirPlay mirroring
+    session (airplay_mirroring.py). Its events come back through `on_event`,
+    with {'event': 'closed'} when it ends without having said why.
     """
 
-    def __init__(self, config: dict, *, on_event: Callable[[dict], None]):
+    def __init__(self, config: dict, *, on_event: Callable[[dict], None], program: str = 'cast_streaming.py'):
         self.on_event = on_event
         self.error = ''
+        self.code = ''                           # 'unavailable': this receiver takes no such stream
         self.stats: dict = {}
         self._settled = threading.Event()        # playing, failed or gone
         self._playing = False
         self._stopping = False
         self.proc = subprocess.Popen(
-            [sys.executable, '-B', str(Path(__file__).with_name('cast_streaming.py'))],
+            [sys.executable, '-B', str(Path(__file__).with_name(program))],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
         )
         # The stream's keys go down the pipe, never onto a command line.
@@ -707,6 +709,7 @@ class MirroringProcess:
                     self._playing = True
                 elif kind == 'error':
                     self.error = str(event.get('message') or 'Screen mirroring stopped.')
+                    self.code = str(event.get('code') or '')
                     explained = True
                 elif kind == 'ended':
                     explained = True

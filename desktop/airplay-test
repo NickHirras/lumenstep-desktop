@@ -1,0 +1,19 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# AirPlay screen mirroring against UxPlay, a receiver written by other people:
+# a moving test picture goes through the sender (airplay_mirroring.py) and what
+# UxPlay decoded is compared with it frame for frame. No network: the receiver
+# is never announced and the sender is never pointed at a real one. The unit
+# tests against the stand-in receiver run in `./lumen casting-test`.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+image=localhost/lumen-airplay-test
+out=$PWD/build/airplay
+rm -rf "$out" && mkdir -p "$out"
+
+podman build -q -t "$image:latest" -f desktop/Containerfile.airplay-test desktop
+podman run --rm --init --network=none --cpus=4 \
+    -v "$PWD/desktop:/desktop:ro" -v "$out:/out" \
+    "$image:latest" timeout 120 python3 -B /desktop/test_airplay_mirroring.py uxplay /out
+echo "Picture and UxPlay's log: $out"

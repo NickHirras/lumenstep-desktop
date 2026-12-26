@@ -784,6 +784,13 @@ class CastingService:
                 if sess is None:
                     sess = self._start_live_media(target, params)
                 self._session_obj = sess
+            elif (target.protocol == 'airplay2' and existing_session is None and target.transport != 'raop'
+                  and mode in ('screen', 'window') and not params['test_pattern']
+                  and self._start_airplay_mirroring(target, params)):
+                if params['include_audio']:
+                    # The picture is all that travels this way.
+                    params = {**params, 'include_audio': False}
+                    self.note = f'Sound stays on this computer while {target.name} shows the screen.'
             elif target.protocol == 'airplay2':
                 sess = existing_session or AirPlay2Session(
                     target,
@@ -898,6 +905,39 @@ class CastingService:
             raise RuntimeError(failure)
         return sess
 
+    def _start_airplay_mirroring(self, target: CastTarget, params: dict) -> bool:
+        """Mirror the screen as an iPhone does, a fraction of a second behind
+        (airplay_mirroring.py). That program speaks AirPlay's original form,
+        which UxPlay and its relatives take. False for any other receiver, so
+        the caller can play the screen to it as a video."""
+        video = QUALITY_PRESETS[self.quality]
+        command = screencast_command(video, source_mode=params['source_mode'],
+                                     output_name=params['output_name'], region=params['region'])
+        found = probe_screencast(command) if command else None
+        if found is None:
+            return False                         # the video path says what is wrong with capture
+        proc = MirroringProcess({
+            'host': target.host,
+            'port': target.port,
+            'name': socket.gethostname() or 'LumenStep',
+            'videoCommand': command,
+            'width': found[0],
+            'height': found[1],
+            'bitrate': video[3],
+        }, program='airplay_mirroring.py', on_event=lambda ev: self._on_mirroring_event(ev, proc))
+        self._mirroring = proc
+        if proc.wait_until_playing(12.0):
+            return True
+        stopped = self._mirroring is not proc        # by the user, or by the error it reported
+        if not stopped:
+            self._mirroring = None
+        proc.stop()
+        if stopped:
+            raise _CastStopped()
+        if proc.code == 'unavailable':
+            return False
+        raise RuntimeError(proc.error or 'The TV did not start showing the screen.')
+
     def _start_live_media(self, target: CastTarget, params: dict) -> GoogleCastSession:
         """Play the screen, or only this computer's sound, in the TV's media player."""
         mode = params['source_mode']
@@ -932,6 +972,8 @@ class CastingService:
         if proc is not self._mirroring:
             return
         kind = ev.get('event')
+        if ev.get('code') == 'unavailable':
+            return                               # not an error: the screen goes as a video instead
         if kind == 'error':
             self.error = str(ev.get('message') or 'Screen mirroring stopped.')
             self.stop(quiet=True)
