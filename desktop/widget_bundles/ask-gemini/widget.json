@@ -1,0 +1,270 @@
+{
+  "widget": 1,
+  "id": "ask-gemini",
+  "name": "Ask Gemini",
+  "description": "Quick desktop prompt bar with quick-action chips, prompt history, and a stubbed offline Gemini provider ready for future API wiring — strictly Desktop-only.",
+  "category": "utilities_ai",
+  "order": 16,
+  "keywords": ["gemini", "ai", "assistant", "prompt", "ask", "summarize", "draft", "explain", "code"],
+  "prompt_card": "Ask Gemini from the desktop with quick-action chips, response preview, and prompt history",
+  "sizes": ["medium", "wide"],
+  "preferred_size": "wide",
+  "visibility": "desktop",
+  "allowed_visibilities": ["desktop"],
+  "refresh": {
+    "mode": "event"
+  },
+  "source": {
+    "type": "ai.ask_gemini"
+  },
+  "grants": {},
+  "settings": {
+    "response_style": {
+      "type": "choice",
+      "label": "Stub response style",
+      "choices": ["concise", "detailed"],
+      "default": "concise"
+    },
+    "max_history": {
+      "type": "choice",
+      "label": "History limit",
+      "choices": ["4", "8", "12"],
+      "default": "8"
+    }
+  },
+  "sample": {
+    "status_line": "Gemini Stub · Offline",
+    "error_text": "",
+    "has_error": false,
+    "no_error": true,
+    "response_preview": "Stub preview: 3 action items extracted from your notes.",
+    "model_name": "Gemini Stub",
+    "provider_status": "Offline",
+    "last_prompt": "Summarize today's standup notes",
+    "last_mode": "summarize",
+    "last_opened_prompt": "",
+    "has_history": true,
+    "history_count": 3,
+    "history_summary": "3 saved · Gemini Stub · Offline",
+    "history_rows": [
+      {"title": "Summarize today's standup notes", "detail": "Summarize", "icon": "sparkle"},
+      {"title": "Draft a concise launch update", "detail": "Draft", "icon": "sparkle"},
+      {"title": "Explain Wayland layer-shell briefly", "detail": "Explain", "icon": "sparkle"}
+    ]
+  },
+  "empty": "Ask Gemini anything from your desktop",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Ask",
+        "view": {
+          "type": "column",
+          "gap": 0,
+          "children": [
+            {
+              "type": "column",
+              "gap": 2,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "column",
+                  "gap": 0,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "$status_line",
+                      "role": "caption",
+                      "tone": "accent",
+                      "icon": "sparkle",
+                      "maxLines": 1,
+                      "showIf": "$no_error",
+                      "keep": 1
+                    },
+                    {
+                      "type": "text",
+                      "text": "$error_text",
+                      "role": "caption",
+                      "tone": "danger",
+                      "icon": "bolt",
+                      "maxLines": 1,
+                      "showIf": "$has_error",
+                      "keep": 1
+                    },
+                    {
+                      "type": "text",
+                      "text": "$response_preview",
+                      "role": "caption",
+                      "tone": "ink",
+                      "maxLines": 1,
+                      "keep": 1
+                    }
+                  ]
+                },
+                {
+                  "type": "textInput",
+                  "id": "prompt_input_medium",
+                  "stateKey": "prompt",
+                  "placeholder": "Ask Gemini anything…",
+                  "submitLabel": "Ask",
+                  "action": "gemini.submit",
+                  "maxLength": 240,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Summarize", "style": "tonal", "action": "gemini.quick_action", "args": {"mode": "summarize"}, "keep": 1},
+                    {"type": "button", "label": "Draft", "style": "tonal", "action": "gemini.quick_action", "args": {"mode": "draft"}, "keep": 1},
+                    {"type": "button", "label": "Explain", "style": "tonal", "action": "gemini.quick_action", "args": {"mode": "explain"}, "keep": 1},
+                    {"type": "button", "label": "Code", "style": "tonal", "action": "gemini.quick_action", "args": {"mode": "code"}, "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 2,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "column",
+                  "gap": 0,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "$status_line",
+                      "role": "caption",
+                      "tone": "accent",
+                      "icon": "sparkle",
+                      "maxLines": 1,
+                      "showIf": "$no_error",
+                      "keep": 1
+                    },
+                    {
+                      "type": "text",
+                      "text": "$error_text",
+                      "role": "caption",
+                      "tone": "danger",
+                      "icon": "bolt",
+                      "maxLines": 1,
+                      "showIf": "$has_error",
+                      "keep": 1
+                    },
+                    {
+                      "type": "text",
+                      "text": "$response_preview",
+                      "role": "caption",
+                      "tone": "ink",
+                      "maxLines": 1,
+                      "keep": 1
+                    }
+                  ]
+                },
+                {
+                  "type": "textInput",
+                  "id": "prompt_input_wide",
+                  "stateKey": "prompt",
+                  "placeholder": "Ask Gemini anything…",
+                  "submitLabel": "Ask",
+                  "action": "gemini.submit",
+                  "maxLength": 240,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Summarize", "style": "tonal", "action": "gemini.quick_action", "args": {"mode": "summarize"}, "keep": 1},
+                    {"type": "button", "label": "Draft", "style": "tonal", "action": "gemini.quick_action", "args": {"mode": "draft"}, "keep": 1},
+                    {"type": "button", "label": "Explain", "style": "tonal", "action": "gemini.quick_action", "args": {"mode": "explain"}, "keep": 1},
+                    {"type": "button", "label": "Code", "style": "tonal", "action": "gemini.quick_action", "args": {"mode": "code"}, "keep": 1},
+                    {"type": "button", "label": "Open Assistant", "style": "primary", "action": "gemini.open_assistant", "keep": 1},
+                    {"type": "button", "label": "Clear", "style": "outlined", "action": "gemini.clear", "keep": 1}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "History",
+        "view": {
+          "type": "column",
+          "gap": 0,
+          "children": [
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "list",
+                  "items": "$history_rows",
+                  "max": 2,
+                  "emptyText": "No prompts yet",
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Open Assistant", "style": "primary", "action": "gemini.open_assistant", "keep": 1},
+                    {"type": "button", "label": "Clear", "style": "outlined", "action": "gemini.clear", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "list",
+                  "items": "$history_rows",
+                  "max": 2,
+                  "emptyText": "No prompts yet",
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "$history_summary",
+                      "role": "caption",
+                      "tone": "secondary",
+                      "icon": "sparkle",
+                      "maxLines": 1,
+                      "keep": 1
+                    },
+                    {"type": "button", "label": "Open Assistant", "style": "primary", "action": "gemini.open_assistant", "keep": 1},
+                    {"type": "button", "label": "Clear", "style": "outlined", "action": "gemini.clear", "keep": 1}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
