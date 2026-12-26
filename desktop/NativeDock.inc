@@ -776,7 +776,7 @@ typedef struct {
         }
         NSString *key = [self keyAt:i];
         CGFloat baseInset = (i == 0 || [key isEqual:@"org.lumenstep.settings.desktop"] ||
-                             [key isEqual:@":trash"] || [key isEqual:@":more"]) ? 12 : 8;
+                             [key isEqual:@":more"]) ? 12 : 8;
         NSRect iconRect = NSInsetRect(slot, baseInset, baseInset);
         CGFloat liftY = 0.0;
         if (!dragging && canAnimate) {

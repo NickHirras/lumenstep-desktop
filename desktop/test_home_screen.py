@@ -236,6 +236,19 @@ class HomeScreenTests(unittest.TestCase):
         self.assertIsNotNone(tile_pairs.resolve_snap_target(20, 400, (1440, 900), (0, 36, 1440, 792), []))
         self.assertIsNone(tile_pairs.resolve_snap_target(72, 400, (1440, 900), (0, 36, 1440, 792), []))
 
+        # Office wire-mesh wastebasket renders distinct non-empty Light & Dark ARGB32 surfaces.
+        for scheme in ('light', 'dark'):
+            pal = {'scheme': scheme}
+            empty_s = desktop_trash.render_trash_icon(False, 52, 2, pal)
+            full_s = desktop_trash.render_trash_icon(True, 52, 2, pal)
+            self.assertEqual((empty_s.get_width(), empty_s.get_height()), (104, 104))
+            self.assertEqual((full_s.get_width(), full_s.get_height()), (104, 104))
+            eb = bytes(empty_s.get_data())
+            fb = bytes(full_s.get_data())
+            self.assertTrue(any(eb))
+            diff_bytes = sum(1 for a, b in zip(eb, fb) if a != b)
+            self.assertGreater(diff_bytes, 4000, f'Expected visible paper wads in {scheme} mode')
+
     def test_universal_launcher_search_and_web_suggestions(self):
         # Settings search covers new pages.
         hits = launcher_search.search_settings('bluetooth')
