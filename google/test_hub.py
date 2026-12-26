@@ -418,6 +418,42 @@ class LibraryTests(unittest.TestCase):
         with self.assertRaises(Notice):
             profiles.control(dict(request, host="https://wrong/"))
 
+    @patch.object(drive_mount, "keyring")
+    def test_off_and_disconnect_forget_a_token_whether_or_not_the_drive_was_on_record(self, ring):
+        def account():
+            return dict(a=(dict(id="a", email="alex@work.example", provider="Google", attention=False,
+                                available=["mail", "files"]), Mock()))
+        def accounts(config):
+            found = account()
+            found["a"][0]["enabled"] = ["mail"] + ["files"] * ("a" in config.get("drives", {}))
+            return found
+        left = Mock()
+        ring.return_value.search_items.return_value = [left]
+        off, config = dict(op="toggle", id="a", service="files", enabled=False), self.root / "accounts.json"
+        with patch.dict(os.environ, LUMEN_RUN=str(self.root)), patch.object(profiles, "accounts", accounts), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            # A sign-in that was cut off after its last step left a token and no record of the Drive.
+            for request in (off, dict(op="remove", id="a")):
+                left.reset_mock()
+                profiles.control(request)
+                ring.return_value.search_items.assert_called_with(drive_mount.attributes("a"))
+                left.delete.assert_called_once_with()
+            # Saved passwords that cannot be asked do not keep such an account from being turned off or
+            # disconnected: nothing is known to be there.
+            ring.return_value.search_items.side_effect = RuntimeError("locked")
+            for request in (off, dict(op="remove", id="a")):
+                self.assertIn("accounts", profiles.control(request))
+            self.assertIn("Online Accounts drive could not look for a token", said.getvalue())
+            # A Drive that is on has one, and stays on until it could be forgotten.
+            config.write_text(json.dumps(dict(json.loads(config.read_text()), disabled={}, drives=dict(a="alex@work.example"))))
+            for request in (off, dict(op="remove", id="a")):
+                with self.assertRaises(RuntimeError):
+                    profiles.control(request)
+                self.assertIn("a", json.loads(config.read_text())["drives"])
+            ring.return_value.search_items.side_effect = None
+            profiles.control(off)
+            self.assertEqual(json.loads(config.read_text())["drives"], {})
+
     def test_drive_speaks_for_itself_and_the_account_keeps_its_own_line(self):
         def listed():
             found = dict(a=(dict(id="a", email="alex@work.example", provider="Google", attention=False,

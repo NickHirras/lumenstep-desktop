@@ -3,27 +3,26 @@
 """Fetch one read-only snapshot before starting the isolated native desktop."""
 import argparse
 import base64
-import hashlib
 import html
 import http.client
 import json
 import os
 import re
-import secrets
 import stat
 import subprocess
 import tempfile
-import time
-import webbrowser
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from urllib.parse import quote, urlencode
+
+import sign_in
 
 SCOPES = {name: "https://www.googleapis.com/auth/" + scope for name, scope in (
     ("mail", "gmail.readonly"), ("contacts", "contacts.readonly"),
     ("calendar", "calendar.events.readonly"))}
 GMAIL = "/gmail/v1/users/me/messages"
+# How long the browser sign-in may take, in seconds.
+SIGN_IN_LIMIT = 180
 
 
 class Failure(Exception):
@@ -50,67 +49,38 @@ def request(host, path, *, token=None, form=None):
         conn.close()
 
 
-class Callback(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
-    def do_GET(self):
-        url = urlsplit(self.path)
-        params = parse_qs(url.query)
-        states = params.get("state", [])
-        valid = (self.headers.get("Host") == self.server.authority and
-                 url.path == "/" and len(states) == 1 and
-                 secrets.compare_digest(states[0].encode(), self.server.state.encode()))
-        if valid:
-            codes = params.get("code", [])
-            self.server.result = codes[0] if len(codes) == 1 and "error" not in params else ""
-        self.send_response(200 if valid else 400)
-        self.send_header("Content-Type", "text/plain")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.end_headers()
-        self.wfile.write(b"Return to the LumenStep terminal." if valid else b"Invalid callback.")
-
-
-class Listener(HTTPServer):
-    def server_bind(self):
-        super().server_bind()
-        self.authority = f"127.0.0.1:{self.server_port}"
-        self.state = secrets.token_urlsafe(32)
-        self.result = None
-
-    def get_request(self):
-        sock, addr = super().get_request()
-        sock.settimeout(2)
-        return sock, addr
+# What the browser shows at each end of the sign-in. See sign_in.Pages.
+PAGES = sign_in.Pages(
+    done=("Signed in.", "Return to the LumenStep terminal."),
+    declined=("Sign-in was cancelled.", "Return to the LumenStep terminal."),
+    failed=("Sign-in did not finish.", "Return to the LumenStep terminal."),
+    late=("This sign-in is over.", "Run the command again to start another."),
+    again=("This page only opens once.", "Run the command again to start another."))
 
 
 def authorize(client, services):
-    verifier = secrets.token_urlsafe(64)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
-    with Listener(("127.0.0.1", 0), Callback) as server:
-        redirect = f"http://{server.authority}/"
-        common = dict(client_id=client["client_id"], redirect_uri=redirect)
-        params = dict(common, response_type="code", state=server.state,
-                      code_challenge=challenge.decode().rstrip("="), code_challenge_method="S256",
-                      scope=" ".join(SCOPES[s] for s in services), prompt="select_account")
-        if not webbrowser.open("https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params)):
-            raise Failure("Could not launch the system browser.")
-        deadline = time.monotonic() + 180
-        while server.result is None:
-            server.timeout = deadline - time.monotonic()
-            if server.timeout <= 0:
-                raise Failure("Sign-in timed out.")
-            server.handle_request()
-        if not server.result:
-            raise Failure("Sign-in was cancelled or denied.")
-    form = dict(common, code=server.result, code_verifier=verifier, grant_type="authorization_code")
-    if client.get("client_secret"):
-        form["client_secret"] = client["client_secret"]
-    result = request("oauth2.googleapis.com", "/token", form=form)
-    if not set(params["scope"].split()).issubset(result.get("scope", "").split()):
-        raise Failure("Some permissions were declined. Retry with fewer services.")
-    return result["access_token"]
+    scope = " ".join(SCOPES[s] for s in services)
+    try:
+        # The address the browser comes back to is the one the desktop's own Drive sign-in listens at.
+        with sign_in.Browser(client["client_id"], scope, PAGES, prompt="select_account") as asked:
+            form = dict(client_id=client["client_id"], redirect_uri=asked.redirect, code=asked.wait(SIGN_IN_LIMIT),
+                        code_verifier=asked.verifier, grant_type="authorization_code")
+            if client.get("client_secret"):
+                form["client_secret"] = client["client_secret"]
+            result = request("oauth2.googleapis.com", "/token", form=form)
+            if not set(scope.split()).issubset(result.get("scope", "").split()):
+                raise Failure("Some permissions were declined. Retry with fewer services.")
+            token = result["access_token"]
+            asked.done()
+            return token
+    except sign_in.NoBrowser:
+        raise Failure("Could not launch the system browser.") from None
+    except sign_in.Late:
+        raise Failure("Sign-in timed out.") from None
+    except (sign_in.Declined, sign_in.Refused):
+        raise Failure("Sign-in was cancelled or denied.") from None
+    except sign_in.Stopped:
+        raise Failure("Sign-in was stopped.") from None
 
 
 def row(title, subtitle, *lines):

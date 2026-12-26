@@ -89,6 +89,17 @@ class Client:
 profiles.Goa = type("Goa", (), dict(Client=Client))
 drive_mount.keyring = profiles.keyring = Ring
 os.umask(0o077)
+# For a test: the hub is ended from outside when the sign-in has saved its token and before anything
+# else is written, at once or as soon as it is told to stop.
+after, signed_in = os.environ.get("TEST_AFTER_SIGN_IN"), drive_mount.authorize
+def cut_off(key, email):
+    signed_in(key, email)
+    if after == "waits":
+        import time
+        time.sleep(60)
+    os.kill(os.getpid(), 9)
+if after:
+    drive_mount.authorize = cut_off
 print(json.dumps(hub.respond(json.load(sys.stdin))))
 '''
 (WORK / "hub.py").write_text(HUB)
@@ -244,11 +255,87 @@ def fetch(address, headers=None, method="GET"):
         connection.close()
 
 
+def sent_on(address):
+    """Google's page: where the address the browser was opened with sends it, the first time."""
+    status, headers, _ = fetch(address)
+    assert status == 302, status
+    return headers["Location"]
+
+
 def google_sends(address, person="approve"):
     """Where Google sends the browser after its page, for a person who approves or cancels."""
     status, headers, _ = fetch(address, {"X-Person": person})
     assert status == 302, status
     return headers["Location"]
+
+
+def raw(authority, data, pause=0.0):
+    """Send bytes as they are and hang up. The status line that came back, or nothing when none did."""
+    host, port = authority.split(":")
+    with socket.create_connection((host, int(port)), timeout=10) as connection:
+        try:
+            connection.sendall(data)
+            time.sleep(pause)
+            connection.shutdown(socket.SHUT_WR)
+            return connection.makefile("rb").readline().decode("latin-1").strip()
+        except OSError:
+            return ""      # hung up on while it was still talking
+
+
+def junk(authority, state="no-state"):
+    """What nobody should send, each with and without the right host."""
+    host = f"\r\nHost: {authority}".encode()
+    lines = [b"GET //[ HTTP/1.0", b"GET //[/?state=" + state.encode() + b" HTTP/1.1", b"GET http://[::1/ HTTP/1.1",
+             b"GET //" + authority.encode() + b"/?state=" + state.encode() + b"&code=x HTTP/1.1",
+             b"GET http://" + authority.encode() + b"/?state=" + state.encode() + b"&code=x HTTP/1.1",
+             bytes(range(256)) * 8, b"\x00\xff\xfe\x80" * 64, b"GET /" + b"A" * 40000 + b" HTTP/1.1",
+             b"GET /?state=%ZZ%&code=%E0%A4%A&%=% HTTP/1.1", b"GET /?state=\xff\xfe&code=\xc3\x28 HTTP/1.1",
+             b"GET /?state=" + "\u00e9t\u00e9".encode("latin-1") + b"&state=\xed\xa0\x80 HTTP/1.1",
+             b"GET /?" + b"&".join(b"a%d=1" % n for n in range(400)) + b" HTTP/1.1", b"GET /?state HTTP/1.1",
+             b"GET /\x00?state=\x00 HTTP/1.1", b"GET / HTTP/1.1\r\nHost: " + authority.encode(), b"GET", b"", b"\r\n",
+             b"POST /?state=" + state.encode() + b" HTTP/1.1", b"GET /?state=" + state.encode() + b" HTTP/2",
+             b"GET  /?state=" + state.encode() + b"  HTTP/1.1", b"get /?state=" + state.encode() + b" HTTP/1.1"]
+    sent = [line + ending for line in lines for ending in (b"\r\n\r\n", host + b"\r\n\r\n", host, b"")]
+    return sent + [b"GET / HTTP/1.1" + host * 2 + b"\r\n\r\n", b"GET / HTTP/1.1" + host + b"x\r\n\r\n"]
+
+
+def thrown(authority, state="no-state", over=False):
+    """Throw all of it at the address. Every one is refused or hung up on.
+
+    When the sign-in is ``over``, what is left at the address says so to anything that asks for the
+    address itself, whatever else it says.
+    """
+    answers = {raw(authority, data) for data in junk(authority, state)}
+    assert answers <= {"HTTP/1.1 400 Bad Request", "", *(["HTTP/1.1 200 OK"] if over else [])}, answers
+
+
+class Slow(threading.Thread):
+    """A connection that says a little, now and then, and never finishes. ``ended`` is when it was hung up on."""
+    def __init__(self, authority, every=0.2, seconds=30):
+        super().__init__(daemon=True)
+        host, port = authority.split(":")
+        self.connection = socket.create_connection((host, int(port)), timeout=10)
+        self.every, self.until, self.began, self.ended = every, time.monotonic() + seconds, time.monotonic(), None
+        self.start()
+
+    def run(self):
+        try:
+            self.connection.sendall(b"GET /?state=")
+            while time.monotonic() < self.until:
+                self.connection.settimeout(self.every)
+                try:
+                    if not self.connection.recv(1):
+                        break
+                except TimeoutError:
+                    self.connection.sendall(b"a")
+        except OSError:
+            pass
+        self.ended = time.monotonic() - self.began
+        self.connection.close()
+
+    def lasted(self):
+        self.join(40)
+        return self.ended
 
 
 class Person(threading.Thread):
@@ -274,7 +361,7 @@ class Person(threading.Thread):
 
 
 def approves(address):
-    return fetch(google_sends(address))
+    return fetch(google_sends(sent_on(address)))
 
 
 def saved(key="key"):
@@ -364,6 +451,10 @@ class OurSignIn(Fixture):
         self.assertGreater(datetime.fromisoformat(token["expiry"]).timestamp(), time.time() + 3000)
         for secret in (token["access_token"], token["refresh_token"], CLIENT[1]):
             self.assertNotIn(secret, body + self.said.getvalue() + opened(openings()))
+        # The browser was started with an address that says nothing: not the account, not what Google is asked.
+        self.assertRegex(opened(openings()), r"^http://127\.0\.0\.1:\d+/[A-Za-z0-9_-]{43}$")
+        for told in (EMAIL, asked["state"], asked["code_challenge"], CLIENT[0]):
+            self.assertNotIn(told, opened(openings()))
         self.assertEqual(working_files(), [])
         self.assertEqual(self.logged(), [])
         # One answer was accepted. Nobody listens at that address any more.
@@ -372,7 +463,7 @@ class OurSignIn(Fixture):
         self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
 
     def test_cancel_on_googles_page_is_said_at_once_and_plainly(self):
-        person = Person(lambda address: fetch(google_sends(address, "cancel")))
+        person = Person(lambda address: fetch(google_sends(sent_on(address), "cancel")))
         began = time.monotonic()
         with self.assertRaises(Aside) as told:
             self.authorize()
@@ -387,7 +478,7 @@ class OurSignIn(Fixture):
 
     def test_only_googles_answer_to_this_sign_in_counts(self):
         def tries(address):
-            real = google_sends(address)
+            real = google_sends(sent_on(address))
             here = urlsplit(real)
             base, code = f"http://{here.netloc}", parse_qs(here.query)["code"][0]
             saw = [fetch(f"{base}/?" + urlencode(dict(code=code, state="not-the-state")))[::2],
@@ -416,6 +507,32 @@ class OurSignIn(Fixture):
         self.assertNotIsInstance(told.exception, Aside)
         self.assertEqual(str(told.exception), drive_mount.DIFFERENT.format(email=EMAIL))
         self.assertIn("<h1>Drive wasn&#x27;t turned on.</h1><p>Go back to Settings to see what to do.</p>", person.seen()[2])
+        self.nothing_left()
+
+    def test_the_account_is_checked_before_anything_is_saved(self):
+        # Whoever sent the code, and whatever account they approved it with: it is exchanged, the token is
+        # asked whose it is, and only one for the account in Settings is ever written anywhere.
+        steps, check, save = [], drive_mount.check_identity, Ring.create_item
+        def checked(*told):
+            steps.append("asked whose")
+            return check(*told)
+        def kept(ring, *told, **how):
+            steps.append("saved")
+            return save(ring, *told, **how)
+        with patch.object(drive_mount, "check_identity", checked), patch.object(Ring, "create_item", kept):
+            person = Person(approves)
+            self.authorize()
+            person.seen()
+            self.assertEqual(steps, ["asked whose", "saved"])
+            del steps[:]
+            for item in Path(os.environ["TEST_RING"]).iterdir():
+                item.unlink()
+            GOOGLE.account = OTHER
+            person = Person(approves)
+            with self.assertRaises(Notice):
+                self.authorize()
+            person.seen()
+            self.assertEqual(steps, ["asked whose"])
         self.nothing_left()
 
     def test_an_exchange_google_refuses(self):
@@ -450,7 +567,7 @@ class OurSignIn(Fixture):
         self.assertIn("SSLCertVerificationError", self.said.getvalue())
 
     def test_after_the_limit_the_address_still_answers_with_a_page_of_ours(self):
-        person = Person(lambda address: address)
+        person = Person(sent_on)
         with patch.object(drive_mount, "SIGN_IN_LIMIT", 1), self.assertRaises(Notice) as told:
             self.authorize()
         self.assertEqual(str(told.exception), drive_mount.UNFINISHED)
@@ -463,14 +580,19 @@ class OurSignIn(Fixture):
             self.assertIn("<h1>Drive wasn&#x27;t turned on.</h1><p>Turn on Drive in Settings to try again.</p>", body)
             self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertEqual(fetch(late.replace("/?", "/other?"))[::2], (400, ""))
+        # A browser that opens its first address again, as one does that restores its pages, reads the same.
+        status, headers, body = fetch(opened(openings()))
+        self.assertEqual((status, headers.get("Location")), (200, None))
+        self.assertIn("Turn on Drive in Settings to try again.", body)
         self.assertNotIn(("POST", "/token"), GOOGLE.seen)
         self.nothing_left()
 
     def test_stopped_while_it_waits(self):
         def stops(address):
+            google = sent_on(address)
             time.sleep(0.5)
             os.kill(os.getpid(), signal.SIGTERM)
-            return address
+            return google
         person = Person(stops)
         began = time.monotonic()
         with self.assertRaises(sign_in.Stopped):
@@ -495,6 +617,223 @@ class OurSignIn(Fixture):
             self.authorize()
         self.assertEqual(str(told.exception), drive_mount.NOT_SET_UP)
         self.assertEqual(openings(), before)
+
+
+OTHER_ACCOUNT = 1234
+ASKS = """
+import http.client, sys, urllib.parse
+url = urllib.parse.urlsplit(sys.argv[1])
+connection = http.client.HTTPConnection(url.netloc, timeout=10)
+connection.request("GET", url.path + ("?" + url.query if url.query else ""))
+response = connection.getresponse()
+print(response.status, response.getheader("Location"), len(response.read()))
+"""
+
+
+def someone_else(*command, **how):
+    """A program of another account on this computer."""
+    return subprocess.Popen([sys.executable, "-I", "-c", *command], cwd="/", user=OTHER_ACCOUNT, group=OTHER_ACCOUNT,
+                            extra_groups=[], stdout=subprocess.PIPE, text=True, **how)
+
+
+class Address(Fixture):
+    """What anything on this computer can do at the address of a sign-in, and what it cannot."""
+    def listening(self):
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(16)
+        return listener, "127.0.0.1:%d" % listener.getsockname()[1]
+
+    def test_the_browser_is_started_with_an_address_that_works_once(self):
+        def looks(address):
+            port = urlsplit(address).port
+            # None of these is the address, and none of them uses it up.
+            not_it = [fetch(address[:-1] + ("B" if address.endswith("A") else "A")), fetch(address + "?x=1"),
+                      fetch(address + "/"), fetch(address, {"Host": f"localhost:{port}"}),
+                      fetch(address, {"Host": "attacker.example"}), fetch(address, method="POST")]
+            first, again = fetch(address), fetch(address)
+            return not_it, first, again, fetch(google_sends(first[1]["Location"]))
+        person = Person(looks)
+        self.authorize()
+        not_it, (status, headers, body), again, last = person.seen()
+        self.assertEqual([status for status, _, _ in not_it], [200, 400, 400, 400, 400, 400])
+        # The first time, the browser is sent on to Google, and nothing of that is kept or passed on.
+        self.assertEqual((status, body), (302, ""))
+        self.assertTrue(headers["Location"].startswith(sign_in.AUTHORIZE + "?"))
+        self.assertEqual((headers["Cache-Control"], headers["Referrer-Policy"]), ("no-store", "no-referrer"))
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+        # After that, and for an address that only looks like it, a page of ours that says nothing of the sign-in.
+        for status, headers, body in (again, not_it[0]):
+            self.assertEqual((status, headers.get("Location")), (200, None))
+            self.assertIn("<h1>This page only opens once.</h1>"
+                          "<p>To start again, go to Settings and turn Drive off, then on.</p>", body)
+        for status, headers, body in (again, *not_it):
+            for told in (EMAIL, GOOGLE.asked["state"], GOOGLE.asked["code_challenge"], "google", CLIENT[0]):
+                self.assertNotIn(told, body + json.dumps(headers))
+        self.assertIn("Drive is on.", last[2])
+
+    def test_nothing_that_is_sent_ends_the_wait(self):
+        def throws(address):
+            google = sent_on(address)
+            thrown(urlsplit(address).netloc, parse_qs(urlsplit(google).query)["state"][0])
+            return fetch(google_sends(google))
+        person = Person(throws)
+        self.authorize()
+        self.assertIn("Drive is on.", person.seen()[2])
+        self.assertEqual(self.logged(), [])
+
+    def test_slow_and_silent_connections_keep_nobody_waiting(self):
+        crowd = []
+        def approves_past_them(address):
+            authority = urlsplit(address).netloc
+            crowd.extend(Slow(authority) for _ in range(3))
+            crowd.extend(socket.create_connection(("127.0.0.1", urlsplit(address).port)) for _ in range(sign_in.AT_ONCE + 8))
+            began = time.monotonic()
+            return approves(address), time.monotonic() - began
+        person = Person(approves_past_them)
+        self.authorize()
+        (_, _, body), took = person.seen()
+        self.assertIn("Drive is on.", body)
+        self.assertLess(took, 3)
+        # With the one answer taken, everyone else was hung up on.
+        for slow in crowd[:3]:
+            self.assertLess(slow.lasted(), 10)
+        for silent in crowd[3:]:
+            silent.close()
+
+    def test_the_limit_holds_whoever_connects_and_a_request_has_its_seconds(self):
+        crowd = []
+        def crowds(address):
+            for _ in range(14):
+                crowd.append(Slow(urlsplit(address).netloc, every=0.1, seconds=8))
+                time.sleep(0.25)
+        person = Person(crowds)
+        began = time.monotonic()
+        with patch.object(sign_in, "REQUEST", 1), patch.object(drive_mount, "SIGN_IN_LIMIT", 3), \
+                self.assertRaises(Notice) as told:
+            self.authorize()
+        self.assertEqual(str(told.exception), drive_mount.UNFINISHED)
+        self.assertAlmostEqual(time.monotonic() - began, 3, delta=0.8)
+        person.seen()
+        # Each had a second to finish what it was saying, however steadily it went on saying it.
+        for slow in crowd[:6]:
+            self.assertGreater(slow.lasted(), 0.8)
+            self.assertLess(slow.lasted(), 2.5)
+        self.nothing_left()
+
+    def test_nothing_that_is_sent_takes_the_late_page_away(self):
+        person = Person(sent_on)
+        with patch.object(drive_mount, "SIGN_IN_LIMIT", 1), self.assertRaises(Notice):
+            self.authorize()
+        google = person.seen()
+        late = google_sends(google)
+        authority, port = urlsplit(late).netloc, urlsplit(late).port
+        thrown(authority, parse_qs(urlsplit(google).query)["state"][0], over=True)
+        # More than it used to count, of what it refuses and of what it answers.
+        for _ in range(60):
+            self.assertEqual(raw(authority, b"\x00\r\n\r\n"), "HTTP/1.1 400 Bad Request")
+            self.assertEqual(fetch(late)[0], 200)
+        # A crowd that says nothing, and one that never finishes, keep nobody waiting.
+        silent = [socket.create_connection(("127.0.0.1", port)) for _ in range(40)]
+        slow = Slow(authority)
+        began = time.monotonic()
+        self.assertIn("Turn on Drive in Settings to try again.", fetch(late)[2])
+        self.assertLess(time.monotonic() - began, 1)
+        self.assertGreater(slow.lasted(), sign_in.REQUEST - 1)
+        self.assertLess(slow.lasted(), sign_in.REQUEST + 3)
+        for connection in silent:
+            connection.close()
+        # The address is still held. Nobody else can take it and show the person's browser a page of theirs.
+        with socket.socket() as taker, self.assertRaises(OSError):
+            taker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            taker.bind(("127.0.0.1", port))
+        self.assertIn("Turn on Drive in Settings to try again.", fetch(late)[2])
+        self.assertNotIn(("POST", "/token"), GOOGLE.seen)
+        self.nothing_left()
+
+    def test_the_late_page_goes_when_its_time_is_up_and_for_nothing_else(self):
+        listener, authority = self.listening()
+        began = time.monotonic()
+        serving = threading.Thread(target=sign_in.afterwards, args=(listener, authority, drive_mount.PAGES.late, 8),
+                                   daemon=True)
+        serving.start()
+        thrown(authority, over=True)
+        Slow(authority, seconds=12)
+        self.assertEqual(fetch(f"http://{authority}/?code=late&state=gone")[0], 200)
+        self.assertLess(time.monotonic() - began, 7)
+        serving.join(12)
+        self.assertFalse(serving.is_alive())
+        self.assertAlmostEqual(time.monotonic() - began, 8, delta=1)
+        with self.assertRaises(ConnectionRefusedError):
+            fetch(f"http://{authority}/")
+
+    def test_whose_program_is_at_the_far_end(self):
+        listener, authority = self.listening()
+        def connected(family=socket.AF_INET, address="127.0.0.1"):
+            near = socket.socket(family)
+            self.addCleanup(near.close)
+            near.connect((address, listener.getsockname()[1]))
+            far = listener.accept()[0]
+            self.addCleanup(far.close)
+            return near, far
+        near, far = connected()
+        self.assertEqual(sign_in.holder(far), os.getuid())
+        self.assertFalse(sign_in.stranger(far))
+        # Where the kernel does not tell, nobody is a stranger.
+        with patch.object(sign_in, "holder", side_effect=OSError):
+            self.assertFalse(sign_in.stranger(far))
+        # One that has said its piece and waits for the answer is still there. One that hung up is not.
+        near.shutdown(socket.SHUT_WR)
+        self.assertFalse(sign_in.stranger(far))
+        near.close()
+        self.assertIsNone(sign_in.holder(far))
+        self.assertTrue(sign_in.stranger(far))
+        # A program that reaches this address the other way round, as some do, is known all the same.
+        try:
+            _, far = connected(socket.AF_INET6, "::ffff:127.0.0.1")
+        except OSError:
+            pass    # no IPv6 here
+        else:
+            self.assertFalse(sign_in.stranger(far))
+        if os.getuid():
+            self.skipTest("another account's program needs a container to make one in: run google/sign-in-test")
+        other = someone_else("import socket, sys\nheld = socket.create_connection(('127.0.0.1', int(sys.argv[1])))\n"
+                             "sys.stdin.read()", authority.split(":")[1], stdin=subprocess.PIPE)
+        far = listener.accept()[0]
+        self.addCleanup(far.close)
+        self.assertEqual(sign_in.holder(far), OTHER_ACCOUNT)
+        self.assertTrue(sign_in.stranger(far))
+        other.communicate("")
+
+    def test_another_account_on_this_computer_gets_nothing(self):
+        if os.getuid():
+            self.skipTest("another account's program needs a container to make one in: run google/sign-in-test")
+        def asks(address):
+            return someone_else(ASKS, address).communicate(timeout=30)[0].strip()
+        def raced(address):
+            # Another account read the browser's command line and got there first. It learns nothing, and
+            # the person's own browser is still sent on to Google.
+            first = asks(address)
+            google = sent_on(address)
+            asked = {key: values[0] for key, values in parse_qs(urlsplit(google).query).items()}
+            # Had it learned the state as well, it still could not answer in Google's place, not even with a no.
+            no = asks(asked["redirect_uri"] + "?" + urlencode(dict(state=asked["state"], error="access_denied")))
+            yes = asks(asked["redirect_uri"] + "?" + urlencode(dict(state=asked["state"], code="theirs")))
+            return first, no, yes, fetch(google_sends(google))
+        person = Person(raced)
+        self.authorize()
+        first, no, yes, (_, _, body) = person.seen()
+        self.assertEqual((first, no, yes), ("400 None 0",) * 3)
+        self.assertIn("Drive is on.", body)
+        self.assertIsNotNone(saved())
+        # A browser that runs as another account can never answer. The log says so when the time is up.
+        person = Person(asks)
+        with patch.object(drive_mount, "SIGN_IN_LIMIT", 2), self.assertRaises(Notice):
+            self.authorize("other")
+        self.assertEqual(person.seen(), "400 None 0")
+        self.assertEqual(self.logged(), ["Online Accounts drive no answer came from the browser sign-in in time, "
+                                         "and what another account's programs sent was refused"])
 
 
 class Rclone(Fixture):
@@ -642,7 +981,7 @@ class FromSettings(Fixture):
         self.assertIsNotNone(saved(self.account))
 
     def test_cancel_is_said_under_the_switch_and_not_as_an_error(self):
-        person = Person(lambda address: fetch(google_sends(address, "cancel")))
+        person = Person(lambda address: fetch(google_sends(sent_on(address), "cancel")))
         self.model.toggle(self.account, "files", 1)
         person.seen()
         self.settle()
@@ -654,7 +993,7 @@ class FromSettings(Fixture):
     def test_off_during_the_wait_stops_it(self):
         before = openings()
         self.model.toggle(self.account, "files", 1)
-        address = opened(before + 1)
+        address = sent_on(opened(before + 1))
         began = time.monotonic()
         self.model.toggle(self.account, "files", 0)
         stopped = self.model.snapshot()
@@ -721,6 +1060,55 @@ class FromSettings(Fixture):
         self.assertTrue(self.drive())
         self.assertEqual(self.model.snapshot()["row"], {})
 
+    def cut_off(self, how):
+        patcher = patch.dict(os.environ, TEST_AFTER_SIGN_IN=how)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_cut_off_when_the_token_was_saved_nothing_of_it_stays(self):
+        # The hub is ended from outside, as it is when it takes too long, in the moment after the sign-in
+        # saved its token and before Drive was recorded as on.
+        self.cut_off("at once")
+        person = Person(approves)
+        self.model.toggle(self.account, "files", 1)
+        person.seen()
+        self.settle()
+        after = self.model.snapshot()
+        self.assertEqual(after["row"], dict(id=self.account, service="files", error=True, text=online_accounts.FAILED))
+        self.assertEqual((after["busy"], self.drive()), (False, False))
+        self.assertIsNone(saved(self.account))
+        self.assertEqual(self.controls(), [])
+
+    def test_turned_off_when_the_token_was_saved_nothing_of_it_stays(self):
+        # Off arrives in that same moment: the sign-in no longer hears it, and the hub just ends.
+        self.cut_off("waits")
+        person = Person(approves)
+        self.model.toggle(self.account, "files", 1)
+        person.seen()
+        for _ in range(200):
+            if saved(self.account):
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(saved(self.account))
+        self.model.toggle(self.account, "files", 0)
+        self.settle()
+        after = self.model.snapshot()
+        self.assertEqual((after["busy"], after["row"], after["error"], self.drive()), (False, {}, "", False))
+        self.assertIsNone(saved(self.account))
+        self.assertEqual(self.controls(), [])
+
+    def test_off_forgets_a_token_whether_or_not_drive_was_on_record(self):
+        # What an earlier version could leave behind: a token for a Drive that is shown as off.
+        Ring().create_item("LumenStep Drive", drive_mount.attributes(self.account), b"left behind")
+        self.assertFalse(self.drive())
+        self.model.toggle(self.account, "files", 0)
+        self.settle()
+        self.assertIsNone(saved(self.account))
+        Ring().create_item("LumenStep Drive", drive_mount.attributes(self.account), b"left behind")
+        self.model.remove(self.account)
+        self.settle()
+        self.assertIsNone(saved(self.account))
+
     def test_without_a_registration_the_switch_waits_as_it_did(self):
         REGISTRATION.unlink()
         self.model.refresh()
@@ -731,14 +1119,16 @@ class FromSettings(Fixture):
         waiting = self.model.snapshot()
         self.assertEqual((waiting["busy"], waiting["signIn"]), (True, ""))
         address = opened(before + 1)
-        # Off does nothing while rclone waits, as before.
+        # The page offers nothing while rclone waits. Asked all the same, off stops nothing and waits its
+        # turn, as before: the sign-in runs to its end, and then Drive is turned off.
         self.model.toggle(self.account, "files", 0)
         self.assertEqual(self.model.snapshot()["busy"], True)
         self.assertEqual(len(self.controls()), 1)
         status, headers, _ = fetch(address)
         self.assertIn("Success!", fetch(google_sends(headers["Location"]))[2])
         self.settle()
-        self.assertTrue(self.drive())
+        self.assertFalse(self.drive())
+        self.assertIsNone(saved(self.account))
 
 
 if __name__ == "__main__":

@@ -41,6 +41,13 @@ CANCELLED = "Drive wasn't turned on."
 # their browser is then sent to an address that cannot be reached.
 SIGN_IN_LIMIT = 300
 SCOPE = "https://www.googleapis.com/auth/drive"
+# What the browser shows when the sign-in is LumenStep's own: what happened, then what to do.
+PAGES = sign_in.Pages(
+    done=("Drive is on.", "You can close this page."),
+    declined=("Drive wasn't turned on.", "You can close this page."),
+    failed=("Drive wasn't turned on.", "Go back to Settings to see what to do."),
+    late=("Drive wasn't turned on.", "Turn on Drive in Settings to try again."),
+    again=("This page only opens once.", "To start again, go to Settings and turn Drive off, then on."))
 
 
 def log(reason, error=None):
@@ -131,8 +138,10 @@ def ours(client, key, email):
     """Sign in with LumenStep's own registration. The browser's last page is ours, and rclone only opens Drive."""
     saving = False
     try:
-        with sign_in.Browser(client[0], SCOPE, email) as asked:
+        # A token that lasts, asked for plainly, on the account the person already chose.
+        with sign_in.Browser(client[0], SCOPE, PAGES, access_type="offline", prompt="consent", login_hint=email) as asked:
             granted = sign_in.exchange(asked, client[1], asked.wait(SIGN_IN_LIMIT))
+            # Before anything is saved: a code for any other account turns nothing on, whoever sent it.
             check_identity(granted["access_token"], email)
             saving = True
             keyring().create_item("LumenStep Drive", attributes(key), remote(client, granted), replace=True)
@@ -148,7 +157,9 @@ def ours(client, key, email):
         log("the person did not allow Drive on Google's page")
         raise Aside(CANCELLED) from None
     except sign_in.Late:
-        log("no answer came from the browser sign-in in time")
+        # Said apart, because a browser that runs as another account can never answer.
+        log("no answer came from the browser sign-in in time, and what another account's programs sent was refused"
+            if asked.strangers else "no answer came from the browser sign-in in time")
         raise Notice(UNFINISHED) from None
     except sign_in.NoBrowser as error:
         log("could not open a browser: check xdg-open", error)

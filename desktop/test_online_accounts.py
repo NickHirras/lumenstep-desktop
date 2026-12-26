@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Run with /usr/bin/python3 desktop/test_online_accounts.py. Uses a stand-in hub and no real account."""
+import ast
 import contextlib
 import io
 import json
@@ -46,6 +47,12 @@ elif op == "toggle" and request["enabled"] and state.get("browser"):
     if state["browser"] == "cancel":
         print(json.dumps({"note": "Drive wasn't turned on."}))
         sys.exit(0)
+    if state["browser"] == "cut off":
+        # Ended from outside in the moment after Drive was turned on, with nothing said.
+        for a in state["accounts"]:
+            a["enabled"] = a["enabled"] + ["files"]
+        json.dump(dict(state, browser=0), open(log + ".state", "w"))
+        os._exit(1)
     time.sleep(30 if state["browser"] == "silent" else state["browser"])
     for a in state["accounts"]:
         a["enabled"] = a["enabled"] + ["files"]
@@ -114,6 +121,19 @@ class Fixture(unittest.TestCase):
 
 
 class HubTests(Fixture):
+    def test_every_reason_the_account_service_gives_for_drive_reaches_the_log(self):
+        reasons = []
+        for name in ('drive_mount.py', 'profiles.py'):
+            for call in ast.walk(ast.parse((Path(__file__).resolve().parents[1] / 'google' / name).read_text())):
+                if isinstance(call, ast.Call) and getattr(call.func, 'id', '') == 'log' and call.args:
+                    reasons += [part.value for part in ast.walk(call.args[0])
+                                if isinstance(part, ast.Constant) and isinstance(part.value, str)]
+        self.assertGreater(len(reasons), 12)
+        for reason in reasons:
+            # As the service writes it: the part, why, and the kind of error when there was one.
+            line = ' '.join(['Online Accounts drive', reason.replace('%s', '503'), 'SSLCertVerificationError'])
+            self.assertTrue(O.LOG_LINE.fullmatch(line), line)
+
     def test_reply_and_failures(self):
         self.assertEqual(O.hub_call(dict(op='list'), 5, str(self.hub))['accounts'][0]['id'], 'google:1')
         self.assertEqual(O.hub_call(dict(op='list'), 5, '/nonexistent/hub.py')['error'], O.UNAVAILABLE)
@@ -314,15 +334,28 @@ class ModelTests(Fixture):
         self.assertEqual(after['row'], dict(id=ACCOUNT['id'], service='files', error=False, text="Drive wasn't turned on."))
         self.assertEqual((after['error'], after['busy'], after['accounts'][0]['enabled']), ('', False, ['mail']))
 
+    def test_a_sign_in_that_was_cut_off_is_said_and_turned_off_again(self):
+        model = self.browser('cut off')
+        for _ in range(3):
+            self.settle(model)
+        after = model.snapshot()
+        # The person reads that it did not work, under the switch, and goes on reading it.
+        self.assertEqual(after['row'], dict(id=ACCOUNT['id'], service='files', error=True, text=O.FAILED))
+        self.assertEqual((after['busy'], after['accounts'][0]['enabled']), (False, ['mail']))
+        # Nobody knows what it saved before it went, so Drive is turned off for certain.
+        self.assertEqual([(r['op'], r.get('enabled')) for r in self.requests()][1:], [('toggle', True), ('toggle', False)])
+
     def test_without_a_registration_the_drive_switch_waits_as_before(self):
         model = self.browser(0.6, registered=False)
         waiting = model.snapshot()
+        # Nothing on the page can be used while the other program has the browser.
         self.assertEqual((waiting['busy'], waiting['signIn']), (True, ''))
+        # Asked all the same, off stops nothing and waits its turn behind the sign-in.
         model.action('toggle', [ACCOUNT['id'], 'files', False])
-        self.assertEqual(model.snapshot()['accounts'][0]['enabled'], ['mail', 'files'])
+        self.assertEqual(model.snapshot()['busy'], True)
         self.settle(model)
-        self.assertEqual(model.snapshot()['accounts'][0]['enabled'], ['mail', 'files'])
-        self.assertEqual([r['op'] for r in self.requests()], ['list', 'toggle'])
+        self.assertEqual((model.snapshot()['busy'], model.snapshot()['accounts'][0]['enabled']), (False, ['mail']))
+        self.assertEqual([(r['op'], r.get('enabled')) for r in self.requests()], [('list', None), ('toggle', True), ('toggle', False)])
 
     def test_add_sends_password_once_and_reports_success(self):
         model = self.model()

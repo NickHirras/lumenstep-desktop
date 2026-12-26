@@ -29,7 +29,7 @@ FAILED = 'The account service did not answer. Try again in a moment.'
 # in the order it happens.
 DRIVE_SIGN_IN = 'Google asks once more in your browser, to show Drive in Files. Choose the same account.'
 # What the hub says for the log: a fixed word for the part, then why, in words of its own choosing.
-LOG_LINE = re.compile(r'Online Accounts [a-z]+ [\w .,:-]{1,160}')
+LOG_LINE = re.compile(r"Online Accounts [a-z]+ [\w .,:'-]{1,160}")
 
 
 def hub_call(request, timeout, hub=HUB, started=None):
@@ -171,8 +171,8 @@ class OnlineAccounts:
         elif key == 'consent':
             self.consent()
 
-    def _submit(self, request, timeout, write, waiting=None):
-        revision = self.writes
+    def _submit(self, request, timeout, write, waiting=None, op=None):
+        revision, op = self.writes, op or request['op']
         if write:
             self.writes += 1
             self.pending += 1
@@ -190,13 +190,31 @@ class OnlineAccounts:
             reply = ({'stopped': True} if waiting and waiting['stopped'] else
                      hub_call(request, timeout, self.hub, started if waiting else None))
             if not self.closed:
-                self.schedule(self._finish, request['op'], write, revision, reply, waiting)
+                self.schedule(self._finish, op, write, revision, reply, waiting)
         try:
             self.pool.submit(run)
         except RuntimeError:
-            self._finish(request['op'], write, revision, {'error': FAILED}, waiting)
+            self._finish(op, write, revision, {'error': FAILED}, waiting)
+
+    def _listed(self, reply):
+        """Take the list of accounts from a reply. Whether it had one."""
+        rows = reply.get('accounts')
+        if isinstance(rows, list):
+            self.accounts = [a for a in map(clean_account, rows) if a]
+            self.registered = reply.get('registered') is True
+        elif self.accounts is None:
+            self.accounts = []
+        return isinstance(rows, list)
 
     def _finish(self, op, write, revision, reply, waiting=None):
+        if op == 'tidy':
+            # What it tidied up after has been said already. Only the list is taken from it.
+            self.pending -= 1
+            if not self._listed(reply):
+                self.refresh()
+            self.publish()
+            return
+        off = waiting and dict(op='toggle', id=waiting['id'], service='files', enabled=False)
         if waiting:
             if self.waiting is waiting:
                 self.waiting = None
@@ -208,7 +226,7 @@ class OnlineAccounts:
                 if reply.get('stopped') is True:
                     self.refresh()
                 else:
-                    self._submit(dict(op='toggle', id=waiting['id'], service='files', enabled=False), WRITE_TIMEOUT, True)
+                    self._submit(off, WRITE_TIMEOUT, True)
                 self.publish()
                 return
         if write:
@@ -227,12 +245,7 @@ class OnlineAccounts:
                 self.note = ''
         else:
             self.error = error
-        rows = reply.get('accounts')
-        if isinstance(rows, list):
-            self.accounts = [a for a in map(clean_account, rows) if a]
-            self.registered = reply.get('registered') is True
-        elif self.accounts is None:
-            self.accounts = []
+        listed = self._listed(reply)
         if write and not error:
             if op == 'toggle':
                 # What the person chose not to do is said under the switch, plainly.
@@ -244,7 +257,11 @@ class OnlineAccounts:
                 self.note, self.about = 'Account added.', None
             elif op == 'remove':
                 self.note, self.about = 'Account disconnected from LumenStep.', None
-        if write and (error or not isinstance(rows, list)):
+        if waiting and reply.get('error') == FAILED:
+            # A sign-in that ended without a word, cut off or out of time, can have saved its token in its
+            # last moment. The person is told it did not work, so nothing of it stays.
+            self._submit(off, WRITE_TIMEOUT, True, op='tidy')
+        elif write and (error or not listed):
             self.refresh()
         self.publish()
 
@@ -262,9 +279,11 @@ class OnlineAccounts:
             raise ValueError()
         on = bool(on)
         waiting = self.waiting
-        if waiting and not waiting['stopped']:
+        # Without a registration of LumenStep's own the sign-in cannot be stopped, the page offers nothing
+        # while it waits, and whatever is asked all the same waits its turn, as it always did.
+        if waiting and not waiting['stopped'] and self.registered:
             # While the browser has the sign-in, the one thing to do here is to turn that Drive off again.
-            if (account_id, service, on) == (waiting['id'], 'files', False) and self.registered:
+            if (account_id, service, on) == (waiting['id'], 'files', False):
                 waiting['stopped'] = True
                 if waiting['process']:
                     waiting['process'].terminate()

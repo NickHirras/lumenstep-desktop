@@ -179,13 +179,22 @@ def control(req):
                 (disabled.discard if req["enabled"] else disabled.add)(name)
                 config["disabled"][key] = sorted(disabled)
             if op == "remove" or req.get("service") == "files":
-                from drive_mount import authorize, forget
+                from drive_mount import authorize, forget, log
                 if op == "toggle" and req["enabled"]:
                     authorize(key, item["email"])
                     config.setdefault("drives", {})[key] = item["email"]
-                elif key in config.get("drives", {}):
-                    forget(key)
-                    del config["drives"][key]
+                elif "files" in item["available"]:
+                    # Whether or not this Drive is on record: a sign-in that was cut short after its last
+                    # step can have saved a token for a Drive that was never recorded.
+                    on_record = config.get("drives", {}).pop(key, None) is not None
+                    try:
+                        forget(key)
+                    except Exception as error:
+                        # Only a Drive that was on is known to have a token. An account without one is
+                        # still turned off or disconnected when the saved passwords cannot be asked.
+                        if on_record:
+                            raise
+                        log("could not look for a token that an unfinished sign-in may have left", error)
         elif op != "list":
             raise Notice("Unknown account command.")
         if op != "list":
