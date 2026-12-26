@@ -1,0 +1,23 @@
+# Security updates arrive as they are published. These are the routine ones.
+# Containerfiles are left out: most build on local images Dependabot cannot
+# see, and Debian packages get their fixes from APT at build time.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ['*']
+  - package-ecosystem: pip
+    directory: /google
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      google:
+        patterns: ['*']

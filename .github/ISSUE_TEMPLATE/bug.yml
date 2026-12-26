@@ -1,0 +1,54 @@
+name: Problem
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Issues are public. Remove names, paths and account details from anything you attach.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce it
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: LumenStep version
+      description: From `dpkg-query -W lumenstep-shell`, or the commit if you built it yourself.
+    validations:
+      required: true
+  - type: dropdown
+    id: how
+    attributes:
+      label: How are you running it?
+      options:
+        - Installed on Debian 13 from the APT repository
+        - Installed from the ISO
+        - Live from the ISO
+        - In a window with ./lumen
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Computer and graphics
+      placeholder: Laptop model or virtual machine, GPU, number of displays and their scale
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: An installed session keeps them in `~/.local/state/lumenstep/logs/latest`. They can contain names and paths from your documents, so paste only the relevant lines.
+      render: text
