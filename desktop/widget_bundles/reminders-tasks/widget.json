@@ -1,0 +1,629 @@
+{
+  "widget": 1,
+  "id": "reminders-tasks",
+  "name": "Reminders & Tasks",
+  "description": "Interactive checklist with priorities, due dates, hide-completed filter, clear-done, and shorthand quick-add — strictly Desktop-only.",
+  "category": "productivity",
+  "order": 7,
+  "keywords": ["reminders", "tasks", "todo", "checklist", "priority", "due", "productivity", "quick add"],
+  "prompt_card": "Track personal reminders and tasks with priorities, due dates, filters, and quick-add",
+  "sizes": ["medium", "large"],
+  "preferred_size": "large",
+  "visibility": "desktop",
+  "allowed_visibilities": ["desktop"],
+  "refresh": {
+    "mode": "minute"
+  },
+  "source": {
+    "type": "tasks.reminders"
+  },
+  "grants": {},
+  "settings": {
+    "hide_done": {
+      "type": "choice",
+      "label": "Hide completed tasks",
+      "choices": ["off", "on"],
+      "default": "off"
+    },
+    "default_priority": {
+      "type": "choice",
+      "label": "Default priority",
+      "choices": ["medium", "high", "low"],
+      "default": "medium"
+    }
+  },
+  "sample": {
+    "summary_line": "4 open · 1 overdue",
+    "has_overdue": true,
+    "no_overdue": false,
+    "total_count": 5,
+    "open_count": 4,
+    "done_count": 1,
+    "overdue_count": 1,
+    "progress_max": 5,
+    "has_done": true,
+    "hide_done": false,
+    "done_summary": "1 of 5 completed",
+    "overdue_footer": "1 overdue · 4 open",
+    "visible_empty": false,
+    "empty_filter_msg": "All tasks completed!",
+    "has_feedback": false,
+    "no_feedback": true,
+    "feedback_line": "",
+    "next_open_line": "Next: Finalize Q4 launch checklist",
+    "stats_line": "4 open · 1 overdue · 1 done",
+    "task_1_visible": true,
+    "task_1_id": "t-1",
+    "task_1_title": "Finalize Q4 launch checklist",
+    "task_1_done": false,
+    "task_1_priority": "high",
+    "task_1_priority_label": "High",
+    "task_1_is_high": true,
+    "task_1_is_med": false,
+    "task_1_is_low": false,
+    "task_1_due_label": "Overdue · 2026-12-24",
+    "task_1_is_overdue": true,
+    "task_1_not_overdue": false,
+    "task_1_detail": "High · Overdue · 2026-12-24",
+    "task_2_visible": true,
+    "task_2_id": "t-2",
+    "task_2_title": "Send invoice to Northwind",
+    "task_2_done": false,
+    "task_2_priority": "medium",
+    "task_2_priority_label": "Med",
+    "task_2_is_high": false,
+    "task_2_is_med": true,
+    "task_2_is_low": false,
+    "task_2_due_label": "Today",
+    "task_2_is_overdue": false,
+    "task_2_not_overdue": true,
+    "task_2_detail": "Med · Today",
+    "task_3_visible": true,
+    "task_3_id": "t-3",
+    "task_3_title": "Book dental checkup",
+    "task_3_done": false,
+    "task_3_priority": "low",
+    "task_3_priority_label": "Low",
+    "task_3_is_high": false,
+    "task_3_is_med": false,
+    "task_3_is_low": true,
+    "task_3_due_label": "Tomorrow",
+    "task_3_is_overdue": false,
+    "task_3_not_overdue": true,
+    "task_3_detail": "Low · Tomorrow",
+    "task_4_visible": true,
+    "task_4_id": "t-4",
+    "task_4_title": "Draft release notes",
+    "task_4_done": false,
+    "task_4_priority": "medium",
+    "task_4_priority_label": "Med",
+    "task_4_is_high": false,
+    "task_4_is_med": true,
+    "task_4_is_low": false,
+    "task_4_due_label": "2026-12-29",
+    "task_4_is_overdue": false,
+    "task_4_not_overdue": true,
+    "task_4_detail": "Med · 2026-12-29",
+    "open_preview_rows": [
+      {"title": "Finalize Q4 launch checklist", "detail": "Overdue", "icon": "clock"},
+      {"title": "Send invoice to Northwind", "detail": "Today", "icon": "clock"}
+    ],
+    "done_rows": [
+      {"title": "Renew domain certificate", "detail": "High", "icon": "check"}
+    ]
+  },
+  "empty": "No reminders yet",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Tasks",
+        "view": {
+          "type": "column",
+          "gap": 2,
+          "children": [
+            {
+              "type": "column",
+              "gap": 2,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$summary_line", "role": "caption", "tone": "danger", "icon": "clock", "showIf": "$has_overdue", "keep": 1},
+                {"type": "text", "text": "$summary_line", "role": "caption", "tone": "accent", "icon": "check", "showIf": "$no_overdue", "keep": 1},
+                {
+                  "type": "text",
+                  "text": "$empty_filter_msg",
+                  "role": "medium",
+                  "tone": "secondary",
+                  "showIf": "$visible_empty",
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "showIf": "$task_1_visible",
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "column",
+                      "gap": 2,
+                      "keep": 1,
+                      "children": [
+                        {
+                          "type": "toggle",
+                          "label": "$task_1_title",
+                          "detail": "$task_1_detail",
+                          "checked": "$task_1_done",
+                          "style": "switch",
+                          "action": "reminders.toggle_task",
+                          "args": {"id": "$task_1_id"},
+                          "keep": 1
+                        }
+                      ]
+                    },
+                    {
+                      "type": "button",
+                      "label": "$task_1_priority_label",
+                      "style": "outlined",
+                      "action": "reminders.cycle_priority",
+                      "args": {"id": "$task_1_id"},
+                      "keep": 2
+                    }
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "showIf": "$task_2_visible",
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "column",
+                      "gap": 2,
+                      "keep": 1,
+                      "children": [
+                        {
+                          "type": "toggle",
+                          "label": "$task_2_title",
+                          "detail": "$task_2_detail",
+                          "checked": "$task_2_done",
+                          "style": "switch",
+                          "action": "reminders.toggle_task",
+                          "args": {"id": "$task_2_id"},
+                          "keep": 1
+                        }
+                      ]
+                    },
+                    {
+                      "type": "button",
+                      "label": "$task_2_priority_label",
+                      "style": "outlined",
+                      "action": "reminders.cycle_priority",
+                      "args": {"id": "$task_2_id"},
+                      "keep": 2
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$summary_line", "role": "caption", "tone": "danger", "icon": "clock", "showIf": "$has_overdue", "keep": 1},
+                    {"type": "text", "text": "$summary_line", "role": "caption", "tone": "accent", "icon": "check", "showIf": "$no_overdue", "keep": 1},
+                    {
+                      "type": "toggle",
+                      "label": "Hide done",
+                      "checked": "$hide_done",
+                      "style": "pill",
+                      "action": "reminders.toggle_hide_done",
+                      "keep": 2
+                    }
+                  ]
+                },
+                {
+                  "type": "progress",
+                  "value": "$done_count",
+                  "max": "$progress_max",
+                  "style": "linear",
+                  "tone": "accent",
+                  "keep": 2
+                },
+                {
+                  "type": "text",
+                  "text": "$empty_filter_msg",
+                  "role": "medium",
+                  "tone": "secondary",
+                  "maxLines": 2,
+                  "showIf": "$visible_empty",
+                  "keep": 1
+                },
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "showIf": "$task_1_visible",
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "row",
+                      "gap": 6,
+                      "keep": 1,
+                      "children": [
+                        {
+                          "type": "column",
+                          "gap": 2,
+                          "keep": 1,
+                          "children": [
+                            {
+                              "type": "toggle",
+                              "label": "$task_1_title",
+                              "checked": "$task_1_done",
+                              "style": "switch",
+                              "action": "reminders.toggle_task",
+                              "args": {"id": "$task_1_id"},
+                              "keep": 1
+                            }
+                          ]
+                        },
+                        {
+                          "type": "button",
+                          "label": "$task_1_priority_label",
+                          "style": "outlined",
+                          "action": "reminders.cycle_priority",
+                          "args": {"id": "$task_1_id"},
+                          "keep": 2
+                        }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "gap": 8,
+                      "keep": 2,
+                      "children": [
+                        {"type": "text", "text": "● High", "role": "caption", "tone": "danger", "showIf": "$task_1_is_high", "keep": 2},
+                        {"type": "text", "text": "● Medium", "role": "caption", "tone": "warning", "showIf": "$task_1_is_med", "keep": 2},
+                        {"type": "text", "text": "● Low", "role": "caption", "tone": "secondary", "showIf": "$task_1_is_low", "keep": 2},
+                        {"type": "text", "text": "$task_1_due_label", "role": "caption", "tone": "danger", "showIf": "$task_1_is_overdue", "keep": 2},
+                        {"type": "text", "text": "$task_1_due_label", "role": "caption", "tone": "secondary", "showIf": "$task_1_not_overdue", "keep": 2}
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "showIf": "$task_2_visible",
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "row",
+                      "gap": 6,
+                      "keep": 1,
+                      "children": [
+                        {
+                          "type": "column",
+                          "gap": 2,
+                          "keep": 1,
+                          "children": [
+                            {
+                              "type": "toggle",
+                              "label": "$task_2_title",
+                              "checked": "$task_2_done",
+                              "style": "switch",
+                              "action": "reminders.toggle_task",
+                              "args": {"id": "$task_2_id"},
+                              "keep": 1
+                            }
+                          ]
+                        },
+                        {
+                          "type": "button",
+                          "label": "$task_2_priority_label",
+                          "style": "outlined",
+                          "action": "reminders.cycle_priority",
+                          "args": {"id": "$task_2_id"},
+                          "keep": 2
+                        }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "gap": 8,
+                      "keep": 2,
+                      "children": [
+                        {"type": "text", "text": "● High", "role": "caption", "tone": "danger", "showIf": "$task_2_is_high", "keep": 2},
+                        {"type": "text", "text": "● Medium", "role": "caption", "tone": "warning", "showIf": "$task_2_is_med", "keep": 2},
+                        {"type": "text", "text": "● Low", "role": "caption", "tone": "secondary", "showIf": "$task_2_is_low", "keep": 2},
+                        {"type": "text", "text": "$task_2_due_label", "role": "caption", "tone": "danger", "showIf": "$task_2_is_overdue", "keep": 2},
+                        {"type": "text", "text": "$task_2_due_label", "role": "caption", "tone": "secondary", "showIf": "$task_2_not_overdue", "keep": 2}
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "showIf": "$task_3_visible",
+                  "keep": 2,
+                  "children": [
+                    {
+                      "type": "row",
+                      "gap": 6,
+                      "keep": 1,
+                      "children": [
+                        {
+                          "type": "column",
+                          "gap": 2,
+                          "keep": 1,
+                          "children": [
+                            {
+                              "type": "toggle",
+                              "label": "$task_3_title",
+                              "checked": "$task_3_done",
+                              "style": "switch",
+                              "action": "reminders.toggle_task",
+                              "args": {"id": "$task_3_id"},
+                              "keep": 1
+                            }
+                          ]
+                        },
+                        {
+                          "type": "button",
+                          "label": "$task_3_priority_label",
+                          "style": "outlined",
+                          "action": "reminders.cycle_priority",
+                          "args": {"id": "$task_3_id"},
+                          "keep": 2
+                        }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "gap": 8,
+                      "keep": 2,
+                      "children": [
+                        {"type": "text", "text": "● High", "role": "caption", "tone": "danger", "showIf": "$task_3_is_high", "keep": 2},
+                        {"type": "text", "text": "● Medium", "role": "caption", "tone": "warning", "showIf": "$task_3_is_med", "keep": 2},
+                        {"type": "text", "text": "● Low", "role": "caption", "tone": "secondary", "showIf": "$task_3_is_low", "keep": 2},
+                        {"type": "text", "text": "$task_3_due_label", "role": "caption", "tone": "danger", "showIf": "$task_3_is_overdue", "keep": 2},
+                        {"type": "text", "text": "$task_3_due_label", "role": "caption", "tone": "secondary", "showIf": "$task_3_not_overdue", "keep": 2}
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "showIf": "$task_4_visible",
+                  "keep": 3,
+                  "children": [
+                    {
+                      "type": "row",
+                      "gap": 6,
+                      "keep": 1,
+                      "children": [
+                        {
+                          "type": "column",
+                          "gap": 2,
+                          "keep": 1,
+                          "children": [
+                            {
+                              "type": "toggle",
+                              "label": "$task_4_title",
+                              "checked": "$task_4_done",
+                              "style": "switch",
+                              "action": "reminders.toggle_task",
+                              "args": {"id": "$task_4_id"},
+                              "keep": 1
+                            }
+                          ]
+                        },
+                        {
+                          "type": "button",
+                          "label": "$task_4_priority_label",
+                          "style": "outlined",
+                          "action": "reminders.cycle_priority",
+                          "args": {"id": "$task_4_id"},
+                          "keep": 2
+                        }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "gap": 8,
+                      "keep": 2,
+                      "children": [
+                        {"type": "text", "text": "● High", "role": "caption", "tone": "danger", "showIf": "$task_4_is_high", "keep": 2},
+                        {"type": "text", "text": "● Medium", "role": "caption", "tone": "warning", "showIf": "$task_4_is_med", "keep": 2},
+                        {"type": "text", "text": "● Low", "role": "caption", "tone": "secondary", "showIf": "$task_4_is_low", "keep": 2},
+                        {"type": "text", "text": "$task_4_due_label", "role": "caption", "tone": "danger", "showIf": "$task_4_is_overdue", "keep": 2},
+                        {"type": "text", "text": "$task_4_due_label", "role": "caption", "tone": "secondary", "showIf": "$task_4_not_overdue", "keep": 2}
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Add",
+        "view": {
+          "type": "column",
+          "gap": 6,
+          "children": [
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "Tags: !high !med !low  @today @tomorrow", "role": "caption", "tone": "secondary", "icon": "plus", "keep": 1},
+                {
+                  "type": "textInput",
+                  "stateKey": "new_task",
+                  "placeholder": "Buy milk !high @tomorrow",
+                  "submitLabel": "Add",
+                  "action": "reminders.add_task",
+                  "maxLength": 80,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                },
+                {"type": "text", "text": "$feedback_line", "role": "caption", "tone": "accent", "showIf": "$has_feedback", "keep": 2},
+                {"type": "text", "text": "$next_open_line", "role": "caption", "tone": "secondary", "showIf": "$no_feedback", "keep": 2},
+                {"type": "text", "text": "$stats_line", "role": "caption", "tone": "secondary", "keep": 3}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "QUICK ADD", "role": "caption", "tone": "accent", "icon": "plus", "keep": 1},
+                {
+                  "type": "textInput",
+                  "stateKey": "new_task",
+                  "placeholder": "Buy milk !high @tomorrow",
+                  "submitLabel": "Add",
+                  "action": "reminders.add_task",
+                  "maxLength": 80,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                },
+                {"type": "text", "text": "Tags: !high, !med, !low and @today, @tomorrow, or @YYYY-MM-DD", "role": "caption", "tone": "secondary", "maxLines": 2, "keep": 1},
+                {"type": "text", "text": "$feedback_line", "role": "caption", "tone": "accent", "showIf": "$has_feedback", "keep": 2},
+                {"type": "text", "text": "ONE-TAP TEMPLATES", "role": "caption", "tone": "secondary", "keep": 2},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 2,
+                  "children": [
+                    {
+                      "type": "button",
+                      "label": "+ Review PR",
+                      "style": "tonal",
+                      "action": "reminders.add_task",
+                      "args": {"text": "Review PR !high @today"},
+                      "keep": 2
+                    },
+                    {
+                      "type": "button",
+                      "label": "+ Errand",
+                      "style": "tonal",
+                      "action": "reminders.add_task",
+                      "args": {"text": "Pick up groceries !low @tomorrow"},
+                      "keep": 2
+                    }
+                  ]
+                },
+                {"type": "text", "text": "UPCOMING OPEN", "role": "caption", "tone": "secondary", "icon": "clock", "keep": 2},
+                {"type": "list", "items": "$open_preview_rows", "max": 2, "emptyText": "All caught up!", "keep": 2},
+                {"type": "spacer", "flex": true},
+                {"type": "text", "text": "$stats_line", "role": "caption", "tone": "secondary", "keep": 3}
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Done",
+        "view": {
+          "type": "column",
+          "gap": 6,
+          "children": [
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "toggle",
+                      "label": "Hide done",
+                      "checked": "$hide_done",
+                      "style": "pill",
+                      "action": "reminders.toggle_hide_done",
+                      "keep": 1
+                    },
+                    {"type": "spacer", "flex": true},
+                    {
+                      "type": "button",
+                      "label": "Clear done",
+                      "style": "tonal",
+                      "action": "reminders.clear_done",
+                      "showIf": "$has_done",
+                      "keep": 1
+                    }
+                  ]
+                },
+                {"type": "list", "items": "$done_rows", "max": 2, "emptyText": "No completed tasks yet", "keep": 1}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$done_summary", "role": "caption", "tone": "success", "icon": "check", "keep": 1},
+                {
+                  "type": "progress",
+                  "value": "$done_count",
+                  "max": "$progress_max",
+                  "style": "linear",
+                  "tone": "success",
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "toggle",
+                      "label": "Hide done",
+                      "checked": "$hide_done",
+                      "style": "pill",
+                      "action": "reminders.toggle_hide_done",
+                      "keep": 1
+                    },
+                    {"type": "spacer", "flex": true},
+                    {
+                      "type": "button",
+                      "label": "Clear done",
+                      "style": "tonal",
+                      "action": "reminders.clear_done",
+                      "showIf": "$has_done",
+                      "keep": 1
+                    }
+                  ]
+                },
+                {"type": "text", "text": "COMPLETED", "role": "caption", "tone": "secondary", "keep": 2},
+                {"type": "list", "items": "$done_rows", "max": 5, "emptyText": "No completed tasks yet", "keep": 1},
+                {"type": "spacer", "flex": true},
+                {"type": "text", "text": "$overdue_footer", "role": "caption", "tone": "secondary", "keep": 3}
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
