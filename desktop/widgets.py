@@ -5382,6 +5382,7 @@ class WidgetBroker:
         self._polled_timer_id: int = 0
         self._polled_next_due: dict[str, float] = {}
         self._catalog_preview_state: dict[str, dict[str, Any]] = {}
+        self._catalog_preview_cache: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
         self._plugin_registry = PLUGIN_REGISTRY
         self._trigger_timer_id: int = 0
         self._file_monitors: dict[str, Any] = {}
@@ -9692,7 +9693,74 @@ class WidgetBroker:
         except OSError:
             pass
 
-    def snapshot_for_ui(self, *, raise_studio: bool = False) -> dict[str, Any]:
+    def _build_catalog_payload_locked(self) -> list[dict[str, Any]]:
+        now_local = datetime.now().astimezone()
+        time_key = (
+            now_local.year, now_local.month, now_local.day,
+            now_local.hour, now_local.minute,
+            str(now_local.tzinfo), now_local.utcoffset(),
+            clock_format.effective_clock_format(),
+            clock_format.first_weekday(),
+        )
+        catalog_payload: list[dict[str, Any]] = []
+        seen_tids: set[str] = set()
+        for item in builtin_catalog():
+            bnd = item['bundle']
+            tid = item['template_id']
+            seen_tids.add(tid)
+            sizes_list = [s for s in (bnd.get('sizes') or ['small', 'medium']) if s in SIZE_DIMENSIONS]
+            if not sizes_list:
+                sizes_list = ['small']
+            pref_sz = str(bnd.get('preferred_size') or '')
+            if pref_sz not in sizes_list:
+                pref_sz = 'medium' if 'medium' in sizes_list else sizes_list[0]
+            pstate = self._catalog_preview_state.get(tid, {})
+            state_key = json.dumps(pstate, sort_keys=True, default=str) if pstate else ''
+            cache_key = (
+                tid, time_key, state_key, item['category'],
+                bnd.get('name', ''), bnd.get('description', ''), bnd.get('version', ''),
+                tuple(sizes_list), pref_sz,
+            )
+            cached = self._catalog_preview_cache.get(tid)
+            if cached is not None and cached[0] == cache_key:
+                catalog_payload.append(cached[1])
+                continue
+            pdata = self._catalog_preview_data(item, pstate)
+            previews: dict[str, dict[str, Any]] = {}
+            for sz in sizes_list:
+                psolved = solve_widget_layout(bnd, sz, pdata, settings={}, state=pstate)
+                previews[sz] = {
+                    'width': psolved['width'],
+                    'height': psolved['height'],
+                    'tree': psolved['tree'],
+                }
+            src_t = self._source_type(bnd)
+            raw_pol = self._plugin_registry.refresh_policy(src_t, _effective_settings(bnd, {}), pstate)
+            if not isinstance(raw_pol, dict) or raw_pol.get('mode') not in REFRESH_MODES:
+                raw_pol = item.get('refresh') if isinstance(item.get('refresh'), dict) else {'mode': 'event'}
+            entry = {
+                'template_id': tid,
+                'category': item['category'],
+                'category_label': item['category_label'],
+                'keywords': item['keywords'],
+                'name': bnd['name'],
+                'description': bnd.get('description', ''),
+                'prompt_card': item['prompt_card'],
+                'sizes': sizes_list,
+                'preferred_size': pref_sz,
+                'visibility': item['visibility'],
+                'allowed_visibilities': item['allowed_visibilities'],
+                'refresh_summary': refresh_policy_summary(raw_pol),
+                'previews': previews,
+            }
+            self._catalog_preview_cache[tid] = (cache_key, entry)
+            catalog_payload.append(entry)
+        for stale in list(self._catalog_preview_cache):
+            if stale not in seen_tids:
+                self._catalog_preview_cache.pop(stale, None)
+        return catalog_payload
+
+    def snapshot_for_ui(self, *, raise_studio: bool = False, include_catalog: bool | None = None) -> dict[str, Any]:
         with self._lock:
             locked = self.is_locked()
             scheme = 'light'
@@ -9815,46 +9883,8 @@ class WidgetBroker:
                 })
 
             draft_payload = self._draft_snapshot()
-
-            catalog_payload = []
-            for item in builtin_catalog():
-                bnd = item['bundle']
-                tid = item['template_id']
-                sizes_list = [s for s in (bnd.get('sizes') or ['small', 'medium']) if s in SIZE_DIMENSIONS]
-                if not sizes_list:
-                    sizes_list = ['small']
-                pref_sz = str(bnd.get('preferred_size') or '')
-                if pref_sz not in sizes_list:
-                    pref_sz = 'medium' if 'medium' in sizes_list else sizes_list[0]
-                pstate = self._catalog_preview_state.get(tid, {})
-                pdata = self._catalog_preview_data(item, pstate)
-                previews: dict[str, dict[str, Any]] = {}
-                for sz in sizes_list:
-                    psolved = solve_widget_layout(bnd, sz, pdata, settings={}, state=pstate)
-                    previews[sz] = {
-                        'width': psolved['width'],
-                        'height': psolved['height'],
-                        'tree': psolved['tree'],
-                    }
-                src_t = self._source_type(bnd)
-                raw_pol = self._plugin_registry.refresh_policy(src_t, _effective_settings(bnd, {}), pstate)
-                if not isinstance(raw_pol, dict) or raw_pol.get('mode') not in REFRESH_MODES:
-                    raw_pol = item.get('refresh') if isinstance(item.get('refresh'), dict) else {'mode': 'event'}
-                catalog_payload.append({
-                    'template_id': tid,
-                    'category': item['category'],
-                    'category_label': item['category_label'],
-                    'keywords': item['keywords'],
-                    'name': bnd['name'],
-                    'description': bnd.get('description', ''),
-                    'prompt_card': item['prompt_card'],
-                    'sizes': sizes_list,
-                    'preferred_size': pref_sz,
-                    'visibility': item['visibility'],
-                    'allowed_visibilities': item['allowed_visibilities'],
-                    'refresh_summary': refresh_policy_summary(raw_pol),
-                    'previews': previews,
-                })
+            want_catalog = True if include_catalog is None else bool(include_catalog)
+            catalog_payload = self._build_catalog_payload_locked() if want_catalog else []
 
             return {
                 'op': 'state',
@@ -9928,7 +9958,9 @@ class WidgetBroker:
                 continue
             with self._lock:
                 self._clients.append(conn)
-            self._send_to_client(conn, self.snapshot_for_ui())
+                want_cat = self._studio_open and not self.is_locked() and self._studio_mode == 'browse'
+                init_snap = self.snapshot_for_ui(include_catalog=want_cat)
+            self._send_to_client(conn, init_snap)
             threading.Thread(target=self._client_reader, args=(conn,), daemon=True).start()
 
     def _client_reader(self, conn: socket.socket) -> None:
@@ -10439,7 +10471,8 @@ class WidgetBroker:
             if not self.is_locked() and (self._studio_open or self._quick_peek or any_visible_unoccluded
                                          or self._wallpaper_drop_active):
                 self._surface_commit_serial += 1
-            snap = self.snapshot_for_ui(raise_studio=raise_studio)
+            want_cat = self._studio_open and not self.is_locked() and self._studio_mode == 'browse'
+            snap = self.snapshot_for_ui(raise_studio=raise_studio, include_catalog=want_cat)
             self._shown_placement = snap['placement_output']
         self._broadcast(snap)
 
@@ -10463,6 +10496,7 @@ class WidgetBroker:
     def on_clock_format_changed(self) -> None:
         """Show the new 12-hour or 24-hour times at once. Covered cards catch up when revealed."""
         with self._lock:
+            self._catalog_preview_cache.clear()
             for w in self._placed.values():
                 if not w.occluded and self._matches_context(w) and self._shows_wall_time(w):
                     self._refresh_widget(w, reason='clock_format')
@@ -10478,6 +10512,7 @@ class WidgetBroker:
     def on_time_zone_changed(self) -> None:
         """The system's time zone changed: every card on show reads the clock again."""
         with self._lock:
+            self._catalog_preview_cache.clear()
             for w in self._placed.values():
                 if not w.occluded and self._matches_context(w):
                     self._refresh_widget(w, reason='time_zone')

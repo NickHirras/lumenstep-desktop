@@ -3280,6 +3280,16 @@ def load(ctx):
                 cat_cw = next(c for c in ui['catalog'] if c['template_id'] == 'clock-world')
                 self.assertEqual(set(cat_cw['previews'].keys()), {'small', 'medium', 'large', 'wide'})
                 self.assertEqual(cat_cw['previews']['wide']['width'], 552)
+                self.assertEqual(cat_cw['previews']['medium']['tree']['pageIndex'], 3)
+                ui_compact = broker.snapshot_for_ui(include_catalog=False)
+                self.assertEqual(ui_compact['catalog'], [])
+                self.assertIn('clock-world', broker._catalog_preview_cache)
+                cached_entry = broker._catalog_preview_cache['clock-world'][1]
+                self.assertIs(next(c for c in broker.snapshot_for_ui()['catalog'] if c['template_id'] == 'clock-world'), cached_entry)
+                broker.perform_widget_action('__preview__:clock-world', 'state.page', {'key': 'page', 'count': 4, 'index': 1})
+                ui_p1 = broker.snapshot_for_ui()
+                cat_cw1 = next(c for c in ui_p1['catalog'] if c['template_id'] == 'clock-world')
+                self.assertEqual(cat_cw1['previews']['medium']['tree']['pageIndex'], 1)
             finally:
                 broker.shutdown()
 
