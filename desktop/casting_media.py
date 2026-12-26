@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Casting media helpers: VA-API H.264 encode probing, screen/audio pipelines,
-and IP-allowlisted, capability-token HTTP streaming (range MP4, live fMP4, HLS).
+"""Casting media helpers: screen capture commands, the pipelines that pack the
+screen for a media player, the Cast Streaming process, and IP-allowlisted,
+capability-token HTTP streaming (range MP4, live fMP4, HLS).
 """
 from __future__ import annotations
 
-from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import mimetypes
 import os
 from pathlib import Path
@@ -14,14 +15,16 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 from typing import Callable
 
+# Width, height, frames a second, bits a second.
 QUALITY_PRESETS = {
-    '1080p60': (1920, 1080, 60, '5500k'),
-    '1080p30': (1920, 1080, 30, '4000k'),
-    '720p30': (1280, 720, 30, '2500k'),
+    '1080p60': (1920, 1080, 60, 5500000),
+    '1080p30': (1920, 1080, 30, 4000000),
+    '720p30': (1280, 720, 30, 2500000),
 }
 
 _RANGE_RE = re.compile(r'^bytes=(\d*)-(\d*)$')
@@ -77,71 +80,74 @@ def route_local_ip(peer_ip: str) -> str:
         sock.close()
 
 
-def _test_vaapi_node(node: str, ffmpeg_bin: str = 'ffmpeg') -> bool:
-    if not os.path.exists(node):
-        return False
-    cmd = [
-        ffmpeg_bin, '-hide_banner', '-v', 'error',
-        '-vaapi_device', node,
-        '-f', 'lavfi', '-i', 'color=black:s=128x128:d=0.04',
-        '-vf', 'format=nv12,hwupload',
-        '-c:v', 'h264_vaapi', '-frames:v', '1',
-        '-f', 'null', '-',
-    ]
-    try:
-        res = subprocess.run(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=2.5,
-            check=False,
-        )
-        return res.returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-_VAAPI_CACHE: dict[str, str | None] = {}
-
-
-def probe_vaapi_h264_device(*, force_refresh: bool = False, ffmpeg_bin: str = 'ffmpeg') -> str | None:
-    """Find a render node supporting H.264 VA-API encode (prefers iGPU renderD129 over Navi 24 renderD128)."""
-    explicit = os.getenv('LUMEN_CAST_VAAPI_DEVICE') or os.getenv('LUMEN_VIDEO_DEVICE') or ''
-    cache_key = f'{ffmpeg_bin}:{explicit}'
-    if not force_refresh and cache_key in _VAAPI_CACHE:
-        return _VAAPI_CACHE[cache_key]
-    if not shutil.which(ffmpeg_bin):
-        _VAAPI_CACHE[cache_key] = None
-        return None
-    candidates: list[str] = []
-    if explicit:
-        candidates.append(explicit)
-    dri = Path('/dev/dri')
-    if dri.is_dir():
-        # Sort descending so renderD129 (680M VCN encoder) is probed before renderD128 (RX 6500M decode-only).
-        nodes = sorted((str(p) for p in dri.glob('renderD*')), reverse=True)
-        for node in nodes:
-            if node not in candidates:
-                candidates.append(node)
-    chosen = None
-    for node in candidates:
-        if _test_vaapi_node(node, ffmpeg_bin=ffmpeg_bin):
-            chosen = node
-            break
-    _VAAPI_CACHE[cache_key] = chosen
-    return chosen
-
-
-def screencopy_binary() -> str | None:
+def screencast_binary() -> str | None:
     for candidate in (
-        os.getenv('LUMEN_SCREENCOPY') or '',
-        '/opt/lumen/lumen-screencopy',
-        '/usr/lib/lumenstep/opt/lumen/lumen-screencopy',
+        os.getenv('LUMEN_SCREENCAST') or '',
+        '/opt/lumen/lumen-screencast',
+        '/usr/lib/lumenstep/opt/lumen/lumen-screencast',
     ):
         if candidate and os.access(candidate, os.X_OK):
             return candidate
-    return shutil.which('lumen-screencopy')
+    return shutil.which('lumen-screencast')
+
+
+def screencast_command(
+    video: tuple[int, int, int, int],
+    *,
+    source_mode: str = 'screen',
+    output_name: str = '',
+    region: tuple[int, int, int, int] | None = None,
+    options: tuple[str, ...] = (),
+) -> list[str] | None:
+    """lumen-screencast for one display or one window's part of it, as H.264
+    fitted inside the width and height of `video`. The compositor's frames stay
+    on the GPU from capture to encoder where the computer allows it. None when
+    the helper is not installed."""
+    binary = screencast_binary()
+    if not binary:
+        return None
+    width, height, fps, bitrate = video
+    cmd = [binary, '--h264', '--size', f'{width}x{height}', '--fps', str(fps),
+           '--bitrate', str(bitrate), '--cursor', '1', '--inhibit-idle', *options]
+    if source_mode == 'window' and region is not None:
+        x, y, w, h = region
+        cmd.extend(['--region', f'{int(x)},{int(y)},{int(w)},{int(h)}'])
+    elif output_name:
+        cmd.extend(['--output', output_name])
+    return cmd
+
+
+def probe_screencast(command: list[str]) -> tuple[int, int, str, str] | None:
+    """The picture's width and height, the encoder and its render node ('-' for
+    software) that `command` would use."""
+    try:
+        raw = subprocess.check_output(
+            [*command, '--probe'], text=True, stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=6.0,
+        ).split()
+        width, height, encoder, node = int(raw[0]), int(raw[1]), raw[2], raw[3]
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+    return (width, height, encoder, node) if width > 0 and height > 0 else None
+
+
+_ENCODER_LABEL: tuple[float, str] | None = None
+
+
+def screencast_encoder_label() -> str:
+    """What encodes the screen on this computer, for Settings."""
+    global _ENCODER_LABEL
+    now = time.monotonic()
+    if _ENCODER_LABEL is not None and now < _ENCODER_LABEL[0]:
+        return _ENCODER_LABEL[1]
+    command = screencast_command(QUALITY_PRESETS['1080p30'])
+    found = probe_screencast(command) if command else None
+    label = 'Software (H.264)'
+    if found is not None and found[2] == 'h264_vaapi':
+        label = f'Hardware VA-API ({Path(found[3]).name})'
+    # An answer holds for the session. No answer may be a compositor still starting.
+    _ENCODER_LABEL = (now + (86400.0 if found is not None else 30.0), label)
+    return label
 
 
 class _CastHTTPServer(ThreadingHTTPServer):
@@ -400,8 +406,8 @@ class CastMediaServer:
                             break
                         self.wfile.write(chunk)
                         self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    pass
+                except (OSError, ValueError):
+                    pass                     # the player left, or the stream was stopped under it
                 finally:
                     with srv._lock:
                         srv._active_procs.discard(proc)
@@ -426,6 +432,12 @@ def _stop_process(proc: subprocess.Popen | None) -> None:
                 pass
         except OSError:
             pass
+    for pipe in (proc.stdin, proc.stdout):
+        if pipe is not None:
+            try:
+                pipe.close()
+            except OSError:
+                pass
 
 
 def pulse_monitor_available() -> bool:
@@ -446,7 +458,11 @@ def pulse_monitor_available() -> bool:
 
 
 class ScreenCastPipeline:
-    """Captures screen/window/audio and encodes for Google Cast fMP4, AirPlay HLS, or Miracast RTP/MPEG-TS."""
+    """The screen, or what plays on this computer, as a stream a media player
+    takes: fragmented MP4 for Google Cast's player, HLS for AirPlay, RTP MPEG-TS
+    for Miracast. lumen-screencast captures and encodes the picture at a steady
+    rate. ffmpeg adds the sound and packs both without touching the picture.
+    """
 
     def __init__(
         self,
@@ -455,7 +471,10 @@ class ScreenCastPipeline:
         output_name: str = '',
         region: tuple[int, int, int, int] | None = None,
         quality: str = '1080p30',
+        video: tuple[int, int, int, int] | None = None,
+        baseline: bool = False,
         include_audio: bool = True,
+        audio_track: bool = True,
         target_format: str = 'fmp4',
         hls_dir: Path | None = None,
         rtp_url: str = '',
@@ -465,68 +484,42 @@ class ScreenCastPipeline:
         self.source_mode = source_mode
         self.output_name = output_name
         self.region = region
-        self.quality = quality if quality in QUALITY_PRESETS else '1080p30'
-        self.include_audio = include_audio
+        # `video` is for a receiver that named its own size and rate.
+        self.video = video or QUALITY_PRESETS.get(quality) or QUALITY_PRESETS['1080p30']
+        self.baseline = baseline
+        self.include_audio = include_audio      # the computer's sound, where it can be heard
+        self.audio_track = audio_track          # False: no sound track at all
         self.target_format = target_format
         self.hls_dir = Path(hls_dir) if hls_dir is not None else None
         self.rtp_url = rtp_url
         self.test_pattern = test_pattern
         self.ffmpeg_bin = ffmpeg_bin
-        self.screencopy_proc: subprocess.Popen | None = None
+        self.capture_proc: subprocess.Popen | None = None
         self.ffmpeg_proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
 
-    def build_screencopy_cmd(self) -> list[str] | None:
+    @property
+    def key_frame_interval(self) -> int:
+        """In frames. An HLS segment starts at a key frame, and a player stays
+        some segments behind, so short segments keep it closer to the present."""
+        fps = self.video[2]
+        return max(1, fps // 2) if self.target_format == 'hls' else fps
+
+    def build_capture_cmd(self) -> list[str] | None:
         if self.test_pattern or self.source_mode == 'audio':
             return None
-        binary = screencopy_binary()
-        if not binary:
-            return None
-        _, _, fps, _ = QUALITY_PRESETS[self.quality]
-        cmd = [binary, '--fps', str(fps), '--cursor', '1', '--inhibit-idle']
-        if self.source_mode == 'window' and self.region is not None:
-            x, y, w, h = self.region
-            cmd.extend(['--region', f'{int(x)},{int(y)},{int(w)},{int(h)}'])
-        elif self.output_name:
-            cmd.extend(['--output', self.output_name])
-        return cmd
+        options = ['--constant-rate', '--gop', str(self.key_frame_interval)]
+        if self.target_format == 'rtp_mpegts':
+            options.append('--pad')          # a Miracast sink is told one exact size
+        if self.baseline:
+            options.append('--baseline')
+        return screencast_command(self.video, source_mode=self.source_mode, output_name=self.output_name,
+                                  region=self.region, options=tuple(options))
 
-    def probe_screencopy(self) -> tuple[int, int, str] | None:
-        sc_cmd = self.build_screencopy_cmd()
-        if sc_cmd is None:
-            return None
-        try:
-            raw = subprocess.check_output(
-                [*sc_cmd, '--probe'],
-                text=True,
-                stderr=subprocess.DEVNULL,
-                timeout=4.0,
-            ).strip()
-            w_s, h_s, pixfmt = raw.split()
-            w, h = int(w_s), int(h_s)
-            if w > 0 and h > 0 and re.match(r'^[a-z0-9_]+$', pixfmt):
-                return (w, h, pixfmt)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
-        return None
-
-    def build_ffmpeg_cmd(
-        self,
-        *,
-        use_vaapi: bool = True,
-        stdout_pipe: bool = False,
-        raw_input: tuple[int, int, str] | None = None,
-    ) -> list[str]:
-        width, height, fps, bitrate = QUALITY_PRESETS[self.quality]
-        gop = max(1, int(fps))
-        vaapi_dev = probe_vaapi_h264_device(ffmpeg_bin=self.ffmpeg_bin) if (
-            use_vaapi and self.source_mode != 'audio' and not self.test_pattern
-        ) else None
+    def build_ffmpeg_cmd(self, *, stdout_pipe: bool = False) -> list[str]:
+        width, height, fps, bitrate = self.video
         has_pulse = self.include_audio and not self.test_pattern and pulse_monitor_available()
-
         cmd = [self.ffmpeg_bin, '-hide_banner', '-loglevel', 'error', '-nostdin']
-        if vaapi_dev:
-            cmd.extend(['-vaapi_device', vaapi_dev])
 
         if self.source_mode == 'audio':
             if has_pulse:
@@ -546,47 +539,46 @@ class ScreenCastPipeline:
             return cmd
 
         if self.test_pattern:
-            cmd.extend(['-re', '-f', 'lavfi', '-i', f'testsrc2=size={min(640, width)}x{min(360, height)}:rate={min(30, fps)}'])
+            # A picture made here, for checks on a computer with no screen to capture.
+            cmd.extend(['-re', '-f', 'lavfi', '-i',
+                        f'testsrc2=size={min(640, width)}x{min(360, height)}:rate={min(30, fps)}'])
         else:
-            if raw_input is None:
-                raise RuntimeError('Screen capture probe failed')
-            in_w, in_h, in_fmt = raw_input
+            # H.264 as lumen-screencast writes it: its headers come first, so a
+            # short look is enough. It writes each frame when it is due, and a
+            # bare stream carries no times, so a frame's time is when it came.
             cmd.extend([
-                '-thread_queue_size', '64',
-                '-f', 'rawvideo',
-                '-pixel_format', in_fmt,
-                '-video_size', f'{in_w}x{in_h}',
-                '-framerate', str(fps),
-                '-i', 'pipe:0',
+                '-probesize', '65536', '-analyzeduration', '0', '-fflags', '+nobuffer',
+                '-thread_queue_size', '64', '-use_wallclock_as_timestamps', '1',
+                '-f', 'h264', '-framerate', str(fps), '-i', 'pipe:0',
             ])
 
-        if has_pulse:
+        if not self.audio_track:
+            pass
+        elif has_pulse:
             cmd.extend(['-thread_queue_size', '512', '-f', 'pulse', '-i', '@DEFAULT_MONITOR@'])
         else:
             # Google TV's Default Media Receiver (CC1AD845) expects an audio track
             # alongside live H.264 video; supply silent stereo AAC when muted/headless.
             cmd.extend(['-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000'])
 
-        even_w = max(2, (min(640, width) if self.test_pattern else width) & ~1)
-        even_h = max(2, (min(360, height) if self.test_pattern else height) & ~1)
-        if vaapi_dev:
+        if self.test_pattern:
+            gop = str(self.key_frame_interval)
             cmd.extend([
-                '-vf', f'scale={even_w}:{even_h}:force_original_aspect_ratio=decrease,pad={even_w}:{even_h}:(ow-iw)/2:(oh-ih)/2,format=nv12,hwupload',
-                '-c:v', 'h264_vaapi', '-qp', '22', '-bf', '0', '-g', str(gop),
-            ])
-        else:
-            cmd.extend([
-                '-vf', f'scale={even_w}:{even_h}:force_original_aspect_ratio=decrease,pad={even_w}:{even_h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p',
-                '-c:v', 'libx264', '-threads', '6',
+                '-vf', 'format=yuv420p',
+                '-c:v', 'libx264', '-threads', '2',
                 '-preset', 'ultrafast', '-tune', 'zerolatency',
                 '-profile:v', 'baseline', '-level', '4.1',
-                '-b:v', bitrate, '-maxrate', bitrate, '-bufsize', bitrate,
-                '-bf', '0', '-g', str(gop), '-keyint_min', str(gop), '-sc_threshold', '0',
+                '-b:v', str(bitrate), '-maxrate', str(bitrate), '-bufsize', str(bitrate),
+                '-bf', '0', '-g', gop, '-keyint_min', gop, '-sc_threshold', '0',
             ])
+        else:
+            cmd.extend(['-c:v', 'copy'])
 
-        cmd.extend(['-map', '0:v:0', '-map', '1:a:0', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '48000'])
-        if not self.test_pattern:
-            cmd.append('-shortest')
+        cmd.extend(['-map', '0:v:0'])
+        if self.audio_track:
+            cmd.extend(['-map', '1:a:0', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '48000'])
+            if not self.test_pattern:
+                cmd.append('-shortest')
 
         if self.target_format == 'hls' and self.hls_dir is not None:
             self.hls_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -600,6 +592,8 @@ class ScreenCastPipeline:
             ])
         elif self.target_format == 'rtp_mpegts':
             cmd.extend([
+                # A sink shows a frame this long after it arrives (twice the mux delay).
+                '-muxdelay', '0.1',
                 '-f', 'rtp_mpegts',
                 '-mpegts_flags', '+resend_headers+pat_pmt_at_frames',
                 self.rtp_url,
@@ -615,31 +609,31 @@ class ScreenCastPipeline:
         return cmd
 
     def start(self, *, stdout_pipe: bool = False) -> subprocess.Popen:
+        # A player that asks for the stream again gets a new one: the old one ends.
+        self._stop_processes()
         with self._lock:
-            sc_cmd = self.build_screencopy_cmd()
-            raw_input = None
+            capture_cmd = self.build_capture_cmd()
             stdin_src = subprocess.DEVNULL
-            if sc_cmd is not None:
-                raw_input = self.probe_screencopy()
-                if raw_input is None:
-                    raise RuntimeError('Could not inspect the selected display or window.')
-                self.screencopy_proc = subprocess.Popen(
-                    sc_cmd,
-                    stdin=subprocess.DEVNULL,
+            if capture_cmd is not None:
+                # It stops when its input ends, so it cannot outlive this process.
+                self.capture_proc = subprocess.Popen(
+                    capture_cmd,
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                 )
-                stdin_src = self.screencopy_proc.stdout
-            ff_cmd = self.build_ffmpeg_cmd(stdout_pipe=stdout_pipe, raw_input=raw_input)
+                stdin_src = self.capture_proc.stdout
+            elif not self.test_pattern and self.source_mode != 'audio':
+                raise RuntimeError('Screen capture for casting is not installed.')
             self.ffmpeg_proc = subprocess.Popen(
-                ff_cmd,
+                self.build_ffmpeg_cmd(stdout_pipe=stdout_pipe),
                 stdin=stdin_src,
                 stdout=subprocess.PIPE if stdout_pipe else subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            if self.screencopy_proc is not None and self.screencopy_proc.stdout is not None:
+            if self.capture_proc is not None and self.capture_proc.stdout is not None:
                 # Allow ffmpeg to own the pipe read end cleanly.
-                self.screencopy_proc.stdout.close()
+                self.capture_proc.stdout.close()
             return self.ffmpeg_proc
 
     def wait_for_hls(self, timeout: float = 8.0) -> bool:
@@ -655,13 +649,97 @@ class ScreenCastPipeline:
             time.sleep(0.1)
         return False
 
-    def stop(self) -> None:
+    def _stop_processes(self) -> None:
         with self._lock:
-            ff = self.ffmpeg_proc
-            sc = self.screencopy_proc
-            self.ffmpeg_proc = None
-            self.screencopy_proc = None
-        _stop_process(sc)
+            ff, self.ffmpeg_proc = self.ffmpeg_proc, None
+            capture, self.capture_proc = self.capture_proc, None
+        if capture is not None and capture.stdin is not None:
+            try:
+                capture.stdin.close()
+            except OSError:
+                pass
+        _stop_process(capture)
         _stop_process(ff)
+
+    def stop(self) -> None:
+        self._stop_processes()
         if self.hls_dir is not None and self.hls_dir.exists():
             shutil.rmtree(self.hls_dir, ignore_errors=True)
+
+
+class MirroringProcess:
+    """The media half of a Cast Streaming session (cast_streaming.py), in a
+    process of its own: it sends a burst of packets every 10 ms and must never
+    wait for the shell. Its events come back through `on_event`, with
+    {'event': 'closed'} when it ends without having said why.
+    """
+
+    def __init__(self, config: dict, *, on_event: Callable[[dict], None]):
+        self.on_event = on_event
+        self.error = ''
+        self.stats: dict = {}
+        self._settled = threading.Event()        # playing, failed or gone
+        self._playing = False
+        self._stopping = False
+        self.proc = subprocess.Popen(
+            [sys.executable, '-B', str(Path(__file__).with_name('cast_streaming.py'))],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        )
+        # The stream's keys go down the pipe, never onto a command line.
+        self.proc.stdin.write(json.dumps(config, separators=(',', ':')) + '\n')
+        self.proc.stdin.flush()
+        self._reader = threading.Thread(target=self._read, daemon=True, name='cast-mirroring')
+        self._reader.start()
+
+    def _read(self) -> None:
+        explained = False
+        try:
+            for line in self.proc.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                kind = event.get('event')
+                if kind == 'stats':
+                    self.stats = event
+                    continue
+                if kind == 'playing':
+                    self._playing = True
+                elif kind == 'error':
+                    self.error = str(event.get('message') or 'Screen mirroring stopped.')
+                    explained = True
+                elif kind == 'ended':
+                    explained = True
+                if kind in ('playing', 'error', 'ended'):
+                    self._settled.set()
+                if not self._stopping:
+                    self.on_event(event)
+        except (OSError, ValueError):
+            pass
+        self._settled.set()
+        if not explained and not self._stopping:
+            self.on_event({'event': 'closed'})
+
+    def wait_until_playing(self, timeout: float) -> bool:
+        """True once the receiver has confirmed a first frame."""
+        self._settled.wait(timeout)
+        return self._playing and not self.error
+
+    def stop(self) -> None:
+        self._stopping = True
+        proc = self.proc
+        try:
+            proc.stdin.close()               # the end of its input is the end of the session
+        except OSError:
+            pass
+        for ask in (proc.terminate, proc.kill):
+            try:
+                proc.wait(timeout=3.0)
+                break
+            except subprocess.TimeoutExpired:
+                ask()
+        else:
+            proc.wait()
+        if threading.current_thread() is not self._reader:
+            self._reader.join(timeout=2.0)
+        proc.stdout.close()

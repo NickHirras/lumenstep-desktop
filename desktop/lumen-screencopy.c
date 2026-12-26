@@ -3,6 +3,8 @@
 // Supports native cursor toggle (--cursor 0|1), region/window capture, probing,
 // zero-drift 128-bit monotonic frame pacing, mid-recording modeset resilience,
 // and optional Wayland idle-lock inhibition (--inhibit-idle) for long sessions.
+// Built a second time with LUMEN_SCREENCAST as lumen-screencast, which adds
+// --h264: frames stay on the GPU and leave as H.264 (see lumen-screencast.c).
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -18,66 +20,11 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
-#include "idle-inhibit-unstable-v1-client.h"
-#include "wlr-layer-shell-unstable-v1-client.h"
-#include "wlr-screencopy-unstable-v1-client.h"
-#include "xdg-output-unstable-v1-client.h"
+#include "lumen-screencopy.h"
 
 #define MAX_CATCHUP_FRAMES 15
 
-struct out_info {
-    struct wl_list link;
-    struct wl_output *wl_output;
-    struct zxdg_output_v1 *xdg_output;
-    uint32_t name_id;
-    char name[128];
-    int32_t x, y, width, height;
-    int32_t scale;
-    bool has_logical;
-};
-
-struct capture_state {
-    struct wl_display *display;
-    struct wl_registry *registry;
-    struct wl_compositor *compositor;
-    struct wl_shm *shm;
-    struct zwlr_screencopy_manager_v1 *screencopy;
-    struct zxdg_output_manager_v1 *xdg_output_mgr;
-    struct zwlr_layer_shell_v1 *layer_shell;
-    struct zwp_idle_inhibit_manager_v1 *idle_inhibit_mgr;
-    struct wl_list outputs;
-
-    // Optional 1x1 transparent layer surface holding a Wayland idle inhibitor
-    int idle_shm_fd;
-    void *idle_shm_data;
-    struct wl_shm_pool *idle_pool;
-    struct wl_buffer *idle_buffer;
-    struct wl_surface *idle_surface;
-    struct zwlr_layer_surface_v1 *idle_layer;
-    struct zwp_idle_inhibitor_v1 *idle_inhibitor;
-
-    // Reusable SHM frame buffer
-    int shm_fd;
-    void *shm_data;
-    size_t shm_size;
-    struct wl_shm_pool *pool;
-    struct wl_buffer *buffer;
-    uint32_t buf_format, buf_width, buf_height, buf_stride;
-
-    // Contiguous output row/resize staging buffer (allocated only when needed)
-    uint8_t *stage_buf;
-    size_t stage_size;
-
-    // Per-frame state
-    uint32_t frame_format, frame_width, frame_height, frame_stride;
-    uint32_t frame_flags;
-    bool frame_buffer_ready;
-    bool frame_done;
-    bool frame_failed;
-    bool probe_only;
-};
-
-static volatile sig_atomic_t g_stop = 0;
+volatile sig_atomic_t g_stop = 0;
 
 static void on_signal(int sig) {
     (void)sig;
@@ -198,6 +145,10 @@ static void reg_global(void *data, struct wl_registry *reg, uint32_t id,
         st->layer_shell = wl_registry_bind(reg, id, &zwlr_layer_shell_v1_interface, v);
     } else if (strcmp(iface, zwp_idle_inhibit_manager_v1_interface.name) == 0) {
         st->idle_inhibit_mgr = wl_registry_bind(reg, id, &zwp_idle_inhibit_manager_v1_interface, 1);
+#ifdef LUMEN_SCREENCAST
+    } else if (strcmp(iface, zwp_linux_dmabuf_v1_interface.name) == 0 && version >= 4) {
+        st->linux_dmabuf = wl_registry_bind(reg, id, &zwp_linux_dmabuf_v1_interface, 4);
+#endif
     } else if (strcmp(iface, wl_output_interface.name) == 0) {
         struct out_info *info = calloc(1, sizeof(*info));
         if (!info) return;
@@ -242,7 +193,7 @@ static const struct zwlr_layer_surface_v1_listener idle_layer_listener = {
     .closed = idle_layer_closed,
 };
 
-static void free_idle_inhibitor(struct capture_state *st) {
+void free_idle_inhibitor(struct capture_state *st) {
     if (st->idle_inhibitor) {
         zwp_idle_inhibitor_v1_destroy(st->idle_inhibitor);
         st->idle_inhibitor = NULL;
@@ -273,7 +224,7 @@ static void free_idle_inhibitor(struct capture_state *st) {
     }
 }
 
-static void setup_idle_inhibitor(struct capture_state *st, struct wl_output *output) {
+void setup_idle_inhibitor(struct capture_state *st, struct wl_output *output) {
     if (!st->compositor || !st->shm || !st->layer_shell || !st->idle_inhibit_mgr) {
         return;
     }
@@ -329,7 +280,7 @@ static void setup_idle_inhibitor(struct capture_state *st, struct wl_output *out
     wl_display_flush(st->display);
 }
 
-static void free_shm_buffer(struct capture_state *st) {
+void free_shm_buffer(struct capture_state *st) {
     if (st->buffer) { wl_buffer_destroy(st->buffer); st->buffer = NULL; }
     if (st->pool) { wl_shm_pool_destroy(st->pool); st->pool = NULL; }
     if (st->shm_data && st->shm_data != MAP_FAILED) {
@@ -341,7 +292,7 @@ static void free_shm_buffer(struct capture_state *st) {
     st->buf_width = st->buf_height = st->buf_stride = st->buf_format = 0;
 }
 
-static bool ensure_shm_buffer(struct capture_state *st, uint32_t fmt,
+bool ensure_shm_buffer(struct capture_state *st, uint32_t fmt,
                               uint32_t w, uint32_t h, uint32_t stride) {
     if (st->buffer && st->buf_format == fmt && st->buf_width == w &&
         st->buf_height == h && st->buf_stride == stride) {
@@ -398,7 +349,7 @@ static bool ensure_stage_buffer(struct capture_state *st, size_t needed) {
     return true;
 }
 
-static const char *ffmpeg_pixfmt(uint32_t fmt) {
+const char *ffmpeg_pixfmt(uint32_t fmt) {
     switch (fmt) {
         case WL_SHM_FORMAT_ARGB8888:
         case WL_SHM_FORMAT_XRGB8888:
@@ -481,15 +432,15 @@ static const struct zwlr_screencopy_frame_v1_listener frame_listener = {
     .buffer_done = frame_buffer_done,
 };
 
-static bool write_all(int fd, const uint8_t *buf, size_t len) {
+bool write_all(int fd, const uint8_t *buf, size_t len) {
     size_t off = 0;
     while (off < len) {
+        // A signal that lands mid-frame returns a short count, not EINTR; without
+        // this check a full pipe held the process until it was killed.
+        if (g_stop) return false;
         ssize_t n = write(fd, buf + off, len - off);
         if (n < 0) {
-            if (errno == EINTR) {
-                if (g_stop) return false;
-                continue;
-            }
+            if (errno == EINTR) continue;
             return false;
         }
         if (n == 0) return false;
@@ -571,7 +522,7 @@ static struct out_info *pick_output(struct capture_state *st, const char *wanted
     return first;
 }
 
-static int64_t monotonic_ns(void) {
+int64_t monotonic_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
@@ -590,6 +541,10 @@ int main(int argc, char **argv) {
     bool has_region = false;
     int rx = 0, ry = 0, rw = 0, rh = 0;
     const char *wanted_output = NULL;
+#ifdef LUMEN_SCREENCAST
+    struct cast_options cast;
+    screencast_default_options(&cast);
+#endif
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--cursor") == 0 && i + 1 < argc) {
@@ -611,9 +566,17 @@ int main(int argc, char **argv) {
             probe_only = true;
         } else if (strcmp(argv[i], "--inhibit-idle") == 0) {
             inhibit_idle = true;
+#ifdef LUMEN_SCREENCAST
+        } else if (screencast_parse_option(&cast, argc, argv, &i)) {
+            continue;
+#endif
         } else {
             fprintf(stderr,
-                    "Usage: %s [--cursor 0|1] [--fps N] [--output NAME] [--region x,y,w,h] [--inhibit-idle] [--probe]\n",
+                    "Usage: %s [--cursor 0|1] [--fps N] [--output NAME] [--region x,y,w,h] [--inhibit-idle] [--probe]"
+#ifdef LUMEN_SCREENCAST
+                    SCREENCAST_USAGE
+#endif
+                    "\n",
                     argv[0]);
             return 2;
         }
@@ -691,8 +654,25 @@ int main(int argc, char **argv) {
     uint32_t locked_w = 0, locked_h = 0;
     const char *locked_pixfmt = NULL;
     int rc = 0;
+    bool raw_frames = true;
 
-    while (!g_stop) {
+#ifdef LUMEN_SCREENCAST
+    if (cast.h264) {
+        cast.fps = fps;
+        cast.overlay_cursor = overlay_cursor;
+        cast.probe_only = probe_only;
+        cast.output = target->wl_output;
+        cast.has_region = has_region;
+        cast.x = local_x;
+        cast.y = local_y;
+        cast.width = local_w;
+        cast.height = local_h;
+        rc = run_screencast(&st, &cast);
+        raw_frames = false;
+    }
+#endif
+
+    while (raw_frames && !g_stop) {
         st.frame_buffer_ready = false;
         st.frame_done = false;
         st.frame_failed = false;
@@ -813,6 +793,9 @@ int main(int argc, char **argv) {
         if (it->wl_output) wl_output_destroy(it->wl_output);
         free(it);
     }
+#ifdef LUMEN_SCREENCAST
+    if (st.linux_dmabuf) zwp_linux_dmabuf_v1_destroy(st.linux_dmabuf);
+#endif
     if (st.idle_inhibit_mgr) zwp_idle_inhibit_manager_v1_destroy(st.idle_inhibit_mgr);
     if (st.layer_shell) zwlr_layer_shell_v1_destroy(st.layer_shell);
     if (st.xdg_output_mgr) zxdg_output_manager_v1_destroy(st.xdg_output_mgr);

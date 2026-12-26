@@ -5,6 +5,8 @@
 # to set a keyring up by hand. It also installs login/gnome-keyring-daemon.conf, without which
 # an account's first session cannot keep a secret. login/test-keyring checks both.
 # locales is the data and the tools region-formats makes a place's formats from, with no network.
+# lumen-screencast, in the shell, links FFmpeg's libraries (ffmpeg depends on the same ones),
+# libdrm2 and libgbm1.
 # Require a concrete authentication agent before APT resolves the NetworkManager
 # applet, so APT cannot pick another desktop's polkit-1-auth-agent provider.
 session=mate-polkit, bubblewrap, dbus-user-session, dbus-daemon, libpam-systemd, swaylock, swayidle, wlopm, pkexec, pulseaudio-utils, ca-certificates
@@ -13,7 +15,7 @@ compositor=libudev1, libwlroots-0.18, libxml2, libpangocairo-1.0-0, libegl-mesa0
 inference=bubblewrap, libstdc++6, libgcc-s1, libc6, libgomp1, libvulkan1, mesa-vulkan-drivers
 inference-ryzen=python3, libcurl4t64, libuuid1, libssl3t64, zlib1g, libzstd1
 inference-openvino=libtbb12, libze1, ocl-icd-libopencl1
-shell=bubblewrap, python3, locales, python3-pil, python3-defusedxml, python3-secretstorage, gnome-keyring, libpam-gnome-keyring, libarchive-tools, libpng16-16t64, libjpeg62-turbo, libmd4c0, libpulse0, libv4l-0t64, libvulkan1, libgomp1, mesa-vulkan-drivers, accountsservice, passwd, gir1.2-gmenu-3.0, dbus-bin, dconf-gsettings-backend, dconf-service, xdg-desktop-portal, xdg-desktop-portal-gtk, libglib2.0-bin, python3-gi, python3-gi-cairo, python3-xlib, gir1.2-gtk-3.0, gir1.2-gtklayershell-0.1, gir1.2-poppler-0.18, gir1.2-dbusmenu-glib-0.4, gsettings-desktop-schemas, adwaita-icon-theme, librsvg2-common, wlrctl, wlr-randr, wtype, procps, grim, ffmpeg, wl-clipboard, tesseract-ocr, tesseract-ocr-eng, zbar-tools, curl
+shell=bubblewrap, python3, locales, python3-pil, python3-defusedxml, python3-secretstorage, gnome-keyring, libpam-gnome-keyring, libarchive-tools, libpng16-16t64, libjpeg62-turbo, libmd4c0, libpulse0, libv4l-0t64, libvulkan1, libgomp1, mesa-vulkan-drivers, accountsservice, passwd, gir1.2-gmenu-3.0, dbus-bin, dconf-gsettings-backend, dconf-service, xdg-desktop-portal, xdg-desktop-portal-gtk, libglib2.0-bin, python3-gi, python3-gi-cairo, python3-xlib, gir1.2-gtk-3.0, gir1.2-gtklayershell-0.1, gir1.2-poppler-0.18, gir1.2-dbusmenu-glib-0.4, gsettings-desktop-schemas, adwaita-icon-theme, librsvg2-common, wlrctl, wlr-randr, wtype, procps, grim, ffmpeg, libdrm2, libgbm1, wl-clipboard, tesseract-ocr, tesseract-ocr-eng, zbar-tools, curl
 runtime=desktop-file-utils, shared-mime-info, libglib2.0-0t64, hicolor-icon-theme, gnustep-back0.32-cairo, libharfbuzz0b, libunistring5, fonts-noto-color-emoji, libdbusmenu-glib4, libatk-bridge2.0-0t64, libatk1.0-0t64, at-spi2-core
 theme=fonts-inter, fonts-dejavu-core, fonts-liberation2
 calendar=curl, ca-certificates

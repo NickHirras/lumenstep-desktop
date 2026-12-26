@@ -26,17 +26,23 @@ try:
 except (ImportError, ValueError):  # pragma: no cover
     GLib = None
 
+import cast_streaming
 from casting_media import (
     QUALITY_PRESETS,
     CastMediaServer,
+    MirroringProcess,
     ScreenCastPipeline,
     guess_content_type,
-    probe_vaapi_h264_device,
+    probe_screencast,
+    pulse_monitor_available,
     route_local_ip,
+    screencast_command,
+    screencast_encoder_label,
 )
 from casting_protocols import (
     PROTOCOL_LABELS,
     AirPlay2Session,
+    CastAppUnavailableError,
     CastTarget,
     GoogleCastSession,
     MiracastSession,
@@ -276,6 +282,10 @@ def _avahi_cached_targets() -> list[CastTarget]:
     return list(targets.values())
 
 
+class _CastStopped(Exception):
+    """A cast that was stopped while it was still starting."""
+
+
 class CastingService:
     """Manages casting preferences, discovery, AirPlay pairing, active stream, privacy lease & IPC."""
     _is_casting_service = True
@@ -327,6 +337,7 @@ class CastingService:
         self._session_obj = None  # GoogleCastSession | AirPlay2Session | MiracastSession
         self._media_server: CastMediaServer | None = None
         self._pipeline: ScreenCastPipeline | None = None
+        self._mirroring: MirroringProcess | None = None
         self._hls_dir: Path | None = None
         self._session_info: dict = {'state': 'idle'}
         self._muted_sink_restore: str | None = None
@@ -691,6 +702,7 @@ class CastingService:
             'position': 0.0,
         }
         self.error = ''
+        self.note = ''
         self._emit_change()
         self._pool.submit(self._run_start_screen, target, params)
         return True
@@ -766,31 +778,11 @@ class CastingService:
                 sess.connect(timeout=10.0)
                 self._session_obj = sess
             elif target.protocol == 'googlecast':
-                local_ip = route_local_ip(target.host)
-                srv = CastMediaServer(local_ip=local_ip, allowed_peer_ip=target.host)
-                self._media_server = srv
-                pipe = ScreenCastPipeline(
-                    source_mode=mode,
-                    output_name=params['output_name'],
-                    region=params['region'],
-                    quality=self.quality,
-                    include_audio=params['include_audio'],
-                    target_format='audio_only' if mode == 'audio' else 'fmp4',
-                    test_pattern=params['test_pattern'],
-                )
-                self._pipeline = pipe
-                ctype = 'audio/aac' if mode == 'audio' else 'video/mp4'
-                route = 'live.aac' if mode == 'audio' else 'live.mp4'
-                url = srv.register_live_stream(lambda: pipe.start(stdout_pipe=True), route=route, content_type=ctype)
-                sess = GoogleCastSession(target)
-                sess.on_event = lambda ev, _s=sess: self._on_session_event(ev, session=_s)
-                sess.connect(timeout=8.0)
-                sess.load_media(
-                    url, ctype,
-                    title=params['window_title'] or f'LumenStep {mode.title()}',
-                    subtitle='Live cast',
-                    is_live=True,
-                )
+                sess = None
+                if mode in ('screen', 'window') and not params['test_pattern']:
+                    sess = self._start_mirroring(target, params)
+                if sess is None:
+                    sess = self._start_live_media(target, params)
                 self._session_obj = sess
             elif target.protocol == 'airplay2':
                 sess = existing_session or AirPlay2Session(
@@ -820,7 +812,8 @@ class CastingService:
                     )
                     self._pipeline = pipe
                     pipe.start(stdout_pipe=False)
-                    pipe.wait_for_hls(timeout=8.0)
+                    if not pipe.wait_for_hls(timeout=8.0):
+                        raise RuntimeError('Screen capture did not start.')
                     url = srv.register_hls_dir(hls_dir, 'live.m3u8')
                     sess.load_media(url, 'application/vnd.apple.mpegurl')
                 self._session_obj = sess
@@ -852,8 +845,98 @@ class CastingService:
                     GLib.idle_add(self._call_on_pairing, dict(self._pending_pair_request))
                 else:
                     self.on_pairing(dict(self._pending_pair_request))
+        except _CastStopped:
+            pass
         except Exception as err:
             self.error = str(err)
+            self.stop(quiet=True)
+
+    def _start_mirroring(self, target: CastTarget, params: dict) -> GoogleCastSession | None:
+        """Mirror the screen the way Chrome and Android do: the TV's mirroring
+        app takes frames over UDP and shows each a fixed moment after it was
+        captured (cast_streaming.py). None when this TV has no such app or
+        takes no H.264 there, so the caller can play the screen as a video."""
+        mode = params['source_mode']
+        video = QUALITY_PRESETS[self.quality]
+        command = screencast_command(video, source_mode=mode, output_name=params['output_name'],
+                                     region=params['region'])
+        if command is None:
+            raise RuntimeError('Screen capture for casting is not installed.')
+        found = probe_screencast(command)
+        if found is None:
+            raise RuntimeError('Could not inspect the selected display or window.')
+        streams = cast_streaming.new_stream_offers(
+            width=found[0], height=found[1], fps=video[2], bitrate=video[3],
+            audio=bool(params['include_audio']) and pulse_monitor_available(),
+        )
+        sess = GoogleCastSession(target)
+        sess.on_event = lambda ev, _s=sess: self._on_session_event(ev, session=_s)
+        try:
+            sess.connect(timeout=8.0, app_id=cast_streaming.MIRRORING_APP_ID)
+            port = sess.offer_mirroring(streams)
+        except (CastAppUnavailableError, cast_streaming.CastStreamingError):
+            sess.stop()
+            self.note = f'{target.name} does not mirror a screen directly. It plays this one as a video, a few seconds behind.'
+            return None
+        proc = MirroringProcess({
+            'host': target.host,
+            'port': port,
+            'streams': [stream.to_config() for stream in streams],
+            'videoCommand': command,
+            'audio': any(stream.kind == 'audio' and stream.receiver_ssrc for stream in streams),
+        }, on_event=lambda ev: self._on_mirroring_event(ev, proc))
+        self._mirroring = proc
+        if not proc.wait_until_playing(10.0):
+            failure = proc.error or 'The TV did not start showing the screen.'
+            stopped = self._mirroring is not proc        # by the user, or by the error it reported
+            if not stopped:
+                self._mirroring = None
+            proc.stop()
+            sess.stop()
+            if stopped:
+                raise _CastStopped()
+            raise RuntimeError(failure)
+        return sess
+
+    def _start_live_media(self, target: CastTarget, params: dict) -> GoogleCastSession:
+        """Play the screen, or only this computer's sound, in the TV's media player."""
+        mode = params['source_mode']
+        local_ip = route_local_ip(target.host)
+        srv = CastMediaServer(local_ip=local_ip, allowed_peer_ip=target.host)
+        self._media_server = srv
+        pipe = ScreenCastPipeline(
+            source_mode=mode,
+            output_name=params['output_name'],
+            region=params['region'],
+            quality=self.quality,
+            include_audio=params['include_audio'],
+            target_format='audio_only' if mode == 'audio' else 'fmp4',
+            test_pattern=params['test_pattern'],
+        )
+        self._pipeline = pipe
+        ctype = 'audio/aac' if mode == 'audio' else 'video/mp4'
+        route = 'live.aac' if mode == 'audio' else 'live.mp4'
+        url = srv.register_live_stream(lambda: pipe.start(stdout_pipe=True), route=route, content_type=ctype)
+        sess = GoogleCastSession(target)
+        sess.on_event = lambda ev, _s=sess: self._on_session_event(ev, session=_s)
+        sess.connect(timeout=8.0)
+        sess.load_media(
+            url, ctype,
+            title=params['window_title'] or f'LumenStep {mode.title()}',
+            subtitle='Live cast',
+            is_live=True,
+        )
+        return sess
+
+    def _on_mirroring_event(self, ev: dict, proc: MirroringProcess) -> None:
+        if proc is not self._mirroring:
+            return
+        kind = ev.get('event')
+        if kind == 'error':
+            self.error = str(ev.get('message') or 'Screen mirroring stopped.')
+            self.stop(quiet=True)
+        elif kind in ('closed', 'ended'):
+            self.error = 'Screen mirroring stopped.'
             self.stop(quiet=True)
 
     def _run_start_media(self, target: CastTarget, params: dict, existing_session=None) -> None:
@@ -1077,10 +1160,13 @@ class CastingService:
         sess, self._session_obj = self._session_obj, None
         srv, self._media_server = self._media_server, None
         pipe, self._pipeline = self._pipeline, None
+        mirroring, self._mirroring = self._mirroring, None
         hls_dir, self._hls_dir = self._hls_dir, None
 
         self._sync_privacy_lease(False)
         self._restore_local_mute()
+        if mirroring is not None:
+            mirroring.stop()
         if pipe is not None:
             pipe.stop()
         if srv is not None:
@@ -1111,7 +1197,6 @@ class CastingService:
                 t.paired = t.id in paired
                 devices.append(t.to_dict(active=(t.id == active_id)))
             session_copy = dict(self._session_info)
-        vaapi_dev = probe_vaapi_h264_device() if self.enabled else None
         return {
             'enabled': self.enabled,
             'isolated': self.isolated,
@@ -1122,7 +1207,7 @@ class CastingService:
             'muteLocal': self.mute_local,
             'quality': self.quality,
             'qualityIndex': QUALITY_ORDER.index(self.quality),
-            'encoder': f'Hardware VA-API ({Path(vaapi_dev).name})' if vaapi_dev else 'Software (H.264)',
+            'encoder': screencast_encoder_label() if self.enabled else 'Software (H.264)',
             'devices': devices,
             'session': session_copy,
             'pairingRequest': dict(self._pending_pair_request) if self._pending_pair_request else None,

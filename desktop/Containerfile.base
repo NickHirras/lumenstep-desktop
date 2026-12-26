@@ -37,22 +37,30 @@ RUN patch -p1 < /tmp/appmenu.patch && patch -p1 < /tmp/keyboard-enter.patch && \
     ninja -C out -j 6 && cp -L out/libwlroots-0.18.so /tmp/libwlroots-0.18.so
 
 FROM labwc-toolchain AS screencopy
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libavcodec-dev libavfilter-dev libavutil-dev libdrm-dev libgbm-dev && \
+    rm -rf /var/lib/apt/lists/*
 WORKDIR /sc
-COPY desktop/lumen-screencopy.c /sc/
+COPY desktop/lumen-screencopy.c desktop/lumen-screencopy.h desktop/lumen-screencast.c /sc/
 RUN for spec in \
         /src/protocol/wlr-screencopy-unstable-v1.xml:wlr-screencopy-unstable-v1 \
         /usr/share/wayland-protocols/unstable/xdg-output/xdg-output-unstable-v1.xml:xdg-output-unstable-v1 \
         /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml:xdg-shell \
         /src/protocol/wlr-layer-shell-unstable-v1.xml:wlr-layer-shell-unstable-v1 \
-        /usr/share/wayland-protocols/unstable/idle-inhibit/idle-inhibit-unstable-v1.xml:idle-inhibit-unstable-v1; do \
+        /usr/share/wayland-protocols/unstable/idle-inhibit/idle-inhibit-unstable-v1.xml:idle-inhibit-unstable-v1 \
+        /usr/share/wayland-protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml:linux-dmabuf-v1; do \
         src=${spec%:*}; out=${spec#*:}; \
         wayland-scanner client-header < "$src" > "$out-client.h" && \
         wayland-scanner private-code < "$src" > "$out-code.c" || exit 1; \
     done && \
-    gcc -O2 -Wall -Wextra -o /tmp/lumen-screencopy lumen-screencopy.c \
-        wlr-screencopy-unstable-v1-code.c xdg-output-unstable-v1-code.c \
-        xdg-shell-code.c wlr-layer-shell-unstable-v1-code.c idle-inhibit-unstable-v1-code.c \
-        $(pkg-config --cflags --libs wayland-client)
+    protocols="wlr-screencopy-unstable-v1-code.c xdg-output-unstable-v1-code.c \
+        xdg-shell-code.c wlr-layer-shell-unstable-v1-code.c idle-inhibit-unstable-v1-code.c" && \
+    gcc -O2 -Wall -Wextra -o /tmp/lumen-screencopy lumen-screencopy.c $protocols \
+        $(pkg-config --cflags --libs wayland-client) && \
+    gcc -O2 -Wall -Wextra -DLUMEN_SCREENCAST -o /tmp/lumen-screencast \
+        lumen-screencopy.c lumen-screencast.c $protocols linux-dmabuf-v1-code.c \
+        $(pkg-config --cflags --libs wayland-client libavcodec libavfilter libavutil libdrm gbm)
 
 FROM docker.io/library/debian:trixie-slim AS locker
 ARG DEBIAN_FRONTEND=noninteractive
@@ -148,14 +156,14 @@ COPY --from=locker /locker/out/swaylock /opt/lumen/swaylock-lumen
 COPY --from=locker /locker/LICENSE /opt/lumen/swaylock-LICENSE
 COPY --from=compositor /src/LICENSE /opt/lumen/wlroots-LICENSE
 COPY --from=compositor /tmp/libwlroots-0.18.so /opt/lumen/libwlroots-0.18.so
-COPY --from=screencopy /tmp/lumen-screencopy /opt/lumen/lumen-screencopy
+COPY --from=screencopy /tmp/lumen-screencopy /tmp/lumen-screencast /opt/lumen/
 COPY --from=whisper /whisper/build/bin/whisper-cli /opt/lumen/whisper-cli
 COPY --from=whisper /whisper/build/bin/lumen-whisper-stream /opt/lumen/lumen-whisper-stream
 COPY --from=inference /inference /opt/inference
 COPY --from=inference /inference-openvino /opt/inference-openvino
 COPY --from=inference /inference-ryzen /opt/inference-ryzen
 COPY --from=whisper /whisper/LICENSE /opt/lumen/whisper.cpp-LICENSE
-RUN chmod 755 /opt/lumen/swaylock-lumen /opt/lumen/lumen-screencopy /opt/lumen/whisper-cli /opt/lumen/lumen-whisper-stream && \
+RUN chmod 755 /opt/lumen/swaylock-lumen /opt/lumen/lumen-screencopy /opt/lumen/lumen-screencast /opt/lumen/whisper-cli /opt/lumen/lumen-whisper-stream && \
     chmod 644 /opt/lumen/swaylock-LICENSE /opt/lumen/wlroots-LICENSE /opt/lumen/whisper.cpp-LICENSE
 # grub-btrfs lists Btrfs snapshots in the GRUB menu. Debian 13 does not package
 # it, so lumenstep-restore carries its one script, pinned to a commit and verified.

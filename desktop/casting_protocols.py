@@ -22,6 +22,7 @@ from typing import Callable
 from urllib.parse import quote, urlsplit
 import uuid
 
+import cast_streaming
 import casting_crypto as crypto
 from casting_media import QUALITY_PRESETS, ScreenCastPipeline, route_local_ip
 
@@ -50,11 +51,25 @@ MICE_TLV_FRIENDLY_NAME = 0x00
 MICE_TLV_RTSP_PORT = 0x02
 MICE_TLV_SOURCE_ID = 0x03
 
+# Wi-Fi Display's CEA formats this source sends, best first: the format's bit,
+# the picture, and the bit of the lowest H.264 level that carries it.
+WFD_CEA_FORMATS = (
+    (1 << 8, (1920, 1080, 60), 1 << 4),     # level 4.2
+    (1 << 7, (1920, 1080, 30), 1 << 2),     # level 4
+    (1 << 5, (1280, 720, 30), 1 << 0),      # level 3.1
+)
+WFD_PROFILE_BASELINE = 0x01                 # Constrained Baseline: every sink takes it
+WFD_PROFILE_HIGH = 0x02                     # Constrained High
+
 PROTOCOL_LABELS = {
     'googlecast': 'Google Cast',
     'airplay2': 'AirPlay 2',
     'miracast': 'Miracast',
 }
+
+
+class CastAppUnavailableError(RuntimeError):
+    """The receiver would not start the app it was asked for."""
 
 
 class PairingRequiredError(RuntimeError):
@@ -762,6 +777,10 @@ class GoogleCastSession:
         self._media_session_id: int | None = None
         self._ready = threading.Event()
         self._error = ''
+        self.app_id = DEFAULT_MEDIA_RECEIVER_ID
+        self._launch_refused = False
+        self._answer: dict | None = None
+        self._answered = threading.Event()
 
     def _next_req(self) -> int:
         self._req_id += 1
@@ -784,7 +803,10 @@ class GoogleCastSession:
         except (OSError, ValueError):
             return False
 
-    def connect(self, timeout: float = 6.0) -> None:
+    def connect(self, timeout: float = 6.0, *, app_id: str = DEFAULT_MEDIA_RECEIVER_ID) -> None:
+        """Open the control channel and start `app_id` on the receiver: its media
+        player, or its mirroring app (cast_streaming.MIRRORING_APP_ID)."""
+        self.app_id = app_id
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
@@ -799,12 +821,33 @@ class GoogleCastSession:
         self._heartbeat.start()
 
         self._send('receiver-0', NS_CONNECTION, {'type': 'CONNECT'})
-        self._send('receiver-0', NS_RECEIVER, {'type': 'LAUNCH', 'appId': DEFAULT_MEDIA_RECEIVER_ID,
+        self._send('receiver-0', NS_RECEIVER, {'type': 'LAUNCH', 'appId': app_id,
                                                 'requestId': self._next_req()})
         if not self._ready.wait(timeout=timeout):
             self.stop()
             raise TimeoutError(self._error or f'{self.target.name} did not launch the Cast receiver.')
+        if self._launch_refused:
+            self.stop()
+            raise CastAppUnavailableError(f'{self.target.name} cannot start that Cast app.')
         self._send(self._transport_id, NS_CONNECTION, {'type': 'CONNECT'})
+
+    def offer_mirroring(self, streams: list[cast_streaming.StreamOffer], timeout: float = 8.0) -> int:
+        """Offer these streams to the mirroring app. Records what it accepted on
+        each stream and returns the UDP port it listens on."""
+        seq_num = 1 + secrets.randbelow(1 << 30)
+        self._answer = None
+        self._answered.clear()
+        self._send(self._transport_id, cast_streaming.NS_WEBRTC, cast_streaming.offer_message(streams, seq_num))
+        deadline = time.monotonic() + timeout
+        while self._answered.wait(max(0.0, deadline - time.monotonic())):
+            answer = self._answer
+            if answer is None:
+                break                        # the connection closed
+            if answer.get('seqNum') == seq_num:
+                return cast_streaming.apply_answer(answer, streams)
+            self._answered.clear()
+        raise cast_streaming.CastStreamingError(
+            self._error or f'{self.target.name} did not answer the offer to mirror.')
 
     def load_media(
         self,
@@ -928,15 +971,31 @@ class GoogleCastSession:
                     self._send(msg['source_id'] or 'receiver-0', NS_HEARTBEAT, {'type': 'PONG'})
                 except OSError:
                     break
+            elif ns == NS_RECEIVER and data.get('type') == 'LAUNCH_ERROR':
+                self._launch_refused = True
+                self._ready.set()
+            elif ns == NS_CONNECTION and data.get('type') == 'CLOSE':
+                if self._transport_id and msg['source_id'] == self._transport_id:
+                    break                    # the app closed its side
+            elif ns == cast_streaming.NS_WEBRTC and data.get('type') == 'ANSWER':
+                self._answer = data
+                self._answered.set()
             elif ns == NS_RECEIVER and data.get('type') == 'RECEIVER_STATUS':
                 status = data.get('status') or {}
                 apps = status.get('applications') or []
-                for app in apps:
-                    if app.get('appId') == DEFAULT_MEDIA_RECEIVER_ID and app.get('transportId'):
-                        self._transport_id = str(app['transportId'])
-                        self._session_id = str(app.get('sessionId') or '')
-                        self._ready.set()
+                if self._ready.is_set():
+                    # The status lists what runs now. Without our session, something
+                    # else has taken the TV, or it went back to its home screen.
+                    if self._session_id and not any(
+                            str(app.get('sessionId') or '') == self._session_id for app in apps):
                         break
+                else:
+                    for app in apps:
+                        if app.get('appId') == self.app_id and app.get('transportId'):
+                            self._transport_id = str(app['transportId'])
+                            self._session_id = str(app.get('sessionId') or '')
+                            self._ready.set()
+                            break
                 vol = status.get('volume') or {}
                 if self.on_event and 'level' in vol:
                     self.on_event({
@@ -956,6 +1015,8 @@ class GoogleCastSession:
                             'playerState': str(st.get('playerState') or ''),
                             'position': float(st.get('currentTime') or 0.0),
                         })
+        self._answer = None
+        self._answered.set()                 # nobody waits for an answer that cannot come
         if not self._stop_event.is_set():
             self._error = 'Disconnected from TV.'
             if self.on_event:
@@ -1395,6 +1456,36 @@ def decode_mice_message(frame: bytes) -> dict:
     return result
 
 
+def choose_wfd_video_format(sink_caps: str, quality: str) -> tuple[int, int, int, tuple[int, int, int, int]]:
+    """From a sink's wfd_video_formats, the largest format it lists that is no
+    more than `quality` asks for: the H.264 profile bit, level bit and CEA bit to
+    name in M4, and the stream to send (width, height, frames and bits a second).
+
+    The sink lists one codec per profile, each with its highest level and the
+    formats it shows. Constrained High is preferred where the sink has it.
+    """
+    want_w, want_h, want_fps, _ = QUALITY_PRESETS[quality]
+    codecs: list[tuple[int, int, int]] = []
+    match = re.search(r'wfd_video_formats:\s*(\S[^\r\n]*)', sink_caps)
+    for index, entry in enumerate(match.group(1).split(',') if match else []):
+        fields = entry.split()[2 if index == 0 else 0:]     # the first follows 'native' and 'preferred'
+        try:
+            codecs.append((int(fields[0], 16), int(fields[1], 16), int(fields[2], 16)))
+        except (IndexError, ValueError):
+            continue
+    codecs.sort(key=lambda codec: not codec[0] & WFD_PROFILE_HIGH)
+    for cea_bit, (width, height, fps), level_bit in WFD_CEA_FORMATS:
+        if height > want_h or fps > want_fps:
+            continue
+        for profiles, level, cea in codecs:
+            if cea & cea_bit and level >= level_bit:
+                profile = WFD_PROFILE_HIGH if profiles & WFD_PROFILE_HIGH else WFD_PROFILE_BASELINE
+                bitrate = QUALITY_PRESETS[f'{height}p{fps}'][3]
+                return profile, level_bit, cea_bit, (width, height, fps, bitrate)
+    cea_bit, (width, height, fps), level_bit = WFD_CEA_FORMATS[-1]
+    return WFD_PROFILE_BASELINE, level_bit, cea_bit, (width, height, fps, QUALITY_PRESETS['720p30'][3])
+
+
 class MiracastSession:
     """Miracast WFD Source supporting MS-MICE over LAN (TCP 7250) and NetworkManager WifiP2P."""
 
@@ -1438,13 +1529,6 @@ class MiracastSession:
     def _next_cseq(self) -> int:
         self._cseq += 1
         return self._cseq
-
-    def _negotiate_video_format(self, sink_formats: str) -> str:
-        if self.quality == '1080p60' and '01' in sink_formats:
-            return '00 00 02 02 00000080 00000000 00000000 00 0000 0000 00 none none'
-        if self.quality == '720p30':
-            return '00 00 02 02 00000020 00000000 00000000 00 0000 0000 00 none none'
-        return '00 00 02 02 00000040 00000000 00000000 00 0000 0000 00 none none'
 
     def _start_p2p_if_needed(self) -> None:
         if self.target.transport != 'wifi-p2p':
@@ -1608,13 +1692,17 @@ class MiracastSession:
             m_port = re.search(r'RTP/AVP/UDP;unicast\s+(\d+)', sink_caps)
             if m_port:
                 self._sink_rtp_port = int(m_port.group(1))
-            chosen_video = self._negotiate_video_format(sink_caps)
-            chosen_audio = 'AAC 00000001 00' if 'AAC' in sink_caps else 'LPCM 00000002 00'
+            profile, level, cea, video = choose_wfd_video_format(sink_caps, self.quality)
+            # The sound goes as AAC (two channels, 48 kHz). A sink that takes only
+            # LPCM gets the picture without sound.
+            aac = re.search(r'wfd_audio_codecs:[^\r\n]*\bAAC\s+([0-9a-fA-F]{8})', sink_caps)
+            has_aac = bool(aac and int(aac.group(1), 16) & 1)
 
             # M4: Source -> Sink SET_PARAMETER
             m4_body = (
-                f'wfd_video_formats: {chosen_video}\r\n'
-                f'wfd_audio_codecs: {chosen_audio}\r\n'
+                f'wfd_video_formats: 00 00 {profile:02x} {level:02x} {cea:08x} 00000000 00000000 '
+                '00 0000 0000 00 none none\r\n'
+                + ('wfd_audio_codecs: AAC 00000001 00\r\n' if has_aac else '') +
                 f'wfd_presentation_URL: rtsp://{self._local_ip}/wfd1.0/streamid=0 none\r\n'
                 f'wfd_client_rtp_ports: RTP/AVP/UDP;unicast {self._sink_rtp_port} 0 mode=play\r\n'
             )
@@ -1651,8 +1739,10 @@ class MiracastSession:
                 source_mode=self.source_mode,
                 output_name=self.output_name,
                 region=self.region,
-                quality=self.quality,
+                video=video,
+                baseline=profile == WFD_PROFILE_BASELINE,
                 include_audio=self.include_audio,
+                audio_track=has_aac,
                 target_format='rtp_mpegts',
                 rtp_url=rtp_url,
                 test_pattern=self.test_pattern,

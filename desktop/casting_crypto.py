@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Pure-stdlib + OpenSSL 3 (libcrypto) cryptographic helpers for AirPlay 2 / HAP.
+"""Pure-stdlib + OpenSSL 3 (libcrypto) cryptographic helpers for AirPlay 2 / HAP
+and Cast Streaming.
 
 Provides TLV8 framing, HKDF-SHA512, RFC 5054 3072-bit SRP-6a (SHA-512),
-X25519/Ed25519 via libcrypto EVP_PKEY, ChaCha20-Poly1305 AEAD, and the
-length-prefixed HAPEncryptedSocket control channel wrapper.
+X25519/Ed25519 via libcrypto EVP_PKEY, ChaCha20-Poly1305 AEAD, AES-128-CTR, and
+the length-prefixed HAPEncryptedSocket control channel wrapper.
 """
 from __future__ import annotations
 
@@ -131,6 +132,8 @@ def _crypto():
     lib.EVP_DecryptFinal_ex.restype = c_int
     lib.EVP_CIPHER_CTX_ctrl.argtypes = [c_vp, c_int, c_int, c_vp]
     lib.EVP_CIPHER_CTX_ctrl.restype = c_int
+    lib.EVP_aes_128_ctr.argtypes = []
+    lib.EVP_aes_128_ctr.restype = c_vp
 
     _libcrypto = lib
     return lib
@@ -329,6 +332,28 @@ def ed25519_verify(pub32: bytes, message: bytes, signature64: bytes) -> bool:
 
 
 # --- ChaCha20-Poly1305 AEAD ---
+
+def aes128_ctr(key16: bytes, counter16: bytes, data: bytes) -> bytes:
+    """AES-128 in counter mode. The same call encrypts and decrypts."""
+    if len(key16) != 16 or len(counter16) != 16:
+        raise ValueError('Invalid AES-128-CTR key or counter length')
+    if not data:
+        return b''
+    lib = _crypto()
+    ctx = lib.EVP_CIPHER_CTX_new()
+    if not ctx:
+        raise RuntimeError('EVP_CIPHER_CTX_new failed')
+    try:
+        if lib.EVP_EncryptInit_ex(ctx, lib.EVP_aes_128_ctr(), None, key16, counter16) != 1:
+            raise RuntimeError('EVP_EncryptInit_ex AES-128-CTR failed')
+        out = ctypes.create_string_buffer(len(data) + 16)
+        out_len = ctypes.c_int(0)
+        if lib.EVP_EncryptUpdate(ctx, out, ctypes.byref(out_len), data, len(data)) != 1:
+            raise RuntimeError('EVP_EncryptUpdate AES-128-CTR failed')
+        return out.raw[:out_len.value]
+    finally:
+        lib.EVP_CIPHER_CTX_free(ctx)
+
 
 def chacha20_poly1305_encrypt(key32: bytes, nonce12: bytes, plaintext: bytes, aad: bytes = b'') -> bytes:
     if len(key32) != 32 or len(nonce12) != 12:

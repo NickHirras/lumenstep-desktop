@@ -31,11 +31,13 @@ gi.require_version('Gtk', '3.0')
 from gi.repository import Gio, GLib, Gtk
 
 import activities
+import cast_streaming
 import casting
 import casting_crypto as crypto
 import casting_media
 import casting_protocols as proto
 import privacy
+from test_cast_streaming import CAPTURE_PROGRAM, StandInReceiver, read_frame
 
 
 # ---------------------------------------------------------------------------
@@ -58,7 +60,17 @@ def _make_self_signed_cert(tmp_dir: Path) -> tuple[Path, Path]:
 # ---------------------------------------------------------------------------
 
 class MockGoogleTVServer:
-    def __init__(self, tmp_dir: Path, *, mdns_port: int | None = None):
+    """`mirroring=False` is a receiver without the mirroring app. `h264=False`
+    has the app but refuses the offer."""
+
+    def __init__(self, tmp_dir: Path, *, mdns_port: int | None = None,
+                 mirroring: bool = True, h264: bool = True):
+        self.mirroring = mirroring
+        self.h264 = h264
+        self.app_id = ''
+        self.conns: list[ssl.SSLSocket] = []
+        self.offer: dict = {}
+        self.receiver: StandInReceiver | None = None
         cert, key = _make_self_signed_cert(tmp_dir)
         self.ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.ssl_ctx.load_cert_chain(str(cert), str(key))
@@ -124,7 +136,48 @@ class MockGoogleTVServer:
     def _send(self, conn: ssl.SSLSocket, src: str, dst: str, ns: str, payload: dict) -> None:
         conn.sendall(proto.encode_cast_message(src, dst, ns, payload))
 
+    def _status(self, **extra) -> dict:
+        names = {proto.DEFAULT_MEDIA_RECEIVER_ID: 'Default Media Receiver',
+                 cast_streaming.MIRRORING_APP_ID: 'Chrome Mirroring'}
+        apps = [{
+            'appId': self.app_id,
+            'displayName': names.get(self.app_id, 'Another App'),
+            'sessionId': f'sess-{self.app_id}',
+            'transportId': 'transport-gtv-1',
+        }] if self.app_id else []
+        return {'type': 'RECEIVER_STATUS', **extra,
+                'status': {'applications': apps, 'volume': {'level': 0.5, 'muted': False}}}
+
+    def take_over(self) -> None:
+        """Someone starts another app with the TV's own remote."""
+        self.app_id = 'YouTube'
+        for conn in list(self.conns):
+            try:
+                self._send(conn, 'receiver-0', '*', proto.NS_RECEIVER, self._status())
+            except OSError:
+                pass
+
+    def _answer(self, offer: dict) -> dict:
+        self.offer = offer
+        if not self.h264:
+            return {'type': 'ANSWER', 'seqNum': offer.get('seqNum'), 'result': 'error',
+                    'error': {'code': 1, 'description': 'no codec in common'}}
+        supported = offer['offer']['supportedStreams']
+        streams = [cast_streaming.StreamOffer(
+            kind=o['type'].split('_')[0], index=o['index'], ssrc=o['ssrc'],
+            aes_key=bytes.fromhex(o['aesKey']), aes_iv_mask=bytes.fromhex(o['aesIvMask']),
+            target_delay_ms=o['targetDelay'], receiver_ssrc=o['ssrc'] + 1,
+        ) for o in supported]
+        if self.receiver is not None:
+            self.receiver.close()
+        self.receiver = StandInReceiver(streams)
+        return {'type': 'ANSWER', 'seqNum': offer.get('seqNum'), 'result': 'ok', 'answer': {
+            'castMode': 'mirroring', 'udpPort': self.receiver.port,
+            'sendIndexes': [s.index for s in streams], 'ssrcs': [s.receiver_ssrc for s in streams],
+        }}
+
     def _handle_conn(self, conn: ssl.SSLSocket) -> None:
+        self.conns.append(conn)
         try:
             conn.settimeout(10.0)
             # Immediately send a PING so we verify sender replies PONG bidirectionally.
@@ -141,19 +194,20 @@ class MockGoogleTVServer:
                 if ns == proto.NS_HEARTBEAT and mtype == 'PING':
                     self._send(conn, 'receiver-0', msg['source_id'], proto.NS_HEARTBEAT, {'type': 'PONG'})
                 elif ns == proto.NS_RECEIVER and mtype == 'LAUNCH':
-                    self._send(conn, 'receiver-0', msg['source_id'], proto.NS_RECEIVER, {
-                        'type': 'RECEIVER_STATUS',
-                        'requestId': payload.get('requestId', 1),
-                        'status': {
-                            'applications': [{
-                                'appId': proto.DEFAULT_MEDIA_RECEIVER_ID,
-                                'displayName': 'Default Media Receiver',
-                                'sessionId': 'sess-gtv-1',
-                                'transportId': 'transport-gtv-1',
-                            }],
-                            'volume': {'level': 0.5, 'muted': False},
-                        },
-                    })
+                    if payload.get('appId') == cast_streaming.MIRRORING_APP_ID and not self.mirroring:
+                        self._send(conn, 'receiver-0', msg['source_id'], proto.NS_RECEIVER, {
+                            'type': 'LAUNCH_ERROR', 'requestId': payload.get('requestId', 1),
+                            'reason': 'NOT_FOUND',
+                        })
+                        continue
+                    self.app_id = payload.get('appId')
+                    self._send(conn, 'receiver-0', msg['source_id'], proto.NS_RECEIVER,
+                               self._status(requestId=payload.get('requestId', 1)))
+                elif ns == proto.NS_RECEIVER and mtype == 'STOP':
+                    self.app_id = ''
+                elif ns == cast_streaming.NS_WEBRTC and mtype == 'OFFER':
+                    self._send(conn, 'transport-gtv-1', msg['source_id'], cast_streaming.NS_WEBRTC,
+                               self._answer(payload))
                 elif ns == proto.NS_MEDIA and mtype == 'LOAD':
                     media = payload.get('media') or {}
                     url = media.get('contentId') or ''
@@ -186,14 +240,13 @@ class MockGoogleTVServer:
                         }],
                     })
                 elif ns == proto.NS_RECEIVER and mtype == 'SET_VOLUME':
-                    vol = payload.get('volume') or {}
-                    self._send(conn, 'receiver-0', msg['source_id'], proto.NS_RECEIVER, {
-                        'type': 'RECEIVER_STATUS',
-                        'status': {'volume': vol},
-                    })
+                    status = self._status()
+                    status['status']['volume'] = payload.get('volume') or {}
+                    self._send(conn, 'receiver-0', msg['source_id'], proto.NS_RECEIVER, status)
         except (EOFError, OSError, ValueError):
             pass
         finally:
+            self.conns.remove(conn)
             try:
                 conn.close()
             except OSError:
@@ -215,6 +268,8 @@ class MockGoogleTVServer:
 
     def stop(self) -> None:
         self._stop.set()
+        if self.receiver is not None:
+            self.receiver.close()
         try:
             self.sock.close()
         except OSError:
@@ -747,6 +802,19 @@ class MockNMWifiP2PServer:
 # ---------------------------------------------------------------------------
 
 class CastingUnitTests(unittest.TestCase):
+    def setUp(self):
+        # The service keeps preferences and pairings under the home folder. These are not ours to read.
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        elsewhere = patch.dict(os.environ, {'XDG_CONFIG_HOME': f'{home.name}/config',
+                                            'XDG_STATE_HOME': f'{home.name}/state'})
+        elsewhere.start()
+        self.addCleanup(elsewhere.stop)
+        # Nor is the compositor this test may have been started under: nothing here asks it what it encodes with.
+        label = patch.object(casting, 'screencast_encoder_label', return_value='Software (H.264)')
+        label.start()
+        self.addCleanup(label.stop)
+
     def test_crypto_primitives_and_hap_socket(self):
         # TLV8 fragmentation > 255 bytes
         big = os.urandom(600)
@@ -982,6 +1050,177 @@ class CastingUnitTests(unittest.TestCase):
             p2p_sess._teardown_p2p()
             self.assertTrue(nm_mock.deactivated)
             self.assertTrue(nm_mock.deleted)
+
+    def _wait_state(self, svc, state: str, timeout: float = 10.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and svc.snapshot()['session'].get('state') != state:
+            time.sleep(0.05)
+        self.assertEqual(svc.snapshot()['session'].get('state'), state,
+                         msg=f"error={svc.error!r} session={svc.snapshot()['session']!r}")
+
+    def test_google_cast_mirrors_the_screen_as_chrome_does(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            mock = MockGoogleTVServer(tmp_path)
+            self.addCleanup(mock.stop)
+            program = tmp_path / 'capture.py'
+            program.write_text(CAPTURE_PROGRAM)
+            log = tmp_path / 'capture.log'
+            log.touch()
+            asked = []
+
+            def command(video, **where):
+                asked.append((video, where))
+                return [sys.executable, '-B', str(program), str(log), '300,5000,40000', str(video[2]), '0']
+
+            desk = type('Desktop', (), {})()
+            priv_ctrl = privacy.PrivacyController(desk, backend=privacy.SystemProbeBackend(runtime_dir=tmp_path / 'priv'))
+            desk.privacy = priv_ctrl
+            self.addCleanup(priv_ctrl.shutdown)
+            svc = casting.CastingService(enabled=True, desktop=desk, runtime_dir=tmp_path / 'cast', start_socket=False)
+            self.addCleanup(svc.shutdown)
+            svc.register_targets([proto.CastTarget(
+                id='sony-1', name='Sony BRAVIA Google TV', protocol='googlecast',
+                host='127.0.0.1', port=mock.port, model='BRAVIA 4K',
+            )])
+
+            with patch.object(casting, 'screencast_command', command), \
+                 patch.object(casting, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')), \
+                 patch.object(casting, 'pulse_monitor_available', return_value=False):
+                self.assertTrue(svc.start_screen_cast('sony-1', source_mode='window', region=(10, 20, 800, 600)))
+                self._wait_state(svc, 'casting')
+
+                # It asked for the mirroring app and offered what the capture will send.
+                launched = [m['payload']['appId'] for m in mock.received_messages if m['payload'].get('type') == 'LAUNCH']
+                self.assertEqual(launched, [cast_streaming.MIRRORING_APP_ID])
+                self.assertEqual(asked, [((1920, 1080, 30, 4000000),
+                                          {'source_mode': 'window', 'output_name': '', 'region': (10, 20, 800, 600)})])
+                self.assertEqual(mock.offer['offer']['castMode'], 'mirroring')
+                offered = mock.offer['offer']['supportedStreams']
+                self.assertEqual([o['type'] for o in offered], ['video_source'])
+                self.assertEqual((offered[0]['codecName'], offered[0]['resolutions'], offered[0]['maxFrameRate'],
+                                  offered[0]['maxBitRate'], offered[0]['targetDelay']),
+                                 ('h264', [{'width': 1728, 'height': 1080}], '30', 4000000, 400))
+
+                # Frames arrive whole and decrypt, each soon after it was captured.
+                video = mock.receiver.stream('video')
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and len(video.frames) < 30:
+                    time.sleep(0.05)
+                seen = [read_frame(f['data']) for f in video.frames]
+                self.assertGreaterEqual(len(seen), 30)
+                self.assertEqual([n for n, _, _ in seen], list(range(len(seen))))
+                delays = sorted(f['at'] - captured for f, (_, _, captured) in zip(video.frames, seen))
+                self.assertLess(delays[len(delays) // 2], 0.05, delays)
+                self.assertTrue(priv_ctrl.snapshot().get('screen_sharing'))
+                # The keys went down a pipe, not onto a command line.
+                sender = svc._mirroring.proc
+                self.assertNotIn(offered[0]['aesKey'], Path(f'/proc/{sender.pid}/cmdline').read_text())
+
+                # Someone starts another app with the TV's remote: the cast ends here too.
+                mock.take_over()
+                self._wait_state(svc, 'idle', 5.0)
+                self.assertEqual(svc.error, '')
+                self.assertFalse(priv_ctrl.snapshot().get('screen_sharing'))
+                self.assertIsNotNone(sender.poll())
+                self.assertIn('end', log.read_text().split())
+
+                # Capture ends under a running cast: the cast ends and says why.
+                self.assertTrue(svc.start_screen_cast('sony-1'))
+                self._wait_state(svc, 'casting')
+                subprocess.run(['pkill', '-P', str(svc._mirroring.proc.pid)], check=True)
+                self._wait_state(svc, 'idle', 5.0)
+                self.assertEqual(svc.error, 'Screen capture stopped.')
+                self.assertFalse(priv_ctrl.snapshot().get('screen_sharing'))
+
+    def test_google_cast_plays_the_screen_as_video_where_it_cannot_mirror(self):
+        # H.264 as the capture helper would write it at a steady rate.
+        steady = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-re', '-f', 'lavfi',
+                  '-i', 'testsrc2=size=320x180:rate=30', '-c:v', 'libx264', '-preset', 'ultrafast',
+                  '-tune', 'zerolatency', '-g', '15', '-f', 'h264', '-']
+        for name, refusal in (('no mirroring app', dict(mirroring=False)), ('no H.264 there', dict(h264=False))):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                mock = MockGoogleTVServer(tmp_path, **refusal)
+                self.addCleanup(mock.stop)
+                svc = casting.CastingService(enabled=True, runtime_dir=tmp_path / 'cast', start_socket=False)
+                self.addCleanup(svc.shutdown)
+                svc.register_targets([proto.CastTarget(
+                    id='tv-1', name='Hall TV', protocol='googlecast', host='127.0.0.1', port=mock.port,
+                )])
+                with patch.object(casting, 'screencast_command', lambda video, **where: ['true']), \
+                     patch.object(casting, 'probe_screencast', return_value=(1280, 720, 'libx264', '-')), \
+                     patch.object(casting, 'pulse_monitor_available', return_value=False), \
+                     patch.object(casting_media, 'pulse_monitor_available', return_value=False), \
+                     patch.object(casting_media, 'screencast_command', lambda video, **where: steady):
+                    self.assertTrue(svc.start_screen_cast('tv-1'))
+                    self._wait_state(svc, 'casting')
+                    launched = [m['payload']['appId'] for m in mock.received_messages
+                                if m['payload'].get('type') == 'LAUNCH']
+                    self.assertEqual(launched, [cast_streaming.MIRRORING_APP_ID, proto.DEFAULT_MEDIA_RECEIVER_ID])
+                    self.assertIn('a few seconds behind', svc.snapshot()['note'])
+                    self.assertIsNone(svc._mirroring)
+                    deadline = time.monotonic() + 8.0
+                    while time.monotonic() < deadline and not mock.live_prefix:
+                        time.sleep(0.05)
+                    self.assertIn(b'ftyp', mock.live_prefix)
+                    svc.stop()
+                    self.assertEqual(svc.snapshot()['session']['state'], 'idle')
+
+    def test_screen_pipelines_take_encoded_frames_and_only_pack_them(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(casting_media, 'screencast_binary', return_value='/opt/lumen/lumen-screencast'), \
+             patch.object(casting_media, 'pulse_monitor_available', return_value=False):
+            hls = casting_media.ScreenCastPipeline(quality='1080p60', target_format='hls', hls_dir=Path(tmp) / 'hls')
+            # Half-second segments need a key frame every half second.
+            self.assertEqual(hls.build_capture_cmd(), [
+                '/opt/lumen/lumen-screencast', '--h264', '--size', '1920x1080', '--fps', '60',
+                '--bitrate', '5500000', '--cursor', '1', '--inhibit-idle', '--constant-rate', '--gop', '30',
+            ])
+            packed = hls.build_ffmpeg_cmd()
+            self.assertEqual(packed[packed.index('-c:v') + 1], 'copy')
+            self.assertIn('-use_wallclock_as_timestamps', packed)
+            self.assertFalse({'libx264', 'h264_vaapi', '-vf'} & set(packed), packed)
+
+            # A Miracast sink is sent the exact size it was told, in the profile it takes.
+            miracast = casting_media.ScreenCastPipeline(
+                source_mode='window', region=(1, 2, 300, 400), video=(1280, 720, 30, 2500000), baseline=True,
+                audio_track=False, target_format='rtp_mpegts', rtp_url='rtp://127.0.0.1:9?pkt_size=1316',
+            )
+            self.assertEqual(miracast.build_capture_cmd()[2:], [
+                '--size', '1280x720', '--fps', '30', '--bitrate', '2500000', '--cursor', '1', '--inhibit-idle',
+                '--constant-rate', '--gop', '30', '--pad', '--baseline', '--region', '1,2,300,400',
+            ])
+            packed = miracast.build_ffmpeg_cmd()
+            self.assertEqual(packed[packed.index('-c:v') + 1], 'copy')
+            self.assertNotIn('-c:a', packed)
+            self.assertNotIn('anullsrc', ' '.join(packed))
+
+    def test_miracast_names_a_format_the_sink_lists(self):
+        def caps(*codecs):
+            return 'wfd_video_formats: 40 00 ' + ', '.join(
+                f'{profile:02x} {level:02x} {cea:08x} 00000000 00000000 00 0000 0000 00 none none'
+                for profile, level, cea in codecs) + '\r\nwfd_audio_codecs: LPCM 00000003 00\r\n'
+        choose = proto.choose_wfd_video_format
+        high, baseline = proto.WFD_PROFILE_HIGH, proto.WFD_PROFILE_BASELINE
+        everything = 0x1ffff
+        # (profile, level, format) bits, then what to send.
+        self.assertEqual(choose(caps((baseline, 0x10, everything), (high, 0x10, everything)), '1080p60'),
+                         (high, 0x10, 1 << 8, (1920, 1080, 60, 5500000)))
+        self.assertEqual(choose(caps((baseline, 0x10, everything), (high, 0x10, everything)), '1080p30'),
+                         (high, 0x04, 1 << 7, (1920, 1080, 30, 4000000)))
+        self.assertEqual(choose(caps((baseline, 0x10, everything), (high, 0x10, everything)), '720p30'),
+                         (high, 0x01, 1 << 5, (1280, 720, 30, 2500000)))
+        # Level 4.1 does not carry 1080p at 60, and this sink takes only Baseline.
+        self.assertEqual(choose(caps((baseline, 0x08, everything)), '1080p60'),
+                         (baseline, 0x04, 1 << 7, (1920, 1080, 30, 4000000)))
+        # 1080p only in Baseline, High up to 720p: the larger picture wins.
+        self.assertEqual(choose(caps((baseline, 0x04, 0xff), (high, 0x02, 0x3f)), '1080p30'),
+                         (baseline, 0x04, 1 << 7, (1920, 1080, 30, 4000000)))
+        # No 1080p at all, or nothing this source reads: 720p, which every sink shows.
+        self.assertEqual(choose(caps((high, 0x02, 0x3f)), '1080p60'), (high, 0x01, 1 << 5, (1280, 720, 30, 2500000)))
+        self.assertEqual(choose('wfd_video_formats: none\r\n', '1080p30'),
+                         (baseline, 0x01, 1 << 5, (1280, 720, 30, 2500000)))
 
     def test_casting_service_ipc_privacy_activities_and_lock(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1345,12 +1584,31 @@ def _run_shell_integration(shell_ui: str):
         subprocess.Popen(['wtype', '-s', '60', '-k', 'Escape'])
         pump(2.0, lambda: not desktop.settings.casting_controls.is_open())
 
-        # 3. Start live screen cast to Mock Google TV (lumen-screencopy -> ffmpeg -> TLS)
-        use_pattern = not casting_media.screencopy_binary()
-        assert svc.start_screen_cast('sony-1', test_pattern=use_pattern)
-        pump(8.0, lambda: svc.snapshot()['session'].get('state') == 'casting')
+        # 3. Mirror this session's screen to the mock Google TV: lumen-screencast
+        #    encodes it and cast_streaming.py sends it, as on a real computer.
+        assert casting_media.screencast_binary(), 'lumen-screencast is not in this image'
+        assert svc.start_screen_cast('sony-1')
+        pump(15.0, lambda: svc.snapshot()['session'].get('state') == 'casting' or svc.error)
+        assert svc.snapshot()['session'].get('state') == 'casting', svc.error
         assert desktop.privacy.snapshot().get('screen_sharing'), 'Hardware Privacy Pill should show active screen cast'
         pump(0.3)
+
+        # What reached the TV decrypts to H.264 of the size that was offered,
+        # and its first frame is a picture of this desktop.
+        launched = [m['payload']['appId'] for m in mock_gtv.received_messages if m['payload'].get('type') == 'LAUNCH']
+        assert launched == [cast_streaming.MIRRORING_APP_ID], launched
+        offered = mock_gtv.offer['offer']['supportedStreams'][-1]
+        received = mock_gtv.receiver.stream('video').frames
+        assert received and received[0]['key'], 'no key frame reached the TV'
+        stream_path = Path(os.environ['XDG_RUNTIME_DIR']) / 'received.h264'
+        stream_path.write_bytes(b''.join(frame['data'] for frame in received))
+        probed = subprocess.check_output(
+            ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height',
+             '-of', 'csv=p=0', str(stream_path)], text=True).strip()
+        size = offered['resolutions'][0]
+        assert probed == f"h264,{size['width']},{size['height']}", (probed, size)
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(stream_path), '-frames:v', '1',
+                        str(shots_dir / 'casting-received-by-tv.png')], check=True)
 
         # Open active Cast popover in Dark mode (with green Hardware Privacy Pill visible)
         desktop.toggle_scheme()
@@ -1376,7 +1634,7 @@ def _run_shell_integration(shell_ui: str):
         finally:
             os.environ.pop('LUMEN_REDUCED_MOTION', None)
 
-        print(f'[{shell_ui}] Verified Cast popover (Light, Active Dark), live screen cast, Privacy Pill Stop Sharing & Reduce Motion')
+        print(f'[{shell_ui}] Verified Cast popover (Light, Active Dark), screen mirroring ({probed}), Privacy Pill Stop Sharing & Reduce Motion')
     finally:
         desktop.settings.casting_controls.hide()
         desktop.casting.shutdown()
