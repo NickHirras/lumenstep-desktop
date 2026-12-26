@@ -1,0 +1,405 @@
+{
+  "widget": 1,
+  "id": "at-a-glance",
+  "name": "At a Glance",
+  "description": "Contextual date, weather, focus cue, and power status designed for both Desktop and Lock Screen.",
+  "category": "productivity",
+  "order": 3,
+  "keywords": ["glance", "lock", "screen", "summary", "date", "weather", "battery", "scope", "privacy"],
+  "prompt_card": "Show a privacy-safe At a Glance summary bar for Desktop and Lock Screen",
+  "sizes": ["small", "medium", "large", "wide"],
+  "preferred_size": "wide",
+  "visibility": "both",
+  "allowed_visibilities": ["desktop", "lock_screen", "both"],
+  "refresh": {
+    "mode": "minute"
+  },
+  "source": {
+    "type": "glance.summary"
+  },
+  "grants": {},
+  "settings": {
+    "city": {
+      "type": "text",
+      "label": "Ambient weather city",
+      "default": "San Francisco"
+    },
+    "temp_units": {
+      "type": "choice",
+      "label": "Temperature units",
+      "choices": ["auto", "fahrenheit", "celsius"],
+      "default": "auto"
+    },
+    "time_format": {
+      "type": "choice",
+      "label": "Time format",
+      "choices": ["auto", "12h", "24h"],
+      "default": "auto"
+    },
+    "lock_privacy": {
+      "type": "choice",
+      "label": "Compact on Lock Screen",
+      "choices": ["off", "on"],
+      "default": "off"
+    }
+  },
+  "sample": {
+    "day_date": "Fri, Dec 25",
+    "clock_time": "10:10",
+    "clock_subtitle": "10:10 · San Francisco",
+    "city": "San Francisco",
+    "temp_label": "64°F",
+    "condition_label": "Clear",
+    "weather_icon": "sun",
+    "weather_is_sun": true,
+    "weather_is_moon": false,
+    "weather_is_cloud": false,
+    "weather_is_drop": false,
+    "weather_compact": "64°F · Clear",
+    "weather_detail": "H 68° L 56° · Light breeze",
+    "schedule_line": "Focus · 10:30",
+    "schedule_cue": "Focus block · 10:30",
+    "focus_cue": "Quiet morning window",
+    "glance_rows": [
+      {"title": "Focus window", "detail": "10:30", "icon": "clock"},
+      {"title": "Morning check-in", "detail": "Open", "icon": "calendar"},
+      {"title": "Ambient alerts", "detail": "Quiet", "icon": "check"}
+    ],
+    "battery_pct": 84,
+    "battery_fraction": 0.84,
+    "has_battery": true,
+    "battery_line": "84% · Charging",
+    "visibility_scope": "both",
+    "scope_badge": "Desktop & Lock",
+    "scope_status": "Shown on Desktop & Lock",
+    "scope_is_desktop": false,
+    "scope_is_lock": false,
+    "scope_is_both": true,
+    "lock_enabled": true,
+    "lock_privacy": false,
+    "privacy_redacted": false,
+    "show_details": true,
+    "privacy_status": "Full glance visible"
+  },
+  "empty": "Summary unavailable",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Glance",
+        "view": {
+          "type": "column",
+          "gap": 6,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$day_date", "role": "medium", "tone": "ink", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "symbol", "name": "sun", "size": 16, "tone": "accent", "showIf": "$weather_is_sun", "keep": 1},
+                    {"type": "symbol", "name": "moon", "size": 16, "tone": "accent", "showIf": "$weather_is_moon", "keep": 1},
+                    {"type": "symbol", "name": "cloud", "size": 16, "tone": "accent", "showIf": "$weather_is_cloud", "keep": 1},
+                    {"type": "symbol", "name": "drop", "size": 16, "tone": "accent", "showIf": "$weather_is_drop", "keep": 1},
+                    {"type": "text", "text": "$weather_compact", "role": "caption", "tone": "secondary", "keep": 1}
+                  ]
+                },
+                {"type": "text", "text": "$battery_line", "role": "caption", "tone": "secondary", "icon": "bolt", "keep": 2},
+                {"type": "text", "text": "$scope_badge", "role": "caption", "tone": "accent", "icon": "check", "keep": 2}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 8,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 10,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "column",
+                      "gap": 2,
+                      "keep": 1,
+                      "children": [
+                        {"type": "text", "text": "$day_date", "role": "heading", "tone": "ink", "keep": 1},
+                        {"type": "text", "text": "$schedule_line", "role": "caption", "tone": "secondary", "icon": "clock", "keep": 1}
+                      ]
+                    },
+                    {
+                      "type": "column",
+                      "gap": 2,
+                      "keep": 1,
+                      "children": [
+                        {
+                          "type": "row",
+                          "gap": 6,
+                          "keep": 1,
+                          "children": [
+                            {"type": "symbol", "name": "sun", "size": 20, "tone": "accent", "showIf": "$weather_is_sun", "keep": 1},
+                            {"type": "symbol", "name": "moon", "size": 20, "tone": "accent", "showIf": "$weather_is_moon", "keep": 1},
+                            {"type": "symbol", "name": "cloud", "size": 20, "tone": "accent", "showIf": "$weather_is_cloud", "keep": 1},
+                            {"type": "symbol", "name": "drop", "size": 20, "tone": "accent", "showIf": "$weather_is_drop", "keep": 1},
+                            {"type": "text", "text": "$temp_label", "role": "heading", "tone": "ink", "keep": 1}
+                          ]
+                        },
+                        {"type": "text", "text": "$weather_detail", "role": "caption", "tone": "secondary", "keep": 2}
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$battery_line", "role": "caption", "tone": "secondary", "icon": "bolt", "keep": 2},
+                    {"type": "toggle", "label": "$scope_badge", "checked": "$lock_enabled", "style": "pill", "action": "glance.cycle_scope", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 8,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$day_date", "role": "title", "tone": "ink", "keep": 1},
+                    {"type": "text", "text": "$clock_subtitle", "role": "caption", "tone": "secondary", "icon": "clock", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 10,
+                  "keep": 1,
+                  "children": [
+                    {"type": "symbol", "name": "sun", "size": 28, "tone": "accent", "showIf": "$weather_is_sun", "keep": 1},
+                    {"type": "symbol", "name": "moon", "size": 28, "tone": "accent", "showIf": "$weather_is_moon", "keep": 1},
+                    {"type": "symbol", "name": "cloud", "size": 28, "tone": "accent", "showIf": "$weather_is_cloud", "keep": 1},
+                    {"type": "symbol", "name": "drop", "size": 28, "tone": "accent", "showIf": "$weather_is_drop", "keep": 1},
+                    {
+                      "type": "column",
+                      "gap": 2,
+                      "keep": 1,
+                      "children": [
+                        {"type": "text", "text": "$weather_compact", "role": "heading", "tone": "ink", "keep": 1},
+                        {"type": "text", "text": "$weather_detail", "role": "caption", "tone": "secondary", "keep": 1}
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "column",
+                  "gap": 4,
+                  "showIf": "$show_details",
+                  "keep": 2,
+                  "children": [
+                    {
+                      "type": "row",
+                      "gap": 8,
+                      "keep": 2,
+                      "children": [
+                        {"type": "text", "text": "Upcoming & Focus", "role": "caption", "tone": "accent", "icon": "calendar", "keep": 2},
+                        {"type": "text", "text": "$privacy_status", "role": "caption", "tone": "secondary", "keep": 3}
+                      ]
+                    },
+                    {"type": "list", "items": "$glance_rows", "max": 3, "emptyText": "No cues right now", "keep": 2}
+                  ]
+                },
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "showIf": "$privacy_redacted",
+                  "keep": 2,
+                  "children": [
+                    {"type": "text", "text": "Compact on Lock Screen", "role": "medium", "tone": "accent", "icon": "check", "keep": 2},
+                    {"type": "text", "text": "Extra schedule and focus lines are hidden while locked.", "role": "caption", "tone": "secondary", "maxLines": 2, "keep": 2}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$battery_line", "role": "caption", "tone": "secondary", "icon": "bolt", "keep": 2},
+                    {"type": "toggle", "label": "$scope_badge", "checked": "$lock_enabled", "style": "pill", "action": "glance.cycle_scope", "keep": 1}
+                  ]
+                },
+                {"type": "progress", "fraction": "$battery_fraction", "style": "linear", "tone": "accent", "showIf": "$has_battery", "keep": 3}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 8,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 12,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "column",
+                      "gap": 2,
+                      "keep": 1,
+                      "children": [
+                        {"type": "text", "text": "$day_date", "role": "title", "tone": "ink", "keep": 1},
+                        {"type": "text", "text": "$clock_subtitle", "role": "caption", "tone": "secondary", "icon": "calendar", "keep": 1}
+                      ]
+                    },
+                    {
+                      "type": "column",
+                      "gap": 2,
+                      "keep": 1,
+                      "children": [
+                        {
+                          "type": "row",
+                          "gap": 6,
+                          "keep": 1,
+                          "children": [
+                            {"type": "symbol", "name": "sun", "size": 20, "tone": "accent", "showIf": "$weather_is_sun", "keep": 1},
+                            {"type": "symbol", "name": "moon", "size": 20, "tone": "accent", "showIf": "$weather_is_moon", "keep": 1},
+                            {"type": "symbol", "name": "cloud", "size": 20, "tone": "accent", "showIf": "$weather_is_cloud", "keep": 1},
+                            {"type": "symbol", "name": "drop", "size": 20, "tone": "accent", "showIf": "$weather_is_drop", "keep": 1},
+                            {"type": "text", "text": "$weather_compact", "role": "heading", "tone": "ink", "keep": 1}
+                          ]
+                        },
+                        {"type": "text", "text": "$weather_detail", "role": "caption", "tone": "secondary", "keep": 2}
+                      ]
+                    },
+                    {
+                      "type": "column",
+                      "gap": 2,
+                      "keep": 1,
+                      "children": [
+                        {"type": "text", "text": "$schedule_cue", "role": "medium", "tone": "ink", "icon": "clock", "keep": 1},
+                        {"type": "text", "text": "$focus_cue", "role": "caption", "tone": "secondary", "keep": 2}
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 10,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$battery_line", "role": "caption", "tone": "secondary", "icon": "bolt", "keep": 2},
+                    {"type": "text", "text": "$privacy_status", "role": "caption", "tone": "secondary", "icon": "check", "keep": 3},
+                    {"type": "toggle", "label": "$scope_badge", "checked": "$lock_enabled", "style": "pill", "action": "glance.cycle_scope", "keep": 1}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Scope",
+        "view": {
+          "type": "column",
+          "gap": 6,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$scope_badge", "role": "caption", "tone": "accent", "icon": "check", "keep": 1},
+                {"type": "button", "label": "Cycle scope", "style": "tonal", "action": "glance.cycle_scope", "keep": 1},
+                {"type": "toggle", "label": "Compact", "checked": "$lock_privacy", "style": "switch", "action": "glance.toggle_lock_privacy", "keep": 1}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$scope_status", "role": "caption", "tone": "accent", "icon": "check", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "toggle", "label": "Desktop Only", "checked": "$scope_is_desktop", "style": "pill", "action": "glance.set_scope", "args": {"scope": "desktop"}, "keep": 1},
+                    {"type": "toggle", "label": "Lock Screen Only", "checked": "$scope_is_lock", "style": "pill", "action": "glance.set_scope", "args": {"scope": "lock_screen"}, "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "toggle", "label": "Desktop & Lock", "checked": "$scope_is_both", "style": "pill", "action": "glance.set_scope", "args": {"scope": "both"}, "keep": 1},
+                    {"type": "toggle", "label": "Compact Lock", "checked": "$lock_privacy", "style": "switch", "action": "glance.toggle_lock_privacy", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 8,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "Visibility Scope", "role": "heading", "tone": "ink", "keep": 1},
+                {"type": "text", "text": "$scope_status", "role": "caption", "tone": "accent", "icon": "check", "keep": 1},
+                {"type": "toggle", "label": "Desktop Only", "checked": "$scope_is_desktop", "style": "pill", "action": "glance.set_scope", "args": {"scope": "desktop"}, "keep": 1},
+                {"type": "toggle", "label": "Lock Screen Only", "checked": "$scope_is_lock", "style": "pill", "action": "glance.set_scope", "args": {"scope": "lock_screen"}, "keep": 1},
+                {"type": "toggle", "label": "Desktop & Lock", "checked": "$scope_is_both", "style": "pill", "action": "glance.set_scope", "args": {"scope": "both"}, "keep": 1},
+                {"type": "spacer", "size": 4, "keep": 2},
+                {"type": "toggle", "label": "Compact on Lock Screen", "detail": "Hides extra schedule and focus lines while locked.", "checked": "$lock_privacy", "style": "switch", "action": "glance.toggle_lock_privacy", "keep": 1}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$scope_status", "role": "caption", "tone": "accent", "icon": "check", "keep": 1},
+                    {"type": "text", "text": "$privacy_status", "role": "caption", "tone": "secondary", "keep": 2}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "toggle", "label": "Desktop Only", "checked": "$scope_is_desktop", "style": "pill", "action": "glance.set_scope", "args": {"scope": "desktop"}, "keep": 1},
+                    {"type": "toggle", "label": "Lock Screen Only", "checked": "$scope_is_lock", "style": "pill", "action": "glance.set_scope", "args": {"scope": "lock_screen"}, "keep": 1},
+                    {"type": "toggle", "label": "Desktop & Lock", "checked": "$scope_is_both", "style": "pill", "action": "glance.set_scope", "args": {"scope": "both"}, "keep": 1}
+                  ]
+                },
+                {"type": "toggle", "label": "Compact on Lock Screen", "detail": "Hides extra schedule and focus lines while locked.", "checked": "$lock_privacy", "style": "switch", "action": "glance.toggle_lock_privacy", "keep": 1}
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
