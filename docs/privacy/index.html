@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Online Accounts privacy · LumenStep</title>
+<title>Privacy · LumenStep</title>
 <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
@@ -16,28 +16,72 @@ a{color:#1957bc}h1,h2{line-height:1.2;letter-spacing:-.035em}h2{margin-top:2rem}
 <body>
 <nav><a href="../">✦ LumenStep</a></nav>
 <main>
-<h1>Online Accounts privacy</h1>
-<p>December 19, 2026</p>
-<p>Online Accounts is optional. The apps connect from your computer to the providers you choose. LumenStep runs no intermediary account server. Project maintainers do not receive your credentials or content. This page covers LumenStep Online Accounts and the optional direct account tools.</p>
-<h2>What the apps use</h2>
-<p>Google handles sign-in in your browser. GNOME Online Accounts links each identity to its services. LumenStep uses the provider identifier and email address to distinguish accounts. You can also configure independent mail servers and compatible calendar and address book providers.</p>
+<h1>Privacy</h1>
+<p>December 26, 2026</p>
+<p>LumenStep is software that runs on your computer. The project that makes it has no account for you and runs no service that your computer signs in to. This page says what LumenStep reads when you connect a Google account, where that stays, how to disconnect, and the one thing you can choose to send to the project.</p>
+
+<h2>In short</h2>
 <ul>
-<li><b>Mail</b> reads mailbox names, headers, labels, messages and attachments. Search terms can be sent to the IMAP server. Sending shares the message with the outgoing server and recipients. Read and star changes go to the IMAP server. POP flags stay local.</li>
-<li><b>Contacts</b> reads address books, including names, email addresses, phone numbers, organizations and notes. You can create, edit and delete supported cards.</li>
-<li><b>Calendar</b> reads events in the displayed range, including times, locations, descriptions, recurrence and participation details. You can create, edit and delete supported events.</li>
-<li><b>Drive</b> needs separate browser authorization for rclone. LumenStep checks the Google Drive account address against the selected account. The mount is accessible to other applications running as you. File operations can change cloud data without a separate approval dialog. Writes can upload after a file is closed or resume when you reconnect.</li>
+<li>Connecting a Google account is your choice. LumenStep works without one.</li>
+<li>Your computer talks to Google directly. Your mail, calendar, contacts and files stay between Google and your own computer.</li>
+<li>Nothing from your Google account goes to the LumenStep project or to advertisers. It goes nowhere else unless you ask Assistant to use it, which is described below.</li>
+<li>The one thing that can go from your computer to the project is a hardware report. You read it first, and it is sent only when you choose to send it.</li>
 </ul>
-<p>Provider permissions can cover more data than the apps display. Review the destination and contents before approving Mail, Calendar or Contacts changes. The optional direct Google API client uses a separate profile. Its read-only import cannot submit changes.</p>
-<h2>Storage and access</h2>
-<p>GNOME Online Accounts and the system keyring manage provider sign-in. Independent mail passwords and rclone credentials are stored in Secret Service. A private runtime file contains the active Drive configuration. Evolution, GVfs, the browser and other applications can retain independent copies.</p>
-<p>Account settings, cached pages, transfer data and records of unconfirmed changes can persist under <code>~/.local/share/lumenstep/library</code>. Unsent drafts use <code>$XDG_STATE_HOME/lumenstep/mail</code>, usually under <code>~/.local/state</code>. These files are protected by Linux account permissions and stored in plaintext. Programs running as you may read them. Protect your account and disk.</p>
-<p>The optional direct client stores its refresh token in the keyring. Its profile, snapshots and outbox are separate from the new library. Programs in a nested session can read shared snapshots and request changes for your review. The read-only launcher saves no token. Interrupted sessions can leave temporary files.</p>
-<h2>Disconnect and remove data</h2>
-<p>Check that important Drive uploads have arrived and preserve any unsent drafts. In System Settings → Online Accounts, Disconnect disables the shared account in LumenStep. Other applications can continue using GNOME Online Accounts. Disconnecting an independent mail server removes its configuration and password. Disabling Drive removes its dedicated keyring entry. These actions leave provider data intact.</p>
-<p>Manage the shared login in the system account tool. You can also <a href="https://myaccount.google.com/connections">revoke Google access</a>. Revocation leaves local copies in place. Before removing local caches or draft files, log out and check for pending transfers. For the separate direct client, use <b>Disconnect and erase local data</b>. Removing local copies does not recall sent messages or erase backups.</p>
-<h2>How data is used</h2>
-<p>LumenStep uses Google data only for the account features described here. It does not sell that data, use it for advertising or train AI models with it. Its use and transfer of data from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including Limited Use requirements.</p>
-<p>For questions, <a href="https://github.com/NickHirras/lumenstep-desktop/issues">contact the project</a>. Issues are public. Please omit personal information, account data, credentials and logs containing private content.</p>
+
+<h2>What LumenStep reads from a Google account</h2>
+<p>You sign in on Google's own page in your browser. LumenStep never sees your Google password. In <b>System Settings → Online Accounts</b> you then choose what to turn on for that account. Each one can be turned off again on its own.</p>
+<ul>
+<li><b>Mail</b> reads your folders and labels, and your messages with their attachments, to show them to you. When you search, the words you type go to Google to find the messages. It sends the messages you write, and marks a message read or starred when you do. Pictures that a message links to on other servers are fetched only if you turn on <b>Always show remote pictures</b> in Mail, because fetching one tells that server that you opened the message.</li>
+<li><b>Calendar</b> reads your events to show them: when and where they are, what they say and who is invited. It adds, changes and deletes events when you do.</li>
+<li><b>Contacts</b> reads the people in your address book: names, email addresses, phone numbers, where they work and your notes. It adds, changes and deletes people when you do.</li>
+<li><b>Drive</b>, where your LumenStep has it, is off until you turn it on, and Google asks you once more in your browser first. Your Drive then appears as a folder in Files. For that, LumenStep asks Google for all the files in your Drive, because a folder has to be able to show any of them, open them, save your changes, and add, rename, move and delete files, as Drive's own website does. A file you open is copied to your computer. A file you save is sent back to Google. LumenStep also asks Google once for the address of the Drive account, to check that it is the account you chose.</li>
+</ul>
+<p>Google's permission page can name more than the apps show. LumenStep uses only what this page describes.</p>
+
+<h2>Where it stays</h2>
+<p><b>On your computer.</b> So that the apps open quickly and still work offline, LumenStep keeps copies in your home folder: recent mail, your calendars and address books, messages you have not sent yet, and Drive files that are waiting to be sent to Google. These copies are protected the way your other files are, by your account on this computer. They are not locked separately, so anyone who can sign in as you, and any app you run, can read them. Use a password for your account, and consider encrypting the disk of a computer that travels.</p>
+<p><b>The sign-in.</b> What lets your computer back in to your Google account without asking you every time is kept with your saved passwords on this computer, which are locked with your sign-in password. While Drive is on, a working copy for Drive is held where only your account can read it.</p>
+<p><b>The Drive folder is an ordinary folder.</b> Apps that you run can open what is in it, as they can your other folders. Changes are saved to Google without asking again, and a change can be sent a little later, when a file is closed or when you are online again.</p>
+<p><b>Other apps.</b> Your browser, and other apps on your computer that use the same Google sign-in, keep their own copies. This page does not cover them.</p>
+
+<h2>What does not happen</h2>
+<ul>
+<li>Nothing from your Google account is sent to the LumenStep project. The project has no server that could receive it.</li>
+<li>The project does not sell anything from your Google account, show it to advertisers or use it to build a profile of you.</li>
+<li>The project does not use anything from your Google account to train AI models.</li>
+<li>Nobody at the project can read your mail, calendar, contacts or files, because they never reach the project.</li>
+</ul>
+
+<h2>If you use Assistant</h2>
+<p>Assistant does nothing until you ask it something. From your first request it can look up mail, events and contacts that are kept on this computer, read files in the folders you let it use, and see what is open in your apps, to do what you ask. You can turn that off in <b>System Settings → Actions &amp; AI</b>. A folder you add to a conversation can still be read by the AI service you connected.</p>
+<p>If you connected Assistant to an AI service with your own subscription, what you ask and what Assistant looks up for it go to that service, under your account with them and their terms, and to anything else you connected Assistant to or allow it to use. If the AI service is a program you run yourself at an address on this computer, it gets only what you type and attach, and Assistant looks nothing up for it. What that program does with it is up to that program. If you chose a model that runs on this computer, nothing leaves the computer. Whichever you use, the LumenStep project receives none of it.</p>
+
+<h2>Google's rules for apps</h2>
+<p>The use of information received from Google Workspace scopes will adhere to the <a href="https://developers.google.com/workspace/workspace-api-user-data-developer-policy">Google User Data Policy</a>, including the <a href="https://developers.google.com/workspace/workspace-api-user-data-developer-policy#limited-use">Limited Use requirements</a>. LumenStep's use of information received from Google APIs also follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements.</p>
+<p>In plain words: LumenStep uses what it reads from your Google account only to show it to you and to make the changes you ask for, in the apps on your own computer. It does not sell it or use it for advertising, no person at the project reads it, and it is passed on only when you ask Assistant to use it, as described above.</p>
+
+<h2>Disconnect</h2>
+<p><b>Turn one thing off.</b> In <b>System Settings → Online Accounts</b>, turn off Mail, Calendar, Contacts or Drive for the account. Before you turn Drive off, check that the files you changed have arrived in Drive. Turning Drive off removes Drive's sign-in from your saved passwords and takes the folder out of Files.</p>
+<p><b>Disconnect the account.</b> Choose <b>Disconnect…</b> beside the account. It disappears from LumenStep's apps. Other apps on your computer that share the same sign-in can go on using it until you also remove the account in the window where you added it.</p>
+<p><b>Take the permission away at Google.</b> Open <a href="https://myaccount.google.com/connections">Google Account → Third-party apps &amp; services</a> and remove access there. Drive is listed as LumenStep. Mail, calendar and contacts are listed as GNOME, the open-source project whose sign-in LumenStep uses for them.</p>
+<p><b>Copies on your computer stay</b> until you delete them. After signing out of the apps, you can remove the folder <code>.local/share/lumenstep/library</code> in your home folder, and unsent messages in <code>.local/state/lumenstep/mail</code>. None of this deletes anything in your Google account, and a message that was sent stays sent.</p>
+
+<h2>The hardware report</h2>
+<p>This is the one thing LumenStep can send to the project, and only when you choose to. It helps the project find out which computers LumenStep runs on and which parts it does not recognize yet.</p>
+<ul>
+<li><b>You decide.</b> LumenStep offers it once after your first sign-in, with <b>Don't send</b> already chosen, and later in <b>System Settings → About</b>.</li>
+<li><b>You read it first.</b> The whole report is shown to you. What is sent is that text and nothing else.</li>
+<li><b>What is in it.</b> The maker and model of the computer, its processor and memory, its parts and the drivers they use, the sizes of the screens, whether Wi-Fi, Bluetooth, sound, a camera, a touchpad, a fingerprint reader and a battery were found, the sleep modes on offer, whether Secure Boot is on, and the versions of LumenStep and of the Linux kernel.</li>
+<li><b>What is not in it.</b> No serial numbers, no hardware addresses, no computer name, no account name and no network names. Nothing about you, your files or your accounts.</li>
+<li><b>Where it goes.</b> To a Google form that the LumenStep project reads. As with any website, Google sees the internet address the report came from and the time. The project sees the report and the time, not the address. No cookie and nothing that tells one computer from another is sent with it.</li>
+<li><b>Afterwards.</b> Your computer notes the day you sent it, so that it does not ask again until the computer or the LumenStep version changes. Because a report has nothing in it that points to you, the project cannot pick yours out later.</li>
+</ul>
+
+<h2>Updates</h2>
+<p>LumenStep downloads its updates from lumenstep.org, which GitHub hosts for the project. As with any download, GitHub sees the internet address it goes to. The project does not receive those addresses.</p>
+
+<h2>Questions</h2>
+<p>You can <a href="https://github.com/NickHirras/lumenstep-desktop/issues">ask the project</a>. Questions there are public, so leave out personal details, account names, passwords and anything private from your files.</p>
 </main>
-</body>
-</html>
+<footer>Experimental desktop for Linux <a href="https://github.com/NickHirras/lumenstep-desktop/issues">Report an issue</a></footer>
+</body></html>
