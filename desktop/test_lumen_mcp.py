@@ -295,6 +295,64 @@ class LumenMCPUnitTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.ctrl.execute_tool('windows_list', {}, session_token=tok_deny)
 
+    def test_listen_asks_before_it_keeps_a_playlist_or_a_book(self):
+        self.ctrl.set_enabled(True)
+        self.ctrl.desktop = Mock()
+        music = self.home / 'Music'
+        (music / 'A Book').mkdir(parents=True)
+        for name in ('song.mp3', 'radio.m3u', 'list.M3U8', 'old.pls', 'book.m4b', 'tune.m4a'):
+            (music / name).write_bytes(b'made up')
+        asked: list[tuple[str, str, str]] = []
+        allow = [False]
+
+        def ask(*, title, detail='', tool_name=''):
+            asked.append((title, tool_name, detail))
+            return allow[0]
+
+        tok = self.ctrl.register_session(
+            thread_id='listen-t1', mode_getter=lambda: 'safe', folders_getter=lambda: [music], permission_requester=ask)
+
+        def open_in_listen(name, action='open_listen'):
+            return self.ctrl.execute_tool('listen_control', {'action': action, 'path': str(music / name)}, session_token=tok)
+
+        # A single audio file is played and forgotten: no question.
+        self.assertTrue(open_in_listen('song.mp3')['ok'])
+        self.ctrl.desktop.open.assert_called_once_with('Listen', args=[str(music / 'song.mp3')])
+        self.assertEqual(asked, [])
+        self.assertEqual(self.ctrl._listen_would_keep('listen_seek_seconds', {'path': str(music / 'song.mp3')}), '')
+        # A path that pause or next would ignore is not asked about either.
+        self.assertEqual(self.ctrl._listen_would_keep('listen_control', {'action': 'pause', 'path': str(music / 'radio.m3u')}), '')
+
+        # Listen keeps a playlist, and an audiobook, which to it is an .m4b, an .m4a or a folder.
+        self.ctrl.desktop.open.reset_mock()
+        kept = ('radio.m3u', 'list.M3U8', 'old.pls', 'book.m4b', 'tune.m4a', 'A Book')
+        for name in kept:
+            for action in ('open_listen', 'play'):
+                with self.subTest(name=name, action=action), self.assertRaisesRegex(PermissionError, 'declined'):
+                    open_in_listen(name, action)
+            with self.subTest(name=name, tool='listen_seek_seconds'), self.assertRaisesRegex(PermissionError, 'declined'):
+                self.ctrl.execute_tool('listen_seek_seconds', {'path': str(music / name), 'seconds': 5}, session_token=tok)
+        self.ctrl.desktop.open.assert_not_called()
+        self.assertEqual(len(asked), 3 * len(kept))
+        self.assertEqual(asked[0][:2], ('Add this to Listen?', 'listen_control'))
+        self.assertIn(str(music / 'radio.m3u'), asked[0][2])
+
+        # The person says yes: it is handed over.
+        allow[0] = True
+        self.assertTrue(open_in_listen('radio.m3u')['ok'])
+        self.ctrl.desktop.open.assert_called_once_with('Listen', args=[str(music / 'radio.m3u')])
+        # With nobody to ask it is refused, and Full Access is the person's standing yes.
+        with self.assertRaisesRegex(PermissionError, 'approval'):
+            self.ctrl.execute_tool(
+                'listen_control', {'action': 'open_listen', 'path': str(music / 'book.m4b')},
+                session_token=self.ctrl.register_session(
+                    thread_id='listen-nobody', mode_getter=lambda: 'safe', folders_getter=lambda: [music]))
+        del asked[:]
+        full = self.ctrl.register_session(thread_id='listen-full', mode_getter=lambda: 'full_access', permission_requester=ask)
+        self.assertTrue(self.ctrl.execute_tool(
+            'listen_control', {'action': 'open_listen', 'path': str(music / 'book.m4b')}, session_token=full)['ok'])
+        self.assertEqual(asked, [])
+
     def test_an_edit_goes_to_the_tab_that_was_meant(self):
         self.ctrl.set_enabled(True)
         docs = self.home / 'Documents'

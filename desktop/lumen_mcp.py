@@ -1167,7 +1167,7 @@ TOOL_DEFINITIONS: list[dict] = [
                     'enum': ['play', 'pause', 'toggle', 'next', 'previous', 'open_listen'],
                     'description': 'Media playback or Listen launch action.',
                 },
-                'path': {'type': 'string', 'description': 'Optional local audio file or playlist (.m3u/.pls) path to open in Listen.'},
+                'path': {'type': 'string', 'description': 'Optional local audio file to play in Listen. A playlist (.m3u/.pls), an audiobook (.m4b/.m4a) or a folder is added to its library and asks first.'},
                 'playlist': {'type': 'string', 'description': 'Optional saved playlist name from listen_get_status to open in Listen.'},
             },
             ['action'],
@@ -4450,6 +4450,24 @@ class MCPController:
             pass    # Nothing runs. The tool itself says what is wrong with the path.
         return os.path.realpath(program) if program else ''
 
+    def _listen_would_keep(self, name: str, args: dict) -> str:
+        """The path Listen would take into its library if this call handed it over, or ''.
+
+        Listen plays a single audio file and forgets it. A playlist it is opened with joins its library, and so
+        does an audiobook, which to Listen is a folder, an .m4b or an .m4a (`isBookPath` in music/LMViews.m).
+        """
+        raw = str(args.get('path') or '').strip()
+        if not raw or not (name == 'listen_seek_seconds' or (
+                name == 'listen_control' and str(args.get('action') or '').strip().lower() in ('play', 'open_listen'))):
+            return ''
+        try:
+            path = Path(raw).expanduser()
+            path = (path if path.is_absolute() else self.home_dir / path).resolve()
+            keeps = path.is_dir() or (path.suffix.lower() in ('.m3u', '.m3u8', '.pls', '.m4b', '.m4a') and path.exists())
+        except (OSError, ValueError):
+            return ''
+        return str(path) if keeps else ''
+
     def _built_here(self, sess: dict | None, program: str) -> bool:
         """Whether this conversation's own approved build made the program, and it is still that file."""
         thread = str(sess.get('thread_id') or '') if sess else ''
@@ -4640,7 +4658,9 @@ class MCPController:
             tier = spec['tier']
             # Starting a program asks, as a write does, unless this conversation built it with approval.
             program = self._program_a_call_runs(name, args)
-            if program and not self._built_here(sess, program):
+            # So does handing Listen something it keeps in its library.
+            keeps = self._listen_would_keep(name, args)
+            if keeps or (program and not self._built_here(sess, program)):
                 tier = TIER_WRITE
             if tier == TIER_FULL_ACCESS_ONLY:
                 raise PermissionError(f'{name} requires Full Access mode. Use draft creation instead.')
@@ -4662,6 +4682,9 @@ class MCPController:
                         # No tool name: "Allow in Thread" must not cover the next program as well.
                         request = dict(title='Run this program?', tool_name='',
                                        detail=f'{program}\nIt was not built in this conversation, so check where it came from.')
+                    elif keeps:
+                        request = dict(title='Add this to Listen?', tool_name=name,
+                                       detail=f'{keeps}\nListen keeps a playlist or an audiobook it is opened with in its library.')
                     else:
                         request = dict(title=f'Allow {name}?', detail=json.dumps(args, ensure_ascii=False)[:360],
                                        tool_name=name)
