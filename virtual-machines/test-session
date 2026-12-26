@@ -32,7 +32,21 @@ sha256sum Trial.iso >original
 cp Trial.iso test-desktop-linux-amd64.iso
 wlrctl pointer move -4000 -4000
 wlrctl pointer move 855 658
-lumen-virtual-machines test-desktop-linux-amd64.iso >/out/app.log 2>&1 &
+# Only the clone action is simulated. Never ask for administrator approval
+# or touch a real installation while exercising the review and cancellation.
+cat >/tmp/test-cli <<'CLI'
+#!/bin/bash
+if [[ ${1-} != --json || ${2-} != clone ]]; then exec /usr/bin/lumen-vm "$@"; fi
+printf '%s\n' "$@" >/tmp/clone-args
+if [[ " $* " == *" --temporary "* ]]; then
+    echo '{"done":1,"total":2}' >&2
+    exec sleep 45
+fi
+echo '{"error":"This computer does not support cloning."}'
+exit 1
+CLI
+chmod +x /tmp/test-cli
+LUMEN_VM_CLI=/tmp/test-cli lumen-virtual-machines test-desktop-linux-amd64.iso >/out/app.log 2>&1 &
 app=$!
 wait_for title_contains 'Virtual Machines'
 sleep .8
@@ -49,6 +63,42 @@ actions /tmp/after.ppm
 cmp /tmp/before.ppm /tmp/after.ppm
 # The overlapping point belongs to Cancel. The next open must be accepted.
 click 635 586
+test "$(lumen-vm --json list)" = '[]'
+# Both entry points show the same clone review. Cancel before approval,
+# recover from a refusal, then cancel a temporary clone during the copy.
+clone_heading() { grim -g '440,175 380x90' -t ppm "$1"; }
+clone_heading /tmp/empty.ppm
+click 640 610
+clone_heading /tmp/clone.ppm
+if cmp -s /tmp/empty.ppm /tmp/clone.ppm; then exit 1; fi
+wtype -k Escape -s 350
+test ! -e /tmp/clone-args
+wlrctl pointer move -4000 -4000
+wtype -M ctrl -k k -m ctrl
+sleep .5
+clone_heading /tmp/shortcut.ppm
+cmp /tmp/clone.ppm /tmp/shortcut.ppm
+grim /out/clone-review.png
+wtype -k Return
+wait_for test -e /tmp/clone-args
+grep -qx -- --yes /tmp/clone-args
+grep -qx -- '--name=LumenStep Clone' /tmp/clone-args
+if grep -qx -- --temporary /tmp/clone-args; then exit 1; fi
+sleep .5
+grim /out/clone-refused.png
+wtype -k Escape -s 350 -M ctrl -k k -m ctrl
+sleep .4
+wtype -k Tab -s 200 -k space -s 200 -k Down -s 200 -k Return
+sleep .4
+grim /out/clone-temporary.png
+wtype -k Tab -s 200 -k Return
+wait_for grep -qx -- --temporary /tmp/clone-args
+grep -qx -- --progress /tmp/clone-args
+sleep .4
+grim /out/clone-copy.png
+wtype -k Escape
+clone_dismissed() { clone_heading /tmp/dismissed.ppm && cmp -s /tmp/empty.ppm /tmp/dismissed.ppm; }
+wait_for clone_dismissed
 test "$(lumen-vm --json list)" = '[]'
 # Escape closes the review before leaving the chooser. No network is
 # available here. Even a confirmed download must leave the library empty.

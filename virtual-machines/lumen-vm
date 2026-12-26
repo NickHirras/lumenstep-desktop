@@ -133,6 +133,12 @@ def validate(config):
     sandbox = config.get("sandbox", False)
     guest_commands = config.get("guest_commands", False)
     require(type(sandbox) is bool and type(guest_commands) is bool, "Invalid disposable environment settings.")
+    if config.get("temporary"):
+        require(config["temporary"] is True and config.get("clone") is True and sandbox and not guest_commands
+                and not config.get("points") and not config.get("iso") and not config.get("trashed")
+                and config.get("active", "base") == "base" and config.get("format") == "raw"
+                and type(config.get("created")) is int and ID.fullmatch(config.get("id", "")),
+                "Invalid temporary clone settings.")
     require(sandbox or not guest_commands, "Guest commands are available only in disposable environments.")
     require(not sandbox or (config["network"] == "off" and not config.get("clipboard", False)
                             and not config.get("files", False)),
@@ -314,6 +320,121 @@ def catalog():
     return [dict(entry, memory=min(limit, entry["memory"]),
                  cpus=min(host["cpus"], entry["cpus"]), firmware=host["firmware"], network="off")
             for entry in vm_catalog.catalog(ARCH)]
+
+
+CLONE_SIZE = 32 * GiB
+CLONE_HELPER = "/usr/lib/lumenstep/clone/prepare"
+
+
+def desktop_preferences():
+    # The administrator helper never opens paths in the caller's home. Pass
+    # only these scalar choices, not a profile, account name or environment.
+    prefs = {"size": 40, "dodge": False}
+    path = Path.home() / ".config/lumenstep-desktop.json"
+    try:
+        with open_image(path, None) as stream:
+            data = stream.read(65537)
+        if len(data) <= 65536:
+            profile = json.loads(data)
+            if isinstance(profile, dict):
+                if type(profile.get("size")) is int and profile["size"] in (32, 40, 52):
+                    prefs["size"] = profile["size"]
+                prefs["dodge"] = profile.get("dodge") is True
+    except (OSError, ValueError, RecursionError):
+        pass
+    return prefs
+
+
+def receive_clone(stream, destination, progress):
+    # Only ordered extents within the advertised virtual disk. A truncated
+    # stream, missing sentinel or failed helper must not publish a machine.
+    last, end, budget = 0, 0, 0
+    incomplete = "The system copy didn’t finish. No machine was added."
+    with destination.open("xb") as out:
+        while True:
+            header = stream.read(16)
+            require(len(header) == 16, incomplete)
+            offset, length = struct.unpack(">QQ", header)
+            if (offset, length) == (CLONE_SIZE, 0):
+                require(end and not stream.read(1), incomplete)
+                break
+            require(offset >= end and length and offset + length <= CLONE_SIZE, incomplete)
+            out.seek(offset)
+            end = offset + length
+            while length:
+                chunk = stream.read(min(length, 4 * MiB))
+                require(chunk, incomplete)
+                if budget < len(chunk):
+                    budget = 64 * MiB
+                    check_space(destination.parent, budget)
+                budget -= len(chunk)
+                out.write(chunk)
+                length -= len(chunk)
+                if progress and time.monotonic() - last >= .1:
+                    print(json.dumps(dict(done=end - length, total=CLONE_SIZE)), file=sys.stderr, flush=True)
+                    last = time.monotonic()
+        out.truncate(CLONE_SIZE)
+        out.flush()
+        os.fsync(out.fileno())
+
+
+def prepare_clone(destination, progress):
+    prefs = json.dumps(desktop_preferences()).encode() + b"\n"
+    with tempfile.TemporaryFile() as errors:
+        helper = subprocess.Popen(["/usr/bin/pkexec", "--disable-internal-agent", CLONE_HELPER],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
+        try:
+            try:
+                with helper.stdin:
+                    helper.stdin.write(prefs)
+                receive_clone(helper.stdout, destination, progress)
+            except (ValueError, BrokenPipeError):
+                # Closing the reader also tells a still-copying privileged
+                # helper to release its snapshot. Never signal a root PID.
+                helper.stdout.close()
+                try:
+                    helper.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    pass
+                if helper.returncode == 126:
+                    raise ValueError("Authorization canceled. No machine was added.")
+                errors.seek(0)
+                for line in errors.read(4096).decode(errors="replace").splitlines():
+                    if line.startswith("Clone: "):
+                        raise ValueError(line[7:])
+                require(helper.returncode != 127, "Administrator authorization is required to clone this computer.")
+                raise
+            require(helper.wait() == 0, "Couldn’t finish the system copy. No machine was added.")
+        finally:
+            helper.stdin.close()
+            helper.stdout.close()
+
+
+def clone(args):
+    require(args.yes, "Review the system copy and confirm with --yes.")
+    require(ARCH == "amd64" and os.path.isfile(CLONE_HELPER),
+            "Cloning requires the amd64 LumenStep installation with Btrfs.")
+    require(os.access("/dev/kvm", os.R_OK | os.W_OK), "Cloning requires access to KVM hardware virtualization.")
+    folder = LIBRARY / uuid.uuid4().hex
+    config = defaults()
+    config.update(name=args.name if args.name is not None else "Clone of This Computer", disk=CLONE_SIZE // GiB,
+                  os="lumenstep", trashed=0, iso="", media="", format="raw", sandbox=True, clone=True,
+                  temporary=args.temporary, guest_commands=False, **FEATURES)
+    if args.temporary:
+        config.update(id=folder.name, created=int(time.time()))
+    validate(config)
+    check_space(LIBRARY, GiB)
+    with tempfile.TemporaryDirectory(dir=LIBRARY, prefix=".clone-") as temp:
+        stage = Path(temp)
+        prepare_clone(stage / "disk", args.progress)
+        require(disk_info(stage / "disk", "raw") == CLONE_SIZE, "The system copy has the wrong size.")
+        save(stage, config)
+        if args.progress:
+            print(json.dumps(dict(done=CLONE_SIZE, total=CLONE_SIZE)), file=sys.stderr, flush=True)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        move_exclusive(stage, folder)
+        sync(LIBRARY)
+    return record(folder, config, "stopped")
 
 
 def create(args):
@@ -513,6 +634,42 @@ def running(lease):
     return False
 
 
+def discard_temporary(folder, config, lease):
+    # The caller holds the directory lock. Check the independent worker
+    # lease too: a missing QMP connection alone is never evidence of exit.
+    require(config.get("temporary") and config.get("id") == folder.name and not running(lease),
+            "Cannot discard this temporary machine while it’s in use.")
+    names = contents(folder, config)
+    with contextlib.ExitStack() as stack:
+        fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, fd)
+        for name in names:
+            require(source_id(os.stat(name, dir_fd=fd, follow_symlinks=False)) == names[name],
+                    "The temporary machine changed. Check its files.")
+        for name in names:
+            os.unlink(name, dir_fd=fd)
+    folder.rmdir()
+
+
+def wait_temporary(ident, boot):
+    # Outlive the library and guest windows. The worker owns the flock
+    # until exit. Wait without holding the directory lock, so power
+    # commands and refreshes can still acquire it.
+    require(ID.fullmatch(ident) and ID.fullmatch(boot), "Invalid temporary machine identity.")
+    folder = LIBRARY / ident
+    with contextlib.ExitStack() as stack:
+        lock_folder(stack, folder)
+        config = read_config(folder)
+        require(config.get("temporary") and config.get("boot_id") == boot, "The machine changed.")
+        regular(folder / "lease")
+        fd = os.open(folder / "lease", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as lease:
+        fcntl.flock(lease, fcntl.LOCK_EX)
+    with locked_machine(folder) as (config, lease, monitor):
+        if not monitor and config.get("temporary") and config.get("boot_id") == boot:
+            discard_temporary(folder, config, lease)
+
+
 def start(folder, config):
     _, available = resources()
     require(config["memory"] + 256 <= available,
@@ -520,9 +677,10 @@ def start(folder, config):
     check_space(folder)
     runtime = controls(folder, config, create=True)
     config["boot_id"] = uuid.uuid4().hex
-    accelerators = [False]
+    accelerators = [] if config.get("temporary") else [False]
     if os.access("/dev/kvm", os.R_OK | os.W_OK):
         accelerators.insert(0, True)
+    require(accelerators, "This temporary clone needs access to KVM hardware virtualization.")
     for kvm in accelerators:
         config["acceleration"] = "kvm" if kvm else "tcg"
         save(folder, config)
@@ -533,6 +691,10 @@ def start(folder, config):
             for path in (runtime / "vnc", runtime / "qmp", runtime / "qga", runtime / "exchange"):
                 if path.is_socket():
                     path.unlink()
+            if config.get("temporary"):
+                subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "--wait-temporary",
+                                  folder.name, config["boot_id"]], start_new_session=True,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             worker = subprocess.Popen(command(folder, config, lease.fileno(), kvm),
                                       pass_fds=(lease.fileno(),), cwd="/", start_new_session=True,
                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors)
@@ -558,7 +720,7 @@ def start(folder, config):
 MAX_POINTS = 64
 MAX_CONFIG = 256 * 1024
 POINT_SETTINGS = ("memory", "cpus", "firmware", "media")
-COPY_COMMANDS = ("create", "download", "duplicate", "sandbox", "save-point", "restore-point")
+COPY_COMMANDS = ("clone", "create", "download", "duplicate", "sandbox", "save-point", "restore-point")
 
 
 def slot_files(slot):
@@ -1043,6 +1205,9 @@ def action(folder, config, args, lease, monitor):
     verb = args.command
     state = monitor.state() if monitor else "stopped"
     item = record(folder, config, state)
+    if config.get("temporary"):
+        require(verb in ("show", "list", "library", "start", "pause", "resume", "shutdown", "force-off"),
+                "Temporary clones are discarded on shutdown. Create a lasting clone to keep changes.")
     if verb in ("show", "list", "library", "points"):
         return item
     require(args.if_revision is None or args.if_revision == item["revision"],
@@ -1090,7 +1255,12 @@ def action(folder, config, args, lease, monitor):
                     save(folder, config)
                 raise
         if verb == "start":
-            return start(folder, config)
+            try:
+                return start(folder, config)
+            except Exception:
+                if config.get("temporary") and not running(lease):
+                    discard_temporary(folder, config, lease)
+                raise
         if verb in ("save-point", "duplicate", "sandbox", "restore-point", "delete-point"):
             if verb == "sandbox":
                 require(args.if_revision, "Review the source machine first. Use --if-revision to confirm.")
@@ -1191,6 +1361,14 @@ def machine(folder, args):
     if args.command in EXCHANGE:
         return exchange(folder, args)
     with locked_machine(folder) as (config, lease, monitor):
+        if config.get("temporary") and not monitor:
+            # Crash recovery, including a canceled hand-off between clone
+            # and start. An already-booted copy must never start again.
+            if config.get("boot_id") or time.time() - config["created"] > 3600:
+                discard_temporary(folder, config, lease)
+                if args.command in ("library", "list"):
+                    return None
+                raise ValueError("The temporary clone was discarded.")
         return action(folder, config, args, lease, monitor)
 
 
@@ -1226,7 +1404,11 @@ def library(args):
             continue
         try:
             item = machine(folder, args)
+            if item is None:
+                continue
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            if not folder.exists():
+                continue  # The temporary machine was discarded during the refresh.
             # One lost monitor or damaged settings file must not hide other VMs.
             item = dict(defaults(), id=folder.name, name="Unavailable machine", state="unavailable",
                         media="", iso="", revision="", vnc="", trashed=0, sandbox=False, guest_commands=False)
@@ -1258,6 +1440,11 @@ def parse():
     commands.add_parser("defaults", help="show recommended settings")
     commands.add_parser("library", help="show all machines, Trash and default settings")
     commands.add_parser("list", help="list machines").add_argument("--trash", action="store_true")
+    clone_parser = commands.add_parser("clone", help="clone this computer into an offline sandbox", allow_abbrev=False)
+    clone_parser.add_argument("--yes", action="store_true", help="confirm the reviewed system copy")
+    clone_parser.add_argument("--name")
+    clone_parser.add_argument("--temporary", action="store_true", help="discard on power off")
+    clone_parser.add_argument("--progress", action="store_true", help="report copy progress on stderr")
     for verb, help_text in (
         ("download", "verify a catalog download and create a shut-down machine"),
         ("finish-install", "remove the installer from a shut-down machine and start from disk"),
@@ -1340,6 +1527,9 @@ def byte_size(size):
 
 def main():
     os.umask(0o077)
+    if len(sys.argv) == 4 and sys.argv[1] == "--wait-temporary":
+        private(LIBRARY)
+        return wait_temporary(*sys.argv[2:])
     args = parse()
     require(ARCH, "Virtual Machines requires an amd64 or arm64 computer.")
     if args.command in COPY_COMMANDS:
@@ -1356,6 +1546,8 @@ def main():
             result = library(args)
             if args.command == "list":
                 result = result["trash" if args.trash else "machines"]
+        elif args.command == "clone":
+            result = clone(args)
         elif args.command in ("create", "download"):
             result = create(args)
         else:

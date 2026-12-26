@@ -46,6 +46,19 @@ Use **…** in the guest window or the **Share** menu. Each transfer has its own
 * **Get Guest Text…** waits for you to copy text inside the guest. Copy it again if it was already selected. Review the result before replacing this computer’s clipboard. Both directions accept plain text up to 64 KiB.
 * **Send File…** gives the guest a copy of one regular file up to 512 MiB. Look in the guest’s Downloads folder. The guest chooses the destination. No host folder is mounted and there is no automatic return path.
 
+## Clone this computer
+
+Choose **Machine → Clone This Computer…** (Ctrl+K). Give the copy a name, choose what happens after shutdown and select **Clone and Start**. Approve the system copy as an administrator. Apps start fresh. The computer you’re using keeps running.
+
+* **Keep in Library** saves the clone between boots. It starts as an offline sandbox. You can make restore points, create other sandboxes from it and move it to Trash. **Keep Sandbox…** turns it into a regular virtual machine.
+* **Delete Permanently** discards the entire clone when it powers off, including after a crash. Closing the window leaves it running. A restart within the guest keeps the same disk until QEMU exits.
+
+The clone uses a fresh local account named `clone` with automatic sign-in and passwordless sudo **inside the guest**. To set a guest password for unlocking, run `sudo passwd clone` in the clone. Anyone with the virtual disk can access its contents. Keep it offline if you don’t trust the software you plan to run.
+
+The copy includes the running kernel, public files of system packages under `/usr`, package records, selected system configuration and your Dock size and hiding preference. Other preferences start with defaults. Home folders, personal logins, keyrings, browser profiles, local software in `/usr/local`, containers, private repositories and other drives stay behind. Software can include private information in its own installed files. Apps that need custom services, configuration or extra data may need setup again. The clone has no configured package sources.
+
+Cloning requires KVM on an amd64 installation with the LumenStep Btrfs layout, an installed running kernel and no package changes in progress. The system takes a short-lived, read-only snapshot and assembles a standalone UEFI disk. Allow space for two copies of the installed software during creation. Each virtual disk can grow to 32 GiB. The copy uses ext4, so it can survive a restore of the original computer and cannot itself be the source of another Btrfs system clone.
+
 ## Try changes in a sandbox
 
 Select a shut-down machine or one of its restore points. Choose **Machine → Create Sandbox…** (Ctrl+B). The sandbox gets an independent copy of the guest disk, including its accounts, credentials and files. Use a clean base image when granting tools access. Changes in the sandbox stay separate from the original.
@@ -80,6 +93,8 @@ Use [lumen-vm and its JSON API](cli.md) for the full lifecycle, including creati
 
 From a checkout, run `./lumen packages` then `./lumen virtual-machines-test`. The test uses local packages, disposable images and an isolated Wayland session. No ISO download or host guest library is needed.
 
+Run `virtual-machines/fork/test --clone` after `./lumen packages` with a matching local ISO build image, nested KVM and the [fixture prerequisites](fork/README.md). It exercises authorization, data exclusions, two concurrent desktops, reopening and automatic deletion inside a disposable computer. Only that outer VM receives a test polkit rule.
+
 ### Fork a running desktop (experiment)
 
-The [fork proof of concept](fork/README.md) boots two writable copies of a running LumenStep desktop in separate KVM windows. Run `virtual-machines/fork/test --interactive` to try it on a disposable computer made from the ISO build. It runs separately from the installed app.
+For an earlier approach, the [fork proof of concept](fork/README.md) boots two writable copies of a running LumenStep desktop in separate KVM windows. Run `virtual-machines/fork/test --interactive` to try it on a disposable computer made from the ISO build. It runs separately from the installed app.

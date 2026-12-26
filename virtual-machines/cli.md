@@ -26,6 +26,17 @@ lumen-vm show "$id"
 lumen-vm finish-install "$id" --yes --if-revision "$revision"
 ```
 
+## Clone the installed system
+
+Review [which files carry over and how the guest account works](README.md#clone-this-computer) before confirming. Run as the signed-in user. The fixed system helper requests administrator authorization through polkit. No source path is accepted.
+
+```sh
+lumen-vm --json clone --name "Upgrade trial" --yes
+lumen-vm --json clone --name "One session" --temporary --yes
+```
+
+Each returns a shut-down offline sandbox with `clone: true` and a new ID. Use `start ID` to boot it. `--progress` reports virtual disk offsets on stderr during transfer. The first form persists across shutdowns. The second reports `temporary: true`, disables guest commands and storage changes, and permanently discards the disk when the worker exits. A failed start also discards it. If the caller never starts it, library access after one hour reclaims it. Refreshing the library recovers interrupted cleanup.
+
 ## Download an installer
 
 `lumen-vm --json catalog` lists the installers for this processor without accessing the network. Each entry includes an `id`, versioned name, HTTPS URL, expected byte `size`, `sha256` or `sha512`, and suggested hardware. Use the reviewed ID and checksum to create an offline machine. For example, on amd64 you can download LumenStep.

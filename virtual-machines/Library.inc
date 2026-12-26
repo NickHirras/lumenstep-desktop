@@ -68,6 +68,8 @@ static NSString *VMState(NSDictionary *machine) {
     NSString *state = [machine objectForKey:@"state"];
     NSString *label = [state isEqual:@"running"] ? @"Running" : [state isEqual:@"paused"] ? @"Paused" :
         [state isEqual:@"stopped"] ? @"Shut down" : @"Unavailable";
+    if ([[machine objectForKey:@"temporary"] boolValue])
+        return [@"Temporary sandbox · " stringByAppendingString:label];
     return [[machine objectForKey:@"sandbox"] boolValue] ? [@"Sandbox · " stringByAppendingString:label] : label;
 }
 

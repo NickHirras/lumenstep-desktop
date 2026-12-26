@@ -346,6 +346,15 @@ install -Dm755 virtual-machines/start "$root/work/virtual-machines/start"
 install -Dm755 virtual-machines/lumen-vm "$dest/usr/bin/lumen-vm"
 install -m644 virtual-machines/{vm_catalog,vm_identify,vm_exchange,vm_guest,vm_screenshot}.py "$root/work/virtual-machines/"
 install -m644 virtual-machines/{README,cli}.md "$doc/"
+if [[ $native_arch == amd64 ]]; then
+    install -Dm755 virtual-machines/clone/prepare "$root/clone/prepare"
+    install -m644 virtual-machines/clone/{disk,system_tree}.py "$root/clone/"
+    install -Dm644 virtual-machines/clone/org.lumenstep.clone.policy "$dest/usr/share/polkit-1/actions/org.lumenstep.clone.policy"
+    units="$dest/usr/lib/systemd/system"
+    mkdir -p "$units/multi-user.target.wants"
+    install -m644 virtual-machines/clone/lumenstep-clone-cleanup.service "$units/"
+    ln -s ../lumenstep-clone-cleanup.service "$units/multi-user.target.wants/"
+fi
 finish 'Virtual Machines for local images and verified installers' runtime
 
 begin accounts

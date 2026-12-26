@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Remove interrupted Virtual Machines system copies
+ConditionPathExists=/var/lib/lumenstep-clone
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/lumenstep/clone/prepare --cleanup

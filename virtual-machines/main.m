@@ -33,6 +33,7 @@ static BOOL Live(NSDictionary *m) {
 
 static NSString *VMCopyTitle(NSString *verb) {
     if ([verb isEqual:@"download"]) return @"Downloading and verifying the installer";
+    if ([verb isEqual:@"clone"]) return @"Cloning this computer";
     if ([verb isEqual:@"create"]) return @"Preparing your machine";
     if ([verb isEqual:@"save-point"]) return @"Saving a restore point";
     if ([verb isEqual:@"sandbox"]) return @"Preparing an offline sandbox";
@@ -62,7 +63,7 @@ static NSArray *ImageTypes(void) {
     LMProgress *progress;
     LMBarButton *add, *trash, *back, *primary, *settings, *more, *disc, *restorePoints;
     LMBarButton *library, *full, *keyboard, *pause, *tools, *retry;
-    LMBarButton *downloadButton, *bootHelp, *guestFinish;
+    LMBarButton *downloadButton, *cloneButton, *cloneSidebar, *bootHelp, *guestFinish;
     LMSetupFlow *catalogFlow;
     LMSetupChooser *catalogChoices;
     NSDictionary *profile;
@@ -99,6 +100,7 @@ static NSArray *ImageTypes(void) {
 - (void)syncScreens:(NSDictionary *)result;
 - (void)connectScreen;
 - (void)saveScreenshot:(id)sender;
+- (void)cloneComputer:(id)sender;
 - (void)sandbox:(id)sender;
 - (void)keep:(id)sender;
 - (void)sendFile:(id)sender;
@@ -216,6 +218,7 @@ static NSArray *ImageTypes(void) {
     [self menu:machines title:@"New Virtual Machine…" action:@selector(openCatalog:) key:@"n"];
     [self menu:machines title:@"Choose Image…" action:@selector(choose:) key:@"o"];
     [self menu:machines title:@"Download an Operating System…" action:@selector(openCatalog:) key:@"d"];
+    [self menu:machines title:@"Clone This Computer…" action:@selector(cloneComputer:) key:@"k"];
     [self menu:machines title:@"Settings…" action:@selector(edit:) key:@","];
     [machines addItem:[NSMenuItem separatorItem]];
     [self menu:machines title:@"Start or Show Screen" action:@selector(activate:) key:@"r"];
@@ -264,6 +267,8 @@ static NSArray *ImageTypes(void) {
     listScroll = VMScroller(sidebar,list);
     add = VMButton(sidebar,self,@selector(openCatalog:));
     trash = VMButton(sidebar,self,@selector(toggleTrash:));
+    cloneSidebar = VMButton(sidebar,self,@selector(cloneComputer:));
+    [cloneSidebar setOutlined:NO];
     details = [[[LMFormPage alloc] initWithFrame:NSZeroRect] autorelease];
     detailsScroll = VMScroller(surface,details);
     art = [[[VMLandscape alloc] initWithFrame:NSZeroRect] autorelease];
@@ -282,6 +287,7 @@ static NSArray *ImageTypes(void) {
     back = VMButton(surface,self,@selector(showLibrary:));
     primary = VMButton(details,self,@selector(primary:));
     downloadButton = VMButton(details,self,@selector(openCatalog:));
+    cloneButton = VMButton(details,self,@selector(cloneComputer:));
     bootHelp = VMButton(details,self,@selector(bootHelp:));
     [bootHelp setOutlined:NO];
     settings = VMButton(details,self,@selector(edit:));
@@ -477,7 +483,8 @@ static NSArray *ImageTypes(void) {
 - (NSArray *)points { return [selected objectForKey:@"points"]; }
 - (NSDictionary *)selectedPoint { return Find([self points],pointID); }
 - (BOOL)canChangePoints {
-    return !job && !inTrash && !viewing && [[selected objectForKey:@"state"] isEqual:@"stopped"];
+    return !job && !inTrash && !viewing && ![[selected objectForKey:@"temporary"] boolValue] &&
+        [[selected objectForKey:@"state"] isEqual:@"stopped"];
 }
 - (BOOL)canAddPoint { return [self canChangePoints] && [[self points] count] < VMPointLimit; }
 - (BOOL)canUseSelectedPoint { return [self canChangePoints] && showingPoints && [self selectedPoint] != nil; }
@@ -555,7 +562,13 @@ static NSArray *ImageTypes(void) {
     [add setFrame:LMLogicalRect(b,NSMakeRect(w-margin-newWidth,margin,newWidth,LMSizeTarget),rtl)];
     [add setEnabled:!job];
     [group setFrame:LMLogicalRect(b,NSMakeRect(margin,margin+LMSpace1,w-3*margin-newWidth,LMTypeHeadingHeight),rtl)];
-    [listScroll setFrame:NSMakeRect(0,LMSizeOptionRow,w-1,h-2*LMSizeOptionRow)];
+    [cloneSidebar setHidden:inTrash];
+    CGFloat cloneWidth = VMStyle(cloneSidebar,@"Clone This Computer…",LMIconCopy,NO);
+    CGFloat bottom = h-LMSizeTarget-margin;
+    CGFloat extra = inTrash ? 0 : LMSizeTarget+LMSpace2;
+    [cloneSidebar setEnabled:!job];
+    [cloneSidebar setFrame:LMLogicalRect(b,NSMakeRect(LMSpace2,bottom-extra,cloneWidth,LMSizeTarget),rtl)];
+    [listScroll setFrame:NSMakeRect(0,LMSizeOptionRow,w-1,h-2*LMSizeOptionRow-extra)];
     [listScroll setHasVerticalScroller:[[self items] count]*LMSizeOptionRow > NSHeight([listScroll frame])];
     [listScroll tile];
     NSSize size = [listScroll contentSize];
@@ -566,7 +579,7 @@ static NSArray *ImageTypes(void) {
     CGFloat tw = VMStyle(trash,label,inTrash ? LMIconBack : LMIconTrash,NO);
     [trash setOutlined:NO];
     [trash setEnabled:!job];
-    [trash setFrame:LMLogicalRect(b,NSMakeRect(LMSpace2,h-LMSizeTarget-margin,tw,LMSizeTarget),rtl)];
+    [trash setFrame:LMLogicalRect(b,NSMakeRect(LMSpace2,bottom,tw,LMSizeTarget),rtl)];
     [sidebar setNeedsDisplay:YES];
 }
 - (void)arrangeDetails:(NSRect)frame {
@@ -579,13 +592,13 @@ static NSArray *ImageTypes(void) {
     BOOL lowSpace = available && [[selected objectForKey:@"low_space"] boolValue];
     BOOL hasDisc = available && !inTrash && [[selected objectForKey:@"iso"] length];
     BOOL inserted = [[selected objectForKey:@"media"] length] > 0;
-    BOOL downloading = [[job name] isEqual:@"download"];
+    BOOL fromProfile = [[job name] isEqual:@"download"] || [[job name] isEqual:@"clone"];
     BOOL firstRun = empty && !inTrash && !loadingFailed && snapshot;
     NSString *heading, *sub, *action, *note;
     NSInteger icon = -1;
     if (copying) {
         heading = canceling ? @"Canceling…" : copyTitle;
-        sub = downloading ? [profile objectForKey:@"name"] : [[job name] isEqual:@"create"] ? [source lastPathComponent] : VMName([self items],selected);
+        sub = fromProfile ? [profile objectForKey:@"name"] : [[job name] isEqual:@"create"] ? [source lastPathComponent] : VMName([self items],selected);
         note = @"You can close this window and follow progress in Activities.";
         action = @"Cancel";
     } else if (!snapshot || loadingFailed) {
@@ -594,9 +607,9 @@ static NSArray *ImageTypes(void) {
         note = @"";
         action = @"Try Again";
     } else if (empty) {
-        heading = inTrash ? @"No virtual machines in Trash" : @"Try another operating system";
+        heading = inTrash ? @"No virtual machines in Trash" : @"Create a virtual machine";
         sub = inTrash ? @"Machines you move to Trash also appear in Files." :
-            @"Use an image you have or download a system. Your virtual machine gets its own disk, separate from this computer’s files.";
+            @"Choose an image, download a system or clone this computer. Each machine gets its own virtual disk.";
         action = inTrash ? @"All Machines" : @"Choose Image…";
         icon = inTrash ? LMIconBack : LMIconFolder;
         note = inTrash ? @"" : @"You can also drop an ISO, IMG, RAW or QCOW2 file here.";
@@ -613,6 +626,8 @@ static NSArray *ImageTypes(void) {
         icon = !available ? LMIconRefresh : inTrash ? LMIconUndo : live ? LMIconComputer : LMIconPlay;
         note = !available ? @"Check that your virtual machine files are available, then refresh." :
             inTrash ? @"Restore here or in Files. Emptying Trash permanently deletes this machine, its virtual disk and restore points." :
+            [[selected objectForKey:@"temporary"] boolValue] ?
+                @"Turning off this temporary clone permanently deletes it and everything on its disk. Closing its window leaves it running." :
             [[selected objectForKey:@"sandbox"] boolValue] ?
                 ([[selected objectForKey:@"guest_commands"] boolValue] ?
                 @"Guest commands are on. Shut down and open Settings to turn them off." :
@@ -645,12 +660,14 @@ static NSArray *ImageTypes(void) {
     [primary setEnabled:copying ? !canceling : !job];
     [downloadButton setHidden:!firstRun];
     [downloadButton setEnabled:!job];
+    [cloneButton setHidden:!firstRun];
+    [cloneButton setEnabled:!job];
     [bootHelp setHidden:!available || inTrash];
     [bootHelp setEnabled:!job];
-    [settings setHidden:!available || inTrash || live];
+    [settings setHidden:!available || inTrash || live || [[selected objectForKey:@"temporary"] boolValue]];
     [disc setHidden:!hasDisc || (live && !inserted)];
-    [more setHidden:!available];
-    [restorePoints setHidden:!available || inTrash || live];
+    [more setHidden:!available || (!live && [[selected objectForKey:@"temporary"] boolValue])];
+    [restorePoints setHidden:!available || inTrash || live || [[selected objectForKey:@"temporary"] boolValue]];
     [more setEnabled:!job];
     [settings setEnabled:!job];
     [disc setEnabled:!job];
@@ -661,6 +678,7 @@ static NSArray *ImageTypes(void) {
     [disc setAction:inserted ? @selector(finishInstall:) : @selector(changeMedia:)];
     CGFloat dw = VMStyle(disc,inserted ? @"Installation Finished…" : @"Insert Disc",inserted ? LMIconEject : LMIconDrive,NO);
     CGFloat downloadWidth = VMStyle(downloadButton,@"Download an OS…",LMIconDown,NO);
+    CGFloat cloneWidth = VMStyle(cloneButton,@"Clone This Computer…",LMIconCopy,NO);
     CGFloat helpWidth = VMStyle(bootHelp,@"Startup Help",LMIconInfo,NSWidth(frame) < LMSizeSheet+LMSpace8);
     NSString *pointsLabel = [NSString stringWithFormat:@"Restore Points (%lu)",(unsigned long)[[self points] count]];
     CGFloat rw = VMStyle(restorePoints,pointsLabel,LMIconHistory,NO);
@@ -709,6 +727,10 @@ static NSArray *ImageTypes(void) {
         if (firstRun && !paired) {
             y += LMSizeTarget + LMSpace2;
             [downloadButton setFrame:NSMakeRect(center-downloadWidth/2,y,downloadWidth,LMSizeTarget)];
+        }
+        if (firstRun) {
+            y += LMSizeTarget + LMSpace2;
+            [cloneButton setFrame:NSMakeRect(center-cloneWidth/2,y,cloneWidth,LMSizeTarget)];
         }
         y += LMSizeTarget + LMSpace5;
         if (![disc isHidden]) {
@@ -963,7 +985,9 @@ static NSArray *ImageTypes(void) {
     BOOL focused = viewing && [window firstResponder] == display;
     NSString *caption = !viewing ? AppTitle : [NSString stringWithFormat:@"%@  —  %@",
         focused ? @"Left Ctrl+Alt releases keyboard" : AppTitle, VMName([self items],selected)];
-    if (viewing && [[selected objectForKey:@"sandbox"] boolValue])
+    if (viewing && [[selected objectForKey:@"temporary"] boolValue])
+        caption = [caption stringByAppendingString:@"  ·  Temporary sandbox · Deleted at shutdown"];
+    else if (viewing && [[selected objectForKey:@"sandbox"] boolValue])
         caption = [caption stringByAppendingString:[[selected objectForKey:@"guest_commands"] boolValue] ?
             @"  ·  Sandbox · Guest commands on" : @"  ·  Sandbox"];
     if (![[window title] isEqual:caption]) [window setTitle:caption];
@@ -1001,7 +1025,7 @@ static NSArray *ImageTypes(void) {
         if (NSWidth(panes.list)>0) {
             [sidebar setHidden:NO];
             [self arrangeSidebar:panes.list];
-            [order addObjectsFromArray:[NSArray arrayWithObjects:list,add,trash,nil]];
+            [order addObjectsFromArray:[NSArray arrayWithObjects:list,add,cloneSidebar,trash,nil]];
         }
         if (NSWidth(panes.detail)>0) {
             [detailsScroll setHidden:NO];
@@ -1013,7 +1037,7 @@ static NSArray *ImageTypes(void) {
                 panes.detail.size.height -= LMSizeHeader;
             }
             [self arrangeDetails:panes.detail];
-            [order addObjectsFromArray:[NSArray arrayWithObjects:back,more,settings,downloadButton,primary,disc,restorePoints,bootHelp,nil]];
+            [order addObjectsFromArray:[NSArray arrayWithObjects:back,more,settings,downloadButton,primary,cloneButton,disc,restorePoints,bootHelp,nil]];
         }
         if (!split && !inTrash && [[snapshot objectForKey:@"trash"] count] && !job && !loadingFailed) {
             [back setHidden:NO];
@@ -1070,7 +1094,7 @@ static NSArray *ImageTypes(void) {
     activity = [LMActivity begin:copyTitle ?: (transferVerb ? @"Sharing with a virtual machine" : @"Updating a virtual machine")
         owner:self show:@selector(showWindow:) stop:copyTitle ? @selector(cancelCopy:) : transferVerb ? @selector(stopTransfer:) : NULL];
     [activity setAppIdentifier:@"org.lumenstep.virtual-machines"];
-    [activity setStatusText:[verb isEqual:@"download"] ? [profile objectForKey:@"name"] : machine ? [machine objectForKey:@"name"] : [source lastPathComponent]];
+    [activity setStatusText:([verb isEqual:@"download"] || [verb isEqual:@"clone"]) ? [profile objectForKey:@"name"] : machine ? [machine objectForKey:@"name"] : [source lastPathComponent]];
     if (copyTitle) {
         canceling = NO;
         [progress setCompleted:0 total:0 label:[verb isEqual:@"download"] ? @"Downloading installer" : @"Copying files"];
@@ -1214,7 +1238,7 @@ static NSArray *ImageTypes(void) {
     // A refresh started during this operation can predate its result.
     [query abandon:YES]; Replace(&query,nil); Replace(&queryReply,nil);
     [activity finish]; activity = nil;
-    BOOL imported = [verb isEqual:@"create"] || [verb isEqual:@"download"];
+    BOOL imported = [verb isEqual:@"create"] || [verb isEqual:@"download"] || [verb isEqual:@"clone"];
     if (imported) { Replace(&source,nil); Replace(&profile,nil); }
     BOOL copying = VMCopyTitle(verb) != nil;
     if (copying) {
@@ -1246,7 +1270,14 @@ static NSArray *ImageTypes(void) {
     if (status || ![result objectForKey:@"id"]) {
         NSString *error = [result objectForKey:@"error"] ?: (cancellationRequested ?
             @"The copy stopped. Check the library before trying again." : fallback);
-        if ([verb isEqual:@"download"] && cancellationRequested) {
+        if ([verb isEqual:@"clone"] && cancellationRequested) {
+            [self layout];
+            LMAnnounce(surface,@"Cloning canceled.");
+        } else if ([verb isEqual:@"clone"] && [window isVisible]) {
+            [self layout];
+            [LMReview presentIn:window header:[self inset] title:@"Couldn’t clone this computer"
+                explanation:error confirm:nil target:nil action:NULL];
+        } else if ([verb isEqual:@"download"] && cancellationRequested) {
             [self layout];
             LMAnnounce(surface,@"Download canceled.");
         } else if ([verb isEqual:@"download"] && [window isVisible]) {
@@ -1653,6 +1684,34 @@ static NSArray *ImageTypes(void) {
         VMName([self items],selected)];
     [self namePointCommand:@"save-point" point:nil title:@"Create Restore Point" explanation:message confirm:@"Create" name:@""];
 }
+- (void)cloneComputer:(id)sender {
+    if (![self allows:_cmd]) return;
+    NSString *name = @"LumenStep Clone";
+    LMFormSheet *sheet = [LMFormSheet presentFormIn:window header:[self inset]
+        title:@"Clone This Computer"
+        explanation:@"Copy system apps and your Dock size and hiding preferences into an offline sandbox. Home folders and login credentials stay here. Apps may contain private data.\n\nThe clone signs in automatically with administrator access inside the sandbox. Cloning requires administrator approval, Btrfs and KVM on an amd64 LumenStep computer."
+        confirm:@"Clone and Start" target:self action:@selector(confirmClone:)];
+    [sheet setValidator:self];
+    [sheet addField:@"name" label:@"Name" required:YES value:name help:@"The clone has a 32 GiB virtual disk."
+        remedy:@"Use 1 to 80 characters on one line."];
+    LMChoice *lifetime = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+    [lifetime addItemsWithTitles:[NSArray arrayWithObjects:@"Keep in Library",@"Delete Permanently",nil]];
+    [lifetime selectItemAtIndex:0];
+    [lifetime setToolTip:@"After shutdown"];
+    [sheet addControl:@"temporary" label:@"After shutdown" control:lifetime
+        help:@"Keep the clone to reopen it later. “Delete Permanently” removes the clone and all its changes when it turns off, even after a crash."];
+    [sheet setTextScale:1 touch:NO rightToLeft:LMViewIsRTL(surface)];
+    [sheet focusFieldForKey:@"name" selectingRange:NSMakeRange(0,[name length])];
+}
+- (void)confirmClone:(LMFormSheet *)sheet {
+    if (![sheet confirmed]) return;
+    NSString *name = [sheet stringForKey:@"name"];
+    NSMutableArray *args = [NSMutableArray arrayWithObjects:@"--yes",[@"--name=" stringByAppendingString:name],@"--progress",nil];
+    if ([(LMChoice *)[sheet controlForKey:@"temporary"] indexOfSelectedItem] == 1) [args addObject:@"--temporary"];
+    Replace(&profile,[NSDictionary dictionaryWithObject:name forKey:@"name"]);
+    showingPoints = NO;
+    [self run:@"clone" machine:nil extra:args];
+}
 - (void)sandbox:(id)sender {
     if (![self allows:_cmd]) return;
     NSDictionary *point = showingPoints ? [self selectedPoint] : nil;
@@ -1723,7 +1782,7 @@ static NSArray *ImageTypes(void) {
     BOOL stopped = [[selected objectForKey:@"state"] isEqual:@"stopped"];
     if (sel_isEqual(action,@selector(help:)) || sel_isEqual(action,@selector(showLibrary:))) return YES;
     if (catalogFlow) return sel_isEqual(action,@selector(choose:));
-    if (sel_isEqual(action,@selector(openCatalog:))) return [self canOpen];
+    if (sel_isEqual(action,@selector(openCatalog:)) || sel_isEqual(action,@selector(cloneComputer:))) return [self canOpen];
     if (sel_isEqual(action,@selector(saveScreenshot:))) return viewing && [display isConnected] && !captureActivity;
     if (sel_isEqual(action,@selector(toggleSound:)) || sel_isEqual(action,@selector(toggleResize:))) return viewing;
     if (sel_isEqual(action,@selector(sharingHelp:))) return viewing && ![[selected objectForKey:@"sandbox"] boolValue];
@@ -1738,7 +1797,7 @@ static NSArray *ImageTypes(void) {
     if (sel_isEqual(action,@selector(restore:)) || sel_isEqual(action,@selector(destructiveTrash:))) return inTrash && stopped;
     if (inTrash) return NO;
     if (sel_isEqual(action,@selector(showRestorePoints:)) || sel_isEqual(action,@selector(duplicateMachine:)))
-        return stopped && !viewing;
+        return [self canChangePoints];
     if (sel_isEqual(action,@selector(sandbox:))) return [self canChangePoints] && (!showingPoints || [self selectedPoint]);
     if (sel_isEqual(action,@selector(keep:))) return [self canChangePoints] && !showingPoints && [[selected objectForKey:@"sandbox"] boolValue];
     if (sel_isEqual(action,@selector(createPoint:))) return [self canAddPoint];
@@ -1749,7 +1808,8 @@ static NSArray *ImageTypes(void) {
     if (showingPoints) return NO;
     if (sel_isEqual(action,@selector(bootHelp:))) return YES;
     if (sel_isEqual(action,@selector(finishInstall:))) return [[selected objectForKey:@"media"] length] && (stopped || Live(selected));
-    if (sel_isEqual(action,@selector(edit:)) || sel_isEqual(action,@selector(moveToTrash:))) return stopped;
+    if (sel_isEqual(action,@selector(edit:)) || sel_isEqual(action,@selector(moveToTrash:)))
+        return stopped && ![[selected objectForKey:@"temporary"] boolValue];
     if (sel_isEqual(action,@selector(activate:))) return !viewing && (stopped || Live(selected));
     if (sel_isEqual(action,@selector(shutdown:))) return running;
     if (sel_isEqual(action,@selector(changeMedia:))) return [[selected objectForKey:@"media"] length] ||
@@ -1793,7 +1853,21 @@ static NSArray *ImageTypes(void) {
     [self run:[[selected objectForKey:@"state"] isEqual:@"paused"] ? @"resume" : @"pause" machine:selected extra:nil];
 }
 - (void)shutdown:(id)sender {
-    if ([self allows:_cmd]) [self run:@"shutdown" machine:selected extra:nil];
+    if (![self allows:_cmd]) return;
+    if (![[selected objectForKey:@"temporary"] boolValue]) {
+        [self run:@"shutdown" machine:selected extra:nil];
+        return;
+    }
+    [display releaseInput];
+    Replace(&reviewed,selected);
+    [LMReview presentIn:window header:[self inset]
+        title:[NSString stringWithFormat:@"Shut down and delete “%@”?",VMName([self items],reviewed)]
+        explanation:@"When this temporary clone turns off, its disk and all your changes will be permanently deleted."
+        confirm:@"Shut Down and Delete" target:self action:@selector(confirmShutdown:)];
+}
+- (void)confirmShutdown:(LMReview *)sheet {
+    if ([sheet confirmed]) [self run:@"shutdown" machine:reviewed extra:nil];
+    Replace(&reviewed,nil);
 }
 - (void)changeMedia:(id)sender {
     if ([self allows:_cmd]) [self run:[[selected objectForKey:@"media"] length] ? @"eject" : @"insert" machine:selected extra:nil];
@@ -1810,8 +1884,10 @@ static NSArray *ImageTypes(void) {
     Replace(&reviewed,selected);
     [LMReview presentIn:window header:[self inset]
         title:[NSString stringWithFormat:@"Force “%@” off?",VMName([self items],reviewed)]
-        explanation:@"Unsaved work in this virtual machine will be lost. Try Shut Down first. This computer will stay on."
-        confirm:@"Force Off" target:self action:@selector(confirm:)];
+        explanation:[[reviewed objectForKey:@"temporary"] boolValue] ?
+            @"This immediately stops and permanently deletes the temporary clone, its disk and all your changes." :
+            @"Unsaved work in this virtual machine will be lost. Try Shut Down first. This computer will stay on."
+        confirm:[[reviewed objectForKey:@"temporary"] boolValue] ? @"Force Off and Delete" : @"Force Off" target:self action:@selector(confirm:)];
 }
 - (void)destructiveTrash:(id)sender {
     if (![self allows:_cmd]) return;
@@ -1861,7 +1937,7 @@ static NSArray *ImageTypes(void) {
             action:@selector(power:) key:@""];
         [self menu:menu title:@"Shut Down" action:@selector(shutdown:) key:@""];
         [self menu:menu title:@"Force Off…" action:@selector(destructive:) key:@""];
-    } else {
+    } else if (![[selected objectForKey:@"temporary"] boolValue]) {
         [self menu:menu title:@"Create Restore Point…" action:@selector(createPoint:) key:@""];
         [self menu:menu title:@"Restore Points" action:@selector(showRestorePoints:) key:@""];
         [self menu:menu title:@"Duplicate…" action:@selector(duplicateMachine:) key:@""];
@@ -2016,8 +2092,9 @@ static NSArray *ImageTypes(void) {
     }
     if (viewing && control && key == 'p') { [self power:nil]; return YES; }
     if (viewing && control && key == 's') { [self saveScreenshot:nil]; return YES; }
+    if (!viewing && control && key == 'k') { [self cloneComputer:nil]; return YES; }
     if (!viewing && control && key == 'b') { [self sandbox:nil]; return YES; }
-    if (!viewing && control && key == ',') { [self edit:nil]; return YES; }
+    if (!viewing && control && key == ',') { if ([self allows:@selector(edit:)]) [self edit:nil]; return YES; }
     if (control && key == 'l') { [self showLibrary:nil]; return YES; }
     if (!viewing && control && key == 'o') { [self choose:nil]; return YES; }
     if (!viewing && control && (key == 'n' || key == 'd')) { [self openCatalog:nil]; return YES; }

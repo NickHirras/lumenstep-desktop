@@ -1,0 +1,108 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Only in the outer, disposable KVM machine from fork/test.
+set -euo pipefail
+grep -qw lumen.fork-test=1 /proc/cmdline
+[[ $(hostname) == fork-source && $(systemd-detect-virt) == kvm ]]
+cd /run/lumentest
+btrfs filesystem resize max /
+dpkg -i mtools_test.deb ovmf_test.deb qemu-utils_test.deb machines.deb
+vm() { runuser -u tester -- env XDG_RUNTIME_DIR=/run/user/1000 lumen-vm "$@"; }
+library=/home/tester/.local/share/lumenstep/virtual-machines
+# Refuse without authorization. The test account cannot approve the prompt.
+rule=/etc/polkit-1/rules.d/00-test-clone.rules
+permission() {
+    cat >"$rule" <<RULE
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.lumenstep.clone.prepare" && subject.user == "tester")
+        return polkit.Result.$1;
+});
+RULE
+    sleep 1
+}
+permission NO
+if vm clone --yes; then exit 1; fi
+test "$(vm --json list)" = '[]'
+permission YES
+# Interrupted privileged work is private and recoverable at boot.
+scratch=/var/lib/lumenstep-clone
+install -d -m700 "$scratch"
+btrfs subvolume create "$scratch/work"
+btrfs subvolume snapshot -r / "$scratch/snapshot"
+systemctl daemon-reload
+systemctl start lumenstep-clone-cleanup.service
+test ! -e "$scratch/snapshot"
+test ! -e "$scratch/work"
+# Never snapshot an in-flight package transaction.
+python3 - <<'CHECK'
+import fcntl, subprocess
+with open('/var/lib/dpkg/lock-frontend', 'r+') as lock:
+    fcntl.lockf(lock, fcntl.LOCK_EX)
+    p = subprocess.run(['runuser', '-u', 'tester', '--', 'lumen-vm', '--json', 'clone', '--yes'],
+                       capture_output=True, text=True, timeout=15)
+    assert p.returncode and 'Wait for software' in p.stdout, p
+CHECK
+test "$(vm --json list)" = '[]'
+mkdir -p /home/other /etc/NetworkManager/system-connections /usr/local/share
+for file in /root/key /home/other/data /home/tester/private /etc/NetworkManager/system-connections/secret /usr/local/share/private; do
+    echo private >"$file"
+done
+echo private >/etc/fonts/secret
+chmod 600 /etc/fonts/secret
+mkdir -p /mnt/check
+start() {
+    vm start "$1"
+    for i in {1..90}; do
+        runuser -u tester -- python3 -I - "$1" <<'PY'
+from pathlib import Path
+import runpy, sys
+cli = runpy.run_path('/usr/bin/lumen-vm')
+cli['Monitor'](Path('/run/user/1000/lumen-vm') / sys.argv[1] / 'qmp', sys.argv[1]).call(
+    'screendump', filename='/control/screen.png', format='png')
+PY
+        cp "/run/user/1000/lumen-vm/$1/screen.png" "$2.png"
+        if OMP_THREAD_LIMIT=1 tesseract "$2.png" stdout 2>/dev/null | grep -ix Files; then return; fi
+        sleep 1
+    done
+    echo "No desktop for $2" >&2
+    exit 1
+}
+stop() {
+    vm shutdown "$1"
+    for i in {1..45}; do
+        if ! vm list | grep -q "^$1.*running"; then return; fi
+        sleep 1
+    done
+    exit 1
+}
+clone() {
+    vm --json clone --yes "$@" | python3 -c 'import sys,json
+m=json.load(sys.stdin)
+assert m.get("sandbox") and not m["guest_commands"] and m["network"] == "off", m
+print(m["id"])'
+}
+first=$(clone --name "Kept copy")
+test ! -e /var/lib/lumenstep-clone/snapshot
+test ! -e /var/lib/lumenstep-clone/work
+# Inspect only our own new virtual drive inside the disposable machine.
+mount -o loop,ro,noload,offset=$((65*1024*1024)) "$library/$first/disk" /mnt/check
+for file in root/key home/other home/tester etc/NetworkManager/system-connections/secret usr/local/share/private etc/fonts/secret; do
+    test ! -e "/mnt/check/$file"
+done
+test ! -s /mnt/check/etc/machine-id
+grep -q '"size": 52' /mnt/check/home/clone/.config/lumenstep-desktop.json
+if grep -q tester /mnt/check/etc/{passwd,group,shadow}; then exit 1; fi
+umount /mnt/check
+start "$first" boot
+stop "$first"
+start "$first" reopened
+second=$(clone --name "Temporary copy" --temporary)
+start "$second" temporary
+test -d "$library/$first"
+stop "$second"
+test ! -e "$library/$second"
+stop "$first"
+test -s "$library/$first/disk"
+test "$(cat /home/tester/private)" = private
+test "$(btrfs subvolume list / | wc -l)" -eq 2
+echo "PASS: two independent desktops, shutdown, reopen, private data exclusion and disposal"

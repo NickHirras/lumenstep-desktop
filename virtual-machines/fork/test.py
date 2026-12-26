@@ -30,14 +30,32 @@ def source(interactive):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--interactive', action='store_true', help='show the source and keep both forks open')
+    parser.add_argument('--clone', action='store_true', help='test the packaged Clone This Computer action')
     args = parser.parse_args()
-    with source(args.interactive) as machine:
+    if args.clone:
+        package, = (OUT.parent / 'packages').glob('lumenstep-virtual-machines_*_amd64.deb')
+        deps = OUT / 'dependencies'
+        deps.mkdir(exist_ok=True)
+        subprocess.run(['podman', 'run', '--rm', '-v', f'{deps}:/out', '-w', '/out',
+                        'localhost/lumen-iso-live', 'apt-get', 'download', 'ovmf', 'mtools', 'qemu-utils'], check=True)
+    machine = source(args.interactive)
+    if args.clone:
+        subprocess.run(['qemu-img', 'resize', '-q', '-f', 'qcow2', OUT / 'run.qcow2', '48G'], check=True)
+    with machine:
         machine.wait_agent()
         share = Path(machine.share)
         for name in ('setup', 'init', 'experiment.py', 'probe'):
             shutil.copyfile(HERE / name, share / name)
         print(machine.guest('bash /run/lumentest/setup')[1], flush=True)
         machine.screenshot(OUT / 'source.png')
+        if args.clone:
+            shutil.copyfile(package, share / 'machines.deb')
+            for name in ('mtools', 'ovmf', 'qemu-utils'):
+                dep, = deps.glob(name + '_*.deb')
+                shutil.copyfile(dep, share / (name + '_test.deb'))
+            shutil.copyfile(HERE.parent / 'clone/test-installed', share / 'test-installed')
+            print(machine.guest('bash /run/lumentest/test-installed', seconds=900)[1], flush=True)
+            return
         print('Starting two offline forks…', flush=True)
         ready = share / 'ready-for-review'
         discard = share / 'discard'
