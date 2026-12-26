@@ -168,8 +168,9 @@ def stranger(connection):
     """Whether the far end is known not to be a program of this account that is still there to be answered.
 
     Another account's program is a stranger, and so is whoever hung up after asking. Where the kernel
-    does not say who holds a connection, nobody is: the sign-in then relies on what it always did, that
-    its addresses cannot be guessed.
+    does not say who holds a connection, nobody is. Another account that reads the browser's command
+    line can then be the first to ask for its address, and learn what Google is asked. It still cannot
+    turn anything on: a code is worth something only for the account that was asked for.
     """
     try:
         who = holder(connection)
