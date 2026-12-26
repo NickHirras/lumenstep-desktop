@@ -12,9 +12,12 @@
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenProgress.inc"
 #import "../kit/LumenCheckpoint.inc"
+#import "../kit/LumenFormats.h"
 #import <GNUstepGUI/GSTheme.h>
 
 #define F(...) [NSString stringWithFormat:__VA_ARGS__]
+// A count of packages as the account writes numbers: "3,001". A catalog has tens of thousands.
+#define N(count) LMFormatInteger((long long)(count))
 // Said in the footer after a Cancel that the helper did not take.
 static NSString *const kCancelTooLate = @"Too late to cancel, it had begun";
 // Said in the main window to send a person to Activity, and left out there.
@@ -312,8 +315,8 @@ static LMIcon iconForCategory(StoreCategory cat) {
     if (sidebar) {
         NSString *title = [items objectAtIndex:i];
         StoreCategory cat = i < categoryCount ? categories[i] : StoreCategoryDiscover;
-        if (cat == StoreCategoryInstalled) return F(@"%@, %lu", title, (unsigned long)installed);
-        if (cat == StoreCategoryUpdates) return F(@"%@, %lu", title, (unsigned long)updates);
+        if (cat == StoreCategoryInstalled) return F(@"%@, %@", title, N(installed));
+        if (cat == StoreCategoryUpdates) return F(@"%@, %@", title, N(updates));
         if (cat == StoreCategoryFirmware && firmwareUpdates > 0) return F(@"%@, %lu", title, (unsigned long)firmwareUpdates);
         return title;
     }
@@ -527,7 +530,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
             if (hasCount && scale < 1.6) {
                 NSUInteger countVal = (cat == StoreCategoryInstalled) ? installed :
                     (cat == StoreCategoryUpdates) ? updates : firmwareUpdates;
-                NSString *n = F(@"%lu", (unsigned long)countVal);
+                NSString *n = N(countVal);
                 CGFloat pillTextW = ceil([LMFont(LMTypeCaptionSize * scale, YES) widthOfString:n]);
                 BOOL highlightPill = ((cat == StoreCategoryUpdates || cat == StoreCategoryFirmware) && countVal > 0);
                 CGFloat pillW = pillTextW + (highlightPill ? 2 * LMSpace2 : LMSpace1);
@@ -2213,9 +2216,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         } else if (!searching && activeCategory == StoreCategoryDiscover && ![filter selectedIndex]) {
             hint = @"Featured software from your APT catalog";
         } else if (activeCategory == StoreCategoryUpdates && !searching) {
-            hint = results->grid.count == 1 ? @"1 update is ready" : F(@"%lu updates are ready", (unsigned long)results->grid.count);
+            hint = results->grid.count == 1 ? @"1 update is ready" : F(@"%@ updates are ready", N(results->grid.count));
         } else {
-            hint = F(@"%lu packages in the local catalog", (unsigned long)results->grid.count);
+            hint = F(@"%@ packages in the local catalog", N(results->grid.count));
         }
         [subtitle setStringValue:hint];
         CGFloat start = y;
@@ -3730,9 +3733,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     } else {
         if ([action isEqual:@"remove-pkg"]) verb = @"Remove";
         if ([action isEqual:@"upgrade-pkg"]) verb = @"Update";
-        [body appendFormat:@"\n\nRemove %lu   ·   Install %lu   ·   Update %lu",
-            (unsigned long)[[preview toRemove] count], (unsigned long)[[preview toInstall] count],
-            (unsigned long)[[preview toUpgrade] count]];
+        [body appendFormat:@"\n\nRemove %@   ·   Install %@   ·   Update %@",
+            N([[preview toRemove] count]), N([[preview toInstall] count]), N([[preview toUpgrade] count])];
         // Put the requested package first even in very large plans. APT
         // also emits Conf for ordinary installs. Call those out once.
         NSString *prefix = F(@"%@ ", [preview targetName]);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "StoreAPTBackend.h"
 #import "StorePlan.h"
+#import "../kit/LumenFormats.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -1537,8 +1538,8 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
         [info setObject:apps forKey:@"apps"];
         [info setObject:[NSNumber numberWithUnsignedInteger:appPackages] forKey:@"appPackages"];
         [preview setTitle:updates == 1 ? @"Install 1 update" :
-            [NSString stringWithFormat:@"Install %lu updates", (unsigned long)updates]];
-        [preview setTargetName:[NSString stringWithFormat:@"%lu updates", (unsigned long)updates]];
+            [NSString stringWithFormat:@"Install %@ updates", LMFormatInteger(updates)]];
+        [preview setTargetName:[NSString stringWithFormat:@"%@ updates", LMFormatInteger(updates)]];
     }
     [preview setBatch:info];
     [self performSelectorOnMainThread:@selector(deliverPreview:) withObject:preview waitUntilDone:NO];

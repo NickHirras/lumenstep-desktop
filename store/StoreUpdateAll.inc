@@ -14,7 +14,7 @@ static NSString *namesInWords(NSArray *names, NSUInteger limit, NSString *more) 
         return F(@"%@ and %@", [head componentsJoinedByString:@", "], [names lastObject]);
     }
     NSArray *head = [names subarrayWithRange:NSMakeRange(0, limit)];
-    return F(@"%@ and %lu %@", [head componentsJoinedByString:@", "], (unsigned long)(count - limit), more);
+    return F(@"%@ and %@ %@", [head componentsJoinedByString:@", "], N(count - limit), more);
 }
 
 // "name [old] (new source [arch])" as APT writes an Inst record.
@@ -99,10 +99,10 @@ static BOOL restartIsWaiting(void) {
     NSMutableString *text = [NSMutableString string];
 
     [text appendString:updates == 1 ? @"1 update is ready for this computer."
-        : F(@"%lu updates are ready for this computer.", (unsigned long)updates)];
+        : F(@"%@ updates are ready for this computer.", N(updates))];
     if ([apps count]) {
         [text appendFormat:@"\n\n%@", namesInWords(apps, 4, @"more apps")];
-        if (behind) [text appendFormat:@", and %lu system %@ that %@ behind them.", (unsigned long)behind,
+        if (behind) [text appendFormat:@", and %@ system %@ that %@ behind them.", N(behind),
             behind == 1 ? @"package" : @"packages", behind == 1 ? @"works" : @"work"];
         else [text appendString:@"."];
     } else {
@@ -111,7 +111,7 @@ static BOOL restartIsWaiting(void) {
     }
 
     [text appendString:@"\n"];
-    if (added) [text appendFormat:@"\n%lu new %@ that the updates need %@ installed with them.", (unsigned long)added,
+    if (added) [text appendFormat:@"\n%@ new %@ that the updates need %@ installed with them.", N(added),
         added == 1 ? @"package" : @"packages", added == 1 ? @"is" : @"are"];
     [text appendString:@"\nNothing is removed."];
     if ([kept count]) {
@@ -217,7 +217,7 @@ static BOOL restartIsWaiting(void) {
         default: {
             NSMutableString *line = [NSMutableString stringWithFormat:@"%@ · Installing", title];
             if (txTotal > 0) [line appendFormat:@" %ld%%", (long)txCompleted];
-            if (total > 0) [line appendFormat:@" · %ld of %ld packages finished", (long)MIN(txUnitsDone, total), (long)total];
+            if (total > 0) [line appendFormat:@" · %@ of %@ packages finished", N(MIN(txUnitsDone, total)), N(total)];
             if ([txUnit length]) [line appendFormat:@" · now %@", txUnit];
             return line;
         }
@@ -298,12 +298,12 @@ static BOOL restartIsWaiting(void) {
     NSMutableString *message = [NSMutableString string];
     if (interrupted) [message appendString:@"Store was closed while Update All was running. "];
     if (![missing count]) {
-        [message appendString:total == 1 ? @"The update was installed." : F(@"All %lu updates were installed.", (unsigned long)total)];
+        [message appendString:total == 1 ? @"The update was installed." : F(@"All %@ updates were installed.", N(total))];
         if (code) [message appendFormat:@" The installer reported a problem at the end.%@", kActivityHasDetails];
     } else {
         if (!done) [message appendString:total == 1 ? @"The update was not installed."
-            : F(@"None of the %lu updates were installed.", (unsigned long)total)];
-        else [message appendFormat:@"%lu of %lu updates %@ installed. %@ %@ not.", (unsigned long)done, (unsigned long)total,
+            : F(@"None of the %@ updates were installed.", N(total))];
+        else [message appendFormat:@"%@ of %@ updates %@ installed. %@ %@ not.", N(done), N(total),
             done == 1 ? @"was" : @"were", namesInWords(missing, 4, @"more"), [missing count] == 1 ? @"was" : @"were"];
         [message appendString:interrupted ? @" If another update is still running, choose Reload in a moment."
             : kActivityHasReason];

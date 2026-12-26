@@ -39,6 +39,9 @@ fail() {
     exit 1
 }
 count() { grep -Fc -- "$2" "$1" 2>/dev/null || true; }
+# A count as Store writes it for people. This suite has no formats of its own, so they are the
+# United States': 3001 is "3,001".
+grouped() { sed -E ':again; s/^([0-9]+)([0-9]{3})/\1,\2/; t again' <<<"$1"; }
 # wait_count FILE TEXT N: wait until TEXT has appeared on N lines of FILE.
 wait_count() {
     for _ in $(seq 1 "${4:-160}"); do
@@ -811,7 +814,7 @@ batch_review() {  # COUNT ROUTE: Update All by its keys, up to the review
     local previews; previews=$(count "$log" 'Store: preview-ready')
     xdotool key alt+shift+u
     wait_count "$log" 'Store: preview-ready' $((previews + 1)) 480
-    grep -F 'Store: preview-ready' "$log" | tail -1 | grep -Fq "action=upgrade-all target=$1 updates route=$2" \
+    grep -F 'Store: preview-ready' "$log" | tail -1 | grep -Fq "action=upgrade-all target=$(grouped "$1") updates route=$2" \
         || fail "not the review expected: $(grep -F 'Store: preview-ready' "$log" | tail -1)"
     sleep .5
 }
@@ -1065,8 +1068,8 @@ if (( many > 0 )); then
     batch_review "$total" polkit
     review_ms=$(( $(log_ms 'Store: preview-ready' 1) - $(log_ms 'Store: update-all asked' 1) ))
     grep -F 'Store: update-all review' "$log" | tail -1 >"$work/review"
-    for words in "$total updates are ready for this computer." \
-        "Almanac, Beacon, Compass, Dynamo and 2 more apps, and $behind system packages that work behind them." \
+    for words in "$(grouped "$total") updates are ready for this computer." \
+        "Almanac, Beacon, Compass, Dynamo and 2 more apps, and $(grouped "$behind") system packages that work behind them." \
         'Nothing is removed.' 'Studio is not included, because installing it would remove other software.'; do
         grep -Fq -- "$words" "$work/review" || fail "the large review does not say: $words ($(cut -c1-600 "$work/review"))"
     done
@@ -1093,7 +1096,7 @@ if (( many > 0 )); then
     batch_apply
     run_ms=$(( $(now_ms) - run_at ))
     test "$last_status" = 0 || fail "the large Update All ended with $last_status"
-    batch_said "done=$total total=$total status=0 interrupted=0" "All $total updates were installed."
+    batch_said "done=$total total=$total status=0 interrupted=0" "All $(grouped "$total") updates were installed."
     settled_ms=$(( $(now_ms) - run_at ))
     expect_prompts 1 "one password for $total updates"
     test "$(dpkg-query -W -f='${Version} ${Status}\n' 'lumen-sample-many-*' | sort | uniq -c | sed 's/^ *//')" = "$many 2.0 install ok installed" \

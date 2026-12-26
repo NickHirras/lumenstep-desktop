@@ -319,7 +319,8 @@ def store(run):
         run.shot('many-updates')
         began = time.monotonic()
         machine.key('ctrl', 'shift', 'u')
-        see(f'{count} updates are ready', 'many-review', 180)
+        # The drive was installed in Chicago, so Store groups the count the American way: "3,000".
+        see(f'{count:,} updates are ready', 'many-review', 180)
         review = time.monotonic() - began
         run.shot('many-review')
         # Every update by name, forty pages down the list and back.
@@ -334,7 +335,7 @@ def store(run):
         run.shot('many-review-all-end')
         for key in ('tab', 'tab', 'tab', 'spc'):
             machine.key(key)
-        see(f'{count} updates are ready', 'many-review-again', 180)
+        see(f'{count:,} updates are ready', 'many-review-again', 180)
 
         run.guest(BUSY)
         confirm()
@@ -353,7 +354,7 @@ def store(run):
 
         run.guest('systemctl stop store-test-busy')
         machine.key('ctrl', 'shift', 'u')
-        see(f'{count} updates are ready', 'many-review-after-cancel', 180)
+        see(f'{count:,} updates are ready', 'many-review-after-cancel', 180)
         began = time.monotonic()
         confirm()
         time.sleep(20)

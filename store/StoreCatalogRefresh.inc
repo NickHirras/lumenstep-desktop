@@ -89,7 +89,7 @@ static NSString *ageText(NSDate *date) {
     }
     if (searching || activeCategory != StoreCategoryUpdates) return nil;
     NSString *count = !upgradableCount ? @"Up to date" :
-        F(@"%lu %@", (unsigned long)upgradableCount, upgradableCount == 1 ? @"update" : @"updates");
+        F(@"%@ %@", N(upgradableCount), upgradableCount == 1 ? @"update" : @"updates");
     if (!listsRefreshed) return count;
     return F(@"%@ · %@ %@", count, [refreshOutcome isEqual:StoreRefreshOffline] ?
         @"Offline, software lists from" : @"Software lists from", ageText(listsRefreshed));
