@@ -6,7 +6,7 @@
     NSArray *sel = [self selectedNodes];
     if (!installedSession() || [sel count] != 1 || [self isBrowsingArchive]) return nil;
     FSNode *node = [sel firstObject];
-    return [node isDiskImage] ? [[node path] stringByResolvingSymlinksInPath] : nil;
+    return [node isDiskImage] ? LMFSReal([node path]) : nil;
 }
 
 - (NSString *)writableDiskImage

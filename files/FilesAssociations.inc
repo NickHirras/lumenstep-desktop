@@ -51,16 +51,11 @@ static BOOL filesShouldExcludeAppInfo(GAppInfo *app, NSSet *installedIDs)
     return NO;
 }
 
-static NSString *filesContentTypeForNode(FSNode *node)
-{
-    if (!filesAssociationsEnabled() || !node || [node isDirectory] || [node isLink] || [node isVirtualArchiveEntry]) return nil;
-    NSString *path = [node path];
-    if (![path length] || !isStrictlyInsideRoot(path)) return nil;
-    NSString *ext = [[path pathExtension] lowercaseString];
-    if ([ext isEqual:@"url"] && driveRoot(path)) return nil;
-    // Known by name so it opens in Widgets even before the MIME database learns it.
-    if ([ext isEqual:@"lumenwidget"]) return @"application/x-lumenstep-widget";
 
+// On a reader thread: what GIO says the file is, from its name and its first bytes.
+static id filesContentTypeWork(NSString *path, id context, LMDiskAsk *ask)
+{
+    (void)context; (void)ask;
     NSString *result = nil;
     GFile *gf = g_file_new_for_path([path fileSystemRepresentation]);
     if (gf) {
@@ -88,6 +83,28 @@ static NSString *filesContentTypeForNode(FSNode *node)
             if (guessed[0]) result = [NSString stringWithUTF8String:guessed];
             g_free(guessed);
         }
+    }
+    return result;
+}
+
+static NSString *filesContentTypeForNode(FSNode *node)
+{
+    if (!filesAssociationsEnabled() || !node || [node isDirectory] || [node isLink] || [node isVirtualArchiveEntry]) return nil;
+    NSString *path = [node path];
+    if (![path length] || !isStrictlyInsideRoot(path)) return nil;
+    NSString *ext = [[path pathExtension] lowercaseString];
+    if ([ext isEqual:@"url"] && driveRoot(path)) return nil;
+    // Known by name so it opens in Widgets even before the MIME database learns it.
+    if ([ext isEqual:@"lumenwidget"]) return @"application/x-lumenstep-widget";
+
+    // Telling the kind reads the start of the file. While its disk has not
+    // handed that over, the name is the best guess there is.
+    LMDiskAsk *ask = [[LMDisk shared] ask:@"type" path:path context:nil work:filesContentTypeWork];
+    NSString *result = [ask answer];
+    if (![result length] && ![ask isFinished]) {
+        gchar *guessed = g_content_type_guess([[path lastPathComponent] fileSystemRepresentation], NULL, 0, NULL);
+        if (guessed && guessed[0]) result = [NSString stringWithUTF8String:guessed];
+        g_free(guessed);
     }
     if (![result length] || [result isEqual:@"inode/directory"]) return nil;
     return result;
@@ -230,9 +247,11 @@ static NSArray *filesAudioBatchTypes(NSArray *nodes)
     NSMutableArray *types = [NSMutableArray array];
     for (FSNode *node in nodes) {
         NSString *path = [node path];
-        struct stat st;
-        if (!isStrictlyInsideRoot(path) || lstat([path fileSystemRepresentation], &st) != 0 ||
-            !S_ISREG(st.st_mode) || isTrashDirectory([path stringByDeletingLastPathComponent])) return nil;
+        // The file as it is now, not as its folder listed it: a link may have
+        // taken its place. One whose disk has not said is left out as well.
+        LMFSNode *now = [LMFSNode nodeWithPath:path];
+        if (!isStrictlyInsideRoot(path) || ![now isPlain] ||
+            isTrashDirectory([path stringByDeletingLastPathComponent])) return nil;
         NSString *type = filesContentTypeForNode(node);
         if (!type) return nil;
         const char *mime = [type UTF8String];

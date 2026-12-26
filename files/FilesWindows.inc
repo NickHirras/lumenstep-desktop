@@ -235,7 +235,7 @@
             arcLabel = @"Write to Drive…";
             arcTip = @"Write This Image to a USB Drive or Disc";
         } else {
-            NSString *parentDir = [[[selection path] stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+            NSString *parentDir = LMFSReal([[selection path] stringByDeletingLastPathComponent]);
             BOOL writable = [self isWritableExtractionDirectory:parentDir];
             arcLabel = writable ? @"Extract Here" : @"Extract to Folder…";
             arcTip = writable ? @"Extract Archive into Current Folder" : @"Choose Folder to Extract Archive";
@@ -573,7 +573,18 @@
     // Footer inline transfer wavy progress + Cancel button when a background transfer is live.
     CGFloat footY = h - Footer;
     NSRect footerBand = LMLogicalRect(bounds, NSMakeRect([self navigationWidth], footY, MAX(0, w - [self navigationWidth]), Footer), rtl);
-    [footerCancelButton setHidden:!hasLiveJob];
+    // A file being opened can be stopped from the same place as a transfer.
+    BOOL stoppable = !hasLiveJob && openingShown && opening;
+    [footerCancelButton setHidden:!hasLiveJob && !stoppable];
+    [footerCancelButton setAction:stoppable ? @selector(stopOpening:) : @selector(cancelTransfer:)];
+    [self layoutWaitingControls:p];
+    if (stoppable) {
+        CGFloat cancelW = 68;
+        [footerCancelButton configure:@"Stop Opening" label:@"Stop" selected:NO palette:p];
+        [footerCancelButton setEnabled:YES];
+        [footerCancelButton setFrame:LMLogicalRect(footerBand,
+            NSMakeRect(NSMaxX(footerBand) - 10 - cancelW, footY + 4, cancelW, Footer - 8), rtl)];
+    }
     if (hasLiveJob) {
         CGFloat cancelW = 68;
         CGFloat cx = NSMaxX(footerBand) - 10 - cancelW;
@@ -606,7 +617,7 @@
         searchField, clearSearchButton,
         self, columnButton,
         inspectorQuickLookButton, revealButton, inspectorArchiveButton, inspectorOpenWithButton, inspectorFavoriteButton, inspectorDeleteButton,
-        footerCancelButton, nil];
+        waitingRetryButton, waitingBackButton, footerCancelButton, nil];
     NSView *first = nil, *prev = nil;
     for (id item in candidates) {
         if (item == [NSNull null]) continue;
@@ -634,7 +645,7 @@
     if (![runtime isAbsolutePath]) return;
     NSString *request = [runtime stringByAppendingPathComponent:@"lumen-reveal.json"];
     NSFileManager *fm = [NSFileManager defaultManager];
-    if (![fm fileExistsAtPath:request]) return;
+    if (!LMFSExists(request, NULL)) return;
     NSData *data = [NSData dataWithContentsOfFile:request];
     if (!data || ![fm removeItemAtPath:request error:NULL]) return;
     id entry = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
@@ -644,7 +655,7 @@
     if (![stamp isKindOfClass:[NSNumber class]] || fabs([[NSDate date] timeIntervalSince1970]-[stamp doubleValue]) > 10 ||
         ![target isKindOfClass:[NSString class]] || ![target isAbsolutePath]) return;
     BOOL directory = NO;
-    if (!isInsideRoot(target) || ![fm fileExistsAtPath:target isDirectory:&directory]) {
+    if (!isInsideRoot(target) || !LMFSExists(target, &directory)) {
         [self showStatus:@"File unavailable in this workspace"];
         return;
     }
@@ -772,8 +783,7 @@
     if (pathEditing) [self endPathEditAndFocusSelf:YES];
     if (previewWindow && [previewWindow isVisible]) [self quickLookClose];
 
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *navRoot = [navigationRoot() stringByResolvingSymlinksInPath];
+    NSString *navRoot = LMFSReal(navigationRoot());
 
     NSMutableArray *groupOrder = [NSMutableArray array];
     NSMutableDictionary *groupItems = [NSMutableDictionary dictionary];
@@ -802,7 +812,7 @@
             continue;
         }
         BOOL isDir = NO;
-        if (![fm fileExistsAtPath:resolved isDirectory:&isDir]) {
+        if (!LMFSExists(resolved, &isDir)) {
             lastError = revealMode ? @"File unavailable in this workspace" : @"Folder not found";
             if (getenv("LUMEN_FILES_TEST")) {
                 NSLog(@"FilesOpen: rejected action=%@ path=%@ reason=not-found",
@@ -820,7 +830,7 @@
             containerDir = resolved;
         } else if (!revealMode && !isDir && LMArchiveIsFilename(resolved)) {
             NSString *arcErr = nil;
-            if ([LMArchiveIndex indexForArchiveAtPath:resolved error:&arcErr]) {
+            if (LMFSArchive(resolved, &arcErr, NULL)) {
                 containerDir = LMArchiveVirtualRootPath(resolved);
             } else {
                 lastError = arcErr ?: @"This archive is damaged or cannot be read.";
@@ -833,9 +843,9 @@
         } else if ([resolved isEqual:@"/"] || [resolved isEqual:navRoot]) {
             containerDir = resolved;
         } else {
-            NSString *parent = [[resolved stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+            NSString *parent = LMFSReal([resolved stringByDeletingLastPathComponent]);
             BOOL parentIsDir = NO;
-            if (isInsideRoot(parent) && [fm fileExistsAtPath:parent isDirectory:&parentIsDir] && parentIsDir) {
+            if (isInsideRoot(parent) && LMFSExists(parent, &parentIsDir) && parentIsDir) {
                 containerDir = parent;
                 selectPath = resolved;
             } else {
@@ -905,7 +915,7 @@
             NSSet *wantSet = [NSSet setWithArray:selectPaths];
             for (NSUInteger i = 0; i < [items count]; i++) {
                 FSNode *n = [items objectAtIndex:i];
-                NSString *nReal = [[n path] stringByResolvingSymlinksInPath];
+                NSString *nReal = LMFSReal([n path]);
                 if ([wantSet containsObject:nReal]) {
                     [idxs addIndex:i];
                     if (primaryIndex == NSNotFound || [nReal isEqual:primaryPath]) {
@@ -1075,14 +1085,12 @@
             if (![p isKindOfClass:[NSString class]] || ![p length]) continue;
             NSString *resolved = [p stringByStandardizingPath];
             if (!isInsideRoot(resolved) || isTrashDirectory(resolved)) continue;
-            if ([[NSFileManager defaultManager] fileExistsAtPath:resolved]) {
-                [batch addObject:[FilesTransfer from:resolved to:nil operation:FilesTrash]];
-            }
+            if (LMFSExists(resolved, NULL)) [batch addObject:resolved];
         }
         if (![batch count]) {
             return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"No eligible local files found to trash.", @"error", nil];
         }
-        [target startBatch:batch name:@"Trash" history:0];
+        [target trashPaths:batch];
         return [NSDictionary dictionaryWithObjectsAndKeys:
             [NSNumber numberWithBool:YES], @"ok",
             [NSNumber numberWithUnsignedInteger:[batch count]], @"count",
@@ -1121,8 +1129,8 @@
     [driveTimer invalidate]; driveTimer = nil;
     [continuityTimer invalidate]; continuityTimer = nil;
     [previewWindow close];
-    remoteNavigation++;
-    loadingDirectory = NO;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    [self stopOpening:nil];
     [directoryProgress setWorkingDelayed:NO];
     [transferProgress setWorkingDelayed:NO];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
@@ -1144,7 +1152,7 @@
         LMFSNode *vn = [LMFSNode nodeWithPath:path];
         if (!isInsideRoot(path) || !vn || ![vn isValid]) return;
         dir = [vn isDirectory];
-    } else if (!isInsideRoot(path) || ![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&dir]) {
+    } else if (!isInsideRoot(path) || !LMFSExists(path, &dir)) {
         return;
     }
     path = [[path copy] autorelease];

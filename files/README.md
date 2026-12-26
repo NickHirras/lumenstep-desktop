@@ -64,6 +64,20 @@ In an installed LumenStep login, Files starts in your home directory. **File Sys
 
 Nested personal sessions use their own Documents folder. The offline demo starts in a temporary `/tmp/Studio` workspace.
 
+## Folders that answer late
+
+Files never waits for a disk. An online drive, a stick that is failing, a disc that has to spin up, a share and the computer's own disk when it is busy or asleep can each take seconds over one question, or never answer it. Files follows the HIG's [Never wait for a disk](../docs/hig/workflows.md#never-wait-for-a-disk) for every location it shows.
+
+- **Every question about a disk is asked from a reader thread** through the kit's [`LMDisk`](../kit/LumenDisk.h): listings, sizes and dates, kinds, previews, the app that opens a file, renames, new folders, the checks before a copy and folder watches. `LMFSNode` and the `LMFS…` helpers in [LMFSNode.h](LMFSNode.h) are the only way the window asks. On the main thread they answer at once from what the place said, from the listing of the folder or with “not known yet”. When a late answer arrives the window asks again about what it shows now, so an answer about a folder you have left is never applied.
+- **An ordinary folder shows no loading state.** The window waits up to 60 ms for a place that has been prompt, which is longer than a local disk takes, and says nothing for the first 300 ms of any wait. After that the pane says **Opening “Holiday 2026”…** and the bar along the top of the folder runs. Names appear as they arrive, with **…** where a size or date is still to come.
+- **A place that stops answering says so after ten seconds**: **Google Drive is not answering** or **Field Recorder is not answering**, with **Go Back**. What was on screen stays. A folder that failed says why in plain words and offers **Try Again**.
+- **A file being opened** shows **Opening…** on its row with **Stop** in the footer. Escape stops it too.
+- **Quit, close, Back, the sidebar and other tabs and windows always work**, also while a place is silent. Ejecting gives up Files' own reads on the drive first.
+
+`bash files/slow-test` checks this in a disposable container. [slowfs.c](slowfs.c) is a small FUSE folder whose delays the test turns: an online drive, a place where every call is late, a disc that spins up and seeks slowly, a drive that hangs on a file and fails, a folder that never answers, one that stops answering while shown, and a drive pulled out during a listing. For each thing a person does it measures how long the main run loop went without turning ([LumenStall.h](../kit/LumenStall.h)) and fails above a quarter of a second, when a loading state shows for a local folder of 6,000 files, and when Files cannot leave or quit a silent folder. `SLOW_REPORT=1` prints the table without failing, `SLOW_ONLY="cloud local"` runs some of the places and `LUMEN_TEST_APPEARANCE=dark` runs it dark. Pictures go to `build/slow-test`. It needs `/dev/fuse` and the Files image built by `./lumen files-test`.
+
+Not yet off the main thread: the comparison sheet for names in use, the review before **Delete Permanently**, **Restore from Trash**, Compress, Extract and the disk image sheets still read the items they are about directly. They are quick on a prompt disk and can stall on a slow one. Files also writes its own settings from the main thread when the folder in view changes, which took 0.3 s once on a home disk that was busy.
+
 ## Recents
 
 Choose **Go → Recents** or click the clock above Home in a new personal profile. Removing or moving the shortcut works like any other Favorite. Existing saved lists stay in place. Press **Ctrl+D** while viewing Recents to add just this shortcut. Use **File → Restore Default Favorites** to append missing shortcuts. The disposable Studio workspace lives in temporary storage and starts without a Recents shortcut.

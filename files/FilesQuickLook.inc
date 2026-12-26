@@ -1073,7 +1073,7 @@ static void lumenCleanupQuickLookTempDir(void)
     [mediaView setHidden:YES];
 
     if ([node isArchive]) {
-        LMArchiveIndex *idx = [LMArchiveIndex indexForArchiveAtPath:[node path] error:&arcErr];
+        LMArchiveIndex *idx = LMFSArchive([node path], &arcErr, NULL);
         if (idx) {
             NSString *counts = ([idx folderCount] > 0)
                 ? [NSString stringWithFormat:@"%lu %@, %lu %@",
@@ -1166,6 +1166,8 @@ static void lumenCleanupQuickLookTempDir(void)
         [self applyTextAppearance];
         [textView scrollPoint:NSZeroPoint];
     }
+    // Its disk is still handing the file over. The owner shows it again when it has.
+    if (filesPreviewPending && !textMode && !mediaMode && !image && ![node isDirectory]) meta = @"Loading preview…";
     [chrome configureWithNode:node image:image folderChildren:children metaSummary:meta
                 archiveDetail:arcDetail archiveError:arcErr
                    isTextMode:textMode isMediaMode:mediaMode];

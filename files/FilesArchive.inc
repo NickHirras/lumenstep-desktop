@@ -7,10 +7,10 @@ static NSString *resolveBrowsePath(NSString *path)
     if (![path length] || [path isEqual:FilesRecents]) return path;
     NSString *arcFile = nil, *arcInner = nil;
     if (LMArchiveParseVirtualPath(path, &arcFile, &arcInner)) {
-        NSString *realArc = [arcFile stringByResolvingSymlinksInPath];
+        NSString *realArc = LMFSReal(arcFile);
         return LMArchiveVirtualPath([realArc length] ? realArc : arcFile, arcInner);
     }
-    return [path stringByResolvingSymlinksInPath];
+    return LMFSReal(path);
 }
 
 - (BOOL)isBrowsingArchive
@@ -32,7 +32,7 @@ static NSString *resolveBrowsePath(NSString *path)
     NSMutableArray *out = [NSMutableArray arrayWithCapacity:[sel count]];
     for (FSNode *n in sel) {
         if (![n isValid] || [n isLink] || [n isVirtualArchiveEntry]) return [NSArray array];
-        NSString *real = [[n path] stringByResolvingSymlinksInPath];
+        NSString *real = LMFSReal([n path]);
         if (![real length] || !isInsideRoot(real) || driveRoot(real)) return [NSArray array];
         [out addObject:real];
     }
@@ -47,7 +47,7 @@ static NSString *resolveBrowsePath(NSString *path)
     NSMutableArray *out = [NSMutableArray arrayWithCapacity:[sel count]];
     for (FSNode *n in sel) {
         if (![n isArchive]) return [NSArray array];
-        NSString *real = [[n path] stringByResolvingSymlinksInPath];
+        NSString *real = LMFSReal([n path]);
         if (![real length] || !isInsideRoot(real) || driveRoot(real)) return [NSArray array];
         [out addObject:real];
     }
@@ -71,12 +71,11 @@ static NSString *resolveBrowsePath(NSString *path)
 - (BOOL)isWritableExtractionDirectory:(NSString *)dirPath
 {
     if (![dirPath length] || LMArchiveIsVirtualPath(dirPath)) return NO;
-    NSString *real = [dirPath stringByResolvingSymlinksInPath];
+    NSString *real = LMFSReal(dirPath);
     if (![real length] || !isInsideRoot(real) || isTrashDirectory(real) || driveRoot(real)) return NO;
-    NSFileManager *fm = [NSFileManager defaultManager];
     BOOL isDir = NO;
-    return [fm fileExistsAtPath:real isDirectory:&isDir] && isDir &&
-           [fm isWritableFileAtPath:real] && [fm isExecutableFileAtPath:real];
+    return LMFSExists(real, &isDir) && isDir &&
+           [[LMFSNode nodeWithPath:real] isWritable] && [[LMFSNode nodeWithPath:real] isExecutable];
 }
 
 - (void)appendWritableCandidate:(NSString *)rawDir
@@ -86,7 +85,7 @@ static NSString *resolveBrowsePath(NSString *path)
                           paths:(NSMutableArray *)paths
 {
     if (![rawDir length] || [rawDir isEqual:FilesRecents] || LMArchiveIsVirtualPath(rawDir)) return;
-    NSString *real = [rawDir stringByResolvingSymlinksInPath];
+    NSString *real = LMFSReal(rawDir);
     if (![real length] || [seen containsObject:real]) return;
     if (![self isWritableExtractionDirectory:real]) return;
     [seen addObject:real];
@@ -142,7 +141,7 @@ static NSString *resolveBrowsePath(NSString *path)
         [self showStatus:@"Select one or more local files or folders to compress"];
         return;
     }
-    NSString *curDir = [[self currentPath] stringByResolvingSymlinksInPath];
+    NSString *curDir = LMFSReal([self currentPath]);
     if (![self isWritableExtractionDirectory:curDir]) {
         [self presentCreateArchiveSheet:sender];
         return;
@@ -252,32 +251,31 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
         if (outError) *outError = @"Choose a local writable folder.";
         return nil;
     }
-    NSFileManager *fm = [NSFileManager defaultManager];
     BOOL isDir = NO;
-    if ([fm fileExistsAtPath:resolved isDirectory:&isDir]) {
+    if (LMFSExists(resolved, &isDir)) {
         if (!isDir) {
             if (outError) *outError = @"A file with that name already exists.";
             return nil;
         }
-        if (![fm isWritableFileAtPath:resolved] || ![fm isExecutableFileAtPath:resolved]) {
+        if (![[LMFSNode nodeWithPath:resolved] isWritable] || ![[LMFSNode nodeWithPath:resolved] isExecutable]) {
             if (outError) *outError = @"That folder is read-only. Choose another folder.";
             return nil;
         }
-        return [resolved stringByResolvingSymlinksInPath];
+        return LMFSReal(resolved);
     }
     // Allow creating one new subfolder inside an existing writable folder.
     NSString *parent = [resolved stringByDeletingLastPathComponent];
     BOOL parentDir = NO;
     if ([parent length] && isInsideRoot(parent) &&
-        [fm fileExistsAtPath:parent isDirectory:&parentDir] && parentDir &&
-        [fm isWritableFileAtPath:parent] && [fm isExecutableFileAtPath:parent]) {
+        LMFSExists(parent, &parentDir) && parentDir &&
+        [[LMFSNode nodeWithPath:parent] isWritable] && [[LMFSNode nodeWithPath:parent] isExecutable]) {
         NSString *leaf = [resolved lastPathComponent];
         if (![leaf length] || [leaf isEqualToString:@"."] || [leaf isEqualToString:@".."]) {
             if (outError) *outError = @"Enter a valid folder name.";
             return nil;
         }
         if (outNeedsMake) *outNeedsMake = YES;
-        return [[parent stringByResolvingSymlinksInPath] stringByAppendingPathComponent:leaf];
+        return [LMFSReal(parent) stringByAppendingPathComponent:leaf];
     }
     if (outError) *outError = @"Parent folder does not exist or is read-only.";
     return nil;
@@ -308,7 +306,7 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
             return @"Selected destination folder is not writable.";
         }
         NSString *candidate = [destDir stringByAppendingPathComponent:trimmed];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:candidate]) {
+        if (LMFSExists(candidate, NULL)) {
             return [NSString stringWithFormat:@"“%@” already exists in %@.",
                 trimmed, [self favoriteName:destDir]];
         }
@@ -375,7 +373,7 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
         return;
     }
 
-    NSString *curDir = [[self currentPath] stringByResolvingSymlinksInPath];
+    NSString *curDir = LMFSReal([self currentPath]);
     NSArray *destPaths = nil;
     NSArray *destLabels = [self writableDestinationLabelsWithPreferred:curDir
                                                          preferredNote:@"Current folder"
@@ -540,7 +538,7 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
         : [archiveFiles firstObject];
     if (![primaryArc length]) return;
 
-    NSString *enclosing = [[primaryArc stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+    NSString *enclosing = LMFSReal([primaryArc stringByDeletingLastPathComponent]);
     NSArray *destPaths = nil;
     NSArray *destLabels = [self writableDestinationLabelsWithPreferred:enclosing
                                                          preferredNote:@"Beside archive"
@@ -577,7 +575,7 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
             [virtualNodes count] == 1 ? @"item" : @"items", [primaryArc lastPathComponent]];
     } else if ([archiveFiles count] == 1) {
         title = [NSString stringWithFormat:@"Extract “%@”", [primaryArc lastPathComponent]];
-        LMArchiveIndex *idx = [LMArchiveIndex indexForArchiveAtPath:primaryArc error:NULL];
+        LMArchiveIndex *idx = LMFSArchive(primaryArc, NULL, NULL);
         NSArray *top = idx ? [idx topLevelPayloadEntries] : nil;
         if ([top count] == 1) {
             LMArchiveEntry *only = [top objectAtIndex:0];
@@ -640,7 +638,7 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
     }
     NSArray *archives = [self extractableSelectedArchiveFiles];
     if (![archives count]) return;
-    NSString *parentDir = [[[archives firstObject] stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+    NSString *parentDir = LMFSReal([[archives firstObject] stringByDeletingLastPathComponent]);
     if (![self isWritableExtractionDirectory:parentDir]) {
         [self presentExtractSheetForArchives:archives innerNodes:nil];
         return;
@@ -648,7 +646,7 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
     // Check readability upfront on single archive so damaged/password archives show immediate status.
     if ([archives count] == 1) {
         NSString *idxErr = nil;
-        LMArchiveIndex *idx = [LMArchiveIndex indexForArchiveAtPath:[archives firstObject] error:&idxErr];
+        LMArchiveIndex *idx = LMFSArchive([archives firstObject], &idxErr, NULL);
         if (!idx) {
             [self showStatus:idxErr ?: @"This archive is damaged or cannot be read."];
             return;
@@ -671,7 +669,7 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
         [self extractSelectedHere:sender];
         return;
     }
-    NSString *parentDir = [[arcFile stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+    NSString *parentDir = LMFSReal([arcFile stringByDeletingLastPathComponent]);
     if (![self isWritableExtractionDirectory:parentDir]) {
         [self presentExtractSheetForArchives:[NSArray arrayWithObject:arcFile] innerNodes:nil];
         return;
@@ -688,7 +686,7 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
     NSArray *vnodes = [self extractableSelectedVirtualNodes];
     NSString *arcFile = [self currentBrowsedArchiveFile];
     if (![vnodes count] || ![arcFile length]) return;
-    NSString *parentDir = [[arcFile stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+    NSString *parentDir = LMFSReal([arcFile stringByDeletingLastPathComponent]);
     if (![self isWritableExtractionDirectory:parentDir]) {
         [self presentExtractSheetForArchives:nil innerNodes:vnodes];
         return;
@@ -755,7 +753,7 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
     NSString *arcFile = [self currentBrowsedArchiveFile];
     if (![arcFile length]) return nil;
 
-    NSString *parentDir = [[arcFile stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+    NSString *parentDir = LMFSReal([arcFile stringByDeletingLastPathComponent]);
     BOOL parentWritable = [self isWritableExtractionDirectory:parentDir];
     NSArray *vnodes = [self extractableSelectedVirtualNodes];
 

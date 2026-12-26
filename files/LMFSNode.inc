@@ -4,6 +4,7 @@
 #import "LMFSNode.h"
 #import "../kit/LumenArchive.inc"
 #import "../kit/LumenFormats.h"
+#import "../kit/LumenDisk.inc"
 #include <dirent.h>
 #include <errno.h>
 #include <grp.h>
@@ -13,6 +14,21 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+static id lmFSStatWork(NSString *path, id context, LMDiskAsk *ask);
+static id lmFSListWork(NSString *path, id context, LMDiskAsk *ask);
+static id lmFSReachWork(NSString *path, id context, LMDiskAsk *ask);
+
+@interface LMFSNode (Reading)
+- (instancetype)initReadingPath:(NSString *)apath;
+- (instancetype)initPendingPath:(NSString *)apath;
+- (instancetype)initAbsentPath:(NSString *)apath;
+- (instancetype)initInFolder:(NSString *)folder name:(NSString *)entry type:(unsigned char)type;
+- (void)takeStat:(const struct stat *)st;
+- (BOOL)kindKnown;
+@end
+
+static LMFSNode *lmFSNodeFromListing(NSString *clean);
 
 static pthread_mutex_t lmFSNodeCacheLock = PTHREAD_MUTEX_INITIALIZER;
 static NSMutableDictionary *lmFSNodeOwnerCache = nil;
@@ -99,7 +115,82 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
     return [[[self alloc] initWithPath:apath] autorelease];
 }
 
+// On the main thread the disk is asked through LMDisk and may not have
+// answered: the node is then the last one known for this path, or pending.
 - (instancetype)initWithPath:(NSString *)apath
+{
+    if (![NSThread isMainThread]) return [self initReadingPath:apath];
+    [self release];
+    if (![apath isKindOfClass:[NSString class]] || ![apath length]) return nil;
+    NSString *clean = [apath stringByStandardizingPath];
+    if (![clean length]) clean = apath;
+    LMDiskAsk *ask = [[LMDisk shared] ask:@"stat" path:clean context:nil work:lmFSStatWork];
+    LMFSNode *node = [ask answer];
+    // Late: its folder may have said already, as a listing names every entry.
+    if (![ask isFinished]) node = lmFSNodeFromListing(clean) ?: node;
+    if (!node) node = [[[LMFSNode alloc] initPendingPath:clean] autorelease];
+    return [node retain];
+}
+
+- (instancetype)initPendingPath:(NSString *)clean
+{
+    if (!(self = [super init])) return nil;
+    NSString *arcFile = nil, *arcInner = nil;
+    if (LMArchiveParseVirtualPath(clean, &arcFile, &arcInner)) {
+        virtualArchiveNode = YES;
+        virtualArchiveFile = [arcFile copy];
+        virtualArchiveInner = [(arcInner ?: @"") copy];
+        name = [([arcInner length] ? [arcInner lastPathComponent] : [arcFile lastPathComponent]) copy];
+        NSString *pInner = [arcInner stringByDeletingLastPathComponent];
+        if ([pInner isEqualToString:@"."] || [pInner isEqualToString:arcInner]) pInner = @"";
+        parentPath = [([arcInner length] ? LMArchiveVirtualPath(arcFile, pInner) : [arcFile stringByDeletingLastPathComponent]) copy];
+    } else {
+        name = [([clean isEqualToString:@"/"] ? @"/" : [clean lastPathComponent]) copy];
+        parentPath = [([clean isEqualToString:@"/"] ? @"/" : [clean stringByDeletingLastPathComponent]) copy];
+    }
+    path = [clean copy];
+    pending = YES;
+    reach = -1;
+    return self;
+}
+
+// Known not to be there: its folder was listed and does not name it.
+- (instancetype)initAbsentPath:(NSString *)clean
+{
+    if ((self = [self initPendingPath:clean])) { pending = NO; failure = ENOENT; }
+    return self;
+}
+
+// One entry of a listing before its details are read: the folder says its
+// name and, on most filesystems, what kind of thing it is.
+- (instancetype)initInFolder:(NSString *)folder name:(NSString *)entry type:(unsigned char)type
+{
+    if (!(self = [super init])) return nil;
+    path = [[folder stringByAppendingPathComponent:entry] copy];
+    name = [entry copy];
+    parentPath = [folder copy];
+    valid = sketch = YES;
+    stMode = (mode_t)type << 12;
+    reach = -1;
+    return self;
+}
+
+- (BOOL)kindKnown { return (stMode & S_IFMT) != 0; }
+
+- (void)takeStat:(const struct stat *)st
+{
+    valid = YES;
+    sketch = NO;
+    stMode = st->st_mode;
+    uid = st->st_uid;
+    gid = st->st_gid;
+    fileSize = (st->st_size >= 0) ? (unsigned long long)st->st_size : 0ULL;
+    modTimestamp = (NSTimeInterval)st->st_mtim.tv_sec + (NSTimeInterval)st->st_mtim.tv_nsec * 1e-9;
+    crTimestamp = (NSTimeInterval)st->st_ctim.tv_sec + (NSTimeInterval)st->st_ctim.tv_nsec * 1e-9;
+}
+
+// Reads the disk on the calling thread.
+- (instancetype)initReadingPath:(NSString *)apath
 {
     self = [super init];
     if (!self) return nil;
@@ -107,6 +198,7 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
         [self release];
         return nil;
     }
+    reach = -1;
     NSString *clean = [apath stringByStandardizingPath];
     if (![clean length]) clean = apath;
 
@@ -173,14 +265,9 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
     struct stat st;
     const char *cpath = [path fileSystemRepresentation];
     if (cpath && lstat(cpath, &st) == 0) {
-        valid = YES;
-        stMode = st.st_mode;
-        uid = st.st_uid;
-        gid = st.st_gid;
-        fileSize = (st.st_size >= 0) ? (unsigned long long)st.st_size : 0ULL;
-        modTimestamp = (NSTimeInterval)st.st_mtim.tv_sec + (NSTimeInterval)st.st_mtim.tv_nsec * 1e-9;
-        crTimestamp = (NSTimeInterval)st.st_ctim.tv_sec + (NSTimeInterval)st.st_ctim.tv_nsec * 1e-9;
-    }
+        [self takeStat:&st];
+        if (S_ISLNK(st.st_mode) && stat(cpath, &st) == 0) targetMode = st.st_mode;
+    } else failure = cpath ? errno : EINVAL;
     return self;
 }
 
@@ -207,6 +294,11 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
 - (NSString *)fileExtension { return [name pathExtension]; }
 
 - (BOOL)isValid { return valid; }
+- (BOOL)isPending { return pending; }
+- (BOOL)awaitsDetails { return sketch; }
+- (int)failure { return failure; }
+- (BOOL)leadsSomewhere { return valid && (!S_ISLNK(stMode) || targetMode); }
+- (BOOL)leadsToDirectory { return valid && (S_ISLNK(stMode) ? S_ISDIR(targetMode) : S_ISDIR(stMode)); }
 - (BOOL)isDirectory { return valid && S_ISDIR(stMode); }
 - (BOOL)isPlain { return valid && S_ISREG(stMode); }
 - (BOOL)isLink { return valid && S_ISLNK(stMode); }
@@ -215,34 +307,49 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
 - (BOOL)isBlockspecial { return valid && S_ISBLK(stMode); }
 - (BOOL)isFifo { return valid && S_ISFIFO(stMode); }
 
+// What access(2) says, asked once per node. While the place has not said,
+// the answer is read off the permission bits, which is right for an owner.
+- (int)reach
+{
+    if (reach >= 0 || !valid || virtualArchiveNode) return reach;
+    if (![NSThread isMainThread]) {
+        reach = [lmFSReachWork(path, nil, nil) intValue];
+        return reach;
+    }
+    LMDiskAsk *ask = [[LMDisk shared] ask:@"reach" path:path context:nil work:lmFSReachWork];
+    if ([ask isFinished]) return reach = [[ask answer] intValue];
+    if ([ask answer]) return [[ask answer] intValue];
+    // Only its name is known so far. It is refused once its place says so, not before.
+    if (sketch) return 15;
+    BOOL mine = uid == geteuid();
+    int bits = mine ? (stMode >> 6) & 7 : stMode & 7;
+    return bits | 8;
+}
+
 - (BOOL)isReadable
 {
     if (!valid) return NO;
     if (virtualArchiveNode) return YES;
-    const char *cpath = [path fileSystemRepresentation];
-    return cpath && access(cpath, R_OK) == 0;
+    return ([self reach] & 4) != 0;
 }
 
 - (BOOL)isWritable
 {
     if (!valid || virtualArchiveNode) return NO;
-    const char *cpath = [path fileSystemRepresentation];
-    return cpath && access(cpath, W_OK) == 0;
+    return ([self reach] & 2) != 0;
 }
 
 - (BOOL)isExecutable
 {
     if (!valid) return NO;
     if (virtualArchiveNode) return (stMode & 0111) != 0;
-    const char *cpath = [path fileSystemRepresentation];
-    return cpath && access(cpath, X_OK) == 0;
+    return ([self reach] & 1) != 0;
 }
 
 - (BOOL)isDeletable
 {
     if (!valid || virtualArchiveNode || [path isEqualToString:@"/"]) return NO;
-    const char *p = [parentPath fileSystemRepresentation];
-    return p && access(p, W_OK | X_OK) == 0;
+    return ([self reach] & 8) != 0;
 }
 
 - (BOOL)isArchive
@@ -294,7 +401,7 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
 
 - (NSString *)sizeDescription
 {
-    if (!valid || [self isDirectory]) return @"—";
+    if (!valid || sketch || [self isDirectory]) return @"—";
     if (fileSize < 1024ULL) return [NSString stringWithFormat:@"%llu B", fileSize];
     double val = (double)fileSize / 1024.0;
     if (val < 1024.0) return [NSString stringWithFormat:@"%.1f KB", val];
@@ -306,14 +413,14 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
 
 - (NSDate *)modificationDate
 {
-    if (!valid) return nil;
+    if (!valid || sketch) return nil;
     if (!modDate) modDate = [[NSDate alloc] initWithTimeIntervalSince1970:modTimestamp];
     return modDate;
 }
 
 - (NSDate *)creationDate
 {
-    if (!valid) return nil;
+    if (!valid || sketch) return nil;
     if (!crDate) crDate = [[NSDate alloc] initWithTimeIntervalSince1970:crTimestamp];
     return crDate;
 }
@@ -398,62 +505,13 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
 
 - (NSArray *)subNodeNames
 {
-    if (![self isDirectory]) return [NSArray array];
-    if (virtualArchiveNode) {
-        LMArchiveIndex *idx = [LMArchiveIndex indexForArchiveAtPath:virtualArchiveFile error:NULL];
-        if (!idx) return [NSArray array];
-        NSArray *entries = [idx entriesInDirectory:virtualArchiveInner includeHidden:YES];
-        NSMutableArray *names = [NSMutableArray arrayWithCapacity:[entries count]];
-        for (LMArchiveEntry *e in entries) {
-            if ([e name]) [names addObject:[e name]];
-        }
-        return names;
-    }
-    const char *cpath = [path fileSystemRepresentation];
-    if (!cpath) return [NSArray array];
-    DIR *dir = opendir(cpath);
-    if (!dir) return [NSArray array];
-    NSMutableArray *names = [NSMutableArray array];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    struct dirent *ent;
-    while ((ent = readdir(dir)) != NULL) {
-        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
-        NSString *entry = [fm stringWithFileSystemRepresentation:ent->d_name length:strlen(ent->d_name)];
-        if ([entry length]) [names addObject:entry];
-    }
-    closedir(dir);
-    return names;
+    return [[self subNodes] valueForKey:@"name"];
 }
 
 - (NSArray *)subNodes
 {
     if (![self isDirectory]) return [NSArray array];
-    if (virtualArchiveNode) {
-        LMArchiveIndex *idx = [LMArchiveIndex indexForArchiveAtPath:virtualArchiveFile error:NULL];
-        if (!idx) return [NSArray array];
-        NSArray *entries = [idx entriesInDirectory:virtualArchiveInner includeHidden:YES];
-        NSMutableArray *nodes = [NSMutableArray arrayWithCapacity:[entries count]];
-        for (LMArchiveEntry *e in entries) {
-            LMFSNode *node = [[LMFSNode alloc] initWithPath:[e virtualPath]];
-            if (node) {
-                if ([node isValid]) [nodes addObject:node];
-                [node release];
-            }
-        }
-        return nodes;
-    }
-    NSArray *names = [self subNodeNames];
-    if (![names count]) return [NSArray array];
-    NSMutableArray *nodes = [NSMutableArray arrayWithCapacity:[names count]];
-    for (NSString *entry in names) {
-        NSString *full = [path stringByAppendingPathComponent:entry];
-        LMFSNode *node = [[LMFSNode alloc] initWithPath:full];
-        if (node) {
-            if ([node isValid]) [nodes addObject:node];
-            [node release];
-        }
-    }
-    return nodes;
+    return [LMFSNode nodesInFolder:path];
 }
 
 - (BOOL)isEqualToNode:(LMFSNode *)anode
@@ -486,3 +544,334 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
 }
 
 @end
+
+@implementation LMFSListing
+- (void)dealloc { [nodes release]; [byName release]; [super dealloc]; }
+// Main thread only.
+- (LMFSNode *)nodeNamed:(NSString *)entry
+{
+    if (!byName) byName = [[NSDictionary alloc] initWithObjects:nodes forKeys:[nodes valueForKey:@"name"]];
+    return [byName objectForKey:entry];
+}
++ (LMFSListing *)listing:(NSArray *)found complete:(BOOL)done
+{
+    LMFSListing *listing = [[self new] autorelease];
+    listing->nodes = [found copy];
+    listing->complete = done;
+    return listing;
+}
+@end
+
+// ---- On a reader thread ------------------------------------------------------
+
+static id lmFSStatWork(NSString *path, id context, LMDiskAsk *ask)
+{
+    (void)context;
+    LMFSNode *node = [[[LMFSNode alloc] initReadingPath:path] autorelease];
+    if (![node isValid] && [node failure] && [node failure] != ENOENT) [ask fail:[node failure] reason:nil];
+    return node;
+}
+
+static id lmFSReachWork(NSString *path, id context, LMDiskAsk *ask)
+{
+    (void)context; (void)ask;
+    const char *cpath = [path fileSystemRepresentation];
+    const char *parent = [[path stringByDeletingLastPathComponent] fileSystemRepresentation];
+    int bits = 0;
+    if (cpath && access(cpath, R_OK) == 0) bits |= 4;
+    if (cpath && access(cpath, W_OK) == 0) bits |= 2;
+    if (cpath && access(cpath, X_OK) == 0) bits |= 1;
+    if (parent && access(parent, W_OK | X_OK) == 0) bits |= 8;
+    return [NSNumber numberWithInt:bits];
+}
+
+typedef struct {
+    int folder;                  // The open folder, so each entry is found by name.
+    char **names;
+    struct stat *stats;
+    signed char *results;        // 0 not read yet, 1 read, -1 refused
+    size_t count;
+    volatile size_t next, done;
+    volatile BOOL stop;
+    LMDiskAsk *ask;
+} LMFSStats;
+
+static void *lmFSStatSome(void *arg)
+{
+    LMFSStats *job = arg;
+    for (;;) {
+        size_t i = __sync_fetch_and_add(&job->next, 1);
+        if (i >= job->count || job->stop || [job->ask isCancelled]) break;
+        job->results[i] = fstatat(job->folder, job->names[i], &job->stats[i], AT_SYMLINK_NOFOLLOW) == 0 ? 1 : -1;
+        __sync_fetch_and_add(&job->done, 1);
+    }
+    return NULL;
+}
+
+static double lmFSClock(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+// Reads a folder: first the names, then the details of each entry. A place
+// that answers late gets the names shown as soon as they are known and the
+// details read several at a time, handed over as they come.
+static id lmFSListWork(NSString *path, id context, LMDiskAsk *ask)
+{
+    (void)context;
+    NSString *arcFile = nil, *arcInner = nil;
+    if (LMArchiveParseVirtualPath(path, &arcFile, &arcInner)) {
+        NSString *reason = nil;
+        LMArchiveIndex *idx = [LMArchiveIndex indexForArchiveAtPath:arcFile error:&reason];
+        if (!idx) { [ask fail:EIO reason:reason]; return nil; }
+        NSMutableArray *nodes = [NSMutableArray array];
+        for (LMArchiveEntry *e in [idx entriesInDirectory:(arcInner ?: @"") includeHidden:YES]) {
+            LMFSNode *node = [[[LMFSNode alloc] initReadingPath:[e virtualPath]] autorelease];
+            if ([node isValid]) [nodes addObject:node];
+        }
+        return [LMFSListing listing:nodes complete:YES];
+    }
+    const char *cpath = [path fileSystemRepresentation];
+    double began = lmFSClock();
+    DIR *dir = cpath ? opendir(cpath) : NULL;
+    if (!dir) { [ask fail:(cpath ? errno : EINVAL) reason:nil]; return nil; }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray *nodes = [NSMutableArray array];
+    size_t room = 256, count = 0;
+    char **names = malloc(room * sizeof *names);
+    struct dirent *ent;
+    errno = 0;
+    while ((ent = readdir(dir)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        NSString *entry = [fm stringWithFileSystemRepresentation:ent->d_name length:strlen(ent->d_name)];
+        if (![entry length]) continue;
+        if (count == room) names = realloc(names, (room *= 2) * sizeof *names);
+        names[count++] = strdup(ent->d_name);
+        [nodes addObject:[[[LMFSNode alloc] initInFolder:path name:entry type:ent->d_type] autorelease]];
+        errno = 0;
+    }
+    int refused = errno;
+    LMFSStats job = { dirfd(dir), names, calloc(count ? count : 1, sizeof(struct stat)),
+                      calloc(count ? count : 1, 1), count, 0, 0, NO, ask };
+    // Late already: show the names now. Entries of unknown kind wait for their details.
+    BOOL late = lmFSClock() - began > LMDiskGrace, handed = NO;
+    if (late && count && !refused) {
+        NSMutableArray *known = [NSMutableArray array];
+        for (LMFSNode *node in nodes) if ([node kindKnown]) [known addObject:node];
+        [ask publish:[LMFSListing listing:known complete:NO]];
+        handed = YES;
+    }
+    // The first entry tells whether details come quickly here.
+    pthread_t helpers[5];
+    int helping = 0;
+    double first = lmFSClock();
+    if (count && !refused) {
+        size_t i = __sync_fetch_and_add(&job.next, 1);
+        job.results[i] = fstatat(job.folder, names[i], &job.stats[i], AT_SYMLINK_NOFOLLOW) == 0 ? 1 : -1;
+        job.done = 1;
+    }
+    if (!refused && count > 1 && (late || lmFSClock() - first > 0.02)) {
+        for (; helping < 5 && (size_t)helping + 1 < count; helping++)
+            if (pthread_create(&helpers[helping], NULL, lmFSStatSome, &job)) break;
+    }
+    if (helping) {
+        // Hand over what has arrived a few times a second.
+        size_t shown = 0;
+        while (job.done < count && !(job.stop = [ask isCancelled])) {
+            usleep(150000);
+            if (job.done == shown) continue;
+            shown = job.done;
+            NSMutableArray *sofar = [NSMutableArray arrayWithCapacity:count];
+            for (size_t i = 0; i < count; i++) {
+                LMFSNode *node = [nodes objectAtIndex:i];
+                if (job.results[i] > 0 && [node awaitsDetails]) {
+                    LMFSNode *full = [[[LMFSNode alloc] initInFolder:path name:[node name] type:0] autorelease];
+                    [full takeStat:&job.stats[i]];
+                    [nodes replaceObjectAtIndex:i withObject:(node = full)];
+                }
+                if (job.results[i] >= 0 && [node kindKnown]) [sofar addObject:node];
+            }
+            [ask publish:[LMFSListing listing:sofar complete:NO]];
+            handed = YES;
+        }
+        for (int i = 0; i < helping; i++) pthread_join(helpers[i], NULL);
+    } else if (!refused) {
+        lmFSStatSome(&job);
+    }
+    NSMutableArray *all = [NSMutableArray arrayWithCapacity:count];
+    for (size_t i = 0; i < count; i++) {
+        LMFSNode *node = [nodes objectAtIndex:i];
+        if (job.results[i] > 0 && [node awaitsDetails]) {
+            // A node already handed to the main thread is never changed under it.
+            if (handed) node = [[[LMFSNode alloc] initInFolder:path name:[node name] type:0] autorelease];
+            [node takeStat:&job.stats[i]];
+        }
+        if (job.results[i] > 0) [all addObject:node];
+        free(names[i]);
+    }
+    free(names); free(job.stats); free(job.results);
+    closedir(dir);
+    if (refused) { [ask fail:refused reason:nil]; return nil; }
+    return [LMFSListing listing:all complete:YES];
+}
+
+static id lmFSRealWork(NSString *path, id context, LMDiskAsk *ask)
+{
+    (void)context; (void)ask;
+    return [path stringByResolvingSymlinksInPath];
+}
+
+static id lmFSDataWork(NSString *path, id context, LMDiskAsk *ask)
+{
+    unsigned long long limit = [context unsignedLongLongValue];
+    NSString *arcFile = nil, *arcInner = nil;
+    if (LMArchiveParseVirtualPath(path, &arcFile, &arcInner)) {
+        NSString *reason = nil;
+        LMArchiveIndex *idx = [arcInner length] ? [LMArchiveIndex indexForArchiveAtPath:arcFile error:&reason] : nil;
+        NSData *data = [idx dataForEntryAtInnerPath:arcInner maxBytes:limit error:&reason];
+        if (!data) [ask fail:EIO reason:reason];
+        return data;
+    }
+    const char *cpath = [path fileSystemRepresentation];
+    struct stat st;
+    if (!cpath || stat(cpath, &st) != 0) { [ask fail:(cpath ? errno : EINVAL) reason:nil]; return nil; }
+    if (!S_ISREG(st.st_mode) || (unsigned long long)st.st_size > limit) { [ask fail:EFBIG reason:nil]; return nil; }
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data) [ask fail:EIO reason:nil];
+    return data;
+}
+
+// The picture is decoded here too: a large photograph takes longer to
+// decode than a person should wait for a window.
+static id lmFSPictureWork(NSString *path, id context, LMDiskAsk *ask)
+{
+    NSData *data = lmFSDataWork(path, context, ask);
+    NSImage *picture = data ? [[[NSImage alloc] initWithData:data] autorelease] : nil;
+    if (data && !picture) [ask fail:EILSEQ reason:nil];
+    return picture;
+}
+
+static id lmFSArchiveWork(NSString *path, id context, LMDiskAsk *ask)
+{
+    (void)context;
+    NSString *reason = nil;
+    LMArchiveIndex *idx = [LMArchiveIndex indexForArchiveAtPath:path error:&reason];
+    if (!idx) [ask fail:EIO reason:reason];
+    return idx;
+}
+
+// ---- On the main thread --------------------------------------------------------
+
+// What the listing of its folder says about a path: the entry, a node that
+// says nothing is there when a whole listing does not name it, or nil when
+// the folder has not been listed.
+static LMFSNode *lmFSNodeFromListing(NSString *clean)
+{
+    NSString *folder = [clean stringByDeletingLastPathComponent];
+    if (![folder length] || [folder isEqualToString:clean]) return nil;
+    LMDiskAsk *listed = [[LMDisk shared] known:@"list" path:folder];
+    LMFSListing *listing = [listed answer];
+    if (!listing) return nil;
+    LMFSNode *node = [listing nodeNamed:[clean lastPathComponent]];
+    if (node || ![listed isFinished] || [listed isOutdated] || !listing->complete) return node;
+    return [[[LMFSNode alloc] initAbsentPath:clean] autorelease];
+}
+
+@implementation LMFSNode (Folders)
++ (NSArray *)nodesInFolder:(NSString *)folder again:(BOOL)again
+{
+    if (![folder length]) return [NSArray array];
+    NSString *clean = [folder stringByStandardizingPath];
+    LMDisk *disk = [LMDisk shared];
+    LMDiskAsk *ask = again ? [disk askAgain:@"list" path:clean context:nil work:lmFSListWork]
+                           : [disk ask:@"list" path:clean context:nil work:lmFSListWork];
+    LMFSListing *listing = [ask answer];
+    return listing ? listing->nodes : [NSArray array];
+}
++ (NSArray *)nodesInFolder:(NSString *)folder { return [self nodesInFolder:folder again:NO]; }
++ (NSArray *)nodesInFolderAgain:(NSString *)folder { return [self nodesInFolder:folder again:YES]; }
+
++ (LMFSFolderState)stateOfFolder:(NSString *)folder
+{
+    LMFSFolderState state = { NO, NO, NO, 0, 0, 0 };
+    if (![folder length]) return state;
+    LMDiskAsk *ask = [[LMDisk shared] known:@"list" path:[folder stringByStandardizingPath]];
+    if (!ask) return state;
+    LMFSListing *listing = [ask answer];
+    state.arrived = listing ? [listing->nodes count] : 0;
+    state.loading = ![ask isFinished];
+    state.refreshing = [ask isRefreshing];
+    state.failure = [ask isFinished] ? [ask failureCode] : 0;
+    state.waited = [ask waited];
+    state.silent = state.loading && state.waited >= LMDiskSilence;
+    return state;
+}
+@end
+
+NSString *LMFSReal(NSString *path)
+{
+    if (![path length]) return path;
+    if (![NSThread isMainThread]) return [path stringByResolvingSymlinksInPath];
+    // An entry of a folder just listed that is no link resolves with its folder.
+    NSString *clean = [path stringByStandardizingPath];
+    NSString *folder = [clean stringByDeletingLastPathComponent];
+    LMDisk *disk = [LMDisk shared];
+    if ([folder length] > 1 && ![folder isEqualToString:clean]) {
+        LMFSListing *listing = [[disk known:@"list" path:folder] answer];
+        LMFSNode *entry = [listing nodeNamed:[clean lastPathComponent]];
+        if (entry && ![entry isLink]) return [LMFSReal(folder) stringByAppendingPathComponent:[clean lastPathComponent]];
+    }
+    // The same path is asked for many times within one redraw.
+    LMDiskAsk *lately = [disk known:@"real" path:clean];
+    if ([lately isFinished] && [lately answer] && lmDiskNow() - lately->ended < 1.0) return [lately answer];
+    LMDiskAsk *ask = [disk ask:@"real" path:clean context:nil work:lmFSRealWork];
+    return [ask answer] ?: clean;
+}
+
+BOOL LMFSExists(NSString *path, BOOL *isDirectory)
+{
+    if (isDirectory) *isDirectory = NO;
+    if (![path length]) return NO;
+    LMFSNode *node = [LMFSNode nodeWithPath:path];
+    if (![node leadsSomewhere]) return NO;
+    if (isDirectory) *isDirectory = [node leadsToDirectory];
+    return YES;
+}
+
+BOOL LMFSUnknown(NSString *path)
+{
+    return [path length] && [[LMFSNode nodeWithPath:path] isPending];
+}
+
+NSData *LMFSData(NSString *path, unsigned long long limit, BOOL *pending)
+{
+    if (pending) *pending = NO;
+    if (![path length]) return nil;
+    LMDiskAsk *ask = [[LMDisk shared] ask:@"data" path:[path stringByStandardizingPath]
+        context:[NSNumber numberWithUnsignedLongLong:limit] work:lmFSDataWork];
+    if (pending) *pending = ![ask isFinished];
+    return [ask answer];
+}
+
+NSImage *LMFSPicture(NSString *path, unsigned long long limit, BOOL *pending)
+{
+    if (pending) *pending = NO;
+    if (![path length]) return nil;
+    LMDiskAsk *ask = [[LMDisk shared] ask:@"picture" path:[path stringByStandardizingPath]
+        context:[NSNumber numberWithUnsignedLongLong:limit] work:lmFSPictureWork];
+    if (pending) *pending = ![ask isFinished];
+    return [ask answer];
+}
+
+LMArchiveIndex *LMFSArchive(NSString *path, NSString **error, BOOL *pending)
+{
+    if (error) *error = nil;
+    if (pending) *pending = NO;
+    if (![path length]) return nil;
+    LMDiskAsk *ask = [[LMDisk shared] ask:@"archive" path:[path stringByStandardizingPath] context:nil work:lmFSArchiveWork];
+    if (pending) *pending = ![ask isFinished];
+    if (error && [ask isFinished]) *error = [ask failure];
+    return [ask answer];
+}

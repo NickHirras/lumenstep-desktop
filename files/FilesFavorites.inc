@@ -13,7 +13,7 @@
     if ([self shouldPersist] && ![favoritePaths containsObject:FilesRecents]) [favoritePaths addObject:FilesRecents];
     NSArray *names = favorites();
     for (NSUInteger i = 0; i < 4; i++) {
-        NSString *path = [favoritePath([names objectAtIndex:i]) stringByResolvingSymlinksInPath];
+        NSString *path = LMFSReal(favoritePath([names objectAtIndex:i]));
         if (isInsideRoot(path) && ![favoritePaths containsObject:path]) [favoritePaths addObject:path];
     }
 }
@@ -74,7 +74,7 @@
     if ([[collection selectedKeys] count] > 1) return nil;
     NSString *candidate = (selection && [selection isDirectory]) ? [selection path] : [self currentPath];
     if (LMArchiveIsVirtualPath(candidate)) return nil;
-    NSString *real = [candidate stringByResolvingSymlinksInPath];
+    NSString *real = LMFSReal(candidate);
     return isInsideRoot(real) && !isTrashDirectory(real) ? real : nil;
 }
 
@@ -85,10 +85,10 @@
     NSMutableArray *folders = [NSMutableArray array];
     for (NSString *path in paths) {
         if (LMArchiveIsVirtualPath(path)) return nil;
-        NSString *real = [path stringByResolvingSymlinksInPath];
+        NSString *real = LMFSReal(path);
         BOOL dir = NO;
         if (!isInsideRoot(real) || isTrashDirectory(real) ||
-            ![[NSFileManager defaultManager] fileExistsAtPath:real isDirectory:&dir] || !dir) return nil;
+            !LMFSExists(real, &dir) || !dir) return nil;
         if (![folders containsObject:real]) [folders addObject:real];
     }
     return folders;

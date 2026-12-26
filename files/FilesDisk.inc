@@ -218,7 +218,7 @@ static FilesImageTraits imageTraitsAtPath(NSString *path)
 static NSString *discWriter(void)
 {
     NSString *path = getenv("LUMEN_DISC_WRITER") ? [NSString stringWithUTF8String:getenv("LUMEN_DISC_WRITER")] : @"/usr/bin/xorriso";
-    return [[NSFileManager defaultManager] isExecutableFileAtPath:path] ? path : nil;
+    return [[LMFSNode nodeWithPath:path] isExecutable] ? path : nil;
 }
 
 @implementation FilesDrive

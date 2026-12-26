@@ -79,7 +79,13 @@ static NSArray *volumeReleaseArguments(NSString *label)
     NSDictionary *mount=[volumeRoots objectForKey:label];
     NSString *action=[mount objectForKey:@"action"], *device=[mount objectForKey:@"device"];
     if (![action isKindOfClass:[NSString class]]) return nil;
-    NSString *uri=[[NSURL fileURLWithPath:[mount objectForKey:@"path"]] absoluteString];
+    // NSURL asks the disk whether a path is a folder, and this drive may be slow
+    // to answer. A mounted place is one, so its address ends in a slash as before.
+    gchar *address=g_filename_to_uri([[mount objectForKey:@"path"] fileSystemRepresentation],NULL,NULL);
+    NSString *uri=address ? [NSString stringWithUTF8String:address] : nil;
+    g_free(address);
+    if (!uri) return nil;
+    if (![uri hasSuffix:@"/"]) uri=[uri stringByAppendingString:@"/"];
     if ([action isEqual:@"stop"] && [device isKindOfClass:[NSString class]] && [device hasPrefix:@"/dev/"])
         return [NSArray arrayWithObjects:@"mount",@"--stop",device,nil];
     if ([action isEqual:@"eject"]) return [NSArray arrayWithObjects:@"mount",@"--eject",uri,nil];

@@ -29,10 +29,46 @@ typedef enum {
 
 @interface LMOpener : NSObject {
     NSString *path;
+    NSTask *task;
+    NSWindow *owner;
+    CGFloat inset;
+    id target;
+    SEL action;
+    LMOpenResult result;
+    LMReview *review;
+    int reading;
+    BOOL finished, stopped;
 }
 // The owner needs a content view an LMReview can cover. Pass the height of
 // its header as for any sheet. The sheet, when there is one, comes back
 // through review so the caller can give it a text scale.
+//
+// This waits for the answer, which means reading the start of the file to
+// tell its kind. Use it only for a file the app itself just wrote to this
+// computer's own disk.
 + (LMOpenResult)openPath:(NSString *)path owner:(NSWindow *)owner header:(CGFloat)inset
     review:(LMReview **)review;
+
+// The same for a file a person chose, which may be on a disk that answers
+// late or not at all (see LumenDisk.h). It returns at once. `action` is sent
+// to `target` with the opener once the file's app has it or the sheet is up:
+//
+//     opening = [[LMOpener openPath:path owner:[self window] header:LMSizeHeader
+//                            target:self action:@selector(opened:)] retain];
+//     ... say on the file that it is being opened, and offer to stop ...
+//
+//     - (void)opened:(LMOpener *)opener
+//     {
+//         if ([opener result] == LMOpenOpened) LMRecentRecord([opener path], @"Files");
+//     }
+//
+// -stop before then gives up: the app is not started and the action is never
+// sent. The opener keeps its target and owner until it has answered.
++ (LMOpener *)openPath:(NSString *)path owner:(NSWindow *)owner header:(CGFloat)inset
+    target:(id)target action:(SEL)action;
+- (NSString *)path;
+- (BOOL)isFinished;
+- (LMOpenResult)result;
+- (LMReview *)review;
+- (void)stop;
 @end

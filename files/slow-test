@@ -1,0 +1,31 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Files on folders that answer late: a cloud drive, a failing stick, a disc
+# that has to spin up, a folder that never answers. files/slowfs.c stands in
+# for all of them inside a disposable container, with made-up files. Each
+# thing a person does is timed by how long the main run loop went without
+# turning (kit/LumenStall.h). The limit is a quarter of a second. The shell
+# asks "Files is not responding" after a few seconds of the same silence.
+#
+#   bash files/slow-test            every action, then the table and a verdict
+#   SLOW_REPORT=1 bash files/slow-test   the table only, never fails
+#   SLOW_ONLY="cloud local" bash files/slow-test   some of: cloud harsh disc failing silent unplugged local
+#   LUMEN_TEST_APPEARANCE=dark bash files/slow-test
+#
+# Needs /dev/fuse. Nothing outside the container is mounted or read.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode=${LUMEN_TEST_APPEARANCE:-light}
+case $mode in light) out=build/slow-test ;; dark) out=build/slow-test-dark ;; *) exit 2 ;; esac
+[[ -x build/Lumen.theme/Lumen ]] || ./lumen build
+mkdir -p "$out"
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-files}
+podman run --rm --network=none "$image" test -e /usr/include/fuse3/fuse.h 2>/dev/null || {
+    echo 'files/slow-test: the Files image has no FUSE yet. Run ./lumen files-test once to rebuild it.' >&2
+    exit 2
+}
+podman run -e LUMEN_TEST_APPEARANCE="$mode" -e SLOW_REPORT="${SLOW_REPORT:-}" -e SLOW_ONLY="${SLOW_ONLY:-}" \
+    --init -i --rm --network=none --device /dev/fuse --cap-add SYS_ADMIN --cpus=4 \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD:/source:ro" -v "$PWD/$out:/out" \
+    "$image" \
+    xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- bash -e /source/files/slow-test.sh

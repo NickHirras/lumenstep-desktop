@@ -208,6 +208,7 @@ typedef enum { FilesDiskPreparing, FilesDiskErasing, FilesDiskCopying, FilesDisk
     // What a name conflict review showed: the item in the way and the free name.
     NSString *reviewedStamp, *alternative;
     BOOL skipped, complete, collision, cloud, protectedSource, uncertain;
+    int collides;       // Whether the target name was taken when the job was planned. -1: look.
     NSArray *archiveSources;
     NSDictionary *machineFiles;
     NSString *machineInfo;
@@ -227,6 +228,9 @@ typedef enum { FilesDiskPreparing, FilesDiskErasing, FilesDiskCopying, FilesDisk
     GCancellable *cancel;
 }
 + (instancetype)from:(NSString *)path to:(NSString *)destination operation:(FilesOperation)kind;
+// The same from what a reader thread already found on the disk (filesPlanWork).
++ (instancetype)from:(NSString *)path to:(NSString *)destination operation:(FilesOperation)kind
+    revision:(NSString *)stamp destinationID:(NSString *)folderID;
 + (instancetype)compressSources:(NSArray *)paths toArchive:(NSString *)destination format:(LMArchiveFormat)fmt;
 + (instancetype)extractArchive:(NSString *)archiveFile
                          entry:(NSString *)innerPath
@@ -281,6 +285,11 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
 }
 
 @implementation FilesTransfer
+- (id)init
+{
+    if ((self = [super init])) collides = -1;
+    return self;
+}
 + (instancetype)from:(NSString *)path to:(NSString *)destination operation:(FilesOperation)kind
 {
     FilesTransfer *item = [[[self alloc] init] autorelease];
@@ -296,6 +305,20 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
     item->protectedSource = kind != FilesCopy && kind != FilesRestore &&
                             kind != FilesCompress && kind != FilesExtract &&
                             isProtectedItemPath(path);
+    item->cloud = driveRoot(path) || (destination && driveRoot(destination));
+    item->cancel = g_cancellable_new();
+    return item;
+}
++ (instancetype)from:(NSString *)path to:(NSString *)destination operation:(FilesOperation)kind
+    revision:(NSString *)stamp destinationID:(NSString *)folderID
+{
+    FilesTransfer *item = [[[self alloc] init] autorelease];
+    item->operation = item->originalOperation = kind;
+    item->source = [path copy];
+    item->target = [destination copy];
+    item->revision = [stamp copy];
+    item->destinationID = [folderID copy];
+    item->protectedSource = kind != FilesCopy && isProtectedItemPath(path);
     item->cloud = driveRoot(path) || (destination && driveRoot(destination));
     item->cancel = g_cancellable_new();
     return item;
@@ -452,6 +475,8 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
     if (machineFiles || committed || ![target length] || [target isEqual:source]) return NO;
     if (operation == FilesTrash || operation == FilesDelete) return NO;
     if (operation == FilesExtract && ![archiveEntryPath length] && !explicitTargetPath) return NO;
+    // What the plan found a moment ago stands for the first look only.
+    if (collides >= 0) { BOOL found = collides; collides = -1; return found; }
     return fileStamp(target,YES) != nil;
 }
 - (BOOL)matchesTarget

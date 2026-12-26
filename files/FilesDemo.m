@@ -22,6 +22,7 @@
 #import "../kit/LumenPrint.inc"
 #import "FilesTypes.inc"
 #import "../kit/LumenRecents.h"
+#import "../kit/LumenStall.h"
 
 #include <sys/inotify.h>
 #include <sys/socket.h>
@@ -185,7 +186,7 @@ static BOOL lumenLookupFolderView(NSString *folderPath, FilesViewMode *outMode, 
     BOOL found = NO;
 
     if ([folderPath length] && gFilesFolderViewPrefs) {
-        NSString *real = [folderPath stringByResolvingSymlinksInPath];
+        NSString *real = LMFSReal(folderPath);
         NSDictionary *d = [gFilesFolderViewPrefs objectForKey:real];
         if (!d) d = [gFilesFolderViewPrefs objectForKey:[folderPath stringByStandardizingPath]];
         if ([d isKindOfClass:[NSDictionary class]]) {
@@ -213,7 +214,7 @@ static void lumenRecordFolderView(NSString *folderPath, FilesViewMode vm, FilesS
 {
     if (![folderPath length]) return;
     if (!gFilesFolderViewPrefs) gFilesFolderViewPrefs = [[NSMutableDictionary alloc] init];
-    NSString *real = [folderPath stringByResolvingSymlinksInPath];
+    NSString *real = LMFSReal(folderPath);
     if (![real length]) real = [folderPath stringByStandardizingPath];
     if (![real length]) return;
 
@@ -235,11 +236,11 @@ static void lumenRecordFolderView(NSString *folderPath, FilesViewMode vm, FilesS
 static BOOL lumenMigrateFolderViewPaths(NSString *oldPath, NSString *newPath)
 {
     if (!gFilesFolderViewPrefs || ![gFilesFolderViewPrefs count] || ![oldPath length] || ![newPath length]) return NO;
-    NSString *oldParent = [[oldPath stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+    NSString *oldParent = LMFSReal([oldPath stringByDeletingLastPathComponent]);
     NSString *oldReal = [oldParent length]
         ? [oldParent stringByAppendingPathComponent:[oldPath lastPathComponent]]
         : [oldPath stringByStandardizingPath];
-    NSString *newReal = [newPath stringByResolvingSymlinksInPath];
+    NSString *newReal = LMFSReal(newPath);
     if (![oldReal length] || ![newReal length] || [oldReal isEqual:newReal]) return NO;
 
     NSString *oldPrefix = [oldReal stringByAppendingString:@"/"];
@@ -290,7 +291,6 @@ static BOOL updateContinuityMounts(void)
     NSString *base = continuityBaseDir();
     NSMutableDictionary *next = [NSMutableDictionary dictionary];
     if (base) {
-        NSFileManager *fm = [NSFileManager defaultManager];
         NSString *mountsJson = [base stringByAppendingPathComponent:@"mounts.json"];
         NSData *data = [NSData dataWithContentsOfFile:mountsJson];
         id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
@@ -299,9 +299,9 @@ static BOOL updateContinuityMounts(void)
                 id rawPath = [parsed objectForKey:label];
                 if (![label isKindOfClass:[NSString class]] || ![label length]) continue;
                 if (![rawPath isKindOfClass:[NSString class]] || ![rawPath hasPrefix:@"/"]) continue;
-                NSString *real = [rawPath stringByResolvingSymlinksInPath];
+                NSString *real = LMFSReal(rawPath);
                 BOOL isDir = NO;
-                if ([fm fileExistsAtPath:real isDirectory:&isDir] && isDir) {
+                if (LMFSExists(real, &isDir) && isDir) {
                     [next setObject:real forKey:label];
                 }
             }
@@ -326,7 +326,7 @@ static NSString *continuityMountRoot(NSString *path)
     if (![path length] || ![continuityMounts count]) return nil;
     NSString *arcFile = nil;
     if (LMArchiveParseVirtualPath(path, &arcFile, NULL)) path = arcFile;
-    NSString *real = [path stringByResolvingSymlinksInPath];
+    NSString *real = LMFSReal(path);
     for (NSString *root in [continuityMounts allValues]) {
         if ([real isEqual:root] || [real hasPrefix:[root stringByAppendingString:@"/"]]) {
             return root;
@@ -338,7 +338,7 @@ static NSString *continuityMountRoot(NSString *path)
 static NSString *continuityMountName(NSString *rootPath)
 {
     if (![rootPath length] || ![continuityPathToName count]) return nil;
-    return [continuityPathToName objectForKey:[rootPath stringByResolvingSymlinksInPath]];
+    return [continuityPathToName objectForKey:LMFSReal(rootPath)];
 }
 
 static NSArray *lumenFavoritesWithContinuity(void)
@@ -373,7 +373,7 @@ static BOOL lumenIsStrictlyInsideRoot(NSString *path)
     if (LMArchiveParseVirtualPath(path, &arcFile, NULL)) path = arcFile;
     NSString *root = continuityMountRoot(path);
     if (!root) return NO;
-    NSString *real = [path stringByResolvingSymlinksInPath];
+    NSString *real = LMFSReal(path);
     return [real hasPrefix:[root stringByAppendingString:@"/"]];
 }
 
@@ -528,7 +528,7 @@ static void lumenBeginWidgetDrag(NSArray *paths)
         return;
     }
     NSString *launcher = @"/usr/lib/lumenstep/show-notifications";
-    if (![[NSFileManager defaultManager] isExecutableFileAtPath:launcher]) return;
+    if (![[LMFSNode nodeWithPath:launcher] isExecutable]) return;
     @try {
         [NSTask launchedTaskWithLaunchPath:launcher arguments:[NSArray arrayWithObject:@"--background-drain"]];
     } @catch (NSException *exception) {
@@ -995,7 +995,15 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     NSInteger pendingStep;
     NSString *failedPath;
     BOOL secondary;
-    BOOL loadingDirectory;
+    FilesFolderPhase folderPhase;
+    int folderFailure;
+    double folderSince;
+    BOOL waitingShown, answersQueued, answering, readAgain, selectionPending, renameRevealed;
+    NSUInteger planning;
+    LMBarButton *waitingRetryButton, *waitingBackButton;
+    NSString *pendingReveal;
+    LMOpener *opening;
+    BOOL openingShown;
     NSTimer *driveTimer;
     NSTimer *continuityTimer;
     NSImage *thumbnail;
@@ -1121,10 +1129,11 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 
     NSString *statusMessage;
     NSTimer *statusTimer;
-    NSUInteger remoteNavigation;
     NSOperationQueue *directoryReads;
 
     int watchFD;
+    NSUInteger watchList;           // Counts the watch lists opened, to tell a late answer for an old one.
+    NSMutableSet *watchesComing;    // Folders a reader thread is adding to the list.
     BOOL watchRegistered;
     BOOL closingWindow;
     NSMutableDictionary *watchedPathsByWD;
@@ -1143,6 +1152,16 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (void)resetCurrentFolderView:(id)sender;
 - (CGFloat)scrollLimit;
 - (void)showStatus:(NSString *)message;
+- (void)trashPaths:(NSArray *)paths;
++ (void)releaseVolume:(NSArray *)request;
+- (void)readFolderPhase;
+- (BOOL)isOpeningPath:(NSString *)path;
+- (void)revealWhenListed:(NSString *)path;
+- (void)layoutWaitingControls:(LMPalette)p;
+- (void)takePendingReveal;
+- (void)stopOpening:(id)sender;
+- (void)step:(NSInteger)delta;
+- (void)goBack:(id)sender;
 - (void)selectNodeAtIndex:(NSUInteger)idx extend:(BOOL)extend toggle:(BOOL)toggle;
 - (void)syncSelection;
 - (void)collectionChanged;
@@ -1748,6 +1767,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 #import "FilesArchive.inc"
 #import "FilesImages.inc"
 #import "FilesWindows.inc"
+#import "FilesWaiting.inc"
 
 - (CGFloat)contentTop
 {
@@ -1973,7 +1993,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
                 if (!isInsideRoot(real) || !vn || ![vn isValid] || ![vn isDirectory]) continue;
             } else if (![real isEqual:FilesRecents]) {
                 BOOL isDir = NO;
-                if (!isInsideRoot(real) || ![fm fileExistsAtPath:real isDirectory:&isDir] || !isDir) continue;
+                if (!isInsideRoot(real) || !LMFSExists(real, &isDir) || !isDir) continue;
             }
             FilesTab *tab = [[[FilesTab alloc] initWithPath:real] autorelease];
             id record = i < [navigation count] ? [navigation objectAtIndex:i] : nil;
@@ -2025,6 +2045,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)showStatus:(NSString *)message
 {
     LMAnnounce(self,message);
+    if (message && getenv("LUMEN_FILES_TEST")) NSLog(@"FilesStatus: %@", message);
     [statusTimer invalidate];
     statusTimer = nil;
     [message retain];
@@ -2384,6 +2405,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [directoryProgress setActive:NO];
     [self addSubview:directoryProgress];
 
+    waitingRetryButton = [self barButton:@selector(waitingTryAgain:) icon:-1 outlined:NO];
+    waitingBackButton = [self barButton:@selector(waitingGoBack:) icon:-1 outlined:YES];
+    [waitingRetryButton setHidden:YES];
+    [waitingBackButton setHidden:YES];
+
     transferProgress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
     [transferProgress setWavy:YES];
     [transferProgress setActive:NO];
@@ -2404,6 +2430,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [nc addObserver:self selector:@selector(pathTextChanged:) name:NSControlTextDidChangeNotification object:pathField];
     [nc addObserver:self selector:@selector(renameTextChanged:) name:NSControlTextDidChangeNotification object:inlineEditField];
     [nc addObserver:self selector:@selector(filesChanged:) name:@"FilesMutationFinished" object:nil];
+    [nc addObserver:self selector:@selector(diskAnswered:) name:LMDiskDidAnswerNotification object:nil];
     [nc addObserver:self selector:@selector(folderViewsChanged:) name:@"FilesFolderViewsChanged" object:nil];
     [nc addObserver:self selector:@selector(activityUpdated:) name:FilesActivityDidUpdateNotification object:nil];
     [nc addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
@@ -2593,16 +2620,19 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (NSArray *)rawSubnodesOfPath:(NSString *)dirPath
 {
     if (![dirPath length]) return [NSArray array];
-    LMFSNode *dirNode = [LMFSNode nodeWithPath:dirPath];
-    if (!dirNode || ![dirNode isValid] || ![dirNode isDirectory]) return [NSArray array];
-    return [dirNode subNodes] ?: [NSArray array];
+    // After a change the folder is read again, never answered from memory.
+    return readAgain ? [LMFSNode nodesInFolderAgain:dirPath] : [LMFSNode nodesInFolder:dirPath];
 }
 
 - (NSArray *)sortedSubnodesOfPath:(NSString *)dirPath
 {
     NSMutableArray *visible = [NSMutableArray array];
+    // Entries that are no links resolve with their folder, so the first answers for all of them.
+    int inside = -1;
     for (FSNode *node in [self rawSubnodesOfPath:dirPath]) {
-        if ([node isLink] || (!showHidden && [[node name] hasPrefix:@"."]) || !isStrictlyInsideRoot([node path])) continue;
+        if ([node isLink] || (!showHidden && [[node name] hasPrefix:@"."])) continue;
+        if (inside < 0) inside = isStrictlyInsideRoot([node path]);
+        if (!inside) break;
         [visible addObject:node];
     }
     FilesTab *tab = [self activeTab];
@@ -2615,8 +2645,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (installedSession() && depth > 0 && [[self currentPath] isEqual:@"/"]) return;
     if (driveRoot(dirPath)) return;
     if (depth > 8 || [results count] >= 500) return;
+    int inside = -1;
     for (FSNode *node in [self rawSubnodesOfPath:dirPath]) {
-        if ([node isLink] || (!showHidden && [[node name] hasPrefix:@"."]) || !isStrictlyInsideRoot([node path])) continue;
+        if ([node isLink] || (!showHidden && [[node name] hasPrefix:@"."])) continue;
+        if (inside < 0) inside = isStrictlyInsideRoot([node path]);
+        if (!inside) break;
         BOOL matched = ([displayNodeName(node) rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound)
                     || ([kind(node) rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound);
         if (matched) [results addObject:node];
@@ -2647,7 +2680,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     NSString *peerName = [peer objectForKey:@"name"] ?: peerId;
     NSMutableArray *paths = [NSMutableArray array];
     for (FSNode *n in [self selectedNodes]) {
-        if (![n isLink] && ![n isDirectory]) [paths addObject:[[n path] stringByResolvingSymlinksInPath]];
+        if (![n isLink] && ![n isDirectory]) [paths addObject:LMFSReal([n path])];
     }
     if (![paths count]) {
         [self showStatus:@"Select one or more regular files to send"];
@@ -2703,7 +2736,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     BOOL reqVideo = NO;
     NSString *ctype = nil;
     if (!filesIsCastableExtension(extension(node), &reqVideo, &ctype)) return;
-    NSString *resolved = [[node path] stringByResolvingSymlinksInPath];
+    NSString *resolved = LMFSReal([node path]);
     NSString *tid = [dev objectForKey:@"id"];
     NSString *tName = [dev objectForKey:@"name"] ?: @"Device";
     if (LMCastStartMedia(tid, resolved, ctype, [node name], @"Files", NO, 0.0)) {
@@ -2770,9 +2803,6 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     (void)timer;
     BOOL wasDrive=driveRoot([self currentPath]) != nil;
     if (updateDriveRoots()) {
-        remoteNavigation++;
-        loadingDirectory = NO;
-        [directoryProgress setWorkingDelayed:NO];
         if (wasDrive && !driveRoot([self currentPath])) [self navigate:NSHomeDirectory() record:YES];
         [self setNeedsDisplay:YES];
     }
@@ -2788,7 +2818,11 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     if (!volumeName(cur)) for (NSDictionary *mount in [[note object] allValues]) {
         NSString *root = [mount objectForKey:@"path"];
         if ([cur isEqual:root] || [cur hasPrefix:[root stringByAppendingString:@"/"]]) {
+            NSString *name = [[[note object] allKeysForObject:mount] lastObject];
             [self navigate:NSHomeDirectory() record:YES];
+            // Leaving on purpose is said by the eject itself.
+            if (name && ![ejecting objectForKey:name])
+                [self showStatus:[NSString stringWithFormat:@"%@ was removed", name]];
             break;
         }
     }
@@ -2802,7 +2836,30 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
 {
     NSArray *arguments = volumeReleaseArguments(name);
     if (!arguments || [ejecting objectForKey:name]) return;
+    NSString *root = [[volumeRoots objectForKey:name] objectForKey:@"path"];
     if ([volumeName([self currentPath]) isEqual:name]) [self navigate:NSHomeDirectory() record:YES];
+    // A read of ours still out on the volume would keep it in use. Give them
+    // up, and give a slow drive a few seconds to hand back the ones under way.
+    [[LMDisk shared] cancelUnder:root];
+    if (!ejecting) ejecting = [NSMutableDictionary new];
+    [ejecting setObject:[NSNull null] forKey:name];
+    [self showStatus:[NSString stringWithFormat:@"Ejecting %@…", name]];
+    [self setNeedsDisplay:YES];
+    [FilesDemo releaseVolume:[NSArray arrayWithObjects:name, arguments, root ?: @"", [NSNumber numberWithInt:0], nil]];
+}
+
+// The window that asked may close while a slow drive hands its reads back.
++ (void)releaseVolume:(NSArray *)request
+{
+    NSString *name = [request objectAtIndex:0], *root = [request objectAtIndex:2];
+    NSArray *arguments = [request objectAtIndex:1];
+    int waited = [[request objectAtIndex:3] intValue];
+    if ([root length] && [[LMDisk shared] readingAt:root] && waited < 50) {
+        [self performSelector:@selector(releaseVolume:) withObject:[NSArray arrayWithObjects:name, arguments, root,
+            [NSNumber numberWithInt:waited + 1], nil] afterDelay:0.1];
+        return;
+    }
+    [ejecting removeObjectForKey:name];
     NSTask *task = [[[NSTask alloc] init] autorelease];
     [task setLaunchPath:@"/usr/bin/gio"];
     [task setArguments:arguments];
@@ -2810,15 +2867,13 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     [task setStandardOutput:[NSFileHandle fileHandleWithNullDevice]];
     @try { [task launch]; }
     @catch (NSException *error) {
-        [self showStatus:[NSString stringWithFormat:@"Could not eject %@", name]];
+        [[FilesDemo bestWindow] showStatus:[NSString stringWithFormat:@"Could not eject %@", name]];
         return;
     }
-    if (!ejecting) ejecting = [NSMutableDictionary new];
     [ejecting setObject:task forKey:name];
     [[NSNotificationCenter defaultCenter] addObserver:[FilesDemo class] selector:@selector(ejectFinished:)
         name:NSTaskDidTerminateNotification object:task];
-    [self showStatus:[NSString stringWithFormat:@"Ejecting %@…", name]];
-    [self setNeedsDisplay:YES];
+    [[FilesDemo bestWindow] setNeedsDisplay:YES];
 }
 
 // The window that asked may have closed by now, so the class reports the outcome.
@@ -2870,9 +2925,11 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
         [self collectRecursiveMatchesInPath:[self currentPath] query:query into:visible depth:0];
     } else {
         NSArray *sourceNodes = [self rawSubnodesOfPath:[self currentPath]];
+        int inside = -1;
         for (FSNode *node in sourceNodes) {
-            NSString *path = [node path];
-            if ([node isLink] || (!showHidden && [[node name] hasPrefix:@"."]) || !isStrictlyInsideRoot(path)) continue;
+            if ([node isLink] || (!showHidden && [[node name] hasPrefix:@"."])) continue;
+            if (inside < 0) inside = isStrictlyInsideRoot([node path]);
+            if (!inside) break;
             if (![query length] ||
                 [displayNodeName(node) rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound ||
                 ([query length] >= 3 && [kind(node) rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound)) {
@@ -2894,6 +2951,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
         NSLog(@"Files: %@, %lu items, query <%@>",
               displayPathName([self currentPath]), (unsigned long)[items count], query);
     }
+    [self readFolderPhase];
     [self syncDirectoryWatches];
     [self setNeedsDisplay:YES];
 }
@@ -2905,7 +2963,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     NSString *watchTarget = LMArchiveParseVirtualPath(rawPath, &arcFile, NULL)
         ? [arcFile stringByDeletingLastPathComponent]
         : rawPath;
-    NSString *real = [watchTarget stringByResolvingSymlinksInPath];
+    NSString *real = LMFSReal(watchTarget);
     if ([real length] && isInsideRoot(real) && !driveRoot(real)) {
         [set addObject:real];
     }
@@ -2968,6 +3026,8 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     if (watchFD < 0) {
         watchFD = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
         if (watchFD < 0) return;
+        watchList++;
+        [watchesComing removeAllObjects];
         if (!watchedPathsByWD) watchedPathsByWD = [NSMutableDictionary new];
         if (!watchDescriptorsByPath) watchDescriptorsByPath = [NSMutableDictionary new];
         [[NSRunLoop mainRunLoop] addEvent:(void *)(intptr_t)watchFD
@@ -2990,22 +3050,35 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     }
     [existing release];
 
-    uint32_t mask = IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO |
-                    IN_CLOSE_WRITE | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF |
-                    IN_DONT_FOLLOW | IN_ONLYDIR;
+    // Watching a folder looks it up on its disk, so a reader thread asks. It
+    // gets its own handle on the watch list, which closing ours cannot pull away.
+    if (!watchesComing) watchesComing = [NSMutableSet new];
     for (NSString *p in desired) {
-        if ([watchDescriptorsByPath objectForKey:p]) continue;
-        const char *cpath = [p fileSystemRepresentation];
-        if (!cpath) continue;
-        int wd = inotify_add_watch(watchFD, cpath, mask);
-        if (wd >= 0) {
-            NSNumber *wdNum = [NSNumber numberWithInt:wd];
-            NSString *prev = [watchedPathsByWD objectForKey:wdNum];
-            if (prev && ![prev isEqual:p]) [watchDescriptorsByPath removeObjectForKey:prev];
-            [watchedPathsByWD setObject:p forKey:wdNum];
-            [watchDescriptorsByPath setObject:wdNum forKey:p];
-        }
+        if ([watchDescriptorsByPath objectForKey:p] || [watchesComing containsObject:p]) continue;
+        int handle = dup(watchFD);
+        if (handle < 0) continue;
+        [watchesComing addObject:p];
+        [[LMDisk shared] carryOut:filesWatchWork path:p
+            context:[NSArray arrayWithObjects:[NSNumber numberWithInt:handle], [NSNumber numberWithUnsignedInteger:watchList], nil]
+            target:self then:@selector(watchAdded:)];
     }
+}
+
+- (void)watchAdded:(LMDiskAsk *)ask
+{
+    NSString *p = [ask path];
+    [watchesComing removeObject:p];
+    NSNumber *wdNum = [ask answer];
+    // The list it was added to may be gone, and the folder may be out of view.
+    if (!wdNum || closingWindow || watchFD < 0 || [[ask->context lastObject] unsignedIntegerValue] != watchList) return;
+    if (![[self desiredWatchedDirectories] containsObject:p]) {
+        if (![watchedPathsByWD objectForKey:wdNum]) inotify_rm_watch(watchFD, [wdNum intValue]);
+        return;
+    }
+    NSString *prev = [watchedPathsByWD objectForKey:wdNum];
+    if (prev && ![prev isEqual:p]) [watchDescriptorsByPath removeObjectForKey:prev];
+    [watchedPathsByWD setObject:p forKey:wdNum];
+    [watchDescriptorsByPath setObject:wdNum forKey:p];
 }
 
 - (void)scheduleWatchRefreshWithDelay:(NSTimeInterval)delay
@@ -3022,7 +3095,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
 {
     (void)timer;
     watchRefreshTimer = nil;
-    if (closingWindow || loadingDirectory) return;
+    if (closingWindow) return;
     if (pathEditing || renamingPath != nil || dragArmed || ([self window] && LMWindowHasActiveSheet([self window]))) {
         pendingWatchRefresh = YES;
         [self scheduleWatchRefreshWithDelay:0.25];
@@ -3030,41 +3103,44 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     }
     pendingWatchRefresh = NO;
     if ([self inRecents]) { [self loadRecentsKeepingOrder:YES]; return; }
-    NSFileManager *fm = [NSFileManager defaultManager];
     NSString *cur = [self currentPath];
     NSString *arcFile = nil;
     if (LMArchiveParseVirtualPath(cur, &arcFile, NULL)) {
         [LMArchiveIndex invalidateCacheForPath:arcFile];
+        [[LMDisk shared] forget:arcFile];
         LMFSNode *vn = [LMFSNode nodeWithPath:cur];
-        if (!vn || ![vn isValid] || ![vn isDirectory]) {
+        // Only a folder known to be gone is left. One that has not answered stays.
+        if (![vn isPending] && !LMFSUnknown(arcFile) && (![vn isValid] || ![vn isDirectory])) {
             NSString *fallback = [arcFile stringByDeletingLastPathComponent];
             BOOL fbDir = NO;
             while ([fallback length] > 1 && isInsideRoot(fallback)) {
-                if ([fm fileExistsAtPath:fallback isDirectory:&fbDir] && fbDir) break;
+                if (LMFSExists(fallback, &fbDir) && fbDir) break;
                 NSString *next = [fallback stringByDeletingLastPathComponent];
                 if ([next isEqual:fallback]) break;
                 fallback = next;
             }
-            if (!isInsideRoot(fallback) || ![fm fileExistsAtPath:fallback isDirectory:&fbDir] || !fbDir) {
+            if (!isInsideRoot(fallback) || !LMFSExists(fallback, &fbDir) || !fbDir) {
                 fallback = documentsRoot();
             }
             [self navigate:fallback record:YES];
             return;
         }
+        readAgain = YES;
         [self refresh];
+        readAgain = NO;
         return;
     }
     BOOL isDir = NO;
-    if ([cur length] && !driveRoot(cur) && (![fm fileExistsAtPath:cur isDirectory:&isDir] || !isDir)) {
+    if ([cur length] && !driveRoot(cur) && !volumeName(cur) && !LMFSUnknown(cur) && (!LMFSExists(cur, &isDir) || !isDir)) {
         NSString *fallback = [cur stringByDeletingLastPathComponent];
         while ([fallback length] > 1 && isInsideRoot(fallback)) {
             BOOL fbDir = NO;
-            if ([fm fileExistsAtPath:fallback isDirectory:&fbDir] && fbDir) break;
+            if (LMFSExists(fallback, &fbDir) && fbDir) break;
             NSString *next = [fallback stringByDeletingLastPathComponent];
             if ([next isEqual:fallback]) break;
             fallback = next;
         }
-        if (!isInsideRoot(fallback) || ![fm fileExistsAtPath:fallback isDirectory:&isDir] || !isDir) {
+        if (!isInsideRoot(fallback) || !LMFSExists(fallback, &isDir) || !isDir) {
             fallback = documentsRoot();
         }
         [self navigate:fallback record:YES];
@@ -3073,7 +3149,9 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     if (getenv("LUMEN_FILES_TEST")) {
         NSLog(@"FilesWatch: refresh %@", displayPathName(cur));
     }
+    readAgain = YES;
     [self refresh];
+    readAgain = NO;
 }
 
 - (void)receivedEvent:(void *)data type:(RunLoopEventType)type extra:(void *)extra forMode:(NSString *)mode
@@ -3130,7 +3208,10 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     BOOL playingMedia = (previewWindow && [previewWindow isVisible] &&
                          selection && ![selection isDirectory] && isMediaExtension(extension(selection)));
     forceInspectorReload = !playingMedia;
+    [[LMDisk shared] outdate:resolveBrowsePath([self currentPath])];
+    readAgain = YES;
     [self refresh];
+    readAgain = NO;
     forceInspectorReload = NO;
     if (getenv("LUMEN_FILES_TEST")) {
         NSLog(@"FilesRefresh: %@", displayPathName([self currentPath]));
@@ -3214,7 +3295,11 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
 - (void)filesChanged:(NSNotification *)note
 {
     (void)note;
+    // Files changed something itself: what the folders in view said before no longer stands.
+    [[LMDisk shared] outdate:resolveBrowsePath([self currentPath])];
+    readAgain = YES;
     [self refresh];
+    readAgain = NO;
 }
 
 - (void)resizeSubviewsWithOldSize:(NSSize)old
@@ -3384,8 +3469,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     if (![target isDirectory] && isImageExtension(extension(target))) {
         img = (selection && [target isEqual:selection]) ? thumbnail : nil;
         if (!img) {
-            NSData *imgData = readBoundedNodeData(target, 16ULL * 1024ULL * 1024ULL);
-            if (imgData) img = [[[NSImage alloc] initWithData:imgData] autorelease];
+            img = readNodePicture(target, 16ULL * 1024ULL * 1024ULL);
         }
     }
     [previewWindow displayNode:target image:img folderChildren:children];
@@ -3424,7 +3508,8 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     FSNode *node = i < [items count] ? [items objectAtIndex:i] : nil;
     if (![self isNodeSelected:node]) node = [[self selectedNodes] firstObject];
     NSUInteger selCount = [[collection selectedKeys] count];
-    BOOL sameSingleFile = (!forceInspectorReload &&
+    // A preview that was still on its way is asked for again.
+    BOOL sameSingleFile = (!forceInspectorReload && !selectionPending &&
                            selection != nil && node != nil && selCount <= 1 && prevSelectedCount <= 1 &&
                            ![selection isDirectory] && ![node isDirectory] &&
                            [[selection path] isEqual:[node path]] &&
@@ -3441,6 +3526,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     [thumbnail release]; thumbnail = nil;
     [textSnippet release]; textSnippet = nil;
     textLineCount = 0;
+    filesPreviewPending = NO;
     mediaProbeGeneration++;
     mediaDuration = 0.0;
     mediaWidth = 0;
@@ -3454,8 +3540,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
             // Selecting a cloud item should never download its contents.
             // Space or Open explicitly requests the file.
         } else if (![node isDirectory] && isImageExtension(ext)) {
-            NSData *imgData = readBoundedNodeData(node, 16ULL * 1024ULL * 1024ULL);
-            if (imgData) thumbnail = [[NSImage alloc] initWithData:imgData];
+            thumbnail = [readNodePicture(node, 16ULL * 1024ULL * 1024ULL) retain];
         } else if (![node isDirectory] && isMediaExtension(ext) && ![node isVirtualArchiveEntry]) {
             if (!(previewWindow && [previewWindow isVisible])) {
                 lumenStartMediaProbeAsync([node path], isVideoExtension(ext), mediaProbeGeneration, self);
@@ -3465,6 +3550,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
         }
     }
     [self updateQuickLookIfVisible];
+    selectionPending = filesPreviewPending;
     if ([self activeTab] && [self activeTab]->viewMode == ViewColumns) {
         [self syncDirectoryWatches];
     }
@@ -3515,61 +3601,14 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     [self updateScrollers];
 }
 
-// Prime rclone's directory cache off the main thread. AppKit and
-// LMFSNode state must only be touched on the main thread.
-- (void)readRemoteDirectory:(NSArray *)job
-{
-    NSAutoreleasePool *pool = [NSAutoreleasePool new];
-    BOOL ok = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:[job objectAtIndex:0] error:NULL] != nil;
-    [self performSelectorOnMainThread:@selector(directoryReady:) withObject:
-        [job arrayByAddingObject:[NSNumber numberWithBool:ok]] waitUntilDone:NO];
-    [pool drain];
-}
-
-- (void)directoryReady:(NSArray *)job
-{
-    if (remoteNavigation != [[job objectAtIndex:2] unsignedIntegerValue]) return;
-    loadingDirectory = NO;
-    [directoryProgress setWorkingDelayed:NO];
-    NSString *path = [job objectAtIndex:0];
-    if (!driveRoot(path) || ![[job lastObject] boolValue]) {
-        [failedPath release]; failedPath = [path copy];
-        [self showStatus:@"Could not open Drive. Check connection and retry in Go."];
-        [self setNeedsDisplay:YES];
-        return;
-    }
-    [self showStatus:nil];
-    [self enterDirectory:path record:[[job objectAtIndex:1] boolValue]];
-}
-
+// Every folder opens the same way, wherever it is kept. The window goes
+// there at once and the folder says how its reading stands. See FilesWaiting.inc.
 - (void)navigate:(NSString *)path record:(BOOL)record
 {
     if (record) pendingStep = 0;
     path = [[path retain] autorelease];
     if (failedPath) [self showStatus:nil];
     [failedPath release]; failedPath = nil;
-    remoteNavigation++;
-    loadingDirectory = NO;
-    [directoryProgress setWorkingDelayed:NO];
-    [directoryReads cancelAllOperations];
-    if (driveRoot(path)) {
-        if (!directoryReads) {
-            directoryReads = [NSOperationQueue new];
-            [directoryReads setMaxConcurrentOperationCount:2];
-        }
-        loadingDirectory = YES;
-        [directoryProgress setWavy:YES];
-        [directoryProgress setCompleted:0 total:0 label:@"Opening Drive"];
-        [directoryProgress setWorkingDelayed:YES];
-        [self showStatus:@"Opening Drive…"];
-        NSArray *job = [NSArray arrayWithObjects:path,[NSNumber numberWithBool:record],
-            [NSNumber numberWithUnsignedInteger:remoteNavigation],nil];
-        NSInvocationOperation *op = [[NSInvocationOperation alloc] initWithTarget:self
-            selector:@selector(readRemoteDirectory:) object:job];
-        [directoryReads addOperation:op];
-        [op release];
-        return;
-    }
     [self enterDirectory:path record:record];
 }
 
@@ -3634,8 +3673,6 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
 - (void)enterDirectory:(NSString *)path record:(BOOL)record
 {
     if (![path length]) return;
-    loadingDirectory = NO;
-    [directoryProgress setWorkingDelayed:NO];
     [self endPathEditAndFocusSelf:NO];
     [self endRenameAndFocusSelf:NO];
     NSString *real = [[resolveBrowsePath(path) copy] autorelease];
@@ -3644,27 +3681,38 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     BOOL enteringArchive = LMArchiveParseVirtualPath(real, &arcFile, &arcInner);
     if (enteringArchive) {
         NSString *arcErr = nil;
-        LMArchiveIndex *idx = [LMArchiveIndex indexForArchiveAtPath:arcFile error:&arcErr];
-        if (!idx) {
+        BOOL reading = NO;
+        LMArchiveIndex *idx = LMFSArchive(arcFile, &arcErr, &reading);
+        if (reading) {
+            // Its disk is late. Go in, and the folder says how the reading stands.
+        } else if (!idx) {
             [self showStatus:arcErr ?: [NSString stringWithFormat:@"Cannot open %@.", [arcFile lastPathComponent]]];
             if (getenv("LUMEN_FILES_TEST")) {
                 NSLog(@"FilesArchive: error %@ (%@)", [arcFile lastPathComponent], arcErr ?: @"invalid");
             }
             return;
-        }
-        FSNode *vnode = [LMFSNode nodeWithPath:real];
-        if (![vnode isValid] || ![vnode isDirectory]) {
-            [self showStatus:[NSString stringWithFormat:@"Folder not found in %@", [arcFile lastPathComponent]]];
-            return;
+        } else {
+            FSNode *vnode = [LMFSNode nodeWithPath:real];
+            if (![vnode isPending] && (![vnode isValid] || ![vnode isDirectory])) {
+                [self showStatus:[NSString stringWithFormat:@"Folder not found in %@", [arcFile lastPathComponent]]];
+                return;
+            }
         }
     } else if (![real isEqual:FilesRecents]) {
+        // A folder known to be missing or closed to this person is refused
+        // here. One whose disk has not answered is entered.
         FSNode *node = [LMFSNode nodeWithPath:real];
-        if (![node isValid] || ![node isDirectory] || access([real fileSystemRepresentation], R_OK|X_OK)) {
+        if (![node isPending] && (![node isValid] || ![node isDirectory] || ![node isReadable] || ![node isExecutable])) {
             [failedPath release]; failedPath = [real copy];
             [self showStatus:[NSString stringWithFormat:@"Cannot open %@. Retry in Go.", [real lastPathComponent]]];
+            if (getenv("LUMEN_FILES_TEST"))
+                NSLog(@"FilesPath: refused %@ valid=%d folder=%d read=%d enter=%d", real, [node isValid], [node isDirectory],
+                      [node isReadable], [node isExecutable]);
             return;
         }
     }
+    folderSince = LMMotionNow();
+    [pendingReveal release]; pendingReveal = nil;
     FilesTab *tab = [self activeTab];
     NSString *prevPath = tab ? [[tab->currentPath copy] autorelease] : nil;
     NSString *previousArchive = nil;
@@ -3732,13 +3780,12 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
 {
     if (index >= [tabs count] || index == activeTabIndex) return;
     [self rememberVisit];
-    remoteNavigation++;
-    loadingDirectory = NO;
-    [directoryProgress setWorkingDelayed:NO];
     activeTabIndex = index;
+    folderSince = LMMotionNow();
     FilesTab *tab = [self activeTab];
     FSNode *node = [tab->currentPath isEqual:FilesRecents] ? nil : [LMFSNode nodeWithPath:tab->currentPath];
-    if (![tab->currentPath isEqual:FilesRecents] && (!node || ![node isValid] || ![node isDirectory])) {
+    if (![tab->currentPath isEqual:FilesRecents] && ![node isPending] && !volumeName(tab->currentPath) &&
+        !driveRoot(tab->currentPath) && (!node || ![node isValid] || ![node isDirectory])) {
         [tab->currentPath release];
         tab->currentPath = [documentsRoot() copy];
     }
@@ -3762,7 +3809,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     if (![real isEqual:FilesRecents]) {
         if (!isInsideRoot(real)) real = documentsRoot();
         FSNode *node = [LMFSNode nodeWithPath:real];
-        if (!node || ![node isValid] || ![node isDirectory]) real = documentsRoot();
+        if (![node isPending] && (!node || ![node isValid] || ![node isDirectory])) real = documentsRoot();
         else if (LMArchiveIsVirtualPath(real)) {
             NSString *archive = nil;
             if (LMArchiveParseVirtualPath(real, &archive, NULL)) LMRecentRecord(archive, @"Files");
@@ -3777,9 +3824,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
                     previousMode:(current ? current->viewMode : ViewList)];
     NSUInteger insertIdx = MIN([tabs count], activeTabIndex + 1);
     [self rememberVisit];
-    remoteNavigation++;
-    loadingDirectory = NO;
-    [directoryProgress setWorkingDelayed:NO];
+    folderSince = LMMotionNow();
     [tabs insertObject:created atIndex:insertIdx];
     activeTabIndex = insertIdx;
     [self restoreVisit:nil];
@@ -3857,9 +3902,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     BOOL closingActive = (index == activeTabIndex);
     if (closingActive) {
         [self rememberVisit];
-        remoteNavigation++;
-        loadingDirectory = NO;
-        [directoryProgress setWorkingDelayed:NO];
+        folderSince = LMMotionNow();
     }
     [tabs removeObjectAtIndex:index];
     if (activeTabIndex >= [tabs count]) activeTabIndex = [tabs count] - 1;
@@ -3933,8 +3976,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     if (![target isDirectory] && isImageExtension(extension(target))) {
         img = (selection && [[target path] isEqual:[selection path]]) ? thumbnail : nil;
         if (!img) {
-            NSData *imgData = readBoundedNodeData(target, 16ULL * 1024ULL * 1024ULL);
-            if (imgData) img = [[[NSImage alloc] initWithData:imgData] autorelease];
+            img = readNodePicture(target, 16ULL * 1024ULL * 1024ULL);
         }
     }
 
@@ -4120,7 +4162,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     if (!installedSession() && getenv("LUMEN_PERSONAL") && sender != nil &&
         ([ext isEqual:@"txt"] || isMarkdownExtension(ext))) {
         NSString *launcher = @"/work/editor/start";
-        if ([[NSFileManager defaultManager] isExecutableFileAtPath:launcher]) {
+        if ([[LMFSNode nodeWithPath:launcher] isExecutable]) {
             NSArray *args = [NSArray arrayWithObjects:@"-GSBackend", @"libgnustep-wayland", path, nil];
             [NSTask launchedTaskWithLaunchPath:launcher arguments:args];
             LMRecentRecord(path, @"Files");
@@ -4130,18 +4172,9 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     if (installedSession() && sender != nil) {
         // The file's app opens it. When no app here opens its kind, the
         // shared sheet says so and leads to apps that do.
-        LMOpenResult result = [LMOpener openPath:path owner:[self window] header:[self reviewHeaderHeight] review:NULL];
-        if (result == LMOpenOpened) LMRecentRecord(path, @"Files");
-        else if (result == LMOpenUnavailable) {
-            GError *error = NULL;
-            gchar *uri = g_filename_to_uri([path fileSystemRepresentation], NULL, &error);
-            if (uri && g_app_info_launch_default_for_uri(uri, NULL, &error))
-                LMRecentRecord(path, @"Files");
-            else [self showStatus:@"Could not open file."];
-            g_clear_error(&error);
-            g_free(uri);
-        }
-        if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesOpen: result=%d path=%@", (int)result, path);
+        // Telling its kind reads the start of the file, which a slow disk
+        // hands over late. The row says it is being opened meanwhile.
+        [self beginOpening:path];
         return;
     }
     if (sender == nil && previewWindow && [previewWindow isVisible]) {
@@ -4155,12 +4188,12 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
 {
     (void)sender;
     NSString *cmd = @"/usr/bin/lumen-settings";
-    if ([[NSFileManager defaultManager] isExecutableFileAtPath:cmd]) {
+    if ([[LMFSNode nodeWithPath:cmd] isExecutable]) {
         [NSTask launchedTaskWithLaunchPath:cmd arguments:[NSArray arrayWithObject:@"defaults"]];
         return;
     }
     NSString *helper = @"/usr/lib/lumenstep/show-apps";
-    if ([[NSFileManager defaultManager] isExecutableFileAtPath:helper]) {
+    if ([[LMFSNode nodeWithPath:helper] isExecutable]) {
         [NSTask launchedTaskWithLaunchPath:helper arguments:[NSArray arrayWithObjects:@"--settings", @"defaults", nil]];
     }
 }
@@ -4216,8 +4249,8 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
               defaultID ?: @"");
     }
     BOOL hasSettings = !batch &&
-        ([[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/bin/lumen-settings"] ||
-         [[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/lib/lumenstep/show-apps"]);
+        ([[LMFSNode nodeWithPath:@"/usr/bin/lumen-settings"] isExecutable] ||
+         [[LMFSNode nodeWithPath:@"/usr/lib/lumenstep/show-apps"] isExecutable]);
     if (![handlers count] && !hasSettings) return nil;
 
     NSMenu *sub = [[[NSMenu alloc] initWithTitle:@"Open With"] autorelease];
@@ -4272,8 +4305,8 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     NSString *ctype = filesContentTypeForNode(selection);
     if (![ctype length]) return;
     NSArray *handlers = filesHandlersForContentType(ctype, NULL, NULL);
-    BOOL hasSettings = [[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/bin/lumen-settings"] ||
-                       [[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/lib/lumenstep/show-apps"];
+    BOOL hasSettings = [[LMFSNode nodeWithPath:@"/usr/bin/lumen-settings"] isExecutable] ||
+                       [[LMFSNode nodeWithPath:@"/usr/lib/lumenstep/show-apps"] isExecutable];
     if (![handlers count] && !hasSettings) return;
 
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Default Application"] autorelease];
@@ -4320,7 +4353,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     NSString *arcFile = nil, *arcInner = nil;
     BOOL inArc = LMArchiveParseVirtualPath(cur, &arcFile, &arcInner);
     NSString *diskStop = inArc
-        ? [[arcFile stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath]
+        ? LMFSReal([arcFile stringByDeletingLastPathComponent])
         : cur;
     if (![diskStop isEqual:root] && (installedSession() || [diskStop hasPrefix:[root stringByAppendingString:@"/"]])) {
         NSString *rel = [diskStop substringFromIndex:[root isEqual:@"/"] ? 1 : [root length] + 1];
@@ -4355,7 +4388,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         if (selection && [selection isDirectory] && ![[selection path] isEqual:cur]) {
             [chain addObject:resolveBrowsePath([selection path])];
         } else if (selection && [selection isArchive] &&
-                   [LMArchiveIndex indexForArchiveAtPath:[selection path] error:NULL] != nil) {
+                   LMFSArchive([selection path], NULL, NULL) != nil) {
             [chain addObject:LMArchiveVirtualRootPath([selection path])];
         }
         return chain;
@@ -4369,7 +4402,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             [chain addObject:selReal];
         }
     } else if (selection && [selection isArchive] &&
-               [LMArchiveIndex indexForArchiveAtPath:[selection path] error:NULL] != nil) {
+               LMFSArchive([selection path], NULL, NULL) != nil) {
         NSString *vroot = LMArchiveVirtualRootPath([selection path]);
         if (vroot && ![chain containsObject:vroot] && isInsideRoot(vroot)) {
             [chain addObject:vroot];
@@ -4489,7 +4522,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 {
     if (!clipboardIsCut || ![clipboardPaths count] || ![path length]) return NO;
     if (clipboardChangeCount != [[NSPasteboard generalPasteboard] changeCount]) return NO;
-    return [clipboardPaths containsObject:[path stringByResolvingSymlinksInPath]];
+    return [clipboardPaths containsObject:LMFSReal(path)];
 }
 
 - (NSRect)tabRectAtIndex:(NSUInteger)idx width:(CGFloat)width
@@ -4607,12 +4640,19 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         NSRectClip(NSMakeRect(colX, top + 29, MAX(0, colW - 1 - colBarW), MAX(0, bodyH - 29)));
 
         if (![colNodes count]) {
-            BOOL isLoadingThis = loadingDirectory && [dirPath isEqual:curReal];
-            BOOL searching = !isLoadingThis && c == 0 && tab && [tab->searchQuery length];
-            NSString *emptyTitle = isLoadingThis ? @"Opening folder…"
+            // Each column says how its own folder stands.
+            FilesFolderPhase phase = [self phaseOfFolder:dirPath since:folderSince failure:NULL waited:NULL];
+            BOOL searching = phase == FolderReady && c == 0 && tab && [tab->searchQuery length];
+            NSString *emptyTitle = phase == FolderQuiet ? @""
+                : phase == FolderOpening || phase == FolderArriving ? @"Opening folder…"
+                : phase == FolderSilent ? @"Not answering"
+                : phase == FolderFailed ? @"Could not open"
                 : (searching ? @"No matching items" : (LMArchiveIsVirtualPath(dirPath) ? @"Empty archive" : @"Empty folder"));
             LMDrawLabel(emptyTitle, NSMakeRect(colX + 14, rowYStart + 10, colW - 28, 18),
                         LMFont(12, YES), LMRawColor(p.mutedStrong));
+            if (phase == FolderSilent || phase == FolderFailed)
+                LMDrawLabel(phase == FolderSilent ? @"Files is still trying" : @"Go → Retry Opening Folder",
+                            NSMakeRect(colX + 14, rowYStart + 32, colW - 28, 18), LMFont(12, NO), LMRawColor(p.muted));
             if (searching) {
                 LMDrawLabel(@"Esc clears the search", NSMakeRect(colX + 14, rowYStart + 32, colW - 28, 18),
                             LMFont(12, NO), LMRawColor(p.muted));
@@ -4730,19 +4770,24 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         [self drawDropOutline:dropTargetRect radius:10];
     }
 
-    if (![items count]) {
-        BOOL searching = !loadingDirectory && [[searchField stringValue] length] > 0;
+    BOOL waiting = folderPhase != FolderReady && folderPhase != FolderArriving && ![self inRecents];
+    if (![items count] && folderPhase == FolderQuiet && ![self inRecents]) {
+        // Asked a moment ago. An empty pane for an instant is quieter than
+        // words that would be replaced at once.
+    } else if (![items count]) {
+        BOOL searching = !waiting && [[searchField stringValue] length] > 0;
         BOOL browsingArc = [self isBrowsingArchive];
         CGFloat left = itemStartX + 26, y = top + 34;
         [LMRawColor(p.accentSoft) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(left, y, 40, 40) xRadius:12 yRadius:12] fill];
         LMIcon emptyIcon = searching ? LMIconSearch : [self inRecents] ? LMIconHistory : (browsingArc ? LMIconArchive : LMIconFolder);
+        if (folderPhase == FolderArriving && ![self inRecents] && !searching) waiting = YES;
         LMDrawIcon(emptyIcon, NSMakeRect(left + 10, y + 10, 20, 20),
                    LMRawColor(p.accentText), rtl);
-        NSString *emptyHeading = loadingDirectory ? @"Opening folder…"
+        NSString *emptyHeading = waiting ? ([self waitingHeading] ?: @"Opening folder…")
                                : (searching ? @"No matching items"
                                   : (browsingArc ? @"This archive is empty" : @"This folder is empty"));
-        NSString *hint = loadingDirectory ? @"Reading folder contents without interrupting navigation."
+        NSString *hint = waiting ? ([self waitingHint] ?: @"")
                        : !searching ? (browsingArc ? @"No files or folders are stored inside this archive."
                                                    : @"Drag files here to add them to this folder.")
                        : ((driveRoot([self currentPath]) || (tab && tab->searchRecursive))
@@ -4756,8 +4801,10 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         }
         LMDrawLabel(emptyHeading, NSMakeRect(left + 54, y - 2, MAX(80, w - 100), 22),
                     LMFont(16, YES), LMRawColor(p.ink));
-        LMDrawLabel(hint, NSMakeRect(left + 54, y + 23, MAX(80, w - 100), 20),
-                    LMFont(13, NO), LMRawColor(p.mutedStrong));
+        NSUInteger line = 0;
+        for (NSString *part in [hint componentsSeparatedByString:@"\n"])
+            LMDrawLabel(part, NSMakeRect(left + 54, y + 23 + 19 * line++, MAX(80, w - 100), 20),
+                        LMFont(13, NO), LMRawColor(p.mutedStrong));
     }
 
     BOOL showRelFolder = tab && tab->searchRecursive && [tab->searchQuery length] > 0;
@@ -4930,9 +4977,9 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     NSString *inspectedArcErr = nil;
     LMArchiveIndex *inspectedArcIdx = nil;
     if (inspected && [inspected isArchive]) {
-        inspectedArcIdx = [LMArchiveIndex indexForArchiveAtPath:[inspected path] error:&inspectedArcErr];
+        inspectedArcIdx = LMFSArchive([inspected path], &inspectedArcErr, NULL);
     } else if (inspected && [inspected isVirtualArchiveEntry] && ![[inspected virtualArchiveInnerPath] length]) {
-        inspectedArcIdx = [LMArchiveIndex indexForArchiveAtPath:[inspected virtualArchiveFilePath] error:&inspectedArcErr];
+        inspectedArcIdx = LMFSArchive([inspected virtualArchiveFilePath], &inspectedArcErr, NULL);
     }
     if (cardHeight >= 64) {
         [LMRawColor(p.surfaceAltBg) setFill];
@@ -5166,8 +5213,17 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     } else if (failedPath) {
         rightText = @"Folder unavailable · Go → Retry Opening Folder";
         rightHex = p.critical;
-    } else if (loadingDirectory) {
+    } else if (openingShown && opening) {
+        rightText = [NSString stringWithFormat:@"Opening %@…", displayPathName([opening path])];
+        rightHex = p.accentText;
+    } else if (folderPhase == FolderSilent || folderPhase == FolderFailed) {
+        rightText = [self waitingHeading];
+        rightHex = folderPhase == FolderFailed ? p.critical : p.mutedStrong;
+    } else if (waitingShown && ![items count]) {
         rightText = @"Opening folder…";
+        rightHex = p.mutedStrong;
+    } else if (waitingShown) {
+        rightText = [NSString stringWithFormat:@"%lu %@ so far…", (unsigned long)[items count], [items count] == 1 ? @"item" : @"items"];
         rightHex = p.mutedStrong;
     } else {
         rightText = [NSString stringWithFormat:@"%lu %@", (unsigned long)[items count], [items count] == 1 ? @"item" : @"items"];
@@ -5187,7 +5243,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         [NSDictionary dictionaryWithObject:LMFont(11, boldStatus) forKey:NSFontAttributeName]].width) + 6;
     CGFloat trailControlsW = hasLiveJob
         ? (NSWidth([footerCancelButton frame]) + (![transferProgress isHidden] ? NSWidth([transferProgress frame]) + 12 : 4) + 18)
-        : 15;
+        : (openingShown && opening) ? NSWidth([footerCancelButton frame]) + 22 : 15;
     rightW = MIN(rightW, MAX(24, NSWidth(footerBand) - trailControlsW - 54));
     NSRect bgMask = LMLogicalRect(footerBand,
         NSMakeRect(NSMaxX(footerBand) - trailControlsW - rightW - 8, y + 1, rightW + 12, Footer - 1), rtl);
@@ -5625,14 +5681,14 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 [self addContextItemTo:entries title:@"Empty Trash…" shortcut:@"" action:@selector(emptyContextTrash:)
                     enabled:[[self sortedSubnodesOfPath:path] count] > 0 checked:NO destructive:NO];
             } else if (![path isEqual:FilesRecents]) {
-                NSString *real = [path stringByResolvingSymlinksInPath];
+                NSString *real = LMFSReal(path);
                 BOOL folder = NO;
-                BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath:real isDirectory:&folder] && folder;
+                BOOL exists = LMFSExists(real, &folder) && folder;
                 [self addContextSeparatorTo:entries];
                 [self addContextItemTo:entries title:@"Copy" shortcut:@"" action:@selector(copyContextItem:) enabled:exists checked:NO destructive:NO];
                 [self addContextItemTo:entries title:@"Paste Into Folder" shortcut:@"" action:@selector(pasteIntoContextDir:)
                     enabled:exists && [self hasClipboardFiles] && isInsideRoot(real) &&
-                        [[NSFileManager defaultManager] isWritableFileAtPath:real]
+                        [[LMFSNode nodeWithPath:real] isWritable]
                     checked:NO destructive:NO];
                 [self addContextItemTo:entries title:@"Copy Path" shortcut:@"" action:@selector(copyContextPath:) enabled:YES checked:NO destructive:NO];
                 [self addContextSeparatorTo:entries];
@@ -5746,7 +5802,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             if (![n isLink] && !isProtectedItemPath([n path])) { anyModifiable = YES; break; }
         }
         BOOL canRename = single && !inTrash && !inArchive && lead && ![lead isLink] && !isProtectedItemPath([lead path]) &&
-            [[NSFileManager defaultManager] isWritableFileAtPath:[[lead path] stringByDeletingLastPathComponent]];
+            [[LMFSNode nodeWithPath:[[lead path] stringByDeletingLastPathComponent]] isWritable];
 
         BOOL audioBatch = !inTrash && filesAreBatchAudioNodes(sel);
         if (single || audioBatch) {
@@ -5908,7 +5964,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             [self addContextItemTo:entries title:@"Extract All" shortcut:@"" action:@selector(extractAllFromCurrentArchive:) enabled:YES checked:NO destructive:NO];
             [self addContextItemTo:entries title:@"Extract to Folder…" shortcut:@"" action:@selector(presentExtractDestinationSheet:) enabled:YES checked:NO destructive:NO];
         } else {
-            BOOL writableDir = [[NSFileManager defaultManager] isWritableFileAtPath:[self currentPath]];
+            BOOL writableDir = [[LMFSNode nodeWithPath:[self currentPath]] isWritable];
             if (!inTrash) {
                 [self addContextItemTo:entries title:@"New Folder" shortcut:@"Ctrl+Shift+N" action:@selector(createNewFolder:) enabled:writableDir checked:NO destructive:NO];
                 [self addContextItemTo:entries title:@"Paste" shortcut:@"Ctrl+V" action:@selector(paste:) enabled:(canPaste && writableDir) checked:NO destructive:NO];
@@ -5972,14 +6028,22 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     return NSDragOperationCopy;
 }
 
-- (NSDictionary *)revisionsForPaths:(NSArray *)paths
+// Each file as it is now, so that a move can tell when one changed between
+// Cut and Paste. A slow drive hands the stamps over late. They are filled in
+// when they come, and a paste made before that goes by each file as the
+// paste found it.
+- (NSMutableDictionary *)revisionsForPaths:(NSArray *)paths
 {
     NSMutableDictionary *stamps = [NSMutableDictionary dictionary];
-    for (NSString *path in paths) {
-        NSString *stamp = fileStamp(path,NO);
-        if (stamp) [stamps setObject:stamp forKey:path];
-    }
+    if ([paths count])
+        [[LMDisk shared] carryOut:filesStampsWork path:[paths objectAtIndex:0]
+            context:[NSArray arrayWithObjects:paths, stamps, nil] target:[FilesDemo class] then:@selector(stamped:)];
     return stamps;
+}
+
++ (void)stamped:(LMDiskAsk *)ask
+{
+    [[ask->context objectAtIndex:1] addEntriesFromDictionary:[ask answer]];
 }
 
 - (void)mouseDragged:(NSEvent *)event
@@ -6016,7 +6080,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     }
     [activeDragPaths release];
     activeDragPaths = [dragList copy];
-    [dragRevisions release]; dragRevisions = [[self revisionsForPaths:dragList] copy];
+    [dragRevisions release]; dragRevisions = [[self revisionsForPaths:dragList] retain];
 
     NSPasteboard *board = [NSPasteboard pasteboardWithName:NSDragPboard];
     [board declareTypes:[NSArray arrayWithObject:NSFilenamesPboardType] owner:nil];
@@ -6069,10 +6133,10 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     NSString *key = nil;
     if (hoverTab != NSNotFound && hoverTab != activeTabIndex) key = [NSString stringWithFormat:@"tab:%lu",(unsigned long)hoverTab];
     else if (hoverFolder && ![hoverFolder isEqual:FilesRecents] && !isTrashDirectory(hoverFolder) &&
-             ![[hoverFolder stringByResolvingSymlinksInPath] isEqual:[[self currentPath] stringByResolvingSymlinksInPath]]) {
+             ![LMFSReal(hoverFolder) isEqual:LMFSReal([self currentPath])]) {
         key = hoverFolder;
         // Never open the folder being carried.
-        for (NSString *source in paths) if (isDescendantOrSame([key stringByResolvingSymlinksInPath],source)) key = nil;
+        for (NSString *source in paths) if (isDescendantOrSame(LMFSReal(key),source)) key = nil;
     }
     if (key ? [key isEqual:springKey] : !springKey) return;
     [self cancelSpring];
@@ -6135,11 +6199,10 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 - (BOOL)canDropPaths:(NSArray *)paths intoDirectory:(NSString *)destDir
 {
     if (![paths count] || ![destDir length] || [destDir isEqual:FilesRecents] || LMArchiveIsVirtualPath(destDir)) return NO;
-    NSString *realDest = [destDir stringByResolvingSymlinksInPath];
+    NSString *realDest = LMFSReal(destDir);
     if (!isInsideRoot(realDest)) return NO;
-    NSFileManager *fm = [NSFileManager defaultManager];
     BOOL isDir = NO;
-    if (![fm fileExistsAtPath:realDest isDirectory:&isDir] || !isDir || ![fm isWritableFileAtPath:realDest]) return NO;
+    if (!LMFSExists(realDest, &isDir) || !isDir || ![[LMFSNode nodeWithPath:realDest] isWritable]) return NO;
 
     // A single invalid source invalidates the preview for this destination.
     if (isTrashDirectory(realDest)) return NO;
@@ -6211,7 +6274,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 FilesTab *t = [tabs objectAtIndex:i];
                 if ([t->currentPath isEqual:FilesRecents]) return;
                 hoverTab = i;
-                NSString *dest = [t->currentPath stringByResolvingSymlinksInPath];
+                NSString *dest = LMFSReal(t->currentPath);
                 if ([self canDropPaths:paths intoDirectory:dest]) {
                     dropTargetKind = DropTargetFolder;
                     dropTargetPath = [dest copy];
@@ -6243,7 +6306,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             if ([[seg objectForKey:@"ellipsis"] boolValue]) continue;
             NSRect r = [[seg objectForKey:@"rect"] rectValue];
             if (NSPointInRect(p, r)) {
-                NSString *dest = [[seg objectForKey:@"path"] stringByResolvingSymlinksInPath];
+                NSString *dest = LMFSReal([seg objectForKey:@"path"]);
                 [self hover:dest];
                 if ([self canDropPaths:paths intoDirectory:dest]) {
                     dropTargetKind = DropTargetFolder;
@@ -6274,7 +6337,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 if (rowIdx >= 0 && rowIdx < (NSInteger)[colNodes count]) {
                     FSNode *node = [colNodes objectAtIndex:(NSUInteger)rowIdx];
                     if ([node isDirectory]) {
-                        NSString *dest = [[node path] stringByResolvingSymlinksInPath];
+                        NSString *dest = LMFSReal([node path]);
                         [self hover:dest];
                         if ([self canDropPaths:paths intoDirectory:dest]) {
                             dropTargetKind = DropTargetFolder;
@@ -6302,7 +6365,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 if (NSPointInRect(p, r)) {
                     FSNode *node = [items objectAtIndex:i];
                     if ([node isDirectory]) {
-                        NSString *dest = [[node path] stringByResolvingSymlinksInPath];
+                        NSString *dest = LMFSReal([node path]);
                         [self hover:dest];
                         if ([self canDropPaths:paths intoDirectory:dest]) {
                             dropTargetKind = DropTargetFolder;
@@ -6315,7 +6378,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 }
             }
         }
-        NSString *curDir = [[self currentPath] stringByResolvingSymlinksInPath];
+        NSString *curDir = LMFSReal([self currentPath]);
         if ([self canDropPaths:paths intoDirectory:curDir]) {
             dropTargetKind = DropTargetFolder;
             dropTargetPath = [curDir copy];
@@ -6339,10 +6402,11 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         ? [(id)sender lumenDraggingModifierFlags] : [[NSApp currentEvent] modifierFlags];
     if (![activeDragPaths isEqual:paths] || (mods & (NSAlternateKeyMask|NSControlKeyMask|NSCommandKeyMask))) return NO;
     if (mods & NSShiftKeyMask) return YES;
-    struct stat src,dst;
-    if (driveRoot(dropTargetPath) || stat([dropTargetPath fileSystemRepresentation],&dst)) return NO;
+    // The same disk, by the kernel's table of mounts: a drag never waits for a disk.
+    if (driveRoot(dropTargetPath)) return NO;
+    NSString *place = [[LMDisk shared] placeOfPath:dropTargetPath];
     for (NSString *source in paths)
-        if (driveRoot(source) || stat([source fileSystemRepresentation],&src) || src.st_dev != dst.st_dev) return NO;
+        if (driveRoot(source) || ![[[LMDisk shared] placeOfPath:source] isEqual:place]) return NO;
     return YES;
 }
 
@@ -6772,7 +6836,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     (void)sender;
     FilesTab *tab = [self activeTab];
     if (!tab) return;
-    NSString *real = [[self currentPath] stringByResolvingSymlinksInPath];
+    NSString *real = LMFSReal([self currentPath]);
     if ([real length]) [gFilesFolderViewPrefs removeObjectForKey:real];
     tab->viewMode = gFilesDefaultViewMode;
     tab->sortKey = gFilesDefaultSortKey;
@@ -6890,7 +6954,12 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     else [self setNeedsDisplay:YES];
 }
 
-- (void)retryNavigation:(id)sender { (void)sender; if (failedPath) [self navigate:failedPath record:pendingStep == 0]; }
+- (void)retryNavigation:(id)sender
+{
+    (void)sender;
+    if (failedPath) [self navigate:failedPath record:pendingStep == 0];
+    else if (folderPhase == FolderFailed) [self waitingTryAgain:self];
+}
 - (void)goBack:(id)sender
 {
     if (sender != backButton) [backButton acknowledgePress];
@@ -6918,7 +6987,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         } else {
             parent = [arcFile stringByDeletingLastPathComponent];
             if (![parent length] || !isInsideRoot(parent)) return;
-            exited = [[[arcFile stringByResolvingSymlinksInPath] copy] autorelease];
+            exited = [[LMFSReal(arcFile) copy] autorelease];
         }
         [self navigate:parent record:YES];
         for (NSUInteger i = 0; i < [items count]; i++) {
@@ -6940,7 +7009,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     [self navigate:parent record:YES];
     for (NSUInteger i = 0; i < [items count]; i++) {
         FSNode *n = [items objectAtIndex:i];
-        if ([[[n path] stringByResolvingSymlinksInPath] isEqual:exited]) {
+        if ([LMFSReal([n path]) isEqual:exited]) {
             [self select:n];
             [self scrollSelectionIntoView:i];
             [self ensureColumnVisible];
@@ -7062,9 +7131,10 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         }
         return;
     }
-    NSFileManager *fm = [NSFileManager defaultManager];
-    BOOL isDir = NO;
-    if (![fm fileExistsAtPath:target isDirectory:&isDir]) {
+    // A place that has not said yet is gone to, like a folder. The pane
+    // there says how the wait stands and what it turned out to be.
+    BOOL isDir = LMFSUnknown(target);
+    if (!isDir && !LMFSExists(target, &isDir)) {
         pathEditError = YES;
         pathContainer->hasError = YES;
         committingPathEdit = NO;
@@ -7083,7 +7153,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     if (isDir) {
         [self navigate:target record:YES];
         if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesPath: navigated %@", target);
-    } else if (LMArchiveIsFilename(target) && [LMArchiveIndex indexForArchiveAtPath:target error:NULL] != nil) {
+    } else if (LMArchiveIsFilename(target) && LMFSArchive(target, NULL, NULL) != nil) {
         NSString *vroot = LMArchiveVirtualRootPath(target);
         [self navigate:vroot record:YES];
         if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesPath: navigated %@", vroot);
@@ -7100,15 +7170,8 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         [self persistState];
     }
     [self navigate:parent record:YES];
-    NSString *realTarget = [target stringByResolvingSymlinksInPath];
-    for (NSUInteger i = 0; i < [items count]; i++) {
-        FSNode *n = [items objectAtIndex:i];
-        if ([[[n path] stringByResolvingSymlinksInPath] isEqual:realTarget]) {
-            [self select:n];
-            [self scrollSelectionIntoView:i];
-            break;
-        }
-    }
+    // Its folder may still be on its way: the file is selected when it is listed.
+    [self revealWhenListed:target];
     if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesPath: revealed %@", target);
 }
 
@@ -7135,20 +7198,22 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     }
     if (![dir length]) dir = @"/";
 
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSArray *entries = [fm contentsOfDirectoryAtPath:dir error:NULL];
+    // What the folder has said so far. A late one completes on the next Tab.
+    NSArray *entries = [LMFSNode nodesInFolder:dir];
     if (![entries count]) return;
 
     BOOL matchHidden = showHidden || [prefix hasPrefix:@"."];
     NSMutableArray *dirMatches = [NSMutableArray array];
     NSMutableArray *fileMatches = [NSMutableArray array];
-    for (NSString *name in entries) {
+    for (LMFSNode *entry in entries) {
+        NSString *name = [entry name];
         if (!matchHidden && [name hasPrefix:@"."]) continue;
         if (![prefix length] || [[name lowercaseString] hasPrefix:[prefix lowercaseString]]) {
             NSString *full = [dir stringByAppendingPathComponent:name];
             if (!isInsideRoot(full)) continue;
-            BOOL isDir = NO;
-            if ([fm fileExistsAtPath:full isDirectory:&isDir] && isDir) [dirMatches addObject:name];
+            BOOL isDir = [entry isDirectory];
+            if ([entry isLink]) LMFSExists(full, &isDir);
+            if (isDir) [dirMatches addObject:name];
             else [fileMatches addObject:name];
         }
     }
@@ -7167,7 +7232,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
     NSString *completed = [dir stringByAppendingPathComponent:common];
     BOOL isDir = NO;
-    if ([matches count] == 1 && [fm fileExistsAtPath:completed isDirectory:&isDir] && isDir) {
+    if ([matches count] == 1 && LMFSExists(completed, &isDir) && isDir) {
         completed = [completed stringByAppendingString:@"/"];
     }
     if (tildePrefix && [completed hasPrefix:home]) {
@@ -7231,7 +7296,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     NSString *norm = lumenDockNormalizeFolder(candidate);
     if (!norm || isTrashDirectory(norm)) return nil;
     BOOL isDir = NO;
-    if (![[NSFileManager defaultManager] fileExistsAtPath:norm isDirectory:&isDir] || !isDir) return nil;
+    if (!LMFSExists(norm, &isDir) || !isDir) return nil;
     return norm;
 }
 
@@ -7272,12 +7337,12 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 - (NSString *)localDesktopPath:(NSString *)candidate kinds:(NSArray *)kinds
 {
     if (![candidate length] || [candidate isEqual:FilesRecents] || LMArchiveIsVirtualPath(candidate)) return nil;
-    NSString *real = [candidate stringByResolvingSymlinksInPath];
+    NSString *real = LMFSReal(candidate);
     if (!isInsideRoot(real) || driveRoot(real) || continuityMountRoot(real)) return nil;
     for (NSString *parent = real; [parent length] > 1; parent = [parent stringByDeletingLastPathComponent])
         if (isTrashDirectory(parent)) return nil;
     BOOL isDir = NO;
-    if (![[NSFileManager defaultManager] fileExistsAtPath:real isDirectory:&isDir]) return nil;
+    if (!LMFSExists(real, &isDir)) return nil;
     return isDir || [kinds containsObject:[[real pathExtension] lowercaseString]] ? real : nil;
 }
 
@@ -7324,19 +7389,19 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 {
     FilesTab *tab = [self activeTab];
     FilesViewMode vm = tab ? tab->viewMode : ViewList;
-    NSString *nodeReal = [[node path] stringByResolvingSymlinksInPath];
+    NSString *nodeReal = LMFSReal([node path]);
     CGFloat top = [self contentTop], startX = [self contentStartX];
 
     if (vm == ViewColumns) {
         CGFloat colW = [self columnWidth];
         CGFloat scrollX = tab ? tab->columnScrollX : 0;
         NSArray *colPaths = [self columnPaths];
-        NSString *parentReal = [[nodeReal stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+        NSString *parentReal = LMFSReal([nodeReal stringByDeletingLastPathComponent]);
         NSUInteger colIdx = [colPaths indexOfObject:parentReal];
         if (colIdx != NSNotFound) {
             NSArray *colNodes = [self nodesForColumnPath:parentReal atIndex:colIdx];
             for (NSUInteger i = 0; i < [colNodes count]; i++) {
-                if ([[[[colNodes objectAtIndex:i] path] stringByResolvingSymlinksInPath] isEqual:nodeReal]) {
+                if ([LMFSReal([[colNodes objectAtIndex:i] path]) isEqual:nodeReal]) {
                     CGFloat colX = startX + colIdx * colW - scrollX;
                     CGFloat colOff = [self columnOffsetForPath:parentReal];
                     CGFloat y = top + 32 + i * 34 - colOff;
@@ -7348,7 +7413,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
     NSUInteger idx = NSNotFound;
     for (NSUInteger i = 0; i < [items count]; i++) {
-        if ([[[[items objectAtIndex:i] path] stringByResolvingSymlinksInPath] isEqual:nodeReal]) {
+        if ([LMFSReal([[items objectAtIndex:i] path]) isEqual:nodeReal]) {
             idx = i;
             break;
         }
@@ -7374,7 +7439,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     FSNode *node = [sel objectAtIndex:0];
     if ([node isLink] || isProtectedItemPath([node path])) return;
     NSString *parent = [[node path] stringByDeletingLastPathComponent];
-    if (![[NSFileManager defaultManager] isWritableFileAtPath:parent]) {
+    if (![[LMFSNode nodeWithPath:parent] isWritable]) {
         [self showStatus:@"Folder is read-only"];
         return;
     }
@@ -7384,7 +7449,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     if (NSIsEmptyRect(box)) return;
 
     [renamingPath release];
-    renamingPath = [[[node path] stringByResolvingSymlinksInPath] copy];
+    renamingPath = [LMFSReal([node path]) copy];
     renamingRect = box;
     renameError = NO;
     renameErrorSpring = (LMSpring){0};
@@ -7399,7 +7464,9 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     [inlineEditField setFrame:NSMakeRect(NSMinX(box) + 5, NSMinY(box) + 3, MAX(40, NSWidth(box) - 10), NSHeight(box) - 5)];
     NSString *name = [node name];
     [inlineEditField setStringValue:name];
-    [renameStamp release]; renameStamp = [fileStamp(renamingPath,NO) copy];
+    // What the item is now, so a rename never lands on another that took its place.
+    [renameStamp release]; renameStamp = nil;
+    [[LMDisk shared] carryOut:filesStampWork path:renamingPath context:nil target:self then:@selector(renameStamped:)];
     [inlineEditField setHidden:NO];
     [[self window] makeFirstResponder:inlineEditField];
     LMSyncTextFieldEditor(inlineEditField);
@@ -7420,6 +7487,12 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         NSLog(@"FilesRename: begin %@", name);
     }
     [self setNeedsDisplay:YES];
+}
+
+- (void)renameStamped:(LMDiskAsk *)ask
+{
+    if (![renamingPath isEqual:[ask path]] || committingRename) return;
+    [renameStamp release]; renameStamp = [[ask answer] copy];
 }
 
 - (void)refocusInlineEditField
@@ -7479,47 +7552,51 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
     NSString *parent = [oldPath stringByDeletingLastPathComponent];
     NSString *newPath = [parent stringByAppendingPathComponent:newName];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    if ([fm fileExistsAtPath:newPath]) {
-        renameError = YES;
-        committingRename = NO;
-        LMSpringImpulse(&renameErrorSpring, 120.0, LMMotionNow(), LMReducedMotion());
+    // The disk renames it on a reader thread. A prompt one has answered
+    // before this returns. A late one leaves the name in its field meanwhile.
+    [[LMDisk shared] carryOut:filesRenameWork path:oldPath
+        context:[NSArray arrayWithObjects:newPath, renameStamp ?: (id)[NSNull null], nil]
+        target:self then:@selector(renamed:)];
+    if (committingRename) [self showStatus:@"Renaming…"];
+}
+
+- (void)renamed:(LMDiskAsk *)ask
+{
+    NSString *oldPath = [ask path], *newPath = [ask->context objectAtIndex:0];
+    NSString *oldName = [oldPath lastPathComponent], *newName = [newPath lastPathComponent];
+    BOOL here = [renamingPath isEqual:oldPath];
+    committingRename = NO;
+    if ([ask failureCode] == EEXIST) {
         [self showStatus:[NSString stringWithFormat:@"\"%@\" already exists", newName]];
+        if (!here) return;
+        renameError = YES;
+        LMSpringImpulse(&renameErrorSpring, 120.0, LMMotionNow(), LMReducedMotion());
         [self performSelector:@selector(refocusInlineEditField) withObject:nil afterDelay:0.0];
         return;
     }
-
-    BOOL ok = [renameStamp isEqual:fileStamp(oldPath,NO)] && plainPath(oldPath) && publishPath(oldPath,newPath);
-    committingRename = NO;
-    [self endRenameAndFocusSelf:YES];
-    if (!ok) {
+    if (here) [self endRenameAndFocusSelf:YES];
+    if ([ask failureCode]) {
         [self showStatus:@"Could not rename item"];
         return;
     }
 
-    [undoBatches addObject:[NSArray arrayWithObject:[FilesTransfer from:newPath to:oldPath operation:FilesMove]]];
+    [undoBatches addObject:[NSArray arrayWithObject:[FilesTransfer from:newPath to:oldPath operation:FilesMove
+        revision:[ask answer] destinationID:nil]]];
     [redoBatches removeAllObjects];
     if ([newName hasPrefix:@"."] && !showHidden) {
         showHidden = YES;
     }
     NSUInteger pinIdx = [favoritePaths indexOfObject:oldPath];
     if (pinIdx != NSNotFound) {
-        [favoritePaths replaceObjectAtIndex:pinIdx withObject:[newPath stringByResolvingSymlinksInPath]];
+        [favoritePaths replaceObjectAtIndex:pinIdx withObject:newPath];
         [self saveFavorites];
     }
     if (lumenMigrateFolderViewPaths(oldPath, newPath)) {
         [self persistState];
     }
+    [[LMDisk shared] outdate:[oldPath stringByDeletingLastPathComponent]];
     [[NSNotificationCenter defaultCenter] postNotificationName:@"FilesMutationFinished" object:self];
-    NSString *newReal = [newPath stringByResolvingSymlinksInPath];
-    for (NSUInteger i = 0; i < [items count]; i++) {
-        FSNode *n = [items objectAtIndex:i];
-        if ([[[n path] stringByResolvingSymlinksInPath] isEqual:newReal]) {
-            [self select:n];
-            [self scrollSelectionIntoView:i];
-            break;
-        }
-    }
+    [self revealWhenListed:newPath];
     [self showStatus:[NSString stringWithFormat:@"Renamed to %@", newName]];
     if (getenv("LUMEN_FILES_TEST")) {
         NSLog(@"FilesRename: %@ -> %@", oldName, newName);
@@ -7532,9 +7609,8 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     (void)sender;
     if (isTrashDirectory([self currentPath])) return;
     if ([FilesActivity shared]->registration) { [self showActivity:self]; return; }
-    NSString *dir = [[self currentPath] stringByResolvingSymlinksInPath];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    if (!isInsideRoot(dir) || ![fm isWritableFileAtPath:dir]) {
+    NSString *dir = LMFSReal([self currentPath]);
+    if (!isInsideRoot(dir) || ![[LMFSNode nodeWithPath:dir] isWritable]) {
         [self showStatus:@"Folder is read-only"];
         return;
     }
@@ -7542,28 +7618,28 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     [self endRenameAndFocusSelf:NO];
     if ([[searchField stringValue] length] > 0) [self clearSearch:self];
 
-    NSString *target = uniqueNewFolderPath(dir);
-    if (mkdir([target fileSystemRepresentation],0777)) {
+    [[LMDisk shared] carryOut:filesNewFolderWork path:dir context:nil target:self then:@selector(folderMade:)];
+}
+
+- (void)folderMade:(LMDiskAsk *)ask
+{
+    NSString *target = [[ask answer] objectAtIndex:0];
+    if (!target) {
         [self showStatus:@"Could not create folder"];
         return;
     }
+    [[LMDisk shared] outdate:[ask path]];
     [[NSNotificationCenter defaultCenter] postNotificationName:@"FilesMutationFinished" object:self];
-    [undoBatches addObject:[NSArray arrayWithObject:[FilesTransfer from:target to:nil operation:FilesTrash]]];
+    [undoBatches addObject:[NSArray arrayWithObject:[FilesTransfer from:target to:nil operation:FilesTrash
+        revision:[[ask answer] lastObject] destinationID:nil]]];
     [redoBatches removeAllObjects];
-    NSString *realTarget = [target stringByResolvingSymlinksInPath];
-    for (NSUInteger i = 0; i < [items count]; i++) {
-        FSNode *n = [items objectAtIndex:i];
-        if ([[[n path] stringByResolvingSymlinksInPath] isEqual:realTarget]) {
-            [self select:n];
-            [self scrollSelectionIntoView:i];
-            break;
-        }
-    }
     if (getenv("LUMEN_FILES_TEST")) {
         NSLog(@"FilesNewFolder: %@", [target lastPathComponent]);
     }
     [self showStatus:[NSString stringWithFormat:@"Created %@", [target lastPathComponent]]];
-    [self beginRenameSelected:self];
+    // Its name is opened for typing as soon as the folder lists it.
+    renameRevealed = YES;
+    [self revealWhenListed:target];
 }
 
 // --- Clipboard, Duplicate, Trash, Delete & Hidden Files ---
@@ -7628,7 +7704,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     }
     [pb setString:[staged componentsJoinedByString:@"\n"] forType:NSStringPboardType];
     [clipboardPaths setArray:staged];
-    [clipboardRevisions release]; clipboardRevisions = [[self revisionsForPaths:staged] copy];
+    [clipboardRevisions release]; clipboardRevisions = [[self revisionsForPaths:staged] retain];
     clipboardIsCut = isCut;
     clipboardChangeCount = [pb changeCount];
 
@@ -7659,10 +7735,9 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 - (void)pasteIntoDirectory:(NSString *)destDir
 {
     if (![destDir length] || isTrashDirectory(destDir)) return;
-    NSString *realDest = [destDir stringByResolvingSymlinksInPath];
-    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *realDest = LMFSReal(destDir);
     BOOL isDir = NO;
-    if (!isInsideRoot(realDest) || ![fm fileExistsAtPath:realDest isDirectory:&isDir] || !isDir || ![fm isWritableFileAtPath:realDest]) {
+    if (!isInsideRoot(realDest) || !LMFSExists(realDest, &isDir) || !isDir || ![[LMFSNode nodeWithPath:realDest] isWritable]) {
         [self showStatus:@"Destination folder is not writable"];
         return;
     }
@@ -7691,7 +7766,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 {
     (void)sender;
     if (contextTargetPath)
-        [self stagePaths:[NSArray arrayWithObject:[contextTargetPath stringByResolvingSymlinksInPath]] cut:NO];
+        [self stagePaths:[NSArray arrayWithObject:LMFSReal(contextTargetPath)] cut:NO];
 }
 
 - (void)openContextPath:(id)sender
@@ -7898,7 +7973,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
     }
     if (sel_isEqual(action,@selector(goUp:))) [item setTitle:@"Enclosing Folder"];
     if (sel_isEqual(action,@selector(searchFolder:))) [item setTitle:@"Search This Folder"];
-    BOOL writableDir = ![self inRecents] && !inArchive && [[NSFileManager defaultManager] isWritableFileAtPath:[self currentPath]];
+    BOOL writableDir = ![self inRecents] && !inArchive && [[LMFSNode nodeWithPath:[self currentPath]] isWritable];
 
     if (sel_isEqual(action, @selector(compressSelected:))) {
         NSArray *comp = [self compressibleSelectedPaths];
@@ -7932,7 +8007,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
     if (sel_isEqual(action, @selector(writeSelectedImage:))) return [self writableDiskImage] && ![FilesActivity shared]->registration;
     if (sel_isEqual(action, @selector(createDiskImage:))) return installedSession() && ![FilesActivity shared]->registration;
 
-    if (sel_isEqual(action, @selector(retryNavigation:))) return failedPath != nil;
+    if (sel_isEqual(action, @selector(retryNavigation:))) return failedPath != nil || folderPhase == FolderFailed;
     if (sel_isEqual(action,@selector(raiseCurrentFavorite:)) || sel_isEqual(action,@selector(lowerCurrentFavorite:))) {
         NSUInteger i = [favoritePaths indexOfObject:[self currentPath]];
         return i != NSNotFound && (sel_isEqual(action,@selector(raiseCurrentFavorite:)) ? i > 0 : i+1 < [favoritePaths count]);
@@ -7970,7 +8045,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         if (!singleSel || inTrash) return NO;
         FSNode *n = [sel objectAtIndex:0];
         return ![n isLink] && !isProtectedItemPath([n path]) &&
-            [[NSFileManager defaultManager] isWritableFileAtPath:[[n path] stringByDeletingLastPathComponent]];
+            [[LMFSNode nodeWithPath:[[n path] stringByDeletingLastPathComponent]] isWritable];
     }
     if (sel_isEqual(action, @selector(duplicateSelected:))) return !inTrash && anyModifiable;
     if (sel_isEqual(action, @selector(cut:))) return anyModifiable;
@@ -8030,7 +8105,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         return [self currentFolderHasCustomView];
     }
     if (sel_isEqual(action, @selector(reloadFolder:))) {
-        return !loadingDirectory;
+        return folderPhase == FolderReady || folderPhase == FolderFailed;
     }
     return YES;
 }
@@ -8381,6 +8456,8 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         if (pathEditing) { [self endPathEditAndFocusSelf:YES]; return; }
         if (renamingPath) { [self endRenameAndFocusSelf:YES]; return; }
         if ([[searchField stringValue] length] > 0) { [self clearSearch:self]; return; }
+        if (openingShown) { [self stopOpening:self]; return; }
+        if ([self leaveUnopenedFolder]) return;
         if (clipboardIsCut && [clipboardPaths count]) {
             [clipboardPaths removeAllObjects];
             clipboardIsCut = NO;
@@ -8492,18 +8569,19 @@ static NSDictionary *filesMCPError(NSString *text)
     BOOL dir = NO;
     if (![path length] || !isInsideRoot(path)) return filesMCPError(@"Path is outside this workspace.");
     if (!LMArchiveIsVirtualPath(path)) {
-        if (![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&dir]) return filesMCPError(@"Folder not found.");
-        if (!dir && !LMArchiveIsFilename(path)) return filesMCPError(@"This is not a folder or an archive.");
-        if (!dir) path = LMArchiveVirtualRootPath(path);
+        BOOL late = LMFSUnknown(path);
+        if (!late && !LMFSExists(path, &dir)) return filesMCPError(@"Folder not found.");
+        if (!late && !dir && !LMArchiveIsFilename(path)) return filesMCPError(@"This is not a folder or an archive.");
+        if (!late && !dir) path = LMArchiveVirtualRootPath(path);
     }
     [self lumenActivateWithOptions:nil];
     if (previewWindow && [previewWindow isVisible]) [self quickLookClose];
     [self navigate:path record:YES];
-    // A cloud folder loads in the background. Anything else has arrived by now or was refused.
-    if (!loadingDirectory && ![resolveBrowsePath([self currentPath]) isEqual:path])
+    // A folder whose disk is late loads in the background. Anything else has arrived by now or was refused.
+    if (![resolveBrowsePath([self currentPath]) isEqual:path])
         return filesMCPError(@"Files could not open this folder.");
     return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], @"ok", path, @"path",
-        [NSNumber numberWithBool:loadingDirectory], @"loading", nil];
+        [NSNumber numberWithBool:folderPhase != FolderReady && folderPhase != FolderFailed], @"loading", nil];
 }
 
 - (NSDictionary *)mcpSelectItems:(NSArray *)wanted byName:(BOOL)byName
@@ -8625,6 +8703,7 @@ static void parseLaunchOpenArguments(void)
 - (void)applicationWillFinishLaunching:(NSNotification *)note
 {
     (void)note;
+    LMStallWatchStart();
     if (!getenv("LUMEN_DESKTOP")) {
         NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Files"] autorelease];
         [menu addItemWithTitle:@"Quit Files" action:@selector(terminate:) keyEquivalent:@"q"];

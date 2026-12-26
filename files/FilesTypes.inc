@@ -10,14 +10,14 @@ static NSString *documentsRoot(void)
 {
     if (installedSession()) return NSHomeDirectory();
     if (getenv("LUMEN_PERSONAL")) {
-        return [[NSHomeDirectory() stringByAppendingPathComponent:@"Documents"] stringByResolvingSymlinksInPath];
+        return LMFSReal([NSHomeDirectory() stringByAppendingPathComponent:@"Documents"]);
     }
     return @"/tmp/Studio";
 }
 
 static NSString *navigationRoot(void)
 {
-    return installedSession() ? @"/" : [documentsRoot() stringByResolvingSymlinksInPath];
+    return installedSession() ? @"/" : LMFSReal(documentsRoot());
 }
 
 static BOOL isInsideRoot(NSString *path)
@@ -26,8 +26,8 @@ static BOOL isInsideRoot(NSString *path)
     NSString *arcFile = nil;
     if (LMArchiveParseVirtualPath(path, &arcFile, NULL)) path = arcFile;
     if (installedSession()) return [path isAbsolutePath];
-    NSString *root = [documentsRoot() stringByResolvingSymlinksInPath];
-    NSString *real = [path stringByResolvingSymlinksInPath];
+    NSString *root = LMFSReal(documentsRoot());
+    NSString *real = LMFSReal(path);
     return [real isEqual:root] || [real hasPrefix:[root stringByAppendingString:@"/"]];
 }
 
@@ -36,17 +36,17 @@ static BOOL isStrictlyInsideRoot(NSString *path)
     if (![path length]) return NO;
     NSString *arcFile = nil;
     if (LMArchiveParseVirtualPath(path, &arcFile, NULL)) path = arcFile;
-    if (installedSession()) return [path isAbsolutePath] && ![[path stringByResolvingSymlinksInPath] isEqual:@"/"];
-    NSString *root = [documentsRoot() stringByResolvingSymlinksInPath];
-    NSString *real = [path stringByResolvingSymlinksInPath];
+    if (installedSession()) return [path isAbsolutePath] && ![LMFSReal(path) isEqual:@"/"];
+    NSString *root = LMFSReal(documentsRoot());
+    NSString *real = LMFSReal(path);
     return [real hasPrefix:[root stringByAppendingString:@"/"]];
 }
 
 static BOOL isDescendantOrSame(NSString *candidate, NSString *ancestor)
 {
     if (![candidate length] || ![ancestor length]) return NO;
-    NSString *c = [candidate stringByResolvingSymlinksInPath];
-    NSString *a = [ancestor stringByResolvingSymlinksInPath];
+    NSString *c = LMFSReal(candidate);
+    NSString *a = LMFSReal(ancestor);
     return [c isEqual:a] || [c hasPrefix:[a stringByAppendingString:@"/"]];
 }
 
@@ -68,6 +68,16 @@ typedef enum {
     ViewGrid = 1,
     ViewColumns = 2
 } FilesViewMode;
+
+// How the folder in view stands with its disk. See FilesWaiting.inc.
+typedef enum {
+    FolderReady,     // Everything it holds is shown.
+    FolderArriving,  // Some of it is shown, or what was there before, and more is coming.
+    FolderQuiet,     // Asked a moment ago. Nothing is said yet, as most folders answer now.
+    FolderOpening,   // Late: the folder says it is being opened.
+    FolderSilent,    // No answer for LMDiskSilence: the folder says so.
+    FolderFailed,    // The disk refused, or the folder is gone.
+} FilesFolderPhase;
 
 typedef enum {
     SortByName = 0,
@@ -275,6 +285,8 @@ static NSString *modeText(unsigned long mode)
 
 static NSString *listValue(FSNode *node, FilesSortKey field, BOOL time)
 {
+    // Listed by its folder, with its size, date and owner still on their way.
+    if ([node awaitsDetails] && field != SortByName && field != SortByKind) return @"…";
     switch (field) {
         case SortByName: return displayNodeName(node);
         case SortByKind: return kind(node);
@@ -291,9 +303,8 @@ static NSString *listValue(FSNode *node, FilesSortKey field, BOOL time)
 static NSString *formatPermissions(FSNode *node)
 {
     if ([node isVirtualArchiveEntry]) return @"Read Only (Archive)";
-    NSFileManager *fm = [NSFileManager defaultManager];
-    BOOL read = [fm isReadableFileAtPath:[node path]];
-    BOOL write = [fm isWritableFileAtPath:[node path]];
+    BOOL read = [[LMFSNode nodeWithPath:[node path]] isReadable];
+    BOOL write = [[LMFSNode nodeWithPath:[node path]] isWritable];
     if (read) return write ? @"Read & Write" : @"Read Only";
     return write ? @"Write Only" : @"No Access";
 }
@@ -306,8 +317,8 @@ static NSString *relativeDisplayPath(NSString *path)
         if (![arcInner length]) return arcRel;
         return [NSString stringWithFormat:@"%@ / %@", arcRel, [[arcInner pathComponents] componentsJoinedByString:@" / "]];
     }
-    NSString *root = [documentsRoot() stringByResolvingSymlinksInPath];
-    NSString *real = [path stringByResolvingSymlinksInPath];
+    NSString *root = LMFSReal(documentsRoot());
+    NSString *real = LMFSReal(path);
     root = driveRoot(real) ?: root;
     NSString *rootName = displayPathName(root);
     if ([real isEqual:root]) return rootName;
@@ -319,18 +330,28 @@ static NSString *relativeDisplayPath(NSString *path)
     return installedSession() ? real : [real lastPathComponent];
 }
 
+// Set when a preview was asked for and its disk has not handed it over yet.
+// The view that asked looks again when the answer arrives.
+static BOOL filesPreviewPending;
+
 static NSData *readBoundedNodeData(FSNode *node, unsigned long long maxBytes)
 {
     if (!node || [node isDirectory] || [node isLink]) return nil;
-    if ([node isVirtualArchiveEntry]) {
-        NSString *inner = [node virtualArchiveInnerPath];
-        if (![inner length]) return nil;
-        LMArchiveIndex *idx = [LMArchiveIndex indexForArchiveAtPath:[node virtualArchiveFilePath] error:NULL];
-        if (!idx) return nil;
-        return [idx dataForEntryAtInnerPath:inner maxBytes:maxBytes error:NULL];
-    }
-    if ([node fileSize] > maxBytes) return nil;
-    return [NSData dataWithContentsOfFile:[node path]];
+    if (![node isVirtualArchiveEntry] && [node fileSize] > maxBytes) return nil;
+    BOOL pending = NO;
+    NSData *data = LMFSData([node path], maxBytes, &pending);
+    if (pending) filesPreviewPending = YES;
+    return data;
+}
+
+static NSImage *readNodePicture(FSNode *node, unsigned long long maxBytes)
+{
+    if (!node || [node isDirectory] || [node isLink]) return nil;
+    if (![node isVirtualArchiveEntry] && [node fileSize] > maxBytes) return nil;
+    BOOL pending = NO;
+    NSImage *picture = LMFSPicture([node path], maxBytes, &pending);
+    if (pending) filesPreviewPending = YES;
+    return picture;
 }
 
 static NSString *extractTextPreview(FSNode *node, NSUInteger *outLineCount)
@@ -410,7 +431,7 @@ static NSArray *favorites(void)
             if ([entry isEqual:@"Network"]) path = [NSString stringWithFormat:@"%s/gvfs", getenv("XDG_RUNTIME_DIR")];
             if ([entry isEqual:@"Trash"]) path = [NSString stringWithUTF8String:getenv("LUMEN_TRASH") ?: ""];
             BOOL dir = NO;
-            if ([[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&dir] && dir) [names addObject:entry];
+            if (LMFSExists(path, &dir) && dir) [names addObject:entry];
         }
         return names;
     }
@@ -435,18 +456,17 @@ static NSString *favoritePath(NSString *name)
 
 static BOOL isBuiltInFavoritePath(NSString *path)
 {
-    NSString *real = [path stringByResolvingSymlinksInPath];
+    NSString *real = LMFSReal(path);
     for (NSString *name in favorites()) {
-        if ([[favoritePath(name) stringByResolvingSymlinksInPath] isEqual:real]) return YES;
+        if ([LMFSReal(favoritePath(name)) isEqual:real]) return YES;
     }
     return NO;
 }
 
 static NSString *uniqueDestinationPath(NSString *destDir, NSString *filename)
 {
-    NSFileManager *fm = [NSFileManager defaultManager];
     NSString *candidate = [destDir stringByAppendingPathComponent:filename];
-    if (![fm fileExistsAtPath:candidate]) return candidate;
+    if (!LMFSExists(candidate, NULL)) return candidate;
     NSString *arcSuffix = LMArchiveSuffixForFilename(filename);
     NSString *dotExt = nil;
     NSString *stem = nil;
@@ -478,21 +498,20 @@ static NSString *uniqueDestinationPath(NSString *destDir, NSString *filename)
         NSString *name = [dotExt length] ? [NSString stringWithFormat:@"%@%@%@", stem, suffix, dotExt]
                                          : [stem stringByAppendingString:suffix];
         candidate = [destDir stringByAppendingPathComponent:name];
-        if (![fm fileExistsAtPath:candidate]) return candidate;
+        if (!LMFSExists(candidate, NULL)) return candidate;
     }
     return candidate;
 }
 
 static NSString *uniqueNewFolderPath(NSString *destDir)
 {
-    NSFileManager *fm = [NSFileManager defaultManager];
     NSString *base = @"Untitled Folder";
     NSString *candidate = [destDir stringByAppendingPathComponent:base];
-    if (![fm fileExistsAtPath:candidate]) return candidate;
+    if (!LMFSExists(candidate, NULL)) return candidate;
     for (NSUInteger i = 2; i < 1000; i++) {
         candidate = [destDir stringByAppendingPathComponent:
             [NSString stringWithFormat:@"%@ %lu", base, (unsigned long)i]];
-        if (![fm fileExistsAtPath:candidate]) return candidate;
+        if (!LMFSExists(candidate, NULL)) return candidate;
     }
     return candidate;
 }
@@ -500,12 +519,11 @@ static NSString *uniqueNewFolderPath(NSString *destDir)
 static BOOL isProtectedItemPath(NSString *path)
 {
     if (![path length] || LMArchiveIsVirtualPath(path)) return YES;
-    NSString *real = [path stringByResolvingSymlinksInPath];
+    NSString *real = LMFSReal(path);
     // Studio sidebar shortcuts are ordinary sample folders.
     if (!isStrictlyInsideRoot(real) || (installedSession() && isBuiltInFavoritePath(real))) return YES;
     NSString *parent = [real stringByDeletingLastPathComponent];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    return ![fm isWritableFileAtPath:parent] || ![fm isExecutableFileAtPath:parent];
+    return ![[LMFSNode nodeWithPath:parent] isWritable] || ![[LMFSNode nodeWithPath:parent] isExecutable];
 }
 
 static BOOL isTrashDirectory(NSString *path)
@@ -513,8 +531,8 @@ static BOOL isTrashDirectory(NSString *path)
     if (!installedSession() || ![path length]) return NO;
     const char *env = getenv("LUMEN_TRASH");
     if (!env || !env[0]) return NO;
-    NSString *trash = [[NSString stringWithUTF8String:env] stringByResolvingSymlinksInPath];
-    return [[path stringByResolvingSymlinksInPath] isEqual:trash];
+    NSString *trash = LMFSReal([NSString stringWithUTF8String:env]);
+    return [LMFSReal(path) isEqual:trash];
 }
 
 static NSString *formatByteSize(unsigned long long bytes)
@@ -597,8 +615,8 @@ static NSString *localPathFromURIOrPath(NSString *raw)
     }
     if (![path isAbsolutePath]) return nil;
     path = [path stringByStandardizingPath];
-    if ([[NSFileManager defaultManager] fileExistsAtPath:path]) {
-        path = [path stringByResolvingSymlinksInPath];
+    if (LMFSExists(path, NULL)) {
+        path = LMFSReal(path);
     }
     return path;
 }
@@ -625,8 +643,8 @@ static NSString *normalizeUserPathInput(NSString *raw, NSString *currentDir)
         s = [base stringByAppendingPathComponent:s];
     }
     s = [s stringByStandardizingPath];
-    if ([[NSFileManager defaultManager] fileExistsAtPath:s]) {
-        s = [s stringByResolvingSymlinksInPath];
+    if (LMFSExists(s, NULL)) {
+        s = LMFSReal(s);
     }
     return s;
 }

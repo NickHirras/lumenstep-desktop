@@ -414,43 +414,104 @@
 - (void)undoFiles:(id)sender { [self applyHistory:NO]; }
 - (void)redoFiles:(id)sender { [self applyHistory:YES]; }
 
+// Copy, move and drop. What the plan needs from the disk (each source as it
+// is now, the folder it goes to, a free name) is read on a reader thread, so
+// a slow drive never holds the window while a paste is prepared.
+static id filesPlanWork(NSString *folder, id context, LMDiskAsk *ask)
+{
+    (void)ask;
+    BOOL move = [[context objectForKey:@"move"] boolValue];
+    NSMutableArray *found = [NSMutableArray array];
+    for (NSString *source in [context objectForKey:@"paths"]) {
+        if (LMArchiveIsVirtualPath(source)) { [found addObject:[NSDictionary dictionaryWithObject:source forKey:@"source"]]; continue; }
+        NSString *parent = [source stringByDeletingLastPathComponent];
+        NSString *dest = [folder length] ? folder : parent;
+        NSString *target = [dest stringByAppendingPathComponent:[source lastPathComponent]];
+        if (!move && [target isEqual:source]) target = uniqueDestinationPath(dest,[source lastPathComponent]);
+        [found addObject:[NSDictionary dictionaryWithObjectsAndKeys:source,@"source",target,@"target",
+            [NSNumber numberWithBool:![target isEqual:source] && fileStamp(target,YES) != nil],@"collides",
+            fileStamp(dest,YES) ?: (id)[NSNull null],@"destinationID",
+            // Last, so a missing source ends the list of keys and values.
+            fileStamp(source,NO),@"revision",nil]];
+    }
+    return found;
+}
+
 - (void)transfer:(NSArray *)paths to:(NSString *)folder move:(BOOL)move origin:(NSString *)origin
 {
     if ([FilesActivity shared]->registration) { [self showActivity:self]; return; }
-    NSMutableArray *batch = [NSMutableArray array];
     BOOL drop = [origin isEqual:@"Drop"];
-    for (NSString *source in paths) {
-        if (![source isKindOfClass:[NSString class]] || ![source isAbsolutePath]) continue;
+    NSMutableArray *sources = [NSMutableArray array];
+    for (NSString *source in paths)
+        if ([source isKindOfClass:[NSString class]] && [source isAbsolutePath]) [sources addObject:source];
+    NSDictionary *plan = [NSDictionary dictionaryWithObjectsAndKeys:sources,@"paths",
+        [NSNumber numberWithBool:move],@"move",origin,@"origin",
+        [[(drop ? dragRevisions : clipboardRevisions) copy] autorelease] ?: [NSDictionary dictionary],@"revisions",nil];
+    if (move && !drop) { [clipboardPaths removeAllObjects]; clipboardIsCut = NO; }
+    planning++;
+    [[LMDisk shared] carryOut:filesPlanWork path:folder ?: @"" context:plan target:self then:@selector(transferPlanned:)];
+    // Still out: the disk is late. Say that the paste was heard.
+    if (planning) [self showStatus:@"Preparing…"];
+}
+
+- (void)transferPlanned:(LMDiskAsk *)ask
+{
+    if (planning) planning--;
+    NSDictionary *plan = ask->context;
+    NSString *folder = [[ask path] length] ? [ask path] : nil;
+    BOOL move = [[plan objectForKey:@"move"] boolValue];
+    if ([FilesActivity shared]->registration) { [self showActivity:self]; return; }
+    NSMutableArray *batch = [NSMutableArray array];
+    for (NSDictionary *found in [ask answer]) {
+        NSString *source = [found objectForKey:@"source"], *target = [found objectForKey:@"target"];
         NSString *arcFile = nil, *arcInner = nil;
         if (LMArchiveParseVirtualPath(source, &arcFile, &arcInner)) {
             if (![arcInner length] || !folder) continue;
-            NSString *target = [folder stringByAppendingPathComponent:[arcInner lastPathComponent]];
-            FilesTransfer *item = [FilesTransfer extractArchive:arcFile entry:arcInner to:target explicitTarget:YES];
-            [batch addObject:item];
+            [batch addObject:[FilesTransfer extractArchive:arcFile entry:arcInner
+                to:[folder stringByAppendingPathComponent:[arcInner lastPathComponent]] explicitTarget:YES]];
             continue;
         }
-        NSString *parent = [source stringByDeletingLastPathComponent];
-        NSString *dest = folder ?: parent;
-        NSString *target = [dest stringByAppendingPathComponent:[source lastPathComponent]];
-        if (!move && [target isEqual:source]) target = uniqueDestinationPath(dest,[source lastPathComponent]);
-        FilesTransfer *item = [FilesTransfer from:source to:target operation:move ? FilesMove : FilesCopy];
-        if (move) {
+        id destinationID = [found objectForKey:@"destinationID"];
+        FilesTransfer *item = [FilesTransfer from:source to:target operation:move ? FilesMove : FilesCopy
+            revision:[found objectForKey:@"revision"] destinationID:destinationID == [NSNull null] ? nil : destinationID];
+        item->collides = [[found objectForKey:@"collides"] boolValue];
+        NSDictionary *cut = [plan objectForKey:@"revisions"];
+        if (move && [cut objectForKey:FilesStampsArrived]) {
             [item->revision release];
-            item->revision = [[(drop ? dragRevisions : clipboardRevisions) objectForKey:source] copy];
+            item->revision = [[cut objectForKey:source] copy];
         }
         [batch addObject:item];
     }
-    if (move && !drop) { [clipboardPaths removeAllObjects]; clipboardIsCut = NO; }
-    [self startBatch:batch name:origin history:0];
+    if ([statusMessage isEqual:@"Preparing…"]) [self showStatus:nil];
+    [self startBatch:batch name:[plan objectForKey:@"origin"] history:0];
 }
 
 - (void)trashSelected:(id)sender
 {
     if ([self inRecents]) return;
     if (isTrashDirectory([self currentPath])) return;
+    [self trashPaths:[[self selectedNodes] valueForKey:@"path"]];
+}
+
+// Each item is trashed as it is now. What it is now is read on a reader
+// thread, so a slow drive never holds the window over Delete.
+- (void)trashPaths:(NSArray *)paths
+{
+    if (![paths count]) return;
+    planning++;
+    [[LMDisk shared] carryOut:filesStampsWork path:[paths objectAtIndex:0]
+        context:[NSArray arrayWithObject:paths] target:self then:@selector(trashStamped:)];
+    if (planning) [self showStatus:@"Preparing…"];
+}
+
+- (void)trashStamped:(LMDiskAsk *)ask
+{
+    if (planning) planning--;
     NSMutableArray *batch = [NSMutableArray array];
-    for (FSNode *n in [self selectedNodes])
-        [batch addObject:[FilesTransfer from:[n path] to:nil operation:FilesTrash]];
+    for (NSString *path in [ask->context objectAtIndex:0])
+        [batch addObject:[FilesTransfer from:path to:nil operation:FilesTrash
+            revision:[[ask answer] objectForKey:path] destinationID:nil]];
+    if ([statusMessage isEqual:@"Preparing…"]) [self showStatus:nil];
     [self startBatch:batch name:@"Trash" history:0];
 }
 - (void)restoreSelectedFromTrash:(id)sender

@@ -14,6 +14,21 @@ import -window "$win" main.png
 # Startup stays within the sample workspace and presents one visible window.
 grep -Fq 'Files: Studio, 8 items, query <>' run.log
 test "$(xdotool search --onlyvisible --name '^Files$' | wc -l)" -eq 1
+# A Quick Look window from before is destroyed as the next one opens. When that
+# happens while xdotool walks the X tree, xdotool ends with BadWindow, so look again.
+find_window() {
+    local candidate
+    for _ in {1..40}; do
+        if candidate=$(xdotool search --onlyvisible --name "$1" 2>/dev/null | head -1) && [[ -n $candidate ]] &&
+           xdotool getwindowname "$candidate" >/dev/null 2>&1; then
+            echo "$candidate"
+            return
+        fi
+        sleep .2
+    done
+    echo "No window named $1" >&2
+    return 1
+}
 
 click() {
     xdotool mousemove --window "$win" "$1" "$2" sleep .12 mousedown 1 sleep .15 mouseup 1 sleep .35
@@ -53,7 +68,7 @@ xdotool key Return sleep .4
 grep -Fq 'Files: Studio, 1 items, query <afterglow>' run.log
 import -window "$win" search.png
 xdotool mousemove --window "$win" 288 128 click --repeat 2 --delay 70 1 sleep .3
-preview=$(timeout 5 xdotool search --sync --onlyvisible --name '^Afterglow.png$' | head -1)
+preview=$(find_window '^Afterglow.png$')
 test "$preview" != "$win"
 import -window "$preview" preview.png
 
@@ -91,18 +106,7 @@ if command -v ffmpeg >/dev/null 2>&1; then
 
     # Open Quick Look on Sample Clip.mp4 via Space and verify live advancing frames
     xdotool windowfocus "$win" key space
-    # A transient decoder window may disappear while xdotool walks the X
-    # tree. Retry just the lookup, then verify the same live preview below.
-    vwin=
-    for attempt in {1..40}; do
-        if candidate=$(xdotool search --onlyvisible --name '^Sample Clip[.]mp4$' 2>/dev/null | head -1) &&
-           xdotool getwindowname "$candidate" >/dev/null 2>&1; then
-            vwin=$candidate
-            break
-        fi
-        sleep .2
-    done
-    test -n "$vwin"
+    vwin=$(find_window '^Sample Clip[.]mp4$')
     test "$vwin" != "$win"
     sleep 0.7
     import -window "$vwin" video-frame1.png
@@ -124,7 +128,7 @@ if command -v ffmpeg >/dev/null 2>&1; then
 
     # Browse right (->) to Soundtrack.mp3 (tagged MP3 with embedded cover art)
     xdotool windowfocus "$vwin" key Right
-    awin=$(timeout 8 xdotool search --sync --onlyvisible --name '^Soundtrack.mp3$' | head -1)
+    awin=$(find_window '^Soundtrack.mp3$')
     sleep 0.8
     grep -Fq 'FilesMedia: open Soundtrack.mp3 (audio)' run.log
     import -window "$awin" audio-mp3.png
@@ -138,7 +142,7 @@ if command -v ffmpeg >/dev/null 2>&1; then
     # Browse left twice (<- <-) to Chime.wav (uncompressed audio without cover art)
     xdotool windowfocus "$awin" key Left sleep .3
     xdotool windowfocus "$awin" key Left
-    wwin=$(timeout 8 xdotool search --sync --onlyvisible --name '^Chime.wav$' | head -1)
+    wwin=$(find_window '^Chime.wav$')
     sleep 0.7
     grep -Fq 'FilesMedia: open Chime.wav (audio)' run.log
     import -window "$wwin" audio-wav.png
@@ -160,7 +164,7 @@ click 69 176
 grep -Fq 'Files: Notes, 4 items, query <>' run.log
 click 292 128
 xdotool windowfocus "$win" key space
-mwin=$(timeout 8 xdotool search --sync --onlyvisible --name '^A Sample.md$' | head -1)
+mwin=$(find_window '^A Sample.md$')
 sleep .5
 grep -Fq 'FilesQuickLook: markdown A Sample.md' run.log
 import -window "$mwin" markdown.png
@@ -177,7 +181,7 @@ import -window "$mwin" markdown-dark.png
 rm "$XDG_RUNTIME_DIR/lumen-appearance"
 sleep 1
 xdotool windowfocus "$mwin" key Right
-twin=$(timeout 8 xdotool search --sync --onlyvisible --name '^B Source.txt$' | head -1)
+twin=$(find_window '^B Source.txt$')
 sleep .4
 import -window "$twin" markdown-source.png
 test "$(compare -metric AE markdown-tall.png markdown-source.png null: 2>&1 || test "$?" = 1)" -gt 10000
@@ -219,7 +223,7 @@ click 292 171
 sleep .3
 import -window "$win" archive-selected-inspector.png
 xdotool windowfocus "$win" key space
-arcql=$(timeout 8 xdotool search --sync --onlyvisible --name '^Archive[.]zip$' | head -1)
+arcql=$(find_window '^Archive[.]zip$')
 sleep .35
 import -window "$arcql" archive-quicklook-card.png
 xdotool windowfocus "$arcql" key Return sleep .45
@@ -229,7 +233,7 @@ import -window "$win" archive-browse-list.png
 # Preview A Sample.md directly inside Archive.zip via Space without extracting to disk
 click 292 128
 xdotool windowfocus "$win" key space
-innerql=$(timeout 8 xdotool search --sync --onlyvisible --name '^A Sample[.]md$' | head -1)
+innerql=$(find_window '^A Sample[.]md$')
 sleep .35
 import -window "$innerql" archive-inner-quicklook.png
 xdotool windowfocus "$innerql" key space sleep .3

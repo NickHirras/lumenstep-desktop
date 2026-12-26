@@ -142,14 +142,17 @@
     NSString *sorted = [listKeys() objectAtIndex:[self activeTab]->sortKey];
     [NSGraphicsContext saveGraphicsState];
     NSRectClip(NSMakeRect(x+pin,y,MAX(0,[self bodyWidth]-pin-LMSizeTarget),LMSizeTarget));
+    // The file being opened says so on its own row, in its first column.
+    BOOL opens = node && openingShown && [self isOpeningPath:[node path]];
     for (NSString *key in order) {
         if ([key isEqual:@"name"]) continue;
         CGFloat left = x+[listColumns originForKey:key], width = [listColumns columnWidth:key];
         if (MIN(left+width,x+[self bodyWidth]-LMSizeTarget)-MAX(left,x+pin) <= LMSizeTarget) continue;
         if (node) {
-            NSString *value = listValue(node,[listKeys() indexOfObject:key],showTime);
+            NSString *value = opens ? @"Opening…" : listValue(node,[listKeys() indexOfObject:key],showTime);
             LMDrawLabel(value, NSMakeRect(left+9, y+12, width-16, 18),
-                        LMFont(LMTypeCaptionSize, NO), LMRawColor(p.mutedStrong));
+                        LMFont(LMTypeCaptionSize, opens), LMRawColor(opens ? p.accentText : p.mutedStrong));
+            opens = NO;
         } else {
             BOOL active = [key isEqual:sorted];
             [LMRawColor(p.border) setFill];
