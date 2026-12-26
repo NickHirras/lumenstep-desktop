@@ -1,0 +1,774 @@
+{
+  "widget": 1,
+  "id": "stocks-finance",
+  "name": "Stocks & Finance",
+  "description": "Offline market watchlist with 1D/1W/1M sparklines, delta badges, ticker stepping, and inline symbol editing.",
+  "category": "utilities_ai",
+  "order": 17,
+  "keywords": ["stocks", "finance", "markets", "ticker", "crypto", "watchlist", "sparkline", "prices"],
+  "prompt_card": "Track a market watchlist with sparkline charts, 1D/1W/1M ranges, and quick ticker editing",
+  "sizes": ["small", "medium", "large"],
+  "preferred_size": "large",
+  "visibility": "desktop",
+  "allowed_visibilities": ["desktop", "lock_screen", "both"],
+  "refresh": {
+    "mode": "polled",
+    "interval_seconds": 300,
+    "coalesce_seconds": 120
+  },
+  "source": {
+    "type": "finance.stocks"
+  },
+  "grants": {},
+  "settings": {
+    "default_range": {
+      "type": "choice",
+      "label": "Default range",
+      "choices": ["1D", "1W", "1M"],
+      "default": "1D"
+    },
+    "default_symbols": {
+      "type": "text",
+      "label": "Watchlist symbols",
+      "default": "AAPL, GOOGL, MSFT, NVDA, BTC"
+    },
+    "chart_style": {
+      "type": "choice",
+      "label": "Chart style",
+      "choices": ["area", "line"],
+      "default": "area"
+    }
+  },
+  "sample": {
+    "active_range": "1D",
+    "range_button_label": "Range: 1D",
+    "range_short_label": "Past 1D",
+    "range_summary_text": "1D · Today · 1 of 5",
+    "market_subtitle": "1D · 4 up, 1 down",
+    "watchlist": ["AAPL", "GOOGL", "MSFT", "NVDA", "BTC"],
+    "watchlist_count": 5,
+    "watchlist_rows": [
+      {"title": "AAPL $192.42", "detail": "+1.43%"},
+      {"title": "GOOGL $174.18", "detail": "-0.84%"},
+      {"title": "MSFT $428.60", "detail": "+0.82%"},
+      {"title": "NVDA $138.75", "detail": "+2.93%"},
+      {"title": "BTC $96,420", "detail": "+1.66%"}
+    ],
+    "watchlist_rows_compact": [
+      {"title": "AAPL $192", "detail": "+1.4%"},
+      {"title": "GOOGL $174", "detail": "-0.8%"},
+      {"title": "MSFT $429", "detail": "+0.8%"},
+      {"title": "NVDA $139", "detail": "+2.9%"},
+      {"title": "BTC $96,420", "detail": "+1.7%"}
+    ],
+    "has_focus": true,
+    "no_focus": false,
+    "focus_index": 0,
+    "focus_symbol": "AAPL",
+    "focus_name": "Apple Inc.",
+    "focus_label": "AAPL · Apple Inc.",
+    "focus_price": "$192.42",
+    "focus_price_compact": "$192",
+    "focus_price_line": "AAPL $192.42",
+    "focus_delta": "+1.43%",
+    "focus_delta_short": "+1.4%",
+    "focus_delta_tone": "success",
+    "focus_delta_badge": "1D +1.43%",
+    "focus_is_up": true,
+    "focus_is_down": false,
+    "focus_area_up": true,
+    "focus_area_down": false,
+    "focus_line_up": false,
+    "focus_line_down": false,
+    "focus_series": [189.7, 190.1, 189.85, 190.4, 190.95, 190.6, 191.2, 191.55, 191.3, 191.9, 192.15, 192.42],
+    "focus_min": 188.94,
+    "focus_max": 193.19,
+    "focus_stats_line": "O $189.70 · H $192.42 · L $189.70",
+    "focus_hl_line": "H $192.42 · L $189.70",
+    "focus_open_text": "Open $189.70",
+    "focus_high_text": "High $192.42",
+    "focus_low_text": "Low $189.70",
+    "range_price_caption": "AAPL $192.42 · 1D",
+    "remove_focus_label": "Remove AAPL",
+    "available_symbols_text": "Available: AMZN, SPY, TSLA",
+    "edit_feedback": "5/8 tickers · Offline",
+    "offline_caption": "Offline mock feed · Refreshes every 5 min"
+  },
+  "empty": "Market data unavailable",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Watchlist",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$focus_symbol", "role": "medium", "tone": "ink", "keep": 1},
+                    {"type": "text", "text": "$focus_delta", "role": "caption", "tone": "success", "showIf": "$focus_is_up", "keep": 1},
+                    {"type": "text", "text": "$focus_delta", "role": "caption", "tone": "danger", "showIf": "$focus_is_down", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "list",
+                  "items": "$watchlist_rows_compact",
+                  "max": 2,
+                  "emptyText": "No tickers",
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "$market_subtitle",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "keep": 2
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 10,
+              "sizes": ["medium", "wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "list",
+                  "items": "$watchlist_rows",
+                  "max": 3,
+                  "emptyText": "No tickers saved",
+                  "keep": 1
+                },
+                {
+                  "type": "column",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "sparkline",
+                      "style": "area",
+                      "values": "$focus_series",
+                      "label": "$focus_symbol",
+                      "current": "$focus_price",
+                      "delta": "$focus_delta",
+                      "min": "$focus_min",
+                      "max": "$focus_max",
+                      "tone": "success",
+                      "deltaTone": "success",
+                      "showIf": "$focus_area_up",
+                      "keep": 1
+                    },
+                    {
+                      "type": "sparkline",
+                      "style": "area",
+                      "values": "$focus_series",
+                      "label": "$focus_symbol",
+                      "current": "$focus_price",
+                      "delta": "$focus_delta",
+                      "min": "$focus_min",
+                      "max": "$focus_max",
+                      "tone": "danger",
+                      "deltaTone": "danger",
+                      "showIf": "$focus_area_down",
+                      "keep": 1
+                    },
+                    {
+                      "type": "sparkline",
+                      "style": "line",
+                      "values": "$focus_series",
+                      "label": "$focus_symbol",
+                      "current": "$focus_price",
+                      "delta": "$focus_delta",
+                      "min": "$focus_min",
+                      "max": "$focus_max",
+                      "tone": "success",
+                      "deltaTone": "success",
+                      "showIf": "$focus_line_up",
+                      "keep": 1
+                    },
+                    {
+                      "type": "sparkline",
+                      "style": "line",
+                      "values": "$focus_series",
+                      "label": "$focus_symbol",
+                      "current": "$focus_price",
+                      "delta": "$focus_delta",
+                      "min": "$focus_min",
+                      "max": "$focus_max",
+                      "tone": "danger",
+                      "deltaTone": "danger",
+                      "showIf": "$focus_line_down",
+                      "keep": 1
+                    },
+                    {
+                      "type": "text",
+                      "text": "Add a ticker on Edit",
+                      "role": "caption",
+                      "tone": "secondary",
+                      "showIf": "$no_focus",
+                      "keep": 1
+                    },
+                    {
+                      "type": "row",
+                      "gap": 6,
+                      "keep": 1,
+                      "children": [
+                        {"type": "button", "label": "$active_range", "style": "tonal", "action": "stocks.cycle_range", "keep": 1},
+                        {"type": "button", "label": "Next", "style": "outlined", "action": "stocks.next_ticker", "keep": 1}
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$focus_price_line", "role": "title", "tone": "ink", "keep": 1},
+                    {"type": "text", "text": "$market_subtitle", "role": "caption", "tone": "secondary", "keep": 2}
+                  ]
+                },
+                {
+                  "type": "sparkline",
+                  "style": "area",
+                  "values": "$focus_series",
+                  "label": "$focus_name",
+                  "current": "$range_short_label",
+                  "delta": "$focus_delta",
+                  "min": "$focus_min",
+                  "max": "$focus_max",
+                  "tone": "success",
+                  "deltaTone": "success",
+                  "showIf": "$focus_area_up",
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "area",
+                  "values": "$focus_series",
+                  "label": "$focus_name",
+                  "current": "$range_short_label",
+                  "delta": "$focus_delta",
+                  "min": "$focus_min",
+                  "max": "$focus_max",
+                  "tone": "danger",
+                  "deltaTone": "danger",
+                  "showIf": "$focus_area_down",
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "line",
+                  "values": "$focus_series",
+                  "label": "$focus_name",
+                  "current": "$range_short_label",
+                  "delta": "$focus_delta",
+                  "min": "$focus_min",
+                  "max": "$focus_max",
+                  "tone": "success",
+                  "deltaTone": "success",
+                  "showIf": "$focus_line_up",
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "line",
+                  "values": "$focus_series",
+                  "label": "$focus_name",
+                  "current": "$range_short_label",
+                  "delta": "$focus_delta",
+                  "min": "$focus_min",
+                  "max": "$focus_max",
+                  "tone": "danger",
+                  "deltaTone": "danger",
+                  "showIf": "$focus_line_down",
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "Watchlist empty · Add symbols on Edit",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "showIf": "$no_focus",
+                  "keep": 1
+                },
+                {
+                  "type": "list",
+                  "items": "$watchlist_rows",
+                  "max": 5,
+                  "emptyText": "No tickers saved",
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "outlined", "action": "stocks.prev_ticker", "keep": 1},
+                    {"type": "button", "label": "$range_button_label", "style": "tonal", "action": "stocks.cycle_range", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "primary", "action": "stocks.next_ticker", "keep": 1}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Chart",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "sparkline",
+                  "style": "area",
+                  "values": "$focus_series",
+                  "label": "$focus_symbol",
+                  "current": "$focus_price_compact",
+                  "delta": "$focus_delta_short",
+                  "min": "$focus_min",
+                  "max": "$focus_max",
+                  "tone": "success",
+                  "deltaTone": "success",
+                  "showIf": "$focus_area_up",
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "area",
+                  "values": "$focus_series",
+                  "label": "$focus_symbol",
+                  "current": "$focus_price_compact",
+                  "delta": "$focus_delta_short",
+                  "min": "$focus_min",
+                  "max": "$focus_max",
+                  "tone": "danger",
+                  "deltaTone": "danger",
+                  "showIf": "$focus_area_down",
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "line",
+                  "values": "$focus_series",
+                  "label": "$focus_symbol",
+                  "current": "$focus_price_compact",
+                  "delta": "$focus_delta_short",
+                  "min": "$focus_min",
+                  "max": "$focus_max",
+                  "tone": "success",
+                  "deltaTone": "success",
+                  "showIf": "$focus_line_up",
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "line",
+                  "values": "$focus_series",
+                  "label": "$focus_symbol",
+                  "current": "$focus_price_compact",
+                  "delta": "$focus_delta_short",
+                  "min": "$focus_min",
+                  "max": "$focus_max",
+                  "tone": "danger",
+                  "deltaTone": "danger",
+                  "showIf": "$focus_line_down",
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "No ticker selected",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "showIf": "$no_focus",
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "<", "style": "outlined", "action": "stocks.prev_ticker", "keep": 1},
+                    {"type": "button", "label": "$active_range", "style": "tonal", "action": "stocks.cycle_range", "keep": 1},
+                    {"type": "button", "label": ">", "style": "outlined", "action": "stocks.next_ticker", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium", "wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "sparkline",
+                  "style": "area",
+                  "values": "$focus_series",
+                  "label": "$focus_label",
+                  "current": "$focus_price",
+                  "delta": "$focus_delta",
+                  "min": "$focus_min",
+                  "max": "$focus_max",
+                  "tone": "success",
+                  "deltaTone": "success",
+                  "showIf": "$focus_area_up",
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "area",
+                  "values": "$focus_series",
+                  "label": "$focus_label",
+                  "current": "$focus_price",
+                  "delta": "$focus_delta",
+                  "min": "$focus_min",
+                  "max": "$focus_max",
+                  "tone": "danger",
+                  "deltaTone": "danger",
+                  "showIf": "$focus_area_down",
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "line",
+                  "values": "$focus_series",
+                  "label": "$focus_label",
+                  "current": "$focus_price",
+                  "delta": "$focus_delta",
+                  "min": "$focus_min",
+                  "max": "$focus_max",
+                  "tone": "success",
+                  "deltaTone": "success",
+                  "showIf": "$focus_line_up",
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "line",
+                  "values": "$focus_series",
+                  "label": "$focus_label",
+                  "current": "$focus_price",
+                  "delta": "$focus_delta",
+                  "min": "$focus_min",
+                  "max": "$focus_max",
+                  "tone": "danger",
+                  "deltaTone": "danger",
+                  "showIf": "$focus_line_down",
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "Watchlist empty · Add symbols on Edit",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "showIf": "$no_focus",
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$focus_hl_line", "role": "caption", "tone": "secondary", "keep": 2},
+                    {"type": "button", "label": "Prev", "style": "outlined", "action": "stocks.prev_ticker", "keep": 1},
+                    {"type": "button", "label": "$active_range", "style": "tonal", "action": "stocks.cycle_range", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "outlined", "action": "stocks.next_ticker", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 8,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "column",
+                      "gap": 2,
+                      "keep": 1,
+                      "children": [
+                        {"type": "text", "text": "$focus_label", "role": "caption", "tone": "accent", "icon": "chart", "keep": 1},
+                        {"type": "text", "text": "$focus_price", "role": "display", "tone": "ink", "keep": 1}
+                      ]
+                    },
+                    {"type": "text", "text": "$focus_delta_badge", "role": "heading", "tone": "success", "showIf": "$focus_is_up", "keep": 1},
+                    {"type": "text", "text": "$focus_delta_badge", "role": "heading", "tone": "danger", "showIf": "$focus_is_down", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "sparkline",
+                  "style": "area",
+                  "values": "$focus_series",
+                  "label": "Price trend",
+                  "current": "$range_short_label",
+                  "delta": "$focus_delta",
+                  "min": "$focus_min",
+                  "max": "$focus_max",
+                  "tone": "success",
+                  "deltaTone": "success",
+                  "showIf": "$focus_area_up",
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "area",
+                  "values": "$focus_series",
+                  "label": "Price trend",
+                  "current": "$range_short_label",
+                  "delta": "$focus_delta",
+                  "min": "$focus_min",
+                  "max": "$focus_max",
+                  "tone": "danger",
+                  "deltaTone": "danger",
+                  "showIf": "$focus_area_down",
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "line",
+                  "values": "$focus_series",
+                  "label": "Price trend",
+                  "current": "$range_short_label",
+                  "delta": "$focus_delta",
+                  "min": "$focus_min",
+                  "max": "$focus_max",
+                  "tone": "success",
+                  "deltaTone": "success",
+                  "showIf": "$focus_line_up",
+                  "keep": 1
+                },
+                {
+                  "type": "sparkline",
+                  "style": "line",
+                  "values": "$focus_series",
+                  "label": "Price trend",
+                  "current": "$range_short_label",
+                  "delta": "$focus_delta",
+                  "min": "$focus_min",
+                  "max": "$focus_max",
+                  "tone": "danger",
+                  "deltaTone": "danger",
+                  "showIf": "$focus_line_down",
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "Watchlist empty · Add symbols on Edit",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "showIf": "$no_focus",
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$focus_open_text", "role": "caption", "tone": "secondary", "keep": 1},
+                    {"type": "text", "text": "$focus_high_text", "role": "caption", "tone": "secondary", "keep": 1},
+                    {"type": "text", "text": "$focus_low_text", "role": "caption", "tone": "secondary", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "$range_summary_text",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "icon": "clock",
+                  "keep": 2
+                },
+                {"type": "spacer", "flex": true},
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "outlined", "action": "stocks.prev_ticker", "keep": 1},
+                    {"type": "button", "label": "$range_button_label", "style": "tonal", "action": "stocks.cycle_range", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "primary", "action": "stocks.next_ticker", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "$offline_caption",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "keep": 2
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Edit",
+        "view": {
+          "type": "column",
+          "gap": 6,
+          "children": [
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "textInput",
+                  "stateKey": "new_ticker",
+                  "placeholder": "TSLA",
+                  "submitLabel": "Add",
+                  "action": "stocks.add_ticker",
+                  "maxLength": 8,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Remove", "style": "outlined", "action": "stocks.remove_ticker", "keep": 1},
+                    {"type": "button", "label": "Reset", "style": "tonal", "action": "stocks.reset_watchlist", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "$edit_feedback",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "keep": 2
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium", "wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "textInput",
+                  "stateKey": "new_ticker",
+                  "placeholder": "Add symbol (AMZN, SPY, TSLA…)",
+                  "submitLabel": "Add",
+                  "action": "stocks.add_ticker",
+                  "maxLength": 8,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$remove_focus_label", "style": "outlined", "action": "stocks.remove_ticker", "keep": 1},
+                    {"type": "button", "label": "Reset defaults", "style": "tonal", "action": "stocks.reset_watchlist", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "$edit_feedback",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "keep": 2
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Manage Watchlist",
+                  "role": "caption",
+                  "tone": "accent",
+                  "icon": "chart",
+                  "keep": 1
+                },
+                {
+                  "type": "textInput",
+                  "stateKey": "new_ticker",
+                  "placeholder": "Symbol (AAPL, AMZN, SPY, TSLA…)",
+                  "submitLabel": "Add",
+                  "action": "stocks.add_ticker",
+                  "maxLength": 8,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "$edit_feedback",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "keep": 2
+                },
+                {
+                  "type": "text",
+                  "text": "$available_symbols_text",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "keep": 2
+                },
+                {
+                  "type": "list",
+                  "items": "$watchlist_rows",
+                  "max": 4,
+                  "emptyText": "No tickers saved",
+                  "keep": 1
+                },
+                {"type": "spacer", "flex": true},
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$remove_focus_label", "style": "outlined", "action": "stocks.remove_ticker", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "subtle", "action": "stocks.next_ticker", "keep": 1},
+                    {"type": "button", "label": "Reset", "style": "tonal", "action": "stocks.reset_watchlist", "keep": 1}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
