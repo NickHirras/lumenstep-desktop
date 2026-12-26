@@ -57,6 +57,8 @@ The amd64 build also makes `lumenstep-installer`, the live session and installer
 
 A released installer has to work on USB drives made from earlier releases, back to the version in `installer/base`. Before tagging, with an ISO of that earlier release in `build/iso/` and this release's packages in `build/packages` (`LUMEN_INSTALLER=1 ./lumen packages`), run `./lumen iso-test update`: it updates the older USB drive to the new installer from an archive made for the test and installs with it. If the new installer needs something the older live system lacks, set `installer/base` to this release's version in a reviewed commit instead. Older USB drives are then not offered it.
 
+A release carries LumenStep's registration with Google, so that it offers Drive. The build takes it from the `google-release` environment for main and for the tag, and `.github/check-bundles` stops a release tag whose `lumenstep-accounts` has none. See [How a release gets it](../google/RELEASE.md#how-a-release-gets-it).
+
 Before tagging, run `./lumen iso-due` too. If it says an ISO is due, tell the maintainer and follow [Publish an ISO](#publish-an-iso): a newer `iso/snapshot` has to be in the commit that is tagged.
 
 Only the release maintainer should run these commands, from a clean checkout of the approved main commit with origin pointing to GitHub.
@@ -106,7 +108,7 @@ These live in GitHub's settings, not in the repository. Check them after a trans
 
 - **Rulesets.** Only the maintainer can create, change or delete branches and tags. `dependabot/**` branches are excluded so Dependabot can open pull requests. Two more rulesets have no exceptions: nobody can force-push or delete `main`, or move or delete a `v*` tag.
 - **Actions.** Only actions by GitHub, pinned to a full commit SHA. The workflow token is read-only by default. Every pull request from an outside contributor waits for approval before it runs. Never add a `pull_request_target` workflow that checks out a contributor's code.
-- **Environments.** `apt-signing` holds the signing subkey and allows only `v*` tags. `iso-release` is described above.
+- **Environments.** `apt-signing` holds the signing subkey and allows only `v*` tags. `iso-release` is described above. `google-release` holds Drive's registration with Google for builds of `main` and of `v*` tags, with no required reviewer ([google/RELEASE.md](../google/RELEASE.md#how-a-release-gets-it)).
 - **Scanning.** Secret scanning with push protection, Dependabot alerts and security updates, private vulnerability reports, and CodeQL for Python, C, C++ and workflows. CodeQL does not read Objective-C.
 - **Leave immutable releases off.** The ISO is attached after its release is published, which that setting would block.
 

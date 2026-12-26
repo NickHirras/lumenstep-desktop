@@ -13,6 +13,14 @@ name=lumenstep-trixie-$version-$arch
 grep -qF "  $name.tar.gz" SHA256SUMS
 tar xzf "$name.tar.gz" -C "$stage"
 (cd "$stage/$name" && sha256sum --quiet -c SHA256SUMS && test -f lumenstep-accounts_*_"$arch".deb)
+# A release carries Drive's registration (google/RELEASE.md). A build of main
+# may not have it yet, and a tag then builds its own.
+accounts=$(echo "$stage/$name"/lumenstep-accounts_*_"$arch".deb)
+if [[ ${GITHUB_REF:-} == refs/tags/v* ]] &&
+   ! dpkg-deb -c "$accounts" | grep '/usr/lib/lumenstep/google/google-client\.json$' >/dev/null; then
+    echo "lumenstep-accounts for $arch carries no registration for Drive" >&2
+    exit 1
+fi
 # The installer for the USB drive is published from the amd64 bundle and built
 # nowhere else.
 if [[ $arch == amd64 ]]; then

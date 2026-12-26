@@ -1,6 +1,6 @@
 # LumenStep's registration with Google
 
-A build offers Drive only when it carries LumenStep's registration with Google. A build without it [does not offer Drive](README.md#drive-and-large-folders) and loses nothing else, so pull requests, forks and a developer's own builds need none of this. Public releases are to carry it. See [Building with the registration](#building-with-the-registration) for where that stands.
+A build offers Drive only when it carries LumenStep's registration with Google. A build without it [does not offer Drive](README.md#drive-and-large-folders) and loses nothing else, so pull requests, forks and a developer's own builds need none of this. Public releases carry it, and so does every build of main. See [How a release gets it](#how-a-release-gets-it).
 
 ## The decision: Drive only
 
@@ -47,7 +47,7 @@ Read from Google's documentation on 2026-12-25. Check it again before starting, 
 7. **The security assessment.** Google requires a yearly assessment by an approved outside firm for apps that reach restricted data "from or through a third-party server". LumenStep keeps tokens on the person's own computer and has no server. Say so in the submission and ask to be treated as local-only. Google decides. If it is required it is the one step that costs money, and it recurs every year.
 8. **Every year** Google verifies an app with restricted scopes again.
 
-**Where it stands on 2026-12-26.** Steps 2 to 5 are done in the production project: the Drive API is on, the app is set up for an External audience with the Drive scope and no other, the Desktop client exists and the publishing status is In production. The console says “Your app requires verification” and counts 0 of 100 users. The home page, the privacy policy link and the authorized domain `lumenstep.org` are filled in, and there is no logo. `lumenstep.org` is confirmed in Search Console with a DNS record, so no file on the website is needed for it. Open: the privacy page of step 1, then steps 6 and 7. The registration file is the maintainer's and stays outside the checkout.
+**Where it stands on 2026-12-26.** Steps 2 to 5 are done in the production project: the Drive API is on, the app is set up for an External audience with the Drive scope and no other, the Desktop client exists and the publishing status is In production. The console says “Your app requires verification” and counts 0 of 100 users. The home page, the privacy policy link and the authorized domain `lumenstep.org` are filled in, and there is no logo. `lumenstep.org` is confirmed in Search Console with a DNS record, so no file on the website is needed for it. The privacy page of step 1 is published. Open: steps 6 and 7. The registration file is the maintainer's and stays outside the checkout.
 
 A narrower scope does not avoid this: `drive.file` sees only files the app itself made or opened, and `drive.readonly` is restricted too. Verification itself has no fee.
 
@@ -68,4 +68,16 @@ The last command checks the build before anything is signed. It installs the bui
 
 Without `LUMEN_GOOGLE_CLIENT_FILE`, a build omits the registration and Online Accounts does not offer Drive. The packages are otherwise the same, with the same dependencies. Never publish two different builds under the same Debian version. Bump the release version before publishing.
 
-**Published releases do not carry it yet.** A release is built, signed and published by the [package workflow](../.github/workflows/packages.yml) from a tag ([Release procedure](../docs/recovery.md#release-procedure)), and that workflow never reads the registration, so its packages have none. `python3 -I google/release-client.py upload "$client"` stores the registration as the secret `GOOGLE_DESKTOP_CLIENT_JSON` of the `google-release` GitHub environment, over stdin, and GitHub cannot give it back, so keep the private original. Until the workflow's build takes that secret for main and for release tags, a registered build exists only where someone ran the commands above, and such a build must not be signed and published by hand beside a release of the same version. Changing the workflow is the maintainer's decision. Never put an archive signing key in a client package.
+## How a release gets it
+
+Nobody builds a registered release by hand. A release is built, signed and published by the [package workflow](../.github/workflows/packages.yml) from a tag ([Release procedure](../docs/recovery.md#release-procedure)), and the registration reaches it like this:
+
+1. **Once, and again when the registration changes:** `python3 -I google/release-client.py upload "$client"` stores the three fields as the secret `GOOGLE_DESKTOP_CLIENT_JSON` of the `google-release` GitHub environment, over stdin. GitHub cannot give it back, so keep the private original. Done on 2026-12-26.
+2. **The environment** allows the branch `main` and `v*` tags and has no required reviewer, because every build of main goes through it. It makes no deployment record.
+3. **Every push to main and every release tag** builds with it: the build job writes the secret to an owner-only file in the runner's temporary folder and builds as above. Its value is masked in the log and is in no artifact except the three public fields in `lumenstep-accounts`. A tag reuses the packages of the same commit on main, or builds its own when there are none.
+4. **A pull request and a manual run never see it.** They build without Drive, and so does a fork.
+5. **`.github/check-bundles` stops a release tag** whose `lumenstep-accounts` carries no registration, before anything is signed. A build of main without the secret only warns.
+
+After a new upload, the next build of main carries the new registration, and people get it with the next release. Never sign and publish a build made by hand beside a release of the same version. Never put an archive signing key in a client package.
+
+This was rehearsed on 2026-12-26 with a made-up secret in an environment of its own, on a branch and a tag that the release job does not match: a push and a tag carried it, a pull request and a manual run did not, and neither the log nor any other file of any package held its value.
