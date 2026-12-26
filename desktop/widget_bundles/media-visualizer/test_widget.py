@@ -64,8 +64,16 @@ class MediaVisualizerBundleTest(unittest.TestCase):
         self.assertEqual(p_active['active'], 'second')
         self.assertEqual(p_active['effective_mode'], 'second')
 
-        # Default state (playing True) with visualizer setting off -> event
-        p_viz_setting_off = mod.refresh_policy({'visualizer_enabled': 'off'}, {})
+        # Default state (at rest with no active playback) -> event (0 idle timers)
+        p_default = mod.refresh_policy({'visualizer_enabled': 'on'}, {})
+        self.assertEqual(p_default['effective_mode'], 'event')
+
+        # External cached MPRIS playback + visualizer on -> second
+        p_mpris = mod.refresh_policy({'visualizer_enabled': 'on'}, {'_mpris_playing': True})
+        self.assertEqual(p_mpris['effective_mode'], 'second')
+
+        # Visualizer setting off -> event
+        p_viz_setting_off = mod.refresh_policy({'visualizer_enabled': 'off'}, {'playing': True})
         self.assertEqual(p_viz_setting_off['effective_mode'], 'event')
 
         # Playing + visualizer explicitly toggled off -> event
@@ -91,7 +99,15 @@ class MediaVisualizerBundleTest(unittest.TestCase):
                 self.assertTrue(inst['ok'], inst)
                 wid = inst['widget_id']
 
-                # Starts playing with visualizer on -> second
+                # Starts at rest (paused) with 0 idle timers -> event
+                self.assertEqual(
+                    broker.effective_refresh_policy(broker._placed[wid])['effective_mode'], 'event',
+                )
+
+                # Start playing with visualizer on -> second
+                res_start = broker.perform_widget_action(wid, 'mediaviz.play_pause', {})
+                self.assertTrue(res_start['ok'])
+                self.assertTrue(res_start['playing'])
                 self.assertEqual(
                     broker.effective_refresh_policy(broker._placed[wid])['effective_mode'], 'second',
                 )
@@ -191,10 +207,12 @@ class MediaVisualizerBundleTest(unittest.TestCase):
                 'art_path': '',
             }
 
-        live_data = mod.resolve(_FakeBroker(), {}, {})
+        live_state: dict = {}
+        live_data = mod.resolve(_FakeBroker(), {}, live_state)
         self.assertEqual(live_data['source_mode'], 'mpris')
         self.assertEqual(live_data['title'], 'Cached Song')
         self.assertEqual(live_data['progress'], 55)
+        self.assertEqual(mod.refresh_policy({}, live_state)['effective_mode'], 'second')
 
         preview_state = {'_preview': True}
         prev_data = mod.resolve(_FakeBroker(), {}, preview_state)

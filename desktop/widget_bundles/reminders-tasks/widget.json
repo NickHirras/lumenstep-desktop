@@ -12,7 +12,7 @@
   "visibility": "desktop",
   "allowed_visibilities": ["desktop"],
   "refresh": {
-    "mode": "minute"
+    "mode": "event"
   },
   "source": {
     "type": "tasks.reminders"

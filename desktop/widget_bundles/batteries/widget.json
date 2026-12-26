@@ -12,9 +12,11 @@
   "visibility": "both",
   "allowed_visibilities": ["desktop", "lock_screen", "both"],
   "refresh": {
-    "mode": "polled",
-    "interval_seconds": 60,
-    "coalesce_seconds": 30
+    "mode": "adaptive",
+    "base": "event",
+    "active": "polled",
+    "interval_seconds": 30,
+    "coalesce_seconds": 15
   },
   "source": {
     "type": "power.batteries"

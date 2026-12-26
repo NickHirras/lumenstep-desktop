@@ -16,7 +16,7 @@ ACTION_PREFIXES: tuple[str, ...] = ('reminders.',)
 PRIVATE_SOURCE: bool = True
 
 REFRESH_POLICY: dict[str, Any] = {
-    'mode': 'minute',
+    'mode': 'event',
 }
 
 READS: dict[str, str] = {
@@ -26,7 +26,7 @@ READS: dict[str, str] = {
     ),
 }
 WAKES: dict[str, str] = {
-    'tasks.reminders': 'Updates every minute so Today, Tomorrow, and Overdue labels roll over promptly.',
+    'tasks.reminders': 'Event-driven (zero idle timers); updates on task actions, unlock, and workspace refresh.',
 }
 
 _STORE_REL_PATH = Path('.local') / 'state' / 'lumenstep' / 'widgets' / 'reminders-tasks.json'
@@ -53,8 +53,8 @@ _ISO_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
 def refresh_policy(settings: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
     return {
-        'mode': 'minute',
-        'effective_mode': 'minute',
+        'mode': 'event',
+        'effective_mode': 'event',
     }
 
 

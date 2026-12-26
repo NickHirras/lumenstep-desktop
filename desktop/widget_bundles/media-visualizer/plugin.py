@@ -116,7 +116,7 @@ def _visualizer_enabled(settings: dict[str, Any], state: dict[str, Any]) -> bool
 def _is_playing(state: dict[str, Any]) -> bool:
     if 'playing' in state:
         return bool(state['playing'])
-    return True
+    return bool(state.get('_mpris_playing', False))
 
 
 def _is_shuffled(state: dict[str, Any]) -> bool:
@@ -339,6 +339,8 @@ def resolve(broker: Any, settings: dict[str, Any], state: dict[str, Any]) -> dic
     mpris = _read_cached_mpris(broker, state)
     if mpris is not None:
         playing = bool(mpris['playing'])
+        if not _is_preview(broker, state):
+            state['_mpris_playing'] = playing
         title = mpris['title']
         artist = mpris['artist']
         album = mpris['album']
@@ -360,6 +362,8 @@ def resolve(broker: Any, settings: dict[str, Any], state: dict[str, Any]) -> dic
             seed=sum(ord(c) for c in title) % 17 + 1.0,
         )
     else:
+        if '_mpris_playing' in state:
+            state.pop('_mpris_playing', None)
         cur_idx, elapsed_sec, playing = _current_playback(state, now_ts)
         track = MOCK_TRACKS[cur_idx]
         dur = int(track['duration_sec'])

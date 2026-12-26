@@ -19,16 +19,18 @@ POLL_ALERT_SECONDS = 30
 POLL_ALERT_COALESCE = 15
 
 REFRESH_POLICY: dict[str, Any] = {
-    'mode': 'polled',
-    'interval_seconds': POLL_REST_SECONDS,
-    'coalesce_seconds': POLL_REST_COALESCE,
+    'mode': 'adaptive',
+    'base': 'event',
+    'active': 'polled',
+    'interval_seconds': POLL_ALERT_SECONDS,
+    'coalesce_seconds': POLL_ALERT_COALESCE,
 }
 
 READS: dict[str, str] = {
     'power.batteries': 'Reads host and peripheral battery levels from /sys/class/power_supply offline.',
 }
 WAKES: dict[str, str] = {
-    'power.batteries': 'Coalesced 60s poll at rest; 30s only while a low-power alert is active.',
+    'power.batteries': 'Event-driven at rest (0 idle timers); coalesced 30s poll only while a low-power alert is active.',
 }
 
 THRESHOLDS: tuple[int, ...] = (15, 20, 25)
@@ -278,14 +280,19 @@ def refresh_policy(settings: dict[str, Any], state: dict[str, Any]) -> dict[str,
     if alert_active:
         iv = max(POLLED_SECONDS_MIN, POLL_ALERT_SECONDS)
         coal = max(1, min(iv, POLL_ALERT_COALESCE))
-    else:
-        iv = max(POLLED_SECONDS_MIN, POLL_REST_SECONDS)
-        coal = max(1, min(iv, POLL_REST_COALESCE))
+        return {
+            'mode': 'adaptive',
+            'base': 'event',
+            'active': 'polled',
+            'interval_seconds': iv,
+            'coalesce_seconds': coal,
+            'effective_mode': 'polled',
+        }
     return {
-        'mode': 'polled',
-        'interval_seconds': iv,
-        'coalesce_seconds': coal,
-        'effective_mode': 'polled',
+        'mode': 'adaptive',
+        'base': 'event',
+        'active': 'polled',
+        'effective_mode': 'event',
     }
 
 
@@ -350,20 +357,21 @@ def resolve(broker: Any, settings: dict[str, Any], state: dict[str, Any]) -> dic
     any_charging = any(d['charging'] for d in devices)
     charging_dev = next((d for d in devices if d['charging']), None)
     lowest_dev = min(devices, key=lambda d: d['capacity'])
-    pol_iv = refresh_policy(settings, {**state, 'low_power_alert_active': alert_active})['interval_seconds']
+    pol = refresh_policy(settings, {**state, 'low_power_alert_active': alert_active})
+    pol_label = f"Poll {pol['interval_seconds']}s" if pol.get('effective_mode') == 'polled' else 'Event-driven'
 
     if alert_active:
         low_dev = min(low_list, key=lambda d: d['capacity'])
         alert_title = 'Low alert'
         alert_short = f"Low: {low_dev['capacity']}%"
         alert_banner = f"Low: {low_dev['name']} {low_dev['capacity']}% (≤ {threshold}%)"
-        alerts_status = f"Alert active · Poll {pol_iv}s"
+        alerts_status = f"Alert active · {pol_label}"
     else:
         alert_title = ''
         alert_short = ''
         alert_banner = ''
         alerts_status = (
-            f"All above {threshold}% · Poll {pol_iv}s" if alerts_on else f"Alerts paused · Poll {pol_iv}s"
+            f"All above {threshold}% · {pol_label}" if alerts_on else f"Alerts paused · {pol_label}"
         )
 
     if charging_dev is not None:
@@ -411,7 +419,7 @@ def resolve(broker: Any, settings: dict[str, Any], state: dict[str, Any]) -> dic
         'threshold_pct': threshold,
         'threshold_short': f'≤ {threshold}%',
         'threshold_label': f'Threshold: {threshold}%',
-        'poll_badge': f'{pol_iv}s poll',
+        'poll_badge': pol_label,
         'alerts_status': alerts_status,
         'alerts_detail': f'Alert when discharging at or below {threshold}%',
         'hide_full_detail': 'Keep host laptop visible; hide 100% peripherals',

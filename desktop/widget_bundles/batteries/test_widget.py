@@ -103,11 +103,12 @@ class BatteriesBundleTest(unittest.TestCase):
 
                     # Fallback mock has Headphones at 18% discharging -> alert active at 20%.
                     pol_alert = broker.effective_refresh_policy(broker._placed[wid])
-                    self.assertEqual(pol_alert['mode'], 'polled')
+                    self.assertEqual(pol_alert['mode'], 'adaptive')
+                    self.assertEqual(pol_alert['effective_mode'], 'polled')
                     self.assertEqual(pol_alert['interval_seconds'], 30)
                     self.assertEqual(pol_alert['coalesce_seconds'], 15)
 
-                    # Cycle threshold 20 -> 25 (still alert), then 25 -> 15 (clears alert -> 60s/30s).
+                    # Cycle threshold 20 -> 25 (still alert), then 25 -> 15 (clears alert -> event).
                     res_25 = broker.perform_widget_action(wid, 'batteries.cycle_threshold', {})
                     self.assertTrue(res_25['ok'])
                     self.assertEqual(res_25['low_threshold'], 25)
@@ -118,8 +119,7 @@ class BatteriesBundleTest(unittest.TestCase):
                     self.assertEqual(res_15['low_threshold'], 15)
                     self.assertFalse(res_15['low_power_alert_active'])
                     pol_rest = broker.effective_refresh_policy(broker._placed[wid])
-                    self.assertEqual(pol_rest['interval_seconds'], 60)
-                    self.assertEqual(pol_rest['coalesce_seconds'], 30)
+                    self.assertEqual(pol_rest['effective_mode'], 'event')
 
                     # Cycle 15 -> 20 (re-activates alert), then toggle alerts off.
                     res_20 = broker.perform_widget_action(wid, 'batteries.cycle_threshold', {})
@@ -130,7 +130,7 @@ class BatteriesBundleTest(unittest.TestCase):
                     self.assertTrue(res_off['ok'])
                     self.assertFalse(res_off['alerts_enabled'])
                     self.assertFalse(res_off['low_power_alert_active'])
-                    self.assertEqual(broker.effective_refresh_policy(broker._placed[wid])['interval_seconds'], 60)
+                    self.assertEqual(broker.effective_refresh_policy(broker._placed[wid])['effective_mode'], 'event')
 
                     # Toggle hide-full peripherals hides Trackpad (100%), keeping Laptop visible.
                     res_hide = broker.perform_widget_action(wid, 'batteries.toggle_hide_full', {})
@@ -222,16 +222,18 @@ class BatteriesBundleTest(unittest.TestCase):
         pol_muted = mod.refresh_policy({'alerts_enabled': 'off'}, {'low_power_alert_active': True})
 
         for pol in (pol_rest, pol_alert, pol_muted):
-            self.assertEqual(pol['mode'], 'polled')
-            self.assertGreaterEqual(pol['interval_seconds'], widgets.POLLED_SECONDS_MIN)
-            self.assertGreaterEqual(pol['coalesce_seconds'], 1)
-            self.assertLessEqual(pol['coalesce_seconds'], pol['interval_seconds'])
+            self.assertEqual(pol['mode'], 'adaptive')
+            self.assertEqual(pol['base'], 'event')
+            self.assertEqual(pol['active'], 'polled')
 
-        self.assertEqual(pol_rest['interval_seconds'], 60)
-        self.assertEqual(pol_rest['coalesce_seconds'], 30)
+        self.assertEqual(pol_rest['effective_mode'], 'event')
+        self.assertEqual(pol_muted['effective_mode'], 'event')
+        self.assertEqual(pol_alert['effective_mode'], 'polled')
+        self.assertGreaterEqual(pol_alert['interval_seconds'], widgets.POLLED_SECONDS_MIN)
+        self.assertGreaterEqual(pol_alert['coalesce_seconds'], 1)
+        self.assertLessEqual(pol_alert['coalesce_seconds'], pol_alert['interval_seconds'])
         self.assertEqual(pol_alert['interval_seconds'], 30)
         self.assertEqual(pol_alert['coalesce_seconds'], 15)
-        self.assertEqual(pol_muted['interval_seconds'], 60)
 
         # Static hygiene check: no background threads, timers, GLib timeouts, or sleep loops.
         src = (BUNDLE_DIR / 'plugin.py').read_text(encoding='utf-8')

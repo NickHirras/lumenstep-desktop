@@ -34,7 +34,7 @@ class RemindersTasksBundleTest(unittest.TestCase):
         self.assertEqual(self.manifest['sizes'], ['medium', 'large'])
         self.assertEqual(self.manifest['preferred_size'], 'large')
         self.assertEqual(self.manifest['source']['type'], 'tasks.reminders')
-        self.assertEqual(self.manifest['refresh'], {'mode': 'minute'})
+        self.assertEqual(self.manifest['refresh'], {'mode': 'event'})
         self.assertIn('tasks.reminders', self.plugin.source_types)
         self.assertIn('reminders.', self.plugin.action_prefixes)
 
@@ -74,10 +74,10 @@ class RemindersTasksBundleTest(unittest.TestCase):
 
     def test_refresh_policy_and_metadata(self) -> None:
         mod = self.plugin.module
-        self.assertEqual(mod.REFRESH_POLICY, {'mode': 'minute'})
+        self.assertEqual(mod.REFRESH_POLICY, {'mode': 'event'})
         pol = mod.refresh_policy({}, {})
-        self.assertEqual(pol['mode'], 'minute')
-        self.assertEqual(pol['effective_mode'], 'minute')
+        self.assertEqual(pol['mode'], 'event')
+        self.assertEqual(pol['effective_mode'], 'event')
         self.assertIn('tasks.reminders', mod.READS)
         self.assertIn('tasks.reminders', mod.WAKES)
 
