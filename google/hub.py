@@ -21,7 +21,8 @@ from gi.repository import GLib
 from google_card import CardDeletes
 from library_eds import Book
 from model import ACTIONS, FORMS
-from profiles import ROOT, Notice, accounts, control, password, private, save, settings
+from profiles import ROOT, Aside, Notice, accounts, control, password, private, save, settings
+from sign_in import Stopped
 
 CONTACTS_EXECUTABLE = "/usr/lib/lumenstep/opt/LumenContacts.app/LumenContacts"
 CALENDAR_EXECUTABLE = "/usr/lib/lumenstep/opt/LumenCalendar.app/LumenCalendar"
@@ -540,23 +541,33 @@ def serve(runtime):
     mounts.join(12)
 
 
+def respond(req):
+    """What Settings is told about one request: the accounts, or words that are safe to show."""
+    try:
+        result = control(req)
+        revision = Path(os.environ["LUMEN_RUN"]) / "accounts.updated"
+        signature = digest(json.dumps(result, sort_keys=True))
+        if not revision.exists() or json.loads(revision.read_bytes()) != signature:
+            save(revision, signature)
+        return result
+    except Aside as exc:
+        return {"note": str(exc)}
+    except Notice as exc:
+        return {"error": str(exc)}
+    except Stopped:
+        # The person turned the switch off again while the browser had the sign-in.
+        return {"stopped": True}
+    except Exception as exc:
+        report("settings", exc)
+        return {"error": "That didn't work. Unlock your saved passwords if asked, then try again."}
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     if os.getenv("LUMEN_INSTALLED") != "1" or os.getenv("LUMEN_PERSONAL") != "1":
         raise SystemExit("Only available in an installed personal session.")
     if sys.argv[1:] == ["control"]:
-        try:
-            result = control(json.load(sys.stdin))
-            revision = Path(os.environ["LUMEN_RUN"]) / "accounts.updated"
-            signature = digest(json.dumps(result, sort_keys=True))
-            if not revision.exists() or json.loads(revision.read_bytes()) != signature:
-                save(revision, signature)
-        except Notice as exc:
-            result = {"error": str(exc)}
-        except Exception as exc:
-            report("settings", exc)
-            result = {"error": "That didn't work. Unlock your saved passwords if asked, then try again."}
-        print(json.dumps(result))
+        print(json.dumps(respond(json.load(sys.stdin))))
     else:
         private(ROOT)
         serve(Path(os.environ["LUMEN_RUN"]))

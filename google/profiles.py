@@ -19,6 +19,10 @@ class Notice(Exception):
     """Safe to display to the user."""
 
 
+class Aside(Notice):
+    """What the person chose not to do. Said plainly, not as something that went wrong."""
+
+
 def private(path):
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = path.lstat()
@@ -194,4 +198,6 @@ def control(req):
                 item["drive"] = (dict(status=failures[key], attention=True) if key in failures else
                                  dict(status=mount.get("status", "Drive is in Files") if mount else "Getting Drive ready…",
                                       attention=False))
-        return {"accounts": [item for item, _ in found.values()]}
+        from drive_mount import registered
+        # With a registration of LumenStep's own, the Drive sign-in is ours and can be stopped while it waits.
+        return {"accounts": [item for item, _ in found.values()], "registered": registered()}

@@ -444,42 +444,41 @@ class LibraryTests(unittest.TestCase):
 
     @patch.object(drive_mount, "keyring")
     @patch.object(drive_mount, "check_identity")
+    @patch.object(drive_mount, "ours")
     @patch.object(drive_mount.subprocess, "run")
-    def test_drive_registration(self, run, check, ring):
+    def test_drive_registration(self, run, ours, check, ring):
         local = self.root / ".config/lumenstep/google-client.json"
         local.parent.mkdir(parents=True)
         packaged = self.root / "packaged.json"
         secret = "synthetic-client-secret"
+        written = b'[lumen]\ntype = drive\ntoken = {"access_token":"synthetic"}\n'
         def register(path, name):
             path.write_text(json.dumps({"installed": {"client_id": name + ".apps.googleusercontent.com",
                                                        "client_secret": secret}}))
             path.chmod(0o600)
 
         def launch(argv, **options):
-            self.assertNotIn(secret, repr((argv, options)))
-            path = Path(argv[2])
-            if expected:
-                self.assertEqual(argv[4], "update")
-                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-                self.assertIn(f"client_id = {expected}.apps.googleusercontent.com\n", path.read_text())
-                self.assertIn(f"client_secret = {secret}\n", path.read_text())
-            else:
-                self.assertEqual(argv[4], "create")
-                self.assertFalse(path.exists())
-            path.write_bytes(b"synthetic config")
+            self.assertEqual(argv[3:6], ["config", "create", "lumen"])
+            self.assertFalse(Path(argv[2]).exists())
+            Path(argv[2]).write_bytes(written)
 
         run.side_effect = launch
         with patch.dict(os.environ, HOME=str(self.root), LUMEN_RUN=str(self.root)), \
                 patch.object(drive_mount, "PACKAGED_CLIENT", packaged):
-            for expected in (None, "package", "local"):
-                if expected:
-                    register(packaged if expected == "package" else local, expected)
+            # With no registration of LumenStep's own, rclone signs in with the one it shares, as it did.
+            self.assertFalse(drive_mount.registered())
+            drive_mount.authorize("sample", "user@example.test")
+            self.assertEqual(check.call_args.args, ("synthetic", "user@example.test"))
+            ring().create_item.assert_called_once_with("LumenStep Drive", drive_mount.attributes("sample"),
+                                                       written, replace=True)
+            ours.assert_not_called()
+            # With one, the sign-in is ours: the packaged registration, and the person's own before it.
+            for expected in ("package", "local"):
+                register(packaged if expected == "package" else local, expected)
+                self.assertTrue(drive_mount.registered())
                 drive_mount.authorize("sample", "user@example.test")
-                path, address = check.call_args.args
-                self.assertEqual(address, "user@example.test")
-                self.assertFalse(path.exists())
-                ring().create_item.assert_called_with("LumenStep Drive", drive_mount.attributes("sample"),
-                                                      b"synthetic config", replace=True)
+                ours.assert_called_with((expected + ".apps.googleusercontent.com", secret), "sample", "user@example.test")
+            # A registration that cannot be trusted is not used, and rclone's is not used in its place.
             local.chmod(0o644)
             with self.assertRaises(Notice):
                 drive_mount.authorize("sample", "user@example.test")
@@ -490,14 +489,12 @@ class LibraryTests(unittest.TestCase):
             local.symlink_to(packaged)
             with self.assertRaises(Notice):
                 drive_mount.authorize("sample", "user@example.test")
-            self.assertEqual(run.call_count, 3)
-            self.assertEqual(check.call_count, 3)
-            self.assertEqual(ring().create_item.call_count, 3)
+            self.assertTrue(drive_mount.registered())
+            self.assertEqual((run.call_count, ours.call_count), (1, 2))
 
     @patch.object(drive_mount.http.client, "HTTPSConnection")
     def test_drive_must_match(self, connection):
-        path = self.root / "config"
-        path.write_text('[lumen]\ntoken = {"access_token":"fixture"}\n')
+        path = "fixture"
         response = connection.return_value.getresponse.return_value
         response.status = 200
         response.read.return_value = b'{"user":{"emailAddress":"one@example.invalid"}}'
@@ -541,7 +538,7 @@ class LibraryTests(unittest.TestCase):
         run.side_effect = FileNotFoundError()
         self.assertEqual(attempt()[0], drive_mount.NOT_SET_UP)
         # The page was finished, and what came of it could not be checked or kept.
-        run.side_effect = None
+        run.side_effect = lambda argv, **options: Path(argv[2]).write_text('[lumen]\ntoken = {"access_token":"fixture"}\n')
         check.side_effect = OSError("unreachable user@example.test")
         message, logged = attempt()
         self.assertEqual(message, drive_mount.UNSAVED)

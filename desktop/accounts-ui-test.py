@@ -160,6 +160,22 @@ def check_drive(d):
     d.click_key(switch)
     assert not [m for m in d.messages(.4) if m[0] == 'accounts.toggle'], 'a switch must wait for the sign-in'
     print('Verified the Drive switch asks for Drive and waits for the browser, with the sentence under it')
+    # With a registration of LumenStep's own the sign-in is ours and can be stopped: while everything else
+    # waits, this one switch stays usable, and turning it off is the person's way out.
+    d.send(dict(waiting, online=dict(waiting['online'], signIn=GOOGLE)))
+    settled(online_accounts.DRIVE_SIGN_IN)
+    d.shot('accounts-drive-signing-in-ours')
+    d.click_key(f'accounts.toggle.calendar.{GOOGLE}')
+    assert not [m for m in d.messages(.4) if m[0] == 'accounts.toggle'], 'the other switches wait'
+    d.click_key(switch)
+    expect(d.messages(), 'accounts.toggle', [GOOGLE, 'files', False])
+    d.send(state())
+    settled('Turn on to see your Google Drive in Files.')
+    # Cancel on Google's page: nothing went wrong, so the row says it plainly.
+    d.send(state(row=about(drive_mount.CANCELLED, False)))
+    settled(drive_mount.CANCELLED)
+    d.shot('accounts-drive-cancelled')
+    print('Verified a sign-in of ours can be turned off while it waits, and that Cancel on Google\'s page is said plainly')
     d.send(state(accounts=drive('Getting Drive ready…')))
     settled('Getting Drive ready…')
     d.shot('accounts-drive-getting-ready')

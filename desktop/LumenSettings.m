@@ -6130,7 +6130,8 @@ static NSArray *bundledProfileAvatars(void) {
             NSString *key=[NSString stringWithFormat:@"accounts.toggle.%@.%@",service,identity];
             BOOL on=offered && [enabled containsObject:service], wrong=NO;
             NSSwitch *b=[self check:name key:key on:on];
-            [b setEnabled:offered && !busy];
+            // While a Drive sign-in of ours is in the browser, its own switch stays usable: off stops the wait.
+            [b setEnabled:offered && (!busy || (j==3 && [text(online,@"signIn") isEqual:identity]))];
             // What this switch says goes under it: what turning it on asked for or why that failed, then how Drive is.
             NSString *words=@"";
             if ([text(said,@"id") isEqual:identity] && [text(said,@"service") isEqual:service]) {

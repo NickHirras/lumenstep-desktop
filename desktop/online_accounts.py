@@ -32,23 +32,29 @@ DRIVE_SIGN_IN = 'Google asks once more in your browser, to show Drive in Files. 
 LOG_LINE = re.compile(r'Online Accounts [a-z]+ [\w .,:-]{1,160}')
 
 
-def hub_call(request, timeout, hub=HUB):
+def hub_call(request, timeout, hub=HUB, started=None):
     """Run one control request and return its reply dictionary.
 
     Never include the request or the service's diagnostics in a result. Either
     can carry a password or an address the person typed. The log gets only the
     lines the hub wrote for it, which say why something failed and carry neither.
+    ``started`` is handed the process, for a request that can be stopped while it waits.
     """
     if not os.path.isfile(hub):
         return {'error': UNAVAILABLE}
     # A file, not a pipe: nothing the hub starts can hold it open and keep the reply waiting.
     with tempfile.TemporaryFile() as said:
         try:
-            done = subprocess.run(
-                ['/usr/bin/python3', '-B', '-E', '-s', hub, 'control'],
-                input=json.dumps(request).encode(), stdout=subprocess.PIPE, stderr=said,
-                timeout=timeout, cwd='/', check=False)
-            reply = json.loads(done.stdout.decode('utf-8', 'replace'))
+            with subprocess.Popen(['/usr/bin/python3', '-B', '-E', '-s', hub, 'control'], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=said, cwd='/') as process:
+                if started:
+                    started(process)
+                try:
+                    answered = process.communicate(json.dumps(request).encode(), timeout)[0]
+                except BaseException:
+                    process.kill()
+                    raise
+            reply = json.loads(answered.decode('utf-8', 'replace'))
         except (subprocess.TimeoutExpired, OSError, ValueError):
             reply = {'error': FAILED}
         finally:
@@ -126,6 +132,10 @@ class OnlineAccounts:
         self.about = None
         self.writes = self.pending = self.added = 0
         self.reading = False
+        # Whether this computer has a registration of LumenStep's own with Google. Then the Drive sign-in is
+        # ours, and ``waiting`` is the one in the browser now: its account, its process and whether the person
+        # turned the switch off again.
+        self.registered, self.waiting = False, None
         self.consent_process = None
         self.closed = False
 
@@ -133,9 +143,12 @@ class OnlineAccounts:
         """What the page shows. ``row`` is what one control says, for under it; ``error`` and ``note`` are about the page."""
         said = self.problem or self.note
         row = dict(id=self.about[0], service=self.about[1], text=said, error=bool(self.problem)) if self.about and said else {}
+        waiting = self.waiting
         return dict(loaded=self.accounts is not None, accounts=self.accounts or [], row=row,
                     error=self.error if row else self.problem or self.error, note='' if row else self.note,
-                    busy=self.pending > 0, consent=self.consent_running(), added=self.added)
+                    busy=self.pending > 0, consent=self.consent_running(), added=self.added,
+                    # The account whose Drive switch stays usable while everything else waits: off stops the sign-in.
+                    signIn=waiting['id'] if waiting and not waiting['stopped'] and self.registered else '')
 
     def close(self):
         self.closed = True
@@ -158,7 +171,7 @@ class OnlineAccounts:
         elif key == 'consent':
             self.consent()
 
-    def _submit(self, request, timeout, write):
+    def _submit(self, request, timeout, write, waiting=None):
         revision = self.writes
         if write:
             self.writes += 1
@@ -166,16 +179,38 @@ class OnlineAccounts:
         else:
             self.reading = True
 
+        def started(process):
+            waiting['process'] = process
+            # Turned off in the moment it started.
+            if waiting['stopped']:
+                process.terminate()
+
         def run():
-            reply = hub_call(request, timeout, self.hub)
+            # A sign-in that was turned off before its turn came never opens the browser.
+            reply = ({'stopped': True} if waiting and waiting['stopped'] else
+                     hub_call(request, timeout, self.hub, started if waiting else None))
             if not self.closed:
-                self.schedule(self._finish, request['op'], write, revision, reply)
+                self.schedule(self._finish, request['op'], write, revision, reply, waiting)
         try:
             self.pool.submit(run)
         except RuntimeError:
-            self._finish(request['op'], write, revision, {'error': FAILED})
+            self._finish(request['op'], write, revision, {'error': FAILED}, waiting)
 
-    def _finish(self, op, write, revision, reply):
+    def _finish(self, op, write, revision, reply, waiting=None):
+        if waiting:
+            if self.waiting is waiting:
+                self.waiting = None
+            if waiting['stopped']:
+                # The person's last word was off, and what the sign-in said is not theirs to read. Only a
+                # sign-in that says it stopped is known to have turned nothing on. One that finished in the
+                # same moment, or ended without a word, is turned off again.
+                self.pending -= 1
+                if reply.get('stopped') is True:
+                    self.refresh()
+                else:
+                    self._submit(dict(op='toggle', id=waiting['id'], service='files', enabled=False), WRITE_TIMEOUT, True)
+                self.publish()
+                return
         if write:
             self.pending -= 1
         else:
@@ -195,11 +230,14 @@ class OnlineAccounts:
         rows = reply.get('accounts')
         if isinstance(rows, list):
             self.accounts = [a for a in map(clean_account, rows) if a]
+            self.registered = reply.get('registered') is True
         elif self.accounts is None:
             self.accounts = []
         if write and not error:
             if op == 'toggle':
-                self.note = ''
+                # What the person chose not to do is said under the switch, plainly.
+                said = reply.get('note')
+                self.note = said[:240] if isinstance(said, str) else ''
             elif op == 'add':
                 # The form closes and the account's row goes, so these two are about the page.
                 self.added += 1
@@ -223,14 +261,26 @@ class OnlineAccounts:
         if account is None or service not in account['available'] or on not in (0, 1):
             raise ValueError()
         on = bool(on)
+        waiting = self.waiting
+        if waiting and not waiting['stopped']:
+            # While the browser has the sign-in, the one thing to do here is to turn that Drive off again.
+            if (account_id, service, on) == (waiting['id'], 'files', False) and self.registered:
+                waiting['stopped'] = True
+                if waiting['process']:
+                    waiting['process'].terminate()
+                self.note, self.problem, self.about = '', '', None
+                account['enabled'] = [s for s in account['enabled'] if s != 'files']
+            return
         self.note, self.problem, self.about = '', '', (account_id, service)
         consent = service == 'files' and on
         if consent:
             self.note = DRIVE_SIGN_IN
+            self.waiting = waiting = dict(id=account_id, process=None, stopped=False)
         # Move the switch immediately. The service reply settles it.
         account['enabled'] = [s for s in SERVICES if s == service and on or
                               s != service and s in account['enabled']]
-        self._submit(dict(op='toggle', id=account_id, service=service, enabled=on), DRIVE_TIMEOUT if consent else WRITE_TIMEOUT, True)
+        self._submit(dict(op='toggle', id=account_id, service=service, enabled=on),
+                     DRIVE_TIMEOUT if consent else WRITE_TIMEOUT, True, waiting if consent else None)
 
     def remove(self, account_id):
         if self.known(account_id) is None:

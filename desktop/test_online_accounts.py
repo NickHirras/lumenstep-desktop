@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+import time
 import unittest
 import sys
 
@@ -28,6 +29,26 @@ op = request["op"]
 if op == "toggle" and request["service"] == "contacts":
     print(json.dumps({"error": "That didn't work. Try again."}))
     sys.exit(0)
+elif op == "toggle" and request["enabled"] and state.get("browser"):
+    # A Drive sign-in that waits for the browser, and can be told to stop.
+    import signal, time
+    def stop(*_):
+        if state["browser"] == "silent":
+            # Stopped in the moment after Drive was turned on, too late to say so.
+            for a in state["accounts"]:
+                a["enabled"] = a["enabled"] + ["files"]
+            json.dump(dict(state, browser=0), open(log + ".state", "w"))
+            os._exit(1)
+        print(json.dumps({"stopped": True}), flush=True)
+        os._exit(0)
+    signal.signal(signal.SIGTERM, stop)
+    open(log + ".waiting", "w").close()
+    if state["browser"] == "cancel":
+        print(json.dumps({"note": "Drive wasn't turned on."}))
+        sys.exit(0)
+    time.sleep(30 if state["browser"] == "silent" else state["browser"])
+    for a in state["accounts"]:
+        a["enabled"] = a["enabled"] + ["files"]
 elif op == "toggle":
     for a in state["accounts"]:
         if a["id"] == request["id"]:
@@ -76,6 +97,20 @@ class Fixture(unittest.TestCase):
     def settle(self, model):
         # The worker has one thread. A read queued last finishes after every earlier request.
         model.pool.submit(lambda: None).result(5)
+
+    def browser(self, does, registered=True):
+        """Turn Drive on for a hub whose sign-in waits for the browser, and wait until it does."""
+        Path(str(self.log) + '.state').write_text(json.dumps(dict(accounts=[ACCOUNT], registered=registered, browser=does)))
+        model = self.model()
+        model.action('refresh', '')
+        self.settle(model)
+        model.action('toggle', [ACCOUNT['id'], 'files', True])
+        waiting = Path(str(self.log) + '.waiting')
+        for _ in range(200):
+            if waiting.exists():
+                return model
+            time.sleep(0.02)
+        raise AssertionError('the sign-in never began')
 
 
 class HubTests(Fixture):
@@ -228,6 +263,66 @@ class ModelTests(Fixture):
         self.assertEqual((model.snapshot()['note'], model.snapshot()['row']), ('Account disconnected from LumenStep.', {}))
         with self.assertRaises(ValueError):
             model.action('remove', ACCOUNT['id'])
+
+    def test_a_drive_sign_in_of_ours_can_be_turned_off_while_it_waits(self):
+        model = self.browser(30)
+        waiting = model.snapshot()
+        # Everything on the page waits, but this account's Drive switch can still be used.
+        self.assertEqual((waiting['busy'], waiting['signIn']), (True, ACCOUNT['id']))
+        # Any other switch is left alone until the browser is done.
+        model.action('toggle', [ACCOUNT['id'], 'calendar', True])
+        self.assertEqual(model.snapshot()['accounts'][0]['enabled'], ['mail', 'files'])
+        began = time.monotonic()
+        model.action('toggle', [ACCOUNT['id'], 'files', False])
+        stopped = model.snapshot()
+        self.assertEqual((stopped['signIn'], stopped['row'], stopped['accounts'][0]['enabled']), ('', {}, ['mail']))
+        self.settle(model)
+        self.settle(model)
+        self.assertLess(time.monotonic() - began, 5)
+        after = model.snapshot()
+        self.assertEqual((after['busy'], after['row'], after['error'], after['note']), (False, {}, '', ''))
+        self.assertEqual(after['accounts'][0]['enabled'], ['mail'])
+        # Nothing was asked of the hub but the sign-in that was stopped, and the list afterwards.
+        self.assertEqual([r['op'] for r in self.requests()], ['list', 'toggle', 'list'])
+
+    def test_a_stopped_sign_in_that_ended_without_a_word_is_turned_off_again(self):
+        model = self.browser('silent')
+        model.action('toggle', [ACCOUNT['id'], 'files', False])
+        for _ in range(3):
+            self.settle(model)
+        after = model.snapshot()
+        self.assertEqual((after['busy'], after['row'], after['error'], after['accounts'][0]['enabled']),
+                         (False, {}, '', ['mail']))
+        # Nobody knows what it turned on before it went, so Drive is turned off for certain.
+        self.assertEqual([(r['op'], r.get('enabled')) for r in self.requests()][1:], [('toggle', True), ('toggle', False)])
+
+    def test_turned_off_before_its_turn_a_sign_in_never_starts(self):
+        model = self.browser(30)
+        for on in (False, True, False, True, False):
+            model.action('toggle', [ACCOUNT['id'], 'files', on])
+        self.settle(model)
+        self.settle(model)
+        self.assertEqual((model.snapshot()['busy'], model.snapshot()['accounts'][0]['enabled']), (False, ['mail']))
+        # The two that were turned off before the first had gone never reached the hub.
+        self.assertEqual([r['op'] for r in self.requests()].count('toggle'), 1)
+
+    def test_what_the_person_chose_not_to_do_is_said_plainly_under_the_switch(self):
+        model = self.browser('cancel')
+        self.settle(model)
+        self.settle(model)
+        after = model.snapshot()
+        self.assertEqual(after['row'], dict(id=ACCOUNT['id'], service='files', error=False, text="Drive wasn't turned on."))
+        self.assertEqual((after['error'], after['busy'], after['accounts'][0]['enabled']), ('', False, ['mail']))
+
+    def test_without_a_registration_the_drive_switch_waits_as_before(self):
+        model = self.browser(0.6, registered=False)
+        waiting = model.snapshot()
+        self.assertEqual((waiting['busy'], waiting['signIn']), (True, ''))
+        model.action('toggle', [ACCOUNT['id'], 'files', False])
+        self.assertEqual(model.snapshot()['accounts'][0]['enabled'], ['mail', 'files'])
+        self.settle(model)
+        self.assertEqual(model.snapshot()['accounts'][0]['enabled'], ['mail', 'files'])
+        self.assertEqual([r['op'] for r in self.requests()], ['list', 'toggle'])
 
     def test_add_sends_password_once_and_reports_success(self):
         model = self.model()

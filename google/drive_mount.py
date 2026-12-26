@@ -12,9 +12,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from profiles import ROOT, Notice, keyring, private, save
+import sign_in
+from profiles import ROOT, Aside, Notice, keyring, private, save
 
 
 # What the person reads says what it means for them and what to do next. Why it
@@ -30,11 +32,15 @@ ELSEWHERE = "Drive is open in another session of this account on this computer. 
 STOPPED = "Drive stopped and is trying again. If this stays, check that you're online, or turn Drive off, then on."
 NOT_OPENED = "Drive couldn't open and is trying again. If this stays, turn Drive off, then on."
 READY = "Drive is in Files · Changes upload on their own"
+# The person pressed Cancel on Google's page. Nothing went wrong, so this is not said as an error.
+CANCELLED = "Drive wasn't turned on."
 # How long the browser sign-in may take, in seconds: time to sign in, read Google's page and decide.
-# When it is up nothing listens for Google's answer any more, and the browser of a person who then
-# presses Continue is sent to an address that cannot be reached. The page in Settings waits this
-# long when the browser was closed or Google refused, which rclone is never told.
+# The page in Settings waits this long when the browser was closed or Google refused, which nobody
+# on this computer is ever told. With a registration of LumenStep's own, a person who presses
+# Continue after that still gets a page of ours (sign_in.AFTER). Without one, rclone listens and
+# their browser is then sent to an address that cannot be reached.
 SIGN_IN_LIMIT = 300
+SCOPE = "https://www.googleapis.com/auth/drive"
 
 
 def log(reason, error=None):
@@ -58,10 +64,7 @@ def environment():
     return {k: v for k, v in os.environ.items() if not k.startswith("RCLONE_")}
 
 
-def check_identity(path, email):
-    config = configparser.ConfigParser(interpolation=None)
-    config.read(path)
-    token = json.loads(config["lumen"]["token"])["access_token"]
+def check_identity(token, email):
     connection = http.client.HTTPSConnection("www.googleapis.com", timeout=12)
     try:
         connection.request("GET", "/drive/v3/about?fields=user(emailAddress)",
@@ -81,11 +84,22 @@ def check_identity(path, email):
 PACKAGED_CLIENT = Path("/usr/lib/lumenstep/google/google-client.json")
 
 
-def configure_client(path):
-    # Only use a Desktop registration. rclone supplies the authorization
-    # endpoints and owns the loopback callback. Never pass credentials in argv.
-    local = Path.home() / ".config/lumenstep/google-client.json"
-    for candidate in (local, PACKAGED_CLIENT):
+def clients():
+    return Path.home() / ".config/lumenstep/google-client.json", PACKAGED_CLIENT
+
+
+def registered():
+    """Whether this computer has a registration of LumenStep's own with Google, usable or not."""
+    return any(os.path.lexists(candidate) for candidate in clients())
+
+
+def registration():
+    """LumenStep's own Desktop registration as (id, secret): the person's file, then the packaged one.
+
+    Nothing when there is neither. Then rclone signs in, with the registration it shares with everyone.
+    """
+    local = clients()[0]
+    for candidate in clients():
         try:
             fd = os.open(candidate, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
@@ -100,24 +114,56 @@ def configure_client(path):
         if (not re.fullmatch(r"[A-Za-z0-9_-]{1,256}\.apps\.googleusercontent\.com", ident)
                 or not re.fullmatch(r"[A-Za-z0-9_-]{16,256}", secret)):
             raise ValueError()
-        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as config:
-            config.write(f"[lumen]\ntype = drive\nclient_id = {ident}\nclient_secret = {secret}\n")
-        return True
-    return False
+        return ident, secret
+    return None
 
 
-def authorize(key, email):
-    # This is a separate, user-initiated Drive consent. rclone owns the transfer session.
+def remote(client, granted):
+    """What rclone needs to open this Drive, in the form it writes itself. It goes to the keyring and nowhere else."""
+    expiry = datetime.now(timezone.utc) + timedelta(seconds=granted["expires_in"])
+    token = json.dumps(dict(access_token=granted["access_token"], token_type="Bearer",
+                            refresh_token=granted["refresh_token"], expiry=expiry.isoformat()))
+    return (f"[lumen]\ntype = drive\nclient_id = {client[0]}\nclient_secret = {client[1]}\n"
+            f"scope = drive\ntoken = {token}\n").encode()
+
+
+def ours(client, key, email):
+    """Sign in with LumenStep's own registration. The browser's last page is ours, and rclone only opens Drive."""
+    saving = False
+    try:
+        with sign_in.Browser(client[0], SCOPE, email) as asked:
+            granted = sign_in.exchange(asked, client[1], asked.wait(SIGN_IN_LIMIT))
+            check_identity(granted["access_token"], email)
+            saving = True
+            keyring().create_item("LumenStep Drive", attributes(key), remote(client, granted), replace=True)
+            asked.done()
+    except sign_in.Stopped:
+        # Turned off again in the moment it was being saved: nothing of it stays.
+        if saving:
+            forget(key)
+        raise
+    except Notice:
+        raise
+    except sign_in.Declined:
+        log("the person did not allow Drive on Google's page")
+        raise Aside(CANCELLED) from None
+    except sign_in.Late:
+        log("no answer came from the browser sign-in in time")
+        raise Notice(UNFINISHED) from None
+    except sign_in.NoBrowser as error:
+        log("could not open a browser: check xdg-open", error)
+        raise Notice(NOT_SET_UP) from None
+    except Exception as error:
+        log("token exchange, identity check or keyring item failed after the browser sign-in", error)
+        raise Notice(UNSAVED) from None
+
+
+def shared(key, email):
+    """Sign in through rclone with its shared registration. rclone owns the browser part and its last page."""
     with tempfile.TemporaryDirectory(dir=os.environ["LUMEN_RUN"]) as work:
         path = Path(work) / "rclone.conf"
         try:
-            registered = configure_client(path)
-        except (KeyError, ValueError, TypeError, OSError, RecursionError) as error:
-            log("client registration file unusable: check google-client.json and its permissions", error)
-            raise Notice(NOT_SET_UP) from None
-        action = ["update", "lumen"] if registered else ["create", "lumen", "drive"]
-        try:
-            subprocess.run(["/usr/bin/rclone", "--config", str(path), "config", *action,
+            subprocess.run(["/usr/bin/rclone", "--config", str(path), "config", "create", "lumen", "drive",
                             "scope", "drive", "config_is_local", "true"],
                            env=environment(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=SIGN_IN_LIMIT, check=True)
@@ -129,13 +175,28 @@ def authorize(key, email):
             log("rclone config did not finish the browser sign-in", error)
             raise Notice(UNFINISHED) from None
         try:
-            check_identity(path, email)
+            config = configparser.ConfigParser(interpolation=None)
+            config.read(path)
+            check_identity(json.loads(config["lumen"]["token"])["access_token"], email)
             keyring().create_item("LumenStep Drive", attributes(key), path.read_bytes(), replace=True)
         except Notice:
             raise
         except Exception as error:
             log("identity check or keyring item failed after the browser sign-in", error)
             raise Notice(UNSAVED) from None
+
+
+def authorize(key, email):
+    # This is a separate, user-initiated Drive consent. rclone owns the transfer session either way.
+    try:
+        client = registration()
+    except (KeyError, ValueError, TypeError, OSError, RecursionError) as error:
+        log("client registration file unusable: check google-client.json and its permissions", error)
+        raise Notice(NOT_SET_UP) from None
+    if client:
+        ours(client, key, email)
+    else:
+        shared(key, email)
 
 
 def forget(key):
@@ -179,8 +240,10 @@ class Mounts:
             raise Notice(ELSEWHERE) from None
         config = directory / "rclone.conf"
         try:
-            config.write_bytes(secret.get_secret())
-            config.chmod(0o600)
+            # Owner-only from the moment it exists, whatever the umask and whatever was left there.
+            with os.fdopen(os.open(config, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "wb") as out:
+                os.fchmod(out.fileno(), 0o600)
+                out.write(secret.get_secret())
             process = subprocess.Popen(
                 ["/usr/bin/rclone", "--config", str(config), "mount", "lumen:", str(mount),
                  "--cache-dir", str(cache), "--vfs-cache-mode", "writes", "--vfs-write-back", "3s",
