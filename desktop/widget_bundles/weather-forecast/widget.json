@@ -1,0 +1,544 @@
+{
+  "widget": 1,
+  "id": "weather-forecast",
+  "name": "Weather & Forecast",
+  "description": "Current conditions, hourly temperature curve, and 5-day forecast with instant °C/°F toggle and multi-city switching.",
+  "category": "time_weather",
+  "order": 5,
+  "keywords": ["weather", "forecast", "temperature", "hourly", "rain", "wind", "uv", "city", "celsius", "fahrenheit"],
+  "prompt_card": "Show current weather, hourly temperature curve, and 5-day forecast with city switching",
+  "sizes": ["small", "medium", "large", "wide"],
+  "preferred_size": "medium",
+  "visibility": "desktop",
+  "allowed_visibilities": ["desktop", "lock_screen", "both"],
+  "refresh": {
+    "mode": "polled",
+    "interval_seconds": 900,
+    "coalesce_seconds": 300
+  },
+  "source": {
+    "type": "weather.suite"
+  },
+  "grants": {},
+  "settings": {
+    "city": {
+      "type": "text",
+      "label": "Default city",
+      "default": ""
+    },
+    "units": {
+      "type": "choice",
+      "label": "Units",
+      "choices": ["auto", "fahrenheit", "celsius"],
+      "default": "auto"
+    }
+  },
+  "sample": {
+    "location": "San Francisco",
+    "region": "United States",
+    "city_position": "1 of 5",
+    "temp": "61°",
+    "temp_value": 61,
+    "unit": "°F",
+    "units": "fahrenheit",
+    "is_fahrenheit": true,
+    "condition": "Partly cloudy",
+    "icon": "cloud-sun",
+    "high": "64°",
+    "low": "52°",
+    "high_low": "H 64°  L 52°",
+    "feels_text": "Feels 59°",
+    "humidity_text": "Humidity 62%",
+    "wind_text": "Wind 8 mph",
+    "uv_text": "UV 5 Mod",
+    "feels_humidity": "Feels 59° · 62%",
+    "wind_uv": "8 mph · UV 5",
+    "rain_text": "Rain 10%",
+    "hourly_header": "San Francisco · Rain 10% · 8 mph",
+    "hourly_label": "Next 12h",
+    "hourly_delta": "-3°",
+    "hourly_range": "Low 54° · High 64° · UV 5 Mod",
+    "hourly_short": "Rain 10% · 8 mph",
+    "hourly_ticks": "Now · +3h · +6h · +9h · +12h",
+    "hourly_temps": [57, 59, 61, 63, 64, 63, 59, 55, 54],
+    "hourly_min": 52,
+    "hourly_max": 66,
+    "hourly_rows": [
+      {"title": "Now", "detail": "61° · 10%", "icon": "cloud-sun"},
+      {"title": "+3h", "detail": "64° · 10%", "icon": "sun"},
+      {"title": "+6h", "detail": "59° · 15%", "icon": "cloud-sun"},
+      {"title": "+9h", "detail": "55° · 20%", "icon": "cloud"}
+    ],
+    "forecast_header": "San Francisco · 5-day (°F)",
+    "days_5": [
+      {"title": "Today", "detail": "64° 52°", "icon": "cloud-sun", "summary": "Partly cloudy", "high": 64, "low": 52},
+      {"title": "Sat", "detail": "66° 54°", "icon": "sun", "summary": "Clear", "high": 66, "low": 54},
+      {"title": "Sun", "detail": "61° 52°", "icon": "cloud", "summary": "Cloudy", "high": 61, "low": 52},
+      {"title": "Mon", "detail": "57° 50°", "icon": "rain", "summary": "Light rain", "high": 57, "low": 50},
+      {"title": "Tue", "detail": "63° 52°", "icon": "sun", "summary": "Mostly clear", "high": 63, "low": 52}
+    ]
+  },
+  "empty": "Weather unavailable",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Now",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$location", "role": "caption", "tone": "secondary", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "symbol", "name": "$icon", "size": 28, "tone": "accent", "keep": 1},
+                    {"type": "number", "value": "$temp", "role": "title", "tone": "ink", "keep": 1}
+                  ]
+                },
+                {"type": "text", "text": "$condition", "role": "caption", "tone": "ink", "keep": 1},
+                {"type": "text", "text": "$high_low", "role": "caption", "tone": "secondary", "keep": 2}
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 10,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$location", "role": "caption", "tone": "secondary", "keep": 1},
+                    {
+                      "type": "row",
+                      "gap": 8,
+                      "keep": 1,
+                      "children": [
+                        {"type": "symbol", "name": "$icon", "size": 30, "tone": "accent", "keep": 1},
+                        {"type": "number", "value": "$temp", "role": "title", "tone": "ink", "keep": 1}
+                      ]
+                    },
+                    {"type": "text", "text": "$condition", "role": "caption", "tone": "ink", "keep": 1},
+                    {"type": "text", "text": "$high_low", "role": "caption", "tone": "secondary", "keep": 2}
+                  ]
+                },
+                {
+                  "type": "column",
+                  "gap": 4,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$feels_humidity", "role": "caption", "tone": "secondary", "keep": 2},
+                    {"type": "text", "text": "$wind_uv", "role": "caption", "tone": "secondary", "keep": 2},
+                    {
+                      "type": "row",
+                      "gap": 6,
+                      "keep": 1,
+                      "children": [
+                        {"type": "toggle", "label": "°F", "checked": "$is_fahrenheit", "style": "switch", "action": "weather_suite.toggle_units", "keep": 1},
+                        {"type": "button", "label": "Next city", "style": "tonal", "action": "weather_suite.next_city", "keep": 1}
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 8,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 12,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "column",
+                      "gap": 2,
+                      "keep": 1,
+                      "children": [
+                        {"type": "text", "text": "$location", "role": "label", "tone": "secondary", "keep": 1},
+                        {
+                          "type": "row",
+                          "gap": 8,
+                          "keep": 1,
+                          "children": [
+                            {"type": "symbol", "name": "$icon", "size": 36, "tone": "accent", "keep": 1},
+                            {"type": "number", "value": "$temp", "role": "display", "tone": "ink", "keep": 1}
+                          ]
+                        },
+                        {"type": "text", "text": "$condition", "role": "medium", "tone": "ink", "keep": 1},
+                        {"type": "text", "text": "$high_low", "role": "caption", "tone": "secondary", "keep": 1}
+                      ]
+                    },
+                    {
+                      "type": "column",
+                      "gap": 4,
+                      "keep": 2,
+                      "children": [
+                        {"type": "text", "text": "$city_position", "role": "caption", "tone": "accent", "keep": 2},
+                        {"type": "text", "text": "$feels_text", "role": "caption", "tone": "secondary", "keep": 2},
+                        {"type": "text", "text": "$humidity_text", "role": "caption", "tone": "secondary", "icon": "drop", "keep": 2},
+                        {"type": "text", "text": "$wind_text", "role": "caption", "tone": "secondary", "keep": 2},
+                        {"type": "text", "text": "$uv_text", "role": "caption", "tone": "secondary", "icon": "sun", "keep": 2}
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "sparkline",
+                  "values": "$hourly_temps",
+                  "min": "$hourly_min",
+                  "max": "$hourly_max",
+                  "label": "$hourly_label",
+                  "current": "$temp",
+                  "delta": "$hourly_delta",
+                  "deltaTone": "accent",
+                  "style": "area",
+                  "tone": "accent",
+                  "keep": 2
+                },
+                {"type": "text", "text": "$hourly_ticks", "role": "caption", "tone": "secondary", "keep": 3},
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "toggle", "label": "Use °F", "checked": "$is_fahrenheit", "style": "switch", "action": "weather_suite.toggle_units", "keep": 1},
+                    {"type": "button", "label": "Next city", "style": "tonal", "action": "weather_suite.next_city", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 3,
+                  "children": [
+                    {"type": "button", "label": "SF", "style": "subtle", "action": "weather_suite.select_city", "args": {"city": "San Francisco"}, "keep": 3},
+                    {"type": "button", "label": "NYC", "style": "subtle", "action": "weather_suite.select_city", "args": {"city": "New York"}, "keep": 3},
+                    {"type": "button", "label": "London", "style": "subtle", "action": "weather_suite.select_city", "args": {"city": "London"}, "keep": 3},
+                    {"type": "button", "label": "Tokyo", "style": "subtle", "action": "weather_suite.select_city", "args": {"city": "Tokyo"}, "keep": 3}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 14,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$location", "role": "caption", "tone": "secondary", "keep": 1},
+                    {
+                      "type": "row",
+                      "gap": 8,
+                      "keep": 1,
+                      "children": [
+                        {"type": "symbol", "name": "$icon", "size": 32, "tone": "accent", "keep": 1},
+                        {"type": "number", "value": "$temp", "role": "title", "tone": "ink", "keep": 1}
+                      ]
+                    },
+                    {"type": "text", "text": "$condition", "role": "caption", "tone": "ink", "keep": 1},
+                    {"type": "text", "text": "$high_low", "role": "caption", "tone": "secondary", "keep": 2}
+                  ]
+                },
+                {
+                  "type": "column",
+                  "gap": 4,
+                  "keep": 2,
+                  "children": [
+                    {"type": "text", "text": "$feels_text", "role": "caption", "tone": "secondary", "keep": 2},
+                    {"type": "text", "text": "$humidity_text", "role": "caption", "tone": "secondary", "icon": "drop", "keep": 2},
+                    {"type": "text", "text": "$wind_text", "role": "caption", "tone": "secondary", "keep": 2},
+                    {"type": "text", "text": "$uv_text", "role": "caption", "tone": "secondary", "icon": "sun", "keep": 2}
+                  ]
+                },
+                {
+                  "type": "column",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "toggle", "label": "Use °F", "checked": "$is_fahrenheit", "style": "switch", "action": "weather_suite.toggle_units", "keep": 1},
+                    {"type": "button", "label": "Next city", "style": "tonal", "action": "weather_suite.next_city", "keep": 1}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Hourly",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$location", "role": "caption", "tone": "secondary", "keep": 1},
+                {
+                  "type": "sparkline",
+                  "values": "$hourly_temps",
+                  "min": "$hourly_min",
+                  "max": "$hourly_max",
+                  "label": "12h",
+                  "current": "$temp",
+                  "delta": "$hourly_delta",
+                  "deltaTone": "accent",
+                  "style": "area",
+                  "tone": "accent",
+                  "keep": 1
+                },
+                {"type": "text", "text": "$hourly_short", "role": "caption", "tone": "secondary", "keep": 2}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$hourly_header", "role": "caption", "tone": "accent", "icon": "clock", "keep": 1},
+                {
+                  "type": "sparkline",
+                  "values": "$hourly_temps",
+                  "min": "$hourly_min",
+                  "max": "$hourly_max",
+                  "label": "$hourly_label",
+                  "current": "$temp",
+                  "delta": "$hourly_delta",
+                  "deltaTone": "accent",
+                  "style": "area",
+                  "tone": "accent",
+                  "keep": 1
+                },
+                {"type": "text", "text": "$hourly_range", "role": "caption", "tone": "secondary", "keep": 2}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$hourly_header", "role": "caption", "tone": "accent", "icon": "clock", "keep": 1},
+                {
+                  "type": "sparkline",
+                  "values": "$hourly_temps",
+                  "min": "$hourly_min",
+                  "max": "$hourly_max",
+                  "label": "$hourly_label",
+                  "current": "$temp",
+                  "delta": "$hourly_delta",
+                  "deltaTone": "accent",
+                  "style": "area",
+                  "tone": "accent",
+                  "keep": 1
+                },
+                {"type": "text", "text": "$hourly_ticks", "role": "caption", "tone": "secondary", "keep": 2},
+                {"type": "text", "text": "$hourly_range", "role": "caption", "tone": "secondary", "keep": 2},
+                {"type": "list", "items": "$hourly_rows", "max": 4, "emptyText": "No hourly data", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 2,
+                  "children": [
+                    {"type": "toggle", "label": "Use °F", "checked": "$is_fahrenheit", "style": "switch", "action": "weather_suite.toggle_units", "keep": 2},
+                    {"type": "button", "label": "Next city", "style": "tonal", "action": "weather_suite.next_city", "keep": 2}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 14,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "column",
+                  "gap": 4,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$hourly_header", "role": "caption", "tone": "accent", "icon": "clock", "keep": 1},
+                    {
+                      "type": "sparkline",
+                      "values": "$hourly_temps",
+                      "min": "$hourly_min",
+                      "max": "$hourly_max",
+                      "label": "$hourly_label",
+                      "current": "$temp",
+                      "delta": "$hourly_delta",
+                      "deltaTone": "accent",
+                      "style": "area",
+                      "tone": "accent",
+                      "keep": 1
+                    },
+                    {"type": "text", "text": "$hourly_ticks", "role": "caption", "tone": "secondary", "keep": 2}
+                  ]
+                },
+                {
+                  "type": "column",
+                  "gap": 4,
+                  "keep": 2,
+                  "children": [
+                    {"type": "text", "text": "$rain_text", "role": "caption", "tone": "secondary", "icon": "drop", "keep": 2},
+                    {"type": "text", "text": "$wind_text", "role": "caption", "tone": "secondary", "keep": 2},
+                    {"type": "text", "text": "$uv_text", "role": "caption", "tone": "secondary", "icon": "sun", "keep": 2},
+                    {"type": "toggle", "label": "Use °F", "checked": "$is_fahrenheit", "style": "switch", "action": "weather_suite.toggle_units", "keep": 2}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "5-Day",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$location", "role": "caption", "tone": "secondary", "keep": 1},
+                {"type": "list", "items": "$days_5", "max": 2, "emptyText": "No forecast", "keep": 1}
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 10,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {"type": "list", "items": "$days_5", "max": 3, "emptyText": "No forecast", "keep": 1},
+                {
+                  "type": "column",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$location", "role": "caption", "tone": "accent", "keep": 1},
+                    {
+                      "type": "textInput",
+                      "stateKey": "city_input",
+                      "placeholder": "Switch city",
+                      "submitLabel": "Go",
+                      "action": "weather_suite.set_city",
+                      "maxLength": 40,
+                      "clearOnSubmit": true,
+                      "keep": 1
+                    },
+                    {"type": "button", "label": "Next city", "style": "tonal", "action": "weather_suite.next_city", "keep": 2}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$forecast_header", "role": "caption", "tone": "accent", "keep": 1},
+                {"type": "list", "items": "$days_5", "max": 5, "emptyText": "No forecast", "keep": 1},
+                {
+                  "type": "textInput",
+                  "stateKey": "city_input",
+                  "placeholder": "Switch or add city",
+                  "submitLabel": "Set",
+                  "action": "weather_suite.set_city",
+                  "maxLength": 40,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 2,
+                  "children": [
+                    {"type": "toggle", "label": "Use °F", "checked": "$is_fahrenheit", "style": "switch", "action": "weather_suite.toggle_units", "keep": 2},
+                    {"type": "button", "label": "Next city", "style": "tonal", "action": "weather_suite.next_city", "keep": 2}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 3,
+                  "children": [
+                    {"type": "button", "label": "SF", "style": "subtle", "action": "weather_suite.select_city", "args": {"city": "San Francisco"}, "keep": 3},
+                    {"type": "button", "label": "NYC", "style": "subtle", "action": "weather_suite.select_city", "args": {"city": "New York"}, "keep": 3},
+                    {"type": "button", "label": "London", "style": "subtle", "action": "weather_suite.select_city", "args": {"city": "London"}, "keep": 3},
+                    {"type": "button", "label": "Tokyo", "style": "subtle", "action": "weather_suite.select_city", "args": {"city": "Tokyo"}, "keep": 3}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 12,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {"type": "list", "items": "$days_5", "max": 3, "emptyText": "No forecast", "keep": 1},
+                {
+                  "type": "column",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$forecast_header", "role": "caption", "tone": "accent", "keep": 1},
+                    {
+                      "type": "textInput",
+                      "stateKey": "city_input",
+                      "placeholder": "Switch or add city",
+                      "submitLabel": "Go",
+                      "action": "weather_suite.set_city",
+                      "maxLength": 40,
+                      "clearOnSubmit": true,
+                      "keep": 1
+                    },
+                    {
+                      "type": "row",
+                      "gap": 6,
+                      "keep": 2,
+                      "children": [
+                        {"type": "button", "label": "Next city", "style": "tonal", "action": "weather_suite.next_city", "keep": 2},
+                        {"type": "button", "label": "SF", "style": "subtle", "action": "weather_suite.select_city", "args": {"city": "San Francisco"}, "keep": 2},
+                        {"type": "button", "label": "Tokyo", "style": "subtle", "action": "weather_suite.select_city", "args": {"city": "Tokyo"}, "keep": 2}
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
