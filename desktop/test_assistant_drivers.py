@@ -3014,13 +3014,20 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         assert not desktop.mcp.config.enabled, 'A request turned on the tools the person turned off'
         assert reply['tools'][0]['state'] == 'error' and 'Only the person can turn it on' in reply['text'], reply
         assert assistant_ui_ctx().get('last_provenance') == assistant_broker.TOOLS_OFF_LINE, assistant_ui_ctx()
+        # The control says what it does in the words of the setting, and names no protocol.
+        control = assistant_ui_ctx()
+        assert (control.get('apps_control_label'), control.get('apps_control_help')) == (
+            'Apps · Turn On', 'Let Assistant work with open apps & windows'), control
         both_shots('assistant-tools-turned-off')
         # The control in Assistant's own window is the person's act: on, and the next request works.
         assistant_ui_perform('click_tools_chip', {})
         harness.wait(lambda: desktop.mcp.config.enabled and assistant_ui_ctx().get('mcp_enabled') is True, timeout=5)
         reply = ask_about_today()
         assert reply['tools'][0]['state'] == 'done' and not assistant_ui_ctx().get('last_provenance'), reply
-        save_shot('assistant-tools-on-again-light')
+        control = assistant_ui_ctx()
+        assert (control.get('apps_control_label'), control.get('apps_control_help')) == (
+            'Apps · On', 'Open settings for working with apps & windows'), control
+        both_shots('assistant-tools-on-again')
         fixture.write_text(earlier, encoding='utf-8')
         print('Verified desktop tools the person turned off stay off at a request and are said under the reply, '
               'and that Assistant\'s own control turns them on', flush=True)

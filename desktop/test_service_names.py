@@ -72,6 +72,19 @@ class ServiceNames(unittest.TestCase):
                     found.append((why, literal[:120]))
         self.assertEqual(found, [], 'say what happened and what to do')
 
+    def test_assistants_control_for_apps_says_what_it_does(self):
+        """In Assistant's window the control for working with apps, its help and its menu use the
+        setting's words, and a tool's chip leaves out the name of the server it came through."""
+        source = (ROOT / 'desktop/LumenAssistant.m').read_text(encoding='utf-8')
+        control = source[source.index('[mcpStatusBtn configure:'):]
+        said = re.findall(r'@"([^"]*)"', control[:control.index(';')])
+        self.assertEqual(len(said), 7, said)
+        self.assertEqual([text for text in said if 'MCP' in text], [])
+        self.assertLessEqual({'Apps · On', 'Apps · Turn On', 'Let Assistant work with open apps & windows'}, set(said))
+        menu = re.search(r'addItemWithTitle:@"([^"]*)" action:@selector\(enableMCP:\)', source)
+        self.assertEqual(menu.group(1), 'Work with Open Apps & Windows')
+        self.assertIn('[tLabel hasPrefix:@"lumen-mcp · "]', source)
+
     def test_the_rule_reads_what_it_should(self):
         self.assertEqual(trouble('Contacting NetworkManager…'), 'names a service')
         self.assertEqual(trouble('Could not change power mode. Check power-profiles-daemon permissions.'), 'names a service')

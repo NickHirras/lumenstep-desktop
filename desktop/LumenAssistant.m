@@ -1513,6 +1513,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
                 NSString *tLabel = dictStr(tl, @"label");
                 NSString *tState = dictStr(tl, @"state");
                 if (![tLabel length]) tLabel = @"Tool";
+                // A person reads which tool it was. The server's name is for the session log.
+                if ([tLabel hasPrefix:@"lumen-mcp · "]) tLabel = [tLabel substringFromIndex:[@"lumen-mcp · " length]];
                 NSString *glyph = [tState isEqualToString:@"running"] ? @"● " : ([tState isEqualToString:@"error"] ? @"× " : @"✓ ");
                 unsigned gHex = [tState isEqualToString:@"running"] ? p.accentText : ([tState isEqualToString:@"error"] ? p.critical : p.success);
                 NSString *pillStr = [glyph stringByAppendingString:tLabel];
@@ -2802,7 +2804,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         [self manageModels:sender];
     } else if ([dictStr(prov, @"id") isEqual:@"local"]) {
         NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"On This Device"] autorelease];
-        [[menu addItemWithTitle:@"Enable Desktop MCP" action:@selector(enableMCP:) keyEquivalent:@""] setTarget:self];
+        [[menu addItemWithTitle:@"Work with Open Apps & Windows" action:@selector(enableMCP:) keyEquivalent:@""] setTarget:self];
         [[menu addItemWithTitle:@"Manage Models…" action:@selector(manageModels:) keyEquivalent:@""] setTarget:self];
         [mcpStatusBtn showMenu:menu];
     } else {
@@ -4391,16 +4393,16 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         [effortChoice setHidden:YES];
     }
 
-    // Update MCP Chip & Safety Mode Button
+    // What Assistant may do in open apps, in the words of its switch in System Settings, and the Safety Mode button
     BOOL mcpEnabled = dictBool(state, @"mcp_enabled");
     BOOL offline = [dictStr(selProv, @"id") isEqual:@"local"];
     BOOL modelsChip = [self chipManagesModels:selProv];
     [mcpStatusBtn setPrimary:!modelsChip && !mcpEnabled];
     [mcpStatusBtn setOutlined:modelsChip || mcpEnabled];
     [mcpStatusBtn setTonal:modelsChip || mcpEnabled];
-    [mcpStatusBtn configure:modelsChip ? @"Manage models and services" : !mcpEnabled ? @"Enable Desktop MCP"
-                                   : offline ? @"Open Desktop MCP and model settings" : @"Open Desktop MCP settings"
-                      label:modelsChip ? @"Models…" : mcpEnabled ? @"MCP · Ready" : @"Enable MCP"
+    [mcpStatusBtn configure:modelsChip ? @"Manage models and services" : !mcpEnabled ? @"Let Assistant work with open apps & windows"
+                                   : offline ? @"Open settings for apps, windows and models" : @"Open settings for working with apps & windows"
+                      label:modelsChip ? @"Models…" : mcpEnabled ? @"Apps · On" : @"Apps · Turn On"
                    selected:NO
                     palette:p];
 
@@ -4937,6 +4939,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         [NSNumber numberWithBool:(rev != nil)], @"has_active_review",
         (rev ? ([rev accessibilityLabel] ?: @"") : @""), @"review_title",
         [NSNumber numberWithBool:dictBool([AssistantBrokerClient shared]->state, @"mcp_enabled")], @"mcp_enabled",
+        (c && c->mcpStatusBtn ? ([c->mcpStatusBtn title] ?: @"") : @""), @"apps_control_label",
+        (c && c->mcpStatusBtn ? ([c->mcpStatusBtn toolTip] ?: @"") : @""), @"apps_control_help",
         nil];
 }
 
