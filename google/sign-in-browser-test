@@ -1,0 +1,54 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Turn Drive on with the real Firefox and the real Chromium as the person's browser, against the
+# stand-in for Google of google/sign-in-test, in a container with no network. The browsers are
+# started the way the session starts them: its xdg-open, gio, the person's default browser. See
+# test_sign_in_browsers.py. Building the image needs the network, the test has none. What each
+# browser sent and pictures of what the person saw go to build/sign-in-browsers. Never a real account.
+set -euo pipefail
+stage=${1:-host}
+if [[ $stage == host ]]; then
+    cd "$(dirname "$0")/.."
+    image=${LUMEN_SIGN_IN_BROWSERS_IMAGE:-localhost/lumen-sign-in-browsers}
+    if [[ -z ${LUMEN_SIGN_IN_BROWSERS_IMAGE:-} ]]; then
+        python3 -B desktop/image_cache.py ensure localhost/lumen-goa-debs google/Containerfile.debs .
+        python3 -B desktop/image_cache.py ensure localhost/lumen-goa-test google/Containerfile.test .
+        python3 -B desktop/image_cache.py ensure "$image" google/Containerfile.browsers google
+    fi
+    out=build/sign-in-browsers
+    rm -rf "$out" && mkdir -p "$out"
+    shift || :
+    # Ports below 1024 are the person's to listen on in here: the stand-in is Google at 443.
+    exec podman run --rm --init --network=none --cpus=4 --sysctl net.ipv4.ip_unprivileged_port_start=0 \
+        --add-host accounts.google.com:127.0.0.1 --add-host oauth2.googleapis.com:127.0.0.1 \
+        --add-host www.googleapis.com:127.0.0.1 \
+        -v "$PWD:/src:ro" -v "$PWD/$out:/out" "$image" bash /src/google/sign-in-browser-test container "$@"
+fi
+[[ $stage == container && -e /run/.containerenv && $EUID == 0 ]] || { echo 'Only in the disposable container.' >&2; exit 2; }
+shift
+# Someone this computer has never met.
+id person >/dev/null 2>&1 || useradd --create-home person
+# The person reads these whatever the checkout's permissions are.
+install -d /opt/sign-in-test/google /opt/sign-in-test/desktop /usr/lib/lumenstep/bin
+install -m644 /src/google/*.py /opt/sign-in-test/google/
+install -m644 /src/desktop/online_accounts.py /opt/sign-in-test/desktop/
+# What the session has first on its path, and which browser it prefers.
+install -m755 /src/login/xdg-open /usr/lib/lumenstep/bin/xdg-open
+install -m644 /src/login/lumenstep-mimeapps.list /usr/share/applications/lumenstep-mimeapps.list
+# Firefox reads which certificate authorities to add from here. The test names the stand-in's.
+install -d -o person /usr/lib/firefox-esr/distribution
+runtime=$(mktemp -d)
+chown person "$runtime" /out
+status=0
+runuser -u person -- env HOME=/home/person XDG_RUNTIME_DIR="$runtime" XDG_CURRENT_DESKTOP=LumenStep \
+    XDG_SESSION_TYPE=wayland PATH="/usr/lib/lumenstep/bin:$PATH" WLR_BACKENDS=headless WLR_RENDERER=pixman \
+    WLR_LIBINPUT_NO_DEVICES=1 LUMEN_SIGN_IN_TEST=1 LUMEN_INSTALLED=1 LUMEN_PERSONAL=1 TEST_OUT=/out \
+    timeout 900 dbus-run-session -- labwc -S "python3 -Bu /opt/sign-in-test/google/test_sign_in_browsers.py $*" \
+    >/out/session.log 2>&1 || status=$?
+# What the person left is for whoever ran this to read.
+chown -R 0:0 /out
+chmod -R a+rX /out
+cat /out/said.log 2>/dev/null || :
+grep -E '^(Ran|OK|FAILED|FAIL:|ERROR:)|Error|^  File' /out/session.log | tail -40 || :
+grep -q '^OK' /out/session.log || { echo "The browser test failed ($status). See build/sign-in-browsers/session.log."; exit 1; }
+echo 'The real browsers followed the sign-in to the end'

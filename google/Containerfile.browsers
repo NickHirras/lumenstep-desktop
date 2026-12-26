@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The real Firefox and Chromium, a small Wayland compositor to show them in and the tools to look at
+# its windows, on top of the Online Accounts test image, for google/sign-in-browser-test.
+# Nothing here is packaged.
+FROM localhost/lumen-goa-test:latest
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        firefox-esr chromium labwc grim wlrctl wlr-randr wtype libglib2.0-bin libnss3-tools \
+        fonts-dejavu-core procps \
+    && rm -rf /var/lib/apt/lists/*
