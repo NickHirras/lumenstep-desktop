@@ -79,3 +79,7 @@ A machine in Trash still uses disk space. **Delete Permanently…** removes that
 Use [lumen-vm and its JSON API](cli.md) for the full lifecycle, including creating and configuring machines. Open the library with `lumen-virtual-machines`, review a file with `lumen-virtual-machines /path/to/image.iso` or return to a guest with `lumen-virtual-machines --show ID`. The [Lumen console](../docs/console.md#virtual-machines) offers `/vm` and `lumen vm list`. Desktop MCP can inspect resources, list the catalog, download a reviewed installer, create an offline machine from a reviewed image, finish installation on a stopped guest, duplicate a machine, save or restore a point and control power. In a Safe Mode Assistant thread, you can approve a command in an opted-in sandbox. Its output can include guest files. The VM tools cannot switch on access, send keystrokes, read the screen or clipboard, or permanently delete machines or points.
 
 From a checkout, run `./lumen packages` then `./lumen virtual-machines-test`. The test uses local packages, disposable images and an isolated Wayland session. No ISO download or host guest library is needed.
+
+### Fork a running desktop (experiment)
+
+The [fork proof of concept](fork/README.md) boots two writable copies of a running LumenStep desktop in separate KVM windows. Run `virtual-machines/fork/test --interactive` to try it on a disposable computer made from the ISO build. It runs separately from the installed app.

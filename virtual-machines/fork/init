@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# initramfs-tools sources /scripts/$BOOT after its normal local helpers.
+mountroot()
+{
+    modprobe virtiofs
+    udevadm settle
+    mount -t virtiofs fork-root "${rootmnt}" || panic "Cannot mount the fork"
+}

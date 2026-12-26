@@ -138,16 +138,20 @@ NEGATIVE = bytes(255 - value for value in range(256))
 
 class Machine:
     def __init__(self, work, *, iso=None, disks=(), discs=(), secure_boot=True, memory=4096,
-                 network="isolated", width=1440, height=900, firmware_state=None):
+                 network="isolated", width=1440, height=900, firmware_state=None, direct_boot=None, display="none"):
         """disks is a list of (image path, model name) pairs, attached as SATA drives
         in order. One without a model name is the drive a virtual machine app
         makes: virtio, with no maker or model to report. discs is a list of
         read-only disc images for SATA disc drives, which the firmware tries
         after the drives. network is "none", "isolated" (a link with no way out)
         or "online".
+        direct_boot supplies a kernel and initrd below build/ and a kernel command line.
+        The interactive fork test uses the GTK display for its outer machine.
         """
         self.work = image(os.path.join(work, "machine")).rsplit(os.sep, 1)[0]
         self.iso = image(iso) if iso else None
+        self.direct_boot = direct_boot
+        self.display = display
         self.disks = [(image(path), model) for path, model in disks]
         self.discs = [image(path) for path in discs]
         self.secure_boot = secure_boot
@@ -187,7 +191,7 @@ class Machine:
             "-global", "driver=cfi.pflash01,property=secure,value=on",
             "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={FIRMWARE}/OVMF_CODE_4M{suffix}",
             "-drive", f"if=pflash,format=raw,unit=1,file={self.vars}",
-            "-device", f"virtio-vga,xres={self.size[0]},yres={self.size[1]}", "-display", "none",
+            "-device", f"virtio-vga,xres={self.size[0]},yres={self.size[1]}", "-display", self.display,
             "-device", "qemu-xhci,id=usb", "-device", "usb-kbd,bus=usb.0",
             "-device", "usb-tablet,bus=usb.0", "-device", "virtio-rng-pci",
             "-audiodev", "none,id=audio", "-device", "ich9-intel-hda",
@@ -202,6 +206,9 @@ class Machine:
             "-qmp", "unix:control,server=on,wait=off",
             "-serial", "file:" + os.path.join(self.work, "serial.log"),
         ]
+        if self.direct_boot:
+            kernel, initrd, options = self.direct_boot
+            command += ["-kernel", image(kernel), "-initrd", image(initrd), "-append", options]
         if self.iso:
             command += ["-drive", f"if=none,id=stick,format=raw,readonly=on,file={self.iso}",
                         "-device", "usb-storage,bus=usb.0,drive=stick,removable=on,bootindex=1"]

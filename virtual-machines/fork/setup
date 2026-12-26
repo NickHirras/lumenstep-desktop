@@ -1,0 +1,62 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+grep -qw lumen.fork-test=1 /proc/cmdline
+systemd-detect-virt --vm | grep -qx kvm
+test -c /dev/kvm
+test "$(findmnt -n -o FSTYPE,FSROOT /)" = 'btrfs /@rootfs'
+test "$(findmnt -n -o FSTYPE,FSROOT /home)" = 'btrfs /@home'
+usermod -aG kvm tester
+hostnamectl hostname fork-source
+echo '127.0.1.1 fork-source' >>/etc/hosts
+runuser -u tester -- bash -ec '
+    mkdir -p ~/Documents ~/.config
+    echo original >~/Documents/experiment
+    echo "{\"size\":52,\"startup\":\"None\"}" >~/.config/lumenstep-desktop.json
+    echo "{\"state\":\"seen\",\"version\":1}" >~/.config/lumenstep-welcome.json
+'
+echo original >/etc/experiment
+mkdir -p /run/package/{DEBIAN,opt}
+touch /run/package/opt/installed
+cat >/run/package/DEBIAN/control <<'DEB'
+Package: fork-test
+Version: 1
+Architecture: all
+Maintainer: Test <test@example.invalid>
+Description: Disposable package for the fork experiment
+DEB
+dpkg-deb --build /run/package /opt/trial.deb
+mkdir -p /run/extra/scripts
+cp /run/lumentest/init /run/extra/scripts/fork
+cd /run/extra
+cp /boot/initrd.img-$(uname -r) /run/fork-initrd
+echo scripts/fork | cpio -o -H newc | gzip >>/run/fork-initrd
+chmod 644 /run/fork-initrd
+cat >/etc/greetd/config.toml <<'CFG'
+[general]
+runfile = "/run/fork-login"
+[terminal]
+vt = 7
+[default_session]
+command = "/usr/sbin/agreety --cmd /bin/bash"
+user = "_greetd"
+[initial_session]
+command = "/usr/bin/lumenstep-session"
+user = "tester"
+CFG
+mkdir -p /etc/systemd/system/greetd.service.d
+ln -sf /dev/null /etc/systemd/system/greetd.service.d/lumenstep.conf
+# Arrange the two QEMU windows in the source compositor.
+sed -i '/<\/windowRules>/i\
+    <windowRule title="QEMU (fork-a)"><action name="SnapToEdge" direction="left"/></windowRule>\
+    <windowRule title="QEMU (fork-b)"><action name="SnapToEdge" direction="right"/></windowRule>' \
+    /usr/lib/lumenstep/desktop/config/rc.xml
+systemctl daemon-reload
+systemctl restart greetd
+timeout 90 bash -c 'until pgrep -xu tester LumenShell; do sleep .5; done'
+sleep 4
+# GTK can advertise its initial 640x480 window as the preferred mode.
+runuser -u tester -- env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 \
+    bash -ec 'output=$(wlr-randr | head -1 | cut -d" " -f1)
+              wlr-randr --output "$output" --custom-mode 1600x1000'
+sleep 1

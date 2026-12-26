@@ -1,0 +1,10 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Inside a disposable copy of the ISO build container.
+set -eu
+apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-gui virtiofsd
+apt-get purge -y lumenstep-installer
+useradd -m -s /bin/bash tester
+rm -f /var/lib/dbus/machine-id
+ln -s /etc/machine-id /var/lib/dbus/machine-id
+: >/etc/machine-id

@@ -1,0 +1,47 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Runs under systemd in each fork. Only the serial port reports results.
+set -euo pipefail
+trap 'echo "FAIL at $LINENO"; systemctl --failed; journalctl -b -u greetd --no-pager; exit 1' ERR
+name=$(hostname)
+[[ $name = fork-a || $name = fork-b ]]
+[[ $(findmnt -n -o FSTYPE /) = virtiofs ]]
+[[ $(findmnt -n -o FSTYPE /home) = virtiofs ]]
+[[ $(ls /sys/class/net) = lo ]]
+test ! -e /dev/vda
+test ! -e /run/lumentest/agent
+grep -qx original /home/tester/Documents/experiment
+grep -qx original /etc/experiment
+python3 -c 'import json; assert json.load(open("/home/tester/.config/lumenstep-desktop.json"))["size"] == 52'
+dpkg-query -W lumenstep-desktop
+until pgrep -xu tester LumenShell; do sleep .3; done
+echo "READY $name $(cat /etc/machine-id)"
+read -r start </dev/ttyS1
+[[ $start = go ]]
+echo "$name" >/etc/experiment
+runuser -u tester -- sh -c 'hostname > ~/Documents/experiment'
+if [[ $name = fork-a ]]; then
+    dpkg -r nano
+    test ! -x /usr/bin/nano
+else
+    command -v nano
+    dpkg -i /opt/trial.deb
+    test -e /opt/installed
+fi
+sleep 2
+grep -qx "$name" /etc/experiment
+grep -qx "$name" /home/tester/Documents/experiment
+if [[ $name = fork-a ]]; then
+    test ! -e /opt/installed
+    message="I removed Nano. The original computer still has it."
+else
+    command -v nano
+    message="I installed fork-test. Nano is still here."
+fi
+echo "$message" >>/home/tester/Documents/experiment
+runuser -u tester -- env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 \
+    DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus lumen-editor /home/tester/Documents/experiment &
+until pgrep -xu tester LumenEditor; do sleep .2; done
+sleep 2
+echo "PASS $name"
+wait

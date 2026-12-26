@@ -1,0 +1,20 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run in a rootless build container. Only the output directory is writable on the host.
+set -eu
+mkdir -p /tree/@rootfs
+cd /tree/@rootfs
+tar -xf - --exclude='dev/*' --exclude='proc/*' --exclude='sys/*'
+rm -f .dockerenv .containerenv
+mkdir -p dev proc sys run
+mv home ../@home
+mkdir home
+cat >etc/fstab <<'FSTAB'
+/dev/vda / btrfs subvol=@rootfs,noatime 0 0
+/dev/vda /home btrfs subvol=@home,noatime 0 0
+FSTAB
+cp boot/vmlinuz-* /export/kernel
+cp boot/initrd.img-* /export/initrd
+chmod 644 /export/kernel /export/initrd
+truncate -s 20G /export/source.raw
+mkfs.btrfs -q -f -r /tree --subvol rw:@rootfs --subvol rw:@home /export/source.raw

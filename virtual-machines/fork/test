@@ -1,0 +1,26 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+[[ $EUID != 0 && $(uname -m) == x86_64 ]] || { echo "Run as a normal user on amd64" >&2; exit 1; }
+cd "$(dirname "$0")/../.."
+src=$PWD/virtual-machines/fork
+out=$PWD/build/fork
+mkdir -p "$out"
+exec 9>"$out/lock"
+flock -n 9 || { echo "A fork test is already running" >&2; exit 1; }
+[[ -r /dev/kvm && -w /dev/kvm ]] || { echo "Nested KVM required" >&2; exit 1; }
+live=localhost/lumen-iso-live
+podman image exists "$live" || { echo "Run ./lumen iso first to build $live" >&2; exit 1; }
+key=$(podman image inspect -f '{{.Id}}' "$live"; sha256sum "$src"/{prepare,disk})
+if [[ ! -f $out/source.raw || ! -f $out/kernel || ! -f $out/initrd || ! -f $out/key || $(cat "$out/key") != "$key" ]]; then
+    rm -f "$out/key"
+    container=$(podman create -i "$live" bash -s)
+    trap 'podman rm -f "$container" >/dev/null' EXIT
+    podman start -ai "$container" <"$src/prepare"
+    nice -n 15 podman export "$container" | nice -n 15 podman run --rm -i --network none \
+        -v "$out:/export" -v "$src:/src:ro" "$live" bash /src/disk
+    echo "$key" >"$out/key"
+    podman rm "$container" >/dev/null
+    trap - EXIT
+fi
+exec nice -n 15 python3 -B "$src/test.py" "$@"
