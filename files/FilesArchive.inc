@@ -364,7 +364,7 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
 - (void)presentCreateArchiveSheet:(id)sender
 {
     (void)sender;
-    if ([LMReview activeIn:[self window]]) return;
+    if (LMWindowHasActiveSheet([self window])) return;
     if ([FilesActivity shared]->registration) {
         [self showActivity:self];
         return;
@@ -529,7 +529,7 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
 - (void)presentExtractSheetForArchives:(NSArray *)archiveFiles
                             innerNodes:(NSArray *)virtualNodes
 {
-    if ([LMReview activeIn:[self window]]) return;
+    if (LMWindowHasActiveSheet([self window])) return;
     if ([FilesActivity shared]->registration) {
         [self showActivity:self];
         return;

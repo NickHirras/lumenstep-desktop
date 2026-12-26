@@ -64,6 +64,7 @@
     highlight = (NSInteger)[entries count] - 1;
     [self setFrame:[root bounds]];
     [root addSubview:self];
+    LMWindowRefreshOccludedTracking(win);
     [self computeGeometry];
     [win makeFirstResponder:self];
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
@@ -119,7 +120,7 @@
     (void)dirtyRect;
     LMPalette p = LMPaletteCurrent();
     [[LMRawColor(0x000000) colorWithAlphaComponent:p.dark ? 0.22 : 0.08] setFill];
-    NSRectFill([self bounds]);
+    NSRectFillUsingOperation([self bounds], NSCompositeSourceOver);
     BOOL rtl = LMViewIsRTL(owner ?: (NSView *)self);
     NSFont *font = LMFontWeight(LMTypeActionSize, LMTypeSemiBoldWeight);
     for (NSUInteger i = 0; i < [entries count] && i < [itemRects count]; i++) {
@@ -161,6 +162,10 @@
     }
     [self dismiss:YES];
 }
+- (void)rightMouseDown:(NSEvent *)event { (void)event; [self dismiss:YES]; }
+- (void)otherMouseDown:(NSEvent *)event { (void)event; [self dismiss:YES]; }
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
+- (void)mouseMoved:(NSEvent *)event { (void)event; }
 - (void)keyDown:(NSEvent *)event {
     NSString *s = [event charactersIgnoringModifiers];
     unichar c = [s length] ? [s characterAtIndex:0] : 0;
@@ -720,6 +725,11 @@
     [pill stroke];
 }
 - (NSString *)accessibilityRole { return NSAccessibilityToolbarRole; }
+- (void)mouseDown:(NSEvent *)event { (void)event; }
+- (void)rightMouseDown:(NSEvent *)event { (void)event; }
+- (void)otherMouseDown:(NSEvent *)event { (void)event; }
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
+- (void)mouseMoved:(NSEvent *)event { (void)event; }
 - (NSString *)accessibilityLabel { return [barLabel length] ? barLabel : @"Contextual tools"; }
 - (NSArray *)accessibilityChildren {
     NSMutableArray *children = [NSMutableArray array];

@@ -524,10 +524,15 @@ static void lrDrawStar(NSRect rect, BOOL filled, LMPalette palette, unsigned sur
     }
 }
 
+- (NSView *)hitTest:(NSPoint)point {
+    if (dismissing) return nil;
+    return [super hitTest:point];
+}
 - (void)presentAnimated:(BOOL)animated {
     dismissing = NO;
     [card setAcceptingInput:YES];
     [self layoutPopover];
+    LMWindowRefreshOccludedTracking([self window]);
     [motion setExpanded:YES animated:animated && !LMReducedMotion()];
     [[self window] makeFirstResponder:[themeSegments selectedButton]];
 }
@@ -573,6 +578,8 @@ static void lrDrawStar(NSRect rect, BOOL filled, LMPalette palette, unsigned sur
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     if (!NSPointInRect(p, [card frame])) [owner dismissTypePopover:YES];
 }
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
+- (void)mouseMoved:(NSEvent *)event { (void)event; }
 @end
 
 static NSString *lrRelativeTimeString(NSDate *date) {
@@ -624,12 +631,18 @@ static NSString *lrFullDateString(NSDate *date) {
     return self;
 }
 - (void)dealloc {
+    if (hoverTracking) { [self removeTrackingRect:hoverTracking]; hoverTracking = 0; }
     [items release];
     [pressedStar release];
     [activeStarKey release];
     [hoveredStarKey release];
     [poppedStarKey release];
     [super dealloc];
+}
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    if (!newWindow && hoverTracking) { [self removeTrackingRect:hoverTracking]; hoverTracking = 0; }
+    if (!newWindow && hoveredStarKey) { [hoveredStarKey release]; hoveredStarKey = nil; }
+    [super viewWillMoveToWindow:newWindow];
 }
 - (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection {
     return rtl ? NSUserInterfaceLayoutDirectionRightToLeft : NSUserInterfaceLayoutDirectionLeftToRight;
@@ -642,6 +655,15 @@ static NSString *lrFullDateString(NSDate *date) {
 }
 - (void)updateHoveredStar:(NSEvent *)event {
     if (navigation) return;
+    if (LMWindowHasActiveSheet([self window]) ||
+        !LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow])) {
+        if (hoveredStarKey) {
+            [hoveredStarKey release];
+            hoveredStarKey = nil;
+            [self setNeedsDisplay:YES];
+        }
+        return;
+    }
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     NSUInteger i = [self indexAt:p];
     NSString *next = (i != NSNotFound && NSPointInRect(p, [self star:[self rectForRow:i]]))

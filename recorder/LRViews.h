@@ -122,6 +122,7 @@
     LRTranscriptListView *transcriptListView;
 
     // Non-shifting overlay toast
+    NSView *toastOverlay;
     NSString *toastMessage;
     NSTimer *toastTimer;
 

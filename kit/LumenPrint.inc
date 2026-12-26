@@ -1794,8 +1794,17 @@ static void lmDrawMarkdownDecorationsForPage(NSTextStorage *storage,
     return toast;
 }
 
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    if (!newWindow && trackingTag) {
+        [self removeTrackingRect:trackingTag];
+        trackingTag = 0;
+        hovered = NO;
+    }
+    [super viewWillMoveToWindow:newWindow];
+}
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    if (trackingTag) { [self removeTrackingRect:trackingTag]; trackingTag = 0; }
     [animTimer invalidate];
     [holdTimer invalidate];
     [messageText release];
@@ -1842,6 +1851,11 @@ static void lmDrawMarkdownDecorationsForPage(NSTextStorage *storage,
 
 - (void)mouseEntered:(NSEvent *)event { (void)event; hovered = YES; }
 - (void)mouseExited:(NSEvent *)event { (void)event; hovered = NO; }
+- (void)mouseDown:(NSEvent *)event { (void)event; }
+- (void)rightMouseDown:(NSEvent *)event { (void)event; }
+- (void)otherMouseDown:(NSEvent *)event { (void)event; }
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
+- (void)mouseMoved:(NSEvent *)event { (void)event; }
 
 - (void)tickAnim:(NSTimer *)t {
     (void)t;
@@ -2177,6 +2191,7 @@ static NSTextField *lmSheetInput(NSView *parent, NSString *placeholder, NSString
     [sheet setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     [sheet buildSubviews];
     [root addSubview:sheet];
+    LMWindowRefreshOccludedTracking(owner);
 
     const char *fixtureEnv = getenv("LUMEN_PRINT_FIXTURE");
     const char *previewEnv = getenv("LUMEN_PREVIEW_SESSION");
@@ -3767,6 +3782,7 @@ static NSString *lmSuggestedPDFFilename(NSString *title) {
 - (void)rightMouseDown:(NSEvent *)event { (void)event; }
 - (void)otherMouseDown:(NSEvent *)event { (void)event; }
 - (void)scrollWheel:(NSEvent *)event { (void)event; }
+- (void)mouseMoved:(NSEvent *)event { (void)event; }
 
 - (void)advanceMotion:(NSTimer *)sender {
     NSTimeInterval now = LMMotionNow();

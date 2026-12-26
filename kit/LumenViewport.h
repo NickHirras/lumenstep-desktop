@@ -20,6 +20,14 @@
 - (NSView *)surface;
 @end
 
+static NSComparisonResult lmViewportSubviewOrder(id a, id b, void *ctx) {
+    NSScrollView *sv = (NSScrollView *)ctx;
+    BOOL aOwn = (a == [sv contentView] || a == [sv verticalScroller] || a == [sv horizontalScroller]);
+    BOOL bOwn = (b == [sv contentView] || b == [sv verticalScroller] || b == [sv horizontalScroller]);
+    if (aOwn != bOwn) return aOwn ? NSOrderedAscending : NSOrderedDescending;
+    return NSOrderedSame;
+}
+
 @implementation LMViewport
 - (NSView *)surface { return surface; }
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
@@ -35,6 +43,7 @@
     [self setHasHorizontalScroller:horizontal];
     [self setHasVerticalScroller:vertical];
     [self tile];
+    [self sortSubviewsUsingFunction:lmViewportSubviewOrder context:self];
     NSSize space=[self contentSize];
     NSSize page=NSMakeSize(MAX(minimum.width,space.width),MAX(minimum.height,space.height));
     [[self documentView] setFrameSize:page];

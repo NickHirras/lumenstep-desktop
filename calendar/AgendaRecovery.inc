@@ -248,7 +248,7 @@ static BOOL expiredEntry(NSDictionary *entry) {
 }
 
 - (void)requestEmptyTrash:(id)sender {
-    if (![self window] || [LMReview activeIn:[self window]]) return;
+    if (![self window] || LMWindowHasActiveSheet([self window])) return;
     NSArray *entries=[self trashEntries];
     if (![entries count]) {
         [self showToast:entries?@"Trash is already empty.":@"Trash unavailable — check storage." error:!entries];
@@ -304,7 +304,7 @@ static BOOL expiredEntry(NSDictionary *entry) {
 }
 
 - (void)requestPermanentDeleteSelected:(id)sender {
-    if (!selectedEvent || [selectedEvent isOnline] || ![self window] || [LMReview activeIn:[self window]]) return;
+    if (!selectedEvent || [selectedEvent isOnline] || ![self window] || LMWindowHasActiveSheet([self window])) return;
     id ev=[selectedEvent event];
     if ([ev rrule]) {
         [self showToast:@"This appointment repeats. Open the occurrence to change it." error:YES];

@@ -52,7 +52,8 @@
 }
 - (void)lmUpdateHoverFromEvent:(NSEvent *)event {
     if (!lmTracksHover) return;
-    if (![[self window] isKeyWindow] || ![surface canBrowse] || [LMReview activeIn:[self window]]) {
+    if (![[self window] isKeyWindow] || ![surface canBrowse] || LMWindowHasActiveSheet([self window]) ||
+        !LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow])) {
         if (lmHoverRow != NSNotFound) {
             lmHoverRow = NSNotFound;
             LMSpringTargetSpec(&lmHoverWash, 0, LMMotionNow(), LMSpringEffectsFast, LMReducedMotion());

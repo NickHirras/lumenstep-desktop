@@ -220,6 +220,39 @@ int main(int argc, const char **argv) {
         assert(harness->callbackFired && !harness->wasConfirmed && [LMReview activeIn:win] == nil);
     }
     printf("LumenKit LMFormSheet validation, stem selection, compact layout and cancel, and a review of a text to read passed\n");
+
+    // LMReview blocks momentum scroll and absorbs mouseMoved:.
+    NSWindow *rvWin = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 400)
+        styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [rvWin setReleasedWhenClosed:NO];
+    LMReview *rvSheet = [LMReview presentIn:rvWin header:0 title:@"Check sheet?"
+        explanation:@"Sheet absorbs mouse moves." confirm:@"Continue"
+        target:harness action:@selector(reviewDone:)];
+    assert(rvSheet && [rvSheet lumenBlocksScrollMomentum]);
+    [rvSheet mouseMoved:[NSEvent mouseEventWithType:NSMouseMoved location:NSMakePoint(10, 10)
+        modifierFlags:0 timestamp:0 windowNumber:[rvWin windowNumber] context:nil eventNumber:1 clickCount:0 pressure:0]];
+    assert(LMWindowHasActiveSheet(rvWin));
+    assert([LMReview cancelActiveIn:rvWin]);
+    [rvWin close];
+    [rvWin release];
+
+    // LMChoiceMenu resizes with owner and dismisses on window resize.
+    NSWindow *chWin = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
+        styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [chWin setReleasedWhenClosed:NO];
+    LMChoice *resizeChoice = [[[LMChoice alloc] initWithFrame:NSMakeRect(20, 20, 120, 32)] autorelease];
+    [resizeChoice addItemsWithTitles:[NSArray arrayWithObjects:@"One", @"Two", @"Three", nil]];
+    [[chWin contentView] addSubview:resizeChoice];
+    [resizeChoice mouseDown:nil];
+    NSView *menuOverlay = [[[chWin contentView] subviews] lastObject];
+    assert([menuOverlay isKindOfClass:[LMChoiceMenu class]]);
+    assert(([menuOverlay autoresizingMask] & (NSViewWidthSizable | NSViewHeightSizable)) ==
+           (NSViewWidthSizable | NSViewHeightSizable));
+    [chWin setContentSize:NSMakeSize(460, 340)];
+    assert(![menuOverlay superview]);
+    [chWin close];
+    [chWin release];
+
     [pool drain];
     return 0;
 }

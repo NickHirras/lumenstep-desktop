@@ -782,13 +782,15 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
 - (void)rightMouseDown:(NSEvent *)event { (void)event; }
 - (void)otherMouseDown:(NSEvent *)event { (void)event; }
 - (void)scrollWheel:(NSEvent *)event { (void)event; }
+- (void)mouseMoved:(NSEvent *)event { (void)event; }
+- (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
 
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     LMPalette p = LMPaletteCurrent();
     double scrimAlpha = p.dark ? LMOpacityScrimDark : LMOpacityScrimLight;
     [[[NSColor blackColor] colorWithAlphaComponent:scrimAlpha] setFill];
-    NSRectFill([self bounds]);
+    NSRectFillUsingOperation([self bounds], NSCompositeSourceOver);
 
     NSRect pr = [panel frame];
     if (NSIsEmptyRect(pr)) return;

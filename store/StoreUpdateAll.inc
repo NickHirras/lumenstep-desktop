@@ -162,6 +162,7 @@ static BOOL restartIsWaiting(void) {
             title:@"Update All would remove software" explanation:[preview errorMessage]
             confirm:nil target:self action:@selector(reviewed:)];
         [sheet setTextScale:scale touch:touch rightToLeft:rtl];
+        if (sheet) [self layoutMainWindow];
         if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: update-all stopped removals=%lu", (unsigned long)[blocked count]);
         [self updateStatus];
         return YES;

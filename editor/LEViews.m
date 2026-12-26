@@ -288,7 +288,7 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
     (void)event;
     LEEditor *editor = stripPanel ? stripPanel->owner : nil;
     if (!editor || !tabItem || ![editor->tabs containsObject:tabItem] ||
-        [LMReview activeIn:editor->window] || editor->comparison) return nil;
+        LMWindowHasActiveSheet(editor->window) || editor->comparison) return nil;
     NSUInteger idx = [editor->tabs indexOfObjectIdenticalTo:tabItem];
     NSUInteger count = [editor->tabs count];
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Tab"] autorelease];
@@ -315,7 +315,7 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
     LEEditor *editor = stripPanel ? stripPanel->owner : nil;
     LETab *item = [sender representedObject];
     if (!editor || ![editor->tabs containsObject:item] ||
-        [LMReview activeIn:editor->window] || editor->comparison) return;
+        LMWindowHasActiveSheet(editor->window) || editor->comparison) return;
     NSString *cmd = [sender title];
     NSUInteger idx = [editor->tabs indexOfObjectIdenticalTo:item];
     if ([cmd isEqual:@"New Tab"]) {
@@ -418,27 +418,27 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
 }
 - (void)chooseTab:(id)sender {
     LETab *item = [sender representedObject];
-    if (![LMReview activeIn:owner->window] && [owner->tabs containsObject:item]) [owner activate:item];
+    if (!LMWindowHasActiveSheet(owner->window) && [owner->tabs containsObject:item]) [owner activate:item];
 }
 - (void)tabButtonPressed:(LETabButton *)sender {
-    if ([LMReview activeIn:owner->window] || owner->comparison) return;
+    if (LMWindowHasActiveSheet(owner->window) || owner->comparison) return;
     if (sender->tabItem && [owner->tabs containsObject:sender->tabItem])
         [owner activate:sender->tabItem];
 }
 - (void)tabClosePressed:(LMBarButton *)sender {
-    if ([LMReview activeIn:owner->window] || owner->comparison) return;
+    if (LMWindowHasActiveSheet(owner->window) || owner->comparison) return;
     NSInteger idx = [sender tag];
     if (idx >= 0 && (NSUInteger)idx < [owner->tabs count])
         [owner requestClose:List([owner->tabs objectAtIndex:(NSUInteger)idx])];
 }
 - (void)newTabPressed:(id)sender {
     (void)sender;
-    if (![LMReview activeIn:owner->window] && !owner->comparison)
+    if (!LMWindowHasActiveSheet(owner->window) && !owner->comparison)
         [owner command:@"New Tab"];
 }
 - (void)openAllTabsMenu:(id)sender {
     (void)sender;
-    if ([LMReview activeIn:owner->window] || owner->comparison) return;
+    if (LMWindowHasActiveSheet(owner->window) || owner->comparison) return;
     NSMenu *menu = [owner options:@"All Tabs"];
     NSMenuItem *newEntry = [menu addItemWithTitle:@"New Tab" action:@selector(newTabPressed:) keyEquivalent:@""];
     [newEntry setTarget:self];
@@ -456,7 +456,7 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
     [allTabsBtn showMenu:menu];
 }
 - (void)invoke:(LMBarButton *)button {
-    if ([LMReview activeIn:owner->window]) return;
+    if (LMWindowHasActiveSheet(owner->window)) return;
     NSString *key = [button command];
     if ([key hasPrefix:@"All Tabs"]) {
         [self openAllTabsMenu:button];
@@ -503,7 +503,7 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
 }
 - (BOOL)tabStripCanInteractWithButton:(LMTabItemButton *)button {
     (void)button;
-    return owner && ![LMReview activeIn:owner->window] && !owner->comparison;
+    return owner && !LMWindowHasActiveSheet(owner->window) && !owner->comparison;
 }
 - (BOOL)tabStripCanReorderButton:(LMTabItemButton *)button {
     (void)button;
@@ -1148,7 +1148,7 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
                 [NSValue valueWithRange:tab->selection], [NSNumber numberWithUnsignedInteger:tab->base]);
 }
 - (id)lumenBeginDictationSession {
-    if (!owner || !owner->tab || owner->loading || owner->quitting || [LMReview activeIn:owner->window])
+    if (!owner || !owner->tab || owner->loading || owner->quitting || LMWindowHasActiveSheet(owner->window))
         return nil;
     if (owner->detached) [owner showSelection];
     LETab *t = owner->tab;
@@ -1185,7 +1185,7 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
     if (tok->finalized || !owner || owner->quitting || owner->loading ||
         owner->tab != tok->tab || tok->tab->doc != tok->doc ||
         tok->doc->editRevision != tok->expectedRevision ||
-        [LMReview activeIn:owner->window]) {
+        LMWindowHasActiveSheet(owner->window)) {
         [self lumenFinalizeDictationSession:tok];
         return NO;
     }

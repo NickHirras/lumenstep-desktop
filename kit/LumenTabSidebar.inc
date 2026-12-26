@@ -71,7 +71,6 @@
 
 @implementation LMTabSidebar
 - (BOOL)isFlipped { return YES; }
-- (BOOL)isOpaque { return YES; }
 - (BOOL)isPinned { return pinned; }
 - (BOOL)isExpanded { return expanded; }
 - (void)drawRect:(NSRect)dirty {
@@ -122,7 +121,17 @@
     }
     return self;
 }
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    if (!newWindow) {
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(reconcile) object:nil];
+        if (tracking) { [self removeTrackingRect:tracking]; tracking = 0; }
+        inside = NO;
+    }
+    [super viewWillMoveToWindow:newWindow];
+}
 - (void)dealloc {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(reconcile) object:nil];
+    if (tracking) { [self removeTrackingRect:tracking]; tracking = 0; }
     [motion stop]; [motion setLayoutDelegate:nil]; [motion release];
     [matches release];
     [keys release]; [titles release]; [buttons release]; [closers release];
@@ -317,10 +326,20 @@
 }
 - (void)trackPointer:(NSEvent *)event {
     if ([event window] != [self window]) return;
+    if (LMWindowHasActiveSheet([self window]) ||
+        !LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow])) {
+        [self mouseExited:event];
+        return;
+    }
     NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
     if (NSPointInRect(point,[self bounds])) [self mouseEntered:event];
     else [self mouseExited:event];
 }
+- (void)mouseDown:(NSEvent *)event { (void)event; }
+- (void)rightMouseDown:(NSEvent *)event { (void)event; }
+- (void)otherMouseDown:(NSEvent *)event { (void)event; }
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
+- (void)mouseMoved:(NSEvent *)event { (void)event; }
 - (void)mouseEntered:(NSEvent *)event {
     if (inside) return;
     inside = YES; [self cancelDelay];

@@ -593,7 +593,7 @@
 
 - (void)rebuildKeyViewLoop
 {
-    if (![self window] || pathEditing || renamingPath || [LMReview activeIn:[self window]]) return;
+    if (![self window] || pathEditing || renamingPath || LMWindowHasActiveSheet([self window])) return;
     NSArray *candidates = [NSArray arrayWithObjects:
         locationsButton, backButton, forwardButton, upButton,
         locationButton, copyLocationButton,
@@ -628,7 +628,7 @@
 
 - (void)consumeReveal
 {
-    if (!getenv("LUMEN_DESKTOP") || pathEditing || renamingPath || [LMReview activeIn:[self window]]) return;
+    if (!getenv("LUMEN_DESKTOP") || pathEditing || renamingPath || LMWindowHasActiveSheet([self window])) return;
     NSDictionary *env = [[NSProcessInfo processInfo] environment];
     NSString *runtime = [env objectForKey:@"LUMEN_RUN"] ?: [env objectForKey:@"XDG_RUNTIME_DIR"];
     if (![runtime isAbsolutePath]) return;
@@ -725,7 +725,7 @@
 
 - (BOOL)isBusyForExternalOpen
 {
-    return ([LMReview activeIn:[self window]] != nil) || ([LMPrintSheet activeIn:[self window]] != nil) || (renamingPath != nil);
+    return LMWindowHasActiveSheet([self window]) || (renamingPath != nil);
 }
 
 - (void)ensureInspectorVisible:(BOOL)animated

@@ -221,11 +221,4 @@
     [super resignKeyWindow];
 }
 
-- (void)displayIfNeeded {
-    if ([movieView->stage needsDisplay] && ![movieView->transport isHidden]) {
-        [movieView->transport setNeedsDisplay:YES];
-    }
-    [super displayIfNeeded];
-}
-
 @end

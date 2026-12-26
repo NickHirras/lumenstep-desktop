@@ -3304,6 +3304,21 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
     }
     [super mouseDown:event];
 }
+- (void)rightMouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (popover && popover->cardView && !NSPointInRect(p, [popover->cardView frame])) {
+        [popover dismissPopover];
+        return;
+    }
+}
+- (void)otherMouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (popover && popover->cardView && !NSPointInRect(p, [popover->cardView frame])) {
+        [popover dismissPopover];
+        return;
+    }
+}
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
 - (void)keyDown:(NSEvent *)event {
     NSString *chars = [event charactersIgnoringModifiers];
     if ([event keyCode] == 53 || ([chars length] && [chars characterAtIndex:0] == 27)) {

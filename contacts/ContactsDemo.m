@@ -2917,7 +2917,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 - (void)beginNewGroup:(id)sender {
     [newGroupButton acknowledgePress];
     if (!store) return;
-    if (editing || merging || onlineWriting) return;
+    if (editing || merging || onlineWriting || LMWindowHasActiveSheet([self window])) return;
     creatingGroup = YES;
     page = LMNavigation;
     [groupField setStringValue:@""];
@@ -2992,7 +2992,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 
 - (void)beginMerge:(id)sender {
     [mergeButton acknowledgePress];
-    if (editing || merging || onlineWriting || creatingGroup || [self isOnlineMode] || [LMReview activeIn:[self window]]) return;
+    if (editing || merging || onlineWriting || creatingGroup || [self isOnlineMode] || LMWindowHasActiveSheet([self window])) return;
     if (!store) { ContactLog(@"Edit blocked by protected recovery"); [self explainRecovery]; return; }
     if (!selection || [selection readOnly]) return;
     NSArray *cands = [self buildMergeCandidatesFor:selection];
@@ -3201,7 +3201,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 
 - (void)beginNew:(id)sender {
     [add acknowledgePress];
-    if (editing || merging || onlineWriting || creatingGroup || [LMReview activeIn:[self window]]) return;
+    if (editing || merging || onlineWriting || creatingGroup || LMWindowHasActiveSheet([self window])) return;
     if (!store) { ContactLog(@"Edit blocked by protected recovery"); [self explainRecovery]; return; }
     if ([recovery objectForKey:activeOnlineSource ? @"online" : @"local"]) { [self restoreDraft]; return; }
     if ([self isOnlineMode] && [self onlineSourceIsReadOnly]) return;
@@ -3211,7 +3211,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 
 - (void)beginEdit:(id)sender {
     [edit acknowledgePress];
-    if (editing || merging || onlineWriting || creatingGroup || [LMReview activeIn:[self window]]) return;
+    if (editing || merging || onlineWriting || creatingGroup || LMWindowHasActiveSheet([self window])) return;
     if (!store) { ContactLog(@"Edit blocked by protected recovery"); [self explainRecovery]; return; }
     if ([recovery objectForKey:activeOnlineSource ? @"online" : @"local"]) { [self restoreDraft]; return; }
     if ([self isOnlineMode]) {
@@ -3323,7 +3323,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 - (void)deleteSelectedContact:(id)sender {
     [deleteButton acknowledgePress];
     if (!store) return;
-    if (editing || merging || onlineWriting || [LMReview activeIn:[self window]]) return;
+    if (editing || merging || onlineWriting || LMWindowHasActiveSheet([self window])) return;
     if ([self isOnlineMode]) {
         if (![onlineRows containsObject:selectedOnlineRow] ||
             ![onlineListQuery isEqual:[[search currentValue] stringByTrimmingCharactersInSet:
@@ -3372,7 +3372,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 - (void)commitEdits:(id)sender {
     [done acknowledgePress];
     if (merging) {
-        if (!store || !selection || !mergeDonor || saving || [LMReview activeIn:[self window]]) return;
+        if (!store || !selection || !mergeDonor || saving || LMWindowHasActiveSheet([self window])) return;
         NSString *donorName = [[personName(mergeDonor) copy] autorelease];
         BOOL combine = [mergeSegments selectedIndex] == 0;
         if ([self mergeDonor:mergeDonor intoPrimary:selection combineMultiValues:combine]) {
@@ -3900,7 +3900,7 @@ static NSString *contactsReadVCardFile(NSString *path) {
 - (void)importVCard:(id)sender {
     [importButton acknowledgePress];
     if (!store) return;
-    if (editing || merging || [self isOnlineMode]) return;
+    if (editing || merging || [self isOnlineMode] || LMWindowHasActiveSheet([self window])) return;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     [panel setCanChooseDirectories:NO];
     [panel setAllowsMultipleSelection:YES];

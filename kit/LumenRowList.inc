@@ -14,6 +14,14 @@
     }
     return self;
 }
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    if (!newWindow && lmHoverTracking) {
+        [self removeTrackingRect:lmHoverTracking];
+        lmHoverTracking = 0;
+        lmHoverRow = NSNotFound;
+    }
+    [super viewWillMoveToWindow:newWindow];
+}
 - (void)dealloc {
     if (lmHoverTracking) [self removeTrackingRect:lmHoverTracking];
     [rowSelection release];
@@ -51,8 +59,8 @@
 }
 - (void)lmUpdateHoverFromEvent:(NSEvent *)event {
     if (!lmTracksHover) return;
-    Class review = NSClassFromString(@"LMReview");
-    if (![[self window] isKeyWindow] || (review && [review activeIn:[self window]])) {
+    if (![[self window] isKeyWindow] || LMWindowHasActiveSheet([self window]) ||
+        !LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow])) {
         if (lmHoverRow != NSNotFound) {
             lmHoverRow = NSNotFound;
             LMSpringTargetSpec(&lmHoverWash, 0, LMMotionNow(), LMSpringEffectsFast, LMReducedMotion());
@@ -100,8 +108,7 @@
     LMPalette p = LMPaletteCurrent();
     LMCollectionDrawSelection(rect, selected, focused && [rowSelection focusIndex] == i, p);
     if (lmTracksHover && !selected && i == lmHoverRow && keyWin) {
-        Class review = NSClassFromString(@"LMReview");
-        if (!review || ![review activeIn:[self window]]) {
+        if (!LMWindowHasActiveSheet([self window])) {
             if (LMSpringAdvance(&lmHoverWash, LMMotionNow())) LMRequestFrame(self, &lmHoverRequested);
             if (lmHoverWash.value > 0.001) {
                 [[LMRawColor(p.ink) colorWithAlphaComponent:lmHoverWash.value] setFill];

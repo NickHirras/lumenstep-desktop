@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 - (BOOL)canBrowse {
-    return !editing && !merging && !onlineWriting && ![LMReview activeIn:[self window]];
+    return !editing && !merging && !onlineWriting && !LMWindowHasActiveSheet([self window]);
 }
 
 - (CGFloat)textScale {

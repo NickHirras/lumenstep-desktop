@@ -1006,7 +1006,8 @@ void LMDrawTabLabel(NSString *rawTitle, NSRect textRect, CGFloat restingWidth,
     return (CGFloat)lmClamp01(revealSpring.value);
 }
 - (NSView *)hitTest:(NSPoint)point {
-    if (![self isCloseInteractive] && [self closeRevealProgress] < 0.35) {
+    CGFloat progress = revealInitialized ? (CGFloat)lmClamp01(revealSpring.value) : 0.0;
+    if (![self isCloseInteractive] && progress < 0.35) {
         return nil;
     }
     return [super hitTest:point];

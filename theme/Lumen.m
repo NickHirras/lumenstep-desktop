@@ -42,6 +42,223 @@ static void pillOpt(NSRect r, CGFloat radius, unsigned int fill, unsigned int ed
     pill(r, radius, fill, edge, edge != 0);
 }
 
+static BOOL lmHasVisibleOverlappingLaterSibling(NSView *node, NSRect rectInNode) {
+    NSView *parent = [node superview];
+    if (!parent) return NO;
+    NSArray *subs = [parent subviews];
+    NSUInteger count = [subs count];
+    if (count < 2) return NO;
+    NSUInteger idx = [subs indexOfObjectIdenticalTo:node];
+    if (idx == NSNotFound || idx + 1 >= count) return NO;
+    NSRect rectInParent = [node convertRect:rectInNode toView:parent];
+    if (NSIsEmptyRect(rectInParent)) return NO;
+    for (NSUInteger i = idx + 1; i < count; i++) {
+        NSView *sib = [subs objectAtIndex:i];
+        if (![sib isHidden] && NSIntersectsRect(rectInParent, [sib frame]))
+            return YES;
+    }
+    return NO;
+}
+
+static BOOL lmViewOccludedInRect(NSView *view, NSRect rectInView) {
+    if (!view || ![view window] || [view isHidden]) return NO;
+    NSRect curRect = NSIntersectionRect(rectInView, [view visibleRect]);
+    if (NSIsEmptyRect(curRect)) return NO;
+    NSView *cur = view;
+    while (cur) {
+        NSView *parent = [cur superview];
+        if (!parent) break;
+        if (lmHasVisibleOverlappingLaterSibling(cur, curRect)) return YES;
+        curRect = NSIntersectionRect([cur convertRect:curRect toView:parent], [parent bounds]);
+        if (NSIsEmptyRect(curRect)) break;
+        cur = parent;
+    }
+    return NO;
+}
+
+static BOOL lmViewUnoccludedAtWindowPoint(NSView *view, NSPoint winPt) {
+    NSWindow *w = [view window];
+    NSView *content = [w contentView];
+    if (!content) return YES;
+    NSView *frameView = [content superview] ?: content;
+    NSPoint cpt = frameView ? [frameView convertPoint:winPt fromView:nil] : winPt;
+    NSView *hit = [content hitTest:cpt];
+    return hit != nil && (hit == view || [hit isDescendantOf:view]);
+}
+
+static BOOL lmViewContainsPtr(NSView *root, uintptr_t target) {
+    if (!target || !root) return NO;
+    if ((uintptr_t)root == target) return YES;
+    for (NSView *sub in [root subviews]) {
+        if (lmViewContainsPtr(sub, target)) return YES;
+    }
+    return NO;
+}
+
+#define LM_MAX_TRACK_WINS 64
+typedef struct {
+    NSInteger winNum;
+    BOOL hasLast;
+    NSPoint lastPt;
+    uintptr_t lastHitPtr; // Identity only; validated with lmViewContainsPtr before casting.
+} LMWinTrackState;
+
+static LMWinTrackState lmTrackStates[LM_MAX_TRACK_WINS];
+
+static LMWinTrackState *lmTrackStateForWindow(NSInteger winNum, BOOL create) {
+    if (!winNum) return NULL;
+    for (int i = 0; i < LM_MAX_TRACK_WINS; i++) {
+        if (lmTrackStates[i].winNum == winNum) return &lmTrackStates[i];
+    }
+    if (!create) return NULL;
+    for (int i = 0; i < LM_MAX_TRACK_WINS; i++) {
+        if (lmTrackStates[i].winNum == 0) {
+            lmTrackStates[i] = (LMWinTrackState){ .winNum = winNum };
+            return &lmTrackStates[i];
+        }
+    }
+    for (int i = 0; i < LM_MAX_TRACK_WINS; i++) {
+        if (![NSApp windowWithWindowNumber:lmTrackStates[i].winNum]) {
+            lmTrackStates[i] = (LMWinTrackState){ .winNum = winNum };
+            return &lmTrackStates[i];
+        }
+    }
+    lmTrackStates[0] = (LMWinTrackState){ .winNum = winNum };
+    return &lmTrackStates[0];
+}
+
+static void lmClearTrackStateForWindow(NSInteger winNum) {
+    if (!winNum) return;
+    for (int i = 0; i < LM_MAX_TRACK_WINS; i++) {
+        if (lmTrackStates[i].winNum == winNum) {
+            lmTrackStates[i] = (LMWinTrackState){ 0 };
+        }
+    }
+}
+
+@interface LMTrackEntry : NSObject {
+@public
+    NSView *view;
+    GSTrackingRect *rect;
+    BOOL isCursor;
+    BOOL sendEnter;
+    BOOL sendExit;
+}
+@end
+@implementation LMTrackEntry
+- (void)dealloc {
+    [view release];
+    [rect release];
+    [super dealloc];
+}
+@end
+
+@interface NSView (LMTrackingOcclusion)
+- (BOOL)lmContainsTrackingRect:(GSTrackingRect *)target cursor:(BOOL)isCursor;
+- (void)lmCollectTrackingOcclusionForHit:(NSView *)hit
+                                 lastHit:(NSView *)lastHit
+                                   newPt:(NSPoint)newPt
+                                  lastPt:(NSPoint)lastPt
+                                 hasLast:(BOOL)hasLast
+                               isWinExit:(BOOL)isWinExit
+                                 disable:(BOOL)disable
+                                 entries:(NSMutableArray *)entries;
+@end
+
+@implementation NSView (LMTrackingOcclusion)
+- (BOOL)lmContainsTrackingRect:(GSTrackingRect *)target cursor:(BOOL)isCursor {
+    NSArray *arr = isCursor ? _cursor_rects : _tracking_rects;
+    return [arr indexOfObjectIdenticalTo:target] != NSNotFound;
+}
+- (void)lmCollectTrackingOcclusionForHit:(NSView *)hit
+                                 lastHit:(NSView *)lastHit
+                                   newPt:(NSPoint)newPt
+                                  lastPt:(NSPoint)lastPt
+                                 hasLast:(BOOL)hasLast
+                               isWinExit:(BOOL)isWinExit
+                                 disable:(BOOL)disable
+                                 entries:(NSMutableArray *)entries {
+    if ([self isHidden]) return;
+    if ([_tracking_rects count] || [_cursor_rects count]) {
+        BOOL unoccNow = (!isWinExit && hit != nil && (hit == self || [hit isDescendantOf:self]));
+        BOOL unoccLast = (hasLast && lastHit != nil && (lastHit == self || [lastHit isDescendantOf:self]));
+        NSPoint ptNow = [self convertPoint:newPt fromView:nil];
+        NSPoint ptLast = hasLast ? [self convertPoint:lastPt fromView:nil] : NSZeroPoint;
+        NSRect vis = [self visibleRect];
+        for (int pass = 0; pass < 2; pass++) {
+            BOOL isCursor = (pass == 1);
+            NSArray *arr = isCursor ? _cursor_rects : _tracking_rects;
+            for (GSTrackingRect *rect in arr) {
+                if (!rect->flags.isValid || NSIsEmptyRect(rect->rectangle)) continue;
+                NSRect eff = NSIntersectionRect(rect->rectangle, vis);
+                BOOL inNow = (!isWinExit && !NSIsEmptyRect(eff) && NSPointInRect(ptNow, eff));
+                BOOL inLast = (hasLast && !NSIsEmptyRect(eff) && NSPointInRect(ptLast, eff));
+                BOOL shouldDisable = NO, sendEnter = NO, sendExit = NO;
+                if (inNow && !unoccNow) {
+                    if (inLast && unoccLast) sendExit = YES;
+                    shouldDisable = disable;
+                } else if (!inNow && inLast && !unoccLast) {
+                    shouldDisable = disable;
+                } else if (disable && inNow && unoccNow && inLast && !unoccLast) {
+                    sendEnter = YES;
+                    shouldDisable = YES;
+                }
+                if (!shouldDisable && !sendEnter && !sendExit) continue;
+                LMTrackEntry *entry = [[LMTrackEntry alloc] init];
+                entry->view = [self retain];
+                entry->rect = [rect retain];
+                entry->isCursor = isCursor;
+                entry->sendEnter = sendEnter;
+                entry->sendExit = sendExit;
+                [entries addObject:entry];
+                [entry release];
+            }
+        }
+    }
+    NSArray *subs = [self subviews];
+    for (NSUInteger i = 0; i < [subs count]; i++) {
+        [[subs objectAtIndex:i] lmCollectTrackingOcclusionForHit:hit
+                                                         lastHit:lastHit
+                                                           newPt:newPt
+                                                          lastPt:lastPt
+                                                         hasLast:hasLast
+                                                       isWinExit:isWinExit
+                                                         disable:disable
+                                                         entries:entries];
+    }
+}
+@end
+
+static void lmDispatchTrackingEntries(NSWindow *window, NSMutableArray *entries,
+                                      NSPoint pt, NSUInteger mods,
+                                      NSTimeInterval ts, NSGraphicsContext *ctx) {
+    for (LMTrackEntry *entry in entries) {
+        if (!entry->sendEnter && !entry->sendExit) continue;
+        if (![entry->view window] || [entry->view window] != window) continue;
+        if (![entry->view lmContainsTrackingRect:entry->rect cursor:entry->isCursor]) continue;
+        GSTrackingRect *rect = entry->rect;
+        if (entry->sendExit) {
+            rect->flags.inside = 0;
+            if (rect->owner && [rect->owner respondsToSelector:@selector(mouseExited:)]) {
+                NSEvent *exitEv = [NSEvent enterExitEventWithType:NSMouseExited
+                    location:pt modifierFlags:mods timestamp:ts
+                    windowNumber:[window windowNumber] context:ctx
+                    eventNumber:0 trackingNumber:rect->tag userData:rect->user_data];
+                [rect->owner mouseExited:exitEv];
+            }
+        } else if (entry->sendEnter) {
+            rect->flags.inside = 1;
+            if (rect->owner && [rect->owner respondsToSelector:@selector(mouseEntered:)]) {
+                NSEvent *enterEv = [NSEvent enterExitEventWithType:NSMouseEntered
+                    location:pt modifierFlags:mods timestamp:ts
+                    windowNumber:[window windowNumber] context:ctx
+                    eventNumber:0 trackingNumber:rect->tag userData:rect->user_data];
+                [rect->owner mouseEntered:enterEv];
+            }
+        }
+    }
+}
+
 // GNUstep sends tracking events synchronously, even when mouse-moved events
 // are disabled. Keep the rectangle on the view so it dies with the control.
 // A class owner outlives theme switches and never retains a view or its cell.
@@ -85,13 +302,18 @@ static void pillOpt(NSRect r, CGFloat radius, unsigned int fill, unsigned int ed
         // Cell tracking can consume the drag that left this rectangle.
         // Recheck a hot view on redraw so a canceled press never sticks.
         if ([rect inside] || !NSEqualRects([rect rectangle], [self bounds])) {
-            NSPoint point = [self convertPoint:[[self window] mouseLocationOutsideOfEventStream] fromView:nil];
-            [rect reset:[self bounds] inside:[self mouse:point inRect:[self visibleRect]]];
+            NSPoint winPt = [[self window] mouseLocationOutsideOfEventStream];
+            NSPoint point = [self convertPoint:winPt fromView:nil];
+            BOOL inside = lmViewUnoccludedAtWindowPoint(self, winPt) &&
+                          [self mouse:point inRect:[self visibleRect]];
+            [rect reset:[self bounds] inside:inside];
         }
         return [rect inside];
     }
-    NSPoint point = [self convertPoint:[[self window] mouseLocationOutsideOfEventStream] fromView:nil];
-    BOOL inside = [self mouse:point inRect:[self visibleRect]];
+    NSPoint winPt = [[self window] mouseLocationOutsideOfEventStream];
+    NSPoint point = [self convertPoint:winPt fromView:nil];
+    BOOL inside = lmViewUnoccludedAtWindowPoint(self, winPt) &&
+                  [self mouse:point inRect:[self visibleRect]];
     NSTrackingRectTag number = [self addTrackingRect:[self bounds] owner:[LMControlTracking class]
                                             userData:self assumeInside:inside];
     // Keep AppKit's allocated tag and owner. GNUstep stores these in the
@@ -211,6 +433,33 @@ static NSView *lmResolveScrollTarget(NSWindow *window) {
 }
 - (BOOL)lumenAcceptsScrollMomentum {
     return lmResolveScrollTarget(self) != nil;
+}
+- (void)lumenRefreshOccludedTracking {
+    NSInteger winNum = [self windowNumber];
+    LMWinTrackState *st = lmTrackStateForWindow(winNum, NO);
+    if (!st || !st->hasLast) return;
+    NSView *content = [self contentView];
+    if (!content) return;
+    NSPoint pt = st->lastPt;
+    NSView *frameView = [content superview] ?: content;
+    NSPoint cpt = frameView ? [frameView convertPoint:pt fromView:nil] : pt;
+    NSView *hit = [content hitTest:cpt];
+    NSView *lastHit = lmViewContainsPtr(content, st->lastHitPtr) ? (NSView *)st->lastHitPtr : nil;
+    NSMutableArray *entries = [NSMutableArray array];
+    [content lmCollectTrackingOcclusionForHit:hit
+                                      lastHit:lastHit
+                                        newPt:pt
+                                       lastPt:st->lastPt
+                                      hasLast:YES
+                                    isWinExit:NO
+                                      disable:NO
+                                      entries:entries];
+    if ([entries count]) {
+        lmDispatchTrackingEntries(self, entries, pt, 0, [[NSProcessInfo processInfo] systemUptime],
+                                  [NSGraphicsContext currentContext]);
+    }
+    st->lastPt = pt;
+    st->lastHitPtr = (uintptr_t)hit;
 }
 @end
 
@@ -2905,6 +3154,29 @@ static IMP applicationSendEvent, buttonDrawTitle, buttonDrawImage, buttonCellSiz
 static IMP segmentedDrawSegment;
 static IMP textMouseDown, textUndoManager, textCopy, textCut, textPaste, textDidMoveToWindow, textShouldDrawInsertionPoint;
 static IMP scrollViewWheel, scrollViewSetDoc;
+static IMP viewOpaqueAncestor, viewDisplayRect, viewDisplayIfNeededInRect, clipViewScrollToPoint, windowSendEvent;
+
+static NSView *lmOpaqueAncestorForRect(NSView *view, NSRect rectInView) {
+    NSView *opaque = ((NSView *(*)(id, SEL))viewOpaqueAncestor)(view, @selector(opaqueAncestor));
+    if (!opaque || ![view window] || [view isHidden]) return opaque;
+    NSRect curRect = NSIntersectionRect(rectInView, [view visibleRect]);
+    if (NSIsEmptyRect(curRect)) curRect = NSIntersectionRect(rectInView, [view bounds]);
+    if (NSIsEmptyRect(curRect)) return opaque;
+    NSView *requiredMin = opaque;
+    NSView *cur = view;
+    BOOL seenOpaque = (view == opaque);
+    while (cur) {
+        NSView *parent = [cur superview];
+        if (!parent) break;
+        if (lmHasVisibleOverlappingLaterSibling(cur, curRect)) requiredMin = parent;
+        curRect = NSIntersectionRect([cur convertRect:curRect toView:parent], [parent bounds]);
+        if (NSIsEmptyRect(curRect)) break;
+        cur = parent;
+        if (cur == opaque) seenOpaque = YES;
+    }
+    if (requiredMin == opaque && seenOpaque) return opaque;
+    return ((NSView *(*)(id, SEL))viewOpaqueAncestor)(requiredMin, @selector(opaqueAncestor));
+}
 
 static BOOL lmIsLumenUIFont(NSFont *font) {
     if (!font) return YES;
@@ -2963,13 +3235,119 @@ static int lmFontWeightFromFont(NSFont *font) {
     textPaste = [NSTextView instanceMethodForSelector:@selector(paste:)];
     scrollViewWheel = [NSScrollView instanceMethodForSelector:@selector(scrollWheel:)];
     scrollViewSetDoc = [NSScrollView instanceMethodForSelector:@selector(setDocumentView:)];
+    viewOpaqueAncestor = [NSView instanceMethodForSelector:@selector(opaqueAncestor)];
+    viewDisplayRect = [NSView instanceMethodForSelector:@selector(displayRect:)];
+    viewDisplayIfNeededInRect = [NSView instanceMethodForSelector:@selector(displayIfNeededInRect:)];
+    clipViewScrollToPoint = [NSClipView instanceMethodForSelector:@selector(scrollToPoint:)];
+    windowSendEvent = [NSWindow instanceMethodForSelector:@selector(sendEvent:)];
     fieldSetFont = [NSTextFieldCell instanceMethodForSelector:@selector(setFont:)];
     segmentedDrawSegment = [NSSegmentedCell instanceMethodForSelector:@selector(drawSegment:inFrame:withView:)];
 }
 
+- (NSView *)_overrideNSViewMethod_opaqueAncestor {
+    NSView *view = (NSView *)self;
+    return lmOpaqueAncestorForRect(view, [view bounds]);
+}
+
+- (void)_overrideNSViewMethod_displayRect:(NSRect)aRect {
+    if (![NSPrintOperation currentOperation]) {
+        NSView *view = (NSView *)self;
+        NSView *anc = lmOpaqueAncestorForRect(view, aRect);
+        if (anc && anc != view) {
+            [anc displayRectIgnoringOpacity:[anc convertRect:aRect fromView:view]];
+            return;
+        }
+    }
+    ((void (*)(id, SEL, NSRect))viewDisplayRect)(self, @selector(displayRect:), aRect);
+}
+
+- (void)_overrideNSViewMethod_displayIfNeededInRect:(NSRect)aRect {
+    if (![NSPrintOperation currentOperation]) {
+        NSView *view = (NSView *)self;
+        if ([view needsDisplay]) {
+            NSView *anc = lmOpaqueAncestorForRect(view, aRect);
+            if (anc && anc != view) {
+                NSRect ancRect = [anc convertRect:aRect fromView:view];
+                [anc setNeedsDisplayInRect:ancRect];
+                [anc displayIfNeededInRectIgnoringOpacity:ancRect];
+                return;
+            }
+        }
+    }
+    ((void (*)(id, SEL, NSRect))viewDisplayIfNeededInRect)(self, @selector(displayIfNeededInRect:), aRect);
+}
+
+- (void)_overrideNSClipViewMethod_scrollToPoint:(NSPoint)pt {
+    NSClipView *clip = (NSClipView *)self;
+    BOOL hadCopy = [clip copiesOnScroll];
+    BOOL occluded = hadCopy && lmViewOccludedInRect(clip, [clip bounds]);
+    if (occluded) [clip setCopiesOnScroll:NO];
+    ((void (*)(id, SEL, NSPoint))clipViewScrollToPoint)(self, @selector(scrollToPoint:), pt);
+    if (occluded) [clip setCopiesOnScroll:YES];
+}
+
+- (void)_overrideNSWindowMethod_sendEvent:(NSEvent *)event {
+    NSWindow *win = (NSWindow *)self;
+    NSEventType t = [event type];
+    BOOL filterTracking = (t == NSMouseMoved || t == NSLeftMouseDragged ||
+                           t == NSRightMouseDragged || t == NSOtherMouseDragged ||
+                           t == NSMouseEntered || t == NSMouseExited);
+    if (!filterTracking) {
+        ((void (*)(id, SEL, id))windowSendEvent)(self, @selector(sendEvent:), event);
+        return;
+    }
+    LMWinTrackState *st = lmTrackStateForWindow([win windowNumber], YES);
+    NSView *content = [win contentView];
+    NSView *frameView = [content superview] ?: content;
+    NSPoint pt = [event locationInWindow];
+    NSView *hit = nil;
+    if (t != NSMouseExited && content) {
+        NSPoint cpt = frameView ? [frameView convertPoint:pt fromView:nil] : pt;
+        hit = [content hitTest:cpt];
+    }
+    NSView *lastHit = (st && st->hasLast && content && lmViewContainsPtr(content, st->lastHitPtr))
+        ? (NSView *)st->lastHitPtr : nil;
+    NSMutableArray *entries = nil;
+    if (content) {
+        entries = [NSMutableArray array];
+        [content lmCollectTrackingOcclusionForHit:hit
+                                          lastHit:lastHit
+                                            newPt:pt
+                                           lastPt:st ? st->lastPt : NSZeroPoint
+                                          hasLast:st ? st->hasLast : NO
+                                        isWinExit:(t == NSMouseExited)
+                                          disable:YES
+                                          entries:entries];
+        for (LMTrackEntry *entry in entries) entry->rect->flags.isValid = 0;
+        lmDispatchTrackingEntries(win, entries, pt, [event modifierFlags],
+                                  [event timestamp], [event context]);
+    }
+    ((void (*)(id, SEL, id))windowSendEvent)(self, @selector(sendEvent:), event);
+    for (LMTrackEntry *entry in entries) {
+        if ([entry->view lmContainsTrackingRect:entry->rect cursor:entry->isCursor]) {
+            entry->rect->flags.isValid = 1;
+        }
+    }
+    if (st) {
+        if (t == NSMouseExited) {
+            st->hasLast = NO;
+            st->lastHitPtr = 0;
+        } else {
+            st->hasLast = YES;
+            st->lastPt = pt;
+            st->lastHitPtr = (uintptr_t)hit;
+        }
+    }
+}
+
 - (BOOL)_overrideNSTextViewMethod_shouldDrawInsertionPoint {
-    if (activeTextMenu && [activeTextMenu window] == [(NSTextView *)self window]) return NO;
-    return ((BOOL (*)(id,SEL))textShouldDrawInsertionPoint)(self, @selector(shouldDrawInsertionPoint));
+    NSTextView *tv = (NSTextView *)self;
+    if (activeTextMenu && [activeTextMenu window] == [tv window]) return NO;
+    if (!((BOOL (*)(id,SEL))textShouldDrawInsertionPoint)(self, @selector(shouldDrawInsertionPoint)))
+        return NO;
+    NSRect caret = textCaret(tv);
+    if (NSIsEmptyRect(caret)) caret = [tv visibleRect];
+    return !lmViewOccludedInRect(tv, caret);
 }
 
 - (void)_overrideNSTextViewMethod_viewDidMoveToWindow {
@@ -3362,6 +3740,11 @@ static void refreshActiveControls(NSView *view) {
     for (NSView *child in [view subviews]) refreshActiveControls(child);
 }
 
+- (void)windowWillClose:(NSNotification *)notification {
+    NSWindow *w = [notification object];
+    if (w) lmClearTrackStateForWindow([w windowNumber]);
+}
+
 - (void)keyWindowChanged:(NSNotification *)notification {
     if ([[notification name] isEqual:NSWindowDidResignKeyNotification] &&
         [[notification object] windowNumber] == lmScrollWindowNumber)
@@ -3387,6 +3770,8 @@ static void refreshActiveControls(NSView *view) {
         name:NSWindowDidBecomeKeyNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(keyWindowChanged:)
         name:NSWindowDidResignKeyNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(windowWillClose:)
+        name:NSWindowWillCloseNotification object:nil];
     if (!refreshing) {
         appearance = applicationAppearance();
         hasAppearance = YES;
@@ -3416,6 +3801,8 @@ static void refreshActiveControls(NSView *view) {
     [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowDidBecomeKeyNotification object:nil];
     [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowDidResignKeyNotification object:nil];
     [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowDidUpdateNotification object:nil];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowWillCloseNotification object:nil];
+    memset(lmTrackStates, 0, sizeof(lmTrackStates));
     if (!refreshing) {
         active = NO;
         [self stopWatcher];

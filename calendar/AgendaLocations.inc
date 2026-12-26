@@ -754,11 +754,14 @@ static const CGFloat kAgendaLocPromptHeight = 104.0;
 }
 
 - (void)mouseDown:(NSEvent *)event {
-    if (promptMode) { [super mouseDown:event]; return; }
+    if (promptMode) return;
     NSPoint local = [self convertPoint:[event locationInWindow] fromView:nil];
     pressedIndex = [self rowAtPoint:local];
     [self setNeedsDisplay:YES];
 }
+- (void)rightMouseDown:(NSEvent *)event { (void)event; }
+- (void)otherMouseDown:(NSEvent *)event { (void)event; }
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
 
 - (void)mouseDragged:(NSEvent *)event {
     if (promptMode) return;

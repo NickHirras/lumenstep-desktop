@@ -216,7 +216,18 @@ static NSString *headword(id item) {
     }
     return self;
 }
-- (void)dealloc { [items release]; [emptyHint release]; [super dealloc]; }
+- (void)dealloc {
+    if (hoverTracking) { [self removeTrackingRect:hoverTracking]; hoverTracking = 0; }
+    [items release]; [emptyHint release]; [super dealloc];
+}
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    if (!newWindow && hoverTracking) {
+        [self removeTrackingRect:hoverTracking];
+        hoverTracking = 0;
+        hoveredRow = NSNotFound;
+    }
+    [super viewWillMoveToWindow:newWindow];
+}
 - (void)setEmptyHint:(NSString *)hint {
     if (emptyHint == hint || [emptyHint isEqual:hint]) return;
     [emptyHint release];
@@ -252,6 +263,11 @@ static NSString *headword(id item) {
 }
 - (void)updateHoveredRow:(NSEvent *)event {
     if (!rowHeight) return;
+    if (LMWindowHasActiveSheet([self window]) ||
+        !LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow])) {
+        if (hoveredRow != NSNotFound) { hoveredRow = NSNotFound; [self setNeedsDisplay:YES]; }
+        return;
+    }
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     NSInteger idx = floor(p.y / rowHeight);
     NSUInteger next = (idx >= 0 && (NSUInteger)idx < [items count] &&

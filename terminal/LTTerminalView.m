@@ -386,9 +386,19 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     [[tv retain] autorelease];
     [self dismiss];
     if (tv && [tv window]) {
-        [tv rightMouseDown:event];
+        NSPoint tvPt = [tv convertPoint:[event locationInWindow] fromView:nil];
+        if (NSMouseInRect(tvPt, [tv visibleRect], [tv isFlipped])) {
+            [tv rightMouseDown:event];
+        }
     }
 }
+
+- (void)otherMouseDown:(NSEvent *)event {
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (!NSPointInRect(pt, box)) [self dismiss];
+}
+
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
 
 - (void)keyDown:(NSEvent *)event {
     NSString *unmod = [event charactersIgnoringModifiers];

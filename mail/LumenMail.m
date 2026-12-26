@@ -1206,6 +1206,7 @@ static void LMSetDirectLinks(BOOL direct) {
     choice = 2;
     [self update];
     [self setHidden:NO];
+    LMWindowRefreshOccludedTracking([self window]);
     [[self window] makeFirstResponder:self];
     LMTrace(@"Mail link: %@", failed ? @"failed" : @"asking");
 }
@@ -1278,8 +1279,12 @@ static void LMSetDirectLinks(BOOL direct) {
     LMLabel(failed ? @"Check your default browser and try again." : @"Always Open skips this question for all senders.",x+21,y+102,w-42,12.5,NO,kMuted);
     if (!failed) LMLabel(@"You can change this in Reading Settings.",x+21,y+121,w-42,12.5,NO,kMuted);
 }
+- (BOOL)lumenBlocksScrollMomentum { return YES; }
 - (void)mouseDown:(NSEvent *)event {}
+- (void)rightMouseDown:(NSEvent *)event {}
+- (void)otherMouseDown:(NSEvent *)event {}
 - (void)scrollWheel:(NSEvent *)event {}
+- (void)mouseMoved:(NSEvent *)event { (void)event; }
 @end
 
 @interface LMReadingPanel : NSView {
@@ -1360,10 +1365,21 @@ static void LMSetDirectLinks(BOOL direct) {
     LMSetDirectLinks([sender selectedIndex] == 1);
     [self update];
 }
+- (BOOL)lumenBlocksScrollMomentum { return YES; }
 - (void)mouseDown:(NSEvent *)event {
     if (!NSPointInRect([self convertPoint:[event locationInWindow] fromView:nil], card))
         [controller readingSettings:nil];
 }
+- (void)rightMouseDown:(NSEvent *)event {
+    if (!NSPointInRect([self convertPoint:[event locationInWindow] fromView:nil], card))
+        [controller readingSettings:nil];
+}
+- (void)otherMouseDown:(NSEvent *)event {
+    if (!NSPointInRect([self convertPoint:[event locationInWindow] fromView:nil], card))
+        [controller readingSettings:nil];
+}
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
+- (void)mouseMoved:(NSEvent *)event { (void)event; }
 @end
 
 @interface LMSurface : NSView {
@@ -2009,7 +2025,9 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
     [sendProgress setFrame:NSMakeRect(colX + 20, h - 42, LMSizeLoading, LMSizeLoading)];
     if (!showProg && ![sendProgress isHidden]) [sendProgress setActive:NO];
     if (MailRTL(surface)) for (NSView *view in [surface subviews])
-        if (view != bodyScroll && ![view isKindOfClass:[LMReview class]])
+        if (view != bodyScroll && ![view isKindOfClass:[LMReview class]] &&
+            ![view isKindOfClass:[LMPrintSheet class]] &&
+            ![view isKindOfClass:NSClassFromString(@"LMChoiceMenu")])
             [view setFrame:LMLogicalRect(b, [view frame], YES)];
     [surface setNeedsDisplay:YES];
 }
@@ -3857,7 +3875,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (BOOL)handleWheel:(NSEvent *)event {
-    if (![linkSheet isHidden] || ![readingPanel isHidden]) return YES;
+    if (![linkSheet isHidden] || ![readingPanel isHidden] || LMWindowHasActiveSheet(window)) return YES;
     for (NSScrollView *scroll in [NSArray arrayWithObjects:listScroll, bodyScroll, nil]) {
         if ([scroll isHiddenOrHasHiddenAncestor] ||
             !NSPointInRect([scroll convertPoint:[event locationInWindow] fromView:nil], [scroll bounds])) continue;
@@ -4173,9 +4191,10 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 // ---- Reading pane -----------------------------------------------------------
 
 - (void)readingSettings:(id)sender {
-    if (![linkSheet isHidden]) return;
     BOOL visible = [readingPanel isHidden];
+    if (visible && (![linkSheet isHidden] || LMWindowHasActiveSheet(window))) return;
     [readingPanel setHidden:!visible];
+    if (visible) LMWindowRefreshOccludedTracking(window);
     [readingBtn setStyle:visible ? LMPillActive : LMPillSecondary];
     [window makeFirstResponder:listView];
     LMTrace(@"Reading settings: %@", visible ? @"open" : @"closed");
@@ -4301,7 +4320,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     NSURL *url = [NSURL URLWithString:link];
     if (![[url host] length] || [url user] || [url password] ||
         !([[url scheme] isEqual:@"https"] || [[url scheme] isEqual:@"http"])) return;
-    if (![linkSheet isHidden] || ![readingPanel isHidden]) return;
+    if (![linkSheet isHidden] || ![readingPanel isHidden] || LMWindowHasActiveSheet(window)) return;
     [self forgetBrowserTask];
     if (LMDirectLinks()) [self launchLink:link];
     else [linkSheet present:link failed:NO];
@@ -4327,7 +4346,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 - (void)browserFinished:(NSNotification *)note {
     NSTask *task = [note object];
     if (task != browserTask) return;
-    if ([task terminationStatus] != 0 && [readingPanel isHidden] && [linkSheet isHidden])
+    if ([task terminationStatus] != 0 && [readingPanel isHidden] && [linkSheet isHidden] && !LMWindowHasActiveSheet(window))
         [linkSheet present:[[task arguments] firstObject] failed:YES];
     [self forgetBrowserTask];
 }
@@ -5126,7 +5145,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 
 - (void)printSelectedMessage:(id)sender {
     (void)sender;
-    if (phase != LMPhaseReady || !selectedRow || bodyLoading || ![linkSheet isHidden] || [LMPrintSheet activeIn:window]) return;
+    if (phase != LMPhaseReady || !selectedRow || bodyLoading || ![linkSheet isHidden] || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return;
     if (![readingPanel isHidden]) [self readingSettings:nil];
 
     NSString *subj = LMailCollapse(LMailString([selectedRow objectForKey:@"title"]));
@@ -5183,7 +5202,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (BOOL)prepareQuit {
-    if ([LMPrintSheet activeIn:window]) {
+    if ([LMPrintSheet activeIn:window] || [LMReview activeIn:window] || ![linkSheet isHidden]) {
         [self showMail:nil];
         return NO;
     }
@@ -5328,6 +5347,15 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 // ---- Keyboard and menus -------------------------------------------------------
 
 - (BOOL)handlePanelKey:(NSEvent *)event {
+    LMReview *rv = [LMReview activeIn:window];
+    if (rv) {
+        NSString *k = [[event charactersIgnoringModifiers] lowercaseString];
+        if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) && [k isEqual:@"w"]) {
+            [rv cancel:nil];
+            return YES;
+        }
+        return [rv performKeyEquivalent:event];
+    }
     LMPrintSheet *ps = [LMPrintSheet activeIn:window];
     if (ps) {
         NSString *k = [[event charactersIgnoringModifiers] lowercaseString];
@@ -5371,7 +5399,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (BOOL)handleKey:(NSEvent *)event {
-    if ([LMPrintSheet activeIn:window]) return NO;
+    if (LMWindowHasActiveSheet(window)) return NO;
     NSString *chars = [event charactersIgnoringModifiers];
     NSUInteger mods = [event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask | NSAlternateKeyMask);
     id first = [window firstResponder];
@@ -5401,7 +5429,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
-    if (![linkSheet isHidden] || [LMPrintSheet activeIn:window]) return NO;
+    if (![linkSheet isHidden] || [LMPrintSheet activeIn:window] || [LMReview activeIn:window]) return NO;
     SEL a = [item action];
     BOOL ready = phase == LMPhaseReady;
     BOOL message = ready && selectedRow != nil && ![self isDraftView];

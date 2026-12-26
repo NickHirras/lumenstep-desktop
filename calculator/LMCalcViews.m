@@ -964,9 +964,11 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
 }
 
 - (void)mouseMoved:(NSEvent *)event {
+    BOOL blocked = LMWindowHasActiveSheet([self window]) ||
+        !LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow]);
     for (NSInteger i = 0; i < ButtonCount; i++) {
         NSPoint p = [buttons[i] convertPoint:[event locationInWindow] fromView:nil];
-        [(LMCalcKey *)buttons[i] setHovered:visible[i] && NSPointInRect(p, [buttons[i] visibleRect])];
+        [(LMCalcKey *)buttons[i] setHovered:!blocked && visible[i] && NSPointInRect(p, [buttons[i] visibleRect])];
     }
 }
 

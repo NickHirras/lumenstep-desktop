@@ -328,6 +328,80 @@
                 if ([sub isKindOfClass:[LMProgress class]] && ![sub isHidden]) foundInlineBar = YES;
             }
             NSCAssert(foundLoader && !foundInlineBar, @"Debian Screenshots loading uses inline LMLoadingIndicator");
+
+            // Verify StoreShotButton behind LMReview stays unhovered and never paints over the sheet card.
+            NSImage *redImg = [[[NSImage alloc] initWithSize:NSMakeSize(240, 150)] autorelease];
+            [redImg lockFocus];
+            [[NSColor colorWithCalibratedRed:1.0 green:0.0 blue:0.0 alpha:1.0] setFill];
+            NSRectFill(NSMakeRect(0, 0, 240, 150));
+            [redImg unlockFocus];
+            NSMutableArray *fakeShots = [NSMutableArray array];
+            for (int si = 0; si < 3; si++) {
+                StoreScreenshot *ss = [[[StoreScreenshot alloc] init] autorelease];
+                [ss setSmallImage:redImg];
+                [fakeShots addObject:ss];
+            }
+            NSArray *prevShots = detailScreenshots;
+            detailScreenshots = [fakeShots retain];
+            screenshotsFetching = NO;
+            screenshotProgressVisible = NO;
+            [self updatePage];
+            [window displayIfNeeded];
+            StoreShotButton *coveredShot = nil;
+            NSRect wb = [[window contentView] bounds];
+            NSRect cardZone = NSMakeRect(floor((NSWidth(wb) - 420.0) * 0.5) + 40.0, 90.0, 340.0, 180.0);
+            for (NSView *sub in [page subviews]) {
+                if (![sub isKindOfClass:[StoreShotButton class]] || [sub isHidden]) continue;
+                NSRect shotInWin = [[window contentView] convertRect:[sub bounds] fromView:sub];
+                if (NSIntersectsRect(shotInWin, cardZone)) { coveredShot = (StoreShotButton *)sub; break; }
+            }
+            if (!coveredShot) {
+                for (NSView *sub in [page subviews]) {
+                    if ([sub isKindOfClass:[StoreShotButton class]] && ![sub isHidden]) {
+                        [page scrollPoint:NSMakePoint(0, MAX(0, NSMinY([sub frame]) - 120.0))];
+                        [window displayIfNeeded];
+                        coveredShot = (StoreShotButton *)sub;
+                        break;
+                    }
+                }
+            }
+            NSCAssert(coveredShot != nil, @"StoreShotButton present for occlusion regression test");
+            LMReview *occSheet = [LMReview presentIn:window header:LMHeaderClass() ? LMSizeHeader : 0
+                title:@"Install test" explanation:@"Confirm screenshot stays behind modal."
+                confirm:@"Install" target:self action:@selector(reviewed:)];
+            [occSheet setTextScale:scale touch:touch rightToLeft:rtl];
+            [self layoutMainWindow];
+            [window displayIfNeeded];
+            NSRect shotWin = [[window contentView] convertRect:[coveredShot bounds] fromView:coveredShot];
+            NSRect overlap = NSIntersectionRect(shotWin, cardZone);
+            if (NSIsEmptyRect(overlap)) overlap = shotWin;
+            NSPoint sweepPt = NSMakePoint(NSMidX(overlap), NSMidY(overlap));
+            [window sendEvent:[NSEvent mouseEventWithType:NSMouseMoved location:sweepPt
+                modifierFlags:0 timestamp:[[NSProcessInfo processInfo] systemUptime]
+                windowNumber:[window windowNumber] context:nil eventNumber:99 clickCount:0 pressure:0]];
+            [coveredShot setNeedsDisplay:YES];
+            [window displayIfNeeded];
+            [coveredShot display];
+            NSCAssert(![coveredShot isHovered], @"Covered StoreShotButton must stay unhovered behind LMReview");
+            NSPoint samplePt = [[window contentView] convertPoint:sweepPt fromView:nil];
+            NSView *hitView = [[window contentView] hitTest:samplePt];
+            NSCAssert(hitView != nil && [hitView isDescendantOf:occSheet], @"Pointer over overlap hits LMReview");
+            if (NSIntersectsRect(shotWin, cardZone)) {
+                [[window contentView] lockFocus];
+                NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithFocusedViewRect:
+                    NSMakeRect(floor(samplePt.x) - 1, floor(samplePt.y) - 1, 3, 3)];
+                [[window contentView] unlockFocus];
+                NSUInteger px[4] = {0, 0, 0, 0};
+                [rep getPixel:px atX:1 y:1];
+                [rep release];
+                NSCAssert(!(px[0] > 200 && px[1] < 80 && px[2] < 80),
+                          @"Red StoreShotButton bled through LMReview card (rgb=%lu,%lu,%lu)",
+                          (unsigned long)px[0], (unsigned long)px[1], (unsigned long)px[2]);
+            }
+            [LMReview cancelActiveIn:window];
+            [detailScreenshots release];
+            detailScreenshots = prevShots;
+            [page scrollPoint:NSZeroPoint];
             [self navigateBack:nil];
         }
 

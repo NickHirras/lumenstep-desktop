@@ -410,7 +410,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
         if (!found || !ownerWin) {
             return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"No open tab available to edit.", @"error", nil];
         }
-        if (ownerWin->comparison || [LMReview activeIn:ownerWin->window]) {
+        if (ownerWin->comparison || LMWindowHasActiveSheet(ownerWin->window)) {
             return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Finish or cancel the active review in Editor first.", @"error", nil];
         }
         NSUInteger len = [found->doc->buffer length];
@@ -470,7 +470,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
     }
     for (LEEditor *peer in root->windows)
         for (LETab *t in peer->tabs) if ([t->doc->path isEqual:path]) {
-            if (![LMReview activeIn:peer->window] && !peer->comparison) {
+            if (!LMWindowHasActiveSheet(peer->window) && !peer->comparison) {
                 [peer activate:t];
                 if (recordRecent) [self recordFileActivity:requestedPath];
             }

@@ -40,8 +40,7 @@
 static void activateItem(DbusmenuMenuitem *wire, guint time, gpointer data) {
     NSMenuItem *item=(NSMenuItem *)data;
     NSWindow *kw=[NSApp keyWindow] ?: [NSApp mainWindow];
-    Class review=NSClassFromString(@"LMReview");
-    if (kw && review && [review respondsToSelector:@selector(activeIn:)] && [review activeIn:kw])
+    if (kw && LMWindowHasActiveSheet(kw))
         return;
     NSMenu *menu=[item menu];
     [menu update];
@@ -822,8 +821,7 @@ static BOOL applyGenericDictationUpdate(LMDictationSession *sess, NSString *rawT
     if (!tv || ![sess->window isVisible] || [tv window] != sess->window ||
         [tv delegate] != sess->delegate || !acceptsHistory(tv) || privateEditor(tv))
         return NO;
-    Class review = NSClassFromString(@"LMReview");
-    if (review && [review respondsToSelector:@selector(activeIn:)] && [review activeIn:sess->window])
+    if (LMWindowHasActiveSheet(sess->window))
         return NO;
     NSString *nextText = [[rawText ?: @"" stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
         stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
@@ -943,8 +941,7 @@ static gboolean captureDictation(int listener, GIOCondition flags, gpointer unus
             [NSNumber numberWithBool:NO], @"editable", nil]);
         goto reject;
     }
-    Class review = NSClassFromString(@"LMReview");
-    if (review && [review respondsToSelector:@selector(activeIn:)] && [review activeIn:window]) {
+    if (LMWindowHasActiveSheet(window)) {
         sendJSONOnFD(fd, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"ok"]);
         goto reject;
     }
@@ -1133,8 +1130,7 @@ static BOOL revalidateActionSelection(LMActionSelection *sel, BOOL requireEditab
         if (outReason) *outReason = @"The original window is no longer available.";
         return NO;
     }
-    Class review = NSClassFromString(@"LMReview");
-    if (review && [review respondsToSelector:@selector(activeIn:)] && [review activeIn:sel->window]) {
+    if (LMWindowHasActiveSheet(sel->window)) {
         if (outReason) *outReason = @"A review dialog is open in the original window.";
         return NO;
     }
@@ -1717,8 +1713,7 @@ static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
         g_list_free_full(removed,g_object_unref);
     }
     NSWindow *activeWin = [NSApp keyWindow] ?: [NSApp mainWindow];
-    Class review = NSClassFromString(@"LMReview");
-    BOOL sheetOpen = activeWin && review && [review respondsToSelector:@selector(activeIn:)] && [review activeIn:activeWin];
+    BOOL sheetOpen = activeWin && LMWindowHasActiveSheet(activeWin);
     link=dbusmenu_menuitem_get_children(parent);
     for (NSMenuItem *item in items) {
         DbusmenuMenuitem *wire;

@@ -357,6 +357,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [self setNeedsDisplay:YES];
 }
 - (void)mouseEntered:(NSEvent *)event {
+    if (![controller canNavigate]) return;
     [[self window] setAcceptsMouseMovedEvents:YES];
     [self updateHoveredRow:event];
 }
@@ -633,9 +634,11 @@ static LMIcon iconForCategory(StoreCategory cat) {
     NSString *caption;
 }
 - (void)configureTitle:(NSString *)title image:(NSImage *)img;
+- (BOOL)isHovered;
 @end
 
 @implementation StoreShotButton
+- (BOOL)isHovered { return hover; }
 - (id)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         [self setBordered:NO];
@@ -696,8 +699,17 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [self refreshTracking];
     hover = NO;
 }
-- (void)mouseEntered:(NSEvent *)event { hover = YES; [self setNeedsDisplay:YES]; }
-- (void)mouseExited:(NSEvent *)event { hover = NO; [self setNeedsDisplay:YES]; }
+- (void)mouseEntered:(NSEvent *)event {
+    if (!LMWindowHasActiveSheet([self window]) &&
+        LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow])) {
+        hover = YES;
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    if (hover) { hover = NO; [self setNeedsDisplay:YES]; }
+}
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
     NSRect box = [self bounds];
@@ -1472,6 +1484,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     StoreAppController *controller;
     BOOL dragHover;
     NSString *dragHint;
+    NSMutableArray *dragHiddenViews;
     CGFloat toolbarBottomY, toolbarStartX, toolbarWidth, footerTopY;
     NSRect searchIconRect;
     BOOL showSearchIcon;
@@ -1488,6 +1501,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     return self;
 }
 - (void)dealloc {
+    [dragHiddenViews release];
     [dragHint release];
     [super dealloc];
 }
@@ -1502,8 +1516,18 @@ static LMIcon iconForCategory(StoreCategory cat) {
     dragHover = hover;
     replace(&dragHint, hint);
     if (hover) {
-        for (NSView *v in [self subviews]) if ([v isKindOfClass:[NSScrollView class]]) [v setHidden:YES];
-    } else [controller layoutMainWindow];
+        if (!dragHiddenViews) dragHiddenViews = [NSMutableArray new];
+        Class headerCls = LMHeaderClass();
+        for (NSView *v in [self subviews]) {
+            if ([v isHidden] || (headerCls && [v isKindOfClass:headerCls])) continue;
+            [v setHidden:YES];
+            [dragHiddenViews addObject:v];
+        }
+    } else {
+        for (NSView *v in dragHiddenViews) [v setHidden:NO];
+        [dragHiddenViews removeAllObjects];
+        [controller layoutMainWindow];
+    }
     [self setNeedsDisplay:YES];
 }
 - (void)drawRect:(NSRect)dirty {
@@ -1780,6 +1804,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 
 - (void)loadLumenTheme {
+    if ([NSStringFromClass([[GSTheme theme] class]) isEqualToString:@"LumenTheme"]) return;
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *bundleParent = [[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent];
     NSString *grandParent = [bundleParent stringByDeletingLastPathComponent];
@@ -2611,7 +2636,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 
 - (void)controlTextDidChange:(NSNotification *)note {
-    if ([note object] != searchField) return;
+    if ([note object] != searchField || ![self canNavigate]) return;
     [searchTimer invalidate];
     searchTimer = [NSTimer scheduledTimerWithTimeInterval:LMTimeActivityDelay / 1000.0
         target:self selector:@selector(searchTimer:) userInfo:nil repeats:NO];
@@ -2622,6 +2647,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 - (void)searchTimer:(NSTimer *)timer { searchTimer = nil; [self applySearchNow]; }
 - (void)searchSubmitted:(id)sender {
+    if (![self canNavigate]) return;
     [self applySearchNow];
     if ([searchQuery length] && results->grid.count) [results activateRow:0];
 }
@@ -3780,7 +3806,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [sheet offerAlternative:batchExpanded ? @"Show Less" : @"Show All Updates"];
     }
     [sheet setTextScale:scale touch:touch rightToLeft:rtl];
-    if (!sheet) replace(&pending, nil);
+    if (sheet) [self layoutMainWindow];
+    else replace(&pending, nil);
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: preview-ready action=%@ target=%@ route=%@", action,
         [preview targetName], [self authorizationRouteName]);
 }

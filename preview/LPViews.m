@@ -901,6 +901,11 @@ static const CGFloat kOutlineRowH = LMSizeRow;
 }
 
 - (void)mouseMoved:(NSEvent *)event {
+    if (![[self window] isKeyWindow] || LMWindowHasActiveSheet([self window]) ||
+        !LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow])) {
+        if (hoverRow != -1) { hoverRow = -1; [self setNeedsDisplay:YES]; }
+        return;
+    }
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     NSInteger r = [self rowIndexAtPoint:p];
     if (r != hoverRow) {
@@ -1343,8 +1348,6 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 }
 
 - (void)drawRect:(NSRect)dirty {
-    // The notice floats above this view and is drawn after it.
-    if (![[controller textNotice] isHidden]) [[controller textNotice] setNeedsDisplay:YES];
     paint(dirty, kCanvasBg, 0);
     LPDocument *doc = [controller document];
     if (!doc) return;
@@ -1800,6 +1803,11 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     NSRect line = LMLogicalRect(box, NSMakeRect(lead, LMSpace2 + 7, MAX(0, width - lead - trail), 20), LPRTL([self superview]));
     LMLabel([self message], line.origin.x, line.origin.y, line.size.width, stacked ? 12 : 13, YES, p.ink);
 }
+- (void)mouseDown:(NSEvent *)event { (void)event; }
+- (void)rightMouseDown:(NSEvent *)event { (void)event; }
+- (void)otherMouseDown:(NSEvent *)event { (void)event; }
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
+- (void)mouseMoved:(NSEvent *)event { (void)event; }
 
 @end
 
@@ -2740,7 +2748,20 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     [self parseLaunchArgumentsFromArray:[[NSProcessInfo processInfo] arguments]];
 }
 
+static NSComparisonResult lpSortSheetsLast(id a, id b, void *ctx) {
+    (void)ctx;
+    BOOL aSheet = [a isKindOfClass:[LMReview class]] || [a isKindOfClass:[LMPrintSheet class]];
+    BOOL bSheet = [b isKindOfClass:[LMReview class]] || [b isKindOfClass:[LMPrintSheet class]];
+    if (aSheet != bSheet) return aSheet ? NSOrderedDescending : NSOrderedAscending;
+    return NSOrderedSame;
+}
+
+static void lpEnsureSheetsOnTop(NSView *surface) {
+    [surface sortSubviewsUsingFunction:lpSortSheetsLast context:NULL];
+}
+
 - (void)loadLumenTheme {
+    if ([NSStringFromClass([[GSTheme theme] class]) isEqualToString:@"LumenTheme"]) return;
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *bundleParent = [[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent];
     NSString *grandParent = [bundleParent stringByDeletingLastPathComponent];
@@ -3648,8 +3669,9 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     [findBarView setHidden:!showFindSubbar];
     if (wideSearch) {
         LPReparentPreservingFocus(window, searchField, surface);
-        [surface addSubview:searchPrevBtn];
-        [surface addSubview:searchNextBtn];
+        if ([searchPrevBtn superview] != surface) [surface addSubview:searchPrevBtn];
+        if ([searchNextBtn superview] != surface) [surface addSubview:searchNextBtn];
+        lpEnsureSheetsOnTop(surface);
         [searchField setHidden:NO];
         [searchPrevBtn setHidden:NO];
         [searchNextBtn setHidden:NO];
@@ -4451,6 +4473,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
 // --- Open / Save As / Export ---
 
 - (void)openDocumentPanel:(id)sender {
+    if (LMWindowHasActiveSheet(window) || operation) return;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     [panel setCanChooseFiles:YES];
     [panel setCanChooseDirectories:NO];

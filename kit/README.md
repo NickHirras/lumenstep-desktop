@@ -91,7 +91,17 @@ Use `LMLogicalRect(bounds, frame, rtl)` to mirror a leading-edge layout within a
 
 Use `[sheet addDetailsDisclosure:@"Customize hardware"]` before the last group of fields on an `LMFormSheet`. The sheet owns expansion, tab order and reopening the group on a validation error. Keep consequential choices above it. See [Forms and records](../docs/hig/controls.md#forms-and-records).
 
-GNUstep starts a partial redraw at the nearest opaque ancestor. When a sheet can cover a custom view, keep the shared content view opaque and let the covered views inherit the default `isOpaque` of `NO`. This lets a button hover or a new guest frame redraw the sheet and its scrim in the same pass. See [Virtual Machines](../virtual-machines/main.m).
+GNUstep starts a partial redraw at the nearest opaque ancestor and dispatches tracking and cursor rectangles by geometry without checking `hitTest:` occlusion. When `Lumen.theme` is active, shared overrides in [theme/Lumen.m](../theme/Lumen.m) protect every sibling overlay across all apps:
+
+- `_overrideNSViewMethod_opaqueAncestor`, `_overrideNSViewMethod_displayRect:` and `_overrideNSViewMethod_displayIfNeededInRect:` widen partial redraws (`setNeedsDisplay:`, `[view display]`, `[view displayIfNeeded]`) whenever a visible later sibling overlaps the dirty rectangle.
+- `_overrideNSClipViewMethod_scrollToPoint:` temporarily disables `copiesOnScroll` while an overlapping sibling covers the clip view so scrolling behind a scrim or card never smears backing-store pixels.
+- `_overrideNSWindowMethod_sendEvent:` and `-[NSWindow lumenRefreshOccludedTracking]` suppress `mouseEntered:`/`mouseExited:` and cursor updates on views covered by a later sibling, and `LMControlTracking -lmPointerInside` checks `hitTest:` occlusion on redraw.
+
+To integrate cleanly with those guarantees, custom overlays and apps follow one shared contract:
+
+- **Overlays** (`LMReview`, `LMFormSheet`, `LMPrintSheet`, `LMDatePopover`, `LMChoiceMenu`, `LMFloatingMenuOverlay`, and app-local sheets): absorb `mouseDown:`, `rightMouseDown:`, `otherMouseDown:`, `scrollWheel:` and `mouseMoved:`; report `accessibilityRole` as `NSAccessibilitySheetRole` (for blocking sheets); return `YES` from `lumenBlocksScrollMomentum`; and call `LMWindowRefreshOccludedTracking(window)` immediately after adding the overlay view.
+- **Apps**: gate hover updates, background shortcuts and menu/toolbar commands with `LMWindowHasActiveSheet(window)` and `LMViewAcceptsPointerAtWindowPoint(view, pt)` rather than checking only `[LMReview activeIn:]`. Preserve z-order when reparenting views (use `sortSubviewsUsingFunction:context:` or `positioned:NSWindowBelow relativeTo:`).
+- **Unthemed tests** (such as `virtual-machines/test-display.m`): keep the shared content view opaque and let covered custom views inherit the default `isOpaque` of `NO`. See [Virtual Machines](../virtual-machines/main.m).
 
 For [guest screens](../docs/hig/workflows.md#embedded-guest-screens), check `LMWindowSupportsFullScreen()`, request a change with `LMWindowSetFullScreen(window, flag)` and read `LMWindowIsFullScreen(window)` on `LumenToplevelStateDidChange`. The compositor confirms the state. A focused view can implement `lumenWantsPhysicalKeys` for guest scan codes. Release all inputs before yielding focus.
 

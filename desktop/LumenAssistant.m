@@ -572,6 +572,11 @@ static NSDictionary *assistantSuggestion(NSString *key, NSString *name, NSString
     [box setLineWidth:LMStrokeRule];
     [box stroke];
 }
+- (void)mouseDown:(NSEvent *)event { (void)event; }
+- (void)rightMouseDown:(NSEvent *)event { (void)event; }
+- (void)otherMouseDown:(NSEvent *)event { (void)event; }
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
+- (void)mouseMoved:(NSEvent *)event { (void)event; }
 @end
 
 // Drawn card descriptor inside the conversation feed
@@ -2192,7 +2197,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 - (void)sendEvent:(NSEvent *)event {
     AssistantWindowController *ctrl = (AssistantWindowController *)[self delegate];
     NSEventType type = [event type];
-    if (ctrl && ctrl->sidebar && (type == NSMouseMoved || type == NSLeftMouseDragged)) {
+    if (ctrl && ctrl->sidebar && !LMWindowHasActiveSheet(self) &&
+        (type == NSMouseMoved || type == NSLeftMouseDragged)) {
         [ctrl->sidebar trackPointer:event];
     }
     if (type == NSKeyDown) {

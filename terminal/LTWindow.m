@@ -704,11 +704,30 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
     }
 }
 
+static NSView *ltFirstOverlayIn(NSView *parent) {
+    Class menuCls = NSClassFromString(@"LTContextMenuView");
+    Class reviewCls = NSClassFromString(@"LMReview");
+    Class printCls = NSClassFromString(@"LMPrintSheet");
+    for (NSView *sub in [parent subviews]) {
+        if ([sub isHidden]) continue;
+        if ((menuCls && [sub isKindOfClass:menuCls]) ||
+            (reviewCls && [sub isKindOfClass:reviewCls]) ||
+            (printCls && [sub isKindOfClass:printCls]) ||
+            ([sub respondsToSelector:@selector(accessibilityRole)] &&
+             [[(id)sub accessibilityRole] isEqual:NSAccessibilitySheetRole])) {
+            return sub;
+        }
+    }
+    return nil;
+}
+
 - (void)placeTabStripInParent:(NSView *)parent {
     if ([tabStrip superview] == parent) return;
     [tabStrip retain];
     [tabStrip removeFromSuperview];
-    [parent addSubview:tabStrip];
+    NSView *overlay = ltFirstOverlayIn(parent);
+    if (overlay) [parent addSubview:tabStrip positioned:NSWindowBelow relativeTo:overlay];
+    else [parent addSubview:tabStrip];
     [tabStrip release];
 }
 

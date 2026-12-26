@@ -161,7 +161,7 @@ static NSDictionary *Payload(LEBuffer *buffer) {
     return [[self version:identifier] objectForKey:@"text"];
 }
 - (void)showHistory {
-    if (busy || !tab || [LMReview activeIn:window]) return;
+    if (busy || !tab || LMWindowHasActiveSheet(window)) return;
     NSString *error = nil;
     NSString *key = [self historyKey:tab->doc error:&error];
     NSArray *entries = key ? [root->versions versionsFor:key error:&error] : nil;
@@ -226,7 +226,7 @@ static NSDictionary *Payload(LEBuffer *buffer) {
     [self showHistory];
 }
 - (void)comparisonCommand:(NSString *)command version:(NSString *)identifier {
-    if (!comparison || [LMReview activeIn:window]) return;
+    if (!comparison || LMWindowHasActiveSheet(window)) return;
     if ([command isEqual:@"Done"]) { [self endHistory]; return; }
     if ([command isEqual:@"Clear History…"]) {
         [LMReview presentIn:window header:LMHeaderClass() ? LMSizeHeader : 0

@@ -172,8 +172,17 @@ enum { ColumnCount = 8 };
     return self;
 }
 - (void)dealloc {
+    if (hoverTracking) { [self removeTrackingRect:hoverTracking]; hoverTracking = 0; }
     [rows release]; [saved release]; [savedAnchor release]; [sortLabel release];
     [super dealloc];
+}
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    if (!newWindow && hoverTracking) {
+        [self removeTrackingRect:hoverTracking];
+        hoverTracking = 0;
+        hoveredRow = NSNotFound;
+    }
+    [super viewWillMoveToWindow:newWindow];
 }
 - (NSString *)accessibilityLabel { return sortLabel; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
@@ -207,7 +216,11 @@ enum { ColumnCount = 8 };
     hoverTracking = [self addTrackingRect:[self visibleRect] owner:self userData:NULL assumeInside:NO];
 }
 - (void)updateHoveredRow:(NSEvent *)event {
-    if (!rowHeight || [owner hasActiveOverlay]) return;
+    if (!rowHeight || [owner hasActiveOverlay] || LMWindowHasActiveSheet([self window]) ||
+        !LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow])) {
+        if (hoveredRow != NSNotFound) { hoveredRow = NSNotFound; [self setNeedsDisplay:YES]; }
+        return;
+    }
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     NSInteger idx = floor(p.y / rowHeight);
     NSUInteger next = (idx >= 0 && (NSUInteger)idx < [rows count] &&
@@ -226,7 +239,7 @@ enum { ColumnCount = 8 };
 }
 - (void)mouseMoved:(NSEvent *)event { [self updateHoveredRow:event]; }
 - (void)mouseExited:(NSEvent *)event {
-    if (hoveredRow != NSNotFound && ![owner hasActiveOverlay]) {
+    if (hoveredRow != NSNotFound) {
         hoveredRow = NSNotFound;
         [self setNeedsDisplay:YES];
     }
@@ -564,6 +577,7 @@ enum { ColumnCount = 8 };
     return self;
 }
 - (void)dealloc {
+    if (hoverTracking) { [self removeTrackingRect:hoverTracking]; hoverTracking = 0; }
     [rows release]; [emptyMessage release];
     [super dealloc];
 }
@@ -589,7 +603,11 @@ enum { ColumnCount = 8 };
     hoverTracking = [self addTrackingRect:[self visibleRect] owner:self userData:NULL assumeInside:NO];
 }
 - (void)updateHoveredRow:(NSEvent *)event {
-    if (!rowHeight || [owner hasActiveOverlay]) return;
+    if (!rowHeight || [owner hasActiveOverlay] || LMWindowHasActiveSheet([self window]) ||
+        !LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow])) {
+        if (hoveredRow != NSNotFound) { hoveredRow = NSNotFound; [self setNeedsDisplay:YES]; }
+        return;
+    }
     NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
     NSInteger idx = floor(pt.y / rowHeight);
     NSUInteger next = (idx >= 0 && (NSUInteger)idx < [rows count] &&
@@ -608,7 +626,7 @@ enum { ColumnCount = 8 };
 }
 - (void)mouseMoved:(NSEvent *)event { [self updateHoveredRow:event]; }
 - (void)mouseExited:(NSEvent *)event {
-    if (hoveredRow != NSNotFound && ![owner hasActiveOverlay]) {
+    if (hoveredRow != NSNotFound) {
         hoveredRow = NSNotFound;
         [self setNeedsDisplay:YES];
     }
@@ -2166,7 +2184,7 @@ NSDictionary *LAMonitorPerform(NSString *op, NSDictionary *args) {
 // delegate. Leave composition, popup tracking and modal keys with AppKit.
 - (void)sendEvent:(NSEvent *)event {
     if ([event type]==NSKeyDown && [[event charactersIgnoringModifiers] isEqual:@"\033"] &&
-        ![LMReview activeIn:self]) {
+        !LMWindowHasActiveSheet(self) && ![(LAMonitor *)[self contentView] hasActiveOverlay]) {
         id focus = [self firstResponder];
         if ([focus isKindOfClass:[NSTextView class]] && [focus isFieldEditor] && ![focus hasMarkedText]) {
             [(LAMonitor *)[self contentView] clear:nil];

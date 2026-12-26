@@ -396,66 +396,20 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 // Implementations
 // =====================================================================
 
-static void LWMarkOverlaysForDirtyDescendants(NSView *view, LWRootView *root, NSArray *overlays) {
-    if (!view || [view isHidden]) return;
-    for (NSView *ov in overlays) {
-        if (view == ov) return;
-    }
-    if ([view needsDisplay] && view != root) {
-        NSRect rInRoot = [root convertRect:[view bounds] fromView:view];
-        for (NSView *ov in overlays) {
-            NSRect hit = NSIntersectionRect(rInRoot, [ov frame]);
-            if (!NSIsEmptyRect(hit)) {
-                [ov setNeedsDisplayInRect:[ov convertRect:hit fromView:root]];
-            }
-        }
-    }
-    for (NSView *child in [view subviews]) {
-        LWMarkOverlaysForDirtyDescendants(child, root, overlays);
-    }
-}
-
 @implementation LMWatchWindow
-- (void)promoteDirtyRegionsForActiveOverlays {
-    if (![self viewsNeedDisplay]) return;
-    LWWatchController *c = (LWWatchController *)[self delegate];
-    LWRootView *root = [c rootView];
-    if (!root) return;
-    NSMutableArray *overlays = [NSMutableArray arrayWithCapacity:3];
-    if (root->sourceSheet && ![root->sourceSheet isHidden]) [overlays addObject:root->sourceSheet];
-    if (root->directorySheet && ![root->directorySheet isHidden]) [overlays addObject:root->directorySheet];
-    if (root->toastView && ![root->toastView isHidden]) [overlays addObject:root->toastView];
-    if (![overlays count]) return;
-    LWMarkOverlaysForDirtyDescendants(root, root, overlays);
-}
-
-- (void)displayIfNeeded {
-    [self promoteDirtyRegionsForActiveOverlays];
-    [super displayIfNeeded];
-}
-
-- (void)display {
-    [self promoteDirtyRegionsForActiveOverlays];
-    [super display];
-}
-
 - (void)sendEvent:(NSEvent *)event {
     LWWatchController *c = (LWWatchController *)[self delegate];
     LWRootView *root = [c rootView];
     BOOL sheetOpen = (root && ((root->sourceSheet && ![root->sourceSheet isHidden]) ||
-                               (root->directorySheet && ![root->directorySheet isHidden])));
-    if ([event type] == NSMouseMoved && sheetOpen) {
-        NSPoint pt = [root convertPoint:[event locationInWindow] fromView:nil];
-        NSView *activeSheet = (root->sourceSheet && ![root->sourceSheet isHidden])
-            ? (NSView *)root->sourceSheet : (NSView *)root->directorySheet;
-        NSView *hit = [root hitTest:pt];
-        if (pt.y >= LMSizeHeader && hit && ![hit isDescendantOf:activeSheet]) {
-            return;
-        }
-    }
+                               (root->directorySheet && ![root->directorySheet isHidden]))) ||
+                     LMWindowHasActiveSheet(self);
     if ([event type] == NSMouseMoved && c && (c->theatreMode || c->fullScreenMode) && root) {
-        NSPoint pt = [root convertPoint:[event locationInWindow] fromView:nil];
-        [c setTheatreToolbarHover:(pt.y <= LMSizeHeader + 52.0)];
+        if (sheetOpen) {
+            [c setTheatreToolbarHover:NO];
+        } else {
+            NSPoint pt = [root convertPoint:[event locationInWindow] fromView:nil];
+            [c setTheatreToolbarHover:(pt.y <= LMSizeHeader + 52.0)];
+        }
     }
     if ([event type] == NSKeyDown && ![self attachedSheet] && ![NSApp modalWindow]) {
         NSString *chars = [event charactersIgnoringModifiers];
@@ -1062,8 +1016,8 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     LWRootView *root = [controller rootView];
     BOOL sheetOpen = (root && ((root->sourceSheet && ![root->sourceSheet isHidden]) ||
                                (root->directorySheet && ![root->directorySheet isHidden])));
-    Class review = NSClassFromString(@"LMReview");
-    if (![[self window] isKeyWindow] || sheetOpen || (review && [review activeIn:[self window]])) {
+    if (![[self window] isKeyWindow] || sheetOpen || LMWindowHasActiveSheet([self window]) ||
+        !LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow])) {
         if (lmHoverRow != NSNotFound) {
             NSUInteger prev = lmHoverRow;
             lmHoverRow = NSNotFound;
@@ -3395,13 +3349,15 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 - (void)rightMouseDown:(NSEvent *)event { (void)event; }
 - (void)otherMouseDown:(NSEvent *)event { (void)event; }
 - (void)scrollWheel:(NSEvent *)event { (void)event; }
+- (void)mouseMoved:(NSEvent *)event { (void)event; }
+- (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
 
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     LMPalette p = LMPaletteCurrent();
     double scrimAlpha = p.dark ? LMOpacityScrimDark : LMOpacityScrimLight;
     [[[NSColor blackColor] colorWithAlphaComponent:scrimAlpha] setFill];
-    NSRectFill([self bounds]);
+    NSRectFillUsingOperation([self bounds], NSCompositeSourceOver);
 
     NSRect pr = [panel frame];
     CGFloat r = LMRadiusOverlay;
@@ -3440,6 +3396,10 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
 @implementation LWToastView
 - (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)aPoint {
+    (void)aPoint;
+    return nil;
+}
 
 - (void)dealloc {
     [dismissTimer invalidate];
@@ -3502,6 +3462,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [dismissTimer invalidate];
     [dismissTimer release];
     dismissTimer = nil;
+    if (trackingTag) { [self removeTrackingRect:trackingTag]; trackingTag = 0; }
+    hovering = NO;
     [self setHidden:YES];
 }
 

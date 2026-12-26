@@ -355,6 +355,18 @@ static const CGFloat Margin=44, Title=32, Row=28;
     [done autorelease];
     [self setNeedsDisplay:YES];
 }
+- (void)rightMouseDown:(NSEvent *)e {
+    if (!strip) return;
+    [super rightMouseDown:e];
+}
+- (void)otherMouseDown:(NSEvent *)e {
+    if (!strip) return;
+    [super otherMouseDown:e];
+}
+- (void)scrollWheel:(NSEvent *)e {
+    if (!strip) return;
+    [super scrollWheel:e];
+}
 - (void)keyDown:(NSEvent *)e {
     unichar key=[[e charactersIgnoringModifiers] length] ? [[e charactersIgnoringModifiers] characterAtIndex:0] : 0;
     if ((key==NSDeleteCharacter || key==NSBackspaceCharacter || key==NSDeleteFunctionKey) && selected) {

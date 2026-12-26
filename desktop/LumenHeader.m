@@ -200,12 +200,21 @@ static NSBezierPath *LMHeaderRoundedPath(NSRect r, CGFloat tl, CGFloat tr, CGFlo
     [[self superview] setNeedsDisplay:YES];
     return YES;
 }
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    if (!newWindow && tracking) { [self removeTrackingRect:tracking]; tracking = 0; hover = NO; }
+    [super viewWillMoveToWindow:newWindow];
+}
+- (void)dealloc {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking = 0; }
+    [super dealloc];
+}
 - (void)setFrame:(NSRect)frame {
     if (tracking && NSEqualRects(frame, [self frame])) return;
-    if (tracking) [self removeTrackingRect:tracking];
+    if (tracking) { [self removeTrackingRect:tracking]; tracking = 0; }
     [super setFrame:frame];
     hover = NO;
-    tracking = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+    if ([self window] && !NSIsEmptyRect([self bounds]))
+        tracking = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
 }
 - (void)mouseEntered:(NSEvent *)event { hover = YES; [self setNeedsDisplay:YES]; }
 - (void)mouseExited:(NSEvent *)event { hover = NO; [self setNeedsDisplay:YES]; }

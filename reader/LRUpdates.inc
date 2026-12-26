@@ -327,6 +327,7 @@
     [[text textStorage] attribute:NSLinkAttributeName atIndex:index effectiveRange:&range];
     NSString *name = [[text string] substringWithRange:range];
     if (![LRStore isSafeWebURL:url] || (![name isEqual:url] && [name rangeOfString:@"."].length)) {
+        if ([self isTypePopoverOpen]) [self dismissTypePopover:NO];
         pendingLink = [url copy];
         LMReview *sheet = [LMReview presentIn:window header:LMSizeHeader title:@"Open external link?"
             explanation:url confirm:@"Open" target:self action:@selector(reviewLink:)];

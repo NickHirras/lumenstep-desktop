@@ -1332,7 +1332,8 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (NSRect)lumenContextMenuAnchor { return [self bounds]; }
 - (void)otherMouseDown:(NSEvent *)event
 {
-    if ([event buttonNumber] == 2 && filesOwner && ![self closeControl]) {
+    if ([event buttonNumber] == 2 && filesOwner && ![self closeControl] &&
+        !LMWindowHasActiveSheet([self window])) {
         [filesOwner closeTabAtIndex:tabIndex];
         return;
     }
@@ -1398,7 +1399,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (BOOL)tabStripCanInteractWithButton:(LMTabItemButton *)button
 {
     (void)button;
-    return ![LMReview activeIn:[self window]];
+    return !LMWindowHasActiveSheet([self window]);
 }
 - (BOOL)tabStripCanReorderButton:(LMTabItemButton *)button
 {
@@ -2538,9 +2539,19 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     return resolveBrowsePath([[items objectAtIndex:idx] path]);
 }
 
+- (NSRect)overlayInspectorRect
+{
+    NSRect bounds = [self bounds];
+    CGFloat w = NSWidth(bounds), h = NSHeight(bounds);
+    if (w >= 875 || [self inspectorWidth] <= 1) return NSZeroRect;
+    CGFloat top = [self contentTop];
+    return LMLogicalRect(bounds, NSMakeRect(w - [self inspectorWidth], top, [self inspectorWidth], MAX(0, h - top - Footer)), LMViewIsRTL(self));
+}
+
 - (void)updateHoverFromEvent:(NSEvent *)event
 {
-    if (![[self window] isKeyWindow] || [LMReview activeIn:[self window]]) {
+    if (![[self window] isKeyWindow] || LMWindowHasActiveSheet([self window]) ||
+        !LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow])) {
         if (hoveredSidebarKey || hoveredItemKey) {
             [hoveredSidebarKey release]; hoveredSidebarKey = nil;
             [hoveredItemKey release]; hoveredItemKey = nil;
@@ -2549,9 +2560,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         return;
     }
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSRect inspOverlay = [self overlayInspectorRect];
+    BOOL inOverlayInsp = !NSIsEmptyRect(inspOverlay) && NSPointInRect(p, inspOverlay);
     BOOL inScroller = [self pointInVisibleScroller:p];
-    NSString *nextSide = inScroller ? nil : [self sidebarRowKeyAt:p outPath:NULL];
-    NSString *nextItem = (inScroller || nextSide) ? nil : [self hoveredCollectionKeyAtPoint:p];
+    NSString *nextSide = (inScroller || inOverlayInsp) ? nil : [self sidebarRowKeyAt:p outPath:NULL];
+    NSString *nextItem = (inScroller || inOverlayInsp || nextSide) ? nil : [self hoveredCollectionKeyAtPoint:p];
     BOOL sideChanged = (nextSide != hoveredSidebarKey) && !(nextSide && [nextSide isEqual:hoveredSidebarKey]);
     BOOL itemChanged = (nextItem != hoveredItemKey) && !(nextItem && [nextItem isEqual:hoveredItemKey]);
     if (sideChanged) {
@@ -3010,7 +3023,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     (void)timer;
     watchRefreshTimer = nil;
     if (closingWindow || loadingDirectory) return;
-    if (pathEditing || renamingPath != nil || dragArmed || ([self window] && [LMReview activeIn:[self window]])) {
+    if (pathEditing || renamingPath != nil || dragArmed || ([self window] && LMWindowHasActiveSheet([self window]))) {
         pendingWatchRefresh = YES;
         [self scheduleWatchRefreshWithDelay:0.25];
         return;
@@ -4545,7 +4558,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     LMPalette p = LMPaletteCurrent();
     BOOL rtl = LMViewIsRTL(self);
     BOOL keyWin = [[self window] isKeyWindow];
-    BOOL canHover = keyWin && ![LMReview activeIn:[self window]];
+    BOOL canHover = keyWin && !LMWindowHasActiveSheet([self window]);
     FilesTab *tab = [self activeTab];
     CGFloat bw = [self bodyWidth], startX = [self contentStartX];
     CGFloat top = [self contentTop];
@@ -4676,7 +4689,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     LMPalette p = LMPaletteCurrent();
     BOOL rtl = LMViewIsRTL(self);
     BOOL keyWin = [[self window] isKeyWindow];
-    BOOL canHover = keyWin && ![LMReview activeIn:[self window]];
+    BOOL canHover = keyWin && !LMWindowHasActiveSheet([self window]);
     CGFloat w = [self bodyWidth], startX = [self contentStartX];
     CGFloat contentTop = [self contentTop];
     BOOL gridView = (vm == ViewGrid);
@@ -6082,7 +6095,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     [springKey release]; springKey = nil;
     NSArray *paths = [[springPaths retain] autorelease];
     [springPaths release]; springPaths = nil;
-    if (!key || [LMReview activeIn:[self window]]) return;
+    if (!key || LMWindowHasActiveSheet([self window])) return;
     if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesSpring: %@",key);
     if ([key hasPrefix:@"tab:"]) {
         NSUInteger index = (NSUInteger)[[key substringFromIndex:4] integerValue];
@@ -6406,7 +6419,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 
 - (BOOL)lumenCanScrollMomentumAtPoint:(NSPoint)windowPoint
 {
-    if ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]]) return NO;
+    if (LMWindowHasActiveSheet([self window])) return NO;
     NSPoint location = [self convertPoint:windowPoint fromView:nil];
     if ([self pointInSidebar:location]) return [self sidebarScrollLimit] > 0;
     FilesTab *tab = [self activeTab];
@@ -6478,14 +6491,12 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 {
     if (!sidebarScroller || !contentScroller || !columnHScroller || ![tabs count]) return;
     NSRect bounds = [self bounds];
-    CGFloat w = NSWidth(bounds), h = NSHeight(bounds);
+    CGFloat h = NSHeight(bounds);
     BOOL rtl = LMViewIsRTL(self);
     CGFloat scrollerW = [NSScroller scrollerWidth];
     CGFloat top = [self contentTop];
-    BOOL overlayInspector = (w < 875 && [self inspectorWidth] > 1);
-    NSRect inspOverlay = overlayInspector
-        ? LMLogicalRect(bounds, NSMakeRect(w - [self inspectorWidth], top, [self inspectorWidth], MAX(0, h - top - Footer)), rtl)
-        : NSZeroRect;
+    NSRect inspOverlay = [self overlayInspectorRect];
+    BOOL overlayInspector = !NSIsEmptyRect(inspOverlay);
 
     // 1. Sidebar vertical scrollbar
     NSRect sb = [self sidebarRect];
@@ -6529,7 +6540,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     CGFloat totalW = [colPaths count] * colW;
     CGFloat maxX = MAX(0, totalW - bw);
     tab->columnScrollX = MAX(0, MIN(tab->columnScrollX, maxX));
-    BOOL showColH = [self showsColumnHScroller] && maxX > 0.5;
+    BOOL showColH = !overlayInspector && [self showsColumnHScroller] && maxX > 0.5;
     NSRect colHFrame = NSMakeRect(startX, h - Footer - scrollerW, bw, scrollerW);
     LMConfigureScroller(columnHScroller, colHFrame, showColH, tab->columnScrollX, maxX, bw, totalW);
 
@@ -6633,10 +6644,12 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
 - (void)scrollWheel:(NSEvent *)event
 {
-    if ([LMReview activeIn:[self window]]) return;
+    if (LMWindowHasActiveSheet([self window])) return;
+    NSPoint location = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSRect inspOverlay = [self overlayInspectorRect];
+    if (!NSIsEmptyRect(inspOverlay) && NSPointInRect(location, inspOverlay)) return;
     BOOL precise = [event respondsToSelector:@selector(lumenScrollSource)];
     CGFloat scale = MAX(1.0, MIN(2.0, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
-    NSPoint location = [self convertPoint:[event locationInWindow] fromView:nil];
     BOOL canTrack = precise && ![event lumenIsMomentum] && [event lumenScrollSource] == 2 &&
                     !([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask));
 
@@ -7762,7 +7775,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
 - (void)printSelected:(id)sender
 {
     (void)sender;
-    if ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]]) return;
+    if (LMWindowHasActiveSheet([self window])) return;
     NSArray *sel = [self selectedNodes];
     if ([sel count] != 1) return;
     FSNode *node = [sel objectAtIndex:0];
@@ -7837,7 +7850,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
 - (BOOL)validateMenuItem:(NSMenuItem *)item
 {
     SEL action = [item action];
-    if ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]]) return NO;
+    if (LMWindowHasActiveSheet([self window])) return NO;
     if (sel_isEqual(action,@selector(undoFiles:)) || sel_isEqual(action,@selector(redoFiles:))) {
         BOOL redo = sel_isEqual(action,@selector(redoFiles:));
         NSArray *batch = [(redo ? redoBatches : undoBatches) lastObject];
@@ -8693,7 +8706,7 @@ static void parseLaunchOpenArguments(void)
     if ([FilesActivity shared]->registration) return NO;
     if ([[[LMLifetime shared] activities] count]) return NO;
     for (NSWindow *win in [NSApp windows]) {
-        if (([win isVisible] || [win isMiniaturized]) && ([LMReview activeIn:win] || [LMPrintSheet activeIn:win])) return NO;
+        if (([win isVisible] || [win isMiniaturized]) && LMWindowHasActiveSheet(win)) return NO;
     }
     return YES;
 }

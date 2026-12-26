@@ -514,7 +514,23 @@ typedef enum {
     if ([tool superview] == host) return;
     [tool retain];
     [tool removeFromSuperview];
-    [host addSubview:tool];
+    NSView *overlay = nil;
+    Class menuCls = NSClassFromString(@"LTContextMenuView");
+    Class reviewCls = NSClassFromString(@"LMReview");
+    Class printCls = NSClassFromString(@"LMPrintSheet");
+    for (NSView *sub in [host subviews]) {
+        if ([sub isHidden]) continue;
+        if ((menuCls && [sub isKindOfClass:menuCls]) ||
+            (reviewCls && [sub isKindOfClass:reviewCls]) ||
+            (printCls && [sub isKindOfClass:printCls]) ||
+            ([sub respondsToSelector:@selector(accessibilityRole)] &&
+             [[(id)sub accessibilityRole] isEqual:NSAccessibilitySheetRole])) {
+            overlay = sub;
+            break;
+        }
+    }
+    if (overlay) [host addSubview:tool positioned:NSWindowBelow relativeTo:overlay];
+    else [host addSubview:tool];
     [tool release];
 }
 - (void)layoutHeaderToolsInSurface:(NSView *)host windowWidth:(CGFloat)windowWidth inHeader:(BOOL)inHeader {

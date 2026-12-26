@@ -15,6 +15,7 @@
     NSRect box;
 }
 - (void)open:(LMChoice *)sender;
+- (void)finish:(BOOL)apply;
 @end
 
 // GNUstep sizes the title frame to the title, so a long one runs under the arrows.
@@ -88,7 +89,11 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
     button=[sender retain];
     NSView *root=[[sender window] contentView];
     [self setFrame:[root bounds]];
+    [self setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     [root addSubview:self];
+    LMWindowRefreshOccludedTracking([sender window]);
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(ownerDidResize:)
+        name:NSWindowDidResizeNotification object:[sender window]];
     NSRect r=[self convertRect:[sender choiceRect] fromView:sender];
     // Keep the field visible, including in short appointment editors.
     CGFloat below=NSHeight([self bounds])-NSMaxY(r)-9, above=NSMinY(r)-9;
@@ -107,7 +112,15 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
     box=NSMakeRect(x,MAX(8,MIN(y,NSHeight([self bounds])-height-8)),width,height);
     [[self window] makeFirstResponder:self];
 }
-- (void)dealloc { [button release]; [super dealloc]; }
+- (void)ownerDidResize:(NSNotification *)note {
+    (void)note;
+    [self finish:NO];
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [button release];
+    [super dealloc];
+}
 - (void)changed {
     [self setNeedsDisplay:YES];
     LMAccessibilityCollectionDidChange(self);
@@ -176,6 +189,7 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
 }
 - (void)finish:(BOOL)apply {
     [self retain];
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     [[self window] makeFirstResponder:[button choiceFocus]];
     [self removeFromSuperview];
     if (apply && lmChoiceEnabled(button, highlight)) {
@@ -193,6 +207,15 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
     highlight=clicked;
     [self finish:YES];
 }
+- (void)rightMouseDown:(NSEvent *)event {
+    NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
+    if (!NSPointInRect(p,NSInsetRect(box,0,4))) [self finish:NO];
+}
+- (void)otherMouseDown:(NSEvent *)event {
+    NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
+    if (!NSPointInRect(p,NSInsetRect(box,0,4))) [self finish:NO];
+}
+- (void)mouseMoved:(NSEvent *)event { (void)event; }
 - (void)scrollWheel:(NSEvent *)event {
     first=MAX(0,MIN(first+([event deltaY]>0 ? -1 : 1),[button numberOfItems]-count));
     highlight=MAX(first,MIN(first+count-1,highlight));

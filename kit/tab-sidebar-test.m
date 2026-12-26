@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #import <LumenStep/LumenTabSidebar.inc>
+#import <LumenStep/LumenForm.inc>
 #include <assert.h>
 
 @interface Host : NSObject <LMTabSidebarDelegate> {
@@ -80,6 +81,17 @@ int main(void) {
     [tabs mouseEntered:nil]; [tabs mouseExited:nil];
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.4]];
     assert(![tabs isExpanded]);
+    assert(![tabs isOpaque]);
+    // LMTabSidebar must not expand when covered by an active LMReview.
+    LMReview *cover = [LMReview presentIn:win header:0 title:@"Hold?"
+        explanation:@"Sidebar stays retracted behind a sheet." confirm:@"Done"
+        target:nil action:NULL];
+    assert(cover);
+    [tabs trackPointer:[NSEvent mouseEventWithType:NSMouseMoved location:NSMakePoint(12, 300)
+        modifierFlags:0 timestamp:0 windowNumber:[win windowNumber] context:nil eventNumber:1 clickCount:0 pressure:0]];
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.4]];
+    assert(![tabs isExpanded]);
+    assert([LMReview cancelActiveIn:win]);
     [tabs removeFromSuperview]; [tabs release]; [host release];
     IconHost *icons = [IconHost new];
     TestSidebar *many = [[TestSidebar alloc] initWithOwner:icons];

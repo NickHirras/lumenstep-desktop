@@ -82,26 +82,13 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
 
 @interface LRSurfaceView : NSView {
     LRRecorderController *owner; // non-owning
-    NSString *overlayToast;
 }
 - (void)setOwner:(LRRecorderController *)ctrl;
-- (void)setOverlayToast:(NSString *)msg;
 @end
 
 @implementation LRSurfaceView
-- (void)dealloc {
-    [overlayToast release];
-    [super dealloc];
-}
 - (BOOL)isFlipped { return YES; }
 - (void)setOwner:(LRRecorderController *)ctrl { owner = ctrl; }
-- (void)setOverlayToast:(NSString *)msg {
-    if (overlayToast != msg) {
-        [overlayToast release];
-        overlayToast = [msg copy];
-        [self setNeedsDisplay:YES];
-    }
-}
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
     [super resizeSubviewsWithOldSize:oldSize];
     [owner layoutInterface];
@@ -113,31 +100,72 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
 }
 @end
 
-@interface LRPaneContainerView : NSView {
-    BOOL sidebarStyle;
-    BOOL drawTrailingDivider;
+@interface LRToastOverlayView : NSView {
     NSString *toastText;
 }
-- (void)setSidebarStyle:(BOOL)flag;
-- (void)setDrawTrailingDivider:(BOOL)flag;
 - (void)setToastText:(NSString *)text;
 @end
 
-@implementation LRPaneContainerView
+@implementation LRToastOverlayView
 - (void)dealloc {
     [toastText release];
     [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
-- (void)setSidebarStyle:(BOOL)flag { sidebarStyle = flag; [self setNeedsDisplay:YES]; }
-- (void)setDrawTrailingDivider:(BOOL)flag { drawTrailingDivider = flag; [self setNeedsDisplay:YES]; }
+- (NSView *)hitTest:(NSPoint)point {
+    (void)point;
+    return nil;
+}
 - (void)setToastText:(NSString *)text {
     if (toastText != text) {
         [toastText release];
         toastText = [text copy];
+        [self setHidden:![toastText length]];
         [self setNeedsDisplay:YES];
     }
 }
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    if (![toastText length]) return;
+    LMPalette p = LMPaletteCurrent();
+    NSRect b = [self bounds];
+    NSFont *font = LMFontWeight(LMTypeCaptionSize, 500);
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        font, NSFontAttributeName,
+        LMRawColor(p.ink), NSForegroundColorAttributeName,
+        nil];
+    CGFloat maxW = MIN(360.0, MAX(120.0, NSWidth(b) - 32.0));
+    NSString *fitted = LMFit(toastText, maxW - 28.0, attrs);
+    NSSize sz = [fitted sizeWithAttributes:attrs];
+    CGFloat pillW = MIN(maxW, ceil(sz.width) + 28.0);
+    CGFloat pillH = 34.0;
+    NSRect pill = NSMakeRect(round((NSWidth(b) - pillW) * 0.5),
+                             MAX(8.0, NSHeight(b) - pillH - 16.0),
+                             pillW, pillH);
+    NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:pill xRadius:10.0 yRadius:10.0];
+    [LMRawColor(p.controlBg) setFill];
+    [bp fill];
+    [LMRawColor(p.borderStrong) setStroke];
+    [bp setLineWidth:1.0];
+    [bp stroke];
+    [fitted drawAtPoint:NSMakePoint(NSMinX(pill) + round((pillW - sz.width) * 0.5),
+                                    NSMinY(pill) + round((pillH - sz.height) * 0.5))
+         withAttributes:attrs];
+}
+@end
+
+@interface LRPaneContainerView : NSView {
+    BOOL sidebarStyle;
+    BOOL drawTrailingDivider;
+}
+- (void)setSidebarStyle:(BOOL)flag;
+- (void)setDrawTrailingDivider:(BOOL)flag;
+@end
+
+@implementation LRPaneContainerView
+- (BOOL)isFlipped { return YES; }
+- (void)setSidebarStyle:(BOOL)flag { sidebarStyle = flag; [self setNeedsDisplay:YES]; }
+- (void)setDrawTrailingDivider:(BOOL)flag { drawTrailingDivider = flag; [self setNeedsDisplay:YES]; }
 - (void)drawRect:(NSRect)dirtyRect {
     LMPalette p = LMPaletteCurrent();
     [LMRawColor(sidebarStyle ? p.sidebarBg : p.windowBg) setFill];
@@ -148,30 +176,6 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
         CGFloat x = rtl ? 0.0 : (NSMaxX(b) - 1.0);
         [LMRawColor(p.border) setFill];
         NSRectFill(NSMakeRect(x, 0, 1.0, NSHeight(b)));
-    }
-    if ([toastText length]) {
-        NSFont *font = LMFontWeight(LMTypeCaptionSize, 500);
-        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-            font, NSFontAttributeName,
-            LMRawColor(p.ink), NSForegroundColorAttributeName,
-            nil];
-        CGFloat maxW = MIN(360.0, MAX(120.0, NSWidth(b) - 32.0));
-        NSString *fitted = LMFit(toastText, maxW - 28.0, attrs);
-        NSSize sz = [fitted sizeWithAttributes:attrs];
-        CGFloat pillW = MIN(maxW, ceil(sz.width) + 28.0);
-        CGFloat pillH = 34.0;
-        NSRect pill = NSMakeRect(round((NSWidth(b) - pillW) * 0.5),
-                                 MAX(8.0, NSHeight(b) - pillH - 16.0),
-                                 pillW, pillH);
-        NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:pill xRadius:10.0 yRadius:10.0];
-        [LMRawColor(p.controlBg) setFill];
-        [bp fill];
-        [LMRawColor(p.borderStrong) setStroke];
-        [bp setLineWidth:1.0];
-        [bp stroke];
-        [fitted drawAtPoint:NSMakePoint(NSMinX(pill) + round((pillW - sz.width) * 0.5),
-                                        NSMinY(pill) + round((pillH - sz.height) * 0.5))
-             withAttributes:attrs];
     }
 }
 @end
@@ -1065,6 +1069,11 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
     [transcriptScroll setDocumentView:transcriptListView];
     [detailPane addSubview:transcriptScroll];
 
+    LRToastOverlayView *toastView = [[[LRToastOverlayView alloc] initWithFrame:NSZeroRect] autorelease];
+    [toastView setHidden:YES];
+    [rootSurface addSubview:toastView];
+    toastOverlay = toastView;
+
     [self reloadRecordingsAndPreserveSelection];
     [self layoutInterface];
 }
@@ -1122,6 +1131,15 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
 
     [detailPane setHidden:NO];
     [detailPane setFrame:cols.detail];
+    if (toastOverlay) {
+        [toastOverlay setFrame:cols.detail];
+        if ([[rootSurface subviews] lastObject] != toastOverlay) {
+            [toastOverlay retain];
+            [toastOverlay removeFromSuperview];
+            [rootSurface addSubview:toastOverlay];
+            [toastOverlay release];
+        }
+    }
 
     CGFloat pad = NSWidth(cols.detail) < 460.0 ? LMSpace3 : LMSpace4;
     CGFloat availW = MAX(200.0, NSWidth(cols.detail) - pad * 2);
@@ -1245,8 +1263,8 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
 - (void)showToast:(NSString *)message {
     [toastMessage release];
     toastMessage = [message copy];
-    if ([detailPane isKindOfClass:[LRPaneContainerView class]]) {
-        [(LRPaneContainerView *)detailPane setToastText:toastMessage];
+    if ([toastOverlay isKindOfClass:[LRToastOverlayView class]]) {
+        [(LRToastOverlayView *)toastOverlay setToastText:toastMessage];
     }
     if (toastTimer) {
         [toastTimer invalidate];
@@ -1267,8 +1285,8 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
     if (toastTimer) { [toastTimer invalidate]; [toastTimer release]; toastTimer = nil; }
     [toastMessage release];
     toastMessage = nil;
-    if ([detailPane isKindOfClass:[LRPaneContainerView class]]) {
-        [(LRPaneContainerView *)detailPane setToastText:nil];
+    if ([toastOverlay isKindOfClass:[LRToastOverlayView class]]) {
+        [(LRToastOverlayView *)toastOverlay setToastText:nil];
     }
 }
 

@@ -485,11 +485,16 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (void)resetCursorRects {
     [super resetCursorRects];
     if (tracking) [self removeTrackingRect:tracking];
-    NSPoint p=[self convertPoint:[[self window] mouseLocationOutsideOfEventStream] fromView:nil];
-    BOOL inside=[self window] && NSPointInRect(p,[self bounds]);
+    NSPoint winPt=[[self window] mouseLocationOutsideOfEventStream];
+    NSPoint p=[self convertPoint:winPt fromView:nil];
+    BOOL inside=[self window] && !LMWindowHasActiveSheet([self window]) &&
+        LMViewAcceptsPointerAtWindowPoint(self,winPt) && NSPointInRect(p,[self bounds]);
     tracking=[self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:inside];
 }
-- (void)mouseEntered:(NSEvent *)event { hovered=YES; [self setNeedsDisplay:YES]; }
+- (void)mouseEntered:(NSEvent *)event {
+    if (LMWindowHasActiveSheet([self window]) || !LMViewAcceptsPointerAtWindowPoint(self,[event locationInWindow])) return;
+    hovered=YES; [self setNeedsDisplay:YES];
+}
 - (void)mouseExited:(NSEvent *)event { hovered=NO; [self setNeedsDisplay:YES]; }
 - (void)mouseDown:(NSEvent *)event {
     if (![self isEnabled]) return;
@@ -2238,8 +2243,10 @@ static void drawFingerPill(CGFloat cx, CGFloat topY, CGFloat height, NSColor *fi
 - (void)resetCursorRects {
     [super resetCursorRects];
     if (tracking) [self removeTrackingRect:tracking];
-    NSPoint p=[self convertPoint:[[self window] mouseLocationOutsideOfEventStream] fromView:nil];
-    BOOL inside=[self window] && NSPointInRect(p,[self bounds]);
+    NSPoint winPt=[[self window] mouseLocationOutsideOfEventStream];
+    NSPoint p=[self convertPoint:winPt fromView:nil];
+    BOOL inside=[self window] && !LMWindowHasActiveSheet([self window]) &&
+        LMViewAcceptsPointerAtWindowPoint(self,winPt) && NSPointInRect(p,[self bounds]);
     tracking=[self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:inside];
 }
 - (void)configureKind:(InputVisualKind)k title:(NSString *)t caption:(NSString *)cap
@@ -2954,6 +2961,15 @@ static NSArray *bundledProfileAvatars(void) {
     return -1;
 }
 - (void)mouseMoved:(NSEvent *)event {
+    if (LMWindowHasActiveSheet([self window]) ||
+        !LMViewAcceptsPointerAtWindowPoint(self,[event locationInWindow])) {
+        if (hoveredIndex!=-1) {
+            int prev=hoveredIndex;
+            hoveredIndex=-1;
+            [self setNeedsDisplayInRect:NSInsetRect([self tileRect:(NSUInteger)prev],-2,-2)];
+        }
+        return;
+    }
     NSInteger next=[self indexAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
     if (next!=hoveredIndex) {
         int prev=hoveredIndex;
@@ -3229,6 +3245,11 @@ static NSArray *bundledProfileAvatars(void) {
 }
 - (void)mouseMoved:(NSEvent *)event {
     if (!columns) return;
+    if (LMWindowHasActiveSheet([self window]) ||
+        !LMViewAcceptsPointerAtWindowPoint(self,[event locationInWindow])) {
+        if (hoveredTile!=-1) { hoveredTile=-1; [self setNeedsDisplay:YES]; }
+        return;
+    }
     NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
     int i=floor(p.y/rowHeight)*columns+floor(p.x/(tileWidth+10));
     int next=(i>=0 && i<total && NSPointInRect(p,[self tile:i])) ? i : -1;
@@ -3605,6 +3626,11 @@ static NSArray *bundledProfileAvatars(void) {
     return -1;
 }
 - (void)mouseMoved:(NSEvent *)event {
+    if (LMWindowHasActiveSheet([self window]) ||
+        !LMViewAcceptsPointerAtWindowPoint(self,[event locationInWindow])) {
+        if (hoveredRow!=-1) { hoveredRow=-1; [self setNeedsDisplay:YES]; }
+        return;
+    }
     NSInteger next=[self rowIndexAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
     if (next!=hoveredRow) { hoveredRow=next; [self setNeedsDisplay:YES]; }
 }
@@ -3672,6 +3698,8 @@ static NSArray *bundledProfileAvatars(void) {
 @implementation DisplaySheet
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
+- (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
+- (BOOL)lumenBlocksScrollMomentum { return YES; }
 - (void)dealloc {
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [super dealloc];
@@ -3696,6 +3724,7 @@ static NSArray *bundledProfileAvatars(void) {
     [self setFrame:[root bounds]];
     [self setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [root addSubview:self];
+    LMWindowRefreshOccludedTracking([view window]);
     revert=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
     keep=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
     [revert setTitle:@"Revert"]; [revert setKeyEquivalent:@"\r"];
@@ -3733,8 +3762,11 @@ static NSArray *bundledProfileAvatars(void) {
     else if ([key isEqual:@" "] || [key isEqual:@"\r"])
         [self resolve:keepSelected ? keep : revert];
 }
-- (void)scrollWheel:(NSEvent *)event {}
-- (void)mouseDown:(NSEvent *)event {}
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
+- (void)mouseDown:(NSEvent *)event { (void)event; }
+- (void)rightMouseDown:(NSEvent *)event { (void)event; }
+- (void)otherMouseDown:(NSEvent *)event { (void)event; }
+- (void)mouseMoved:(NSEvent *)event { (void)event; }
 - (void)drawRect:(NSRect)dirty {
     NSTimeInterval now=LMMotionNow();
     BOOL moving=LMSpringAdvance(&travel,now);
@@ -3788,6 +3820,8 @@ static NSArray *bundledProfileAvatars(void) {
 @implementation BluetoothPairingSheet
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
+- (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
+- (BOOL)lumenBlocksScrollMomentum { return YES; }
 - (void)dealloc {
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
     if (pinField) {
@@ -3841,6 +3875,7 @@ static NSArray *bundledProfileAvatars(void) {
     [self setFrame:[root bounds]];
     [self setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [root addSubview:self];
+    LMWindowRefreshOccludedTracking([view window]);
     cancelBtn=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
     pairBtn=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
     [cancelBtn setTitle:@"Cancel"];
@@ -3947,8 +3982,11 @@ static NSArray *bundledProfileAvatars(void) {
 - (void)keyDown:(NSEvent *)event {
     [self handleKeyEvent:event];
 }
-- (void)scrollWheel:(NSEvent *)event {}
-- (void)mouseDown:(NSEvent *)event {}
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
+- (void)mouseDown:(NSEvent *)event { (void)event; }
+- (void)rightMouseDown:(NSEvent *)event { (void)event; }
+- (void)otherMouseDown:(NSEvent *)event { (void)event; }
+- (void)mouseMoved:(NSEvent *)event { (void)event; }
 - (void)drawRect:(NSRect)dirty {
     NSTimeInterval now=LMMotionNow();
     BOOL moving=LMSpringAdvance(&travel,now);
@@ -4040,23 +4078,29 @@ static NSArray *bundledProfileAvatars(void) {
     return [self preferenceShortcut:event] || [super performKeyEquivalent:event];
 }
 - (void)sendEvent:(NSEvent *)event {
-    LMReview *review=[LMReview activeIn:self];
-    if (review && [event type]==NSKeyDown) {
-        if ([review performKeyEquivalent:event]) return;
-        if ([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask)) {
-            if ([[event charactersIgnoringModifiers] isEqual:@"w"]) [review cancel:self];
-            return;
+    if ([event type]==NSKeyDown) {
+        for (NSView *sub in [[[self contentView] subviews] reverseObjectEnumerator]) {
+            if ([sub isHidden]) continue;
+            if ([sub isKindOfClass:[LMReview class]]) {
+                LMReview *review=(LMReview *)sub;
+                if ([review performKeyEquivalent:event]) return;
+                if ([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask)) {
+                    if ([[event charactersIgnoringModifiers] isEqual:@"w"]) [review cancel:self];
+                    return;
+                }
+                [super sendEvent:event]; return;
+            }
+            if ([sub isKindOfClass:[LMChoiceMenu class]]) { [super sendEvent:event]; return; }
+            if ([sub isKindOfClass:[BluetoothPairingSheet class]]) {
+                if ([(BluetoothPairingSheet *)sub handleKeyEvent:event]) return;
+                [super sendEvent:event]; return;
+            }
+            if ([sub isKindOfClass:[DisplaySheet class]]) {
+                [(DisplaySheet *)sub keyDown:event]; return;
+            }
         }
-        [super sendEvent:event]; return;
+        if ([[self firstResponder] isKindOfClass:[LMChoiceMenu class]]) { [super sendEvent:event]; return; }
     }
-    if ([[self firstResponder] isKindOfClass:[LMChoiceMenu class]]) { [super sendEvent:event]; return; }
-    BluetoothPairingSheet *btSheet=[(SettingsView *)[self contentView] bluetoothPairingSheet];
-    if (btSheet && [event type]==NSKeyDown) {
-        if ([btSheet handleKeyEvent:event]) return;
-        [super sendEvent:event]; return;
-    }
-    DisplaySheet *sheet=[(SettingsView *)[self contentView] displaySheet];
-    if (sheet && [event type]==NSKeyDown) { [sheet keyDown:event]; return; }
     if ([event type]==NSKeyDown && ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask))) {
         NSString *key=[[event charactersIgnoringModifiers] lowercaseString];
         if ([self preferenceShortcut:event]) return;
@@ -4843,6 +4887,12 @@ static NSArray *bundledProfileAvatars(void) {
             charactersIgnoringModifiers:@"\033" isARepeat:NO keyCode:0]];
         return NO;
     }
+    if (sheet) {
+        [sheet keyDown:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0
+            timestamp:0 windowNumber:[[self window] windowNumber] context:nil characters:@"\033"
+            charactersIgnoringModifiers:@"\033" isARepeat:NO keyCode:0]];
+        return NO;
+    }
     LMReview *review=[LMReview activeIn:[self window]];
     if (review) { [review cancel:self]; return NO; }
     if (page==11) [self flushPendingProfileEdits];
@@ -4871,7 +4921,7 @@ static NSArray *bundledProfileAvatars(void) {
     [decision release]; decision=nil;
 }
 - (void)review:(NSString *)title reason:(NSString *)reason confirm:(NSString *)label request:(NSArray *)request {
-    if (decision) return;
+    if (decision || sheet || pairingSheet) return;
     LMReview *review=[LMReview presentIn:[self window] header:0 title:title explanation:reason confirm:label
         target:self action:@selector(review:)];
     if (review) {

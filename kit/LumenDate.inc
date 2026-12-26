@@ -5,6 +5,7 @@
 @implementation LMDatePicker
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)lumenBlocksScrollMomentum { return YES; }
 - (NSCalendarDate *)civilDay { return cursor; }
 - (void)dealloc { [cursor release]; [first release]; [super dealloc]; }
 - (void)moveTo:(NSCalendarDate *)day {
@@ -28,6 +29,7 @@
     NSView *root=[[view window] contentView];
     [self setFrame:[root bounds]];
     [root addSubview:self];
+    LMWindowRefreshOccludedTracking([view window]);
     [self setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [self resizeSubviewsWithOldSize:NSZeroSize];
     [[view window] makeFirstResponder:self];
@@ -46,7 +48,8 @@
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
-    [[LMColorInk() colorWithAlphaComponent:p.dark?LMOpacityScrimDark:LMOpacityScrimLight] setFill]; NSRectFill([self bounds]);
+    [[LMColorInk() colorWithAlphaComponent:p.dark?LMOpacityScrimDark:LMOpacityScrimLight] setFill];
+    NSRectFillUsingOperation([self bounds], NSCompositeSourceOver);
     [LMColorSurfaceBg() setFill];
     [[NSBezierPath bezierPathWithRoundedRect:panel xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay] fill];
     for (int i=0;i<56;i++) {
@@ -91,6 +94,16 @@
         [self lumenAccessibilityActivateAtIndex:i]; return;
     }
 }
+- (void)rightMouseDown:(NSEvent *)event {
+    NSPoint point=[self convertPoint:[event locationInWindow] fromView:nil];
+    if (!NSPointInRect(point,panel)) [self finish:NO];
+}
+- (void)otherMouseDown:(NSEvent *)event {
+    NSPoint point=[self convertPoint:[event locationInWindow] fromView:nil];
+    if (!NSPointInRect(point,panel)) [self finish:NO];
+}
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
+- (void)mouseMoved:(NSEvent *)event { (void)event; }
 - (void)keyDown:(NSEvent *)event {
     if (![[event charactersIgnoringModifiers] length]) return;
     int delta;

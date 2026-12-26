@@ -196,9 +196,19 @@ static void label(NSString *text, NSFont *font, unsigned color, NSRect box, BOOL
     return self;
 }
 - (void)dealloc {
+    if (hoverTracking) { [self removeTrackingRect:hoverTracking]; hoverTracking = 0; }
     [pressedStarKey release];
     [poppedStarKey release];
     [super dealloc];
+}
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    if (!newWindow && hoverTracking) {
+        [self removeTrackingRect:hoverTracking];
+        hoverTracking = 0;
+        hoveredRow = NSNotFound;
+        hoveredStar = NO;
+    }
+    [super viewWillMoveToWindow:newWindow];
 }
 - (NSString *)accessibilityLabel { return @"Font families"; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
@@ -220,6 +230,15 @@ static void label(NSString *text, NSFont *font, unsigned color, NSRect box, BOOL
 }
 - (void)updateHover:(NSEvent *)event {
     if (!step) return;
+    if (LMWindowHasActiveSheet([self window]) ||
+        !LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow])) {
+        if (hoveredRow != NSNotFound || hoveredStar) {
+            hoveredRow = NSNotFound;
+            hoveredStar = NO;
+            [self setNeedsDisplay:YES];
+        }
+        return;
+    }
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     NSInteger idx = floor(p.y / step);
     NSUInteger nextRow = (idx >= 0 && (NSUInteger)idx < [items count] &&
@@ -427,7 +446,24 @@ static void label(NSString *text, NSFont *font, unsigned color, NSRect box, BOOL
     if (hoverTracking) [self removeTrackingRect:hoverTracking];
     hoverTracking = [self addTrackingRect:[self visibleRect] owner:self userData:NULL assumeInside:NO];
 }
+- (void)dealloc {
+    if (hoverTracking) { [self removeTrackingRect:hoverTracking]; hoverTracking = 0; }
+    [super dealloc];
+}
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    if (!newWindow && hoverTracking) {
+        [self removeTrackingRect:hoverTracking];
+        hoverTracking = 0;
+        hoveredCell = NSNotFound;
+    }
+    [super viewWillMoveToWindow:newWindow];
+}
 - (void)updateHoveredCell:(NSEvent *)event {
+    if (LMWindowHasActiveSheet([self window]) ||
+        !LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow])) {
+        if (hoveredCell != NSNotFound) { hoveredCell = NSNotFound; [self setNeedsDisplay:YES]; }
+        return;
+    }
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     NSUInteger next = LMCollectionIndexAtPoint(layout, p);
     if (next >= layout.count) next = NSNotFound;

@@ -1172,6 +1172,57 @@ static inline Class LMHeaderClass(void) {
 - (NSMenu *)lumenDocumentMenu;
 @end
 
+// Optional hook implemented by LumenTheme to clear hover on newly occluded views.
+@interface NSWindow (LMOccludedTrackingBridge)
+- (void)lumenRefreshOccludedTracking;
+@end
+
+static inline void LMWindowRefreshOccludedTracking(NSWindow *owner) {
+    if (owner && [owner respondsToSelector:@selector(lumenRefreshOccludedTracking)]) {
+        [owner lumenRefreshOccludedTracking];
+    }
+}
+
+static inline BOOL LMViewAcceptsPointerAtWindowPoint(NSView *view, NSPoint windowPoint) {
+    NSWindow *owner = view ? [view window] : nil;
+    NSView *content = owner ? [owner contentView] : nil;
+    if (!content) return NO;
+    NSView *frameView = [content superview] ?: content;
+    NSPoint cpt = frameView ? [frameView convertPoint:windowPoint fromView:nil] : windowPoint;
+    NSView *hit = [content hitTest:cpt];
+    return hit != nil && (hit == view || [hit isDescendantOf:view]);
+}
+
+@interface NSObject (LMSheetActiveProbe)
++ (id)activeIn:(NSWindow *)owner;
+- (NSString *)accessibilityRole;
+@end
+
+static inline BOOL LMWindowHasActiveSheet(NSWindow *owner) {
+    if (!owner) return NO;
+    Class reviewCls = NSClassFromString(@"LMReview");
+    if (reviewCls && [reviewCls respondsToSelector:@selector(activeIn:)] && [reviewCls activeIn:owner]) {
+        return YES;
+    }
+    Class printCls = NSClassFromString(@"LMPrintSheet");
+    if (printCls && [printCls respondsToSelector:@selector(activeIn:)] && [printCls activeIn:owner]) {
+        return YES;
+    }
+    NSView *content = [owner contentView];
+    if (!content) return NO;
+    NSArray *subs = [content subviews];
+    for (NSUInteger i = [subs count]; i > 0; i--) {
+        NSView *sub = [subs objectAtIndex:i - 1];
+        if ([sub isHidden]) continue;
+        if ((reviewCls && [sub isKindOfClass:reviewCls]) || (printCls && [sub isKindOfClass:printCls])) continue;
+        if ([sub respondsToSelector:@selector(accessibilityRole)] &&
+            [[sub accessibilityRole] isEqual:NSAccessibilitySheetRole]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 // Leading and trailing horizontal reservations in a 48-unit unified header.
 static inline BOOL LMViewIsRTL(NSView *view) {
     for (NSView *v = view; v; v = [v superview]) {

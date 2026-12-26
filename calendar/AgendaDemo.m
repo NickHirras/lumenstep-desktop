@@ -1865,9 +1865,18 @@ static NSUInteger timelineMaxLanes(CGFloat colWidth) {
 }
 
 - (void)updateHoverFromEvent:(NSEvent *)event {
+    if (![[self window] isKeyWindow] || LMWindowHasActiveSheet([self window]) ||
+        !LMViewAcceptsPointerAtWindowPoint(self, [event locationInWindow])) {
+        if (hoveredRow>=0) {
+            hoveredRow=-1;
+            LMSpringTargetSpec(&hoverWash,0,LMMotionNow(),LMSpringEffectsFast,LMReducedMotion());
+            [self setNeedsDisplay:YES];
+        }
+        return;
+    }
     NSArray *rows=[self scheduleRows:NULL];
     NSPoint pt=[self convertPoint:[event locationInWindow] fromView:nil];
-    NSInteger found=[[self window] isKeyWindow]?[self rowIndexAtPoint:pt rows:rows]:-1;
+    NSInteger found=[self rowIndexAtPoint:pt rows:rows];
     if (found!=hoveredRow) {
         hoveredRow=found;
         LMSpringTargetSpec(&hoverWash,found>=0?LMOpacityHover:0,LMMotionNow(),LMSpringEffectsFast,LMReducedMotion());
@@ -2058,6 +2067,9 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
 }
 - (void)mouseEntered:(NSEvent *)event { [self updateHover:event]; }
 - (void)mouseMoved:(NSEvent *)event { [self updateHover:event]; }
+- (void)rightMouseDown:(NSEvent *)event { (void)event; }
+- (void)otherMouseDown:(NSEvent *)event { (void)event; }
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
 - (void)mouseExited:(NSEvent *)event {
     if (hoveredSpot>=0) {
         hoveredSpot=-1;
@@ -2267,7 +2279,7 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
 
 @implementation AgendaEditorWindow
 - (void)sendEvent:(NSEvent *)event {
-    if (locationController) {
+    if (locationController && !LMWindowHasActiveSheet(self)) {
         NSEventType type=[event type];
         if (type==NSKeyDown && [locationController handleKeyDown:event]) return;
         if (type==NSMouseMoved) {
@@ -2290,7 +2302,7 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
 
 @implementation LMAppointmentPanel
 - (void)sendEvent:(NSEvent *)event {
-    if (locationController) {
+    if (locationController && !LMWindowHasActiveSheet(self)) {
         NSEventType type=[event type];
         if (type==NSKeyDown && [locationController handleKeyDown:event]) return;
         if (type==NSMouseMoved) {
@@ -3129,7 +3141,8 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 
 - (void)updateSidebarHoverPoint:(NSPoint)winPt active:(BOOL)inside {
     NSString *next=nil;
-    if (inside && [[self window] isKeyWindow] && ![LMReview activeIn:[self window]]) {
+    if (inside && [[self window] isKeyWindow] && !LMWindowHasActiveSheet([self window]) &&
+        LMViewAcceptsPointerAtWindowPoint(sidebarScroll, winPt)) {
         NSView *doc=[sidebarScroll documentView];
         NSPoint local=[doc convertPoint:winPt fromView:nil];
         if (NSPointInRect([self convertPoint:winPt fromView:nil],[sidebarScroll frame]))
@@ -3218,6 +3231,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (void)toggleInspector:(id)sender {
+    if (LMWindowHasActiveSheet([self window])) return;
     inspectorVisible=!inspectorVisible;
     if (!inspectorVisible) {
         [self retireFocusFrom:inspectorDrawer];
@@ -3528,6 +3542,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (void)modeSegmentChanged:(id)sender {
+    if (LMWindowHasActiveSheet([self window])) return;
     NSInteger idx=[modeSegments selectedIndex];
     if (idx>=0 && idx<=3) [self setViewMode:(AgendaViewMode)idx];
     [[self window] makeFirstResponder:self];
@@ -3700,6 +3715,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (void)toggleRemindersPopover:(id)sender {
+    if (LMWindowHasActiveSheet([self window])) return;
     remindersOpen=!remindersOpen;
     if (remindersOpen) [remindersPopover reloadUpcoming];
     [self layoutControls];
@@ -4306,7 +4322,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
 }
 
 - (void)deleteSelectedEvent:(id)sender {
-    if (!selectedEvent || [LMReview activeIn:[self window]]) return;
+    if (!selectedEvent || LMWindowHasActiveSheet([self window])) return;
     if ([selectedEvent isOnline]) {
         if (![selectedEvent editable]) { [self showToast:@"This event is read-only and can’t be deleted." error:YES]; return; }
         if ([accounts deletePending]) return;

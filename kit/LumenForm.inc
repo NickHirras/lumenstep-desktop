@@ -916,6 +916,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [cancel setNextKeyView:sheet->confirmButton];
     [sheet->confirmButton setNextKeyView:cancel];
     [root addSubview:sheet];
+    LMWindowRefreshOccludedTracking(owner);
     // GNUstep leaves the previous cell's Return equivalent active when
     // replacing a window default. Suppress it until the decision is over.
     sheet->previousKey = [[sheet->previousDefault keyEquivalent] copy];
@@ -1083,10 +1084,12 @@ static void LMAnnounce(NSView *view, NSString *text) {
     }
 }
 - (NSView *)hitTest:(NSPoint)point { return dismissed ? nil : [super hitTest:point]; }
+- (BOOL)lumenBlocksScrollMomentum { return YES; }
 - (void)mouseDown:(NSEvent *)event {}
 - (void)rightMouseDown:(NSEvent *)event {}
 - (void)otherMouseDown:(NSEvent *)event {}
 - (void)scrollWheel:(NSEvent *)event {}
+- (void)mouseMoved:(NSEvent *)event { (void)event; }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if (dismissed || [event type] != NSKeyDown) return NO;

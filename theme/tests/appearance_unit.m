@@ -3,6 +3,7 @@
 #import <AppKit/NSSwitch.h>
 #import <GNUstepGUI/GSTheme.h>
 #import "../../kit/LumenKit.h"
+#import "../../kit/LumenViewport.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -412,6 +413,204 @@ static void testControlStates(NSWindow *win, NSButton *primary, NSButton *check)
     [toggle removeFromSuperview];
 }
 
+@interface OverlayRootView : NSView @end
+@implementation OverlayRootView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (void)drawRect:(NSRect)dirty { [[NSColor whiteColor] setFill]; NSRectFill(dirty); }
+@end
+
+@interface OverlayOpaqueChild : NSView {
+@public
+    int enters, exits;
+    NSTrackingRectTag tag;
+    NSColor *fillColor;
+}
+@end
+@implementation OverlayOpaqueChild
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (void)dealloc { [fillColor release]; [super dealloc]; }
+- (void)viewWillMoveToWindow:(NSWindow *)newWin {
+    if (!newWin && tag) { [self removeTrackingRect:tag]; tag = 0; }
+    [super viewWillMoveToWindow:newWin];
+}
+- (void)viewDidMoveToWindow {
+    if ([self window] && !tag) tag = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (void)mouseEntered:(NSEvent *)e { (void)e; enters++; [self setNeedsDisplay:YES]; }
+- (void)mouseExited:(NSEvent *)e { (void)e; exits++; [self setNeedsDisplay:YES]; }
+- (void)drawRect:(NSRect)dirty { [(fillColor ?: [NSColor redColor]) setFill]; NSRectFill(dirty); }
+@end
+
+@interface OverlayCardView : NSView {
+@public
+    int draws;
+}
+@end
+@implementation OverlayCardView
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    draws++;
+    [[NSColor colorWithCalibratedWhite:0 alpha:0.5] setFill];
+    NSRectFillUsingOperation([self bounds], NSCompositeSourceOver);
+    [[NSColor whiteColor] setFill];
+    NSRectFill(NSMakeRect(40, 80, 220, 100));
+}
+- (void)mouseDown:(NSEvent *)e { (void)e; }
+- (void)rightMouseDown:(NSEvent *)e { (void)e; }
+- (void)otherMouseDown:(NSEvent *)e { (void)e; }
+- (void)scrollWheel:(NSEvent *)e { (void)e; }
+- (void)mouseMoved:(NSEvent *)e { (void)e; }
+@end
+
+@interface NSView (LMPointerInsideProbe)
+- (BOOL)lmPointerInside;
+@end
+
+static void sampleRGB(NSView *root, NSInteger x, NSInteger y, NSUInteger px[4]) {
+    px[0] = px[1] = px[2] = px[3] = 0;
+    [root lockFocus];
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithFocusedViewRect:NSMakeRect(x, y, 4, 4)];
+    [root unlockFocus];
+    [rep getPixel:px atX:1 y:1];
+    [rep release];
+}
+
+static void testOverlayBleedThroughAndTrackingOcclusion(void) {
+    NSRect bounds = NSMakeRect(0, 0, 360, 260);
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:bounds
+        styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [w setReleasedWhenClosed:NO];
+    OverlayRootView *root = [[[OverlayRootView alloc] initWithFrame:bounds] autorelease];
+    [w setContentView:root];
+
+    NSScrollView *sv = [[[NSScrollView alloc] initWithFrame:bounds] autorelease];
+    [sv setDrawsBackground:YES];
+    [sv setBackgroundColor:[NSColor blueColor]];
+    [sv setHasVerticalScroller:YES];
+    OverlayOpaqueChild *doc = [[[OverlayOpaqueChild alloc] initWithFrame:NSMakeRect(0, 0, 360, 600)] autorelease];
+    doc->fillColor = [[NSColor colorWithCalibratedRed:1 green:0 blue:0 alpha:1] retain];
+    OverlayOpaqueChild *shot = [[[OverlayOpaqueChild alloc] initWithFrame:NSMakeRect(60, 90, 100, 80)] autorelease];
+    shot->fillColor = [[NSColor colorWithCalibratedRed:0 green:0 blue:1 alpha:1] retain];
+    [doc addSubview:shot];
+    NSTextField *tf = [[[NSTextField alloc] initWithFrame:NSMakeRect(180, 90, 70, 30)] autorelease];
+    [tf setDrawsBackground:YES];
+    [tf setBackgroundColor:[NSColor greenColor]];
+    [doc addSubview:tf];
+    [sv setDocumentView:doc];
+    [root addSubview:sv];
+
+    NSButton *coveredBtn = [[[NSButton alloc] initWithFrame:NSMakeRect(10, 10, 40, 30)] autorelease];
+    [coveredBtn setTitle:@"Behind"];
+    [root addSubview:coveredBtn];
+
+    OverlayCardView *ov = [[[OverlayCardView alloc] initWithFrame:bounds] autorelease];
+    [root addSubview:ov];
+    [w orderFront:nil];
+    [w displayIfNeeded];
+
+    NSUInteger px[4];
+    // 1. Opaque child redraw via setNeedsDisplay + displayIfNeeded must NOT bleed through white card.
+    ov->draws = 0;
+    [shot setNeedsDisplay:YES];
+    [w displayIfNeeded];
+    sampleRGB(root, 100, 120, px);
+    CHECK(ov->draws >= 1 && px[0] > 240 && px[1] > 240 && px[2] > 240,
+          "opaque child setNeedsDisplay stayed behind overlay (draws=%d rgb=%lu,%lu,%lu)",
+          ov->draws, (unsigned long)px[0], (unsigned long)px[1], (unsigned long)px[2]);
+
+    // 2. Direct [shot display] and [tf display] must NOT bleed through overlay.
+    [shot display];
+    sampleRGB(root, 100, 120, px);
+    CHECK(px[0] > 240 && px[1] > 240 && px[2] > 240,
+          "direct [shot display] stayed behind overlay (rgb=%lu,%lu,%lu)",
+          (unsigned long)px[0], (unsigned long)px[1], (unsigned long)px[2]);
+    [tf display];
+    sampleRGB(root, 200, 105, px);
+    CHECK(px[0] > 240 && px[1] > 240 && px[2] > 240,
+          "direct [tf display] stayed behind overlay (rgb=%lu,%lu,%lu)",
+          (unsigned long)px[0], (unsigned long)px[1], (unsigned long)px[2]);
+    [shot setNeedsDisplay:YES];
+    [shot displayIfNeeded];
+    sampleRGB(root, 100, 120, px);
+    CHECK(px[0] > 240 && px[1] > 240 && px[2] > 240,
+          "direct [shot displayIfNeeded] stayed behind overlay (rgb=%lu,%lu,%lu)",
+          (unsigned long)px[0], (unsigned long)px[1], (unsigned long)px[2]);
+
+    // 3. NSScroller redraw behind overlay must repaint overlay too.
+    ov->draws = 0;
+    [[sv verticalScroller] setNeedsDisplay:YES];
+    [w displayIfNeeded];
+    CHECK(ov->draws >= 1, "opaque scroller setNeedsDisplay repainted overlay (%d)", ov->draws);
+
+    // 4. NSClipView scrollToPoint with copiesOnScroll must NOT smear white card over scrim region.
+    [[sv contentView] scrollToPoint:NSMakePoint(0, 40)];
+    [w displayIfNeeded];
+    sampleRGB(root, 100, 20, px); // above scrolled shot (red doc under 50% black scrim -> ~127,0,0)
+    CHECK(px[0] > 100 && px[0] < 160 && px[1] < 20 && px[2] < 20,
+          "scroll above shot kept red scrim (rgb=%lu,%lu,%lu)",
+          (unsigned long)px[0], (unsigned long)px[1], (unsigned long)px[2]);
+    sampleRGB(root, 100, 55, px); // scrolled shot (blue under 50% black scrim -> ~0,0,127)
+    CHECK(px[0] < 20 && px[1] < 20 && px[2] > 100 && px[2] < 160,
+          "scroll over shot kept blue scrim (rgb=%lu,%lu,%lu)",
+          (unsigned long)px[0], (unsigned long)px[1], (unsigned long)px[2]);
+    sampleRGB(root, 100, 120, px); // inside card (must stay white)
+    CHECK(px[0] > 240 && px[1] > 240 && px[2] > 240,
+          "scroll inside card kept white card (rgb=%lu,%lu,%lu)",
+          (unsigned long)px[0], (unsigned long)px[1], (unsigned long)px[2]);
+
+    // 5. Tracking-rect occlusion: moving over covered shot fires 0 enters/exits.
+    shot->enters = shot->exits = 0;
+    [w sendEvent:[NSEvent mouseEventWithType:NSMouseMoved location:NSMakePoint(10, 10)
+        modifierFlags:0 timestamp:1 windowNumber:[w windowNumber] context:nil eventNumber:1 clickCount:0 pressure:0]];
+    [w sendEvent:[NSEvent mouseEventWithType:NSMouseMoved location:NSMakePoint(110, 170)
+        modifierFlags:0 timestamp:2 windowNumber:[w windowNumber] context:nil eventNumber:2 clickCount:0 pressure:0]];
+    [w sendEvent:[NSEvent mouseEventWithType:NSMouseMoved location:NSMakePoint(10, 10)
+        modifierFlags:0 timestamp:3 windowNumber:[w windowNumber] context:nil eventNumber:3 clickCount:0 pressure:0]];
+    CHECK(shot->enters == 0 && shot->exits == 0,
+          "occluded tracking rect stayed silent (enter=%d exit=%d)", shot->enters, shot->exits);
+
+    // 6. Uncover shot -> move inside -> fires enter; cover again -> lumenRefreshOccludedTracking fires exit.
+    [ov removeFromSuperview];
+    // Reset scroll back to 0 so shot is at flipped y=90..170 -> unflipped window y=90..170.
+    [[sv contentView] scrollToPoint:NSZeroPoint];
+    [w sendEvent:[NSEvent mouseEventWithType:NSMouseMoved location:NSMakePoint(110, 130)
+        modifierFlags:0 timestamp:4 windowNumber:[w windowNumber] context:nil eventNumber:4 clickCount:0 pressure:0]];
+    CHECK(shot->enters == 1 && shot->exits == 0,
+          "uncovered tracking rect fired enter (enter=%d exit=%d)", shot->enters, shot->exits);
+    [root addSubview:ov];
+    if ([w respondsToSelector:@selector(lumenRefreshOccludedTracking)])
+        [w performSelector:@selector(lumenRefreshOccludedTracking)];
+    CHECK(shot->enters == 1 && shot->exits == 1,
+          "covering entered tracking rect fired exit via refresh (enter=%d exit=%d)", shot->enters, shot->exits);
+
+    // 7. lmPointerInside returns NO on a covered button during redraw.
+    [coveredBtn lockFocus];
+    BOOL insideCovered = [coveredBtn lmPointerInside];
+    [coveredBtn unlockFocus];
+    CHECK(!insideCovered, "covered button lmPointerInside returned NO");
+
+    // 8. LMViewport keeps overlays above scrollers added on resize.
+    NSWindow *vpWin = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 400)
+        styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [vpWin setReleasedWhenClosed:NO];
+    NSView *vpSurface = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 500, 400)] autorelease];
+    LMViewport *vp = [[[LMViewport alloc] initWithSurface:vpSurface minimum:NSMakeSize(420, 320) limit:0] autorelease];
+    [vpWin setContentView:vp];
+    OverlayCardView *vpOv = [[[OverlayCardView alloc] initWithFrame:NSMakeRect(0, 0, 500, 400)] autorelease];
+    [vp addSubview:vpOv];
+    [vpWin setContentSize:NSMakeSize(300, 220)];
+    CHECK([[vp subviews] lastObject] == vpOv && [vp hasHorizontalScroller] && [vp hasVerticalScroller],
+          "LMViewport kept overlay above dynamically added scrollers");
+    [vpWin close];
+    [vpWin release];
+
+    [w close];
+    [w release];
+}
+
 static void testLiveThemeWatcher(const char *themePath) {
     char tmpDir[] = "/tmp/lumen-appearance-test-XXXXXX";
     CHECK(mkdtemp(tmpDir) != NULL, "mkdtemp");
@@ -496,11 +695,12 @@ static void testLiveThemeWatcher(const char *themePath) {
     spinRunLoop(0.55);
     CHECK(!LMIsDark() && !LMIsTinted() && LMAccentHex() == 0x4263eb, "unlink restores default untinted light");
 
-    // 6. Native search icon and modal alerts
+    // 6. Native search icon, modal alerts, and overlay bleed-through / tracking occlusion
     testControlStates(win, primary, check);
     testSearchGlyph();
     testTextEditing(win);
     testModalAlertFollowsAppearance(tmpDir);
+    testOverlayBleedThroughAndTrackingOcclusion();
     removeAppearanceFile(tmpDir);
     spinRunLoop(0.55);
 

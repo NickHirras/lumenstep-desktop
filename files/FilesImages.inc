@@ -33,7 +33,7 @@
 
 - (void)findDrivesFor:(NSString *)path then:(SEL)next
 {
-    if (findingDrives || [LMReview activeIn:[self window]]) return;
+    if (findingDrives || LMWindowHasActiveSheet([self window])) return;
     if ([FilesActivity shared]->registration) { [self showActivity:self]; return; }
     findingDrives = YES;
     [NSThread detachNewThreadSelector:@selector(findDrives:) toTarget:self withObject:
@@ -50,7 +50,7 @@
     [imageInstaller release]; imageInstaller = nil;
 }
 
-- (BOOL)canPresentImageSheet { return [self window] && ![LMReview activeIn:[self window]] && ![FilesActivity shared]->registration; }
+- (BOOL)canPresentImageSheet { return [self window] && !LMWindowHasActiveSheet([self window]) && ![FilesActivity shared]->registration; }
 
 - (FilesDrive *)chosenImageDrive
 {
@@ -99,7 +99,7 @@
     if (![folder length]) { [self showStatus:[result objectForKey:@"failure"]]; return; }
     LMRecentRecord(path,@"Files");
     [self checkDrives:nil];
-    if ([self window] && ![LMReview activeIn:[self window]]) [self navigate:folder record:YES];
+    if ([self window] && !LMWindowHasActiveSheet([self window])) [self navigate:folder record:YES];
 }
 
 - (void)openSelectedImage:(id)sender

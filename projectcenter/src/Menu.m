@@ -161,6 +161,11 @@ static NSInteger runMenu(NSMenu *menu, NSView *view, NSRect anchor, CGFloat widt
                 else if (c=='\r' || c==3 || c==' ') { chosen=list->hot; done=YES; }
                 else if (c>' ' && c<0xf700) [list jumpTo:[event characters]];
                 break;
+            case NSOtherMouseDown:
+                if (!NSPointInRect([list convertPoint:[event locationInWindow] fromView:nil], list->card)) done=YES;
+                break;
+            case NSOtherMouseUp: case NSOtherMouseDragged:
+            case NSMouseEntered: case NSMouseExited:
             case NSKeyUp: case NSFlagsChanged: break;
             default:
                 [NSApp sendEvent:event];
