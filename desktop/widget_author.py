@@ -212,12 +212,58 @@ Never combine private data with network hosts. Never grant owner approval.
 ''' % {'time_hint': time_hint}
 
 
+def _compact_catalog_entry(bundle: dict[str, Any]) -> dict[str, Any]:
+    primitives: set[str] = set()
+    roles: set[str] = set()
+    tones: set[str] = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            nt = node.get('type')
+            if isinstance(nt, str):
+                primitives.add(nt)
+            r = node.get('role')
+            if isinstance(r, str):
+                roles.add(r)
+            t = node.get('tone')
+            if isinstance(t, str):
+                tones.add(t)
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(bundle.get('view'))
+    entry: dict[str, Any] = {
+        'name': bundle.get('name', ''),
+        'sizes': bundle.get('sizes') or [],
+        'source': (bundle.get('source') or {}).get('type', 'none'),
+    }
+    desc = str(bundle.get('description') or '').strip()
+    if desc:
+        entry['description'] = desc[:96]
+    vis = bundle.get('visibility')
+    if vis and vis != 'desktop':
+        entry['visibility'] = vis
+    settings = bundle.get('settings')
+    if isinstance(settings, dict) and settings:
+        entry['settings'] = sorted(settings.keys())
+    if primitives:
+        entry['primitives'] = sorted(primitives)
+    if roles:
+        entry['roles'] = sorted(roles)
+    if tones:
+        entry['tones'] = sorted(tones)
+    return entry
+
+
 def guide(catalog: dict[str, Any], symbols: list[str], time_hint: str) -> str:
     example = json.dumps({'bundle': EXAMPLE_BUNDLE, 'source_py': EXAMPLE_SOURCE,
                           'summary': 'Shows how many euros one US dollar buys, from the European Central '
                                      'Bank’s daily rates, and checks again every hour.'},
                          ensure_ascii=False)
-    lines = '\n'.join(f'{template_id}: {json.dumps(bundle, ensure_ascii=False, separators=(",", ":"))}'
+    lines = '\n'.join(f'{template_id}: {json.dumps(_compact_catalog_entry(bundle), ensure_ascii=False, separators=(",", ":"))}'
                       for template_id, bundle in catalog.items())
     return GUIDE % {'time_hint': time_hint, 'symbols': ', '.join(symbols), 'example': example, 'catalog': lines}
 

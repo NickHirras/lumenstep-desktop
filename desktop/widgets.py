@@ -2995,6 +2995,7 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
         if node.get('glyph'):
             _paint_glyph_cairo(ctx, node['glyph'], x, y, size)
         else:
+            ctx.new_path()
             ctx.arc(x + w * 0.5, y + h * 0.5, max(4.0, min(w, h) * 0.35), 0, 2 * math.pi)
             ctx.set_line_width(1.75)
             ctx.stroke()
