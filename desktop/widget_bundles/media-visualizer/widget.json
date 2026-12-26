@@ -1,0 +1,376 @@
+{
+  "widget": 1,
+  "id": "media-visualizer",
+  "name": "Media Visualizer",
+  "description": "Album art, playback controls, minimalist audio visualizer bars, and up-next queue.",
+  "category": "system_media",
+  "order": 13,
+  "keywords": ["media", "music", "visualizer", "audio", "spectrum", "equalizer", "player", "queue", "playlist", "bars"],
+  "prompt_card": "Show album art, playback controls, minimalist equalizer bars, and an up-next queue",
+  "sizes": ["medium", "wide", "large"],
+  "preferred_size": "wide",
+  "visibility": "both",
+  "allowed_visibilities": ["desktop", "lock_screen", "both"],
+  "refresh": {
+    "mode": "adaptive",
+    "base": "event",
+    "active": "second"
+  },
+  "source": {
+    "type": "media.visualizer"
+  },
+  "grants": {},
+  "settings": {
+    "visualizer_enabled": {
+      "type": "choice",
+      "label": "Audio visualizer",
+      "choices": ["on", "off"],
+      "default": "on"
+    },
+    "bar_density": {
+      "type": "choice",
+      "label": "Bar density",
+      "choices": ["compact", "balanced", "dense"],
+      "default": "balanced"
+    },
+    "spectrum_style": {
+      "type": "choice",
+      "label": "Spectrum style",
+      "choices": ["wave", "pulse", "peak"],
+      "default": "wave"
+    }
+  },
+  "sample": {
+    "title": "Midnight Meridian",
+    "artist": "Kira Sato",
+    "album": "Night Signals",
+    "artist_album": "Kira Sato · Night Signals",
+    "art_path": "",
+    "playing": true,
+    "is_playing": true,
+    "is_paused": false,
+    "play_label": "Pause",
+    "status_label": "Playing",
+    "source_status": "Playing · Shuffle Off",
+    "progress": 38,
+    "progress_label": "1:24 / 3:42",
+    "time_elapsed": "1:24",
+    "time_pair": "1:24 / 3:42",
+    "bpm_label": "112 BPM",
+    "viz_label": "Spectrum",
+    "visualizer_on": true,
+    "shuffle_on": false,
+    "bars": [28, 46, 72, 84, 62, 78, 92, 68, 54, 76, 88, 60, 44, 64, 52, 34],
+    "queue_rows": [
+      {"title": "Blue Hour Transit", "detail": "3:18", "icon": "music"},
+      {"title": "Cedar & Rain", "detail": "4:05", "icon": "music"},
+      {"title": "Glass Harbor", "detail": "3:51", "icon": "music"},
+      {"title": "Solar Drift", "detail": "2:58", "icon": "music"},
+      {"title": "Paper Lanterns", "detail": "4:24", "icon": "music"}
+    ],
+    "queue_summary": "Up next · 5 tracks",
+    "source_mode": "local"
+  },
+  "empty": "No media queued",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Player",
+        "view": {
+          "type": "column",
+          "gap": 6,
+          "children": [
+            {
+              "type": "row",
+              "gap": 8,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "image",
+                  "path": "$art_path",
+                  "size": 52,
+                  "radius": 10,
+                  "fallbackIcon": "music",
+                  "alt": "Album artwork",
+                  "keep": 1
+                },
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$title", "role": "medium", "tone": "ink", "keep": 1},
+                    {"type": "text", "text": "$artist", "role": "caption", "tone": "secondary", "keep": 1},
+                    {"type": "progress", "value": "$progress", "max": 100, "tone": "accent", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "sparkline",
+                  "style": "bars",
+                  "values": "$bars",
+                  "min": 0,
+                  "max": 100,
+                  "label": "Bars",
+                  "current": "$time_elapsed",
+                  "tone": "accent",
+                  "showIf": "$visualizer_on",
+                  "keep": 1
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {"type": "button", "label": "Prev", "style": "tonal", "action": "mediaviz.prev", "keep": 1},
+                {"type": "button", "label": "$play_label", "style": "primary", "action": "mediaviz.play_pause", "keep": 1},
+                {"type": "button", "label": "Next", "style": "tonal", "action": "mediaviz.next", "keep": 1},
+                {"type": "toggle", "label": "Visualizer", "checked": "$visualizer_on", "style": "switch", "action": "mediaviz.toggle_visualizer", "keep": 2}
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 12,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "image",
+                  "path": "$art_path",
+                  "size": 54,
+                  "radius": 10,
+                  "fallbackIcon": "music",
+                  "alt": "Album artwork",
+                  "keep": 1
+                },
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$title", "role": "heading", "tone": "ink", "keep": 1},
+                    {"type": "text", "text": "$artist_album", "role": "caption", "tone": "secondary", "keep": 1},
+                    {"type": "progress", "value": "$progress", "max": 100, "tone": "accent", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "sparkline",
+                  "style": "bars",
+                  "values": "$bars",
+                  "min": 0,
+                  "max": 100,
+                  "label": "$viz_label",
+                  "current": "$time_pair",
+                  "tone": "accent",
+                  "showIf": "$visualizer_on",
+                  "keep": 1
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 8,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {"type": "button", "label": "Prev", "style": "tonal", "action": "mediaviz.prev", "keep": 1},
+                {"type": "button", "label": "$play_label", "style": "primary", "action": "mediaviz.play_pause", "keep": 1},
+                {"type": "button", "label": "Next", "style": "tonal", "action": "mediaviz.next", "keep": 1},
+                {"type": "text", "text": "$source_status", "role": "caption", "tone": "secondary", "keep": 2},
+                {"type": "toggle", "label": "Visualizer", "checked": "$visualizer_on", "style": "switch", "action": "mediaviz.toggle_visualizer", "keep": 2}
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 12,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "image",
+                  "path": "$art_path",
+                  "size": 88,
+                  "radius": 10,
+                  "fallbackIcon": "music",
+                  "alt": "Album artwork",
+                  "keep": 1
+                },
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$status_label", "role": "caption", "tone": "accent", "icon": "music", "keep": 1},
+                    {"type": "text", "text": "$title", "role": "heading", "tone": "ink", "maxLines": 2, "keep": 1},
+                    {"type": "text", "text": "$artist", "role": "label", "tone": "secondary", "keep": 1},
+                    {"type": "text", "text": "$album", "role": "caption", "tone": "secondary", "keep": 2}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "sparkline",
+              "style": "bars",
+              "values": "$bars",
+              "min": 0,
+              "max": 100,
+              "label": "$viz_label",
+              "current": "$time_pair",
+              "delta": "$bpm_label",
+              "deltaTone": "secondary",
+              "tone": "accent",
+              "showIf": "$visualizer_on",
+              "sizes": ["large"],
+              "keep": 1
+            },
+            {
+              "type": "progress",
+              "value": "$progress",
+              "max": 100,
+              "label": "Position",
+              "tone": "accent",
+              "sizes": ["large"],
+              "keep": 1
+            },
+            {
+              "type": "row",
+              "gap": 8,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "button", "label": "Prev", "style": "tonal", "action": "mediaviz.prev", "keep": 1},
+                {"type": "button", "label": "$play_label", "style": "primary", "action": "mediaviz.play_pause", "keep": 1},
+                {"type": "button", "label": "Next", "style": "tonal", "action": "mediaviz.next", "keep": 1}
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 8,
+              "sizes": ["large"],
+              "keep": 2,
+              "children": [
+                {"type": "toggle", "label": "Visualizer", "checked": "$visualizer_on", "style": "switch", "action": "mediaviz.toggle_visualizer", "keep": 2},
+                {"type": "toggle", "label": "Shuffle", "checked": "$shuffle_on", "style": "switch", "action": "mediaviz.toggle_shuffle", "keep": 2}
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Queue",
+        "view": {
+          "type": "column",
+          "gap": 6,
+          "children": [
+            {
+              "type": "list",
+              "items": "$queue_rows",
+              "max": 2,
+              "emptyText": "Queue is empty",
+              "sizes": ["medium"],
+              "keep": 1
+            },
+            {
+              "type": "row",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {"type": "button", "label": "Play #1", "style": "tonal", "action": "mediaviz.select_track", "args": {"offset": 1}, "keep": 1},
+                {"type": "button", "label": "Play #2", "style": "outlined", "action": "mediaviz.select_track", "args": {"offset": 2}, "keep": 2},
+                {"type": "toggle", "label": "Shuffle", "checked": "$shuffle_on", "style": "switch", "action": "mediaviz.toggle_shuffle", "keep": 1}
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 12,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "list",
+                  "items": "$queue_rows",
+                  "max": 3,
+                  "emptyText": "Queue is empty",
+                  "keep": 1
+                },
+                {
+                  "type": "column",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$queue_summary", "role": "caption", "tone": "accent", "icon": "music", "keep": 1},
+                    {
+                      "type": "row",
+                      "gap": 6,
+                      "keep": 1,
+                      "children": [
+                        {"type": "button", "label": "Play #1", "style": "tonal", "action": "mediaviz.select_track", "args": {"offset": 1}, "keep": 1},
+                        {"type": "button", "label": "Play #2", "style": "outlined", "action": "mediaviz.select_track", "args": {"offset": 2}, "keep": 2},
+                        {"type": "button", "label": "Play #3", "style": "outlined", "action": "mediaviz.select_track", "args": {"offset": 3}, "keep": 2}
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "gap": 8,
+                      "keep": 1,
+                      "children": [
+                        {"type": "toggle", "label": "Shuffle", "checked": "$shuffle_on", "style": "switch", "action": "mediaviz.toggle_shuffle", "keep": 1},
+                        {"type": "button", "label": "Next", "style": "tonal", "action": "mediaviz.next", "keep": 2}
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "$queue_summary",
+              "role": "caption",
+              "tone": "accent",
+              "icon": "music",
+              "sizes": ["large"],
+              "keep": 1
+            },
+            {
+              "type": "list",
+              "items": "$queue_rows",
+              "max": 5,
+              "emptyText": "Queue is empty",
+              "sizes": ["large"],
+              "keep": 1
+            },
+            {
+              "type": "row",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 2,
+              "children": [
+                {"type": "button", "label": "Play #1", "style": "tonal", "action": "mediaviz.select_track", "args": {"offset": 1}, "keep": 2},
+                {"type": "button", "label": "Play #2", "style": "tonal", "action": "mediaviz.select_track", "args": {"offset": 2}, "keep": 2},
+                {"type": "button", "label": "Play #3", "style": "tonal", "action": "mediaviz.select_track", "args": {"offset": 3}, "keep": 2}
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 8,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "toggle", "label": "Shuffle", "checked": "$shuffle_on", "style": "switch", "action": "mediaviz.toggle_shuffle", "keep": 1},
+                {"type": "button", "label": "Prev", "style": "outlined", "action": "mediaviz.prev", "keep": 2},
+                {"type": "button", "label": "Next", "style": "outlined", "action": "mediaviz.next", "keep": 2}
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
