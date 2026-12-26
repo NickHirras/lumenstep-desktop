@@ -1,0 +1,496 @@
+{
+  "widget": 1,
+  "id": "calendar-agenda",
+  "name": "Calendar Agenda",
+  "description": "Today's schedule with countdown, upcoming events, quick local reminders, and a month grid — strictly Desktop-only.",
+  "category": "productivity",
+  "order": 4,
+  "keywords": ["calendar", "agenda", "schedule", "events", "today", "upcoming", "month", "reminders"],
+  "prompt_card": "Show today's agenda with countdown, upcoming events, local reminders, and a month calendar",
+  "sizes": ["small", "medium", "large", "wide"],
+  "preferred_size": "large",
+  "visibility": "desktop",
+  "allowed_visibilities": ["desktop"],
+  "refresh": {
+    "mode": "minute"
+  },
+  "source": {
+    "type": "calendar.agenda"
+  },
+  "grants": {},
+  "settings": {
+    "time_format": {
+      "type": "choice",
+      "label": "Time format",
+      "choices": ["auto", "12h", "24h"],
+      "default": "auto"
+    },
+    "show_all_day": {
+      "type": "choice",
+      "label": "Include all-day events",
+      "choices": ["on", "off"],
+      "default": "on"
+    },
+    "calendar_filter": {
+      "type": "text",
+      "label": "Filter title or calendar",
+      "default": ""
+    }
+  },
+  "sample": {
+    "selected_heading": "Today · Fri, Dec 25",
+    "selected_header_line": "Today · Fri, Dec 25 · 4 events",
+    "selected_meta_line": "Today · Fri, Dec 25 · 4 events (1 all-day)",
+    "agenda_count_label": "4 events",
+    "next_event_badge": "NEXT EVENT",
+    "next_target_iso": "",
+    "next_countdown_label": "In 45 min · 10:00 – 10:30",
+    "wide_countdown_label": "In 45 min · Design Review · 10:00",
+    "next_title": "Design Review",
+    "next_location": "Studio B",
+    "all_day_shown": true,
+    "day_events": [
+      {"title": "Year-End Wrap", "detail": "All day", "icon": "calendar"},
+      {"title": "Design Review", "detail": "10:00", "icon": "clock"},
+      {"title": "Team Lunch", "detail": "12:30", "icon": "clock"},
+      {"title": "Sprint Planning", "detail": "15:00", "icon": "clock"}
+    ],
+    "upcoming_heading": "NEXT 14 DAYS",
+    "upcoming_events": [
+      {"title": "Coffee with Maya", "detail": "Sat 10:00", "icon": "clock"},
+      {"title": "Roadmap Sync", "detail": "Mon 09:30", "icon": "clock"},
+      {"title": "Dentist Visit", "detail": "Tue 14:00", "icon": "calendar"},
+      {"title": "Demo Rehearsal", "detail": "Wed 11:00", "icon": "clock"}
+    ],
+    "upcoming_combined": [
+      {"title": "Send Q4 notes", "detail": "Note", "icon": "bookmark"},
+      {"title": "Coffee with Maya", "detail": "Sat 10:00", "icon": "clock"},
+      {"title": "Roadmap Sync", "detail": "Mon 09:30", "icon": "clock"}
+    ],
+    "reminders_heading": "LOCAL REMINDERS (1)",
+    "reminders_summary": "1 local note",
+    "reminders_rows": [
+      {"title": "Send Q4 notes", "detail": "Note", "icon": "bookmark"}
+    ],
+    "has_reminders": true,
+    "monthTitle": "December 2026",
+    "month_event_days_label": "10 event days",
+    "selected_summary": "4 events · 1 all-day",
+    "weekdays": ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"],
+    "cells": [
+      {"date": "2026-11-29", "day": 29, "inMonth": false, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-11-30", "day": 30, "inMonth": false, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-01", "day": 1, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-02", "day": 2, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-03", "day": 3, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": true},
+      {"date": "2026-12-04", "day": 4, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-05", "day": 5, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-06", "day": 6, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-07", "day": 7, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-08", "day": 8, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": true},
+      {"date": "2026-12-09", "day": 9, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-10", "day": 10, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-11", "day": 11, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-12", "day": 12, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": true},
+      {"date": "2026-12-13", "day": 13, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-14", "day": 14, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-15", "day": 15, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-16", "day": 16, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": true},
+      {"date": "2026-12-17", "day": 17, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-18", "day": 18, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": true},
+      {"date": "2026-12-19", "day": 19, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-20", "day": 20, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-21", "day": 21, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-22", "day": 22, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": true},
+      {"date": "2026-12-23", "day": 23, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-24", "day": 24, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-25", "day": 25, "inMonth": true, "isToday": true, "isSelected": true, "hasEvents": true},
+      {"date": "2026-12-26", "day": 26, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": true},
+      {"date": "2026-12-27", "day": 27, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-28", "day": 28, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2026-12-29", "day": 29, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": true},
+      {"date": "2026-12-30", "day": 30, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": true},
+      {"date": "2026-12-31", "day": 31, "inMonth": true, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2027-01-01", "day": 1, "inMonth": false, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2027-01-02", "day": 2, "inMonth": false, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2027-01-03", "day": 3, "inMonth": false, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2027-01-04", "day": 4, "inMonth": false, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2027-01-05", "day": 5, "inMonth": false, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2027-01-06", "day": 6, "inMonth": false, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2027-01-07", "day": 7, "inMonth": false, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2027-01-08", "day": 8, "inMonth": false, "isToday": false, "isSelected": false, "hasEvents": false},
+      {"date": "2027-01-09", "day": 9, "inMonth": false, "isToday": false, "isSelected": false, "hasEvents": false}
+    ]
+  },
+  "empty": "No events scheduled",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Today",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 2,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$selected_heading", "role": "caption", "tone": "accent", "icon": "calendar", "keep": 1},
+                {"type": "countdown", "target": "$next_target_iso", "label": "$next_countdown_label", "role": "heading", "tone": "ink", "keep": 1},
+                {"type": "text", "text": "$next_title", "role": "medium", "tone": "ink", "keep": 1},
+                {"type": "text", "text": "$agenda_count_label", "role": "caption", "tone": "secondary", "keep": 2}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 10,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "column",
+                      "gap": 2,
+                      "keep": 1,
+                      "children": [
+                        {"type": "countdown", "target": "$next_target_iso", "label": "$next_countdown_label", "role": "heading", "tone": "ink", "keep": 1},
+                        {"type": "text", "text": "$next_title", "role": "medium", "tone": "ink", "keep": 1}
+                      ]
+                    },
+                    {"type": "list", "items": "$day_events", "max": 2, "emptyText": "No events scheduled", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "agenda.step_day", "args": {"delta": -1}, "keep": 1},
+                    {"type": "button", "label": "Today", "style": "outlined", "action": "agenda.go_today", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "tonal", "action": "agenda.step_day", "args": {"delta": 1}, "keep": 1},
+                    {"type": "toggle", "label": "All-Day", "checked": "$all_day_shown", "style": "switch", "action": "agenda.toggle_all_day", "keep": 2}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 14,
+                  "align": "top",
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "column",
+                      "gap": 2,
+                      "keep": 1,
+                      "children": [
+                        {"type": "text", "text": "$selected_header_line", "role": "caption", "tone": "accent", "icon": "calendar", "keep": 1},
+                        {"type": "countdown", "target": "$next_target_iso", "label": "$wide_countdown_label", "role": "heading", "tone": "ink", "keep": 1}
+                      ]
+                    },
+                    {"type": "list", "items": "$day_events", "max": 2, "emptyText": "No events scheduled", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "agenda.step_day", "args": {"delta": -1}, "keep": 1},
+                    {"type": "button", "label": "Today", "style": "outlined", "action": "agenda.go_today", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "tonal", "action": "agenda.step_day", "args": {"delta": 1}, "keep": 1},
+                    {"type": "spacer", "flex": true},
+                    {"type": "toggle", "label": "All-Day", "checked": "$all_day_shown", "style": "switch", "action": "agenda.toggle_all_day", "keep": 2}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$selected_header_line", "role": "caption", "tone": "accent", "icon": "calendar", "keep": 1},
+                {"type": "countdown", "target": "$next_target_iso", "label": "$next_countdown_label", "role": "title", "tone": "ink", "keep": 1},
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$next_title", "role": "heading", "tone": "ink", "keep": 1},
+                    {"type": "text", "text": "$next_location", "role": "caption", "tone": "secondary", "keep": 2}
+                  ]
+                },
+                {"type": "list", "items": "$day_events", "max": 4, "emptyText": "No events scheduled", "keep": 1},
+                {"type": "spacer", "flex": true},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "agenda.step_day", "args": {"delta": -1}, "keep": 1},
+                    {"type": "button", "label": "Today", "style": "outlined", "action": "agenda.go_today", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "tonal", "action": "agenda.step_day", "args": {"delta": 1}, "keep": 1},
+                    {"type": "toggle", "label": "All-Day", "checked": "$all_day_shown", "style": "switch", "action": "agenda.toggle_all_day", "keep": 2}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Upcoming",
+        "view": {
+          "type": "column",
+          "gap": 6,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$upcoming_heading", "role": "caption", "tone": "accent", "icon": "calendar", "keep": 1},
+                {"type": "list", "items": "$upcoming_combined", "max": 2, "emptyText": "Clear ahead", "keep": 1},
+                {"type": "text", "text": "$reminders_summary", "role": "caption", "tone": "secondary", "keep": 2}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {"type": "list", "items": "$upcoming_combined", "max": 2, "emptyText": "No upcoming events", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "textInput",
+                      "stateKey": "new_reminder",
+                      "placeholder": "Quick reminder…",
+                      "submitLabel": "Add",
+                      "action": "agenda.add_reminder",
+                      "maxLength": 80,
+                      "clearOnSubmit": true,
+                      "keep": 1
+                    },
+                    {"type": "button", "label": "Clear", "style": "tonal", "action": "agenda.clear_reminders", "showIf": "$has_reminders", "keep": 2}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 12,
+                  "align": "top",
+                  "keep": 1,
+                  "children": [
+                    {"type": "list", "items": "$upcoming_events", "max": 2, "emptyText": "No upcoming events", "keep": 1},
+                    {"type": "list", "items": "$reminders_rows", "max": 2, "emptyText": "No local notes", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "textInput",
+                      "stateKey": "new_reminder",
+                      "placeholder": "Add local agenda reminder…",
+                      "submitLabel": "Add",
+                      "action": "agenda.add_reminder",
+                      "maxLength": 80,
+                      "clearOnSubmit": true,
+                      "keep": 1
+                    },
+                    {"type": "button", "label": "Clear", "style": "tonal", "action": "agenda.clear_reminders", "showIf": "$has_reminders", "keep": 2}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$upcoming_heading", "role": "caption", "tone": "accent", "icon": "calendar", "keep": 1},
+                {"type": "list", "items": "$upcoming_events", "max": 4, "emptyText": "No upcoming events", "keep": 1},
+                {"type": "text", "text": "$reminders_heading", "role": "caption", "tone": "secondary", "icon": "bookmark", "keep": 2},
+                {"type": "list", "items": "$reminders_rows", "max": 2, "emptyText": "No local reminders yet", "keep": 2},
+                {"type": "spacer", "flex": true},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "textInput",
+                      "stateKey": "new_reminder",
+                      "placeholder": "Add local reminder…",
+                      "submitLabel": "Add",
+                      "action": "agenda.add_reminder",
+                      "maxLength": 80,
+                      "clearOnSubmit": true,
+                      "keep": 1
+                    },
+                    {"type": "button", "label": "Clear", "style": "tonal", "action": "agenda.clear_reminders", "showIf": "$has_reminders", "keep": 2}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Month",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$monthTitle", "role": "caption", "tone": "accent", "icon": "calendar", "keep": 1},
+                {"type": "text", "text": "$month_event_days_label", "role": "heading", "tone": "ink", "keep": 1},
+                {"type": "text", "text": "$selected_heading", "role": "caption", "tone": "secondary", "keep": 1},
+                {"type": "text", "text": "$selected_summary", "role": "caption", "tone": "secondary", "keep": 2}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 10,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "column",
+                      "gap": 2,
+                      "keep": 1,
+                      "children": [
+                        {"type": "text", "text": "$monthTitle", "role": "caption", "tone": "accent", "icon": "calendar", "keep": 1},
+                        {"type": "text", "text": "$month_event_days_label", "role": "heading", "tone": "ink", "keep": 1},
+                        {"type": "text", "text": "$selected_summary", "role": "caption", "tone": "secondary", "keep": 2}
+                      ]
+                    },
+                    {"type": "list", "items": "$day_events", "max": 2, "emptyText": "No events this day", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "agenda.step_month", "args": {"delta": -1}, "keep": 1},
+                    {"type": "button", "label": "Today", "style": "outlined", "action": "agenda.go_today", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "tonal", "action": "agenda.step_month", "args": {"delta": 1}, "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 14,
+                  "align": "top",
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "column",
+                      "gap": 2,
+                      "keep": 1,
+                      "children": [
+                        {"type": "text", "text": "$monthTitle", "role": "caption", "tone": "accent", "icon": "calendar", "keep": 1},
+                        {"type": "text", "text": "$month_event_days_label", "role": "heading", "tone": "ink", "keep": 1},
+                        {"type": "text", "text": "$selected_meta_line", "role": "caption", "tone": "secondary", "keep": 2}
+                      ]
+                    },
+                    {"type": "list", "items": "$day_events", "max": 2, "emptyText": "No events this day", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "agenda.step_month", "args": {"delta": -1}, "keep": 1},
+                    {"type": "button", "label": "Today", "style": "outlined", "action": "agenda.go_today", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "tonal", "action": "agenda.step_month", "args": {"delta": 1}, "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 8,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "calendarGrid",
+                  "monthTitle": "$monthTitle",
+                  "weekdays": "$weekdays",
+                  "cells": "$cells",
+                  "tone": "accent",
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "agenda.step_month", "args": {"delta": -1}, "keep": 1},
+                    {"type": "button", "label": "Today", "style": "outlined", "action": "agenda.go_today", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "tonal", "action": "agenda.step_month", "args": {"delta": 1}, "keep": 1}
+                  ]
+                },
+                {"type": "text", "text": "$selected_meta_line", "role": "caption", "tone": "accent", "icon": "calendar", "keep": 1},
+                {"type": "list", "items": "$day_events", "max": 2, "emptyText": "No events this day", "keep": 1}
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
