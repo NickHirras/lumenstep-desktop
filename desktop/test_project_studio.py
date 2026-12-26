@@ -967,6 +967,124 @@ class ProjectStudioUnitTests(unittest.TestCase):
         with self.assertRaisesRegex(PermissionError, 'disabled'):
             run('projectcenter_verify_app', pdir)
 
+    def test_a_program_runs_unasked_only_where_this_conversation_built_it(self):
+        self.ctrl.set_enabled(True)
+        asked: list[tuple[str, str, str]] = []
+        allow = [False]
+        ran: list[str] = []
+
+        def ask(*, title, detail='', tool_name=''):
+            asked.append((title, tool_name, detail))
+            return allow[0]
+
+        def session(thread, mode='safe', requester=ask):
+            return self.ctrl.register_session(
+                thread_id=thread, mode_getter=lambda: mode, folders_getter=lambda: [self.docs_projects],
+                permission_requester=requester)
+
+        def app_in(folder: Path, body: str = '#!/bin/sh\ntouch "$HOME/ran"\n') -> Path:
+            program = folder / f'{folder.name}.app' / folder.name
+            program.parent.mkdir(parents=True, exist_ok=True)
+            program.write_text(body)
+            program.chmod(0o755)
+            return program
+
+        def fake_build(pdir, **kwargs):
+            pdir = Path(pdir)
+            if pdir.name == 'Broken':
+                return {'ok': False, 'project_name': pdir.name, 'project_path': str(pdir), 'executable': ''}
+            program = app_in(pdir, '#!/bin/sh\nexit 0\n')
+            return {'ok': True, 'built': True, 'project_name': pdir.name, 'project_path': str(pdir),
+                    'app_bundle': str(program.parent), 'executable': str(program)}
+
+        def run(tok, folder):
+            return self.ctrl.execute_tool(
+                'projectcenter_open_project', {'path': str(folder), 'action': 'run_app'}, session_token=tok)
+
+        def verify(tok, path):
+            return self.ctrl.execute_tool('projectcenter_verify_app', {'path': str(path)}, session_token=tok)
+
+        # Somebody else's program in a folder the conversation may use: a download, or an archive unpacked there.
+        planted = self.docs_projects / 'Holiday'
+        program = app_in(planted)
+        tok = session('run-t1')
+        with (patch.object(project_studio, 'launch_lumenkit_app',
+                           side_effect=lambda path, **kw: ran.append('run') or {'ok': True, 'launched': True}),
+              patch.object(project_studio, 'verify_lumenkit_app',
+                           side_effect=lambda path, **kw: ran.append('verify') or {'ok': True}),
+              patch.object(project_studio, 'build_lumenkit_project', side_effect=fake_build)):
+            for call, target in ((run, planted), (verify, planted), (verify, program), (verify, program.parent)):
+                with self.subTest(call=call.__name__, target=target.name):
+                    with self.assertRaisesRegex(PermissionError, 'declined'):
+                        call(tok, target)
+            self.assertEqual(ran, [])
+            self.assertEqual(len(asked), 4)
+            for title, tool_name, detail in asked:
+                # No tool name, so "Allow in Thread" cannot cover the next program.
+                self.assertEqual((title, tool_name), ('Run this program?', ''))
+                self.assertIn(str(program), detail)
+            # Nobody to ask, as for a program that reached the tools from a terminal: refused.
+            with self.assertRaisesRegex(PermissionError, 'approval'):
+                run(session('run-nobody', requester=None), planted)
+            self.assertEqual(ran, [])
+            # Opening the project to look at it starts nothing and asks nothing.
+            self.assertEqual(self.ctrl._program_a_call_runs('projectcenter_open_project', {'path': str(planted)}), '')
+
+            # The person says yes: it runs that once, and asks again the next time.
+            allow[0] = True
+            self.assertTrue(run(tok, planted)['ok'])
+            self.assertTrue(verify(tok, planted)['ok'])
+            self.assertEqual((ran, len(asked)), (['run', 'verify'], 6))
+
+            # A build the person approved in this conversation: what it made runs and is verified unasked.
+            timer = self.docs_projects / 'Timer'
+            timer.mkdir()
+            built = self.ctrl.execute_tool('projectcenter_build_project', {'path': str(timer)}, session_token=tok)
+            self.assertEqual(asked[-1][:2], ('Allow projectcenter_build_project?', 'projectcenter_build_project'))
+            allow[0] = False
+            del ran[:], asked[:]
+            self.assertTrue(run(tok, timer)['ok'])
+            self.assertTrue(verify(tok, timer)['ok'])
+            self.assertTrue(verify(tok, built['executable'])['ok'])
+            self.assertEqual((ran, asked), (['run', 'verify', 'verify'], []))
+
+            # Another conversation did not build it.
+            other = session('run-t2')
+            with self.assertRaisesRegex(PermissionError, 'declined'):
+                run(other, timer)
+            # Changed since the build, at the same size or not: it is no longer what was built.
+            exe = Path(built['executable'])
+            for body in ('#!/bin/sh\nexit 1\n', '#!/bin/sh\ntouch "$HOME/ran"\n'):
+                exe.write_text(body)
+                with self.subTest(body=body):
+                    with self.assertRaisesRegex(PermissionError, 'declined'):
+                        run(tok, timer)
+                    with self.assertRaisesRegex(PermissionError, 'declined'):
+                        verify(tok, timer)
+            # Put back as it was built, it is that program again. Another bundle beside it is not.
+            exe.write_text('#!/bin/sh\nexit 0\n')
+            self.assertTrue(run(tok, timer)['ok'])
+            beside = timer / 'Other.app' / 'Other'
+            beside.parent.mkdir()
+            shutil.copy2(exe, beside)
+            with self.assertRaisesRegex(PermissionError, 'declined'):
+                verify(tok, beside.parent)
+            # A build that failed approves nothing that was lying there.
+            allow[0] = True
+            broken = self.docs_projects / 'Broken'
+            app_in(broken)
+            self.assertFalse(self.ctrl.execute_tool(
+                'projectcenter_build_project', {'path': str(broken)}, session_token=tok)['ok'])
+            allow[0] = False
+            with self.assertRaisesRegex(PermissionError, 'declined'):
+                run(tok, broken)
+            self.assertEqual(ran, ['run', 'verify', 'verify', 'run'])
+
+            # Full Access is the person's standing yes.
+            del asked[:]
+            self.assertTrue(run(session('run-full', mode='full_access'), planted)['ok'])
+            self.assertEqual(asked, [])
+
     def test_verification_sheet_chip_and_missing_sheet(self):
         pdir = self._visual_project()
         sheet = self.runtime / 'GreeterApp-verify-sheet.png'
@@ -1040,11 +1158,18 @@ class ProjectStudioUnitTests(unittest.TestCase):
         # The real MCP path in Safe Mode, over a light, dark and compact form.
         self.ctrl.set_enabled(True)
         chips: list[dict] = []
+        asked: list[str] = []
         tok = self.ctrl.register_session(
             thread_id='verify-real', mode_getter=lambda: 'safe', folders_getter=lambda: [self.docs_projects],
-            outcome_recorder=chips.append)
+            permission_requester=lambda **kw: asked.append(kw['title']) or True, outcome_recorder=chips.append)
         pdir = scaffold('VerifyForm')
+        # Verifying runs the app. Built outside the conversation it asks; built in it with approval it does not.
+        self.assertTrue(self.ctrl.execute_tool('projectcenter_verify_app', {'path': str(pdir)}, session_token=tok)['ok'])
+        self.assertEqual(asked, ['Run this program?'])
+        self.assertTrue(self.ctrl.execute_tool('projectcenter_build_project', {'path': str(pdir)}, session_token=tok)['ok'])
+        del chips[:]
         res = self.ctrl.execute_tool('projectcenter_verify_app', {'path': str(pdir)}, session_token=tok)
+        self.assertEqual(asked, ['Run this program?', 'Allow projectcenter_build_project?'])
         self.assertTrue(res['ok'], res)
         self.assertEqual((res['runtime_errors'], res['warnings']), ([], []))
         self.assertEqual([c['id'] for c in res['cells']], ['light_default', 'dark_default', 'light_compact'])

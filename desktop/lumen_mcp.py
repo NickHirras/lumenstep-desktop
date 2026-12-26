@@ -26,6 +26,7 @@ from datetime import date, datetime, time as dtime, timedelta, timezone
 import email
 from email.policy import default as email_default_policy
 import fnmatch
+import hashlib
 from html.parser import HTMLParser
 import json
 import mmap
@@ -4308,6 +4309,8 @@ class MCPController:
         self.lock_path = self.runtime_dir / 'locked'
         self._sessions_lock = threading.Lock()
         self._sessions: dict[str, dict] = {}
+        # What each conversation built with the person's approval: thread, then program, then its size and hash.
+        self._built: dict[str, dict[str, tuple[int, str]]] = {}
         self._privacy_leases_lock = threading.Lock()
         self._privacy_leases = 0
         self._rename_undo = None
@@ -4420,6 +4423,38 @@ class MCPController:
             return
         with self._sessions_lock:
             self._sessions.pop(token, None)
+
+    @staticmethod
+    def _program_as_it_is(program: str) -> tuple[int, str] | None:
+        try:
+            with open(program, 'rb') as handle:
+                return os.fstat(handle.fileno()).st_size, hashlib.file_digest(handle, 'sha256').hexdigest()
+        except OSError:
+            return None
+
+    def _program_a_call_runs(self, name: str, args: dict) -> str:
+        """The program this call would start, or '' when it starts none.
+
+        Only `projectcenter_open_project` asked to run and `projectcenter_verify_app` start one. Both take
+        any folder with an `.app` in it for a built project, so what is there may be somebody else's.
+        """
+        import project_studio
+        program = ''
+        try:
+            if name == 'projectcenter_verify_app':
+                program = project_studio._resolve_verify_app(args.get('path'), home_dir=self.home_dir)['executable']
+            elif name == 'projectcenter_open_project' and str(args.get('action') or '').strip().lower() == 'run_app':
+                folder = project_studio.normalize_project_dir_arg(args.get('path'), home_dir=self.home_dir)
+                program = project_studio.inspect_project_dir(folder.resolve())['executable']
+        except (OSError, TypeError, ValueError):
+            pass    # Nothing runs. The tool itself says what is wrong with the path.
+        return os.path.realpath(program) if program else ''
+
+    def _built_here(self, sess: dict | None, program: str) -> bool:
+        """Whether this conversation's own approved build made the program, and it is still that file."""
+        thread = str(sess.get('thread_id') or '') if sess else ''
+        made = self._built.get(thread, {}).get(program) if thread else None
+        return made is not None and made == self._program_as_it_is(program)
 
     def _resolve_session(self, token: str | None) -> dict | None:
         if not token:
@@ -4603,6 +4638,10 @@ class MCPController:
                 )
 
             tier = spec['tier']
+            # Starting a program asks, as a write does, unless this conversation built it with approval.
+            program = self._program_a_call_runs(name, args)
+            if program and not self._built_here(sess, program):
+                tier = TIER_WRITE
             if tier == TIER_FULL_ACCESS_ONLY:
                 raise PermissionError(f'{name} requires Full Access mode. Use draft creation instead.')
             if tier == TIER_READ and not self.config.tier_read:
@@ -4619,6 +4658,10 @@ class MCPController:
                         vm_operation = vm_mcp.prepare(name, args, lambda path: self._check_vm_source(path, sess, False),
                                                       home=self.home_dir)
                         request = vm_operation.permission(name)
+                    elif program:
+                        # No tool name: "Allow in Thread" must not cover the next program as well.
+                        request = dict(title='Run this program?', tool_name='',
+                                       detail=f'{program}\nIt was not built in this conversation, so check where it came from.')
                     else:
                         request = dict(title=f'Allow {name}?', detail=json.dumps(args, ensure_ascii=False)[:360],
                                        tool_name=name)
@@ -4743,6 +4786,12 @@ class MCPController:
                 self.active_tool_calls = max(0, self.active_tool_calls - 1)
                 if is_external:
                     self.last_external_call = time.monotonic()
+        if name == 'projectcenter_build_project' and sess is not None and isinstance(result, dict) and result.get('ok'):
+            # Reaching here in Safe Mode means the person approved this build.
+            program = os.path.realpath(str(result.get('executable') or '.'))
+            made = self._program_as_it_is(program)
+            if made and sess.get('thread_id'):
+                self._built.setdefault(str(sess['thread_id']), {})[program] = made
         if sess is not None and callable(sess.get('outcome_recorder')) and isinstance(result, dict):
             for oc in outcomes_for_mcp_tool(name, args, result):
                 try:
