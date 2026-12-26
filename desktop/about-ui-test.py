@@ -6,6 +6,7 @@ made-up report in place of the one Welcome's helper would collect. Nothing here
 runs that helper or sends anything: the test only reads what Settings asks for.
 """
 import os
+import subprocess
 import sys
 import time
 
@@ -191,6 +192,14 @@ def settled(d, name, shown):
     return False
 
 
+def differing(first, second):
+    """How many pixels of two pictures of the window differ."""
+    out = sys.argv[3]
+    result = subprocess.run(['compare', '-metric', 'AE', '-fuzz', '3%', f'{out}/{first}.png', f'{out}/{second}.png', 'null:'],
+                            capture_output=True, text=True)
+    return float(result.stderr.split()[0])
+
+
 def open_report(d):
     d.goto('hardware report')
     assert page() == 'About', page()
@@ -315,6 +324,13 @@ def check_report(d):
     d.resize(320, 720)
     open_report(d)
     d.shot('about-report-sheet-compact-320')
+    # End shows the last line of the report and Home the first again, from the answer that has the keyboard.
+    assert d.press('End') == []
+    d.shot('about-report-sheet-compact-end')
+    assert d.press('Home') == []
+    d.shot('about-report-sheet-compact-home')
+    assert differing('about-report-sheet-compact-320', 'about-report-sheet-compact-end') > 2000, 'End did not scroll the report'
+    assert differing('about-report-sheet-compact-320', 'about-report-sheet-compact-home') < 200, 'Home did not return to the top'
     assert d.press('Tab') == []
     d.focused(YES)
     assert d.press('space') == [['about.report.send', REPORT]], d.last

@@ -791,6 +791,18 @@ python3 /demo/cancel-race-test.py "$helper" lumen-sample-spare "$spare" 24 | tee
 ! installed lumen-sample-spare
 all_at 1.0 "${sample[@]}"
 
+# Another package manager between the comparison and the run. These copies
+# pause before they take the locks and again before they begin, so that one
+# can be put exactly there, and the second gives up after six seconds.
+gcc -std=gnu11 -O2 -DSTORE_TEST_PAUSE_MS=1500 -o "$work/helper-pausing" /demo/lumen-store-helper.c
+gcc -std=gnu11 -O2 -DSTORE_TEST_PAUSE_MS=1500 -DSTORE_LOCK_WAIT=6 -o "$work/helper-short" /demo/lumen-store-helper.c
+python3 /demo/lock-gap-test.py "$helper" "$work/helper-pausing" "$work/helper-short" lumen-sample-spare "$spare" lumen-sample-codec \
+    | tee "$out/lock-gap.txt" || fail "another package manager got between the comparison and the run"
+rm -f "$work/helper-pausing" "$work/helper-short"
+! installed lumen-sample-spare
+! installed lumen-sample-codec
+all_at 1.0 "${sample[@]}"
+
 # When the other one finishes in time, the reviewed plan is compared and applied.
 hold_lock 5
 "$helper" packages upgrade-all "$plan_all" >"$work/waited.out" 2>&1 || fail "Update All after a wait ended with $?"

@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +36,11 @@
 // up, in seconds. A test builds the helper with a shorter wait.
 #ifndef STORE_LOCK_WAIT
 #define STORE_LOCK_WAIT 600
+#endif
+// The longest the package system is held still before a run begins, in
+// seconds: two simulations, which take a few seconds on a slow computer.
+#ifndef STORE_HOLD_LIMIT
+#define STORE_HOLD_LIMIT 300
 #endif
 
 static char *const SAFE_ENV[] = {
@@ -179,49 +185,51 @@ static void emit_stage(const char *stage) {
     fflush(stderr);
 }
 
-// Says who holds one of the package manager's locks, if anyone does.
-static bool report_apt_locks(void) {
-    static const char *const locks[] = {
-        "/var/lib/dpkg/lock-frontend",
-        "/var/lib/dpkg/lock",
-        "/var/lib/apt/lists/lock",
-        NULL
-    };
-    for (int i = 0; locks[i] != NULL; i++) {
-        int fd = open(locks[i], O_RDONLY | O_CLOEXEC);
-        if (fd < 0) continue;
-        struct flock fl;
-        memset(&fl, 0, sizeof(fl));
-        fl.l_type = F_WRLCK;
-        fl.l_whence = SEEK_SET;
-        if (fcntl(fd, F_GETLK, &fl) == 0 && fl.l_type != F_UNLCK && fl.l_pid > 0) {
-            char proc_path[64];
-            char comm[64] = "apt";
-            snprintf(proc_path, sizeof(proc_path), "/proc/%ld/comm", (long)fl.l_pid);
-            int cfd = open(proc_path, O_RDONLY | O_CLOEXEC);
-            if (cfd >= 0) {
-                ssize_t n = read(cfd, comm, sizeof(comm) - 1);
-                close(cfd);
-                if (n > 0) {
-                    comm[n] = '\0';
-                    for (ssize_t k = 0; k < n; k++) {
-                        unsigned char ch = (unsigned char)comm[k];
-                        if (ch < 0x20 || ch >= 0x7f || ch == ':') {
-                            comm[k] = '\0';
-                            break;
-                        }
-                    }
-                }
+// The locks of the package system: the one every package manager takes before
+// it changes packages, dpkg's own, and the one taken to change the software lists.
+#define FRONTEND_LOCK "/var/lib/dpkg/lock-frontend"
+#define DPKG_LOCK "/var/lib/dpkg/lock"
+#define LISTS_LOCK "/var/lib/apt/lists/lock"
+
+// Says who holds this lock, if anyone does. A lock whose owner cannot be
+// named is held all the same. Never for a lock this process holds itself:
+// closing any descriptor of a file lets go of the process's own lock on it.
+static bool report_lock(const char *path) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct flock fl;
+    memset(&fl, 0, sizeof(fl));
+    fl.l_type = F_WRLCK;
+    fl.l_whence = SEEK_SET;
+    bool held = fcntl(fd, F_GETLK, &fl) == 0 && fl.l_type != F_UNLCK;
+    close(fd);
+    if (!held) return false;
+    char comm[64] = "";
+    if (fl.l_pid > 0) {
+        char proc_path[64];
+        snprintf(proc_path, sizeof(proc_path), "/proc/%ld/comm", (long)fl.l_pid);
+        int cfd = open(proc_path, O_RDONLY | O_CLOEXEC);
+        ssize_t n = cfd < 0 ? 0 : read(cfd, comm, sizeof(comm) - 1);
+        if (cfd >= 0) close(cfd);
+        comm[n > 0 ? n : 0] = '\0';
+        for (ssize_t k = 0; k < n; k++) {
+            unsigned char ch = (unsigned char)comm[k];
+            if (ch < 0x20 || ch >= 0x7f || ch == ':') {
+                comm[k] = '\0';
+                break;
             }
-            fprintf(stderr, "@@LUMEN_STORE:LOCK:%ld:%s\n",
-                    (long)fl.l_pid, comm[0] ? comm : "apt");
-            fflush(stderr);
-            close(fd);
-            return true;
         }
-        close(fd);
+        fprintf(stderr, "@@LUMEN_STORE:LOCK:%ld:%s\n", (long)fl.l_pid, comm[0] ? comm : "apt");
+    } else {
+        fprintf(stderr, "@@LUMEN_STORE:LOCK::\n");
     }
-    return false;
+    fflush(stderr);
+    return true;
+}
+
+// Says who is at work on the package system, if anyone is.
+static bool report_apt_locks(void) {
+    return report_lock(FRONTEND_LOCK) || report_lock(DPKG_LOCK) || report_lock(LISTS_LOCK);
 }
 
 // The requester's cancel line. Store starts the helper with a pipe as standard
@@ -229,10 +237,12 @@ static bool report_apt_locks(void) {
 // started any other way has no such line and cannot be cancelled.
 static int cancel_fd = -1;
 
+// A line that reports an error, such as the wrong end of a pipe, counts as a
+// request too: it could never carry one, and waiting on it would not wait.
 static bool cancel_requested(void) {
     if (cancel_fd < 0) return false;
     struct pollfd line = { .fd = cancel_fd, .events = POLLIN };
-    return poll(&line, 1, 0) > 0 && (line.revents & (POLLIN | POLLHUP));
+    return poll(&line, 1, 0) > 0 && (line.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL));
 }
 
 static int cancelled(void) {
@@ -253,7 +263,9 @@ static bool begin_changes(void) {
 // Another package manager may be at work, most often Debian's own automatic
 // updates. Wait for it before the plan is compared, so that what is compared
 // is what will be applied. Nothing is changed while waiting, so this is where
-// a cancel is honored. One limit covers every wait of a run.
+// a cancel is honored. One limit covers every wait of a run, and it is looked
+// at on every pass, so a lock that is free whenever it is asked about and
+// taken again a moment later cannot keep the helper at it for longer.
 // Returns 0 when the locks are free, or the status to leave with.
 static int wait_for_package_managers(void) {
     static struct timespec deadline;
@@ -265,15 +277,15 @@ static int wait_for_package_managers(void) {
     }
     for (bool waited = false; ; waited = true) {
         if (cancel_requested()) return cancelled();
-        if (!report_apt_locks()) {
-            // Back to checking, for whoever is watching.
-            if (waited) emit_stage("verifying");
-            return 0;
-        }
         clock_gettime(CLOCK_MONOTONIC, &now);
         if (now.tv_sec >= deadline.tv_sec) {
             fprintf(stderr, "Another program was still installing software. Nothing was changed.\n");
             return STORE_BUSY;
+        }
+        if (!report_apt_locks()) {
+            // Back to checking, for whoever is watching.
+            if (waited) emit_stage("verifying");
+            return 0;
         }
         struct pollfd line = { .fd = cancel_fd, .events = POLLIN };
         if (cancel_fd < 0) sleep(2);
@@ -330,54 +342,49 @@ static int run_exec(const char *path, char *const argv[], int stdout_fd) {
     return 1;
 }
 
-static int run_apt_with_status(char *const base_argv[]) {
+static int exit_status(pid_t pid) {
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return 127;
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return 1;
+}
+
+// Becomes APT, which reports its progress on descriptor 3. `lock_timeout` is
+// how long APT may wait for dpkg's locks. Returns only if that failed.
+static void exec_apt(char *const base_argv[], char *lock_timeout, int progress) {
     char *apt_argv[24];
     size_t out = 0;
     apt_argv[out++] = base_argv[0];
     apt_argv[out++] = "-o";
     apt_argv[out++] = "APT::Status-Fd=3";
     apt_argv[out++] = "-o";
-    apt_argv[out++] = "DPkg::Lock::Timeout=30";
+    apt_argv[out++] = lock_timeout;
     for (size_t i = 1; base_argv[i] != NULL; i++) {
-        if (out + 1 >= sizeof(apt_argv) / sizeof(apt_argv[0])) return 2;
+        if (out + 1 >= sizeof(apt_argv) / sizeof(apt_argv[0])) return;
         apt_argv[out++] = base_argv[i];
     }
     apt_argv[out] = NULL;
+    redirect_stdin_devnull();
+    if (progress == 3) {
+        if (fcntl(3, F_SETFD, 0) < 0) return;
+    } else if (dup2(progress, 3) < 0) return;
+    execve(apt_argv[0], apt_argv, SAFE_ENV);
+    fprintf(stderr, "execve(%s) failed: %s\n", apt_argv[0], strerror(errno));
+}
 
-    report_apt_locks();
-    int status_pipe[2];
-    if (pipe2(status_pipe, O_CLOEXEC) != 0) {
-        return run_exec(base_argv[0], base_argv, -1);
-    }
-
-    pid_t pid = fork();
-    if (pid < 0) {
-        perror("fork");
-        close(status_pipe[0]);
-        close(status_pipe[1]);
-        return 127;
-    }
-    if (pid == 0) {
-        redirect_stdin_devnull();
-        close(status_pipe[0]);
-        if (status_pipe[1] == 3) {
-            if (fcntl(3, F_SETFD, 0) < 0) _exit(126);
-        } else {
-            if (dup2(status_pipe[1], 3) < 0) _exit(126);
-            close(status_pipe[1]);
-        }
-        execve(apt_argv[0], apt_argv, SAFE_ENV);
-        fprintf(stderr, "execve(%s) failed: %s\n", apt_argv[0], strerror(errno));
-        _exit(127);
-    }
-    close(status_pipe[1]);
-
+// Passes APT's progress on to the requester line by line, until APT closes
+// its end. `watch_locks` is for an APT that may be waiting for a lock: until
+// it says something, who holds the lock is said for it.
+static void relay_apt_status(int progress, bool watch_locks) {
     char line_buf[1024];
     size_t line_len = 0;
     bool saw_status = false;
-    struct pollfd pfd = { .fd = status_pipe[0], .events = POLLIN };
+    struct pollfd pfd = { .fd = progress, .events = POLLIN };
     for (;;) {
-        int pr = poll(&pfd, 1, saw_status ? -1 : 1500);
+        int pr = poll(&pfd, 1, saw_status || !watch_locks ? -1 : 1500);
         if (pr < 0) {
             if (errno == EINTR) continue;
             break;
@@ -387,7 +394,7 @@ static int run_apt_with_status(char *const base_argv[]) {
             continue;
         }
         char chunk[512];
-        ssize_t n = read(status_pipe[0], chunk, sizeof(chunk));
+        ssize_t n = read(progress, chunk, sizeof(chunk));
         if (n <= 0) {
             if (n < 0 && errno == EINTR) continue;
             break;
@@ -413,15 +420,31 @@ static int run_apt_with_status(char *const base_argv[]) {
         fprintf(stderr, "@@LUMEN_STORE:APT_STATUS:%s\n", line_buf);
         fflush(stderr);
     }
-    close(status_pipe[0]);
+    close(progress);
+}
 
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) return 127;
+// APT for the software lists. It may wait half a minute for a lock.
+static int run_apt_with_status(char *const base_argv[]) {
+    report_apt_locks();
+    int status_pipe[2];
+    if (pipe2(status_pipe, O_CLOEXEC) != 0) {
+        return run_exec(base_argv[0], base_argv, -1);
     }
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
-    return 1;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("fork");
+        close(status_pipe[0]);
+        close(status_pipe[1]);
+        return 127;
+    }
+    if (pid == 0) {
+        exec_apt(base_argv, "DPkg::Lock::Timeout=30", status_pipe[1]);
+        _exit(127);
+    }
+    close(status_pipe[1]);
+    relay_apt_status(status_pipe[0], true);
+    return exit_status(pid);
 }
 
 static bool verify_keyring_file(const char *path, bool *is_armored) {
@@ -678,42 +701,6 @@ static void package_command(char *argv[16], const char *action, bool no_remove, 
     argv[i] = NULL;
 }
 
-// One package, or one local file. In order:
-// 1. Wait for other package managers. A cancel is honored here.
-// 2. Simulate the request as Store did. Its records must have the reviewed
-//    digest. From them, and not from the caller, come the version to pin and
-//    whether anything is removed.
-// 3. Constrain the real invocation as well: the reviewed version and no
-//    other, and no removal unless one was reviewed. Simulate exactly that
-//    command and compare again. APT takes its own lock only when applying, so
-//    another writer could still change things between the two.
-// 4. If someone took a lock meanwhile, start again. Otherwise apply the
-//    command of step 3 with "-s" made "-y".
-static int apply_plan(const char *action, char *target, const char *digest) {
-    if (!valid_digest(digest)) return stale();
-    bool remove = !strcmp(action, "remove-pkg"), local = !strcmp(action, "install-deb");
-    char pinned[PATH_MAX];
-    char *argv[16];
-    for (;;) {
-        int waited = wait_for_package_managers();
-        if (waited) return waited;
-        struct plan_facts asked, constrained;
-        package_command(argv, action, false, target);
-        if (!simulate(argv, local ? NULL : target, remove, &asked) || !reviewed(&asked, digest) ||
-            (!local && asked.hits != 1)) return stale();
-        bool pin = !local && !remove;
-        if (pin && snprintf(pinned, sizeof(pinned), "%s=%s", target, asked.version) >= (int)sizeof(pinned)) return stale();
-        if (pin || !asked.removals) {
-            package_command(argv, action, !asked.removals, pin ? pinned : target);
-            if (!simulate(argv, NULL, false, &constrained) || !reviewed(&constrained, digest)) return stale();
-        }
-        if (!report_apt_locks()) break;
-    }
-    if (!begin_changes()) return cancelled();
-    argv[1] = "-y";
-    return run_apt_with_status(argv);
-}
-
 // Every update at once, under one review. The narrow form of it:
 // - APT's "upgrade" is used, which never removes a package, and --no-remove
 //   makes that a rule of this command as well.
@@ -726,25 +713,154 @@ static bool batch_facts(const struct plan_facts *facts) {
     return facts->installs && !facts->removals;
 }
 
-static int cmd_upgrade_all(const char *digest) {
-    if (!valid_digest(digest)) return stale();
-    char *argv[] = {
-        "/usr/bin/apt-get", "-s", "--no-show-upgraded",
-        "-o", "APT::Get::AllowUnauthenticated=false",
-        "-o", "Acquire::AllowInsecureRepositories=false",
-        "-o", "Acquire::AllowDowngradeToInsecureRepositories=false",
-        "--no-remove", "--with-new-pkgs", "upgrade", NULL
-    };
-    for (;;) {
-        int waited = wait_for_package_managers();
-        if (waited) return waited;
-        struct plan_facts facts;
-        if (!simulate(argv, NULL, false, &facts) || !batch_facts(&facts) || !reviewed(&facts, digest)) return stale();
-        if (!report_apt_locks()) break;
+// The command that carries out the reviewed plan, as a simulation until "-s"
+// is made "-y". False if what it would do is not what was reviewed.
+// For one package, or one local file:
+// 1. Simulate the request as Store did. Its records must have the reviewed
+//    digest. From them, and not from the caller, come the version to pin and
+//    whether anything is removed.
+// 2. Constrain the real invocation as well: the reviewed version and no
+//    other, and no removal unless one was reviewed. Simulate exactly that
+//    command and compare again.
+static bool reviewed_command(char *argv[16], char pinned[PATH_MAX], const char *action, char *target,
+                             const char *digest) {
+    struct plan_facts asked, constrained;
+    if (!strcmp(action, "upgrade-all")) {
+        char *batch[] = {
+            "/usr/bin/apt-get", "-s", "--no-show-upgraded",
+            "-o", "APT::Get::AllowUnauthenticated=false",
+            "-o", "Acquire::AllowInsecureRepositories=false",
+            "-o", "Acquire::AllowDowngradeToInsecureRepositories=false",
+            "--no-remove", "--with-new-pkgs", "upgrade", NULL
+        };
+        memcpy(argv, batch, sizeof(batch));
+        return simulate(argv, NULL, false, &asked) && batch_facts(&asked) && reviewed(&asked, digest);
     }
-    if (!begin_changes()) return cancelled();
-    argv[1] = "-y";
-    return run_apt_with_status(argv);
+    bool remove = !strcmp(action, "remove-pkg"), local = !strcmp(action, "install-deb");
+    package_command(argv, action, false, target);
+    if (!simulate(argv, local ? NULL : target, remove, &asked) || !reviewed(&asked, digest) ||
+        (!local && asked.hits != 1)) return false;
+    bool pin = !local && !remove;
+    if (pin && snprintf(pinned, PATH_MAX, "%s=%s", target, asked.version) >= PATH_MAX) return false;
+    if (pin || !asked.removals) {
+        package_command(argv, action, !asked.removals, pin ? pinned : target);
+        if (!simulate(argv, NULL, false, &constrained) || !reviewed(&constrained, digest)) return false;
+    }
+    return true;
+}
+
+// Takes the two locks that keep the package system as it is: the one every
+// package manager takes before it changes packages, and the one that is
+// taken to change the software lists. Returns 0 with both held, 1 if another
+// program has one, and -1 if they cannot be taken at all.
+//
+// They are the record locks APT and dpkg use themselves. Such a lock belongs
+// to the process and outlives execve, so the process that takes them here and
+// then becomes APT holds them without a break: APT asks for the first again
+// and is given what its process already has. The descriptors stay open on
+// purpose, above the one APT reports on, because closing one would drop its
+// lock. They are let go when the process ends.
+static int hold_package_system(void) {
+    static const char *const locks[] = { FRONTEND_LOCK, LISTS_LOCK };
+    for (size_t i = 0; i < sizeof(locks) / sizeof(*locks); i++) {
+        int low = open(locks[i], O_RDWR | O_CREAT | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC, 0640);
+        if (low < 0) return -1;
+        int fd = fcntl(low, F_DUPFD, 4);
+        close(low);
+        if (fd < 0) return -1;
+        struct flock whole = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+        if (fcntl(fd, F_SETLK, &whole) != 0) return errno == EACCES || errno == EAGAIN ? 1 : -1;
+    }
+    return 0;
+}
+
+// One attempt at a reviewed change, in a process of its own that ends as APT:
+// 1. Hold the package system still. If another program got there first, say
+//    so and leave with nothing done.
+// 2. Simulate and compare (reviewed_command) with the locks held.
+// 3. Pass the point of no return, or leave because a cancel was asked.
+// 4. Become APT, still holding the locks, with "-s" made "-y". APT is told
+//    not to wait for a lock: the only one it could find taken is dpkg's own,
+//    by a program that ignores the lock all others take first.
+// So no package manager that keeps to the locks can change packages or lists
+// between the comparison and the run. This process relays APT's progress.
+// False if another program had a lock, which means: wait again. Otherwise
+// *status is how the attempt ended.
+static bool attempt(const char *action, char *target, const char *digest, int *status) {
+    int began[2], progress[2];
+    *status = 127;
+    if (pipe2(began, O_CLOEXEC) != 0) return true;
+    if (pipe2(progress, O_CLOEXEC) != 0) {
+        close(began[0]);
+        close(began[1]);
+        return true;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("fork");
+        close(began[0]);
+        close(began[1]);
+        close(progress[0]);
+        close(progress[1]);
+        return true;
+    }
+    if (pid == 0) {
+        close(began[0]);
+        close(progress[0]);
+        // Whatever is said from here on is said with the locks held. A
+        // requester that stops listening must not keep every other package
+        // manager out for as long as it likes, so the wait for it is bounded.
+        alarm(STORE_HOLD_LIMIT);
+#ifdef STORE_TEST_PAUSE_MS  // for store/auth-test: time for another program to get in first
+        usleep(STORE_TEST_PAUSE_MS * 1000);
+#endif
+        int held = hold_package_system();
+        if (held < 0) {
+            fprintf(stderr, "The package system's locks cannot be taken: %s\n", strerror(errno));
+            _exit(1);
+        }
+        // dpkg's own lock is asked about as well, for a program that takes
+        // only that one. The two held here are not: see report_lock.
+        if (held > 0 || report_lock(DPKG_LOCK)) {
+            (void)!write(began[1], "R", 1);
+            _exit(0);
+        }
+        char *argv[16];
+        char pinned[PATH_MAX];
+        if (!reviewed_command(argv, pinned, action, target, digest)) _exit(stale());
+#ifdef STORE_TEST_PAUSE_MS  // and time to see that nobody can
+        usleep(STORE_TEST_PAUSE_MS * 1000);
+#endif
+        if (!begin_changes()) _exit(cancelled());
+        alarm(0);
+        argv[1] = "-y";
+        exec_apt(argv, "DPkg::Lock::Timeout=0", progress[1]);
+        _exit(127);
+    }
+    close(began[1]);
+    close(progress[1]);
+    // Ends when the other process becomes APT or leaves.
+    char said = 0;
+    while (read(began[0], &said, 1) < 0 && errno == EINTR) {}
+    close(began[0]);
+    relay_apt_status(progress[0], false);
+    *status = exit_status(pid);
+    if (*status == 128 + SIGALRM) {
+        fprintf(stderr, "Checking the plan took too long to keep other programs waiting. Nothing was changed.\n");
+        *status = 1;
+    }
+    return said != 'R';
+}
+
+// A reviewed package change: one package, one local file, or every update.
+// Wait for other package managers, where a cancel is honored, then attempt
+// it, and wait again if one of them took a lock in between.
+static int apply_plan(const char *action, char *target, const char *digest) {
+    if (!valid_digest(digest)) return stale();
+    for (;;) {
+        int status = wait_for_package_managers();
+        if (status || attempt(action, target, digest, &status)) return status;
+    }
 }
 
 static int cmd_install_deb(const char *raw_path, const char *digest) {
@@ -1438,7 +1554,7 @@ static int run_command(int argc, char **argv) {
         return apply_plan(cmd, argv[2], argv[3]);
     }
     if (strcmp(cmd, "upgrade-all") == 0 && argc == 3) {
-        return cmd_upgrade_all(argv[2]);
+        return apply_plan(cmd, NULL, argv[2]);
     }
     if (strcmp(cmd, "install-deb") == 0 && argc == 5) {
         return with_snapshot(argv, true);

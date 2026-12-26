@@ -94,6 +94,16 @@ int main(void) {
     assert(cancel_requested() && !begin_changes() && cancel_fd == line[0]);
     cancel_fd = -1;
     assert(begin_changes());
+    // A line that can only report an error is a request as well: the writing
+    // end of a pipe nobody reads, or a descriptor that is not open.
+    int broken[2];
+    assert(pipe(broken) == 0);
+    close(broken[0]);
+    cancel_fd = broken[1];
+    assert(cancel_requested() && !begin_changes());
+    close(broken[1]);
+    assert(cancel_requested() && wait_for_package_managers() == STORE_CANCELLED);
+    cancel_fd = -1;
 
     // Firmware validator and JSON/plan matching checks (read-only).
     assert(valid_fwupd_device_id("2e5dfda6e06db5951d9defd894a45dc737a76da7"));

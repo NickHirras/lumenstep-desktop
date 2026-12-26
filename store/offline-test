@@ -274,6 +274,24 @@ focus 'Lumen Store'
 key alt+w
 closed
 test "$(grep -c 'mock dispatch' "$log")" = 1
+# Activity shows the same wait for one install, and Cancel there ends it the same way.
+LUMEN_PROBE_LOCK_WAIT=1 probe waitactivity -LocalDeb /tmp/fieldwork.deb
+review
+key Tab space
+await_log 'waiting for another package manager'
+click 1024 752
+focus 'Store Activity'
+snap wait-activity
+key Tab space
+await_log 'cancel asked auth=0 wait=1'
+await_log 'transaction-done action=install-deb status=44'
+await_log 'activity says <Install local package lumen-fieldwork · Canceled while it waited. Nothing was changed.>'
+snap wait-activity-canceled
+key alt+w
+focus 'Lumen Store'
+key alt+w
+closed
+test "$(grep -c 'mock dispatch' "$log")" = 1
 probe applying -LocalDeb /tmp/fieldwork.deb
 review
 key Tab space

@@ -213,6 +213,19 @@ int main(int argc, const char **argv) {
         CGFloat before = NSMinY([scrolled visibleRect]);
         [text keyDown:press(win, [NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey], 0)];
         assert(NSMinY([scrolled visibleRect]) > before);
+        // End shows the last line and Home the first, from the text and from an answer.
+        NSString *home = [NSString stringWithFormat:@"%C", (unichar)NSHomeFunctionKey];
+        NSString *end = [NSString stringWithFormat:@"%C", (unichar)NSEndFunctionKey];
+        [text keyDown:press(win, end, 0)];
+        assert(NSMaxY([scrolled visibleRect]) >= NSMaxY([scrolled bounds]) - 1 && NSMinY([scrolled visibleRect]) > before);
+        [text keyDown:press(win, home, 0)];
+        assert(NSMinY([scrolled visibleRect]) == NSMinY([scrolled bounds]));
+        [win makeFirstResponder:safe];
+        [safe keyDown:press(win, end, 0)];
+        assert(NSMaxY([scrolled visibleRect]) >= NSMaxY([scrolled bounds]) - 1);
+        [safe keyDown:press(win, home, 0)];
+        assert(NSMinY([scrolled visibleRect]) == NSMinY([scrolled bounds]));
+        [win makeFirstResponder:text];
         assert([asking performKeyEquivalent:press(win, @"\t", 0)] && [win firstResponder] == safe);
         // Return is the safe answer wherever the keyboard is.
         [win makeFirstResponder:text];

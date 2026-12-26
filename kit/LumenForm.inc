@@ -1134,18 +1134,20 @@ static void LMAnnounce(NSView *view, NSString *text) {
     if ([self performKeyEquivalent:event]) return;
     NSString *key = [event charactersIgnoringModifiers];
     if (![key length]) return;
-    CGFloat delta, line = LMTypeBodyHeight * textScale;
+    CGFloat line = LMTypeBodyHeight * textScale;
     NSView *page = [body documentView];
     NSRect visible = [page visibleRect];
-    CGFloat step = LMScrollPageFraction * NSHeight(visible);
+    CGFloat top = NSMinY(visible), step = LMScrollPageFraction * NSHeight(visible);
     switch ([key characterAtIndex:0]) {
-        case NSPageUpFunctionKey: delta = -step; break;
-        case NSPageDownFunctionKey: delta = step; break;
-        case NSUpArrowFunctionKey: delta = -line; break;
-        case NSDownArrowFunctionKey: delta = line; break;
+        case NSPageUpFunctionKey: top -= step; break;
+        case NSPageDownFunctionKey: top += step; break;
+        case NSUpArrowFunctionKey: top -= line; break;
+        case NSDownArrowFunctionKey: top += line; break;
+        case NSHomeFunctionKey: top = NSMinY([page bounds]); break;
+        case NSEndFunctionKey: top = NSMaxY([page bounds]) - NSHeight(visible); break;
         default: return;
     }
-    [page scrollPoint:NSMakePoint(0, NSMinY(visible) + delta)];
+    [page scrollPoint:NSMakePoint(0, top)];
 }
 
 - (void)finish:(BOOL)accepted closing:(BOOL)closing {
