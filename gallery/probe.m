@@ -78,6 +78,52 @@ int main(void) {
     [image lockFocus];
     [form drawRect:[form bounds]];
     [image unlockFocus];
-    [form release]; [image release]; [pool drain];
+    [form release]; [image release];
+
+    // Verify LMSavePanel defaults to $HOME/Documents when unset, honors NSDefaultOpenDirectory,
+    // and preselects only the filename stem while leaving dotfiles fully selected.
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *origHome = getenv("HOME") ? [NSString stringWithUTF8String:getenv("HOME")] : nil;
+    NSString *tmpHome = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+    NSString *docsDir = [tmpHome stringByAppendingPathComponent:@"Documents"];
+    NSString *customDir = [tmpHome stringByAppendingPathComponent:@"Custom"];
+    [fm createDirectoryAtPath:docsDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    [fm createDirectoryAtPath:customDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    setenv("HOME", [tmpHome fileSystemRepresentation], 1);
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    id prevDefaultDir = [[ud objectForKey:@"NSDefaultOpenDirectory"] copy];
+    [ud removeObjectForKey:@"NSDefaultOpenDirectory"];
+    NSSavePanel *sp = [NSSavePanel savePanel];
+    if (![[sp directory] isEqual:docsDir]) { NSLog(@"Expected %@, got %@", docsDir, [sp directory]); return 9; }
+    [ud setObject:customDir forKey:@"NSDefaultOpenDirectory"];
+    sp = [NSSavePanel savePanel];
+    if (![[sp directory] isEqual:customDir]) { NSLog(@"Expected %@, got %@", customDir, [sp directory]); return 10; }
+    [sp makeKeyAndOrderFront:nil];
+    [sp performSelector:@selector(_setupForDirectory:file:) withObject:docsDir withObject:@"Notes.md"];
+    NSForm *nameForm = (NSForm *)[[sp contentView] viewWithTag:NSFileHandlingPanelForm];
+    NSText *editor = [nameForm currentEditor];
+    if (!editor || !NSEqualRanges([editor selectedRange], NSMakeRange(0, 5))) {
+        NSLog(@"Expected Notes stem {0,5}, got %@", editor ? NSStringFromRange([editor selectedRange]) : @"nil");
+        return 11;
+    }
+    [sp performSelector:@selector(_setupForDirectory:file:) withObject:docsDir withObject:@"archive.tar.gz"];
+    editor = [nameForm currentEditor];
+    if (!editor || !NSEqualRanges([editor selectedRange], NSMakeRange(0, 7))) {
+        NSLog(@"Expected archive stem {0,7}, got %@", editor ? NSStringFromRange([editor selectedRange]) : @"nil");
+        return 12;
+    }
+    [sp performSelector:@selector(_setupForDirectory:file:) withObject:docsDir withObject:@".profile"];
+    editor = [nameForm currentEditor];
+    if (!editor || !NSEqualRanges([editor selectedRange], NSMakeRange(0, 8))) {
+        NSLog(@"Expected .profile full {0,8}, got %@", editor ? NSStringFromRange([editor selectedRange]) : @"nil");
+        return 13;
+    }
+    [sp orderOut:nil];
+    if (prevDefaultDir) [ud setObject:prevDefaultDir forKey:@"NSDefaultOpenDirectory"];
+    else [ud removeObjectForKey:@"NSDefaultOpenDirectory"];
+    [prevDefaultDir release];
+    if (origHome) setenv("HOME", [origHome fileSystemRepresentation], 1);
+    [fm removeItemAtPath:tmpHome error:NULL];
+    [pool drain];
     return 0;
 }

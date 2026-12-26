@@ -1385,6 +1385,31 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
             [owner command:@"Hide Find"];
             return;
         }
+        if (owner->markdown && !r.length && (ch == 127 || ch == 8) &&
+            !([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask | NSAlternateKeyMask)) &&
+            (r.location == 0 || [[self string] characterAtIndex:r.location - 1] == '\n')) {
+            NSUInteger srcPos = [owner->markdown sourceRange:r].location;
+            if (srcPos != NSNotFound && srcPos <= [owner->pageText length]) {
+                NSUInteger lineStart = srcPos;
+                while (lineStart > 0 && [owner->pageText characterAtIndex:lineStart - 1] != '\n')
+                    lineStart--;
+                if (srcPos > lineStart) {
+                    BOOL headingPrefix = NO, onlyHeadingChars = YES;
+                    for (NSUInteger i = lineStart; i < srcPos; i++) {
+                        unichar c = [owner->pageText characterAtIndex:i];
+                        if (c == '#') headingPrefix = YES;
+                        else if (c != ' ' && c != '\t') { onlyHeadingChars = NO; break; }
+                    }
+                    if (headingPrefix && onlyHeadingChars) {
+                        [owner->tab edit:NSMakeRange(owner->tab->base + lineStart, srcPos - lineStart) with:@""];
+                        [owner modified];
+                        [owner refresh];
+                        [self scrollRangeToVisible:[self selectedRange]];
+                        return;
+                    }
+                }
+            }
+        }
         if (!r.length && r.location == 0 && owner->tab->base &&
             (ch == NSUpArrowFunctionKey || ch == NSLeftArrowFunctionKey || ch == NSPageUpFunctionKey ||
              ch == 127 || ch == 8)) {

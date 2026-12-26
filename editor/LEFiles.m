@@ -514,8 +514,12 @@ static BOOL LEHasSessionContent(NSArray *items) {
         NSString *file = target->doc->path, *requestedPath = file, *error = nil;
         if (saveAs || !file || [[[file pathExtension] lowercaseString] isEqual:@"rtf"]) {
             NSSavePanel *panel = [NSSavePanel savePanel];
+            NSString *scratchLang = target->language;
+            if (!scratchLang && ![Preferences boolForKey:@"NoFormatting"] &&
+                (([target == tab ? mode : nil isEqual:@"Markdown"]) || LELooksLikeMarkdown(target->doc->buffer)))
+                scratchLang = @"Markdown";
             NSString *name = file ? [file lastPathComponent]
-                                  : LEScratchFilename(target->doc->buffer, target->language);
+                                  : LEScratchFilename(target->doc->buffer, scratchLang);
             if ([panel runModalForDirectory:[file stringByDeletingLastPathComponent] file:name] != NSOKButton)
                 return NO;
             requestedPath = [panel filename];

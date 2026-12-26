@@ -7,13 +7,30 @@ static NSArray *findOptions(void) {
     return List(@"Match Case", @"Whole Word", @"Regex", @"Wrap Around");
 }
 
+static NSComparisonResult compareEditorRecentEntries(id a, id b, void *ctx) {
+    (void)ctx;
+    double ta = [[[a objectForKey:@"apps"] objectForKey:@"Editor"] doubleValue];
+    double tb = [[[b objectForKey:@"apps"] objectForKey:@"Editor"] doubleValue];
+    if (ta > tb) return NSOrderedAscending;
+    if (ta < tb) return NSOrderedDescending;
+    NSString *pa = [a objectForKey:@"path"];
+    NSString *pb = [b objectForKey:@"path"];
+    return [pa compare:pb];
+}
+
 static NSArray *LERecentPaths(void) {
-    NSArray *ordered = [LMRecentItems() sortedArrayUsingDescriptors:List(
-        [NSSortDescriptor sortDescriptorWithKey:@"apps.Editor" ascending:NO],
-        [NSSortDescriptor sortDescriptorWithKey:@"path" ascending:YES])];
+    NSMutableArray *filtered = [NSMutableArray array];
+    for (NSDictionary *entry in LMRecentItems()) {
+        if (![entry isKindOfClass:[NSDictionary class]]) continue;
+        id path = [entry objectForKey:@"path"];
+        id apps = [entry objectForKey:@"apps"];
+        id stamp = [apps isKindOfClass:[NSDictionary class]] ? [apps objectForKey:@"Editor"] : nil;
+        if (![path isKindOfClass:[NSString class]] || ![stamp isKindOfClass:[NSNumber class]]) continue;
+        [filtered addObject:entry];
+    }
+    NSArray *ordered = [filtered sortedArrayUsingFunction:compareEditorRecentEntries context:NULL];
     NSMutableArray *paths = [NSMutableArray array];
     for (NSDictionary *entry in ordered) {
-        if (![[entry objectForKey:@"apps"] objectForKey:@"Editor"]) continue;
         [paths addObject:[entry objectForKey:@"path"]];
         if ([paths count] == 12) break;
     }
@@ -101,7 +118,12 @@ static NSArray *LERecentPaths(void) {
 }
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     // DBusMenu validates menus periodically, including while the app is idle.
-    if (menu == recent && LMMotionNow() - recentReloadTime >= LMTimeCheckpoint / 1000.)
+    // Recent file items carry no key equivalents, so skip reloading during key dispatch.
+    if (menu != recent) return;
+    NSEvent *ev = [NSApp currentEvent];
+    if (recentReloadTime > 0 && ev && ([ev type] == NSKeyDown || [ev type] == NSKeyUp))
+        return;
+    if (LMMotionNow() - recentReloadTime >= LMTimeCheckpoint / 1000.)
         [self reloadRecentMenu];
 }
 - (void)menuWillOpen:(NSMenu *)menu {
@@ -376,6 +398,7 @@ static NSArray *LERecentPaths(void) {
     if (Is("Save a Copy…")) {
         LEBuffer *buffer = [[tab->doc->buffer mutableCopy] autorelease];
         LETab *copy = [[[LETab alloc] initWithBuffer:buffer path:nil] autorelease];
+        copy->language = [tab->language copy];
         if ([self save:copy as:YES]) [self message:@"Copy saved"];
         return;
     }
@@ -496,6 +519,7 @@ static NSArray *LERecentPaths(void) {
     if (Is("Export Plain Text…")) {
         LEBuffer *b = [[[LEBuffer alloc] initWithString:LEStripMarkdown(tab->doc->buffer)] autorelease];
         LETab *copy = [[[LETab alloc] initWithBuffer:b path:nil] autorelease];
+        copy->language = [@"Plain Text" copy];
         [self save:copy as:YES];
         return;
     }

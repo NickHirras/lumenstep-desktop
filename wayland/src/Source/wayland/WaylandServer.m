@@ -1337,7 +1337,11 @@ WaylandServer (SurfaceRoles)
       return;
     }
   [window->wlconfig->drag forgetWindow:window->window_id];
-  if (window->wlconfig->pointer.focus == window) window->wlconfig->pointer.focus = NULL;
+  if (window->wlconfig->pointer.focus == window)
+    {
+      window->wlconfig->pointer.focus = NULL;
+      window->wlconfig->pointer.enter_serial = 0;
+    }
   if (window->wlconfig->pointer.captured == window) window->wlconfig->pointer.captured = NULL;
   if (window->wlconfig->textWindow == window) endSearchInput(window->wlconfig);
   lm_clear_shortcuts_inhibitor(window);

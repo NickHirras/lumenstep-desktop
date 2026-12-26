@@ -547,7 +547,9 @@ static NSString *lePathSuffix(NSString *dir, NSUInteger depth) {
     [text setHorizontallyResizable:!tab->wrap];
     [text setAutoresizingMask:tab->wrap ? NSViewWidthSizable : NSViewNotSizable];
     [text setMinSize:size];
-    [text setFrameSize:size];
+    NSRect currentFrame = [text frame];
+    if (!tab->wrap || fabs(NSWidth(currentFrame) - size.width) > 0.5 || NSHeight(currentFrame) < size.height)
+        [text setFrameSize:NSMakeSize(size.width, tab->wrap ? MAX(size.height, NSHeight(currentFrame)) : size.height)];
     [[text textContainer] setContainerSize:NSMakeSize(tab->wrap ? size.width - 2*[text textContainerInset].width : 10000000, 10000000)];
     [[text textContainer] setWidthTracksTextView:tab->wrap];
     NSFont *font = [NSFont userFixedPitchFontOfSize:14. * tab->zoom / 100.];

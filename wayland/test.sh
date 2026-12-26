@@ -19,6 +19,10 @@ mkdir -m700 "$XDG_RUNTIME_DIR"
         -o /tmp/seat-test /tests/seat-test.m Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
         $(gnustep-config --gui-libs) -lwayland-client -lwayland-server
     /tmp/seat-test
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -IHeaders -I. $(pkg-config --cflags cairo) \
+        -o /tmp/cursor-test /tests/cursor-test.m Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
+        $(gnustep-config --gui-libs) -lwayland-client -lwayland-server
+    /tmp/cursor-test
     gcc $(gnustep-config --objc-flags) -ITools /tests/test-pasteboard.m -o /tmp/test-pasteboard \
         $(gnustep-config --gui-libs) -lwayland-client
     /tmp/test-pasteboard

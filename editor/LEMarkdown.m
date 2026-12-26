@@ -181,12 +181,12 @@ BOOL LELooksLikeMarkdown(NSString *text) {
         NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:font, NSFontAttributeName,
             LMRawColor(header ? palette.accentText : palette.ink), NSForegroundColorAttributeName,
             para, NSParagraphStyleAttributeName, nil];
-        if (level) {
+        if (level && [m range].length < len) {
             NSUInteger skip = [m range].length;
             body = NSMakeRange(pos+skip, len-skip);
             [spans addObject:[NSArray arrayWithObjects:[NSValue valueWithRange:body],
                 [NSValue valueWithRange:NSMakeRange(pos,len)], nil]];
-        } else if ([marker length] == 1) {
+        } else if (!level && [marker length] == 1) {
             NSUInteger bullet = pos + [m rangeAtIndex:2].location;
             [self append:NSMakeRange(pos,bullet-pos) substitute:nil attributes:attrs];
             [self append:NSMakeRange(bullet,1) substitute:@"•" attributes:attrs];

@@ -49,6 +49,28 @@ int main(void) {
     [app command:@"Clear Recent"];
     assert(![app->recent itemWithTitle:path] && app->tab == first);
     assert(![recentApps(path) objectForKey:@"Editor"] && [recentApps(path) objectForKey:@"Preview"]);
+    // Mixed app entries (nil apps.Editor alongside NSNumber timestamps) must never raise during sort or key dispatch.
+    NSString *otherPath = [dir stringByAppendingPathComponent:@"Other.txt"];
+    NSString *olderPath = [dir stringByAppendingPathComponent:@"Older.txt"];
+    assert([@"other" writeToFile:otherPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert([@"older" writeToFile:olderPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert(LMRecentRecord(olderPath, @"Editor"));
+    usleep(20000);
+    assert(LMRecentRecord(path, @"Editor"));
+    assert(LMRecentRecord(otherPath, @"Files"));
+    app->recentReloadTime = 0;
+    [app->recent update];
+    NSEvent *probeKey = [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0
+        timestamp:0 windowNumber:[app->window windowNumber] context:nil
+        characters:@"d" charactersIgnoringModifiers:@"d" isARepeat:NO keyCode:0];
+    assert(![[NSApp mainMenu] performKeyEquivalent:probeKey]);
+    assert([[app->recent itemArray] count] == 4); // path, olderPath, separator, Clear Recent
+    assert([[[app->recent itemAtIndex:0] title] isEqual:path]);
+    assert([[[app->recent itemAtIndex:1] title] isEqual:olderPath]);
+    assert(![app->recent itemWithTitle:otherPath]);
+    [app command:@"Clear Recent"];
+    assert(![recentApps(path) objectForKey:@"Editor"] && ![recentApps(olderPath) objectForKey:@"Editor"]);
+    assert([recentApps(otherPath) objectForKey:@"Files"]);
     LEDocument *doc = first->doc;
     [doc->history setGroupsByEvent:NO];
     first->selection = [original rangeOfString:@"Superior"];

@@ -166,6 +166,47 @@ int main(void) {
     assert(!t->doc->dirty);
     NSString *saved = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
     assert([saved isEqual:[source stringByReplacingOccurrencesOfString:@"blue" withString:@"green"]]);
+    // Incomplete heading marker stays visible until text follows, and Backspace at column 0 strips a hidden heading prefix.
+    [c command:@"New Tab"];
+    [c command:@"Markdown"];
+    [v insertText:@"#"];
+    assert([[v string] isEqual:@"#"] && [c->tab->doc->buffer isEqual:@"#"]);
+    [v insertText:@" "];
+    assert([[v string] isEqual:@"# "] && [c->tab->doc->buffer isEqual:@"# "]);
+    [v deleteBackward:nil];
+    assert([[v string] isEqual:@"#"] && [c->tab->doc->buffer isEqual:@"#"]);
+    [v insertText:@" "];
+    [v insertText:@"Title"];
+    assert([[v string] isEqual:@"Title"] && [c->tab->doc->buffer isEqual:@"# Title"]);
+    unichar bsChar = 127;
+    NSString *bsStr = [NSString stringWithCharacters:&bsChar length:1];
+    NSEvent *bsEvent = [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0
+        timestamp:0 windowNumber:[c->window windowNumber] context:nil
+        characters:bsStr charactersIgnoringModifiers:bsStr isARepeat:NO keyCode:0];
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+    [v setSelectedRange:NSMakeRange(0, 0)];
+    [v keyDown:bsEvent];
+    assert([[v string] isEqual:@"Title"] && [c->tab->doc->buffer isEqual:@"Title"]);
+    [c command:@"Undo"];
+    assert([[v string] isEqual:@"Title"] && [c->tab->doc->buffer isEqual:@"# Title"]);
+    [v setSelectedRange:NSMakeRange([[v string] length], 0)];
+    [v insertText:@"\n## Section"];
+    assert([[v string] isEqual:@"Title\nSection"] && [c->tab->doc->buffer isEqual:@"# Title\n## Section"]);
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+    [v setSelectedRange:NSMakeRange(6, 0)];
+    [v keyDown:bsEvent];
+    assert([[v string] isEqual:@"Title\nSection"] && [c->tab->doc->buffer isEqual:@"# Title\nSection"]);
+    [c command:@"Undo"];
+    assert([c->tab->doc->buffer isEqual:@"# Title\n## Section"]);
+    // Table cells keep their leading pipe on column-0 Backspace.
+    [c command:@"New Tab"];
+    [c->tab edit:NSMakeRange(0, 0) with:@"| Item | Qty |\n| --- | --- |\n| Apples | 3 |"];
+    [c loadPage:0];
+    [c command:@"Markdown"];
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+    [v setSelectedRange:NSMakeRange(0, 0)];
+    [v keyDown:bsEvent];
+    assert([c->tab->doc->buffer hasPrefix:@"| Item | Qty |"]);
     [c command:@"Off"];
     [c->session release];
     [c->versions release];

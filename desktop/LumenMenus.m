@@ -1937,6 +1937,7 @@ static void raiseApplicationWindow(GDBusConnection *bus, const char *appID, NSSt
     guint appAliasObjectId;
     guint mcpObjectId;
     guint mcpAliasObjectId;
+    BOOL selectionInvalidationPending;
 }
 - (void)registerApplication;
 - (void)unregisterApplication;
@@ -2202,9 +2203,11 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
 - (void)willTerminate:(NSNotification *)notice {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(registerApplication) object:nil];
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(flushSelectionInvalidations) object:nil];
+    selectionInvalidationPending = NO;
     [self unregisterApplication];
 }
 - (void)flushSelectionInvalidations {
+    selectionInvalidationPending = NO;
     invalidateTrackedSelections(NO, nil);
 }
 - (void)focusChanged:(NSNotification *)notice {
@@ -2213,9 +2216,12 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
 }
 - (void)changedSelection:(NSNotification *)notice {
     textRevision++;
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(flushSelectionInvalidations) object:nil];
-    [self performSelector:@selector(flushSelectionInvalidations) withObject:nil afterDelay:0.0
-                  inModes:[NSArray arrayWithObjects:NSDefaultRunLoopMode, NSEventTrackingRunLoopMode, NSModalPanelRunLoopMode, nil]];
+    if (selectionInvalidationPending) return;
+    selectionInvalidationPending = YES;
+    NSArray *modes = [NSApp modalWindow]
+        ? [NSArray arrayWithObjects:NSDefaultRunLoopMode, NSModalPanelRunLoopMode, nil]
+        : [NSArray arrayWithObject:NSDefaultRunLoopMode];
+    [self performSelector:@selector(flushSelectionInvalidations) withObject:nil afterDelay:0.0 inModes:modes];
 }
 - (void)edited:(NSNotification *)notice {
     editRevision++;

@@ -61,6 +61,7 @@ pointer_handle_enter(void *data, struct wl_pointer *pointer, uint32_t serial,
 
   WLScrollCancel(wlconfig);
   wlconfig->pointer.focus = window;
+  wlconfig->pointer.enter_serial = serial;
 
   if (wlconfig->pointer.captured)
     {
@@ -114,6 +115,7 @@ pointer_handle_leave(void *data, struct wl_pointer *pointer, uint32_t serial,
     {
       WLScrollCancel(wlconfig);
       wlconfig->pointer.focus = NULL;
+      wlconfig->pointer.enter_serial = 0;
       wlconfig->pointer.serial = serial;
       wlconfig->event_serial = serial;
       return;
@@ -159,6 +161,7 @@ pointer_handle_leave(void *data, struct wl_pointer *pointer, uint32_t serial,
           [GSCurrentServer() postEvent:event atStart:NO];
         }
       wlconfig->pointer.focus = NULL;
+      wlconfig->pointer.enter_serial = 0;
       wlconfig->pointer.serial = serial;
       wlconfig->event_serial = serial;
     }
@@ -1017,22 +1020,26 @@ WaylandServer (Cursor)
 {
   struct window *window = wlconfig->pointer.focus;
   struct output *output;
-  float		 x;
-  float		 y;
 
-  x = wlconfig->pointer.x;
-  y = wlconfig->pointer.y;
-
-  if (window)
+  if (!window)
     {
-      x += window->pos_x;
-      y += window->pos_y;
-      if (win)
-        {
-          *win = window->window_id;
-        }
+      if (win) *win = 0;
+      return NSMakePoint(-1, -1);
+    }
+  if (win)
+    {
+      *win = window->window_id;
+    }
+  NSWindow *nswindow = GSWindowWithNumber(window->window_id);
+  if (nswindow != nil)
+    {
+      NSRect frame = [nswindow frame];
+      return NSMakePoint(frame.origin.x + wlconfig->pointer.x,
+                         frame.origin.y + (window->height - wlconfig->pointer.y));
     }
 
+  float x = wlconfig->pointer.x + window->pos_x;
+  float y = wlconfig->pointer.y + window->pos_y;
   wl_list_for_each(output, &wlconfig->output_list, link)
   {
     if (output->server_output_id == aScreen)
@@ -1041,7 +1048,6 @@ WaylandServer (Cursor)
         break;
       }
   }
-
   return NSMakePoint(x, y);
 }
 
@@ -1064,9 +1070,10 @@ WaylandServer (Cursor)
 
 - (void)hidecursor
 {
-  if (!wlconfig->pointer.wlpointer) return;
+  if (!wlconfig->pointer.wlpointer || !wlconfig->pointer.focus || !wlconfig->pointer.enter_serial)
+    return;
   // to hide the cursor we set a NULL surface
-  wl_pointer_set_cursor(wlconfig->pointer.wlpointer, wlconfig->pointer.serial,
+  wl_pointer_set_cursor(wlconfig->pointer.wlpointer, wlconfig->pointer.enter_serial,
 			NULL, 0, 0);
 }
 
@@ -1237,8 +1244,9 @@ WaylandServer (Cursor)
   // A cursor can be decoded from a nib before the seat has a pointer.
   // The backend owns a single cursor surface shared by all cursor images.
   wlconfig->cursor = wayland_cursor;
-  if (!wlconfig->pointer.wlpointer || !wlconfig->cursor_surface) return;
-  wl_pointer_set_cursor(wlconfig->pointer.wlpointer, wlconfig->event_serial,
+  if (!wlconfig->pointer.wlpointer || !wlconfig->cursor_surface
+      || !wlconfig->pointer.focus || !wlconfig->pointer.enter_serial) return;
+  wl_pointer_set_cursor(wlconfig->pointer.wlpointer, wlconfig->pointer.enter_serial,
             wlconfig->cursor_surface,
             wayland_cursor->image->hotspot_x,
             wayland_cursor->image->hotspot_y);

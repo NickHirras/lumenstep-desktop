@@ -1670,7 +1670,37 @@ static CGFloat lmDrawTwoLineFilename(NSString *name, CGFloat x, CGFloat y, CGFlo
 
 @interface NSSavePanel (LMPrivateHooks)
 - (void)_resetDefaults;
+- (void)_setDefaultDirectory;
+- (void)_setFileName:(NSString *)filename;
 @end
+
+static NSString *lmDefaultFilePanelDirectory(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDir = NO;
+    NSString *saved = [[NSUserDefaults standardUserDefaults] stringForKey:@"NSDefaultOpenDirectory"];
+    if ([saved length] && [fm fileExistsAtPath:saved isDirectory:&isDir] && isDir)
+        return saved;
+    const char *envHome = getenv("HOME");
+    NSString *home = (envHome && envHome[0] == '/') ? [NSString stringWithUTF8String:envHome] : NSHomeDirectory();
+    if ([home length]) {
+        NSString *docs = [home stringByAppendingPathComponent:@"Documents"];
+        if ([fm fileExistsAtPath:docs isDirectory:&isDir] && isDir)
+            return docs;
+        if ([fm fileExistsAtPath:home isDirectory:&isDir] && isDir)
+            return home;
+    }
+    return [fm currentDirectoryPath];
+}
+
+static NSRange lmFilenameStemRange(NSString *filename) {
+    if (![filename length]) return NSMakeRange(0, 0);
+    NSString *ext = nil;
+    NSString *compound = lmCompoundExtensionLower(filename, &ext);
+    NSUInteger extLen = [compound length] ? [compound length] : [ext length];
+    if (extLen > 0 && [filename length] > extLen + 1)
+        return NSMakeRange(0, [filename length] - extLen - 1);
+    return NSMakeRange(0, [filename length]);
+}
 
 static void layoutFilePanelViews(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
                                  NSButton *ok, LMFilePreviewView *preview) {
@@ -1873,6 +1903,14 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
     return _previewView;
 }
 
+- (void)_setDefaultDirectory {
+    NSString *dir = lmDefaultFilePanelDirectory();
+    if (_directory != dir) {
+        [_directory release];
+        _directory = [dir copy];
+    }
+}
+
 - (void)_resetDefaults {
     [super _resetDefaults];
     [_okButton setTitle:@"Open"];
@@ -2054,10 +2092,41 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
     [super dealloc];
 }
 
+- (void)_setDefaultDirectory {
+    NSString *dir = lmDefaultFilePanelDirectory();
+    if (_directory != dir) {
+        [_directory release];
+        _directory = [dir copy];
+    }
+}
+
 - (void)_resetDefaults {
     [super _resetDefaults];
     [_okButton setTitle:@"Save"];
     [self lmLayoutNow];
+}
+
+- (void)lmSelectFilenameStem {
+    if (!_form) return;
+    NSText *editor = [_form currentEditor];
+    if (!editor && [self isVisible]) {
+        [_form selectTextAtIndex:0];
+        editor = [_form currentEditor];
+    }
+    if (!editor) return;
+    NSString *s = [editor string] ?: @"";
+    NSUInteger len = [s length];
+    if (!len) return;
+    NSRange full = NSMakeRange(0, len);
+    if (!NSEqualRanges([editor selectedRange], full)) return;
+    NSRange stem = lmFilenameStemRange(s);
+    if (!NSEqualRanges(stem, full))
+        [editor setSelectedRange:stem];
+}
+
+- (void)_setFileName:(NSString *)filename {
+    [super _setFileName:filename];
+    [self lmSelectFilenameStem];
 }
 
 - (void)lmLayoutNow {
@@ -2079,9 +2148,12 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 }
 
 - (void)orderWindow:(NSWindowOrderingMode)place relativeTo:(NSInteger)otherWin {
+    BOOL wasVisible = [self isVisible];
     if (place != NSWindowOut)
         [self lmLayoutNow];
     [super orderWindow:place relativeTo:otherWin];
+    if (!wasVisible && place != NSWindowOut && [self isVisible])
+        [self lmSelectFilenameStem];
 }
 @end
 

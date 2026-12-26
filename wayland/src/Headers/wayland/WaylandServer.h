@@ -96,6 +96,7 @@ struct pointer
   struct scroll_state scroll;
 
   uint32_t	 serial;
+  uint32_t	 enter_serial;
   struct window *focus;
   struct window *captured;
 
