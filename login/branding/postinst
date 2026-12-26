@@ -1,0 +1,32 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+[ "${1:-}" = configure ] || exit 0
+
+install -m644 /usr/lib/lumenstep/branding/lsb-release /etc/lsb-release
+if [ -L /etc/os-release ] || [ ! -e /etc/os-release ] || cmp -s /etc/os-release /usr/lib/os-release.distrib 2>/dev/null; then
+    ln -sfn ../usr/lib/os-release /etc/os-release
+fi
+
+if [ -f /etc/default/apport ]; then
+    sed -i 's/^enabled=1$/enabled=0/' /etc/default/apport || true
+fi
+
+if [ -f /usr/lib/lumenstep/boot/startup-name.cfg ]; then
+    mkdir -p /etc/default/grub.d
+    if [ ! -e /etc/default/grub.d/62_lumenstep-name.cfg ]; then
+        mkdir -p /var/lib/lumenstep-branding
+        : >/var/lib/lumenstep-branding/grub-name
+    fi
+    if [ -f /var/lib/lumenstep-branding/grub-name ] || [ ! -e /etc/default/grub.d/62_lumenstep-name.cfg ] || cmp -s /etc/default/grub.d/62_lumenstep-name.cfg /usr/lib/lumenstep/boot/startup-name.cfg 2>/dev/null; then
+        install -m644 /usr/lib/lumenstep/boot/startup-name.cfg /etc/default/grub.d/62_lumenstep-name.cfg
+    fi
+    if [ -f /boot/grub/grub.cfg ] && command -v update-grub >/dev/null 2>&1; then
+        update-grub || true
+    fi
+fi
+
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl stop motd-news.timer motd-news.service ua-timer.timer apport.service apport-autoreport.path apport-autoreport.timer whoopsie.service >/dev/null 2>&1 || true
+fi

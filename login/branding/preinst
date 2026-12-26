@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+case "${1:-}" in
+    install|upgrade)
+        dpkg-divert --package lumenstep-branding --add --rename \
+            --divert /usr/lib/os-release.distrib /usr/lib/os-release
+        dpkg-divert --package lumenstep-branding --add --rename \
+            --divert /etc/lsb-release.distrib /etc/lsb-release
+        ;;
+esac

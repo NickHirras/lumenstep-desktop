@@ -31,23 +31,26 @@ def main(argv: list[str]) -> int:
 
         theme_paths = []
         for mode in ("light", "dark"):
-            palette = appearance.compute_palette(mode)
-            dark = palette["scheme"] == "dark"
-            for suffix in ("A", "B"):
-                theme_name = f"LumenStep-{mode}-{suffix}"
-                theme_paths.append(f"      - $SNAP/share/themes/{theme_name}")
-                for version in (3, 4):
-                    directory = share / "themes" / theme_name / f"gtk-{version}.0"
-                    css = toolkit.gtk_css(
-                        palette,
-                        appearance.DEFAULT_FONT_FAMILY,
-                        appearance.DEFAULT_FONT_SIZE,
-                        version,
-                    )
-                    toolkit.write_window_control_assets(directory, dark)
-                    toolkit.replace(directory / "gtk.css", css)
-                    if dark:
-                        toolkit.replace(directory / "gtk-dark.css", css)
+            for _slug, hex6 in toolkit.SNAP_ACCENT_PRESETS:
+                for tinted in (False, True):
+                    palette = appearance.compute_palette(mode, hex6, tinted)
+                    dark = palette["scheme"] == "dark"
+                    for suffix in ("A", "B"):
+                        prev = "LumenStep-x-A" if suffix == "B" else ""
+                        theme_name = toolkit.theme_name(palette, prev)
+                        theme_paths.append(f"      - $SNAP/share/themes/{theme_name}")
+                        for version in (3, 4):
+                            directory = share / "themes" / theme_name / f"gtk-{version}.0"
+                            css = toolkit.gtk_css(
+                                palette,
+                                appearance.DEFAULT_FONT_FAMILY,
+                                appearance.DEFAULT_FONT_SIZE,
+                                version,
+                            )
+                            toolkit.write_window_control_assets(directory, dark)
+                            toolkit.replace(directory / "gtk.css", css)
+                            if dark:
+                                toolkit.replace(directory / "gtk-dark.css", css)
 
         meta = stage / "meta"
         meta.mkdir(parents=True, exist_ok=True)

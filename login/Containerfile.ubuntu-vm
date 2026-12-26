@@ -21,13 +21,14 @@ RUN printf '%s\n' \
         >/etc/apt/sources.list.d/ubuntu.sources && \
     rm -f /etc/dpkg/dpkg.cfg.d/excludes /etc/apt/apt.conf.d/docker-* && \
     (id -u ubuntu >/dev/null 2>&1 && userdel -rf ubuntu || true) && \
-    apt-get update && apt-get -y dist-upgrade
+    apt-get update && apt-get -y dist-upgrade && \
+    rm -f /etc/update-motd.d/60-unminimize /usr/local/sbin/unminimize
 
 # Base Ubuntu 26.04 LTS desktop-capable system, generic kernel (includes
 # full hardware/audio/Wi-Fi modules), UEFI Secure Boot binaries, and VM agents.
 RUN apt-get update && apt-get -y install --no-install-recommends \
     ubuntu-minimal ubuntu-standard \
-    systemd-sysv systemd-timesyncd libpam-systemd dbus-user-session udev kmod apparmor \
+    systemd-sysv systemd-timesyncd systemd-coredump libpam-systemd dbus-user-session udev kmod apparmor \
     sudo locales tzdata console-setup keyboard-configuration ca-certificates \
     linux-image-generic initramfs-tools zstd \
     grub-efi-amd64 grub-efi-amd64-bin grub-efi-amd64-signed shim-signed efibootmgr \
@@ -40,8 +41,8 @@ RUN apt-get update && apt-get -y install --no-install-recommends \
     update-locale LANG=en_US.UTF-8
 
 # Hostname, hosts, and basic keyboard/console config matching an installed system.
-RUN echo lumenstep-ubuntu >/etc/hostname && \
-    printf '127.0.0.1 localhost\n127.0.1.1 lumenstep-ubuntu\n' >/etc/hosts && \
+RUN echo lumenstep >/etc/hostname && \
+    printf '127.0.0.1 localhost\n127.0.1.1 lumenstep\n' >/etc/hosts && \
     printf 'XKBMODEL="pc105"\nXKBLAYOUT="us"\nXKBVARIANT=""\nXKBOPTIONS=""\nBACKSPACE="guess"\n' >/etc/default/keyboard && \
     ln -sf /usr/share/zoneinfo/UTC /etc/localtime && \
     echo UTC >/etc/timezone
@@ -86,7 +87,7 @@ RUN set -euo pipefail; \
 # boot theme, developer tools, inference runtime, and protection defaults.
 RUN apt-get update && \
     apt-get -y --install-recommends install \
-        lumenstep-desktop lumenstep-greeter lumenstep-boot \
+        lumenstep-desktop lumenstep-greeter lumenstep-boot lumenstep-branding \
         lumenstep-developer lumenstep-protection lumenstep-inference && \
     dpkg-query -W -f='${Status}\n' intel-media-va-driver-non-free | grep -qx 'install ok installed' && \
     dpkg-query -W -f='${Status}\n' gstreamer1.0-fdkaac | grep -qx 'install ok installed' && \
@@ -104,6 +105,7 @@ RUN systemctl enable greetd.service NetworkManager.service systemd-timesyncd.ser
         -G sudo,adm,lpadmin,video,render,audio,plugdev lumen && \
     echo 'lumen:lumen' | chpasswd && \
     mkdir -p /boot/grub/fonts /boot/grub/x86_64-efi && \
+    install -Dm644 /usr/lib/lumenstep/boot/startup-name.cfg /etc/default/grub.d/62_lumenstep-name.cfg && \
     cp -a /usr/lib/grub/x86_64-efi/. /boot/grub/x86_64-efi/ && \
     cp /usr/share/grub/unicode.pf2 /boot/grub/fonts/unicode.pf2 && \
     sed -i -e 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=2/' \

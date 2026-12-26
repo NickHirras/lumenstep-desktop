@@ -87,6 +87,11 @@ rm -rf "$guest/dev/disk"
 mv "$guest/usr/sbin/grub-probe.real" "$guest/usr/sbin/grub-probe"
 
 chroot "$guest" /usr/bin/grub-script-check /boot/grub/grub.cfg
+grep -qE "^menuentry .LumenStep GNU/Linux." "$guest/boot/grub/grub.cfg" || {
+    echo "Expected LumenStep GNU/Linux menuentry in grub.cfg" >&2
+    grep -n "^menuentry " "$guest/boot/grub/grub.cfg" >&2
+    exit 1
+}
 grep -q "root=UUID=$ROOT_UUID" "$guest/boot/grub/grub.cfg" || {
     echo "Expected root=UUID=$ROOT_UUID in grub.cfg" >&2
     tail -40 "$guest/boot/grub/grub.cfg" >&2
@@ -114,7 +119,7 @@ chroot "$guest" cat /usr/lib/shim/shimx64.efi.signed >"$work/efi/shimx64.efi"
 chroot "$guest" cat /usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed >"$work/efi/grubx64.efi"
 chroot "$guest" cat /usr/lib/shim/fbx64.efi >"$work/efi/fbx64.efi"
 chroot "$guest" cat /usr/lib/shim/mmx64.efi >"$work/efi/mmx64.efi"
-chroot "$guest" cat /usr/lib/shim/BOOTX64.CSV >"$work/efi/BOOTX64.CSV"
+chroot "$guest" python3 -c "import sys; sys.stdout.buffer.write((\"shimx64.efi,LumenStep,,This is the boot entry for LumenStep\" + chr(10)).encode(\"utf-16-le\"))" >"$work/efi/BOOTX64.CSV"
 mcopy -i "$work/esp.raw" "$work/efi/shimx64.efi" ::/EFI/BOOT/BOOTX64.EFI
 mcopy -i "$work/esp.raw" "$work/efi/grubx64.efi" ::/EFI/BOOT/grubx64.efi
 mcopy -i "$work/esp.raw" "$work/efi/fbx64.efi" ::/EFI/BOOT/fbx64.efi
@@ -136,7 +141,7 @@ sfdisk --quiet "$work/disk.raw" <<PART
 label: gpt
 unit: sectors
 start=2048, size=524288, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="EFI System Partition"
-start=526336, size=65011712, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="Ubuntu Root"
+start=526336, size=65011712, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="LumenStep Root"
 PART
 dd if="$work/esp.raw" of="$work/disk.raw" bs=1M seek=1 conv=notrunc,sparse status=none
 dd if="$work/root.raw" of="$work/disk.raw" bs=1M seek=257 conv=notrunc,sparse status=none

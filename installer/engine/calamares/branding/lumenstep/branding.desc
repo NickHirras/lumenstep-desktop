@@ -13,10 +13,10 @@ strings:
     shortVersion:        "${VERSION_ID}"
     versionedName:       LumenStep
     shortVersionedName:  LumenStep
-    # Becomes GRUB_DISTRIBUTOR. Debian's GRUB updates derive the folder on the
-    # startup volume from it, and Debian's signed GRUB only reads EFI/debian,
-    # so this has to stay "Debian" for Secure Boot to keep working.
-    bootloaderEntryName: Debian
+    # Becomes GRUB_DISTRIBUTOR. Signed GRUB updates derive the folder on the
+    # startup volume from it, and Ubuntu's signed GRUB only reads EFI/ubuntu,
+    # so this has to stay "Ubuntu" for Secure Boot to keep working.
+    bootloaderEntryName: Ubuntu
     productUrl:          https://lumenstep.org
     supportUrl:          https://lumenstep.org
     knownIssuesUrl:      https://lumenstep.org

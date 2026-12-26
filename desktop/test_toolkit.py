@@ -271,6 +271,75 @@ class ToolkitTests(unittest.TestCase):
                 toolkit.publish(palette, 'Inter', 13)
             self.assertEqual(interface_store['icon-theme'], 'Papirus')
 
+    def test_theme_name_presets_tinted_and_custom_hex(self):
+        self.assertEqual(
+            toolkit.theme_name(appearance.compute_palette('dark'), 'LumenStep-dark-A'),
+            'LumenStep-dark-B',
+        )
+        self.assertEqual(
+            toolkit.theme_name(appearance.compute_palette('light', 'E11D48', False), ''),
+            'LumenStep-light-coral-A',
+        )
+        self.assertEqual(
+            toolkit.theme_name(appearance.compute_palette('dark', '16A34A', True), 'LumenStep-dark-A'),
+            'LumenStep-dark-emerald-tinted-B',
+        )
+        self.assertEqual(
+            toolkit.theme_name(appearance.compute_palette('light', 'FF5500', False), ''),
+            'LumenStep-light-amber-A',
+        )
+
+    def test_publish_sets_gnome_accent_color_and_prunes_stale_themes(self):
+        palette = appearance.compute_palette('dark', 'E11D48', True)
+        interface_store = {
+            'gtk-theme': 'LumenStep-dark-A',
+            'color-scheme': 'prefer-light',
+            'icon-theme': 'LumenStep',
+        }
+        wm_store = {'button-layout': ':minimize,maximize,close'}
+
+        class FakeSchema:
+            def __init__(self, keys):
+                self._keys = keys
+
+            def has_key(self, key):
+                return key in self._keys
+
+        schemas = {
+            toolkit.INTERFACE: FakeSchema({'gtk-theme', 'color-scheme', 'icon-theme', 'accent-color'}),
+            toolkit.WM_PREFERENCES: FakeSchema({'button-layout'}),
+        }
+
+        class FakeSource:
+            def lookup(self, name, _recursive):
+                return schemas.get(name)
+
+        def fake_new_full(schema, _backend, _path):
+            if schema is schemas[toolkit.INTERFACE]:
+                return _FakeSettings(interface_store)
+            if schema is schemas[toolkit.WM_PREFERENCES]:
+                return _FakeSettings(wm_store)
+            raise AssertionError(f'Unexpected schema {schema}')
+
+        with tempfile.TemporaryDirectory() as runtime:
+            themes_root = Path(runtime) / 'lumen-config' / 'themes'
+            stale = themes_root / 'LumenStep-light-teal-A'
+            previous = themes_root / 'LumenStep-dark-A'
+            stale.mkdir(parents=True)
+            previous.mkdir(parents=True)
+            env = {'LUMEN_SESSION': '1', 'XDG_RUNTIME_DIR': runtime}
+            with mock.patch.dict(os.environ, env, clear=False), \
+                 mock.patch.object(toolkit.Gio.SettingsSchemaSource, 'get_default', return_value=FakeSource()), \
+                 mock.patch.object(toolkit.Gio.Settings, 'new_full', side_effect=fake_new_full), \
+                 mock.patch.object(toolkit.Gio.Settings, 'sync'):
+                toolkit.publish(palette, 'Inter', 13)
+
+            self.assertEqual(interface_store['gtk-theme'], 'LumenStep-dark-coral-tinted-B')
+            self.assertEqual(interface_store['accent-color'], 'red')
+            self.assertFalse(stale.exists())
+            self.assertTrue(previous.exists())
+            self.assertTrue((themes_root / 'LumenStep-dark-coral-tinted-B').is_dir())
+
     def test_publish_noop_without_session(self):
         palette = appearance.compute_palette('light')
         with mock.patch.dict(os.environ, {}, clear=False):

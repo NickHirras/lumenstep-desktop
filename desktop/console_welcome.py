@@ -196,6 +196,15 @@ def versions():
         system = platform.freedesktop_os_release()
     except OSError:
         system = {}
+    if system.get('ID') == 'lumenstep' and Path('/usr/lib/os-release.distrib').is_file():
+        distrib = {}
+        for line in read('/usr/lib/os-release.distrib').splitlines():
+            line = line.strip()
+            if line and not line.startswith('#') and '=' in line:
+                k, _, v = line.partition('=')
+                distrib[k.strip()] = v.strip().strip('"').strip("'")
+        if distrib:
+            system = distrib
     base = f"{system.get('NAME', 'Linux').split()[0]} {system.get('DEBIAN_VERSION_FULL') or system.get('VERSION_ID', '')}"
     return f'LumenStep {installed}'.strip(), base.strip()
 

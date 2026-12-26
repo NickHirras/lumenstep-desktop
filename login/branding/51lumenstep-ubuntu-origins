@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Keep Ubuntu's release and security origins active in unattended-upgrades
+// when /etc/os-release identifies the system as LumenStep.
+Unattended-Upgrade::Allowed-Origins {
+        "Ubuntu:${distro_codename}";
+        "Ubuntu:${distro_codename}-security";
+        "UbuntuESMApps:${distro_codename}-apps-security";
+        "UbuntuESM:${distro_codename}-infra-security";
+};
+Unattended-Upgrade::DevRelease "false";

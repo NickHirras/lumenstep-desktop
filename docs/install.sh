@@ -12,7 +12,11 @@ install_lumenstep() (
     esac
     (( $# == 0 )) || die 'Unexpected arguments. See --help.'
     source /etc/os-release
-    [[ ${ID:-} == ubuntu && ${VERSION_CODENAME:-} == resolute ]] || die 'Requires Ubuntu 26.04 LTS (resolute).'
+    case "${ID:-}" in
+        ubuntu|lumenstep) ;;
+        *) [[ " ${ID_LIKE:-} " == *" ubuntu "* ]] || die 'Requires Ubuntu 26.04 LTS (resolute).' ;;
+    esac
+    [[ ${VERSION_CODENAME:-} == resolute || ${UBUNTU_CODENAME:-} == resolute ]] || die 'Requires Ubuntu 26.04 LTS (resolute).'
     arch=$(dpkg --print-architecture)
     [[ $arch == amd64 || $arch == arm64 ]] || die 'Requires amd64 or arm64 Ubuntu.'
     for cmd in curl sqv sha256sum; do

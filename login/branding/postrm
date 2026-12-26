@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+case "${1:-}" in
+    remove|abort-install|disappear)
+        if [ -e /etc/lsb-release.distrib ] || cmp -s /etc/lsb-release /usr/lib/lumenstep/branding/lsb-release 2>/dev/null; then
+            rm -f /etc/lsb-release
+        fi
+        dpkg-divert --package lumenstep-branding --remove --rename /usr/lib/os-release
+        dpkg-divert --package lumenstep-branding --remove --rename /etc/lsb-release
+        if [ ! -e /etc/os-release ] && [ -e /usr/lib/os-release ]; then
+            ln -sfn ../usr/lib/os-release /etc/os-release
+        fi
+        if [ -f /var/lib/lumenstep-branding/grub-name ]; then
+            rm -f /etc/default/grub.d/62_lumenstep-name.cfg
+            rm -rf /var/lib/lumenstep-branding
+            if [ -f /boot/grub/grub.cfg ] && command -v update-grub >/dev/null 2>&1; then
+                update-grub || true
+            fi
+        fi
+        if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+        fi
+        ;;
+esac

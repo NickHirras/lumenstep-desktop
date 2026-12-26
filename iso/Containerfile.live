@@ -26,11 +26,12 @@ RUN rm -f /etc/apt/sources.list.d/* /etc/apt/apt.conf.d/docker-* /etc/dpkg/dpkg.
         >/etc/apt/sources.list.d/ubuntu.sources && \
     printf '%s\n' 'Acquire::Retries "5";' \
         'APT::Install-Recommends "true";' >/etc/apt/apt.conf.d/80lumenstep-iso && \
-    apt-get update && apt-get -y dist-upgrade
+    apt-get update && apt-get -y dist-upgrade && \
+    rm -f /etc/update-motd.d/60-unminimize /usr/local/sbin/unminimize
 
 # Base system. A system installed from this image must work without the USB drive.
 RUN apt-get -y install --no-install-recommends \
-        systemd-sysv systemd-timesyncd libpam-systemd dbus-user-session udev kmod \
+        systemd-sysv systemd-timesyncd systemd-coredump libpam-systemd dbus-user-session udev kmod \
         sudo locales tzdata console-setup keyboard-configuration ca-certificates \
         bash-completion less nano curl iproute2 iputils-ping pciutils usbutils util-linux-extra \
         zstd xz-utils file man-db && \

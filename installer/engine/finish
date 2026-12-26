@@ -7,7 +7,7 @@
 # own tools inside the new system.
 set -euo pipefail
 root=$1
-[[ -x $root/usr/sbin/grub-install && -d $root/boot/efi/EFI/debian ]]
+[[ -x $root/usr/sbin/grub-install && ( -d $root/boot/efi/EFI/ubuntu || -d $root/boot/efi/EFI/debian ) ]]
 mode=$(</run/lumenstep-installer/mode)
 zone=$(</run/lumenstep-installer/timezone)
 clock=$(</run/lumenstep-installer/clock)
@@ -36,6 +36,26 @@ if [[ $mode == erase ]]; then
     inside dpkg-reconfigure grub-efi-amd64
 fi
 inside update-grub
+if [[ -d $root/boot/efi/EFI/ubuntu ]]; then
+    python3 -c 'import sys; open(sys.argv[1], "wb").write("shimx64.efi,LumenStep,,This is the boot entry for LumenStep\n".encode("utf-16-le"))' \
+        "$root/boot/efi/EFI/ubuntu/BOOTX64.CSV"
+    if [[ -d /sys/firmware/efi/efivars ]] && command -v efibootmgr >/dev/null 2>&1; then
+        esp_src=$(findmnt -no SOURCE "$root/boot/efi" 2>/dev/null || :)
+        esp_disk=/dev/$(lsblk -no PKNAME "$esp_src" 2>/dev/null | head -1 | tr -d '[:space:]')
+        esp_part=$(lsblk -no PARTN "$esp_src" 2>/dev/null | head -1 | tr -d '[:space:]')
+        esp_partuuid=$(lsblk -no PARTUUID "$esp_src" 2>/dev/null | head -1 | tr -d '[:space:]' | tr 'A-Z' 'a-z')
+        if [[ -b $esp_disk && $esp_part =~ ^[0-9]+$ && -n $esp_partuuid ]]; then
+            while read -r boot_num; do
+                [[ -n $boot_num ]] && efibootmgr -q -b "$boot_num" -B 2>/dev/null || true
+            done < <(efibootmgr -v 2>/dev/null | awk -v pu="$esp_partuuid" '
+                { low = tolower($0); gsub(/\\/, "/", low) }
+                tolower($2) ~ /^(ubuntu|lumenstep)$/ && index(low, pu) && index(low, "/efi/ubuntu/shimx64.efi") {
+                    sub(/^Boot/, "", $1); sub(/\*$/, "", $1); print $1
+                }')
+            efibootmgr -q -c -d "$esp_disk" -p "$esp_part" -L LumenStep -l '\EFI\ubuntu\shimx64.efi' 2>/dev/null || true
+        fi
+    fi
+fi
 
 # The time zone, as Debian records it. The engine has checked the name.
 [[ -f $root/usr/share/zoneinfo/$zone && $zone != *..* ]]

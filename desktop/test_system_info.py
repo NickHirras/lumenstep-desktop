@@ -245,6 +245,30 @@ class SystemInfoTest(unittest.TestCase):
             finally:
                 os.chmod(serial_path, 0o600)
 
+    def test_branded_os_release_avoids_duplicate_hero_os(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sysfs = root / 'sys'
+            procfs = root / 'proc'
+            etc = root / 'etc'
+            _write(procfs, 'meminfo', 'MemTotal:       16384000 kB\n')
+            _write(etc, 'os-release', 'PRETTY_NAME="LumenStep 0.11.0 (26.04 LTS)"\nNAME="LumenStep"\nID=lumenstep\n')
+            _write(root, 'usr/lib/os-release.distrib', 'PRETTY_NAME="Ubuntu 26.04.1 LTS"\nID=ubuntu\n')
+            info = system_info.read_system_info(
+                sysfs=sysfs, procfs=procfs, etc=etc, root_path=str(root),
+                pci_ids_paths=(), udev_runner=lambda: '',
+            )
+            self.assertEqual(info['os'], 'LumenStep 0.11.0 (26.04 LTS)')
+            self.assertEqual(info['heroOs'], f"{info['desktop']} · Ubuntu 26.04.1 LTS")
+
+            os.unlink(root / 'usr/lib/os-release.distrib')
+            info_no_distrib = system_info.read_system_info(
+                sysfs=sysfs, procfs=procfs, etc=etc, root_path=str(root),
+                pci_ids_paths=(), udev_runner=lambda: '',
+            )
+            self.assertNotIn(' · LumenStep', info_no_distrib['heroOs'])
+            self.assertTrue(info_no_distrib['heroOs'].startswith('LumenStep'))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -4,12 +4,12 @@
 set -euo pipefail
 dir=${1:?Supply the bundle directory}
 arch=${2:?Supply the Debian architecture}
-version=$(cat "$(dirname "$0")/../login/version")
+source "$(dirname "$0")/../login/suite"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 cd "$dir"
 sha256sum -c SHA256SUMS
-name=lumenstep-trixie-$version-$arch
+name=lumenstep-$suite-$version-$arch
 grep -qF "  $name.tar.gz" SHA256SUMS
 tar xzf "$name.tar.gz" -C "$stage"
 (cd "$stage/$name" && sha256sum --quiet -c SHA256SUMS && test -f lumenstep-accounts_*_"$arch".deb)

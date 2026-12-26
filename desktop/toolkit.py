@@ -2,6 +2,7 @@
 """Publish the Lumen palette to GTK, the settings portal and Qt via its GTK platform theme."""
 import os
 from pathlib import Path
+import shutil
 from gi.repository import Gio
 from decorations import GLYPHS, ICON, STROKE, TARGET, color
 
@@ -10,6 +11,30 @@ WM_PREFERENCES = 'org.gnome.desktop.wm.preferences'
 BUTTON_LAYOUT = ':minimize,maximize,close'
 ICON_THEME = 'LumenStep'
 DEFAULT_ICON_THEMES = {'', 'Adwaita', 'hicolor', ICON_THEME}
+SNAP_ACCENT_PRESETS = (
+    ('', '1766D8'),
+    ('indigo', '4F46E5'),
+    ('teal', '0D9488'),
+    ('emerald', '16A34A'),
+    ('amber', 'D97706'),
+    ('coral', 'E11D48'),
+    ('violet', '7C3AED'),
+    ('slate', '475569'),
+)
+GNOME_ACCENT_COLORS = (
+    ('blue', (0x17, 0x66, 0xD8)),
+    ('blue', (0x35, 0x84, 0xE4)),
+    ('teal', (0x0D, 0x94, 0x88)),
+    ('green', (0x16, 0xA3, 0x4A)),
+    ('yellow', (0xC8, 0x88, 0x00)),
+    ('orange', (0xD9, 0x77, 0x06)),
+    ('red', (0xE1, 0x1D, 0x48)),
+    ('pink', (0xD5, 0x61, 0x99)),
+    ('purple', (0x7C, 0x3A, 0xED)),
+    ('purple', (0x4F, 0x46, 0xE5)),
+    ('slate', (0x47, 0x55, 0x69)),
+    ('brown', (0x98, 0x6A, 0x44)),
+)
 ICON_THEME_INDEX = f'''[Icon Theme]
 Name={ICON_THEME}
 Comment=LumenStep Icon Theme
@@ -270,6 +295,55 @@ button:not(.flat):not(.destructive-action):not(.titlebutton):disabled, entry:dis
 ''' + window_controls_css(dark, version)
 
 
+def _rgb_distance(a, b):
+    rmean = (a[0] + b[0]) * 0.5
+    dr = a[0] - b[0]
+    dg = a[1] - b[1]
+    db = a[2] - b[2]
+    return ((2.0 + rmean / 256.0) * dr * dr
+            + 4.0 * dg * dg
+            + (2.0 + (255.0 - rmean) / 256.0) * db * db)
+
+
+def nearest_snap_slug(accent_rgb, accent_hex=''):
+    clean = accent_hex.strip().lstrip('#').upper() if isinstance(accent_hex, str) else ''
+    for slug, hex6 in SNAP_ACCENT_PRESETS:
+        if clean == hex6:
+            return slug
+    best_slug = ''
+    best_dist = float('inf')
+    for slug, hex6 in SNAP_ACCENT_PRESETS:
+        rgb = (int(hex6[0:2], 16), int(hex6[2:4], 16), int(hex6[4:6], 16))
+        dist = _rgb_distance(accent_rgb, rgb)
+        if dist < best_dist:
+            best_dist = dist
+            best_slug = slug
+    return best_slug
+
+
+def nearest_gnome_accent(accent_rgb):
+    best_name = 'blue'
+    best_dist = float('inf')
+    for name, rgb in GNOME_ACCENT_COLORS:
+        dist = _rgb_distance(accent_rgb, rgb)
+        if dist < best_dist:
+            best_dist = dist
+            best_name = name
+    return best_name
+
+
+def theme_name(palette, previous_theme=''):
+    accent_rgb = palette.get('accent', (0x17, 0x66, 0xD8))
+    slug = nearest_snap_slug(accent_rgb, palette.get('accent_hex', ''))
+    parts = ['LumenStep', palette['scheme']]
+    if slug:
+        parts.append(slug)
+    if palette.get('tinted'):
+        parts.append('tinted')
+    parts.append('B' if previous_theme.endswith('-A') else 'A')
+    return '-'.join(parts)
+
+
 def publish(palette, family, size):
     if not os.getenv('LUMEN_SESSION'):
         return
@@ -283,7 +357,7 @@ def publish(palette, family, size):
         settings = Gio.Settings.new_full(schema, None, None)
         # Alternate names to reload CSS even when only the accent changed.
         old = settings.get_string('gtk-theme')
-        theme = 'LumenStep-' + palette['scheme'] + ('-B' if old.endswith('-A') else '-A')
+        theme = theme_name(palette, old)
         for version in (3, 4):
             directory = root / 'themes' / theme / f'gtk-{version}.0'
             css = gtk_css(palette, family, size, version)
@@ -291,8 +365,18 @@ def publish(palette, family, size):
             replace(directory / 'gtk.css', css)
             if dark:
                 replace(directory / 'gtk-dark.css', css)
+        themes_root = root / 'themes'
+        if themes_root.is_dir():
+            keep = {theme, old}
+            for entry in themes_root.iterdir():
+                if entry.name.startswith('LumenStep-') and entry.name not in keep and entry.is_dir():
+                    shutil.rmtree(entry, ignore_errors=True)
         settings.set_string('color-scheme', 'prefer-dark' if dark else 'prefer-light')
         settings.set_string('gtk-theme', theme)
+        has_key = getattr(schema, 'has_key', None)
+        if callable(has_key) and has_key('accent-color'):
+            accent_rgb = palette.get('accent', (0x17, 0x66, 0xD8))
+            settings.set_string('accent-color', nearest_gnome_accent(accent_rgb))
         current_icons = settings.get_string('icon-theme')
         if current_icons in DEFAULT_ICON_THEMES and current_icons != ICON_THEME:
             settings.set_string('icon-theme', ICON_THEME)

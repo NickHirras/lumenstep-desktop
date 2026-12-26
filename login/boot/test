@@ -285,6 +285,19 @@ if grep -Fq "lumenstep-other-1111-2222-ubuntu" /boot/grub/grub.cfg; then exit 1;
 # shellcheck disable=SC2016
 test "$(sh -c '. /etc/default/grub; for each in /etc/default/grub.d/*.cfg; do . "$each"; done
     echo "$GRUB_DISTRIBUTOR" | tr A-Z a-z | cut -d" " -f1')" = ubuntu
+# Same check when /etc/os-release is branded as LumenStep and Ubuntu's original
+# is diverted to /usr/lib/os-release.distrib.
+cp -a /usr/lib/os-release /usr/lib/os-release.distrib
+printf 'NAME="LumenStep"\nID=lumenstep\nID_LIKE="ubuntu debian"\nUBUNTU_CODENAME=resolute\n' >/usr/lib/os-release
+/usr/sbin/update-grub
+grub-script-check /boot/grub/grub.cfg
+test "$(named 'LumenStep GNU/Linux')" = 1
+test "$(named 'Ubuntu')" = 0
+if grep -Fq "lumenstep-other-1111-2222-ubuntu" /boot/grub/grub.cfg; then exit 1; fi
+# shellcheck disable=SC2016
+test "$(sh -c '. /etc/default/grub; for each in /etc/default/grub.d/*.cfg; do . "$each"; done
+    echo "$GRUB_DISTRIBUTOR" | tr A-Z a-z | cut -d" " -f1')" = ubuntu
+mv /usr/lib/os-release.distrib /usr/lib/os-release
 rm /boot/vmlinuz-6.12.0-lumentest /etc/default/grub.d/62_lumenstep-name.cfg
 mv /tmp/grub.default /etc/default/grub
 rm /etc/default/grub.d/61_lumenstep-other-systems.cfg /usr/local/bin/{lsblk,findmnt}

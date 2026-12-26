@@ -840,11 +840,9 @@ def _read_battery_health(sysfs=SYS_ROOT):
     return ''
 
 
-def _read_os_release(etc=ETC_ROOT):
-    path = Path(etc) / 'os-release'
-    raw = _read_text(path) or _read_text(Path('/usr/lib/os-release')) or ''
+def _parse_os_release_text(raw):
     data = {}
-    for line in raw.splitlines():
+    for line in (raw or '').splitlines():
         line = line.strip()
         if not line or line.startswith('#') or '=' not in line:
             continue
@@ -853,7 +851,31 @@ def _read_os_release(etc=ETC_ROOT):
         if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
             v = v[1:-1]
         data[k.strip()] = v
+    return data
+
+
+def _read_os_release(etc=ETC_ROOT):
+    path = Path(etc) / 'os-release'
+    raw = _read_text(path) or _read_text(Path('/usr/lib/os-release')) or ''
+    data = _parse_os_release_text(raw)
     return data.get('PRETTY_NAME') or data.get('NAME') or 'Linux'
+
+
+def _read_base_os_release(etc=ETC_ROOT):
+    etc_path = Path(etc)
+    candidates = [etc_path / 'os-release.distrib']
+    if etc_path == Path(ETC_ROOT):
+        candidates.append(Path('/usr/lib/os-release.distrib'))
+    else:
+        candidates.append(etc_path.parent / 'usr/lib/os-release.distrib')
+    for candidate in candidates:
+        raw = _read_text(candidate)
+        if raw:
+            data = _parse_os_release_text(raw)
+            name = data.get('PRETTY_NAME') or data.get('NAME') or ''
+            if name:
+                return name
+    return ''
 
 
 def _read_lumenstep_version():
@@ -929,7 +951,14 @@ def read_system_info(*, sysfs=SYS_ROOT, procfs=PROC_ROOT, etc=ETC_ROOT, root_pat
     # Build concise glanceable summary for the Hero Card.
     hero_specs = ' · '.join(filter(None, (cpu['short'], memory['short'], storage['short'])))
     hero_sub = ' · '.join(filter(None, (dmi['vendor'], dmi['chassis'], hostname)))
-    hero_os = ' · '.join(filter(None, (desktop_label, os_name)))
+    if os_name.lower().startswith('lumenstep'):
+        base_os = _read_base_os_release(etc=etc)
+        if base_os and not base_os.lower().startswith('lumenstep'):
+            hero_os = ' · '.join(filter(None, (desktop_label, base_os)))
+        else:
+            hero_os = os_name if (not lumen_ver or lumen_ver in os_name) else desktop_label
+    else:
+        hero_os = ' · '.join(filter(None, (desktop_label, os_name)))
 
     info = dict(
         brand=dmi['brand'],

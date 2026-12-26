@@ -1,0 +1,113 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run after bash login/build. Tests lumenstep-branding diversions across a
+# synthetic base-files upgrade, unattended-upgrades origins, and purge revert.
+set -euo pipefail
+if [[ ${1:-} != container ]]; then
+    exec podman run --rm -v "$PWD/build/packages:/packages:ro" -v "$(realpath "$0"):/test:ro" \
+        docker.io/library/ubuntu:26.04 bash /test container
+fi
+test -f /run/.containerenv
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends lsb-release unattended-upgrades dpkg-dev >/dev/null
+dpkg -i /packages/lumenstep-branding_*.deb /packages/lumenstep-protection_*.deb >/dev/null
+
+# Verify branded identity files and preserved Ubuntu originals.
+for path in /etc/os-release /usr/lib/os-release; do
+    grep -qx 'ID=lumenstep' "$path"
+    grep -qx 'NAME="LumenStep"' "$path"
+    grep -qx 'ID_LIKE="ubuntu debian"' "$path"
+    grep -qx 'VERSION_CODENAME=resolute' "$path"
+    grep -qx 'UBUNTU_CODENAME=resolute' "$path"
+done
+test "$(lsb_release -is)" = LumenStep
+grep -qx 'DISTRIB_ID=LumenStep' /etc/lsb-release
+grep -qx 'ID=ubuntu' /usr/lib/os-release.distrib
+grep -qx 'DISTRIB_ID=Ubuntu' /etc/lsb-release.distrib
+
+# Simulate a base-files point-release upgrade (26.04.2 LTS) with --force-confnew.
+# Preserve every path base-files owns (especially merged-usr symlinks) so dpkg
+# does not remove /bin, /lib, /lib64, or /sbin during the upgrade.
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+pkg=$work/base-files-99
+mkdir -p "$pkg/DEBIAN"
+while IFS= read -r entry; do
+    case "$entry" in
+        /|/usr/lib/os-release|/etc/os-release|/etc/lsb-release) continue ;;
+    esac
+    if [[ -L $entry ]]; then
+        mkdir -p "$pkg$(dirname "$entry")"
+        cp -P "$entry" "$pkg$entry"
+    elif [[ -d $entry ]]; then
+        mkdir -p "$pkg$entry"
+    elif [[ -f $entry ]]; then
+        mkdir -p "$pkg$(dirname "$entry")"
+        cp -a "$entry" "$pkg$entry"
+    fi
+done < <(dpkg -L base-files)
+mkdir -p "$pkg/usr/lib" "$pkg/etc"
+cat >"$pkg/DEBIAN/control" <<'CONTROL'
+Package: base-files
+Version: 99.26.04.2
+Essential: yes
+Architecture: amd64
+Maintainer: Nobody <nobody@example.invalid>
+Description: Synthetic base-files upgrade for lumenstep-branding diversion test
+CONTROL
+cp /var/lib/dpkg/info/base-files.conffiles "$pkg/DEBIAN/conffiles"
+cat >"$pkg/usr/lib/os-release" <<'OSREL'
+PRETTY_NAME="Ubuntu 26.04.2 LTS"
+NAME="Ubuntu"
+VERSION_ID="26.04"
+VERSION="26.04.2 LTS (Resolute Raccoon)"
+VERSION_CODENAME=resolute
+ID=ubuntu
+ID_LIKE=debian
+UBUNTU_CODENAME=resolute
+OSREL
+ln -s ../usr/lib/os-release "$pkg/etc/os-release"
+cat >"$pkg/etc/lsb-release" <<'LSB'
+DISTRIB_ID=Ubuntu
+DISTRIB_RELEASE=26.04
+DISTRIB_CODENAME=resolute
+DISTRIB_DESCRIPTION="Ubuntu 26.04.2 LTS"
+LSB
+dpkg-deb --root-owner-group --build "$pkg" "$work/base-files.deb" >/dev/null
+dpkg -i --force-confnew "$work/base-files.deb" >/dev/null
+
+# Identity must stay LumenStep while .distrib receives Ubuntu 26.04.2 LTS.
+for path in /etc/os-release /usr/lib/os-release; do
+    grep -qx 'ID=lumenstep' "$path"
+    grep -qx 'NAME="LumenStep"' "$path"
+done
+grep -qx 'DISTRIB_ID=LumenStep' /etc/lsb-release
+grep -qx 'PRETTY_NAME="Ubuntu 26.04.2 LTS"' /usr/lib/os-release.distrib
+grep -qx 'DISTRIB_DESCRIPTION="Ubuntu 26.04.2 LTS"' /etc/lsb-release.distrib
+
+# Verify unattended-upgrades keeps Ubuntu security and LumenStep origins active
+# without a distro_info warning.
+uu_out=$(unattended-upgrade --dry-run -d 2>&1 || true)
+grep -q 'o=Ubuntu,a=resolute-security' <<<"$uu_out"
+grep -q 'origin=LumenStep,label=LumenStep,site=lumenstep.org' <<<"$uu_out"
+if grep -q 'Could not figure out development release' <<<"$uu_out"; then
+    echo "Unexpected distro_info warning:" >&2
+    echo "$uu_out" >&2
+    exit 1
+fi
+
+# Verify apport and Ubuntu Pro/MOTD news drop-ins exist.
+for unit in apport.service apport-autoreport.path apport-autoreport.timer whoopsie.service \
+            motd-news.service motd-news.timer apt-news.service esm-cache.service ua-timer.timer ubuntu-advantage.service; do
+    test -f "/usr/lib/systemd/system/$unit.d/lumenstep.conf"
+done
+
+# Verify purge cleanly restores Ubuntu 26.04.2 LTS identity files.
+dpkg --purge lumenstep-branding >/dev/null
+grep -qx 'PRETTY_NAME="Ubuntu 26.04.2 LTS"' /usr/lib/os-release
+grep -qx 'PRETTY_NAME="Ubuntu 26.04.2 LTS"' /etc/os-release
+grep -qx 'DISTRIB_DESCRIPTION="Ubuntu 26.04.2 LTS"' /etc/lsb-release
+test ! -e /usr/lib/os-release.distrib
+test ! -e /etc/lsb-release.distrib
+echo "Branding diversions, base-files upgrade survival, unattended-upgrades origins, and purge revert passed."
