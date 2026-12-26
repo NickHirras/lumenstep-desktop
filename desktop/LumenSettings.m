@@ -248,7 +248,7 @@ static const Destination destinations[]={
     {17,@"mcp.tierWrite",@"Save items, change settings & move to Trash",@"mcp write approval trash settings"},
     {17,@"assistant.defaultFolderMode",@"New conversations can access",@"assistant folder scratch home workspace sandbox"},
     {17,@"mcp.allowExternalCLIs",@"External Terminal & IDE Agents (MCP)",@"external cli terminal ide mcp config copy"},
-    {17,@"assistant.externalMcp",@"External MCP Servers",@"external mcp servers stdio json import clipboard github sqlite workspace tools"},
+    {17,@"assistant.externalMcp",@"External Tool Servers (MCP)",@"external tool mcp servers stdio json import clipboard github sqlite workspace tools"},
     {17,@"assistant.fullAccessDefault",@"Unsupervised Mode (Full Access)",@"yolo full access unsupervised danger skip permissions"},
     {13,@"clipboard",@"Clipboard History",@"copy paste remember text super v"},
     {13,@"clipboard.images",@"Remember Images",@"screenshot photo picture png jpeg"},

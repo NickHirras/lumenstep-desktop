@@ -2824,7 +2824,9 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         assistant_ui_perform('request_full_access', {})
         harness.wait(lambda: assistant_ui_ctx().get('has_active_review') is True, timeout=5)
         harness.pump(0.35)
-        save_shot('assistant-full-access-review-light')
+        said = assistant_ui_ctx().get('review_explanation', '')
+        assert 'terminal commands and actions in your apps (including sending mail and moving files)' in said, said
+        both_shots('assistant-full-access-review')
 
         # Pressing Return cancels LMReview safely by default!
         harness.Session.keys(None, '-k', 'Return')
@@ -2999,9 +3001,11 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
             'mcp_calls': [{'name': 'calendar_list_events', 'arguments': {}}],
             'reply': 'I could not look at your calendar.', 'append_tool_output': True}), encoding='utf-8')
 
-        def ask_about_today():
+        def ask_about_today(empty=None):
             assistant_ui_perform('new_thread', {})
             harness.wait(lambda: assistant_ui_ctx().get('message_count') == 0, timeout=5)
+            if empty:
+                empty()
             assistant_ui_perform('set_composer', {'text': 'What is on my calendar today?'})
             assistant_ui_perform('send', {})
             harness.wait(lambda: assistant_ui_ctx().get('message_count') == 2
@@ -3010,7 +3014,12 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
             thread = desktop.assistant._find_thread_locked(desktop.assistant.active_thread_id)
             return thread['messages'][-1]
 
-        reply = ask_about_today()
+        def empty_conversation():
+            said = assistant_ui_ctx().get('empty_subtitle', '')
+            assert 'works with your apps to read or draft across Editor' in said and 'MCP' not in said, said
+            both_shots('assistant-empty-conversation')
+
+        reply = ask_about_today(empty_conversation)
         assert not desktop.mcp.config.enabled, 'A request turned on the tools the person turned off'
         assert reply['tools'][0]['state'] == 'error' and 'Only the person can turn it on' in reply['text'], reply
         assert assistant_ui_ctx().get('last_provenance') == assistant_broker.TOOLS_OFF_LINE, assistant_ui_ctx()
@@ -3018,6 +3027,9 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         control = assistant_ui_ctx()
         assert (control.get('apps_control_label'), control.get('apps_control_help')) == (
             'Apps · Turn On', 'Let Assistant work with open apps & windows'), control
+        # The chip says the app and what it did. The stored label keeps the tool's own name.
+        assert control.get('last_tool_chips') == ['Calendar · list events'], control
+        assert reply['tools'][0]['label'] == 'lumen-mcp · calendar_list_events', reply
         both_shots('assistant-tools-turned-off')
         # The control in Assistant's own window is the person's act: on, and the next request works.
         assistant_ui_perform('click_tools_chip', {})

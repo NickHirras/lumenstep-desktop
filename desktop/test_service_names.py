@@ -83,7 +83,19 @@ class ServiceNames(unittest.TestCase):
         self.assertLessEqual({'Apps · On', 'Apps · Turn On', 'Let Assistant work with open apps & windows'}, set(said))
         menu = re.search(r'addItemWithTitle:@"([^"]*)" action:@selector\(enableMCP:\)', source)
         self.assertEqual(menu.group(1), 'Work with Open Apps & Windows')
-        self.assertIn('[tLabel hasPrefix:@"lumen-mcp · "]', source)
+        # Nothing a person reads in that window says MCP: the one string left is what a stored label
+        # starts with, which the chip takes off before it says the app and what it did.
+        named = [text for text in re.findall(r'@"((?:[^"\\]|\\.)*)"', source)
+                 if re.search(r'mcp', text, re.I) and ' ' in text]
+        self.assertEqual(named, ['lumen-mcp · '])
+        self.assertIn('tLabel = toolChipWords(tLabel);', source)
+        self.assertIn('actions in your apps (including sending mail and moving files)', source)
+
+    def test_settings_search_names_a_section_as_its_heading_does(self):
+        source = (ROOT / 'desktop/LumenSettings.m').read_text(encoding='utf-8')
+        heading = re.search(r'\[self heading:@"(External [^"]*)"\]', source).group(1)
+        listed = re.search(r'@"assistant\.externalMcp",@"([^"]*)"', source).group(1)
+        self.assertEqual(listed, heading)
 
     def test_the_rule_reads_what_it_should(self):
         self.assertEqual(trouble('Contacting NetworkManager…'), 'names a service')

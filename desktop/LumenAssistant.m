@@ -86,6 +86,28 @@ static NSString *assistantLocalImageNotice(NSDictionary *thread) {
     return nil;
 }
 
+// A tool's chip in words: the app, then what it did, made from the tool's own name, so
+// calendar_list_events reads "Calendar · list events". The stored label is left as it is.
+// A tool from a server the person added keeps that server's name and its own, and so does
+// any name that is not lower-case words joined by underscores.
+static NSString *toolChipWords(NSString *label) {
+    static NSString *const ours = @"lumen-mcp · ";
+    if (![label hasPrefix:ours]) return label;
+    NSString *name = [label substringFromIndex:[ours length]];
+    NSArray *words = [name componentsSeparatedByString:@"_"];
+    NSCharacterSet *other = [[NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyz0123456789"] invertedSet];
+    if ([words count] < 2) return name;
+    for (NSString *word in words)
+        if (![word length] || [word rangeOfCharacterFromSet:other].location != NSNotFound) return name;
+    // Two letters are an abbreviation, as in VM.
+    NSString *app = [words objectAtIndex:0];
+    app = [app length] <= 2 ? [app uppercaseString]
+        : [[[app substringToIndex:1] uppercaseString] stringByAppendingString:[app substringFromIndex:1]];
+    NSArray *did = [words subarrayWithRange:NSMakeRange(1, [words count] - 1)];
+    return [NSString stringWithFormat:@"%@ · %@", app, [did componentsJoinedByString:@" "]];
+}
+
 static NSString *displayFolderLabel(NSString *path) {
     if (![path length]) return @"Scratch";
     NSString *home = NSHomeDirectory();
@@ -1513,8 +1535,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
                 NSString *tLabel = dictStr(tl, @"label");
                 NSString *tState = dictStr(tl, @"state");
                 if (![tLabel length]) tLabel = @"Tool";
-                // A person reads which tool it was. The server's name is for the session log.
-                if ([tLabel hasPrefix:@"lumen-mcp · "]) tLabel = [tLabel substringFromIndex:[@"lumen-mcp · " length]];
+                tLabel = toolChipWords(tLabel);
                 NSString *glyph = [tState isEqualToString:@"running"] ? @"● " : ([tState isEqualToString:@"error"] ? @"× " : @"✓ ");
                 unsigned gHex = [tState isEqualToString:@"running"] ? p.accentText : ([tState isEqualToString:@"error"] ? p.critical : p.success);
                 NSString *pillStr = [glyph stringByAppendingString:tLabel];
@@ -2752,7 +2773,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [[LMReview presentIn:window
                  header:[self headerInset]
                   title:@"Enable Full Access for this thread?"
-            explanation:@"Unsupervised Mode grants this agent full read and write access to your Home folder (~/) and allows terminal commands and Desktop MCP actions (including sending mail and moving files) without confirmation prompts."
+            explanation:@"Unsupervised Mode grants this agent full read and write access to your Home folder (~/) and allows terminal commands and actions in your apps (including sending mail and moving files) without confirmation prompts."
                 confirm:@"Enable Full Access"
                  target:self
                  action:@selector(fullAccessReviewFinished:)] setConstructive:YES];
@@ -3750,7 +3771,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
             feedDoc->emptySubtitle = [@"Your agent can read files in this attached folder and stage edits or drafts across LumenStep." copy];
         } else {
             feedDoc->emptyHeading = [@"Work across LumenStep with your subscription agent" copy];
-            feedDoc->emptySubtitle = [@"Your agent runs locally via its official CLI login and uses Desktop MCP to read or draft across Editor, Files, Calendar, Contacts, Mail, and Screen Inspect." copy];
+            feedDoc->emptySubtitle = [@"Your agent runs locally via its official CLI login and works with your apps to read or draft across Editor, Files, Calendar, Contacts, Mail, and Screen Inspect." copy];
         }
         y = 116.0;
 
@@ -4872,7 +4893,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         }
     }
     NSDictionary *pendingQ = dictSub(t, @"pending_question");
-    NSMutableArray *outcomeLabels = [NSMutableArray array];
+    NSMutableArray *outcomeLabels = [NSMutableArray array], *toolChips = [NSMutableArray array];
     NSArray *msgs = dictArr(t, @"messages");
     if ([msgs count] > 0) {
         NSDictionary *lastM = [msgs lastObject];
@@ -4880,6 +4901,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
             NSString *ol = dictStr(oc, @"label");
             if ([ol length]) [outcomeLabels addObject:ol];
         }
+        for (NSDictionary *tl in dictArr(lastM, @"tools")) [toolChips addObject:toolChipWords(dictStr(tl, @"label"))];
     }
     BOOL listing = c && ![c->suggestionBox isHidden];
     BOOL mentions = listing && c->mentionStart != NSNotFound;
@@ -4941,6 +4963,9 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         [NSNumber numberWithBool:dictBool([AssistantBrokerClient shared]->state, @"mcp_enabled")], @"mcp_enabled",
         (c && c->mcpStatusBtn ? ([c->mcpStatusBtn title] ?: @"") : @""), @"apps_control_label",
         (c && c->mcpStatusBtn ? ([c->mcpStatusBtn toolTip] ?: @"") : @""), @"apps_control_help",
+        toolChips, @"last_tool_chips",
+        (c && c->feedDoc && c->feedDoc->emptySubtitle ? c->feedDoc->emptySubtitle : @""), @"empty_subtitle",
+        (rev ? ([[rev valueForKey:@"explanation"] stringValue] ?: @"") : @""), @"review_explanation",
         nil];
 }
 
