@@ -52,7 +52,7 @@ installed() { dpkg-query -W -f='${Status}\n' "$1" 2>/dev/null | grep -Fq 'instal
 digest() { sha256sum -- "$1" | cut -d' ' -f1; }
 as() { local user=$1; shift; runuser -u "$user" -- env HOME="/home/$user" "$@"; }
 
-echo "=== [1/9] An archive signed on the spot, and no package lists ==="
+echo "=== [1/10] An archive signed on the spot, and no package lists ==="
 mkdir -p "$work"/repo/{pool/main,dists/trixie/main/binary-amd64} "$work/gnupg" "$work/bad/dists/trixie/main/binary-amd64"
 chmod 700 "$work/gnupg"
 for name in one two three four five six; do
@@ -129,7 +129,7 @@ with open(sys.argv[1], 'ab', buffering=0) as record:
 PY
 for _ in $(seq 1 40); do [[ -S /dev/log ]] && break; sleep .1; done
 
-echo "=== [2/9] The helper's own guards, as root ==="
+echo "=== [2/10] The helper's own guards, as root ==="
 "$helper" check-policy | grep -Fxq 'OK uid=0 euid=0 file_repos=0 caller=root:0'
 PKEXEC_UID=1234 "$helper" check-policy | grep -Fq 'caller=polkit:1234'
 SUDO_UID=1234 "$helper" check-policy | grep -Fq 'caller=sudo:1234'
@@ -195,11 +195,19 @@ apt_get_update() { "$helper" catalog refresh >>"$out/helper.log" 2>&1; }
 apt_get_update
 test "$(lists)" -ge 1
 review_plan() { LC_ALL=C.UTF-8 apt-get -s --no-show-upgraded "$1" -- "$2" | grep -E '^(Inst|Remv|Conf|Purg) '; }
-plan_one="$(review_plan install lumen-auth-one)"$'\n'
+# A reviewed plan reaches the helper as the SHA-256 of its records. sha256sum
+# works it out here, which checks the helper's own arithmetic as well.
+digest_of() { sha256sum | cut -d' ' -f1; }
+plan_one=$(review_plan install lumen-auth-one | digest_of)
+unreviewed=$(printf 'a plan nobody reviewed' | digest_of)
 
-# A plan that no longer matches is refused after authorization, whoever asked.
-rc=0; "$helper" packages install-pkg lumen-auth-one "stale" 2>>"$out/helper.log" || rc=$?
-test "$rc" = 42
+# A plan that no longer matches is refused after authorization, whoever asked:
+# words, a well-formed digest of something else, the records themselves as
+# earlier versions passed them, and the right digest for another package.
+for bad in stale "$unreviewed" "$(review_plan install lumen-auth-one)"$'\n' "${plan_one^^}" "${plan_one%?}"; do
+    rc=0; "$helper" packages install-pkg lumen-auth-one "$bad" 2>>"$out/helper.log" || rc=$?
+    test "$rc" = 42 || fail "the helper took '$bad' for a reviewed plan ($rc)"
+done
 rc=0; "$helper" packages install-pkg lumen-auth-two "$plan_one" 2>>"$out/helper.log" || rc=$?
 test "$rc" = 42
 rc=0; "$helper" packages remove-pkg lumen-auth-one "$plan_one" 2>>"$out/helper.log" || rc=$?
@@ -224,13 +232,13 @@ test "$(stat -c %a /etc/apt/keyrings/lumen-store-umask.gpg)" = 644
 "$helper" sources remove-repo umask "$(digest /etc/apt/sources.list.d/lumen-store-umask.sources)" >>"$out/helper.log" 2>&1
 test ! -e /etc/apt/sources.list.d/lumen-store-umask.sources
 rm -rf /etc/lumen-store
-"$helper" packages remove-pkg lumen-auth-one "$(review_plan remove lumen-auth-one)"$'\n' >>"$out/helper.log" 2>&1
+"$helper" packages remove-pkg lumen-auth-one "$(review_plan remove lumen-auth-one | digest_of)" >>"$out/helper.log" 2>&1
 ! installed lumen-auth-one
 grep -Eq 'lumen-store-helper\[[0-9]+\]: uid 0 through root: packages install-pkg lumen-auth-one$' "$work/syslog"
 grep -Eq 'uid 0 through root: packages install-pkg lumen-auth-one ended with status 0$' "$work/syslog"
 grep -Eq 'uid 0 through root: packages install-pkg lumen-auth-one ended with status 42$' "$work/syslog"
 
-echo "=== [3/9] Made-up accounts and what sudo says about each ==="
+echo "=== [3/10] Made-up accounts and what sudo says about each ==="
 useradd -m -s /bin/bash -G sudo sam     # may be root without a password
 useradd -m -s /bin/bash -G sudo ada     # an administrator with a password
 useradd -m -s /bin/bash kit             # a standard account
@@ -272,7 +280,7 @@ grep -Fxq "@@LUMEN_STORE:CALLER:sudo:$uid_sam" "$work/sam-stale"
 grep -Eq "uid $uid_sam through sudo: packages install-pkg lumen-auth-one ended with status 42\$" "$work/syslog"
 : >"$sudo_log"
 
-echo "=== [4/9] polkit as shipped, then as for a person at the computer ==="
+echo "=== [4/10] polkit as shipped, then as for a person at the computer ==="
 mkdir -p /run/dbus
 dbus-daemon --system --fork
 /usr/lib/polkit-1/polkitd --no-debug >"$out/polkitd.log" 2>&1 &
@@ -408,7 +416,7 @@ cp "$record" "$out/prompts-command-line.txt"
 : >"$record"
 # The keeper goes on waiting. Section 8 comes back to it after five minutes.
 
-echo "=== [5/9] A catalog on day one ==="
+echo "=== [5/10] A catalog on day one ==="
 Xvfb "$DISPLAY" -screen 0 1440x960x24 -ac -nolisten tcp >/dev/null 2>&1 &
 for _ in $(seq 1 40); do xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep .25; done
 
@@ -543,7 +551,7 @@ gui_apply() {  # prints nothing; the status is the last transaction-done line
 }
 last_route() { grep -F 'Store: preview-ready' "$log" | tail -1 | sed 's/.*route=//'; }
 
-echo "=== [6/9] An account that may already be root without a password ==="
+echo "=== [6/10] An account that may already be root without a password ==="
 old_lists
 start_store sam sam
 # Nobody is asked anything, so an automatic refresh has no question to put
@@ -577,7 +585,7 @@ xdotool key Escape
 install -m 440 "$work/sam.rule" /etc/sudoers.d/sam
 : >"$sudo_log"
 
-echo "=== [7/9] An administrator with a password, then a standard account ==="
+echo "=== [7/10] An administrator with a password, then a standard account ==="
 old_lists
 start_store ada ada
 start_agent ada "$store_pid" ada ada-pass
@@ -661,7 +669,7 @@ stop_store
 cp "$record" "$out/prompts-kit.txt"
 : >"$record"
 
-echo "=== [8/9] Update All: one review, at most one password, one run ==="
+echo "=== [8/10] Update All: one review, at most one password, one run ==="
 # Made-up apps and what works behind them, each with an update. An update of
 # studio would remove plugin, so Update All must leave both alone.
 sample=(atlas engine darkroom ledger fonts data fragile core plugin studio)
@@ -691,6 +699,7 @@ time.sleep(float(sys.argv[1]))' "$1" &
     lock_pid=$!
     sleep .6
 }
+free_lock() { kill "$lock_pid" 2>/dev/null || true; wait "$lock_pid" 2>/dev/null || true; }
 
 # 8a. The helper's guards. Update All belongs to the packages class alone.
 publish 2.0
@@ -699,28 +708,31 @@ refused_class firmware upgrade-all plan
 refused_class sources upgrade-all plan
 refused_class packages upgrade-all
 refused_class packages upgrade-all plan extra
-plan_all="$(batch_plan)"$'\n'
-test "$(grep -c '^Inst ' <<<"$plan_all")" = 9 || fail "the sample archive offers $(grep -c '^Inst ' <<<"$plan_all") changes, expected 8 updates and 1 new package"
-if grep -q '^Remv \|lumen-sample-studio\|lumen-sample-plugin' <<<"$plan_all"; then fail "the batch plan touches studio or plugin"; fi
-stale_batch() {  # WHY PLAN: refused with status 42, nothing changed
+records_all="$(batch_plan)"$'\n'
+plan_all=$(printf %s "$records_all" | digest_of)
+test "$(grep -c '^Inst ' <<<"$records_all")" = 9 || fail "the sample archive offers $(grep -c '^Inst ' <<<"$records_all") changes, expected 8 updates and 1 new package"
+if grep -q '^Remv \|lumen-sample-studio\|lumen-sample-plugin' <<<"$records_all"; then fail "the batch plan touches studio or plugin"; fi
+stale_batch() {  # WHY DIGEST: refused with status 42, nothing changed
     local rc=0
     "$helper" packages upgrade-all "$2" >>"$out/helper.log" 2>&1 || rc=$?
     [[ $rc == 42 ]] || fail "Update All with $1 ended with $rc, expected 42"
     all_at 1.0 "${sample[@]}"
 }
 stale_batch "no plan" "stale"
+stale_batch "a digest of nothing reviewed" "$unreviewed"
 stale_batch "another change's plan" "$plan_one"
-stale_batch "one update fewer than reviewed" "$(sed 1d <<<"$plan_all")"$'\n'
-stale_batch "one update more than reviewed" "${plan_all}Inst lumen-sample-extra (2.0 StoreSample:trixie [all])"$'\n'
-stale_batch "a removal" "${plan_all}Remv lumen-sample-plugin [1.0]"$'\n'
-stale_batch "only unfinished work" "$(grep '^Conf ' <<<"$plan_all")"$'\n'
-# The plan is never written to the audit log, whatever it holds.
+stale_batch "the records in place of their digest" "$records_all"
+stale_batch "one update fewer than reviewed" "$(sed 1d <<<"$records_all" | digest_of)"
+stale_batch "one update more than reviewed" "$(printf '%sInst lumen-sample-extra (2.0 StoreSample:trixie [all])\n' "$records_all" | digest_of)"
+stale_batch "a removal" "$(printf '%sRemv lumen-sample-plugin [1.0]\n' "$records_all" | digest_of)"
+stale_batch "only unfinished work" "$(grep '^Conf ' <<<"$records_all" | digest_of)"
+# The digest is never written to the audit log either.
 grep -Eq 'uid 0 through root: packages upgrade-all ended with status 42$' "$work/syslog"
-if grep -F 'upgrade-all stale' "$work/syslog"; then fail "the helper logged a plan"; fi
+if grep -E 'upgrade-all (stale|[0-9a-f]{8})' "$work/syslog"; then fail "the helper logged what it was handed"; fi
 
 # While another package manager is at work the helper waits and changes
 # nothing. This copy waits two seconds where the real one waits ten minutes.
-gcc -std=gnu11 -O2 -DUPGRADE_ALL_LOCK_WAIT=2 -o "$work/helper-short" /demo/lumen-store-helper.c
+gcc -std=gnu11 -O2 -DSTORE_LOCK_WAIT=2 -o "$work/helper-short" /demo/lumen-store-helper.c
 hold_lock 6
 rc=0; "$work/helper-short" packages upgrade-all "$plan_all" >"$work/busy.out" 2>&1 || rc=$?
 test "$rc" = 43 || fail "a busy package manager ended Update All with $rc, expected 43"
@@ -728,13 +740,60 @@ grep -Eq '^@@LUMEN_STORE:LOCK:[0-9]+:python3' "$work/busy.out"
 grep -Fq 'Nothing was changed.' "$work/busy.out"
 if grep -Fq 'STAGE:committing' "$work/busy.out"; then fail "the helper went ahead while another package manager was at work"; fi
 all_at 1.0 "${sample[@]}"
+# A single package waits the same way and gives up the same way.
+spare=$(review_plan install lumen-sample-spare | digest_of)
+rc=0; "$work/helper-short" packages install-pkg lumen-sample-spare "$spare" >"$work/busy-one.out" 2>&1 || rc=$?
+test "$rc" = 43 || fail "a busy package manager ended one install with $rc, expected 43"
+! installed lumen-sample-spare
 wait "$lock_pid"
 rm -f "$work/helper-short"
+
+# The cancel line. Store gives the helper a pipe as standard input and closes
+# it to cancel. While the helper waits, that ends it with status 44 and
+# nothing changed, and the other package manager is left alone.
+hold_lock 60
+mkfifo "$work/cancel-line"
+"$helper" packages upgrade-all "$plan_all" <"$work/cancel-line" >"$work/cancelled.out" 2>&1 &
+waiter=$!
+exec 9>"$work/cancel-line"
+wait_count "$work/cancelled.out" '@@LUMEN_STORE:LOCK:' 1
+grep -Fxq '@@LUMEN_STORE:CANCEL:listening' "$work/cancelled.out" || fail "the helper did not say it listens for a cancel"
+sleep 2.5
+kill -0 "$waiter" || fail "the helper stopped waiting by itself"
+exec 9>&-
+rc=0; wait "$waiter" || rc=$?
+test "$rc" = 44 || fail "a cancel while waiting ended with $rc, expected 44"
+grep -Fq 'Stopped before anything was changed' "$work/cancelled.out"
+if grep -Fq 'STAGE:committing' "$work/cancelled.out"; then fail "a cancelled helper went ahead"; fi
+all_at 1.0 "${sample[@]}"
+kill -0 "$lock_pid" || fail "cancelling disturbed the other package manager"
+# A line that is already closed cancels before the wait begins.
+rc=0; "$helper" packages install-pkg lumen-sample-spare "$spare" < <(:) >"$work/cancelled-one.out" 2>&1 || rc=$?
+test "$rc" = 44 || fail "a cancel before the wait ended with $rc, expected 44"
+! installed lumen-sample-spare
+free_lock
+# With nothing to wait for, a closed line still stops the helper before it begins.
+rc=0; "$helper" packages install-pkg lumen-sample-spare "$spare" < <(:) >"$work/cancelled-idle.out" 2>&1 || rc=$?
+test "$rc" = 44 || fail "a cancel with no wait ended with $rc, expected 44"
+! installed lumen-sample-spare
+# Without a pipe nobody can cancel, and the helper says nothing of it.
+"$helper" packages install-pkg lumen-sample-spare "$spare" </dev/null >"$work/no-line.out" 2>&1 || fail "an install with no cancel line ended with $?"
+if grep -Fq 'CANCEL:listening' "$work/no-line.out"; then fail "a helper with no cancel line said it was listening"; fi
+installed lumen-sample-spare
+dpkg --purge lumen-sample-spare >/dev/null
+grep -Eq 'uid 0 through root: packages upgrade-all ended with status 44$' "$work/syslog"
+# The race: a cancel that comes just as the lock is won. Every round ends as a
+# whole run or as nothing at all, and the rounds close in on the boundary.
+python3 /demo/cancel-race-test.py "$helper" lumen-sample-spare "$spare" 24 | tee "$out/cancel-race.txt" || fail "a cancel left a run half started"
+! installed lumen-sample-spare
+all_at 1.0 "${sample[@]}"
+
 # When the other one finishes in time, the reviewed plan is compared and applied.
 hold_lock 5
 "$helper" packages upgrade-all "$plan_all" >"$work/waited.out" 2>&1 || fail "Update All after a wait ended with $?"
 grep -Eq '^@@LUMEN_STORE:LOCK:[0-9]+:python3' "$work/waited.out"
 test "$(grep -n 'LOCK:' "$work/waited.out" | tail -1 | cut -d: -f1)" -lt "$(grep -n 'STAGE:committing' "$work/waited.out" | cut -d: -f1)"
+if grep -Fq 'CANCEL:listening' "$work/waited.out"; then fail "a helper started from a script said it could be cancelled"; fi
 all_at 2.0 "${updated[@]}"
 untouched
 apt-mark showauto | grep -Fxq lumen-sample-codec || fail "a package the updates needed was marked as chosen"
@@ -751,7 +810,7 @@ updates_page() {  # BATCH HELD: open Updates and check what this Store read
 batch_review() {  # COUNT ROUTE: Update All by its keys, up to the review
     local previews; previews=$(count "$log" 'Store: preview-ready')
     xdotool key alt+shift+u
-    wait_count "$log" 'Store: preview-ready' $((previews + 1))
+    wait_count "$log" 'Store: preview-ready' $((previews + 1)) 480
     grep -F 'Store: preview-ready' "$log" | tail -1 | grep -Fq "action=upgrade-all target=$1 updates route=$2" \
         || fail "not the review expected: $(grep -F 'Store: preview-ready' "$log" | tail -1)"
     sleep .5
@@ -764,12 +823,29 @@ batch_apply() {  # [PICTURE]: confirm, and wait for the run to end. Its status i
         wait_count "$log" 'Store: waiting for another package manager holder=python3' 1
         shot "$1"
     fi
-    wait_count "$log" 'Store: transaction-done' $((done_before + 1)) 400
+    wait_count "$log" 'Store: transaction-done' $((done_before + 1)) "${batch_patience:-400}"
     grep -F 'Store: transaction-done' "$log" | tail -1 | grep -Fq 'action=upgrade-all' || fail "another action ended"
     last_status=$(grep -F 'Store: transaction-done' "$log" | tail -1 | sed 's/.*status=//')
 }
+cancel_while_waiting() {  # ACTION PICTURE: confirm the open review, wait for the wait, and press Cancel
+    local done_before; done_before=$(count "$log" 'Store: transaction-done')
+    local waits; waits=$(count "$log" 'Store: waiting for another package manager')
+    xdotool key Tab space
+    wait_count "$log" 'Store: waiting for another package manager holder=python3' $((waits + 1)) 240
+    sleep 1
+    shot "$2"
+    kill -0 "$lock_pid" || fail "the other package manager finished before Cancel was pressed"
+    # The Cancel button in the footer, where it also is before the password.
+    xdotool mousemove --window "$win" 934 753 sleep .1 mousedown 1 sleep .1 mouseup 1
+    wait_count "$log" 'Store: cancel asked auth=0 wait=1' 1
+    wait_count "$log" 'Store: transaction-done' $((done_before + 1)) 80
+    grep -F 'Store: transaction-done' "$log" | tail -1 | grep -Fq "action=$1 status=44" \
+        || fail "after Cancel: $(grep -F 'Store: transaction-done' "$log" | tail -1)"
+    kill -0 "$lock_pid" || fail "Cancel disturbed the other package manager"
+    sleep .6
+}
 batch_said() {  # TEXT...: what Store said once it had looked at the computer again
-    wait_count "$log" 'Store: update-all settled' $((settles + 1))
+    wait_count "$log" 'Store: update-all settled' $((settles + 1)) 480
     said=$(grep -F 'Store: update-all settled' "$log" | tail -1)
     local text
     for text in "$@"; do grep -Fq -- "$text" <<<"$said" || fail "after the run Store said: $said (expected: $text)"; done
@@ -808,8 +884,21 @@ shot update-all-review-every-update
 xdotool key Tab Tab space
 wait_count "$log" 'Store: preview-ready' 3
 sleep .5
+# Another package manager is at work. Store waits and says so, and while it
+# waits the person can cancel: nothing is changed and the updates are still
+# offered. sudo passes the cancel line on to the helper.
+hold_lock 120
+cancel_while_waiting upgrade-all update-all-waiting
+grep -Eq "uid $uid_sam through sudo: packages upgrade-all ended with status 44\$" "$work/syslog"
+all_at 2.0 "${updated[@]}"
+test "$(count "$log" 'Store: update-all settled')" = 0 || fail "Store reported a result for a cancelled run"
+grep -F 'Store: updates batch=' "$log" | tail -1 | grep -Fq 'batch=9 held=1' || fail "the list after Cancel: $(grep -F 'Store: updates batch=' "$log" | tail -1)"
+shot update-all-cancelled
+free_lock
+# The same review again, and this time the other one finishes in time.
+batch_review 9 sudo
 hold_lock 9
-batch_apply update-all-waiting
+batch_apply update-all-waiting-again
 test "$last_status" = 0 || fail "sam's Update All ended with $last_status"
 batch_said 'done=9 total=9 status=0 interrupted=0' 'All 9 updates were installed.' 'Restart this computer when it suits you to finish.'
 all_at 3.0 "${updated[@]}"
@@ -817,7 +906,7 @@ installed linux-image-0.0.0-lumen-sample
 untouched
 test -e /run/reboot-required || fail "the sample update did not ask for a restart"
 expect_prompts 0 "Update All for an account with passwordless root"
-test "$(count "$sudo_log" "COMMAND=$helper packages upgrade-all")" = 1 || fail "sudo ran the helper $(count "$sudo_log" 'packages upgrade-all') times for one Update All"
+test "$(count "$sudo_log" "COMMAND=$helper packages upgrade-all")" = 2 || fail "sudo ran the helper $(count "$sudo_log" 'packages upgrade-all') times for one cancelled Update All and one that ran"
 grep -Eq "uid $uid_sam through sudo: packages upgrade-all ended with status 0\$" "$work/syslog"
 # One update is left, the one that would remove something. Update All is gone
 # with the work, and its keys do nothing.
@@ -825,7 +914,7 @@ grep -F 'Store: updates batch=' "$log" | tail -1 | grep -Fq 'batch=0 held=1' || 
 shot update-all-done
 xdotool key alt+shift+u
 sleep 1
-test "$(count "$log" 'Store: preview-ready')" = 3 || fail "Update All was offered with nothing left for it"
+test "$(count "$log" 'Store: preview-ready')" = 4 || fail "Update All was offered with nothing left for it"
 rm -f /etc/lumen-sample-restart /run/reboot-required
 wait "$lock_pid"
 
@@ -838,10 +927,22 @@ start_agent ada "$store_pid" ada ada-pass
 updates_page 9 1
 batch_review 9 polkit
 shot update-all-review-password
+# The password is typed, and then another package manager turns out to be at
+# work. Cancel reaches the helper through pkexec as well. The password is
+# kept, so the next try asks nothing.
+hold_lock 120
+cancel_while_waiting upgrade-all update-all-waiting-after-password
+expect_prompts 1 "the password before the wait"
+grep -Eq "uid $uid_ada through polkit: packages upgrade-all ended with status 44\$" "$work/syslog"
+all_at 3.0 "${updated[@]}"
+free_lock
+batch_review 9 polkit
 batch_apply
 test "$last_status" = 100 || fail "an update that cannot be installed ended Update All with $last_status"
 batch_said 'done=8 total=9 status=100 interrupted=0' '8 of 9 updates were installed. lumen-sample-fragile was not. Activity has the reason.'
-expect_prompts 1 "one password for the whole batch"
+expect_prompts 1 "one password for the whole batch, a cancelled try included"
+# In the Activity window the same result is said without sending the person to Activity.
+wait_count "$log" 'Store: activity says <8 of 9 updates were installed. lumen-sample-fragile was not.>' 1
 close_activity update-all-partial-activity
 shot update-all-partial
 all_at 4.0 atlas engine darkroom ledger fonts data core codec
@@ -902,6 +1003,15 @@ test "$(version fonts)" = 5.0 || fail "Update All updated a package on hold"
 untouched
 apt-mark unhold lumen-sample-fonts >/dev/null
 expect_prompts 2 "an administrator approves Update All for kit, once"
+# One package waits for another package manager the same way, and the wait
+# can be cancelled the same way. Nothing is installed and nobody is asked.
+gui_review lumen-sample-spare
+hold_lock 120
+cancel_while_waiting install-pkg install-waiting
+! installed lumen-sample-spare || fail "a cancelled install went ahead"
+shot install-cancelled
+free_lock
+expect_prompts 2 "a cancelled install within the keeping"
 tail -1 "$record" | grep -Fq '| ada'
 grep -Eq "uid $uid_kit through polkit: packages upgrade-all ended with status 0\$" "$work/syslog"
 test "$(count "$sudo_log" 'kit')" = 0 || fail "a standard account was put to sudo"
@@ -910,7 +1020,110 @@ stop_store
 cp "$record" "$out/prompts-update-all-kit.txt"
 : >"$record"
 
-echo "=== [9/9] The keeping ends five minutes after the password ==="
+many=${LUMEN_STORE_LARGE_BATCH:-3000}
+if (( many > 0 )); then
+    # With them comes lumen-sample-fonts, which was on hold until a moment ago.
+    total=$(( many + 1 ))
+    echo "=== [9/10] Update All with $total updates: one review, one password, one run ==="
+    # A computer left off for months, or one installed from an old ISO. A plan of
+    # this size was once refused: it is several times what the kernel lets one
+    # argument hold, and now it crosses to the helper as 64 characters.
+    now_ms() { echo $(( $(date +%s%N) / 1000000 )); }
+    log_ms() {  # TEXT N: when Store wrote the Nth line with that text, in ms since midnight by its own clock
+        grep -F -- "$1" "$log" | sed -n "${2}p" | sed -E 's/^[0-9-]+ ([0-9]+):([0-9]+):([0-9]+)\.([0-9]+).*/\1 \2 \3 \4/' \
+            | { read -r h m sec ms; echo $(( (10#$h * 3600 + 10#$m * 60 + 10#$sec) * 1000 + 10#$ms )); }
+    }
+    started=$(now_ms)
+    bash /demo/sample-updates many "$work/updates" "$many" 1.0
+    apt_get_update
+    dpkg -i --force-unsafe-io "$work"/updates/repo/pool/lumen-sample-many-*_1.0_all.deb >>"$out/helper.log" 2>&1
+    bash /demo/sample-updates many "$work/updates" "$many" 2.0
+    apt_get_update
+    plan_bytes=$(batch_plan | wc -c)
+    # With the count this suite uses, three times what was once the most.
+    (( many < 3000 || plan_bytes > 3 * 96 * 1024 )) || fail "the large plan is only $plan_bytes bytes"
+    prepared_ms=$(( $(now_ms) - started ))
+    behind=$(( total - 6 ))
+
+    # Compact first, to see that the review still reads and nothing is sent.
+    start_store ada-many-compact ada
+    updates_page "$total" 1
+    xdotool windowsize "$win" 320 610
+    sleep .6
+    batch_review "$total" polkit
+    shot update-all-many-review-compact
+    xdotool key Tab Tab space
+    wait_count "$log" 'Store: preview-ready' 2 480
+    shot update-all-many-review-all-compact
+    xdotool key Escape
+    sleep .4
+
+    start_store ada-many ada
+    start_agent ada "$store_pid" ada ada-pass
+    updates_page "$total" 1
+    shot update-all-many-list
+    batch_review "$total" polkit
+    review_ms=$(( $(log_ms 'Store: preview-ready' 1) - $(log_ms 'Store: update-all asked' 1) ))
+    grep -F 'Store: update-all review' "$log" | tail -1 >"$work/review"
+    for words in "$total updates are ready for this computer." \
+        "Almanac, Beacon, Compass, Dynamo and 2 more apps, and $behind system packages that work behind them." \
+        'Nothing is removed.' 'Studio is not included, because installing it would remove other software.'; do
+        grep -Fq -- "$words" "$work/review" || fail "the large review does not say: $words ($(cut -c1-600 "$work/review"))"
+    done
+    shot update-all-many-review
+    # Every update by name: open the list, page down through all of it and back
+    # out of it. The time is from the first key to Store's answer to the last.
+    keys_at=$(now_ms)
+    xdotool key Tab Tab space
+    wait_count "$log" 'Store: preview-ready' 2 480
+    show_all_ms=$(( $(now_ms) - keys_at ))
+    shot update-all-many-review-all
+    keys_at=$(now_ms)
+    xdotool key Tab Tab Tab
+    xdotool key --repeat 260 --delay 12 Next
+    sleep .3
+    shot update-all-many-review-all-end
+    xdotool key Tab Tab Tab space
+    wait_count "$log" 'Store: preview-ready' 3 480
+    scroll_ms=$(( $(now_ms) - keys_at ))
+    sleep .5
+    # One password, one run.
+    batch_patience=4800
+    run_at=$(now_ms)
+    batch_apply
+    run_ms=$(( $(now_ms) - run_at ))
+    test "$last_status" = 0 || fail "the large Update All ended with $last_status"
+    batch_said "done=$total total=$total status=0 interrupted=0" "All $total updates were installed."
+    settled_ms=$(( $(now_ms) - run_at ))
+    expect_prompts 1 "one password for $total updates"
+    test "$(dpkg-query -W -f='${Version} ${Status}\n' 'lumen-sample-many-*' | sort | uniq -c | sed 's/^ *//')" = "$many 2.0 install ok installed" \
+        || fail "not every one of the $many updates is installed"
+    untouched
+    grep -Eq "uid $uid_ada through polkit: packages upgrade-all ended with status 0\$" "$work/syslog"
+    shot update-all-many-done
+    # The run's whole log is there for whoever opens Activity afterwards.
+    activity_at=$(now_ms)
+    xdotool mousemove --window "$win" 1024 752 sleep .1 mousedown 1 sleep .1 mouseup 1
+    close_activity update-all-many-activity
+    activity_ms=$(( $(now_ms) - activity_at ))
+    stop_agent
+    stop_store
+    : >"$record"
+    tee "$out/large-batch.txt" <<NUMBERS
+Large batch: $total updates in one Update All.
+  plan records: $plan_bytes bytes, where 98304 was once the most ($(( plan_bytes * 10 / 98304 )) tenths of that)
+  made the archive and installed the first versions: $(( prepared_ms / 1000 )) s (not Store's work)
+  review ready after Update All was chosen: $review_ms ms
+  Show All Updates on screen: $show_all_ms ms; 260 pages down to its end and back to the summary: $scroll_ms ms
+  the run, from the confirming key to the helper's end: $(( run_ms / 1000 )) s; result said after $(( settled_ms / 1000 )) s
+  Activity opened, photographed and closed afterwards: $activity_ms ms
+NUMBERS
+
+else
+    echo "=== [9/10] The large batch was left out (LUMEN_STORE_LARGE_BATCH=0) ==="
+fi
+
+echo "=== [10/10] The keeping ends five minutes after the password ==="
 start_agent ada "$(cat "$work/keeper/pid")" ada ada-pass
 held=$(( $(date +%s) - kept_from ))
 if (( held < 270 )); then
@@ -930,7 +1143,8 @@ cp "$work/syslog" "$out/helper-audit.log"
 cp "$work/transcript" "$out/agent-transcript.txt"
 if grep -Ei 'exception|unrecognized selector' "${store_logs[@]}"; then fail "a Store run logged an exception"; fi
 for image in catalog-downloading catalog-ready catalog-offline catalog-partial updates-page review-no-password review-password review-standard-account \
-    update-all-list update-all-review-no-password update-all-review-password update-all-done update-all-partial; do
+    update-all-list update-all-review-no-password update-all-review-password update-all-done update-all-partial \
+    update-all-waiting update-all-cancelled install-cancelled update-all-many-review update-all-many-review-compact update-all-many-done; do
     test -s "$out/$image.png"
 done
 chmod -R a+rX "$out"

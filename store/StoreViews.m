@@ -15,6 +15,11 @@
 #import <GNUstepGUI/GSTheme.h>
 
 #define F(...) [NSString stringWithFormat:__VA_ARGS__]
+// Said in the footer after a Cancel that the helper did not take.
+static NSString *const kCancelTooLate = @"Too late to cancel, it had begun";
+// Said in the main window to send a person to Activity, and left out there.
+static NSString *const kActivityHasReason = @" Activity has the reason.";
+static NSString *const kActivityHasDetails = @" Activity has the details.";
 static CGFloat controlHeight(CGFloat scale) {
     return MAX(LMSizeTarget, ceil(LMTypeActionHeight * scale) + LMSpace3);
 }
@@ -112,6 +117,38 @@ static NSArray *activityMonitorLaunchArguments(void) {
         }
     }
     return nil;
+}
+
+// What Activity shows of a finished run's log. A run of thousands of packages
+// writes tens of thousands of lines, more than a page can lay out without
+// stalling, so a long log is shown as its errors and its end. Copy Log still
+// copies every line.
+static NSString *logForActivity(NSString *log) {
+    static NSString *source, *shown;
+    static const NSUInteger kEnd = 300, kErrors = 40;
+    if (log == source) return shown;
+    NSArray *lines = [log componentsSeparatedByString:@"\n"];
+    NSString *text = log;
+    if ([lines count] > kEnd + kErrors) {
+        NSUInteger hidden = [lines count] - kEnd;
+        NSMutableArray *errors = [NSMutableArray array];
+        BOOL within = NO;
+        for (NSUInteger i = 0; i < hidden && [errors count] < kErrors; i++) {
+            NSString *line = [lines objectAtIndex:i];
+            // APT's and dpkg's own marks, and the indented lines that finish what they say.
+            BOOL marked = [line hasPrefix:@"E: "] || [line hasPrefix:@"Err:"] || [line hasPrefix:@"W: "] ||
+                [line hasPrefix:@"dpkg: error"] || [line hasPrefix:@"dpkg: dependency problems"];
+            within = marked || (within && [line hasPrefix:@" "]);
+            if (within) [errors addObject:line];
+        }
+        text = F(@"The last %lu of %lu lines. Copy Log copies all of them.%@\n\n%@",
+            (unsigned long)kEnd, (unsigned long)[lines count],
+            [errors count] ? F(@"\n\nErrors from earlier in the log:\n%@", [errors componentsJoinedByString:@"\n"]) : @"",
+            [[lines subarrayWithRange:NSMakeRange(hidden, kEnd)] componentsJoinedByString:@"\n"]);
+    }
+    replace(&source, log);
+    replace(&shown, text);
+    return shown;
 }
 
 static NSString *formatElapsedClock(NSTimeInterval elapsed) {
@@ -1891,7 +1928,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (![state isAbsolutePath]) state = [NSHomeDirectory() stringByAppendingPathComponent:@".local/state"];
     NSString *path = [state stringByAppendingPathComponent:@"lumenstep/store/result.plist"];
     // Room for what Update All should leave installed: at most the size of a plan.
-    checkpoint = [[LMCheckpoint alloc] initWithPath:path byteLimit:128 * 1024];
+    // Update All keeps "name version" for each update it set out to install.
+    // The limit keeps a damaged file from being read into memory at launch,
+    // and leaves room for more updates than Debian has packages.
+    checkpoint = [[LMCheckpoint alloc] initWithPath:path byteLimit:8 * 1024 * 1024];
     NSDictionary *record = [NSPropertyListSerialization propertyListWithData:[NSData dataWithContentsOfFile:path]
         options:NSPropertyListImmutable format:NULL error:NULL];
     if ([record isKindOfClass:[NSDictionary class]] && [[record objectForKey:@"issue"] isKindOfClass:[NSString class]]) {
@@ -2753,7 +2793,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (void)backend:(StoreAPTBackend *)b didFailCatalog:(NSString *)reason {
     loading = recovering = catalogProgressVisible = NO;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealCatalogProgress) object:nil];
-    replace(&catalogError, F(@"%@ Check APT and reload.", reason));
+    replace(&catalogError, F(@"%@ Choose Reload to try again.", reason));
     [results setNeedsDisplay:YES];
     [self layoutMainWindow];
 }
@@ -3016,11 +3056,12 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     BOOL fwJob = [[pending action] hasPrefix:@"fwupd-"];
     if ([self isUpdateAll:pending]) return [self updateAllHeading];
     if (cancelingAuth) return F(@"Canceling authorization · %@", clock);
+    if (cancelingWait) return F(@"Canceling · %@", clock);
     switch (txPhase) {
         case StoreTxPhaseAuthorizing:
             return F(@"Waiting for administrator password · %@", clock);
         case StoreTxPhaseWaitingLock:
-            return F(@"Waiting for package lock · %@", clock);
+            return F(@"Waiting for another installation to finish · %@", clock);
         case StoreTxPhaseVerifying:
             return F(@"Verifying reviewed plan · %@", clock);
         case StoreTxPhaseDownloading:
@@ -3040,12 +3081,14 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (NSString *)liveApplyingSummary {
     if ([self isUpdateAll:pending]) return [self updateAllSummary];
     NSString *title = [pending title] ?: @"Transaction";
+    if (cancelTooLate) title = F(@"%@ · %@", title, kCancelTooLate);
     NSTimeInterval now = LMMotionNow();
     NSTimeInterval elapsed = txStartedAt > 0 ? MAX(0.0, now - txStartedAt) : 0.0;
     NSTimeInterval quiet = txLastUpdateAt > 0 ? MAX(0.0, now - txLastUpdateAt) : elapsed;
     NSString *clock = formatElapsedClock(elapsed);
     BOOL fwJob = [[pending action] hasPrefix:@"fwupd-"];
     if (cancelingAuth) return F(@"%@ · Canceling authorization…", title);
+    if (cancelingWait) return F(@"%@ · Canceling…", title);
     switch (txPhase) {
         case StoreTxPhaseAuthorizing:
             if (elapsed >= 12.0) {
@@ -3053,8 +3096,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             }
             return F(@"%@ · Waiting for administrator password… (%@)", title, clock);
         case StoreTxPhaseWaitingLock:
-            return F(@"%@ · Waiting for APT lock held by %@… (%@)",
-                     title, [txLockHolder length] ? txLockHolder : @"another package manager", clock);
+            return F(@"%@ · Waiting for another installation to finish… (%@)", title, clock);
         case StoreTxPhaseVerifying:
             return F(@"%@ · Authorized — verifying reviewed plan…", title);
         case StoreTxPhaseDownloading:
@@ -3082,6 +3124,20 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         }
     }
 }
+// While another package manager is at work. Before the helper has begun it
+// waits up to ten minutes and can be told to stop. Once it has begun, APT
+// itself waits for a lock taken in between.
+- (NSString *)lockWaitGuidance:(NSString *)goesOn {
+    NSString *first = F(@"Another program is installing software right now (%@). That is usually this computer’s own automatic updates. %@ by itself when it finishes.",
+        [txLockHolder length] ? txLockHolder : @"a package manager", goesOn);
+    if (txCommitted) return first;
+    return F(@"%@ Nothing has been changed yet%@. If it is still busy after ten minutes, Store stops without changing anything.",
+        first, [job canStop] ? @", and Cancel stops here" : @"");
+}
+// A cancel the helper did not take, because it had begun.
+- (NSString *)cancelTooLateNote {
+    return cancelTooLate ? @"Cancel came a moment too late: the installation had begun, and stopping it part-way would leave software half installed.\n" : @"";
+}
 - (NSString *)liveTransactionGuidance {
     if ([self isUpdateAll:pending]) return [self updateAllGuidance];
     NSTimeInterval now = LMMotionNow();
@@ -3091,14 +3147,14 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (cancelingAuth) {
         return @"Stopping the pending authorization request before any privileged command runs.";
     }
+    if (cancelingWait) return @"Stopping before anything is changed.";
     switch (txPhase) {
         case StoreTxPhaseAuthorizing:
             return elapsed >= 12.0
                 ? @"No response from the Polkit authentication dialog yet. Look behind open windows for the password prompt, or click Cancel to abort safely — no changes have started."
                 : @"Enter your administrator password in the system authentication dialog. Nothing has been modified yet; you can click Cancel while at the prompt.";
         case StoreTxPhaseWaitingLock:
-            return F(@"%@ currently holds the Debian package database lock. Store will continue automatically if it finishes within 30 seconds, or you can inspect running processes in Activity Monitor.",
-                     [txLockHolder length] ? txLockHolder : @"Another package manager");
+            return [self lockWaitGuidance:@"Store goes on"];
         case StoreTxPhaseVerifying:
             return F(@"%@Re-verifying the exact reviewed package versions and checksums under a clean root environment before committing.",
                      [backend authorizationRoute] == StoreAuthRoutePolkit ? @"Administrator authorization succeeded. " : @"");
@@ -3116,7 +3172,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
                          [txStep length] ? F(@"Current step: %@", txStep) : @"APT is running package scripts.",
                          formatElapsedClock(quiet));
             }
-            return F(@"%@\nLet dpkg finish so system package state stays consistent. Open Live Output to watch every step.",
+            return F(@"%@%@\nLet dpkg finish so system package state stays consistent. Open Live Output to watch every step.",
+                     [self cancelTooLateNote],
                      [txStep length] ? F(@"Current step: %@", txStep) : @"Unpacking and configuring packages with dpkg.");
     }
 }
@@ -3221,7 +3278,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealProgress:) object:job];
     LMActivity *done = job;
     job = nil;
-    showProgress = canceling = cancelingAuth = applying = inspecting = NO;
+    showProgress = canceling = cancelingAuth = cancelingWait = cancelTooLate = txCommitted = applying = inspecting = NO;
     txPhase = StoreTxPhaseNone;
     txCompleted = txTotal = txUnitsDone = 0;
     txStartedAt = txLastUpdateAt = 0;
@@ -3237,15 +3294,16 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
 }
 - (void)cancelJob:(LMActivity *)sender {
-    if (sender != job || canceling || cancelingAuth) return;
+    if (sender != job || canceling || cancelingAuth || cancelingWait) return;
     if (applying) {
-        if ([backend cancelPendingAuthorization]) {
-            cancelingAuth = YES;
-            [self layoutMainWindow];
-        } else {
-            [sender stopFailed];
-            [self layoutMainWindow];
-        }
+        // Before the password, the request is withdrawn. While the helper
+        // waits for another package manager, it is asked to stop and answers
+        // itself. At any other moment there is nothing that can be stopped.
+        if ([backend cancelPendingAuthorization]) cancelingAuth = YES;
+        else if ([backend cancelWaitingHelper]) cancelingWait = YES;
+        else [sender stopFailed];
+        if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: cancel asked auth=%d wait=%d", cancelingAuth, cancelingWait);
+        [self layoutMainWindow];
         return;
     }
     canceling = YES;
@@ -3307,7 +3365,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         doneUnits = (NSUInteger)MIN(refreshPercent, 100);
         totalUnits = 100;
     }
-    BOOL waveWorking = barActive && !canceling && !cancelingAuth && !awaitingExternal;
+    BOOL waveWorking = barActive && !canceling && !cancelingAuth && !cancelingWait && !awaitingExternal;
     for (LMProgress *indicator in [NSArray arrayWithObjects:progress, activityProgress, nil]) {
         [indicator setCompleted:doneUnits total:totalUnits label:summary];
         [indicator setWorking:waveWorking];
@@ -3323,7 +3381,16 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         actTitle = @"Needs attention";
     }
     [activityPage line:@"title" text:actTitle];
-    [activityPage line:@"meta" text:summary];
+    // "Activity has the reason." sends a person here from the main window. Here it is left out.
+    NSString *here = summary;
+    for (NSString *pointer in [NSArray arrayWithObjects:kActivityHasReason, kActivityHasDetails, nil])
+        here = [here stringByReplacingOccurrencesOfString:pointer withString:@""];
+    [activityPage line:@"meta" text:here];
+    static NSString *said;
+    if (getenv("LUMEN_STORE_TEST") && !job && ![here isEqual:said]) {
+        replace(&said, here);
+        NSLog(@"Store: activity says <%@>", here);
+    }
     if (job) {
         if (applying) {
             [activityPage infoCard:@"pipeline"
@@ -3332,7 +3399,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
                             accent:YES];
             [activityPage infoCard:@"guidance"
                              title:(txPhase == StoreTxPhaseAuthorizing) ? @"Action needed" :
-                                   (txPhase == StoreTxPhaseWaitingLock) ? @"Package database locked" : @"What is happening"
+                                   (txPhase == StoreTxPhaseWaitingLock) ? @"Another program is installing software" : @"What is happening"
                               body:[self liveTransactionGuidance]
                             accent:(txPhase == StoreTxPhaseAuthorizing || txPhase == StoreTxPhaseWaitingLock)];
         } else {
@@ -3385,12 +3452,12 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [activityPage line:@"help" text:batchUnfinished ?
                 @"Updates that were installed stay installed. The details below say what stopped the others. When that is put right, choose Update All again." :
                 needsReload ?
-                @"Verify Installed and Repositories. If APT was interrupted, ask your administrator to check package state (for example dpkg --audit). Reload Catalog before starting a new review." :
+                @"Store could not tell how this ended. Reload Catalog reads what is installed now, and Installed shows it. Then review the change again: Store checks a plan once more before it changes anything." :
                 @"No packages were modified. Check the details below, then return to Store when ready."];
         }
         if ([diagnostic length]) {
             [activityPage section:@"Details"];
-            [activityPage codeBlock:@"log" text:diagnostic];
+            [activityPage codeBlock:@"log" text:logForActivity(diagnostic)];
         }
     }
     [activityPage end];
@@ -3763,7 +3830,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         return;
     }
     applying = YES;
-    cancelingAuth = NO;
+    cancelingAuth = cancelingWait = cancelTooLate = txCommitted = NO;
     BOOL usesPolkit = [backend requiresPolkitAuthorization];
     txPhase = usesPolkit ? StoreTxPhaseAuthorizing : StoreTxPhaseVerifying;
     txCompleted = txTotal = 0;
@@ -3792,9 +3859,21 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     replace(&txUnit, [info objectForKey:@"unit"]);
 
     BOOL helperStarted = [[info objectForKey:@"helperStarted"] boolValue];
-    if (helperStarted && [job canStop]) {
+    txCommitted = [[info objectForKey:@"committed"] boolValue];
+    // Cancel is offered before the password, and again while the helper waits
+    // for another package manager and says it is listening. The helper has
+    // the last word: a cancel it did not take is said, and the run goes on.
+    BOOL waiting = helperStarted && !txCommitted && txPhase == StoreTxPhaseWaitingLock &&
+        [[info objectForKey:@"listening"] boolValue];
+    if (cancelingWait && txCommitted) {
+        cancelingWait = NO;
+        cancelTooLate = YES;
+        if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: cancel came too late");
+        LMAnnounce(status, @"It had already begun, so it was not canceled.");
+    }
+    if (helperStarted && !cancelingWait && [job canStop] != waiting) {
         cancelingAuth = NO;
-        [self transitionJobLabel:[self liveApplyingSummary] canStop:NO];
+        [self transitionJobLabel:[self liveApplyingSummary] canStop:waiting];
     }
     if (txTotal > 0 && txPhase != StoreTxPhaseAuthorizing && txPhase != StoreTxPhaseWaitingLock) {
         [job setProgressCompleted:txCompleted total:txTotal];
@@ -3852,6 +3931,26 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         return;
     }
 
+    // The helper left while it was still waiting, because it was asked to or
+    // because the other program never finished. It says itself that nothing
+    // was changed, and the list is as it was.
+    if (helperStarted && !commitStarted && (code == STORE_CANCELLED || code == STORE_BUSY)) {
+        BOOL batch = [self isUpdateAll:preview];
+        [self saveCheckpointForPreview:nil issue:nil];
+        failed = needsReload = NO;
+        replace(&outcome, code == STORE_CANCELLED
+            ? (batch ? @"Update All was canceled while it waited. Nothing was changed, and the updates are still here."
+                     : F(@"%@ · Canceled while it waited. Nothing was changed.", [preview title]))
+            : (batch ? @"Another program was still installing software after ten minutes, so nothing was updated. Choose Update All again when it has finished."
+                     : F(@"%@ · Another program was still installing software after ten minutes, so nothing was changed. Try again when it has finished.", [preview title])));
+        replace(&diagnostic, output);
+        replace(&pending, nil);
+        [self finishJob];
+        LMAnnounce(status, outcome);
+        if (code == STORE_BUSY) [self refreshCatalog:nil];
+        return;
+    }
+
     if ([self isUpdateAll:preview]) {
         [self finishUpdateAll:preview status:code output:output];
         return;
@@ -3870,7 +3969,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         message = @"Authorization canceled or unavailable. Check the log, then reload.";
     }
     else if ([output length] && [output rangeOfString:@"Removed repository lumen-store-"].location != NSNotFound) {
-        message = @"Repository removed. The APT refresh failed. Check the log and refresh APT.";
+        message = @"Repository removed. Reading the software lists afterwards failed. Choose Check for Updates to try again.";
     }
     else if ([lowOut rangeOfString:@"could not get lock"].location != NSNotFound) {
         message = F(@"%@ · Package database remained locked by another process. Let it finish, then Reload Catalog.", [preview title]);

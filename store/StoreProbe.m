@@ -6,6 +6,10 @@
 @interface ProbeBackend : StoreAPTBackend {
     BOOL mockPolkitWaiting;
     BOOL mockAuthCanceled;
+    // LUMEN_PROBE_LOCK_WAIT: the helper is waiting for another package manager
+    // and listening. "late" answers a cancel as a helper that had begun does.
+    StoreTransactionPreview *mockWaiting;
+    BOOL mockBegun;
 }
 @end
 @implementation ProbeBackend
@@ -29,7 +33,32 @@
 }
 - (BOOL)didLastTransactionStartCommit {
     const char *polkit = getenv("LUMEN_PROBE_POLKIT_WAIT");
+    if (getenv("LUMEN_PROBE_LOCK_WAIT")) return mockBegun;
     return (polkit && polkit[0] == '1') ? NO : YES;
+}
+- (void)emitMockWaiting:(StoreTransactionPreview *)tx {
+    [self performSelector:@selector(deliverTransactionUpdate:) withObject:[NSDictionary dictionaryWithObjectsAndKeys:tx, @"preview",
+        [NSNumber numberWithInt:StoreTxPhaseWaitingLock], @"phase", [NSNumber numberWithBool:YES], @"helperStarted",
+        [NSNumber numberWithBool:YES], @"listening", @"unattended-upgr (PID 4242)", @"lockHolder", nil]];
+}
+- (void)completeCanceledWait:(StoreTransactionPreview *)tx {
+    [mockWaiting release];
+    mockWaiting = nil;
+    [delegate backend:self didFinishTransaction:tx status:STORE_CANCELLED
+        output:@"Stopped before anything was changed, as asked."];
+}
+- (BOOL)cancelWaitingHelper {
+    if (!mockWaiting) return NO;
+    StoreTransactionPreview *tx = [[mockWaiting retain] autorelease];
+    if (!strcmp(getenv("LUMEN_PROBE_LOCK_WAIT") ?: "", "late")) {
+        // The helper had begun: the run goes on whole and says so.
+        mockBegun = YES;
+        [mockWaiting release];
+        mockWaiting = nil;
+        [self performSelector:@selector(emitMockApplyingProgress:) withObject:tx afterDelay:0.3];
+        [self performSelector:@selector(complete:) withObject:tx afterDelay:3.0];
+    } else [self performSelector:@selector(completeCanceledWait:) withObject:tx afterDelay:0.4];
+    return YES;
 }
 - (BOOL)wasLastTransactionCanceledBeforeAuth {
     return mockAuthCanceled;
@@ -95,6 +124,12 @@
     if (polkit && polkit[0] == '1') {
         mockPolkitWaiting = YES;
         mockAuthCanceled = NO;
+        return;
+    }
+    if (getenv("LUMEN_PROBE_LOCK_WAIT")) {
+        mockBegun = NO;
+        mockWaiting = [tx retain];
+        [self performSelector:@selector(emitMockWaiting:) withObject:tx afterDelay:0.15];
         return;
     }
     NSTimeInterval delay = ([[tx action] hasPrefix:@"fwupd-"] ||
@@ -213,6 +248,20 @@
     [StoreAPTBackend parseTelemetryLine:@"@@LUMEN_STORE:APT_STATUS:pmstatus:mutter:95.0:Installed mutter (amd64)\n" intoState:tState];
     NSCAssert([[tState objectForKey:@"unitsDone"] integerValue] == 2 && [[tState objectForKey:@"unit"] isEqual:@"dpkg-exec"],
               @"Packages finished");
+    // A helper that listens can be cancelled until it says it has begun.
+    NSMutableDictionary *wState = [NSMutableDictionary dictionary];
+    NSCAssert([StoreAPTBackend parseTelemetryLine:@"@@LUMEN_STORE:CANCEL:listening\n" intoState:wState] &&
+              [[wState objectForKey:@"listening"] boolValue], @"Cancel line announced");
+    [StoreAPTBackend parseTelemetryLine:@"@@LUMEN_STORE:LOCK:4242:unattended-upgr\n" intoState:wState];
+    NSCAssert([[wState objectForKey:@"listening"] boolValue] && ![[wState objectForKey:@"committed"] boolValue],
+              @"Listening while it waits");
+    [StoreAPTBackend parseTelemetryLine:@"@@LUMEN_STORE:STAGE:committing\n" intoState:wState];
+    NSCAssert(![wState objectForKey:@"listening"] && [[wState objectForKey:@"committed"] boolValue],
+              @"No cancel once it has begun");
+    // A plan of any length is named by 64 characters.
+    char planDigest[65];
+    store_plan_digest("Inst a (1)\nNotice\nConf a (1)", 28, planDigest);
+    NSCAssert(!strcmp(planDigest, "0c2d93f55cbbac0bfd00b45ad8a509aa0959a54fb1c0ce2fd26d250068e1a220"), @"Plan digest");
     NSCAssert(![StoreAPTBackend parseTelemetryLine:@"Waiting for cache lock: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 9102 (apt-get)\n"
                                          intoState:tState], @"Human lock line kept in log");
     NSCAssert([[tState objectForKey:@"phase"] intValue] == StoreTxPhaseWaitingLock &&
@@ -326,7 +375,7 @@
     }
 }
 - (void)finishJob {
-    BOOL stopped = canceling || cancelingAuth;
+    BOOL stopped = canceling || cancelingAuth || cancelingWait;
     [super finishJob];
     NSCAssert(![[[LMLifetime shared] activities] count],@"Activity retired");
     if (stopped) NSLog(@"probe canceled");

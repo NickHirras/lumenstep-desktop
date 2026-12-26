@@ -391,6 +391,10 @@ static NSString *entryArchitecture(NSString *entry) {
 static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview *preview) {
     NSString *output = [result combinedOutput];
     [preview setPlan:planRecords([result stdoutString])];
+    // From the bytes APT wrote, as the helper will work it out from its own.
+    char digest[65];
+    store_plan_digest([[result stdoutData] bytes], [[result stdoutData] length], digest);
+    [preview setPlanDigest:[NSString stringWithUTF8String:digest]];
     NSMutableArray *installs = [NSMutableArray array];
     NSMutableArray *upgrades = [NSMutableArray array];
     NSMutableArray *removes = [NSMutableArray array];
@@ -438,8 +442,6 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
         if (![errors count]) [errors addObject:[output length] ? output : @"APT could not calculate a plan. Reload the catalog."];
     } else if (!([installs count] + [removes count] + [upgrades count])) {
         [errors addObject:@"APT proposed no package changes. Reload the catalog and check the installed version."];
-    } else if ([[preview plan] lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > STORE_PLAN_LIMIT) {
-        [errors addObject:@"This plan is too large to review safely here. Ask your administrator to review it in APT."];
     }
     [preview setOk:![errors count]];
     if ([errors count]) {
@@ -507,6 +509,19 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     NS_HANDLER
     NS_ENDHANDLER
     return YES;
+}
+
+// Closing the line is all there is to it. Nothing is assumed about the answer.
+- (BOOL)cancelWaitingHelper {
+    BOOL asked = NO;
+    [txLock lock];
+    if (activeTxTask != nil && activeTxListening && activeTxCancelLine >= 0) {
+        close(activeTxCancelLine);
+        activeTxCancelLine = -1;
+        asked = YES;
+    }
+    [txLock unlock];
+    return asked;
 }
 
 - (BOOL)didLastTransactionStartHelper { return lastTxHelperStarted; }
@@ -1504,11 +1519,6 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
         [preview setErrorMessage:[kept count]
             ? @"The updates that are left each need a review of their own. Open one in Updates to see what it would change."
             : @"Everything is up to date. Nothing was changed."];
-    } else if (![result status] && [[preview plan] lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > STORE_PLAN_LIMIT) {
-        // Several hundred packages. The helper would refuse a plan this long.
-        [preview setErrorMessage:[NSString stringWithFormat:
-            @"There are %lu updates, more than Store can review in one go. Nothing was changed. Update a few apps by themselves first, then choose Update All again.",
-            (unsigned long)updates]];
     } else if ([preview isOk]) {
         // The apps a person would know by name, in alphabetical order.
         NSMutableArray *apps = [NSMutableArray array];
@@ -1864,6 +1874,7 @@ static double monotonicSecondsNow(void) {
                 [state removeObjectForKey:@"lockHolder"];
             } else if ([stage isEqual:@"committing"]) {
                 [state setObject:[NSNumber numberWithBool:YES] forKey:@"committed"];
+                [state removeObjectForKey:@"listening"];
                 StoreTxPhase cur = [[state objectForKey:@"phase"] intValue];
                 if (cur < StoreTxPhaseDownloading) {
                     [state setObject:[NSNumber numberWithInt:StoreTxPhaseApplying] forKey:@"phase"];
@@ -1878,6 +1889,11 @@ static double monotonicSecondsNow(void) {
                 [state setObject:@"Refreshing signed APT package indexes…" forKey:@"step"];
                 [state removeObjectForKey:@"lockHolder"];
             }
+            return YES;
+        }
+        // The helper has a cancel line and will honor it until it says "committing".
+        if ([payload isEqual:@"CANCEL:listening"]) {
+            [state setObject:[NSNumber numberWithBool:YES] forKey:@"listening"];
             return YES;
         }
         if ([payload hasPrefix:@"LOCK:"]) {
@@ -2099,9 +2115,12 @@ static void consumeStreamLines(NSMutableData *pendingBytes,
         appendTrailingPlan = NO;
     }
 
+    // A reviewed file goes by its digest, and so does an APT plan: the helper
+    // compares it with the digest of its own simulation, so a plan of any
+    // length is 64 characters here.
     if (appendTrailingPlan) {
         if ([preview digest]) [helperArgs addObject:[preview digest]];
-        if ([preview plan]) [helperArgs addObject:[preview plan]];
+        if ([preview planDigest]) [helperArgs addObject:[preview planDigest]];
     }
     // Privilege boundary. The helper is the only program that runs as root,
     // and the route only decides who vouches for the request:
@@ -2127,6 +2146,8 @@ static void consumeStreamLines(NSMutableData *pendingBytes,
     activeTxHelperStarted = !usesPolkit;
     activeTxCommitted = !usesPolkit;
     activeTxAuthCanceled = NO;
+    activeTxCancelLine = -1;
+    activeTxListening = NO;
     lastTxHelperStarted = NO;
     lastTxCommitted = NO;
     lastTxAuthCanceled = NO;
@@ -2142,7 +2163,17 @@ static void consumeStreamLines(NSMutableData *pendingBytes,
         NSPipe *errPipe = [NSPipe pipe];
         [task setLaunchPath:execPath];
         [task setArguments:execArgs];
-        [task setStandardInput:[NSFileHandle fileHandleWithNullDevice]];
+        // The helper's standard input is its cancel line. Nothing is written
+        // to it. Both ends close on exec, so no other program Store starts
+        // can hold the line open by accident.
+        int cancelLine[2] = { -1, -1 };
+        NSFileHandle *helperInput = [NSFileHandle fileHandleWithNullDevice];
+        if (pipe(cancelLine) == 0) {
+            fcntl(cancelLine[0], F_SETFD, FD_CLOEXEC);
+            fcntl(cancelLine[1], F_SETFD, FD_CLOEXEC);
+            helperInput = [[[NSFileHandle alloc] initWithFileDescriptor:cancelLine[0] closeOnDealloc:YES] autorelease];
+        }
+        [task setStandardInput:helperInput];
         [task setStandardOutput:outPipe];
         [task setStandardError:errPipe];
         NSMutableDictionary *env = [NSMutableDictionary dictionaryWithDictionary:[[NSProcessInfo processInfo] environment]];
@@ -2168,6 +2199,7 @@ static void consumeStreamLines(NSMutableData *pendingBytes,
             [task launch];
             [txLock lock];
             activeTxTask = [task retain];
+            activeTxCancelLine = cancelLine[1];
             [txLock unlock];
 
             int outFd = [[outPipe fileHandleForReading] fileDescriptor];
@@ -2213,10 +2245,12 @@ static void consumeStreamLines(NSMutableData *pendingBytes,
 
                 BOOL helperNow = [[telemetry objectForKey:@"helperStarted"] boolValue];
                 BOOL committedNow = [[telemetry objectForKey:@"committed"] boolValue];
-                if (helperNow || committedNow) {
+                BOOL listeningNow = [[telemetry objectForKey:@"listening"] boolValue];
+                if (helperNow || committedNow || listeningNow) {
                     [txLock lock];
                     if (helperNow) activeTxHelperStarted = YES;
                     if (committedNow) activeTxCommitted = YES;
+                    activeTxListening = listeningNow && !committedNow;
                     [txLock unlock];
                 }
 
@@ -2261,6 +2295,10 @@ static void consumeStreamLines(NSMutableData *pendingBytes,
         lastTxHelperStarted = [[telemetry objectForKey:@"helperStarted"] boolValue];
         lastTxCommitted = [[telemetry objectForKey:@"committed"] boolValue];
         lastTxAuthCanceled = activeTxAuthCanceled;
+        if (activeTxCancelLine >= 0) close(activeTxCancelLine);
+        else if (cancelLine[1] >= 0 && !activeTxTask) close(cancelLine[1]);
+        activeTxCancelLine = -1;
+        activeTxListening = NO;
         [activeTxTask release];
         activeTxTask = nil;
         activeTxHelperStarted = NO;

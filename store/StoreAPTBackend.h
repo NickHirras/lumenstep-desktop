@@ -55,6 +55,10 @@ typedef enum {
     BOOL activeTxHelperStarted;
     BOOL activeTxCommitted;
     BOOL activeTxAuthCanceled;
+    // The helper's cancel line: the writing end of the pipe it has as standard
+    // input. Closing it asks the helper to stop while it has changed nothing.
+    int activeTxCancelLine;
+    BOOL activeTxListening;
     BOOL lastTxHelperStarted;
     BOOL lastTxCommitted;
     BOOL lastTxAuthCanceled;
@@ -70,6 +74,10 @@ typedef enum {
 - (BOOL)requiresPolkitAuthorization;
 - (BOOL)canCancelPendingAuthorization;
 - (BOOL)cancelPendingAuthorization;
+// Asks a helper that is waiting for another package manager to stop. The
+// helper decides: it leaves with STORE_CANCELLED having changed nothing, or
+// it had already begun and the run goes on whole. NO if no helper is listening.
+- (BOOL)cancelWaitingHelper;
 - (BOOL)didLastTransactionStartHelper;
 - (BOOL)didLastTransactionStartCommit;
 - (BOOL)wasLastTransactionCanceledBeforeAuth;

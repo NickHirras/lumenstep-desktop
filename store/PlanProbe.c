@@ -5,38 +5,95 @@
 #undef main
 #include <assert.h>
 
-int main(void) {
-    char *fixture[] = { "/usr/bin/printf", "%s",
-        "Notice\nRemv old [1]\nInst app [1] (2 Debian [amd64])\nConf app (2 Debian [amd64])\n", NULL };
-    assert(matches_review(fixture, "Remv old [1]\nInst app [1] (2 Debian [amd64])\nConf app (2 Debian [amd64])\n", false));
-    assert(!matches_review(fixture, "Inst app [1] (2 Debian [amd64])\nConf app (2 Debian [amd64])\n", false));
-    assert(!matches_review(fixture, "Remv old [1]\nInst app [1] (3 Debian [amd64])\nConf app (2 Debian [amd64])\n", false));
-    assert(!matches_review(fixture, "Remv old [1]\nInst app [1] (2 Debian [amd64])\n", false));
-    assert(!matches_review(fixture, "", false));
-    struct package_args args;
-    assert(package_arguments(&args, "upgrade-pkg", "app",
-        "Inst app [1] (2:1.0~rc1-3+b1 Debian [amd64])\n"));
-    assert(!strcmp(args.argv[9], "--no-remove") && !strcmp(args.argv[10], "--only-upgrade"));
-    assert(!strcmp(args.argv[13], "app=2:1.0~rc1-3+b1"));
-    assert(package_arguments(&args, "install-pkg", "app", "Inst app (2 Debian [amd64])\n"));
-    assert(!strcmp(args.argv[9], "--no-remove") && !strcmp(args.argv[12], "app=2"));
-    assert(package_arguments(&args, "install-deb", "/tmp/app.deb", "Inst app (2 local-deb [all])\n"));
-    assert(!strcmp(args.argv[9], "--no-remove") && !strcmp(args.argv[12], "/tmp/app.deb"));
-    assert(package_arguments(&args, "install-pkg", "app", "Inst app (2 Debian [amd64])\nPurg old [1]\n"));
-    assert(!strcmp(args.argv[9], "install"));
-    assert(package_arguments(&args, "remove-pkg", "app", "Remv app [2]\n"));
-    assert(!strcmp(args.argv[9], "remove"));
-    assert(!package_arguments(&args, "install-pkg", "app", "Inst apple (2 Debian [amd64])\n"));
-    assert(!package_arguments(&args, "install-pkg", "app", "Inst app (2/suite Debian [amd64])\n"));
+static void digest_of(const char *text, char out[65]) {
+    struct store_sha256 sum;
+    store_sha256_init(&sum);
+    store_sha256_update(&sum, text, strlen(text));
+    store_sha256_hex(&sum, out);
+}
 
-    // Update All takes a plan of installs and their configuration, and nothing else.
-    assert(batch_plan("Inst app [1] (2 Debian [amd64])\nInst new (2 Debian [amd64])\nConf app (2 Debian [amd64])\n"));
-    assert(!batch_plan("Inst app [1] (2 Debian [amd64])\nRemv old [1]\n"));
-    assert(!batch_plan("Purg old [1]\nInst app [1] (2 Debian [amd64])\n"));
-    assert(!batch_plan("Conf app (2 Debian [amd64])\n"));
-    assert(!batch_plan("Inst app [1] (2 Debian [amd64])"));
-    assert(!batch_plan("Inst app [1] (2 Debian [amd64])\n--allow-remove-essential\n"));
-    assert(!batch_plan("") && !batch_plan(NULL));
+int main(void) {
+    // SHA-256 against the vectors of FIPS 180-4: empty, one block, two blocks, a million letters.
+    char hex[65], again[65];
+    digest_of("", hex);
+    assert(!strcmp(hex, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+    digest_of("abc", hex);
+    assert(!strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    digest_of("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", hex);
+    assert(!strcmp(hex, "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"));
+    struct store_sha256 sum;
+    store_sha256_init(&sum);
+    for (int i = 0; i < 100000; i++) store_sha256_update(&sum, "aaaaaaaaaa", 10);
+    store_sha256_hex(&sum, hex);
+    assert(!strcmp(hex, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"));
+
+    // A plan's digest is that of its records alone, each ended by one newline:
+    // notices do not count, and neither does a last line without its newline.
+    const char *records = "Remv old [1]\nInst app [1] (2 Debian [amd64])\nConf app (2 Debian [amd64])\n";
+    const char *output = "Notice\nRemv old [1]\nReading\nInst app [1] (2 Debian [amd64])\nConf app (2 Debian [amd64])";
+    digest_of(records, hex);
+    store_plan_digest(output, strlen(output), again);
+    assert(!strcmp(hex, again));
+    store_plan_digest(records, strlen(records) - 1, again);
+    assert(!strcmp(hex, again));
+    store_plan_digest(records, strlen(records) - 2, again);
+    assert(strcmp(hex, again));
+    const char *other = "Remv old [1]\nInst app [1] (3 Debian [amd64])\nConf app (2 Debian [amd64])\n";
+    store_plan_digest(other, strlen(other), again);
+    assert(strcmp(hex, again));
+    assert(valid_digest(hex) && !valid_digest("") && !valid_digest(NULL) && !valid_digest(records));
+    assert(!valid_digest("E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"));
+    assert(!valid_digest("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b85"));
+    assert(!valid_digest("--no-remove44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b78"));
+
+    // The helper's own simulation: the same digest, and what the records say.
+    char *fixture[] = { "/usr/bin/printf", "%s", (char *)output, NULL };
+    struct plan_facts facts;
+    assert(simulate(fixture, "app", false, &facts) && reviewed(&facts, hex));
+    assert(facts.installs && facts.removals && facts.hits == 1 && !strcmp(facts.version, "2"));
+    assert(simulate(fixture, "old", true, &facts) && facts.hits == 1);
+    assert(simulate(fixture, "ap", false, &facts) && !facts.hits);
+    assert(simulate(fixture, "app", true, &facts) && !facts.hits);
+    char *failing[] = { "/usr/bin/false", NULL };
+    assert(!simulate(failing, NULL, false, &facts));
+    char *version[] = { "/usr/bin/printf", "%s", "Inst app [1] (2:1.0~rc1-3+b1 Debian [amd64])\n", NULL };
+    assert(simulate(version, "app", false, &facts) && !strcmp(facts.version, "2:1.0~rc1-3+b1"));
+    assert(batch_facts(&facts));
+    char *slash[] = { "/usr/bin/printf", "%s", "Inst app (2/suite Debian [amd64])\n", NULL };
+    assert(!simulate(slash, "app", false, &facts));
+    char *twice[] = { "/usr/bin/printf", "%s", "Inst app (2 Debian [amd64])\nInst app (2 Debian [i386])\n", NULL };
+    assert(simulate(twice, "app", false, &facts) && facts.hits == 2);
+
+    // Update All takes installs and their configuration, and nothing else.
+    char *removing[] = { "/usr/bin/printf", "%s", "Inst app [1] (2 Debian [amd64])\nRemv old [1]\n", NULL };
+    assert(simulate(removing, NULL, false, &facts) && !batch_facts(&facts));
+    char *purging[] = { "/usr/bin/printf", "%s", "Purg old [1]\nInst app [1] (2 Debian [amd64])\n", NULL };
+    assert(simulate(purging, NULL, false, &facts) && !batch_facts(&facts));
+    char *idle[] = { "/usr/bin/printf", "%s", "Conf app (2 Debian [amd64])\n", NULL };
+    assert(simulate(idle, NULL, false, &facts) && !batch_facts(&facts));
+
+    // The command that is simulated and then applied.
+    char *argv[16];
+    package_command(argv, "upgrade-pkg", true, "app=2:1.0~rc1-3+b1");
+    assert(!strcmp(argv[1], "-s") && !strcmp(argv[9], "--no-remove") && !strcmp(argv[10], "--only-upgrade"));
+    assert(!strcmp(argv[11], "install") && !strcmp(argv[12], "--") && !strcmp(argv[13], "app=2:1.0~rc1-3+b1") && !argv[14]);
+    package_command(argv, "install-pkg", false, "app=2");
+    assert(!strcmp(argv[9], "install") && !strcmp(argv[11], "app=2") && !argv[12]);
+    package_command(argv, "install-deb", true, "/tmp/app.deb");
+    assert(!strcmp(argv[9], "--no-remove") && !strcmp(argv[12], "/tmp/app.deb"));
+    package_command(argv, "remove-pkg", false, "app");
+    assert(!strcmp(argv[9], "remove") && !strcmp(argv[11], "app") && !argv[12]);
+
+    // A helper with no pipe as standard input has nobody to cancel it.
+    assert(!cancel_requested());
+    int line[2];
+    assert(pipe(line) == 0);
+    cancel_fd = line[0];
+    assert(!cancel_requested());
+    close(line[1]);
+    assert(cancel_requested() && !begin_changes() && cancel_fd == line[0]);
+    cancel_fd = -1;
+    assert(begin_changes());
 
     // Firmware validator and JSON/plan matching checks (read-only).
     assert(valid_fwupd_device_id("2e5dfda6e06db5951d9defd894a45dc737a76da7"));

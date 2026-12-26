@@ -10,6 +10,12 @@
 #                                             the same, and the update of -data
 #                                             brings in a made-up "linux-image-"
 #                                             package, which Store takes for a kernel
+#   store/sample-updates many DIR COUNT VERSION
+#                                             COUNT more packages at that version,
+#                                             lumen-sample-many-0001 and so on, six
+#                                             of them apps: a first version to
+#                                             install, a later one for a very
+#                                             large Update All
 #
 # DIR/repo is the archive (suite trixie, component main) and DIR/key.gpg its
 # public key. The packages hold a line of text each:
@@ -20,8 +26,9 @@
 #   lumen-sample-core                         asks for a restart while /etc/lumen-sample-restart exists
 #   lumen-sample-studio, lumen-sample-plugin  an update of studio would remove plugin
 #   lumen-sample-codec                        new: an update of darkroom needs it
+#   lumen-sample-spare                        never updated: something to install and remove
 set -euo pipefail
-mode=${1:?build or publish}
+mode=${1:?build, publish or many}
 dir=${2:?a directory}
 version=${3:-1.0}
 extra=${4:-}
@@ -36,7 +43,7 @@ export GNUPGHOME=$dir/gnupg
 
 package() {  # NAME APP-NAME|- [CONTROL-LINE...]; a postinst in $postinst
     local name=$1 app=$2; shift 2
-    local src=$dir/src deb=pool/${name}_${version}_all.deb
+    local src=$dir/src${worker:-} deb=pool/${name}_${version}_all.deb
     rm -rf "$src"
     mkdir -p "$src/DEBIAN" "$src/usr/share/doc/$name"
     {
@@ -100,11 +107,32 @@ if [[ $mode == build ]]; then
     package lumen-sample-core -
     package lumen-sample-plugin -
     package lumen-sample-studio Studio
+    package lumen-sample-spare -
     sign
     exit 0
 fi
 
-[[ $mode == publish && -d $repo ]] || { echo "Usage: store/sample-updates build DIR | publish DIR VERSION [kernel]" >&2; exit 2; }
+if [[ $mode == many && -d $repo ]]; then
+    count=$version version=${4:?a version}
+    apps=(Almanac Beacon Compass Dynamo Ember Fathom)
+    postinst=
+    jobs=$(nproc); (( jobs > 6 )) && jobs=6
+    for worker in $(seq 1 "$jobs"); do
+        (
+            index=$dir/index.$worker
+            : >"$index"
+            for n in $(seq "$worker" "$jobs" "$count"); do
+                package "$(printf 'lumen-sample-many-%04d' "$n")" "${apps[n-1]:--}"
+            done
+        ) &
+    done
+    wait
+    for worker in $(seq 1 "$jobs"); do cat "$dir/index.$worker" >>"$index"; rm -f "$dir/index.$worker"; done
+    sign
+    exit 0
+fi
+
+[[ $mode == publish && -d $repo ]] || { echo "Usage: store/sample-updates build DIR | publish DIR VERSION [kernel] | many DIR COUNT VERSION" >&2; exit 2; }
 postinst=
 package lumen-sample-engine -
 package lumen-sample-atlas Atlas "Depends: lumen-sample-engine (>= $version)"

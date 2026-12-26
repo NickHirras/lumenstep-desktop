@@ -252,6 +252,28 @@ await_log 'probe canceled'
 key alt+w
 closed
 if grep -q 'mock dispatch' "$log"; then exit 1; fi
+# Another program is installing software when the helper starts. Cancel is
+# offered while it waits, ends the wait, and Store says nothing was changed, in
+# the window and in Activity.
+LUMEN_PROBE_LOCK_WAIT=1 probe wait -LocalDeb /tmp/fieldwork.deb
+review
+key Tab space
+await_log 'waiting for another package manager'
+snap wait
+click 934 753
+await_log 'cancel asked auth=0 wait=1'
+await_log 'transaction-done action=install-deb status=44'
+await_log 'probe canceled'
+snap wait-canceled
+click 1024 752
+focus 'Store Activity'
+await_log 'activity says <Install local package lumen-fieldwork · Canceled while it waited. Nothing was changed.>'
+snap wait-canceled-activity
+key alt+w
+focus 'Lumen Store'
+key alt+w
+closed
+test "$(grep -c 'mock dispatch' "$log")" = 1
 probe applying -LocalDeb /tmp/fieldwork.deb
 review
 key Tab space
@@ -458,6 +480,59 @@ snap update-all-interrupted
 key alt+w
 closed
 if grep -q 'mock dispatch' "$log"; then exit 1; fi
+
+# Another program is installing software when Update All starts. Cancel ends
+# the wait, the list still offers every update, and Update All reviews again.
+size() { xdotool getwindowgeometry "$win" | sed -n 's/.*Geometry: \([0-9]*\)x\([0-9]*\)/\1 \2/p'; }
+LUMEN_PROBE_LOCK_WAIT=1 probe batchwait -View updates
+key alt+shift+u
+await_log 'preview-ready action=upgrade-all'
+key Tab space
+await_log 'waiting for another package manager'
+snap update-all-wait
+read -r wide high < <(size)
+xdotool windowsize "$win" 320 610
+snap update-all-wait-compact
+xdotool windowsize "$win" "$wide" "$high"
+sleep .4
+click 934 753
+await_log 'cancel asked auth=0 wait=1'
+await_log 'transaction-done action=upgrade-all status=44'
+await_log 'probe canceled'
+snap update-all-wait-canceled
+click 1024 752
+focus 'Store Activity'
+await_log 'activity says <Update All was canceled while it waited. Nothing was changed, and the updates are still here.>'
+snap update-all-wait-canceled-activity
+key alt+w
+focus 'Lumen Store'
+key alt+shift+u
+await_count 'preview-ready action=upgrade-all' 2
+key Escape
+key alt+w
+closed
+test "$(grep -c 'mock dispatch' "$log")" = 1
+if grep -Fq 'update-all settled' "$log"; then echo 'A canceled wait was counted as a run' >&2; exit 1; fi
+
+# Cancel arrives when the helper has begun: the helper does not take it, Store
+# says so, withdraws Cancel and the run goes on whole.
+LUMEN_PROBE_LOCK_WAIT=late probe batchlate -View updates
+key alt+shift+u
+await_log 'preview-ready action=upgrade-all'
+key Tab space
+await_log 'waiting for another package manager'
+click 934 753
+await_log 'cancel asked auth=0 wait=1'
+await_log 'cancel came too late'
+snap update-all-wait-late
+await_log 'update-all settled done=0 total=8 status=100 interrupted=0'
+focus 'Store Activity'
+key alt+w
+focus 'Lumen Store'
+await_log 'probe ready recovery=0'
+key alt+w
+closed
+if grep -q 'probe canceled' "$log"; then echo 'A run that had begun was called canceled' >&2; exit 1; fi
 
 # A plan that would remove software stops in the window and sends nothing.
 LUMEN_PROBE_UPDATE_REMOVES=1 probe batchstop -View updates

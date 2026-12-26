@@ -205,7 +205,7 @@ typedef enum {
 @end
 
 @interface StoreTransactionPreview : NSObject {
-    NSString *plan, *digest;
+    NSString *plan, *digest, *planDigest;
     NSString *action;
     NSString *title;
     NSString *targetName;
@@ -238,7 +238,10 @@ typedef enum {
     NSString *errorMessage;
     NSDictionary *batch;
 }
-@property(copy) NSString *plan, *digest;
+// "plan" is the records of APT's simulation, shown and compared in Store.
+// "planDigest" names them for the helper (StorePlan.h). "digest" is that of a
+// reviewed file: a local package, a keyring or a source file.
+@property(copy) NSString *plan, *digest, *planDigest;
 // Update All: "apps" (names a person would know), "keptBack" (package names
 // left for a review of their own) and "blocked" (set when nothing may be applied).
 @property(retain) NSDictionary *batch;

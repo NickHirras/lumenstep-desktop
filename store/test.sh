@@ -82,6 +82,10 @@ digest() { sha256sum -- "$1" | cut -d' ' -f1; }
 review_plan() {
     LC_ALL=C.UTF-8 apt-get -s --no-show-upgraded "$1" -- "$2" | grep -E '^(Inst|Remv|Conf|Purg) '
 }
+# What Store hands the helper for a reviewed plan: the SHA-256 of its records.
+# sha256sum works it out here, so the helper's own arithmetic is checked too.
+plan_digest() { review_plan "$@" | sha256sum | cut -d' ' -f1; }
+unreviewed=$(printf 'a plan nobody reviewed' | sha256sum | cut -d' ' -f1)
 key_digest=$(digest "$work/fixture-repo.asc")
 
 # Check policy status
@@ -95,7 +99,7 @@ fi
 
 # Reject invalid package names / shell injection attempts
 for bad in ';id' '../etc/passwd' 'foo bar' '-oAPT::Get::AllowUnauthenticated=true' 'UPPER' 'a'; do
-    if "$helper" packages install-pkg "$bad" "invalid plan" 2>/dev/null; then
+    if "$helper" packages install-pkg "$bad" "$unreviewed" 2>/dev/null; then
         echo "FAIL: helper accepted bad package name: $bad" >&2
         exit 1
     fi
@@ -112,7 +116,7 @@ echo "not a gpg key" > "$work/fake.gpg"
 if "$helper" sources add-repo badkey "https://example.invalid/debian" trixie main "$work/fake.gpg" "$(digest "$work/fake.gpg")" 2>/dev/null; then
     echo "FAIL: helper accepted non-OpenPGP keyring file" >&2; exit 1
 fi
-if "$helper" sources install-deb "$work/fake.gpg" "$(digest "$work/fake.gpg")" "invalid plan" 2>/dev/null; then
+if "$helper" sources install-deb "$work/fake.gpg" "$(digest "$work/fake.gpg")" "$unreviewed" 2>/dev/null; then
     echo "FAIL: helper accepted non-.deb file" >&2; exit 1
 fi
 
@@ -167,15 +171,17 @@ grep -Fq 'Signed-By: /etc/apt/keyrings/lumen-store-fixture-repo.gpg' /etc/apt/so
 ! grep -qi 'trusted' /etc/apt/sources.list.d/lumen-store-fixture-repo.sources
 apt-cache show lumen-repo-widget | grep -Fq 'Package: lumen-repo-widget'
 
-if "$helper" packages install-pkg lumen-repo-widget "stale plan" 2>>helper-tests.log; then
-    echo "Stale simulation was accepted" >&2; exit 1
-else
-    test "$?" = 42
-fi
+# Nothing but the digest of the reviewed plan will do: not words, not the
+# plan's own records as earlier versions passed them, not another plan's digest.
+for bad in "stale plan" "$unreviewed" "$(review_plan install lumen-repo-widget)"$'\n' "$(plan_digest remove lumen-repo-widget || true)"; do
+    rc=0; "$helper" packages install-pkg lumen-repo-widget "$bad" 2>>helper-tests.log || rc=$?
+    if [[ $rc != 42 ]]; then echo "Stale simulation was accepted ($rc): $bad" >&2; exit 1; fi
+done
+! dpkg-query -W -f='${Status}\n' lumen-repo-widget 2>/dev/null | grep -Fq 'install ok installed'
 
 # Regression test: helper + real apt-get install MUST NOT strip O_NONBLOCK from an inherited
 # non-blocking pipe on fd 0, and MUST emit structured @@LUMEN_STORE:STAGE/APT_STATUS telemetry.
-WidgetPlan="$(review_plan install lumen-repo-widget)"$'\n'
+WidgetPlan="$(plan_digest install lumen-repo-widget)"
 python3 - "$helper" "$WidgetPlan" <<'PYTEST'
 import fcntl, os, subprocess, sys
 helper, plan = sys.argv[1], sys.argv[2]
@@ -190,22 +196,26 @@ assert res.returncode == 0, f"helper install failed: {res.returncode}\n{res.stde
 assert (flags_after & os.O_NONBLOCK) != 0, f"O_NONBLOCK was stripped from inherited stdin pipe! flags={oct(flags_after)}"
 assert "@@LUMEN_STORE:STAGE:verifying" in res.stderr, f"missing verifying stage:\n{res.stderr}"
 assert "@@LUMEN_STORE:STAGE:committing" in res.stderr, f"missing committing stage:\n{res.stderr}"
+assert "@@LUMEN_STORE:CANCEL:listening" in res.stderr, f"a pipe as standard input was not taken for the cancel line:\n{res.stderr}"
 assert "@@LUMEN_STORE:APT_STATUS:pmstatus:" in res.stderr, f"missing APT_STATUS pmstatus telemetry:\n{res.stderr}"
 PYTEST
 cat >>helper-tests.log <<<"Verified O_NONBLOCK preservation and APT_STATUS telemetry on install-pkg."
 dpkg-query -W -f='${Status}\n' lumen-repo-widget | grep -Fq 'install ok installed'
-"$helper" packages remove-pkg lumen-repo-widget "$(review_plan remove lumen-repo-widget)"$'\n' 0<&- >>helper-tests.log 2>&1
+"$helper" packages remove-pkg lumen-repo-widget "$(plan_digest remove lumen-repo-widget)" 0<&- >remove.log 2>&1
+cat remove.log >>helper-tests.log
+if grep -Fq 'CANCEL:listening' remove.log; then echo "FAIL: a helper with no pipe as standard input said it could be cancelled" >&2; exit 1; fi
 ! dpkg-query -W -f='${Status}\n' lumen-repo-widget 2>/dev/null | grep -Fq 'install ok installed'
 
-# Update All runs only under the packages class, and only with the plan of
-# updates that was reviewed: nothing here matches one, so nothing may change.
-# store/auth-test runs whole batches against a made-up archive.
-rc=0; "$helper" catalog upgrade-all "plan" 2>/dev/null || rc=$?
+# Update All runs only under the packages class, and only with the digest of
+# the updates that were reviewed: nothing here matches one, so nothing may
+# change. With no update to install, even the digest of what APT proposes
+# (nothing at all) is refused. store/auth-test runs whole batches against a
+# made-up archive.
+rc=0; "$helper" catalog upgrade-all "$unreviewed" 2>/dev/null || rc=$?
 test "$rc" = 2
-for bad in "stale plan" \
+for bad in "stale plan" "$unreviewed" "$(printf '' | sha256sum | cut -d' ' -f1)" \
     "Inst lumen-repo-widget (2.1.0-1 LumenFixture:trixie [all])"$'\n' \
-    "Remv lumen-repo-widget [2.1.0-1]"$'\n' \
-    "Conf lumen-repo-widget (2.1.0-1 LumenFixture:trixie [all])"$'\n'; do
+    "$(printf 'Remv lumen-repo-widget [2.1.0-1]\n' | sha256sum | cut -d' ' -f1)"; do
     rc=0; "$helper" packages upgrade-all "$bad" 2>>helper-tests.log || rc=$?
     if [[ $rc != 42 ]]; then echo "FAIL: Update All ran with a plan nobody reviewed ($rc): $bad" >&2; exit 1; fi
 done

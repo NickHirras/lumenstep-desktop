@@ -59,6 +59,9 @@
 
     LMActivity *job;
     BOOL canceling, cancelingAuth, applying, showProgress, inspecting, needsReload, recovering, quitPending;
+    // The helper was asked to stop while it waited for another package manager.
+    // It answers by leaving with nothing changed, or by having begun already.
+    BOOL cancelingWait, cancelTooLate, txCommitted;
     StoreTxPhase txPhase;
     NSInteger txCompleted, txTotal;
     NSString *txStep, *txLockHolder, *txLiveOutput;

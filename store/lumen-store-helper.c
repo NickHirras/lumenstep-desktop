@@ -20,6 +20,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <syslog.h>
+#include <time.h>
 #include <unistd.h>
 
 #define KEYRING_DIR "/etc/apt/keyrings"
@@ -30,10 +31,10 @@
 #define MAX_KEY_BYTES (1024LL * 1024LL)
 #define MAX_FWUPD_JSON_BYTES (2 * 1024 * 1024)
 #define MAX_FWUPD_DEVICES 64
-// How long Update All waits for another package manager before it gives up,
-// in seconds. A test builds the helper with a shorter wait.
-#ifndef UPGRADE_ALL_LOCK_WAIT
-#define UPGRADE_ALL_LOCK_WAIT 600
+// How long a package change waits for another package manager before it gives
+// up, in seconds. A test builds the helper with a shorter wait.
+#ifndef STORE_LOCK_WAIT
+#define STORE_LOCK_WAIT 600
 #endif
 
 static char *const SAFE_ENV[] = {
@@ -223,15 +224,61 @@ static bool report_apt_locks(void) {
     return false;
 }
 
+// The requester's cancel line. Store starts the helper with a pipe as standard
+// input and never writes to it. Closing it is the request to stop. A helper
+// started any other way has no such line and cannot be cancelled.
+static int cancel_fd = -1;
+
+static bool cancel_requested(void) {
+    if (cancel_fd < 0) return false;
+    struct pollfd line = { .fd = cancel_fd, .events = POLLIN };
+    return poll(&line, 1, 0) > 0 && (line.revents & (POLLIN | POLLHUP));
+}
+
+static int cancelled(void) {
+    fprintf(stderr, "Stopped before anything was changed, as asked.\n");
+    return STORE_CANCELLED;
+}
+
+// The point of no return, asked once and here only. Either the requester had
+// cancelled by now and nothing is changed, or the run goes on whole and a
+// cancel that comes later is never looked at. Nothing else decides this.
+static bool begin_changes(void) {
+    if (cancel_requested()) return false;
+    cancel_fd = -1;
+    emit_stage("committing");
+    return true;
+}
+
 // Another package manager may be at work, most often Debian's own automatic
 // updates. Wait for it before the plan is compared, so that what is compared
-// is what will be applied. Nothing is changed while waiting.
-static bool wait_for_package_managers(int seconds) {
-    for (int waited = 0; report_apt_locks(); waited += 2) {
-        if (waited >= seconds) return false;
-        sleep(2);
+// is what will be applied. Nothing is changed while waiting, so this is where
+// a cancel is honored. One limit covers every wait of a run.
+// Returns 0 when the locks are free, or the status to leave with.
+static int wait_for_package_managers(void) {
+    static struct timespec deadline;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (!deadline.tv_sec) {
+        deadline = now;
+        deadline.tv_sec += STORE_LOCK_WAIT;
     }
-    return true;
+    for (bool waited = false; ; waited = true) {
+        if (cancel_requested()) return cancelled();
+        if (!report_apt_locks()) {
+            // Back to checking, for whoever is watching.
+            if (waited) emit_stage("verifying");
+            return 0;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec >= deadline.tv_sec) {
+            fprintf(stderr, "Another program was still installing software. Nothing was changed.\n");
+            return STORE_BUSY;
+        }
+        struct pollfd line = { .fd = cancel_fd, .events = POLLIN };
+        if (cancel_fd < 0) sleep(2);
+        else poll(&line, 1, 2000);
+    }
 }
 
 static void ensure_standard_fds(void) {
@@ -507,36 +554,18 @@ static int run_apt_update(void) {
     return run_apt_with_status(argv);
 }
 
-// Compare under the helper's clean environment after authentication. Only
-// fixed commands reach execve. The supplied records are data, never options.
-static bool matches_review(char *const argv[], const char *review, bool digest) {
-    if (!review || !*review || strlen(review) > STORE_PLAN_LIMIT) return false;
+// The file's SHA-256 as sha256sum works it out, against the reviewed one.
+static bool matches_file(char *path, const char *digest) {
+    if (!digest || strlen(digest) != 64) return false;
     FILE *output = tmpfile();
     if (!output) return false;
+    char *argv[] = { "/usr/bin/sha256sum", "--", path, NULL };
     int rc = run_exec(argv[0], argv, fileno(output));
     rewind(output);
-    char *line = NULL;
-    size_t capacity = 0;
-    bool matched = false;
-    while (!rc && getline(&line, &capacity, output) >= 0) {
-        if (digest) {
-            matched = strlen(review) == 64 && !strncmp(line, review, 64);
-            break;
-        }
-        if (!store_plan_record(line)) continue;
-        size_t length = strlen(line);
-        if (strncmp(review, line, length)) break;
-        review += length;
-    }
-    if (!digest) matched = !rc && !*review && feof(output) && !ferror(output);
-    free(line);
+    char sum[65] = "";
+    bool matched = !rc && fread(sum, 1, 64, output) == 64 && !memcmp(sum, digest, 64);
     fclose(output);
     return matched;
-}
-
-static bool matches_file(char *path, const char *digest) {
-    char *args[] = { "/usr/bin/sha256sum", "--", path, NULL };
-    return matches_review(args, digest, true);
 }
 
 static int stale(void) {
@@ -544,95 +573,161 @@ static int stale(void) {
     return STORE_STALE;
 }
 
-// Constrain the real invocation as well as the final simulation. APT takes
-// its own lock only when applying, so another writer can still race the two.
-struct package_args {
-    char pinned[PATH_MAX];
-    char *argv[16];
+// A reviewed plan arrives as the SHA-256 of its records (StorePlan.h), never
+// as the records. The helper asks APT itself, under its own clean environment
+// and after authorization, and goes on only if its records have that digest.
+// So nothing the caller wrote is parsed here, a plan has no length to refuse,
+// and what the helper learns about a plan it learns from its own simulation.
+static bool valid_digest(const char *s) {
+    if (!s || strlen(s) != 64) return false;
+    for (int i = 0; i < 64; i++)
+        if (!isdigit((unsigned char)s[i]) && !(s[i] >= 'a' && s[i] <= 'f')) return false;
+    return true;
+}
+
+struct plan_facts {
+    char digest[65];
+    bool installs, removals;
+    int hits;               // records that install, or remove, the named package
+    char version[256];      // the version APT would install of it
 };
 
-static bool package_arguments(struct package_args *out, const char *action, const char *target,
-                              const char *plan) {
-    if (!plan || !*plan || strlen(plan) > STORE_PLAN_LIMIT) return false;
-    bool remove = !strcmp(action, "remove-pkg"), local = !strcmp(action, "install-deb");
-    bool found = false, removals = false;
-    size_t size = strlen(target);
-    for (const char *line = plan; *line; ) {
-        const char *end = strchr(line, '\n');
-        if (!end || !store_plan_record(line)) return false;
-        bool deleting = !strncmp(line, "Remv ", 5) || !strncmp(line, "Purg ", 5);
-        removals |= deleting;
-        if (!local && (remove ? deleting : !strncmp(line, "Inst ", 5)) &&
-            !strncmp(line+5, target, size) && line[5+size]==' ') {
-            if (found) return false;
-            found = true;
-            if (!remove) {
-                const char *start = memchr(line, '(', end-line);
-                if (!start) return false;
-                start++;
-                size_t n = strcspn(start, " )\n");
-                if (!n || size+1+n >= sizeof(out->pinned)) return false;
-                for (size_t i=0; i<n; i++)
-                    if (!isalnum((unsigned char)start[i]) && !strchr(".+-:~", start[i])) return false;
-                snprintf(out->pinned, sizeof(out->pinned), "%s=%.*s", target, (int)n, start);
-            }
-        }
-        line = end+1;
+// Takes one record of a simulation into the digest and the facts.
+// False if the named package's version is not one that can be pinned.
+static bool plan_record(struct plan_facts *facts, struct store_sha256 *sum, const char *line, size_t length,
+                        const char *target, bool removing) {
+    store_plan_add(sum, line, length);
+    bool installing = !strncmp(line, "Inst ", 5), deleting = !strncmp(line, "Remv ", 5) || !strncmp(line, "Purg ", 5);
+    facts->installs |= installing;
+    facts->removals |= deleting;
+    size_t size = target ? strlen(target) : 0;
+    if (!target || !(removing ? deleting : installing) || strncmp(line + 5, target, size) || line[5 + size] != ' ')
+        return true;
+    facts->hits++;
+    if (removing) return true;
+    const char *start = strchr(line, '(');
+    if (!start) return false;
+    start++;
+    size_t n = strcspn(start, " )\n");
+    if (!n || n >= sizeof(facts->version)) return false;
+    for (size_t i = 0; i < n; i++)
+        if (!isalnum((unsigned char)start[i]) && !strchr(".+-:~", start[i])) return false;
+    memcpy(facts->version, start, n);
+    facts->version[n] = '\0';
+    return true;
+}
+
+// Runs one read-only simulation and reads its records as they come, however
+// many there are. Only fixed commands reach execve.
+static bool simulate(char *const argv[], const char *target, bool removing, struct plan_facts *facts) {
+    memset(facts, 0, sizeof(*facts));
+    int out[2];
+    if (pipe2(out, O_CLOEXEC) != 0) return false;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(out[0]);
+        close(out[1]);
+        return false;
     }
-    if (!local && !found) return false;
+    if (pid == 0) {
+        redirect_stdin_devnull();
+        if (dup2(out[1], STDOUT_FILENO) < 0) _exit(126);
+        execve(argv[0], argv, SAFE_ENV);
+        _exit(127);
+    }
+    close(out[1]);
+    FILE *records = fdopen(out[0], "r");
+    struct store_sha256 sum;
+    store_sha256_init(&sum);
+    char *line = NULL;
+    size_t capacity = 0;
+    ssize_t length;
+    bool sound = records != NULL;
+    while (records && (length = getline(&line, &capacity, records)) >= 0)
+        if (store_plan_record(line) && !plan_record(facts, &sum, line, (size_t)length, target, removing)) sound = false;
+    sound = sound && !ferror(records);
+    free(line);
+    if (records) fclose(records);
+    else close(out[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0)
+        if (errno != EINTR) return false;
+    store_sha256_hex(&sum, facts->digest);
+    return sound && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static bool reviewed(const struct plan_facts *facts, const char *digest) {
+    return !strcmp(facts->digest, digest);
+}
+
+// The command for one package, a simulation until "-s" is made "-y".
+static void package_command(char *argv[16], const char *action, bool no_remove, char *subject) {
     char *base[] = {
         "/usr/bin/apt-get", "-s", "--no-show-upgraded",
         "-o", "APT::Get::AllowUnauthenticated=false",
         "-o", "Acquire::AllowInsecureRepositories=false",
         "-o", "Acquire::AllowDowngradeToInsecureRepositories=false"
     };
-    memcpy(out->argv, base, sizeof(base));
-    size_t i = sizeof(base)/sizeof(*base);
-    if (!removals) out->argv[i++] = "--no-remove";
-    if (!strcmp(action, "upgrade-pkg")) out->argv[i++] = "--only-upgrade";
-    out->argv[i++] = remove ? "remove" : "install";
-    out->argv[i++] = "--";
-    out->argv[i++] = local || remove ? (char *)target : out->pinned;
-    out->argv[i] = NULL;
-    return true;
+    memcpy(argv, base, sizeof(base));
+    size_t i = sizeof(base) / sizeof(*base);
+    if (no_remove) argv[i++] = "--no-remove";
+    if (!strcmp(action, "upgrade-pkg")) argv[i++] = "--only-upgrade";
+    argv[i++] = !strcmp(action, "remove-pkg") ? "remove" : "install";
+    argv[i++] = "--";
+    argv[i++] = subject;
+    argv[i] = NULL;
 }
 
-static int apply_plan(const char *action, const char *target, const char *plan) {
-    struct package_args args;
-    if (!package_arguments(&args, action, target, plan) ||
-        !matches_review(args.argv, plan, false)) return stale();
-    emit_stage("committing");
-    args.argv[1] = "-y";
-    return run_apt_with_status(args.argv);
+// One package, or one local file. In order:
+// 1. Wait for other package managers. A cancel is honored here.
+// 2. Simulate the request as Store did. Its records must have the reviewed
+//    digest. From them, and not from the caller, come the version to pin and
+//    whether anything is removed.
+// 3. Constrain the real invocation as well: the reviewed version and no
+//    other, and no removal unless one was reviewed. Simulate exactly that
+//    command and compare again. APT takes its own lock only when applying, so
+//    another writer could still change things between the two.
+// 4. If someone took a lock meanwhile, start again. Otherwise apply the
+//    command of step 3 with "-s" made "-y".
+static int apply_plan(const char *action, char *target, const char *digest) {
+    if (!valid_digest(digest)) return stale();
+    bool remove = !strcmp(action, "remove-pkg"), local = !strcmp(action, "install-deb");
+    char pinned[PATH_MAX];
+    char *argv[16];
+    for (;;) {
+        int waited = wait_for_package_managers();
+        if (waited) return waited;
+        struct plan_facts asked, constrained;
+        package_command(argv, action, false, target);
+        if (!simulate(argv, local ? NULL : target, remove, &asked) || !reviewed(&asked, digest) ||
+            (!local && asked.hits != 1)) return stale();
+        bool pin = !local && !remove;
+        if (pin && snprintf(pinned, sizeof(pinned), "%s=%s", target, asked.version) >= (int)sizeof(pinned)) return stale();
+        if (pin || !asked.removals) {
+            package_command(argv, action, !asked.removals, pin ? pinned : target);
+            if (!simulate(argv, NULL, false, &constrained) || !reviewed(&constrained, digest)) return stale();
+        }
+        if (!report_apt_locks()) break;
+    }
+    if (!begin_changes()) return cancelled();
+    argv[1] = "-y";
+    return run_apt_with_status(argv);
 }
 
 // Every update at once, under one review. The narrow form of it:
 // - APT's "upgrade" is used, which never removes a package, and --no-remove
 //   makes that a rule of this command as well.
-// - A reviewed plan that removes or purges anything is refused before APT is
-//   asked. So is one that installs nothing.
-// - The whole plan is compared after authorization, as for one package. No
+// - The helper's own simulation must install something and remove or purge
+//   nothing, whatever digest was handed in.
+// - Its records must have the reviewed digest, as for one package. No
 //   package is named on the command line, so APT's automatic marks stay as
 //   they were and nothing a person passes reaches APT as an option.
-static bool batch_plan(const char *plan) {
-    if (!plan || !*plan || strlen(plan) > STORE_PLAN_LIMIT) return false;
-    bool installs = false;
-    for (const char *line = plan; *line; ) {
-        const char *end = strchr(line, '\n');
-        if (!end) return false;
-        if (!strncmp(line, "Inst ", 5)) installs = true;
-        else if (strncmp(line, "Conf ", 5)) return false;
-        line = end + 1;
-    }
-    return installs;
+static bool batch_facts(const struct plan_facts *facts) {
+    return facts->installs && !facts->removals;
 }
 
-static int cmd_upgrade_all(const char *plan) {
-    if (!batch_plan(plan)) return stale();
-    if (!wait_for_package_managers(UPGRADE_ALL_LOCK_WAIT)) {
-        fprintf(stderr, "Another program was still installing software. Nothing was changed.\n");
-        return STORE_BUSY;
-    }
+static int cmd_upgrade_all(const char *digest) {
+    if (!valid_digest(digest)) return stale();
     char *argv[] = {
         "/usr/bin/apt-get", "-s", "--no-show-upgraded",
         "-o", "APT::Get::AllowUnauthenticated=false",
@@ -640,13 +735,19 @@ static int cmd_upgrade_all(const char *plan) {
         "-o", "Acquire::AllowDowngradeToInsecureRepositories=false",
         "--no-remove", "--with-new-pkgs", "upgrade", NULL
     };
-    if (!matches_review(argv, plan, false)) return stale();
-    emit_stage("committing");
+    for (;;) {
+        int waited = wait_for_package_managers();
+        if (waited) return waited;
+        struct plan_facts facts;
+        if (!simulate(argv, NULL, false, &facts) || !batch_facts(&facts) || !reviewed(&facts, digest)) return stale();
+        if (!report_apt_locks()) break;
+    }
+    if (!begin_changes()) return cancelled();
     argv[1] = "-y";
     return run_apt_with_status(argv);
 }
 
-static int cmd_install_deb(const char *raw_path, const char *plan) {
+static int cmd_install_deb(const char *raw_path, const char *digest) {
     if (!raw_path || raw_path[0] != '/') {
         fprintf(stderr, "Local package path must be an absolute path.\n");
         return 2;
@@ -674,7 +775,7 @@ static int cmd_install_deb(const char *raw_path, const char *plan) {
         fprintf(stderr, "File is not a valid Debian (.deb) archive.\n");
         return 2;
     }
-    return apply_plan("install-deb", resolved, plan);
+    return apply_plan("install-deb", resolved, digest);
 }
 
 static int cmd_add_repo(const char *id, const char *uri, const char *suite,
@@ -1062,7 +1163,7 @@ static bool fwupd_parse_updates_json(const char *json, struct fwupd_update_item 
 
 static bool parse_fwupd_plan(const char *plan, struct fwupd_update_item *items,
                              size_t max_items, size_t *out_count) {
-    if (!plan || !*plan || !items || !out_count || strlen(plan) > STORE_PLAN_LIMIT) return false;
+    if (!plan || !*plan || !items || !out_count) return false;
     *out_count = 0;
     const char *line = plan;
     while (*line) {
@@ -1389,12 +1490,19 @@ int main(int argc, char **argv) {
     if (chdir("/") != 0) return 126;
 
     // Package names are checked before use and are the only argument logged.
-    // Update All names none: its third argument is the reviewed plan.
+    // Update All names none: its third argument is the reviewed plan's digest.
     bool named = !strcmp(argv[1], "packages") && strcmp(argv[2], "upgrade-all") && valid_pkg_name(argv[3]);
     const char *subject = named ? argv[3] : "", *space = named ? " " : "";
     openlog("lumen-store-helper", LOG_PID, LOG_AUTHPRIV);
     syslog(LOG_NOTICE, "uid %ld through %s: %s %s%s%s", who.uid, who.route, argv[1], argv[2], space, subject);
     fprintf(stderr, "@@LUMEN_STORE:CALLER:%s:%ld\n", who.route, who.uid);
+    // A pipe as standard input is the requester's cancel line. Say so, so that
+    // Store offers Cancel only where the helper is listening.
+    struct stat input;
+    if (fstat(STDIN_FILENO, &input) == 0 && S_ISFIFO(input.st_mode)) {
+        cancel_fd = STDIN_FILENO;
+        fprintf(stderr, "@@LUMEN_STORE:CANCEL:listening\n");
+    }
     emit_stage("verifying");
     int rc = run_command(argc - 1, argv + 1);
     syslog(rc ? LOG_WARNING : LOG_NOTICE, "uid %ld through %s: %s %s%s%s ended with status %d",

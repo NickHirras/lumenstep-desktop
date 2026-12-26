@@ -82,6 +82,7 @@ static BOOL restartIsWaiting(void) {
         [self selectCategory:StoreCategoryUpdates];
     }
     batchExpanded = NO;
+    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: update-all asked");
     [self beginJob:@"Checking the updates…" canStop:YES];
     [backend previewUpdateAllAsync];
 }
@@ -187,7 +188,7 @@ static BOOL restartIsWaiting(void) {
 
 - (NSString *)updateAllHeading {
     NSString *clock = formatElapsedClock(txStartedAt > 0 ? (LMMotionNow() - txStartedAt) : 0);
-    if (cancelingAuth) return F(@"Canceling · %@", clock);
+    if (cancelingAuth || cancelingWait) return F(@"Canceling · %@", clock);
     switch (txPhase) {
         case StoreTxPhaseAuthorizing: return F(@"Waiting for the password · %@", clock);
         case StoreTxPhaseWaitingLock: return F(@"Waiting for another update to finish · %@", clock);
@@ -200,10 +201,10 @@ static BOOL restartIsWaiting(void) {
 }
 
 - (NSString *)updateAllSummary {
-    NSString *title = @"Update All";
+    NSString *title = cancelTooLate ? F(@"Update All · %@", kCancelTooLate) : @"Update All";
     NSInteger total = [[pending toUpgrade] count] + [[pending toInstall] count];
     NSString *clock = formatElapsedClock(txStartedAt > 0 ? (LMMotionNow() - txStartedAt) : 0);
-    if (cancelingAuth) return F(@"%@ · Canceling…", title);
+    if (cancelingAuth || cancelingWait) return F(@"%@ · Canceling…", title);
     switch (txPhase) {
         case StoreTxPhaseAuthorizing:
             return F(@"%@ · Waiting for the administrator’s password… (%@)", title, clock);
@@ -224,19 +225,19 @@ static BOOL restartIsWaiting(void) {
 }
 
 - (NSString *)updateAllGuidance {
-    if (cancelingAuth) return @"Stopping before anything is changed.";
+    if (cancelingAuth || cancelingWait) return @"Stopping before anything is changed.";
     switch (txPhase) {
         case StoreTxPhaseAuthorizing:
             return @"Type an administrator’s password in the dialog. Nothing has been changed yet, and Cancel stops here.";
         case StoreTxPhaseWaitingLock:
-            return F(@"Another program is installing software right now (%@). That is usually this computer’s own automatic updates. Update All starts by itself when it finishes. If it is still busy after ten minutes, Store stops without changing anything.",
-                     [txLockHolder length] ? txLockHolder : @"a package manager");
+            return [self lockWaitGuidance:@"Update All starts"];
         case StoreTxPhaseVerifying:
             return @"Making sure the updates are still exactly the ones you reviewed.";
         case StoreTxPhaseDownloading:
             return @"Downloading from this computer’s software sources. You can keep working.";
         default:
-            return @"You can keep working. Leave the computer on until this finishes. Closing this window does not stop it.";
+            return F(@"%@You can keep working. Leave the computer on until this finishes. Closing this window does not stop it.",
+                     [self cancelTooLateNote]);
     }
 }
 
@@ -251,12 +252,10 @@ static BOOL restartIsWaiting(void) {
         // The helper stopped before APT was told to change anything.
         [self saveCheckpointForPreview:nil issue:nil];
         needsReload = NO;
-        failed = code != STORE_BUSY && code != STORE_STALE;
-        replace(&outcome, code == STORE_BUSY
-            ? @"Another program was still installing software after ten minutes, so nothing was updated. Choose Update All again when it has finished."
-            : code == STORE_STALE
+        failed = code != STORE_STALE;
+        replace(&outcome, code == STORE_STALE
             ? @"The updates changed while Store was getting ready, so nothing was installed. Choose Update All to review what there is now."
-            : @"Update All stopped before anything was changed. Activity has the reason.");
+            : F(@"Update All stopped before anything was changed.%@", kActivityHasReason));
         [self finishJob];
         LMAnnounce(status, outcome);
         if (failed) [self showActivity:nil];
@@ -300,14 +299,14 @@ static BOOL restartIsWaiting(void) {
     if (interrupted) [message appendString:@"Store was closed while Update All was running. "];
     if (![missing count]) {
         [message appendString:total == 1 ? @"The update was installed." : F(@"All %lu updates were installed.", (unsigned long)total)];
-        if (code) [message appendString:@" The installer reported a problem at the end. Activity has the details."];
+        if (code) [message appendFormat:@" The installer reported a problem at the end.%@", kActivityHasDetails];
     } else {
         if (!done) [message appendString:total == 1 ? @"The update was not installed."
             : F(@"None of the %lu updates were installed.", (unsigned long)total)];
         else [message appendFormat:@"%lu of %lu updates %@ installed. %@ %@ not.", (unsigned long)done, (unsigned long)total,
             done == 1 ? @"was" : @"were", namesInWords(missing, 4, @"more"), [missing count] == 1 ? @"was" : @"were"];
         [message appendString:interrupted ? @" If another update is still running, choose Reload in a moment."
-            : @" Activity has the reason."];
+            : kActivityHasReason];
     }
     // The shell's Updates notice offers the restart or the new login. Store only says it is wanted.
     if (done && restartIsWaiting()) [message appendString:@" Restart this computer when it suits you to finish."];

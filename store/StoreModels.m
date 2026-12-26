@@ -195,9 +195,9 @@
 @end
 
 @implementation StoreTransactionPreview
-@synthesize plan, digest, batch;
+@synthesize plan, digest, planDigest, batch;
 - (void)dealloc {
-    [plan release]; [digest release]; [batch release];
+    [plan release]; [digest release]; [planDigest release]; [batch release];
     [action release]; [title release]; [targetName release]; [targetPath release];
     [toInstall release]; [toUpgrade release]; [toRemove release];
     [downloadSummary release]; [diskSummary release]; [rawOutput release];
