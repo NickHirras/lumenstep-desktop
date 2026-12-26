@@ -177,7 +177,9 @@ def discover(service, found, config, previous, schedule=None):
                              else E.SOURCE_EXTENSION_ADDRESS_BOOK)
                 books = list(sources(registry, obj.get_account().props.id, extension))
                 if not books:
-                    issues.append("Waiting for Evolution to discover sources.")
+                    # Evolution has not listed this account's calendars or address books yet.
+                    issues.append("Getting your calendars. This can take a few minutes." if service == "calendar"
+                                  else "Getting your address books. This can take a few minutes.")
                 for book in books:
                     add(book.get_uid(), book.get_display_name(), Book(service, book),
                         service)

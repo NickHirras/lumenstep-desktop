@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import re
+import sys
 import tempfile
 import uuid
 from contextlib import contextmanager
@@ -58,7 +59,10 @@ def accounts(config):
         objects = Goa.Client.new_sync(None).get_accounts()
     except Exception as error:
         if not config["servers"]:
-            raise Notice("Could not reach GNOME Online Accounts.") from error
+            # Why, for the session log. Never the exception's text.
+            print("Online Accounts list could not reach GNOME Online Accounts", type(error).__name__,
+                  file=sys.stderr, flush=True)
+            raise Notice("Your accounts couldn't be read. Try again in a moment.") from error
         objects = []
     for obj in objects:
         p = obj.get_account().props

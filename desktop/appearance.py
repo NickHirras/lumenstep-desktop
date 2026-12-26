@@ -2068,7 +2068,7 @@ class AppearancePane:
             )
         else:
             self.session_note = _label(
-                'Changes apply immediately across the shell and GNUstep apps.',
+                'Changes apply right away.',
                 'note',
             )
         self.session_note.set_valign(Gtk.Align.CENTER)

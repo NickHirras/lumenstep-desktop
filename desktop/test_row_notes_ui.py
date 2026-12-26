@@ -251,9 +251,10 @@ def check_users(d):
     page.under('user.password', words)
     page.strip()
     page.shot('users')
-    words = 'Install lumenstep-terminal to change your password here.'
+    words = 'Changing your password here needs Terminal. Install lumenstep-terminal from Store.'
     page.show(profile=dict(profile, status=words, statusFor='user.password', statusError=True))
     page.under('user.password', words, error=True)
+    page.shot('users-no-terminal')
     # A change nobody on the page asked for is said to the page.
     page.show(profile=dict(profile, status='Loading profile…', statusFor='user.read', statusError=False))
     page.strip('Loading profile…')
@@ -297,16 +298,17 @@ def check_network(d):
     page = Page(d, 'network', manager=1, canScan=1, wireless=1, wifiHardware=1, wifiAllowed=1, connection='Wired',
                 internet='Full', ip='192.0.2.10', gateway='192.0.2.1', networks=[], joinModes=[], saved=[])
     expect(d.click('scan'), 'scan')
-    page.answer('Contacting NetworkManager…', 'scan', networkBusy=1)
+    page.answer('Looking for networks…', 'scan', networkBusy=1)
     said = d.said()
-    assert said['strip'] == '' and any(row['words'] == 'Contacting NetworkManager…' for row in said['rows'].values()), said
+    assert said['strip'] == '' and any(row['words'] == 'Looking for networks…' for row in said['rows'].values()), said
     page.answer('No networks found. Try scanning again.', 'scan', networkBusy=0)
     page.under('scan', 'No networks found. Try scanning again.')
     page.strip()
     page.shot('network')
-    failed = 'NetworkManager could not finish. Check access and try again.'
+    failed = "Couldn't look for networks. Try again."
     page.answer(failed, 'scan', error=True)
     page.under('scan', failed, error=True)
+    page.shot('network-failed')
     print('Network: what a scan found is under the scan button')
 
 

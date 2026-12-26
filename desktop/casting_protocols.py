@@ -1540,7 +1540,7 @@ class MiracastSession:
         from gi.repository import Gio, GLib
         bus = _nm_bus()
         if bus is None:
-            raise RuntimeError('NetworkManager is unavailable for Wi-Fi Direct Miracast.')
+            raise RuntimeError("This computer can't connect straight to that screen right now. Restart the computer and try again.")
         svc = _nm_service()
         settings = {
             'connection': {

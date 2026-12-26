@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""No sentence in System Settings names the service behind a control.
+
+A person reads what happened and what to do. NetworkManager, power-profiles-daemon and the rest
+are named in the session log, where someone looking for the cause will look. A package is named in
+one place only: where it is missing and installing it is what there is to do, as "Install NAME
+from Store". Actions & AI keeps stdio and ACP, which that page's readers know.
+This reads the sources and runs none of them.
+"""
+import os
+from pathlib import Path
+import re
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
+
+from test_saved_passwords import NATIVE, ROOT, sentences
+
+# System Settings, and what speaks through its pages and through the panel's own network list.
+PYTHON = ('desktop/settings.py', 'desktop/online_accounts.py', 'desktop/wifi.py', 'desktop/displays.py',
+          'desktop/appearance.py', 'desktop/input_devices.py', 'desktop/user_profile.py', 'desktop/printers.py',
+          'desktop/bluetooth.py', 'desktop/casting.py', 'desktop/casting_protocols.py', 'desktop/hardware_report.py',
+          'google/hub.py', 'google/profiles.py', 'google/drive_mount.py', 'google/library_eds.py', 'google/sign_in.py')
+SERVICES = re.compile(
+    r'(?<![\w/.~_-])(?:NetworkManager|power-profiles-daemon|AccountsService|GNOME Online Accounts|Evolution|'
+    r'polkit|systemd|D-Bus|UDisks2?|BlueZ|PipeWire|WirePlumber|rclone|GVfs|labwc|compositor|APT|CUPS)(?![\w/_-])')
+# A Debian package by its own name: lower case with a hyphen, or one of the two that have none.
+PACKAGE = re.compile(r'(?<![\w/.~_-])(?:[a-z][a-z0-9]+(?:-[a-z0-9]+)+|cups)(?![\w/_-])')
+WORDS = {'built-in', 'sign-in', 'on-device', 'read-only', 'plug-in', 'full-screen', 'right-click', 'two-finger',
+         'one-time', 'pop-up', 'in-app', 'on-screen', 'e-mail', 'wi-fi', 'third-party', 'hands-free', 'opt-in',
+         'top-level', 'auto-level', 'well-known', 'long-press', 'drag-and-drop', 'up-to-date', 'out-of-date'}
+
+
+def spoken(text):
+    """A sentence or a label, not a key, a path or a list of names a program matches against."""
+    return ' ' in text and (text[:1].isupper() or re.search(r'[.!?…]$', text)) and not text.startswith(('/', 'org.'))
+
+
+def trouble(text):
+    if not spoken(text):
+        return None
+    if SERVICES.search(text):
+        return 'names a service'
+    packages = [name for name in PACKAGE.findall(text) if name not in WORDS]
+    if packages and text[:1].isupper() and re.search(r'\bInstall\b', text) and not text.endswith('from Store.'):
+        return 'names a package without saying to install it from Store'
+    return None
+
+
+class ServiceNames(unittest.TestCase):
+    def test_python_says_what_happened(self):
+        found = []
+        for name in PYTHON:
+            for text in sentences((ROOT / name).read_text(encoding='utf-8')):
+                why = trouble(' '.join(text.split()))
+                if why:
+                    found.append((name, why, text[:120]))
+        self.assertEqual(found, [], 'say what happened and what to do, and log the service')
+
+    def test_settings_says_what_happened(self):
+        text = (ROOT / 'desktop/LumenSettings.m').read_text(encoding='utf-8', errors='replace')
+        text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+        found = []
+        for line in text.splitlines():
+            code = line.split('//')[0] if '@"' not in line.partition('//')[2] else line
+            for literal in NATIVE.findall(code):
+                why = trouble(literal)
+                if why:
+                    found.append((why, literal[:120]))
+        self.assertEqual(found, [], 'say what happened and what to do')
+
+    def test_the_rule_reads_what_it_should(self):
+        self.assertEqual(trouble('Contacting NetworkManager…'), 'names a service')
+        self.assertEqual(trouble('Could not change power mode. Check power-profiles-daemon permissions.'), 'names a service')
+        self.assertEqual(trouble('Install lumenstep-inference through APT to run models on this computer.'), 'names a service')
+        self.assertEqual(trouble('Install lumenstep-terminal to change your password here.'),
+                         'names a package without saying to install it from Store')
+        self.assertIsNone(trouble('Changing your password here needs Terminal. Install lumenstep-terminal from Store.'))
+        self.assertIsNone(trouble("The power mode couldn't be changed. Try again."))
+        self.assertIsNone(trouble('Use the built-in sign-in for this account.'))
+        self.assertIsNone(trouble('nm-connection-editor'))
+
+
+if __name__ == '__main__':
+    unittest.main()

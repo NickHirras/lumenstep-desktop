@@ -116,7 +116,7 @@ class Fixture(unittest.TestCase):
 class HubTests(Fixture):
     def test_reply_and_failures(self):
         self.assertEqual(O.hub_call(dict(op='list'), 5, str(self.hub))['accounts'][0]['id'], 'google:1')
-        self.assertIn('not installed', O.hub_call(dict(op='list'), 5, '/nonexistent/hub.py')['error'])
+        self.assertEqual(O.hub_call(dict(op='list'), 5, '/nonexistent/hub.py')['error'], O.UNAVAILABLE)
         broken = Path(self.tmp.name) / 'broken.py'
         broken.write_text('import sys; print("[1]"); sys.exit(3)')
         self.assertEqual(O.hub_call(dict(op='list'), 5, str(broken))['error'], O.FAILED)

@@ -173,4 +173,4 @@ class Book:
         if self.service == "contacts":
             return {"status": {"create": "Contact created", "edit": "Changes saved",
                                "delete": "Contact deleted"}[action]}
-        return {"status": "Saved in Evolution. Server confirmation may follow."}
+        return {"status": "Saved on this computer. It can take a moment to reach your account."}

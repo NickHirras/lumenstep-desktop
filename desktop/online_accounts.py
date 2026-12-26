@@ -23,7 +23,7 @@ LIST_TIMEOUT, WRITE_TIMEOUT, ADD_TIMEOUT = 20, 30, 90
 # Turning Drive on waits for a sign-in in the browser. The account service gives that
 # SIGN_IN_LIMIT seconds in google/drive_mount.py, then checks the account and saves it.
 DRIVE_TIMEOUT = 340
-UNAVAILABLE = 'Online Accounts is not installed. Install the lumenstep-accounts package.'
+UNAVAILABLE = "Online Accounts isn't installed on this computer. Install lumenstep-accounts from Store."
 FAILED = 'The account service did not answer. Try again in a moment.'
 # Shown under the Drive switch from the moment it is turned on until the browser sign-in is over,
 # in the order it happens.
@@ -308,7 +308,7 @@ class OnlineAccounts:
         self.about = ('', 'consent')
         binary = shutil.which(self.consent_command)
         if not binary:
-            self.problem = 'Install gnome-online-accounts-gtk to add Google or CalDAV accounts.'
+            self.problem = "The window for adding these accounts isn't installed. Install gnome-online-accounts-gtk from Store."
             return
         try:
             process = subprocess.Popen([binary], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

@@ -180,7 +180,7 @@ class Profile:
             return 'Layout and Compose changes take effect at your next login.'
         self.render(new)
         if not reload_compositor():
-            return 'Saved for your next login. No active LumenStep compositor found.'
+            return 'Saved. It takes effect the next time you sign in.'
         return 'Preferences saved. Available features depend on the device.'
 
 

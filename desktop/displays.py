@@ -204,7 +204,13 @@ finally:
 
 
 class DisplayError(RuntimeError):
-    """Raised when querying, validating, or applying display settings fails."""
+    """Raised when querying, validating, or applying display settings fails.
+
+    Its words are shown to the person. The tool's name and its own output go to the session log.
+    """
+
+
+UNREADABLE = "The displays couldn't be read. Try again."
 
 
 @dataclass(frozen=True)
@@ -536,9 +542,11 @@ def parse_wlr_randr_json(raw: str) -> list[DisplayOutput]:
     try:
         payload = json.loads(raw)
     except ValueError as exc:
-        raise DisplayError(f'Failed to parse wlr-randr output: {exc}') from exc
+        print('Displays: wlr-randr output could not be parsed:', exc, flush=True)
+        raise DisplayError(UNREADABLE) from exc
     if not isinstance(payload, list):
-        raise DisplayError('Unexpected wlr-randr JSON format (expected list).')
+        print('Displays: unexpected wlr-randr JSON format (expected list)', flush=True)
+        raise DisplayError(UNREADABLE)
 
     outputs: list[DisplayOutput] = []
     seen: set[str] = set()
@@ -1124,7 +1132,7 @@ class WlrRandrBackend:
     def _run(self, argv: list[str]) -> subprocess.CompletedProcess:
         exe = self.executable()
         if not exe:
-            raise DisplayError('wlr-randr is not installed.')
+            raise DisplayError("Displays can't be changed here. Install wlr-randr from Store.")
         cmd = [exe, *argv[1:]] if argv and argv[0] in ('wlr-randr', exe) else [exe, *argv]
         env = dict(os.environ, LC_ALL='C.UTF-8', NO_COLOR='1')
         try:
@@ -1138,12 +1146,15 @@ class WlrRandrBackend:
                 env=env,
             )
         except OSError as exc:
-            raise DisplayError(f'Failed to run wlr-randr: {exc}') from exc
+            print('Displays: wlr-randr could not be run:', exc, flush=True)
+            raise DisplayError(UNREADABLE) from exc
         except subprocess.TimeoutExpired as exc:
-            raise DisplayError('wlr-randr timed out.') from exc
+            print('Displays: wlr-randr timed out', flush=True)
+            raise DisplayError('The displays took too long to answer. Try again.') from exc
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or f'exit code {proc.returncode}').strip()
-            raise DisplayError(f'wlr-randr failed: {detail}')
+            print('Displays: wlr-randr failed:', detail, flush=True)
+            raise DisplayError("The displays didn't accept that. Try again, or choose another setting.")
         return proc
 
     def query(self) -> list[DisplayOutput]:
@@ -1206,7 +1217,7 @@ class WlrRandrBackend:
                     return
                 if attempt == 0:
                     self._run(argv)
-            raise DisplayError('The compositor could not restore the requested display positions.')
+            raise DisplayError("The displays couldn't be put back where they were.")
 
 
 # ---------------------------------------------------------------------------
@@ -2740,7 +2751,7 @@ class DisplaysPane:
         self.live_outputs = [o.clone() for o in outputs]
 
         if not outputs:
-            self._show_banner('No connected displays reported by wlr-randr.', error=True)
+            self._show_banner('No connected displays were found.', error=True)
             self._set_unavailable_state()
             return
 

@@ -360,7 +360,7 @@ def check_edges(d):
 
 def check_unavailable(d):
     for reason, words in (('preview', 'Use the host computer to manage printers.'),
-                          ('missing', 'Printing support is not installed. Install the cups and python3-cups packages to add printers.'),
+                          ('missing', 'Printing isn’t installed on this computer. To add printers, install cups and python3-cups from Store.'),
                           ('stopped', 'The print service is not running.')):
         d.push(dict(available=False, reason=reason))
         names = d.names()

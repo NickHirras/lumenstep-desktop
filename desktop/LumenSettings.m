@@ -5889,14 +5889,14 @@ static NSArray *bundledProfileAvatars(void) {
     [self row:@"IPv4 address" detail:[text(state,@"ip") length] ? text(state,@"ip") : @"—"];
     [self row:@"Gateway" detail:[text(state,@"gateway") length] ? text(state,@"gateway") : @"—"];
     if (!number(state,@"manager")) {
-        [self help:number(state,@"seat") ? @"NetworkManager is unavailable." : @"Use the host computer to manage connections."];
+        [self help:number(state,@"seat") ? @"Networks can’t be set up here right now. Restart the computer and try again." : @"Use the host computer to manage connections."];
         return;
     }
     BOOL busy=number(state,@"networkBusy"), ready=number(state,@"canScan") && !busy;
     if (field(state,@"wireless")) {
         [self heading:@"Wi-Fi"];
         NSString *wifiSub=!number(state,@"wifiHardware") ? @"Wi-Fi is blocked. Check the hardware switch or airplane mode." :
-            (!number(state,@"wifiAllowed") ? @"Switching Wi-Fi requires NetworkManager permission." :
+            (!number(state,@"wifiAllowed") ? @"Your account isn’t allowed to turn Wi-Fi on or off. Ask an administrator of this computer." :
             (!number(state,@"wireless") ? @"Turn on Wi-Fi to scan or connect to nearby networks." : nil));
         NSSwitch *radio=[self check:@"Enable Wi-Fi" detail:wifiSub key:@"wireless" on:number(state,@"wireless")];
         [radio setEnabled:!busy && number(state,@"wifiHardware") && number(state,@"wifiAllowed")];
@@ -5907,7 +5907,7 @@ static NSArray *bundledProfileAvatars(void) {
         if (index<0 || index>=[field(state,@"networks") count]) index=0;
         NSString *mode=[field(state,@"joinModes") objectAtIndex:index];
         NSString *modeNote=[mode isEqual:@"connected"] ? @"Currently connected" :
-            ([mode isEqual:@"editor"] ? (number(state,@"editor") ? @"Use Manage connections for this security type" : @"Requires NetworkManager connection editor") :
+            ([mode isEqual:@"editor"] ? (number(state,@"editor") ? @"Use Manage connections for this security type" : @"This kind of network can’t be joined here. Install nm-connection-editor from Store.") :
             ([mode isEqual:@"open"] ? @"Open network — traffic may be visible to others" : nil));
         networks=[self choice:@"Nearby networks" detail:modeNote key:@"nearby" items:field(state,@"networks") index:index];
         if ([mode isEqual:@"open"]) {
@@ -6524,7 +6524,7 @@ static NSArray *bundledProfileAvatars(void) {
     if (!number(info,@"available")) {
         NSString *reason=text(info,@"reason");
         [self help:[reason isEqual:@"preview"] ? @"Use the host computer to manage printers." :
-            [reason isEqual:@"missing"] ? @"Printing support is not installed. Install the cups and python3-cups packages to add printers." :
+            [reason isEqual:@"missing"] ? @"Printing isn’t installed on this computer. To add printers, install cups and python3-cups from Store." :
             [reason isEqual:@"stopped"] ? @"The print service is not running." : @"Printers are not available right now."];
         if ([reason isEqual:@"stopped"])
             [form addRow:nil controls:[NSArray arrayWithObject:[self button:@"Try Again" key:@"printers.refresh"]]];
@@ -7162,7 +7162,7 @@ static NSArray *bundledProfileAvatars(void) {
     BOOL available=number(info,@"available"), busy=number(info,@"busy"), hasTerms=NO;
     NSString *loaded=text(info,@"loaded");
     [self help:available ? @"Download models from Hugging Face for this account, then choose On This Device in Assistant. SmolVLM supports pictures as well as text."
-        : @"Install lumenstep-inference through APT to run models on this computer."];
+        : @"Models that run on this computer aren’t installed. Install lumenstep-inference from Store."];
     NSArray *performanceIDs=words(@"automatic|performance|balanced|battery|gpu-free");
     NSArray *performanceNames=words(@"Automatic|Best Performance|Balanced|Best Battery Life|Keep GPU Free");
     NSUInteger performanceIndex=[performanceIDs indexOfObject:text(info,@"performance")];

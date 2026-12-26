@@ -245,7 +245,7 @@ def redact_error(error, secret=None):
         if secret and secret in text:
             return 'Invalid credentials.'
         return text
-    return 'NetworkManager could not complete the request. Check Wi-Fi, credentials and access.'
+    return "That didn't work. Check that Wi-Fi is on and the password is right, then try again."
 
 
 class Picker:
@@ -301,7 +301,7 @@ class Picker:
         try:
             result = task.result()
         except (OSError, subprocess.SubprocessError, ValueError):
-            self.status.set_text('NetworkManager could not complete the request. Check Wi-Fi, credentials and access.')
+            self.status.set_text("That didn't work. Check that Wi-Fi is on and the password is right, then try again.")
             return
         success(result)
 

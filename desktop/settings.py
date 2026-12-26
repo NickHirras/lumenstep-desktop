@@ -114,6 +114,19 @@ def may_send_hardware_report():
     return bool(hardware_report.stand_in() or (PERSONAL and SEAT and os.getenv('LUMEN_INSTALLED') == '1'))
 
 
+# What a network request says while it runs, and when it did not happen. Why it did not goes to the
+# session log, where the service's own name belongs.
+NETWORK_WAITING = dict(wireless='Changing Wi-Fi…', scan='Looking for networks…', saved='Reading saved networks…',
+                       join='Connecting…', connect='Connecting…', forget='Forgetting this network…')
+NETWORK_FAILED = dict(
+    wireless="Wi-Fi couldn't be changed. Try again.",
+    scan="Couldn't look for networks. Try again.",
+    saved="Couldn't read your saved networks. Try again.",
+    join="Couldn't connect to this network. If it has a password, check it and try again.",
+    connect="Couldn't connect to this network. Check that it is in reach and try again.",
+    forget="Couldn't forget this network. Try again.")
+
+
 def say(self, words, key, error=False):
     """Say what became of one request. Settings shows it under the row of the control that asked
     (HIG: What a row says) and looks like an error only when the request did not happen."""
@@ -1377,8 +1390,8 @@ class Settings:
         def finish(task):
             ok = not task.exception() and bool(task.result())
             if not ok:
-                say(self, 'Could not change power mode. Check power-profiles-daemon permissions.',
-                    'powerProfile', error=True)
+                print('Settings power: power-profiles-daemon refused the mode or did not answer', flush=True)
+                say(self, "The power mode couldn't be changed. Try again.", 'powerProfile', error=True)
             self.refresh_once()
 
         self.pool.submit(power.set_power_profile, profile, enabled=True).add_done_callback(
@@ -1844,7 +1857,9 @@ class Settings:
                 self.publish()
                 return
             if result.exception():
-                say(self, 'NetworkManager could not finish. Check access and try again.', key, error=True)
+                # Only what kind of failure: the request itself can hold a Wi-Fi password.
+                print('Settings network: NetworkManager did not finish', key, type(result.exception()).__name__, flush=True)
+                say(self, NETWORK_FAILED[key], key, error=True)
             elif key in ('scan', 'saved'):
                 setattr(self, 'networks' if key == 'scan' else 'saved', result.result())
                 say(self, 'Select a network.' if result.result() else (
@@ -1855,7 +1870,7 @@ class Settings:
             self.publish()
         self.network_busy = True
         self.saved = self.networks = []
-        say(self, 'Contacting NetworkManager…', key)
+        say(self, NETWORK_WAITING[key], key)
         self.pool.submit(task).add_done_callback(lambda result: GLib.idle_add(finish, result))
 
     def gallery_previews(self, channel, value):
@@ -1905,7 +1920,7 @@ class Settings:
                 )
                 told('Follow the prompts in Terminal. Passwords stay hidden as you type.')
             except OSError:
-                told('Install lumenstep-terminal to change your password here.', error=True)
+                told('Changing your password here needs Terminal. Install lumenstep-terminal from Store.', error=True)
             self.publish()
             return
         self.profile_busy = True
@@ -1922,8 +1937,10 @@ class Settings:
                     told('Profile updated.')
             except ValueError as error:
                 told(str(error), error=True)
-            except (OSError, GLib.Error, KeyError):
-                told('Could not access your profile. Check AccountsService and permissions.', error=True)
+            except (OSError, GLib.Error, KeyError) as error:
+                print('Settings users: AccountsService refused or did not answer', action, type(error).__name__, flush=True)
+                told("Your name and picture couldn't be read. Try again." if action == 'read' else
+                     "That couldn't be saved. Try again.", error=True)
             if self.channel:
                 self.publish()
 
