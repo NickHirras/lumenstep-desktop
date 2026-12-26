@@ -95,7 +95,7 @@ class TestSwitcherHelpers(unittest.TestCase):
             self.assertTrue(any(bytes(surf.get_data())))
 
     def test_settings_tints_stock_symbol_and_preserves_custom_icon(self):
-        for icon_name in ('preferences-system-symbolic', 'custom-settings'):
+        for icon_name in ('org.lumenstep.settings-symbolic', 'custom-settings'):
             with self.subTest(icon=icon_name):
                 keyfile = switcher.GLib.KeyFile()
                 keyfile.set_string('Desktop Entry', 'Type', 'Application')
@@ -111,7 +111,7 @@ class TestSwitcherHelpers(unittest.TestCase):
                       patch('media_keys._load_symbolic_surface') as symbolic):
                     ink.return_value = (1, 1, 1, 1)
                     actual = installed.icon_surface('LumenSettings', 'System Settings', 64, 2)
-                    if icon_name == 'preferences-system-symbolic':
+                    if icon_name == 'org.lumenstep.settings-symbolic':
                         load.assert_not_called()
                         symbolic.assert_called_once_with(icon_name, 64, 2, ink.return_value)
                         self.assertIs(actual, symbolic.return_value)
