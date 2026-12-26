@@ -1,6 +1,6 @@
 # LumenStep's registration with Google
 
-Standard releases have no registration with Google and need none: skip this checklist for normal builds. The GitHub workflow needs no Google secrets. A build without the registration [does not offer Drive](README.md#drive-and-large-folders), and loses nothing else.
+A build offers Drive only when it carries LumenStep's registration with Google. A build without it [does not offer Drive](README.md#drive-and-large-folders) and loses nothing else, so pull requests, forks and a developer's own builds need none of this. Public releases are to carry it. See [Building with the registration](#building-with-the-registration) for where that stands.
 
 ## The decision: Drive only
 
@@ -13,7 +13,16 @@ Standard releases have no registration with Google and need none: skip this chec
 
 The production project is [lumenstep-desktop](https://console.cloud.google.com/auth/overview?project=lumenstep-desktop). Use [lumenstep-desktop-dev](https://console.cloud.google.com/auth/overview?project=lumenstep-desktop-dev) for testing. Keep billing off for the Standard Tier and monitor project quotas. A shared registration gives each user a separate Google grant. Quota exhaustion can throttle the entire project.
 
-The [optional direct client](README.md#optional-direct-google-api-client) is a developer's tool and no part of this: whoever uses it makes a registration of their own, with the scopes they choose. **To settle before a registered build is published:** the registration is packaged in `lumenstep-google`, beside that client, and `lumenstep-accounts connect` falls back to the packaged registration when the developer has no file of their own. With a registration for Drive only it would ask Google for scopes the registration does not have. Ship the registration with `lumenstep-accounts`, where Drive's sign-in is, or stop the direct client from using it.
+The [optional direct client](README.md#optional-direct-google-api-client) is a developer's tool and no part of this: whoever uses it makes a registration of their own, with the scopes they choose, and it reads only that file in their home folder. It never uses the one a release carries, which would ask Google for scopes this registration does not have. The registration ships in `lumenstep-accounts`, beside the sign-in that uses it, so a registered build depends on nothing more than an unregistered one, and `lumenstep-google` stays optional in both.
+
+## The decision: public releases carry it before Google has verified it
+
+Decided by the maintainer on 2026-12-26: "Ship unverified, there's only a few test users right now and I'll test with the unverified version until the verified one is ready to use." So:
+
+- **What a person sees.** Turning Drive on opens Google's page in the browser. Until verification is through, Google first says that it has not verified this app, and the person has to choose to go on to LumenStep before the page that asks for permission appears. After that Drive works as it will later.
+- **The cap.** An app in production that is not verified may be used by 100 new people in all. Google says the count cannot be reset or changed. Each account that turns Drive on counts once, the maintainer's test accounts included. When it is reached, nobody new can turn Drive on until verification is through, and those who have it keep it.
+- **No seven days.** In production a sign-in lasts. Only in Testing did it end seven days after consent.
+- Verification goes on beside it, steps 6 and 7 below. Nothing in a package changes when it is through: the warning goes away on Google's side.
 
 ## Try Drive with a registration of your own
 
@@ -38,23 +47,25 @@ Read from Google's documentation on 2026-12-25. Check it again before starting, 
 7. **The security assessment.** Google requires a yearly assessment by an approved outside firm for apps that reach restricted data "from or through a third-party server". LumenStep keeps tokens on the person's own computer and has no server. Say so in the submission and ask to be treated as local-only. Google decides. If it is required it is the one step that costs money, and it recurs every year.
 8. **Every year** Google verifies an app with restricted scopes again.
 
-**Where it stands on 2026-12-26.** Steps 2 to 4 are done in the production project: the Drive API is on, the app is set up for an External audience with the Drive scope and no other, and the Desktop client exists. `lumenstep.org` is confirmed in Search Console with a DNS record, so no file on the website is needed for it. The app is still in Testing. Open: the privacy page of step 1, then steps 5 to 7. The registration file is the maintainer's and stays outside the checkout.
+**Where it stands on 2026-12-26.** Steps 2 to 5 are done in the production project: the Drive API is on, the app is set up for an External audience with the Drive scope and no other, the Desktop client exists and the publishing status is In production. The console says “Your app requires verification” and counts 0 of 100 users. The home page, the privacy policy link and the authorized domain `lumenstep.org` are filled in, and there is no logo. `lumenstep.org` is confirmed in Search Console with a DNS record, so no file on the website is needed for it. Open: the privacy page of step 1, then steps 6 and 7. The registration file is the maintainer's and stays outside the checkout.
 
 A narrower scope does not avoid this: `drive.file` sees only files the app itself made or opened, and `drive.readonly` is restricted too. Verification itself has no fee.
 
-## Local signing machine
+## Building with the registration
 
 ```sh
 client="$HOME/.config/lumenstep-release/google-client.json"
 install -d -m 700 "$(dirname "$client")"
 install -m 600 /path/to/download.json "$client"
 python3 -I google/release-client.py check "$client"
-python3 -I google/release-client.py upload "$client"
 LUMEN_GOOGLE_CLIENT_FILE="$client" ./lumen packages
+LUMEN_SIGN_IN_PACKAGES=build/packages bash google/sign-in-test
 ```
 
-The upload command passes only the production Desktop registration to `gh secret set` over stdin in the `google-release` GitHub environment, restricted to the main branch. No workflow is required. GitHub secrets cannot be downloaded back through the CLI. Keep the private local original for release builds. The Debian Actions workflow never reads this environment. Continue using the existing local archive signing process. Never put an archive signing key in a client package.
+The package builder accepts only the designated production project and client ID prefix. It passes the registration through a pipe to the final offline packaging container, which puts it in `lumenstep-accounts` at `/usr/lib/lumenstep/google/google-client.json`. Only the project ID, desktop client ID and its SDK-required client secret are included. Anyone can extract those desktop fields. Google [treats desktop clients as public](https://developers.google.com/identity/protocols/oauth2/native-app). PKCE protects authorization codes. It cannot stop a different program from presenting the same client ID. Track abuse and plan for replacement builds if the registration changes.
 
-The package builder accepts only the designated production project and client ID prefix. It passes the registration through a pipe to the final offline packaging container. Only the project ID, desktop client ID and its SDK-required client secret are included. Anyone can extract those desktop fields. Google [treats desktop clients as public](https://developers.google.com/identity/protocols/oauth2/native-app). PKCE protects authorization codes. It cannot stop a different program from presenting the same client ID. Track abuse and plan for replacement builds if the registration changes.
+The last command checks the build before anything is signed. It installs the built `lumenstep-accounts` and `lumenstep-google` in a disposable container with no network, in which Google's names lead to a stand-in, and checks that Drive is offered with the registration the package carries, that the sign-in is LumenStep's own and asks Google for the Drive scope and nothing else, and that the direct client refuses to start without a registration of the developer's own. Use `python3 -B google/test_release.py` to test validation and mocked upload. Run `bash google/installed-test` only in a disposable offline Debian container with both accounts and google packages installed. Never sign in to a real account to test a build.
 
-Without `LUMEN_GOOGLE_CLIENT_FILE`, builds omit the registration, Online Accounts does not offer Drive, and the desktop metapackage depends on lumenstep-accounts without requiring lumenstep-google. Never publish two different builds under the same Debian version. Bump the release version before publishing. Check the registered build in an isolated test login before signing. Use `python3 -B google/test_release.py` to test validation and mocked upload. Run `bash google/installed-test` only in a disposable offline Debian container with both accounts and google packages installed.
+Without `LUMEN_GOOGLE_CLIENT_FILE`, a build omits the registration and Online Accounts does not offer Drive. The packages are otherwise the same, with the same dependencies. Never publish two different builds under the same Debian version. Bump the release version before publishing.
+
+**Published releases do not carry it yet.** A release is built, signed and published by the [package workflow](../.github/workflows/packages.yml) from a tag ([Release procedure](../docs/recovery.md#release-procedure)), and that workflow never reads the registration, so its packages have none. `python3 -I google/release-client.py upload "$client"` stores the registration as the secret `GOOGLE_DESKTOP_CLIENT_JSON` of the `google-release` GitHub environment, over stdin, and GitHub cannot give it back, so keep the private original. Until the workflow's build takes that secret for main and for release tags, a registered build exists only where someone ran the commands above, and such a build must not be signed and published by hand beside a release of the same version. Changing the workflow is the maintainer's decision. Never put an archive signing key in a client package.

@@ -22,22 +22,23 @@ from provider import SCOPES, FORMS, Conflict, Google, Transport, validate
 
 ROOT = Path.home() / ".local/share/lumenstep/online-accounts"
 CONFIG = Path.home() / ".config/lumenstep/google-client.json"
-PACKAGED = Path("/usr/lib/lumenstep/google/google-client.json")
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 EMAIL = "https://www.googleapis.com/auth/userinfo.email"
 
 
 def client():
-    path = CONFIG if CONFIG.exists() else PACKAGED
+    """The developer's own registration, with the scopes they chose for it.
+
+    Never the one a release carries: that is LumenStep's, for Drive and nothing else (RELEASE.md), and
+    asking Google for mail, calendar or contacts under it would be refused and counted against it.
+    """
+    path = CONFIG
     if not path.exists():
         raise SystemExit("No Google registration. See the Online Accounts setup guide.")
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode):
         raise SystemExit("Expected a regular Google client file.")
-    if path == PACKAGED:
-        if info.st_uid != 0 or info.st_mode & 0o022:
-            raise SystemExit("Insecure packaged client permissions.")
-    elif info.st_uid != os.getuid() or info.st_mode & 0o077:
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise SystemExit("Use an owner-only Google desktop client file.")
     config = json.loads(path.read_bytes())["installed"]
     return dict(client_id=config["client_id"], client_secret=config["client_secret"],

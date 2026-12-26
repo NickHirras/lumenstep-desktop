@@ -1232,6 +1232,44 @@ class FromSettings(Settings):
         self.assertEqual(after["accounts"][0]["drive"], dict(status="Getting Drive ready…", attention=False))
         self.assertIsNotNone(saved(self.account))
 
+    def test_with_only_the_registration_a_release_carries(self):
+        """As installed from a registered release: the file is the package's, and nobody has one of their own.
+
+        With LUMEN_SIGN_IN_PACKAGES, google/sign-in-test installs the built packages first, and the file
+        and the direct client are the ones they carry.
+        """
+        packaged, client, direct = drive_mount.PACKAGED_CLIENT, CLIENT[0], [sys.executable, "-B", str(HERE / "accounts.py")]
+        if os.environ.get("LUMEN_SIGN_IN_PACKAGES"):
+            self.assertEqual((packaged.stat().st_uid, packaged.stat().st_mode & 0o777), (0, 0o644))
+            carried = json.loads(packaged.read_text())["installed"]
+            self.assertEqual(set(carried), {"project_id", "client_id", "client_secret"})
+            client, direct = carried["client_id"], ["/usr/bin/lumenstep-accounts"]
+        else:
+            self.assertFalse(packaged.exists())
+            packaged.parent.mkdir(parents=True, exist_ok=True)
+            packaged.write_text(REGISTRATION.read_text())
+            packaged.chmod(0o644)
+            self.addCleanup(packaged.unlink)
+        REGISTRATION.unlink()
+        self.model.refresh()
+        self.settle()
+        self.assertIn("files", self.model.snapshot()["accounts"][0]["available"])
+        person = Person(approves)
+        self.model.toggle(self.account, "files", 1)
+        self.assertIn("Drive is on.", person.seen()[2])
+        self.settle()
+        self.assertTrue(self.drive())
+        # Google was asked as LumenStep, for Drive and for nothing else.
+        asked = dict(GOOGLE.asked)
+        self.assertEqual((asked["client_id"], asked["scope"]), (client, "https://www.googleapis.com/auth/drive"))
+        # The direct client is a developer's tool with a registration of its own. It does not borrow this one
+        # to ask Google for mail, calendar and contacts: it stops before a browser opens.
+        before = openings()
+        tried = subprocess.run([*direct, "connect", "mail", "contacts", "calendar"], capture_output=True, text=True, timeout=60)
+        self.assertEqual((tried.returncode, tried.stderr.strip().splitlines()[-1:]),
+                         (1, ["No Google registration. See the Online Accounts setup guide."]))
+        self.assertEqual((openings(), GOOGLE.asked), (before, asked))
+
     def test_cancel_is_said_under_the_switch_and_not_as_an_error(self):
         person = Person(lambda address: fetch(google_sends(sent_on(address), "cancel")))
         self.model.toggle(self.account, "files", 1)
