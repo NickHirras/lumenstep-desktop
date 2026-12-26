@@ -16,7 +16,7 @@ tar xzf "$name.tar.gz" -C "$stage"
 # A release carries Drive's registration (google/RELEASE.md). A build of main
 # may not have it yet, and a tag then builds its own.
 accounts=$(echo "$stage/$name"/lumenstep-accounts_*_"$arch".deb)
-if [[ ${GITHUB_REF:-} == refs/tags/v* ]] &&
+if [[ ${GITHUB_REF:-} == refs/tags/rehearse-v* ]] &&
    ! dpkg-deb -c "$accounts" | grep '/usr/lib/lumenstep/google/google-client\.json$' >/dev/null; then
     echo "lumenstep-accounts for $arch carries no registration for Drive" >&2
     exit 1

@@ -1,8 +1,8 @@
 name: Debian packages
 on:
   push:
-    branches: [main]
-    tags: ['v*']
+    branches: [main, rehearse-registration]
+    tags: ['v*', 'rehearse-v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -35,8 +35,8 @@ jobs:
           persist-credentials: false
       - name: Check release version and ancestry
         run: |
-          test "$GITHUB_REF_NAME" = "v$(cat login/version)"
-          git merge-base --is-ancestor HEAD origin/main
+          test "${GITHUB_REF_NAME#rehearse-}" = "v$(cat login/version)"
+          git merge-base --is-ancestor HEAD origin/rehearse-registration
       - name: Say whether this release needs a new ISO
         continue-on-error: true
         env:
@@ -151,7 +151,7 @@ jobs:
     # that keeps it is named for those pushes only, so a pull request and a
     # manual run never see it.
     environment:
-      name: ${{ github.event_name == 'push' && 'google-release' || '' }}
+      name: ${{ github.event_name == 'push' && 'google-release-rehearsal' || '' }}
       deployment: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
