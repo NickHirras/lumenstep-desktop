@@ -220,6 +220,7 @@ With APT’s default settings the [recommendations](recommends) also cover the f
 | Storage | UDisks, udiskie, GVfs backends, FUSE, xorriso for writing discs, and dosfstools and wimtools for USB drives that install Windows |
 | Laptop power | UPower and power profiles (`power-profiles-daemon` or `tuned-ppd`), with an alternative for existing TLP setups |
 | Appearance and media | Debian desktop artwork, Noto fonts, GStreamer base, good, bad and ugly plug-ins, PulseAudio output and libav |
+| Casting | Fraunhofer's AAC-ELD encoder (`libfdk-aac2t64`), the form a television takes a mirrored screen's sound in over AirPlay. Debian keeps it in non-free, so APT passes over it unless that section is enabled, as it is on a system installed from the ISO. Without it the screen is mirrored and its sound stays on the computer |
 
 Use `apt -s install` with the file list below to inspect the plan. Add `--no-install-recommends` to skip optional packages. Installing daemons can enable machine-wide services. With the recommended packages, udiskie handles removable storage and GVfs provides access to mounted shares. The full desktop recommends Lumen Greeter when no display manager is installed. Installing the greeter package explicitly changes the greetd service command via a systemd drop-in. Leave this package out to retain your current greetd configuration. The SDDM theme remains optional. The minimal session leaves login setup to you.
 

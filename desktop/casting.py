@@ -789,11 +789,11 @@ class CastingService:
                 self._session_obj = sess
             elif (target.protocol == 'airplay2' and sess is None and target.transport != 'raop'
                   and mode in ('screen', 'window') and not params['test_pattern']
-                  and self._start_airplay_mirroring(target, params)):
-                if params['include_audio']:
-                    # The picture is all that travels this way.
+                  and (mirroring := self._start_airplay_mirroring(target, params)) is not None):
+                if params['include_audio'] and not mirroring.sound:
+                    # This receiver takes the picture alone.
                     params = {**params, 'include_audio': False}
-                    self.note = f'Sound stays on this computer while {target.name} shows the screen.'
+                    self.note = self._sound_stays(target)
             elif target.protocol == 'airplay2':
                 if sess is None:
                     sess = AirPlay2Session(
@@ -913,31 +913,39 @@ class CastingService:
         return airplay_mirroring.CodePairing(
             target.host, target.port, on_save_pairing=lambda creds: self.pairings.set(target.id, creds))
 
-    def _start_airplay_mirroring(self, target: CastTarget, params: dict) -> bool:
+    @staticmethod
+    def _sound_stays(target: CastTarget) -> str:
+        return f'Sound stays on this computer while {target.name} shows the screen.'
+
+    def _start_airplay_mirroring(self, target: CastTarget, params: dict) -> MirroringProcess | None:
         """Mirror the screen as an iPhone does, a fraction of a second behind
         (airplay_mirroring.py). That program takes UxPlay and its relatives and
-        televisions with AirPlay built in. False for any other receiver, so the
-        caller can play the screen to it as a video. A television that has not
-        seen this computer before shows its code first (PairingRequiredError)."""
+        televisions with AirPlay built in, and sends a television what plays
+        on this computer too (`sound` on what is returned). None for any other
+        receiver, so the caller can play the screen to it as a video. A
+        television that has not seen this computer before shows its code first
+        (PairingRequiredError)."""
         video = QUALITY_PRESETS[self.quality]
         command = screencast_command(video, source_mode=params['source_mode'],
                                      output_name=params['output_name'], region=params['region'])
         found = probe_screencast(command) if command else None
         if found is None:
-            return False                         # the video path says what is wrong with capture
+            return None                          # the video path says what is wrong with capture
+        sound = params['include_audio'] and pulse_monitor_available()
         proc = MirroringProcess({
             'host': target.host,
             'port': target.port,
             'name': socket.gethostname() or 'LumenStep',
             'identity': self.pairings.get(target.id),
             'videoCommand': command,
+            'soundCommand': airplay_mirroring.sound_capture_command() if sound else None,
             'width': found[0],
             'height': found[1],
             'bitrate': video[3],
-        }, program='airplay_mirroring.py', on_event=lambda ev: self._on_mirroring_event(ev, proc))
+        }, program='airplay_mirroring.py', on_event=lambda ev: self._on_mirroring_event(ev, proc, target))
         self._mirroring = proc
         if proc.wait_until_playing(12.0):
-            return True
+            return proc
         stopped = self._mirroring is not proc        # by the user, or by the error it reported
         if not stopped:
             self._mirroring = None
@@ -945,7 +953,7 @@ class CastingService:
         if stopped:
             raise _CastStopped()
         if proc.code == 'unavailable':
-            return False
+            return None
         if proc.code == 'pairing':
             self.pairings.delete(target.id)     # what was kept, if anything, no longer opens it
             target.paired = False
@@ -984,13 +992,18 @@ class CastingService:
         )
         return sess
 
-    def _on_mirroring_event(self, ev: dict, proc: MirroringProcess) -> None:
+    def _on_mirroring_event(self, ev: dict, proc: MirroringProcess, target: CastTarget | None = None) -> None:
         if proc is not self._mirroring:
             return
         kind = ev.get('event')
         if ev.get('code') in ('unavailable', 'pairing'):
             return                               # not an error: the screen goes as a video, or after the code
-        if kind == 'error':
+        if kind == 'sound' and not ev.get('travels') and target is not None:
+            # What plays here could no longer be listened to. The picture goes on.
+            self.note = self._sound_stays(target)
+            self._restore_local_mute()
+            self._emit_change()
+        elif kind == 'error':
             self.error = str(ev.get('message') or 'Screen mirroring stopped.')
             self.stop(quiet=True)
         elif kind in ('closed', 'ended'):

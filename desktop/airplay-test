@@ -1,12 +1,16 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # AirPlay screen mirroring against receivers written by other people. A moving
-# test picture goes through the sender (airplay_mirroring.py) to UxPlay, and
-# what UxPlay decoded is compared with it frame for frame. Then the sender
-# pairs with and mirrors to the doubletake project's test receiver, which stands
-# in for televisions with AirPlay built in. No network: no receiver is
-# announced and the sender is never pointed at a real one. The unit tests
-# against this project's own stand-ins run in `./lumen casting-test`.
+# test picture and a tone go through the sender (airplay_mirroring.py) to
+# UxPlay, and what UxPlay decoded is compared with them. Then the sender pairs
+# with and mirrors to the doubletake project's test receiver, which stands in
+# for televisions with AirPlay built in, decodes the picture and the tone, which
+# it is sent as AAC-ELD, and is made to lose packets of sound. Last, the command that listens to the
+# computer runs against a PipeWire of the container's own, with a sink that
+# plays to nowhere. No network: no receiver is announced and the sender is
+# never pointed at a real one. Nothing is played aloud and the host's sound
+# server is not reached. The unit tests against this project's own stand-ins
+# run in `./lumen casting-test`.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -21,4 +25,7 @@ podman run --rm --init --network=none --cpus=4 \
 podman run --rm --init --network=none --cpus=4 \
     -v "$PWD/desktop:/desktop:ro" -v "$out:/out" \
     "$image:latest" timeout 120 python3 -B /desktop/test_airplay_mirroring.py doubletake /out
+podman run --rm --init --network=none --cpus=4 \
+    -v "$PWD/desktop:/desktop:ro" -v "$out:/out" \
+    "$image:latest" timeout 120 dbus-run-session -- python3 -B /desktop/test_airplay_mirroring.py capture /out
 echo "Picture and the receivers' logs: $out"

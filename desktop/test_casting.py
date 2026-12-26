@@ -1207,7 +1207,8 @@ class CastingUnitTests(unittest.TestCase):
                 self.assertLess(delays[len(delays) // 2], 0.05, delays)
                 self.assertEqual(receiver.configs[0]['size'], (1728.0, 1080.0))
                 self.assertTrue(priv_ctrl.snapshot().get('screen_sharing'))
-                # Only the picture travels, so this computer keeps playing its sound, and says so.
+                # Nothing here can be listened to, as in a session with no sound server. Only
+                # the picture travels, so this computer keeps playing its sound, and says so.
                 muted.assert_not_called()
                 self.assertEqual(svc.snapshot()['note'], 'Sound stays on this computer while Den Projector shows the screen.')
                 self.assertNotIn('/play', ' '.join(receiver.requests))
@@ -1320,6 +1321,65 @@ class CastingUnitTests(unittest.TestCase):
             typed('4826')
             self.assertTrue(television.wait_for(lambda: svc.pairings.paired_ids() == {'tv-1'}))
             self.assertTrue(television.wait_for(lambda: svc.snapshot()['note'] == 'Paired with Living Room TV.'))
+
+    def test_airplay_sends_a_television_what_plays_on_this_computer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            # One that takes ALAC, which needs no encoder to be installed: the service does
+            # the same for either form of sound.
+            television = airplay_receiver.StandInTelevision(sound_formats=airplay_receiver.am.SOUND_ALAC)
+            self.addCleanup(television.close)
+            svc = casting.CastingService(enabled=True, runtime_dir=tmp_path / 'cast', start_socket=False)
+            self.addCleanup(svc.shutdown)
+            svc.register_targets([proto.CastTarget(id='tv-1', name='Living Room TV', protocol='airplay2',
+                                                   host='127.0.0.1', port=television.port,
+                                                   features=airplay_receiver.TV_FEATURES)])
+            playing = {'limit': 0}
+
+            def sound():
+                return airplay_receiver.sound_command(tmp_path / 'sound.log', **playing)
+
+            with patch.object(casting, 'screencast_command',
+                              lambda video, **where: airplay_receiver.capture_command(tmp_path / 'capture.log')), \
+                 patch.object(casting, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')), \
+                 patch.object(casting, 'pulse_monitor_available', return_value=True), \
+                 patch.object(casting.airplay_mirroring, 'sound_capture_command', sound), \
+                 patch.object(svc, '_apply_local_mute') as muted, \
+                 patch.object(svc, '_restore_local_mute') as restored:
+                # Sound goes with the picture, so there is nothing to say about it, and
+                # this computer's speakers are the person's setting to quieten.
+                self.assertTrue(svc.start_screen_cast('tv-1', source_mode='screen', include_audio=True))
+                self._wait_state(svc, 'casting', 12.0)
+                self.assertTrue(television.wait_for(lambda: len(television.sound_packets) >= 60))
+                self.assertTrue(all(packet['pcm'] for packet in television.sound_packets))
+                self.assertEqual(svc.snapshot()['note'], '')
+                muted.assert_called_once()
+                svc.stop()
+                self.assertTrue(television.torn_down.wait(3.0))
+
+                # Asked for the picture alone, nothing is listened to and nothing is sent.
+                heard = len(television.sound_packets)
+                (tmp_path / 'sound.log').unlink()
+                self.assertTrue(svc.start_screen_cast('tv-1', source_mode='screen', include_audio=False))
+                self._wait_state(svc, 'casting', 12.0)
+                seen = len(television.frames)
+                self.assertTrue(television.wait_for(lambda: len(television.frames) >= seen + 30))
+                self.assertEqual((len(television.sound_packets), svc.snapshot()['note']), (heard, ''))
+                self.assertFalse((tmp_path / 'sound.log').exists())
+                muted.assert_called_once()
+                svc.stop()
+                self._wait_state(svc, 'idle')
+
+                # What plays here stops being heard under a running cast: the picture
+                # goes on, Settings says where the sound is, and the speakers come back.
+                playing['limit'] = 22050
+                self.assertTrue(svc.start_screen_cast('tv-1', source_mode='screen', include_audio=True))
+                restored.reset_mock()                           # starting a cast ends the one before it
+                self._wait_state(svc, 'casting', 12.0)
+                self.assertTrue(television.wait_for(
+                    lambda: svc.snapshot()['note'] == 'Sound stays on this computer while Living Room TV shows the screen.'))
+                restored.assert_called_once()
+                self.assertEqual(svc.snapshot()['session']['state'], 'casting')
 
     def test_airplay_plays_the_screen_as_video_where_it_cannot_mirror(self):
         # An Apple TV pairs the HomeKit way, which the mirroring sender leaves alone.

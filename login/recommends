@@ -21,3 +21,7 @@ files=gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-pulseaud
 kit-dev=libarchive-dev, libv4l-dev
 tv=gstreamer1.0-plugins-ugly, gstreamer1.0-pulseaudio | gstreamer1.0-alsa
 desktop=gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-libav, gstreamer1.0-pulseaudio
+# What AirPlay sends a television as sound is AAC-ELD, and the only encoder of it is Fraunhofer's,
+# which Debian keeps in non-free. Where that section is not enabled APT passes over this, and the
+# television then shows the screen while the sound stays on the computer.
+shell=libfdk-aac2t64

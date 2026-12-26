@@ -55,17 +55,19 @@ HOSTS
 chmod 644 etc/hostname etc/hosts etc/resolv.conf
 # The installed system follows Debian 13 and its security updates, not the
 # dated snapshot this image was built from.
+# non-free is among its sections so that the AAC-ELD encoder the shell recommends, which
+# came from there, keeps receiving its updates.
 cat >etc/apt/sources.list.d/debian.sources <<'SOURCES'
 Types: deb
 URIs: https://deb.debian.org/debian/
 Suites: trixie trixie-updates
-Components: main contrib non-free-firmware
+Components: main contrib non-free non-free-firmware
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 
 Types: deb
 URIs: https://security.debian.org/debian-security/
 Suites: trixie-security
-Components: main contrib non-free-firmware
+Components: main contrib non-free non-free-firmware
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 SOURCES
 

@@ -6,6 +6,8 @@
 #
 # Every Debian package comes from one dated archive snapshot (iso/snapshot), so
 # the same inputs give the same system.
+# Debian's non-free section is here for one library, the AAC-ELD encoder the shell recommends:
+# a television plays what an AirPlay sender mirrors only in that form.
 FROM docker.io/library/debian@sha256:44d3090379a2b9c3035efbb6c4176fcd8f10c4ee8cb929b545126f6dc320b02f
 ARG SNAPSHOT
 ARG DEBIAN_FRONTEND=noninteractive
@@ -15,13 +17,13 @@ RUN rm -f /etc/apt/sources.list.d/* /etc/apt/apt.conf.d/docker-* /etc/dpkg/dpkg.
         'Types: deb' \
         "URIs: http://snapshot.debian.org/archive/debian/$SNAPSHOT/" \
         'Suites: trixie trixie-updates' \
-        'Components: main contrib non-free-firmware' \
+        'Components: main contrib non-free non-free-firmware' \
         'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
         '' \
         'Types: deb' \
         "URIs: http://snapshot.debian.org/archive/debian-security/$SNAPSHOT/" \
         'Suites: trixie-security' \
-        'Components: main contrib non-free-firmware' \
+        'Components: main contrib non-free non-free-firmware' \
         'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
         >/etc/apt/sources.list.d/debian.sources && \
     printf '%s\n' 'Acquire::Check-Valid-Until "false";' 'Acquire::Retries "5";' \

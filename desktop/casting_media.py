@@ -679,6 +679,7 @@ class MirroringProcess:
         self.on_event = on_event
         self.error = ''
         self.code = ''                           # 'unavailable': this receiver takes no such stream
+        self.sound = False                       # whether what plays on this computer travels with the picture
         self.stats: dict = {}
         self._settled = threading.Event()        # playing, failed or gone
         self._playing = False
@@ -707,6 +708,7 @@ class MirroringProcess:
                     continue
                 if kind == 'playing':
                     self._playing = True
+                    self.sound = bool(event.get('sound'))
                 elif kind == 'error':
                     self.error = str(event.get('message') or 'Screen mirroring stopped.')
                     self.code = str(event.get('code') or '')

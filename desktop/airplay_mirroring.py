@@ -22,6 +22,19 @@ session. Requests then travel sealed, there is no FairPlay message, and each
 frame is sealed with ChaCha20-Poly1305 under a key made from the session's
 secret.
 
+Both kinds take what plays on this computer beside the picture, in packets
+over UDP. The original kind is sent ALAC that stores the samples uncompressed,
+352 to a packet, and reads it through AES-128 under the picture's key. A
+television is sent AAC-ELD, 480 samples to a packet, as an iPhone sends it: the
+one this was tried on (a Sony BRAVIA) accepts a description of ALAC as readily
+and then plays nothing. It opens each packet with a key sent in the stream's
+description. AAC-ELD is made by Fraunhofer's FDK AAC library where the
+computer has it (AacEld); where it has not, a television gets the picture
+alone. Once a second the receiver is told which sample belongs to which moment
+of the sender's clock, and it plays each sample a fixed moment after that, so
+sound and picture stay together. It asks again for a packet that did not
+arrive.
+
 A receiver of neither kind, such as an Apple TV, which checks the FairPlay
 message, is left to the caller, who plays the screen to it as a video instead
 (MirroringUnavailable). A television that has yet to be paired is the caller's
@@ -39,7 +52,10 @@ standard input ends the session.
 """
 from __future__ import annotations
 
+import array
 from collections import deque
+import ctypes
+import fcntl
 import hashlib
 import json
 import math
@@ -65,6 +81,7 @@ FEATURE_LEGACY_PAIRING = 1 << 27
 FEATURE_HOMEKIT_PAIRING = (1 << 38) | (1 << 43) | (1 << 46) | (1 << 48)
 FEATURE_TELEVISION = (1 << 26) | (1 << 51)      # AirPlay built in by another maker
 FEATURE_STREAM_CONNECTIONS = 1 << 59            # the newer shape of a sound stream's description
+FEATURE_ALAC = 1 << 19                  # what it takes as sound, where it gives no mask of formats
 FEATURE_AAC_ELD = 1 << 21
 SOUND_ALAC = 0x40000
 SOUND_AAC_ELD = 0x1000000
@@ -90,11 +107,32 @@ PLAYOUT_DELAY_MS = 90                   # what an iPhone asks for
 TV_USER_AGENT = 'AirPlay/935.7.1'
 TV_SOURCE_VERSION = '980.71.1'
 TV_PAIRING_KIND = '3'                   # X-Apple-HKP: the pairing other makers' receivers take
-TV_PLAYOUT_DELAY_MS = 75                # each frame is stamped this far ahead of its capture
-TV_SOUND_DELAY_MS = 85
+# How far ahead of its capture a frame is stamped for a television, and how
+# long after it was heard a sample is played there, in milliseconds. Over a
+# wireless network both are longer, as a sender's are, for what arrives late
+# is not played at all.
+TV_DELAYS_MS = (75, 85)
+TV_DELAYS_WIRELESS_MS = (100, 170)
 HEARTBEAT_INTERVAL = 1.0
 SETUP_ORDER_REFUSED = (400, 405, 406, 415, 455, 501)
 SEALED_CHUNK = 1024
+
+SOUND_RATE = 44100
+SOUND_DELAY = 85 * SOUND_RATE // 1000   # each sample is played this many samples after it was heard here,
+                                        # where the television's delays above do not say otherwise
+SOUND_FRAME = 352                       # samples in a packet of ALAC
+SOUND_FRAME_BYTES = SOUND_FRAME * 4     # two channels of sixteen bits
+SOUND_PACKET = 0x60
+SOUND_SYNC = 0xd4
+SOUND_AGAIN = 0xd5                      # the receiver asks for packets it missed
+SOUND_AGAIN_ANSWER = 0xd6
+SOUND_KEPT = 512                        # packets kept for the receiver to ask for again
+SOUND_COPIES = 2                        # how many packets before it follow each one to a television, as `redundantAudio` says
+SOUND_SYNC_INTERVAL = 1.0
+SOUND_CLOCK_WINDOW = 2.0
+SOUND_FIRST_SEQUENCE = 1
+SOUND_FIRST_SAMPLE = SOUND_FRAME        # where the count of samples starts, as doubletake starts it
+VOLUME_DEFAULT_DB = -20.0               # what a sender sets where the receiver has no volume to report
 
 FAIRPLAY_HELLO = bytes.fromhex('46504c590301010000000004020003bb')
 
@@ -209,6 +247,144 @@ def length_prefixed(units: list[bytes]) -> bytes:
     return b''.join(struct.pack('>I', len(unit)) + unit for unit in units)
 
 
+def alac_frame(pcm: bytes) -> bytes:
+    """Stereo samples of sixteen bits, big-endian, as the ALAC packet that
+    stores them as they are: a channel pair that gives its size and says it is
+    not compressed, the samples, and the mark of the end. The header is 55 bits
+    long, so the samples do not sit on byte boundaries."""
+    head = (1 << 20 | 0b1001) << 32 | len(pcm) // 4
+    bits = ((head << len(pcm) * 8 | int.from_bytes(pcm, 'big')) << 3 | 7) << 6
+    return bits.to_bytes(len(pcm) + 8, 'big')
+
+
+class AacEld:
+    """An encoder of AAC-ELD: Fraunhofer's FDK AAC library, where the computer
+    has it (Debian's libfdk-aac2t64, in its non-free section, which the shell
+    package recommends). AAC-ELD is the form a sender gives a television a
+    screen's sound in, and the television this was tried on plays no other.
+    Nothing else encodes it, so the library is looked for when sound is wanted
+    and never required: without it such a television gets the picture alone."""
+
+    FRAME = 480                             # samples in a packet
+    BITRATE = 256000
+    _SETTINGS = (                           # aacenc_lib.h: AACENC_PARAM
+        (0x0100, 39),                       # AACENC_AOT: AAC-ELD
+        (0x0103, SOUND_RATE),
+        (0x0106, 2),                        # AACENC_CHANNELMODE: left and right
+        (0x0107, 1),                        # AACENC_CHANNELORDER: as WAV orders them
+        (0x0101, BITRATE),
+        (0x0300, 0),                        # AACENC_TRANSMUX: each frame on its own, as a packet carries it
+        (0x0104, 0),                        # AACENC_SBR_MODE: off
+        (0x0105, FRAME),                    # AACENC_GRANULE_LENGTH
+    )
+    _library: ctypes.CDLL | None | bool = None
+
+    class _Buffers(ctypes.Structure):       # AACENC_BufDesc
+        _fields_ = [('count', ctypes.c_int), ('buffers', ctypes.POINTER(ctypes.c_void_p)),
+                    ('kinds', ctypes.POINTER(ctypes.c_int)), ('sizes', ctypes.POINTER(ctypes.c_int)),
+                    ('element_sizes', ctypes.POINTER(ctypes.c_int))]
+
+    @classmethod
+    def library(cls) -> ctypes.CDLL | None:
+        if cls._library is None:
+            try:
+                library = ctypes.CDLL('libfdk-aac.so.2')
+                library.aacEncOpen.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint, ctypes.c_uint]
+                library.aacEncoder_SetParam.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint]
+                library.aacEncInfo.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+                library.aacEncEncode.argtypes = [ctypes.c_void_p] + [ctypes.c_void_p] * 4
+                library.aacEncClose.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+                cls._library = library
+            except (OSError, AttributeError):
+                cls._library = False
+        return cls._library or None
+
+    @classmethod
+    def available(cls) -> bool:
+        """Whether this computer can make AAC-ELD: the library is here and makes frames of the length sent."""
+        try:
+            cls().close()
+        except OSError:
+            return False
+        return True
+
+    def __init__(self):
+        self._lib = self.library()
+        if self._lib is None:
+            raise OSError('No AAC-ELD encoder is installed.')
+        self._handle = ctypes.c_void_p()
+        self._ask(self._lib.aacEncOpen(ctypes.byref(self._handle), 0, 2))
+        try:
+            for setting, value in self._SETTINGS:
+                self._ask(self._lib.aacEncoder_SetParam(self._handle, setting, value))
+            self._ask(self._lib.aacEncEncode(self._handle, None, None, None, None))     # takes the settings
+            info = (ctypes.c_uint * 128)()                                              # AACENC_InfoStruct, with room
+            self._ask(self._lib.aacEncInfo(self._handle, info))
+            if info[4] != self.FRAME:
+                raise OSError('The AAC-ELD encoder makes frames of another length.')
+        except OSError:
+            self.close()
+            raise
+        self.delay = int(info[5])           # samples the encoder holds back: what it gives trails what it was given
+        self.config = bytes(info)[28:28 + info[23]]     # what a decoder is told of the stream (tests use it)
+        self._out = ctypes.create_string_buffer(2048)
+        self._taken = (ctypes.c_int * 16)()             # AACENC_OutArgs, with room
+
+    @staticmethod
+    def _ask(error: int) -> None:
+        if error:
+            raise OSError(f'The AAC-ELD encoder failed ({error:#x}).')
+
+    def encode(self, pcm: bytes) -> bytes:
+        """One frame of stereo samples, sixteen bits each in this machine's
+        byte order, as the AAC-ELD frame a packet carries. Empty while the
+        encoder has nothing to give."""
+        samples = ctypes.create_string_buffer(pcm, len(pcm))
+        given = (ctypes.c_int * 2)(len(pcm) // 2, 0)                                    # AACENC_InArgs
+        one = lambda value: (ctypes.c_int * 1)(value)
+        source = self._Buffers(1, (ctypes.c_void_p * 1)(ctypes.addressof(samples)), one(0), one(len(pcm)), one(2))
+        target = self._Buffers(1, (ctypes.c_void_p * 1)(ctypes.addressof(self._out)), one(3),
+                               one(len(self._out)), one(1))
+        self._ask(self._lib.aacEncEncode(self._handle, ctypes.byref(source), ctypes.byref(target), given, self._taken))
+        return self._out.raw[:self._taken[0]]
+
+    def close(self) -> None:
+        if self._handle:
+            self._lib.aacEncClose(ctypes.byref(self._handle))
+            self._handle = ctypes.c_void_p()
+
+
+def sound_header(sequence: int, sample: int) -> bytes:
+    return struct.pack('>BBHII', 0x80, SOUND_PACKET, sequence & 0xffff, sample & 0xffffffff, 0)
+
+
+def sound_sync(sample: float, now: float, delay: int, first: bool) -> bytes:
+    """Which sample was heard at `now` by the sender's clock, and the one to
+    play at that moment, `delay` samples before it."""
+    sample = int(sample)
+    return struct.pack('>BBHIQI', 0x90 if first else 0x80, SOUND_SYNC, 4, (sample - delay) & 0xffffffff,
+                       fixed_time(now + NTP_UNIX_OFFSET), sample & 0xffffffff)
+
+
+def sound_capture_command(*, ffmpeg_bin: str = 'ffmpeg') -> list[str]:
+    """What plays on this computer, as the samples a packet carries, in pieces of one packet's worth."""
+    return [
+        ffmpeg_bin, '-hide_banner', '-loglevel', 'error', '-nostdin', '-filter_threads', '1',
+        '-f', 'pulse', '-sample_rate', str(SOUND_RATE), '-channels', '2',
+        '-fragment_size', str(SOUND_FRAME_BYTES), '-i', '@DEFAULT_MONITOR@',
+        '-c:a', 'pcm_s16be', '-flush_packets', '1', '-f', 's16be', 'pipe:1',
+    ]
+
+
+def sound_asked_again(packet: bytes) -> tuple[int, int, int] | None:
+    """The receiver's request for packets it missed: its number, the first
+    sequence number and how many."""
+    if len(packet) != 8 or packet[0] != 0x80 or packet[1] != SOUND_AGAIN:
+        return None
+    request, first, count = struct.unpack_from('>HHH', packet, 2)
+    return (request, first, count) if count else None
+
+
 class KeyStream:
     """AES-128 in counter mode, carried from one frame into the next."""
 
@@ -262,6 +438,35 @@ class SealedFrames:
 def picture_cipher(secret: bytes, stream_id: int) -> SealedFrames:
     return SealedFrames(crypto.hkdf_sha512(secret, f'DataStream-Salt{stream_id}'.encode(),
                                            b'DataStream-Output-Encryption-Key', 32))
+
+
+class ChainedSound:
+    """The original kind's sound: the whole 16-byte blocks of each packet
+    through AES-128, chained from the same start every time, and what is left
+    over in the clear."""
+
+    def __init__(self, key: bytes, iv: bytes):
+        self.key = key
+        self.iv = iv
+
+    def crypt(self, data: bytes, header: bytes) -> bytes:
+        whole = len(data) // 16 * 16
+        return crypto.aes128_cbc(self.key, self.iv, data[:whole]) + data[whole:]
+
+
+class SealedSound:
+    """A television's sound: each packet sealed with ChaCha20-Poly1305 under
+    the stream's own key, its sample count and source signed with it, and the
+    packet's number, counted from zero, after the seal."""
+
+    def __init__(self, key: bytes):
+        self.key = key
+        self.count = 0
+
+    def crypt(self, data: bytes, header: bytes) -> bytes:
+        number = struct.pack('<Q', self.count)
+        self.count += 1
+        return crypto.chacha20_poly1305_encrypt(self.key, bytes(4) + number, data, aad=header[4:12]) + number
 
 
 class Sealed:
@@ -392,13 +597,133 @@ class Control:
         return reply if isinstance(reply, dict) else {}
 
 
+class SoundClock:
+    """Where the sound's samples sit on the sender's clock. Samples arrive in
+    pieces, each some time after its last sample was heard and never before,
+    so the earliest arrivals say when the first sample was. The estimate moves
+    earlier at once and later only by the least that a few seconds of arrivals
+    were late, which follows a sound card that runs a little fast or slow and
+    steps over samples the capture lost."""
+
+    def __init__(self):
+        self.start: float | None = None     # when the first sample was heard
+        self._late = math.inf
+        self._window_ends = 0.0
+
+    def heard(self, samples: int, now: float) -> None:
+        """`samples` have arrived so far, the last of them at `now`."""
+        seen = now - samples / SOUND_RATE
+        if self.start is None:
+            self.start = seen
+            self._window_ends = now + SOUND_CLOCK_WINDOW
+        elif seen < self.start:
+            self.start = seen
+        self._late = min(self._late, seen - self.start)
+        if now >= self._window_ends:
+            self.start += self._late
+            self._late = math.inf
+            self._window_ends = now + SOUND_CLOCK_WINDOW
+
+    def sample_at(self, now: float) -> float:
+        return SOUND_FIRST_SAMPLE + (now - self.start) * SOUND_RATE
+
+
+class Sound:
+    """The sound stream of a link: packets leave one UDP port for the port the
+    receiver named, and the port named to the receiver tells it the time and
+    hears which packets it wants again."""
+
+    def __init__(self, data: socket.socket, control: socket.socket, host: str, data_port: int,
+                 control_port: int, cipher: ChainedSound | SealedSound, delay: int = SOUND_DELAY, *,
+                 encoder: AacEld | None = None, copies: int = 0):
+        self.data = data
+        self.delay = delay                  # samples between hearing and playing
+        self.encoder = encoder              # None for ALAC, which stores the samples as they are
+        self.frame = encoder.FRAME if encoder else SOUND_FRAME      # samples in a packet
+        self.copies = copies                # how many packets before it follow each one
+        self.control = control
+        self.to_data = (host, data_port)
+        self.to_control = (host, control_port)
+        self.cipher = cipher
+        self.sent = 0
+        self.sent_again = 0
+        self._kept: dict[int, bytes] = {}
+
+    def send(self, sample: int, pcm: bytes) -> None:
+        """One packet of samples, big-endian, the first of them numbered
+        `sample`. The packets just before it follow it where copies are sent:
+        a television is sent each three times over, as a sender sends them."""
+        if self.encoder is None:
+            frame = alac_frame(pcm)
+        else:
+            samples = array.array('h', pcm)
+            if sys.byteorder == 'little':
+                samples.byteswap()
+            frame = self.encoder.encode(samples.tobytes())
+            if not frame:
+                return
+        sequence = (SOUND_FIRST_SEQUENCE + self.sent) & 0xffff
+        header = sound_header(sequence, sample)
+        packet = header + self.cipher.crypt(frame, header)
+        self._kept[sequence] = packet
+        self._kept.pop((sequence - SOUND_KEPT) & 0xffff, None)
+        self.sent += 1
+        self._to(self.data, packet, self.to_data)
+        for back in range(1, min(self.copies, self.sent - 1) + 1):
+            self._to(self.data, self._kept[(sequence - back) & 0xffff], self.to_data)
+
+    def sync(self, clock: SoundClock, now: float, first: bool = False) -> None:
+        """Tell the receiver which sample is heard now. An encoder's packets
+        trail the samples it was given, so theirs are numbered that much on."""
+        lag = self.encoder.delay if self.encoder else 0
+        self._to(self.control, sound_sync(clock.sample_at(now) + lag, now, self.delay, first), self.to_control)
+
+    def answer(self) -> None:
+        """Send again what the receiver says it missed, as it left the first
+        time. For a packet no longer kept, the answer names it and carries nothing."""
+        while True:
+            try:
+                packet, address = self.control.recvfrom(2048)
+            except OSError:                 # nothing more waiting
+                return
+            _trace('sound control from', address[0], packet[:8].hex(), len(packet), 'bytes')
+            asked = sound_asked_again(packet)
+            if asked is None or address[0] != self.to_control[0]:
+                continue
+            request, first, count = asked
+            for sequence in range(first, first + min(count, SOUND_KEPT + 1)):
+                kept = self._kept.get(sequence & 0xffff)
+                answer = struct.pack('>BBH', 0x80, SOUND_AGAIN_ANSWER, request)
+                if kept is None:
+                    self._to(self.control, answer + struct.pack('>HH', sequence & 0xffff, 0), address)
+                    break
+                self._to(self.control, answer + kept, address)
+                self.sent_again += 1
+
+    @staticmethod
+    def _to(sock: socket.socket, packet: bytes, address: tuple) -> None:
+        try:
+            sock.sendto(packet, address)
+        except OSError:
+            pass                            # a packet that cannot leave now is one the receiver asks for again
+
+    def close(self) -> None:
+        if self.encoder is not None:
+            self.encoder.close()
+        for sock in (self.data, self.control):
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
 class Link:
     """A receiver ready for frames: what open_link() hands to MirroringSession."""
 
     def __init__(self, control: Control, url: str, data: socket.socket, clock: 'SenderClock',
                  cipher: KeyStream | SealedFrames, events: socket.socket | None, *,
                  events_sealed: Sealed | None = None, lead: float = 0.0, heartbeat: bool = False,
-                 spare: socket.socket | None = None):
+                 sound: Sound | None = None, spare: tuple[socket.socket, ...] = ()):
         self.control = control
         self.url = url
         self.data = data
@@ -408,11 +733,14 @@ class Link:
         self.events_sealed = events_sealed
         self.lead = lead                    # how far ahead of its capture a frame is stamped
         self.heartbeat = heartbeat          # whether the picture's connection is kept awake between frames
-        self.spare = spare                  # the port named for a sound stream that carries nothing
+        self.sound = sound                  # None where the receiver takes the picture alone
+        self.spare = spare                  # then the ports named for a sound stream that carries nothing
 
     def close(self) -> None:
         self.clock.close()
-        for sock in (self.data, self.events, self.spare, self.control.sock):
+        if self.sound is not None:
+            self.sound.close()
+        for sock in (self.data, self.events, *self.spare, self.control.sock):
             if sock is not None:
                 try:
                     sock.close()
@@ -748,20 +1076,43 @@ class _Opening:
         self.clock = SenderClock(control.local_ip)
         self.data: socket.socket | None = None
         self.events: socket.socket | None = None
-        self.spare: socket.socket | None = None
+        self.sound: tuple[socket.socket, ...] = ()
+
+    def sound_ports(self) -> tuple[socket.socket, socket.socket]:
+        """Two UDP ports for the sound: the one named to the receiver and, as
+        senders have it, the next one up for the packets themselves."""
+        family, local_ip = self.clock.sock.family, self.control.local_ip
+        for attempt in range(20):
+            control = socket.socket(family, socket.SOCK_DGRAM)
+            data = socket.socket(family, socket.SOCK_DGRAM)
+            try:
+                control.bind((local_ip, 0))
+                port = control.getsockname()[1]
+                data.bind((local_ip, port + 1 if attempt < 19 and port < 65535 else 0))
+            except OSError:
+                control.close()
+                data.close()
+                continue
+            for sock in (control, data):
+                sock.setblocking(False)
+            self.sound = (control, data)
+            return control, data
+        raise AirPlayMirroringError('No port is free for the sound.')
 
     def close(self) -> None:
         self.clock.close()
-        for sock in (self.data, self.events, self.spare, self.control.sock):
+        for sock in (self.data, self.events, *self.sound, self.control.sock):
             if sock is not None:
                 sock.close()
 
 
-def _open_original(host: str, opening: _Opening, info: dict, device_id: str, name: str) -> Link:
+def _open_original(host: str, opening: _Opening, info: dict, device_id: str, name: str,
+                   want_sound: bool) -> Link:
     control = opening.control
     secret = pair(control, required=bool(int(info.get('features') or 0) & FEATURE_LEGACY_PAIRING))
     send_key(control)
     key = FAIRPLAY_KEY if secret is None else _digest(FAIRPLAY_KEY, secret)
+    iv = secrets.token_bytes(16)            # where the sound's cipher starts each packet
 
     url = f'rtsp://{control.local_ip}/{secrets.randbits(32)}'
     try:
@@ -770,7 +1121,7 @@ def _open_original(host: str, opening: _Opening, info: dict, device_id: str, nam
             'sessionUUID': _session_uuid(),
             'sourceVersion': SOURCE_VERSION, 'isScreenMirroringSession': True,
             'timingProtocol': 'NTP', 'timingPort': opening.clock.port,
-            'et': 32, 'ekey': FAIRPLAY_WRAPPED_KEY, 'eiv': secrets.token_bytes(16),
+            'et': 32, 'ekey': FAIRPLAY_WRAPPED_KEY, 'eiv': iv,
         })
     except Refused as err:
         raise MirroringUnavailable(str(err)) from None
@@ -784,36 +1135,69 @@ def _open_original(host: str, opening: _Opening, info: dict, device_id: str, nam
     }]})
     if not _picture_port(reply):
         raise AirPlayMirroringError('The TV did not open a connection for the picture.')
+    sound = None
+    if want_sound and _takes_alac(info):
+        sound_control, sound_data = opening.sound_ports()
+        try:
+            sound_to = _sound_ports(control.plist('SETUP', url, {'streams': [
+                _sound_stream(secrets.randbits(63), sound_control.getsockname()[1])]}))
+        except Refused:
+            sound_to = (0, 0)               # the picture is worth sending without sound
+        if all(sound_to):
+            sound = Sound(sound_data, sound_control, host, *sound_to, ChainedSound(key, iv))
     code, _ = control.request('RECORD', url)
     if code != 200:
         raise AirPlayMirroringError(f'The TV refused to start mirroring (RECORD answered {code}).')
     opening.data = _connect_picture(host, reply)
-    return Link(control, url, opening.data, opening.clock, stream_cipher(key, stream_id), opening.events)
+    return Link(control, url, opening.data, opening.clock, stream_cipher(key, stream_id), opening.events,
+                sound=sound, spare=() if sound else opening.sound)
 
 
-def _takes_aac_eld(info: dict) -> bool:
-    """Whether the receiver takes a screen's sound as AAC-ELD, which is what a
-    sender offers first. It says so in a mask, or else in its features."""
+def _sound_forms(info: dict) -> int | None:
+    """What the receiver takes as a screen's sound: a mask of ALAC and AAC-ELD,
+    from its mask of formats or else its features. None where what it says
+    cannot be read, and nothing where it says nothing."""
     formats = info.get('supportedFormats')
-    if isinstance(formats, dict) and formats:
-        try:
-            return bool(int(formats.get('screenStream') or 0) & SOUND_AAC_ELD)
-        except (TypeError, ValueError):
-            return False
-    return bool(int(info.get('features') or 0) & FEATURE_AAC_ELD)
+    try:
+        if isinstance(formats, dict) and formats:
+            return int(formats.get('screenStream') or 0) & (SOUND_ALAC | SOUND_AAC_ELD)
+        features = int(info.get('features') or 0)
+    except (TypeError, ValueError):
+        return None
+    return (SOUND_ALAC if features & FEATURE_ALAC else 0) | (SOUND_AAC_ELD if features & FEATURE_AAC_ELD else 0)
 
 
-def _sound_stream(stream_id: int, port: int, *, aac_eld: bool, connections: bool) -> dict:
-    """The sound stream a mirrored screen has. Nothing is sent on it here, but
-    a television readies its session around both streams."""
+def _takes_alac(info: dict) -> bool:
+    """Whether the receiver takes a screen's sound as ALAC. One that says nothing takes it."""
+    forms = _sound_forms(info)
+    return forms is not None and (not forms or bool(forms & SOUND_ALAC))
+
+
+def _television_sound(info: dict) -> tuple[bool, bool]:
+    """How a television's sound stream is described, as ALAC or else AAC-ELD,
+    and whether sound can be sent on it. AAC-ELD wherever it takes that: it is
+    what senders give televisions, and one that announced both played only
+    that. It needs the encoder this computer may not have (AacEld)."""
+    eld = bool((_sound_forms(info) or 0) & SOUND_AAC_ELD)
+    alac = _takes_alac(info) and not eld
+    return alac, alac or (eld and AacEld.available())
+
+
+def _sound_stream(stream_id: int, port: int, key: bytes = b'', *, alac: bool = True,
+                  connections: bool = False, delay: int = SOUND_DELAY) -> dict:
+    """The sound stream a mirrored screen has, as ALAC or else AAC-ELD, with
+    the key a television opens it with. A television readies its session
+    around both streams, so it is described one even when nothing can be sent
+    on it."""
     stream = {
-        'type': 96, 'streamConnectionID': stream_id, 'sr': 44100,
-        'ct': 8 if aac_eld else 2, 'spf': 480 if aac_eld else 352,
-        'audioFormat': SOUND_AAC_ELD if aac_eld else SOUND_ALAC,
+        'type': 96, 'streamConnectionID': stream_id, 'sr': SOUND_RATE,
+        'ct': 2 if alac else 8, 'spf': SOUND_FRAME if alac else AacEld.FRAME,
+        'audioFormat': SOUND_ALAC if alac else SOUND_AAC_ELD,
         'audioMode': 'default', 'usingScreen': True, 'redundantAudio': 2,
-        'latencyMin': 0, 'latencyMax': TV_SOUND_DELAY_MS * 44100 // 1000,
-        'shk': secrets.token_bytes(32),
+        'latencyMin': 0, 'latencyMax': delay,
     }
+    if key:
+        stream['shk'] = key
     if connections:
         stream.update({'isMedia': False, 'supportsDynamicStreamID': True, 'streamConnections': {
             'streamConnectionTypeRTP': {'streamConnectionKeyUseStreamEncryptionKey': True},
@@ -824,8 +1208,78 @@ def _sound_stream(stream_id: int, port: int, *, aac_eld: bool, connections: bool
     return stream
 
 
+def _over_wireless(local_ip: str) -> bool:
+    """Whether the receiver is reached over a wireless network: whether the
+    address it is reached from belongs to a wireless interface."""
+    address, _, scope = local_ip.partition('%')
+    try:
+        packed = socket.inet_pton(socket.AF_INET6 if ':' in address else socket.AF_INET, address)
+        names = [name for _, name in socket.if_nameindex()]
+    except OSError:
+        return False
+    for name in names:
+        if not any(os.path.exists(f'/sys/class/net/{name}/{mark}') for mark in ('wireless', 'phy80211')):
+            continue
+        if scope == name:
+            return True
+        try:
+            if len(packed) == 4:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                    request = struct.pack('256s', name.encode())
+                    found = fcntl.ioctl(probe, 0x8915, request)[20:24] == packed        # SIOCGIFADDR
+            else:
+                with open('/proc/net/if_inet6') as table:
+                    found = any(line.split()[::5] == [packed.hex(), name] for line in table)
+        except OSError:
+            continue
+        if found:
+            return True
+    return False
+
+
+def _sound_ports(reply: dict) -> tuple[int, int]:
+    """Where the receiver takes the sound's packets and where it is told the
+    time, in either shape of its answer."""
+    for stream in reply.get('streams') or ():
+        if not isinstance(stream, dict) or int(stream.get('type') or 0) != 96:
+            continue
+        connections = stream.get('streamConnections')
+        ports = []
+        for plain, kind in (('dataPort', 'streamConnectionTypeRTP'), ('controlPort', 'streamConnectionTypeRTCP')):
+            named = connections.get(kind) if isinstance(connections, dict) else None
+            ports.append(int((named.get('streamConnectionKeyPort') if isinstance(named, dict) else 0)
+                             or stream.get(plain) or 0))
+        return ports[0], ports[1]
+    return 0, 0
+
+
+def _volume(body: bytes) -> float:
+    """The receiver's volume in decibels, from its answer. NaN where it gives none."""
+    for line in body.decode('latin-1').splitlines():
+        name, _, value = line.partition(':')
+        if name.strip().lower() == 'volume':
+            try:
+                return float(value)
+            except ValueError:
+                break
+    return math.nan
+
+
+def _ready_volume(control: Control, url: str) -> None:
+    """A television keeps its own volume, and its remote changes it. Only one
+    that reports none is set to the level a sender starts at, as an iPhone does."""
+    try:
+        code, body = control.request('GET_PARAMETER', url, b'volume\r\n', 'text/parameters')
+        _trace('volume', _volume(body) if code == 200 else code)
+        if code != 200 or not math.isfinite(_volume(body)):
+            control.request('SET_PARAMETER', url, f'volume: {VOLUME_DEFAULT_DB:.6f}\r\n'.encode(),
+                            'text/parameters')
+    except TimeoutError:
+        pass                                # one that does not answer is left as it is
+
+
 def _open_television(host: str, port: int, opening: _Opening, info: dict, device_id: str, name: str,
-                     identity: dict | None) -> Link:
+                     identity: dict | None, want_sound: bool) -> Link:
     control = opening.control
     control.headers = [f'User-Agent: {TV_USER_AGENT}']
     secret = pair_television(control, info, identity)
@@ -842,6 +1296,8 @@ def _open_television(host: str, port: int, opening: _Opening, info: dict, device
         'osBuildVersion': '13F69', 'model': 'Linux', 'name': name,
     }
     record, asked = True, False
+    picture_delay, sound_delay = TV_DELAYS_WIRELESS_MS if _over_wireless(control.local_ip) else TV_DELAYS_MS
+    sound_delay = sound_delay * SOUND_RATE // 1000
 
     def heard(reply: dict) -> None:
         """What any answer to SETUP may carry: where to ask for the time and
@@ -857,6 +1313,22 @@ def _open_television(host: str, port: int, opening: _Opening, info: dict, device
         if event_port and opening.events is None:
             opening.events = socket.create_connection((host, event_port), timeout=SETUP_TIMEOUT)
 
+    def start(early: bool = False) -> None:
+        """RECORD, once. A television listens for sound only on a stream set
+        up in a session already started, so with sound the session is started
+        before its streams. One that wants its streams first says so and is
+        asked again after them."""
+        nonlocal record
+        if not record:
+            return
+        code, _ = control.request('RECORD', url, extra=(
+            f'Session: {session_uuid}', 'Range: npt=0-', 'RTP-Info: seq=0;rtptime=0'))
+        if code == 455 and early:
+            return
+        if code != 200:
+            raise AirPlayMirroringError(f'The TV refused to start mirroring (RECORD answered {code}).')
+        record = False
+
     try:
         # The session first, then its streams. A television of an older design
         # refuses that and takes the session with its first stream.
@@ -867,27 +1339,33 @@ def _open_television(host: str, port: int, opening: _Opening, info: dict, device
         except Refused as err:
             if err.code not in SETUP_ORDER_REFUSED:
                 raise
-        opening.spare = socket.socket(opening.clock.sock.family, socket.SOCK_DGRAM)
-        opening.spare.bind((control.local_ip, 0))
-        spare_port = opening.spare.getsockname()[1]
+        alac, sendable = _television_sound(info)
+        sendable = sendable and want_sound
+        if not session and sendable:
+            start(early=True)
+        sound_control, sound_data = opening.sound_ports()
+        sound_port = sound_control.getsockname()[1]
+        sound_key = secrets.token_bytes(32)
         connections = bool(int(info.get('features') or 0) & FEATURE_STREAM_CONNECTIONS)
-        aac_eld = _takes_aac_eld(info)
-        try:
-            reply = control.plist('SETUP', url, {**session, 'streams': [
-                _sound_stream(sound_id, spare_port, aac_eld=aac_eld, connections=connections)]})
-        except Refused as err:
-            # The feature says which shape the description takes. Where the
-            # television says otherwise, the other shape is tried once.
-            if err.code not in SETUP_ORDER_REFUSED:
-                raise
-            reply = control.plist('SETUP', url, {**session, 'streams': [
-                _sound_stream(sound_id, spare_port, aac_eld=aac_eld, connections=not connections)]})
+        # The features say which shape the description takes and which form
+        # of sound. Where the television says otherwise, the other shape is
+        # tried, and then the other form, on which nothing is sent.
+        tries = [(form, shape) for form in (alac, not alac) for shape in (connections, not connections)]
+        for form, shape in tries:
+            try:
+                reply = control.plist('SETUP', url, {**session, 'streams': [
+                    _sound_stream(sound_id, sound_port, sound_key, alac=form, connections=shape, delay=sound_delay)]})
+                break
+            except Refused as err:
+                if err.code not in SETUP_ORDER_REFUSED or (form, shape) == tries[-1]:
+                    raise
         heard(reply)
+        sound_to = _sound_ports(reply) if sendable and form == alac else (0, 0)
         # The stream's own key and counter are sent as doubletake sends them,
         # halves of the control connection's keys. A television seals the
         # picture under the session's secret and uses neither.
         reply = control.plist('SETUP', f'rtsp://{authority}/{picture_id}', {'streams': [{
-            'type': 110, 'streamConnectionID': picture_id, 'latencyMs': TV_PLAYOUT_DELAY_MS,
+            'type': 110, 'streamConnectionID': picture_id, 'latencyMs': picture_delay,
             'shk': control.sealed.write_key[:16], 'shiv': control.sealed.read_key[:16],
             'timestampInfo': _TIMESTAMPS,
         }]})
@@ -895,25 +1373,29 @@ def _open_television(host: str, port: int, opening: _Opening, info: dict, device
     except Refused as err:
         raise MirroringUnavailable(str(err)) from None
     opening.data = _connect_picture(host, reply)
-    if record:
-        code, _ = control.request('RECORD', url, extra=(
-            f'Session: {session_uuid}', 'Range: npt=0-', 'RTP-Info: seq=0;rtptime=0'))
-        if code != 200:
-            raise AirPlayMirroringError(f'The TV refused to start mirroring (RECORD answered {code}).')
+    start()
+    sound = None
+    if all(sound_to):
+        _ready_volume(control, url)
+        sound = Sound(sound_data, sound_control, host, *sound_to, SealedSound(sound_key), sound_delay,
+                      encoder=None if alac else AacEld(), copies=SOUND_COPIES)
     return Link(control, url, opening.data, opening.clock, picture_cipher(secret, picture_id), opening.events,
-                events_sealed=Sealed.events(secret), lead=TV_PLAYOUT_DELAY_MS / 1000, heartbeat=True,
-                spare=opening.spare)
+                events_sealed=Sealed.events(secret), lead=picture_delay / 1000, heartbeat=True,
+                sound=sound, spare=() if sound else opening.sound)
 
 
-def open_link(host: str, port: int, *, name: str = 'LumenStep', identity: dict | None = None) -> Link:
-    """Pair, agree on the picture's key and open the connection frames go down."""
+def open_link(host: str, port: int, *, name: str = 'LumenStep', identity: dict | None = None,
+              sound: bool = False) -> Link:
+    """Pair, agree on the picture's key and open the connection frames go down.
+    With `sound`, the link carries what plays on this computer too, where the
+    receiver takes it (Link.sound)."""
     device_id = ':'.join(f'{b:02X}' for b in bytes([secrets.randbits(8) & 0xFE | 0x02]) + secrets.token_bytes(5))
     opening = _Opening(Control(host, port, device_id=device_id))
     try:
         info = read_info(opening.control)
         if check_receiver(info) == 'television':
-            return _open_television(host, port, opening, info, device_id, name, identity)
-        return _open_original(host, opening, info, device_id, name)
+            return _open_television(host, port, opening, info, device_id, name, identity, sound)
+        return _open_original(host, opening, info, device_id, name, sound)
     except BaseException:
         opening.close()
         raise
@@ -935,11 +1417,13 @@ class MirroringSession:
     """Reads encoded frames from the capture program and keeps one receiver fed."""
 
     def __init__(self, link: Link, *, video_command: list[str], width: int, height: int,
-                 bitrate: int = 4000000, emit=None, clock=time.monotonic):
+                 bitrate: int = 4000000, sound_command: list[str] | None = None, emit=None,
+                 clock=time.monotonic):
         self.link = link
         self.clock = clock
         self.emit = emit or (lambda event: None)
         self.video_command = video_command
+        self.sound_command = sound_command if link.sound is not None else None
         self.width = width
         self.height = height
         self.max_bitrate = max(MIN_BITRATE, bitrate)
@@ -957,6 +1441,12 @@ class MirroringSession:
         self._want_write = False
 
         self.video_proc: subprocess.Popen | None = None
+        self.sound_proc: subprocess.Popen | None = None
+        self.sound_clock = SoundClock()
+        self._sound_buf = bytearray()
+        self._sound_heard = 0               # samples read from the capture
+        self._sound_framed = 0              # and how many of them have been cut into packets
+        self._next_sound_sync = math.inf    # from the first packet
         self._video_buf = bytearray()
         self._queue: deque[_Frame] = deque()
         self._out: memoryview | None = None
@@ -979,7 +1469,7 @@ class MirroringSession:
 
     @staticmethod
     def _new_stat() -> dict:
-        return {'frames': 0, 'bytes': 0, 'dropped': 0, 'restarts': 0, 'keyRequests': 0}
+        return {'frames': 0, 'bytes': 0, 'dropped': 0, 'restarts': 0, 'keyRequests': 0, 'sound': 0}
 
     # Starting and stopping
 
@@ -996,6 +1486,7 @@ class MirroringSession:
         self._stop = True
 
     def close(self) -> None:
+        self._end_sound()
         proc, self.video_proc = self.video_proc, None
         if proc is not None:
             try:
@@ -1077,6 +1568,59 @@ class MirroringSession:
                 link.events.sendall(link.events_sealed.seal(answer) if link.events_sealed else answer)
         except (AirPlayMirroringError, ValueError, OSError):
             self.selector.unregister(link.events)   # the picture does not depend on it
+
+    def _start_sound(self) -> None:
+        try:
+            self.sound_proc = subprocess.Popen(self.sound_command, stdin=subprocess.DEVNULL,
+                                               stdout=subprocess.PIPE, preexec_fn=_die_with_parent)
+        except OSError:
+            return                          # the picture is worth sending without sound
+        os.set_blocking(self.sound_proc.stdout.fileno(), False)
+        self.selector.register(self.sound_proc.stdout, selectors.EVENT_READ, self._read_sound)
+        self.selector.register(self.link.sound.control, selectors.EVENT_READ, self.link.sound.answer)
+
+    def _end_sound(self) -> None:
+        proc, self.sound_proc = self.sound_proc, None
+        if proc is None:
+            return
+        self._next_sound_sync = math.inf
+        for sock in (proc.stdout, self.link.sound.control):
+            try:
+                self.selector.unregister(sock)
+            except (KeyError, ValueError):
+                pass
+        proc.kill()                         # it has nothing to finish, and asked nicely takes half a second
+        proc.wait()
+        proc.stdout.close()
+
+    def _read_sound(self) -> None:
+        try:
+            chunk = self.sound_proc.stdout.read(1 << 16)
+        except (BlockingIOError, InterruptedError):
+            return
+        if not chunk:
+            if chunk is not None:
+                self._end_sound()           # the picture goes on without it
+                self.emit({'event': 'sound', 'travels': False})
+            return
+        now = self.clock()
+        buf = self._sound_buf
+        buf += chunk
+        self._sound_heard += len(chunk)
+        self.sound_clock.heard(self._sound_heard // 4, now)
+        sound = self.link.sound
+        size = sound.frame * 4              # two channels of sixteen bits
+        while len(buf) >= size:
+            sample = SOUND_FIRST_SAMPLE + self._sound_framed
+            self._sound_framed += sound.frame
+            # Sound starts with the picture: a television plays nothing before it has a frame to show.
+            if self._playing:
+                if not sound.sent:
+                    sound.sync(self.sound_clock, now, first=True)
+                    self._next_sound_sync = now + SOUND_SYNC_INTERVAL
+                sound.send(sample, bytes(buf[:size]))
+                self._stat['sound'] += 1
+            del buf[:size]
 
     def _command(self, line: str) -> None:
         proc = self.video_proc
@@ -1179,7 +1723,7 @@ class MirroringSession:
                     self._playing = True
                     if self.link.heartbeat:
                         self._next_heartbeat = self.clock() + HEARTBEAT_INTERVAL
-                    self.emit({'event': 'playing'})
+                    self.emit({'event': 'playing', 'sound': self.sound_proc is not None})
             else:
                 blocked = True
         if blocked != self._want_write and not self._stop:
@@ -1233,6 +1777,9 @@ class MirroringSession:
 
         if now >= self._next_heartbeat and self._out is None:
             self._send()
+        if now >= self._next_sound_sync:
+            self._next_sound_sync = now + SOUND_SYNC_INTERVAL
+            self.link.sound.sync(self.sound_clock, now)
         if now >= self._next_feedback:
             self._next_feedback = now + FEEDBACK_INTERVAL
             try:
@@ -1257,6 +1804,7 @@ class MirroringSession:
                 'dropped': stat['dropped'], 'restarts': stat['restarts'],
                 'keyRequests': stat['keyRequests'],
                 'bitrate': self.bitrate, 'waiting': len(self._queue),
+                **({'soundPackets': stat['sound']} if self.sound_proc is not None else {}),
             })
         if self.video_proc is not None and self.video_proc.poll() is not None:
             self._fail('Screen capture stopped.')
@@ -1274,6 +1822,8 @@ class MirroringSession:
             )
             os.set_blocking(self.video_proc.stdout.fileno(), False)
             self.selector.register(self.video_proc.stdout, selectors.EVENT_READ, self._read_video)
+            if self.sound_command:
+                self._start_sound()
             while not self._stop:
                 self._watch(self.clock())
                 if self._stop:
@@ -1298,7 +1848,8 @@ def main() -> int:
     identity = config.get('identity')
     try:
         link = open_link(config['host'], int(config['port']), name=str(config.get('name') or 'LumenStep'),
-                         identity=identity if isinstance(identity, dict) else None)
+                         identity=identity if isinstance(identity, dict) else None,
+                         sound=bool(config.get('soundCommand')))
     except MirroringUnavailable as err:
         emit({'event': 'error', 'code': 'unavailable', 'message': str(err)})
         return 2
@@ -1312,7 +1863,8 @@ def main() -> int:
     session = MirroringSession(
         link, video_command=list(config['videoCommand']),
         width=int(config['width']), height=int(config['height']),
-        bitrate=int(config.get('bitrate') or 4000000), emit=emit,
+        bitrate=int(config.get('bitrate') or 4000000),
+        sound_command=list(config.get('soundCommand') or ()) or None, emit=emit,
     )
     session.selector.register(sys.stdin, selectors.EVENT_READ, lambda: session.stop())
     signal.signal(signal.SIGTERM, lambda *_: session.stop())

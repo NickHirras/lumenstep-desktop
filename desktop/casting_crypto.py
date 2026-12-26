@@ -134,6 +134,10 @@ def _crypto():
     lib.EVP_CIPHER_CTX_ctrl.restype = c_int
     lib.EVP_aes_128_ctr.argtypes = []
     lib.EVP_aes_128_ctr.restype = c_vp
+    lib.EVP_aes_128_cbc.argtypes = []
+    lib.EVP_aes_128_cbc.restype = c_vp
+    lib.EVP_CIPHER_CTX_set_padding.argtypes = [c_vp, c_int]
+    lib.EVP_CIPHER_CTX_set_padding.restype = c_int
 
     _libcrypto = lib
     return lib
@@ -350,6 +354,30 @@ def aes128_ctr(key16: bytes, counter16: bytes, data: bytes) -> bytes:
         out_len = ctypes.c_int(0)
         if lib.EVP_EncryptUpdate(ctx, out, ctypes.byref(out_len), data, len(data)) != 1:
             raise RuntimeError('EVP_EncryptUpdate AES-128-CTR failed')
+        return out.raw[:out_len.value]
+    finally:
+        lib.EVP_CIPHER_CTX_free(ctx)
+
+
+def aes128_cbc(key16: bytes, iv16: bytes, blocks: bytes, *, decrypt: bool = False) -> bytes:
+    """Whole 16-byte blocks through AES-128, each chained to the one before. Nothing is padded."""
+    if len(key16) != 16 or len(iv16) != 16 or len(blocks) % 16:
+        raise ValueError('Invalid AES-128-CBC key, start or length')
+    if not blocks:
+        return b''
+    lib = _crypto()
+    start, update = ((lib.EVP_DecryptInit_ex, lib.EVP_DecryptUpdate) if decrypt
+                     else (lib.EVP_EncryptInit_ex, lib.EVP_EncryptUpdate))
+    ctx = lib.EVP_CIPHER_CTX_new()
+    if not ctx:
+        raise RuntimeError('EVP_CIPHER_CTX_new failed')
+    try:
+        if start(ctx, lib.EVP_aes_128_cbc(), None, key16, iv16) != 1 or lib.EVP_CIPHER_CTX_set_padding(ctx, 0) != 1:
+            raise RuntimeError('AES-128-CBC could not be started')
+        out = ctypes.create_string_buffer(len(blocks) + 16)
+        out_len = ctypes.c_int(0)
+        if update(ctx, out, ctypes.byref(out_len), blocks, len(blocks)) != 1 or out_len.value != len(blocks):
+            raise RuntimeError('AES-128-CBC failed')
         return out.raw[:out_len.value]
     finally:
         lib.EVP_CIPHER_CTX_free(ctx)

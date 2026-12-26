@@ -1,20 +1,26 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """AirPlay screen mirroring: wire formats, and whole sessions against a stand-in
-receiver over loopback with a stand-in for the capture program.
+receiver over loopback with stand-ins for the capture programs.
 
 The stand-in receivers are written from the same reading of the protocol as
 the sender, so they show that the two agree and that the sender keeps its place
-when frames are dropped. The checks against someone else's code are `uxplay`
-mode, which mirrors a real H.264 picture to UxPlay and reads back what UxPlay
-decoded, and `doubletake` mode, which pairs with and mirrors to the test
-receiver of the doubletake project as a television with a code and as one
-without. Run them through `desktop/airplay-test`, which gives them a container
-with no network.
+when frames are dropped and packets of sound are lost. The checks against
+someone else's code are `uxplay` mode, which mirrors a real H.264 picture and a
+tone to UxPlay and reads back what UxPlay decoded, and `doubletake` mode, which
+pairs with and mirrors to the test receiver of the doubletake project as a
+television with a code and as one without, and has it decode a picture and a
+tone. `capture` mode runs the command that listens to this computer against
+a real sound server with nothing to play on. Run them through
+`desktop/airplay-test`, which gives them a container with no network.
 """
 from __future__ import annotations
 
+import array
 import hashlib
+import array
+import ctypes
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -29,6 +35,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
@@ -41,6 +48,8 @@ UXPLAY_FEATURES = 0x527FFEE6            # what UxPlay 1.71 announces
 PAIRING_FEATURES = UXPLAY_FEATURES | am.FEATURE_LEGACY_PAIRING
 TV_FEATURES = 0x18bcf46007f8ad0         # what a television with AirPlay built in announces
 SPS = bytes.fromhex('6742c01fda014016ec0440000003004000000f03c60c92')
+AAC_ELD_CONFIG = bytes.fromhex('f8e85000')      # what a receiver takes a screen's AAC-ELD to be (UxPlay's decoder is given it)
+NEEDS_ENCODER = 'needs the FDK AAC library (libfdk-aac2t64, in non-free)'
 PPS = bytes.fromhex('68ce3c80')
 
 
@@ -48,10 +57,25 @@ PPS = bytes.fromhex('68ce3c80')
 
 class StandInReceiver:
     """An AirPlay receiver of the original kind: pairs, takes the wrapped key,
-    asks for the time and decrypts what arrives on the picture connection."""
+    asks for the time and decrypts what arrives on the picture connection.
+
+    It takes the sound on two UDP ports, unless `sound` is False, and opens
+    each packet as it was told to. The packets numbered in `lose` do not arrive
+    the first time, and it asks for each again."""
 
     def __init__(self, *, features: int = PAIRING_FEATURES, status: int = 0, pairs: bool = True,
-                 checks_key: bool = False, reads: bool = True):
+                 checks_key: bool = False, reads: bool = True, sound: bool = True, lose: tuple[int, ...] = ()):
+        self.takes_sound = sound
+        self.lose = set(lose)
+        self.sound: dict = {}                           # the stream as the sender described it
+        self.sound_packets: list[dict] = []
+        self.sound_copies: dict[int, int] = {}          # how often each packet came once more, the same
+        self.sound_strays: list[int] = []               # packets that came once more and not the same
+        self._sound_heard: dict[int, bytes] = {}
+        self._asked_again: set[int] = set()
+        self.sound_syncs: list[dict] = []
+        self.sound_not_kept: list[int] = []             # what the sender said it no longer has
+        self._sound_socks: tuple[socket.socket, ...] = ()
         self.features = features
         self.status = status
         self.pairs = pairs
@@ -91,7 +115,7 @@ class StandInReceiver:
     def close(self) -> None:
         self._closed = True
         self.reading.set()
-        for sock in (self.listener, self._conn, self._data_conn, self._data_listener):
+        for sock in (self.listener, self._conn, self._data_conn, self._data_listener, *self._sound_socks):
             if sock is not None:
                 try:
                     sock.shutdown(socket.SHUT_RDWR)
@@ -231,6 +255,11 @@ class StandInReceiver:
                 thread.start()
                 return 200, plistlib.dumps({'timingPort': 0, 'eventPort': 0}, fmt=plistlib.FMT_BINARY), plist
             stream = request['streams'][0]
+            if stream['type'] == 96:
+                if not self.takes_sound:
+                    return 400, b'', ''
+                self.sound = stream
+                return 200, plistlib.dumps({'streams': [self._take_sound()]}, fmt=plistlib.FMT_BINARY), plist
             self._cipher = am.stream_cipher(self._key, int(stream['streamConnectionID']))
             self._data_listener = socket.socket()
             self._data_listener.bind(('127.0.0.1', 0))
@@ -243,6 +272,77 @@ class StandInReceiver:
         if method == 'TEARDOWN':
             self.torn_down.set()
         return 200, b'', ''
+
+    # Sound
+
+    def _take_sound(self) -> dict:
+        """Two ports for the sound, named in the shape the description came in."""
+        self._sound_socks = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM),
+                             socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+        ports = []
+        for sock, control in zip(self._sound_socks, (False, True)):
+            sock.bind(('127.0.0.1', 0))
+            sock.settimeout(0.2)
+            ports.append(sock.getsockname()[1])
+            thread = threading.Thread(target=self._hear_sound, args=(sock, control), daemon=True)
+            self._threads.append(thread)
+            thread.start()
+        if getattr(self, 'connections', False):
+            return {'type': 96, 'streamConnections': {
+                'streamConnectionTypeRTP': {'streamConnectionKeyPort': ports[0]},
+                'streamConnectionTypeRTCP': {'streamConnectionKeyPort': ports[1]}}}
+        return {'type': 96, 'dataPort': ports[0], 'controlPort': ports[1]}
+
+    def ask_again(self, sequence: int, count: int = 1) -> None:
+        described = self.sound
+        port = described.get('controlPort') or described['streamConnections']['streamConnectionTypeRTCP'][
+            'streamConnectionKeyPort']
+        self._sound_socks[1].sendto(struct.pack('>BBHHH', 0x80, am.SOUND_AGAIN, 9, sequence, count),
+                                    (self._conn.getpeername()[0], port))
+
+    def _hear_sound(self, sock: socket.socket, control: bool) -> None:
+        while not self._closed:
+            try:
+                packet, address = sock.recvfrom(4096)
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            arrived = time.monotonic()
+            if control and packet[1] == am.SOUND_SYNC:
+                play, stamp, sample = struct.unpack_from('>IQI', packet, 4)
+                self.sound_syncs.append({'first': packet[0] == 0x90, 'play': play, 'sample': sample,
+                                         'time': stamp / (1 << 32) - am.NTP_UNIX_OFFSET, 'arrived': arrived})
+                continue
+            if control and len(packet) == 8:
+                self.sound_not_kept.append(struct.unpack_from('>H', packet, 4)[0])
+                continue
+            if control:
+                packet = packet[4:]                     # a packet sent again, behind the answer's own header
+            sequence, sample = struct.unpack_from('>HI', packet, 2)
+            if sequence in self.lose and not control:    # lost with each copy that follows it
+                if sequence not in self._asked_again:
+                    self._asked_again.add(sequence)
+                    self.ask_again(sequence)
+                continue
+            if sequence in self._sound_heard:
+                if self._sound_heard[sequence] == packet:
+                    self.sound_copies[sequence] = self.sound_copies.get(sequence, 0) + 1
+                else:
+                    self.sound_strays.append(sequence)
+                continue
+            self._sound_heard[sequence] = packet
+            frame, number = self._open_sound(packet)
+            self.sound_packets.append({
+                'sequence': sequence, 'sample': sample, 'frame': frame, 'again': control,
+                'pcm': plain_alac(frame) if self.sound.get('ct') == 2 else None,
+                'arrived': arrived, 'size': len(packet), 'number': number, 'kind': packet[:2], 'from': address[1],
+            })
+
+    def _open_sound(self, packet: bytes) -> tuple[bytes, int | None]:
+        """The ALAC packet inside, read through AES-128 as far as its whole blocks go."""
+        whole = (len(packet) - 12) // 16 * 16
+        return crypto.aes128_cbc(self._key, self.setup['eiv'], packet[12:12 + whole], decrypt=True) + packet[12 + whole:], None
 
     # Time and picture
 
@@ -331,19 +431,34 @@ class StandInTelevision(StandInReceiver):
     `order` is 'session' for one that takes the session before its streams and
     'stream' for the older design that takes it with the first stream.
     `connections` is the shape of sound stream it accepts, `clock` the clock
-    protocol it insists on."""
+    protocol it insists on.
+
+    It opens each packet of sound with the key the stream's description gave.
+    `sound_formats` is the mask of what it says it takes as a screen's sound,
+    where it says more than its features do, which announce both ALAC and
+    AAC-ELD as televisions do. `refuses_sound` is a form it refuses all the
+    same, as the description numbers it. `record_last` makes one that is started only
+    after its streams. `volume` is what it reports, None for one that has none
+    to report."""
 
     def __init__(self, *, code: str | None = None, order: str = 'session', connections: bool = False,
-                 clock: str = 'NTP', features: int = TV_FEATURES, **options):
+                 clock: str = 'NTP', features: int = TV_FEATURES, sound_formats: int | None = None,
+                 refuses_sound: int = 0, record_last: bool = False, volume: float | None = -22.5,
+                 **options):
         self.code = code
+        self.record_last = record_last
+        self.recorded_before: list[str] = []            # the streams not yet set up when it was started
+        self.refuses_sound = refuses_sound
         self.order = order
         self.connections = connections
         self.clock = clock
+        self.sound_formats = sound_formats
+        self.volume = volume
+        self.volume_requests: list[str] = []
         self.showing_code = False
         self.controllers: dict[bytes, bytes] = {}       # who has paired: name to key
         self.name = b'AA:BB:CC:00:11:22'
         self.session: dict = {}
-        self.sound: dict = {}
         self.picture: dict = {}
         self.record: dict = {}
         self.clock_questions: list[bytes] = []
@@ -451,8 +566,9 @@ class StandInTelevision(StandInReceiver):
         def answer(reply: dict):
             return 200, plistlib.dumps(reply, fmt=plistlib.FMT_BINARY), plist
         if (method, path) == ('GET', '/info'):
+            formats = {} if self.sound_formats is None else {'supportedFormats': {'screenStream': self.sound_formats}}
             return answer({'features': self.features, 'statusFlags': self.status, 'name': 'Stand-in',
-                           'model': 'Television', 'sourceVersion': '377.40.00', 'pk': self._ed_public})
+                           'model': 'Television', 'sourceVersion': '377.40.00', 'pk': self._ed_public, **formats})
         if (method, path) == ('POST', '/pair-pin-start'):
             self.showing_code = bool(self.code)
             return (200, b'', '') if self.code else (404, b'', '')
@@ -490,8 +606,10 @@ class StandInTelevision(StandInReceiver):
                 if stream['type'] == 96:
                     if ('streamConnections' in stream) != self.connections or ('controlPort' in stream) == self.connections:
                         return 400, b'', ''
+                    if stream['ct'] == self.refuses_sound:
+                        return 415, b'', ''
                     self.sound = stream
-                    reply['streams'] = [{'type': 96, 'dataPort': 1, 'controlPort': 2}]
+                    reply['streams'] = [self._take_sound()]
                 elif stream['type'] == 110:
                     if not self.sound:
                         return 455, b'', ''
@@ -506,9 +624,15 @@ class StandInTelevision(StandInReceiver):
                     reply['streams'] = [{'type': 110, 'dataPort': self._data_listener.getsockname()[1]}]
             return answer(reply)
         if method == 'RECORD':
-            if not self.picture:
+            if not self.session or (self.record_last and not self.picture):
                 return 455, b'', ''
             self.record = dict(self.headers)
+            self.recorded_before = [name for name in ('sound', 'picture') if not getattr(self, name)]
+        elif method in ('GET_PARAMETER', 'SET_PARAMETER'):
+            self.volume_requests.append(f'{method} {body.decode().strip()}')
+            if method == 'GET_PARAMETER':
+                return (400, b'', '') if self.volume is None else (200, f'volume: {self.volume:.6f}\r\n'.encode(),
+                                                                   'text/parameters')
         elif (method, path) == ('POST', '/feedback'):
             self.feedback += 1
         elif method == 'TEARDOWN':
@@ -522,6 +646,15 @@ class StandInTelevision(StandInReceiver):
             clear = b''                                 # counted as a frame that is not whole
         self._opened += 1
         return clear
+
+    def _open_sound(self, packet: bytes) -> tuple[bytes, int | None]:
+        """Opened with the stream's key and the number behind the seal, the sample count signed with it."""
+        try:
+            frame = crypto.chacha20_poly1305_decrypt(self.sound['shk'], bytes(4) + packet[-8:], packet[12:-8],
+                                                     aad=packet[4:12])
+        except ValueError:
+            frame = b''
+        return frame, int.from_bytes(packet[-8:], 'little')
 
     def _hear_the_clock(self) -> None:
         """The sender's own questions, at the port named in the answer to SETUP."""
@@ -559,6 +692,25 @@ class StandInTelevision(StandInReceiver):
         except (OSError, am.AirPlayMirroringError):
             pass
         self._events_conn = conn                        # held open, as a television holds it
+
+
+def plain_alac(frame: bytes) -> bytes | None:
+    """The samples of an ALAC packet that stores them uncompressed, read field
+    by field as a decoder reads them. None for anything else."""
+    bits, left = int.from_bytes(frame, 'big'), len(frame) * 8
+
+    def take(size: int) -> int:
+        nonlocal left
+        left -= size
+        return bits >> left & (1 << size) - 1 if left >= 0 else -1
+    pair, _, _, sized, shift, stored = take(3), take(4), take(12), take(1), take(2), take(1)
+    if (pair, sized, shift, stored) != (1, 1, 0, 1):
+        return None
+    count = take(32)
+    if not 0 < count <= 4096 or left < count * 32 + 3:
+        return None
+    pcm = take(count * 32).to_bytes(count * 4, 'big')
+    return pcm if take(3) == 7 else None
 
 
 # --- A capture program to read from ---
@@ -613,10 +765,100 @@ def capture_command(log: Path, *, source: str = 'drawn', fps: float = 30, size: 
     return [sys.executable, '-c', CAPTURE_PROGRAM, str(log), source, str(fps), str(size), SPS.hex(), PPS.hex()]
 
 
+# What plays on the computer: each sample says which it is, left the low half of
+# its number and right the high half. Pieces leave at the pace they would be heard.
+SOUND_PROGRAM = r'''
+import struct, sys, time
+out = sys.stdout.buffer
+piece, limit = int(sys.argv[2]), int(sys.argv[3])
+start = time.monotonic()
+with open(sys.argv[1], 'w') as log:
+    log.write(repr(start))
+n = 0
+try:
+    while not limit or n < limit:
+        n += piece
+        wait = start + n / 44100 - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        out.write(b''.join(struct.pack('>HH', i & 0xffff, i >> 16) for i in range(n - piece, n)))
+        out.flush()
+except BrokenPipeError:
+    pass
+'''
+
+
+def sound_command(log: Path, *, piece: int = 441, limit: int = 0) -> list[str]:
+    """`piece` samples at a time, ending after `limit` of them where one is given."""
+    return [sys.executable, '-c', SOUND_PROGRAM, str(log), str(piece), str(limit)]
+
+
+def sound_samples(first: int, count: int = am.SOUND_FRAME) -> bytes:
+    return b''.join(struct.pack('>HH', i & 0xffff, i >> 16) for i in range(first, first + count))
+
+
+class StandInEncoder:
+    """In place of the AAC-ELD encoder, where a test is of what is done with
+    its frames: it holds the first frame back and names the rest in turn."""
+
+    FRAME = 480
+    delay = 240
+    made: list['StandInEncoder'] = []
+
+    def __init__(self):
+        self.given: list[bytes] = []
+        self.closed = False
+        self.made.append(self)
+
+    @classmethod
+    def available(cls) -> bool:
+        return True
+
+    def encode(self, pcm: bytes) -> bytes:
+        self.given.append(pcm)
+        return b'' if len(self.given) == 1 else b'frame %d' % len(self.given)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def decode_aac_eld(frames: list[bytes]) -> tuple[list[int], list[int]]:
+    """The left and right samples a receiver's decoder makes of AAC-ELD frames,
+    told of the stream only what receivers take it to be. The decoder is the
+    FDK AAC library's own."""
+    library = ctypes.CDLL('libfdk-aac.so.2')
+    library.aacDecoder_Open.restype = ctypes.c_void_p
+    library.aacDecoder_Open.argtypes = [ctypes.c_int, ctypes.c_uint]
+    library.aacDecoder_ConfigRaw.argtypes = [ctypes.c_void_p] * 3
+    library.aacDecoder_Fill.argtypes = [ctypes.c_void_p] * 4
+    library.aacDecoder_DecodeFrame.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_uint]
+    library.aacDecoder_Close.argtypes = [ctypes.c_void_p]
+
+    def given(data: bytes):
+        held = ctypes.create_string_buffer(data, len(data))
+        return held, (ctypes.c_void_p * 1)(ctypes.addressof(held)), (ctypes.c_uint * 1)(len(data))
+    decoder = library.aacDecoder_Open(0, 1)             # each frame on its own, as a packet carries it
+    try:
+        held, where, size = given(AAC_ELD_CONFIG)
+        assert library.aacDecoder_ConfigRaw(decoder, where, size) == 0
+        out = (ctypes.c_short * 4096)()
+        samples = array.array('h')
+        for frame in frames:
+            held, where, size = given(frame)
+            assert library.aacDecoder_Fill(decoder, where, size, ctypes.byref(ctypes.c_uint(len(frame)))) == 0
+            error = library.aacDecoder_DecodeFrame(decoder, out, len(out), 0)
+            assert error == 0, hex(error)
+            samples.extend(out[:2 * am.AacEld.FRAME])
+    finally:
+        library.aacDecoder_Close(decoder)
+    return list(samples[0::2]), list(samples[1::2])
+
+
 class Sender:
     """The sender as the casting service runs it: a program fed one line of JSON."""
 
-    def __init__(self, port: int, command: list[str], *, bitrate: int = 4000000, identity: dict | None = None):
+    def __init__(self, port: int, command: list[str], *, bitrate: int = 4000000, identity: dict | None = None,
+                 sound: list[str] | None = None):
         self.events: list[dict] = []
         self.proc = subprocess.Popen(
             [sys.executable, '-B', str(Path(__file__).with_name('airplay_mirroring.py'))],
@@ -624,7 +866,7 @@ class Sender:
         )
         self.proc.stdin.write(json.dumps({'host': '127.0.0.1', 'port': port, 'videoCommand': command,
                                           'width': 1280, 'height': 720, 'bitrate': bitrate,
-                                          'identity': identity}) + '\n')
+                                          'identity': identity, 'soundCommand': sound}) + '\n')
         self.proc.stdin.flush()
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
@@ -788,6 +1030,108 @@ class WireFormatTests(unittest.TestCase):
         self.assertEqual(client.expected_server_proof, h(plain(big_a), expected, key))
 
 
+class SoundFormatTests(unittest.TestCase):
+    def test_samples_are_stored_as_they_are_behind_a_header_of_55_bits(self):
+        frame = am.alac_frame(bytes.fromhex('0001 0002 8003 7fff'))
+        # A channel pair, no tag, nothing unused, its size given, no shift, not compressed: 0010000 000000000000 1001.
+        self.assertEqual(frame[:2], bytes([0b00100000, 0b00000000]))
+        self.assertEqual(frame[2] >> 1, 0b0001001)
+        # Then the number of samples in 32 bits, the samples, and 111 for the end.
+        self.assertEqual(int.from_bytes(frame, 'big') >> (len(frame) * 8 - 55) & 0xffffffff, 2)
+        self.assertEqual(int.from_bytes(frame, 'big') >> 9 & (1 << 64) - 1, 0x0001_0002_8003_7fff)
+        self.assertEqual(int.from_bytes(frame, 'big') & 0x1ff, 0b111_000000)
+        self.assertEqual(plain_alac(frame), bytes.fromhex('0001 0002 8003 7fff'))
+        whole = os.urandom(am.SOUND_FRAME_BYTES)
+        self.assertEqual(len(am.alac_frame(whole)), am.SOUND_FRAME_BYTES + 8)
+        self.assertEqual(plain_alac(am.alac_frame(whole)), whole)
+
+    @unittest.skipUnless(am.AacEld.library(), NEEDS_ENCODER)        # with the library, the encoder must work
+    def test_the_encoder_makes_the_aac_eld_a_receiver_expects_and_says_how_far_it_trails(self):
+        encoder = am.AacEld()
+        self.addCleanup(encoder.close)
+        self.assertEqual((encoder.config, am.AacEld.FRAME), (AAC_ELD_CONFIG, 480))
+        # Silence, then a tone on the left and half of it upside down on the right.
+        tone = [int(8000 * math.sin(2 * math.pi * 2000 * (n - 2400) / 44100)) if n >= 2400 else 0
+                for n in range(480 * 60)]
+        frames = []
+        for first in range(0, len(tone), 480):
+            pcm = array.array('h')
+            for value in tone[first:first + 480]:
+                pcm.extend((value, -value // 2))
+            frames.append(encoder.encode(pcm.tobytes()))
+        self.assertTrue(all(frames))
+        self.assertLessEqual(max(map(len, frames)), 1400)                       # one datagram each, sealed
+        left, right = decode_aac_eld(frames)
+        # What is decoded trails what was given by the delay the encoder names, to the sample:
+        # one sample either way and a tone of 2 kHz is a quarter of its height out.
+        off = lambda lag: max(abs(left[n + lag] - tone[n]) for n in range(4800, 24000))
+        self.assertLess(off(encoder.delay), 1200)
+        self.assertGreater(min(off(encoder.delay - 1), off(encoder.delay + 1)), 2000)
+        self.assertLess(max(abs(right[n + encoder.delay] + tone[n] // 2) for n in range(4800, 24000)), 600)
+        self.assertLess(max(abs(value) for value in left[:2400 + encoder.delay - 120]), 100)
+
+    def test_the_original_kind_reads_whole_blocks_through_the_cipher_and_the_rest_as_it_is(self):
+        key, iv = os.urandom(16), os.urandom(16)
+        cipher = am.ChainedSound(key, iv)
+        frame = os.urandom(am.SOUND_FRAME_BYTES + 8)
+        for _ in range(2):                                              # every packet starts the chain again
+            sent = cipher.crypt(frame, am.sound_header(1, 352))
+            self.assertEqual(len(sent), len(frame))
+            self.assertEqual(sent[-8:], frame[-8:])
+            self.assertEqual(crypto.aes128_cbc(key, iv, sent[:-8], decrypt=True), frame[:-8])
+        # AES-128 in CBC mode, as in NIST SP 800-38A, F.2.1.
+        self.assertEqual(crypto.aes128_cbc(bytes.fromhex('2b7e151628aed2a6abf7158809cf4f3c'),
+                                           bytes.fromhex('000102030405060708090a0b0c0d0e0f'),
+                                           bytes.fromhex('6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51')),
+                         bytes.fromhex('7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b2'))
+
+    def test_a_sealed_packet_carries_its_number_and_signs_its_sample_count(self):
+        key = os.urandom(32)
+        cipher = am.SealedSound(key)
+        for number in range(3):
+            header = am.sound_header(7 + number, 352 * number)
+            self.assertEqual(header, bytes([0x80, 0x60, 0, 7 + number]) + struct.pack('>II', 352 * number, 0))
+            sealed = cipher.crypt(b'sound', header)
+            self.assertEqual(sealed[-8:], struct.pack('<Q', number))
+            self.assertEqual(crypto.chacha20_poly1305_decrypt(key, bytes(4) + sealed[-8:], sealed[:-8],
+                                                              aad=header[4:12]), b'sound')
+            with self.assertRaises(ValueError):                         # the sequence number is not signed, the count is
+                crypto.chacha20_poly1305_decrypt(key, bytes(4) + sealed[-8:], sealed[:-8], aad=header[:8])
+
+    def test_the_time_is_told_as_a_sample_heard_now_and_the_one_to_play_now(self):
+        packet = am.sound_sync(100000.7, 12.5, 3748, first=True)
+        self.assertEqual(packet, bytes([0x90, 0xd4, 0, 4]) + struct.pack('>IQI', 96252, (12 + am.NTP_UNIX_OFFSET << 32) | 1 << 31, 100000))
+        self.assertEqual(am.sound_sync(352, 0.0, 3748, first=False)[:8], bytes([0x80, 0xd4, 0, 4]) + struct.pack('>I', 2 ** 32 - 3396))
+
+    def test_a_request_for_missed_packets_is_told_from_anything_else(self):
+        self.assertEqual(am.sound_asked_again(bytes([0x80, 0xd5, 0, 9, 0x01, 0x02, 0, 3])), (9, 0x102, 3))
+        for other in (bytes([0x80, 0xd5, 0, 9, 1, 2, 0, 0]), bytes([0x80, 0xd4, 0, 9, 1, 2, 0, 3]), bytes(8), b'\x80\xd5'):
+            self.assertIsNone(am.sound_asked_again(other))
+
+    def test_the_sounds_clock_goes_by_the_pieces_that_arrived_soonest(self):
+        clock = am.SoundClock()
+        rate = am.SOUND_RATE
+        # Pieces of 10 ms, each arriving 3 ms after its last sample was heard, or later.
+        for n, late in enumerate((0.020, 0.003, 0.009, 0.003, 0.030), 1):
+            clock.heard(441 * n, 100.0 + n * 0.01 + late)
+        self.assertAlmostEqual(clock.start, 100.003)
+        self.assertAlmostEqual(clock.sample_at(101.003), am.SOUND_FIRST_SAMPLE + rate)
+        # A sound card a little slow: after a few seconds the estimate has followed it, without a jump.
+        steps = []
+        for n in range(6, 1000):
+            before = clock.start
+            clock.heard(441 * n, 100.003 + n * 0.01 * 1.0002)
+            steps.append(clock.start - before)
+        self.assertAlmostEqual(clock.start, 100.003 + 0.002, delta=0.001)       # a window or two behind
+        self.assertLess(max(steps), 0.0006)
+        self.assertGreaterEqual(min(steps), 0)
+        # Samples the capture lost: the count falls behind for good, and the estimate steps over them.
+        base = clock.start
+        for n in range(1000, 1400):
+            clock.heard(441 * n, base + n * 0.01 + 0.05)
+        self.assertAlmostEqual(clock.start, base + 0.05, delta=0.001)
+
+
 class SessionTests(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix='airplay-test-'))
@@ -799,8 +1143,8 @@ class SessionTests(unittest.TestCase):
         self.addCleanup(receiver.close)
         return receiver
 
-    def sender(self, receiver: StandInReceiver, **options) -> Sender:
-        sender = Sender(receiver.port, capture_command(self.log, **options))
+    def sender(self, receiver: StandInReceiver, *, sound: list[str] | None = None, **options) -> Sender:
+        sender = Sender(receiver.port, capture_command(self.log, **options), sound=sound)
         self.addCleanup(sender.stop)
         return sender
 
@@ -840,6 +1184,59 @@ class SessionTests(unittest.TestCase):
             self.assertAlmostEqual(frame['time'], frame['captured'], places=5)
         delays = sorted(frame['arrived'] - frame['captured'] for frame in frames)
         self.assertLess(delays[len(delays) // 2], 0.05)
+
+    def test_what_plays_on_this_computer_goes_with_the_screen(self):
+        receiver = self.receiver(lose=(7,))
+        sender = self.sender(receiver, sound=sound_command(self.dir / 'sound.log'))
+        self.assertEqual(sender.wait_for('playing'), {'event': 'playing', 'sound': True})
+        self.assertTrue(receiver.wait_for(lambda: len(receiver.sound_packets) >= 150 and len(receiver.sound_syncs) >= 2))
+        # The sound stream is set up after the picture's, with no key of its own: the picture's opens it.
+        self.assertEqual(receiver.requests[6:10], ['SETUP session'] * 3 + ['RECORD session'])
+        self.assertEqual((receiver.sound['type'], receiver.sound['ct'], receiver.sound['spf'],
+                          receiver.sound['audioFormat'], receiver.sound['usingScreen']), (96, 2, 352, 0x40000, True))
+        self.assertNotIn('shk', receiver.sound)
+        packets = {p['sequence']: p for p in receiver.sound_packets[:150]}
+        self.assertEqual(sorted(packets), list(range(1, 151)))
+        for packet in packets.values():
+            self.assertEqual(packet['pcm'], sound_samples(packet['sample'] - am.SOUND_FIRST_SAMPLE), packet['sequence'])
+            self.assertEqual((packet['kind'], packet['size']), (b'\x80\x60', 12 + am.SOUND_FRAME_BYTES + 8))
+        self.assertEqual([seq for seq, p in packets.items() if p['again']], [7])
+        self.assertEqual(packets[8]['sample'] - packets[7]['sample'], 352)
+        syncs = receiver.sound_syncs
+        self.assertTrue(syncs[0]['first'] and not syncs[1]['first'])
+        heard_from = float((self.dir / 'sound.log').read_text())
+        for sync in syncs:
+            self.assertEqual(sync['sample'] - sync['play'] & 0xffffffff, am.SOUND_DELAY)
+            self.assertAlmostEqual(sync['time'], heard_from + (sync['sample'] - am.SOUND_FIRST_SAMPLE) / 44100, delta=0.02)
+        self.assertTrue(all(frame['whole'] for frame in receiver.frames))
+        self.assertEqual(sender.stop(), 0)
+
+    def test_sound_starts_with_the_picture(self):
+        """What played before the first frame left is not sent after it, and
+        the samples keep the numbers they were heard with."""
+        receiver = self.receiver()
+        late = ['sh', '-c', 'sleep 0.6; exec "$@"', 'sh', *capture_command(self.log)]
+        sender = Sender(receiver.port, late, sound=sound_command(self.dir / 'sound.log'))
+        self.addCleanup(sender.stop)
+        self.assertEqual(sender.wait_for('playing'), {'event': 'playing', 'sound': True})
+        self.assertTrue(receiver.wait_for(lambda: len(receiver.sound_packets) >= 20 and receiver.sound_syncs))
+        first = receiver.sound_packets[0]
+        self.assertEqual(first['sequence'], am.SOUND_FIRST_SEQUENCE)
+        self.assertGreater(first['sample'], am.SOUND_FIRST_SAMPLE + 0.4 * am.SOUND_RATE)
+        self.assertEqual(first['pcm'], sound_samples(first['sample'] - am.SOUND_FIRST_SAMPLE))
+        sync = receiver.sound_syncs[0]
+        heard_from = float((self.dir / 'sound.log').read_text())
+        self.assertAlmostEqual(sync['time'], heard_from + (sync['sample'] - am.SOUND_FIRST_SAMPLE) / 44100, delta=0.02)
+        self.assertEqual(sender.stop(), 0)
+
+    def test_a_receiver_that_takes_no_sound_gets_the_picture_alone(self):
+        for receiver in (self.receiver(sound=False), self.receiver(features=PAIRING_FEATURES & ~am.FEATURE_ALAC)):
+            sender = self.sender(receiver, sound=sound_command(self.dir / 'sound.log'))
+            self.assertEqual(sender.wait_for('playing'), {'event': 'playing', 'sound': False})
+            self.assertTrue(receiver.wait_for(lambda: len(receiver.frames) >= 30))
+            self.assertEqual((receiver.sound_packets, receiver.sound_syncs), ([], []))
+            self.assertFalse((self.dir / 'sound.log').exists())                 # nothing was listened to
+            self.assertEqual(sender.stop(), 0)
 
     def test_the_receiver_is_told_the_time_by_the_clock_on_the_frames(self):
         receiver = self.receiver()
@@ -948,10 +1345,15 @@ class TelevisionTests(unittest.TestCase):
         self.addCleanup(television.close)
         return television
 
-    def sender(self, television: StandInTelevision, identity: dict | None = None) -> Sender:
-        sender = Sender(television.port, capture_command(self.log), identity=identity)
+    def sender(self, television: StandInTelevision, identity: dict | None = None, *,
+               sound: list[str] | None = None) -> Sender:
+        sender = Sender(television.port, capture_command(self.log), identity=identity, sound=sound)
         self.addCleanup(sender.stop)
         return sender
+
+    def heard_from(self) -> float:
+        """When the sound's stand-in played its first sample."""
+        return float((self.dir / 'sound.log').read_text())
 
     def assert_mirrors(self, television: StandInTelevision, sender: Sender) -> None:
         self.assertIsNotNone(sender.wait_for('playing'), sender.events)
@@ -976,10 +1378,13 @@ class TelevisionTests(unittest.TestCase):
         # The session, then a sound stream that carries nothing, then the picture.
         self.assertEqual(television.session['timingProtocol'], 'NTP')
         self.assertIs(television.session['isScreenMirroringSession'], True)
-        self.assertEqual((television.sound['type'], television.sound['ct'], television.sound['audioFormat'],
-                          television.sound['redundantAudio']), (96, 8, 0x1000000, 2))     # AAC-ELD, as it announces
+        self.assertEqual((television.sound['type'], television.sound['ct'], television.sound['spf'],
+                          television.sound['audioFormat'], television.sound['redundantAudio']),
+                         (96, 8, 480, 0x1000000, 2))                            # AAC-ELD, which it announces
         self.assertIn('controlPort', television.sound)
         self.assertEqual(len(television.sound['shk']), 32)
+        self.assertEqual(sender.named('playing'), [{'event': 'playing', 'sound': False}])
+        self.assertEqual((television.sound_packets, television.sound_syncs, television.volume_requests), ([], [], []))
         self.assertEqual((television.picture['type'], television.picture['latencyMs']), (110, 75))
         self.assertEqual(television.record.get('session'), television.session['sessionUUID'])
         # Each frame is stamped for when it is to be shown: its capture and the delay asked for.
@@ -1062,6 +1467,230 @@ class TelevisionTests(unittest.TestCase):
         self.assertNotIn('controlPort', television.sound)
         self.assertNotIn('timingProtocol', television.picture)
 
+    def test_a_television_that_takes_alac_alone_plays_what_this_computer_plays(self):
+        television = self.television(sound_formats=am.SOUND_ALAC)
+        sender = self.sender(television, sound=sound_command(self.dir / 'sound.log'))
+        self.assert_mirrors(television, sender)
+        self.assertEqual(sender.named('playing'), [{'event': 'playing', 'sound': True}])
+        # With sound the session is started before its streams are set up.
+        self.assertEqual(television.requests[6:10], ['SETUP session', 'RECORD session'] + ['SETUP session'] * 2)
+        self.assertEqual(television.recorded_before, ['sound', 'picture'])
+        self.assertEqual(television.sound['latencyMax'], 3748)
+        self.assertTrue(television.wait_for(lambda: len(television.sound_packets) >= 250 and len(television.sound_syncs) >= 2))
+        packets, syncs = list(television.sound_packets), list(television.sound_syncs)
+        # Every packet opens with the stream's key and its own number, and holds the samples its count names.
+        self.assertEqual([p['sequence'] for p in packets], list(range(1, len(packets) + 1)))
+        self.assertEqual([p['number'] for p in packets], list(range(len(packets))))
+        self.assertEqual({p['kind'] for p in packets}, {b'\x80\x60'})
+        for packet in packets:
+            self.assertEqual(packet['pcm'], sound_samples(packet['sample'] - am.SOUND_FIRST_SAMPLE), packet['sequence'])
+        self.assertEqual([b['sample'] - a['sample'] for a, b in zip(packets, packets[1:])], [352] * (len(packets) - 1))
+        self.assertLessEqual(max(p['size'] for p in packets), 1472)             # one datagram, never split
+        self.assertEqual({p['from'] for p in packets}, {television.sound['controlPort'] + 1})
+        # Each is followed by the two before it once more, as a sender sends a television its sound.
+        self.assertEqual({television.sound_copies.get(p['sequence']) for p in packets[:-3]}, {2})
+        self.assertEqual(television.sound_strays, [])
+        # Sound starts with the picture, not ahead of it.
+        self.assertGreater(packets[0]['arrived'], television.frames[0]['arrived'] - 0.005)
+        # The television is told when each sample was heard and to play it 85 ms after that.
+        self.assertEqual([sync['first'] for sync in syncs[:3]], [True, False, False][:len(syncs)])
+        self.assertLess(syncs[0]['arrived'], packets[0]['arrived'] + 0.005)
+        heard_from = self.heard_from()
+        for sync in syncs:
+            self.assertEqual(sync['sample'] - sync['play'] & 0xffffffff, 3748)   # 85 ms of samples
+            heard = heard_from + (sync['sample'] - am.SOUND_FIRST_SAMPLE) / 44100
+            self.assertAlmostEqual(sync['time'], heard, delta=0.02)
+        self.assertAlmostEqual(syncs[1]['arrived'] - syncs[0]['arrived'], 1.0, delta=0.25)
+        # Its own volume is asked for and, as it has one, left alone.
+        self.assertEqual(television.volume_requests, ['GET_PARAMETER volume'])
+        # Each packet leaves as its samples arrive, well inside the 85 ms.
+        waits = sorted(p['arrived'] - (heard_from + (p['sample'] - am.SOUND_FIRST_SAMPLE + 352) / 44100) for p in packets)
+        self.assertLess(waits[len(waits) // 2], 0.03, waits[len(waits) // 2])
+        self.assertTrue(any(stat.get('soundPackets', 0) > 200 for stat in sender.named('stats')), sender.named('stats'))
+        self.assertEqual(sender.stop(), 0)
+
+    def test_a_packet_the_television_missed_is_sent_again_as_it_was(self):
+        television = self.television(order='stream', connections=True, lose=(5, 6, 40), sound_formats=am.SOUND_ALAC)
+        sender = self.sender(television, sound=sound_command(self.dir / 'sound.log', piece=1000))
+        self.assert_mirrors(television, sender)
+        self.assertTrue(television.wait_for(lambda: len(television.sound_packets) >= 100))
+        packets = {p['sequence']: p for p in television.sound_packets[:100]}
+        self.assertEqual(sorted(packets), list(range(1, 101)))
+        self.assertEqual({seq for seq, p in packets.items() if p['again']}, {5, 6, 40})
+        for sequence in (5, 6, 40):
+            again = packets[sequence]
+            # The same packet, opened by the number it was sealed with, not a new one.
+            self.assertEqual(again['number'], sequence - 1)
+            self.assertEqual(again['pcm'], sound_samples(again['sample'] - am.SOUND_FIRST_SAMPLE))
+            self.assertEqual(again['sample'] - packets[4]['sample'], (sequence - 4) * 352)
+        # One it no longer keeps is named in an answer that carries nothing, and the asking stops there.
+        television.ask_again(60000, 3)
+        self.assertTrue(television.wait_for(lambda: bool(television.sound_not_kept)))
+        time.sleep(0.2)
+        self.assertEqual(television.sound_not_kept, [60000])
+        self.assertEqual(sender.named('error'), [])
+
+    def test_a_television_is_sent_aac_eld_with_each_packet_twice_more(self):
+        television = self.television()
+        StandInEncoder.made.clear()
+        with unittest.mock.patch.object(am, 'AacEld', StandInEncoder):
+            link = am.open_link('127.0.0.1', television.port, sound=True)
+        self.addCleanup(link.close)
+        encoder, = StandInEncoder.made
+        self.assertEqual((television.sound['ct'], television.sound['spf'], television.sound['audioFormat']),
+                         (8, 480, 0x1000000))
+        self.assertEqual((television.recorded_before, link.sound.frame), (['sound', 'picture'], 480))
+        given = [sound_samples(480 * n, 480) for n in range(6)]
+        for n, pcm in enumerate(given):
+            link.sound.send(am.SOUND_FIRST_SAMPLE + 480 * n, pcm)
+        self.assertTrue(television.wait_for(lambda: len(television.sound_packets) == 5
+                                            and sum(television.sound_copies.values()) == 7))
+        # The encoder is given the samples in this machine's byte order.
+        native = array.array('h', given[1])
+        if sys.byteorder == 'little':
+            native.byteswap()
+        self.assertEqual(encoder.given[1], native.tobytes())
+        # No packet leaves while the encoder gives nothing. Then each is numbered in turn and names the
+        # sample its frame was made at, and the two before it follow it.
+        self.assertEqual([(p['sequence'], p['number'], p['sample'], p['frame']) for p in television.sound_packets],
+                         [(n, n - 1, am.SOUND_FIRST_SAMPLE + 480 * n, b'frame %d' % (n + 1)) for n in range(1, 6)])
+        self.assertEqual((television.sound_copies, television.sound_strays), ({1: 2, 2: 2, 3: 2, 4: 1}, []))
+        # What the encoder gives trails what it was given, so the time is told that many samples on.
+        clock = am.SoundClock()
+        clock.heard(am.SOUND_RATE, 10.0)
+        link.sound.sync(clock, 10.0, first=True)
+        self.assertTrue(television.wait_for(lambda: television.sound_syncs))
+        sync = television.sound_syncs[0]
+        self.assertEqual(sync['sample'], am.SOUND_FIRST_SAMPLE + am.SOUND_RATE + 240)
+        self.assertEqual(sync['sample'] - sync['play'], 3748)
+        self.assertAlmostEqual(sync['time'], 10.0, places=3)
+        link.close()
+        self.assertTrue(encoder.closed)
+
+    @unittest.skipUnless(am.AacEld.library(), NEEDS_ENCODER)        # with the library, the encoder must work
+    def test_a_television_plays_what_this_computer_plays(self):
+        television = self.television()
+        sender = self.sender(television, sound=sound_command(self.dir / 'sound.log'))
+        self.assert_mirrors(television, sender)
+        self.assertEqual(sender.named('playing'), [{'event': 'playing', 'sound': True}])
+        self.assertEqual((television.sound['ct'], television.sound['spf'], television.sound['audioFormat']),
+                         (8, 480, 0x1000000))
+        self.assertEqual(television.recorded_before, ['sound', 'picture'])
+        self.assertTrue(television.wait_for(lambda: len(television.sound_packets) >= 250 and len(television.sound_syncs) >= 2))
+        packets, syncs = list(television.sound_packets), list(television.sound_syncs)
+        self.assertEqual([p['sequence'] for p in packets], list(range(1, len(packets) + 1)))
+        self.assertEqual([p['number'] for p in packets], list(range(len(packets))))
+        self.assertEqual([p['sample'] for p in packets],
+                         [am.SOUND_FIRST_SAMPLE + 480 * n for n in range(len(packets))])
+        self.assertLessEqual(max(p['size'] for p in packets), 1472)
+        self.assertEqual({television.sound_copies.get(p['sequence']) for p in packets[:-3]}, {2})
+        self.assertEqual(television.sound_strays, [])
+        # A receiver's decoder makes of the packets what was played, the encoder's delay behind:
+        # the stand-in plays a ramp on the left that starts over every 65536 samples.
+        left, right = decode_aac_eld([p['frame'] for p in packets])
+        compared = 0
+        for n in range(960, len(left)):
+            played = (n - 240) & 0xffff
+            if abs(played - 0x8000) > 2400:                                     # away from where it starts over
+                compared += 1
+                self.assertLess(abs(left[n] - (played - 0x10000 if played & 0x8000 else played)), 400, n)
+        self.assertGreater(compared, 100000)
+        self.assertLess(max(map(abs, right[960:])), 100)
+        # The time is told of the samples as they leave the encoder, so the sound plays when it was heard and 85 ms.
+        heard_from = self.heard_from()
+        for sync in syncs:
+            self.assertEqual(sync['sample'] - sync['play'] & 0xffffffff, 3748)
+            heard = heard_from + (sync['sample'] - 240 - am.SOUND_FIRST_SAMPLE) / 44100
+            self.assertAlmostEqual(sync['time'], heard, delta=0.02)
+        waits = sorted(p['arrived'] - (heard_from + (p['sample'] - am.SOUND_FIRST_SAMPLE + 480) / 44100) for p in packets)
+        self.assertLess(waits[len(waits) // 2], 0.03, waits[len(waits) // 2])
+        self.assertEqual(sender.named('error'), [])
+        self.assertEqual(sender.stop(), 0)
+
+    def test_without_an_encoder_a_television_that_takes_aac_eld_gets_the_picture_alone(self):
+        television = self.television()
+        with unittest.mock.patch.object(am.AacEld, '_library', False):
+            self.assertFalse(am.AacEld.available())
+            link = am.open_link('127.0.0.1', television.port, sound=True)
+        self.addCleanup(link.close)
+        self.assertIsNone(link.sound)
+        # Its sound stream is described as it would be, and the session started after its streams.
+        self.assertEqual((television.sound['ct'], television.sound['spf'], television.sound['audioFormat']),
+                         (8, 480, 0x1000000))
+        self.assertEqual((television.recorded_before, television.volume_requests), ([], []))
+
+    def test_a_television_that_is_started_only_after_its_streams_is_asked_again(self):
+        television = self.television(record_last=True, sound_formats=am.SOUND_ALAC)
+        sender = self.sender(television, sound=sound_command(self.dir / 'sound.log'))
+        self.assert_mirrors(television, sender)
+        self.assertEqual(television.requests[6:11], ['SETUP session', 'RECORD session'] + ['SETUP session'] * 2
+                         + ['RECORD session'])
+        self.assertEqual(television.recorded_before, [])
+        self.assertTrue(television.wait_for(lambda: len(television.sound_packets) >= 20))
+        self.assertEqual(sender.stop(), 0)
+
+    def test_over_a_wireless_network_a_television_is_given_longer_to_show_and_play(self):
+        television = self.television(sound_formats=am.SOUND_ALAC)
+        with unittest.mock.patch.object(am, '_over_wireless', return_value=True) as asked:
+            link = am.open_link('127.0.0.1', television.port, sound=True)
+        self.addCleanup(link.close)
+        asked.assert_called_once_with('127.0.0.1')
+        self.assertEqual((television.picture['latencyMs'], link.lead), (100, 0.1))
+        self.assertEqual((television.sound['latencyMax'], link.sound.delay), (7497, 7497))      # 170 ms of samples
+        clock = am.SoundClock()
+        clock.heard(am.SOUND_RATE, 10.0)
+        link.sound.sync(clock, 10.0, first=True)
+        self.assertTrue(television.wait_for(lambda: television.sound_syncs))
+        sync = television.sound_syncs[0]
+        self.assertEqual(sync['sample'] - sync['play'] & 0xffffffff, 7497)
+
+    def test_a_wireless_network_is_one_whose_interface_holds_the_address(self):
+        self.assertFalse(am._over_wireless('127.0.0.1'))
+        self.assertFalse(am._over_wireless('not an address'))
+        wireless = lambda path: path in ('/sys/class/net/lo/wireless', '/sys/class/net/made-up/phy80211')
+        with unittest.mock.patch.object(am.os.path, 'exists', wireless), \
+                unittest.mock.patch.object(am.socket, 'if_nameindex', return_value=[(1, 'lo'), (9, 'made-up')]):
+            self.assertTrue(am._over_wireless('127.0.0.1'))                     # the address of an interface that is
+            self.assertFalse(am._over_wireless('192.0.2.7'))                    # an address no wireless interface holds
+            self.assertTrue(am._over_wireless('fe80::1%made-up'))               # an address that names its interface
+            self.assertFalse(am._over_wireless('fe80::1%eth0'))
+            if ' lo\n' in Path('/proc/net/if_inet6').read_text():
+                self.assertTrue(am._over_wireless('::1'))
+
+    def test_a_television_that_refuses_the_sound_it_said_it_takes_still_shows_the_screen(self):
+        # One that says ALAC and refuses it, in either shape, and one that says AAC-ELD and refuses that:
+        # the other form is described, on which nothing is sent.
+        for connections, formats, refused, described in ((False, am.SOUND_ALAC, 2, 8), (True, am.SOUND_ALAC, 2, 8),
+                                                         (False, None, 8, 2)):
+            television = self.television(sound_formats=formats, refuses_sound=refused, connections=connections)
+            sender = self.sender(television, sound=sound_command(self.dir / 'sound.log'))
+            self.assert_mirrors(television, sender)
+            self.assertEqual(sender.named('playing'), [{'event': 'playing', 'sound': False}])
+            self.assertEqual((television.sound['ct'], 'streamConnections' in television.sound), (described, connections))
+            self.assertEqual((television.sound_packets, television.volume_requests), ([], []))
+            self.assertFalse((self.dir / 'sound.log').exists())
+            self.assertEqual(sender.stop(), 0)
+
+    def test_a_television_with_no_volume_to_report_starts_where_a_sender_starts_it(self):
+        television = self.television(volume=None, sound_formats=am.SOUND_ALAC)
+        sender = self.sender(television, sound=sound_command(self.dir / 'sound.log'))
+        self.assert_mirrors(television, sender)
+        self.assertEqual(television.volume_requests, ['GET_PARAMETER volume', 'SET_PARAMETER volume: -20.000000'])
+        self.assertTrue(television.wait_for(lambda: len(television.sound_packets) >= 20))
+
+    def test_the_picture_goes_on_when_the_sound_stops(self):
+        television = self.television(sound_formats=am.SOUND_ALAC)
+        sender = self.sender(television, sound=sound_command(self.dir / 'sound.log', limit=44100))
+        self.assert_mirrors(television, sender)
+        self.assertEqual(sender.wait_for('sound'), {'event': 'sound', 'travels': False})
+        seen = len(television.frames)
+        self.assertTrue(television.wait_for(lambda: len(television.frames) >= seen + 30))
+        heard = len(television.sound_packets)
+        time.sleep(0.3)
+        self.assertEqual(len(television.sound_packets), heard)
+        self.assertEqual(sender.named('error'), [])
+        self.assertEqual(sender.stop(), 0)
+
     def test_a_television_that_wants_another_clock_gets_the_screen_as_a_video(self):
         television = self.television(clock='PTP')
         sender = self.sender(television)
@@ -1071,21 +1700,39 @@ class TelevisionTests(unittest.TestCase):
         self.assertEqual(television.picture, {})
 
 
+def moving_picture(path: Path, seconds: int) -> None:
+    """A real H.264 picture for a receiver that decodes what it is sent."""
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30',
+                    '-t', str(seconds), '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'veryfast',
+                    '-tune', 'zerolatency', '-profile:v', 'high', '-g', '30', '-bsf:v', 'h264_metadata=aud=insert',
+                    '-f', 'h264', str(path)], check=True)
+
+
+TONE_PEAK = 2896                        # ffmpeg's sine is an eighth of full scale, and 3 dB less in each of two channels
+
+
+def tone_command() -> list[str]:
+    """A steady tone in place of what plays on the computer, at the pace it would be heard."""
+    return ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-re', '-f', 'lavfi',
+            '-i', f'sine=frequency=440:sample_rate={am.SOUND_RATE}', '-ac', '2',
+            '-c:a', 'pcm_s16be', '-flush_packets', '1', '-f', 's16be', 'pipe:1']
+
+
 def uxplay_check(out: Path) -> None:
-    """Mirror six seconds of a moving test picture to UxPlay and compare what it
-    decoded with what was sent. Needs UxPlay, ffmpeg and a private Avahi, and
-    so a container: see desktop/airplay-test."""
+    """Mirror six seconds of a moving test picture and a tone to UxPlay and
+    compare what it decoded with what was sent. Needs UxPlay, ffmpeg and a
+    private Avahi, and so a container: see desktop/airplay-test."""
     work = Path(tempfile.mkdtemp(prefix='uxplay-'))
     os.makedirs('/run/dbus', exist_ok=True)
     subprocess.run(['dbus-daemon', '--system', '--fork'], check=True)
     subprocess.run(['avahi-daemon', '-D', '--no-drop-root', '--no-chroot'], check=True)
     video = work / 'sent.h264'
-    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30', '-t', '6',
-                    '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency',
-                    '-profile:v', 'high', '-g', '30', '-bsf:v', 'h264_metadata=aud=insert', '-f', 'h264', str(video)],
-                   check=True)
+    moving_picture(video, 6)
     log = open(out / 'uxplay.log', 'w')
-    uxplay = subprocess.Popen(['uxplay', '-n', 'StandIn', '-p', '7000', '-vs', 'fakesink', '-as', '0',
+    heard = work / 'heard.raw'              # in place of a loudspeaker: the samples UxPlay would play
+    uxplay = subprocess.Popen(['uxplay', '-n', 'StandIn', '-p', '7000', '-vs', 'fakesink', '-as',
+                               f'audioconvert ! audio/x-raw,format=S16LE,channels=2,rate={am.SOUND_RATE} ! '
+                               f'filesink location={heard}',
                                '-vdmp', str(work / 'received'), '-d'], cwd=work, stdout=log, stderr=log)
     try:
         end = time.monotonic() + 10
@@ -1097,14 +1744,15 @@ def uxplay_check(out: Path) -> None:
                 if time.monotonic() > end:
                     raise SystemExit('UxPlay did not start: see uxplay.log')
                 time.sleep(0.2)
-        sender = Sender(7001, capture_command(work / 'commands.log', source=str(video)))
+        sender = Sender(7001, capture_command(work / 'commands.log', source=str(video)), sound=tone_command())
         try:
-            assert sender.wait_for('playing'), sender.events
+            assert sender.wait_for('playing') == {'event': 'playing', 'sound': True}, sender.events
             time.sleep(7.0)
             code = sender.stop()
         finally:
             sender.stop()
         assert code == 0 and sender.events[-1] == {'event': 'ended'}, sender.events
+        assert not sender.named('sound'), sender.events
         sent = sum(int(event['fps'] * am.STATS_INTERVAL + 0.5) for event in sender.named('stats'))
     finally:
         uxplay.send_signal(signal.SIGINT)
@@ -1128,13 +1776,28 @@ def uxplay_check(out: Path) -> None:
                               capture_output=True, text=True).stdout.strip() for path in (video, received)]
     assert digests[0] == digests[1], digests
     text = (out / 'uxplay.log').read_text(errors='replace')
-    latencies = sorted(float(value) for value in re.findall(r'latency = +(-?[0-9.]+)', text))
+    latencies = sorted(float(value) for value in re.findall(r'video: .*latency = +(-?[0-9.]+)', text))
     assert len(latencies) >= 170, len(latencies)
     assert -0.05 < latencies[len(latencies) // 2] < 0.05, latencies[len(latencies) // 2]
     subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(received), '-vf', r'select=eq(n\,90)', '-frames:v', '1',
                     '-q:v', '4', str(out / 'airplay-received-by-uxplay.jpg')], check=True)
     print(f'UxPlay decoded all 180 frames, identical to what was sent; it measured each '
           f'{latencies[len(latencies) // 2] * 1000:.1f} ms after its capture time (median).')
+    # And what it would have played is the tone, at its level, for as long as it was sent.
+    samples = array.array('h', heard.read_bytes()[:heard.stat().st_size // 4 * 4])
+    if sys.byteorder == 'big':
+        samples.byteswap()
+    seconds = len(samples) / 2 / am.SOUND_RATE
+    peak = max(abs(value) for value in samples)
+    loud = (sum(value * value for value in samples) / len(samples)) ** 0.5
+    assert 6.0 < seconds < 7.5, seconds
+    assert abs(peak - TONE_PEAK) <= 2 and abs(loud - TONE_PEAK / 2 ** 0.5) < 15, (peak, loud)
+    # Each packet reached it ahead of the moment it is to be played, 85 ms after it was heard.
+    early = sorted(-float(value) for value in re.findall(r'audio: .*latency = +(-?[0-9.]+)', text))
+    assert len(early) >= 700 and 0.03 < early[len(early) // 2] < 0.085 and early[len(early) // 50] > 0, (
+        len(early), early[len(early) // 2], early[:5])
+    print(f'UxPlay decoded {seconds:.1f} s of the tone at its level (peak {peak}); the sound reached it '
+          f'{early[len(early) // 2] * 1000:.0f} ms ahead of when it is to be played (median).')
 
 
 def doubletake_check(out: Path) -> None:
@@ -1142,17 +1805,21 @@ def doubletake_check(out: Path) -> None:
     authors saw televisions do: one that asks no code, one that shows a code,
     and one that insists on a clock protocol not spoken here. It opens every
     frame with keys it derived itself, so it tells whether the pairing and the
-    sealing here are the real ones and not just the stand-in's. Needs the
+    sealing here are the real ones and not just the stand-in's. Then it is sent
+    a moving picture and a tone, the tone as AAC-ELD, decodes both and plays
+    them to nowhere at the times they carry, once as they arrive and once
+    losing packets of sound on the way, and says what it heard. Needs the
     receiver built: see desktop/airplay-test."""
     work = Path(tempfile.mkdtemp(prefix='doubletake-'))
     counts: dict[str, dict[str, str]] = {}
 
     class Receiver:
-        def __init__(self, name: str, profile: str, *options: str):
+        def __init__(self, name: str, profile: str, *options: str, decode: bool = False):
             self.name = name
             self.path = out / f'doubletake-{name}.log'
             self.log = open(self.path, 'w')
-            self.proc = subprocess.Popen(['doubletake-test-receiver', '-profile', profile, '-decode=false', '-debug',
+            self.proc = subprocess.Popen(['doubletake-test-receiver', '-profile', profile,
+                                          f'-decode={str(decode).lower()}', '-debug',
                                           '-listen', '127.0.0.1:7000', *options], stdout=self.log, stderr=self.log)
             end = time.monotonic() + 10
             while 'listening on' not in self.path.read_text(errors='replace'):
@@ -1169,12 +1836,15 @@ def doubletake_check(out: Path) -> None:
             final = re.findall(r'^final stats: (.*)$', self.path.read_text(errors='replace'), re.M)
             counts[self.name] = dict(pair.split('=', 1) for pair in final[-1].split()) if final else {}
 
-    def mirror(name: str, identity: dict | None = None) -> None:
-        sender = Sender(7000, capture_command(work / f'{name}.capture'), identity=identity)
+    def mirror(name: str, identity: dict | None = None, *, picture: str = 'drawn',
+               sound: list[str] | None = None, seconds: float = 5.0) -> None:
+        sender = Sender(7000, capture_command(work / f'{name}.capture', source=picture), identity=identity,
+                        sound=sound)
         try:
-            assert sender.wait_for('playing'), (name, sender.events)
-            time.sleep(5.0)
-            assert not sender.named('error'), (name, sender.events)
+            playing = sender.wait_for('playing')
+            assert playing and playing['sound'] == bool(sound), (name, sender.events)
+            time.sleep(seconds)
+            assert not sender.named('error') and not sender.named('sound'), (name, sender.events)
         finally:
             code = sender.stop()
         assert code == 0, (name, code, sender.events)
@@ -1196,6 +1866,23 @@ def doubletake_check(out: Path) -> None:
         assert int(seen['feedback']) >= 2, (name, seen)
         return frames
 
+    def heard(name: str) -> dict[str, str]:
+        """What the receiver decoded and played: the tone at its level, every
+        sample of it, and sound and picture that belong together."""
+        seen = counts[name]
+        mirrored(name)
+        played = int(seen['audio_played'])
+        assert played >= 4 * am.SOUND_RATE and int(seen['audio_samples']) - played < am.SOUND_RATE // 2, (name, seen)
+        # AAC-ELD keeps a tone's strength and lets single samples stand a little above it.
+        assert abs(int(seen['audio_peak']) - TONE_PEAK) <= TONE_PEAK * 0.1, (name, seen)
+        assert abs(float(seen['audio_rms']) - TONE_PEAK / 2 ** 0.5) < 30, (name, seen)
+        assert (seen['lost'], seen['missing_samples'], seen['decode_errors'], seen['timestamp_errors']) == (
+            '0', '0', '0', '0'), (name, seen)
+        assert int(seen['video_decoded']) >= 120, (name, seen)
+        skew = re.fullmatch(r'([0-9.]+)(ms|µs|s)', seen['av_skew'])
+        assert skew and float(skew[1]) * {'s': 1000, 'ms': 1, 'µs': 0.001}[skew[2]] < 100, (name, seen)
+        return seen
+
     with Receiver('no-code', 'roku'):
         mirror('no-code')
     with Receiver('code', 'roku', '-auth', 'pin', '-code', '4826'):
@@ -1216,11 +1903,147 @@ def doubletake_check(out: Path) -> None:
           f"{mirrored('code')} after its code. It refused a wrong code and an identity it had not seen, "
           'and the one that wants another clock was left to the video path.')
 
+    video = work / 'sent.h264'
+    moving_picture(video, 12)
+    # The receiver's picture decoder takes some tenths of a second to start the first time it is
+    # used in a container, which its measure of sound against picture would count against the sender.
+    with Receiver('first', 'roku', decode=True):
+        mirror('first', picture=str(video), sound=tone_command(), seconds=1.5)
+    with Receiver('sound', 'roku', decode=True):
+        mirror('sound', picture=str(video), sound=tone_command())
+    with Receiver('sound-lost', 'roku', '-audio-drop-every', '20', decode=True):
+        mirror('sound-lost', picture=str(video), sound=tone_command())
+    whole, mended = heard('sound'), heard('sound-lost')
+    assert whole['recovered'] == '0' and int(mended['recovered']) >= 20, (whole, mended)
+    print(f"It decoded {int(whole['audio_played']) / am.SOUND_RATE:.1f} s of the tone from AAC-ELD at its level "
+          f"(peak {whole['audio_peak']}) with no sample missing, and played it within {whole['av_skew']} of the "
+          f"picture. Losing every twentieth packet, it asked again for {mended['recovered']} and missed none.")
+
+
+CLICK_PROGRAM = r"""
+import array, subprocess, sys, time
+player = subprocess.Popen(['pacat', '--playback', '--latency-msec=10', '--rate=44100', '--format=s16le',
+                           '--channels=2', '-d', sys.argv[1]], stdin=subprocess.PIPE)
+piece = 441
+quiet, loud = bytes(piece * 4), array.array('h', [8000] * (piece * 2)).tobytes()
+start, n = time.monotonic(), 0
+while True:
+    n += 1
+    wait = start + n * piece / 44100 - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+    if n % 100 == 50:
+        print(repr(time.monotonic()), flush=True)
+    player.stdin.write(loud if n % 100 == 50 else quiet)
+    player.stdin.flush()
+"""
+
+
+def capture_check(out: Path) -> None:
+    """Listen to this computer as a cast does (sound_capture_command) on
+    PipeWire, the sound server of an installed system, with a sink that plays
+    to nowhere. Something clicks once a second. The sender's clock is to put
+    each click where it was played, a second of sound is to be a second of
+    samples, and muting or turning down the sink, as "Mute local speakers while
+    casting" does, is to leave what is sent as it was. Needs PipeWire with a
+    session bus of its own, and so a container: see desktop/airplay-test."""
+    quiet = {'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}
+    servers = [subprocess.Popen(['pipewire'], **quiet)]
+    time.sleep(0.5)
+    servers += [subprocess.Popen([name], **quiet) for name in ('wireplumber', 'pipewire-pulse')]
+    end = time.monotonic() + 10
+    while subprocess.run(['pactl', 'info'], **quiet).returncode:
+        assert time.monotonic() < end, 'the sound server did not start'
+        time.sleep(0.1)
+    # A sink as PipeWire makes one for a sound card. (A null-sink module's monitor follows the sink's volume.)
+    subprocess.run(['pw-cli', 'create-node', 'adapter', '{ factory.name=support.null-audio-sink node.name=nowhere '
+                    'media.class=Audio/Sink object.linger=true audio.position=[FL FR] }'], check=True, **quiet)
+    end = time.monotonic() + 10
+    while subprocess.run(['pactl', 'set-default-sink', 'nowhere'], **quiet).returncode:
+        assert time.monotonic() < end, 'the sink did not appear'
+        time.sleep(0.1)
+
+    def listen(seconds: float) -> tuple[array.array, am.SoundClock, list[float]]:
+        """What the capture gave, the clock a session keeps of it and when each piece came."""
+        proc = subprocess.Popen(am.sound_capture_command(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+        clock, data, came = am.SoundClock(), bytearray(), []
+        start = time.monotonic()
+        while time.monotonic() - start < seconds:
+            chunk = os.read(proc.stdout.fileno(), 1 << 16)
+            assert chunk, proc.stderr.read()
+            came.append(time.monotonic())
+            data += chunk
+            clock.heard(len(data) // 4, came[-1])
+        proc.kill()
+        proc.wait()
+        complaints = proc.stderr.read().decode(errors='replace')
+        proc.stdout.close()
+        proc.stderr.close()
+        assert not complaints, complaints
+        samples = array.array('h', bytes(data[:len(data) // 4 * 4]))
+        samples.byteswap()
+        return samples[0::2], clock, came
+
+    clicking = subprocess.Popen([sys.executable, '-c', CLICK_PROGRAM, 'nowhere'], stdout=subprocess.PIPE, text=True)
+    time.sleep(1.2)
+    left, clock, came = listen(9.0)
+    clicking.kill()
+    played = [float(line) for line in clicking.communicate()[0].split()]
+    found, at = [], 0
+    while at < len(left):
+        if abs(left[at]) > 2000:
+            found.append(at)
+            at += am.SOUND_RATE // 2
+        else:
+            at += 1
+    assert len(found) >= 7, found
+    # A second of sound is a second of samples: nothing was dropped or sent twice on the way.
+    apart = [b - a for a, b in zip(found, found[1:])]
+    assert all(abs(samples - am.SOUND_RATE) <= 4 for samples in apart), apart
+    # The moment the sender's clock gives a click is when it was handed to the sink, and a little for the way there.
+    late = [(clock.start + sample / am.SOUND_RATE - min(played, key=lambda t: abs(t - clock.start - sample / am.SOUND_RATE)))
+            * 1000 for sample in found]
+    assert all(0 <= ms < 25 for ms in late), late
+    gaps = sorted(b - a for a, b in zip(came, came[1:]))
+    assert gaps[len(gaps) // 2] < 0.012, gaps[len(gaps) // 2]         # a packet's worth at a time
+
+    def level() -> float:
+        heard = listen(2.0)[0]
+        heard = heard[len(heard) // 2:]
+        return (sum(sample * sample for sample in heard) / len(heard)) ** 0.5
+
+    tone = subprocess.Popen(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-re', '-f', 'lavfi',
+                             '-i', f'sine=frequency=440:sample_rate={am.SOUND_RATE}', '-ac', '2',
+                             '-f', 'pulse', '-device', 'nowhere', 'tone'])
+    time.sleep(1.0)
+    levels = {'as it was': level()}
+    subprocess.run(['pactl', 'set-sink-mute', 'nowhere', '1'], check=True)
+    time.sleep(0.3)
+    levels['muted'] = level()
+    subprocess.run(['pactl', 'set-sink-mute', 'nowhere', '0'], check=True)
+    subprocess.run(['pactl', 'set-sink-volume', 'nowhere', '30%'], check=True)
+    time.sleep(0.3)
+    levels['turned down'] = level()
+    tone.kill()
+    tone.wait()
+    for server in reversed(servers):
+        server.terminate()
+        server.wait()
+    (out / 'capture.json').write_text(json.dumps({'late': late, 'apart': apart, 'levels': levels}, indent=1))
+    assert all(abs(value - TONE_PEAK / 2 ** 0.5) < 20 for value in levels.values()), levels
+    print(f'On PipeWire, {len(found)} clicks a second apart were each given the moment they were played, '
+          f'{sorted(late)[len(late) // 2]:.1f} ms late (median), in pieces {gaps[len(gaps) // 2] * 1000:.1f} ms apart. '
+          f'A tone was sent at its level with the sink muted and turned down.')
+
 
 if __name__ == '__main__':
     if sys.argv[1:2] == ['uxplay']:
         uxplay_check(Path(sys.argv[2]))
         print('AIRPLAY MIRRORING TO UXPLAY PASSED')
+    elif sys.argv[1:2] == ['capture']:
+        capture_check(Path(sys.argv[2]))
+        print('LISTENING TO THIS COMPUTER FOR AIRPLAY PASSED')
     elif sys.argv[1:2] == ['doubletake']:
         doubletake_check(Path(sys.argv[2]))
         print('AIRPLAY MIRRORING TO THE DOUBLETAKE RECEIVER PASSED')

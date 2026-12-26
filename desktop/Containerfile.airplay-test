@@ -6,17 +6,34 @@
 #
 # The doubletake project's test receiver stands in for televisions with AirPlay
 # built in, as its authors saw them behave. It is built at one revision, only
-# for this test, and nothing of it is packaged.
-FROM docker.io/library/golang:1.25 AS doubletake
+# for this test, and nothing of it is packaged. Built against GStreamer it
+# decodes the picture and the sound it is sent and plays them to nowhere, which
+# is how the test learns what a television would have heard.
+#
+# A television is sent sound as AAC-ELD, which only Fraunhofer's FDK AAC library
+# encodes and which the receiver decodes with the same library. Debian keeps it
+# in its non-free section, enabled in this image for that one package and its
+# headers.
+#
+# PipeWire is the sound server of an installed system. The test starts one of
+# its own with a sink that plays to nowhere, to listen to as a cast does.
+FROM docker.io/library/golang:1.25-trixie AS doubletake
 ARG DOUBLETAKE=456ae033578bd012f51470a697bf281e023e516e
+RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libfdk-aac-dev \
+    && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL "https://github.com/omarroth/doubletake/archive/${DOUBLETAKE}.tar.gz" | tar -xz -C /tmp \
     && cd "/tmp/doubletake-${DOUBLETAKE}" \
-    && CGO_ENABLED=0 go build -o /doubletake-test-receiver ./cmd/doubletake-test-receiver
+    && CGO_ENABLED=1 go build -tags fdk_aac -o /doubletake-test-receiver ./cmd/doubletake-test-receiver
 
 FROM docker.io/library/debian:trixie-slim
-RUN apt-get update \
+RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-       uxplay avahi-daemon dbus ffmpeg python3 libssl3 \
+       uxplay avahi-daemon dbus ffmpeg python3 libssl3 libfdk-aac2t64 \
+       pipewire pipewire-pulse wireplumber pulseaudio-utils \
        gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=doubletake /doubletake-test-receiver /usr/local/bin/doubletake-test-receiver
