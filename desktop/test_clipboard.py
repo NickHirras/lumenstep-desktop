@@ -246,7 +246,7 @@ class Clipboard(Seat, unittest.TestCase):
         harness.pump(.5)
         self.shot('settings')
         self.image(Path('/seed/Afterglow.png').read_bytes())
-        self.click(1114, 339)
+        self.click(1106, 329)  # Remember Images
         harness.wait(lambda: not h.images and h.enabled)
         self.show()
         self.keys('png')
@@ -260,15 +260,15 @@ class Clipboard(Seat, unittest.TestCase):
         self.assertFalse(Path('/tmp/requested').exists())
         self.copy('text only')
         self.assertEqual(source.wait(2), 0)
-        self.click(1114, 339)
+        self.click(1106, 329)  # Remember Images
         harness.wait(lambda: h.images)
         self.show()
         self.keys('text only')
         self.atspi('1 item')
         self.keys('-k', 'Escape')
-        self.click(1114, 244)
+        self.click(1106, 268)  # Clipboard History
         harness.wait(lambda: not h.enabled and not h.indicator_visible())
-        self.click(1114, 244)
+        self.click(1106, 268)  # Clipboard History
         harness.wait(lambda: h.enabled and h.indicator_visible())
         # Search for the panel and persistence preferences and toggle them by keyboard, then open the picker.
         self.keys('-M', 'ctrl', '-k', 'f', '-m', 'ctrl')
