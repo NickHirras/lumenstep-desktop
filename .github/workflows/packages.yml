@@ -144,6 +144,9 @@ jobs:
             fi
           fi
       - run: ./lumen test
+      # Keyboard, pointer, clipboard and drawing in the Wayland backend. Packaging
+      # reuses the image this builds.
+      - run: bash wayland/run
       # amd64 also builds lumenstep-installer. The archive carries it so the
       # installer on a USB drive can update itself (docs/installer.md).
       - run: ./lumen packages
