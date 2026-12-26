@@ -400,8 +400,8 @@ def bundle(location: str = '', units: str = 'auto') -> dict[str, Any]:
         'widget': 1,
         'name': f'{name} Weather' if name else 'Weather',
         'description': 'Current conditions and a five-day forecast for a place you choose.',
-        'sizes': ['small', 'wide', 'large'],
-        'preferred_size': 'wide',
+        'sizes': ['small', 'medium', 'large', 'wide'],
+        'preferred_size': 'medium',
         'source': {'type': SOURCE, 'refresh_seconds': REFRESH_SECONDS},
         'grants': {'hosts': list(HOSTS)},
         'settings': {
@@ -426,7 +426,7 @@ def bundle(location: str = '', units: str = 'auto') -> dict[str, Any]:
                         {'type': 'text', 'text': '$high_low', 'role': 'caption', 'tone': 'secondary', 'keep': 2},
                     ]},
                     {'type': 'list', 'items': '$later', 'max': 4, 'emptyText': 'No forecast yet',
-                     'sizes': ['wide'], 'keep': 1},
+                     'sizes': ['medium', 'wide'], 'keep': 1},
                 ]},
                 {'type': 'row', 'gap': 8, 'sizes': ['large'], 'keep': 3, 'children': [
                     {'type': 'text', 'text': '$feels', 'role': 'caption', 'tone': 'secondary', 'keep': 3},

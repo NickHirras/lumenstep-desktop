@@ -7,11 +7,12 @@ import shlex
 
 ARCHIVE = '.lumenwidget'
 SUBCOMMANDS = ('list', 'show', 'enable', 'disable', 'peek', 'browse', 'create', 'validate',
-               'import', 'move', 'scene', 'remove', 'undo')
+               'import', 'move', 'scene', 'visibility', 'remove', 'undo')
 # On and off are accepted as aliases. Keep one spelling in completion and help.
 VISIBILITY = {'enable': True, 'on': True, 'disable': False, 'off': False}
+VISIBILITY_SCOPES = ('desktop', 'lock_screen', 'both')
 USAGE = ('Use widgets list, show ID, enable, disable, peek, browse, create [PROMPT], validate PATH, '
-         'import PATH, move ID DISPLAY, scene ID SCENE|all, remove ID or undo.')
+         'import PATH, move ID DISPLAY, scene ID SCENE|all, visibility ID desktop|lock_screen|both, remove ID or undo.')
 MOMENTS = {'always': 'always', 'external_display': 'with an external display',
            'continuity_paired': 'with a paired device'}
 UNDO = ('/widgets undo', 'Restore the widget')
@@ -363,6 +364,20 @@ def _bind_scene(broker, wid, target):
                 actions=[('/widgets show ' + shlex.quote(wid), 'Inspect ' + row['name'])])
 
 
+def _set_visibility_scope(broker, wid, scope):
+    row, _ = _find(broker, wid)
+    if scope not in VISIBILITY_SCOPES:
+        raise ValueError('Choose desktop, lock_screen, or both.')
+    result = broker._handle_client_op({'op': 'widget_scope', 'widget_id': wid, 'visibility': scope})
+    if isinstance(result, dict) and not result.get('ok', True):
+        raise ValueError(str(result.get('error') or 'Could not update visibility.'))
+    updated = _find(broker, wid)[0]
+    label = updated.get('visibility_label') or scope
+    return dict(id=wid, visibility=updated.get('visibility', scope),
+                lines=[f'{row["name"]} → {label}'],
+                actions=[('/widgets show ' + shlex.quote(wid), 'Inspect ' + row['name'])])
+
+
 def _remove(broker, wid):
     row, _ = _find(broker, wid)
     _ok(broker.remove_widget(wid), 'Could not remove the widget.')
@@ -407,6 +422,8 @@ def handle(desktop, args):
             return _move(broker, wid, ' '.join(words).strip())
         case ['scene', wid, target]:
             return _bind_scene(broker, wid, target)
+        case ['visibility', wid, scope]:
+            return _set_visibility_scope(broker, wid, scope)
         case ['remove', wid]:
             return _remove(broker, wid)
         case ['undo']:

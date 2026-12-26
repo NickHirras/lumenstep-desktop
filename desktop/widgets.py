@@ -1,26 +1,22 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""LumenStep Desktop Widgets Broker, 12-Cell Validator, Sandbox & Studio Synthesizer.
+"""LumenStep Desktop Widgets Broker, 16-Cell Validator, Sandbox & Studio Synthesizer.
 
 Core architecture invariants:
 - Documents, not mini-apps: widgets emit validated declarative primitive trees
   rendered natively by one standalone Objective-C/LumenKit host (`LumenWidgets`).
   Zero WebViews, zero JS engines, zero compile step.
-- Zero-process declarative sources: built-in bindings (`clock`, `world_clock`,
-  `calendar.next`, `files.folder`, `contact.card`, `activities.live`,
-  `bookmark.work`, `habit.checkin`, `system.disk`, `system.telemetry`,
-  `continuity.peer`, and the Reader, Recorder and Mail sources in
-  `widget_producers`) resolve in the broker on real events or shared minute
-  boundaries with 0 subprocesses.
+- Standardized size classes on the 24-unit grid: Small (1x1, 168x168),
+  Medium (2x1, 360x168), Large (2x2, 360x360), and Wide (3x1, 552x168).
+- Drop-in plugin/bundle registration via `desktop/widget_bundles/<slug>/`
+  (`widget_registry.py`) so new widgets ship without touching core engine files.
+- Adaptive refresh policies: event-driven first, shared minute/second ticks
+  armed only when needed, and coalesced polled timers; 0.0 wakeups when occluded.
+- Visibility scopes: Desktop Only, Lock Screen Only ("At a Glance"), or Both,
+  enforcing strict private-data exclusion on the Lock Screen.
 - Hermetic one-shot Python 3 sandbox: optional `source.py` scripts execute inside
   ephemeral Bubblewrap (`bwrap --unshare-all`) workers with no `$HOME`, no raw
   network, no Wayland socket, no session bus, no `lumen-mcp.sock`, bounded CPU &
   RAM limits, and exit immediately after returning JSON.
-- Taint separation: by default a widget holds private local data grants XOR
-  broker-fetched `https://` host grants—never both without explicit owner review.
-  Widget grants NEVER inherit Assistant `Full Access`.
-- Zero-wakeup freeze: when occluded by windows, on an inactive workspace/scene,
-  unsatisfied moment condition, or locked (`$LUMEN_RUN/locked`), visual timers
-  and refreshes pause completely (0.0 wakeups/sec).
 - Purposeful Lifetime: when 0 widgets are placed and the Studio window is closed,
   `LumenWidgets` exits cleanly (0 processes in RAM).
 """
@@ -85,23 +81,52 @@ import clock_format
 import my_place
 import widget_author
 import widget_producers
+import widget_registry
 import widget_secrets
 import widget_weather
 
 
 WIDGET_SCHEMA_VERSION = 1
 SOCKET_FILENAME = 'lumen-widgets.sock'
+LOCK_WIDGETS_FILENAME = 'lumen-lock-widgets.json'
 WIDGETS_REL_DIR = 'lumenstep/widgets'
 
+SIZE_ORDER: tuple[str, ...] = ('small', 'medium', 'large', 'wide')
 SIZE_DIMENSIONS: dict[str, tuple[int, int]] = {
-    'small': (168, 168),
-    'wide': (360, 168),
-    'large': (360, 360),
+    'small': (168, 168),   # 1x1
+    'medium': (360, 168),  # 2x1
+    'large': (360, 360),   # 2x2
+    'wide': (552, 168),    # 3x1
+}
+SIZE_GRID_SPANS: dict[str, tuple[int, int]] = {
+    'small': (1, 1),
+    'medium': (2, 1),
+    'large': (2, 2),
+    'wide': (3, 1),
+}
+SIZE_LABELS: dict[str, str] = {
+    'small': 'Small (1×1)',
+    'medium': 'Medium (2×1)',
+    'large': 'Large (2×2)',
+    'wide': 'Wide (3×1)',
 }
 ITEM_SIZE_DIMENSIONS: dict[str, tuple[int, int]] = {
     'icon': (72, 72),
     **SIZE_DIMENSIONS,
 }
+
+VISIBILITY_SCOPES = frozenset({'desktop', 'lock_screen', 'both'})
+VISIBILITY_LABELS: dict[str, str] = {
+    'desktop': 'Desktop Only',
+    'lock_screen': 'Lock Screen Only',
+    'both': 'Desktop & Lock Screen',
+}
+
+REFRESH_MODES = frozenset({'event', 'minute', 'second', 'adaptive', 'polled'})
+POLLED_SECONDS_MIN = 15
+CAROUSEL_CONTROLS = frozenset({'auto', 'tabs', 'arrows', 'dots'})
+TOGGLE_STYLES = frozenset({'switch', 'pill'})
+PLUGIN_REGISTRY = widget_registry.default_registry()
 GRID_GAP = 24
 CELL_STRIDE = 96
 MERGE_RADIUS = 26
@@ -150,7 +175,7 @@ PRIMITIVE_TYPES = frozenset({
     'text', 'number', 'countdown', 'symbol', 'image',
     'progress', 'gauge', 'sparkline', 'list',
     'clockFace', 'calendarGrid',
-    'button', 'switch', 'dropTarget',
+    'button', 'switch', 'toggle', 'textInput', 'carousel', 'dropTarget',
 })
 
 TEXT_ROLES: dict[str, tuple[int, int, int]] = {
@@ -209,7 +234,7 @@ BUILTIN_SOURCES = frozenset({
     'continuity.peer',
     widget_weather.SOURCE,
     'python',
-}) | widget_producers.SOURCES
+}) | widget_producers.SOURCES | PLUGIN_REGISTRY.source_types()
 
 # Sources that reach the network through the broker. They refresh off the main loop, on an interval.
 NETWORK_SOURCES = frozenset({widget_weather.SOURCE})
@@ -225,7 +250,27 @@ PRIVATE_LOCAL_SOURCES = frozenset({
     'contact.card',
     'bookmark.work',
     'continuity.peer',
-}) | widget_producers.SOURCES
+}) | widget_producers.SOURCES | PLUGIN_REGISTRY.private_sources()
+
+
+def _all_sources() -> frozenset[str]:
+    return BUILTIN_SOURCES | PLUGIN_REGISTRY.source_types()
+
+
+def _all_private_sources() -> frozenset[str]:
+    return PRIVATE_LOCAL_SOURCES | PLUGIN_REGISTRY.private_sources()
+
+
+def _widget_is_private(bundle: dict[str, Any]) -> bool:
+    grants = bundle.get('grants') if isinstance(bundle.get('grants'), dict) else {}
+    loc = set(grants.get('local_sources') or [])
+    src_t = str((bundle.get('source') or {}).get('type') or 'none')
+    all_priv = _all_private_sources()
+    if src_t in all_priv or (loc & all_priv):
+        return True
+    if bool(bundle.get('private', False)):
+        return True
+    return bool(secret_settings(bundle))
 
 MOMENT_CONDITIONS = frozenset({
     'always',
@@ -267,16 +312,63 @@ WORLD_CITIES: dict[str, tuple[str, float, float, str]] = {
 }
 
 CATEGORIES: tuple[tuple[str, str], ...] = (
-    ('all', 'All Widgets'),
-    ('productivity', 'Productivity & Focus'),
-    ('habits', 'Daily Habits'),
-    ('dates', 'Important Dates & Travel'),
-    ('clock', 'World Clock & Sky'),
-    ('weather', 'Weather'),
-    ('sports', 'Sports'),
-    ('finance', 'Finance'),
-    ('tools', 'System, Tools & Tips'),
+    ('all', 'All'),
+    ('time_weather', 'Time & Weather'),
+    ('productivity', 'Productivity'),
+    ('system_media', 'System & Media'),
+    ('utilities_ai', 'Utilities & AI'),
 )
+CATEGORY_ALIASES: dict[str, str] = {
+    'all': 'all',
+    'time_weather': 'time_weather',
+    'clock': 'time_weather',
+    'weather': 'time_weather',
+    'dates': 'time_weather',
+    'productivity': 'productivity',
+    'habits': 'productivity',
+    'system_media': 'system_media',
+    'media': 'system_media',
+    'system': 'system_media',
+    'tools': 'system_media',
+    'utilities_ai': 'utilities_ai',
+    'utilities': 'utilities_ai',
+    'ai': 'utilities_ai',
+    'sports': 'utilities_ai',
+    'finance': 'utilities_ai',
+}
+CATEGORY_LABELS: dict[str, str] = dict(CATEGORIES)
+
+
+def normalize_category(raw: Any) -> str:
+    key = str(raw or 'utilities_ai').strip().lower().replace(' ', '_').replace('&', '').replace('__', '_')
+    return CATEGORY_ALIASES.get(key, 'utilities_ai')
+
+
+def category_label(raw: Any) -> str:
+    cid = normalize_category(raw)
+    return CATEGORY_LABELS.get(cid, 'Utilities & AI')
+
+
+def refresh_policy_summary(policy: dict[str, Any]) -> str:
+    mode = str(policy.get('mode') or 'event')
+    if mode == 'event':
+        return 'Event-driven'
+    if mode == 'minute':
+        return 'Minute sync'
+    if mode == 'second':
+        return 'Live 1s'
+    if mode == 'adaptive':
+        base = str(policy.get('base') or 'minute')
+        active = str(policy.get('active') or 'second')
+        return f'Adaptive ({base}/{active})'
+    if mode == 'polled':
+        every = int(policy.get('interval_seconds') or 60)
+        if every >= 3600 and every % 3600 == 0:
+            return f'Polled {every // 3600}h'
+        if every >= 60:
+            return f'Polled {every // 60}m'
+        return f'Polled {every}s'
+    return 'Event-driven'
 
 
 def default_runtime_dir() -> Path:
@@ -814,7 +906,7 @@ def _check_schema_node(node: Any, path: str, errors: list[dict[str, str]], depth
     only = node.get('sizes')
     if only is not None and (not isinstance(only, list) or not only or any(sz not in SIZE_DIMENSIONS for sz in only)):
         errors.append({'path': f'{path}.sizes', 'error': f'Invalid sizes {only!r}.',
-                       'fix': 'List the card sizes that show this node, such as ["wide", "large"].'})
+                       'fix': 'List the card sizes that show this node, such as ["medium", "large", "wide"].'})
 
     if ntype in ('column', 'row', 'grid', 'stack'):
         children = node.get('children')
@@ -855,7 +947,7 @@ def _check_schema_node(node: Any, path: str, errors: list[dict[str, str]], depth
         if not _is_binding(sym) and sym not in ALLOWED_SYMBOLS:
             errors.append({'path': f'{path}.name', 'error': f'Unknown symbol {sym!r}.', 'fix': f'Allowed symbols: {sorted(ALLOWED_SYMBOLS)}'})
     elif ntype == 'image':
-        allowed = {'type', 'path', 'size', 'width', 'height', 'radius', 'fallbackIcon', 'alt', 'keep', 'showIf'}
+        allowed = {'type', 'path', 'size', 'width', 'height', 'radius', 'fallbackIcon', 'alt', 'keep', 'showIf', 'sizes'}
         for key in sorted(node.keys() - allowed):
             errors.append({'path': f'{path}.{key}', 'error': 'Unknown image property.', 'fix': 'Remove the property.'})
         raw = node.get('path', '')
@@ -902,13 +994,17 @@ def _check_schema_node(node: Any, path: str, errors: list[dict[str, str]], depth
         _check_numeric_range(node, path, errors, node.get('min'), node.get('max'))
     elif ntype == 'clockFace':
         cstyle = node.get('style', 'scallop')
-        if not isinstance(cstyle, str) or cstyle not in CLOCK_FACE_STYLES:
+        if not isinstance(cstyle, str) or (not _is_binding(cstyle) and cstyle not in CLOCK_FACE_STYLES):
             errors.append({'path': f'{path}.style', 'error': f'Invalid clockFace style {cstyle!r}.',
                            'fix': 'Use "scallop", "chronograph", or "stacked".'})
         tfmt = node.get('timeFormat', 'auto')
         if not _is_binding(tfmt) and tfmt not in clock_format.VALID_CLOCK_FORMATS:
             errors.append({'path': f'{path}.timeFormat', 'error': f'Invalid timeFormat {tfmt!r}.',
                            'fix': 'Use "auto", "12h", "24h" or a $binding.'})
+        sec = node.get('second')
+        if sec is not None and not _is_binding(sec) and (type(sec) is not int or not (0 <= sec <= 59)):
+            errors.append({'path': f'{path}.second', 'error': f'Invalid clockFace second {sec!r}.',
+                           'fix': 'Use an integer 0..59 or a $binding.'})
     elif ntype == 'calendarGrid':
         pass
     elif ntype == 'button':
@@ -916,8 +1012,44 @@ def _check_schema_node(node: Any, path: str, errors: list[dict[str, str]], depth
         if bstyle not in BUTTON_STYLES:
             errors.append({'path': f'{path}.style', 'error': f'Invalid button style {bstyle!r}.', 'fix': f'Allowed: {sorted(BUTTON_STYLES)}'})
         _check_action_string(node.get('action'), f'{path}.action', errors)
-    elif ntype == 'switch':
+    elif ntype in ('switch', 'toggle'):
+        if ntype == 'toggle':
+            tstyle = node.get('style', 'switch')
+            if tstyle not in TOGGLE_STYLES:
+                errors.append({'path': f'{path}.style', 'error': f'Invalid toggle style {tstyle!r}.', 'fix': 'Use "switch" or "pill".'})
         _check_action_string(node.get('action'), f'{path}.action', errors)
+    elif ntype == 'textInput':
+        max_len = node.get('maxLength', 120)
+        if type(max_len) is not int or not (1 <= max_len <= 1024):
+            errors.append({'path': f'{path}.maxLength', 'error': f'Invalid textInput maxLength {max_len!r}.', 'fix': 'Use an integer 1..1024.'})
+        _check_action_string(node.get('action'), f'{path}.action', errors)
+    elif ntype == 'carousel':
+        ctrl_mode = node.get('controls', 'auto')
+        if ctrl_mode not in CAROUSEL_CONTROLS:
+            errors.append({'path': f'{path}.controls', 'error': f'Invalid carousel controls {ctrl_mode!r}.',
+                           'fix': f'Allowed: {sorted(CAROUSEL_CONTROLS)}'})
+        skey = node.get('stateKey', 'page')
+        if not isinstance(skey, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,40}', skey):
+            errors.append({'path': f'{path}.stateKey', 'error': f'Invalid carousel stateKey {skey!r}.',
+                           'fix': 'Use an identifier such as "page".'})
+        pages = node.get('pages')
+        if not isinstance(pages, list) or not pages:
+            errors.append({'path': f'{path}.pages', 'error': 'carousel requires a non-empty pages array.',
+                           'fix': 'Provide 1..8 {"title": "...", "view": {...}} entries.'})
+            return
+        if len(pages) > 8:
+            errors.append({'path': f'{path}.pages', 'error': 'carousel exceeds maximum of 8 pages.',
+                           'fix': 'Use 1..8 pages.'})
+        for p_idx, page in enumerate(pages[:8]):
+            if not isinstance(page, dict):
+                errors.append({'path': f'{path}.pages[{p_idx}]', 'error': 'Carousel page must be an object.',
+                               'fix': 'Use {"title": "Page", "view": {...}}.'})
+                continue
+            ptitle = page.get('title')
+            if not isinstance(ptitle, str) or not ptitle.strip():
+                errors.append({'path': f'{path}.pages[{p_idx}].title', 'error': 'Carousel page requires a non-empty title.',
+                               'fix': 'Add "title": "Tab".'})
+            _check_schema_node(page.get('view'), f'{path}.pages[{p_idx}].view', errors, depth + 1)
     elif ntype == 'dropTarget':
         acc = node.get('accept', 'any')
         if acc not in DROP_ACCEPTS:
@@ -971,10 +1103,13 @@ def _row_child_widths(children: list[dict[str, Any]], gap: float, w: float,
         elif ct == 'button':
             bw = max(float(MIN_TARGET), _button_label_width(button_labels[idx]) + BUTTON_PADDING + icon_slots[idx])
             widths.append(min(bw, avail if only_buttons else max(float(MIN_TARGET), avail / n + 24)))
-        elif ct == 'switch':
+        elif ct in ('switch', 'toggle'):
             lbl = str(_resolve_path_value(c.get('label', ''), context) or '')
-            sw = 38.0 + (_estimate_text_width(lbl, 14) + 8 if lbl else 0.0)
+            sw = 42.0 + (_estimate_text_width(lbl, 13) + 8 if lbl else 0.0)
             widths.append(min(sw, avail))
+        elif ct == 'textInput':
+            widths.append(0.0)
+            flex_slots.append(idx)
         elif ct == 'progress' and c.get('style') == 'circular':
             widths.append(36.0)
         elif ct == 'gauge' and any(sib.get('type') != 'gauge' for sib in children):
@@ -987,7 +1122,7 @@ def _row_child_widths(children: list[dict[str, Any]], gap: float, w: float,
             flex_slots.append(idx)
     fixed_sum = sum(widths)
     if fixed_sum > avail:
-        floors = [float(MIN_TARGET) if child.get('type') in ('button', 'switch') else min(12.0, width)
+        floors = [float(MIN_TARGET) if child.get('type') in ('button', 'switch', 'toggle', 'textInput') else min(12.0, width)
                   for child, width in zip(children, widths)]
         floor_sum = sum(floors)
         if floor_sum >= avail:
@@ -1256,8 +1391,24 @@ def _measure_intrinsic_height(node: dict[str, Any], avail_w: float, context: dic
         max_rows = max(1, min(6, int(node.get('max', 3))))
         count = min(max_rows, max(1, len(items)))
         return float(count * 26 + (count - 1) * 4)
-    if ntype in ('button', 'switch'):
+    if ntype in ('button', 'switch', 'textInput'):
         return float(MIN_TARGET)
+    if ntype == 'toggle':
+        detail = _resolve_path_value(node.get('detail', ''), context)
+        return 40.0 if detail else float(MIN_TARGET)
+    if ntype == 'carousel':
+        pages = node.get('pages') or []
+        if not pages:
+            return float(MIN_TARGET)
+        skey = str(node.get('stateKey') or 'page')
+        eff_state = context.get('state') if isinstance(context.get('state'), dict) else {}
+        try:
+            pidx = int(eff_state.get(skey, 0) or 0) % len(pages)
+        except (TypeError, ValueError):
+            pidx = 0
+        page_view = pages[pidx].get('view') if isinstance(pages[pidx], dict) else None
+        body_h = _measure_intrinsic_height(page_view, avail_w, context, now_ts) if isinstance(page_view, dict) else 0.0
+        return float(MIN_TARGET) + 6.0 + body_h
     if ntype == 'dropTarget':
         return 40.0
     if ntype == 'row':
@@ -1297,8 +1448,35 @@ def _prune_by_keep(node: dict[str, Any], max_keep: int, context: dict[str, Any])
     if isinstance(only, list) and context.get('layout', {}).get('size') not in only:
         return None
     ntype = node['type']
-    if ntype == 'image' and not _resolve_path_value(node.get('showIf', True), context):
+    if 'showIf' in node and not _resolve_path_value(node.get('showIf'), context):
         return None
+    if ntype == 'carousel':
+        pages = node.get('pages') or []
+        if not pages:
+            return None
+        skey = str(node.get('stateKey') or 'page')
+        eff_state = context.get('state') if isinstance(context.get('state'), dict) else {}
+        try:
+            pidx = int(eff_state.get(skey, 0) or 0) % len(pages)
+        except (TypeError, ValueError):
+            pidx = 0
+        pruned_pages = []
+        for idx, page in enumerate(pages):
+            if not isinstance(page, dict):
+                continue
+            pv = page.get('view')
+            ppv = _prune_by_keep(pv, max_keep, context) if isinstance(pv, dict) else None
+            if ppv is None and idx == pidx:
+                ppv = {'type': 'spacer', 'size': 4}
+            if ppv is not None:
+                pruned_pages.append({**page, 'view': ppv})
+            else:
+                pruned_pages.append({**page, 'view': {'type': 'spacer', 'size': 4}})
+        if not pruned_pages:
+            return None
+        out = dict(node)
+        out['pages'] = pruned_pages
+        return out
     if ntype in ('column', 'row', 'grid', 'stack'):
         pruned_children = []
         for c in node.get('children', []):
@@ -1345,7 +1523,16 @@ def solve_widget_layout(
         **(data if isinstance(data, dict) else {}),
         'settings': eff_settings,
         'state': eff_state,
-        'layout': {'large': size_name == 'large', 'compact': size_name != 'large', 'size': size_name},
+        'layout': {
+            'size': size_name,
+            'small': size_name == 'small',
+            'medium': size_name == 'medium',
+            'large': size_name == 'large',
+            'wide': size_name == 'wide',
+            'compact': size_name != 'large',
+            'multiColumn': size_name != 'small',
+            'span': list(SIZE_GRID_SPANS.get(size_name, (1, 1))),
+        },
     }
 
     if is_empty and (notice or bundle.get('empty')):
@@ -1476,9 +1663,17 @@ def _layout_node(
                     cut = min(deficit, intrinsic[idx] - 2)
                     intrinsic[idx] -= cut
                     deficit -= cut
-                elif ctype in ('sparkline', 'gauge') and deficit > 0:
-                    floor = 36.0 if ctype == 'sparkline' else _gauge_height(children[idx], w, context, GAUGE_DIAL_MIN)
+                elif ctype in ('sparkline', 'gauge', 'clockFace') and deficit > 0:
+                    floor = (36.0 if ctype == 'sparkline'
+                             else (48.0 if ctype == 'clockFace'
+                                   else _gauge_height(children[idx], w, context, GAUGE_DIAL_MIN)))
                     cut = min(deficit, max(0.0, intrinsic[idx] - floor))
+                    intrinsic[idx] -= cut
+                    deficit -= cut
+                elif ctype == 'row' and deficit > 0 and any(
+                    rc.get('type') == 'clockFace' for rc in (children[idx].get('children') or [])
+                ):
+                    cut = min(deficit, max(0.0, intrinsic[idx] - 64.0))
                     intrinsic[idx] -= cut
                     deficit -= cut
         cur_y = y
@@ -1533,13 +1728,132 @@ def _layout_node(
         boxes.append({**frame, 'path': path, 'type': ntype, 'leaf': False})
         return {'type': 'stack', 'frame': frame, 'children': out_children}
 
+    if ntype == 'carousel':
+        pages = node.get('pages') or []
+        if not pages:
+            return {'type': 'carousel', 'frame': frame, 'children': []}
+        skey = str(node.get('stateKey') or 'page')
+        eff_state = context.get('state') if isinstance(context.get('state'), dict) else {}
+        try:
+            pidx = int(eff_state.get(skey, 0) or 0) % len(pages)
+        except (TypeError, ValueError):
+            pidx = 0
+        active_page = pages[pidx] if isinstance(pages[pidx], dict) else {}
+        page_titles = [str(p.get('title') or f'Page {i + 1}') if isinstance(p, dict) else f'Page {i + 1}'
+                       for i, p in enumerate(pages)]
+        n_pages = len(pages)
+        req_ctrl = str(node.get('controls') or 'auto')
+        gap_hdr = 4.0
+        # Decide whether tab buttons fit side-by-side; otherwise step down cleanly to ‹ Title · i/N ›.
+        tab_widths = [max(float(MIN_TARGET), _button_label_width(t) + 16.0) for t in page_titles]
+        tabs_fit = n_pages > 1 and (sum(tab_widths) + gap_hdr * (n_pages - 1) <= w + 0.5)
+        if req_ctrl == 'tabs' and tabs_fit:
+            mode_used = 'tabs'
+        elif req_ctrl == 'auto' and tabs_fit:
+            mode_used = 'tabs'
+        elif req_ctrl == 'dots':
+            mode_used = 'dots'
+        else:
+            mode_used = 'arrows'
+
+        header_nodes: list[dict[str, Any]] = []
+        hdr_h = float(MIN_TARGET)
+        if mode_used == 'tabs':
+            total_tw = sum(tab_widths) + gap_hdr * (n_pages - 1)
+            extra_each = max(0.0, (w - total_tw) / n_pages)
+            tx = x
+            for i, ptitle in enumerate(page_titles):
+                tw = tab_widths[i] + extra_each
+                tframe = {'x': round(tx, 1), 'y': round(y, 1), 'w': round(tw, 1), 'h': round(hdr_h, 1)}
+                header_nodes.append({
+                    'type': 'button',
+                    'frame': tframe,
+                    'id': f'{node.get("id", "carousel")}_tab_{i}',
+                    'label': ptitle,
+                    'fullLabel': ptitle,
+                    'icon': None,
+                    'style': 'primary' if i == pidx else 'tonal',
+                    'action': 'state.page',
+                    'args': {'key': skey, 'index': i, 'count': n_pages},
+                    'selected': i == pidx,
+                })
+                boxes.append({**tframe, 'path': f'{path}.tabs[{i}]', 'type': 'button', 'leaf': True})
+                tx += tw + gap_hdr
+        else:
+            btn_w = float(MIN_TARGET)
+            prev_f = {'x': round(x, 1), 'y': round(y, 1), 'w': round(btn_w, 1), 'h': round(hdr_h, 1)}
+            next_f = {'x': round(x + w - btn_w, 1), 'y': round(y, 1), 'w': round(btn_w, 1), 'h': round(hdr_h, 1)}
+            mid_x = x + btn_w + 4.0
+            mid_w = max(20.0, w - 2.0 * btn_w - 8.0)
+            mid_f = {'x': round(mid_x, 1), 'y': round(y + 6.0, 1), 'w': round(mid_w, 1), 'h': 20.0}
+            header_nodes.append({
+                'type': 'button',
+                'frame': prev_f,
+                'id': f'{node.get("id", "carousel")}_prev',
+                'label': '‹',
+                'fullLabel': '‹',
+                'accessibilityLabel': 'Previous page',
+                'icon': None,
+                'style': 'tonal',
+                'action': 'state.page',
+                'args': {'key': skey, 'delta': -1, 'count': n_pages},
+            })
+            header_nodes.append({
+                'type': 'text',
+                'frame': mid_f,
+                'text': _truncate_text_to_width(f'{page_titles[pidx]} {pidx + 1}/{n_pages}' if mode_used == 'arrows'
+                                                else page_titles[pidx], mid_w, 12),
+                'fullText': f'{page_titles[pidx]} ({pidx + 1} of {n_pages})',
+                'role': 'caption',
+                'fontSize': 12,
+                'lineHeight': 16,
+                'weight': 600,
+                'tone': 'secondary',
+                'align': 'center',
+                'maxLines': 1,
+            })
+            header_nodes.append({
+                'type': 'button',
+                'frame': next_f,
+                'id': f'{node.get("id", "carousel")}_next',
+                'label': '›',
+                'fullLabel': '›',
+                'accessibilityLabel': 'Next page',
+                'icon': None,
+                'style': 'tonal',
+                'action': 'state.page',
+                'args': {'key': skey, 'delta': 1, 'count': n_pages},
+            })
+            boxes.append({**prev_f, 'path': f'{path}.prev', 'type': 'button', 'leaf': True})
+            boxes.append({**mid_f, 'path': f'{path}.title', 'type': 'text', 'leaf': True})
+            boxes.append({**next_f, 'path': f'{path}.next', 'type': 'button', 'leaf': True})
+
+        body_y = y + hdr_h + 6.0
+        body_h = max(0.0, h - hdr_h - 6.0)
+        page_view = active_page.get('view') if isinstance(active_page.get('view'), dict) else {'type': 'spacer', 'size': 4}
+        body_node = _layout_node(page_view, x, body_y, w, body_h, context, now_ts,
+                                 f'{path}.pages[{pidx}].view', boxes, errors)
+        boxes.append({**frame, 'path': path, 'type': ntype, 'leaf': False})
+        return {
+            'type': 'carousel',
+            'frame': frame,
+            'id': str(node.get('id') or 'carousel'),
+            'stateKey': skey,
+            'controls': mode_used,
+            'pageIndex': pidx,
+            'pageCount': n_pages,
+            'pageTitle': page_titles[pidx],
+            'bodyFrame': {'x': round(x, 1), 'y': round(body_y, 1), 'w': round(w, 1), 'h': round(body_h, 1)},
+            'children': [*header_nodes, body_node],
+        }
+
     # Leaf primitives
-    if ntype in ('button', 'switch', 'dropTarget'):
+    if ntype in ('button', 'switch', 'toggle', 'textInput', 'dropTarget'):
         if w < MIN_TARGET - 0.5 or h < MIN_TARGET - 0.5:
             errors.append({
                 'path': path,
                 'error': f'Interactive {ntype} target ({w:.0f}x{h:.0f}) is smaller than minimum 32x32 units.',
-                'fix': 'Place fewer buttons per row or show extra buttons only in wide/large.',
+                'fix': 'Place fewer buttons per row or show extra buttons only in medium/large/wide.',
             })
 
     if ntype == 'image':
@@ -1696,20 +2010,23 @@ def _layout_node(
         raw_min = _resolve_path_value(node.get('minute'), context)
         hour_i = int(raw_hour) if isinstance(raw_hour, (int, float)) else now_local.hour
         min_i = int(raw_min) if isinstance(raw_min, (int, float)) else now_local.minute
-        style = node.get('style', 'scallop')
+        style = _resolve_path_value(node.get('style', 'scallop'), context)
         if style not in CLOCK_FACE_STYLES:
-            style = 'scallop'
+            style = 'chronograph' if node.get('style') != 'scallop' and isinstance(node.get('style'), str) and node['style'].startswith('$') else 'scallop'
         tfmt = _time_mode(_resolve_path_value(node.get('timeFormat', 'auto'), context))
         use_24h = (tfmt == '24h') if tfmt in ('12h', '24h') else (clock_format.effective_clock_format() == '24h')
         disp_h = hour_i if use_24h else (hour_i % 12 or 12)
         day_lbl = str(_resolve_path_value(node.get('dateLabel', ''), context) or now_local.strftime('%a %d'))
         city_lbl = str(_resolve_path_value(node.get('label', ''), context) or '')
+        raw_sec = _resolve_path_value(node.get('second'), context) if node.get('second') is not None else None
+        sec_val = int(raw_sec) % 60 if isinstance(raw_sec, (int, float)) and not isinstance(raw_sec, bool) else None
         return {
             'type': 'clockFace',
             'frame': frame,
             'style': style,
             'hour': hour_i % 24,
             'minute': min_i % 60,
+            'second': sec_val,
             'hourText': f'{disp_h:02d}',
             'minuteText': f'{min_i % 60:02d}',
             'meridiem': '' if use_24h else ('AM' if hour_i < 12 else 'PM'),
@@ -1807,20 +2124,48 @@ def _layout_node(
             'args': resolved_args,
         }
 
-    if ntype == 'switch':
+    if ntype in ('switch', 'toggle'):
         lbl = str(_resolve_path_value(node.get('label', ''), context) or '')
+        detail = str(_resolve_path_value(node.get('detail', ''), context) or '') if ntype == 'toggle' else ''
         chk_raw = _resolve_path_value(node.get('checked', False), context)
         checked = bool(chk_raw) if not isinstance(chk_raw, str) else chk_raw.lower() in ('1', 'true', 'yes', 'on')
         raw_args = node.get('args')
         resolved_args = {k: _resolve_path_value(v, context) for k, v in raw_args.items()} if isinstance(raw_args, dict) else {}
         return {
-            'type': 'switch',
+            'type': ntype,
             'frame': frame,
-            'id': str(node.get('id') or lbl.lower().replace(' ', '_') or 'switch'),
-            'label': _truncate_text_to_width(lbl, max(16.0, w - 46.0), 13),
+            'id': str(node.get('id') or lbl.lower().replace(' ', '_') or ntype),
+            'label': _truncate_text_to_width(lbl, max(16.0, w - 48.0), 13),
             'fullLabel': lbl,
+            'detail': _truncate_text_to_width(detail, max(16.0, w - 48.0), 11) if detail else '',
+            'style': str(node.get('style') or 'switch'),
             'checked': checked,
             'action': str(node.get('action') or 'state.toggle'),
+            'args': resolved_args,
+        }
+
+    if ntype == 'textInput':
+        val = str(_resolve_path_value(node.get('value', ''), context) or '')
+        placeholder = str(_resolve_path_value(node.get('placeholder', 'Type here…'), context) or '')
+        submit_lbl = str(_resolve_path_value(node.get('submitLabel', ''), context) or '')
+        submit_w = min(max(52.0, _button_label_width(submit_lbl) + 20.0), w * 0.4) if submit_lbl else 0.0
+        field_w = max(40.0, w - (submit_w + 6.0 if submit_w else 0.0))
+        raw_args = node.get('args')
+        resolved_args = {k: _resolve_path_value(v, context) for k, v in raw_args.items()} if isinstance(raw_args, dict) else {}
+        return {
+            'type': 'textInput',
+            'frame': frame,
+            'id': str(node.get('id') or 'text_input'),
+            'stateKey': str(node.get('stateKey') or 'text'),
+            'value': val,
+            'placeholder': _truncate_text_to_width(placeholder, max(24.0, field_w - 16.0), 12.5),
+            'fullPlaceholder': placeholder,
+            'submitLabel': submit_lbl,
+            'submitW': round(submit_w, 1),
+            'fieldW': round(field_w, 1),
+            'clearOnSubmit': bool(node.get('clearOnSubmit', False)),
+            'maxLength': int(node.get('maxLength', 120)),
+            'action': str(node.get('action') or 'state.set_text'),
             'args': resolved_args,
         }
 
@@ -1903,8 +2248,8 @@ def validate_widget_bundle(
     contact_sheet_path: Path | None = None,
     now_ts: float | None = None,
 ) -> dict[str, Any]:
-    """Run exhaustive schema, taint-isolation, WCAG contrast, and 12-cell layout
-    verification in < 100 ms. Optionally render a 12-cell Cairo PNG contact sheet.
+    """Run exhaustive schema, taint-isolation, WCAG contrast, and 16-cell layout
+    verification in < 100 ms. Optionally render a 16-cell Cairo PNG contact sheet.
     """
     t0 = time.monotonic()
     errors: list[dict[str, str]] = []
@@ -1925,10 +2270,11 @@ def validate_widget_bundle(
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 64:
         errors.append({'path': 'name', 'error': 'Widget requires a printable "name" (1..64 chars).', 'fix': 'Set "name": "My Widget".'})
 
-    sizes = bundle.get('sizes', ['small', 'wide'])
+    sizes = bundle.get('sizes', ['small', 'medium'])
     if not isinstance(sizes, list) or not sizes or any(s not in SIZE_DIMENSIONS for s in sizes):
-        errors.append({'path': 'sizes', 'error': f'Invalid sizes {sizes!r}.', 'fix': 'Use a non-empty subset of ["small", "wide", "large"].'})
-        sizes = ['small', 'wide']
+        errors.append({'path': 'sizes', 'error': f'Invalid sizes {sizes!r}.',
+                       'fix': 'Use a non-empty subset of ["small", "medium", "large", "wide"].'})
+        sizes = ['small', 'medium']
 
     if 'sample' not in bundle or not isinstance(bundle.get('sample'), dict):
         errors.append({'path': 'sample', 'error': 'Widget must declare a "sample" data object for offline & matrix verification.', 'fix': 'Add "sample": {...}.'})
@@ -1943,16 +2289,18 @@ def validate_widget_bundle(
         errors.append({'path': 'source', 'error': '"source" must be an object.', 'fix': 'Use {"type": "none"} or {"type": "python", "file": "source.py"}.'})
         source_cfg = {'type': 'none'}
 
+    all_sources = _all_sources()
+    all_private = _all_private_sources()
     src_type = str(source_cfg.get('type') or ('python' if source_cfg.get('file') else 'none'))
-    if src_type not in BUILTIN_SOURCES:
-        errors.append({'path': 'source.type', 'error': f'Unknown source type {src_type!r}.', 'fix': f'Allowed: {sorted(BUILTIN_SOURCES)}'})
+    if src_type not in all_sources:
+        errors.append({'path': 'source.type', 'error': f'Unknown source type {src_type!r}.', 'fix': f'Allowed: {sorted(all_sources)}'})
 
     grants = bundle.get('grants') if isinstance(bundle.get('grants'), dict) else {}
     local_sources = set(grants.get('local_sources') or [])
     if src_type in widget_producers.SOURCES and src_type not in local_sources:
         errors.append({'path': 'grants.local_sources', 'error': f'{src_type} needs an explicit local source grant.',
                        'fix': f'Add {src_type!r} to grants.local_sources for the owner to review.'})
-    if src_type in PRIVATE_LOCAL_SOURCES:
+    if src_type in all_private:
         local_sources.add(src_type)
     hosts_raw = grants.get('hosts') or source_cfg.get('hosts') or []
     hosts: list[str] = []
@@ -1967,7 +2315,7 @@ def validate_widget_bundle(
                 hosts.append(hs)
 
     # Taint Rule: Private local data XOR Network hosts by default!
-    private_used = sorted(local_sources & PRIVATE_LOCAL_SOURCES)
+    private_used = sorted(local_sources & all_private)
     cross_approved = bool(grants.get('cross_taint_owner_approved'))
     if private_used and hosts and not cross_approved:
         errors.append({
@@ -1975,6 +2323,54 @@ def validate_widget_bundle(
             'error': f'Taint-isolation violation: cannot combine private local sources {private_used} with network hosts {hosts} by default.',
             'fix': 'Remove network hosts or remove private local data bindings to prevent exfiltration.',
         })
+
+    # Visibility Scope & Privacy Gate (Desktop, Lock Screen, Both)
+    vis = str(bundle.get('visibility') or 'desktop')
+    if vis not in VISIBILITY_SCOPES:
+        errors.append({'path': 'visibility', 'error': f'Invalid visibility scope {vis!r}.',
+                       'fix': 'Use "desktop", "lock_screen", or "both".'})
+    allowed_vis = bundle.get('allowed_visibilities')
+    if allowed_vis is not None:
+        if not isinstance(allowed_vis, list) or not allowed_vis or any(v not in VISIBILITY_SCOPES for v in allowed_vis):
+            errors.append({'path': 'allowed_visibilities', 'error': f'Invalid allowed_visibilities {allowed_vis!r}.',
+                           'fix': 'Use a non-empty subset of ["desktop", "lock_screen", "both"].'})
+            allowed_vis = None
+    is_private_bundle = bool(private_used or bundle.get('private', False) or secret_settings(bundle))
+    if is_private_bundle and (vis in ('lock_screen', 'both') or
+                              any(v in ('lock_screen', 'both') for v in (allowed_vis or []))):
+        errors.append({
+            'path': 'visibility',
+            'error': 'Privacy violation: widgets with private local data or secrets cannot be shown on the Lock Screen.',
+            'fix': 'Set "visibility": "desktop" (and remove lock_screen/both from allowed_visibilities).',
+        })
+
+    # Adaptive Refresh Policy Validation
+    refresh_cfg = bundle.get('refresh')
+    if refresh_cfg is not None:
+        if not isinstance(refresh_cfg, dict):
+            errors.append({'path': 'refresh', 'error': '"refresh" must be an object.',
+                           'fix': 'Use {"mode": "event"|"minute"|"second"|"adaptive"|"polled"}.'})
+        else:
+            rmode = str(refresh_cfg.get('mode') or '')
+            if rmode not in REFRESH_MODES:
+                errors.append({'path': 'refresh.mode', 'error': f'Invalid refresh mode {rmode!r}.',
+                               'fix': f'Allowed: {sorted(REFRESH_MODES)}'})
+            iv = refresh_cfg.get('interval_seconds')
+            if iv is not None:
+                floor = REFRESH_SECONDS_MIN if (src_type == 'python' or src_type in NETWORK_SOURCES) else POLLED_SECONDS_MIN
+                if type(iv) is not int or not floor <= iv <= REFRESH_SECONDS_MAX:
+                    errors.append({'path': 'refresh.interval_seconds', 'error': f'Invalid interval_seconds {iv!r}.',
+                                   'fix': f'Use whole seconds from {floor} to {REFRESH_SECONDS_MAX}.'})
+            coal = refresh_cfg.get('coalesce_seconds')
+            if coal is not None and (type(coal) is not int or not 1 <= coal <= 3600):
+                errors.append({'path': 'refresh.coalesce_seconds', 'error': f'Invalid coalesce_seconds {coal!r}.',
+                               'fix': 'Use whole seconds from 1 to 3600.'})
+            if rmode == 'adaptive':
+                for rk in ('base', 'active'):
+                    rv = refresh_cfg.get(rk)
+                    if rv is not None and rv not in ('event', 'minute', 'second', 'polled'):
+                        errors.append({'path': f'refresh.{rk}', 'error': f'Invalid adaptive {rk} mode {rv!r}.',
+                                       'fix': 'Use "event", "minute", "second", or "polled".'})
 
     if src_type == widget_weather.SOURCE and not set(widget_weather.HOSTS) <= set(hosts):
         errors.append({'path': 'grants.hosts', 'error': f'{src_type} reads {list(widget_weather.HOSTS)}.',
@@ -2079,11 +2475,11 @@ def validate_widget_bundle(
         btn_ratio = wcag_contrast_ratio(pal['onFill'], pal['accentFill'])
         contrast_checks[f'{scheme}.primaryButton'] = round(btn_ratio, 2)
 
-    # 12-Cell Matrix Verification:
+    # 16-Cell Matrix Verification:
     # 4 variants ((light, 1x, sample), (dark, 1x, sample), (light, 2x, stress), (dark, 2x, empty))
-    # × 3 size classes (small, wide, large).
+    # × 4 size classes (small 1x1, medium 2x1, large 2x2, wide 3x1).
     # Geometry assertions enforce 0.0 px overlap/clipping on every size the widget
-    # actually declares in `sizes` (and still render all 12 cells on the contact sheet!).
+    # actually declares in `sizes` (and still render all 16 cells on the contact sheet!).
     now = now_ts if now_ts is not None else time.time()
     sample_data = bundle.get('sample') or {}
     stress_data = _stress_value(sample_data)
@@ -2098,7 +2494,7 @@ def validate_widget_bundle(
 
     cells: list[dict[str, Any]] = []
     for var_id, scheme, scale, cell_data in variants:
-        for sz in ('small', 'wide', 'large'):
+        for sz in SIZE_ORDER:
             solved = solve_widget_layout(bundle, sz, cell_data, now_ts=now)
             enforced = sz in declared_sizes
             if enforced and solved['errors']:
@@ -2122,6 +2518,32 @@ def validate_widget_bundle(
                 'tree': solved['tree'],
             })
 
+    # Verify every additional page of any carousel across declared sizes (sample + stress).
+    carousels: list[tuple[str, int]] = []
+    def _find_carousels(nd: Any) -> None:
+        if not isinstance(nd, dict):
+            return
+        if nd.get('type') == 'carousel' and isinstance(nd.get('pages'), list) and len(nd['pages']) > 1:
+            carousels.append((str(nd.get('stateKey') or 'page'), len(nd['pages'])))
+            for pg in nd['pages']:
+                if isinstance(pg, dict):
+                    _find_carousels(pg.get('view'))
+        for ch in nd.get('children') or []:
+            _find_carousels(ch)
+    _find_carousels(view)
+    for skey, pcount in carousels:
+        for pidx in range(1, pcount):
+            for var_id, cell_data in (('sample', sample_data), ('stress', stress_data)):
+                for sz in sizes:
+                    solved_p = solve_widget_layout(bundle, sz, cell_data, state={skey: pidx}, now_ts=now)
+                    for err in solved_p['errors']:
+                        errors.append({
+                            'path': err['path'],
+                            'error': f'[{var_id} · {sz} · page {pidx}] {err["error"]}',
+                            'fix': err['fix'],
+                        })
+
+    elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
     sheet_written: str | None = None
     if contact_sheet_path is not None and cairo is not None:
         render_contact_sheet(bundle, cells, contact_sheet_path, accent_seed=accent_seed)
@@ -2138,7 +2560,7 @@ def validate_widget_bundle(
 
     return {
         'valid': len(dedup_errors) == 0,
-        'elapsed_ms': round((time.monotonic() - t0) * 1000.0, 2),
+        'elapsed_ms': elapsed_ms,
         'cell_count': len(cells),
         'contrast': contrast_checks,
         'errors': dedup_errors,
@@ -2326,6 +2748,14 @@ def _paint_clock_face_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: float
     ctx.move_to(cx, cy)
     ctx.line_to(cx + rad * 0.72 * math.cos(m_ang), cy + rad * 0.72 * math.sin(m_ang))
     ctx.stroke()
+    sec_val = node.get('second')
+    if isinstance(sec_val, (int, float)) and not isinstance(sec_val, bool):
+        s_ang = float(sec_val) * (math.tau / 60.0) - math.pi * 0.5
+        ctx.set_source_rgb(*accent)
+        ctx.set_line_width(1.2)
+        ctx.move_to(cx - rad * 0.16 * math.cos(s_ang), cy - rad * 0.16 * math.sin(s_ang))
+        ctx.line_to(cx + rad * 0.80 * math.cos(s_ang), cy + rad * 0.80 * math.sin(s_ang))
+        ctx.stroke()
     ctx.new_path()
     ctx.arc(cx, cy, max(3.0, rad * 0.08), 0.0, math.tau)
     ctx.set_source_rgb(*ink)
@@ -2433,7 +2863,7 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
     w = float(fr['w'])
     h = float(fr['h'])
 
-    if ntype in ('column', 'row', 'grid', 'stack'):
+    if ntype in ('column', 'row', 'grid', 'stack', 'carousel'):
         for c in node.get('children', []):
             _paint_resolved_tree_cairo(ctx, c, ox, oy, pal)
         return
@@ -2656,22 +3086,67 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
         ctx.move_to(x + (w - ext.width) / 2 - ext.x_bearing, y + h * 0.5 + 4)
         ctx.show_text(label)
         ctx.restore()
-    elif ntype == 'switch':
+    elif ntype in ('switch', 'toggle'):
         ctx.save()
         ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
         ctx.set_font_size(12.5)
         ctx.set_source_rgb(*_hex_to_rgb(pal['ink']))
-        ctx.move_to(x, y + h * 0.5 + 4)
-        ctx.show_text(str(node.get('label') or ''))
-        tx = x + w - 36
-        ty = y + (h - 20) * 0.5
-        _cairo_rounded_rect(ctx, tx, ty, 36, 20, 10)
         checked = bool(node.get('checked'))
-        ctx.set_source_rgb(*_hex_to_rgb(pal['accentFill'] if checked else pal['outline']))
-        ctx.fill()
-        ctx.arc(tx + (26 if checked else 10), ty + 10, 8, 0, 2 * math.pi)
-        ctx.set_source_rgb(1, 1, 1)
-        ctx.fill()
+        if ntype == 'toggle' and node.get('style') == 'pill':
+            _cairo_rounded_rect(ctx, x, y, w, h, h * 0.5)
+            ctx.set_source_rgba(*_hex_to_rgb(pal['accent']), 0.16 if checked else 0.04)
+            ctx.fill_preserve()
+            ctx.set_source_rgb(*_hex_to_rgb(pal['accent'] if checked else pal['outline']))
+            ctx.set_line_width(1.0)
+            ctx.stroke()
+            ctx.set_source_rgb(*_hex_to_rgb(pal['accent'] if checked else pal['ink']))
+            ctx.move_to(x + 12, y + h * 0.5 + 4)
+            ctx.show_text(str(node.get('label') or ''))
+        else:
+            label_y = y + (15 if node.get('detail') else h * 0.5 + 4)
+            ctx.move_to(x, label_y)
+            ctx.show_text(str(node.get('label') or ''))
+            if node.get('detail'):
+                ctx.set_font_size(10.5)
+                ctx.set_source_rgb(*_hex_to_rgb(pal['secondary']))
+                ctx.move_to(x, label_y + 13)
+                ctx.show_text(str(node['detail']))
+            tx = x + w - 38
+            ty = y + (h - 22) * 0.5
+            _cairo_rounded_rect(ctx, tx, ty, 38, 22, 11)
+            ctx.set_source_rgb(*_hex_to_rgb(pal['accentFill'] if checked else pal['outline']))
+            ctx.fill()
+            ctx.arc(tx + (27 if checked else 11), ty + 11, 8 if checked else 6, 0, 2 * math.pi)
+            ctx.set_source_rgb(1, 1, 1)
+            ctx.fill()
+        ctx.restore()
+    elif ntype == 'textInput':
+        ctx.save()
+        fw = float(node.get('fieldW') or w)
+        _cairo_rounded_rect(ctx, x, y, fw, h, 8)
+        ctx.set_source_rgb(*_hex_to_rgb(pal['window']))
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*_hex_to_rgb(pal['outline']))
+        ctx.set_line_width(1.0)
+        ctx.stroke()
+        val = str(node.get('value') or '')
+        shown = val if val else str(node.get('placeholder') or '')
+        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+        ctx.set_font_size(12.5)
+        ctx.set_source_rgb(*_hex_to_rgb(pal['ink'] if val else pal['secondary']))
+        ctx.move_to(x + 10, y + h * 0.5 + 4)
+        ctx.show_text(shown)
+        sub_lbl = str(node.get('submitLabel') or '')
+        sub_w = float(node.get('submitW') or 0.0)
+        if sub_lbl and sub_w > 0:
+            sx = x + fw + 6.0
+            _cairo_rounded_rect(ctx, sx, y, sub_w, h, 8)
+            ctx.set_source_rgb(*_hex_to_rgb(pal['accentFill']))
+            ctx.fill()
+            ctx.set_source_rgb(*_hex_to_rgb(pal['onFill']))
+            ext = ctx.text_extents(sub_lbl)
+            ctx.move_to(sx + (sub_w - ext.width) / 2 - ext.x_bearing, y + h * 0.5 + 4)
+            ctx.show_text(sub_lbl)
         ctx.restore()
     elif ntype == 'dropTarget':
         ctx.save()
@@ -2758,10 +3233,10 @@ def render_contact_sheet(
     *,
     accent_seed: str = DEFAULT_ACCENT,
 ) -> None:
-    """Render all 12 matrix cells (4 rows × 3 columns: small, wide, large) to PNG."""
+    """Render all 16 matrix cells (4 rows × 4 columns: small, medium, large, wide) to PNG."""
     if cairo is None:
         return
-    sheet_w = 1020
+    sheet_w = 1560
     row_h = 410
     sheet_h = 56 + 4 * row_h
     surface = cairo.ImageSurface(cairo.FORMAT_RGB24, sheet_w, sheet_h)
@@ -2773,11 +3248,11 @@ def render_contact_sheet(
     ctx.set_font_size(15)
     ctx.set_source_rgb(0.12, 0.17, 0.26)
     ctx.move_to(24, 34)
-    ctx.show_text(f"LumenStep 12-Cell Widget Verification — {bundle.get('name', 'Widget')}")
+    ctx.show_text(f"LumenStep 16-Cell Widget Verification — {bundle.get('name', 'Widget')}")
 
-    col_x = {'small': 24, 'wide': 220, 'large': 616}
+    col_x = {'small': 24, 'medium': 216, 'large': 600, 'wide': 984}
     for idx, cell in enumerate(cells):
-        row = idx // 3
+        row = idx // 4
         sz = cell['size']
         cx = col_x.get(sz, 24)
         cy = 56 + row * row_h + 22
@@ -3280,7 +3755,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
     docs_dir = str(Path.home() / 'Documents')
     ten, half_two = (clock_format.format_value(t) for t in ('10:00', '14:30'))
 
-    return [
+    builtins: list[dict[str, Any]] = [
         {
             'template_id': 'up-next-calendar',
             'category': 'productivity',
@@ -3289,7 +3764,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Up Next',
                 'description': 'Your next Calendar appointment with countdown and file drop.',
-                'sizes': ['small', 'wide', 'large'],
+                'sizes': ['small', 'medium', 'large', 'wide'],
                 'source': {'type': 'calendar.next'},
                 'grants': {'local_sources': ['calendar.next']},
                 'settings': {
@@ -3327,7 +3802,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Folder Watch',
                 'description': 'Live folder projection that keeps updating after Files closes.',
-                'sizes': ['small', 'wide', 'large'],
+                'sizes': ['small', 'medium', 'large', 'wide'],
                 'source': {'type': 'files.folder'},
                 'grants': {'local_sources': ['files.folder'], 'paths': [docs_dir]},
                 'settings': {
@@ -3369,7 +3844,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Work Bookmark',
                 'description': 'One-line mental context plus your saved window arrangement.',
-                'sizes': ['small', 'wide'],
+                'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'bookmark.work'},
                 'grants': {'local_sources': ['bookmark.work']},
                 'settings': {
@@ -3406,7 +3881,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Daily Check-In',
                 'description': 'One tap a day builds a private local trend chart.',
-                'sizes': ['small', 'wide', 'large'],
+                'sizes': ['small', 'medium', 'large', 'wide'],
                 'source': {'type': 'habit.checkin'},
                 'grants': {},
                 'settings': {
@@ -3447,7 +3922,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Milestone Countdown',
                 'description': 'Counts down to your date and retires cleanly on arrival.',
-                'sizes': ['small', 'wide'],
+                'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'clock'},
                 'grants': {},
                 'until': {'type': 'countdown_reached', 'target_setting': 'target_date', 'auto_retire': False},
@@ -3481,7 +3956,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': "Someone's Sky",
                 'description': 'Offline local clock and solar daylight phase for a city you care about.',
-                'sizes': ['small', 'wide'],
+                'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'world_clock'},
                 'grants': {},
                 'settings': {
@@ -3526,7 +4001,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Next Match',
                 'description': 'Kickoff countdown and fixture card.',
-                'sizes': ['small', 'wide'],
+                'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'clock'},
                 'grants': {},
                 'settings': {
@@ -3557,7 +4032,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Metric Watch',
                 'description': 'Clean tabular readout and trend trace.',
-                'sizes': ['small', 'wide'],
+                'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'none'},
                 'grants': {},
                 'settings': {
@@ -3589,7 +4064,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Storage Gauge',
                 'description': 'Deterministic local disk space instrument with zero background polling.',
-                'sizes': ['small', 'wide', 'large'],
+                'sizes': ['small', 'medium', 'large', 'wide'],
                 'source': {'type': 'system.disk'},
                 'grants': {},
                 'settings': {
@@ -3621,7 +4096,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'System Telemetry',
                 'description': 'Live CPU, memory and battery levels, read once a minute while visible.',
-                'sizes': ['small', 'wide'],
+                'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'system.telemetry'},
                 'grants': {},
                 'sample': dict(TELEMETRY_SAMPLE),
@@ -3649,7 +4124,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Now Playing',
                 'description': 'Track artwork and playback controls for your active media player.',
-                'sizes': ['small', 'wide', 'large'],
+                'sizes': ['small', 'medium', 'large', 'wide'],
                 'source': {'type': 'media.mpris'},
                 'sample': {
                     'title': 'Blue in Green', 'artist': 'Miles Davis', 'album': 'Kind of Blue',
@@ -3691,7 +4166,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Paired Phone',
                 'description': 'Battery, hotspot and file transfers for your paired phone.',
-                'sizes': ['small', 'wide', 'large'],
+                'sizes': ['small', 'medium', 'large', 'wide'],
                 'source': {'type': 'continuity.peer'},
                 'grants': {'local_sources': ['continuity.peer']},
                 'sample': {
@@ -3728,7 +4203,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Live Jobs',
                 'description': 'Shows active builds, transfers, or playback and can retire on completion.',
-                'sizes': ['small', 'wide'],
+                'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'activities.live'},
                 'grants': {},
                 'until': {'type': 'activities_idle', 'auto_retire': False},
@@ -3764,7 +4239,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Scallop Clock',
                 'description': 'Expressive scalloped analog dial synced to the shared minute tick.',
-                'sizes': ['small', 'wide', 'large'],
+                'sizes': ['small', 'medium', 'large', 'wide'],
                 'source': {'type': 'clock'},
                 'grants': {},
                 'settings': {
@@ -3790,7 +4265,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Studio Chronograph',
                 'description': 'Precision baton analog clock with clean tabular date caption.',
-                'sizes': ['small', 'wide', 'large'],
+                'sizes': ['small', 'medium', 'large', 'wide'],
                 'source': {'type': 'clock'},
                 'grants': {},
                 'settings': {
@@ -3816,7 +4291,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Stacked Clock',
                 'description': 'Two-story typographic clock in Inter Display with local date.',
-                'sizes': ['small', 'wide'],
+                'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'clock'},
                 'grants': {},
                 'settings': {
@@ -3842,7 +4317,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'World Clocks',
                 'description': 'Offline times and day/night indicators across multiple cities.',
-                'sizes': ['small', 'wide', 'large'],
+                'sizes': ['small', 'medium', 'large', 'wide'],
                 'source': {'type': 'world_clock'},
                 'grants': {},
                 'settings': {
@@ -3876,7 +4351,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Month Calendar',
                 'description': 'Locale-aware month grid with Calendar event dots.',
-                'sizes': ['small', 'wide', 'large'],
+                'sizes': ['small', 'medium', 'large', 'wide'],
                 'source': {'type': 'calendar.month'},
                 'grants': {'local_sources': ['calendar.month']},
                 'sample': {
@@ -3906,7 +4381,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Quick Note',
                 'description': 'Lightweight desktop scratchpad that accepts dropped text.',
-                'sizes': ['small', 'wide', 'large'],
+                'sizes': ['small', 'medium', 'large', 'wide'],
                 'source': {'type': 'none'},
                 'grants': {},
                 'settings': {
@@ -3937,7 +4412,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Photo Frame',
                 'description': 'Shows a local image from ~/Pictures with zero network access.',
-                'sizes': ['small', 'wide', 'large'],
+                'sizes': ['small', 'medium', 'large', 'wide'],
                 'source': {'type': 'files.photos'},
                 'grants': {'local_sources': ['files.photos']},
                 'settings': {
@@ -3967,7 +4442,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Focus Timer',
                 'description': 'Quick 25-minute or 45-minute focus sprint ring.',
-                'sizes': ['small', 'wide'],
+                'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'focus.timer'},
                 'grants': {},
                 'settings': {
@@ -3997,7 +4472,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Battery & Devices',
                 'description': 'Consolidated battery readout for local hardware and paired devices.',
-                'sizes': ['small', 'wide'],
+                'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'power.devices'},
                 'grants': {},
                 'sample': {
@@ -4026,7 +4501,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'widget': 1,
                 'name': 'Time Progress',
                 'description': 'Calm daylight, month, and year progress bars synced to the minute.',
-                'sizes': ['small', 'wide'],
+                'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'time.progress'},
                 'grants': {},
                 'sample': {
@@ -4047,6 +4522,44 @@ def builtin_catalog() -> list[dict[str, Any]]:
             },
         },
     ]
+
+    plugin_entries = PLUGIN_REGISTRY.entries()
+    plugin_items = [entry.to_catalog_item() for entry in plugin_entries]
+    plugin_ids = {item['template_id'] for item in plugin_items}
+    lead_plugins = [item for item in plugin_items if int(item.get('order', 100)) < 100]
+    tail_plugins = [item for item in plugin_items if int(item.get('order', 100)) >= 100]
+    merged = lead_plugins + [item for item in builtins if item['template_id'] not in plugin_ids] + tail_plugins
+
+    out: list[dict[str, Any]] = []
+    for item in merged:
+        bundle = item['bundle']
+        cid = normalize_category(item.get('category'))
+        is_priv = _widget_is_private(bundle)
+        raw_allowed = bundle.get('allowed_visibilities')
+        if is_priv:
+            allowed_vis = ['desktop']
+        elif isinstance(raw_allowed, list) and raw_allowed:
+            allowed_vis = [str(v) for v in raw_allowed if v in VISIBILITY_SCOPES] or ['desktop', 'lock_screen', 'both']
+        else:
+            allowed_vis = ['desktop', 'lock_screen', 'both']
+        vis = str(bundle.get('visibility') or 'desktop')
+        if vis not in allowed_vis:
+            vis = allowed_vis[0]
+        bundle.setdefault('visibility', vis)
+        raw_kw = item.get('keywords')
+        kw_list = [str(k).strip().lower() for k in raw_kw if str(k).strip()] if isinstance(raw_kw, list) else []
+        if not kw_list:
+            kw_list = [str(bundle.get('name') or '').lower(), str(item.get('category') or '').lower(), cid]
+        out.append({
+            **item,
+            'category': cid,
+            'category_label': category_label(cid),
+            'keywords': kw_list,
+            'visibility': vis,
+            'allowed_visibilities': allowed_vis,
+            'refresh': bundle.get('refresh') if isinstance(bundle.get('refresh'), dict) else {'mode': 'event'},
+        })
+    return out
 
 
 # ============================================================================
@@ -4691,6 +5204,7 @@ class PlacedWidget:
     workspace: int = 0  # -1 = all workspaces, 0..7 = specific desktop
     scene: str = ''      # '' = all scenes
     moment: str = 'always'
+    visibility: str = 'desktop'  # 'desktop' | 'lock_screen' | 'both'
     flipped: bool = False
     settings: dict[str, Any] = field(default_factory=dict)
     state: dict[str, Any] = field(default_factory=dict)
@@ -4723,6 +5237,10 @@ class PlacedWidget:
         default_size = 'icon' if kind in ('app', 'group') else (bundle.get('sizes') or ['small'])[0]
         raw_apps = entry.get('group_apps')
         group_apps = [str(a) for a in raw_apps if isinstance(a, str) and a.strip()] if isinstance(raw_apps, list) else []
+        raw_vis = str(entry.get('visibility') or bundle.get('visibility') or 'desktop')
+        vis = raw_vis if raw_vis in VISIBILITY_SCOPES else 'desktop'
+        if _widget_is_private(bundle):
+            vis = 'desktop'
         return cls(
             widget_id=str(entry.get('widget_id') or '').strip(),
             bundle=bundle,
@@ -4734,6 +5252,7 @@ class PlacedWidget:
             workspace=int(entry.get('workspace', -1)),
             scene=str(entry.get('scene') or ''),
             moment=str(entry.get('moment') or bundle.get('moment') or 'always'),
+            visibility=vis,
             settings=dict(entry.get('settings') or {}),
             state=dict(entry.get('state') or {}),
             source_py=source_py,
@@ -4764,6 +5283,8 @@ class PlacedWidget:
         }
         if self.kind != 'widget':
             rec['kind'] = self.kind
+        if self.visibility != 'desktop':
+            rec['visibility'] = self.visibility
         if self.desktop_id:
             rec['desktop_id'] = self.desktop_id
         if self.kind == 'group':
@@ -4856,6 +5377,11 @@ class WidgetBroker:
         self._host_proc: subprocess.Popen[bytes] | None = None
         self._stopping = False
         self._minute_timer_id: int = 0
+        self._second_timer_id: int = 0
+        self._polled_timer_id: int = 0
+        self._polled_next_due: dict[str, float] = {}
+        self._catalog_preview_state: dict[str, dict[str, Any]] = {}
+        self._plugin_registry = PLUGIN_REGISTRY
         self._trigger_timer_id: int = 0
         self._file_monitors: dict[str, Any] = {}
         self._out_monitor: Any = None
@@ -4921,12 +5447,7 @@ class WidgetBroker:
         return self._desktop_enabled or self._quick_peek
 
     def _is_private_widget(self, w: PlacedWidget) -> bool:
-        grants = w.bundle.get('grants') if isinstance(w.bundle.get('grants'), dict) else {}
-        loc = set(grants.get('local_sources') or [])
-        src_t = str((w.bundle.get('source') or {}).get('type') or 'none')
-        if src_t in PRIVATE_LOCAL_SOURCES or (loc & PRIVATE_LOCAL_SOURCES):
-            return True
-        return bool(w.bundle.get('private', False))
+        return _widget_is_private(w.bundle)
 
     def _matches_context(self, w: PlacedWidget) -> bool:
         if w.parked_display:
@@ -5618,26 +6139,149 @@ class WidgetBroker:
             self._schedule_next_minute_tick()
             self.publish_state()
 
+    def _allowed_visibilities_for(self, bundle: dict[str, Any]) -> list[str]:
+        if _widget_is_private(bundle):
+            return ['desktop']
+        raw = bundle.get('allowed_visibilities')
+        if isinstance(raw, list) and raw:
+            valid = [str(v) for v in raw if v in VISIBILITY_SCOPES]
+            if valid:
+                return valid
+        return ['desktop', 'lock_screen', 'both']
+
+    def effective_refresh_policy(self, w: PlacedWidget) -> dict[str, Any]:
+        """Resolve the adaptive refresh policy for a placed widget."""
+        src_t = self._source_type(w.bundle)
+        eff_settings = _effective_settings(w.bundle, w.settings)
+        plugin_pol = self._plugin_registry.refresh_policy(src_t, eff_settings, w.state)
+        if isinstance(plugin_pol, dict) and plugin_pol.get('mode') in REFRESH_MODES:
+            pol = dict(plugin_pol)
+        elif isinstance(w.bundle.get('refresh'), dict) and w.bundle['refresh'].get('mode') in REFRESH_MODES:
+            pol = dict(w.bundle['refresh'])
+        elif self._widget_uses_clock(w) and not self._refresh_interval(w.bundle):
+            pol = {'mode': 'minute'}
+        elif (iv := self._refresh_interval(w.bundle)):
+            pol = {'mode': 'polled', 'interval_seconds': iv, 'coalesce_seconds': min(30, max(5, iv // 10))}
+        else:
+            pol = {'mode': 'event'}
+        mode = str(pol.get('mode') or 'event')
+        if mode == 'adaptive':
+            pol.setdefault('effective_mode', str(pol.get('base') or 'minute'))
+        else:
+            pol.setdefault('effective_mode', mode)
+        return pol
+
+    def _cancel_refresh_timers(self) -> None:
+        if GLib is None:
+            return
+        for attr in ('_minute_timer_id', '_second_timer_id', '_polled_timer_id'):
+            tid = int(getattr(self, attr, 0) or 0)
+            if tid:
+                GLib.source_remove(tid)
+                setattr(self, attr, 0)
+
     def _schedule_next_minute_tick(self) -> None:
+        self._schedule_refresh_timers()
+
+    def _schedule_refresh_timers(self) -> None:
         if self.desktop is None or GLib is None or self._stopping:
             return
-        if self._minute_timer_id:
-            GLib.source_remove(self._minute_timer_id)
-            self._minute_timer_id = 0
-        # Zero-wakeup optimization: arm a minute timer ONLY while at least one
-        # un-occluded, unlocked time/countdown widget is actually visible!
+        self._cancel_refresh_timers()
+        # Zero-wakeup optimization: arm timers ONLY while at least one
+        # un-occluded, unlocked desktop widget needs periodic updates!
+        now_m = time.monotonic()
+        needs_minute = False
+        needs_second = False
+        polled_candidates: list[tuple[float, float]] = []
         with self._lock:
             if self.is_locked() or not self._widgets_shown():
                 return
-            needs_clock = any(
-                not w.retired and not w.occluded and self._matches_context(w) and self._widget_uses_clock(w)
-                for w in self._placed.values()
-            )
-            if not needs_clock:
-                return
-        now = datetime.now()
-        delay_s = max(1, 60 - now.second)
-        self._minute_timer_id = GLib.timeout_add_seconds(delay_s, self._on_minute_tick)
+            for w in self._placed.values():
+                if w.retired or w.occluded or w.kind != 'widget' or w.visibility == 'lock_screen':
+                    continue
+                if not self._matches_context(w):
+                    continue
+                pol = self.effective_refresh_policy(w)
+                eff_mode = str(pol.get('effective_mode') or pol.get('mode') or 'event')
+                if eff_mode == 'adaptive':
+                    eff_mode = str(pol.get('base') or 'minute')
+                if eff_mode == 'second':
+                    needs_second = True
+                elif eff_mode == 'minute':
+                    needs_minute = True
+                elif eff_mode == 'polled':
+                    iv = max(POLLED_SECONDS_MIN, int(pol.get('interval_seconds') or 60))
+                    coalesce = max(1, int(pol.get('coalesce_seconds') or min(30, max(5, iv // 10))))
+                    due = self._polled_next_due.get(w.widget_id)
+                    if due is None or due < now_m - iv:
+                        due = now_m + iv
+                        self._polled_next_due[w.widget_id] = due
+                    polled_candidates.append((due, float(coalesce)))
+        if needs_minute:
+            now = datetime.now()
+            delay_s = max(1, 60 - now.second)
+            self._minute_timer_id = GLib.timeout_add_seconds(delay_s, self._on_minute_tick)
+        if needs_second:
+            self._second_timer_id = GLib.timeout_add_seconds(1, self._on_second_tick)
+        if polled_candidates:
+            polled_candidates.sort(key=lambda pair: pair[0])
+            earliest_due, earliest_window = polled_candidates[0]
+            # Coalesce polled wakeups falling within [earliest_due, earliest_due + window].
+            cluster_end = earliest_due
+            for due, window in polled_candidates:
+                if due <= earliest_due + max(earliest_window, window):
+                    cluster_end = max(cluster_end, due)
+            delay_p = max(1, int(math.ceil(cluster_end - now_m)))
+            self._polled_timer_id = GLib.timeout_add_seconds(delay_p, self._on_polled_tick)
+
+    def _on_second_tick(self) -> bool:
+        self._second_timer_id = 0
+        if self._stopping or self.is_locked() or not self._widgets_shown():
+            return False
+        self.compute_occlusion()
+        any_changed = False
+        with self._lock:
+            for w in self._placed.values():
+                if w.retired or w.occluded or w.kind != 'widget' or w.visibility == 'lock_screen':
+                    continue
+                if not self._matches_context(w):
+                    continue
+                pol = self.effective_refresh_policy(w)
+                if str(pol.get('effective_mode') or pol.get('mode') or '') == 'second':
+                    self._refresh_widget(w, reason='second_tick')
+                    any_changed = True
+        if any_changed:
+            self.publish_state()
+        self._schedule_refresh_timers()
+        return False
+
+    def _on_polled_tick(self) -> bool:
+        self._polled_timer_id = 0
+        if self._stopping or self.is_locked() or not self._widgets_shown():
+            return False
+        self.compute_occlusion()
+        now_m = time.monotonic()
+        any_changed = False
+        with self._lock:
+            for w in self._placed.values():
+                if w.retired or w.occluded or w.kind != 'widget' or w.visibility == 'lock_screen':
+                    continue
+                if not self._matches_context(w):
+                    continue
+                pol = self.effective_refresh_policy(w)
+                if str(pol.get('effective_mode') or pol.get('mode') or '') != 'polled':
+                    continue
+                iv = max(POLLED_SECONDS_MIN, int(pol.get('interval_seconds') or 60))
+                coalesce = max(1.0, float(pol.get('coalesce_seconds') or min(30, max(5, iv // 10))))
+                due = self._polled_next_due.get(w.widget_id, now_m)
+                if due <= now_m + coalesce:
+                    self._polled_next_due[w.widget_id] = now_m + iv
+                    self._refresh_widget(w, reason='polled_tick')
+                    any_changed = True
+        if any_changed:
+            self.publish_state()
+        self._schedule_refresh_timers()
+        return False
 
     def _widget_uses_clock(self, w: PlacedWidget) -> bool:
         """Whether the shared minute tick has work for this widget: a clock reading or a source on an interval."""
@@ -5660,9 +6304,12 @@ class WidgetBroker:
         any_changed = False
         with self._lock:
             for w in self._placed.values():
-                if not w.retired and not w.occluded and self._matches_context(w) and self._widget_uses_clock(w):
-                    self._refresh_widget(w, reason='minute_tick')
-                    any_changed = True
+                if not w.retired and not w.occluded and w.visibility != 'lock_screen' and self._matches_context(w):
+                    pol = self.effective_refresh_policy(w)
+                    eff_mode = str(pol.get('effective_mode') or pol.get('mode') or 'event')
+                    if eff_mode in ('minute', 'second') or self._widget_uses_clock(w):
+                        self._refresh_widget(w, reason='minute_tick')
+                        any_changed = True
         if any_changed:
             self.publish_state()
         self._schedule_next_minute_tick()
@@ -5928,6 +6575,10 @@ class WidgetBroker:
                 w.last_error = ''
             elif src_type in widget_producers.SOURCES:
                 w.last_good_data = widget_producers.resolve(src_type, eff_settings, self.home_dir)
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif (plugin_res := self._plugin_registry.resolve_source(src_type, self, eff_settings, w.state))[0]:
+                w.last_good_data = plugin_res[1]
                 w.last_updated_ts = time.time()
                 w.last_error = ''
             elif src_type == 'python' or src_type in NETWORK_SOURCES:
@@ -7062,6 +7713,7 @@ class WidgetBroker:
         output: str = '',
         display_id: str = '',
         workspace: int | None = None,
+        visibility: str | None = None,
         settings: dict[str, Any] | None = None,
         restored: PlacedWidget | None = None,
     ) -> dict[str, Any]:
@@ -7073,7 +7725,14 @@ class WidgetBroker:
             return {'ok': False, 'error': 'Session is locked.'}
         val = validate_widget_bundle(bundle, source_code=source_py)
         if not val['valid']:
-            return {'ok': False, 'error': 'Widget failed 12-cell validation.', 'validation': val}
+            return {'ok': False, 'error': 'Widget failed 16-cell validation.', 'validation': val}
+        req_vis = str(visibility) if visibility is not None else str(
+            restored.visibility if restored else (bundle.get('visibility') or 'desktop')
+        )
+        if req_vis not in VISIBILITY_SCOPES:
+            req_vis = 'desktop'
+        if _widget_is_private(bundle) and req_vis in ('lock_screen', 'both'):
+            return {'ok': False, 'error': 'Private widgets cannot be shown on the Lock Screen.'}
 
         with self._lock:
             wid = (widget_id or '').strip() or f"w-{uuid.uuid4().hex[:8]}"
@@ -7081,6 +7740,11 @@ class WidgetBroker:
             pref = size or bundle.get('preferred_size') or allowed_sizes[0]
             chosen_size = pref if pref in allowed_sizes else allowed_sizes[0]
             existing = restored or self._placed.get(wid)
+            eff_vis = str(visibility) if visibility is not None else (
+                existing.visibility if existing is not None else req_vis
+            )
+            if eff_vis not in VISIBILITY_SCOPES or _widget_is_private(bundle):
+                eff_vis = 'desktop'
             target_ws = (workspace if workspace is not None
                          else (existing.workspace if existing is not None else self._active_workspace_index()))
             saved_bay = bool(display_id)
@@ -7116,6 +7780,7 @@ class WidgetBroker:
                 scene=restored.scene if restored else str(bundle.get('scene') or (existing.scene if existing else '')),
                 moment=restored.moment if restored else str(
                     bundle.get('moment') or (existing.moment if existing else 'always')),
+                visibility=eff_vis,
                 settings=dict(settings if settings is not None else (existing.settings if existing else {})),
                 state=dict(existing.state if existing else {}),
                 source_py=source_py,
@@ -7790,15 +8455,26 @@ class WidgetBroker:
 
         with self._lock:
             is_draft = widget_id == '__draft__'
-            w = None if is_draft else self._placed.get(widget_id)
-            if not is_draft and w is None:
-                return {'ok': False, 'error': f'Unknown widget {widget_id!r}'}
-            if is_draft and self._draft_bundle is None:
-                return {'ok': False, 'error': 'There is no draft yet.'}
-
-            target_state = {} if is_draft else w.state
-            target_bundle = self._draft_bundle if is_draft else w.bundle
-            target_settings = _effective_settings(target_bundle, {} if is_draft else w.settings)
+            is_preview = widget_id.startswith('__preview__:')
+            preview_item = None
+            if is_preview:
+                preview_tid = widget_id.split(':', 1)[1]
+                preview_item = next((c for c in builtin_catalog() if c['template_id'] == preview_tid), None)
+                if preview_item is None:
+                    return {'ok': False, 'error': f'Unknown preview template {preview_tid!r}'}
+                w = None
+                target_state = self._catalog_preview_state.setdefault(preview_tid, {})
+                target_bundle = preview_item['bundle']
+                target_settings = _effective_settings(target_bundle, {})
+            else:
+                w = None if is_draft else self._placed.get(widget_id)
+                if not is_draft and w is None:
+                    return {'ok': False, 'error': f'Unknown widget {widget_id!r}'}
+                if is_draft and self._draft_bundle is None:
+                    return {'ok': False, 'error': 'There is no draft yet.'}
+                target_state = {} if is_draft else w.state
+                target_bundle = self._draft_bundle if is_draft else w.bundle
+                target_settings = _effective_settings(target_bundle, {} if is_draft else w.settings)
             src_type = (target_bundle.get('source') or {}).get('type')
 
             if src_type == 'media.mpris' and act == 'media.open_listen':
@@ -7851,13 +8527,68 @@ class WidgetBroker:
             if act == 'state.toggle':
                 key = str((args or {}).get('key') or 'checked')
                 target_state[key] = not bool(target_state.get(key, False))
-                if not is_draft and w is not None:
+                if not is_draft and not is_preview and w is not None:
                     self._refresh_widget(w, reason='action')
                     self._save_persisted()
+                self._schedule_refresh_timers()
                 self.publish_state()
                 return {'ok': True, key: target_state[key]}
 
-            if act.startswith('provider:') and not is_draft and w is not None:
+            if act == 'state.page':
+                key = str((args or {}).get('key') or 'page')
+                count = max(1, int((args or {}).get('count') or 1))
+                if args is not None and 'index' in args:
+                    new_idx = int(args['index']) % count
+                else:
+                    delta = int((args or {}).get('delta') or 1)
+                    new_idx = (int(target_state.get(key) or 0) + delta) % count
+                target_state[key] = new_idx
+                if not is_draft and not is_preview and w is not None:
+                    self._save_persisted()
+                self.publish_state()
+                return {'ok': True, key: new_idx}
+
+            if act == 'state.set_text':
+                key = str((args or {}).get('key') or 'text')
+                max_len = max(1, min(500, int((args or {}).get('maxLength') or 160)))
+                val = str((args or {}).get('text') or '').strip()[:max_len]
+                target_state[key] = val
+                if not is_draft and not is_preview and w is not None:
+                    self._refresh_widget(w, reason='action')
+                    self._save_persisted()
+                self.publish_state()
+                return {'ok': True, key: val}
+
+            if act == 'state.append_item':
+                key = str((args or {}).get('key') or 'items')
+                text = str((args or {}).get('text') or '').strip()[:160]
+                if text:
+                    cur = list(target_state.get(key) or []) if isinstance(target_state.get(key), list) else []
+                    cur.append({'title': text, 'detail': 'Added'})
+                    target_state[key] = cur[-20:]
+                if not is_draft and not is_preview and w is not None:
+                    self._refresh_widget(w, reason='action')
+                    self._save_persisted()
+                self.publish_state()
+                return {'ok': True, key: target_state.get(key, [])}
+
+            plugin_entry = self._plugin_registry.plugin_for_action(act, str(src_type or ''))
+            if plugin_entry is not None and plugin_entry.module is not None:
+                handler = getattr(plugin_entry.module, 'on_action', None)
+                if callable(handler):
+                    plugin_res = handler(
+                        self, act, args or {}, target_settings, target_state,
+                        dropped_paths=dropped_paths, dropped_text=dropped_text,
+                    )
+                    if plugin_res is not None:
+                        if not is_draft and not is_preview and w is not None:
+                            self._refresh_widget(w, reason='action')
+                            self._save_persisted()
+                            self._schedule_refresh_timers()
+                        self.publish_state()
+                        return plugin_res
+
+            if act.startswith('provider:') and not is_draft and not is_preview and w is not None:
                 sub_act = act.split(':', 1)[1]
                 self._refresh_widget(w, reason='action', sync_python=True, action=sub_act, action_args=args or {})
                 self._save_persisted()
@@ -7904,7 +8635,7 @@ class WidgetBroker:
                 self.publish_state()
                 return {'ok': True}
 
-            if act == 'widget.retire' and not is_draft and w is not None:
+            if act == 'widget.retire' and not is_draft and not is_preview and w is not None:
                 return self.remove_widget(w.widget_id)
 
         if src_type in widget_producers.SOURCES:
@@ -8203,7 +8934,7 @@ class WidgetBroker:
         except (OSError, ValueError, TypeError, RuntimeError, OverflowError) as exc:
             return {'ok': False, 'error': str(exc)}
         if not validation['valid']:
-            return {'ok': False, 'error': 'Widget failed 12-cell validation.', 'validation': validation}
+            return {'ok': False, 'error': 'Widget failed 16-cell validation.', 'validation': validation}
         self.load_into_studio_draft(bundle, source_py, stamp='Imported Bundle (Review Grants)')
         if raise_studio:
             self.show_studio(mode='create')
@@ -8656,6 +9387,7 @@ class WidgetBroker:
             'python': 'Runs one-shot Bubblewrap Python 3 sandbox.',
             widget_weather.SOURCE: 'Reads the forecast for the place you set. Weather data by Open-Meteo.com.',
             **widget_producers.READS,
+            **PLUGIN_REGISTRY.reads_map(),
         }
         wake_map = {
             'none': 'Wakes only on your click.',
@@ -8679,11 +9411,25 @@ class WidgetBroker:
             'continuity.peer': 'Wakes on paired device updates.',
             'python': 'Wakes on refresh while visible; 0 wakeups when covered.',
             **widget_producers.WAKES,
+            **PLUGIN_REGISTRY.wakes_map(),
         }
         every = self._refresh_interval(bundle)
         if every:
             span = f'{every // 3600} h' if every % 3600 == 0 else f'{max(1, every // 60)} min'
             wake_map[src_t] = f'Wakes every {span} while visible; never while covered.'
+        if w is not None:
+            pol = self.effective_refresh_policy(w)
+        else:
+            raw_pol = PLUGIN_REGISTRY.refresh_policy(src_t, _effective_settings(bundle, {}), {})
+            if isinstance(raw_pol, dict) and raw_pol.get('mode') in REFRESH_MODES:
+                pol = dict(raw_pol)
+            elif isinstance(bundle.get('refresh'), dict) and bundle['refresh'].get('mode') in REFRESH_MODES:
+                pol = dict(bundle['refresh'])
+            elif every:
+                pol = {'mode': 'polled', 'interval_seconds': every}
+            else:
+                pol = {'mode': 'event'}
+        pol_summary = refresh_policy_summary(pol)
         net_line = f"Contacts HTTPS: {', '.join(hosts)}." if hosts else 'Contacts nobody (offline).'
         sends = (['My place'] if uses_place(bundle) else []) + [
             f"your {str(spec.get('label') or 'key').strip()}" for spec in secret_settings(bundle).values()]
@@ -8711,12 +9457,15 @@ class WidgetBroker:
             chips.append('Sandboxed Python')
         else:
             chips.append('Zero-Process')
+        if pol_summary:
+            chips.append(pol_summary)
 
         return {
             'reads': ('Reads pinned contact details.' if src_t == 'contact.card' and src_cfg.get('pinned')
                       else reads_map.get(src_t, 'Reads local widget data.')),
             'network': net_line,
             'wakes': wake_map.get(src_t, 'Zero wakeups while covered.'),
+            'refresh': pol_summary,
             'updated': updated_line,
             'chips': chips,
             'error': w.last_error if w is not None else '',
@@ -8832,7 +9581,7 @@ class WidgetBroker:
             'settings_hints': self._setting_hints(bundle),
             'validation': {
                 'valid': bool(self._draft_validation.get('valid')),
-                'cell_count': int(self._draft_validation.get('cell_count', 12)),
+                'cell_count': int(self._draft_validation.get('cell_count', 16)),
                 'elapsed_ms': self._draft_validation.get('elapsed_ms', 0.0),
                 'errors': self._draft_validation.get('errors', []),
             },
@@ -8859,6 +9608,88 @@ class WidgetBroker:
                 return
             self._presentation_hidden = hidden
         self.publish_state()
+
+    def _catalog_preview_data(self, item: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+        bundle = item['bundle']
+        src_t = self._source_type(bundle)
+        eff_settings = _effective_settings(bundle, {})
+        if src_t == 'clock':
+            now_local = datetime.now().astimezone()
+            sample = dict(bundle.get('sample') or {})
+            sample.update({
+                'clock': clock_format.format_time(now_local, mode=_time_mode(eff_settings.get('time_format'))),
+                'day_date': clock_format.format_date(now_local, weekday=True),
+                'hour': now_local.hour,
+                'minute': now_local.minute,
+            })
+            return sample
+        if src_t == 'world_clock':
+            raw_cities = str(eff_settings.get('cities') or '').strip()
+            if raw_cities:
+                city_list = [c.strip() for c in raw_cities.split(',') if c.strip()][:4]
+                return {'cities_rows': [
+                    {'title': s['city'], 'detail': s['clock'], 'icon': s['symbol']}
+                    for c_name in city_list
+                    if (s := compute_solar_sky(c_name, time_format=eff_settings.get('time_format')))
+                ]}
+            city = str(eff_settings.get('city') or 'Tokyo')
+            return compute_solar_sky(city, time_format=eff_settings.get('time_format'))
+        if src_t == 'time.progress':
+            return self._resolve_time_progress()
+        if src_t in self._plugin_registry.source_types() and not _widget_is_private(bundle) and not self._declared_hosts(bundle):
+            handled, res = self._plugin_registry.resolve_source(src_t, self, eff_settings, state)
+            if handled and isinstance(res, dict):
+                return res
+        return dict(bundle.get('sample') or {})
+
+    def _lock_screen_path(self) -> Path:
+        return self.runtime_dir / LOCK_WIDGETS_FILENAME
+
+    def snapshot_for_lock_screen(self) -> dict[str, Any]:
+        """Read-only 'At a Glance' cards for Lock Screen Only / Both, strictly excluding private widgets."""
+        with self._lock:
+            cards: list[dict[str, Any]] = []
+            for w in self._placed.values():
+                if w.retired or w.kind != 'widget' or self._is_private_widget(w):
+                    continue
+                if w.visibility not in ('lock_screen', 'both'):
+                    continue
+                src_t = self._source_type(w.bundle)
+                data_for_render = w.last_good_data
+                if data_for_render is None and self._shows_sample(w, src_t, False):
+                    data_for_render = w.bundle.get('sample')
+                solved = solve_widget_layout(
+                    w.bundle, w.size, data_for_render, settings=w.settings, state=w.state,
+                )
+                cards.append({
+                    'widget_id': w.widget_id,
+                    'name': str(w.bundle.get('name') or 'Widget'),
+                    'size': w.size,
+                    'size_label': SIZE_LABELS.get(w.size, w.size),
+                    'width': solved['width'],
+                    'height': solved['height'],
+                    'visibility': w.visibility,
+                    'tree': solved['tree'],
+                    'updated_ts': w.last_updated_ts,
+                })
+            return {'op': 'lock_screen_widgets', 'widgets': cards}
+
+    def _write_lock_screen_snapshot(self) -> None:
+        try:
+            self.runtime_dir.mkdir(parents=True, exist_ok=True)
+            payload = self.snapshot_for_lock_screen()
+            _atomic_write_private(
+                self._lock_screen_path(),
+                json.dumps(payload, ensure_ascii=False).encode('utf-8'),
+            )
+        except OSError:
+            pass
+
+    def _clear_lock_screen_snapshot(self) -> None:
+        try:
+            self._lock_screen_path().unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def snapshot_for_ui(self, *, raise_studio: bool = False) -> dict[str, Any]:
         with self._lock:
@@ -8923,6 +9754,7 @@ class WidgetBroker:
                 src_type = (w.bundle.get('source') or {}).get('type')
                 personal = self._is_private_widget(w)
                 visible_now = (self._widgets_shown() and self._matches_context(w)
+                               and w.visibility != 'lock_screen'
                                and not (locked and personal)
                                and not (self._presentation_hidden and
                                         (personal or src_type in NETWORK_SOURCES   # a forecast names the owner's town
@@ -8949,6 +9781,7 @@ class WidgetBroker:
                     'kind': 'widget',
                     'name': str(w.bundle.get('name') or 'Widget'),
                     'size': w.size,
+                    'size_label': SIZE_LABELS.get(w.size, w.size),
                     'sizes': list(w.bundle.get('sizes') or ['small']),
                     'width': solved['width'],
                     'height': solved['height'],
@@ -8965,6 +9798,11 @@ class WidgetBroker:
                     'completed': w.completed,
                     'scene': w.scene or str(w.bundle.get('scene') or ''),
                     'moment': w.moment or str(w.bundle.get('moment') or 'always'),
+                    'visibility': w.visibility,
+                    'visibility_label': VISIBILITY_LABELS.get(w.visibility, 'Desktop Only'),
+                    'allowed_visibilities': self._allowed_visibilities_for(w.bundle),
+                    'private': personal,
+                    'refresh_summary': refresh_policy_summary(self.effective_refresh_policy(w)),
                     'tree': solved['tree'],
                     'provenance': self.provenance_summary(w.bundle, w),
                     'settings_schema': w.bundle.get('settings') or {},
@@ -8976,6 +9814,46 @@ class WidgetBroker:
                 })
 
             draft_payload = self._draft_snapshot()
+
+            catalog_payload = []
+            for item in builtin_catalog():
+                bnd = item['bundle']
+                tid = item['template_id']
+                sizes_list = [s for s in (bnd.get('sizes') or ['small', 'medium']) if s in SIZE_DIMENSIONS]
+                if not sizes_list:
+                    sizes_list = ['small']
+                pref_sz = str(bnd.get('preferred_size') or '')
+                if pref_sz not in sizes_list:
+                    pref_sz = 'medium' if 'medium' in sizes_list else sizes_list[0]
+                pstate = self._catalog_preview_state.get(tid, {})
+                pdata = self._catalog_preview_data(item, pstate)
+                previews: dict[str, dict[str, Any]] = {}
+                for sz in sizes_list:
+                    psolved = solve_widget_layout(bnd, sz, pdata, settings={}, state=pstate)
+                    previews[sz] = {
+                        'width': psolved['width'],
+                        'height': psolved['height'],
+                        'tree': psolved['tree'],
+                    }
+                src_t = self._source_type(bnd)
+                raw_pol = self._plugin_registry.refresh_policy(src_t, _effective_settings(bnd, {}), pstate)
+                if not isinstance(raw_pol, dict) or raw_pol.get('mode') not in REFRESH_MODES:
+                    raw_pol = item.get('refresh') if isinstance(item.get('refresh'), dict) else {'mode': 'event'}
+                catalog_payload.append({
+                    'template_id': tid,
+                    'category': item['category'],
+                    'category_label': item['category_label'],
+                    'keywords': item['keywords'],
+                    'name': bnd['name'],
+                    'description': bnd.get('description', ''),
+                    'prompt_card': item['prompt_card'],
+                    'sizes': sizes_list,
+                    'preferred_size': pref_sz,
+                    'visibility': item['visibility'],
+                    'allowed_visibilities': item['allowed_visibilities'],
+                    'refresh_summary': refresh_policy_summary(raw_pol),
+                    'previews': previews,
+                })
 
             return {
                 'op': 'state',
@@ -8993,18 +9871,11 @@ class WidgetBroker:
                 'studio_open': self._studio_open and not locked,
                 'studio_mode': self._studio_mode,
                 'raise_studio': raise_studio,
+                'size_labels': dict(SIZE_LABELS),
+                'visibility_labels': dict(VISIBILITY_LABELS),
                 'categories': [{'id': cid, 'label': clbl} for cid, clbl in CATEGORIES],
-                'catalog': [
-                    {
-                        'template_id': item['template_id'],
-                        'category': item['category'],
-                        'name': item['bundle']['name'],
-                        'description': item['bundle'].get('description', ''),
-                        'prompt_card': item['prompt_card'],
-                        'sizes': item['bundle'].get('sizes', ['small', 'wide']),
-                    }
-                    for item in builtin_catalog()
-                ],
+                'catalog': catalog_payload,
+                'lock_screen_widgets': self.snapshot_for_lock_screen()['widgets'],
                 'outputs': self.list_active_outputs(),
                 'placement_output': self._preferred_placement_output(),
                 'workspaces': self._workspace_list(),
@@ -9152,10 +10023,16 @@ class WidgetBroker:
             if item is not None:
                 if bool(msg.get('customize_first')):
                     self.load_into_studio_draft(
-                        item['bundle'], None, stamp='Ready-made', trusted=True,
+                        item['bundle'], item.get('source_py'), stamp='Ready-made', trusted=True,
                         note=f"Started from {item['bundle']['name']}. Describe a change, or add it as it is.")
                 else:
-                    self.install_widget(item['bundle'], output=str(msg.get('output') or ''))
+                    req_sz = str(msg.get('size') or '').strip() or None
+                    self.install_widget(
+                        item['bundle'],
+                        source_py=item.get('source_py'),
+                        size=req_sz,
+                        output=str(msg.get('output') or ''),
+                    )
         elif op == 'draft_prompt':
             self.start_studio_draft(str(msg.get('prompt') or ''),
                                     refine=None if msg.get('refine') is None else bool(msg['refine']))
@@ -9445,6 +10322,13 @@ class WidgetBroker:
             with self._lock:
                 w = self._placed.get(wid)
                 if w is not None:
+                    if 'visibility' in msg:
+                        new_vis = str(msg.get('visibility') or 'desktop')
+                        if new_vis not in VISIBILITY_SCOPES:
+                            return {'ok': False, 'error': f'Invalid visibility scope {new_vis!r}.'}
+                        if self._is_private_widget(w) and new_vis in ('lock_screen', 'both'):
+                            return {'ok': False, 'error': 'Private widgets cannot be shown on the Lock Screen.'}
+                        w.visibility = new_vis
                     if 'scene' in msg:
                         w.scene = str(msg.get('scene') or '')
                         if not w.scene:
@@ -9454,9 +10338,12 @@ class WidgetBroker:
                         if w.moment == 'always':
                             w.bundle.pop('moment', None)
                     self._save_persisted()
+            if self.is_locked():
+                self._write_lock_screen_snapshot()
             self.compute_occlusion()
-            self._schedule_next_minute_tick()
+            self._schedule_refresh_timers()
             self.publish_state()
+            return {'ok': True}
         elif op == 'widget_duplicate':
             wid = str(msg.get('widget_id') or '')
             with self._lock:
@@ -9545,7 +10432,7 @@ class WidgetBroker:
         with self._lock:
             # Zero surface commits when locked or when every placed widget is occluded and studio/peek are closed!
             any_visible_unoccluded = self._widgets_shown() and any(
-                not w.retired and not w.occluded and self._matches_context(w)
+                not w.retired and not w.occluded and w.visibility != 'lock_screen' and self._matches_context(w)
                 for w in self._placed.values()
             )
             if not self.is_locked() and (self._studio_open or self._quick_peek or any_visible_unoccluded
@@ -9564,7 +10451,10 @@ class WidgetBroker:
             'bookmark.work', 'focus.timer', 'time.progress',
         ):
             return True
-        if 'clockFace' in json.dumps(w.bundle.get('views') or {}):
+        pol = self.effective_refresh_policy(w)
+        if pol.get('mode') in ('minute', 'second', 'adaptive'):
+            return True
+        if 'clockFace' in json.dumps(w.bundle.get('view') or {}):
             return True
         # Rerun only the scripts that read the preference. `"format": "time"` views need no refresh.
         return re.search(r'\b(?:format_time|time_format|use_24h)\b', w.source_py or '') is not None
@@ -9598,13 +10488,21 @@ class WidgetBroker:
                 self._quick_peek = False
                 self._studio_open = False
                 self._set_wallpaper_drop(False)
-            if self._minute_timer_id and GLib is not None:
-                GLib.source_remove(self._minute_timer_id)
-                self._minute_timer_id = 0
+                for w in self._placed.values():
+                    if not w.retired and w.kind == 'widget' and not self._is_private_widget(w):
+                        if w.visibility in ('lock_screen', 'both'):
+                            # One-shot refresh before freezing background wakeups.
+                            if w.last_good_data is None and self._source_type(w.bundle) in (
+                                'clock', 'world_clock', 'time.progress', *self._plugin_registry.source_types()
+                            ):
+                                self._refresh_widget(w, reason='action')
+            self._cancel_refresh_timers()
+            self._write_lock_screen_snapshot()
         else:
+            self._clear_lock_screen_snapshot()
             self._drain_trigger_files()
             self._refresh_all_visible(reason='unlocked')
-            self._schedule_next_minute_tick()
+            self._schedule_refresh_timers()
         self.publish_state()
 
     def shutdown(self) -> None:
@@ -9647,9 +10545,7 @@ class WidgetBroker:
             if self._continuity_refresh_id:
                 GLib.source_remove(self._continuity_refresh_id)
                 self._continuity_refresh_id = 0
-            if self._minute_timer_id:
-                GLib.source_remove(self._minute_timer_id)
-                self._minute_timer_id = 0
+            self._cancel_refresh_timers()
             if self._trigger_timer_id:
                 GLib.source_remove(self._trigger_timer_id)
                 self._trigger_timer_id = 0

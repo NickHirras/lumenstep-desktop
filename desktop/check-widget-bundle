@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Validate one or all bundled desktop widgets under desktop/widget_bundles/.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BUNDLES_DIR="$ROOT/desktop/widget_bundles"
+OUT_DIR="$ROOT/build/widgets/bundles"
+mkdir -p "$OUT_DIR"
+
+if [[ $# -lt 1 ]]; then
+    echo "Usage: bash desktop/check-widget-bundle <slug> | --all" >&2
+    exit 2
+fi
+
+SLUGS=()
+if [[ "$1" == "--all" ]]; then
+    for dir in "$BUNDLES_DIR"/*/; do
+        [[ -f "$dir/widget.json" ]] || continue
+        SLUGS+=("$(basename "$dir")")
+    done
+else
+    SLUGS=("$@")
+fi
+
+if [[ ${#SLUGS[@]} -eq 0 ]]; then
+    echo "No widget bundles found under $BUNDLES_DIR" >&2
+    exit 1
+fi
+
+PYTHON="${PYTHON:-/usr/bin/python3}"
+PYTHONPATH="$ROOT/desktop${PYTHONPATH:+:$PYTHONPATH}" LUMEN_WIDGET_USER_BUNDLES=0 "$PYTHON" -B - "$BUNDLES_DIR" "$OUT_DIR" "${SLUGS[@]}" <<'PY'
+import json
+from pathlib import Path
+import sys
+import unittest
+
+bundles_dir = Path(sys.argv[1])
+out_dir = Path(sys.argv[2])
+slugs = sys.argv[3:]
+
+import widgets
+
+failed = 0
+for slug in slugs:
+    bdir = bundles_dir / slug
+    manifest_path = bdir / 'widget.json'
+    if not manifest_path.is_file():
+        print(f'✗ {slug}: missing {manifest_path}', file=sys.stderr)
+        failed += 1
+        continue
+    bundle = json.loads(manifest_path.read_text(encoding='utf-8'))
+    source_path = bdir / 'source.py'
+    source_code = source_path.read_text(encoding='utf-8') if source_path.is_file() else None
+    sheet_path = out_dir / f'{slug}-contact-sheet.png'
+    res = widgets.validate_widget_bundle(bundle, source_code=source_code, contact_sheet_path=sheet_path)
+    cells = res.get('cells') or []
+    passed = sum(bool(c.get('passed')) for c in cells)
+    elapsed = res.get('elapsed_ms', 0.0)
+    ok = bool(res.get('valid')) and elapsed < 100.0
+    mark = '✓' if ok else '✗'
+    print(f'{mark} {slug}: {passed}/{len(cells)} cells · {elapsed:.2f} ms · sheet={sheet_path}')
+    if not res.get('valid'):
+        for err in res.get('errors') or []:
+            print(f'    {err.get("path")}: {err.get("error")} — {err.get("fix")}', file=sys.stderr)
+        failed += 1
+    elif elapsed >= 100.0:
+        print(f'    timing: {elapsed:.2f} ms exceeded 100 ms budget', file=sys.stderr)
+        failed += 1
+
+    test_file = bdir / 'test_widget.py'
+    if test_file.is_file():
+        loader = unittest.TestLoader()
+        suite = loader.discover(str(bdir), pattern='test_widget.py')
+        runner = unittest.TextTestRunner(verbosity=1)
+        result = runner.run(suite)
+        if not result.wasSuccessful():
+            failed += 1
+
+sys.exit(1 if failed else 0)
+PY

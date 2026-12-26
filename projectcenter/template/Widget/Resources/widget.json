@@ -2,7 +2,7 @@
   "widget": 1,
   "name": "Tide & Daylight",
   "description": "A modelled tide and daylight card. Not for navigation.",
-  "sizes": ["small", "wide", "large"],
+  "sizes": ["small", "medium", "large", "wide"],
   "source": {"type": "python", "file": "source.py"},
   "grants": {},
   "settings": {

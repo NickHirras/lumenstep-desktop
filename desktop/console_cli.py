@@ -54,7 +54,7 @@ HELP = {
     'watch': ('TOPIC', 'Follow changes until Esc or Ctrl+C'),
     'events': ('[TOPIC]', 'Stream changed snapshots, one per line in JSON mode'),
     'assistant': ('[list|search TEXT|read ID|open ID]', 'Find or resume an Assistant conversation'),
-    'widgets': ('[list|show ID|enable|disable|peek|browse|create [PROMPT]|validate PATH|import PATH|move ID DISPLAY|scene ID SCENE|remove ID|undo]',
+    'widgets': ('[list|show ID|enable|disable|peek|browse|create [PROMPT]|validate PATH|import PATH|move ID DISPLAY|scene ID SCENE|visibility ID desktop|lock_screen|both|remove ID|undo]',
                 'Inspect, create and arrange Desktop Widgets'),
     'chat': ('[new|ID]', 'Chat in a shared Assistant thread'),
     'chats': ('[SEARCH]', 'Search and organize conversations'),
@@ -402,10 +402,12 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
     if not args:
         return CHOICES.get(cmd, ())
     if cmd == 'widgets':
-        if args in (['show'], ['remove'], ['scene'], ['move']):
+        if args in (['show'], ['remove'], ['scene'], ['move'], ['visibility']):
             return {w['id']: ('', w['name']) for w in fetch(['widgets', 'list'])['widgets']}
         if len(args) == 2 and args[0] == 'scene':
             return ['all', *fetch(['scene'])['scenes']]
+        if len(args) == 2 and args[0] == 'visibility':
+            return list(console_widgets.VISIBILITY_SCOPES)
         if len(args) == 2 and args[0] == 'move':
             return {d['output']: ('', d['label']) for d in fetch(['widgets', 'list'])['displays']}
         if args in (['validate'], ['import']):

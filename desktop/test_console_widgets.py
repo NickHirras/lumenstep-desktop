@@ -73,11 +73,11 @@ class Validation(Fixture):
                 self.assertEqual((result.returncode, result.stderr), (0, ''), result.stdout)
                 data = json.loads(result.stdout)
                 self.assertTrue(data['valid'])
-                self.assertEqual((data['cells_passed'], data['cell_count'], data['errors']), (12, 12, []))
+                self.assertEqual((data['cells_passed'], data['cell_count'], data['errors']), (16, 16, []))
                 self.assertGreaterEqual(data['contrast']['dark.ink'], 4.5)
         human = self.lumen('validate', 'Mine').stdout
         self.assertIn('✓ ' + self.bundle['name'], human)
-        self.assertRegex(human, r'12/12 cells · [\d.]+ ms')
+        self.assertRegex(human, r'16/16 cells · [\d.]+ ms')
         self.assertRegex(human, r'Contrast light · ink [\d.]+:1')
 
     def test_problems_name_the_field_and_the_fix(self):
@@ -199,8 +199,8 @@ class Live(Fixture):
             data = self.call('create', 'Countdown', 'to', "Mom's birthday")
             show.assert_called_once_with(mode='create')
         self.assertTrue(data['validation']['valid'])
-        self.assertEqual(data['validation']['cells_passed'], 12)
-        self.assertIn('12/12 cells', '\n'.join(data['lines']))
+        self.assertEqual(data['validation']['cells_passed'], 16)
+        self.assertIn('16/16 cells', '\n'.join(data['lines']))
         self.assertEqual(self.broker.snapshot_for_ui()['draft']['name'], data['draft']['name'])
         self.assertEqual(self.rows(), [])
         self.assertEqual(tui.parse("/widgets create Countdown to Mom's birthday"),
@@ -360,7 +360,7 @@ class Live(Fixture):
             return list(cli.candidates(['widgets', *words], self.rpc))
 
         self.assertEqual(complete(), ['list', 'show', 'enable', 'disable', 'peek', 'browse', 'create',
-                                      'validate', 'import', 'move', 'scene', 'remove', 'undo'])
+                                      'validate', 'import', 'move', 'scene', 'visibility', 'remove', 'undo'])
         for word in ('show', 'remove', 'scene', 'move'):
             self.assertEqual(complete(word), [wid])
         self.assertEqual(complete('scene', wid), ['all', 'Writing'])

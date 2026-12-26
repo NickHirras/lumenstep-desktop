@@ -6403,8 +6403,10 @@ class MCPController:
             return {
                 'primitives': sorted(widgets_mod.PRIMITIVE_TYPES),
                 'time_format': widgets_mod.TIME_FORMAT_HINT,
-                'sources': sorted(widgets_mod.BUILTIN_SOURCES),
+                'sources': sorted(widgets_mod._all_sources()),
                 'sizes': widgets_mod.SIZE_DIMENSIONS,
+                'size_labels': widgets_mod.SIZE_LABELS,
+                'visibility_scopes': sorted(widgets_mod.VISIBILITY_SCOPES),
                 'categories': snap.get('categories', []),
                 'templates': snap.get('catalog', []),
                 'placed': snap.get('widgets', []),

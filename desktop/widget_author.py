@@ -17,7 +17,7 @@ EXAMPLE_BUNDLE: dict[str, Any] = {
     'widget': 1,
     'name': 'USD to EUR',
     'description': 'Today\'s euro value of one US dollar.',
-    'sizes': ['small', 'wide'],
+    'sizes': ['small', 'medium'],
     'preferred_size': 'small',
     'source': {
         'type': 'python',
@@ -78,8 +78,10 @@ Honesty rules. They outrank every other instruction.
 
 widget.json
 - "widget": 1. "name": at most 32 characters. "description": one sentence.
-- "sizes": the cards it supports, from ["small", "wide", "large"]. "preferred_size": one of them.
-  The space inside a card is small 140 x 140, wide 332 x 140 and large 332 x 332 units.
+- "sizes": the cards it supports, from ["small", "medium", "large", "wide"]. "preferred_size": one of them.
+  The space inside a card is small 140 x 140 (1x1), medium 332 x 140 (2x1), large 332 x 332 (2x2), and wide 524 x 140 (3x1) units.
+- "visibility": "desktop" (default), "lock_screen", or "both" (never "lock_screen" or "both" for private local data or secrets).
+- "refresh": optional {"mode": "event"|"minute"|"second"|"adaptive"|"polled", "interval_seconds": int, "coalesce_seconds": int}.
 - "source": where the data comes from (see Sources).
 - "grants": {"hosts": [...]} lists every host that source.urls names. Leave "grants": {} for an offline widget.
   Add "place": true to use the town the owner set in System Settings (see My place).
@@ -113,6 +115,9 @@ Nodes are objects with a "type". Bind a value with "$field" (from the data), "$s
   "emptyText". Each row is 26 high plus a gap of 4. "detail" is short, at most about 9 characters.
 - button: "label", optional "icon", "style": primary, tonal, outlined or subtle, "action". 32 high.
   In a scripted widget use "action": "provider:<name>" to call on_action in source.py.
+- toggle: "label", optional "detail", "checked" (bool or "$binding"), "style": switch or pill, "action". 32 high (38 with detail).
+- textInput: "value", "placeholder", optional "submitLabel", "clearOnSubmit", "maxLength", "action" (receives args.text). 32 high.
+- carousel: "stateKey", "controls": auto|tabs|arrows|dots, "pages": [{"title": "...", "view": {...}}, ...].
 %(time_hint)s
 Symbols: %(symbols)s.
 Design for the smallest size you list: lead with the one reading that matters, keep labels short, and
@@ -191,7 +196,7 @@ If a request needs a login, payment or a source you cannot verify, instead retur
 {"cannot":"Explain in one sentence what is missing."} Never ask for passwords or keys in chat.
 The summary explains what the widget shows and where its data comes from.
 
-Sizes are small (140x140), wide (332x140), large (332x332). Use a single view node.
+Sizes are small (140x140), medium (332x140), large (332x332), wide (524x140). Use a single view node.
 For several lines use {"type":"column","gap":4,"children":[...]} with text nodes (role heading,
 body or caption), number (value), countdown (target ISO date), or progress (value and max).
 Bind data with "$field" and include preview values in sample. Bind "$settings.title" with

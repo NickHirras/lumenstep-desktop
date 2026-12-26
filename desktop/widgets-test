@@ -58,7 +58,8 @@ image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 root_out=$PWD/build/widgets
 rm -rf "$root_out" && mkdir -p "$root_out"
 
-echo "=== Suite 1: 12-Cell Validator, Taint Security, bwrap Sandbox & MCP Unit Tests ==="
+echo "=== Suite 1: 16-Cell Validator, Reference Bundle, Taint Security, bwrap Sandbox & MCP Unit Tests ==="
+bash desktop/check-widget-bundle --all
 PYTHONPATH=desktop /usr/bin/python3 -B desktop/test_widgets.py unit "$root_out"
 PYTHONPATH=desktop /usr/bin/python3 -B -m unittest desktop/test_lumen_mcp.py desktop/test_toolkit.py
 

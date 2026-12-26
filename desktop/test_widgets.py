@@ -32,6 +32,7 @@ import lumen_mcp
 import my_place
 import widget_author
 import widget_producers
+import widget_registry
 import widget_secrets
 import widget_weather
 import widgets
@@ -65,7 +66,7 @@ class WidgetArchitectureUnitTests(unittest.TestCase):
         for item in catalog:
             res = widgets.validate_widget_bundle(item['bundle'])
             self.assertTrue(res['valid'], f"{item['template_id']} failed: {res['errors']}")
-            self.assertEqual(res['cell_count'], 12)
+            self.assertEqual(res['cell_count'], 16)
             self.assertLess(res['elapsed_ms'], 100.0, f"{item['template_id']} took {res['elapsed_ms']} ms")
             for cell in res['cells']:
                 if cell['enforced']:
@@ -309,7 +310,7 @@ class WidgetArchitectureUnitTests(unittest.TestCase):
 
                 # 3. Ephemeral `until` widget auto-retires on completion!
                 past_iso = (datetime.now().astimezone() - timedelta(minutes=5)).isoformat()
-                ephemeral = json.loads(json.dumps(widgets.builtin_catalog()[4]['bundle']))
+                ephemeral = json.loads(json.dumps(next(c for c in widgets.builtin_catalog() if c['template_id'] == 'milestone-countdown')['bundle']))
                 ephemeral['until'] = {'type': 'countdown_reached', 'target_setting': 'target_date', 'auto_retire': True}
                 ephemeral['settings']['target_date']['default'] = past_iso
                 ep_res = broker.install_widget(ephemeral)
@@ -347,7 +348,7 @@ class WidgetArchitectureUnitTests(unittest.TestCase):
                     mode_getter=lambda: 'full_access',
                     permission_requester=None,
                 )
-                cal_bundle = widgets.builtin_catalog()[0]['bundle']  # requests calendar.next grant!
+                cal_bundle = next(c for c in widgets.builtin_catalog() if c['template_id'] == 'up-next-calendar')['bundle']  # requests calendar.next grant!
                 with self.assertRaises(PermissionError):
                     ctrl.execute_tool('widgets_install', {'bundle': cal_bundle}, session_token=tok_unattended)
 
@@ -568,7 +569,7 @@ def load(ctx):
                 with self.subTest(pin=pin):
                     result = broker._handle_client_op({'op': 'pin_object', **pin})
                     self.assertTrue(result['ok'], result)
-                    self.assertEqual(result['validation']['cell_count'], 12)
+                    self.assertEqual(result['validation']['cell_count'], 16)
                     widget = broker._placed[result['widget_id']]
                     resolved = broker.snapshot_for_ui()['widgets'][-1]['tree']['children']
                     if pin['kind'] == 'event':
@@ -929,7 +930,7 @@ def load(ctx):
     def _assert_matrix(self, bundle: dict) -> None:
         res = widgets.validate_widget_bundle(bundle)
         self.assertTrue(res['valid'], res['errors'])
-        self.assertEqual(res['cell_count'], 12)
+        self.assertEqual(res['cell_count'], 16)
         self.assertLess(res['elapsed_ms'], 100.0)
         for cell in res['cells']:
             self.assertEqual((cell['clip_px'], cell['overlap_px']), (0.0, 0.0), cell['cell'])
@@ -952,7 +953,7 @@ def load(ctx):
     def _paint(self, node: dict, scheme: str = 'light'):
         """Paint one solved node and return a pixel reader."""
         import cairo
-        surface = cairo.ImageSurface(cairo.FORMAT_RGB24, 360, 360)
+        surface = cairo.ImageSurface(cairo.FORMAT_RGB24, 560, 360)
         ctx = cairo.Context(surface)
         pal = widgets._palette_colors(scheme)
         ctx.set_source_rgb(*widgets._hex_to_rgb(pal['surface']))
@@ -1106,7 +1107,7 @@ def load(ctx):
             pal = widgets._palette_colors('light', accent_seed=widgets.DEFAULT_ACCENT)
             accent = bytes(reversed(bytes.fromhex(pal['accent'][1:])))
             danger = bytes(reversed(bytes.fromhex(pal['danger'][1:])))
-            for left, width in ((24, 168), (220, 360), (616, 360)):
+            for left, width in ((24, 168), (216, 360), (600, 360), (984, 552)):
                 for top, color in ((78, accent), (78 + 2 * 410, danger)):
                     hits = 0
                     for y in range(top + 36, top + 140):
@@ -1234,7 +1235,7 @@ def load(ctx):
             ):
                 res = broker.generate_studio_draft(prompt)
                 self.assertTrue(res['ok'] and res['validation']['valid'], (prompt, res))
-                self.assertEqual(res['validation']['cell_count'], 12)
+                self.assertEqual(res['validation']['cell_count'], 16)
                 self.assertEqual((primitive(res['bundle'], kind).get('style', 'area'), res['bundle']['source']['type']),
                                  (style, source), prompt)
 
@@ -1733,7 +1734,7 @@ def load(ctx):
     def _pin(self, broker: widgets.WidgetBroker, **msg) -> tuple[str, widgets.PlacedWidget]:
         result = broker._handle_client_op({'op': 'pin_object', **msg})
         self.assertTrue(result['ok'], result)
-        self.assertEqual(result['validation']['cell_count'], 12)
+        self.assertEqual(result['validation']['cell_count'], 16)
         self.assertEqual(result['size'], 'wide')
         return result['widget_id'], broker._placed[result['widget_id']]
 
@@ -1743,7 +1744,7 @@ def load(ctx):
                 bundle = widget_producers.build_bundle(kind)
                 result = widgets.validate_widget_bundle(bundle)
                 self.assertTrue(result['valid'], result['errors'])
-                self.assertEqual(result['cell_count'], 12)
+                self.assertEqual(result['cell_count'], 16)
                 self.assertTrue(all(cell['passed'] for cell in result['cells']))
                 self.assertLess(result['elapsed_ms'], 100)
                 self.assertIn(source, widgets.PRIVATE_LOCAL_SOURCES)
@@ -2129,7 +2130,7 @@ def load(ctx):
         habit = self._install_template(broker, 'daily-question')
         bundle, source = _counter_widget()
         script = broker.install_widget(bundle, source_py=source)['widget_id']
-        broker.load_into_studio_draft(widgets.builtin_catalog()[0]['bundle'], None)
+        broker.load_into_studio_draft(next(c for c in widgets.builtin_catalog() if c['template_id'] == 'up-next-calendar')['bundle'], None)
         habit_wakeups = broker._placed[habit].wakeup_count
 
         for mode, event_time, pattern in (('12h', '5:15 PM', r'\d{1,2}:\d\d [AP]M'), ('24h', '17:15', r'\d\d:\d\d')):
@@ -3067,6 +3068,222 @@ def load(ctx):
                 store.put('w-1', 'api_key', 'abc', '')
 
 
+    def test_phase1_size_classes_and_16_cell_validation(self) -> None:
+        self.assertEqual(widgets.SIZE_DIMENSIONS, {
+            'small': (168, 168),
+            'medium': (360, 168),
+            'large': (360, 360),
+            'wide': (552, 168),
+        })
+        item = next(c for c in widgets.builtin_catalog() if c['template_id'] == 'clock-world')
+        res = widgets.validate_widget_bundle(item['bundle'])
+        self.assertTrue(res['valid'], res.get('errors'))
+        self.assertEqual(res['cell_count'], 16)
+        self.assertLess(res['elapsed_ms'], 100.0)
+        self.assertEqual([cid for cid, _ in widgets.CATEGORIES],
+                         ['all', 'time_weather', 'productivity', 'system_media', 'utilities_ai'])
+
+    def test_phase1_interactive_primitives(self) -> None:
+        bundle = {
+            'widget': 1,
+            'name': 'Primitives Demo',
+            'description': 'Tests toggle, textInput, and carousel step-down.',
+            'sizes': ['small', 'medium', 'large', 'wide'],
+            'source': {'type': 'none'},
+            'grants': {},
+            'sample': {'enabled': False, 'note': '', 'items': []},
+            'empty': 'Empty',
+            'view': {
+                'type': 'carousel',
+                'stateKey': 'tab',
+                'controls': 'auto',
+                'pages': [
+                    {'title': 'Controls', 'view': {
+                        'type': 'column',
+                        'gap': 6,
+                        'children': [
+                            {'type': 'toggle', 'label': 'Sync', 'checked': '$enabled', 'style': 'switch', 'action': 'state.toggle', 'args': {'key': 'enabled'}, 'keep': 1},
+                            {'type': 'toggle', 'label': 'Flag', 'checked': '$enabled', 'style': 'pill', 'action': 'state.toggle', 'args': {'key': 'enabled'}, 'sizes': ['medium', 'large', 'wide'], 'keep': 2},
+                        ],
+                    }},
+                    {'title': 'Notes', 'view': {
+                        'type': 'column',
+                        'gap': 6,
+                        'children': [
+                            {'type': 'textInput', 'stateKey': 'note', 'placeholder': 'Add note', 'submitLabel': 'Save', 'action': 'state.set_text', 'maxLength': 40, 'clearOnSubmit': True, 'sizes': ['medium', 'large', 'wide'], 'keep': 1},
+                            {'type': 'text', 'text': 'Notes ready', 'role': 'caption', 'sizes': ['small'], 'keep': 1},
+                        ],
+                    }},
+                    {'title': 'History', 'view': {
+                        'type': 'column',
+                        'gap': 6,
+                        'children': [
+                            {'type': 'text', 'text': 'Recent changes', 'role': 'caption', 'keep': 1},
+                        ],
+                    }},
+                ],
+            },
+        }
+        val = widgets.validate_widget_bundle(bundle)
+        self.assertTrue(val['valid'], val.get('errors'))
+        self.assertEqual(val['cell_count'], 16)
+        small_tree = widgets.solve_widget_layout(bundle, 'small', bundle['sample'])['tree']
+        med_tree = widgets.solve_widget_layout(bundle, 'medium', bundle['sample'])['tree']
+        self.assertEqual(small_tree['controls'], 'arrows')
+        self.assertEqual(med_tree['controls'], 'tabs')
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            broker = widgets.WidgetBroker(widgets_dir=root / 'widgets', runtime_dir=root / 'run', personal=False)
+            try:
+                inst = broker.install_widget(bundle, size='medium')
+                self.assertTrue(inst['ok'], inst)
+                wid = inst['widget_id']
+                self.assertEqual(broker.perform_widget_action(wid, 'state.page', {'key': 'tab', 'count': 2, 'delta': 1})['tab'], 1)
+                self.assertEqual(broker.perform_widget_action(wid, 'state.page', {'key': 'tab', 'count': 2, 'delta': 1})['tab'], 0)
+                self.assertEqual(broker.perform_widget_action(wid, 'state.set_text', {'key': 'note', 'text': 'Hello world', 'maxLength': 5})['note'], 'Hello')
+                items = broker.perform_widget_action(wid, 'state.append_item', {'key': 'items', 'text': 'First item'})['items']
+                self.assertEqual(items[-1]['title'], 'First item')
+            finally:
+                broker.shutdown()
+
+    def test_phase1_adaptive_refresh_coalescing_and_zero_wakeups(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            run_dir = root / 'run'
+            run_dir.mkdir()
+            fake_desktop = SimpleNamespace(workspaces=SimpleNamespace(active=0), switcher=None, views=())
+            broker = widgets.WidgetBroker(desktop=fake_desktop, widgets_dir=root / 'widgets', runtime_dir=run_dir, personal=False)
+            try:
+                clock_item = next(c for c in widgets.builtin_catalog() if c['template_id'] == 'clock-world')
+                inst = broker.install_widget(clock_item['bundle'], size='medium')
+                self.assertTrue(inst['ok'], inst)
+                wid = inst['widget_id']
+                pw = broker._placed[wid]
+                self.assertEqual(broker.effective_refresh_policy(pw)['effective_mode'], 'minute')
+                broker.perform_widget_action(wid, 'clock.toggle_seconds', {})
+                self.assertEqual(broker.effective_refresh_policy(pw)['effective_mode'], 'second')
+
+                polled_a = {
+                    'widget': 1, 'name': 'Poll A', 'description': 'A', 'sizes': ['small'],
+                    'source': {'type': 'none'}, 'refresh': {'mode': 'polled', 'interval_seconds': 30, 'coalesce_seconds': 15},
+                    'sample': {'v': '1'}, 'empty': 'Empty', 'view': {'type': 'text', 'text': '$v'},
+                }
+                polled_b = {**polled_a, 'name': 'Poll B', 'refresh': {'mode': 'polled', 'interval_seconds': 36, 'coalesce_seconds': 15}}
+                ia = broker.install_widget(polled_a, size='small')
+                ib = broker.install_widget(polled_b, size='small')
+                self.assertTrue(ia['ok'] and ib['ok'])
+                scheduled: list[tuple[int, str]] = []
+                fake_glib = SimpleNamespace(
+                    timeout_add_seconds=lambda secs, cb: (scheduled.append((secs, getattr(cb, '__name__', ''))), len(scheduled))[1],
+                    source_remove=lambda _tid: True,
+                )
+                with patch.object(widgets, 'GLib', fake_glib):
+                    now_m = time.monotonic()
+                    broker._polled_next_due[ia['widget_id']] = now_m + 30.0
+                    broker._polled_next_due[ib['widget_id']] = now_m + 36.0
+                    broker._schedule_refresh_timers()
+                    polled_calls = [c for c in scheduled if c[1] == '_on_polled_tick']
+                    self.assertEqual(len(polled_calls), 1)
+                    self.assertGreaterEqual(polled_calls[0][0], 35)
+
+                    scheduled.clear()
+                    for w in broker._placed.values():
+                        w.occluded = True
+                    broker._schedule_refresh_timers()
+                    self.assertEqual(scheduled, [])
+
+                    for w in broker._placed.values():
+                        w.occluded = False
+                    (run_dir / 'locked').write_text('1', encoding='utf-8')
+                    broker._schedule_refresh_timers()
+                    self.assertEqual(scheduled, [])
+            finally:
+                broker.shutdown()
+
+    def test_phase1_visibility_scopes_lock_screen_and_privacy(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            run_dir = root / 'run'
+            run_dir.mkdir()
+            broker = widgets.WidgetBroker(widgets_dir=root / 'widgets', runtime_dir=run_dir, personal=False)
+            try:
+                clock_item = next(c for c in widgets.builtin_catalog() if c['template_id'] == 'clock-world')
+                inst = broker.install_widget(clock_item['bundle'], size='small', visibility='lock_screen')
+                self.assertTrue(inst['ok'], inst)
+                cid = inst['widget_id']
+                snap = broker.snapshot_for_ui()
+                cw_ui = next(w for w in snap['widgets'] if w['widget_id'] == cid)
+                self.assertFalse(cw_ui['visible'])
+                self.assertEqual([w['widget_id'] for w in snap['lock_screen_widgets']], [cid])
+
+                (run_dir / 'locked').write_text('1', encoding='utf-8')
+                broker.on_lock_changed(True)
+                lock_file = run_dir / widgets.LOCK_WIDGETS_FILENAME
+                self.assertTrue(lock_file.is_file())
+                self.assertEqual(stat.S_IMODE(lock_file.stat().st_mode), 0o600)
+                lock_data = json.loads(lock_file.read_text(encoding='utf-8'))
+                self.assertEqual([w['widget_id'] for w in lock_data['widgets']], [cid])
+                (run_dir / 'locked').unlink()
+                broker.on_lock_changed(False)
+                self.assertFalse(lock_file.exists())
+
+                cal_item = next(c for c in widgets.builtin_catalog() if c['template_id'] == 'up-next-calendar')
+                self.assertFalse(broker.install_widget(cal_item['bundle'], visibility='lock_screen')['ok'])
+                cal_ok = broker.install_widget(cal_item['bundle'], visibility='desktop')
+                self.assertTrue(cal_ok['ok'])
+                scope_res = broker._handle_client_op({'op': 'widget_scope', 'widget_id': cal_ok['widget_id'], 'visibility': 'both'})
+                self.assertFalse(scope_res['ok'])
+
+                mail_bundle = widget_producers.build_bundle('mail_thread')
+                self.assertFalse(broker.install_widget(mail_bundle, visibility='both')['ok'])
+                keyed_bundle, _ = _keyed_widget()
+                self.assertFalse(broker.install_widget(keyed_bundle, visibility='lock_screen')['ok'])
+                self.assertFalse(widgets.validate_widget_bundle({**keyed_bundle, 'visibility': 'lock_screen'})['valid'])
+            finally:
+                broker.shutdown()
+
+    def test_phase1_plugin_registry_and_preview_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            user_bundles = root / 'user_bundles'
+            bdir = user_bundles / 'custom-user-note'
+            bdir.mkdir(parents=True)
+            (bdir / 'widget.json').write_text(json.dumps({
+                'widget': 1, 'id': 'custom-user-note', 'name': 'User Note',
+                'description': 'Declarative user bundle', 'category': 'productivity',
+                'sizes': ['small', 'medium'], 'source': {'type': 'none'},
+                'sample': {'text': 'Hello'}, 'empty': 'Empty',
+                'view': {'type': 'text', 'text': '$text'},
+            }), encoding='utf-8')
+            marker = root / 'should_not_exist'
+            (bdir / 'plugin.py').write_text(f'open({str(marker)!r}, "w").write("bad")\nSOURCE_TYPES = ("evil.src",)\n', encoding='utf-8')
+            reg = widget_registry.WidgetRegistry(extra_roots=(user_bundles,))
+            reg.reload()
+            entry = reg.get('custom-user-note')
+            self.assertIsNotNone(entry)
+            self.assertFalse(entry.trusted)
+            self.assertIsNone(entry.module)
+            self.assertFalse(marker.exists())
+            self.assertNotIn('evil.src', reg.source_types())
+
+            broker = widgets.WidgetBroker(widgets_dir=root / 'widgets', runtime_dir=root / 'run', personal=False)
+            try:
+                clock_item = next(c for c in widgets.builtin_catalog() if c['template_id'] == 'clock-world')
+                inst = broker.install_widget(clock_item['bundle'], size='medium')
+                wid = inst['widget_id']
+                res_p = broker.perform_widget_action('__preview__:clock-world', 'state.page', {'key': 'page', 'count': 4, 'index': 3})
+                self.assertTrue(res_p['ok'])
+                self.assertEqual(res_p['page'], 3)
+                self.assertEqual(broker._placed[wid].state.get('page', 0), 0)
+                ui = broker.snapshot_for_ui()
+                cat_cw = next(c for c in ui['catalog'] if c['template_id'] == 'clock-world')
+                self.assertEqual(set(cat_cw['previews'].keys()), {'small', 'medium', 'large', 'wide'})
+                self.assertEqual(cat_cw['previews']['wide']['width'], 552)
+            finally:
+                broker.shutdown()
+
+
 def _counter_widget(title: str = 'Sprint Counter') -> tuple[dict, str]:
     """A scripted widget with state, two actions and a wall time."""
     source = f'''from datetime import datetime
@@ -3115,6 +3332,8 @@ def reset(ctx, args):
         ]},
     }
     return bundle, source
+
+
 
 
 # Canned answers in the shape the real services return. No test reaches a network.
@@ -3357,12 +3576,14 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         # 2. Place 3 rich widgets on the desktop (`Someone's Sky`, `Daily Check-In`, `Up Next`)
         for idx, (tid, sz, px, py) in enumerate([
             ('someones-sky', 'small', 1248, 60),
-            ('daily-question', 'wide', 1056, 252),
-            ('up-next-calendar', 'wide', 1056, 444),
+            ('daily-question', 'wide', 864, 252),
+            ('up-next-calendar', 'medium', 1056, 444),
         ]):
-            item = next(c for c in widgets.builtin_catalog() if c['template_id'] == tid)
             _widget_rpc(sock_path, {'op': 'place_template', 'template_id': tid, 'customize_first': False})
-            snap = _widget_rpc(sock_path)
+            snap = _wait_until(
+                lambda: (lambda s: s if len(s['widgets']) == idx + 1 else None)(_widget_rpc(sock_path)),
+                timeout=4.0,
+            )
             wid = snap['widgets'][-1]['widget_id']
             _widget_rpc(sock_path, {'op': 'widget_resize', 'widget_id': wid, 'size': sz})
             _widget_rpc(sock_path, {'op': 'widget_move', 'widget_id': wid, 'x': px, 'y': py})
@@ -3396,6 +3617,41 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         )
         time.sleep(0.7)
         _grim(shots_dir / 'widgets-studio-browse.png')
+
+        # 3b. Exercise upgraded Browse Widgets UI: Ctrl+F search filtering, persistent focus,
+        #     live size preview switch (Wide 3x1), and live carousel tab click (Alarms).
+        studio_b = _wait_until(_find_atspi_widgets_app, timeout=8.0)
+        assert studio_b is not None
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenWidgets'], check=False)
+        time.sleep(0.2)
+        subprocess.run(['wtype', '-s', '200', '-M', 'ctrl', '-k', 'f', '-m', 'ctrl', '-s', '200'], check=True)
+        focused_after = _wait_until(
+            lambda: (lambda f: f if f and f[0] == 'entry' else None)(_atspi_focused(studio_b)),
+            timeout=4.0,
+        )
+        assert focused_after is not None, f'Search failed to focus: {_atspi_focused(studio_b)}'
+        subprocess.run(['wtype', '-s', '120', 'clock'], check=True)
+        time.sleep(0.5)
+        focused_typing = _atspi_focused(studio_b)
+        assert focused_typing is not None and focused_typing[0] == 'entry', f'Search lost focus: {focused_typing}'
+        assert _atspi_find(studio_b, 'button', 'Add Clock & World Clocks') is not None
+        assert _atspi_find(studio_b, 'button', 'Add Folder Watch') is None
+        wide_seg = _atspi_find(studio_b, 'button', 'Wide (3×1)') or _atspi_find(studio_b, 'button', '3×1')
+        assert wide_seg is not None, 'Wide size segment missing in Browse preview'
+        assert wide_seg.get_action_iface().do_action(0)
+        time.sleep(0.4)
+        alarms_tab = _atspi_find(studio_b, 'button', 'Alarms')
+        assert alarms_tab is not None, 'Alarms carousel tab missing in live preview'
+        assert alarms_tab.get_action_iface().do_action(0)
+        time.sleep(0.5)
+        _grim(shots_dir / 'widgets-studio-browse-clock-preview.png')
+        clear_btn = _atspi_find(studio_b, 'button', 'Clear Search')
+        if clear_btn is not None:
+            clear_btn.get_action_iface().do_action(0)
+        else:
+            subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenWidgets'], check=False)
+            subprocess.run(['wtype', '-s', '120', '-k', 'Escape', '-s', '200'], check=True)
+        time.sleep(0.2)
 
         # 4. Create My Widget. It starts empty, the assistant writes a widget while its progress shows,
         #    the code behind the draft can be read, and a reply typed in the field names the weather place.
@@ -3512,8 +3768,8 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         # 4a-3. Tab walks Create in reading order and comes back round: the request and its buttons, the
         #       draft from its sizes to the form on its back, Add to Desktop, then the tabs and the title bar.
         #       Undo and Redo are dimmed for a first draft, so Tab passes them.
-        cycle = ['Describe a change…', 'Update from Description', 'Start Over with an Empty Draft', 'Small', 'Wide',
-                 'Large', 'Front of This Widget', 'Show Widget Front', 'Password', 'Unit', 'View Code for This Widget',
+        cycle = ['Describe a change…', 'Update from Description', 'Start Over with an Empty Draft', 'Small', 'Medium',
+                 'Large', 'Wide', 'Front of This Widget', 'Show Widget Front', 'Password', 'Unit', 'View Code for This Widget',
                  'Add to Desktop', 'Browse Widgets', 'Create My Widget', 'On My Desktop', 'Widgets Menu', 'Minimize',
                  'Maximize', 'Close']
         order = []
@@ -3832,7 +4088,7 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         np_wid = next(w['widget_id'] for w in p3_snap['widgets'] if 'Playing' in w['name'])
         phone_wid = next(w['widget_id'] for w in p3_snap['widgets'] if 'Phone' in w['name'] or 'Pixel' in json.dumps(w))
         _widget_rpc(sock_path, {'op': 'widget_resize', 'widget_id': np_wid, 'size': 'wide'})
-        _widget_rpc(sock_path, {'op': 'widget_move', 'widget_id': np_wid, 'x': 1056, 'y': 60})
+        _widget_rpc(sock_path, {'op': 'widget_move', 'widget_id': np_wid, 'x': 864, 'y': 60})
         _widget_rpc(sock_path, {'op': 'widget_resize', 'widget_id': phone_wid, 'size': 'large'})
         _widget_rpc(sock_path, {'op': 'widget_move', 'widget_id': phone_wid, 'x': 1056, 'y': 252})
         _widget_rpc(sock_path, {'op': 'wallpaper_drop_wake', 'active': True, 'paths': ['/desktop/FieldNotes.md']})

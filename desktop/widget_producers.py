@@ -368,7 +368,7 @@ _CARDS: dict[str, dict[str, Any]] = {
     'mail_thread': {
         'name': 'Mail Thread',
         # Both button labels need the width of the wide card.
-        'sizes': ['wide', 'large'],
+        'sizes': ['medium', 'large', 'wide'],
         'empty': 'Message unavailable',
         'defaults': {'subject': 'Weekend plans', 'sender': 'Alex Morgan', 'sender_email': '', 'thread_id': '',
                      'mailbox_path': '', 'snippet': ''},
@@ -397,7 +397,7 @@ def build_bundle(kind: str) -> dict[str, Any]:
         'widget': 1,
         'private': True,
         'name': card['name'],
-        'sizes': card.get('sizes', ['small', 'wide', 'large']),
+        'sizes': card.get('sizes', ['small', 'medium', 'large', 'wide']),
         'source': {'type': source},
         'grants': {'local_sources': [source]},
         'settings': {key: {'type': 'text', 'label': key.replace('_', ' ').capitalize(), 'default': value}

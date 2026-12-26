@@ -22,7 +22,7 @@ MANIFEST = 'Resources/widget.json'
 SOURCE = 'Resources/source.py'
 TYPES = ('column', 'row', 'grid', 'stack', 'spacer', 'text', 'number', 'countdown',
          'symbol', 'image', 'progress', 'gauge', 'sparkline', 'list',
-         'clockFace', 'calendarGrid', 'button', 'switch', 'dropTarget')
+         'clockFace', 'calendarGrid', 'button', 'switch', 'toggle', 'textInput', 'carousel', 'dropTarget')
 
 
 def say(message):
@@ -111,14 +111,22 @@ def basic_errors(bundle):
     need(bundle.get('widget') == 1, 'widget', 'Set "widget": 1.')
     need(isinstance(bundle.get('name'), str) and bundle['name'].strip(), 'name', 'Set a "name".')
     sizes = bundle.get('sizes')
-    need(isinstance(sizes, list) and sizes and all(s in ('small', 'wide', 'large') for s in sizes),
-         'sizes', 'Use "small", "wide" or "large".')
+    need(isinstance(sizes, list) and sizes and all(s in ('small', 'medium', 'large', 'wide') for s in sizes),
+         'sizes', 'Use "small", "medium", "large" or "wide".')
     need(isinstance(bundle.get('sample'), dict), 'sample', 'Add a "sample" object.')
     need(isinstance(bundle.get('empty'), str) and bundle['empty'].strip(), 'empty', 'Add an "empty" message.')
 
     def node(item, path):
         if not isinstance(item, dict) or item.get('type') not in TYPES:
             need(False, f'{path}.type', 'View node needs a known "type".')
+        elif item['type'] == 'carousel':
+            pages = item.get('pages')
+            need(isinstance(pages, list) and pages, f'{path}.pages', 'Add at least one carousel page.')
+            for p_idx, page in enumerate(pages if isinstance(pages, list) else []):
+                if isinstance(page, dict):
+                    node(page.get('view'), f'{path}.pages[{p_idx}].view')
+                else:
+                    need(False, f'{path}.pages[{p_idx}]', 'Carousel page must be an object with "title" and "view".')
         elif item['type'] in ('column', 'row', 'grid', 'stack'):
             children = item.get('children')
             need(isinstance(children, list) and children, f'{path}.children', 'Add at least one child.')

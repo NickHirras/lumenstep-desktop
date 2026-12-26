@@ -1,0 +1,253 @@
+{
+  "widget": 1,
+  "id": "clock-world",
+  "name": "Clock & World Clocks",
+  "description": "Analog dial, tabular digital readout, world clocks, and quick alarms in one adaptive card.",
+  "category": "time_weather",
+  "order": 1,
+  "keywords": ["clock", "analog", "digital", "world", "timezone", "alarm", "time", "seconds"],
+  "prompt_card": "Show an analog and digital clock with world time zones and quick alarms",
+  "sizes": ["small", "medium", "large", "wide"],
+  "preferred_size": "medium",
+  "visibility": "desktop",
+  "allowed_visibilities": ["desktop", "lock_screen", "both"],
+  "refresh": {
+    "mode": "adaptive",
+    "base": "minute",
+    "active": "second"
+  },
+  "source": {
+    "type": "clock.world_suite"
+  },
+  "grants": {},
+  "settings": {
+    "analog_style": {
+      "type": "choice",
+      "label": "Dial style",
+      "choices": ["chronograph", "scallop"],
+      "default": "chronograph"
+    },
+    "cities": {
+      "type": "text",
+      "label": "World cities",
+      "default": "New York, London, Tokyo, Sydney"
+    },
+    "time_format": {
+      "type": "choice",
+      "label": "Time format",
+      "choices": ["auto", "12h", "24h"],
+      "default": "auto"
+    },
+    "show_seconds": {
+      "type": "choice",
+      "label": "Seconds hand",
+      "choices": ["off", "on"],
+      "default": "off"
+    }
+  },
+  "sample": {
+    "analog_style": "chronograph",
+    "hour": 10,
+    "minute": 10,
+    "second": null,
+    "clock_time": "10:10",
+    "day_date": "Fri, Dec 25",
+    "utc_offset": "Local",
+    "seconds_on": false,
+    "cities_rows": [
+      {"title": "New York", "detail": "09:10", "icon": "sun"},
+      {"title": "London", "detail": "14:10", "icon": "sun"},
+      {"title": "Tokyo", "detail": "23:10", "icon": "moon"},
+      {"title": "Sydney", "detail": "01:10", "icon": "moon"}
+    ],
+    "alarm_summary": "1 alarm active",
+    "alarm_1_label": "07:00 Standup",
+    "alarm_1_on": true,
+    "alarm_2_label": "09:30 Focus",
+    "alarm_2_on": false,
+    "alarm_3_label": "18:00 Wrap",
+    "alarm_3_on": false,
+    "alarms_count": 3,
+    "alarm_ringing": false,
+    "ringing_label": ""
+  },
+  "empty": "Clock unavailable",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Analog",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "clockFace",
+              "style": "$analog_style",
+              "hour": "$hour",
+              "minute": "$minute",
+              "second": "$second",
+              "dateLabel": "$day_date",
+              "timeFormat": "$settings.time_format",
+              "tone": "accent",
+              "sizes": ["small"],
+              "keep": 1
+            },
+            {
+              "type": "row",
+              "gap": 10,
+              "sizes": ["medium", "large", "wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "clockFace",
+                  "style": "$analog_style",
+                  "hour": "$hour",
+                  "minute": "$minute",
+                  "second": "$second",
+                  "dateLabel": "$day_date",
+                  "timeFormat": "$settings.time_format",
+                  "tone": "accent",
+                  "keep": 1
+                },
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "keep": 1,
+                  "children": [
+                    {"type": "number", "value": "$clock_time", "format": "time", "timeFormat": "$settings.time_format", "role": "title", "tone": "ink", "keep": 1},
+                    {"type": "text", "text": "$day_date", "role": "caption", "tone": "secondary", "keep": 1},
+                    {"type": "text", "text": "$alarm_summary", "role": "caption", "tone": "accent", "icon": "clock", "keep": 2},
+                    {"type": "toggle", "label": "Seconds", "checked": "$seconds_on", "style": "switch", "action": "clock.toggle_seconds", "sizes": ["large"], "keep": 2}
+                  ]
+                },
+                {
+                  "type": "column",
+                  "gap": 4,
+                  "sizes": ["wide"],
+                  "keep": 2,
+                  "children": [
+                    {"type": "list", "items": "$cities_rows", "max": 2, "emptyText": "No cities set", "keep": 2},
+                    {"type": "toggle", "label": "Seconds", "checked": "$seconds_on", "style": "switch", "action": "clock.toggle_seconds", "keep": 2}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list",
+              "items": "$cities_rows",
+              "max": 3,
+              "emptyText": "No cities set",
+              "sizes": ["large"],
+              "keep": 2
+            }
+          ]
+        }
+      },
+      {
+        "title": "Digital",
+        "view": {
+          "type": "column",
+          "gap": 6,
+          "children": [
+            {"type": "text", "text": "$utc_offset", "role": "caption", "tone": "accent", "icon": "clock", "keep": 1},
+            {"type": "number", "value": "$clock_time", "format": "time", "timeFormat": "$settings.time_format", "role": "display", "tone": "ink", "keep": 1},
+            {"type": "text", "text": "$day_date", "role": "label", "tone": "secondary", "keep": 1},
+            {
+              "type": "row",
+              "gap": 8,
+              "sizes": ["medium", "large", "wide"],
+              "keep": 2,
+              "children": [
+                {"type": "toggle", "label": "Show seconds", "checked": "$seconds_on", "style": "switch", "action": "clock.toggle_seconds", "keep": 2},
+                {"type": "button", "label": "Next cities", "style": "tonal", "action": "clock.cycle_cities", "sizes": ["large", "wide"], "keep": 3}
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "World",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {"type": "list", "items": "$cities_rows", "max": 2, "emptyText": "No cities set", "sizes": ["small"], "keep": 1},
+            {"type": "list", "items": "$cities_rows", "max": 3, "emptyText": "No cities set", "sizes": ["medium"], "keep": 1},
+            {"type": "list", "items": "$cities_rows", "max": 4, "emptyText": "No cities set", "sizes": ["large", "wide"], "keep": 1},
+            {"type": "button", "label": "Cycle", "style": "tonal", "action": "clock.cycle_cities", "sizes": ["large", "wide"], "keep": 3}
+          ]
+        }
+      },
+      {
+        "title": "Alarms",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {"type": "text", "text": "$alarm_summary", "role": "caption", "tone": "accent", "icon": "clock", "keep": 1},
+            {
+              "type": "toggle",
+              "label": "$alarm_1_label",
+              "checked": "$alarm_1_on",
+              "style": "switch",
+              "action": "clock.toggle_alarm",
+              "args": {"index": 0},
+              "keep": 1
+            },
+            {
+              "type": "toggle",
+              "label": "$alarm_2_label",
+              "checked": "$alarm_2_on",
+              "style": "switch",
+              "action": "clock.toggle_alarm",
+              "args": {"index": 1},
+              "sizes": ["medium", "large", "wide"],
+              "keep": 2
+            },
+            {
+              "type": "toggle",
+              "label": "$alarm_3_label",
+              "checked": "$alarm_3_on",
+              "style": "switch",
+              "action": "clock.toggle_alarm",
+              "args": {"index": 2},
+              "sizes": ["large"],
+              "keep": 3
+            },
+            {
+              "type": "row",
+              "gap": 6,
+              "sizes": ["large", "wide"],
+              "keep": 2,
+              "children": [
+                {
+                  "type": "textInput",
+                  "stateKey": "new_alarm",
+                  "placeholder": "HH:MM label",
+                  "submitLabel": "Add",
+                  "action": "clock.add_alarm",
+                  "maxLength": 32,
+                  "clearOnSubmit": true,
+                  "keep": 2
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 6,
+              "showIf": "$alarm_ringing",
+              "keep": 1,
+              "children": [
+                {"type": "button", "label": "Snooze", "style": "tonal", "action": "clock.snooze_alarm", "keep": 1},
+                {"type": "button", "label": "Dismiss", "style": "primary", "action": "clock.dismiss_alarm", "keep": 1}
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

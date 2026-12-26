@@ -417,6 +417,19 @@ static void wDrawClockFace(NSDictionary *node, LMPalette pal) {
     [accent setStroke];
     [mHand stroke];
 
+    id secObj = [node objectForKey:@"second"];
+    if ([secObj isKindOfClass:[NSNumber class]]) {
+        double secVal = [secObj doubleValue];
+        double sAng = secVal * (2.0 * M_PI / 60.0) - M_PI * 0.5;
+        NSBezierPath *sHand = [NSBezierPath bezierPath];
+        [sHand moveToPoint:NSMakePoint(cx - rad * 0.22 * cos(sAng), cy - rad * 0.22 * sin(sAng))];
+        [sHand lineToPoint:NSMakePoint(cx + rad * 0.78 * cos(sAng), cy + rad * 0.78 * sin(sAng))];
+        [sHand setLineCapStyle:NSRoundLineCapStyle];
+        [sHand setLineWidth:1.2];
+        [accent setStroke];
+        [sHand stroke];
+    }
+
     CGFloat capR = MAX(3.0, rad * 0.08);
     [ink setFill];
     [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - capR, cy - capR, capR * 2, capR * 2)] fill];
@@ -566,7 +579,11 @@ static NSString *wSafeFileStem(NSString *name) {
 - (void)pollIncoming;
 @end
 
-@class WidgetCardView, WidgetDragPreviewWindow, WidgetLayerWindow, WidgetGroupPopoverWindow, WidgetWorkspaceStripWindow;
+@class WidgetCardView, WidgetDragPreviewWindow, WidgetLayerWindow, WidgetGroupPopoverWindow, WidgetWorkspaceStripWindow, StudioRootView;
+
+@interface NSView (WidgetStudioMotion)
+- (BOOL)advancePreviewSpringsAt:(NSTimeInterval)now;
+@end
 
 @interface WidgetAppController : NSObject {
 @public
@@ -771,6 +788,9 @@ static NSImage *wCachedImage(NSString *path) {
     NSString *widgetID;
     NSString *actionName;
     NSDictionary *actionArgs;
+    NSTextField *pairedTextField;
+    NSString *pairedStateKey;
+    BOOL clearPairedOnSubmit;
 }
 @end
 @implementation WidgetActionButton
@@ -778,7 +798,204 @@ static NSImage *wCachedImage(NSString *path) {
     [widgetID release];
     [actionName release];
     [actionArgs release];
+    [pairedStateKey release];
     [super dealloc];
+}
+@end
+
+static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
+    CGFloat f = MAX(0.0, MIN(1.0, t));
+    NSColor *ca = [a colorUsingColorSpaceName:NSCalibratedRGBColorSpace] ?: a;
+    NSColor *cb = [b colorUsingColorSpaceName:NSCalibratedRGBColorSpace] ?: b;
+    return [NSColor colorWithCalibratedRed:[ca redComponent] * (1.0 - f) + [cb redComponent] * f
+                                     green:[ca greenComponent] * (1.0 - f) + [cb greenComponent] * f
+                                      blue:[ca blueComponent] * (1.0 - f) + [cb blueComponent] * f
+                                     alpha:[ca alphaComponent] * (1.0 - f) + [cb alphaComponent] * f];
+}
+
+@interface WidgetToggleControl : NSControl {
+@public
+    NSString *widgetID;
+    NSString *actionName;
+    NSDictionary *actionArgs;
+    NSString *label;
+    NSString *toggleStyle;
+    id toggleTarget;
+    SEL toggleAction;
+    BOOL checked;
+    BOOL hovered;
+    BOOL pressed;
+    LMSpring thumbSpring;
+    BOOL springInitialized;
+    NSTrackingRectTag trackingTag;
+}
+- (void)setCheckedState:(BOOL)state animated:(BOOL)anim;
+- (BOOL)advanceSpringAt:(NSTimeInterval)now;
+@end
+
+@implementation WidgetToggleControl
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        toggleStyle = [@"switch" copy];
+        thumbSpring = (LMSpring){.value = 0.0, .destination = 0.0, .spec = LMSpringSpatialFast, .quantum = 0.005};
+    }
+    return self;
+}
+- (void)dealloc {
+    if (trackingTag) [self removeTrackingRect:trackingTag];
+    [widgetID release];
+    [actionName release];
+    [actionArgs release];
+    [label release];
+    [toggleStyle release];
+    [super dealloc];
+}
+- (void)setCheckedState:(BOOL)state animated:(BOOL)anim {
+    checked = state;
+    double target = state ? 1.0 : 0.0;
+    if (!springInitialized) {
+        thumbSpring = (LMSpring){.value = target, .destination = target, .spec = LMSpringSpatialFast, .quantum = 0.005};
+        springInitialized = YES;
+    } else if (fabs(thumbSpring.destination - target) > 0.001) {
+        LMSpringTargetSpec(&thumbSpring, target, LMMotionNow(), LMSpringSpatialFast, !anim || LMReducedMotion());
+        if (anim && !LMReducedMotion()) [(WidgetAppController *)[NSApp delegate] ensureMotionTimer];
+    }
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)advanceSpringAt:(NSTimeInterval)now {
+    if (!springInitialized) return NO;
+    BOOL moving = LMSpringAdvance(&thumbSpring, now);
+    if (moving) [self setNeedsDisplay:YES];
+    return moving;
+}
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    if (trackingTag) { [self removeTrackingRect:trackingTag]; trackingTag = 0; }
+    if ([self window] && !NSIsEmptyRect([self bounds])) {
+        trackingTag = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+    }
+}
+- (void)mouseEntered:(NSEvent *)event { (void)event; hovered = YES; [self setNeedsDisplay:YES]; }
+- (void)mouseExited:(NSEvent *)event { (void)event; hovered = NO; [self setNeedsDisplay:YES]; }
+- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return [super becomeFirstResponder]; }
+- (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return [super resignFirstResponder]; }
+- (void)setTarget:(id)t { toggleTarget = t; }
+- (id)target { return toggleTarget; }
+- (void)setAction:(SEL)a { toggleAction = a; }
+- (SEL)action { return toggleAction; }
+- (void)triggerToggle {
+    [self setCheckedState:!checked animated:YES];
+    if (toggleTarget && toggleAction) {
+        [NSApp sendAction:toggleAction to:toggleTarget from:self];
+    }
+}
+- (void)mouseDown:(NSEvent *)event {
+    (void)event;
+    pressed = YES;
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseUp:(NSEvent *)event {
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    BOOL inside = NSPointInRect(pt, [self bounds]);
+    pressed = NO;
+    if (inside) [self triggerToggle];
+    else [self setNeedsDisplay:YES];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *chars = [event charactersIgnoringModifiers];
+    if ([chars isEqualToString:@" "] || [chars isEqualToString:@"\r"] || [chars isEqualToString:@"\n"]) {
+        [self triggerToggle];
+        return;
+    }
+    [super keyDown:event];
+}
+- (NSString *)accessibilityRole { return NSAccessibilityCheckBoxRole; }
+- (NSString *)accessibilityLabel { return [label length] ? label : @"Toggle"; }
+- (id)accessibilityValue { return [NSNumber numberWithBool:checked]; }
+- (BOOL)accessibilityPerformPress { [self triggerToggle]; return YES; }
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    LMPalette pal = LMPaletteCurrent();
+    NSRect b = [self bounds];
+    double p = MAX(0.0, MIN(1.0, thumbSpring.value));
+    BOOL focused = ([[self window] isKeyWindow] && [[self window] firstResponder] == self);
+
+    if ([toggleStyle isEqualToString:@"pill"]) {
+        NSRect face = NSInsetRect(b, 1.5, 1.5);
+        CGFloat r = MIN((CGFloat)LMRadiusButton, NSHeight(face) * 0.5);
+        NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:face xRadius:r yRadius:r];
+        NSColor *bg = wBlendColors(LMRawColor(pal.buttonBg), LMRawColor(pal.accentFill), p);
+        [bg setFill];
+        [pill fill];
+        [LMRawColor(focused ? pal.accentFocus : (checked ? pal.accentBorder : pal.buttonBorder)) setStroke];
+        [pill setLineWidth:(focused ? LMStrokeFocus : 1.0)];
+        [pill stroke];
+        NSColor *ink = wBlendColors(LMRawColor(pal.ink), LMRawColor(pal.onAccent), p);
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFontWeight(12.5, 500), NSFontAttributeName, ink, NSForegroundColorAttributeName, nil];
+        NSString *text = LMFit(label ?: @"", MAX(12, NSWidth(face) - 16), attrs);
+        NSSize sz = [text sizeWithAttributes:attrs];
+        [text drawAtPoint:NSMakePoint(round(NSMidX(face) - sz.width * 0.5), round(NSMidY(face) - sz.height * 0.5))
+           withAttributes:attrs];
+        return;
+    }
+
+    CGFloat swW = MIN((CGFloat)LMSizeSwitchWidth, NSWidth(b));
+    CGFloat swH = MIN((CGFloat)LMSizeSwitchHeight, NSHeight(b));
+    BOOL hasLabel = [label length] > 0 && NSWidth(b) > swW + 16.0;
+    CGFloat swX = hasLabel ? (NSMaxX(b) - swW - 2.0) : round((NSWidth(b) - swW) * 0.5);
+    CGFloat swY = round((NSHeight(b) - swH) * 0.5);
+    NSRect track = NSMakeRect(swX, swY, swW, swH);
+
+    if (hasLabel) {
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFontWeight(12.5, 500), NSFontAttributeName,
+            LMRawColor(pal.ink), NSForegroundColorAttributeName, nil];
+        CGFloat maxLW = MAX(16.0, swX - 8.0);
+        NSString *fit = LMFit(label, maxLW, attrs);
+        NSSize lsz = [fit sizeWithAttributes:attrs];
+        [fit drawAtPoint:NSMakePoint(2.0, round(NSMidY(b) - lsz.height * 0.5)) withAttributes:attrs];
+    }
+
+    CGFloat trR = swH * 0.5;
+    NSBezierPath *trackPath = [NSBezierPath bezierPathWithRoundedRect:track xRadius:trR yRadius:trR];
+    [wBlendColors(wTrackColor(pal), LMRawColor(pal.accentFill), p) setFill];
+    [trackPath fill];
+    if (hovered && !pressed) {
+        [[LMRawColor(pal.ink) colorWithAlphaComponent:0.06] setFill];
+        [trackPath fill];
+    }
+    if (focused) {
+        NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(track, -2.0, -2.0)
+                                                           xRadius:trR + 2.0 yRadius:trR + 2.0];
+        [LMRawColor(pal.accentFocus) setStroke];
+        [ring setLineWidth:LMStrokeFocus];
+        [ring stroke];
+    }
+
+    CGFloat pad = 3.0;
+    CGFloat knobD = MAX(10.0, swH - pad * 2.0);
+    CGFloat stretch = pressed ? 3.0 : 0.0;
+    CGFloat travel = MAX(0.0, swW - pad * 2.0 - knobD - stretch);
+    CGFloat kx = swX + pad + travel * p;
+    NSRect knob = NSMakeRect(kx, swY + pad, knobD + stretch, knobD);
+    NSBezierPath *knobPath = [NSBezierPath bezierPathWithRoundedRect:knob xRadius:knobD * 0.5 yRadius:knobD * 0.5];
+    [[NSColor whiteColor] setFill];
+    [knobPath fill];
+}
+@end
+
+@interface WidgetInlineTextField : NSTextField {
+@public
+    NSString *widgetID;
+    NSString *actionName;
+    NSDictionary *actionArgs;
+    NSString *stateKey;
+    BOOL clearOnSubmit;
+    BOOL isDraft;
+    NSInteger maxLength;
 }
 @end
 
@@ -861,11 +1078,17 @@ static NSImage *wCachedImage(NSString *path) {
     NSSize formSize;
     LMSpring morphSpring;
     BOOL morphInitialized;
+    NSString *lastCarouselKey;
+    NSInteger lastCarouselPage;
+    LMSpring carouselOffsetSpring;
+    LMSpring carouselAlphaSpring;
+    BOOL carouselSpringInitialized;
 }
 - (NSString *)itemKind;
 - (BOOL)isLauncherTile;
 - (void)configureWithModel:(NSDictionary *)model draft:(BOOL)draft peek:(BOOL)peek;
 - (void)setCardLifted:(BOOL)lifted;
+- (BOOL)advanceCardSpringsAt:(NSTimeInterval)now;
 - (void)collectAccessibleTextFromNode:(NSDictionary *)node into:(NSMutableArray *)parts;
 - (void)mountInteractiveControlsFromNode:(NSDictionary *)node widgetID:(NSString *)wid palette:(LMPalette)pal;
 - (void)drawBackFaceInRect:(NSRect)bounds palette:(LMPalette)pal;
@@ -927,11 +1150,13 @@ static NSImage *wCachedImage(NSString *path) {
     LMSpring springX, springY;
     BOOL springsReady;
     BOOL keyboardEnabled;   // Quick Peek, or a card showing its back: a click may give it the keyboard.
+    BOOL tempInlineKeyboard; // An inline textInput field is actively editing.
     BOOL surfaceClosed; // The compositor closed it, usually because its display left.
 }
 - (id)initForWidget:(NSDictionary *)model layer:(unsigned)layer peek:(BOOL)peek;
 - (void)updatePositionX:(int)x y:(int)y keyboard:(BOOL)kb;
 - (void)updatePositionX:(int)x y:(int)y keyboard:(BOOL)kb animated:(BOOL)animated;
+- (void)setInlineKeyboard:(BOOL)on;
 - (void)seedSpringX:(double)x y:(double)y;
 - (BOOL)advanceSpringsAt:(NSTimeInterval)now;
 @end
@@ -1124,6 +1349,7 @@ static NSImage *wCachedImage(NSString *path) {
     [dropArgs release];
     [apertureOverlay release];
     [dragTargetOutput release];
+    [lastCarouselKey release];
     [super dealloc];
 }
 
@@ -1263,6 +1489,13 @@ static NSImage *wCachedImage(NSString *path) {
         [self setNeedsDisplay:YES];
         return;
     }
+    // Keep live inline text fields intact across broker refreshes while focused.
+    for (NSView *sv in [self subviews]) {
+        if ([sv isKindOfClass:[WidgetInlineTextField class]] && [(NSTextField *)sv currentEditor] != nil) {
+            [self setNeedsDisplay:YES];
+            return;
+        }
+    }
     isPreviewDraft = draft;
     isQuickPeek = peek;
     [dropAction release]; dropAction = nil;
@@ -1272,7 +1505,8 @@ static NSImage *wCachedImage(NSString *path) {
     for (NSView *sv in existing) [sv removeFromSuperview];
 
     LMPalette pal = LMPaletteCurrent();
-    NSString *wid = draft ? @"__draft__" : wStr(model, @"widget_id");
+    NSString *modelWID = wStr(model, @"widget_id");
+    NSString *wid = (draft && ![modelWID hasPrefix:@"__preview__:"]) ? @"__draft__" : modelWID;
 
     if ([self isLauncherTile]) {
         double targetBloom = wBool(model, @"is_merge_target") ? 1.0 : 0.0;
@@ -1404,11 +1638,19 @@ static NSImage *wCachedImage(NSString *path) {
         btn->actionName = [wStr(node, @"action") copy];
         btn->actionArgs = [wSub(node, @"args") retain];
         NSString *lbl = wStr(node, @"label");
-        [btn configure:wStr(node, @"id") label:lbl selected:NO palette:pal];
-        NSString *style = wStr(node, @"style");
-        if ([style isEqualToString:@"primary"]) [btn setPrimary:YES];
-        else if ([style isEqualToString:@"outlined"]) [btn setOutlined:YES];
-        else [btn setTonal:YES];
+        NSString *accLbl = wStr(node, @"accessibilityLabel");
+        if (![accLbl length]) accLbl = wStr(node, @"fullLabel");
+        if (![accLbl length]) accLbl = lbl;
+        if (![accLbl length]) accLbl = wStr(node, @"id");
+        [btn configure:accLbl label:lbl selected:NO palette:pal];
+        if ([ntype isEqualToString:@"button"] && wBool(node, @"selected")) {
+            [btn setPrimary:YES];
+        } else {
+            NSString *style = wStr(node, @"style");
+            if ([style isEqualToString:@"primary"]) [btn setPrimary:YES];
+            else if ([style isEqualToString:@"outlined"]) [btn setOutlined:YES];
+            else [btn setTonal:YES];
+        }
         NSString *ic = wStr(node, @"icon");
         if ([ic length] && ![lbl hasPrefix:@"+"]) [btn setIcon:wSymbolToIcon(ic)];
         [btn setTarget:self];
@@ -1416,21 +1658,101 @@ static NSImage *wCachedImage(NSString *path) {
         [self addSubview:btn];
         return;
     }
-    if ([ntype isEqualToString:@"switch"]) {
+    if ([ntype isEqualToString:@"switch"] || [ntype isEqualToString:@"toggle"]) {
         BOOL checked = wBool(node, @"checked");
         NSString *lbl = wStr(node, @"label");
-        NSString *disp = [NSString stringWithFormat:@"%@  %@", checked ? @"●" : @"○", lbl];
-        WidgetActionButton *btn = [[[WidgetActionButton alloc] initWithFrame:fr] autorelease];
-        btn->widgetID = [wid copy];
-        btn->actionName = [wStr(node, @"action") copy];
-        btn->actionArgs = [wSub(node, @"args") retain];
-        [btn configure:wStr(node, @"id") label:disp selected:checked palette:pal];
-        [btn setTonal:checked];
-        [btn setOutlined:!checked];
-        [btn setTarget:self];
-        [btn setAction:@selector(invokeNodeButton:)];
-        [self addSubview:btn];
+        NSString *tstyle = wStr(node, @"style");
+        if (![tstyle length]) tstyle = @"switch";
+        WidgetToggleControl *tog = [[[WidgetToggleControl alloc] initWithFrame:fr] autorelease];
+        tog->widgetID = [wid copy];
+        tog->actionName = [wStr(node, @"action") copy];
+        tog->actionArgs = [wSub(node, @"args") retain];
+        tog->label = [lbl copy];
+        [tog->toggleStyle release];
+        tog->toggleStyle = [tstyle copy];
+        [tog setCheckedState:checked animated:NO];
+        [tog setTarget:self];
+        [tog setAction:@selector(invokeNodeToggle:)];
+        [self addSubview:tog];
         return;
+    }
+    if ([ntype isEqualToString:@"textInput"]) {
+        double fieldW = wDouble(node, @"fieldW");
+        double submitW = wDouble(node, @"submitW");
+        NSRect inputFr = (fieldW > 0) ? NSMakeRect(fr.origin.x, fr.origin.y, fieldW, fr.size.height) : fr;
+        NSString *sKey = wStr(node, @"stateKey");
+        if (![sKey length]) sKey = wStr(node, @"key");
+        WidgetInlineTextField *fld = [[[WidgetInlineTextField alloc] initWithFrame:inputFr] autorelease];
+        fld->widgetID = [wid copy];
+        fld->actionName = [wStr(node, @"action") copy];
+        fld->actionArgs = [wSub(node, @"args") retain];
+        fld->stateKey = [sKey copy];
+        fld->clearOnSubmit = wBool(node, @"clearOnSubmit");
+        fld->isDraft = isPreviewDraft;
+        fld->maxLength = MAX(1, wInt(node, @"maxLength") > 0 ? wInt(node, @"maxLength") : 160);
+        [fld setDrawsBackground:NO];
+        [fld setBezeled:NO];
+        [fld setBordered:NO];
+        [fld setFocusRingType:NSFocusRingTypeNone];
+        [fld setFont:LMFontWeight(12.5, 400)];
+        [fld setTextColor:LMRawColor(pal.ink)];
+        NSString *val = wStr(node, @"value");
+        if ([val length]) [fld setStringValue:val];
+        NSString *ph = wStr(node, @"placeholder");
+        if ([ph length]) [[fld cell] setPlaceholderString:ph];
+        [fld setToolTip:[ph length] ? ph : @"Text input"];
+        [fld setTarget:self];
+        [fld setAction:@selector(invokeInlineText:)];
+        [self addSubview:fld];
+
+        NSString *subLbl = wStr(node, @"submitLabel");
+        if (submitW > 0 && [subLbl length]) {
+            NSRect sRect = NSMakeRect(NSMaxX(inputFr) + 6.0, fr.origin.y, submitW, fr.size.height);
+            WidgetActionButton *sbtn = [[[WidgetActionButton alloc] initWithFrame:sRect] autorelease];
+            sbtn->widgetID = [wid copy];
+            sbtn->actionName = [wStr(node, @"action") copy];
+            sbtn->actionArgs = [wSub(node, @"args") retain];
+            sbtn->pairedTextField = fld;
+            sbtn->pairedStateKey = [sKey copy];
+            sbtn->clearPairedOnSubmit = wBool(node, @"clearOnSubmit");
+            [sbtn configure:subLbl label:subLbl selected:NO palette:pal];
+            [sbtn setPrimary:YES];
+            [sbtn setTarget:self];
+            [sbtn setAction:@selector(invokeNodeButton:)];
+            [self addSubview:sbtn];
+        }
+        return;
+    }
+    if ([ntype isEqualToString:@"carousel"]) {
+        NSString *pkey = wStr(node, @"stateKey");
+        if (![pkey length]) pkey = @"page";
+        NSInteger pidx = wInt(node, @"pageIndex");
+        if (!carouselSpringInitialized) {
+            lastCarouselKey = [pkey copy];
+            lastCarouselPage = pidx;
+            carouselOffsetSpring = (LMSpring){.value = 0.0, .destination = 0.0, .spec = LMSpringSpatialFast, .quantum = 0.25};
+            carouselAlphaSpring = (LMSpring){.value = 1.0, .destination = 1.0, .spec = LMSpringEffectsFast, .quantum = 0.01};
+            carouselSpringInitialized = YES;
+        } else if ([lastCarouselKey isEqualToString:pkey] && lastCarouselPage != pidx) {
+            CGFloat dir = pidx > lastCarouselPage ? 16.0 : -16.0;
+            lastCarouselPage = pidx;
+            if (LMReducedMotion()) {
+                carouselOffsetSpring.value = carouselOffsetSpring.destination = 0.0;
+                carouselAlphaSpring.value = carouselAlphaSpring.destination = 1.0;
+            } else {
+                NSTimeInterval now = LMMotionNow();
+                carouselOffsetSpring = (LMSpring){.value = dir, .destination = 0.0, .spec = LMSpringSpatialFast, .quantum = 0.25};
+                carouselAlphaSpring = (LMSpring){.value = 0.35, .destination = 1.0, .spec = LMSpringEffectsFast, .quantum = 0.01};
+                LMSpringTargetSpec(&carouselOffsetSpring, 0.0, now, LMSpringSpatialFast, NO);
+                LMSpringTargetSpec(&carouselAlphaSpring, 1.0, now, LMSpringEffectsFast, NO);
+                [(WidgetAppController *)[NSApp delegate] ensureMotionTimer];
+            }
+        } else {
+            [lastCarouselKey release];
+            lastCarouselKey = [pkey copy];
+            lastCarouselPage = pidx;
+        }
+        // Children contain [*header_nodes, body_node]; recurse normally so buttons mount directly.
     }
     if ([ntype isEqualToString:@"dropTarget"]) {
         if (!dropAction) {
@@ -1446,12 +1768,59 @@ static NSImage *wCachedImage(NSString *path) {
 - (void)invokeNodeButton:(id)sender {
     if (![sender isKindOfClass:[WidgetActionButton class]]) return;
     WidgetActionButton *b = (WidgetActionButton *)sender;
+    NSMutableDictionary *args = [NSMutableDictionary dictionaryWithDictionary:(b->actionArgs ?: [NSDictionary dictionary])];
+    if (b->pairedTextField) {
+        NSString *txt = [[b->pairedTextField stringValue] copy];
+        [args setObject:(txt ?: @"") forKey:@"text"];
+        if ([b->pairedStateKey length]) [args setObject:b->pairedStateKey forKey:@"key"];
+        if (b->clearPairedOnSubmit) [b->pairedTextField setStringValue:@""];
+        [txt release];
+        if ([[self window] isKindOfClass:[WidgetLayerWindow class]]) {
+            [(WidgetLayerWindow *)[self window] setInlineKeyboard:NO];
+        }
+    }
     [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
         @"widget_action", @"op",
         b->widgetID ?: @"", @"widget_id",
         b->actionName ?: @"state.noop", @"action",
-        b->actionArgs ?: [NSDictionary dictionary], @"args",
+        args, @"args",
         nil]];
+}
+
+- (void)invokeNodeToggle:(id)sender {
+    if (![sender isKindOfClass:[WidgetToggleControl class]]) return;
+    WidgetToggleControl *t = (WidgetToggleControl *)sender;
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"widget_action", @"op",
+        t->widgetID ?: @"", @"widget_id",
+        t->actionName ?: @"state.toggle", @"action",
+        t->actionArgs ?: [NSDictionary dictionary], @"args",
+        nil]];
+}
+
+- (void)invokeInlineText:(id)sender {
+    if (![sender isKindOfClass:[WidgetInlineTextField class]]) return;
+    WidgetInlineTextField *f = (WidgetInlineTextField *)sender;
+    NSString *txt = [[f stringValue] copy] ?: @"";
+    if ((NSInteger)[txt length] > f->maxLength && f->maxLength > 0) {
+        NSString *trimmed = [txt substringToIndex:(NSUInteger)f->maxLength];
+        [txt release];
+        txt = [trimmed copy];
+    }
+    NSMutableDictionary *args = [NSMutableDictionary dictionaryWithDictionary:(f->actionArgs ?: [NSDictionary dictionary])];
+    [args setObject:txt forKey:@"text"];
+    if ([f->stateKey length]) [args setObject:f->stateKey forKey:@"key"];
+    if (f->clearOnSubmit) [f setStringValue:@""];
+    [txt release];
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"widget_action", @"op",
+        f->widgetID ?: @"", @"widget_id",
+        f->actionName ?: @"state.set_text", @"action",
+        args, @"args",
+        nil]];
+    if ([[self window] isKindOfClass:[WidgetLayerWindow class]]) {
+        [(WidgetLayerWindow *)[self window] setInlineKeyboard:NO];
+    }
 }
 
 - (void)commitSettingField:(id)sender {
@@ -1551,6 +1920,16 @@ static NSImage *wCachedImage(NSString *path) {
         @"widget_scope", @"op",
         wStr(widgetModel, @"widget_id"), @"widget_id",
         m, @"moment",
+        nil]];
+}
+
+- (void)setVisibilityFromMenu:(NSMenuItem *)item {
+    NSString *v = [item representedObject];
+    if (![v length]) return;
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"widget_scope", @"op",
+        wStr(widgetModel, @"widget_id"), @"widget_id",
+        v, @"visibility",
         nil]];
 }
 
@@ -1775,11 +2154,12 @@ static NSImage *wCachedImage(NSString *path) {
 
     NSString *curSz = wStr(widgetModel, @"size");
     struct { NSString *id; NSString *label; } sizes[] = {
-        { @"small", @"Size: Small (168×168)" },
-        { @"wide",  @"Size: Wide (360×168)" },
-        { @"large", @"Size: Large (360×360)" },
+        { @"small",  @"Size: Small (168×168)" },
+        { @"medium", @"Size: Medium (360×168)" },
+        { @"large",  @"Size: Large (360×360)" },
+        { @"wide",   @"Size: Wide (552×168)" },
     };
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         NSMenuItem *si = [[[NSMenuItem alloc] initWithTitle:sizes[i].label
                                                      action:@selector(resizeToMenuSize:)
                                               keyEquivalent:@""] autorelease];
@@ -1787,6 +2167,30 @@ static NSImage *wCachedImage(NSString *path) {
         [si setRepresentedObject:sizes[i].id];
         [si setState:[curSz isEqualToString:sizes[i].id] ? NSOnState : NSOffState];
         [menu addItem:si];
+    }
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    NSString *curVis = wStr(widgetModel, @"visibility");
+    if (![curVis length]) curVis = @"desktop";
+    BOOL isPriv = wBool(widgetModel, @"private");
+    NSArray *allowedVis = wArr(widgetModel, @"allowed_visibilities");
+    struct { NSString *id; NSString *label; } visItems[] = {
+        { @"desktop",     @"Show on: Desktop Only" },
+        { @"lock_screen", @"Show on: Lock Screen Only" },
+        { @"both",        @"Show on: Desktop & Lock Screen" },
+    };
+    for (int i = 0; i < 3; i++) {
+        NSMenuItem *vi = [[[NSMenuItem alloc] initWithTitle:visItems[i].label
+                                                     action:@selector(setVisibilityFromMenu:)
+                                              keyEquivalent:@""] autorelease];
+        [vi setTarget:self];
+        [vi setRepresentedObject:visItems[i].id];
+        [vi setState:[curVis isEqualToString:visItems[i].id] ? NSOnState : NSOffState];
+        BOOL blocked = (isPriv && ![visItems[i].id isEqualToString:@"desktop"])
+            || ([allowedVis count] && ![allowedVis containsObject:visItems[i].id]);
+        [vi setEnabled:!blocked];
+        [menu addItem:vi];
     }
 
     [menu addItem:[NSMenuItem separatorItem]];
@@ -1879,7 +2283,48 @@ static NSImage *wCachedImage(NSString *path) {
         [self openInStudio:nil];
         return;
     }
+    if (isQuickPeek && (key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey)) {
+        NSDictionary *tree = wSub(widgetModel, @"tree");
+        if ([wStr(tree, @"type") isEqualToString:@"carousel"]) {
+            NSInteger count = MAX(1, wInt(tree, @"pageCount"));
+            NSInteger delta = (key == NSRightArrowFunctionKey) ? 1 : -1;
+            NSString *pkey = wStr(tree, @"stateKey");
+            if (![pkey length]) pkey = @"page";
+            [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"widget_action", @"op",
+                wStr(widgetModel, @"widget_id"), @"widget_id",
+                @"state.page", @"action",
+                [NSDictionary dictionaryWithObjectsAndKeys:
+                    pkey, @"key",
+                    [NSNumber numberWithInteger:count], @"count",
+                    [NSNumber numberWithInteger:delta], @"delta", nil], @"args",
+                nil]];
+            return;
+        }
+    }
     [super keyDown:event];
+}
+
+- (BOOL)advanceCardSpringsAt:(NSTimeInterval)now {
+    BOOL moving = NO;
+    if (morphInitialized && LMSpringAdvance(&morphSpring, now)) {
+        moving = YES;
+        [self setNeedsDisplay:YES];
+    }
+    if (carouselSpringInitialized) {
+        BOOL mo = LMSpringAdvance(&carouselOffsetSpring, now);
+        BOOL ma = LMSpringAdvance(&carouselAlphaSpring, now);
+        if (mo || ma) {
+            moving = YES;
+            [self setNeedsDisplay:YES];
+        }
+    }
+    for (NSView *sv in [self subviews]) {
+        if ([sv isKindOfClass:[WidgetToggleControl class]]) {
+            moving |= [(WidgetToggleControl *)sv advanceSpringAt:now];
+        }
+    }
+    return moving;
 }
 
 // Drag to reposition, on this display or any other. This surface holds the pointer grab, so it must
@@ -2233,8 +2678,47 @@ static NSImage *wCachedImage(NSString *path) {
         }
         return;
     }
-    if ([ntype isEqualToString:@"spacer"] || [ntype isEqualToString:@"button"] || [ntype isEqualToString:@"switch"]) {
-        return; // Mounted as real LMBarButton subviews!
+    if ([ntype isEqualToString:@"spacer"] || [ntype isEqualToString:@"button"] ||
+        [ntype isEqualToString:@"switch"] || [ntype isEqualToString:@"toggle"] ||
+        [ntype isEqualToString:@"textInput"]) {
+        return; // Mounted as real native child controls!
+    }
+    if ([ntype isEqualToString:@"carousel"]) {
+        NSArray *kids = wArr(node, @"children");
+        NSUInteger kCount = [kids count];
+        // Draw header nodes (all except the last body child) stationary.
+        for (NSUInteger i = 0; i + 1 < kCount; i++) {
+            [self drawPrimitiveNode:[kids objectAtIndex:i] palette:pal];
+        }
+        NSDictionary *bfDict = wSub(node, @"bodyFrame");
+        NSRect bodyClip = bfDict ? NSMakeRect(wDouble(bfDict, @"x"), wDouble(bfDict, @"y"),
+                                              wDouble(bfDict, @"w"), wDouble(bfDict, @"h")) : wFrame(node);
+        NSString *cStyle = wStr(node, @"controls");
+        NSInteger pIdx = wInt(node, @"pageIndex");
+        NSInteger pCount = MAX(1, wInt(node, @"pageCount"));
+        if ([cStyle isEqualToString:@"dots"] && pCount > 1) {
+            CGFloat dotGap = 10.0;
+            CGFloat dotY = bodyClip.origin.y - 6.0;
+            CGFloat startX = NSMidX(bodyClip) - (pCount - 1) * dotGap * 0.5;
+            for (NSInteger di = 0; di < pCount; di++) {
+                CGFloat r = (di == pIdx) ? 3.5 : 2.5;
+                NSColor *dc = (di == pIdx) ? LMRawColor(pal.accentFill) : wTrackColor(pal);
+                [dc setFill];
+                [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(startX + di * dotGap - r, dotY - r, r * 2, r * 2)] fill];
+            }
+        }
+        if (kCount > 0) {
+            [NSGraphicsContext saveGraphicsState];
+            [NSBezierPath clipRect:bodyClip];
+            if (carouselSpringInitialized && fabs(carouselOffsetSpring.value) > 0.1) {
+                NSAffineTransform *tx = [NSAffineTransform transform];
+                [tx translateXBy:carouselOffsetSpring.value yBy:0.0];
+                [tx concat];
+            }
+            [self drawPrimitiveNode:[kids lastObject] palette:pal];
+            [NSGraphicsContext restoreGraphicsState];
+        }
+        return;
     }
 
     NSRect fr = wFrame(node);
@@ -2575,7 +3059,15 @@ static NSImage *wCachedImage(NSString *path) {
     renderedX = (int)llround(x);
     renderedY = (int)llround(y);
     springsReady = YES;
-    [GSCurrentServer() desktopKeyboard:(keyboardEnabled ? 2 : 0) forWindow:[self windowNumber] top:renderedY left:renderedX];
+    [GSCurrentServer() desktopKeyboard:((keyboardEnabled || tempInlineKeyboard) ? 2 : 0) forWindow:[self windowNumber] top:renderedY left:renderedX];
+}
+
+- (void)setInlineKeyboard:(BOOL)on {
+    if (tempInlineKeyboard == on) return;
+    tempInlineKeyboard = on;
+    BOOL active = keyboardEnabled || tempInlineKeyboard;
+    [GSCurrentServer() desktopKeyboard:(active ? 2 : 0) forWindow:[self windowNumber] top:renderedY left:renderedX];
+    if (active) [self makeKeyWindow];
 }
 
 - (void)updatePositionX:(int)x y:(int)y keyboard:(BOOL)kb animated:(BOOL)animated {
@@ -2619,11 +3111,8 @@ static NSImage *wCachedImage(NSString *path) {
         moving |= mx || my;
     }
     WidgetCardView *cv = (WidgetCardView *)[self contentView];
-    if ([cv isKindOfClass:[WidgetCardView class]] && cv->morphInitialized) {
-        if (LMSpringAdvance(&cv->morphSpring, now)) {
-            [cv setNeedsDisplay:YES];
-            moving = YES;
-        }
+    if ([cv isKindOfClass:[WidgetCardView class]]) {
+        moving |= [cv advanceCardSpringsAt:now];
     }
     return moving;
 }
@@ -2647,7 +3136,7 @@ static NSImage *wCachedImage(NSString *path) {
     [super layerClosed];
 }
 
-- (BOOL)canBecomeKeyWindow { return keyboardEnabled; }
+- (BOOL)canBecomeKeyWindow { return keyboardEnabled || tempInlineKeyboard; }
 - (BOOL)canBecomeMainWindow { return NO; }
 
 - (void)layerEnteredOutput:(NSString *)name {
@@ -3227,11 +3716,12 @@ static NSImage *wCachedImage(NSString *path) {
 @interface CatalogCardButton : LMBarButton {
 @public
     NSString *templateID;
+    NSString *previewSize;
     BOOL customizeMode;
 }
 @end
 @implementation CatalogCardButton
-- (void)dealloc { [templateID release]; [super dealloc]; }
+- (void)dealloc { [templateID release]; [previewSize release]; [super dealloc]; }
 @end
 
 // Opens with Space, Return or Down. Tab still moves on.
@@ -3451,8 +3941,8 @@ static const CGFloat ChatPad = 12.0;
         [stageHint setAlignment:NSCenterTextAlignment];
         [stageBox addSubview:stageHint];
 
-        sizeSegments = [[LMSegments alloc] initWithFrame:NSMakeRect(16, 14, 210, 32)
-                                                  labels:[NSArray arrayWithObjects:@"Small", @"Wide", @"Large", nil]
+        sizeSegments = [[LMSegments alloc] initWithFrame:NSMakeRect(16, 14, 264, 32)
+                                                  labels:[NSArray arrayWithObjects:@"Small", @"Medium", @"Large", @"Wide", nil]
                                                   target:self
                                                   action:@selector(draftSizeChanged:)];
         [stageBox addSubview:sizeSegments];
@@ -3577,8 +4067,9 @@ static const CGFloat ChatPad = 12.0;
 
 - (void)draftSizeChanged:(id)sender {
     NSInteger idx = [sizeSegments selectedIndex];
+    NSString *sz = (idx == 0 ? @"small" : (idx == 1 ? @"medium" : (idx == 2 ? @"large" : @"wide")));
     [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
-        @"draft_size", @"op", (idx == 0 ? @"small" : (idx == 2 ? @"large" : @"wide")), @"size", nil]];
+        @"draft_size", @"op", sz, @"size", nil]];
 }
 
 - (void)commitDraft:(id)sender {
@@ -3745,8 +4236,9 @@ static const CGFloat ChatPad = 12.0;
     }
 
     NSString *size = wStr(draft, @"size");
-    [sizeSegments setFrame:NSMakeRect(16, 14, MIN(210, stageW - 32 - 104), 32)];
-    [sizeSegments setSelectedIndex:([size isEqualToString:@"small"] ? 0 : ([size isEqualToString:@"large"] ? 2 : 1))];
+    [sizeSegments setFrame:NSMakeRect(16, 14, MIN(264, stageW - 32 - 104), 32)];
+    NSInteger szIdx = [size isEqualToString:@"small"] ? 0 : ([size isEqualToString:@"medium"] ? 1 : ([size isEqualToString:@"large"] ? 2 : 3));
+    [sizeSegments setSelectedIndex:szIdx];
     BOOL flipped = wBool(draft, @"flipped");
     [flipBtn configure:(flipped ? @"Front of This Widget" : @"Settings for This Widget")
                  label:(flipped ? @"Front" : @"Settings") selected:flipped palette:pal];
@@ -3783,6 +4275,7 @@ static const CGFloat ChatPad = 12.0;
         [cardScroll setFrame:area];
         BOOL scrolls = ch > NSHeight(area);
         [cardScroll setHasVerticalScroller:scrolls];
+        [cardScroll setHasHorizontalScroller:(cw > NSWidth(area))];
         NSSize clip = [cardScroll contentSize];
         NSRect cardFrame = NSMakeRect(MAX(0, floor((clip.width - cw) * 0.5)), MAX(0, floor((clip.height - ch) * 0.5)), cw, ch);
         if (!cardView || !NSEqualSizes([cardView frame].size, cardFrame.size)) {
@@ -3840,22 +4333,168 @@ static const CGFloat ChatPad = 12.0;
 }
 @end
 
-@interface StudioRootView : NSView {
+@implementation WidgetInlineTextField
+- (void)dealloc {
+    [widgetID release];
+    [actionName release];
+    [actionArgs release];
+    [stateKey release];
+    [super dealloc];
+}
+- (void)mouseDown:(NSEvent *)event {
+    if ([[self window] isKindOfClass:[WidgetLayerWindow class]]) {
+        [(WidgetLayerWindow *)[self window] setInlineKeyboard:YES];
+    }
+    [super mouseDown:event];
+}
+- (void)textDidEndEditing:(NSNotification *)note {
+    [super textDidEndEditing:note];
+    if ([[self window] isKindOfClass:[WidgetLayerWindow class]]) {
+        [(WidgetLayerWindow *)[self window] setInlineKeyboard:NO];
+    }
+}
+- (void)cancelOperation:(id)sender {
+    (void)sender;
+    [[self window] makeFirstResponder:nil];
+    if ([[self window] isKindOfClass:[WidgetLayerWindow class]]) {
+        [(WidgetLayerWindow *)[self window] setInlineKeyboard:NO];
+    }
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    LMPalette pal = LMPaletteCurrent();
+    BOOL focused = ([self currentEditor] != nil) || ([[self window] isKeyWindow] && [[self window] firstResponder] == self);
+    NSRect face = NSInsetRect([self bounds], 1.0, 1.0);
+    CGFloat r = MIN((CGFloat)LMRadiusField, NSHeight(face) * 0.5);
+    NSBezierPath *well = [NSBezierPath bezierPathWithRoundedRect:face xRadius:r yRadius:r];
+    [LMRawColor(focused ? pal.canvas : pal.fieldBg) setFill];
+    [well fill];
+    [LMRawColor(focused ? pal.accentFocus : pal.fieldBorder) setStroke];
+    [well setLineWidth:(focused ? LMStrokeFocus : 1.0)];
+    [well stroke];
+    [super drawRect:dirtyRect];
+}
+@end
+
+@interface CatalogRowBox : FlippedCardBox {
+@public
+    NSString *templateID;
+    BOOL selected;
+    id clickTarget;
+    SEL clickAction;
+}
+@end
+@implementation CatalogRowBox
+- (void)dealloc {
+    [templateID release];
+    [super dealloc];
+}
+- (void)mouseDown:(NSEvent *)event {
+    (void)event;
+    if (clickTarget && clickAction) [NSApp sendAction:clickAction to:clickTarget from:self];
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    LMPalette pal = LMPaletteCurrent();
+    NSRect r = NSInsetRect([self bounds], 0.5, 0.5);
+    NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius];
+    if (selected) {
+        [LMRawColor(pal.accentSoft) setFill];
+        [p fill];
+        [LMRawColor(pal.accentFocus) setStroke];
+        [p setLineWidth:1.5];
+        [p stroke];
+    } else {
+        [LMRawColor(pal.controlBg) setFill];
+        [p fill];
+        [LMRawColor(pal.border) setStroke];
+        [p setLineWidth:1.0];
+        [p stroke];
+    }
+}
+@end
+
+@interface BrowseSearchPillView : NSView {
+@public
+    NSTextField *field;
+}
+@end
+@implementation BrowseSearchPillView
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    LMPalette pal = LMPaletteCurrent();
+    BOOL focused = field && (([field currentEditor] != nil)
+        || ([[self window] isKeyWindow] && [[self window] firstResponder] == field));
+    NSRect b = [self bounds];
+    NSRect face = NSInsetRect(b, 1.0, 1.0);
+    CGFloat r = NSHeight(face) * 0.5;
+    NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:face xRadius:r yRadius:r];
+    [LMRawColor(focused ? pal.canvas : pal.fieldBg) setFill];
+    [pill fill];
+    [LMRawColor(focused ? pal.accentFocus : pal.fieldBorder) setStroke];
+    [pill setLineWidth:(focused ? LMStrokeFocus : 1.0)];
+    [pill stroke];
+    LMDrawIcon(LMIconSearch, NSMakeRect(10, round((NSHeight(b) - 15.0) * 0.5), 15.0, 15.0),
+               LMRawColor(pal.muted), NO);
+}
+@end
+
+@interface StudioRootView : NSView <NSTextFieldDelegate> {
 @public
     WidgetAppController *controller;
     LMSegments *modeSegments;
     LMBarButton *headerCreateBtn;
     NSTextField *placementLabel;
     PlacementChoice *placementChoice;
+    NSView *browseFilterBar;
+    LMSegments *browseCategorySegments;
+    BrowseSearchPillView *searchPillView;
+    NSTextField *searchField;
+    LMBarButton *clearSearchBtn;
+    NSTextField *matchCountLabel;
     NSScrollView *leftScroll;
     NSView *rightStage;
-    NSTextField *searchField;
+    FlippedCardBox *browsePreviewStage;
+    NSTextField *browseTitleLabel;
+    NSTextField *browseMetaLabel;
+    NSTextField *browseDescLabel;
+    LMSegments *browseSizeSegments;
+    NSArray *browseSizeKeys;
+    NSTextField *browseSingleSizeLabel;
+    NSScrollView *browseCardScroll;
+    WidgetCardView *browseCardView;
+    CatalogCardButton *browseCustomizeBtn;
+    CatalogCardButton *browseAddBtn;
+    NSString *selectedTemplateID;
+    NSString *selectedPreviewSize;
+    NSArray *lastFilteredIDs;
     CreatePaneView *createPane;
     NSArray *bodyKey;        // what Browse or On My Desktop was last built from
     NSInteger shownMode;
 }
 - (void)rebuildWithState:(NSDictionary *)state;
+- (BOOL)advancePreviewSpringsAt:(NSTimeInterval)now;
+- (void)clearSearch:(id)sender;
+- (void)linkHeaderAndTabsForMode:(NSInteger)modeIdx to:(NSView *)firstStop;
 @end
+
+static NSString *wSizeSpanText(NSString *sz) {
+    if ([sz isEqualToString:@"small"]) return @"1×1";
+    if ([sz isEqualToString:@"medium"]) return @"2×1";
+    if ([sz isEqualToString:@"large"]) return @"2×2";
+    if ([sz isEqualToString:@"wide"]) return @"3×1";
+    return sz ?: @"";
+}
+
+static NSString *wSizeFullText(NSString *sz, BOOL compact) {
+    NSString *span = wSizeSpanText(sz);
+    if (compact) return span;
+    if ([sz isEqualToString:@"small"]) return @"Small (1×1)";
+    if ([sz isEqualToString:@"medium"]) return @"Medium (2×1)";
+    if ([sz isEqualToString:@"large"]) return @"Large (2×2)";
+    if ([sz isEqualToString:@"wide"]) return @"Wide (3×1)";
+    return sz ?: @"";
+}
 
 @implementation StudioRootView
 - (BOOL)isFlipped { return YES; }
@@ -3889,13 +4528,90 @@ static const CGFloat ChatPad = 12.0;
         [placementChoice setAction:@selector(placementChanged:)];
         [self addSubview:placementChoice];
 
-        leftScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(24, LMSizeHeader + 54, 420, NSHeight(frame) - LMSizeHeader - 74)];
+        // Persistent Browse filter bar (survives rebuildWithState so searchField never drops focus).
+        browseFilterBar = [[FlippedContainerView alloc] initWithFrame:NSZeroRect];
+        browseCategorySegments = [[LMSegments alloc]
+            initWithFrame:NSMakeRect(0, 0, 500, 32)
+                   labels:[NSArray arrayWithObjects:@"All", @"Time & Weather", @"Productivity", @"System & Media", @"Utilities & AI", nil]
+                   target:self
+                   action:@selector(categorySegmentChanged:)];
+        [browseCategorySegments setEqualWidths:NO];
+        [browseFilterBar addSubview:browseCategorySegments];
+
+        searchPillView = [[BrowseSearchPillView alloc] initWithFrame:NSMakeRect(0, 0, 220, 32)];
+        searchField = [[NSTextField alloc] initWithFrame:NSMakeRect(30, 5, 182, 22)];
+        [searchField setDrawsBackground:NO];
+        [searchField setBezeled:NO];
+        [searchField setBordered:NO];
+        [searchField setFocusRingType:NSFocusRingTypeNone];
+        [searchField setFont:LMFontWeight(13, 400)];
+        [searchField setDelegate:self];
+        [searchField setTarget:self];
+        [searchField setAction:@selector(searchChanged:)];
+        if ([searchField respondsToSelector:@selector(cell)] && [[searchField cell] respondsToSelector:@selector(setPlaceholderString:)]) {
+            [[searchField cell] setPlaceholderString:@"Search widgets…"];
+        }
+        [searchField setToolTip:@"Search widgets (Ctrl+F)"];
+        searchPillView->field = searchField;
+        [searchPillView addSubview:searchField];
+        [browseFilterBar addSubview:searchPillView];
+
+        clearSearchBtn = [[LMBarButton alloc] initWithFrame:NSMakeRect(0, 0, 28, 28)];
+        [clearSearchBtn configure:@"Clear Search" label:@"×" selected:NO palette:LMPaletteCurrent()];
+        [clearSearchBtn setTarget:self];
+        [clearSearchBtn setAction:@selector(clearSearch:)];
+        [clearSearchBtn setHidden:YES];
+        [browseFilterBar addSubview:clearSearchBtn];
+
+        matchCountLabel = [wLabel(@"", 12, 400, LMRawColor(LMPaletteCurrent().muted)) retain];
+        [matchCountLabel setAlignment:NSRightTextAlignment];
+        [browseFilterBar addSubview:matchCountLabel];
+        [self addSubview:browseFilterBar];
+
+        leftScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(24, LMSizeHeader + 54, 340, NSHeight(frame) - LMSizeHeader - 74)];
         [leftScroll setHasVerticalScroller:YES];
         [leftScroll setDrawsBackground:NO];
+        [leftScroll setBorderType:NSNoBorder];
         [self addSubview:leftScroll];
 
-        rightStage = [[FlippedContainerView alloc] initWithFrame:NSMakeRect(460, LMSizeHeader + 54, NSWidth(frame) - 484, NSHeight(frame) - LMSizeHeader - 74)];
+        rightStage = [[FlippedContainerView alloc] initWithFrame:NSMakeRect(380, LMSizeHeader + 54, NSWidth(frame) - 404, NSHeight(frame) - LMSizeHeader - 74)];
         [self addSubview:rightStage];
+
+        browsePreviewStage = [[FlippedCardBox alloc] initWithFrame:NSZeroRect];
+        browsePreviewStage->sidebarTone = YES;
+        browsePreviewStage->radius = 12.0;
+        [browsePreviewStage setHidden:YES];
+        [self addSubview:browsePreviewStage];
+
+        browseTitleLabel = [wLabel(@"", 16, 600, LMRawColor(LMPaletteCurrent().ink)) retain];
+        [browsePreviewStage addSubview:browseTitleLabel];
+        browseMetaLabel = [wLabel(@"", 12, 500, LMRawColor(LMPaletteCurrent().accentText)) retain];
+        [browsePreviewStage addSubview:browseMetaLabel];
+        browseDescLabel = [wLabel(@"", 13, 400, LMRawColor(LMPaletteCurrent().muted)) retain];
+        [browsePreviewStage addSubview:browseDescLabel];
+        browseSingleSizeLabel = [wLabel(@"", 12, 500, LMRawColor(LMPaletteCurrent().muted)) retain];
+        [browsePreviewStage addSubview:browseSingleSizeLabel];
+
+        browseCardScroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
+        [browseCardScroll setDrawsBackground:NO];
+        [browseCardScroll setBorderType:NSNoBorder];
+        [browsePreviewStage addSubview:browseCardScroll];
+
+        browseCustomizeBtn = [[CatalogCardButton alloc] initWithFrame:NSZeroRect];
+        browseCustomizeBtn->customizeMode = YES;
+        [browseCustomizeBtn configure:@"Customize Widget" label:@"Customize…" selected:NO palette:LMPaletteCurrent()];
+        [browseCustomizeBtn setOutlined:YES];
+        [browseCustomizeBtn setTarget:self];
+        [browseCustomizeBtn setAction:@selector(placeOrCustomizeTemplate:)];
+        [browsePreviewStage addSubview:browseCustomizeBtn];
+
+        browseAddBtn = [[CatalogCardButton alloc] initWithFrame:NSZeroRect];
+        browseAddBtn->customizeMode = NO;
+        [browseAddBtn configure:@"Add to Desktop" label:@"Add to Desktop" selected:NO palette:LMPaletteCurrent()];
+        [browseAddBtn setPrimary:YES];
+        [browseAddBtn setTarget:self];
+        [browseAddBtn setAction:@selector(placeOrCustomizeTemplate:)];
+        [browsePreviewStage addSubview:browseAddBtn];
 
         createPane = [[CreatePaneView alloc] initWithFrame:NSZeroRect controller:ctrl];
         [createPane setHidden:YES];
@@ -3910,12 +4626,50 @@ static const CGFloat ChatPad = 12.0;
     [headerCreateBtn release];
     [placementLabel release];
     [placementChoice release];
+    [browseFilterBar release];
+    [browseCategorySegments release];
+    [searchPillView release];
+    [searchField release];
+    [clearSearchBtn release];
+    [matchCountLabel release];
     [leftScroll release];
     [rightStage release];
-    [searchField release];
+    [browsePreviewStage release];
+    [browseTitleLabel release];
+    [browseMetaLabel release];
+    [browseDescLabel release];
+    [browseSizeSegments release];
+    [browseSizeKeys release];
+    [browseSingleSizeLabel release];
+    [browseCardScroll release];
+    [browseCardView release];
+    [browseCustomizeBtn release];
+    [browseAddBtn release];
+    [selectedTemplateID release];
+    [selectedPreviewSize release];
+    [lastFilteredIDs release];
     [createPane release];
     [bodyKey release];
     [super dealloc];
+}
+
+- (BOOL)advancePreviewSpringsAt:(NSTimeInterval)now {
+    BOOL moving = NO;
+    if (browseCardView) moving |= [browseCardView advanceCardSpringsAt:now];
+    if (createPane && createPane->cardView) moving |= [createPane->cardView advanceCardSpringsAt:now];
+    return moving;
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (shownMode == 0 && ([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask))) {
+        NSString *chars = [[event charactersIgnoringModifiers] lowercaseString];
+        if ([chars isEqualToString:@"f"] || ([chars length] && [chars characterAtIndex:0] == 6)) {
+            [[self window] makeFirstResponder:searchField];
+            [searchPillView setNeedsDisplay:YES];
+            return YES;
+        }
+    }
+    return [super performKeyEquivalent:event];
 }
 
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
@@ -3992,6 +4746,16 @@ static const CGFloat ChatPad = 12.0;
     }
 }
 
+- (void)categorySegmentChanged:(id)sender {
+    (void)sender;
+    static NSString *const catIDs[5] = { @"all", @"time_weather", @"productivity", @"system_media", @"utilities_ai" };
+    NSInteger idx = [browseCategorySegments selectedIndex];
+    if (idx < 0 || idx >= 5) idx = 0;
+    [controller->selectedCategory autorelease];
+    controller->selectedCategory = [catIDs[idx] copy];
+    [self rebuildWithState:controller->latestState];
+}
+
 - (void)selectCategoryButton:(LMBarButton *)sender {
     [controller->selectedCategory autorelease];
     controller->selectedCategory = [[sender command] copy];
@@ -4004,13 +4768,93 @@ static const CGFloat ChatPad = 12.0;
     [self rebuildWithState:controller->latestState];
 }
 
+- (void)controlTextDidBeginEditing:(NSNotification *)note {
+    if ([note object] == searchField) [searchPillView setNeedsDisplay:YES];
+}
+
+- (void)controlTextDidEndEditing:(NSNotification *)note {
+    if ([note object] == searchField) [searchPillView setNeedsDisplay:YES];
+}
+
+- (void)controlTextDidChange:(NSNotification *)note {
+    if ([note object] == searchField) {
+        [controller->searchQuery autorelease];
+        controller->searchQuery = [[searchField stringValue] copy];
+        [searchPillView setNeedsDisplay:YES];
+        [self rebuildWithState:controller->latestState];
+    }
+}
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)cmd {
+    (void)textView;
+    if (control != searchField) return NO;
+    if (cmd == @selector(cancelOperation:)) {
+        [self clearSearch:nil];
+        return YES;
+    }
+    if (cmd == @selector(moveDown:) || cmd == @selector(moveUp:)) {
+        if ([lastFilteredIDs count]) {
+            NSUInteger cur = selectedTemplateID ? [lastFilteredIDs indexOfObject:selectedTemplateID] : NSNotFound;
+            NSInteger nextIdx = (cur == NSNotFound) ? 0
+                : ((NSInteger)cur + (cmd == @selector(moveDown:) ? 1 : -1) + (NSInteger)[lastFilteredIDs count]) % (NSInteger)[lastFilteredIDs count];
+            [selectedTemplateID release];
+            selectedTemplateID = [[lastFilteredIDs objectAtIndex:(NSUInteger)nextIdx] copy];
+            [selectedPreviewSize release];
+            selectedPreviewSize = nil;
+            [self rebuildWithState:controller->latestState];
+        }
+        return YES;
+    }
+    return NO;
+}
+
+- (void)clearSearch:(id)sender {
+    (void)sender;
+    [controller->searchQuery release];
+    controller->searchQuery = [@"" copy];
+    [searchField setStringValue:@""];
+    [self rebuildWithState:controller->latestState];
+    [[self window] makeFirstResponder:searchField];
+}
+
+- (void)createFromSearch:(id)sender {
+    (void)sender;
+    NSString *q = [[controller->searchQuery copy] autorelease] ?: @"";
+    [self jumpToCreate:nil];
+    if ([q length] && createPane && createPane->promptField) {
+        [createPane->promptField setStringValue:q];
+    }
+}
+
+- (void)selectCatalogRow:(CatalogRowBox *)sender {
+    if (![sender isKindOfClass:[CatalogRowBox class]] || ![sender->templateID length]) return;
+    if (![sender->templateID isEqualToString:selectedTemplateID]) {
+        [selectedTemplateID release];
+        selectedTemplateID = [sender->templateID copy];
+        [selectedPreviewSize release];
+        selectedPreviewSize = nil;
+        [self rebuildWithState:controller->latestState];
+    }
+}
+
+- (void)browseSizeChanged:(id)sender {
+    (void)sender;
+    NSInteger idx = [browseSizeSegments selectedIndex];
+    if (idx < 0 || idx >= (NSInteger)[browseSizeKeys count]) return;
+    [selectedPreviewSize release];
+    selectedPreviewSize = [[browseSizeKeys objectAtIndex:(NSUInteger)idx] copy];
+    [self rebuildWithState:controller->latestState];
+}
+
 - (void)placeOrCustomizeTemplate:(CatalogCardButton *)sender {
-    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+    NSMutableDictionary *op = [NSMutableDictionary dictionaryWithObjectsAndKeys:
         @"place_template", @"op",
         sender->templateID ?: @"", @"template_id",
         [NSNumber numberWithBool:sender->customizeMode], @"customize_first",
         [controller placementOutput], @"output",
-        nil]];
+        nil];
+    if ([sender->previewSize length]) [op setObject:sender->previewSize forKey:@"size"];
+    [[WidgetBrokerClient shared] sendOp:op];
 }
 
 // Edit > Undo and Redo act on the draft.
@@ -4078,6 +4922,40 @@ static const CGFloat ChatPad = 12.0;
     [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"undo_remove" forKey:@"op"]];
 }
 
+static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
+    (void)ctx;
+    NSInteger ta = [(NSButton *)a tag], tb = [(NSButton *)b tag];
+    return ta < tb ? NSOrderedAscending : (ta > tb ? NSOrderedDescending : NSOrderedSame);
+}
+
+// Explicit Tab loop across mode tabs, optional header controls, LumenHeader buttons and body.
+// Avoids recalculateKeyViewLoop outside NSKeyDown, where LMHeaderButton.canBecomeKeyView is NO.
+- (void)linkHeaderAndTabsForMode:(NSInteger)modeIdx to:(NSView *)firstStop {
+    NSMutableArray *tail = [NSMutableArray arrayWithObjects:
+        [modeSegments buttonAtIndex:0],
+        [modeSegments buttonAtIndex:1],
+        [modeSegments buttonAtIndex:2], nil];
+    if (modeIdx != 1 && headerCreateBtn) [tail addObject:headerCreateBtn];
+    if (placementChoice) [tail addObject:placementChoice];
+    Class hdrCls = LMHeaderClass();
+    if (hdrCls) {
+        for (NSView *sv in [self subviews]) {
+            if (![sv isKindOfClass:hdrCls]) continue;
+            NSMutableArray *hdrBtns = [NSMutableArray array];
+            for (NSView *hv in [sv subviews]) {
+                if ([hv isKindOfClass:[NSButton class]]) [hdrBtns addObject:hv];
+            }
+            [hdrBtns sortUsingFunction:wCompareHeaderButtons context:NULL];
+            [tail addObjectsFromArray:hdrBtns];
+            break;
+        }
+    }
+    if (firstStop) [tail addObject:firstStop];
+    for (NSUInteger i = 0; i + 1 < [tail count]; i++) {
+        [[tail objectAtIndex:i] setNextKeyView:[tail objectAtIndex:i + 1]];
+    }
+}
+
 - (void)rebuildWithState:(NSDictionary *)state {
     if (!state) return;
     LMPalette pal = LMPaletteCurrent();
@@ -4092,8 +4970,10 @@ static const CGFloat ChatPad = 12.0;
     BOOL entered = shownMode != modeIdx;
     shownMode = modeIdx;
     [createPane setHidden:(modeIdx != 1)];
+    [browseFilterBar setHidden:(modeIdx != 0)];
     [leftScroll setHidden:(modeIdx != 0)];
-    [rightStage setHidden:(modeIdx == 1)];
+    [browsePreviewStage setHidden:(modeIdx != 0)];
+    [rightStage setHidden:(modeIdx != 2)];
 
     if (modeIdx == 1) {
         // Create keeps its views between updates. See CreatePaneView.
@@ -4102,6 +4982,7 @@ static const CGFloat ChatPad = 12.0;
         [createPane setFrame:NSMakeRect(24, bodyY, NSWidth(b) - 48, bodyH)];
         [createPane applyState:state];
         [createPane linkKeyViewsThen:[modeSegments buttonAtIndex:0]];
+        [self linkHeaderAndTabsForMode:1 to:createPane->statusLabel];
         if (entered) [createPane focusPrompt];
         [self setNeedsDisplay:YES];
         return;
@@ -4113,6 +4994,7 @@ static const CGFloat ChatPad = 12.0;
         [NSNumber numberWithInteger:modeIdx], NSStringFromRect(b),
         [NSNumber numberWithUnsignedInt:pal.windowBg ^ (pal.accentFill << 1)],
         controller->selectedCategory ?: @"", controller->searchQuery ?: @"",
+        selectedTemplateID ?: @"", selectedPreviewSize ?: @"",
         wArr(state, @"outputs"), [NSNumber numberWithBool:wBool(state, @"can_undo_remove")],
         modeIdx == 0 ? (id)wArr(state, @"catalog") : (id)wArr(state, @"widgets"),
         modeIdx == 0 ? (id)wArr(state, @"categories") : (id)@"", nil];
@@ -4120,130 +5002,342 @@ static const CGFloat ChatPad = 12.0;
     [bodyKey release];
     bodyKey = [key retain];
 
-    NSArray *rightSubs = [[[rightStage subviews] copy] autorelease];
-    for (NSView *sv in rightSubs) [sv removeFromSuperview];
-
     if (modeIdx == 0) {
-        // ==================== BROWSE WIDGETS ====================
-        CGFloat catW = 196;
-        [leftScroll setFrame:NSMakeRect(24, bodyY, catW, bodyH)];
-        [rightStage setFrame:NSMakeRect(24 + catW + 16, bodyY, NSWidth(b) - catW - 64, bodyH)];
-
-        NSArray *cats = wArr(state, @"categories");
-        CGFloat catsContentH = [cats count] * 36 + 12;
-        [leftScroll setHasVerticalScroller:(catsContentH > bodyH)];
-        CGFloat catClipW = MAX(140, [leftScroll contentSize].width - (catsContentH > bodyH ? 8 : 0));
-        FlippedContainerView *catView = [[[FlippedContainerView alloc] initWithFrame:NSMakeRect(0, 0, catClipW, MAX(bodyH, catsContentH))] autorelease];
-        CGFloat cy = 4;
+        // ==================== BROWSE WIDGETS (Master-Detail) ====================
+        CGFloat contentW = NSWidth(b) - 48;
+        BOOL wideBar = contentW >= 860;
+        CGFloat barH = wideBar ? 38 : 76;
+        [browseFilterBar setFrame:NSMakeRect(24, bodyY, contentW, barH)];
         NSString *selCat = [controller->selectedCategory length] ? controller->selectedCategory : @"all";
-        for (NSDictionary *cat in cats) {
-            NSString *cid = wStr(cat, @"id");
-            BOOL active = [cid isEqualToString:selCat];
-            LMBarButton *cb = [[[LMBarButton alloc] initWithFrame:NSMakeRect(0, cy, catClipW - 4, 32)] autorelease];
-            [cb configure:cid label:wStr(cat, @"label") selected:active palette:pal];
-            [cb setToolTip:wStr(cat, @"label")];
-            [cb setTonal:active];
-            [cb setTarget:self];
-            [cb setAction:@selector(selectCategoryButton:)];
-            [catView addSubview:cb];
-            cy += 36;
+        NSInteger catIdx = [selCat isEqualToString:@"time_weather"] ? 1
+            : ([selCat isEqualToString:@"productivity"] ? 2
+            : ([selCat isEqualToString:@"system_media"] ? 3
+            : ([selCat isEqualToString:@"utilities_ai"] ? 4 : 0)));
+        [browseCategorySegments setSelectedIndex:catIdx];
+        CGFloat segMinW = [browseCategorySegments minimumSingleLineWidth];
+        CGFloat searchW = wideBar ? MIN(280, MAX(180, contentW - segMinW - 104)) : MAX(180, contentW - 88);
+        if (wideBar) {
+            [browseCategorySegments setFrame:NSMakeRect(0, 2, MIN(segMinW + 12, contentW - searchW - 96), 32)];
+            [searchPillView setFrame:NSMakeRect(contentW - searchW - 68, 2, searchW, 32)];
+            [clearSearchBtn setFrame:NSMakeRect(NSMaxX([searchPillView frame]) + 4, 4, 28, 28)];
+            [matchCountLabel setFrame:NSMakeRect(contentW - 36, 9, 36, 18)];
+        } else {
+            [browseCategorySegments setFrame:NSMakeRect(0, 2, contentW, 32)];
+            [searchPillView setFrame:NSMakeRect(0, 40, searchW, 32)];
+            [clearSearchBtn setFrame:NSMakeRect(NSMaxX([searchPillView frame]) + 4, 42, 28, 28)];
+            [matchCountLabel setFrame:NSMakeRect(contentW - 56, 47, 56, 18)];
         }
-        [leftScroll setDocumentView:catView];
-
-        CGFloat rw = NSWidth([rightStage bounds]);
-        [searchField release];
-        searchField = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, MIN(320, rw - 16), 32)];
-        [searchField setFont:LMFontWeight(13.5, 400)];
-        [searchField setStringValue:(controller->searchQuery ?: @"")];
-        if ([searchField respondsToSelector:@selector(cell)] && [[searchField cell] respondsToSelector:@selector(setPlaceholderString:)]) {
-            [[searchField cell] setPlaceholderString:@"Search templates or drop a folder / file…"];
+        [searchField setFrame:NSMakeRect(30, 5, MAX(40, searchW - 38), 22)];
+        [searchField setTextColor:LMRawColor(pal.ink)];
+        [searchPillView setNeedsDisplay:YES];
+        NSString *qRaw = controller->searchQuery ?: @"";
+        if (![searchField currentEditor] && ![[searchField stringValue] isEqualToString:qRaw]) {
+            [searchField setStringValue:qRaw];
         }
-        [searchField setTarget:self];
-        [searchField setAction:@selector(searchChanged:)];
-        [rightStage addSubview:searchField];
-
-        CGFloat gridH = MAX(120, bodyH - 42);
-        NSScrollView *gridScroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, 42, rw, gridH)] autorelease];
-        [gridScroll setDrawsBackground:NO];
+        [clearSearchBtn setHidden:![qRaw length]];
+        [clearSearchBtn configure:@"Clear Search" label:@"×" selected:NO palette:pal];
+        [clearSearchBtn setTonal:NO];
 
         NSArray *catalog = wArr(state, @"catalog");
         NSMutableArray *filtered = [NSMutableArray array];
-        NSString *q = [(controller->searchQuery ?: @"") lowercaseString];
+        NSMutableArray *fIDs = [NSMutableArray array];
+        NSString *q = [[qRaw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
         for (NSDictionary *item in catalog) {
             if (![selCat isEqualToString:@"all"] && ![wStr(item, @"category") isEqualToString:selCat]) continue;
             if ([q length]) {
-                NSString *hay = [[NSString stringWithFormat:@"%@ %@ %@",
-                    wStr(item, @"name"), wStr(item, @"description"), wStr(item, @"prompt_card")] lowercaseString];
+                NSArray *kws = wArr(item, @"keywords");
+                NSString *kwStr = [kws count] ? [kws componentsJoinedByString:@" "] : @"";
+                NSString *hay = [[NSString stringWithFormat:@"%@ %@ %@ %@ %@",
+                    wStr(item, @"name"), wStr(item, @"description"), wStr(item, @"prompt_card"),
+                    wStr(item, @"category_label"), kwStr] lowercaseString];
                 if ([hay rangeOfString:q].location == NSNotFound) continue;
             }
             [filtered addObject:item];
+            [fIDs addObject:wStr(item, @"template_id")];
         }
+        [lastFilteredIDs release];
+        lastFilteredIDs = [fIDs copy];
+        [matchCountLabel setStringValue:[NSString stringWithFormat:@"%lu", (unsigned long)[filtered count]]];
+        [matchCountLabel setTextColor:LMRawColor(pal.muted)];
 
-        CGFloat cardH = 108;
-        CGFloat cardsTotalH = [filtered count] * (cardH + 12);
-        BOOL gridNeedsScroll = cardsTotalH > gridH;
-        [gridScroll setHasVerticalScroller:gridNeedsScroll];
-        CGFloat gridClipW = MAX(280, [gridScroll contentSize].width);
-        CGFloat boxW = gridClipW - (gridNeedsScroll ? 12 : 0);
-        CGFloat docH = MAX(gridH, cardsTotalH + 4);
-        FlippedContainerView *cardsDoc = [[[FlippedContainerView alloc] initWithFrame:NSMakeRect(0, 0, gridClipW, docH)] autorelease];
-        CGFloat iy = 0;
+        // Maintain selected template within filtered set.
+        NSDictionary *selectedItem = nil;
         for (NSDictionary *item in filtered) {
-            FlippedCardBox *box = [[[FlippedCardBox alloc] initWithFrame:NSMakeRect(0, iy, boxW, cardH)] autorelease];
-            box->radius = 12.0;
-
-            CGFloat addW = 98, custW = 96;
-            CGFloat addX = boxW - 18 - addW;
-            CGFloat custX = addX - 8 - custW;
-            CGFloat copyW = MAX(120, custX - 18 - 12);
-
-            NSTextField *tLbl = [[[NSTextField alloc] initWithFrame:NSMakeRect(18, 12, copyW, 22)] autorelease];
-            [tLbl setEditable:NO]; [tLbl setSelectable:NO]; [tLbl setBezeled:NO]; [tLbl setDrawsBackground:NO];
-            [tLbl setFont:LMFontWeight(15, 600)];
-            [tLbl setTextColor:LMRawColor(pal.ink)];
-            [tLbl setStringValue:wStr(item, @"name")];
-            [box addSubview:tLbl];
-
-            NSTextField *dLbl = [[[NSTextField alloc] initWithFrame:NSMakeRect(18, 36, copyW, 20)] autorelease];
-            [dLbl setEditable:NO]; [dLbl setSelectable:NO]; [dLbl setBezeled:NO]; [dLbl setDrawsBackground:NO];
-            [dLbl setFont:LMFontWeight(13, 400)];
-            [dLbl setTextColor:LMRawColor(pal.muted)];
-            [dLbl setStringValue:wStr(item, @"description")];
-            [box addSubview:dLbl];
-
-            NSTextField *pLbl = [[[NSTextField alloc] initWithFrame:NSMakeRect(18, 62, boxW - 36, 34)] autorelease];
-            [pLbl setEditable:NO]; [pLbl setSelectable:NO]; [pLbl setBezeled:NO]; [pLbl setDrawsBackground:NO];
-            [pLbl setFont:LMFontWeight(12, 500)];
-            [pLbl setTextColor:LMRawColor(pal.accentText)];
-            [pLbl setStringValue:[NSString stringWithFormat:@"Prompt: “%@”", wStr(item, @"prompt_card")]];
-            [box addSubview:pLbl];
-
-            NSString *tid = wStr(item, @"template_id");
-            CatalogCardButton *custBtn = [[[CatalogCardButton alloc] initWithFrame:NSMakeRect(custX, 14, custW, 32)] autorelease];
-            custBtn->templateID = [tid copy];
-            custBtn->customizeMode = YES;
-            [custBtn configure:[@"Customize " stringByAppendingString:wStr(item, @"name")] label:@"Customize…" selected:NO palette:pal];
-            [custBtn setOutlined:YES];
-            [custBtn setTarget:self];
-            [custBtn setAction:@selector(placeOrCustomizeTemplate:)];
-            [box addSubview:custBtn];
-
-            CatalogCardButton *addBtn = [[[CatalogCardButton alloc] initWithFrame:NSMakeRect(addX, 14, addW, 32)] autorelease];
-            addBtn->templateID = [tid copy];
-            addBtn->customizeMode = NO;
-            [addBtn configure:[@"Add " stringByAppendingString:wStr(item, @"name")] label:@"Add" selected:NO palette:pal];
-            [addBtn setPrimary:YES];
-            [addBtn setTarget:self];
-            [addBtn setAction:@selector(placeOrCustomizeTemplate:)];
-            [box addSubview:addBtn];
-
-            [cardsDoc addSubview:box];
-            iy += cardH + 12;
+            if ([wStr(item, @"template_id") isEqualToString:selectedTemplateID]) {
+                selectedItem = item;
+                break;
+            }
         }
-        [gridScroll setDocumentView:cardsDoc];
-        [rightStage addSubview:gridScroll];
+        if (!selectedItem && [filtered count]) {
+            selectedItem = [filtered objectAtIndex:0];
+            [selectedTemplateID release];
+            selectedTemplateID = [wStr(selectedItem, @"template_id") copy];
+            [selectedPreviewSize release];
+            selectedPreviewSize = nil;
+        }
+
+        CGFloat splitY = bodyY + barH + 10;
+        CGFloat splitH = MAX(180, bodyH - barH - 10);
+        BOOL widePreview = [selectedPreviewSize isEqualToString:@"wide"] || (selectedItem && [wStr(selectedItem, @"preferred_size") isEqualToString:@"wide"] && !selectedPreviewSize);
+        CGFloat listW = (widePreview && contentW >= 860) ? 280 : MIN(360, MAX(250, floor(contentW * 0.40)));
+        CGFloat stageX = 24 + listW + 16;
+        CGFloat stageW = MAX(260, contentW - listW - 16);
+        [leftScroll setFrame:NSMakeRect(24, splitY, listW, splitH)];
+        [browsePreviewStage setFrame:NSMakeRect(stageX, splitY, stageW, splitH)];
+        [browsePreviewStage setNeedsDisplay:YES];
+
+        // ---- Left master list ----
+        CGFloat rowH = 76;
+        CGFloat rowGap = 8;
+        CGFloat totalH = [filtered count] ? ([filtered count] * (rowH + rowGap) - rowGap) : 140;
+        BOOL needsScroll = totalH > splitH;
+        [leftScroll setHasVerticalScroller:needsScroll];
+        CGFloat clipW = MAX(220, [leftScroll contentSize].width);
+        CGFloat rowW = clipW - (needsScroll ? 12 : 0);
+        FlippedContainerView *listDoc = [[[FlippedContainerView alloc] initWithFrame:NSMakeRect(0, 0, clipW, MAX(splitH, totalH + 4))] autorelease];
+        if (![filtered count]) {
+            NSTextField *empty = wLabel([q length]
+                ? [NSString stringWithFormat:@"No widgets match “%@”.", qRaw]
+                : @"No widgets in this category yet.",
+                14, 600, LMRawColor(pal.ink));
+            [empty setFrame:NSMakeRect(12, 24, rowW - 24, 24)];
+            [listDoc addSubview:empty];
+            if ([q length]) {
+                LMBarButton *clrBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(12, 60, 112, 32)] autorelease];
+                [clrBtn configure:@"Clear Search" label:@"Clear Search" selected:NO palette:pal];
+                [clrBtn setTonal:YES];
+                [clrBtn setTarget:self];
+                [clrBtn setAction:@selector(clearSearch:)];
+                [listDoc addSubview:clrBtn];
+
+                LMBarButton *mkBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(132, 60, MIN(rowW - 144, 180), 32)] autorelease];
+                NSString *mkLbl = LMFit([NSString stringWithFormat:@"Create “%@”…", qRaw], MIN(rowW - 160, 164),
+                    [NSDictionary dictionaryWithObject:LMFontWeight(13, 600) forKey:NSFontAttributeName]);
+                [mkBtn configure:@"Create Widget from Search" label:mkLbl selected:NO palette:pal];
+                [mkBtn setPrimary:YES];
+                [mkBtn setTarget:self];
+                [mkBtn setAction:@selector(createFromSearch:)];
+                [listDoc addSubview:mkBtn];
+            }
+        } else {
+            CGFloat iy = 0;
+            for (NSDictionary *item in filtered) {
+                NSString *tid = wStr(item, @"template_id");
+                BOOL isSel = [tid isEqualToString:selectedTemplateID];
+                CatalogRowBox *box = [[[CatalogRowBox alloc] initWithFrame:NSMakeRect(0, iy, rowW, rowH)] autorelease];
+                box->radius = 12.0;
+                box->templateID = [tid copy];
+                box->selected = isSel;
+                box->clickTarget = self;
+                box->clickAction = @selector(selectCatalogRow:);
+
+                CGFloat addW = 64;
+                CGFloat addX = rowW - 12 - addW;
+                CGFloat textW = MAX(100, addX - 14 - 8);
+
+                NSString *fitName = LMFit(wStr(item, @"name"), textW,
+                    [NSDictionary dictionaryWithObject:LMFontWeight(14, 600) forKey:NSFontAttributeName]);
+                NSTextField *tLbl = wLabel(fitName, 14, 600, LMRawColor(pal.ink));
+                [tLbl setFrame:NSMakeRect(14, 10, textW, 20)];
+                [[tLbl cell] setLineBreakMode:NSLineBreakByTruncatingTail];
+                [box addSubview:tLbl];
+
+                NSMutableArray *spans = [NSMutableArray array];
+                for (NSString *sz in wArr(item, @"sizes")) [spans addObject:wSizeSpanText(sz)];
+                NSString *meta = [NSString stringWithFormat:@"%@ · %@", wStr(item, @"category_label"),
+                                  [spans componentsJoinedByString:@" · "]];
+                NSString *fitMeta = LMFit(meta, textW,
+                    [NSDictionary dictionaryWithObject:LMFontWeight(11.5, 500) forKey:NSFontAttributeName]);
+                NSTextField *mLbl = wLabel(fitMeta, 11.5, 500, LMRawColor(pal.accentText));
+                [mLbl setFrame:NSMakeRect(14, 30, textW, 16)];
+                [[mLbl cell] setLineBreakMode:NSLineBreakByTruncatingTail];
+                [box addSubview:mLbl];
+
+                NSString *fitDesc = LMFit(wStr(item, @"description"), textW,
+                    [NSDictionary dictionaryWithObject:LMFontWeight(12, 400) forKey:NSFontAttributeName]);
+                NSTextField *dLbl = wLabel(fitDesc, 12, 400, LMRawColor(pal.muted));
+                [dLbl setFrame:NSMakeRect(14, 48, textW, 18)];
+                [[dLbl cell] setLineBreakMode:NSLineBreakByTruncatingTail];
+                [box addSubview:dLbl];
+
+                CatalogCardButton *addBtn = [[[CatalogCardButton alloc] initWithFrame:NSMakeRect(addX, 22, addW, 32)] autorelease];
+                addBtn->templateID = [tid copy];
+                addBtn->previewSize = [wStr(item, @"preferred_size") copy];
+                addBtn->customizeMode = NO;
+                [addBtn configure:[@"Add " stringByAppendingString:wStr(item, @"name")] label:@"Add" selected:NO palette:pal];
+                [addBtn setPrimary:isSel];
+                [addBtn setTonal:!isSel];
+                [addBtn setTarget:self];
+                [addBtn setAction:@selector(placeOrCustomizeTemplate:)];
+                [box addSubview:addBtn];
+
+                [listDoc addSubview:box];
+                iy += rowH + rowGap;
+            }
+        }
+        [leftScroll setDocumentView:listDoc];
+
+        // ---- Right live interactive detail preview ----
+        BOOL hasSel = (selectedItem != nil);
+        [browseTitleLabel setHidden:!hasSel];
+        [browseMetaLabel setHidden:!hasSel];
+        [browseDescLabel setHidden:!hasSel];
+        [browseCardScroll setHidden:!hasSel];
+        [browseCustomizeBtn setHidden:!hasSel];
+        [browseAddBtn setHidden:!hasSel];
+        if (!hasSel) {
+            [browseSizeSegments setHidden:YES];
+            [browseSingleSizeLabel setHidden:YES];
+            NSMutableArray *emptyStops = [NSMutableArray arrayWithArray:[browseCategorySegments subviews]];
+            [emptyStops addObject:searchField];
+            [emptyStops addObject:clearSearchBtn];
+            [emptyStops addObject:[modeSegments buttonAtIndex:0]];
+            for (NSUInteger i = 0; i + 1 < [emptyStops count]; i++) {
+                [[emptyStops objectAtIndex:i] setNextKeyView:[emptyStops objectAtIndex:i + 1]];
+            }
+            [self linkHeaderAndTabsForMode:0 to:[browseCategorySegments buttonAtIndex:0]];
+            return;
+        }
+
+        NSString *selName = wStr(selectedItem, @"name");
+        NSString *selTID = wStr(selectedItem, @"template_id");
+        NSArray *sizes = wArr(selectedItem, @"sizes");
+        if (![sizes count]) sizes = [NSArray arrayWithObject:@"small"];
+        NSString *prefSz = wStr(selectedItem, @"preferred_size");
+        if (!selectedPreviewSize || ![sizes containsObject:selectedPreviewSize]) {
+            [selectedPreviewSize release];
+            selectedPreviewSize = [[sizes containsObject:prefSz] ? prefSz : [sizes objectAtIndex:0] copy];
+        }
+
+        [browseTitleLabel setStringValue:selName];
+        [browseTitleLabel setTextColor:LMRawColor(pal.ink)];
+        [browseTitleLabel setFrame:NSMakeRect(20, 16, stageW - 40, 24)];
+
+        NSString *visBadge = [wStr(selectedItem, @"visibility") isEqualToString:@"both"] ? @"Desktop & Lock"
+            : ([wStr(selectedItem, @"visibility") isEqualToString:@"lock_screen"] ? @"Lock Screen"
+            : ([wArr(selectedItem, @"allowed_visibilities") containsObject:@"lock_screen"] ? @"Desktop · Lock-ready" : @"Desktop Only"));
+        NSString *metaLine = [NSString stringWithFormat:@"%@  ·  %@  ·  %@",
+                              wStr(selectedItem, @"category_label"),
+                              visBadge,
+                              wStr(selectedItem, @"refresh_summary")];
+        [browseMetaLabel setStringValue:metaLine];
+        [browseMetaLabel setTextColor:LMRawColor(pal.accentText)];
+        [browseMetaLabel setFrame:NSMakeRect(20, 40, stageW - 40, 18)];
+
+        [browseDescLabel setStringValue:wStr(selectedItem, @"description")];
+        [browseDescLabel setTextColor:LMRawColor(pal.muted)];
+        [browseDescLabel setFrame:NSMakeRect(20, 62, stageW - 40, 34)];
+
+        BOOL compactSz = stageW < 460;
+        if ([sizes count] >= 2) {
+            [browseSingleSizeLabel setHidden:YES];
+            if (![browseSizeKeys isEqual:sizes] || !browseSizeSegments) {
+                [browseSizeSegments removeFromSuperview];
+                [browseSizeSegments release];
+                [browseSizeKeys release];
+                browseSizeKeys = [sizes copy];
+                NSMutableArray *labels = [NSMutableArray array];
+                for (NSString *sz in sizes) [labels addObject:wSizeFullText(sz, compactSz)];
+                browseSizeSegments = [[LMSegments alloc] initWithFrame:NSMakeRect(20, 102, stageW - 40, 32)
+                                                                labels:labels
+                                                                target:self
+                                                                action:@selector(browseSizeChanged:)];
+                [browseSizeSegments setEqualWidths:NO];
+                [browsePreviewStage addSubview:browseSizeSegments];
+            } else {
+                for (NSUInteger si = 0; si < [sizes count]; si++) {
+                    [[browseSizeSegments buttonAtIndex:(NSInteger)si] setTitle:wSizeFullText([sizes objectAtIndex:si], compactSz)];
+                }
+                [browseSizeSegments resizeSubviewsWithOldSize:[browseSizeSegments bounds].size];
+            }
+            [browseSizeSegments setHidden:NO];
+            [browseSizeSegments setFrame:NSMakeRect(20, 102, MIN(stageW - 40, MAX(220, [browseSizeSegments minimumSingleLineWidth] + 16)), 32)];
+            [browseSizeSegments setSelectedIndex:(NSInteger)[sizes indexOfObject:selectedPreviewSize]];
+        } else {
+            [browseSizeSegments setHidden:YES];
+            [browseSingleSizeLabel setHidden:NO];
+            [browseSingleSizeLabel setStringValue:wSizeFullText([sizes objectAtIndex:0], NO)];
+            [browseSingleSizeLabel setTextColor:LMRawColor(pal.muted)];
+            [browseSingleSizeLabel setFrame:NSMakeRect(20, 108, stageW - 40, 20)];
+        }
+
+        // Live interactive preview card
+        NSDictionary *previews = wSub(selectedItem, @"previews");
+        NSDictionary *pData = wSub(previews, selectedPreviewSize);
+        CGFloat cw = MAX(168, wDouble(pData, @"width"));
+        CGFloat ch = MAX(168, wDouble(pData, @"height"));
+        CGFloat cardAreaY = 144;
+        CGFloat footerY = splitH - 52;
+        CGFloat cardAreaH = MAX(120, footerY - cardAreaY - 8);
+        [browseCardScroll setFrame:NSMakeRect(12, cardAreaY, stageW - 24, cardAreaH)];
+        [browseCardScroll setHasVerticalScroller:(ch > cardAreaH)];
+        [browseCardScroll setHasHorizontalScroller:(cw > stageW - 24)];
+        NSSize clip = [browseCardScroll contentSize];
+        CGFloat docW = MAX(clip.width, cw + 16);
+        CGFloat docH = MAX(clip.height, ch + 16);
+        NSRect cardFrame = NSMakeRect(MAX(8, floor((docW - cw) * 0.5)), MAX(8, floor((docH - ch) * 0.5)), cw, ch);
+        if (!browseCardView || !NSEqualSizes([browseCardView frame].size, cardFrame.size)) {
+            [browseCardView release];
+            browseCardView = [[WidgetCardView alloc] initWithFrame:cardFrame];
+            FlippedContainerView *holder = [[[FlippedContainerView alloc] initWithFrame:NSMakeRect(0, 0, docW, docH)] autorelease];
+            [holder addSubview:browseCardView];
+            [browseCardScroll setDocumentView:holder];
+            [[browseCardScroll contentView] scrollToPoint:NSZeroPoint];
+            [browseCardScroll reflectScrolledClipView:[browseCardScroll contentView]];
+        }
+        [[browseCardView superview] setFrameSize:NSMakeSize(docW, docH)];
+        [browseCardView setFrame:cardFrame];
+        NSDictionary *cardModel = [NSDictionary dictionaryWithObjectsAndKeys:
+            [@"__preview__:" stringByAppendingString:selTID], @"widget_id",
+            selName, @"name",
+            selectedPreviewSize, @"size",
+            [NSNumber numberWithDouble:cw], @"width",
+            [NSNumber numberWithDouble:ch], @"height",
+            wSub(pData, @"tree") ?: [NSDictionary dictionary], @"tree",
+            nil];
+        [browseCardView configureWithModel:cardModel draft:YES peek:NO];
+        [browseCardView setNeedsDisplay:YES];
+
+        // Footer actions
+        CGFloat addW = 148, custW = 112;
+        [browseAddBtn->templateID release];
+        browseAddBtn->templateID = [selTID copy];
+        [browseAddBtn->previewSize release];
+        browseAddBtn->previewSize = [selectedPreviewSize copy];
+        [browseAddBtn configure:[@"Add " stringByAppendingString:selName] label:@"Add to Desktop" selected:NO palette:pal];
+        [browseAddBtn setPrimary:YES];
+        [browseAddBtn setFrame:NSMakeRect(stageW - 20 - addW, footerY, addW, 34)];
+
+        [browseCustomizeBtn->templateID release];
+        browseCustomizeBtn->templateID = [selTID copy];
+        [browseCustomizeBtn->previewSize release];
+        browseCustomizeBtn->previewSize = [selectedPreviewSize copy];
+        [browseCustomizeBtn configure:[@"Customize " stringByAppendingString:selName] label:@"Customize…" selected:NO palette:pal];
+        [browseCustomizeBtn setOutlined:YES];
+        [browseCustomizeBtn setFrame:NSMakeRect(stageW - 20 - addW - 8 - custW, footerY, custW, 34)];
+
+        NSMutableArray *browseStops = [NSMutableArray arrayWithArray:[browseCategorySegments subviews]];
+        [browseStops addObject:searchField];
+        [browseStops addObject:clearSearchBtn];
+        if (browseSizeSegments && ![browseSizeSegments isHidden]) {
+            [browseStops addObjectsFromArray:[browseSizeSegments subviews]];
+        }
+        if (browseCardView) {
+            for (NSView *cv in [browseCardView subviews]) {
+                if ([cv isKindOfClass:[NSControl class]]) [browseStops addObject:cv];
+            }
+        }
+        [browseStops addObject:browseCustomizeBtn];
+        [browseStops addObject:browseAddBtn];
+        [browseStops addObject:[modeSegments buttonAtIndex:0]];
+        for (NSUInteger i = 0; i + 1 < [browseStops count]; i++) {
+            [[browseStops objectAtIndex:i] setNextKeyView:[browseStops objectAtIndex:i + 1]];
+        }
+        [self linkHeaderAndTabsForMode:0 to:[browseCategorySegments buttonAtIndex:0]];
 
     } else {
+        NSArray *rightSubs = [[[rightStage subviews] copy] autorelease];
+        for (NSView *sv in rightSubs) [sv removeFromSuperview];
         // ==================== ON MY DESKTOP (INSTALLED) ====================
         [rightStage setFrame:NSMakeRect(24, bodyY, NSWidth(b) - 48, bodyH)];
         CGFloat rw = NSWidth([rightStage bounds]);
@@ -4316,7 +5410,11 @@ static const CGFloat ChatPad = 12.0;
                 [nm setEditable:NO]; [nm setSelectable:NO]; [nm setBezeled:NO]; [nm setDrawsBackground:NO];
                 [nm setFont:LMFontWeight(15, 600)];
                 [nm setTextColor:LMRawColor(pal.ink)];
-                [nm setStringValue:[NSString stringWithFormat:@"%@  (%@)", name, wStr(wm, @"size")]];
+                NSString *szDisp = wStr(wm, @"size_label");
+                if (![szDisp length]) szDisp = wStr(wm, @"size");
+                NSString *visDisp = wStr(wm, @"visibility_label");
+                if (![visDisp length]) visDisp = @"Desktop Only";
+                [nm setStringValue:[NSString stringWithFormat:@"%@  ·  %@  ·  %@", name, szDisp, visDisp]];
                 [row addSubview:nm];
 
                 NSDictionary *prov = wSub(wm, @"provenance");
@@ -4364,6 +5462,7 @@ static const CGFloat ChatPad = 12.0;
         }
         [listScroll setDocumentView:listDoc];
         [rightStage addSubview:listScroll];
+        [self linkHeaderAndTabsForMode:2 to:[modeSegments buttonAtIndex:0]];
     }
 
     [self setNeedsDisplay:YES];
@@ -4409,6 +5508,7 @@ static const CGFloat ChatPad = 12.0;
     [[widgetMenu addItemWithTitle:@"Browse Widgets" action:@selector(menuBrowse:) keyEquivalent:@"1"] setTarget:self];
     [[widgetMenu addItemWithTitle:@"Create My Widget…" action:@selector(menuCreate:) keyEquivalent:@"n"] setTarget:self];
     [[widgetMenu addItemWithTitle:@"On My Desktop" action:@selector(menuInstalled:) keyEquivalent:@"3"] setTarget:self];
+    [[widgetMenu addItemWithTitle:@"Find Widget…" action:@selector(menuFindWidget:) keyEquivalent:@"f"] setTarget:self];
     [[widgetMenu addItemWithTitle:@"Import Widget Bundle…" action:@selector(importWidgetBundle:) keyEquivalent:@"o"] setTarget:self];
     [widgetMenu addItem:[NSMenuItem separatorItem]];
     [[widgetMenu addItemWithTitle:@"Toggle Quick Peek" action:@selector(menuTogglePeek:) keyEquivalent:@"p"] setTarget:self];
@@ -4478,6 +5578,9 @@ static const CGFloat ChatPad = 12.0;
     for (WidgetLayerWindow *lw in [surfaceWindows allValues]) {
         moving |= [lw advanceSpringsAt:now];
     }
+    if (studioWindow && [[studioWindow contentView] respondsToSelector:@selector(advancePreviewSpringsAt:)]) {
+        moving |= [[studioWindow contentView] advancePreviewSpringsAt:now];
+    }
     if (!moving) {
         [motionTimer invalidate];
         [motionTimer release];
@@ -4493,6 +5596,20 @@ static const CGFloat ChatPad = 12.0;
 - (void)menuBrowse:(id)sender { [self openStudioInMode:@"browse" widgetID:@""]; }
 - (void)menuCreate:(id)sender { [self openStudioInMode:@"create" widgetID:@""]; }
 - (void)menuInstalled:(id)sender { [self openStudioInMode:@"installed" widgetID:@""]; }
+- (void)menuFindWidget:(id)sender {
+    (void)sender;
+    if (!studioWindow || ![studioWindow isVisible]) {
+        [self openStudioInMode:@"browse" widgetID:@""];
+    } else if (![wStr(latestState, @"studio_mode") isEqualToString:@"browse"]) {
+        [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"studio_mode", @"op", @"browse", @"mode", nil]];
+    }
+    if (studioWindow && [[studioWindow contentView] isKindOfClass:[StudioRootView class]]) {
+        StudioRootView *root = (StudioRootView *)[studioWindow contentView];
+        [studioWindow makeFirstResponder:root->searchField];
+        [root->searchPillView setNeedsDisplay:YES];
+    }
+}
 - (void)menuTogglePeek:(id)sender {
     [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"peek_toggle" forKey:@"op"]];
 }
