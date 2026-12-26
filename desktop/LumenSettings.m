@@ -7364,7 +7364,7 @@ static NSArray *bundledProfileAvatars(void) {
     int folderIdx=number(asst,@"defaultFolderModeIndex");
     if (folderIdx<0 || folderIdx>=(int)[folderModes count]) folderIdx=0;
     [self choice:@"New conversations can access"
-          detail:@"Attach any project folder per conversation. SSH, GPG and keyring secrets stay hidden in Safe Mode."
+          detail:@"Attach any project folder per conversation. SSH and GPG keys and your saved passwords stay hidden in Safe Mode."
              key:@"assistant.defaultFolderMode" items:folderModes index:folderIdx];
     if (folderIdx==2) {
         NSString *curFolder=[draft objectForKey:@"assistantCustomFolder"] ?: text(asst,@"customDefaultFolder");

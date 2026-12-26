@@ -16,7 +16,10 @@ from pathlib import Path
 APPLICATION = 'org.lumenstep.Widgets'
 MAX_SECRET_CHARS = 512
 TEST_ENV = 'LUMEN_WIDGET_SECRETS_TEST'   # a test session names a JSON file that stands in for the keyring
-UNAVAILABLE = 'The keyring is not available, so the key was not saved. Unlock it or sign in again, then retry.'
+# To the person the keyring is their saved passwords. No sentence they read says "keyring".
+UNAVAILABLE = ('Your saved passwords are not available, so the key was not saved. '
+               'Unlock them or sign in again, then try again.')
+LOCKED = 'Your saved passwords are locked. Unlock them to use this key.'
 
 
 class SecretError(Exception):
@@ -125,7 +128,7 @@ class KeyringStore:
                     except secretstorage.exceptions.ItemNotFoundException:
                         return None     # no keyring has been made yet, so nothing is kept in one
                 if collection.is_locked() and (not may_prompt or collection.unlock()):
-                    raise SecretError('The keyring is locked. Unlock it to use this key.')
+                    raise SecretError(LOCKED)
                 return work(collection)
         except SecretError:
             raise

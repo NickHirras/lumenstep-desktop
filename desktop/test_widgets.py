@@ -2992,7 +2992,7 @@ def load(ctx):
         broker.load_into_studio_draft(bundle, source, trusted=True)
         facts = self._draft(broker)['facts']
         self.assertIn('Sends your API key to api.sky.example and nowhere else. '
-                      'It is kept in your keyring, not in the widget.', facts)
+                      'It is kept with your saved passwords, not in the widget.', facts)
         self.assertIn('Add your API key under Settings to see real data.', facts)
         broker._handle_client_op({'op': 'draft_setting', 'key': 'api_key', 'value': 'dr4ft-key'})
         _wait_until(lambda: self._draft(broker)['live'], timeout=10, step=0.02)

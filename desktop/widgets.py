@@ -2430,7 +2430,7 @@ def validate_widget_bundle(
                 errors.append({
                     'path': f'grants.paths[{p_idx}]',
                     'error': f'Credential path {raw_p!r} is shielded in LumenStep.',
-                    'fix': 'Bind only normal user folders outside ~/.ssh, ~/.gnupg, keyrings and CLI auth.',
+                    'fix': 'Bind only normal user folders outside ~/.ssh, ~/.gnupg, ~/.local/share/keyrings and CLI auth.',
                 })
 
     settings_schema = bundle.get('settings')
@@ -10616,7 +10616,7 @@ class WidgetBroker:
         for key, spec in secret_settings(bundle).items():
             what = str(spec.get('label') or 'key').strip()
             facts.append(f'Sends your {what} to {_secret_host(bundle, key)} and nowhere else. '
-                         'It is kept in your keyring, not in the widget.')
+                         'It is kept with your saved passwords, not in the widget.')
             if not saved.get(key):
                 facts.append(f'Add your {what} under Settings to see real data.')
         if kind == 'python':

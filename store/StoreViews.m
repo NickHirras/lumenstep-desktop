@@ -3137,7 +3137,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
     if (repoJob) {
         NSString *s3 = (txPhase < StoreTxPhaseDownloading)
-            ? @"○  3. Update keyring, source file & refresh APT indexes"
+            ? @"○  3. Update signing key, source file & refresh APT indexes"
             : F(@"●  3. %@", [txStep length] ? txStep : @"Refreshing signed APT indexes");
         return F(@"✓  1. Reviewed repository & OpenPGP key verified\n%@\n%@", s2, s3);
     }
