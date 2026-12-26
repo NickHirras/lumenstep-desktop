@@ -18,16 +18,14 @@ ACTION_PREFIXES: tuple[str, ...] = ('mail_peek.',)
 PRIVATE_SOURCE: bool = True
 
 REFRESH_POLICY: dict[str, Any] = {
-    'mode': 'polled',
-    'interval_seconds': 300,
-    'coalesce_seconds': 120,
+    'mode': 'event',
 }
 
 READS: dict[str, str] = {
-    'mail.peek': 'Reads a read-only local inbox preview summary; no network access, no sending or deletion.',
+    'mail.peek': 'Reads a read-only local Mail store summary (mbox/SQLite); no network access, no sending or deletion.',
 }
 WAKES: dict[str, str] = {
-    'mail.peek': 'Polled every 5 minutes (coalesced within 120 s) to refresh unread counts and message previews.',
+    'mail.peek': 'Event-driven on local Mail store updates (0 idle timers at rest).',
 }
 
 _CLOCK_RE = re.compile(r'^\d{1,2}:\d{2}$')
@@ -78,11 +76,20 @@ DEFAULT_MESSAGES: tuple[dict[str, Any], ...] = (
 
 def refresh_policy(settings: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
     return {
-        'mode': 'polled',
-        'interval_seconds': 300,
-        'coalesce_seconds': 120,
-        'effective_mode': 'polled',
+        'mode': 'event',
+        'effective_mode': 'event',
     }
+
+
+def _is_preview(broker: Any, state: dict[str, Any]) -> bool:
+    if broker is None:
+        return True
+    if bool(state.get('_preview')) or bool(getattr(broker, 'is_preview', False)):
+        return True
+    preview_map = getattr(broker, '_catalog_preview_state', None)
+    if isinstance(preview_map, dict) and any(v is state for v in preview_map.values()):
+        return True
+    return False
 
 
 def _time_mode(raw: Any) -> str | None:
@@ -112,37 +119,66 @@ def _preview_count(settings: dict[str, Any]) -> int:
     return max(2, min(4, val))
 
 
-def _messages(state: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return normalized inbox messages (explicit empty list stays empty)."""
+def _normalize_messages(raw: list[Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw):
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get('id') or f'msg-{idx + 1}').strip()
+        sender = str(item.get('sender') or 'Unknown').strip()
+        subject = str(item.get('subject') or '(No subject)').strip()
+        snippet = str(item.get('snippet') or '').strip()
+        when = str(item.get('time') or '').strip()
+        unread = bool(item.get('unread', False))
+        out.append({
+            'id': mid,
+            'sender': sender,
+            'subject': subject,
+            'snippet': snippet,
+            'time': when,
+            'unread': unread,
+        })
+    return out
+
+
+def _messages(
+    broker: Any,
+    state: dict[str, Any],
+) -> tuple[list[dict[str, Any]], int | None, int | None, bool]:
+    """Return (messages, unread_override, total_override, is_live)."""
     raw = state.get('messages')
     if isinstance(raw, list):
-        out: list[dict[str, Any]] = []
-        for idx, item in enumerate(raw):
-            if not isinstance(item, dict):
-                continue
-            mid = str(item.get('id') or f'msg-{idx + 1}').strip()
-            sender = str(item.get('sender') or 'Unknown').strip()
-            subject = str(item.get('subject') or '(No subject)').strip()
-            snippet = str(item.get('snippet') or '').strip()
-            when = str(item.get('time') or '').strip()
-            unread = bool(item.get('unread', False))
-            out.append({
-                'id': mid,
-                'sender': sender,
-                'subject': subject,
-                'snippet': snippet,
-                'time': when,
-                'unread': unread,
-            })
-        return out
-    return [dict(m) for m in DEFAULT_MESSAGES]
+        return (_normalize_messages(raw), None, None, False)
+    if not _is_preview(broker, state):
+        reader = getattr(broker, 'read_local_mail_peek', None)
+        if callable(reader):
+            try:
+                live = reader()
+            except Exception:
+                live = None
+            if isinstance(live, dict) and isinstance(live.get('messages'), list):
+                msgs = _normalize_messages(live['messages'])
+                try:
+                    unread_ov = int(live['unread_count']) if live.get('unread_count') is not None else None
+                except (TypeError, ValueError):
+                    unread_ov = None
+                try:
+                    total_ov = int(live['total_count']) if live.get('total_count') is not None else None
+                except (TypeError, ValueError):
+                    total_ov = None
+                return (msgs, unread_ov, total_ov, True)
+    return ([dict(m) for m in DEFAULT_MESSAGES], None, None, False)
 
 
-def _filtered_messages(settings: dict[str, Any], state: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
-    all_msgs = _messages(state)
+def _filtered_messages(
+    broker: Any,
+    settings: dict[str, Any],
+    state: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool, int | None, int | None, bool]:
+    all_msgs, unread_ov, total_ov, is_live = _messages(broker, state)
     only_unread = _unread_only(settings, state)
     visible = [m for m in all_msgs if m['unread']] if only_unread else all_msgs
-    return all_msgs, visible, only_unread
+    return all_msgs, visible, only_unread, unread_ov, total_ov, is_live
 
 
 def _selected_index(state: dict[str, Any], total: int) -> int:
@@ -176,11 +212,11 @@ def _maybe_launch_mail(broker: Any, state: dict[str, Any], launch_args: list[str
 
 def resolve(broker: Any, settings: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
     mode = _time_mode(settings.get('time_format')) or clock_format.effective_clock_format()
-    all_msgs, visible, only_unread = _filtered_messages(settings, state)
+    all_msgs, visible, only_unread, unread_ov, total_ov, is_live = _filtered_messages(broker, settings, state)
     limit = _preview_count(settings)
 
-    unread_count = sum(1 for m in all_msgs if m['unread'])
-    total_count = len(all_msgs)
+    unread_count = unread_ov if unread_ov is not None else sum(1 for m in all_msgs if m['unread'])
+    total_count = total_ov if total_ov is not None else len(all_msgs)
 
     if total_count == 0:
         unread_label = 'Inbox empty'
@@ -268,7 +304,7 @@ def resolve(broker: Any, settings: dict[str, Any], state: dict[str, Any]) -> dic
         'selected_id': selected_id,
         'last_opened_label': last_opened_label,
         'preview_count_label': f'Showing up to {limit} rows',
-        'refresh_label': 'Polled every 5 min · Desktop only',
+        'refresh_label': 'Event-driven · Local Mail' if is_live else 'Event-driven · Desktop only',
         'read_only_note': 'Read-only preview · No send or delete',
     }
 
@@ -295,7 +331,7 @@ def on_action(
         return {'ok': True, 'unread_only': False, 'selected_index': 0}
 
     if action in ('mail_peek.next_message', 'mail_peek.prev_message'):
-        _, visible, _ = _filtered_messages(settings, state)
+        _, visible, _, _, _, _ = _filtered_messages(broker, settings, state)
         if not visible:
             state['selected_index'] = 0
             return {'ok': True, 'selected_index': 0, 'message_id': None}
@@ -311,7 +347,7 @@ def on_action(
         return {'ok': True, 'opened': 'inbox', 'last_opened': record, 'launched': launched}
 
     if action == 'mail_peek.open_message':
-        all_msgs, visible, _ = _filtered_messages(settings, state)
+        all_msgs, visible, _, _, _, _ = _filtered_messages(broker, settings, state)
         req_id = str(args.get('message_id') or args.get('target') or '').strip()
         target_msg: dict[str, Any] | None = None
         if req_id:

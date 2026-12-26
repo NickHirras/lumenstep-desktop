@@ -26,16 +26,19 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+import email.utils
 from http.client import HTTPException
 import ipaddress
 import json
 import math
 import os
 from pathlib import Path
+import plistlib
 import re
 import resource
 import shutil
 import socket
+import sqlite3
 import stat
 import struct
 import subprocess
@@ -73,9 +76,12 @@ except ImportError:  # pragma: no cover
     clock_calendar = None
 
 from lumen_mcp import (
+    _MBOX_SEPARATOR,
     _PROTECTED_REL_PREFIXES,
     is_protected_credential_path as is_protected_path,
+    parse_mail_message,
     search_contacts_stores,
+    split_mbox,
 )
 import clock_format
 import my_place
@@ -171,6 +177,13 @@ UPOWER_WATCHED_PROPERTIES = frozenset({
     'Percentage', 'State', 'IsPresent', 'Online',
     'WarningLevel', 'BatteryLevel', 'PowerSupply', 'Model', 'IconName',
 })
+SCREEN_TIME_STORE_REL = Path('.local') / 'state' / 'lumenstep' / 'widgets' / 'screen-time.json'
+SCREEN_TIME_MAX_SPAN_SEC = 4 * 3600
+SCREEN_TIME_MAX_DAYS = 14
+SCREEN_TIME_ROLLUP_SEC = 60.0
+SCREEN_TIME_IGNORED_APP_IDS = frozenset({'LumenWidgets', 'LumenShell', 'LumenMenus', 'LumenPanel'})
+MAIL_PEEK_MAX_FILE_BYTES = 2 * 1024 * 1024
+MAIL_PEEK_SKIP_FOLDERS = frozenset({'drafts', 'trash', 'sent', 'junk', 'spam'})
 MPRIS_ACTIONS = {
     'media.play_pause': 'PlayPause',
     'media.previous': 'Previous',
@@ -5337,6 +5350,296 @@ class PlacedWidget:
         return rec
 
 
+class ActiveWindowTracker:
+    """Tracks foreground app durations from compositor window focus events."""
+
+    def __init__(
+        self,
+        store_path: Path | None,
+        *,
+        resolver: Any = None,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self._store_path = store_path
+        self._resolver = resolver
+        self._clock = clock or time.time
+        self._days: dict[str, dict[str, Any]] = {}
+        self._active_app: str | None = None
+        self._active_since: float | None = None
+        self._last_flush_ts: float = 0.0
+        self._has_live_events: bool = False
+        self._load()
+
+    @property
+    def active_app(self) -> str | None:
+        return self._active_app
+
+    @property
+    def has_live_data(self) -> bool:
+        return self._has_live_events or bool(self._days)
+
+    @staticmethod
+    def _valid_day_key(raw: Any) -> str | None:
+        key = str(raw or '').strip()
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', key):
+            return None
+        try:
+            date.fromisoformat(key)
+        except ValueError:
+            return None
+        return key
+
+    def _load(self) -> None:
+        if self._store_path is None or not self._store_path.is_file():
+            return
+        try:
+            payload = json.loads(self._store_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return
+        if not isinstance(payload, dict) or not isinstance(payload.get('days'), dict):
+            return
+        days: dict[str, dict[str, Any]] = {}
+        for raw_key, raw_day in payload['days'].items():
+            dkey = self._valid_day_key(raw_key)
+            if dkey is None or not isinstance(raw_day, dict):
+                continue
+            raw_apps = raw_day.get('apps_seconds')
+            if not isinstance(raw_apps, dict):
+                continue
+            cleaned: dict[str, float] = {}
+            for app_name, raw_sec in raw_apps.items():
+                name = str(app_name or '').strip()[:24]
+                if not name or isinstance(raw_sec, bool):
+                    continue
+                try:
+                    sec = float(raw_sec)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(sec) and sec > 0:
+                    cleaned[name] = sec
+            if cleaned:
+                days[dkey] = {'apps_seconds': cleaned}
+        self._days = self._prune_days(days)
+
+    @staticmethod
+    def _prune_days(days: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        keys = sorted(days.keys())
+        if len(keys) <= SCREEN_TIME_MAX_DAYS:
+            return days
+        keep = set(keys[-SCREEN_TIME_MAX_DAYS:])
+        return {k: v for k, v in days.items() if k in keep}
+
+    @staticmethod
+    def _apps_from_seconds(sec_map: dict[str, float]) -> tuple[int, list[dict[str, Any]]]:
+        total_min = int(round(sum(sec_map.values()) / 60.0)) if sec_map else 0
+        apps: list[dict[str, Any]] = []
+        for name, secs in sec_map.items():
+            mins = int(round(secs / 60.0))
+            if mins > 0:
+                apps.append({'name': name[:24], 'minutes': mins})
+        apps.sort(key=lambda entry: (-entry['minutes'], entry['name'].lower()))
+        return max(0, total_min), apps[:8]
+
+    def _save(self, now_ts: float) -> None:
+        if self._store_path is None:
+            return
+        self._days = self._prune_days(self._days)
+        today_key = datetime.fromtimestamp(now_ts).astimezone().date().isoformat()
+        existing: dict[str, Any] = {}
+        if self._store_path.is_file():
+            try:
+                loaded = json.loads(self._store_path.read_text(encoding='utf-8'))
+                if isinstance(loaded, dict):
+                    existing = loaded
+            except (OSError, ValueError):
+                existing = {}
+        preserved_keys = (
+            'goal_hours', 'active_range', 'streak_days',
+            'today_focus_minutes', 'focus_sessions_today', 'streak_extended_today',
+        )
+        payload: dict[str, Any] = {k: existing[k] for k in preserved_keys if k in existing}
+        today_secs = (self._days.get(today_key) or {}).get('apps_seconds') or {}
+        today_minutes, today_apps = self._apps_from_seconds(today_secs)
+        payload.update({
+            'version': 2,
+            'date': today_key,
+            'today_minutes': today_minutes,
+            'today_apps': today_apps,
+            'days': self._days,
+        })
+        try:
+            self._store_path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write_private(self._store_path, json.dumps(payload, indent=2).encode('utf-8'))
+        except OSError:
+            pass
+
+    def _extract_app_name(self, win: dict[str, Any]) -> str | None:
+        if win.get('minimized'):
+            return None
+        app_id = str(win.get('app_id') or '').strip()
+        if app_id in SCREEN_TIME_IGNORED_APP_IDS:
+            return None
+        title = str(win.get('title') or '').strip()
+        instance = str(win.get('instance') or '').strip()
+        if self._resolver is not None and callable(getattr(self._resolver, 'display_name', None)):
+            try:
+                resolved = str(self._resolver.display_name(app_id, title, instance) or '').strip()
+                if resolved:
+                    return resolved[:24]
+            except Exception:
+                pass
+        raw = app_id or instance or title
+        if not raw:
+            return None
+        if raw.endswith('.desktop'):
+            raw = raw[:-8]
+        if '.' in raw:
+            raw = raw.rsplit('.', 1)[-1]
+        if raw.startswith('Lumen') and len(raw) > 5 and raw[5].isupper():
+            raw = raw[5:]
+        if raw and raw == raw.lower():
+            raw = raw.capitalize()
+        raw = raw.strip()
+        return raw[:24] if raw else None
+
+    @staticmethod
+    def _add_span_into(
+        days: dict[str, dict[str, Any]], app_name: str, start_ts: float, end_ts: float,
+    ) -> float:
+        delta = end_ts - start_ts
+        if delta <= 0:
+            return 0.0
+        delta = min(delta, float(SCREEN_TIME_MAX_SPAN_SEC))
+        cursor = end_ts - delta
+        while cursor < end_ts:
+            dt = datetime.fromtimestamp(cursor).astimezone()
+            next_day = (dt + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            seg_end = min(end_ts, next_day.timestamp())
+            if seg_end <= cursor:
+                break
+            dkey = dt.date().isoformat()
+            apps_map = days.setdefault(dkey, {'apps_seconds': {}})['apps_seconds']
+            apps_map[app_name] = float(apps_map.get(app_name, 0.0)) + (seg_end - cursor)
+            cursor = seg_end
+        return delta
+
+    def _credit_span(self, app_name: str, start_ts: float, end_ts: float) -> float:
+        credited = self._add_span_into(self._days, app_name, start_ts, end_ts)
+        if credited > 0:
+            self._days = self._prune_days(self._days)
+        return credited
+
+    def on_windows_changed(self, windows: list[dict[str, Any]], *, now_ts: float | None = None) -> bool:
+        now = float(self._clock() if now_ts is None else now_ts)
+        focused = next(
+            (w for w in (windows or ()) if isinstance(w, dict) and w.get('focused') and not w.get('minimized')),
+            None,
+        )
+        new_app = self._extract_app_name(focused) if focused is not None else None
+        self._has_live_events = True
+        if new_app != self._active_app:
+            credited = 0.0
+            if self._active_app is not None and self._active_since is not None:
+                credited = self._credit_span(self._active_app, self._active_since, now)
+            self._active_app = new_app
+            self._active_since = now if new_app is not None else None
+            self._last_flush_ts = now
+            if credited > 0:
+                self._save(now)
+            return True
+        if (
+            self._active_app is not None
+            and self._active_since is not None
+            and (now - self._last_flush_ts) >= SCREEN_TIME_ROLLUP_SEC
+        ):
+            credited = self._credit_span(self._active_app, self._active_since, now)
+            self._active_since = now
+            self._last_flush_ts = now
+            if credited > 0:
+                self._save(now)
+            return True
+        return False
+
+    def flush(self, *, now_ts: float | None = None) -> bool:
+        if self._active_app is None or self._active_since is None:
+            return False
+        now = float(self._clock() if now_ts is None else now_ts)
+        credited = self._credit_span(self._active_app, self._active_since, now)
+        self._active_since = now
+        self._last_flush_ts = now
+        if credited > 0:
+            self._save(now)
+            return True
+        return False
+
+    def pause(self, *, now_ts: float | None = None) -> bool:
+        now = float(self._clock() if now_ts is None else now_ts)
+        credited = 0.0
+        if self._active_app is not None and self._active_since is not None:
+            credited = self._credit_span(self._active_app, self._active_since, now)
+        self._active_app = None
+        self._active_since = None
+        self._last_flush_ts = now
+        if credited > 0:
+            self._save(now)
+            return True
+        return False
+
+    def reset_today(self, *, now_ts: float | None = None) -> None:
+        now = float(self._clock() if now_ts is None else now_ts)
+        today_key = datetime.fromtimestamp(now).astimezone().date().isoformat()
+        self._days[today_key] = {'apps_seconds': {}}
+        if self._active_app is not None:
+            self._active_since = now
+            self._last_flush_ts = now
+        self._save(now)
+
+    def snapshot(self, *, now_ts: float | None = None) -> dict[str, Any]:
+        now = float(self._clock() if now_ts is None else now_ts)
+        days_copy: dict[str, dict[str, Any]] = {
+            k: {'apps_seconds': dict(v.get('apps_seconds') or {})}
+            for k, v in self._days.items()
+        }
+        if self._active_app is not None and self._active_since is not None and now > self._active_since:
+            self._add_span_into(days_copy, self._active_app, self._active_since, now)
+        today_date = datetime.fromtimestamp(now).astimezone().date()
+        today_key = today_date.isoformat()
+        yday_key = (today_date - timedelta(days=1)).isoformat()
+
+        def _bucket(sec_map: dict[str, float]) -> dict[str, Any]:
+            mins, apps = self._apps_from_seconds(sec_map)
+            return {'minutes': mins, 'apps': apps}
+
+        today_obj = _bucket((days_copy.get(today_key) or {}).get('apps_seconds') or {})
+        yday_entry = days_copy.get(yday_key)
+        yday_obj = _bucket(yday_entry['apps_seconds']) if yday_entry and yday_entry.get('apps_seconds') else None
+
+        week_keys = [(today_date - timedelta(days=offset)).isoformat() for offset in range(7)]
+        present_days = [
+            k for k in week_keys
+            if k in days_copy and (days_copy[k].get('apps_seconds') or {})
+        ]
+        if present_days:
+            day_count = len(present_days)
+            totals: dict[str, float] = {}
+            for dkey in present_days:
+                for name, secs in days_copy[dkey]['apps_seconds'].items():
+                    totals[name] = totals.get(name, 0.0) + float(secs)
+            avg_map = {name: secs / day_count for name, secs in totals.items()}
+            week_obj: dict[str, Any] | None = _bucket(avg_map)
+        else:
+            week_obj = None
+
+        return {
+            'has_live_data': self.has_live_data,
+            'active_app': self._active_app,
+            'date': today_key,
+            'today': today_obj,
+            'yesterday': yday_obj,
+            'week': week_obj,
+        }
+
+
 class WidgetBroker:
     """Session-wide Desktop Widgets broker, event scheduler & native UI socket bridge."""
 
@@ -5350,6 +5653,7 @@ class WidgetBroker:
         personal: bool = True,
         widgets_dir: Path | None = None,
         runtime_dir: Path | None = None,
+        home_dir: Path | None = None,
         secrets: Any = None,
     ) -> None:
         self.desktop = desktop
@@ -5358,7 +5662,7 @@ class WidgetBroker:
         self.theme = theme
         self.personal = personal
         self.secrets = secrets if secrets is not None else widget_secrets.open_store(personal)
-        self.home_dir = Path.home()
+        self.home_dir = Path(home_dir) if home_dir is not None else Path.home()
         self.telemetry = SystemTelemetry()
         self.widgets_dir = widgets_dir or default_widgets_dir()
         self.runtime_dir = runtime_dir or default_runtime_dir()
@@ -5386,6 +5690,11 @@ class WidgetBroker:
         self._upower_bus: Any = None
         self._upower_subscriptions: list[int] = []
         self._upower_unavailable: bool = False
+        self._mail_monitors: dict[str, Any] = {}
+        self._screen_time_tracker = ActiveWindowTracker(
+            self._screen_time_store_path(),
+            resolver=getattr(getattr(self.desktop, 'switcher', None), 'resolver', None),
+        )
         self._continuity_hook: tuple[Any, Any, Any] | None = None
         self._continuity_attach_id = 0
         self._continuity_refresh_id = 0
@@ -6134,14 +6443,16 @@ class WidgetBroker:
     # ------------------------------------------------------------------
 
     def _arm_triggers(self) -> None:
-        if self.desktop is None or GLib is None:
+        if self.desktop is None:
             return
-        self._schedule_next_minute_tick()
-        self._watch_display_topology()
         # Event-driven compositor window listener (zero idle polling!)
         switcher = getattr(self.desktop, 'switcher', None)
         if switcher is not None and hasattr(switcher, 'add_windows_listener'):
             switcher.add_windows_listener(self._on_compositor_windows_changed)
+        if GLib is None:
+            return
+        self._schedule_next_minute_tick()
+        self._watch_display_topology()
         ws_ctrl = getattr(self.desktop, 'workspaces', None)
         if ws_ctrl is not None and hasattr(ws_ctrl, 'add_listener'):
             self._last_ws_count = max(1, int(getattr(ws_ctrl, 'count', 1) or 1))
@@ -6164,7 +6475,35 @@ class WidgetBroker:
         else:
             self._trigger_timer_id = GLib.timeout_add(300, self._poll_triggers)
 
-    def _on_compositor_windows_changed(self, _windows: list[dict[str, Any]]) -> None:
+    def _isolated_home_allowed(self) -> bool:
+        if self.personal:
+            return True
+        try:
+            return self.home_dir.resolve() != Path.home().resolve()
+        except OSError:
+            return False
+
+    def _screen_time_store_path(self) -> Path | None:
+        if not self._isolated_home_allowed():
+            return None
+        return self.home_dir / SCREEN_TIME_STORE_REL
+
+    def get_screen_time_snapshot(self, *, now_ts: float | None = None) -> dict[str, Any]:
+        with self._lock:
+            return self._screen_time_tracker.snapshot(now_ts=now_ts)
+
+    def reset_screen_time_today(self, *, now_ts: float | None = None) -> None:
+        with self._lock:
+            self._screen_time_tracker.reset_today(now_ts=now_ts)
+
+    def _on_compositor_windows_changed(self, windows: list[dict[str, Any]]) -> None:
+        st_changed = False
+        if not self.is_locked():
+            with self._lock:
+                st_changed = self._screen_time_tracker.on_windows_changed(windows)
+        if st_changed:
+            self._refresh_all_visible(reason='screen_time')
+            self._schedule_refresh_timers()
         switcher = getattr(self.desktop, 'switcher', None) if self.desktop is not None else None
         if switcher is not None and hasattr(switcher, 'snapshot_session'):
             switcher.snapshot_session(self._on_session_geometry_snapshot)
@@ -6204,7 +6543,12 @@ class WidgetBroker:
         """Resolve the adaptive refresh policy for a placed widget."""
         src_t = self._source_type(w.bundle)
         eff_settings = _effective_settings(w.bundle, w.settings)
-        plugin_pol = self._plugin_registry.refresh_policy(src_t, eff_settings, w.state)
+        policy_state = (
+            {**w.state, '_live_app_focused': self._screen_time_tracker.active_app is not None}
+            if src_t == 'usage.screen_time'
+            else w.state
+        )
+        plugin_pol = self._plugin_registry.refresh_policy(src_t, eff_settings, policy_state)
         if isinstance(plugin_pol, dict) and plugin_pol.get('mode') in REFRESH_MODES:
             pol = dict(plugin_pol)
         elif isinstance(w.bundle.get('refresh'), dict) and w.bundle['refresh'].get('mode') in REFRESH_MODES:
@@ -6327,6 +6671,8 @@ class WidgetBroker:
                 due = self._polled_next_due.get(w.widget_id, now_m)
                 if due <= now_m + coalesce:
                     self._polled_next_due[w.widget_id] = now_m + iv
+                    if self._source_type(w.bundle) == 'usage.screen_time':
+                        self._screen_time_tracker.flush()
                     self._refresh_widget(w, reason='polled_tick')
                     any_changed = True
         if any_changed:
@@ -6487,6 +6833,8 @@ class WidgetBroker:
             'mpris': ('media.mpris',),
             'continuity': ('continuity.peer',),
             'upower': tuple(UPOWER_SOURCE_TYPES),
+            'screen_time': ('usage.screen_time',),
+            'mail_store': ('mail.peek',),
         }.get(reason)
         with self._lock:
             for w in self._placed.values():
@@ -6521,6 +6869,8 @@ class WidgetBroker:
         src_type = str(src_cfg.get('type') or ('python' if src_cfg.get('file') else 'none'))
         if src_type in UPOWER_SOURCE_TYPES:
             self._upower_connection()
+        elif src_type == 'mail.peek':
+            self._ensure_mail_store_watchers()
         eff_settings = _effective_settings(w.bundle, w.settings)
 
         try:
@@ -7234,6 +7584,277 @@ class WidgetBroker:
             return
         self._refresh_all_visible(reason='upower')
         self._schedule_refresh_timers()
+
+    def _local_mail_dirs(self) -> list[Path]:
+        candidates: list[Path] = []
+        override = (os.environ.get('LUMEN_MAIL_LOCAL_DIR') or '').strip()
+        if override:
+            candidates.append(Path(override))
+        if self._isolated_home_allowed():
+            candidates.append(self.home_dir / 'Mailboxes')
+            candidates.append(self.home_dir / 'GNUstep' / 'Library' / 'LumenMail' / 'Mailboxes')
+        seen: set[Path] = set()
+        out: list[Path] = []
+        uid = os.getuid()
+        for raw_dir in candidates:
+            if '..' in raw_dir.parts:
+                continue
+            try:
+                if raw_dir.is_symlink():
+                    continue
+                resolved = raw_dir.resolve()
+                if is_protected_path(resolved) or is_protected_path(resolved, self.home_dir):
+                    continue
+                st = resolved.stat()
+            except OSError:
+                continue
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or resolved in seen:
+                continue
+            seen.add(resolved)
+            out.append(resolved)
+        return out
+
+    def _local_mail_sqlite_paths(self) -> list[Path]:
+        if not self._isolated_home_allowed():
+            return []
+        lib_root = self.home_dir / '.local' / 'share' / 'lumenstep' / 'library'
+        if not lib_root.is_dir():
+            return []
+        uid = os.getuid()
+        out: list[Path] = []
+        try:
+            db_paths = sorted(lib_root.glob('*/library.sqlite'))
+        except OSError:
+            return []
+        for db_path in db_paths:
+            try:
+                if db_path.is_symlink():
+                    continue
+                resolved = db_path.resolve()
+                if is_protected_path(resolved) or is_protected_path(resolved, self.home_dir):
+                    continue
+                st = resolved.stat()
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode) and st.st_uid == uid:
+                out.append(resolved)
+        return out
+
+    @staticmethod
+    def _format_mail_time(stamp: float, raw_date: str) -> str:
+        if stamp > 0:
+            try:
+                dt = datetime.fromtimestamp(stamp).astimezone()
+                today = datetime.now().astimezone().date()
+                if dt.date() == today:
+                    return dt.strftime('%H:%M')
+                if dt.date() == today - timedelta(days=1):
+                    return 'Yday'
+                return dt.strftime('%b %-d')
+            except (OverflowError, OSError, ValueError):
+                pass
+        return ' '.join(str(raw_date or '').split())[:12]
+
+    def read_local_mail_peek(self, *, max_messages: int = 25) -> dict[str, Any] | None:
+        """Read-only summary of local LumenStep Mail mbox and SQLite stores."""
+        items: list[tuple[float, int, dict[str, Any]]] = []
+        store_found = False
+        order_idx = 0
+        uid = os.getuid()
+
+        for mdir in self._local_mail_dirs():
+            flags: dict[str, Any] = {}
+            flags_path = mdir / '.lumen-flags.plist'
+            if flags_path.is_file() and not flags_path.is_symlink():
+                try:
+                    loaded_flags = plistlib.loads(flags_path.read_bytes())
+                    if isinstance(loaded_flags, dict):
+                        flags = loaded_flags
+                except Exception:
+                    flags = {}
+            try:
+                entries = sorted(mdir.iterdir(), key=lambda p: (p.name.casefold() != 'inbox', p.name.lower()))
+            except OSError:
+                continue
+            for mbox_file in entries[:64]:
+                name = mbox_file.name
+                if (
+                    name.startswith('.')
+                    or name.lower() in MAIL_PEEK_SKIP_FOLDERS
+                    or name.endswith(('.msf', '.lock', '.json', '.plist'))
+                ):
+                    continue
+                try:
+                    if mbox_file.is_symlink():
+                        continue
+                    resolved = mbox_file.resolve()
+                    if is_protected_path(resolved) or is_protected_path(resolved, self.home_dir):
+                        continue
+                    fd = os.open(resolved, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+                except OSError:
+                    continue
+                try:
+                    with os.fdopen(fd, 'rb') as handle:
+                        st = os.fstat(handle.fileno())
+                        if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+                            continue
+                        store_found = True
+                        tail = False
+                        if st.st_size > MAIL_PEEK_MAX_FILE_BYTES:
+                            handle.seek(st.st_size - MAIL_PEEK_MAX_FILE_BYTES)
+                            tail = True
+                        raw = handle.read(MAIL_PEEK_MAX_FILE_BYTES)
+                except OSError:
+                    continue
+                if tail:
+                    sep = _MBOX_SEPARATOR.search(raw, 1)
+                    raw = raw[sep.start():] if sep else b''
+                box_flags = flags.get(name) if isinstance(flags.get(name), dict) else {}
+                for idx, start, end in split_mbox(raw):
+                    msg_raw = raw[start:end]
+                    headers = re.split(rb'\r?\n\r?\n', msg_raw, maxsplit=1)[0]
+                    if not re.search(rb'(?im)^(?:From|Subject|Message-ID):', headers):
+                        continue
+                    try:
+                        parsed = parse_mail_message(msg_raw)
+                    except Exception:
+                        continue
+                    status = re.search(rb'(?im)^Status:[ \t]*([a-z]+)', headers)
+                    unread = not (status and re.search(rb'[RO]', status[1], re.I))
+                    flag_key = parsed.get('message_id') or f'idx:{idx}'
+                    override = box_flags.get(flag_key)
+                    if isinstance(override, dict) and type(override.get('unread')) is bool:
+                        unread = override['unread']
+                    disp_name, addr = email.utils.parseaddr(parsed.get('from') or '')
+                    sender = ' '.join((disp_name or addr or 'Unknown').split())[:80]
+                    subject = ' '.join((parsed.get('subject') or '(No subject)').split())[:140]
+                    snippet = ' '.join((parsed.get('body') or '').split())[:180]
+                    raw_date = parsed.get('date') or ''
+                    try:
+                        stamp = email.utils.parsedate_to_datetime(raw_date).timestamp() if raw_date else 0.0
+                    except (ValueError, TypeError, OverflowError, OSError):
+                        stamp = 0.0
+                    items.append((stamp, order_idx, {
+                        'id': f'mbox:{name}:{idx}',
+                        'sender': sender,
+                        'subject': subject,
+                        'snippet': snippet,
+                        'time': self._format_mail_time(stamp, raw_date),
+                        'unread': unread,
+                    }))
+                    order_idx += 1
+
+        for db_path in self._local_mail_sqlite_paths():
+            try:
+                conn = sqlite3.connect(f'file:{quote(str(db_path))}?mode=ro', uri=True, timeout=0.5)
+                try:
+                    cur = conn.execute('SELECT source, reply FROM pages LIMIT 80')
+                    rows_db = cur.fetchall()
+                    store_found = True
+                finally:
+                    conn.close()
+            except Exception:
+                continue
+            for src, reply_blob in rows_db:
+                src_low = str(src or '').lower()
+                if 'contact' in src_low or 'calendar' in src_low:
+                    continue
+                try:
+                    data = json.loads(reply_blob) if isinstance(reply_blob, (str, bytes)) else None
+                except ValueError:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                for row in data.get('rows') or ():
+                    if not isinstance(row, dict) or row.get('restricted'):
+                        continue
+                    subject = ' '.join(str(row.get('title') or '').split())[:140]
+                    sender = ' '.join(str(row.get('subtitle') or row.get('address') or '').split())[:80]
+                    snippet = ' '.join(str(row.get('detail') or row.get('preview') or '').split())[:180]
+                    if not (subject or sender):
+                        continue
+                    raw_date = str(row.get('date') or '').strip()
+                    try:
+                        stamp = email.utils.parsedate_to_datetime(raw_date).timestamp() if raw_date else 0.0
+                    except (ValueError, TypeError, OverflowError, OSError):
+                        stamp = 0.0
+                    row_id = str(row.get('id') or order_idx).strip()
+                    items.append((stamp, order_idx, {
+                        'id': f'hub:{db_path.parent.name}:{row_id}',
+                        'sender': sender or 'Unknown',
+                        'subject': subject or '(No subject)',
+                        'snippet': snippet,
+                        'time': self._format_mail_time(stamp, raw_date),
+                        'unread': bool(row.get('unread', False)),
+                    }))
+                    order_idx += 1
+
+        if not store_found:
+            return None
+
+        items.sort(key=lambda pair: (-pair[0], -pair[1]))
+        all_msgs = [entry for _stamp, _idx, entry in items]
+        unread_count = sum(1 for m in all_msgs if m['unread'])
+        return {
+            'messages': all_msgs[:max(1, int(max_messages))],
+            'unread_count': unread_count,
+            'total_count': len(all_msgs),
+            'source': 'local_mail',
+        }
+
+    def _ensure_mail_store_watchers(self) -> None:
+        if self._stopping or Gio is None:
+            return
+        with self._lock:
+            for mdir in self._local_mail_dirs():
+                key = f'dir:{mdir}'
+                if key in self._mail_monitors:
+                    continue
+                try:
+                    mon = Gio.File.new_for_path(str(mdir)).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+                    mon.connect('changed', self._on_mail_store_changed)
+                    self._mail_monitors[key] = mon
+                except Exception:
+                    pass
+            changed_marker = self.runtime_dir / 'library.changed'
+            marker_key = f'file:{changed_marker}'
+            if marker_key not in self._mail_monitors:
+                try:
+                    mmon = Gio.File.new_for_path(str(changed_marker)).monitor_file(
+                        Gio.FileMonitorFlags.WATCH_MOVES, None,
+                    )
+                    mmon.connect('changed', self._on_mail_store_changed)
+                    self._mail_monitors[marker_key] = mmon
+                except Exception:
+                    pass
+            for db_path in self._local_mail_sqlite_paths():
+                key = f'db:{db_path}'
+                if key in self._mail_monitors:
+                    continue
+                try:
+                    dmon = Gio.File.new_for_path(str(db_path)).monitor_file(
+                        Gio.FileMonitorFlags.WATCH_MOVES, None,
+                    )
+                    dmon.connect('changed', self._on_mail_store_changed)
+                    self._mail_monitors[key] = dmon
+                except Exception:
+                    pass
+
+    def _detach_mail_store_watchers(self) -> None:
+        with self._lock:
+            mons = list(self._mail_monitors.values())
+            self._mail_monitors.clear()
+        for mon in mons:
+            if hasattr(mon, 'cancel'):
+                try:
+                    mon.cancel()
+                except Exception:
+                    pass
+
+    def _on_mail_store_changed(self, *_args: Any) -> None:
+        if self._stopping or self.is_locked():
+            return
+        self._refresh_all_visible(reason='mail_store')
 
     def _active_mpris_player(self, bus: Any) -> tuple[str, dict[str, Any]] | None:
         flags = Gio.DBusCallFlags.NO_AUTO_START
@@ -8274,9 +8895,12 @@ class WidgetBroker:
                 shutil.rmtree(self._bundle_dir(widget_id), ignore_errors=True)
             self._save_persisted()
             has_upower_widget = any(self._source_type(w.bundle) in UPOWER_SOURCE_TYPES for w in self._placed.values())
+            has_mail_widget = any(self._source_type(w.bundle) == 'mail.peek' for w in self._placed.values())
 
         if not has_upower_widget:
             self._detach_upower()
+        if not has_mail_widget:
+            self._detach_mail_store_watchers()
         self._schedule_next_minute_tick()
         self.publish_state()
         self._retire_host_if_idle()
@@ -10681,6 +11305,8 @@ class WidgetBroker:
                             ):
                                 self._refresh_widget(w, reason='action')
             self._cancel_refresh_timers()
+            with self._lock:
+                self._screen_time_tracker.pause()
             self._write_lock_screen_snapshot()
         else:
             self._clear_lock_screen_snapshot()
@@ -10703,6 +11329,9 @@ class WidgetBroker:
             self._mpris_subscriptions.clear()
             self._mpris_bus = None
         self._detach_upower()
+        self._detach_mail_store_watchers()
+        with self._lock:
+            self._screen_time_tracker.pause()
         if self._continuity_hook is not None:
             svc, prior, on_change = self._continuity_hook
             if svc.on_change is on_change:

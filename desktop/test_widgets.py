@@ -3555,6 +3555,302 @@ def load(ctx):
                 finally:
                     broker.shutdown()
 
+    def test_screen_time_compositor_tracker_rollover_privacy_and_fallback(self) -> None:
+        from types import SimpleNamespace
+
+        plugin = widgets.PLUGIN_REGISTRY.get('screen-time')
+        self.assertIsNotNone(plugin)
+        self.assertIsNotNone(plugin.module)
+        st_manifest = json.loads((plugin.bundle_dir / 'widget.json').read_text(encoding='utf-8'))
+
+        class _FakeSwitcher:
+            def __init__(self) -> None:
+                self.listeners: list = []
+
+            def add_windows_listener(self, cb) -> None:
+                self.listeners.append(cb)
+
+            def remove_windows_listener(self, cb) -> None:
+                if cb in self.listeners:
+                    self.listeners.remove(cb)
+
+            def emit(self, wins: list[dict]) -> None:
+                for cb in list(self.listeners):
+                    cb(list(wins))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_switcher = _FakeSwitcher()
+            fake_desktop = SimpleNamespace(switcher=fake_switcher)
+            fake_clock = [datetime(2026, 12, 25, 23, 40, 0).astimezone().timestamp()]
+            broker = widgets.WidgetBroker(
+                desktop=fake_desktop,
+                widgets_dir=root / 'widgets',
+                runtime_dir=root / 'run',
+                out_dir=root / 'out',
+                home_dir=root,
+                personal=False,
+            )
+            broker._screen_time_tracker._clock = lambda: fake_clock[0]
+            try:
+                denied = broker.install_widget(st_manifest, size='medium', visibility='lock_screen')
+                self.assertFalse(denied['ok'])
+                inst = broker.install_widget(st_manifest, size='medium', visibility='desktop')
+                self.assertTrue(inst['ok'], inst)
+                wid = inst['widget_id']
+                pw = broker._placed[wid]
+                self.assertEqual(broker.snapshot_for_lock_screen()['widgets'], [])
+                self.assertEqual(broker.effective_refresh_policy(pw)['effective_mode'], 'event')
+                self.assertEqual((broker._minute_timer_id, broker._second_timer_id, broker._polled_timer_id), (0, 0, 0))
+
+                # Focus Editor at 23:40.
+                fake_switcher.emit([{'id': 1, 'app_id': 'LumenEditor', 'title': 'main.py', 'focused': True}])
+                self.assertEqual(broker._screen_time_tracker.active_app, 'Editor')
+                pol_active = broker.effective_refresh_policy(pw)
+                self.assertEqual(pol_active['effective_mode'], 'polled')
+                self.assertEqual(pol_active['interval_seconds'], 300)
+                self.assertEqual(pol_active['coalesce_seconds'], 120)
+
+                # Switch to Terminal at 23:55 -> credits 15m to Editor on 2026-12-25.
+                fake_clock[0] = datetime(2026, 12, 25, 23, 55, 0).astimezone().timestamp()
+                fake_switcher.emit([{'id': 2, 'app_id': 'LumenTerminal', 'title': 'bash', 'focused': True}])
+                store_file = root / '.local' / 'state' / 'lumenstep' / 'widgets' / 'screen-time.json'
+                self.assertTrue(store_file.is_file())
+                disk = json.loads(store_file.read_text(encoding='utf-8'))
+                self.assertIn('2026-12-25', disk['days'])
+                self.assertEqual(disk['days']['2026-12-25']['apps_seconds']['Editor'], 900.0)
+                self.assertEqual(pw.last_good_data['active_minutes'], 15)
+                self.assertEqual(pw.last_good_data['top_apps_rows_compact'][0]['title'], 'Editor')
+
+                # Cross midnight to 00:20 on 2026-12-26 -> +5m to 2026-12-25, +20m to 2026-12-26.
+                fake_clock[0] = datetime(2026, 12, 26, 0, 20, 0).astimezone().timestamp()
+                fake_switcher.emit([{'id': 3, 'app_id': 'firefox', 'title': 'Docs', 'focused': True}])
+                self.assertEqual(pw.last_good_data['range_label'], 'Today')
+                self.assertEqual(pw.last_good_data['active_minutes'], 20)
+                self.assertEqual(pw.last_good_data['active_time_text'], '20m')
+                self.assertEqual(pw.last_good_data['top_apps_rows_compact'][0]['title'], 'Terminal')
+                self.assertEqual(pw.last_good_data['focus_feedback'], 'Live compositor tracker · Desktop only')
+
+                # Yesterday range shows Editor (15m) + Terminal (5m) = 20m.
+                broker.perform_widget_action(wid, 'screentime.cycle_range', {})
+                self.assertEqual(pw.last_good_data['range_label'], 'Yesterday')
+                self.assertEqual(pw.last_good_data['active_minutes'], 20)
+                self.assertEqual(
+                    [(r['title'], r['detail']) for r in pw.last_good_data['top_apps_rows_compact']],
+                    [('Editor', '15m'), ('Terminal', '5m')],
+                )
+
+                # 7-Day range shows real 2-day average across 2026-12-25 and 2026-12-26.
+                broker.perform_widget_action(wid, 'screentime.cycle_range', {})
+                self.assertEqual(pw.last_good_data['range_label'], '7-Day')
+                self.assertEqual(pw.last_good_data['active_minutes'], 20)
+                self.assertEqual(
+                    [(r['title'], r['detail']) for r in pw.last_good_data['top_apps_rows_compact']],
+                    [('Terminal', '12m'), ('Editor', '8m')],
+                )
+
+                # No focused app returns widget to event-driven rest (0 idle timers).
+                fake_switcher.emit([])
+                self.assertIsNone(broker._screen_time_tracker.active_app)
+                self.assertEqual(broker.effective_refresh_policy(pw)['effective_mode'], 'event')
+                self.assertEqual((broker._minute_timer_id, broker._second_timer_id, broker._polled_timer_id), (0, 0, 0))
+            finally:
+                broker.shutdown()
+            self.assertEqual(fake_switcher.listeners, [])
+
+        # Fallback when compositor IPC is absent.
+        with tempfile.TemporaryDirectory() as td:
+            empty_root = Path(td)
+            broker = widgets.WidgetBroker(
+                desktop=None,
+                widgets_dir=empty_root / 'widgets',
+                runtime_dir=empty_root / 'run',
+                home_dir=empty_root,
+                personal=False,
+            )
+            try:
+                inst = broker.install_widget(st_manifest, size='medium', visibility='desktop')
+                self.assertTrue(inst['ok'], inst)
+                pw = broker._placed[inst['widget_id']]
+                self.assertTrue(widgets._widget_is_private(pw.bundle))
+                self.assertEqual(broker.effective_refresh_policy(pw)['effective_mode'], 'event')
+                self.assertEqual((broker._minute_timer_id, broker._second_timer_id, broker._polled_timer_id), (0, 0, 0))
+                self.assertEqual(pw.last_good_data['active_time_text'], '4h 18m')
+            finally:
+                broker.shutdown()
+
+    def test_mail_peek_local_store_events_privacy_and_fallback(self) -> None:
+        import plistlib
+        import sqlite3
+
+        plugin = widgets.PLUGIN_REGISTRY.get('mail-peek')
+        self.assertIsNotNone(plugin)
+        self.assertIsNotNone(plugin.module)
+        mp_manifest = json.loads((plugin.bundle_dir / 'widget.json').read_text(encoding='utf-8'))
+
+        mbox_initial = (
+            b'From sender1@example.com Mon Dec 21 09:00:00 2026\n'
+            b'From: Alice Carter <alice@example.com>\n'
+            b'Subject: Budget follow-up\n'
+            b'Date: Mon, 21 Dec 2026 09:00:00 +0000\n'
+            b'Message-ID: <m1@example.com>\n'
+            b'Status: RO\n'
+            b'\n'
+            b'Already read notes from Monday.\n\n'
+            b'From sender2@example.com Tue Dec 22 10:00:00 2026\n'
+            b'From: Ben Rivera <ben@example.com>\n'
+            b'Subject: Launch checklist\n'
+            b'Date: Tue, 22 Dec 2026 10:00:00 +0000\n'
+            b'Message-ID: <m2@example.com>\n'
+            b'\n'
+            b'Everything is queued for review.\n\n'
+            b'From sender3@example.com Tue Dec 22 11:00:00 2026\n'
+            b'From: Cara Cho <cara@example.com>\n'
+            b'Subject: Flagged read note\n'
+            b'Date: Tue, 22 Dec 2026 11:00:00 +0000\n'
+            b'Message-ID: <m3@example.com>\n'
+            b'\n'
+            b'Marked read via .lumen-flags.plist.\n\n'
+        )
+        mbox_new = (
+            b'From sender4@example.com Wed Dec 23 11:00:00 2026\n'
+            b'From: Dana Patel <dana@example.com>\n'
+            b'Subject: Urgent sign-off\n'
+            b'Date: Wed, 23 Dec 2026 11:00:00 +0000\n'
+            b'Message-ID: <m4@example.com>\n'
+            b'\n'
+            b'Please take a quick look at the final draft.\n\n'
+        )
+
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {'LUMEN_MAIL_LOCAL_DIR': ''}):
+            root = Path(td)
+            mail_dir = root / 'Mailboxes'
+            mail_dir.mkdir(parents=True)
+            inbox = mail_dir / 'Inbox'
+            inbox.write_bytes(mbox_initial)
+            (mail_dir / '.lumen-flags.plist').write_bytes(
+                plistlib.dumps({'Inbox': {'<m3@example.com>': {'unread': False}}}),
+            )
+            broker = widgets.WidgetBroker(
+                widgets_dir=root / 'widgets',
+                runtime_dir=root / 'run',
+                home_dir=root,
+                personal=False,
+            )
+            try:
+                denied = broker.install_widget(mp_manifest, size='medium', visibility='lock_screen')
+                self.assertFalse(denied['ok'])
+                inst = broker.install_widget(mp_manifest, size='medium', visibility='desktop')
+                self.assertTrue(inst['ok'], inst)
+                wid = inst['widget_id']
+                pw = broker._placed[wid]
+                self.assertEqual(broker.snapshot_for_lock_screen()['widgets'], [])
+                self.assertEqual(broker.effective_refresh_policy(pw)['effective_mode'], 'event')
+                self.assertEqual((broker._minute_timer_id, broker._second_timer_id, broker._polled_timer_id), (0, 0, 0))
+
+                self.assertEqual(pw.last_good_data['unread_count'], 1)
+                self.assertEqual(pw.last_good_data['refresh_label'], 'Event-driven · Local Mail')
+                self.assertEqual(pw.last_good_data['selected_sender'], 'Cara Cho')
+                self.assertEqual(pw.last_good_data['messages_rows'][1]['title'], 'Ben Rivera · Launch checklist')
+
+                # Click-to-open hook preserves target message id and leaves mbox bytes untouched.
+                res_open = broker.perform_widget_action(
+                    wid, 'mail_peek.open_message', {'message_id': 'mbox:Inbox:1'},
+                )
+                self.assertTrue(res_open['ok'], res_open)
+                self.assertEqual(res_open['message_id'], 'mbox:Inbox:1')
+                self.assertEqual(inbox.read_bytes(), mbox_initial)
+
+                # New mail arrival triggers immediate event-driven refresh with zero idle timers.
+                inbox.write_bytes(mbox_initial + mbox_new)
+                with patch.object(broker, '_broadcast') as broadcast:
+                    broker._on_mail_store_changed()
+                broadcast.assert_called_once()
+                self.assertEqual(pw.last_good_data['unread_count'], 2)
+                self.assertEqual(pw.last_good_data['selected_sender'], 'Dana Patel')
+                self.assertEqual(pw.last_good_data['selected_subject'], 'Urgent sign-off')
+                self.assertEqual(broker.effective_refresh_policy(pw)['effective_mode'], 'event')
+                self.assertEqual((broker._minute_timer_id, broker._second_timer_id, broker._polled_timer_id), (0, 0, 0))
+            finally:
+                broker.shutdown()
+
+        # Read-only SQLite library.sqlite bridge.
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {'LUMEN_MAIL_LOCAL_DIR': ''}):
+            root2 = Path(td)
+            db_dir = root2 / '.local' / 'share' / 'lumenstep' / 'library' / 'acct1'
+            db_dir.mkdir(parents=True)
+            db_path = db_dir / 'library.sqlite'
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute('CREATE TABLE pages (source TEXT, reply TEXT)')
+                conn.execute(
+                    'INSERT INTO pages VALUES (?, ?)',
+                    ('mail:inbox', json.dumps({
+                        'rows': [
+                            {
+                                'id': 'r1',
+                                'title': 'Invoice ready',
+                                'subtitle': 'Billing Team',
+                                'detail': 'Statement for December is attached.',
+                                'date': 'Thu, 24 Dec 2026 08:30:00 +0000',
+                                'unread': True,
+                            },
+                            {
+                                'id': 'r2',
+                                'title': 'Secret row',
+                                'subtitle': 'Hidden',
+                                'restricted': True,
+                                'unread': True,
+                            },
+                        ],
+                    })),
+                )
+                conn.execute(
+                    'INSERT INTO pages VALUES (?, ?)',
+                    ('calendar:primary', json.dumps({'rows': [{'id': 'c1', 'title': 'Ignore me', 'unread': True}]})),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            broker = widgets.WidgetBroker(
+                widgets_dir=root2 / 'widgets',
+                runtime_dir=root2 / 'run',
+                home_dir=root2,
+                personal=False,
+            )
+            try:
+                inst = broker.install_widget(mp_manifest, size='medium', visibility='desktop')
+                self.assertTrue(inst['ok'], inst)
+                pw = broker._placed[inst['widget_id']]
+                self.assertEqual(pw.last_good_data['unread_count'], 1)
+                self.assertEqual(pw.last_good_data['selected_sender'], 'Billing Team')
+                self.assertEqual(pw.last_good_data['selected_subject'], 'Invoice ready')
+                self.assertEqual(pw.last_good_data['refresh_label'], 'Event-driven · Local Mail')
+            finally:
+                broker.shutdown()
+
+        # Fallback when local Mail store is missing.
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {'LUMEN_MAIL_LOCAL_DIR': ''}):
+            empty_root = Path(td)
+            broker = widgets.WidgetBroker(
+                widgets_dir=empty_root / 'widgets',
+                runtime_dir=empty_root / 'run',
+                home_dir=empty_root,
+                personal=False,
+            )
+            try:
+                inst = broker.install_widget(mp_manifest, size='medium', visibility='desktop')
+                self.assertTrue(inst['ok'], inst)
+                pw = broker._placed[inst['widget_id']]
+                self.assertTrue(widgets._widget_is_private(pw.bundle))
+                self.assertEqual(broker.effective_refresh_policy(pw)['effective_mode'], 'event')
+                self.assertEqual((broker._minute_timer_id, broker._second_timer_id, broker._polled_timer_id), (0, 0, 0))
+                self.assertEqual(pw.last_good_data['unread_count'], 3)
+                self.assertEqual(pw.last_good_data['selected_sender'], 'Maya Lin')
+                self.assertEqual(pw.last_good_data['refresh_label'], 'Event-driven · Desktop only')
+            finally:
+                broker.shutdown()
+
 
 def _counter_widget(title: str = 'Sprint Counter') -> tuple[dict, str]:
     """A scripted widget with state, two actions and a wall time."""

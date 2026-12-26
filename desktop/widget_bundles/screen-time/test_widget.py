@@ -38,10 +38,17 @@ class ScreenTimeBundleTest(unittest.TestCase):
         self.assertEqual(self.manifest['allowed_visibilities'], ['desktop'])
 
         pol = self.mod.refresh_policy({}, {})
-        self.assertEqual(pol['mode'], 'polled')
+        self.assertEqual(pol['mode'], 'adaptive')
+        self.assertEqual(pol['base'], 'event')
+        self.assertEqual(pol['active'], 'polled')
+        self.assertEqual(pol['effective_mode'], 'event')
         self.assertEqual(pol['interval_seconds'], 300)
         self.assertEqual(pol['coalesce_seconds'], 120)
         self.assertGreaterEqual(pol['interval_seconds'], widgets.POLLED_SECONDS_MIN)
+        pol_active = self.mod.refresh_policy({}, {'_live_app_focused': True})
+        self.assertEqual(pol_active['effective_mode'], 'polled')
+        self.assertEqual(pol_active['interval_seconds'], 300)
+        self.assertEqual(pol_active['coalesce_seconds'], 120)
 
         res = widgets.validate_widget_bundle(self.manifest)
         self.assertTrue(res['valid'], res.get('errors'))

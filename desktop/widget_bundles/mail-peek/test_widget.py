@@ -104,14 +104,12 @@ class MailPeekBundleTest(unittest.TestCase):
 
     def test_refresh_policy_and_zero_forbidden_actions(self) -> None:
         mod = self.plugin.module
-        expected = {'mode': 'polled', 'interval_seconds': 300, 'coalesce_seconds': 120}
+        expected = {'mode': 'event'}
         self.assertEqual(self.manifest['refresh'], expected)
         self.assertEqual(mod.REFRESH_POLICY, expected)
         pol = mod.refresh_policy({}, {})
-        self.assertEqual(pol['mode'], 'polled')
-        self.assertEqual(pol['interval_seconds'], 300)
-        self.assertEqual(pol['coalesce_seconds'], 120)
-        self.assertEqual(pol['effective_mode'], 'polled')
+        self.assertEqual(pol['mode'], 'event')
+        self.assertEqual(pol['effective_mode'], 'event')
         self.assertIn('mail.peek', mod.READS)
         self.assertIn('mail.peek', mod.WAKES)
 
