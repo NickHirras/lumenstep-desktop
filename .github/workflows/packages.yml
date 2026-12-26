@@ -12,7 +12,9 @@ permissions:
 
 concurrency:
   group: packages-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  # A new push to a pull request replaces its build. On main the running build
+  # finishes and only the newest push waits behind it.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   prepare:

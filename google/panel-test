@@ -34,7 +34,13 @@ if [[ ${1:-} != seat ]]; then
     exit
 fi
 unset LD_LIBRARY_PATH
-trap 'pkill -x labwc-native' EXIT
+# Every wtype below brings a keyboard and takes it away again. Between two of them
+# the seat has none, and the first key after that is lost. Ctrl+F then never opens
+# the search and the rest presses whatever has focus. Keep one keyboard attached, as
+# on a real computer.
+wtype -s 86400000 -k Escape &
+keyboard=$!
+trap 'kill "$keyboard" 2>/dev/null || true; pkill -x labwc-native' EXIT
 cd "$root/work"
 GNUSTEP_CONFIG_FILE="$root/runtime.conf" "$root/opt/lumen/gpbs" --no-fork &
 PYTHONPATH="$root/desktop" python3 -B - <<'PY'
