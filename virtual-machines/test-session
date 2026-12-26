@@ -407,18 +407,26 @@ sleep .4
 grim /out/restored.png
 
 # Empty Trash reviews the disk, defaults to Cancel and respects later arrivals.
+# This seat has a keyboard only while wtype runs. Files asks for it when it hears
+# of one, and a key pressed before that reaches it as already held, which is no
+# key press. Pause before the first key of each wtype.
 lumen-vm trash "$id"
 wlrctl toplevel focus app_id:LumenFiles
 sleep 2
+# A review dims the window behind it, so Return was Cancel when that is as it was.
+behind() { grim -g '930,520 250x120' -t ppm "$1"; }
+cancelled() { behind /tmp/cancelled.ppm && cmp -s /tmp/trash.ppm /tmp/cancelled.ppm; }
+behind /tmp/trash.ppm
 click 806 204
 grim /out/empty-trash.png
-wtype -k Return
-sleep .4
+if cancelled; then exit 1; fi
+wtype -s 250 -k Return
+wait_for cancelled
 test -f "$entry/disk"
 click 806 204
 sleep .3
 touch "$trash/added-during-review"
-wtype -k Tab -s 200 -k space
+wtype -s 250 -k Tab -s 200 -k space
 wait_for test ! -e "$entry"
 wait_for test ! -e "$info"
 test -f "$trash/added-during-review"
