@@ -42,7 +42,7 @@ Each returns a shut-down offline sandbox with `clone: true` and a new ID. Use `s
 
 ## Download an installer
 
-`lumen-vm --json catalog` lists the installers for this processor without accessing the network. Each entry includes an `id`, versioned name, HTTPS URL, expected byte `size`, `sha256` or `sha512`, and suggested hardware. Use the reviewed ID and checksum to create an offline machine. For example, on amd64 you can download LumenStep.
+`lumen-vm --json catalog` lists verified `amd64` and `arm64` installers without accessing the network, with this computer’s architecture first. Pass `--arch amd64` or `--arch arm64` to filter to one architecture. Each entry includes an `id`, versioned name, `arch`, HTTPS URL, expected byte `size`, `sha256` or `sha512`, and suggested hardware. Use the reviewed ID and checksum to create an offline machine. For example, you can download LumenStep on `amd64` or Debian on `arm64`.
 
 ```sh
 lumen-vm --json catalog
@@ -90,22 +90,23 @@ Every action on an existing machine accepts `--if-revision REV`. Supply it from 
 
 ## Create and configure
 
-`inspect PATH` returns the suggested settings, `name`, `os`, image `kind`, `image_arch`, `evidence`, `warning`, `compatible` and `source_id`. Pass the last value to `create PATH --if-source STAMP` after review. Recognition is a bounded, read-only check. An unknown image may still work. A confirmed incompatible bootloader blocks creation.
+`inspect PATH [--arch amd64|arm64]` returns the suggested settings, `name`, `os`, image `kind`, `arch`, `supported_arches`, `image_arch`, `evidence`, `warning`, `compatible` and `source_id`. Pass the last value to `create PATH --if-source STAMP` after review. Recognition is a bounded, read-only check. An unknown image defaults to this computer’s architecture and may still work. Confirmed `amd64` and `arm64` images select their matching architecture (using software emulation for the other architecture); unsupported bootloaders or conflicting `--arch` requests block creation.
 
-`create PATH` accepts a local regular file ending in `.iso`, `.img`, `.raw` or `.qcow2`. Choose an operating system for the host's processor architecture. Use an unencrypted, standalone QCOW2 image without a backing file or external data. Symlinks and physical devices are rejected. Only the selected file is copied.
+`create PATH` accepts a local regular file ending in `.iso`, `.img`, `.raw` or `.qcow2`. It defaults to the detected architecture or this computer’s architecture, and accepts `--arch amd64|arm64`. Use an unencrypted, standalone QCOW2 image without a backing file or external data. Symlinks and physical devices are rejected. Only the selected file is copied.
 
 | Option | Effect |
 | --- | --- |
 | `--name NAME` | 1–80 printable characters. Defaults to a recognized system name or the filename without its extension |
+| `--arch amd64\|arm64` | Create/download only. Defaults to the detected architecture or this computer’s architecture |
 | `--memory MiB` | 256–65536. Start checks available memory |
 | `--cpus N` | 1–32 |
 | `--disk GiB` | 1–2048. Creates a sparse blank disk for an ISO. Imported disks keep their original capacity |
 | `--network off\|nat` | Offline by default. NAT allows the guest to reach this computer and its network |
-| `--firmware uefi\|bios` | UEFI by default. BIOS for older systems on amd64 |
+| `--firmware uefi\|bios` | UEFI by default. BIOS for older systems on `amd64` (`arm64` uses UEFI) |
 
 Use `--sound on|off` and `--auto-resize on|off` to set screen defaults. Both default to on. `--clipboard on|off` and `--files on|off` enable individual transfers and default to off. Copies start with both permissions off.
 
-Use `configure ID` on a stopped machine with the same settings except `--disk`. A sparse disk grows as the guest writes to it. Leave enough free space on the host for those writes.
+Use `configure ID` on a stopped machine with the same settings except `--disk` and `--arch`. A sparse disk grows as the guest writes to it. Leave enough free space on the host for those writes.
 
 For file reviews, pass `--if-source DEV:INO:SIZE:MTIME_NS:CTIME_NS` with decimal values from `lstat`. The engine checks the opened file descriptor and checks again for changes during the copy. Add `--progress` to receive newline-delimited JSON objects with `done` and `total` byte counts on stderr. SIGTERM cancels an import until its private directory is published. Check the result for completion.
 

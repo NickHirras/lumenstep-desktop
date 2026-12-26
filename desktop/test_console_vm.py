@@ -32,7 +32,7 @@ def restore_point(ident=POINT, name='Before update', **kwargs):
 
 
 def machine(key, **kwargs):
-    return dict(id=key * 32, name='Studio', state='stopped', revision='1' * 32,
+    return dict(id=key * 32, name='Studio', arch='amd64', state='stopped', revision='1' * 32,
                 cpus=2, memory=2048, disk=64, firmware='uefi', network='off',
                 disk_bytes=64 * 1024**3, storage_bytes=7 * 1024**2, disk_allocated_bytes=3 * 1024**2,
                 points_bytes=1024**2, free_bytes=1024**3, low_space=True, acceleration='kvm',
@@ -59,12 +59,18 @@ class VMFixture(unittest.TestCase):
         self.image.write_bytes(b'disposable image source')
         self.changes = []
         self.legacy = False
-        self.inspection = dict(os='debian', name='Debian', image_arch='amd64', evidence='Image label', compatible=True,
-                               warning='', memory=2048, cpus=2, disk=32, firmware='uefi')
-        self.installers = [dict(id=INSTALLER, os='debian', name='Debian', description='Network installer',
-                                arch='amd64', size=1024**3, url='https://images.example.test/debian.iso',
-                                sha512=DIGEST, memory=2048, cpus=2, disk=32, firmware='uefi',
-                                cache='/private/download')]
+        self.inspection = dict(os='debian', name='Debian', arch='amd64', image_arch='amd64', evidence='Image label',
+                               compatible=True, warning='', memory=2048, cpus=2, disk=32, firmware='uefi')
+        self.installers = [
+            dict(id=INSTALLER, os='debian', name='Debian', description='Network installer',
+                 arch='amd64', size=1024**3, url='https://images.example.test/debian.iso',
+                 sha512=DIGEST, memory=2048, cpus=2, disk=32, firmware='uefi',
+                 cache='/private/download'),
+            dict(id='debian-netinst-arm64', os='debian', name='Debian ARM64', description='Network installer',
+                 arch='arm64', size=1024**3, url='https://images.example.test/debian-arm64.iso',
+                 sha512=DIGEST, memory=2048, cpus=2, disk=32, firmware='uefi',
+                 cache='/private/download-arm64'),
+        ]
         self.run = self.enterContext(patch.object(subprocess, 'run', side_effect=self.request))
         self.assertIn('vm', cli.candidates([]))
 
@@ -89,15 +95,21 @@ class VMFixture(unittest.TestCase):
             stamp = f'{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}'
             self.assertEqual(argv[-2:], ['--if-source', stamp])
             if action == 'inspect':
-                return Mock(returncode=0, stdout=json.dumps(dict(self.inspection, source_id=stamp)))
-            row = machine('d', name=argv[4].removeprefix('--name='), points=[])
+                requested = argv[argv.index('--arch') + 1] if '--arch' in argv else None
+                reply = dict(self.inspection, source_id=stamp)
+                if requested:
+                    reply['arch'] = requested
+                return Mock(returncode=0, stdout=json.dumps(reply))
+            requested = next((a.removeprefix('--arch=') for a in argv if a.startswith('--arch=')), self.inspection['arch'])
+            row = machine('d', name=argv[4].removeprefix('--name='), arch=requested, points=[])
             self.changes.append(argv[2:])
             self.rows.append(row)
             return Mock(returncode=0, stdout=json.dumps(row))
         if action == 'download':
             entry = next(r for r in self.installers if r['id'] == argv[3])
             self.assertEqual(argv[4:6], ['--if-digest', entry.get('sha256') or entry['sha512']])
-            row = machine('e', name=argv[6].removeprefix('--name='), os=entry['os'], installer_attached=True, points=[])
+            row = machine('e', name=argv[6].removeprefix('--name='), os=entry['os'], arch=entry['arch'],
+                          installer_attached=True, points=[])
             self.changes.append(argv[2:])
             self.rows.append(row)
             return Mock(returncode=0, stdout=json.dumps(row))
@@ -169,6 +181,8 @@ class Commands(VMFixture):
         one = cli.execute(['vm', 'show', self.rows[0]['id']])
         self.assertEqual(one['machine'], data['machines'][0])
         self.assertEqual(one['machine']['disk_bytes'], 64 * 1024**3)
+        self.assertEqual(one['machine']['arch'], 'amd64')
+        self.assertIn('AMD64', '\n'.join(one['lines']))
         self.assertEqual(one['machine']['storage_bytes'], 7 * 1024**2)
         self.assertEqual(one['machine']['disk_allocated_bytes'], 3 * 1024**2)
         self.assertEqual(one['machine']['acceleration'], 'kvm')
@@ -198,6 +212,17 @@ class Commands(VMFixture):
             self.assertEqual((result['name'], result['network'], result['state']), ('Demo VM', 'off', 'stopped'))
             self.assertNotIn('private', repr(result))
         self.assertEqual(len(self.changes), 1)
+
+    def test_cross_arch_create_via_cli_and_mcp(self):
+        command = ['vm', 'create', str(self.image), '--name', 'Arm Lab', '--arch', 'arm64']
+        with (patch.object(cli.sys.stdin, 'isatty', return_value=True),
+              patch.object(cli.sys.stdout, 'isatty', return_value=True), patch.object(cli, 'emit') as emit,
+              patch('builtins.input', return_value='y')):
+            self.assertEqual(cli.main(command), 0)
+            review = '\n'.join(emit.call_args_list[0].args[0]['lines'])
+            self.assertIn('Architecture · arm64', review)
+            self.assertEqual(emit.call_args.args[0]['machine']['arch'], 'arm64')
+        self.assertIn('--arch=arm64', self.changes[-1])
 
     def test_catalog_and_shell_download(self):
         catalog = cli.execute(['vm', 'catalog'])
@@ -401,6 +426,10 @@ class MCP(VMFixture):
         self.assertIn(str(self.image), self.approve.call_args.kwargs['detail'])
         self.assertNotEqual(self.approve.call_args.kwargs['tool_name'], stale_grant)
         self.assertEqual(len(self.changes), 1)
+        arm = self.call('vm_create_from_image', **(args | {'name': 'Arm VM', 'arch': 'arm64'}))
+        self.assertEqual(arm['arch'], 'arm64')
+        self.assertIn('Architecture · arm64', self.approve.call_args.kwargs['detail'])
+        self.assertIn('--arch=arm64', self.changes[-1])
 
     def test_image_inspection_rejects_mismatch_or_changed_recommendations(self):
         args = dict(path=str(self.image), name='From installer')
@@ -418,6 +447,7 @@ class MCP(VMFixture):
 
     def test_catalog_download_scope_and_digest(self):
         rows = self.ctrl.execute_tool('vm_catalog', {}, session_token=self.token)['installers']
+        self.assertEqual([r['arch'] for r in rows], ['amd64', 'arm64'])
         self.assertEqual(rows[0]['id'], INSTALLER)
         self.assertNotIn('/private', repr(rows))
         args = dict(id=INSTALLER, digest=DIGEST, name='Debian VM')
@@ -440,6 +470,9 @@ class MCP(VMFixture):
         self.assertIn(INSTALLER, request['detail'])
         self.assertIn('a' * 128, request['detail'])
         self.assertNotEqual(request['tool_name'], old_grant)
+        arm = self.call('vm_download_os', id='debian-netinst-arm64', digest=DIGEST, name='Debian ARM64 VM')
+        self.assertEqual((arm['arch'], arm['state'], arm['network']), ('arm64', 'stopped', 'off'))
+        self.assertIn('arm64', self.approve.call_args.kwargs['detail'])
 
     def test_finish_install_only_for_stopped_guest_with_installer(self):
         source = self.rows[0]

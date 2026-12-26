@@ -106,6 +106,15 @@ test "$(lumen-vm --json list)" = '[]'
 wtype -M ctrl -k d -m ctrl
 sleep .6
 grim /out/catalog.png
+# Switch to the other architecture (Shift+Tab focuses the Architecture segments,
+# Right selects the second segment), verify the review sheet, then return to host.
+wtype -s 200 -M shift -k Tab -m shift -s 200 -k Right -s 400
+grim /out/catalog-cross-arch.png
+wtype -s 200 -k Tab -s 200 -k Return
+sleep .5
+grim /out/download-review-cross-arch.png
+wtype -k Escape -s 350
+wtype -s 200 -M shift -k Tab -m shift -s 200 -k Left -s 400 -k Tab -s 200
 wtype -k Down -s 240 -k Return
 sleep .5
 grim /out/download-review.png
@@ -439,6 +448,51 @@ sleep .3
 wtype -M ctrl -k w -m ctrl
 wait "$app"
 sha256sum -c original
+# Exercise a cross-architecture UEFI image in the GUI: expand Customize
+# hardware, confirm Architecture is detected and locked, start via TCG, and
+# verify the library displays the guest architecture and Software emulation.
+other_arch=$([[ $(uname -m) == x86_64 ]] && echo arm64 || echo amd64)
+python3 - "$other_arch" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, "/tests")
+from test_identify import iso
+other = sys.argv[1]
+Path(f"Cross-{other}.iso").write_bytes(iso(b"CROSS", f"Debian 13 {other}".encode(), (other,)))
+PY
+lumen-virtual-machines "$PWD/Cross-$other_arch.iso" >/out/cross-arch.log 2>&1 &
+app=$!
+wait_for title_contains 'Virtual Machines'
+sleep 1.0
+# Tab from Name -> Network -> Customize hardware disclosure, then Space opens it.
+wtype -s 200 -k Tab -s 150 -k Tab -s 150 -k space -s 400
+grim /out/customize-hardware-cross-arch.png
+wtype -s 150 -k Return
+cross_running() {
+    lumen-vm --json list | python3 -c 'import json,sys
+rows = json.load(sys.stdin)
+assert len(rows) == 1 and rows[0]["arch"] == sys.argv[1] and rows[0]["state"] == "running" and rows[0]["acceleration"] == "tcg", rows' "$other_arch"
+}
+wait_for cross_running
+wait_for title_contains 'Virtual Machines  —  Debian 13'
+sleep .6
+wtype -s 200 -M ctrl -k l -m ctrl
+sleep .7
+grim /out/library-cross-arch.png
+cross_id=$(lumen-vm list | awk '/running/ {print $1}')
+lumen-vm force-off "$cross_id" --yes
+cross_stopped() {
+    lumen-vm --json list | python3 -c 'import json,sys
+rows = json.load(sys.stdin)
+assert len(rows) == 1 and rows[0]["state"] == "stopped", rows'
+}
+wait_for cross_stopped
+removed=$(lumen-vm --json trash "$cross_id")
+rev=$(printf '%s' "$removed" | python3 -c 'import json,sys; print(json.load(sys.stdin)["revision"])')
+lumen-vm purge "$cross_id" --yes --if-revision "$rev"
+test "$(lumen-vm --json list)" = '[]'
+wtype -M ctrl -k w -m ctrl
+wait "$app"
 # The screen and library may be closed independently. This tiny guest stays
 # in a fixed BIOS text mode, so it also exercises resize fallback.
 if [[ $(uname -m) == x86_64 ]]; then

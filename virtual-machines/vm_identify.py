@@ -9,6 +9,7 @@ from zlib import crc32
 
 
 ISO_SECTOR = 2048
+SUPPORTED_ARCHES = ("amd64", "arm64")
 PE_MACHINES = {0x8664: "amd64", 0xAA64: "arm64", 0x014C: "i386", 0x01C2: "armhf"}
 EFI_LOADERS = {b"bootx64.efi": "amd64", b"bootaa64.efi": "arm64",
                b"bootia32.efi": "i386", b"bootarm.efi": "armhf"}
@@ -464,7 +465,7 @@ def system(text):
     return None
 
 
-def identify(stream, filename, kind, defaults):
+def identify(stream, filename, kind, defaults, requested_arch=None):
     """Suggest settings for an already-open image and report known boot paths."""
     position = stream.tell()
     try:
@@ -510,11 +511,22 @@ def identify(stream, filename, kind, defaults):
             result["disk"] = disk
 
     host = defaults["arch"]
+    other_host = "arm64" if host == "amd64" else "amd64"
+    host_order = [host, other_host]
     filename_arch = architecture(stem)
     info_arch = architecture(info)
     stored_arch = info_arch or architecture(label)
-    detected = host if host in arches else next(iter(arches)) if len(arches) == 1 else None
     if arches:
+        if requested_arch in arches:
+            detected = requested_arch
+        elif host in arches:
+            detected = host
+        elif len(arches) == 1:
+            detected = next(iter(arches))
+        elif len(arches & set(SUPPORTED_ARCHES)) == 1:
+            detected = next(iter(arches & set(SUPPORTED_ARCHES)))
+        else:
+            detected = None
         evidence.append("UEFI bootloader")
     else:
         detected = stored_arch or filename_arch
@@ -526,29 +538,94 @@ def identify(stream, filename, kind, defaults):
     result["image_arch"] = detected or "unknown"
     if evidence:
         result["evidence"] = " and ".join(evidence)
-    if bios and host == "amd64" and ((not efi and complete) or (arches and host not in arches)):
-        result["firmware"] = "bios"
-    if arches and host not in arches and not (bios and host == "amd64"):
-        processors = " or ".join(ARCH_NAMES[arch] for arch in sorted(arches))
-        if complete:
-            replacement = (f"Choose a {ARCH_NAMES[host]} ({host}) image for this computer."
-                           if host in ARCH_NAMES else "Choose an image for this computer.")
-            result.update(compatible=False,
-                          warning=f"This image needs {processors} UEFI firmware. {replacement}")
+
+    if complete:
+        if arches:
+            bootable = (arches & set(SUPPORTED_ARCHES)) | ({"amd64"} if bios else set())
+        elif bios and not efi:
+            bootable = {"amd64"}
         else:
-            result["warning"] = (f"The detected UEFI bootloader is for {processors}. "
-                                 "Check that the image matches this computer.")
-    elif bios and not efi and complete and host == "arm64":
-        result.update(compatible=False,
-                      warning="This disc starts with Legacy BIOS. Choose a 64-bit Arm (arm64) image with UEFI.")
-    elif detected and not arches and detected != host and (detected, host) != ("i386", "amd64"):
-        hint = "installer metadata" if stored_arch else "file name"
-        processor = ARCH_NAMES[detected]
-        result["warning"] = f"The {hint} suggests {processor}. Check that the image matches this computer."
+            bootable = None
+    else:
+        bootable = None
+
+    if bootable is not None and not bootable:
+        processors = " or ".join(ARCH_NAMES[arch] for arch in sorted(arches))
+        result.update(
+            compatible=False,
+            arch=host,
+            supported_arches=[],
+            warning=(f"This image needs {processors} UEFI firmware. "
+                     "Choose a 64-bit Intel or AMD (amd64) or 64-bit Arm (arm64) image."),
+        )
+        return result
+
+    if requested_arch and bootable is not None and requested_arch not in bootable:
+        if bios and requested_arch == "arm64" and "arm64" not in arches:
+            if not efi:
+                warning = ("This disc starts with Legacy BIOS, which requires an amd64 virtual machine. "
+                           "Choose amd64 or pick a 64-bit Arm (arm64) image with UEFI.")
+            else:
+                processors = " or ".join(ARCH_NAMES[arch] for arch in sorted(arches))
+                warning = (f"This disc starts with Legacy BIOS or {processors} UEFI, which cannot start as "
+                           "64-bit Arm (arm64). Choose amd64 or pick a 64-bit Arm (arm64) image with UEFI.")
+        else:
+            processors = " or ".join(ARCH_NAMES[arch] for arch in sorted(arches or bootable))
+            warning = (f"This image needs {processors} UEFI firmware and cannot start as "
+                       f"{ARCH_NAMES[requested_arch]} ({requested_arch}).")
+        result.update(
+            compatible=False,
+            arch=requested_arch,
+            supported_arches=[arch for arch in host_order if arch in bootable],
+            warning=warning,
+        )
+        return result
+
+    supported_arches = [arch for arch in host_order if arch in bootable] if bootable is not None else list(host_order)
+    if requested_arch in SUPPORTED_ARCHES:
+        target_arch = requested_arch
+    elif len(supported_arches) == 1:
+        target_arch = supported_arches[0]
+    elif host in arches:
+        target_arch = host
+    elif detected in SUPPORTED_ARCHES:
+        target_arch = detected
+    else:
+        target_arch = host
+
+    result["arch"] = target_arch
+    result["supported_arches"] = supported_arches
+    if bios and target_arch == "amd64" and ((not efi and complete) or (arches and "amd64" not in arches)):
+        result["firmware"] = "bios"
+    elif target_arch == "arm64":
+        result["firmware"] = "uefi"
+
+    if stored_arch and filename_arch and stored_arch != filename_arch and not arches:
+        hint = "installer metadata" if info_arch else "disc label"
+        result["warning"] = f"The file name and {hint} disagree about the processor type."
+    elif arches and target_arch not in arches and not (bios and target_arch == "amd64"):
+        processors = " or ".join(ARCH_NAMES[arch] for arch in sorted(arches))
+        result["warning"] = (f"The detected UEFI bootloader is for {processors}. "
+                             "Check the architecture under Customize hardware.")
+    elif target_arch != host:
+        if arches and filename_arch and filename_arch not in arches:
+            result["warning"] = (f"The file name and UEFI bootloader disagree. "
+                                 f"This {ARCH_NAMES[target_arch]} ({target_arch}) image will run with software emulation on this computer.")
+        elif arches or (bios and not efi and complete):
+            result["warning"] = (f"This {ARCH_NAMES[target_arch]} ({target_arch}) image will run with "
+                                 "software emulation on this computer.")
+        elif detected == target_arch:
+            hint = ("installer metadata" if info_arch else "disc label") if stored_arch else "file name"
+            result["warning"] = (f"The {hint} suggests {ARCH_NAMES[target_arch]} ({target_arch}), "
+                                 "which runs with software emulation on this computer.")
+        else:
+            result["warning"] = (f"This {ARCH_NAMES[target_arch]} ({target_arch}) machine will run with "
+                                 "software emulation on this computer.")
     elif detected == host and filename_arch and arches and filename_arch not in arches:
         result["warning"] = (f"The file name and UEFI bootloader disagree. "
                              f"The bootloader is for {ARCH_NAMES[detected]}.")
-    elif stored_arch and filename_arch and stored_arch != filename_arch and not arches:
-        hint = "installer metadata" if info_arch else "disc label"
-        result["warning"] = f"The file name and {hint} disagree about the processor type."
+    elif detected and not arches and detected != host and (detected, host) != ("i386", "amd64"):
+        hint = "installer metadata" if stored_arch else "file name"
+        processor = ARCH_NAMES[detected]
+        result["warning"] = f"The {hint} suggests {processor}. Check that the image matches the selected architecture."
     return result

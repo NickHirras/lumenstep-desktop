@@ -46,6 +46,31 @@ def _check_local_image(path):
 REVIEW_COMMANDS = ('create', 'download', 'sandbox', 'keep', 'discard')
 
 
+def _create_args(args):
+    source = args[1]
+    name = arch = None
+    i = 2
+    while i < len(args):
+        token = args[i]
+        if token == '--name' and i + 1 < len(args) and name is None:
+            name = args[i + 1]
+            i += 2
+        elif token.startswith('--name=') and name is None:
+            name = token.removeprefix('--name=')
+            i += 1
+        elif token == '--arch' and i + 1 < len(args) and arch is None:
+            arch = args[i + 1]
+            i += 2
+        elif token.startswith('--arch=') and arch is None:
+            arch = token.removeprefix('--arch=')
+            i += 1
+        else:
+            raise ValueError('Use vm create IMAGE --name NAME [--arch amd64|arm64].')
+    if name is None:
+        raise ValueError('Use vm create IMAGE --name NAME [--arch amd64|arm64].')
+    return source, name, arch
+
+
 def command_review(args):
     _access()
     action = args[0]
@@ -61,10 +86,13 @@ def command_review(args):
                 return vm.change(action, vm.show(ident), name=name, point=point)
             case _:
                 raise ValueError('Use vm sandbox ID --name NAME [--point POINT].')
-    source, name = _named_args(args)
     if args[0] == 'download':
+        source, name = _named_args(args)
         return vm.download_review(source, name)
-    return vm.image_operation(source, name, check_source=_check_local_image)
+    if len(args) < 3 or args[0] != 'create':
+        raise ValueError('Use vm create IMAGE --name NAME [--arch amd64|arm64] or vm download INSTALLER-ID --name NAME.')
+    source, name, arch = _create_args(args)
+    return vm.image_operation(source, name, check_source=_check_local_image, arch=arch)
 
 
 def _state(row):
@@ -97,7 +125,8 @@ def _details(row):
     network = 'Network on (NAT)' if row['network'] == 'nat' else 'Network off'
     capacity = row.get('disk_bytes', row['disk'] * 1024**3)
     acceleration = {'kvm': 'KVM', 'tcg': 'Software emulation'}.get(row.get('acceleration'))
-    platform = ' · '.join(part for part in (network, row['firmware'].upper(), acceleration) if part)
+    arch = row['arch'].upper() if row.get('arch') in ('amd64', 'arm64') else None
+    platform = ' · '.join(part for part in (arch, network, row['firmware'].upper(), acceleration) if part)
     lines = [row['name'], _state(row), f"{vm.memory(row)} memory · {processors} · {vm.size(capacity)} disk capacity",
              platform]
     if 'sandbox' in row:

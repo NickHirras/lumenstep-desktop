@@ -127,10 +127,10 @@ def qcow(disk):
 
 
 class Identification(unittest.TestCase):
-    def inspect(self, data, name="sample.iso", kind="iso", **settings):
+    def inspect(self, data, name="sample.iso", kind="iso", requested_arch=None, **settings):
         stream = BytesIO(data)
         stream.seek(7)
-        result = identify(stream, name, kind, dict(DEFAULTS, **settings))
+        result = identify(stream, name, kind, dict(DEFAULTS, **settings), requested_arch=requested_arch)
         self.assertEqual(stream.tell(), 7)
         self.assertEqual(stream.getvalue(), data)
         return result
@@ -163,23 +163,41 @@ class Identification(unittest.TestCase):
                 self.assertEqual((result["os"], result["name"], result["evidence"]), (os, name, evidence))
                 self.assertTrue(result["compatible"])
 
-    def test_wrong_name_and_wrong_boot_architecture_are_distinct(self):
+    def test_cross_arch_and_wrong_boot_architecture(self):
         name = "debian-13-arm64-netinst.iso"
         advisory = self.inspect(iso(), name)
         self.assertEqual(advisory["image_arch"], "arm64")
+        self.assertEqual(advisory["arch"], "arm64")
+        self.assertEqual(advisory["supported_arches"], ["amd64", "arm64"])
         self.assertTrue(advisory["compatible"])
         self.assertIn("file name", advisory["warning"])
+        self.assertIn("software emulation", advisory["warning"])
+        override = self.inspect(iso(), name, requested_arch="amd64")
+        self.assertEqual(override["arch"], "amd64")
+        self.assertTrue(override["compatible"])
+        self.assertIn("file name", override["warning"])
         verified = self.inspect(iso(boots=("arm64",)), "debian-13-amd64-netinst.iso")
         self.assertEqual(verified["image_arch"], "arm64")
-        self.assertFalse(verified["compatible"])
-        self.assertIn("64-bit Arm", verified["warning"])
-        self.assertIn("(amd64)", verified["warning"])
+        self.assertEqual(verified["arch"], "arm64")
+        self.assertEqual(verified["supported_arches"], ["arm64"])
+        self.assertTrue(verified["compatible"])
+        self.assertIn("software emulation", verified["warning"])
+        self.assertIn("disagree", verified["warning"])
+        rejected = self.inspect(iso(boots=("arm64",)), "debian-13-amd64-netinst.iso", requested_arch="amd64")
+        self.assertFalse(rejected["compatible"])
+        self.assertEqual(rejected["supported_arches"], ["arm64"])
+        self.assertIn("64-bit Arm", rejected["warning"])
         mislabeled = self.inspect(iso(info=b"Debian 13 GNU/Linux amd64"), name)
         self.assertTrue(mislabeled["compatible"])
         self.assertIn("disagree", mislabeled["warning"])
-        arm = self.inspect(iso(boots=("amd64",)), "installer.iso", arch="arm64")
-        self.assertFalse(arm["compatible"])
-        self.assertIn("Intel or AMD", arm["warning"])
+        arm_host = self.inspect(iso(boots=("amd64",)), "installer.iso", arch="arm64")
+        self.assertTrue(arm_host["compatible"])
+        self.assertEqual(arm_host["arch"], "amd64")
+        self.assertEqual(arm_host["supported_arches"], ["amd64"])
+        self.assertIn("software emulation", arm_host["warning"])
+        arm_rejected = self.inspect(iso(boots=("amd64",)), "installer.iso", requested_arch="arm64", arch="arm64")
+        self.assertFalse(arm_rejected["compatible"])
+        self.assertIn("Intel or AMD", arm_rejected["warning"])
 
     def test_multiple_boot_paths(self):
         media = iso(boots=("amd64", "arm64"))
@@ -187,11 +205,22 @@ class Identification(unittest.TestCase):
             result = self.inspect(media, arch=host)
             self.assertTrue(result["compatible"])
             self.assertEqual(result["image_arch"], host)
+            self.assertEqual(result["arch"], host)
+            self.assertEqual(result["supported_arches"][0], host)
+            self.assertEqual(set(result["supported_arches"]), {"amd64", "arm64"})
             self.assertEqual(result["warning"], "")
         for boots in (("bios",), ("bios", "i386")):
             self.assertEqual(self.inspect(iso(boots=boots))["firmware"], "bios")
-            self.assertFalse(self.inspect(iso(boots=boots), arch="arm64")["compatible"])
+            bios_on_arm = self.inspect(iso(boots=boots), arch="arm64")
+            self.assertTrue(bios_on_arm["compatible"])
+            self.assertEqual((bios_on_arm["arch"], bios_on_arm["firmware"]), ("amd64", "bios"))
+            self.assertEqual(bios_on_arm["supported_arches"], ["amd64"])
+            self.assertIn("software emulation", bios_on_arm["warning"])
+            bios_wrong = self.inspect(iso(boots=boots), requested_arch="arm64", arch="arm64")
+            self.assertFalse(bios_wrong["compatible"])
+            self.assertIn("Legacy BIOS", bios_wrong["warning"])
         self.assertFalse(self.inspect(iso(boots=("i386",)))["compatible"])
+        self.assertEqual(self.inspect(iso(boots=("i386",)))["supported_arches"], [])
         self.assertTrue(self.inspect(iso(boots=("arm64", "invalid")))["compatible"])
         media = iso(boots=("arm64",))
         alternative = 32 * ISO_SECTOR + 4 * 512 + 32
@@ -208,10 +237,13 @@ class Identification(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 result = self.inspect(data, name, kind)
-                self.assertEqual((result["os"], result["image_arch"]), ("alpine", "arm64"))
-                self.assertFalse(result["compatible"])
+                self.assertEqual((result["os"], result["image_arch"], result["arch"]), ("alpine", "arm64", "arm64"))
+                self.assertTrue(result["compatible"])
+                self.assertEqual(result["supported_arches"], ["arm64"])
+                self.assertIn("software emulation", result["warning"])
                 self.assertEqual(result["disk"], DEFAULTS["disk"])
                 self.assertEqual((result["memory"], result["cpus"]), (512, 1))
+                self.assertFalse(self.inspect(data, name, kind, requested_arch="amd64")["compatible"])
         superfloppy = self.inspect(fat("arm64"), "disk.raw", "raw")
         self.assertEqual(superfloppy["image_arch"], "arm64")
         self.assertTrue(superfloppy["compatible"])
@@ -262,12 +294,18 @@ class Identification(unittest.TestCase):
         name = "not-ubuntu-x64\n" + "z" * 85
         result = self.inspect(iso(b"MYSTERY"), f"/private/{name}.iso")
         self.assertEqual(result["os"], "unknown")
+        self.assertEqual(result["arch"], DEFAULTS["arch"])
+        self.assertEqual(result["supported_arches"], ["amd64", "arm64"])
         self.assertEqual(len(result["name"]), 80)
         self.assertTrue(result["name"].isprintable())
         self.assertTrue(result["name"].startswith("not-ubuntu-x64"))
         self.assertNotIn("private", str(result))
         for key in ("memory", "disk", "cpus", "firmware"):
             self.assertEqual(result[key], DEFAULTS[key])
+        other = self.inspect(iso(b"MYSTERY"), "mystery.iso", requested_arch="arm64")
+        self.assertTrue(other["compatible"])
+        self.assertEqual((other["arch"], other["firmware"]), ("arm64", "uefi"))
+        self.assertIn("software emulation", other["warning"])
 
     def test_malformed_metadata_and_reads_are_bounded(self):
         media = iso(b"MYSTERY", b"Debian 99 arm64", ("arm64",))

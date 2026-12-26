@@ -64,6 +64,16 @@ static NSImage *VMSystemImage(NSString *system) {
     return image;
 }
 
+static NSString *VMArchLabel(NSString *arch) {
+    if ([arch isEqual:@"arm64"]) return @"ARM64";
+    if ([arch isEqual:@"amd64"]) return @"AMD64";
+    return @"";
+}
+
+static NSString *VMArchTitle(NSString *arch) {
+    return [arch isEqual:@"arm64"] ? @"ARM64 (64-bit Arm)" : @"AMD64 (64-bit Intel or AMD)";
+}
+
 static NSString *VMState(NSDictionary *machine) {
     NSString *state = [machine objectForKey:@"state"];
     NSString *label = [state isEqual:@"running"] ? @"Running" : [state isEqual:@"paused"] ? @"Paused" :
@@ -71,6 +81,14 @@ static NSString *VMState(NSDictionary *machine) {
     if ([[machine objectForKey:@"temporary"] boolValue])
         return [@"Temporary sandbox · " stringByAppendingString:label];
     return [[machine objectForKey:@"sandbox"] boolValue] ? [@"Sandbox · " stringByAppendingString:label] : label;
+}
+
+static NSString *VMStateForHost(NSDictionary *machine, NSString *hostArch) {
+    NSString *label = VMState(machine);
+    NSString *arch = [machine objectForKey:@"arch"];
+    if ([hostArch length] && [arch length] && ![arch isEqual:hostArch])
+        return [NSString stringWithFormat:@"%@ · %@", VMArchLabel(arch), label];
+    return label;
 }
 
 // Names can repeat after a second import. Make the same distinction as
@@ -204,21 +222,23 @@ static LMScrollView *VMScroller(NSView *parent, NSView *page) {
 
 @interface VMList : LMRowList {
     NSArray *machines;
+    NSString *hostArch;
     id<VMSelection> owner;
 }
-- (void)showMachines:(NSArray *)items selected:(NSString *)identifier owner:(id<VMSelection>)target;
+- (void)showMachines:(NSArray *)items selected:(NSString *)identifier hostArch:(NSString *)host owner:(id<VMSelection>)target;
 @end
 @implementation VMList
-- (void)dealloc { [machines release]; [super dealloc]; }
-- (void)showMachines:(NSArray *)items selected:(NSString *)identifier owner:(id<VMSelection>)target {
+- (void)dealloc { [machines release]; [hostArch release]; [super dealloc]; }
+- (void)showMachines:(NSArray *)items selected:(NSString *)identifier hostArch:(NSString *)host owner:(id<VMSelection>)target {
     owner = target;
     if (items != machines) { [machines release]; machines = [items retain]; }
+    if (host != hostArch && ![host isEqual:hostArch]) { [hostArch release]; hostArch = [host copy]; }
     [self publishRows:[machines valueForKey:@"id"] selected:identifier];
 }
 - (NSString *)accessibilityLabel { return @"Virtual machines"; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     NSDictionary *item = [machines objectAtIndex:i];
-    return [NSString stringWithFormat:@"%@, %@", VMName(machines,item), VMState(item)];
+    return [NSString stringWithFormat:@"%@, %@", VMName(machines,item), VMStateForHost(item,hostArch)];
 }
 - (NSRect)rectForRow:(NSUInteger)i {
     return NSMakeRect(LMSpace2, i*LMSizeOptionRow, NSWidth([self bounds])-2*LMSpace2, LMSizeOptionRow-LMSpace1);
@@ -241,7 +261,7 @@ static LMScrollView *VMScroller(NSView *parent, NSView *page) {
         NSRect title = NSMakeRect(x, NSMidY(r)-LMTypeLabelHeight, NSMaxX(r)-x-LMSpace3, LMTypeLabelHeight);
         LMDrawLabel(VMName(machines,m), LMLogicalRect(r,title,rtl), LMFont(LMTypeLabelSize,YES), LMColorInk());
         title.origin.y += LMTypeLabelHeight+LMSpace1;
-        LMDrawLabel(VMState(m), LMLogicalRect(r,title,rtl), LMFont(LMTypeCaptionSize,NO), LMColorMuted());
+        LMDrawLabel(VMStateForHost(m,hostArch), LMLogicalRect(r,title,rtl), LMFont(LMTypeCaptionSize,NO), LMColorMuted());
     }
 }
 - (BOOL)selectRow:(NSUInteger)i {
@@ -370,8 +390,12 @@ enum { VMHardware, VMCapacity, VMStorage, VMHistoryStorage, VMFreeSpace, VMNetwo
     NSString *media = [m objectForKey:@"media"];
     NSString *startup = [media length] ? media : [NSString stringWithFormat:@"Disk · %@",
         [[m objectForKey:@"firmware"] uppercaseString]];
-    [values[VMHardware] setStringValue:[NSString stringWithFormat:@"%@ · %@ CPU%@", VMMemory(m), [m objectForKey:@"cpus"],
-        [[m objectForKey:@"cpus"] integerValue] == 1 ? @"" : @"s"]];
+    NSString *arch = [m objectForKey:@"arch"];
+    NSString *hardware = [NSString stringWithFormat:@"%@ · %@ CPU%@", VMMemory(m), [m objectForKey:@"cpus"],
+        [[m objectForKey:@"cpus"] integerValue] == 1 ? @"" : @"s"];
+    if ([arch length])
+        hardware = [NSString stringWithFormat:@"%@ · %@", VMArchLabel(arch), hardware];
+    [values[VMHardware] setStringValue:hardware];
     [values[VMCapacity] setStringValue:VMSize([m objectForKey:@"disk_bytes"])];
     [values[VMCapacity] setToolTip:@"Capacity visible inside the virtual machine"];
     [values[VMStorage] setStringValue:VMSize([m objectForKey:@"storage_bytes"])];
@@ -420,5 +444,65 @@ enum { VMHardware, VMCapacity, VMStorage, VMHistoryStorage, VMFreeSpace, VMNetwo
             NSRectFill(NSMakeRect(0,i*LMSpace8,NSWidth(b),LMStrokeRule));
         }
     }
+}
+@end
+
+@interface VMCatalogPane : LMSetupPane {
+    NSTextField *archLabel;
+    LMSegments *archSegments;
+    LMSetupChooser *chooser;
+}
+- (id)initWithArches:(NSArray *)labels chooser:(LMSetupChooser *)picker target:(id)target action:(SEL)action;
+- (LMSegments *)archSegments;
+- (LMSetupChooser *)chooser;
+- (BOOL)lumenSetupConsumeReturn;
+- (BOOL)lumenSetupMoveCandidateDown:(BOOL)down;
+- (CGFloat)lumenSetupNeededHeightForWidth:(CGFloat)width;
+@end
+
+@implementation VMCatalogPane
+- (id)initWithArches:(NSArray *)labels chooser:(LMSetupChooser *)picker target:(id)target action:(SEL)action {
+    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    archLabel = [self label:@"Architecture" font:LMFont(LMTypeLabelSize, YES) role:LMSetupRoleInk];
+    [archLabel setAlignment:LMViewIsRTL(self) ? NSRightTextAlignment : NSLeftTextAlignment];
+    archSegments = [[[LMSegments alloc] initWithFrame:NSZeroRect labels:labels target:target action:action] autorelease];
+    [archSegments setEqualWidths:NO];
+    [archSegments setSegmentFont:LMFont(LMTypeActionSize, YES)];
+    [self addSubview:archSegments];
+    chooser = picker;
+    [self addSubview:chooser];
+    return self;
+}
+- (LMSegments *)archSegments { return archSegments; }
+- (LMSetupChooser *)chooser { return chooser; }
+- (BOOL)acceptsFirstResponder { return NO; }
+- (BOOL)lumenSetupConsumeReturn { return [chooser lumenSetupConsumeReturn]; }
+- (BOOL)lumenSetupMoveCandidateDown:(BOOL)down { return [chooser lumenSetupMoveCandidateDown:down]; }
+- (CGFloat)lumenSetupNeededHeightForWidth:(CGFloat)width {
+    (void)width;
+    return LMSizeTarget + LMSpace3 + 3 * LMSizeOptionRow;
+}
+- (void)arrange {
+    NSRect b = [self bounds];
+    CGFloat w = NSWidth(b), h = NSHeight(b);
+    if (w <= 0 || h <= 0) return;
+    BOOL rtl = LMViewIsRTL(self);
+    [archLabel setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
+    CGFloat labelW = ceil(LMStableTextWidth([archLabel stringValue], LMTypeLabelSize, LMTypeBoldWeight)) + LMSpace3;
+    CGFloat segMin = ceil([archSegments minimumSingleLineWidth]);
+    CGFloat segH = MAX((CGFloat)LMSizeTarget, ceil([archSegments fittingSize].height));
+    CGFloat y = 0;
+    if (labelW + segMin <= w) {
+        CGFloat segW = MIN(MAX(segMin, 2 * 96.0), w - labelW);
+        [archLabel setFrame:LMLogicalRect(b, NSMakeRect(0, round((segH - LMTypeLabelHeight) / 2.0), labelW, LMTypeLabelHeight), rtl)];
+        [archSegments setFrame:LMLogicalRect(b, NSMakeRect(labelW, 0, segW, segH), rtl)];
+        y = segH + LMSpace3;
+    } else {
+        [archLabel setFrame:LMLogicalRect(b, NSMakeRect(0, 0, w, LMTypeLabelHeight), rtl)];
+        y = LMTypeLabelHeight + LMSpace1;
+        [archSegments setFrame:LMLogicalRect(b, NSMakeRect(0, y, w, segH), rtl)];
+        y += segH + LMSpace3;
+    }
+    [chooser setFrame:NSMakeRect(0, y, w, MAX(1, h - y))];
 }
 @end

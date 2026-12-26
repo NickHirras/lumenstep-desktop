@@ -62,8 +62,9 @@ VM_MCP_TOOLS = [
     _tool('vm_show', 'read', 'Inspect a machine: power, memory in MiB, network mode, '
           'disk capacity in bytes, allocated host storage in bytes, restore points, '
           'installer status, boot tips and sharing status when available.', id=_ID),
-    _tool('vm_catalog', 'read', 'List approved operating system installers for this computer from the local catalog. '
-          'Includes official source, size in bytes, checksum, and recommended memory (MiB), CPUs and disk (GiB).'),
+    _tool('vm_catalog', 'read', 'List approved amd64 and arm64 operating system installers from the local catalog, '
+          'with this computer’s architecture first. Includes official source, size in bytes, checksum, '
+          'architecture, and recommended memory (MiB), CPUs and disk (GiB).'),
     _tool('vm_control', 'write', 'Start a stopped virtual machine, pause a running one, resume a paused one '
           'or request orderly shutdown of a running guest. Shutdown may require action inside the guest. '
           'Check vm_show for the resulting state.', id=_ID, revision=_REV,
@@ -91,7 +92,11 @@ VM_MCP_TOOLS = [
           id=_ID, revision=_REV, point=_POINT),
     _tool('vm_create_from_image', 'write', 'Create an offline, shut-down virtual machine from a private copy of '
           'an ISO, IMG, RAW or standalone QCOW2 in an attached folder, using the recommended hardware.',
-          path={'type': 'string', 'description': 'Path to a local image file.'}, name=_NAME),
+          optional=('arch',),
+          path={'type': 'string', 'description': 'Path to a local image file.'}, name=_NAME,
+          arch={'type': 'string', 'enum': ['amd64', 'arm64'],
+                'description': 'Guest processor architecture (amd64 or arm64). Defaults to the detected image '
+                               'architecture or this computer’s architecture.'}),
     _tool('vm_download_os', 'write', 'Use this computer’s network to download an approved installer and '
           'verify its checksum. Creates a shut-down machine with the installer attached and guest networking off.',
           id=_CATALOG_ID, digest=_DIGEST, name=_NAME),
@@ -147,6 +152,8 @@ def _public(row):
             or any(not _amount(row.get(key)) for key in ('memory', 'disk', 'cpus'))):
         raise ValueError(_DETAILS)
     public.update({key: row[key] for key in ('revision', 'memory', 'disk', 'cpus', 'firmware', 'network')})
+    if row.get('arch') in ('amd64', 'arm64'):
+        public['arch'] = row['arch']
     for key in ('disk_bytes', 'storage_bytes', 'disk_allocated_bytes', 'points_bytes', 'free_bytes'):
         if _amount(row.get(key)):
             public[key] = row[key]
@@ -322,7 +329,8 @@ class Operation:
     def apply(self, check_source=None, *, check_access=None):
         if self.image is not None:
             self._check_image(check_source)
-            if inspect_image(self.image, self.stamp) != self.inspection:
+            requested_arch = next((arg.removeprefix('--arch=') for arg in self.argv if arg.startswith('--arch=')), None)
+            if inspect_image(self.image, self.stamp, arch=requested_arch) != self.inspection:
                 raise ValueError(SOURCE_CHANGED)
             self._check_image(check_source)
         if self.installer is not None and self.installer != _catalog_entry(self.installer['id']):
@@ -483,8 +491,9 @@ def _source(raw, check_source, base=None):
     return path, f'{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}'
 
 
-def inspect_image(source, stamp):
-    row = _run('inspect', str(source), '--if-source', stamp)
+def inspect_image(source, stamp, arch=None):
+    extra = ('--arch', arch) if arch else ()
+    row = _run('inspect', str(source), *extra, '--if-source', stamp)
     if row is _UNSUPPORTED:
         return None
     if (not isinstance(row, dict) or not _slug(row.get('os')) or not valid_name(row.get('name'))
@@ -499,16 +508,21 @@ def inspect_image(source, stamp):
         raise ValueError(row['warning'] or 'This image is for a different processor architecture.')
     result = {key: row[key] for key in ('os', 'name', 'image_arch', 'evidence', 'warning', 'memory',
                                        'cpus', 'disk', 'firmware')}
+    if row.get('arch') in ('amd64', 'arm64'):
+        result['arch'] = row['arch']
     if _amount(row.get('disk_bytes')):
         result['disk_bytes'] = row['disk_bytes']
     return result
 
 
-def image_operation(path, name, check_source=None, *, base=None):
+def image_operation(path, name, check_source=None, *, base=None, arch=None):
     if not valid_name(name):
         raise ValueError('Enter a name with 1 to 80 printable characters on one line.')
+    if arch is not None and arch not in ('amd64', 'arm64'):
+        raise ValueError('Choose amd64 or arm64 for the machine’s architecture.')
     source, stamp = _source(path, check_source, base)
-    inspection = inspect_image(source, stamp)
+    inspection = inspect_image(source, stamp, arch=arch)
+    target_arch = (inspection or {}).get('arch') or arch
     effect = [f'Copy the image at {source} to the Virtual Machines library.',
               'The new machine will be shut down and offline.']
     if inspection is not None:
@@ -518,9 +532,13 @@ def image_operation(path, name, check_source=None, *, base=None):
         if inspection['evidence']:
             identification.append(inspection['evidence'])
         effect.extend((' · '.join(identification), hardware(inspection)))
+        if target_arch:
+            effect.append(f'Architecture · {target_arch}')
         if inspection['warning']:
             effect.append(inspection['warning'])
-    argv = ('create', str(source), f'--name={name}', '--if-source', stamp)
+    elif target_arch:
+        effect.append(f'Architecture · {target_arch}')
+    argv = ('create', str(source), f'--name={name}', *( (f'--arch={arch}',) if arch else () ), '--if-source', stamp)
     return Operation(argv, f'Create “{name}”?', '\n'.join(effect), image=source, stamp=stamp, inspection=inspection)
 
 
@@ -562,7 +580,10 @@ def prepare(tool, args, check_source=None, *, home=None):
     if tool == 'vm_create_from_image':
         if not isinstance(args['path'], str):
             raise ValueError('Supply a local image path.')
-        return image_operation(args['path'], args['name'], check_source, base=home)
+        arch = args.get('arch')
+        if arch is not None and arch not in ('amd64', 'arm64'):
+            raise ValueError('Choose amd64 or arm64 for the machine’s architecture.')
+        return image_operation(args['path'], args['name'], check_source, base=home, arch=arch)
     if tool == 'vm_download_os':
         if not isinstance(args['digest'], str) or not re.fullmatch(_DIGEST['pattern'], args['digest']):
             raise ValueError('Supply the exact checksum from the installer catalog.')

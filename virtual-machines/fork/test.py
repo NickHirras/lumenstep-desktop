@@ -37,7 +37,8 @@ def main():
         deps = OUT / 'dependencies'
         deps.mkdir(exist_ok=True)
         subprocess.run(['podman', 'run', '--rm', '-v', f'{deps}:/out', '-w', '/out',
-                        'localhost/lumen-iso-live', 'apt-get', 'download', 'ovmf', 'mtools', 'qemu-utils'], check=True)
+                        'localhost/lumen-iso-live', 'apt-get', 'download', 'ovmf', 'mtools', 'qemu-utils',
+                        'qemu-efi-aarch64', 'qemu-system-arm'], check=True)
     machine = source(args.interactive)
     if args.clone:
         subprocess.run(['qemu-img', 'resize', '-q', '-f', 'qcow2', OUT / 'run.qcow2', '48G'], check=True)
@@ -50,7 +51,7 @@ def main():
         machine.screenshot(OUT / 'source.png')
         if args.clone:
             shutil.copyfile(package, share / 'machines.deb')
-            for name in ('mtools', 'ovmf', 'qemu-utils'):
+            for name in ('mtools', 'ovmf', 'qemu-utils', 'qemu-efi-aarch64', 'qemu-system-arm'):
                 dep, = deps.glob(name + '_*.deb')
                 shutil.copyfile(dep, share / (name + '_test.deb'))
             shutil.copyfile(HERE.parent / 'clone/test-installed', share / 'test-installed')

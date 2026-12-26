@@ -459,8 +459,17 @@ class Machines(unittest.TestCase):
         self.assertFalse(self.library.exists())
         other = "amd64" if host == "arm64" else "arm64"
         source.write_bytes(iso(boots=(other,)))
+        cross = self.vm("inspect", source)
+        self.assertTrue(cross["compatible"])
+        self.assertEqual(cross["arch"], other)
+        self.assertEqual(cross["supported_arches"], [other])
+        self.assertIn("software emulation", cross["warning"])
         self.vm("inspect", source, "--if-source", report["source_id"], rejected=True)
         self.vm("create", source, "--if-source", report["source_id"], rejected=True)
+        wrong = self.vm("inspect", source, "--arch", host)
+        self.assertFalse(wrong["compatible"])
+        self.vm("create", source, "--arch", host, rejected=True)
+        source.write_bytes(iso(boots=("i386",)))
         report = self.vm("inspect", source)
         self.assertFalse(report["compatible"])
         self.assertIn("Choose", report["warning"])
@@ -527,8 +536,13 @@ class Machines(unittest.TestCase):
         from test_catalog import Response
         from test_identify import iso
         catalog = self.vm("catalog")
+        host = self.vm("defaults")["arch"]
+        other = "amd64" if host == "arm64" else "arm64"
         self.assertFalse(self.library.exists())
-        self.assertTrue(all(entry["arch"] == self.vm("defaults")["arch"] for entry in catalog))
+        self.assertEqual({entry["arch"] for entry in catalog}, {"amd64", "arm64"})
+        self.assertEqual(catalog[0]["arch"], host)
+        self.assertTrue(all(entry["arch"] == other for entry in self.vm("catalog", "--arch", other)))
+        self.vm("download", next(e["id"] for e in catalog if e["arch"] == other), "--arch", host, rejected=True)
         self.vm("download", "https://publisher.invalid/injected.iso", rejected=True)
         self.vm("download", catalog[0]["id"], "--if-digest", "0" * 64, rejected=True)
         self.assertEqual(self.vm("list"), [])
@@ -537,7 +551,7 @@ class Machines(unittest.TestCase):
         entry.pop("sha512", None)
         with patch.dict(os.environ, self.env):
             engine = runpy.run_path(str(CLI))
-        settings = dict(name="Trial", network=None, memory=None, cpus=None, firmware=None, disk=None)
+        settings = dict(name="Trial", arch=None, network=None, memory=None, cpus=None, firmware=None, disk=None)
         args = SimpleNamespace(command="download", slug=entry["id"], if_digest=entry["sha256"],
                                progress=False, **settings)
         with patch.object(engine["vm_catalog"], "catalog", return_value=[entry]), \
@@ -708,6 +722,52 @@ class Machines(unittest.TestCase):
         new = self.vm("start", ident)
         self.assertNotEqual(new["revision"], live["revision"])
         self.vm("force-off", ident, "--yes", "--if-revision", live["revision"], rejected=True)
+
+    def test_cross_architecture_create_and_boot(self):
+        from test_identify import iso
+        host = self.vm("defaults")["arch"]
+        other = "arm64" if host == "amd64" else "amd64"
+        if other == "arm64":
+            self.vm("create", self.img, "--arch", "arm64", "--firmware", "bios", rejected=True)
+        raw_row = self.vm("create", self.img, "--arch", other, "--memory", "512", "--cpus", "1")
+        self.assertEqual((raw_row["arch"], raw_row["firmware"]), (other, "uefi"))
+        raw_removed = self.vm("trash", raw_row["id"])
+        self.vm("purge", raw_row["id"], "--yes", "--if-revision", raw_removed["revision"])
+
+        source = self.home / f"Cross-{other}.iso"
+        source.write_bytes(iso(b"CROSS", f"Debian 13 {other}".encode(), (other,)))
+        row = self.vm("create", source, "--memory", "512", "--cpus", "1", "--disk", "4")
+        self.assertEqual((row["arch"], row["firmware"], row["os"]), (other, "uefi", "debian"))
+        if other == "amd64":
+            self.assertTrue(any("Startup firmware" in tip for tip in row["boot_tips"]))
+        else:
+            self.assertFalse(any("Legacy BIOS" in tip for tip in row["boot_tips"]))
+        ident = row["id"]
+        live = self.vm("start", ident)
+        self.assertEqual((live["state"], live["arch"], live["acceleration"]), ("running", other, "tcg"))
+        with socket.socket(socket.AF_UNIX) as vnc:
+            vnc.settimeout(3)
+            vnc.connect(live["vnc"])
+            self.assertTrue(vnc.recv(12).startswith(b"RFB "))
+        monitor = Monitor(Path(live["vnc"]).parent / "qmp", ident)
+        try:
+            self.assertEqual(monitor.call("query-status")["status"], "running")
+        finally:
+            monitor.close()
+        self.vm("force-off", ident, "--yes")
+        folder = self.library / ident
+        variables = folder / "variables"
+        self.assertTrue(variables.is_file())
+        if other == "arm64":
+            self.assertEqual(variables.stat().st_size, 64 * 1024 * 1024)
+            self.assertLess(variables.stat().st_blocks * 512, 1024 * 1024)
+        saved = self.vm("save-point", ident, "--name", "Cross arch point")
+        point_id = saved["points"][0]["id"]
+        restored = self.vm("restore-point", ident, "--point", point_id, "--yes",
+                           "--if-revision", saved["revision"])
+        self.assertEqual(restored["arch"], other)
+        removed = self.vm("trash", ident)
+        self.vm("purge", ident, "--yes", "--if-revision", removed["revision"])
 
 
 if __name__ == "__main__":

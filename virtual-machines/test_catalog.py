@@ -75,6 +75,11 @@ class Catalog(unittest.TestCase):
                 self.assertEqual(vm_catalog.catalog(arch)[0]["name"], original)
         self.assertEqual(vm_catalog.catalog("unsupported"), [])
         self.assertEqual(vm_catalog.catalog("amd64")[0]["os"], "lumenstep")
+        combined = vm_catalog.catalog()
+        self.assertEqual({row["id"] for row in combined}, all_ids)
+        self.assertEqual({row["arch"] for row in combined}, {"amd64", "arm64"})
+        combined[0]["name"] = "Mutated"
+        self.assertNotEqual(vm_catalog.catalog()[0]["name"], "Mutated")
         self.https.assert_not_called()
 
     def test_streams_and_verifies_both_digests_before_completion(self):

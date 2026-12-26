@@ -7,7 +7,7 @@ grep -qw lumen.fork-test=1 /proc/cmdline
 [[ $(hostname) == fork-source && $(systemd-detect-virt) == kvm ]]
 cd /run/lumentest
 btrfs filesystem resize max /
-dpkg -i mtools_test.deb ovmf_test.deb qemu-utils_test.deb machines.deb
+dpkg -i mtools_test.deb ovmf_test.deb qemu-utils_test.deb qemu-efi-aarch64_test.deb qemu-system-arm_test.deb machines.deb
 vm() { runuser -u tester -- env XDG_RUNTIME_DIR=/run/user/1000 lumen-vm "$@"; }
 library=/home/tester/.local/share/lumenstep/virtual-machines
 # Refuse without authorization. The test account cannot approve the prompt.

@@ -9,6 +9,7 @@
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenChoice.h"
 #import "../kit/LumenSetup.inc"
+#import "../kit/LumenSegments.inc"
 #import "Library.inc"
 #import "VMDisplay.h"
 
@@ -65,6 +66,9 @@ static NSArray *ImageTypes(void) {
     LMBarButton *library, *full, *keyboard, *pause, *tools, *retry;
     LMBarButton *downloadButton, *cloneButton, *cloneSidebar, *bootHelp, *guestFinish;
     LMSetupFlow *catalogFlow;
+    VMCatalogPane *catalogPane;
+    LMSegments *catalogArch;
+    NSArray *catalogArches;
     LMSetupChooser *catalogChoices;
     NSDictionary *profile;
     NSView *pointsPage;
@@ -455,6 +459,7 @@ static NSArray *ImageTypes(void) {
     [problem release]; [displayStatus release]; [shutdownID release];
     [source release]; [fingerprint release]; [transferVerb release]; [transferText release];
     [input release]; [noticeText release]; [job release]; [reply release];
+    [catalogArches release];
     [screens release]; [commands release]; [guests release]; [previewBoot release];
     [super dealloc];
 }
@@ -479,6 +484,7 @@ static NSArray *ImageTypes(void) {
     [query abandon:YES];
 }
 - (CGFloat)inset { return header && !LMWindowIsFullScreen(window) ? LMSizeHeader : 0; }
+- (NSString *)hostArch { return [[snapshot objectForKey:@"defaults"] objectForKey:@"arch"] ?: @"amd64"; }
 - (NSArray *)items { return [snapshot objectForKey:inTrash ? @"trash" : @"machines"]; }
 - (NSArray *)points { return [selected objectForKey:@"points"]; }
 - (NSDictionary *)selectedPoint { return Find([self points],pointID); }
@@ -573,7 +579,7 @@ static NSArray *ImageTypes(void) {
     [listScroll tile];
     NSSize size = [listScroll contentSize];
     [list setFrameSize:NSMakeSize(size.width,MAX(size.height,[[self items] count]*LMSizeOptionRow))];
-    [list showMachines:[self items] selected:[selected objectForKey:@"id"] owner:self];
+    [list showMachines:[self items] selected:[selected objectForKey:@"id"] hostArch:[self hostArch] owner:self];
     NSString *label = inTrash ? @"All Machines" : [NSString stringWithFormat:@"Trash (%lu)",
         (unsigned long)[[snapshot objectForKey:@"trash"] count]];
     CGFloat tw = VMStyle(trash,label,inTrash ? LMIconBack : LMIconTrash,NO);
@@ -616,7 +622,7 @@ static NSArray *ImageTypes(void) {
     } else {
         heading = VMName([self items],selected);
         sub = inTrash ? [NSString stringWithFormat:@"Moved to Trash on %@", LMFormatDateTime(
-            [NSDate dateWithTimeIntervalSince1970:[[selected objectForKey:@"trashed"] doubleValue]],nil,LMDateYear)] : VMState(selected);
+            [NSDate dateWithTimeIntervalSince1970:[[selected objectForKey:@"trashed"] doubleValue]],nil,LMDateYear)] : VMStateForHost(selected,[self hostArch]);
         if (live && ![[selected objectForKey:@"sandbox"] boolValue]) {
             NSString *acceleration = [selected objectForKey:@"acceleration"];
             if ([acceleration isEqual:@"kvm"]) sub = [sub stringByAppendingString:@" · Hardware acceleration"];
@@ -1007,7 +1013,8 @@ static NSArray *ImageTypes(void) {
     NSMutableArray *order = [NSMutableArray array];
     if (catalogFlow) {
         [catalogFlow setFrame:area];
-        [order addObjectsFromArray:[NSArray arrayWithObjects:[[catalogChoices picker] list],
+        [order addObjectsFromArray:[NSArray arrayWithObjects:[catalogArch selectedButton],
+            [[catalogChoices picker] list],
             [catalogFlow buttonFor:LMSetupActionLeading],[catalogFlow buttonFor:LMSetupActionSecondary],
             [catalogFlow buttonFor:LMSetupActionPrimary],nil]];
     } else if (viewing) {
@@ -1348,37 +1355,69 @@ static NSArray *ImageTypes(void) {
 - (void)catalogChanged:(LMOptionPicker *)picker {
     NSDictionary *item = Find([snapshot objectForKey:@"catalog"],[picker selectedKey]);
     NSString *host = [[NSURL URLWithString:[item objectForKey:@"url"]] host];
-    [catalogChoices setCaption:item ? [NSString stringWithFormat:
-        @"%@ from %@ · Verified before starting",VMSize([item objectForKey:@"size"]),host] :
-        @"Choose a system to continue." attention:NO];
+    BOOL emulated = item && ![[item objectForKey:@"arch"] isEqual:[self hostArch]];
+    NSString *caption = item ? [NSString stringWithFormat:
+        emulated ? @"%@ from %@ · Verified · Emulated in software" : @"%@ from %@ · Verified before starting",
+        VMSize([item objectForKey:@"size"]),host] : @"Choose a system to continue.";
+    [catalogChoices setCaption:caption attention:NO];
+}
+- (void)populateCatalogForArch:(NSString *)arch preferOS:(NSString *)osName {
+    NSMutableArray *choices = [NSMutableArray array];
+    NSString *firstKey = nil, *preferredKey = nil;
+    for (NSDictionary *item in [snapshot objectForKey:@"catalog"]) {
+        if (![[item objectForKey:@"arch"] isEqual:arch]) continue;
+        NSString *key = [item objectForKey:@"id"];
+        LMOption *option = [LMOption optionWithKey:key title:[item objectForKey:@"name"]
+            detail:[item objectForKey:@"description"]];
+        option->icon = LMIconComputer;
+        option->image = [VMSystemImage([item objectForKey:@"os"]) retain];
+        [choices addObject:option];
+        if (!firstKey) firstKey = key;
+        if (!preferredKey && osName && [[item objectForKey:@"os"] isEqual:osName]) preferredKey = key;
+    }
+    [catalogChoices setOptions:choices selected:preferredKey ?: firstKey];
+    [self catalogChanged:[catalogChoices picker]];
+}
+- (void)catalogArchChanged:(LMSegments *)sender {
+    NSInteger idx = [sender selectedIndex];
+    if (idx < 0 || idx >= (NSInteger)[catalogArches count]) return;
+    NSDictionary *current = Find([snapshot objectForKey:@"catalog"],[[catalogChoices picker] selectedKey]);
+    [self populateCatalogForArch:[catalogArches objectAtIndex:idx] preferOS:[current objectForKey:@"os"]];
+    [self layout];
+    if (![LMReview activeIn:window])
+        [window makeFirstResponder:[sender selectedButton]];
 }
 - (void)openCatalog:(id)sender {
     if (![self canOpen] || catalogFlow) return;
     NSArray *catalog = [snapshot objectForKey:@"catalog"];
     if (![catalog count]) {
-        [self showProblem:@"No downloads are available for this processor. Choose a local image instead."];
+        [self showProblem:@"No downloads are available. Choose a local image instead."];
         return;
     }
     Replace(&problem,nil);
-    NSMutableArray *choices = [NSMutableArray array];
+    NSString *host = [self hostArch];
+    NSString *other = [host isEqual:@"arm64"] ? @"amd64" : @"arm64";
+    Replace(&catalogArches,[NSArray arrayWithObjects:host,other,nil]);
+    NSInteger initialIndex = 0;
+    BOOL hasHost = NO;
     for (NSDictionary *item in catalog) {
-        LMOption *option = [LMOption optionWithKey:[item objectForKey:@"id"] title:[item objectForKey:@"name"]
-            detail:[item objectForKey:@"description"]];
-        option->icon = LMIconComputer;
-        option->image = [VMSystemImage([item objectForKey:@"os"]) retain];
-        [choices addObject:option];
+        if ([[item objectForKey:@"arch"] isEqual:host]) { hasHost = YES; break; }
     }
+    if (!hasHost) initialIndex = 1;
     catalogFlow = [[[LMSetupFlow alloc] initWithFrame:[surface bounds] delegate:self] autorelease];
     [surface addSubview:catalogFlow];
     catalogChoices = [[[LMSetupChooser alloc] initWithName:@"Operating systems" searchable:NO compact:NO] autorelease];
-    [catalogChoices setOptions:choices selected:[[catalog firstObject] objectForKey:@"id"]];
+    catalogPane = [[[VMCatalogPane alloc] initWithArches:[NSArray arrayWithObjects:VMArchLabel(host),VMArchLabel(other),nil]
+        chooser:catalogChoices target:self action:@selector(catalogArchChanged:)] autorelease];
+    catalogArch = [catalogPane archSegments];
+    [catalogArch setSelectedIndex:initialIndex];
     [[catalogChoices picker] setTarget:self changed:@selector(catalogChanged:)];
-    [self catalogChanged:[catalogChoices picker]];
+    [self populateCatalogForArch:[catalogArches objectAtIndex:initialIndex] preferOS:nil];
     LMSetupPage *page = [LMSetupPage pageWithIdentifier:@"catalog" title:@"Choose an operating system"
-        message:@"Download an installer for this computer’s processor. Each machine gets its own virtual disk."];
+        message:@"Download a verified installer. Starts on this computer’s architecture, or switch to emulate the other."];
     page->icon = LMIconDown;
     page->shape = 3;
-    page->body = [catalogChoices retain];
+    page->body = [catalogPane retain];
     page->focus = [[[catalogChoices picker] list] retain];
     page->leading = @"Back";
     page->secondary = @"Choose Image…";
@@ -1392,7 +1431,10 @@ static NSArray *ImageTypes(void) {
     [[catalogChoices picker] setTarget:nil changed:NULL];
     [catalogFlow removeFromSuperview];
     catalogFlow = nil;
+    catalogPane = nil;
+    catalogArch = nil;
     catalogChoices = nil;
+    Replace(&catalogArches,nil);
     [self layout];
     if (showingPoints) [self focusPoints];
     else [window makeFirstResponder:![sidebar isHidden] ? add : [downloadButton isHidden] ? primary : downloadButton];
@@ -1489,6 +1531,36 @@ static NSArray *ImageTypes(void) {
     [choice setToolTip:label];
     [sheet addControl:key label:label control:choice help:help];
 }
+- (NSString *)hardwareSuggestionForProfile:(NSDictionary *)data arch:(NSString *)arch {
+    NSNumber *cpus = [data objectForKey:@"cpus"];
+    NSString *disk = [data objectForKey:@"disk_bytes"] ? VMSize([data objectForKey:@"disk_bytes"]) :
+        [NSString stringWithFormat:@"%@ GiB",[data objectForKey:@"disk"]];
+    return [NSString stringWithFormat:@"%@ · Suggested hardware · %@ memory · %@ %@ · %@ disk",
+        VMArchLabel(arch),VMMemory(data),cpus,[cpus integerValue] == 1 ? @"processor" : @"processors",disk];
+}
+- (void)sheetArchChanged:(LMChoice *)sender {
+    LMFormSheet *sheet = (LMFormSheet *)[LMReview activeIn:window];
+    if (![sheet isKindOfClass:[LMFormSheet class]]) return;
+    NSString *host = [self hostArch];
+    NSString *other = [host isEqual:@"arm64"] ? @"amd64" : @"arm64";
+    NSString *arch = [sender indexOfSelectedItem] == 1 ? other : host;
+    BOOL isAMD64 = [arch isEqual:@"amd64"];
+    LMChoice *boot = (LMChoice *)[sheet controlForKey:@"firmware"];
+    if (boot) {
+        if (!isAMD64) [boot selectItemAtIndex:0];
+        [boot setEnabled:isAMD64];
+        [boot setNeedsDisplay:YES];
+    }
+    LMFormInput *nameInput = (LMFormInput *)[sheet fieldForKey:@"name"];
+    if (nameInput && profile) {
+        NSString *suggestion = [self hardwareSuggestionForProfile:profile arch:arch];
+        [nameInput->help autorelease];
+        nameInput->help = [suggestion copy];
+        if (!nameInput->invalid) [nameInput->hint setStringValue:suggestion];
+    }
+    [sheet resizeSubviewsWithOldSize:NSZeroSize];
+    [sheet rebuildFocusRing];
+}
 - (void)edit:(id)sender {
     if (![self canOpen]) return;
     BOOL downloading = [profile objectForKey:@"url"] != nil;
@@ -1496,6 +1568,10 @@ static NSArray *ImageTypes(void) {
     BOOL installer = downloading || [[[source pathExtension] lowercaseString] isEqual:@"iso"];
     if (!creating && (inTrash || ![[selected objectForKey:@"state"] isEqual:@"stopped"])) return;
     Replace(&reviewed,creating ? profile : selected);
+    NSString *host = [self hostArch];
+    NSString *other = [host isEqual:@"arm64"] ? @"amd64" : @"arm64";
+    NSString *guestArch = [reviewed objectForKey:@"arch"] ?: host;
+    BOOL crossArch = ![guestArch isEqual:host];
     NSString *name = [reviewed objectForKey:@"name"];
     NSString *message = downloading ? [NSString stringWithFormat:
         @"This computer will download %@ from %@ and verify it. The installer gets its own virtual disk.",
@@ -1505,20 +1581,23 @@ static NSArray *ImageTypes(void) {
         @"Start from a private copy of “%@”. Changes stay in the copy. Your original image and drives stay separate.",
         [source lastPathComponent]] :
         @"These settings apply to this machine the next time it starts.";
+    if (downloading && crossArch) {
+        NSString *tag = VMArchLabel(guestArch);
+        if ([name rangeOfString:tag options:NSCaseInsensitiveSearch].location == NSNotFound) {
+            NSString *tagged = [NSString stringWithFormat:@"%@ (%@)",name,tag];
+            if ([tagged length] <= 80) name = tagged;
+        }
+        message = [message stringByAppendingFormat:
+            @" This %@ machine runs with software emulation on this computer.",tag];
+    }
     if ([[profile objectForKey:@"warning"] length])
         message = [message stringByAppendingFormat:@"\n\n%@",[profile objectForKey:@"warning"]];
     LMFormSheet *sheet = [LMFormSheet presentFormIn:window header:[self inset]
         title:creating ? @"New Virtual Machine" : @"Machine Settings" explanation:message
         confirm:downloading ? @"Download and Start" : creating ? @"Create and Start" : @"Save" target:self action:@selector(save:)];
     [sheet setValidator:self];
-    NSString *suggestion = @"Choose a name you’ll recognize in the library.";
-    if (creating) {
-        NSNumber *cpus = [profile objectForKey:@"cpus"];
-        NSString *disk = [profile objectForKey:@"disk_bytes"] ? VMSize([profile objectForKey:@"disk_bytes"]) :
-            [NSString stringWithFormat:@"%@ GiB",[profile objectForKey:@"disk"]];
-        suggestion = [NSString stringWithFormat:@"Suggested hardware · %@ memory · %@ %@ · %@ disk",
-            VMMemory(profile),cpus,[cpus integerValue] == 1 ? @"processor" : @"processors",disk];
-    }
+    NSString *suggestion = creating ? [self hardwareSuggestionForProfile:profile arch:guestArch] :
+        @"Choose a name you’ll recognize in the library.";
     [sheet addField:@"name" label:@"Name" required:YES value:name help:suggestion
         remedy:@"Use 1 to 80 characters on one line."];
     BOOL sandboxed = [[reviewed objectForKey:@"sandbox"] boolValue];
@@ -1545,6 +1624,27 @@ static NSArray *ImageTypes(void) {
             help:@"Ask the guest to change resolution. Other screens scale to fit."];
     }
     [sheet addDetailsDisclosure:@"Customize hardware"];
+    NSArray *allowed = [profile objectForKey:@"supported_arches"];
+    if (creating && !downloading) {
+        LMChoice *archChoice = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+        [archChoice setAutoenablesItems:NO];
+        [archChoice addItemsWithTitles:[NSArray arrayWithObjects:VMArchTitle(host),VMArchTitle(other),nil]];
+        [[archChoice itemAtIndex:0] setRepresentedObject:@"This computer"];
+        [[archChoice itemAtIndex:1] setRepresentedObject:@"Emulated"];
+        [archChoice selectItemAtIndex:[guestArch isEqual:other] ? 1 : 0];
+        [archChoice setToolTip:@"Architecture"];
+        BOOL locked = [allowed isKindOfClass:[NSArray class]] && [allowed count] == 1;
+        if (locked) {
+            [[archChoice itemAtIndex:[guestArch isEqual:host] ? 1 : 0] setEnabled:NO];
+            [archChoice setEnabled:NO];
+        } else {
+            [archChoice setTarget:self];
+            [archChoice setAction:@selector(sheetArchChanged:)];
+        }
+        [sheet addControl:@"arch" label:@"Architecture" control:archChoice
+            help:locked ? [NSString stringWithFormat:@"This image’s startup files require %@.",VMArchLabel(guestArch)] :
+                @"Defaults to this computer’s processor, or emulates the other in software."];
+    }
     [sheet addField:@"memory" label:@"Memory (MiB)" required:YES value:[[reviewed objectForKey:@"memory"] stringValue]
         help:@"1,024 MiB is 1 GiB." remedy:@"Enter a whole number from 256 to 65536."];
     [sheet addField:@"cpus" label:@"Processors" required:YES value:[[reviewed objectForKey:@"cpus"] stringValue]
@@ -1552,13 +1652,16 @@ static NSArray *ImageTypes(void) {
     if (installer) [sheet addField:@"disk" label:@"Virtual disk limit (GiB)" required:YES
         value:[[reviewed objectForKey:@"disk"] stringValue] help:@"Space is used as you fill the disk."
         remedy:@"Enter a whole number from 1 to 2048."];
-    if ([[reviewed objectForKey:@"arch"] isEqual:@"amd64"]) {
+    BOOL canOfferBios = [guestArch isEqual:@"amd64"] || (creating && !downloading &&
+        (![allowed isKindOfClass:[NSArray class]] || [allowed count] != 1 || [allowed containsObject:@"amd64"]));
+    if (canOfferBios) {
         LMChoice *boot = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
         [boot addItemsWithTitles:[NSArray arrayWithObjects:@"UEFI",@"Legacy BIOS",nil]];
-        [boot selectItemAtIndex:[[reviewed objectForKey:@"firmware"] isEqual:@"bios"]];
+        [boot selectItemAtIndex:[guestArch isEqual:@"amd64"] && [[reviewed objectForKey:@"firmware"] isEqual:@"bios"]];
+        [boot setEnabled:[guestArch isEqual:@"amd64"]];
         [boot setToolTip:@"Startup firmware"];
         [sheet addControl:@"firmware" label:@"Startup firmware" control:boot
-            help:@"Use Legacy BIOS for older systems that won’t start with UEFI."];
+            help:@"Use Legacy BIOS for older AMD64 systems that won’t start with UEFI. ARM64 uses UEFI."];
     }
     [sheet setTextScale:1 touch:NO rightToLeft:LMViewIsRTL(surface)];
     [sheet focusFieldForKey:@"name" selectingRange:NSMakeRange(0,[name length])];
@@ -1585,8 +1688,18 @@ static NSArray *ImageTypes(void) {
             if (![sheet fieldForKey:key]) continue;
             [args addObject:[NSString stringWithFormat:@"--%@=%@",key,[sheet stringForKey:key]]];
         }
+        NSString *effectiveArch = [reviewed objectForKey:@"arch"] ?: [self hostArch];
+        LMChoice *archChoice = (LMChoice *)[sheet controlForKey:@"arch"];
+        if (source && archChoice) {
+            NSString *host = [self hostArch];
+            NSString *other = [host isEqual:@"arm64"] ? @"amd64" : @"arm64";
+            effectiveArch = [archChoice indexOfSelectedItem] == 1 ? other : host;
+            [args addObject:[@"--arch=" stringByAppendingString:effectiveArch]];
+        }
         [args addObject:[(LMChoice *)[sheet controlForKey:@"network"] indexOfSelectedItem] ? @"--network=nat" : @"--network=off"];
-        [args addObject:[(LMChoice *)[sheet controlForKey:@"firmware"] indexOfSelectedItem] ? @"--firmware=bios" : @"--firmware=uefi"];
+        LMChoice *bootChoice = (LMChoice *)[sheet controlForKey:@"firmware"];
+        BOOL useBios = [effectiveArch isEqual:@"amd64"] && bootChoice && [bootChoice indexOfSelectedItem] == 1;
+        [args addObject:useBios ? @"--firmware=bios" : @"--firmware=uefi"];
         if (source || downloading) showingPoints = NO;
         else for (NSString *key in [NSArray arrayWithObjects:@"guest_commands",@"clipboard",@"files",@"sound",@"auto_resize",nil]) {
             LMChoice *choice = (LMChoice *)[sheet controlForKey:key];

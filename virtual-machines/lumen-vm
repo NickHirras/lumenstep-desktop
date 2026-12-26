@@ -34,6 +34,7 @@ from vm_identify import identify
 
 MiB, GiB = 1 << 20, 1 << 30
 ARCH = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
+ARCHITECTURES = ("amd64", "arm64")
 ID = re.compile("[a-f0-9]{32}")
 DATA = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
 LIBRARY = DATA / "lumenstep/virtual-machines"
@@ -82,8 +83,8 @@ def recommended_limit():
     return max(512, ram // 1024 * 256)
 
 
-def defaults(limit=None):
-    return dict(arch=ARCH, memory=min(4096, limit or recommended_limit()),
+def defaults(limit=None, arch=None):
+    return dict(arch=arch or ARCH, memory=min(4096, limit or recommended_limit()),
                 cpus=min(2, os.cpu_count() or 1), disk=64, network="off", firmware="uefi")
 
 
@@ -126,7 +127,7 @@ def validate(config):
         value = config[field]
         require(type(value) is int and low <= value <= high,
                 f"Choose a value between {low} and {high} for {field}.")
-    require(config["arch"] == ARCH, "This machine was created for another kind of processor.")
+    require(config.get("arch") in ARCHITECTURES, "Choose amd64 or arm64 for the machine’s architecture.")
     require(config["network"] in ("off", "nat"), "Choose Off or NAT for networking.")
     for key, default in FEATURES.items():
         require(type(config.get(key, default)) is bool, "Check this machine’s display and sharing settings.")
@@ -143,8 +144,8 @@ def validate(config):
     require(not sandbox or (config["network"] == "off" and not config.get("clipboard", False)
                             and not config.get("files", False)),
             "Disposable environments keep networking, clipboard and file sharing off.")
-    require(config["firmware"] == "uefi" or (config["firmware"] == "bios" and ARCH == "amd64"),
-            "Choose UEFI for this processor.")
+    require(config["firmware"] == "uefi" or (config["firmware"] == "bios" and config["arch"] == "amd64"),
+            "Choose UEFI for an arm64 virtual machine.")
 
 
 def write_json(folder, name, value):
@@ -306,7 +307,8 @@ def inspect_image(args):
     limit = recommended_limit()
     host = defaults(limit)
     with open_image(source, args.if_source) as stream:
-        profile = identify(stream, source.name, kind, dict(host, memory_limit=limit))
+        profile = identify(stream, source.name, kind, dict(host, memory_limit=limit),
+                           requested_arch=getattr(args, "arch", None))
         require(source_id(os.fstat(stream.fileno())) == args.if_source,
                 "The image changed while checking it. Choose it again.")
     if kind != "iso":
@@ -314,12 +316,16 @@ def inspect_image(args):
     return dict(host, **profile, kind=kind, source_id=args.if_source)
 
 
-def catalog():
+def catalog(arch=None):
     limit = recommended_limit()
     host = defaults(limit)
-    return [dict(entry, memory=min(limit, entry["memory"]),
-                 cpus=min(host["cpus"], entry["cpus"]), firmware=host["firmware"], network="off")
-            for entry in vm_catalog.catalog(ARCH)]
+    order = (ARCH, "arm64" if ARCH == "amd64" else "amd64") if arch is None else (arch,)
+    entries = []
+    for item_arch in order:
+        for entry in vm_catalog.catalog(item_arch):
+            entries.append(dict(entry, memory=min(limit, entry["memory"]),
+                                cpus=min(host["cpus"], entry["cpus"]), firmware="uefi", network="off"))
+    return entries
 
 
 CLONE_SIZE = 32 * GiB
@@ -451,18 +457,25 @@ def create(args):
     entry = None
     if args.command == "download":
         entry = next((e for e in catalog() if e["id"] == args.slug), None)
-        require(entry, "Choose an available system from the catalog for this computer.")
+        require(entry, "Choose an available system from the catalog.")
+        if args.arch is not None:
+            require(args.arch == entry["arch"],
+                    f"This installer is for {entry['arch']}. Choose a {args.arch} installer or omit --arch.")
         digest = entry.get("sha256") or entry["sha512"]
         require(args.if_digest is None or args.if_digest == digest,
                 "This download has changed. Review the operating system again.")
         profile, kind = entry, "iso"
         disc = entry["id"] + ".iso"
+        target_arch = entry["arch"]
     else:
         profile = inspect_image(args)
         require(profile["compatible"], profile["warning"])
         kind = profile["kind"]
         disc = args.path.name if kind == "iso" else ""
-    config = dict(arch=ARCH, os=profile["os"], trashed=0, iso=disc, media=disc,
+        target_arch = args.arch or profile["arch"]
+        if target_arch == "arm64" and args.firmware is None:
+            profile["firmware"] = "uefi"
+    config = dict(arch=target_arch, os=profile["os"], trashed=0, iso=disc, media=disc,
                   format="raw" if kind == "iso" else kind)
     for key in (*EDITABLE, "disk"):
         override = getattr(args, key)
@@ -565,9 +578,31 @@ class Monitor:
         return "unavailable"
 
 
+def copy_sparse_template(template, destination):
+    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as out, open(template, "rb") as src:
+        try:
+            offset = 0
+            while True:
+                chunk = src.read(65536)
+                if not chunk:
+                    break
+                if any(chunk):
+                    out.seek(offset)
+                    out.write(chunk)
+                offset += len(chunk)
+            out.truncate(offset)
+            out.flush()
+            os.fsync(out.fileno())
+            os.replace(out.name, destination)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+
+
 def command(folder, config, lease, kvm):
-    arm = ARCH == "arm64"
+    guest_arch = config["arch"]
+    arm = guest_arch == "arm64"
     binary = "/usr/bin/qemu-system-" + ("aarch64" if arm else "x86_64")
+    require(os.path.isfile(binary), f"Install QEMU for {guest_arch} to start this virtual machine.")
     runtime = controls(folder, config)
     disk_name, variables_name = slot_files(config.get("active", "base"))
     require((folder / disk_name).exists(), "The virtual disk is missing. Check whether its files were moved in Files.")
@@ -592,12 +627,12 @@ def command(folder, config, lease, kvm):
     if arm:
         qemu += ["-device", "usb-kbd"]
     if config["firmware"] == "uefi":
-        code, template = FIRMWARE[ARCH]
+        code, template = FIRMWARE[guest_arch]
+        require(os.path.isfile(code) and os.path.isfile(template),
+                f"Install UEFI firmware for {guest_arch} to start this virtual machine.")
         variables = folder / variables_name
         if not variables.exists():
-            with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out, open(template, "rb") as src:
-                shutil.copyfileobj(src, out)
-            os.replace(out.name, variables)
+            copy_sparse_template(template, variables)
         regular(variables)
         bind += ["--bind", str(variables), "/variables"]
         qemu += ["-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={code}",
@@ -688,7 +723,7 @@ def start(folder, config):
     runtime = controls(folder, config, create=True)
     config["boot_id"] = uuid.uuid4().hex
     accelerators = [] if config.get("temporary") else [False]
-    if os.access("/dev/kvm", os.R_OK | os.W_OK):
+    if config["arch"] == ARCH and os.access("/dev/kvm", os.R_OK | os.W_OK):
         accelerators.insert(0, True)
     require(accelerators, "This temporary clone needs access to KVM hardware virtualization.")
     for kvm in accelerators:
@@ -972,14 +1007,14 @@ def boot_tips(item):
     elif item["iso"]:
         tips.append("The installer is out. If installation didn’t finish, shut down and choose Insert Disc to try again.")
     else:
-        tips.append("Check that the image contains a bootable system for this computer’s processor. "
+        tips.append(f"Check that the image contains a bootable system for this machine’s architecture ({item['arch']}). "
                     "A data disk alone can’t start a machine.")
     if item["os"] == "ubuntu" and item["memory"] < 4096:
         tips.append("Ubuntu may need more memory for the desktop. If this computer has enough free memory, "
                     "try 4096 MiB or more in Settings while shut down.")
     if live and item.get("acceleration") == "tcg":
         tips.append("Software emulation can take several minutes to start. Give it time if the screen is blank.")
-    if ARCH == "amd64":
+    if item["arch"] == "amd64":
         other = "Legacy BIOS" if item["firmware"] == "uefi" else "UEFI"
         tips.append(f"If no boot device is found, check Startup firmware in Settings while shut down. "
                     f"Some images need {other}. You can switch back.")
@@ -1443,9 +1478,11 @@ def parse():
     parser = Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--json", action="store_true", help="print one machine-readable JSON result")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("catalog", help="list verified installer downloads for this processor")
+    catalog_parser = commands.add_parser("catalog", help="list verified installer downloads")
+    catalog_parser.add_argument("--arch", choices=ARCHITECTURES, help="list installers for one architecture")
     inspect = commands.add_parser("inspect", help="identify a local image and suggest settings", allow_abbrev=False)
     inspect.add_argument("path", type=Path)
+    inspect.add_argument("--arch", choices=ARCHITECTURES, help="check compatibility with amd64 or arm64")
     inspect.add_argument("--if-source", help="require the exact reviewed file")
     commands.add_parser("defaults", help="show recommended settings")
     commands.add_parser("library", help="show all machines, Trash and default settings")
@@ -1508,6 +1545,8 @@ def parse():
                              help="full restore point ID from points")
         if verb in ("force-off", "purge", "delete-point", "restore-point", "finish-install", "keep", "exec"):
             cmd.add_argument("--yes", action="store_true", help="confirm the reviewed action")
+        if verb in ("create", "download"):
+            cmd.add_argument("--arch", choices=ARCHITECTURES, help="guest processor architecture")
         if verb in ("create", "download", "configure"):
             cmd.add_argument("--name")
             cmd.add_argument("--memory", type=int, help="memory in MiB")
@@ -1548,7 +1587,7 @@ def main():
     if args.command == "defaults":
         result = defaults()
     elif args.command == "catalog":
-        result = catalog()
+        result = catalog(args.arch)
     elif args.command == "inspect":
         result = inspect_image(args)
     else:
@@ -1578,10 +1617,10 @@ def main():
         print(json.dumps(result))
     elif args.command == "catalog":
         for entry in result:
-            print(entry["id"], entry["name"], byte_size(entry["size"]), entry["description"], sep="   ")
+            print(entry["id"], entry["arch"], entry["name"], byte_size(entry["size"]), entry["description"], sep="   ")
     elif args.command == "inspect":
         print(result["name"], result["image_arch"], result["evidence"], sep="   ")
-        print(f'{result["cpus"]} CPUs   {result["memory"]} MiB   {result["disk"]} GiB   {result["firmware"]}')
+        print(f'{result["arch"]}   {result["cpus"]} CPUs   {result["memory"]} MiB   {result["disk"]} GiB   {result["firmware"]}')
         if result["warning"]:
             print(result["warning"])
     elif args.command == "points":
@@ -1612,7 +1651,7 @@ def main():
                     print("Sandbox   Guest commands", "on" if row.get("guest_commands") else "off")
                 print("Share text", "on" if row.get("clipboard") else "off",
                       "  Send files", "on" if row.get("files") else "off")
-                print(f'{row["cpus"]} CPUs   {row["memory"]} MiB   {row["disk"]} GiB   '
+                print(f'{row["arch"]}   {row["cpus"]} CPUs   {row["memory"]} MiB   {row["disk"]} GiB   '
                       f'{row["firmware"]}   Network {row["network"]}   Disc {row["media"] or "none"}')
                 print(f'On this computer: {byte_size(row["storage_bytes"])} including '
                       f'{len(row["points"])} restore points ({byte_size(row["points_bytes"])}). '

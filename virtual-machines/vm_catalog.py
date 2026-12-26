@@ -67,8 +67,10 @@ _TIMEOUT = 20  # Seconds for each connection or stalled socket read.
 _CHUNK = 1 << 20
 
 
-def catalog(arch: str) -> list[dict]:
-    """Return independent entries for this host architecture."""
+def catalog(arch: str | None = None) -> list[dict]:
+    """Return independent entries for one architecture, or all when arch is None."""
+    if arch is None:
+        return [entry.copy() for entry in _CATALOG]
     return [entry.copy() for entry in _CATALOG if entry["arch"] == arch]
 
 
