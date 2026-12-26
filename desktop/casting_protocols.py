@@ -68,6 +68,9 @@ PROTOCOL_LABELS = {
 }
 
 
+AIRPLAY_CODE_FLAGS = 0x08 | 0x200      # a code every time, or the first time
+
+
 class CastAppUnavailableError(RuntimeError):
     """The receiver would not start the app it was asked for."""
 
@@ -359,7 +362,7 @@ def parse_mdns_records(records: list[dict]) -> list[CastTarget]:
                     model=model,
                     supports_video=supports_video,
                     supports_audio=True,
-                    requires_pin=bool(flags & 0x08),
+                    requires_pin=bool(flags & AIRPLAY_CODE_FLAGS),
                     features=feat,
                     txt=txt,
                 )
@@ -625,7 +628,8 @@ def probe_address(raw: str, timeout: float = 1.2) -> CastTarget | None:
             supports_video=True,
             supports_audio=True,
             manual=True,
-            requires_pin=bool(flags & 0x08),
+            requires_pin=bool(flags & AIRPLAY_CODE_FLAGS),
+            features=int((info or {}).get('features', 0) or 0),
         )
     mice_port = explicit_port if explicit_port else 7250
     if tcp_open(mice_port):
@@ -1144,7 +1148,7 @@ class AirPlay2Session:
             info = None
 
         flags = int((info or {}).get('statusFlags', 0) or 0)
-        requires_pin = self.target.requires_pin or bool(flags & 0x08)
+        requires_pin = self.target.requires_pin or bool(flags & AIRPLAY_CODE_FLAGS)
 
         if self.pairing_creds:
             try:

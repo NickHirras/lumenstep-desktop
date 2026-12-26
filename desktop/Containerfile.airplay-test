@@ -1,9 +1,22 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# UxPlay, an AirPlay receiver written by other people, for desktop/airplay-test.
-# It announces itself through Avahi, which here has no network to announce on.
+# Two AirPlay receivers written by other people, for desktop/airplay-test.
+#
+# UxPlay is a receiver of the original kind. It announces itself through Avahi,
+# which here has no network to announce on.
+#
+# The doubletake project's test receiver stands in for televisions with AirPlay
+# built in, as its authors saw them behave. It is built at one revision, only
+# for this test, and nothing of it is packaged.
+FROM docker.io/library/golang:1.25 AS doubletake
+ARG DOUBLETAKE=456ae033578bd012f51470a697bf281e023e516e
+RUN curl -fsSL "https://github.com/omarroth/doubletake/archive/${DOUBLETAKE}.tar.gz" | tar -xz -C /tmp \
+    && cd "/tmp/doubletake-${DOUBLETAKE}" \
+    && CGO_ENABLED=0 go build -o /doubletake-test-receiver ./cmd/doubletake-test-receiver
+
 FROM docker.io/library/debian:trixie-slim
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
        uxplay avahi-daemon dbus ffmpeg python3 libssl3 \
        gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav \
     && rm -rf /var/lib/apt/lists/*
+COPY --from=doubletake /doubletake-test-receiver /usr/local/bin/doubletake-test-receiver

@@ -1235,6 +1235,92 @@ class CastingUnitTests(unittest.TestCase):
                 self.assertIn(svc.error, ('The TV closed the picture.', 'The TV ended the session.'))
                 self.assertFalse(priv_ctrl.snapshot().get('screen_sharing'))
 
+    def test_airplay_mirrors_to_a_television_once_its_code_is_typed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            television = airplay_receiver.StandInTelevision(code='4826')
+            self.addCleanup(television.close)
+            svc = casting.CastingService(enabled=True, runtime_dir=tmp_path / 'cast', start_socket=False)
+            self.addCleanup(svc.shutdown)
+            target = proto.CastTarget(id='tv-1', name='Living Room TV', protocol='airplay2', host='127.0.0.1',
+                                      port=television.port, features=airplay_receiver.TV_FEATURES, requires_pin=True)
+            svc.register_targets([target])
+
+            def cast():
+                self.assertTrue(svc.start_screen_cast('tv-1', source_mode='screen', include_audio=True))
+
+            def typed(code: str, accepted: bool = True) -> None:
+                request = svc.snapshot()['pairingRequest']
+                self.assertEqual(request['prompt'], 'Enter the 4-digit AirPlay code shown on Living Room TV.')
+                self.assertEqual((request['kind'], request['deviceName']), ('pin', 'Living Room TV'))
+                svc.reply_pairing(request['id'], accepted, code)
+
+            with patch.object(casting, 'screencast_command',
+                              lambda video, **where: airplay_receiver.capture_command(tmp_path / 'capture.log')), \
+                 patch.object(casting, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')):
+                # The first time, the television shows its code and nothing is sent to it yet.
+                cast()
+                self._wait_state(svc, 'pairing')
+                self.assertTrue(television.showing_code)
+                self.assertEqual(television.picture, {})
+                typed('0000')
+                self._wait_state(svc, 'idle')
+                self.assertEqual(svc.error, 'That is not the code on the TV.')
+                self.assertEqual(svc.pairings.paired_ids(), set())
+
+                # Dismissing the question ends it there.
+                cast()
+                self._wait_state(svc, 'pairing')
+                typed('', accepted=False)
+                self._wait_state(svc, 'idle')
+                self.assertEqual(television.controllers, {})
+
+                # With the code, the screen follows without another step.
+                cast()
+                self._wait_state(svc, 'pairing')
+                typed('4826')
+                self._wait_state(svc, 'casting', 12.0)
+                self.assertEqual(svc.pairings.paired_ids(), {'tv-1'})
+                self.assertEqual(svc.pairings.get('tv-1')['accessory_ltpk'], television.identity_key)
+                self.assertTrue(target.paired)
+                self.assertTrue(television.wait_for(lambda: len(television.frames) >= 30))
+                self.assertTrue(all(frame['whole'] for frame in television.frames))
+                self.assertEqual(television.configs[0]['size'], (1728.0, 1080.0))
+                self.assertEqual(svc.snapshot()['note'], 'Sound stays on this computer while Living Room TV shows the screen.')
+                self.assertNotIn('/play', ' '.join(television.requests))
+                svc.stop()
+                self.assertTrue(television.torn_down.wait(3.0))
+
+                # From then on it asks nothing.
+                asked = len(television.requests)
+                seen = len(television.frames)
+                cast()
+                self._wait_state(svc, 'casting', 12.0)
+                self.assertIsNone(svc.snapshot()['pairingRequest'])
+                self.assertTrue(television.wait_for(lambda: len(television.frames) >= seen + 30))
+                self.assertEqual(television.requests[asked:asked + 3], ['GET /info', 'POST /pair-verify', 'POST /pair-verify'])
+                svc.stop()
+                self._wait_state(svc, 'idle')
+
+                # A television that was reset no longer knows this computer: what was kept
+                # for it goes, and it shows a code again.
+                television.controllers.clear()
+                television.showing_code = False
+                cast()
+                self._wait_state(svc, 'pairing')
+                self.assertTrue(television.showing_code)
+                self.assertEqual(svc.pairings.paired_ids(), set())
+                self.assertFalse(target.paired)
+                typed('', accepted=False)
+                self._wait_state(svc, 'idle')
+
+            # Pairing from the television's own row, with nothing to cast yet.
+            svc.pair_target('tv-1')
+            self.assertTrue(television.wait_for(lambda: svc.snapshot()['pairingRequest'] is not None))
+            typed('4826')
+            self.assertTrue(television.wait_for(lambda: svc.pairings.paired_ids() == {'tv-1'}))
+            self.assertTrue(television.wait_for(lambda: svc.snapshot()['note'] == 'Paired with Living Room TV.'))
+
     def test_airplay_plays_the_screen_as_video_where_it_cannot_mirror(self):
         # An Apple TV pairs the HomeKit way, which the mirroring sender leaves alone.
         steady = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-re', '-f', 'lavfi',

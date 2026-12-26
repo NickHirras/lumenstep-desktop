@@ -445,9 +445,16 @@ def _srp_k() -> int:
     return int.from_bytes(_srp_h(_pad_n(SRP_N), _pad_n(SRP_G)), 'big')
 
 
+def _srp_bytes(val: int) -> bytes:
+    """A number as the proofs hash it: no leading zeros. Only k and u are
+    computed over numbers padded to the size of N. A receiver refuses a proof
+    made any other way, which is every proof where g was padded."""
+    return val.to_bytes((val.bit_length() + 7) // 8 or 1, 'big')
+
+
 def _srp_xor_hn_hg() -> bytes:
-    hn = _srp_h(_pad_n(SRP_N))
-    hg = _srp_h(_pad_n(SRP_G))
+    hn = _srp_h(_srp_bytes(SRP_N))
+    hg = _srp_h(_srp_bytes(SRP_G))
     return bytes(a ^ b for a, b in zip(hn, hg))
 
 
@@ -486,16 +493,16 @@ class HAPSRPClient:
         x = _srp_x(self.salt, self.username, self.pin)
         base = (self.B - (k * pow(SRP_G, x, SRP_N))) % SRP_N
         S = pow(base, self.a + u * x, SRP_N)
-        self.session_key = _srp_h(_pad_n(S))
+        self.session_key = _srp_h(_srp_bytes(S))
         self.client_proof = _srp_h(
             _srp_xor_hn_hg(),
             _srp_h(self.username.encode('utf-8')),
             self.salt,
-            _pad_n(self.A),
-            _pad_n(self.B),
+            _srp_bytes(self.A),
+            _srp_bytes(self.B),
             self.session_key,
         )
-        self.expected_server_proof = _srp_h(_pad_n(self.A), self.client_proof, self.session_key)
+        self.expected_server_proof = _srp_h(_srp_bytes(self.A), self.client_proof, self.session_key)
         return self.client_proof
 
     def verify_server(self, server_proof: bytes) -> bool:
@@ -525,18 +532,18 @@ class HAPSRPServer:
             raise ValueError('Invalid SRP client public key A')
         u = int.from_bytes(_srp_h(_pad_n(A), _pad_n(self.B)), 'big')
         S = pow((A * pow(self.v, u, SRP_N)) % SRP_N, self.b, SRP_N)
-        self.session_key = _srp_h(_pad_n(S))
+        self.session_key = _srp_h(_srp_bytes(S))
         expected = _srp_h(
             _srp_xor_hn_hg(),
             _srp_h(self.username.encode('utf-8')),
             self.salt,
-            _pad_n(A),
-            _pad_n(self.B),
+            _srp_bytes(A),
+            _srp_bytes(self.B),
             self.session_key,
         )
         if not hmac.compare_digest(expected, bytes(client_proof)):
             raise ValueError('SRP client proof mismatch')
-        return _srp_h(_pad_n(A), client_proof, self.session_key)
+        return _srp_h(_srp_bytes(A), client_proof, self.session_key)
 
 
 # --- HAP Encrypted Control Socket ---

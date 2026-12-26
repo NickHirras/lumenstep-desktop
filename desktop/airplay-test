@@ -1,10 +1,12 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# AirPlay screen mirroring against UxPlay, a receiver written by other people:
-# a moving test picture goes through the sender (airplay_mirroring.py) and what
-# UxPlay decoded is compared with it frame for frame. No network: the receiver
-# is never announced and the sender is never pointed at a real one. The unit
-# tests against the stand-in receiver run in `./lumen casting-test`.
+# AirPlay screen mirroring against receivers written by other people. A moving
+# test picture goes through the sender (airplay_mirroring.py) to UxPlay, and
+# what UxPlay decoded is compared with it frame for frame. Then the sender
+# pairs with and mirrors to the doubletake project's test receiver, which stands
+# in for televisions with AirPlay built in. No network: no receiver is
+# announced and the sender is never pointed at a real one. The unit tests
+# against this project's own stand-ins run in `./lumen casting-test`.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -16,4 +18,7 @@ podman build -q -t "$image:latest" -f desktop/Containerfile.airplay-test desktop
 podman run --rm --init --network=none --cpus=4 \
     -v "$PWD/desktop:/desktop:ro" -v "$out:/out" \
     "$image:latest" timeout 120 python3 -B /desktop/test_airplay_mirroring.py uxplay /out
-echo "Picture and UxPlay's log: $out"
+podman run --rm --init --network=none --cpus=4 \
+    -v "$PWD/desktop:/desktop:ro" -v "$out:/out" \
+    "$image:latest" timeout 120 python3 -B /desktop/test_airplay_mirroring.py doubletake /out
+echo "Picture and the receivers' logs: $out"

@@ -26,6 +26,7 @@ try:
 except (ImportError, ValueError):  # pragma: no cover
     GLib = None
 
+import airplay_mirroring
 import cast_streaming
 from casting_media import (
     QUALITY_PRESETS,
@@ -762,6 +763,8 @@ class CastingService:
 
     def _run_start_screen(self, target: CastTarget, params: dict, existing_session=None) -> None:
         sess = existing_session
+        if isinstance(sess, airplay_mirroring.CodePairing):
+            sess = None                         # its work is the identity now kept for this television
         try:
             mode = params['source_mode']
             if target.protocol == 'miracast':
@@ -784,7 +787,7 @@ class CastingService:
                 if sess is None:
                     sess = self._start_live_media(target, params)
                 self._session_obj = sess
-            elif (target.protocol == 'airplay2' and existing_session is None and target.transport != 'raop'
+            elif (target.protocol == 'airplay2' and sess is None and target.transport != 'raop'
                   and mode in ('screen', 'window') and not params['test_pattern']
                   and self._start_airplay_mirroring(target, params)):
                 if params['include_audio']:
@@ -792,13 +795,13 @@ class CastingService:
                     params = {**params, 'include_audio': False}
                     self.note = f'Sound stays on this computer while {target.name} shows the screen.'
             elif target.protocol == 'airplay2':
-                sess = existing_session or AirPlay2Session(
-                    target,
-                    pairing_creds=self.pairings.get(target.id),
-                    on_save_pairing=lambda creds: self.pairings.set(target.id, creds),
-                    on_event=self._on_session_event,
-                )
-                if existing_session is None:
+                if sess is None:
+                    sess = AirPlay2Session(
+                        target,
+                        pairing_creds=self.pairings.get(target.id),
+                        on_save_pairing=lambda creds: self.pairings.set(target.id, creds),
+                        on_event=self._on_session_event,
+                    )
                     sess.connect(timeout=8.0)
                 if target.transport != 'raop':
                     local_ip = route_local_ip(target.host)
@@ -835,7 +838,7 @@ class CastingService:
             self._emit_change()
         except PairingRequiredError as err:
             self._pending_pair_target = target
-            self._pending_pair_session = sess
+            self._pending_pair_session = getattr(err, 'session', None) or sess
             self._pending_cast_params = params
             self._pair_seq += 1
             self._pending_pair_request = {
@@ -905,11 +908,17 @@ class CastingService:
             raise RuntimeError(failure)
         return sess
 
+    def _show_code(self, target: CastTarget) -> airplay_mirroring.CodePairing:
+        """Have a television show its code, for the person to type here."""
+        return airplay_mirroring.CodePairing(
+            target.host, target.port, on_save_pairing=lambda creds: self.pairings.set(target.id, creds))
+
     def _start_airplay_mirroring(self, target: CastTarget, params: dict) -> bool:
         """Mirror the screen as an iPhone does, a fraction of a second behind
-        (airplay_mirroring.py). That program speaks AirPlay's original form,
-        which UxPlay and its relatives take. False for any other receiver, so
-        the caller can play the screen to it as a video."""
+        (airplay_mirroring.py). That program takes UxPlay and its relatives and
+        televisions with AirPlay built in. False for any other receiver, so the
+        caller can play the screen to it as a video. A television that has not
+        seen this computer before shows its code first (PairingRequiredError)."""
         video = QUALITY_PRESETS[self.quality]
         command = screencast_command(video, source_mode=params['source_mode'],
                                      output_name=params['output_name'], region=params['region'])
@@ -920,6 +929,7 @@ class CastingService:
             'host': target.host,
             'port': target.port,
             'name': socket.gethostname() or 'LumenStep',
+            'identity': self.pairings.get(target.id),
             'videoCommand': command,
             'width': found[0],
             'height': found[1],
@@ -936,6 +946,12 @@ class CastingService:
             raise _CastStopped()
         if proc.code == 'unavailable':
             return False
+        if proc.code == 'pairing':
+            self.pairings.delete(target.id)     # what was kept, if anything, no longer opens it
+            target.paired = False
+            err = PairingRequiredError(f'Enter the 4-digit AirPlay code shown on {target.name}.')
+            err.session = self._show_code(target)
+            raise err
         raise RuntimeError(proc.error or 'The TV did not start showing the screen.')
 
     def _start_live_media(self, target: CastTarget, params: dict) -> GoogleCastSession:
@@ -972,8 +988,8 @@ class CastingService:
         if proc is not self._mirroring:
             return
         kind = ev.get('event')
-        if ev.get('code') == 'unavailable':
-            return                               # not an error: the screen goes as a video instead
+        if ev.get('code') in ('unavailable', 'pairing'):
+            return                               # not an error: the screen goes as a video, or after the code
         if kind == 'error':
             self.error = str(ev.get('message') or 'Screen mirroring stopped.')
             self.stop(quiet=True)
@@ -1065,14 +1081,17 @@ class CastingService:
         if target is None or target.protocol != 'airplay2':
             return
         def worker():
-            sess = AirPlay2Session(
-                target,
-                pairing_creds=None,
-                on_save_pairing=lambda creds: self.pairings.set(target.id, creds),
-                on_event=self._on_session_event,
-            )
             try:
-                sess.begin_pin_pairing()
+                if airplay_mirroring.is_television(target.features):
+                    sess = self._show_code(target)
+                else:
+                    sess = AirPlay2Session(
+                        target,
+                        pairing_creds=None,
+                        on_save_pairing=lambda creds: self.pairings.set(target.id, creds),
+                        on_event=self._on_session_event,
+                    )
+                    sess.begin_pin_pairing()
                 self._pending_pair_target = target
                 self._pending_pair_session = sess
                 self._pending_cast_params = None
