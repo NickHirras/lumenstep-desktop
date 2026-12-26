@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 import cairo
 
@@ -92,6 +93,29 @@ class TestSwitcherHelpers(unittest.TestCase):
             self.assertEqual(surf.get_width(), 64 * scale)
             self.assertEqual(surf.get_height(), 64 * scale)
             self.assertTrue(any(bytes(surf.get_data())))
+
+    def test_settings_uses_app_artwork_for_stock_symbol(self):
+        resolver = switcher.AppResolver()
+        expected = resolver.icon_surface('LumenSettings', 'System Settings', 64, 2)
+        for icon_name in ('preferences-system-symbolic', 'custom-settings'):
+            with self.subTest(icon=icon_name):
+                keyfile = switcher.GLib.KeyFile()
+                keyfile.set_string('Desktop Entry', 'Type', 'Application')
+                keyfile.set_string('Desktop Entry', 'Name', 'System Settings')
+                keyfile.set_string('Desktop Entry', 'Exec', '/usr/bin/true')
+                keyfile.set_string('Desktop Entry', 'Icon', icon_name)
+                info = switcher.Gio.DesktopAppInfo.new_from_keyfile(keyfile)
+                installed = switcher.AppResolver()
+                with (patch.object(installed, 'resolve_desktop_entry',
+                                   return_value=('org.lumenstep.settings.desktop', info)),
+                      patch.object(installed, '_load_gicon', return_value=object()) as load):
+                    actual = installed.icon_surface('LumenSettings', 'System Settings', 64, 2)
+                    if icon_name == 'preferences-system-symbolic':
+                        load.assert_not_called()
+                        self.assertEqual(bytes(actual.get_data()), bytes(expected.get_data()))
+                    else:
+                        load.assert_called_once()
+                        self.assertIs(actual, load.return_value)
 
     def test_resolver_chrome_pwas_builtins_and_xwayland_instance(self):
         class FakeDesktopApp:

@@ -1006,15 +1006,22 @@ class AppResolver:
         return surfs[0], surfs[1], 'monogram'
 
     def _build_icon_surface(self, app_id: str, app_name: str, size: int, scale: int, instance: str = '') -> cairo.ImageSurface:
-        # 1. Installed desktop catalog icon (covers third-party, Chrome PWAs & installed LumenStep apps).
-        info = self._find_desktop_app(app_id, instance)
-        if info:
-            surf = self._load_gicon(info.get_icon(), size, scale)
-            if surf is not None:
-                return surf
+        # The Dock can tint the stock Settings symbol. Standalone app artwork
+        # needs its own contrast against both light and dark surfaces.
+        desktop_id, info = self.resolve_desktop_entry(app_id, instance)
+        builtin_key = None
+        if info is not None:
+            icon = info.get_icon()
+            if (desktop_id == 'org.lumenstep.settings.desktop'
+                    and isinstance(icon, Gio.ThemedIcon)
+                    and icon.get_names()[0] == 'preferences-system-symbolic'):
+                builtin_key = 'settings'
+            else:
+                surf = self._load_gicon(icon, size, scale)
+                if surf is not None:
+                    return surf
 
         # 2. Built-in art.py Cairo icons for core LumenStep dock apps.
-        builtin_key = None
         if app_id in BUILTIN_APPS:
             builtin_key = BUILTIN_APPS[app_id][1]
         elif app_id and app_id.casefold() in self._builtin_cf:
