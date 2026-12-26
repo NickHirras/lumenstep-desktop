@@ -93,9 +93,10 @@ def check_page(d):
     # The time is on the clock chosen in the row above.
     push(d, extra=dict(clockFormat=2))
     shows(d, lambda: f'Central Time · {clock("America/Chicago", 24)}')
-    # Automatic is whatever the shell says it comes to, so the row and the panel agree.
+    # Following the formats is whatever the shell says it comes to, so the row and the panel agree.
     push(d, extra=dict(clockFormat=0, clockHours=24))
     shows(d, lambda: f'Central Time · {clock("America/Chicago", 24)}')
+    assert 'Clock format, Same as Formats' in texts(d), texts(d)
     push(d, extra=dict(clockFormat=0, clockHours=12))
     shows(d, lambda: f'Central Time · {clock("America/Chicago")}')
     push(d, extra=dict(clockFormat=0))

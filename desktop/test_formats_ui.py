@@ -17,6 +17,7 @@ import testenv
 testenv.isolate(integration=True)
 
 from settings_ui_driver import OUT, Atspi, Driver, appearance, page
+from gi.repository import GLib
 
 DESKTOP = 7
 SHEET = 'Change Formats'
@@ -71,7 +72,14 @@ def push(d, country='US', wait=0.4, extra=None, **kw):
 
 
 def texts(d):
-    return [name.replace('\u202f', ' ') for name in d.names()]
+    """Every name on the screen. A sheet that is leaving takes its controls away while they are read: read again."""
+    for attempt in range(20):
+        try:
+            return [name.replace('\u202f', ' ') for name in d.names()]
+        except GLib.GError:
+            if attempt == 19:
+                raise
+            time.sleep(0.1)
 
 
 def says(d):
@@ -124,6 +132,10 @@ def check_page(d):
     shows(d, lambda: row('US'))
     assert d.enabled(BUTTON)
     no_locale_names(names)
+    # The clock in the row above follows the country until someone chooses 12 or 24 hours, and says so in
+    # words anyone reads: it is named after this row, not after a mechanism.
+    assert 'Clock format, Same as Formats' in names, names
+    assert not [name for name in names if 'locale' in name.lower() or 'automatic' in name.lower()], names
     # The row says what it is for under itself from the start, so nothing moves when it has more to say.
     assert says(d) == (FOR, False, ''), says(d)
     d.shot('page-light')

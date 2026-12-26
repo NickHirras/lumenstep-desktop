@@ -63,7 +63,7 @@ echo 'Germany from Europe/Berlin, and an unknown zone and an older desktop chang
 echo '=== For an account: a country is made usable, and the computer keeps its own formats ==='
 # What System Settings has the computer do when a person chooses formats for
 # their own account (desktop/account_formats.py). The helper is the installed
-# one, with Debian's own locale-gen, and polkit is the real one.
+# one, with Debian's own localedef, and polkit is the real one.
 helper=/usr/lib/lumenstep/desktop/region_formats.py
 policy=/usr/share/polkit-1/actions/org.lumenstep.formats.policy
 state() { sha256sum /etc/locale.conf; locale -a; }
@@ -86,7 +86,132 @@ made=$(state; stat -c %y /usr/lib/locale/locale-archive /etc/locale.gen)
 [[ $(state; stat -c %y /usr/lib/locale/locale-archive /etc/locale.gen) == "$made" ]]
 echo 'India made usable by root, the computer still the United States, and every other form refused'
 
+echo '=== A run that is starved, stopped or made to wait leaves the system whole ==='
+# The list of locales, their archive and the locale file are each replaced in one step, so whatever
+# happens to a run, every locale the system had can still be used: its language above all.
+listed() { sed 's/^# *//' /etc/locale.gen | sort; }
+list=$(listed)
+had=$(localedef --list-archive | sort)
+whole() {
+    [[ $(listed) == "$list" ]] || { echo "$1: /etc/locale.gen is not the list it was" >&2; return 1; }
+    local now name
+    now=$(localedef --list-archive | sort) || { echo "$1: the archive cannot be read" >&2; return 1; }
+    if comm -23 <(echo "$had") <(echo "$now") | grep -q .; then echo "$1: the archive lost a locale" >&2; return 1; fi
+    for name in $now; do
+        [[ $(LC_ALL=$name locale charmap 2>&1) == UTF-8 ]] || { echo "$1: $name cannot be used" >&2; return 1; }
+    done
+    [[ $(grep -v '^#' /etc/locale.conf) == LANG=en_US.UTF-8 ]] || { echo "$1: the locale file changed" >&2; return 1; }
+    had=$now
+}
+untouched() { sha256sum /etc/locale.gen /usr/lib/locale/locale-archive /etc/locale.conf; }
+whole 'at the start'
+
+# The helper's own steps with a limit on the size of a file that nothing lifts, as for a caller the
+# system does not let lift it: nothing, a few lines, the list but not the archive, and the archive
+# as it is but not one locale more. What it says is read through a pipe: a file would be cut short too.
+steps() { prlimit --fsize="$1" python3 -IBc '
+import sys
+sys.path.insert(0, "/usr/lib/lumenstep/desktop")
+import region_formats
+try:
+    getattr(region_formats, sys.argv[1])(sys.argv[2])
+except region_formats.FormatsError as failure:
+    sys.exit(f"refused: {failure}")' "$2" "$3"; }
+archive=$(stat -c %s /usr/lib/locale/locale-archive)
+for limit in 0 300 100000 $((archive + 512)); do
+    before=$(untouched | sed -n 2,3p)
+    said=$(steps "$limit" make FR 2>&1) && { echo "France was made within $limit bytes" >&2; exit 1; }
+    [[ $said == 'refused: '* ]] || { echo "a limit of $limit bytes: $said" >&2; exit 1; }
+    [[ $(untouched | sed -n 2,3p) == "$before" ]] || { echo "a limit of $limit bytes changed the archive or the locale file" >&2; exit 1; }
+    whole "a limit of $limit bytes"
+done
+# The locale file, for the installer's half: update-locale empties what it writes, so it is given a copy.
+before=$(untouched)
+[[ $(stat -c %s /etc/locale.conf) -lt 100 ]]
+said=$(steps 100 apply IN 2>&1) && { echo 'India was applied within 100 bytes' >&2; exit 1; }
+[[ $said == 'refused: The formats were not changed'* && $(untouched) == "$before" ]] || { echo "the locale file: $said" >&2; exit 1; }
+# The program itself lifts the limits it was started with, and its alarm, and goes on. Root in a
+# container may lift a limit only as far as its ceiling, so the ceiling is left open here. On an
+# installed system root lifts the ceiling too.
+prlimit --fsize=0:unlimited --cpu=1:unlimited --nofile=8:1024 "$helper" make --country FR
+locale -a | grep -qx 'fr_FR.utf8'
+whole 'limits on the program'
+# With a ceiling it may not lift, it says so and leaves everything as it found it.
+before=$(untouched) code=0
+said=$(prlimit --fsize=0 "$helper" make --country ES 2>&1) || code=$?
+[[ $code == 1 && $said == *'not changed'* && $(untouched) == "$before" ]] || { echo "a ceiling: $code $said" >&2; exit 1; }
+whole 'a ceiling on the program'
+python3 -IBc 'import os, signal, sys; signal.setitimer(signal.ITIMER_REAL, 0.3); os.execv(sys.argv[1], sys.argv[1:])' \
+    "$helper" make --country ES
+locale -a | grep -qx 'es_ES.utf8'
+# What a terminal sends reaches neither it nor the tools it runs: a key, a hangup, a stop.
+for sent in INT:IT:it_IT HUP:NL:nl_NL TSTP:AT:de_AT QUIT:PL:pl_PL; do
+    IFS=: read -r signal country locale <<<"$sent"
+    # A shell has what it starts in the background ignore two of them already, so they are put back first.
+    setsid env --default-signal=INT,QUIT,HUP,TSTP "$helper" make --country "$country" &
+    sleep 0.4
+    kill -s "$signal" -- -$! || { echo "SIG$signal: the helper had ended already" >&2; exit 1; }
+    wait $! || { echo "SIG$signal ended the helper" >&2; exit 1; }
+    locale -a | grep -qx "$locale.utf8" || { echo "SIG$signal: $locale was not made" >&2; exit 1; }
+done
+whole 'signals from a terminal'
+
+# Stopped for good at any moment, the helper and its tools together: whatever was reached, the system
+# is whole, and the next run makes the country.
+stopped=0 finished=0
+# None of these, and none above, shares a locale with Japan, which is made further down.
+countries=(PT FI NO CZ GR TR RO BG HR SK SI LV EE IS IE BE CH LU UA RS)
+moments=(0.03 0.06 0.09 0.12 0.16 0.2 0.25 0.3 0.4 0.5 0.6 0.8 1 1.2 1.5 1.8 2.2 2.6 3 3.5)
+for index in "${!moments[@]}"; do
+    country=${countries[index]}
+    setsid "$helper" make --country "$country" 2>/dev/null &
+    sleep "${moments[index]}"
+    if kill -KILL -- -$! 2>/dev/null; then stopped=$((stopped + 1)); else finished=$((finished + 1)); fi
+    wait $! 2>/dev/null || true
+    whole "stopped after ${moments[index]} s"
+done
+(( stopped >= 8 )) || { echo "only $stopped runs were stopped before they ended" >&2; exit 1; }
+# Between two steps: the list is written and localedef is at work on its copy. Only the helper is
+# stopped, so the tool goes on without it, and a new run starts at once beside it.
+setsid "$helper" make --country TH 2>/dev/null &
+for _ in $(seq 1 400); do pgrep -x localedef >/dev/null && break; sleep 0.01; done
+pgrep -x localedef >/dev/null && ls -d /usr/lib/locale/.lumenstep-* >/dev/null
+grep -qx 'th_TH.UTF-8 UTF-8' /etc/locale.gen
+kill -KILL $!; wait $! 2>/dev/null || true
+whole 'stopped between the list and the archive'
+if locale -a | grep -qx 'th_TH.utf8'; then echo 'Thailand was made by a run that was stopped' >&2; exit 1; fi
+"$helper" make --country TH
+locale -a | grep -qx 'th_TH.utf8' && locale -a | grep -qx 'en_IL.utf8'
+for country in "${countries[@]}"; do "$helper" make --country "$country"; done
+whole 'after the stopped runs'
+# Nothing of a stopped run is left beside the files.
+while pgrep -x localedef >/dev/null; do sleep 0.1; done
+"$helper" make --country MX
+[[ -z $(ls -A /etc | grep '^\.locale' || true) && -z $(ls -A /usr/lib/locale | grep '^\.' || true) ]]
+[[ $(stat -c '%a %U' /etc/locale.gen /usr/lib/locale/locale-archive) == $'644 root\n644 root' ]]
+echo "Limits and signals changed nothing, and $((stopped + 1)) runs stopped for good left no file in parts ($finished had ended first)"
+
 useradd -m ada
+# The lock is root's own file. One on a file anyone can read holds no run up, and no other account
+# can take the real one. A run that does hold it is waited for a bounded while, then nothing changes.
+runuser -u ada -- flock /etc/locale.gen sleep 300 &
+runuser -u ada -- flock /usr/lib/locale/locale-archive sleep 300 &
+sleep 0.5
+timeout 60 "$helper" make --country KR
+locale -a | grep -qx 'ko_KR.utf8'
+[[ $(stat -c '%a %U %F' /run/lumenstep-formats.lock) == '600 root regular empty file' ]]
+if runuser -u ada -- flock -n /run/lumenstep-formats.lock true 2>/dev/null; then echo 'another account took the lock' >&2; exit 1; fi
+flock /run/lumenstep-formats.lock sleep 300 &
+holder=$!
+sleep 0.5
+before=$(untouched) began=$SECONDS code=0
+timeout 120 "$helper" make --country ID 2>/tmp/waited.err || code=$?
+[[ $code == 1 && $(untouched) == "$before" ]] && grep -q 'did not finish' /tmp/waited.err
+(( SECONDS - began >= 55 && SECONDS - began <= 90 )) || { echo "waited $((SECONDS - began)) s for the lock" >&2; exit 1; }
+pkill -x sleep; wait "$holder" 2>/dev/null || true
+"$helper" make --country ID
+whole 'the lock'
+echo 'No other account can make a run wait, and a run that waits gives up after a minute'
 mkdir -p /run/dbus
 dbus-daemon --system --fork
 /usr/lib/polkit-1/polkitd --no-debug >/tmp/polkitd.log 2>&1 &
@@ -106,6 +231,15 @@ sed -i 's|<allow_any>auth_admin</allow_any>|<allow_any>yes</allow_any>|' "$polic
 for _ in $(seq 1 60); do pkaction --verbose --action-id org.lumenstep.formats.make | grep -Eq 'implicit any: +yes' && break; sleep .25; done
 ada pkexec "$helper" make --country DE || { cat /tmp/ada.out >&2; exit 1; }
 locale -a | grep -qx 'de_DE.utf8' && locale -a | grep -qx 'en_GB.utf8'
+# pkexec hands the caller's limits on. The helper lifts them, so the caller cannot cut a file short.
+ada prlimit --fsize=0:unlimited --cpu=1:unlimited pkexec "$helper" make --country BR || { cat /tmp/ada.out >&2; exit 1; }
+locale -a | grep -qx 'pt_BR.utf8'
+whole 'a limit handed through pkexec'
+# And a ceiling that this container's root may not lift cuts nothing short either: nothing is changed.
+before=$(untouched)
+if ada prlimit --fsize=0 pkexec "$helper" make --country AR; then echo 'Argentina was made within no bytes' >&2; exit 1; fi
+[[ $(untouched) == "$before" ]]
+whole 'a ceiling handed through pkexec'
 [[ $(grep -v '^#' /etc/locale.conf) == LANG=en_US.UTF-8 ]]
 # Only that. Changing the computer's own formats, or any other form, still needs an administrator.
 made=$(state)

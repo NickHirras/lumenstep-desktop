@@ -7819,8 +7819,9 @@ static NSArray *bundledProfileAvatars(void) {
                 [self choice:@"Dock visibility" key:@"dodge" items:words(@"Always visible|Dodge windows") index:number(state,@"dodge")];
 
             [self heading:@"Clock & Region"];
+            // The first choice follows the country of the Formats row below, and is named after that row.
             if (field(state,@"clockFormat"))
-                [self choice:@"Clock format" key:@"clock.format" items:words(@"Automatic (Locale)|12-Hour (AM/PM)|24-Hour") index:number(state,@"clockFormat")];
+                [self choice:@"Clock format" key:@"clock.format" items:words(@"Same as Formats|12-Hour (AM/PM)|24-Hour") index:number(state,@"clockFormat")];
             [self timeZoneRow];
             [self formatsRow];
 

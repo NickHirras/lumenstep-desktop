@@ -36,13 +36,15 @@ from functools import lru_cache
 import os
 from pathlib import Path
 import subprocess
+import threading
 
 import clock_format
 import region_formats
 
 VARIABLES = region_formats.VARIABLES
 HELPER = ('/usr/bin/pkexec', '/usr/lib/lumenstep/desktop/region_formats.py')
-# Making a locale takes a few seconds each, and a country needs four at most.
+# Making a locale takes a few seconds each, and a country needs four at most. The helper gives up by
+# itself well before this (region_formats.LOCK_SECONDS and TOOL_SECONDS).
 HELPER_SECONDS = 180
 _NO_DATA_NEEDED = {'C', 'C.UTF-8', 'POSIX'}
 
@@ -110,11 +112,13 @@ def unusable(locales) -> list[str]:
     return [name for name in locales if name.replace('UTF-8', 'utf8').lower() not in usable]
 
 
-def prepare(code: str, *, installed: bool = False, run=subprocess.run) -> bool:
+def prepare(code: str, *, installed: bool = False, popen=subprocess.Popen) -> bool:
     """Have the computer make what a country's formats need. True when every app can use them.
 
-    May take a while, so call it off the main loop. Nothing is asked of the
-    computer when it already has the data, or outside an installed session.
+    May take a while, so call it off the main loop, and always comes back:
+    after HELPER_SECONDS the answer is that the computer could not. Nothing
+    is asked of the computer when it already has the data, or outside an
+    installed session.
     """
     wanted = region_formats.settings(code, language(), _rows())
     if wanted is None:
@@ -127,9 +131,20 @@ def prepare(code: str, *, installed: bool = False, run=subprocess.run) -> bool:
     if program is None:
         return False
     try:
-        run([*program, 'make', '--country', code], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, timeout=HELPER_SECONDS, check=False)
+        helper = popen([*program, 'make', '--country', code], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
+        return False
+    try:
+        helper.wait(HELPER_SECONDS)
+    except subprocess.TimeoutExpired:
+        # The helper is root's by then, so this account cannot end it and must not wait for it. It is
+        # asked to stop, left to end in its own time, and the answer is that the computer could not.
+        try:
+            helper.kill()
+        except OSError:
+            pass
+        threading.Thread(target=helper.wait, daemon=True).start()
         return False
     return not unusable(needed)
 

@@ -34,8 +34,9 @@ locales = folder / 'locales'
 locales.write_text('C\nC.utf8\nPOSIX\nen_US.utf8\n')
 asked = folder / 'asked'
 helper = folder / 'helper'
-# The computer can make Britain's data and not Japan's.
-helper.write_text(f'#!/bin/sh\necho "$@" >> {asked}\n[ "$3" = GB ] && echo en_GB.utf8 >> {locales}\nexit 0\n')
+# The computer can make Britain's data and not Japan's, and asked for Germany's the helper never ends.
+helper.write_text(f'#!/bin/sh\necho "$@" >> {asked}\n[ "$3" = DE ] && exec sleep 600\n'
+                  f'[ "$3" = GB ] && echo en_GB.utf8 >> {locales}\nexit 0\n')
 helper.chmod(0o755)
 for name in [name for name in os.environ if name.startswith('LC_')] + ['LUMEN_FORMATS_FILE']:
     os.environ.pop(name, None)
@@ -153,10 +154,23 @@ with patch.object(shell, 'choose_startup_app', return_value=None), \
         assert started_with() == 'en_GB.UTF-8,en_GB.UTF-8,en_US.UTF-8', started_with()
         shot('session-kept')
 
+        # Germany, and a helper that never ends: the row is busy for a bounded while, then says what it says
+        # when the computer cannot, and the next change can be made.
+        with patch.object(account_formats, 'HELPER_SECONDS', 3):
+            choose('germany')
+            assert settings.formats_busy and settings.formats_state()['formats']['busy']
+            shot('session-waiting')
+            pump(15, lambda: settings.formats_result == 'kept' and not settings.formats_busy, 'the helper to be given up')
+        assert asked.read_text().splitlines()[2:] == ['make --country DE'], asked.read_text()
+        assert account_formats.country() == 'DE' and clock_format.first_weekday() == 1
+        assert followed == dict(clock_popover=3, widgets=3), followed
+        assert started_with() == 'en_GB.UTF-8,en_GB.UTF-8,en_US.UTF-8', started_with()
+        shot('session-not-waited-for')
+
         # Back to the United States: everything it needs is here, so nobody is asked.
         choose('united states')
         pump(10, lambda: settings.formats_result == 'changed' and not settings.formats_busy, 'the change back')
-        assert len(asked.read_text().splitlines()) == 2, asked.read_text()
+        assert len(asked.read_text().splitlines()) == 3, asked.read_text()
         pump(5, lambda: panel_shows('%-I:%M %p'), 'the panel clock with AM or PM again')
         assert started_with() == 'en_US.UTF-8,en_US.UTF-8,en_US.UTF-8', started_with()
         print('Verified the shell, panel clock, formats bridge and System Settings together')

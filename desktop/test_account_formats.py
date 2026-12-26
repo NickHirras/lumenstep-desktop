@@ -9,8 +9,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
@@ -39,7 +41,8 @@ class AccountFormats(unittest.TestCase):
         self.asked = self.folder / 'asked'
         helper = self.folder / 'helper'
         # The helper's stand-in makes what Germany needs, and records what it was asked.
-        helper.write_text(f'#!/bin/sh\necho "$@" >> {self.asked}\n'
+        # For India it never ends, as a helper that waits for something does.
+        helper.write_text(f'#!/bin/sh\necho "$@" >> {self.asked}\n[ "$3" = IN ] && exec sleep 600\n'
                           f'[ "$3" = DE ] && printf "en_GB.utf8\\nde_DE.utf8\\n" >> {self.locales}\nexit 0\n')
         helper.chmod(0o755)
         self.environ = {**ENGLISH, 'LUMEN_FORMATS_FILE': str(self.file), 'LUMEN_FORMATS_LOCALES': str(self.locales),
@@ -127,9 +130,35 @@ class AccountFormats(unittest.TestCase):
         # The desktop's own parts do not wait for it.
         self.assertEqual(clock_format.time_conventions().order, 'YMD')
         del os.environ['LUMEN_FORMATS_HELPER']
-        with patch('subprocess.run') as run:
+        with patch('subprocess.Popen') as started:
             self.assertFalse(account_formats.prepare('JP'))      # not an installed session: nobody is asked
-            run.assert_not_called()
+            started.assert_not_called()
+
+    def test_a_helper_that_never_ends_is_not_waited_for(self):
+        started = []
+
+        class Roots(subprocess.Popen):
+            """The helper as it is behind pkexec: another account's, which this one may not end."""
+
+            def __init__(self, *arguments, **options):
+                super().__init__(*arguments, **options)
+                started.append(self)
+
+            def kill(self):
+                raise PermissionError(1, 'Operation not permitted')
+
+        account_formats.choose('IN')
+        began = time.monotonic()
+        with patch.object(account_formats, 'HELPER_SECONDS', 0.5):
+            self.assertFalse(account_formats.prepare('IN', popen=Roots))
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertEqual(self.asked.read_text(), 'make --country IN\n')
+        self.assertIsNone(started[0].poll())
+        # The account has its formats all the same, and no app is handed a name that fails.
+        self.assertEqual(account_formats.country(), 'IN')
+        self.assertIn('LC_TIME', account_formats.export(account_formats.names(), environ=dict(ENGLISH)))
+        subprocess.Popen.kill(started[0])
+        started[0].wait(5)
 
     def test_sign_in_hands_the_choice_to_the_session(self):
         self.assertEqual(account_formats.enter_session(), [])
