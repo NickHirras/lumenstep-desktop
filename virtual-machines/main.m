@@ -1699,7 +1699,7 @@ static NSArray *ImageTypes(void) {
     [personal setTitle:@"Include my files and app settings"];
     [personal setState:NSOffState];
     [sheet addControl:@"personal" label:@"Home folder" control:personal
-        help:@"Only your files are copied. Standard keyrings and .ssh stay here, but apps may contain saved sign-ins or other secrets. Anyone with the clone can read its contents."];
+        help:@"Only your files are copied. Your saved passwords and the keys in .ssh stay here, but apps may hold sign-ins or other secrets of their own. Anyone with the clone can read what is in it."];
     LMChoice *lifetime = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
     [lifetime addItemsWithTitles:[NSArray arrayWithObjects:@"Keep in Library",@"Delete Permanently",nil]];
     [lifetime selectItemAtIndex:0];
