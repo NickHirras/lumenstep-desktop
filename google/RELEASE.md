@@ -38,6 +38,8 @@ Read from Google's documentation on 2026-12-25. Check it again before starting, 
 7. **The security assessment.** Google requires a yearly assessment by an approved outside firm for apps that reach restricted data "from or through a third-party server". LumenStep keeps tokens on the person's own computer and has no server. Say so in the submission and ask to be treated as local-only. Google decides. If it is required it is the one step that costs money, and it recurs every year.
 8. **Every year** Google verifies an app with restricted scopes again.
 
+**Where it stands on 2026-12-26.** Steps 2 to 4 are done in the production project: the Drive API is on, the app is set up for an External audience with the Drive scope and no other, and the Desktop client exists. `lumenstep.org` is confirmed in Search Console with a DNS record, so no file on the website is needed for it. The app is still in Testing. Open: the privacy page of step 1, then steps 5 to 7. The registration file is the maintainer's and stays outside the checkout.
+
 A narrower scope does not avoid this: `drive.file` sees only files the app itself made or opened, and `drive.readonly` is restricted too. Verification itself has no fee.
 
 ## Local signing machine
