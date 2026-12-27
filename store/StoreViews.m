@@ -1956,7 +1956,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         remedy:@"Enter a unique ID of 2 to 48 characters."];
     [form addField:@"uri" label:@"Repository URL" required:YES value:@"" help:@"Use HTTPS, for example https://packages.example.org/debian"
         remedy:@"Enter a valid HTTPS repository address."];
-    [form addField:@"suite" label:@"Suite" required:YES value:@"" help:@"Use the publisher’s suite, such as trixie."
+    [form addField:@"suite" label:@"Suite" required:YES value:@"" help:@"Use the publisher’s suite, such as stable."
         remedy:@"Enter a valid suite."];
     [form addField:@"components" label:@"Components" required:YES value:@"main" help:@"Separate components with spaces."
         remedy:@"Enter one or more valid components."];
@@ -2508,7 +2508,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             } else {
                 [page loadingLine:@"screenshots"
                              text:screenshotStatus ?: @"Looking for screenshots…"
-                            label:@"Fetching Debian screenshots"
+                            label:@"Fetching screenshots"
                            active:screenshotsFetching && screenshotProgressVisible];
             }
         }
@@ -2562,10 +2562,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [page loadingLine:@"meta" text:@"Checking firmware service and detected devices…"
                         label:@"Checking firmware devices" active:firmwareProgressVisible];
         } else if (!firmwareInstalled) {
-            [page line:@"meta" text:@"Lumen Store uses Debian’s fwupd service (LVFS) to check and install signed device firmware updates."];
+            [page line:@"meta" text:@"Lumen Store checks for and installs signed firmware updates for this computer’s devices, using fwupd and the Linux Vendor Firmware Service (LVFS)."];
             [page infoCard:@"fwupd-optional"
-                     title:@"Device firmware updates are optional"
-                      body:@"fwupd is not installed on this system. Install Debian’s fwupd package to detect firmware-capable hardware and review signed LVFS updates before applying them."
+                     title:@"Firmware updates need fwupd"
+                      body:@"fwupd is not installed on this computer. With it, Store finds the devices whose firmware can be updated and shows each signed update for review before it is applied. Ubuntu also delivers Secure Boot certificates and revocations this way, so a computer that starts with Secure Boot should have it."
                     accent:YES];
             BOOL canInstallFwupd = [self canPlan] && [packagesByName objectForKey:@"fwupd"] != nil;
             [page beginActions];
@@ -3133,7 +3133,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [detailPackage displayName], (long)(index + 1), (unsigned long)count]];
     [lightboxSurface setScreenshotImage:[shot fullImage] ?: [shot smallImage]];
     [lightboxCaption setStringValue:[detailPackage displayName]];
-    [lightboxMeta setStringValue:[detailPackage edition] ? [detailPackage sourceTitle] : [NSString stringWithFormat:@"%@  ·  Debian v%@  ·  screenshots.debian.net",
+    [lightboxMeta setStringValue:[detailPackage edition] ? [detailPackage sourceTitle] : [NSString stringWithFormat:@"%@  ·  v%@  ·  screenshots.debian.net",
         [detailPackage name], [shot version]]];
     [self layoutLightbox];
     if (![lightboxWindow isVisible]) [lightboxWindow center];
@@ -4192,7 +4192,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [self saveCheckpointForPreview:nil issue:nil];
         failed = needsReload = NO;
         replace(&outcome, code == STORE_CANCELLED
-            ? (batch ? @"Update All was canceled while it waited. Nothing was changed, and the updates are still here."
+            ? (batch ? @"Update System Packages was canceled while it waited. Nothing was changed, and the updates are still here."
                      : F(@"%@ · Canceled while it waited. Nothing was changed.", [preview title]))
             : (batch ? @"Another program was still installing software after ten minutes, so nothing was updated. Choose Update System Packages again when it has finished."
                      : F(@"%@ · Another program was still installing software after ten minutes, so nothing was changed. Try again when it has finished.", [preview title])));
@@ -4406,7 +4406,7 @@ static NSDictionary *bridgeError(NSString *text) {
         [self applySearchNow];
     } else if (open) {
         NSString *name = [args objectForKey:@"package"];
-        if (![StoreValidators isValidPackageName:name]) return bridgeError(@"Give a plain Debian package name.");
+        if (![StoreValidators isValidPackageName:name]) return bridgeError(@"Give a plain package name.");
         StorePackage *pkg = [packagesByName objectForKey:name];
         if (!pkg && catalogLoaded) return bridgeError([NSString stringWithFormat:@"%@ is not in the catalog.", name]);
         [self reopen:nil];

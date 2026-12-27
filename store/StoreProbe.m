@@ -183,10 +183,10 @@
 - (void)deliverRemovingPlan:(id)unused {
     StoreTransactionPreview *preview = [[[StoreTransactionPreview alloc] init] autorelease];
     [preview setAction:@"upgrade-all"];
-    [preview setTitle:@"Update All"];
+    [preview setTitle:@"Update System Packages"];
     [preview setToRemove:[NSArray arrayWithObject:@"lumen-sample-plugin [1.0]"]];
     [preview setBatch:[NSDictionary dictionaryWithObject:[NSArray arrayWithObject:@"lumen-sample-plugin"] forKey:@"blocked"]];
-    [preview setErrorMessage:@"Updating everything at once would remove lumen-sample-plugin. Update All never removes software, so nothing was changed. Update apps one at a time to decide."];
+    [preview setErrorMessage:@"Updating everything at once would remove lumen-sample-plugin. Update System Packages never removes software, so nothing was changed. Update apps one at a time to decide."];
     [delegate backend:self didPreparePreview:preview];
 }
 - (void)previewUpdateAllAsync {

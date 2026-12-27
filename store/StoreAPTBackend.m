@@ -1518,7 +1518,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     if (![StoreValidators isValidPackageName:pkgName]) {
         [preview setTitle:@"Invalid package name"];
         [preview setOk:NO];
-        [preview setErrorMessage:@"Package name failed strict Debian validation."];
+        [preview setErrorMessage:@"That is not a valid package name."];
         [self performSelectorOnMainThread:@selector(deliverPreview:) withObject:preview waitUntilDone:NO];
         [pool drain];
         return;
@@ -1617,7 +1617,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     StoreTransactionPreview *preview = [[[StoreTransactionPreview alloc] init] autorelease];
     [preview setAction:@"upgrade-all"];
-    [preview setTitle:@"Update All"];
+    [preview setTitle:@"Update System Packages"];
     StoreTaskResult *result = simulation(@"upgrade-all", nil);
     parseAptSimulation(result, preview);
     // Kept back because the update would remove something. A package an
@@ -1639,7 +1639,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
         [preview setOk:NO];
         [info setObject:names forKey:@"blocked"];
         [preview setErrorMessage:[NSString stringWithFormat:
-            @"Updating everything at once would remove %@. Update All never removes software, so nothing was changed. Update apps one at a time to decide.",
+            @"Updating everything at once would remove %@. Update System Packages never removes software, so nothing was changed. Update apps one at a time to decide.",
             [names componentsJoinedByString:@", "]]];
     } else if (![result status] && !updates && ![[preview toInstall] count]) {
         [preview setOk:NO];
@@ -1715,7 +1715,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
             : @"Repository URI must use https:// with no whitespace or special characters."];
     } else if (![StoreValidators isValidSuite:suite]) {
         [preview setOk:NO];
-        [preview setErrorMessage:@"Suite must be a valid Debian distribution suite name (e.g. trixie)."];
+        [preview setErrorMessage:@"Suite must be a valid suite name, such as stable."];
     } else if (![StoreValidators isValidComponents:components normalizedCSV:&normCSV]) {
         [preview setOk:NO];
         [preview setErrorMessage:@"Specify one or more valid components (e.g. main or main contrib)."];

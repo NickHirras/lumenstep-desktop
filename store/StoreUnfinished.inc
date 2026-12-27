@@ -87,7 +87,7 @@ static NSTimeInterval slowStepAfter(void) {
 - (void)renderFinishOffer:(BOOL)blocked {
     if (!unfinished || applying || !blocked) return;
     [page infoCard:@"unfinished" title:@"An installation didn’t finish"
-              body:@"Store can finish it now. Until then nothing else can be installed, updated or removed."
+              body:@"Store can finish it now. Until then no other system package can be installed, updated or removed."
             accent:YES];
     [page beginActions];
     [[page action:@"Finish Installing" selector:@selector(finishInstalling:) key:@"finish"

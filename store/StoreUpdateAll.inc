@@ -160,9 +160,9 @@ static BOOL restartIsWaiting(void) {
     NSArray *blocked = [[preview batch] objectForKey:@"blocked"];
     if ([blocked count]) {
         failed = NO;
-        replace(&outcome, @"Update All stopped: it would have removed software. Nothing was changed.");
+        replace(&outcome, @"Update System Packages stopped: it would have removed software. Nothing was changed.");
         LMReview *sheet = [LMReview presentIn:window header:LMHeaderClass() ? LMSizeHeader : 0
-            title:@"Update All would remove software" explanation:[preview errorMessage]
+            title:@"Update System Packages would remove software" explanation:[preview errorMessage]
             confirm:nil target:self action:@selector(reviewed:)];
         [sheet setTextScale:scale touch:touch rightToLeft:rtl];
         if (sheet) [self layoutMainWindow];
@@ -205,7 +205,7 @@ static BOOL restartIsWaiting(void) {
 }
 
 - (NSString *)updateAllSummary {
-    NSString *title = cancelTooLate ? F(@"Update All · %@", kCancelTooLate) : @"Update All";
+    NSString *title = cancelTooLate ? F(@"Update System Packages · %@", kCancelTooLate) : @"Update System Packages";
     NSInteger total = [[pending toUpgrade] count] + [[pending toInstall] count];
     NSString *clock = formatElapsedClock(txStartedAt > 0 ? (LMMotionNow() - txStartedAt) : 0);
     if (cancelingAuth || cancelingWait) return F(@"%@ · Canceling…", title);
@@ -234,7 +234,7 @@ static BOOL restartIsWaiting(void) {
         case StoreTxPhaseAuthorizing:
             return @"Type an administrator’s password in the dialog. Nothing has been changed yet, and Cancel stops here.";
         case StoreTxPhaseWaitingLock:
-            return [self lockWaitGuidance:@"Update All starts"];
+            return [self lockWaitGuidance:@"Update System Packages starts"];
         case StoreTxPhaseVerifying:
             return @"Making sure the updates are still exactly the ones you reviewed.";
         case StoreTxPhaseDownloading:
@@ -259,7 +259,7 @@ static BOOL restartIsWaiting(void) {
         failed = code != STORE_STALE;
         replace(&outcome, code == STORE_STALE
             ? @"The updates changed while Store was getting ready, so nothing was installed. Choose Update System Packages to review the new list."
-            : F(@"Update All stopped before anything was changed.%@", kActivityHasReason));
+            : F(@"Update System Packages stopped before anything was changed.%@", kActivityHasReason));
         [self finishJob];
         LMAnnounce(status, outcome);
         if (failed) [self showActivity:nil];
@@ -300,7 +300,7 @@ static BOOL restartIsWaiting(void) {
     }
 
     NSMutableString *message = [NSMutableString string];
-    if (interrupted) [message appendString:@"Store was closed while Update All was running. "];
+    if (interrupted) [message appendString:@"Store was closed while Update System Packages was running. "];
     if (![missing count]) {
         [message appendString:total == 1 ? @"The update was installed." : F(@"All %@ updates were installed.", N(total))];
         if (code) [message appendFormat:@" The installer reported a problem at the end.%@", kActivityHasDetails];

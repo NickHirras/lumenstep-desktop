@@ -520,7 +520,7 @@ await_log 'probe canceled'
 snap update-all-wait-canceled
 click 1024 752
 focus 'Store Activity'
-await_log 'activity says <Update All was canceled while it waited. Nothing was changed, and the updates are still here.>'
+await_log 'activity says <Update System Packages was canceled while it waited. Nothing was changed, and the updates are still here.>'
 snap update-all-wait-canceled-activity
 key alt+w
 focus 'Lumen Store'
