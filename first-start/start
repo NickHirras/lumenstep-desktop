@@ -34,6 +34,8 @@ trap 'rm -rf -- "$runtime"' EXIT
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
 export HOME="$runtime" XDG_CONFIG_HOME="$runtime/config" XDG_DATA_HOME="$runtime/data"
 export XDG_SESSION_TYPE=wayland
+# Grey antialiasing for text, as in the session (login/lumenstep-session).
+export FONTCONFIG_PATH="$root/fontconfig"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
 cp "$root/greeter/rc.xml" "$runtime/"
 # The keyboard the installer set. Read only its identifiers, never source shell code.

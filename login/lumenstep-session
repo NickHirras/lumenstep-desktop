@@ -43,6 +43,12 @@ trap 'exit 1' HUP INT TERM
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET WLR_BACKENDS WLR_HEADLESS_OUTPUTS
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=LumenStep XDG_SESSION_DESKTOP=lumenstep
 export LUMEN_RUN="$runtime" LUMEN_SESSION=1
+# Text is drawn with grey antialiasing (Typography in the HIG). The compositor
+# and everything it starts look in this folder first for their font
+# configuration, which includes the computer's. A program that cannot see the
+# folder, as in a Snap or Flatpak, reads its own as before. It is not
+# published to the login's services, which outlive this session.
+export FONTCONFIG_PATH="${FONTCONFIG_PATH:-$root/fontconfig}"
 mkdir -p "$runtime/out"
 if [[ -n ${LUMEN_INSTALLED:-} ]]; then
     previous_theme=$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null || :)
