@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Observe the same running clients through two complete mode changes."""
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -13,12 +14,16 @@ from gi.repository import Gio, GLib, Gtk
 from appearance import AppearancePane, compute_palette
 from toolkit import BUTTON_LAYOUT
 
+# What the HIG fills a button with. The GTK themes take it as it is, whatever the accent.
+BUTTON = {mode: colors['button'].lower()
+          for mode, colors in json.loads(Path('/hig/tokens.json').read_text())['palette'].items()}
+
 
 def verify(mode):
     dark = mode == 'dark'
     theme = 'LumenStep-' + mode
     palette = compute_palette(mode)
-    colors = ' '.join('#%02x%02x%02x' % palette[k] for k in ('card_bg', 'btn_bg'))
+    colors = '#%02x%02x%02x' % palette['card_bg'] + ' ' + BUTTON[mode]
     ink = '#e8edf6' if dark else '#202b43'
     wanted = (colors, f'GTK3 {theme}', f'GTK4 {theme}', BUTTON_LAYOUT, ink,
               f'Adw {dark} lumen-icons', 'Qt Dark #151923' if dark else 'Qt Light #f3f5f9',

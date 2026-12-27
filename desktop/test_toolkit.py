@@ -2,6 +2,7 @@
 """Unit tests for desktop/toolkit.py."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import sys
@@ -108,6 +109,21 @@ class ToolkitTests(unittest.TestCase):
             self.assertIn('headerbar.default-decoration button.titlebutton.close', css)
             self.assertIn('background-size: 20px 20px;', css)
             self.assertIn('-gtk-scaled(url("assets/close.svg"), url("assets/close@2.svg"))', css)
+
+    def test_gtk_buttons_and_fields_take_the_hig_palette(self):
+        tokens = json.loads((Path(__file__).resolve().parent.parent / 'docs/hig/tokens.json').read_text())['palette']
+        for scheme in ('light', 'dark'):
+            hig = {name: value.lower() for name, value in tokens[scheme].items()}
+            for version in (3, 4):
+                with self.subTest(scheme=scheme, version=version):
+                    css = toolkit.gtk_css(appearance.compute_palette(scheme), 'Inter', 13, version)
+                    rule = 'button:not(.flat):not(.destructive-action):not(.titlebutton) {'
+                    button = css.split(rule, 1)[1].split('}', 1)[0]
+                    self.assertIn(f"background-color: {hig['button']};", button)
+                    self.assertIn(f"border: 1px solid {hig['buttonEdge']};", button)
+                    field = css.split('\nentry {', 1)[1].split('}', 1)[0]
+                    self.assertIn(f"background-color: {hig['field']};", field)
+                    self.assertIn(f"border: 1px solid {hig['fieldEdge']};", field)
 
     def test_gtk4_css_contains_windowcontrols_split_controls(self):
         for scheme in ('light', 'dark'):
