@@ -130,6 +130,30 @@ def expect(messages, key, value=None):
     raise AssertionError(f'{key} {value} not in {messages}')
 
 
+ADD_IDLE = 'Google, CalDAV and CardDAV use a secure sign-in window.'
+ADD_WAITING = 'Finish in the sign-in window. This page updates when you’re done.'
+
+
+def check_add_in_view(d):
+    """Adding another account is in view as the page opens, between the account menu and that account's switches."""
+    def look(first):
+        time.sleep(.5)
+        frames = d.frames()
+        height = int(d.xdo('getwindowgeometry', '--shell', d.window).split('HEIGHT=')[1].split()[0])
+        for key in 'accounts.consent', 'accounts.mail':
+            _, cy, _, h = frames[key]
+            assert frames['accountPicker'][1] < cy < frames[first][1], (key, frames)
+            assert cy + h / 2 < height, (key, frames[key], height)
+        return frames, height
+    frames, height = look(f'accounts.toggle.mail.{GOOGLE}')
+    # The status strip takes the bottom of the window. The longest account still shows its last button above it.
+    _, cy, _, h = frames[f'accounts.remove.{GOOGLE}']
+    assert cy + h / 2 <= height - 56, (cy, h, height)
+    d.under('accounts.consent', ADD_IDLE)
+    d.shot('accounts-default-size')
+    print('Verified both ways to add an account are in view at the default size, above the chosen account\'s switches, and Disconnect… is too')
+
+
 def check_offer(d):
     """Drive is offered where LumenStep can sign in to it. Elsewhere only a Drive that is already on has a row."""
     def google(**changes):
@@ -158,10 +182,11 @@ def check_offer(d):
     d.under(switch, drive_mount.READY)
     assert d.frame(below)[1] == offered, (d.frame(below), offered)
     d.shot('accounts-drive-already-on')
-    # Turn it off with the keyboard: from the account's menu, Tab goes down the switches to Drive.
+    # Turn it off with the keyboard: from the account's menu, Tab passes the two ways to add an account
+    # and goes down the switches to Drive.
     d.click_key('accountPicker')
     d.key('Escape')
-    for _ in range(4):
+    for _ in range(6):
         d.key('Tab')
     d.messages(.1)
     d.key('space')
@@ -330,7 +355,7 @@ def main():
         d.find()
         d.send(state())
         time.sleep(.8)
-        d.shot('accounts-default-size')
+        check_add_in_view(d)
         # Tall enough to show the whole page without scrolling, and all of it on the screen,
         # so that a capture has the line under the page as well.
         d.xdo('windowmove', d.window, '10', '10', 'windowsize', d.window, '825', '1000', 'sleep', '.6')
@@ -340,6 +365,7 @@ def main():
         print('Verified first visit asks the shell to refresh')
         d.shot('accounts-loading')
         d.send(state(accounts=[]))
+        d.under('accounts.consent', ADD_IDLE)
         d.shot('accounts-empty')
         d.send(state())
         d.shot('accounts-light')
@@ -440,17 +466,29 @@ def main():
         d.shot('accounts-added')
         print('Verified a successful add closes the form')
         d.messages(.1)
-        d.send(state(consent=True))
-        d.shot('accounts-consent-waiting')
         d.send(state())
         time.sleep(.3)
+        still = d.frame(f'accounts.toggle.mail.{GOOGLE}')
+        d.send(state(consent=True))
+        d.under('accounts.consent', ADD_WAITING)
+        assert d.frame(f'accounts.toggle.mail.{GOOGLE}') == still, 'waiting for the sign-in window moves nothing'
+        d.shot('accounts-consent-waiting')
+        d.click_key('accounts.consent')
+        assert not [m for m in d.messages(.4) if m[0] == 'accounts.consent'], 'one sign-in window at a time'
+        d.send(state())
+        d.under('accounts.consent', ADD_IDLE)
         d.click_key('accounts.consent')
         expect(d.messages(), 'accounts.consent')
         missing = 'Could not open the account sign-in window.'
         d.send(state(row=dict(id='', service='consent', text=missing, error=True)))
         d.under('accounts.consent', missing, error=True)
+        assert d.frame(f'accounts.toggle.mail.{GOOGLE}') == still, 'a failure moves nothing'
         d.shot('accounts-consent-failed')
         d.send(state())
+        # A compact window: the label goes above, and the two buttons wrap under it.
+        d.xdo('windowsize', d.window, '320', '760', 'sleep', '.4')
+        d.shot('accounts-add-compact')
+        d.xdo('windowsize', d.window, '825', '1000', 'sleep', '.6')
         print('Verified Google/CalDAV setup request, and that a window which did not open is said under its button')
         d.appearance('dark')
         d.send(state(note='Account disconnected from LumenStep.'))

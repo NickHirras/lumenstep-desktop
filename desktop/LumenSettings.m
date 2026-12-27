@@ -6270,10 +6270,21 @@ static NSArray *bundledProfileAvatars(void) {
     [cancel setEnabled:!busy]; [add setEnabled:!busy]; [self buttons:[NSArray arrayWithObjects:cancel,add,nil]];
     [self help:@"Only the account service keeps your password."];
 }
+// With the account menu, above what belongs to the chosen account, so it is in view however long that gets.
+- (void)addAccountRow {
+    NSDictionary *online=field(state,@"online");
+    BOOL busy=number(online,@"busy");
+    NSButton *external=[self button:@"Google or DAV…" key:@"accounts.consent"];
+    NSButton *mail=[self button:@"Other Mail…" key:@"accounts.mail"];
+    [external setEnabled:!number(online,@"consent") && !busy]; [mail setEnabled:!busy];
+    [external setToolTip:@"Add a Google, CalDAV or CardDAV account"]; [mail setToolTip:@"Add an IMAP or POP mail account"];
+    LMPreferenceRow *row=[form addRow:@"Add an account" controls:[NSArray arrayWithObjects:external,mail,nil]];
+    row->hugControls=YES; row->gap=LMSpace4;
+}
 - (void)onlineAccounts {
     NSDictionary *online=field(state,@"online");
     NSArray *listings=field(online,@"accounts");
-    BOOL busy=number(online,@"busy"), consent=number(online,@"consent");
+    BOOL busy=number(online,@"busy");
     if (adding) { [self mailForm]; return; }
     if (!number(online,@"loaded")) [self help:@"Loading accounts…"];
     else if (![listings count]) [self help:@"No accounts connected."];
@@ -6285,7 +6296,6 @@ static NSArray *bundledProfileAvatars(void) {
             if ([text(entry,@"id") isEqual:accountID]) index=[namesByAccount count];
             [namesByAccount addObject:text(entry,@"email")];
         }
-        [self choice:@"Account" key:@"accountPicker" items:namesByAccount index:index];
         NSDictionary *account=[listings objectAtIndex:index];
         [accountID release]; accountID=[text(account,@"id") copy];
         NSArray *enabled=field(account,@"enabled"), *available=field(account,@"available");
@@ -6294,7 +6304,9 @@ static NSArray *bundledProfileAvatars(void) {
 
         NSString *provider=text(account,@"provider"), *line=text(account,@"status");
         if ([line length]) provider=[NSString stringWithFormat:@"%@  ·  %@%@",provider,number(account,@"attention") ? @"Needs attention · " : @"",line];
-        [self help:provider];
+        [self choice:@"Account" detail:provider key:@"accountPicker" items:namesByAccount index:index];
+        [self addAccountRow];
+        [self heading:@"Use this account for"];
         for (int j=0;j<4;j++) {
             NSString *service=[services objectAtIndex:j], *name=[names objectAtIndex:j];
             BOOL offered=[available containsObject:service];
@@ -6319,14 +6331,7 @@ static NSArray *bundledProfileAvatars(void) {
         NSButton *remove=[self button:@"Disconnect…" key:[@"accounts.remove." stringByAppendingString:identity]];
         [remove setEnabled:!busy]; [remove setToolTip:[@"Disconnect " stringByAppendingString:email]];
         [self buttons:[NSArray arrayWithObject:remove]];
-    }
-    [self heading:@"Add an account"];
-    [self help:consent ? @"Finish in the sign-in window. This page updates when you’re done." :
-        @"Google, CalDAV and CardDAV use a secure sign-in window."];
-    NSButton *external=[self button:@"Google, CalDAV or CardDAV…" key:@"accounts.consent"];
-    NSButton *mail=[self button:@"Add Mail Account…" key:@"accounts.mail"];
-    [external setEnabled:!consent && !busy]; [mail setEnabled:!busy];
-    [self buttons:[NSArray arrayWithObjects:external,mail,nil]];
+    } else [self addAccountRow];
 }
 - (void)submitAccount {
     if (!adding || number(field(state,@"online"),@"busy")) return;
@@ -8270,8 +8275,13 @@ static NSString *const DODGE_HINT=@"Move the pointer to the bottom edge to revea
         NSDictionary *said=field(field(state,@"online"),@"row");
         NSString *service=text(said,@"service");
         [self say:formError error:YES under:@"accounts.submit" now:now];
+        // This row always says something, so nothing below it moves when a sign-in starts, ends or fails.
+        BOOL replied=[service isEqual:@"consent"] && [text(said,@"text") length];
+        [self say:replied ? text(said,@"text") : number(field(state,@"online"),@"consent") ?
+            @"Finish in the sign-in window. This page updates when you’re done." :
+            @"Google, CalDAV and CardDAV use a secure sign-in window."
+            error:replied && number(said,@"error") under:@"accounts.consent" now:now];
         [self say:text(said,@"text") error:number(said,@"error") under:[service isEqual:@"add"] ? @"accounts.submit" :
-            [service isEqual:@"consent"] ? @"accounts.consent" :
             [service isEqual:@"remove"] ? [@"accounts.remove." stringByAppendingString:text(said,@"id")] : nil now:now];
     } else if (page==11) {
         NSDictionary *profile=field(state,@"profile");

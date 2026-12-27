@@ -8,9 +8,12 @@ In a full personal LumenStep session the account service starts at login. Open *
 
 ## Connect an account
 
-- **Google, CalDAV or CardDAV** opens the distribution’s account tool. Choose Google or the compatible WebDAV provider and complete sign-in. Google uses your browser. GNOME Online Accounts (GOA) owns these credentials. Check the system provider if a service is missing or disabled. LumenStep uses Evolution Data Server (EDS) to discover the address books and calendars associated with each account.
-- **Add Mail Account** accepts a TLS mail server and SMTP server with a shared username and password. The incoming login is checked before the password goes into Secret Service. SMTP is checked when sending. Default ports are 993 for IMAP, 995 for POP and 587 for SMTP. Ports 143, 110, 587 and 25 require STARTTLS or STLS. Other ports use TLS on connection. Use Google sign-in for Gmail.
-- The switches on each card control access in LumenStep. Where LumenStep has [a registration with Google for Drive](#drive-and-large-folders), a Google account also has **Drive**: turn it on to let Google ask once more in the browser, for the files. Choose the same Google identity shown on the card. You can connect more than one Drive.
+Open **System Settings → Online Accounts**. **Add an account** is directly under the account menu:
+
+- **Google or DAV…** opens the distribution’s account tool. Choose Google or the compatible WebDAV provider and complete sign-in. Google uses your browser. GNOME Online Accounts (GOA) owns these credentials. Check the system provider if a service is missing or disabled. LumenStep uses Evolution Data Server (EDS) to discover the address books and calendars associated with each account.
+- **Other Mail…** accepts a TLS mail server and SMTP server with a shared username and password. The incoming login is checked before the password goes into Secret Service. SMTP is checked when sending. Default ports are 993 for IMAP, 995 for POP and 587 for SMTP. Ports 143, 110, 587 and 25 require STARTTLS or STLS. Other ports use TLS on connection. Use Google sign-in for Gmail.
+
+The switches under **Use this account for** control access in LumenStep for the account chosen in the menu. Where LumenStep has [a registration with Google for Drive](#drive-and-large-folders), a Google account also has **Drive**: turn it on to let Google ask once more in the browser, for the files. Choose the same Google identity shown in the menu. You can connect more than one Drive.
 
 A working browser, session D-Bus and unlocked keyring are required for Google sign-in. The package depends on the keyring and on the module that unlocks it with the sign-in password, and makes it usable in an account's first session too (see [What APT installs](../login/README.md#what-apt-installs)). The normal desktop needs no Google Cloud project or API keys. Google or a Workspace administrator can restrict available services.
 
