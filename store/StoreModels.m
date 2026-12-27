@@ -39,9 +39,51 @@
 - (NSString *)packageID { return [edition objectForKey:@"name"] ?: name; }
 - (NSString *)provider { return [edition objectForKey:@"provider"] ?: @"apt"; }
 - (NSString *)sourceTitle {
-    if (!edition) return @"System packages";
+    if (!edition) return [self installsSnap] ? @"Snap via system packages" : @"System packages";
     if ([[self provider] isEqual:@"snap"]) return @"Snap Store";
     return [NSString stringWithFormat:@"%@ · Flatpak", [edition objectForKey:@"origin"] ?: @"Local"];
+}
+// Ubuntu uses both "Installs Firefox snap ..." and "Transitional package
+// - chromium-browser -> chromium snap". Language packs use the latter too,
+// but depend on the browser. Snap support alone is also inconclusive.
+- (BOOL)requiresSnapd { return requiresSnapd; }
+- (void)setRequiresSnapd:(BOOL)value { requiresSnapd = value; }
+- (BOOL)installsSnap {
+    if (edition || !requiresSnapd) return NO;
+    NSString *text = [[self summary] lowercaseString];
+    return ([text hasPrefix:@"installs "] && ([text hasSuffix:@" snap"] ||
+        [text rangeOfString:@" snap and "].location != NSNotFound)) ||
+        ([text hasPrefix:@"transitional package "] && [text hasSuffix:@" snap"] &&
+         [text rangeOfString:@" -> "].location != NSNotFound);
+}
+- (BOOL)isPackageGroup {
+    if (edition) return NO;
+    NSString *text = [[self summary] lowercaseString];
+    return [self installsSnap] || [text hasSuffix:@"(metapackage)"] ||
+        [text rangeOfString:@"transitional package"].location != NSNotFound;
+}
+- (NSString *)cardSummary {
+    if ([self installsSnap]) return @"For everyone on this computer";
+    NSString *text = [self summary];
+    if (!edition && [text hasSuffix:@")"]) {
+        NSRange start = [text rangeOfString:@" (" options:NSBackwardsSearch];
+        if (start.location != NSNotFound) {
+            NSString *suffix = [[text substringFromIndex:start.location] lowercaseString];
+            if ([suffix isEqual:@" (transitional package)"] || [suffix isEqual:@" (metapackage)"])
+                return [text substringToIndex:start.location];
+        }
+    }
+    return text;
+}
+- (NSString *)cardState {
+    NSString *state = nil;
+    if (upgradable) state = [NSString stringWithFormat:@"Update  %@ → %@", [self installedVersion], [self version]];
+    else if (installed) state = [NSString stringWithFormat:@"Installed  %@", [self installedVersion]];
+    NSString *source = edition ? [self sourceTitle] : [self installsSnap] ? @"Installs via Snap" : nil;
+    if (state) return source ? [NSString stringWithFormat:@"%@ · %@", source, state] : state;
+    if (source) return edition ? source : [NSString stringWithFormat:@"%@ · %@", source, [self categoryTitle]];
+    if ([self isPackageGroup] || !installedSizeKB) return [self categoryTitle];
+    return [NSString stringWithFormat:@"%@   ·   %@", [self categoryTitle], [self formattedInstalledSize]];
 }
 - (NSImage *)artwork { return artwork; }
 - (void)setArtwork:(NSImage *)image { SET_RETAIN(artwork, image); }
@@ -513,6 +555,8 @@
             @"GNUMail", @"gnumail.app",
             @"EdenMath", @"edenmath.app",
             @"KeePassXC", @"keepassxc",
+            @"Firefox", @"firefox",
+            @"Chromium", @"chromium-browser",
             @"Firefox ESR", @"firefox-esr",
             @"Thunderbird", @"thunderbird",
             @"Neovim", @"neovim",

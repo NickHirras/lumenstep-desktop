@@ -13,12 +13,6 @@ static NSString *pickerKey(LMChoice *sender) {
 static NSString *appScope(NSDictionary *item) {
     return [[item objectForKey:@"scope"] isEqual:@"user"] ? @"Just you" : @"Everyone";
 }
-static BOOL isSnapBridge(StorePackage *pkg) {
-    return ![pkg edition] && ([[pkg name] isEqual:@"firefox"] || [[pkg name] isEqual:@"thunderbird"] ||
-        [[pkg name] isEqual:@"chromium-browser"])
-        && ([[pkg version] rangeOfString:@"snap"].location != NSNotFound ||
-            [[pkg summary] rangeOfString:@"snap" options:NSCaseInsensitiveSearch].location != NSNotFound);
-}
 // Stable releases and personal installations take precedence over an
 // arbitrary sort by installation ID. An installed copy always comes first.
 static BOOL preferEdition(StorePackage *candidate, StorePackage *current, NSString *preferred) {
@@ -36,6 +30,12 @@ static BOOL preferEdition(StorePackage *candidate, StorePackage *current, NSStri
 static NSComparisonResult compareApps(id a, id b, void *context) {
     NSComparisonResult order = [[a displayName] caseInsensitiveCompare:[b displayName]];
     return order ?: [[a name] compare:[b name]];
+}
+
+static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void *context) {
+    if ([a isInstalled] != [b isInstalled]) return [a isInstalled] ? NSOrderedAscending : NSOrderedDescending;
+    if ([a installsSnap] != [b installsSnap]) return [a installsSnap] ? NSOrderedDescending : NSOrderedAscending;
+    return compareApps(a, b, context);
 }
 
 @implementation StoreAppController (AppSources)
@@ -172,11 +172,11 @@ static NSComparisonResult compareApps(id a, id b, void *context) {
     NSString *key = [self family:detailPackage];
     NSMutableArray *options = [NSMutableArray array];
     StorePackage *system = [packagesByName objectForKey:key];
-    if (system && !isSnapBridge(system)) [options addObject:system];
+    if (system && ![system installsSnap]) [options addObject:system];
     for (StorePackage *pkg in [[self availableApps] allValues])
         if ([[self family:pkg] isEqual:key] && ![[pkg name] isEqual:[detailPackage name]]) [options addObject:pkg];
     if (![options containsObject:detailPackage]) [options addObject:detailPackage];
-    [options sortUsingFunction:compareApps context:NULL];
+    [options sortUsingFunction:compareEditions context:NULL];
     replace(&editions, options);
 }
 - (void)mergeApps:(NSMutableArray *)rows {
@@ -217,7 +217,7 @@ static NSComparisonResult compareApps(id a, id b, void *context) {
         for (NSUInteger i = 0; i < [rows count]; i++) {
             StorePackage *pkg = [rows objectAtIndex:i], *other = [groups objectForKey:[pkg name]];
             if (!other) continue;
-            if (isSnapBridge(pkg) || (![pkg isInstalled] && ([other isInstalled] ||
+            if ([pkg installsSnap] || (![pkg isInstalled] && ([other isInstalled] ||
                 [[other provider] isEqual:preferredSource]))) [rows replaceObjectAtIndex:i withObject:other];
             [groups removeObjectForKey:[pkg name]];
         }
@@ -279,14 +279,12 @@ static NSComparisonResult compareApps(id a, id b, void *context) {
     [self updatePage];
 }
 - (void)showEditions {
-    if (isSnapBridge(detailPackage))
-        [page line:@"snap-bridge" text:@"This system package installs the Snap edition and adds desktop integration."];
     if ([editions count] > 1) {
         NSMutableArray *titles = [NSMutableArray array], *keys = [NSMutableArray array];
         for (StorePackage *pkg in editions) {
             NSString *where = [[pkg provider] isEqual:@"flatpak"] ?
                 F(@" · %@ · %@", appScope([pkg edition]), [[pkg edition] objectForKey:@"channel"] ?: @"stable") : @"";
-            NSString *label = F(@"%@%@%@%@", [pkg sourceTitle], where, [[pkg version] length] ?
+            NSString *label = F(@"%@%@%@%@", [pkg sourceTitle], where, ![pkg installsSnap] && [[pkg version] length] ?
                 F(@" · %@", [pkg version]) : @"", [pkg isInstalled] ? @" · Installed" : @"");
             if ([titles containsObject:label]) label = F(@"%@ (%@)", label, [pkg name]);
             [titles addObject:label]; [keys addObject:[pkg name]];

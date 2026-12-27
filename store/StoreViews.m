@@ -363,7 +363,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
         return title;
     }
     StorePackage *pkg = [items objectAtIndex:i];
-    return F(@"%@, %@, %@, %@", [pkg displayName], [pkg sourceTitle], [pkg summary],
+    return F(@"%@, %@, %@, %@", [pkg displayName], [pkg sourceTitle], [pkg cardSummary],
         [pkg isUpgradable] ? @"Update available" : [pkg isInstalled] ? @"Installed" : @"Available");
 }
 - (BOOL)selectRow:(NSUInteger)i {
@@ -648,17 +648,12 @@ static LMIcon iconForCategory(StoreCategory cat) {
             textLine([pkg displayName],
                      LMLogicalRect(logicalCard, NSMakeRect(NSMinX(inner) + textLead, startY, textW, line), rtl),
                      LMTypeBodySize * scale, YES, LMRawColor(p.ink), rtl);
-            textLine([pkg summary],
+            textLine([pkg cardSummary],
                      LMLogicalRect(logicalCard, NSMakeRect(NSMinX(inner) + textLead, startY + line, textW, line), rtl),
                      LMTypeLabelSize * scale, NO, LMRawColor(p.muted), rtl);
-            NSString *state = [pkg isUpgradable] ? F(@"Update  %@ → %@", [pkg installedVersion], [pkg version]) :
-                [pkg isInstalled] ? F(@"Installed  %@", [pkg installedVersion]) :
-                F(@"%@   ·   %@", [pkg categoryTitle], [pkg formattedInstalledSize]);
-            if ([pkg edition]) state = ([pkg isInstalled] || [pkg isUpgradable]) ?
-                F(@"%@ · %@", [pkg sourceTitle], state) : [pkg sourceTitle];
             unsigned stateHex = [pkg isUpgradable] ? p.accentText :
                 ([pkg isInstalled] ? p.success : p.accentText);
-            textLine(state,
+            textLine([pkg cardState],
                      LMLogicalRect(logicalCard, NSMakeRect(NSMinX(inner) + textLead, startY + 2 * line, textW, line), rtl),
                      LMTypeCaptionSize * scale, YES, LMRawColor(stateHex), rtl);
         }
@@ -940,7 +935,8 @@ static LMIcon iconForCategory(StoreCategory cat) {
 
     NSString *pill = local ? @"Local .deb package" :
         [pkg isUpgradable] ? F(@"Update  %@ → %@", [pkg installedVersion], [pkg version]) :
-        [pkg isInstalled] ? F(@"Installed  %@", [pkg installedVersion]) : [pkg edition] ? [pkg sourceTitle] : @"System package";
+        [pkg isInstalled] ? F(@"Installed  %@", [pkg installedVersion]) :
+        [pkg installsSnap] ? @"Installs via Snap" : [pkg edition] ? [pkg sourceTitle] : @"System package";
     replace(&heroPillText, pill);
     unsigned role = local ? p.warning : ([pkg isUpgradable] ? p.accentText : ([pkg isInstalled] ? p.success : p.accentText));
     heroPillFg = role;
@@ -2442,6 +2438,16 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [self layoutMainWindow];
 }
 
+- (NSString *)snapNoticeForPackage:(StorePackage *)pkg {
+    if (pkg == detailPackage && ![pkg isInstalled] && ![pkg localDebPath]) {
+        for (StorePackage *other in editions) {
+            if ([other isInstalled] && [[other provider] isEqual:@"snap"])
+                return F(@"%@ is already installed from the Snap Store. You can use it without adding this system package.", [pkg displayName]);
+        }
+    }
+    return F(@"%@ comes from the Snap Store for everyone on this computer. Its download is separate from the system packages.", [pkg displayName]);
+}
+
 - (void)updatePage {
     CGFloat settle = [pageTransition isRunning]
         ? round((1.0 - MIN(1.0, MAX(0.0, pageProgress))) * LMSpace4) : 0.0;
@@ -2493,10 +2499,17 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         }
         if ([issueEdition isEqual:[pkg name]] && failed && [outcome length] && !job)
             [page line:@"app-error" text:outcome];
+        if ([pkg installsSnap])
+            [page line:@"snap-bridge" text:[pkg isInstalled] ?
+                @"Removing this system package may leave the Snap installed. Check Installed to manage the app." :
+                [self snapNoticeForPackage:pkg]];
         if (!local) [self showEditions];
-        if ([[pkg fullDescription] length]) {
+        NSString *about = [pkg fullDescription];
+        if (!local && [pkg isPackageGroup] && [about isEqual:[pkg summary]])
+            about = [pkg installsSnap] ? nil : [pkg cardSummary];
+        if ([about length]) {
             [page section:local ? @"About this package" : @"About"];
-            [page line:@"description" text:[pkg fullDescription]];
+            [page line:@"description" text:about];
         }
         if ([pkg edition]) {
             if ([detailScreenshots count]) [page gallery:detailScreenshots];
@@ -2519,8 +2532,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             }
         }
         [page section:@"Package details"];
-        if ([pkg installedSizeKB] > 0) [page line:@"size" text:F(@"Installed size   %@", [pkg formattedInstalledSize])];
-        if ([pkg downloadSizeBytes]) [page line:@"download" text:F(@"Package download   %.1f MB", [pkg downloadSizeBytes] / 1e6)];
+        if (![pkg isPackageGroup]) {
+            if ([pkg installedSizeKB] > 0) [page line:@"size" text:F(@"Installed size   %@", [pkg formattedInstalledSize])];
+            if ([pkg downloadSizeBytes]) [page line:@"download" text:F(@"Package download   %.1f MB", [pkg downloadSizeBytes] / 1e6)];
+        }
         [page line:@"maintainer" text:[pkg maintainer]];
         [page line:@"homepage" text:[pkg homepage]];
         if ([[pkg depends] length]) {
@@ -2771,7 +2786,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (![pkg detailsLoaded]) [backend loadDetailsForPackageAsync:[pkg name] generation:screenshotGeneration];
     if (!fetch) screenshotsFetching = NO;
     else [backend fetchScreenshotsForPackageAsync:[pkg name] generation:screenshotGeneration];
-    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: detail=%@ version=%@", [pkg name], [pkg version]);
+    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: detail=%@ version=%@ source=%@", [pkg name], [pkg version], [pkg sourceTitle]);
 }
 
 - (void)openPackageDetail:(StorePackage *)pkg {
@@ -3927,6 +3942,19 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     NSString *scope = [self authorizationScopeFor:action];
     NSString *verb = @"Install";
     NSMutableString *body = [NSMutableString stringWithString:scope];
+    // APT estimates cover only system packages. Say when an app comes
+    // from the Snap Store too, including a wrapper pulled in as a dependency.
+    for (NSArray *changes in [NSArray arrayWithObjects:[preview toInstall], [preview toUpgrade], nil]) {
+        for (NSString *entry in changes) {
+            NSString *name = [[entry componentsSeparatedByString:@" "] firstObject];
+            StorePackage *pkg = [[preview targetPath] length] && [name isEqual:[preview targetName]] ?
+                detailPackage : [packagesByName objectForKey:name];
+            if ([pkg installsSnap])
+                [body appendFormat:@"\n\n%@", [self snapNoticeForPackage:pkg]];
+        }
+    }
+    if ([action isEqual:@"remove-pkg"] && [[packagesByName objectForKey:[preview targetName]] installsSnap])
+        [body appendString:@"\n\nRemoving this system package may leave the Snap installed."];
     if ([action isEqual:@"add-repo"]) {
         verb = @"Add Source";
         [body appendFormat:@"\n\nTrust this key for packages from %@ and refresh all APT sources. These packages can replace system software. Verify the fingerprint independently.\n\n%@",

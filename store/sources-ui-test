@@ -7,9 +7,9 @@ cd "$(dirname "$0")/.."
 if [[ ${1:-} != inside ]]; then
     image=${LUMEN_STORE_IMAGE:-localhost/lumen-store}
     mkdir -p build/store/sources
-    for kind in ${LUMEN_TEST_SOURCES:-snap flatpak setup reference preview}; do
+    for kind in ${LUMEN_TEST_SOURCES:-snap flatpak setup reference preview bridge candidate}; do
         user=()
-        if [[ $kind != snap ]]; then user=(--userns=keep-id:uid=1000,gid=1000 --user 1000); fi
+        if [[ $kind != snap && $kind != candidate ]]; then user=(--userns=keep-id:uid=1000,gid=1000 --user 1000); fi
         nice -n 15 podman run --init --rm --network=none "${user[@]}" \
             -v "$PWD/store:/work/store:ro" -v "$PWD/build/store/LumenStore.app:/opt/LumenStore.app:ro" \
             -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/build/store/sources:/out" \
@@ -42,6 +42,38 @@ case $kind in
         printf '[Flatpak Ref]\nName=org.example.Brush\nUrl=https://source.example.invalid/repo/\nGPGKey=%s\n' \
             "$(gpg --export | base64 -w0)" >"${file[0]}"
         view=flatpak ;;
+    candidate)
+        # Two versions of the same package. APT pins the lower version,
+        # which is a native app even though the Snap installer comes first.
+        export LUMEN_STORE_PREVIEW=1 LUMEN_STORE_OFFLINE=1
+        mkdir /tmp/archive
+        cat >/tmp/archive/Packages <<'INDEX'
+Package: lumen-paint
+Version: 2
+Architecture: all
+Depends: snapd
+Description: Transitional package - lumen-paint -> paint snap
+Filename: wrapper.deb
+
+Package: lumen-paint
+Version: 1
+Architecture: all
+Description: Draw a picture
+Filename: paint.deb
+
+INDEX
+        gzip -k /tmp/archive/Packages
+        echo 'deb [trusted=yes] file:/tmp/archive ./' >/tmp/sample.list
+        printf 'Package: lumen-paint\nPin: version 1\nPin-Priority: 1001\n' >/etc/apt/preferences.d/paint
+        printf 'Dir::Etc::SourceList "/tmp/sample.list";\nDir::Etc::SourceParts "-";\n' >/tmp/sample.conf
+        export APT_CONFIG=/tmp/sample.conf
+        apt-get -qq update
+        view="system packages"
+        file=(-Package lumen-paint) ;;
+    bridge)
+        export LUMEN_STORE_PREVIEW=1 LUMEN_STORE_OFFLINE=1
+        echo 'dark 4263EB 1' >"$XDG_RUNTIME_DIR/lumen-appearance"
+        view="system packages" ;;
     preview)
         export LUMEN_STORE_PREVIEW=1 LUMEN_STORE_OFFLINE=1
         view=discover ;;
@@ -79,6 +111,42 @@ if [[ $kind == setup || $kind == reference ]]; then
         shot offline
     fi
     test -z "$(flatpak --user remotes --columns=name)"
+    test "$(grep -c 'source=apply' "$log" || :)" = 0
+elif [[ $kind == candidate ]]; then
+    await_log 'detail=lumen-paint version=1 source=System packages'
+    shot detail
+elif [[ $kind == bridge ]]; then
+    # Ubuntu 26.04 carries a system package which installs the Firefox Snap.
+    # It stays inspectable even when the sample Snap is already installed.
+    await_log 'source=snap items='
+    key alt+f
+    xdotool type --delay 25 firefox
+    await_log 'source=matches'
+    shot results
+    key Return
+    await_log 'source=Snap via system packages'
+    shot detail
+    key Tab Tab space
+    shot picker
+    key Escape
+    key ISO_Left_Tab space
+    await_log 'preview-ready action=install-pkg target=firefox'
+    shot review
+    key Return
+    xdotool windowsize "$win" 360 610
+    shot compact
+    xdotool windowsize "$win" 1100 782
+    key alt+f ctrl+a
+    xdotool type --delay 20 chromium-browser
+    await_log 'search=<chromium-browser>'
+    await_log 'source=matches' 2
+    key Return
+    await_log 'source=Snap via system packages' 2
+    shot chromium
+    key Tab space
+    await_log 'preview-ready action=install-pkg target=chromium-browser'
+    shot download
+    key Return
     test "$(grep -c 'source=apply' "$log" || :)" = 0
 elif [[ $kind == preview ]]; then
     await_log 'source=icons'

@@ -38,6 +38,7 @@ typedef enum {
     NSString *debContents;
     long long installedSizeKB;
     long long downloadSizeBytes;
+    BOOL requiresSnapd;
     BOOL installed;
     BOOL upgradable;
     BOOL heldBack;
@@ -49,6 +50,12 @@ typedef enum {
 - (NSDictionary *)edition;
 - (NSString *)provider;
 - (NSString *)sourceTitle;
+- (BOOL)requiresSnapd;
+- (void)setRequiresSnapd:(BOOL)value;
+- (BOOL)installsSnap;
+- (BOOL)isPackageGroup;
+- (NSString *)cardSummary;
+- (NSString *)cardState;
 - (NSString *)packageID;
 - (NSImage *)artwork;
 - (void)setArtwork:(NSImage *)image;

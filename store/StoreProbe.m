@@ -212,6 +212,15 @@
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app { return [self requestQuit]; }
 - (void)backend:(StoreAPTBackend *)b didLoadCatalog:(NSDictionary *)catalog {
     [super backend:b didLoadCatalog:catalog];
+    NSDictionary *packages = [catalog objectForKey:@"byName"];
+    for (NSString *name in [NSArray arrayWithObjects:@"firefox", @"chromium-browser", @"thunderbird", nil]) {
+        StorePackage *app = [packages objectForKey:name];
+        if (app && [[app version] rangeOfString:@"1snap1"].length)
+            NSCAssert([app installsSnap], @"Ubuntu app installer requires snapd and names its destination");
+    }
+    NSCAssert(![[packages objectForKey:@"firefox-locale-af"] installsSnap] &&
+              ![[packages objectForKey:@"gnome-software-plugin-snap"] installsSnap],
+              @"A translation or a tool that supports Snap is not the app installer");
     NSCAssert(fcntl(0, F_GETFD) >= 0 && fcntl(1, F_GETFD) >= 0 && fcntl(2, F_GETFD) >= 0,
               @"Standard descriptors 0..2 guaranteed open before GNUstep thread pipe");
 
@@ -509,6 +518,36 @@
 }
 @end
 
+static void checkPackagePresentation(void) {
+    StorePackage *pkg = [[[StorePackage alloc] init] autorelease];
+    [pkg setName:@"keepassxc"];
+    [pkg setSummary:@"Cross Platform Password Manager (transitional package)"];
+    [pkg setInstalledSizeKB:58];
+    NSCAssert(![pkg installsSnap] && [[pkg cardSummary] isEqual:@"Cross Platform Password Manager"] &&
+              [[pkg cardState] isEqual:[pkg categoryTitle]], @"Keep a system transition distinct from Snap");
+    [pkg setSummary:@"office productivity suite (metapackage)"];
+    NSCAssert([[pkg cardSummary] isEqual:@"office productivity suite"] &&
+              [[pkg cardState] isEqual:[pkg categoryTitle]], @"A metapackage's size omits the apps");
+    [pkg setName:@"paint"];
+    [pkg setRequiresSnapd:YES];
+    [pkg setSummary:@"Snap support for Paint"];
+    NSCAssert(![pkg installsSnap] && [[pkg cardState] hasSuffix:@"58 KB"], @"Small size and snapd are insufficient");
+    [pkg setSummary:@"Transitional package - paint -> paint snap"];
+    NSCAssert([pkg installsSnap] && [[pkg cardState] hasPrefix:@"Installs via Snap"] &&
+              [[pkg provider] isEqual:@"apt"], @"Show the destination without redirecting a system transaction");
+    [pkg setRequiresSnapd:NO];
+    NSCAssert(![pkg installsSnap], @"Do not infer a direct install from a related package's summary");
+    [pkg setSummary:@"Installs Paint snap and provides some system integration"];
+    [pkg setRequiresSnapd:YES];
+    [pkg setInstalled:YES];
+    [pkg setInstalledVersion:@"1"];
+    NSCAssert([[pkg cardState] isEqual:@"Installs via Snap · Installed  1"], @"Keep installed state visible");
+    StorePackage *direct = [StorePackage edition:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"paint", @"name", @"paint", @"id", nil] provider:@"snap"];
+    [direct setInstalled:YES];
+    NSCAssert(compareEditions(direct, pkg, NULL) == NSOrderedAscending, @"Prefer the direct installed Snap");
+}
+
 static void checkEditionOrder(void) {
     NSMutableDictionary *item = [NSMutableDictionary dictionaryWithObjectsAndKeys:
         @"default:paint", @"id", @"org.example.Paint", @"name", @"system", @"scope", @"stable", @"channel", nil];
@@ -532,6 +571,7 @@ static void checkEditionOrder(void) {
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
+    checkPackagePresentation();
     checkEditionOrder();
     ProbeController *probe = [ProbeController new];
     [NSApp setDelegate:probe];

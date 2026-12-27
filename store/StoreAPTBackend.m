@@ -742,6 +742,27 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     return repos;
 }
 
+// Check a complete dependency group, excluding alternatives and similarly
+// named packages. The catalog worker need not retain 80,000 dependency lists.
+static BOOL requiresSnapd(const char *p, size_t length) {
+    const char *end = p + length;
+    while (p < end) {
+        const char *comma = memchr(p, ',', end - p);
+        const char *stop = comma ?: end;
+        while (p < stop && (*p == ' ' || *p == '\t')) p++;
+        if (stop - p >= 5 && !memcmp(p, "snapd", 5) &&
+            (stop - p == 5 || p[5] == ' ' || p[5] == '(' || p[5] == ':') &&
+            !memchr(p, '|', stop - p)) return YES;
+        if (!comma) break;
+        p = comma + 1;
+    }
+    return NO;
+}
+static BOOL requiresSnapdInString(NSString *text) {
+    const char *bytes = [text UTF8String];
+    return bytes && requiresSnapd(bytes, strlen(bytes));
+}
+
 // --- Catalog Loading (Async) ---
 
 - (void)loadCatalogAsync {
@@ -761,7 +782,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     StoreTaskResult *dpkgRes = [StoreTaskResult runExecutable:@"/usr/bin/dpkg-query"
         arguments:[NSArray arrayWithObjects:
             @"-W",
-            @"-f=${Package}\t${Version}\t${Status}\t${Section}\t${Installed-Size}\t${Architecture}\t${Maintainer}\t${Homepage}\t${binary:Summary}\n",
+            @"-f=${Package}\t${Version}\t${Status}\t${Section}\t${Installed-Size}\t${Architecture}\t${Maintainer}\t${Homepage}\t${binary:Summary}\t${Pre-Depends}, ${Depends}\n",
             nil]];
 
     if ([dpkgRes status] == 0) {
@@ -787,6 +808,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
             [pkg setMaintainer:[cols objectAtIndex:6]];
             [pkg setHomepage:[cols objectAtIndex:7]];
             [pkg setSummary:[cols objectAtIndex:8]];
+            if ([cols count] > 9) [pkg setRequiresSnapd:requiresSnapdInString([cols objectAtIndex:9])];
             [pkg setInstalled:YES];
             [pkg setFeatured:[featuredSet containsObject:pkgName]];
             [pkg setCategory:[StoreValidators categoryForSection:[pkg section] packageName:pkgName]];
@@ -823,10 +845,14 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
         }
     }
 
-    // Fast C stanza parser over availData bytes.
-    if (availData && [availData length] > 0) {
-        const char *bytes = (const char *)[availData bytes];
-        const char *end = bytes + [availData length];
+    // A publisher can offer a native package under the same name as
+    // Ubuntu's Snap installer. Resolve disagreements together against
+    // local APT policy, so the order of files cannot pick the destination.
+    NSMutableSet *conflicts = [NSMutableSet set];
+    NSData *records = availData;
+    for (int pass = 0; pass < 2 && [records length]; pass++) {
+        const char *bytes = (const char *)[records bytes];
+        const char *end = bytes + [records length];
         const char *p = bytes;
 
         const char *pkgPtr = NULL; size_t pkgLen = 0;
@@ -836,6 +862,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
         const char *maintPtr = NULL; size_t maintLen = 0;
         const char *homePtr = NULL; size_t homeLen = 0;
         const char *descPtr = NULL; size_t descLen = 0;
+        BOOL snapDependency = NO;
         long long instSize = 0;
         long long dlSize = 0;
 
@@ -866,6 +893,10 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
                     descPtr = p + 13; descLen = lineLen - 13;
                 } else if (lineLen > 16 && strncmp(p, "Description-en: ", 16) == 0 && !descPtr) {
                     descPtr = p + 16; descLen = lineLen - 16;
+                } else if (lineLen > 9 && !strncmp(p, "Depends: ", 9)) {
+                    snapDependency |= requiresSnapd(p + 9, lineLen - 9);
+                } else if (lineLen > 13 && !strncmp(p, "Pre-Depends: ", 13)) {
+                    snapDependency |= requiresSnapd(p + 13, lineLen - 13);
                 } else if (lineLen > 16 && strncmp(p, "Installed-Size: ", 16) == 0) {
                     instSize = strtoll(p + 16, NULL, 10);
                 } else if (lineLen > 6 && strncmp(p, "Size: ", 6) == 0) {
@@ -875,8 +906,8 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
                 if (pkgPtr && pkgLen > 0) {
                     NSString *pkgName = makeStringFromBytes(pkgPtr, pkgLen);
                     StorePackage *existing = [byName objectForKey:pkgName];
-                    if (!existing) {
-                        StorePackage *pkg = [[[StorePackage alloc] init] autorelease];
+                    if (!existing || pass == 1) {
+                        StorePackage *pkg = existing ?: [[[StorePackage alloc] init] autorelease];
                         [pkg setName:pkgName];
                         [pkg setDisplayName:[StoreValidators humanDisplayNameForPackage:pkgName]];
                         if (verPtr) [pkg setVersion:makeStringFromBytes(verPtr, verLen)];
@@ -885,20 +916,25 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
                         if (maintPtr) [pkg setMaintainer:makeStringFromBytes(maintPtr, maintLen)];
                         if (homePtr) [pkg setHomepage:makeStringFromBytes(homePtr, homeLen)];
                         if (descPtr) [pkg setSummary:makeStringFromBytes(descPtr, descLen)];
+                        [pkg setRequiresSnapd:snapDependency];
                         [pkg setInstalledSizeKB:instSize];
                         [pkg setDownloadSizeBytes:dlSize];
                         [pkg setFeatured:[featuredSet containsObject:pkgName]];
                         [pkg setCategory:[StoreValidators categoryForSection:[pkg section] packageName:pkgName]];
                         [byName setObject:pkg forKey:pkgName];
                     } else {
+                        if (snapDependency != [existing requiresSnapd] && [StoreValidators isValidPackageName:pkgName])
+                            [conflicts addObject:pkgName];
                         if (verPtr && ![[existing version] length]) {
                             [existing setVersion:makeStringFromBytes(verPtr, verLen)];
                         } else if (verPtr && [existing isInstalled]) {
                             // Keep latest candidate version from APT lists
                             [existing setVersion:makeStringFromBytes(verPtr, verLen)];
                         }
-                        if (descPtr && ![[existing summary] length])
+                        if (descPtr && ![[existing summary] length]) {
                             [existing setSummary:makeStringFromBytes(descPtr, descLen)];
+                            [existing setRequiresSnapd:snapDependency];
+                        }
                         if (homePtr && ![[existing homepage] length])
                             [existing setHomepage:makeStringFromBytes(homePtr, homeLen)];
                         if (dlSize > 0) [existing setDownloadSizeBytes:dlSize];
@@ -911,12 +947,18 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
                 }
                 pkgPtr = verPtr = secPtr = archPtr = maintPtr = homePtr = descPtr = NULL;
                 pkgLen = verLen = secLen = archLen = maintLen = homeLen = descLen = 0;
+                snapDependency = NO;
                 instSize = 0; dlSize = 0;
             }
             if (!nl) break;
             p = nl + 1;
         }
         [innerPool drain];
+        if (pass || ![conflicts count]) break;
+        NSMutableArray *args = [NSMutableArray arrayWithObjects:@"show", @"--no-all-versions", @"--", nil];
+        [args addObjectsFromArray:[conflicts allObjects]];
+        StoreTaskResult *chosen = [StoreTaskResult runExecutable:@"/usr/bin/apt-cache" arguments:args];
+        records = [chosen stdoutData];
     }
 
     // 3. Check upgradable packages safely via apt-get -s upgrade (read-only).
@@ -1154,7 +1196,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     NSString *pkgName = [request firstObject];
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     StoreTaskResult *res = [StoreTaskResult runExecutable:@"/usr/bin/apt-cache"
-        arguments:[NSArray arrayWithObjects:@"show", @"--", pkgName, nil]];
+        arguments:[NSArray arrayWithObjects:@"show", @"--no-all-versions", @"--", pkgName, nil]];
     NSMutableDictionary *info = [NSMutableDictionary dictionary];
     [info setObject:pkgName forKey:@"package"];
     [info setObject:[request lastObject] forKey:@"generation"];
@@ -1445,7 +1487,11 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
         else if ([line hasPrefix:@"Section: "]) [pkg setSection:trimWhitespace([line substringFromIndex:9])];
         else if ([line hasPrefix:@"Maintainer: "]) [pkg setMaintainer:trimWhitespace([line substringFromIndex:12])];
         else if ([line hasPrefix:@"Homepage: "]) [pkg setHomepage:trimWhitespace([line substringFromIndex:10])];
-        else if ([line hasPrefix:@"Depends: "]) [pkg setDepends:trimWhitespace([line substringFromIndex:9])];
+        else if ([line hasPrefix:@"Depends: "] || [line hasPrefix:@"Pre-Depends: "]) {
+            NSString *value = trimWhitespace([line substringFromIndex:NSMaxRange([line rangeOfString:@": "])]);
+            if ([line hasPrefix:@"Depends: "]) [pkg setDepends:value];
+            if (requiresSnapdInString(value)) [pkg setRequiresSnapd:YES];
+        }
         else if ([line hasPrefix:@"Installed-Size: "]) [pkg setInstalledSizeKB:[[line substringFromIndex:16] longLongValue]];
         else if ([line hasPrefix:@"Description: "]) {
             NSString *sum = trimWhitespace([line substringFromIndex:13]);
