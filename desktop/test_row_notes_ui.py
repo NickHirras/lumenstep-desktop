@@ -305,6 +305,37 @@ def check_actions(d):
     page.show(mcp=dict(enabled=True, tierWrite='off'))
     assert 'Save items, change settings & move to Trash, Never' in d.names(), d.names()
     print('Actions & AI: saving, changing settings and moving to Trash is asked about every time, or never done')
+    # Unsupervised Mode skips the choices above it, so it is one choice read before them. Choosing it
+    # asks first, and Return keeps Safe Mode.
+    start, sheet = 'New conversations start in', 'Enable Full Access (Unsupervised Mode)?'
+    asked = lambda messages: [m for m in messages if m[0] == 'assistant.fullAccessDefault']  # the page also refreshes
+    names = d.names()
+    assert start in names and 'In Safe Mode' in names, names
+    assert d.frame('mcp.enabled')[1] < d.frame('assistant.fullAccessDefault')[1] < d.frame('mcp.tierRead')[1]
+    assert not any('Unsupervised Mode (Full Access)…' == name for name in names), names
+    d.click('assistant.fullAccessDefault')
+    assert d.menu() == ['Safe Mode', 'Unsupervised Mode (Full Access)'], d.menu()
+    page.shot('actions-ai-start')
+    d.press('Down')
+    assert asked(d.press('Return')) == [] and sheet in d.names(), (d.last, d.names())
+    page.shot('actions-ai-unsupervised-sheet')
+    assert asked(d.press('Return')) == [] and sheet not in d.names(), d.last
+    assert start + ', Safe Mode' in d.names(), d.names()
+    d.click('assistant.fullAccessDefault')
+    d.press('Down')
+    assert asked(d.press('Return')) == [] and sheet in d.names(), d.last
+    assert asked(d.press('Tab', 'space')) == [['assistant.fullAccessDefault', True]], d.last
+    page.show(assistant=dict(fullAccessDefault=True))
+    assert start + ', Unsupervised Mode (Full Access)' in d.names(), d.names()
+    assert any(name.startswith('Assistant changes your Home folder and apps without asking.')
+               for name in d.names()), d.names()
+    assert d.enabled('Read open windows, notes & screen text'), 'a conversation locked back to Safe Mode follows these'
+    page.shot('actions-ai-unsupervised')
+    d.click('assistant.fullAccessDefault')
+    d.press('Up')
+    assert asked(d.press('Return')) == [['assistant.fullAccessDefault', False]], d.last
+    page.show(assistant={})
+    print('Actions & AI: new conversations start in Safe Mode, or in Unsupervised Mode once its sheet is confirmed')
     d.click('assistant.toggleAddCustom')
     assert d.click('assistant.saveCustom') == [], d.last
     page.under('assistant.saveCustom', 'Enter both an agent name and an ACP executable command.', error=True)

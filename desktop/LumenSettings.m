@@ -259,7 +259,7 @@ static const Destination destinations[]={
     {17,@"assistant.defaultFolderMode",@"New conversations can access",@"assistant folder scratch home workspace sandbox"},
     {17,@"mcp.allowExternalCLIs",@"External Terminal & IDE Agents (MCP)",@"external cli terminal ide mcp config copy"},
     {17,@"assistant.externalMcp",@"External Tool Servers (MCP)",@"external tool mcp servers stdio json import clipboard github sqlite workspace tools"},
-    {17,@"assistant.fullAccessDefault",@"Unsupervised Mode (Full Access)",@"yolo full access unsupervised danger skip permissions"},
+    {17,@"assistant.fullAccessDefault",@"New conversations start in",@"yolo full access unsupervised safe mode danger skip permissions ask"},
     {13,@"clipboard",@"Clipboard History",@"copy paste remember text super v"},
     {13,@"clipboard.images",@"Remember Images",@"screenshot photo picture png jpeg"},
     {13,@"clipboard.panel",@"Show in top panel",@"indicator icon status bar tray"},
@@ -5366,9 +5366,9 @@ static NSArray *bundledProfileAvatars(void) {
         return;
     }
     if ([key isEqual:@"assistant.fullAccessDefault"]) {
-        BOOL wantOn=[(NSSwitch *)sender state]==NSOnState;
-        if (wantOn) {
-            [(NSSwitch *)sender setState:NSOffState];
+        // The choice stays on Safe Mode until the sheet is confirmed.
+        if ([(NSPopUpButton *)sender indexOfSelectedItem]==1) {
+            [(NSPopUpButton *)sender selectItemAtIndex:0];
             [self review:@"Enable Full Access (Unsupervised Mode)?"
                   reason:@"New Assistant threads and Desktop MCP sessions will gain full read and write access to your Home folder (~/) and run terminal commands and desktop app actions (including sending mail and moving files) without confirmation prompts."
                  confirm:@"Enable Full Access"
@@ -7755,6 +7755,15 @@ static NSArray *bundledProfileAvatars(void) {
          detail:@"Turns on the first time you message Assistant. Once you turn it off here, it stays off. Pauses while your screen is locked."
             key:@"mcp.enabled" on:mcpEnabled];
 
+    // Unsupervised Mode skips every choice under In Safe Mode, so it is read first and they are headed by where they hold.
+    [self choice:@"New conversations start in"
+          detail:fullAccess
+            ? @"Assistant changes your Home folder and apps without asking. The choices below hold only in a conversation locked back to Safe Mode."
+            : @"Safe Mode follows the choices below. Unsupervised Mode skips them and never asks."
+             key:@"assistant.fullAccessDefault"
+           items:words(@"Safe Mode|Unsupervised Mode (Full Access)") index:fullAccess ? 1 : 0];
+
+    [self heading:@"In Safe Mode"];
     [[self check:@"Read open windows, notes & screen text"
           detail:@"Shows the green top-panel Privacy Pill whenever screen text is inspected."
              key:@"mcp.tierRead" on:tierRead] setEnabled:mcpEnabled];
@@ -7764,7 +7773,7 @@ static NSArray *bundledProfileAvatars(void) {
              key:@"mcp.tierDraft" on:tierDraft] setEnabled:mcpEnabled];
 
     [[self choice:@"Save items, change settings & move to Trash"
-           detail:@"Assistant asks before each of these, or never does them. Unsupervised Mode does them without asking. Sending email and permanent deletion always wait for your own click in Safe Mode."
+           detail:@"Assistant asks before each of these, or never does them. Sending email and permanent deletion always wait for your own click."
               key:@"mcp.tierWrite"
             items:words(@"Ask Every Time|Never") index:tierWriteIdx] setEnabled:mcpEnabled];
 
@@ -7789,10 +7798,6 @@ static NSArray *bundledProfileAvatars(void) {
     }
 
     [self heading:@"Advanced"];
-    [self check:@"Unsupervised Mode (Full Access)…"
-         detail:@"Skip confirmation prompts for Home folder and app actions. Lock back to Safe Mode in one click."
-            key:@"assistant.fullAccessDefault" on:fullAccess];
-
     [[self check:@"External Terminal & IDE Agents (MCP)"
           detail:@"Allow standalone CLI or editor agents outside Assistant to use LumenStep desktop tools."
              key:@"mcp.allowExternalCLIs" on:extCLIs] setEnabled:mcpEnabled];

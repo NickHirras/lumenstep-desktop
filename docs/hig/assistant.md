@@ -186,6 +186,8 @@ Every thread shows its active filesystem scope in the strip below the header.
 
 Power users can arm **Full Access** per thread in `LumenAssistant` or as the default in **System Settings → Actions & AI**.
 
+In System Settings the default is one choice, **New conversations start in**, with **Safe Mode** and **Unsupervised Mode (Full Access)**. It sits directly under **Work with open apps & windows**, the one switch Full Access leaves alone, and above the choices it skips, which are headed **In Safe Mode**. Those stay editable in either mode, because a conversation locked back to Safe Mode follows them.
+
 1. **Explicit review.** Enabling Full Access always presents an owner-bound `LMReview` sheet with **Cancel** holding focus and Return, and one accent **Enable Full Access** at the trailing edge. It is consent that one click takes back, so it follows the [button roles](controls.md#button-roles) and is not red. The sheet states clearly that the agent gains unrestricted access to `~/`, terminal commands and Desktop MCP actions (including sending email) without confirmation prompts.
 2. **Persistent visual indicator & 1-click lock.** Any thread in Full Access displays a high-contrast **`Full Access · Lock`** control in the scope strip. One click returns the thread immediately to **Safe Mode** without a confirmation modal. Locking the screen resets transient per-thread Full Access grants back to Safe Mode.
 
