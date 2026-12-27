@@ -1,0 +1,80 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run after ./lumen packages. Starts the startup menu of the USB drive and of
+# an installed system with Ubuntu's own signed shim and GRUB, Secure Boot on,
+# in virtual computers with made-up displays, and checks the mode each menu
+# is drawn in (menu-size, menu-test.py). The computers are emulated, so this
+# needs no virtualization and runs on a PC or an ARM computer alike. Nothing
+# of Linux starts. Needs network. LUMEN_MENU_SHOTS names a folder for a
+# picture of each menu.
+set -euo pipefail
+if [[ ${1:-} != container ]]; then
+    cd "$(dirname "$0")/../.."
+    shots=()
+    if [[ -n ${LUMEN_MENU_SHOTS:-} ]]; then
+        mkdir -p "$LUMEN_MENU_SHOTS"
+        shots=(-v "$(realpath "$LUMEN_MENU_SHOTS"):/shots")
+    fi
+    exec podman run --rm -v "$PWD:/src:ro" ${shots[@]+"${shots[@]}"} --tmpfs /work:size=1g \
+        docker.io/library/ubuntu:26.04 bash /src/login/boot/menu-test container
+fi
+test -f /run/.containerenv
+export DEBIAN_FRONTEND=noninteractive
+apt-get -o APT::Update::Error-Mode=any update -qq
+apt-get install -qqy --no-install-recommends grub2-common plymouth plymouth-label fonts-dejavu-core initramfs-tools \
+    qemu-system-x86 ovmf dosfstools mtools xorriso python3 >/dev/null
+# Ubuntu's signed startup programs for a PC, whatever this computer is.
+if [[ $(dpkg --print-architecture) != amd64 ]]; then
+    dpkg --add-architecture amd64
+    apt-get -o APT::Update::Error-Mode=any update -qq
+fi
+mkdir /signed
+(cd /signed && apt-get download -qq shim-signed:amd64 grub-efi-amd64-signed:amd64 2>/dev/null &&
+    for each in *.deb; do dpkg-deb -x "$each" .; done)
+
+package=(/src/build/packages/lumenstep-boot_*.deb)
+mkdir -p /boot/grub
+printf '#!/bin/sh\n' >/usr/local/sbin/update-initramfs
+chmod +x /usr/local/sbin/update-initramfs
+# No menu yet, so the package writes none: the real update-grub does, below.
+dpkg -i "${package[@]}" >/dev/null
+
+# The USB drive's files, as iso/assemble lays them out.
+usb=/work/usb
+mkdir -p "$usb/boot/grub/themes"
+cp -r /boot/grub/themes/lumenstep "$usb/boot/grub/themes/"
+cp /usr/lib/lumenstep/boot/menu-size.cfg "$usb/boot/grub/"
+# The menu stays up for as long as the test looks at it.
+sed 's/^set timeout=.*/set timeout=600/' /src/iso/grub.cfg >"$usb/boot/grub/grub.cfg"
+grep -qx 'set timeout=600' "$usb/boot/grub/grub.cfg"
+
+# An installed system's menu, from Ubuntu's own generator. A container has no
+# startup drive, so the answers about it are supplied, and the lines that
+# would look for it are left out: the files are on the drive GRUB starts from.
+cat >/usr/sbin/grub-probe <<'PROBE'
+#!/bin/sh
+case "$*" in
+    *--target=device*) echo /dev/vda1 ;;
+    *--target=fs) echo ext2 ;;
+    *--target=compatibility_hint) echo hd0,gpt1 ;;
+esac
+PROBE
+printf '#!/bin/sh\necho "$1"\n' >/usr/bin/grub-mkrelpath
+touch /boot/vmlinuz-7.0.0-lumentest
+installed() {   # installed NAME SETTING...
+    local drive=/work/$1
+    shift
+    printf '%s\n' GRUB_TIMEOUT=600 GRUB_TIMEOUT_STYLE=menu GRUB_RECORDFAIL_TIMEOUT=600 "$@" >/etc/default/grub
+    /usr/sbin/update-grub 2>/dev/null
+    grub-script-check /boot/grub/grub.cfg
+    cp -r "$usb" "$drive"
+    rm "$drive/boot/grub/menu-size.cfg"
+    sed -E "s/^[[:space:]]*(set root=|search ).*/true/" /boot/grub/grub.cfg >"$drive/boot/grub/grub.cfg"
+    grub-script-check "$drive/boot/grub/grub.cfg"
+    grep -q lumenstep_dense "$drive/boot/grub/grub.cfg"
+}
+installed installed
+# The larger layout and its type, asked for by hand.
+installed large LUMENSTEP_GRUB_SCALE=2
+grep -Fq '/boot/grub/themes/lumenstep/2x-theme.txt' /work/large/boot/grub/grub.cfg
+python3 -B /src/login/boot/menu-test.py

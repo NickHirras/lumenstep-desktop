@@ -99,6 +99,8 @@ test -s "$shim" -a -s "$mok" -a -s "$grub"
 if [[ -d boot/grub/themes/lumenstep ]]; then
     mkdir -p "$tree/boot/grub/themes"
     cp -r boot/grub/themes/lumenstep "$tree/boot/grub/themes/"
+    # The menu in a mode its type can be read in on a dense display.
+    cp usr/lib/lumenstep/boot/menu-size.cfg "$tree/boot/grub/"
 fi
 
 # Files written during the image build carry the build time. Clamp them.

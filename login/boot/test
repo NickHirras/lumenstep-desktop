@@ -128,9 +128,11 @@ check_mode() {
         test "$GRUB_THEME" = "/boot/grub/themes/lumenstep/$1"
         test "$GRUB_BACKGROUND" = /boot/grub/themes/lumenstep/dusk.png
         test "$GRUB_GFXMODE" = "$2"
-    ' sh "$4" "$2"
+        # What 03_lumenstep-menu-size is told: a dense display found here.
+        test "$(sh -c "echo \${LUMENSTEP_GRUB_DISPLAY-}")" = "$3"
+    ' sh "$4" "$2" "${5-}"
 }
-check_mode 3840,2400 auto auto 2x-theme.txt
+check_mode 3840,2400 auto auto 2x-theme.txt 3840x2400
 check_mode 1920,1080 auto auto theme.txt
 check_mode 3840,2400 1280x800 auto theme.txt
 check_mode 800,600 3840x2400,auto auto 2x-theme.txt
@@ -161,10 +163,66 @@ grep -Fq "set theme=(\$root)$theme/2x-theme.txt" /boot/grub/grub.cfg
 grep -Eq "if background_image \"?$theme/dusk\\.png\"?; then" /boot/grub/grub.cfg
 grub-script-check /boot/grub/grub.cfg
 
+# The menu in a lower mode on a dense display. login/boot/menu-test starts
+# the result with Ubuntu's signed GRUB: here, what is written and when.
+size=/etc/grub.d/03_lumenstep-menu-size
+# A mode, a terminal or a theme the administrator chose stays as chosen, and
+# so does the standard size.
+for setting in GRUB_GFXMODE=3840x2400 GRUB_TERMINAL=console GRUB_THEME=/tmp/other.txt LUMENSTEP_GRUB_SCALE=1; do
+    echo "$setting" >/etc/default/grub
+    /usr/sbin/update-grub
+    if grep -q lumenstep_dense /boot/grub/grub.cfg; then exit 1; fi
+done
+: >/etc/default/grub
+/usr/sbin/update-grub
+grub-script-check /boot/grub/grub.cfg
+# After GRUB's own header has started the graphical terminal, before
+# anything is drawn in it, and only where Secure Boot is on.
+awk '/^### BEGIN \/etc\/grub.d\/00_header ###/ {header=NR}
+     /^terminal_output gfxterm$/ && !terminal {terminal=NR}
+     /^### BEGIN \/etc\/grub.d\/03_lumenstep-menu-size ###/ {size=NR}
+     /^if \[ "\$lockdown" = y \]; then$/ && size && !secure {secure=NR}
+     /^### BEGIN \/etc\/grub.d\/05_debian_theme ###/ {background=NR}
+     END {exit !(header && header < terminal && terminal < size && size < secure && secure < background)}' /boot/grub/grub.cfg
+grep -Fqx '    lumenstep_dense 3840x2400 1920x1200,1920x1080,1680x1050,1600x900,1440x900,1366x768,1280x800,1280x720,1600x1200,1280x1024,1024x768' /boot/grub/grub.cfg
+grep -Fqx '    lumenstep_dense 2560x1600 1280x800,1366x768,1280x720,1440x900,1600x900,1680x1050,1024x768,1280x1024' /boot/grub/grub.cfg
+written() { env -i PATH="$PATH" GRUB_THEME="$theme/${THEME-theme.txt}" "$@" "$size"; }
+# Largest first, so the first size the computer offers is the display's own:
+# also with this computer's display, which goes where its size puts it.
+largest_first() { grep -o 'lumenstep_dense [0-9x]*' | tr x ' ' | awk '{ if (last && $2 * $3 > last) exit 1; last = $2 * $3 }'; }
+written | largest_first
+written LUMENSTEP_GRUB_DISPLAY=3300x2200 | largest_first
+awk '/lumenstep_dense 3456x2160 / { getline; found = index($0, "lumenstep_dense 3300x2200 1650x1100,1680x1050,") }
+     END { exit !found }' <<<"$(written LUMENSTEP_GRUB_DISPLAY=3300x2200)"
+test "$(written LUMENSTEP_GRUB_DISPLAY=3840x2400 | grep -c 'lumenstep_dense 3840x2400 ')" = 1
+for odd in 3840 x2400 3840x 3840x2400x32 '3840x2400;reboot' auto; do
+    test "$(written LUMENSTEP_GRUB_DISPLAY="$odd")" = "$(written)"
+done
+# The larger layout goes with the display's own mode, and the size asked for
+# by hand applies to a display that is not in the list.
+if grep -q 'regexp\|lumenstep_lower=1280x800' <<<"$(written)"; then exit 1; fi
+grep -Fq "regexp --set=1:lumenstep_theme '^(.*)/2x-theme\.txt\$' \"\$theme\"" <<<"$(THEME=2x-theme.txt written)"
+grep -Fq 'if [ -z "$lumenstep_lower" ]; then set lumenstep_lower=1280x800,1280x720,1024x768; fi' \
+    <<<"$(written LUMENSTEP_GRUB_SCALE=2)"
+# The USB drive's menu is the same without the conditions of an installed one.
+"$size" always | cmp - /usr/lib/lumenstep/boot/menu-size.cfg
+if grep -q 'lockdown\|regexp' /usr/lib/lumenstep/boot/menu-size.cfg; then exit 1; fi
+test "$(written | grep -c lumenstep_dense)" = "$(grep -c lumenstep_dense /usr/lib/lumenstep/boot/menu-size.cfg)"
+for each in "$(written)" "$(THEME=2x-theme.txt written LUMENSTEP_GRUB_SCALE=2)" "$("$size" always)"; do
+    grub-script-check <<<"$each"
+done
+echo GRUB_GFXMODE=3840x2400 >/etc/default/grub
+/usr/sbin/update-grub
+
 # Other systems in the startup menu. Scratch startup volumes stand in for the
 # drives. GRUB's own reader looks inside them; lsblk and the probe results
 # are supplied, as above.
 others=/etc/grub.d/25_lumenstep-other-systems
+# Startup programs are named for the kind of computer, as the script names them.
+case $(uname -m) in
+    x86_64) efi=x64 platform=x86_64-efi ;;
+    aarch64) efi=aa64 platform=arm64-efi ;;
+esac
 volumes=$(mktemp -d)
 esp=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
 volume() {
@@ -177,11 +235,11 @@ volume() {
     mcopy -s -i "$image" "$tree/EFI" ::/
 }
 # This system's own, shared with Windows and a maker's tools.
-volume own 11112222 ubuntu/shimx64.efi ubuntu/grubx64.efi BOOT/BOOTX64.EFI Microsoft/Boot/bootmgfw.efi Dell/logs/diags.txt
-volume second 33334444 debian/shimx64.efi debian/grubx64.efi ubuntu/shimx64.efi 'Odd Name/shimx64.efi'
-volume third 99990000 debian/grubx64.efi systemd/systemd-bootx64.efi
-volume card 55556666 fedora/shimx64.efi
-volume plugged 77778888 fedora/shimx64.efi
+volume own 11112222 "ubuntu/shim$efi.efi" "ubuntu/grub$efi.efi" "BOOT/BOOT${efi^^}.EFI" Microsoft/Boot/bootmgfw.efi Dell/logs/diags.txt
+volume second 33334444 "debian/shim$efi.efi" "debian/grub$efi.efi" "ubuntu/shim$efi.efi" "Odd Name/shim$efi.efi"
+volume third 99990000 "debian/grub$efi.efi" "systemd/systemd-boot$efi.efi"
+volume card 55556666 "fedora/shim$efi.efi"
+volume plugged 77778888 "fedora/shim$efi.efi"
 cat >/usr/local/bin/lsblk <<LSBLK
 #!/bin/sh
 case "\$*" in
@@ -223,7 +281,7 @@ PROBE
 # Off until asked for, and only for a GRUB the firmware starts this way.
 test -z "$("$others")"
 test -z "$(LUMENSTEP_OTHER_SYSTEMS=true "$others")"
-mkdir /boot/grub/x86_64-efi
+mkdir "/boot/grub/$platform"
 test -z "$("$others")"
 before=$(sha256sum "$volumes"/*)
 menu=$(LUMENSTEP_OTHER_SYSTEMS=true "$others" 2>/tmp/found)
@@ -234,10 +292,10 @@ entry() {   # entry TITLE ID PROGRAM
     grep -Fqx "	search --no-floppy --fs-uuid --set=root ${2:0:9}" <<<"$menu"
 }
 entry Windows 1111-2222-microsoft /EFI/Microsoft/Boot/bootmgfw.efi
-entry Debian 3333-4444-debian /EFI/debian/shimx64.efi
-entry Ubuntu 3333-4444-ubuntu /EFI/ubuntu/shimx64.efi
-entry 'Debian (2)' 9999-0000-debian /EFI/debian/grubx64.efi
-entry 'Another system' 9999-0000-systemd /EFI/systemd/systemd-bootx64.efi
+entry Debian 3333-4444-debian "/EFI/debian/shim$efi.efi"
+entry Ubuntu 3333-4444-ubuntu "/EFI/ubuntu/shim$efi.efi"
+entry 'Debian (2)' 9999-0000-debian "/EFI/debian/grub$efi.efi"
+entry 'Another system' 9999-0000-systemd "/EFI/systemd/systemd-boot$efi.efi"
 # Not this system itself, the fallback path, a maker's tools, a name that
 # cannot be passed on safely, or drives that can be unplugged.
 test "$(grep -c '^menuentry ' <<<"$menu")" = 5
@@ -301,7 +359,7 @@ mv /usr/lib/os-release.distrib /usr/lib/os-release
 rm /boot/vmlinuz-6.12.0-lumentest /etc/default/grub.d/62_lumenstep-name.cfg
 mv /tmp/grub.default /etc/default/grub
 rm /etc/default/grub.d/61_lumenstep-other-systems.cfg /usr/local/bin/{lsblk,findmnt}
-rmdir /boot/grub/x86_64-efi
+rmdir "/boot/grub/$platform"
 
 GRUB_GFXMODE=1280x800
 GRUB_CMDLINE_LINUX_DEFAULT="quiet test=1"
@@ -332,6 +390,7 @@ test ! -d "$theme"
 unset GRUB_THEME GRUB_CMDLINE_LINUX_DEFAULT
 source "$dropin"
 test -z "${GRUB_THEME-}${GRUB_CMDLINE_LINUX_DEFAULT-}"
+test -z "$(GRUB_THEME=${GRUB_THEME-} "$size")"
 test "$(grep -cx -- '-u -k all' /tmp/initrd)" = 3
 test "$(wc -l </tmp/grub)" = 3
 dpkg -i "${package[@]}"
@@ -342,5 +401,6 @@ dpkg --purge lumenstep-boot
 test "$(readlink -f "$plymouth_default")" = "$plymouth_spinner"
 test ! -e "$dropin"
 test ! -e "$others"
+test ! -e "$size"
 test ! -e /var/lib/lumenstep-boot
 echo "Boot package install, upgrade, override and removal passed."

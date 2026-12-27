@@ -118,11 +118,16 @@ install -m644 login/boot/lumenstep.{plymouth,script} "$plymouth/"
 install -Dm755 login/boot/initramfs-hook "$dest/usr/share/initramfs-tools/hooks/lumenstep"
 install -Dm755 login/boot/early-splash "$root/boot/early-splash"
 install -Dm644 login/boot/grub.cfg "$dest/etc/default/grub.d/60_lumenstep.cfg"
+# After 00_header, which starts the graphical terminal, and before the menu.
+install -Dm755 login/boot/menu-size "$dest/etc/grub.d/03_lumenstep-menu-size"
+# The same for the USB drive, whose menu no update-grub writes (iso/assemble).
+sh login/boot/menu-size always >"$root/boot/menu-size.cfg"
 # After this system's own entries and before the firmware's.
 install -Dm755 login/boot/other-systems "$dest/etc/grub.d/25_lumenstep-other-systems"
 # Kept beside the package's own files until the installer asks for it.
 install -m644 login/boot/startup-name.cfg "$root/boot/startup-name.cfg"
-printf '%s\n' /etc/default/grub.d/60_lumenstep.cfg /etc/grub.d/25_lumenstep-other-systems >"$dest/DEBIAN/conffiles"
+printf '%s\n' /etc/default/grub.d/60_lumenstep.cfg /etc/grub.d/03_lumenstep-menu-size \
+    /etc/grub.d/25_lumenstep-other-systems >"$dest/DEBIAN/conffiles"
 install -m755 login/boot/{postinst,prerm,postrm} "$dest/DEBIAN/"
 finish 'LumenStep Dusk themes for GRUB and Plymouth'
 

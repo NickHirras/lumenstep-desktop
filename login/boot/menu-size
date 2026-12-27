@@ -1,0 +1,159 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Draws the startup menu in a lower screen mode on a dense display.
+#
+# With Secure Boot on, GRUB reads no font from the drive. The menu is left
+# the 16-pixel font built into GRUB whatever the theme asks for, and on a
+# display of 3840x2400 that is too small to read. GRUB cannot draw it
+# larger, so the menu is drawn in a mode of half the display's size, or the
+# nearest one the computer offers, and the display stretches it. Linux starts
+# in that mode, and its graphics driver returns to the display's own.
+#
+# GRUB does not say which mode the display is in. It can be asked for one
+# exact mode: a list of modes that ends in a word that is no mode stops
+# there, with an error, when the computer offers none of the modes before
+# it. The sizes below belong to dense displays, largest first, so the first
+# one offered is the display's own. A virtual machine can offer sizes its
+# window does not have, and then gets a menu of half the largest.
+#
+# As /etc/grub.d/03_lumenstep-menu-size this writes that for a menu with the
+# LumenStep theme in automatic mode. It comes after 00_header, which starts
+# the graphical terminal, and applies only where Secure Boot is on: without
+# it the theme's own 36-pixel type is read (60_lumenstep.cfg). "always"
+# writes it for the USB drive, whose menu loads no larger type either way.
+set -e
+display=
+forced=false
+large_theme=false
+case ${1-} in
+    always) always=true ;;
+    *)
+        always=false
+        case ${GRUB_THEME-} in
+            /boot/grub/themes/lumenstep/2x-theme.txt) large_theme=true ;;
+            /boot/grub/themes/lumenstep/*) ;;
+            *) exit 0 ;;
+        esac
+        # A mode or a terminal the administrator chose stays as chosen.
+        [ "${GRUB_GFXMODE:-auto}" = auto ] || exit 0
+        case ${GRUB_TERMINAL_OUTPUT-} in ''|gfxterm) ;; *) exit 0 ;; esac
+        case ${LUMENSTEP_GRUB_SCALE:-auto} in
+            1) exit 0 ;;
+            2) forced=true ;;
+        esac
+        # This computer's own display, where 60_lumenstep.cfg found it dense.
+        case ${LUMENSTEP_GRUB_DISPLAY-} in
+            ''|*[!0-9x]*|x*|*x|*x*x*) ;;
+            *x*) display=$(echo "$LUMENSTEP_GRUB_DISPLAY" | tr x ' ') ;;
+        esac ;;
+esac
+
+# One line for each dense display: its size, then the modes to draw the menu
+# in, best first: half the size, then common modes.
+rows() {
+    {
+        cat <<'SIZES'
+5120 2880
+3840 2400
+3840 2160
+3456 2160
+3240 2160
+3200 2000
+3200 1800
+3120 2080
+3072 1920
+3000 2000
+2944 1840
+2880 1920
+2880 1800
+2880 1620
+2736 1824
+2560 1600
+2560 1440
+2496 1664
+2256 1504
+2160 1440
+SIZES
+        if [ -n "$display" ]; then echo "$display"; fi
+    } | awk '
+        # The modes of a list that enlarge the menu by half or more, nearest
+        # to half the size first: the nearest that is left, each time.
+        function nearest(list, width, height,    common, count, each, size, area, best, far, used, modes) {
+            count = split(list, common, " ")
+            for (;;) {
+                best = 0
+                for (each = 1; each <= count; each++) {
+                    split(common[each], size, "x")
+                    area = size[1] * size[2]
+                    if (index(used, " " each " ") || area > width * height * 0.45) continue
+                    if (size[1] == int(width / 2) && size[2] == int(height / 2)) continue
+                    area -= int(width / 2) * int(height / 2)
+                    if (area < 0) area = -area
+                    if (!best || area < far) { best = each; far = area }
+                }
+                if (!best) return modes
+                used = used " " best " "
+                modes = modes "," common[best]
+            }
+        }
+        !seen[$1 "x" $2]++ {
+            # A wide mode fills a dense display, which is wide; another is stretched to.
+            printf "%d %d %d %dx%d%s%s\n", $1 * $2, $1, $2, int($1 / 2), int($2 / 2), \
+                nearest("1920x1200 1920x1080 1680x1050 1600x900 1440x900 1366x768 1280x800 1280x720", $1, $2), \
+                nearest("1600x1200 1280x1024 1024x768", $1, $2)
+        }' | sort -k1,1nr -k2,2nr | awk '{ printf "    lumenstep_dense %dx%d %s\n", $2, $3, $4 }'
+}
+
+cat <<'START'
+# The startup menu is drawn in a lower mode on a dense display, so its
+# type can be read. See /etc/grub.d/03_lumenstep-menu-size.
+function lumenstep_dense {
+    if [ -z "$lumenstep_lower" ]; then
+        set gfxmode="$1,none"
+        if terminal_output gfxterm; then
+            terminal_output console
+            set lumenstep_lower="$2"
+        fi
+    fi
+}
+START
+if ! $always; then
+    cat <<'SECURE'
+if [ "$lockdown" = y ]; then
+terminal_output console
+SECURE
+fi
+cat <<'LOOK'
+set lumenstep_lower=
+# Each size the computer does not offer is an error, said to nobody.
+set lumenstep_color="$color_normal"
+set color_normal=black/black
+set gfxmode=1x1,none
+if terminal_output gfxterm; then
+    # This GRUB no longer stops at a word that is no mode: it cannot be asked.
+    terminal_output console
+else
+LOOK
+rows
+if $forced; then
+    cat <<'FORCED'
+    if [ -z "$lumenstep_lower" ]; then set lumenstep_lower=1280x800,1280x720,1024x768; fi
+FORCED
+fi
+cat <<'DRAW'
+fi
+set color_normal="$lumenstep_color"
+if [ -n "$lumenstep_lower" ]; then set gfxmode="$lumenstep_lower"; else set gfxmode=auto; fi
+terminal_output gfxterm
+DRAW
+if $large_theme; then
+    # The larger layout was made for the display's own mode.
+    cat <<'THEME'
+if [ -n "$lumenstep_lower" ]; then
+    if regexp --set=1:lumenstep_theme '^(.*)/2x-theme\.txt$' "$theme"; then
+        set theme="$lumenstep_theme/theme.txt"
+    fi
+fi
+THEME
+fi
+if ! $always; then echo fi; fi
