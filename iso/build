@@ -63,7 +63,7 @@ podman export "$container" | podman run --rm -i --network=none \
     echo "commit=$(git rev-parse HEAD 2>/dev/null || echo unknown)$(git diff --quiet HEAD 2>/dev/null || echo +modified)"
     echo "snapshot=$snapshot"
     echo "source_date_epoch=$SOURCE_DATE_EPOCH"
-    echo "compression=zstd-${LUMEN_ISO_LEVEL:-19}"
+    echo "compression=${LUMEN_ISO_LEVEL:+zstd-}${LUMEN_ISO_LEVEL:-xz}"
     (cd "$context/packages" && sha256sum ./*.deb | sed 's|\./||; s/^/package=/')
 } >"$out/$name.iso.buildinfo"
 echo "Built build/iso/$name.iso"

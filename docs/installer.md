@@ -16,7 +16,7 @@ This page is for people working on it. It covers the build, the design, the driv
 ./lumen installer-test      # the installer app alone, against stand-in helpers, no VM
 ```
 
-`./lumen iso` needs Podman and network access. `./lumen iso-test` also needs `qemu-system-x86`, `qemu-utils`, `ovmf` and `tesseract-ocr` on the host. The `beside` scenarios need `xorriso` and `curl` as well: `iso/media.py` downloads Microsoft's Windows 11 evaluation disc (7 GB) and an Ubuntu cloud image, checks each against a pinned digest, and sets both up on virtual drives the first time they are needed. That takes about half an hour for Windows, once. Set `LUMEN_ISO_LEVEL=6` for a faster, larger image while working on it. The default is zstd level 19.
+`./lumen iso` needs Podman and network access. `./lumen iso-test` also needs `qemu-system-x86`, `qemu-utils`, `ovmf` and `tesseract-ocr` on the host. The `beside` scenarios need `xorriso` and `curl` as well: `iso/media.py` downloads Microsoft's Windows 11 evaluation disc (7 GB) and an Ubuntu cloud image, checks each against a pinned digest, and sets both up on virtual drives the first time they are needed. That takes about half an hour for Windows, once. The system on the ISO is compressed with xz, which keeps the ISO under the 2 GiB a GitHub release takes. Set `LUMEN_ISO_LEVEL=6` for zstd at that level: a faster, larger image while working on it.
 
 The build is one command and its inputs are pinned:
 

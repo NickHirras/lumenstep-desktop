@@ -5,7 +5,15 @@
 # and SOURCE_DATE_EPOCH give the same bytes.
 set -euo pipefail
 : "${SOURCE_DATE_EPOCH:?}" "${LUMEN_ISO_NAME:?}" "${LUMEN_ISO_VERSION:?}"
-level=${LUMEN_ISO_LEVEL:-19}
+# xz makes the system about a tenth smaller than zstd at its level 19, which
+# is what keeps the ISO under the 2 GiB a GitHub release takes. It unpacks
+# more slowly, in the live session and while installing only. LUMEN_ISO_LEVEL
+# asks for zstd at that level instead, for a quicker ISO to work on.
+if [[ -n ${LUMEN_ISO_LEVEL:-} ]]; then
+    compression=(-comp zstd -Xcompression-level "$LUMEN_ISO_LEVEL")
+else
+    compression=(-comp xz -Xbcj x86 -Xdict-size 100%)
+fi
 jobs=${LUMEN_ISO_JOBS:-8}
 export TZ=UTC LC_ALL=C.UTF-8
 umask 022
@@ -99,7 +107,7 @@ find . -xdev -newermt "@$SOURCE_DATE_EPOCH" -print0 | xargs -0r touch -h -d "@$S
 # The space the installed system needs, for the installer's "drive too small" check.
 du -sx --block-size=1 . | cut -f1 >"$tree/live/filesystem.size"
 env -u SOURCE_DATE_EPOCH mksquashfs . "$tree/live/filesystem.squashfs" -noappend -no-progress \
-    -comp zstd -Xcompression-level "$level" -b 1M -processors "$jobs" \
+    "${compression[@]}" -b 1M -processors "$jobs" \
     -mkfs-time "$SOURCE_DATE_EPOCH" >/dev/null
 
 # The startup partition of the USB drive: Ubuntu's Microsoft-signed shim, which
