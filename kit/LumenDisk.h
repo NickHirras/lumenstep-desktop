@@ -121,6 +121,9 @@ extern const NSTimeInterval LMDiskSilence;   // 10 s without an answer: say the 
 - (LMDiskAsk *)carryOut:(LMDiskWork)work path:(NSString *)path context:(id)context target:(id)target then:(SEL)then;
 // What is remembered about this question, or nil. Never starts a read.
 - (LMDiskAsk *)known:(NSString *)kind path:(NSString *)path;
+// Let go of one question: its answer is large and the caller has taken what
+// it needs, or nobody is waiting for it any more. Nothing is remembered.
+- (void)letGo:(LMDiskAsk *)ask;
 // Forget what was said about a path and everything under it.
 - (void)forget:(NSString *)path;
 // The same after a change in a folder that is on screen: what is under it is

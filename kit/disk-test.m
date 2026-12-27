@@ -202,6 +202,19 @@ int main(void)
     Require(![listener->heard count] && ![disk readingAt:@"/tmp/eject"] && ![disk pending],
             "given-up questions end quietly and leave the place");
 
+    // An answer too large to keep is let go of, before it comes or after.
+    LMDiskAsk *large = [disk askAgain:@"test" path:@"/tmp/large" context:slow work:Answer];
+    [disk letGo:large];
+    Require(![disk known:@"test" path:@"/tmp/large"], "a question let go of is not remembered");
+    Turn(0.7);
+    Require(![listener->heard count] && ![large answer] && ![disk pending], "and its answer is dropped when it comes");
+    large = [disk askAgain:@"test" path:@"/tmp/large" context:slow work:Answer];
+    Turn(0.7);
+    [listener->heard removeAllObjects];
+    Require([[disk known:@"test" path:@"/tmp/large"] answer] != nil, "an answer is remembered");
+    [disk letGo:large];
+    Require(![disk known:@"test" path:@"/tmp/large"], "until it is let go of");
+
     // Once prompt again, many answers that each come just in time must not
     // add up: the place is treated as slow before the window stops moving.
     sleep(11);
@@ -219,7 +232,7 @@ int main(void)
     Require([disk mayAnswerLate:@"/proc/self/status"], "a place that is not formatted as a disk of the computer may answer late");
 
     [[NSNotificationCenter defaultCenter] removeObserver:listener];
-    puts("LumenKit disk: prompt, late, shared, partial, refused, outdated, forgotten, carried out, side by side, given up, budget, a rationed start and the computer's own disk passed");
+    puts("LumenKit disk: prompt, late, shared, partial, refused, outdated, forgotten, carried out, side by side, given up, let go of, budget, a rationed start and the computer's own disk passed");
     [pool drain];
     return 0;
 }

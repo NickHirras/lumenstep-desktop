@@ -1300,6 +1300,127 @@ static id lmPreviewWork(NSString *path, id context, LMDiskAsk *ask) {
     return facts;
 }
 
+// The bitmap averaged down to w by h pixels, or nil for one laid out in a way
+// this does not read.
+static NSBitmapImageRep *lmPreviewShrink(NSBitmapImageRep *from, NSInteger w, NSInteger h) {
+    NSInteger parts = [from samplesPerPixel], sw = [from pixelsWide], sh = [from pixelsHigh];
+    NSString *space = [from colorSpaceName];
+    if ([from bitsPerSample] != 8 || [from isPlanar] || parts != ([from hasAlpha] ? 4 : 3) ||
+        ([from bitmapFormat] & ~NSAlphaNonpremultipliedBitmapFormat) ||
+        !([space isEqual:NSCalibratedRGBColorSpace] || [space isEqual:NSDeviceRGBColorSpace])) return nil;
+    NSBitmapImageRep *to = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h
+        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:space
+        bytesPerRow:w * 4 bitsPerPixel:32] autorelease];
+    const uint8_t *in = [from bitmapData];
+    uint8_t *out = [to bitmapData];
+    if (!in || !out) return nil;
+    BOOL plain = ([from bitmapFormat] & NSAlphaNonpremultipliedBitmapFormat) != 0;
+    NSInteger stride = [from bytesPerRow], step = [from bitsPerPixel] / 8;
+    for (NSInteger y = 0; y < h; y++) {
+        NSInteger top = y * sh / h, bottom = MAX(top + 1, (y + 1) * sh / h);
+        for (NSInteger x = 0; x < w; x++, out += 4) {
+            NSInteger left = x * sw / w, right = MAX(left + 1, (x + 1) * sw / w);
+            uint64_t r = 0, g = 0, b = 0, a = 0, n = (uint64_t)((bottom - top) * (right - left));
+            for (NSInteger row = top; row < bottom; row++) {
+                const uint8_t *px = in + row * stride + left * step;
+                for (NSInteger column = left; column < right; column++, px += step) {
+                    unsigned alpha = parts == 4 ? px[3] : 255, weight = plain ? alpha : 255;
+                    r += px[0] * weight; g += px[1] * weight; b += px[2] * weight; a += alpha;
+                }
+            }
+            out[0] = (uint8_t)(r / (n * 255)); out[1] = (uint8_t)(g / (n * 255));
+            out[2] = (uint8_t)(b / (n * 255)); out[3] = (uint8_t)(a / n);
+        }
+    }
+    return to;
+}
+
+@interface NSBitmapImageRep (LMPreview)   // GNUstep's own, which its backends draw with.
+- (NSBitmapImageRep *)_convertToFormatBitsPerSample:(NSInteger)bps samplesPerPixel:(NSInteger)spp hasAlpha:(BOOL)alpha
+    isPlanar:(BOOL)planar colorSpaceName:(NSString *)space bitmapFormat:(NSBitmapFormat)format
+    bytesPerRow:(NSInteger)rowBytes bitsPerPixel:(NSInteger)pixelBits;
+@end
+
+// One picture made small for the preview, away from the main thread: a photo
+// from a camera takes a third of a second to decode. It is not work for LMDisk,
+// which would take the time for a sign that the disk is slow. One is decoded
+// at a time, since each needs a hundred megabytes while it lasts.
+@interface LMPreviewPicture : NSObject {
+@public
+    NSData *data;
+    NSInteger wide, high;    // in pixels: from the header, or 0 until decoded
+    NSImage *picture;        // nil when it could not be read
+    NSConditionLock *done;
+    volatile BOOL dropped;
+}
+- (BOOL)start;
+- (BOOL)waitUntil:(NSDate *)limit;
+@end
+static pthread_mutex_t lmPreviewDecoding = PTHREAD_MUTEX_INITIALIZER;
+static int lmPreviewPictures;
+@implementation LMPreviewPicture
+- (void)dealloc {
+    [data release]; [picture release]; [done release];
+    [super dealloc];
+}
+- (void)decode {
+    NSImage *source = [[[NSImage alloc] initWithData:data] autorelease];
+    if (!source || [source size].width <= 0.5 || [source size].height <= 0.5) return;
+    NSImageRep *rep = nil;
+    for (NSImageRep *each in [source representations])
+        if ([each pixelsWide] > 0 && [each pixelsHigh] > 0) { rep = each; break; }
+    if (wide <= 0) wide = rep ? [rep pixelsWide] : (NSInteger)llround([source size].width);
+    if (high <= 0) high = rep ? [rep pixelsHigh] : (NSInteger)llround([source size].height);
+    if (wide <= 0 || high <= 0 || wide > 16384 || high > 16384) return;
+    CGFloat scale = MIN(1.0, (CGFloat)LMFilePreviewThumbMaxEdge / MAX(wide, high));
+    NSSize size = NSMakeSize(MAX(1.0, round(wide * scale)), MAX(1.0, round(high * scale)));
+    if ([rep isKindOfClass:[NSBitmapImageRep class]]) {
+        NSBitmapImageRep *from = (NSBitmapImageRep *)rep;
+        NSBitmapImageRep *small = lmPreviewShrink(from, (NSInteger)size.width, (NSInteger)size.height);
+        // Gray, 16-bit, indexed and print colors go through the usual kind first. Alpha is only asked for
+        // where there is some: GNUstep fills in what is missing as all but clear.
+        if (!small && [from respondsToSelector:@selector(_convertToFormatBitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:)])
+            small = lmPreviewShrink([from _convertToFormatBitsPerSample:8 samplesPerPixel:[from hasAlpha] ? 4 : 3
+                hasAlpha:[from hasAlpha] isPlanar:NO
+                colorSpaceName:NSCalibratedRGBColorSpace bitmapFormat:0 bytesPerRow:0 bitsPerPixel:0],
+                (NSInteger)size.width, (NSInteger)size.height);
+        if (small) {
+            source = [[[NSImage alloc] initWithSize:size] autorelease];
+            [small setSize:size];
+            [source addRepresentation:small];
+        }
+    }
+    [source setSize:size];
+    picture = [source retain];
+}
+- (void)run:(id)unused {
+    (void)unused;
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    pthread_mutex_lock(&lmPreviewDecoding);
+    @try { if (!dropped) [self decode]; }
+    @catch (NSException *problem) { NSLog(@"LMPanel: no preview: %@", problem); }
+    [data release]; data = nil;
+    [pool drain];
+    pthread_mutex_unlock(&lmPreviewDecoding);
+    __sync_fetch_and_sub(&lmPreviewPictures, 1);
+    [done lock];
+    [done unlockWithCondition:1];
+}
+// Whether it is made. A small one is worth a moment's wait, so that it does
+// not come in after its name. Behind another picture there is no use waiting.
+- (BOOL)start {
+    done = [[NSConditionLock alloc] initWithCondition:0];
+    BOOL alone = __sync_fetch_and_add(&lmPreviewPictures, 1) == 0;
+    [NSThread detachNewThreadSelector:@selector(run:) toTarget:self withObject:nil];
+    return alone ? [self waitUntil:[NSDate dateWithTimeIntervalSinceNow:LMDiskGrace]] : NO;
+}
+- (BOOL)waitUntil:(NSDate *)limit {
+    if (![done lockWhenCondition:1 beforeDate:limit]) return NO;
+    [done unlock];
+    return YES;
+}
+@end
+
 @interface LMFilePreviewView : NSView {
     NSString *_cachedPath;
     BOOL _hasCachedStat;
@@ -1318,6 +1439,7 @@ static id lmPreviewWork(NSString *path, id context, LMDiskAsk *ask) {
     NSString *_secondaryMeta;
     NSString *_dateMeta;
     NSImage *_previewImage;
+    LMPreviewPicture *_making;   // The picture that is still being decoded.
     NSString *_textSnippet;
     BOOL _pending;   // The disk has not said yet what the file is.
 }
@@ -1325,6 +1447,7 @@ static id lmPreviewWork(NSString *path, id context, LMDiskAsk *ask) {
 - (void)lmPoll;
 - (void)lmLoad:(BOOL)ask;
 - (void)lmShow:(NSDictionary *)facts path:(NSString *)path;
+- (void)lmTakePicture;
 - (void)invalidateStatCache;
 - (LMFilePreviewKind)previewKind;
 @end
@@ -1352,6 +1475,8 @@ static id lmPreviewWork(NSString *path, id context, LMDiskAsk *ask) {
     [_secondaryMeta release]; _secondaryMeta = nil;
     [_dateMeta release]; _dateMeta = nil;
     [_previewImage release]; _previewImage = nil;
+    if (_making) _making->dropped = YES;
+    [_making release]; _making = nil;
     [_textSnippet release]; _textSnippet = nil;
     _kind = LMFilePreviewNone;
     _icon = LMIconImage;
@@ -1373,6 +1498,8 @@ static id lmPreviewWork(NSString *path, id context, LMDiskAsk *ask) {
 
 - (void)setPreviewPath:(NSString *)rawPath {
     NSString *path = lmNormalizeFilePanelPath(rawPath);
+    if (_pending && ![path isEqual:_cachedPath])
+        [[LMDisk shared] letGo:[[LMDisk shared] known:LMPanelPreview path:_cachedPath]];
     if (![path length]) {
         if (_kind == LMFilePreviewNone && !_cachedPath) return;
         [_cachedPath release]; _cachedPath = nil;
@@ -1393,6 +1520,7 @@ static id lmPreviewWork(NSString *path, id context, LMDiskAsk *ask) {
 // modal loop is one a late answer may not be handed to.
 - (void)lmPoll {
     if (_pending) [self lmLoad:NO];
+    else if (_making && [_making waitUntil:[NSDate distantPast]]) [self lmTakePicture];
 }
 
 // Ask the disk about the file, or take the answer that has come. Until it
@@ -1418,6 +1546,19 @@ static id lmPreviewWork(NSString *path, id context, LMDiskAsk *ask) {
         return;
     }
     [self lmShow:facts path:path];
+    // A photo is many megabytes, and an app keeps its panel for as long as it runs.
+    if (!_pending && [facts objectForKey:@"image"]) [[LMDisk shared] letGo:answer];
+}
+
+- (void)lmTakePicture {
+    LMPreviewPicture *made = [_making autorelease];
+    _making = nil;
+    _previewImage = [made->picture retain];
+    if (_previewImage) _kind = LMFilePreviewImage;
+    [_secondaryMeta release];
+    _secondaryMeta = made->wide > 0 && made->high > 0
+        ? [[NSString alloc] initWithFormat:@"%ld × %ld px", (long)made->wide, (long)made->high] : nil;
+    [self setNeedsDisplay:YES];
 }
 
 - (void)lmShow:(NSDictionary *)facts path:(NSString *)path {
@@ -1504,50 +1645,19 @@ static id lmPreviewWork(NSString *path, id context, LMDiskAsk *ask) {
                 NSInteger pxW = 0, pxH = 0;
                 if ([ext isEqual:@"svg"])
                     lmProbeSVGDimensions(bytes, [data length], &pxW, &pxH);
-                if (lmProbeRasterDimensions(bytes, [data length], pxW > 0 ? NULL : &pxW, pxH > 0 ? NULL : &pxH)) {
-                    NSImage *src = nil;
-                    if (![ext isEqual:@"svg"] || [[NSImage imageFileTypes] containsObject:@"svg"])
-                        src = [[[NSImage alloc] initWithData:data] autorelease];
-                    if (src && [src size].width > 0.5 && [src size].height > 0.5) {
-                        for (NSImageRep *rep in [src representations]) {
-                            if ([rep pixelsWide] > 0 && [rep pixelsHigh] > 0) {
-                                if (pxW <= 0) pxW = [rep pixelsWide];
-                                if (pxH <= 0) pxH = [rep pixelsHigh];
-                                break;
-                            }
-                        }
-                        if (pxW <= 0 || pxH <= 0) {
-                            pxW = (NSInteger)llround([src size].width);
-                            pxH = (NSInteger)llround([src size].height);
-                        }
-                        if (pxW > 0 && pxH > 0 && pxW <= 16384 && pxH <= 16384) {
-                            CGFloat srcW = (CGFloat)pxW, srcH = (CGFloat)pxH;
-                            CGFloat scale = MIN(1.0, MIN((CGFloat)LMFilePreviewThumbMaxEdge / srcW,
-                                                         (CGFloat)LMFilePreviewThumbMaxEdge / srcH));
-                            NSSize thumbSz = NSMakeSize(MAX(1.0, round(srcW * scale)),
-                                                        MAX(1.0, round(srcH * scale)));
-                            NSImage *thumb = [[NSImage alloc] initWithSize:thumbSz];
-                            [thumb lockFocus];
-                            [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationHigh];
-                            [src drawInRect:R(0, 0, thumbSz.width, thumbSz.height)
-                                   fromRect:NSZeroRect
-                                  operation:NSCompositeSourceOver
-                                   fraction:1.0];
-                            [thumb unlockFocus];
-                            _previewImage = thumb;
-                            _kind = LMFilePreviewImage;
-                            _secondaryMeta = [[NSString alloc] initWithFormat:@"%ld × %ld px",
-                                              (long)pxW, (long)pxH];
-                            [self setNeedsDisplay:YES];
-                            return;
-                        }
-                    }
+                if (lmProbeRasterDimensions(bytes, [data length], pxW > 0 ? NULL : &pxW, pxH > 0 ? NULL : &pxH) &&
+                    (![ext isEqual:@"svg"] || [[NSImage imageFileTypes] containsObject:@"svg"])) {
+                    _making = [LMPreviewPicture new];
+                    _making->data = [data retain];
+                    _making->wide = pxW;
+                    _making->high = pxH;
                 }
                 if (pxW > 0 && pxH > 0)
                     _secondaryMeta = [[NSString alloc] initWithFormat:@"%ld × %ld px", (long)pxW, (long)pxH];
             }
         }
         _kind = LMFilePreviewOther;
+        if ([_making start]) [self lmTakePicture];
         [self setNeedsDisplay:YES];
         return;
     }

@@ -18,6 +18,7 @@ The reusable GNUstep AppKit theme bundle for LumenStep lives in `theme/Lumen.m`,
 python3 kit/tokens.py --check   # Verify LumenTokens.h matches docs/hig/tokens.json
 ./lumen build                   # Build build/Lumen.theme and Gallery.app
 bash theme/tests/run.sh         # Exercise live Light/Dark and accent updates
+bash theme/tests/panel.sh       # The Open panel with ten thousand files and with 24-megapixel photos
 ```
 
 Launch any compatible GNUstep app with `-GSTheme "$PWD/build/Lumen.theme"` to apply the bundle directly.

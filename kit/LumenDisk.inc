@@ -329,6 +329,15 @@ static NSInteger lmDiskLongerMount(id a, id b, void *unused)
     pthread_mutex_unlock(&lmDiskLock);
 }
 
+- (void)letGo:(LMDiskAsk *)ask
+{
+    if (!ask) return;
+    pthread_mutex_lock(&lmDiskLock);
+    if (!ask->finished) ask->cancelled = YES;
+    if (ask->key && [asks objectForKey:ask->key] == ask) [asks removeObjectForKey:ask->key];
+    pthread_mutex_unlock(&lmDiskLock);
+}
+
 - (NSUInteger)readingAt:(NSString *)path
 {
     pthread_mutex_lock(&lmDiskLock);
