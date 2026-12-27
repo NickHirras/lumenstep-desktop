@@ -39,6 +39,52 @@ static void pumpRunLoopStep(NSTimeInterval seconds) {
                              beforeDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
 }
 
+// Notes where it went away.
+@interface ProbeSheet : LMPrintSheet
+@end
+static int sheetsGone, goneOnWorker;
+@implementation ProbeSheet
+- (void)dealloc {
+    if (![NSThread isMainThread]) goneOnWorker++;
+    sheetsGone++;
+    [super dealloc];
+}
+@end
+
+// The thread that looked is slow to end, so what it still holds goes last.
+@interface SlowEnd : NSObject
+@end
+@implementation SlowEnd
++ (void)ending:(NSNotification *)note { (void)note; usleep(30000); }
+@end
+
+// Canceling while the printers are still being looked for must not take the
+// sheet's views apart on the thread that looks.
+static void canceledDuringDiscovery(NSWindow *window, id<LMPrintSource> source) {
+    char *fixture = strdup(getenv("LUMEN_PRINT_FIXTURE") ?: "");
+    unsetenv("LUMEN_PRINT_FIXTURE");
+    [[NSNotificationCenter defaultCenter] addObserver:[SlowEnd class] selector:@selector(ending:)
+        name:NSThreadWillExitNotification object:nil];
+    enum { Rounds = 10 };
+    for (int i = 0; i < Rounds; i++) {
+        NSAutoreleasePool *pool = [NSAutoreleasePool new];
+        LMPrintSheet *sheet = [ProbeSheet presentIn:window header:LMSizeHeader source:source delegate:nil];
+        assert(sheet);
+        [sheet cancelOperation:nil];
+        [pool drain];
+        for (int spin = 0; spin < 200 && sheetsGone <= i; spin++) {
+            pool = [NSAutoreleasePool new];
+            pumpRunLoopStep(0.01);
+            [pool drain];
+        }
+    }
+    [[NSNotificationCenter defaultCenter] removeObserver:[SlowEnd class]];
+    setenv("LUMEN_PRINT_FIXTURE", fixture, 1);
+    free(fixture);
+    printf("%d canceled print sheets gone, %d of them on a worker\n", sheetsGone, goneOnWorker);
+    assert(sheetsGone == Rounds && !goneOnWorker);
+}
+
 int main(int argc, const char **argv) {
     (void)argc; (void)argv;
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
@@ -269,6 +315,8 @@ int main(int argc, const char **argv) {
     assert([[meta objectForKey:@"sides"] isEqualToString:@"two-sided-long-edge"]);
     assert([[meta objectForKey:@"colorMode"] isEqualToString:@"monochrome"]);
     assert([[NSFileManager defaultManager] fileExistsAtPath:[spoolDir stringByAppendingPathComponent:@"job-42.pdf"]]);
+
+    canceledDuringDiscovery(win, textSrc);
 
     [[NSFileManager defaultManager] removeItemAtPath:workDir error:NULL];
     [pool drain];

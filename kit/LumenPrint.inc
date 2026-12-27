@@ -2030,8 +2030,12 @@ static void lmDrawMarkdownDecorationsForPage(NSTextStorage *storage,
 // LMPrintSheet Implementation
 // ============================================================================
 
+// A thread keeps its target until it ends, and may be the last to let go. A
+// view must not go away there, so each question runs on an object of its own
+// and the main thread alone keeps and releases the sheet.
 @interface LMPrintSpoolTask : NSObject {
 @public
+    LMPrintSheet *sheet;
     NSData *pdfData;
     NSString *jobTitle;
     LMPrintDestination *destination;
@@ -2042,14 +2046,10 @@ static void lmDrawMarkdownDecorationsForPage(NSTextStorage *storage,
 }
 @end
 
-@implementation LMPrintSpoolTask
-- (void)dealloc {
-    [pdfData release];
-    [jobTitle release];
-    [destination release];
-    [settings release];
-    [message release];
-    [super dealloc];
+@interface LMPrintDiscovery : NSObject {
+@public
+    LMPrintSheet *sheet;
+    NSUInteger gen;
 }
 @end
 
@@ -2057,7 +2057,6 @@ static void lmDrawMarkdownDecorationsForPage(NSTextStorage *storage,
 - (LMPrintDestination *)selectedDestination;
 - (void)buildSubviews;
 - (void)refreshDestinationsAsync;
-- (void)discoverWorker:(NSNumber *)genObj;
 - (void)discoverFinished:(NSDictionary *)payload;
 - (void)applyDiscoveredDestinations:(NSArray *)list defaultID:(NSString *)defID serviceNote:(NSString *)note;
 - (void)recomputePaginationAndControls;
@@ -2065,7 +2064,6 @@ static void lmDrawMarkdownDecorationsForPage(NSTextStorage *storage,
 - (CGFloat)layoutControlsColumnWidth:(CGFloat)colW;
 - (void)layoutPreviewCardBounds:(NSRect)b;
 - (void)startSpoolSubmission;
-- (void)spoolWorker:(LMPrintSpoolTask *)task;
 - (void)spoolFinished:(LMPrintSpoolTask *)task;
 - (void)focusOwnerFromActivity:(id)sender;
 - (NSArray *)focusableControls;
@@ -2078,6 +2076,52 @@ static void lmDrawMarkdownDecorationsForPage(NSTextStorage *storage,
 - (void)appearanceChanged:(NSNotification *)note;
 - (void)resubmitAfterUncertain:(id)sender;
 + (void)openQueueFromToast:(id)sender;
+@end
+
+@implementation LMPrintSpoolTask
+- (void)run:(id)unused {
+    (void)unused;
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSString *text = nil;
+    outcome = LMPrintSubmitPDFData(pdfData, jobTitle, destination, settings, &jobID, &text);
+    message = [text copy];
+    [self performSelectorOnMainThread:@selector(finished:) withObject:nil waitUntilDone:NO];
+    [pool drain];
+}
+- (void)finished:(id)unused {
+    (void)unused;
+    [sheet spoolFinished:self];
+    [sheet release]; sheet = nil;
+}
+- (void)dealloc {
+    [pdfData release];
+    [jobTitle release];
+    [destination release];
+    [settings release];
+    [message release];
+    [super dealloc];
+}
+@end
+
+@implementation LMPrintDiscovery
+- (void)run:(id)unused {
+    (void)unused;
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSString *defID = nil, *note = nil;
+    NSArray *found = LMPrintDiscoverDestinations(&defID, &note);
+    NSDictionary *payload = [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithUnsignedInteger:gen], @"gen",
+        found ?: [NSArray arrayWithObject:[LMPrintDestination pdfDestination]], @"destinations",
+        defID ?: @"", @"defaultID",
+        note ?: @"", @"note",
+        nil];
+    [self performSelectorOnMainThread:@selector(finished:) withObject:payload waitUntilDone:NO];
+    [pool drain];
+}
+- (void)finished:(NSDictionary *)payload {
+    [sheet discoverFinished:payload];
+    [sheet release]; sheet = nil;
+}
 @end
 
 @implementation LMPrintSheet
@@ -2531,25 +2575,10 @@ static NSTextField *lmSheetInput(NSView *parent, NSString *placeholder, NSString
 }
 
 - (void)refreshDestinationsAsync {
-    NSUInteger gen = ++discoveryGen;
-    [[self retain] autorelease];
-    [NSThread detachNewThreadSelector:@selector(discoverWorker:)
-                             toTarget:self
-                           withObject:[NSNumber numberWithUnsignedInteger:gen]];
-}
-
-- (void)discoverWorker:(NSNumber *)genObj {
-    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-    NSString *defID = nil, *note = nil;
-    NSArray *found = LMPrintDiscoverDestinations(&defID, &note);
-    NSDictionary *payload = [NSDictionary dictionaryWithObjectsAndKeys:
-        genObj, @"gen",
-        found ?: [NSArray arrayWithObject:[LMPrintDestination pdfDestination]], @"destinations",
-        defID ?: @"", @"defaultID",
-        note ?: @"", @"note",
-        nil];
-    [self performSelectorOnMainThread:@selector(discoverFinished:) withObject:payload waitUntilDone:NO];
-    [pool drain];
+    LMPrintDiscovery *task = [[[LMPrintDiscovery alloc] init] autorelease];
+    task->sheet = [self retain];
+    task->gen = ++discoveryGen;
+    [NSThread detachNewThreadSelector:@selector(run:) toTarget:task withObject:nil];
 }
 
 - (void)discoverFinished:(NSDictionary *)payload {
@@ -3616,25 +3645,13 @@ static NSString *lmSuggestedPDFFilename(NSString *title) {
     task->destination = [dest retain];
     task->settings = [frozenSettings retain];
 
-    [self retain];
-    [NSThread detachNewThreadSelector:@selector(spoolWorker:) toTarget:self withObject:task];
+    task->sheet = [self retain];
+    [NSThread detachNewThreadSelector:@selector(run:) toTarget:task withObject:nil];
 }
 
 - (void)focusOwnerFromActivity:(id)sender {
     (void)sender;
     [[self window] makeKeyAndOrderFront:nil];
-}
-
-- (void)spoolWorker:(LMPrintSpoolTask *)task {
-    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-    NSInteger jid = 0;
-    NSString *msg = nil;
-    task->outcome = LMPrintSubmitPDFData(task->pdfData, task->jobTitle, task->destination,
-                                         task->settings, &jid, &msg);
-    task->jobID = jid;
-    task->message = [msg copy];
-    [self performSelectorOnMainThread:@selector(spoolFinished:) withObject:task waitUntilDone:NO];
-    [pool drain];
 }
 
 - (void)spoolFinished:(LMPrintSpoolTask *)task {
@@ -3671,7 +3688,6 @@ static NSString *lmSuggestedPDFFilename(NSString *title) {
             LMAnnounce(self, statusError);
         }
     }
-    [self release];
 }
 
 + (void)openQueueFromToast:(id)sender {
