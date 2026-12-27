@@ -223,7 +223,7 @@ jobs:
           bash desktop/console-upgrade-check
       - name: Prepare GOA test container
         run: bash google/check --prepare-only
-      - name: Verify packaged greeter, locker, startup menu and Online Accounts in parallel
+      - name: Verify packaged greeter, locker, boot package and Online Accounts in parallel
         run: |
           logs=$(mktemp -d)
           trap 'rm -rf "$logs"' EXIT
@@ -233,8 +233,6 @@ jobs:
           pid_locker=$!
           bash login/boot/test >"$logs/boot.log" 2>&1 &
           pid_boot=$!
-          bash login/boot/menu-test >"$logs/menu.log" 2>&1 &
-          pid_menu=$!
           bash google/check >"$logs/google-check.log" 2>&1 &
           pid_check=$!
           LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test >"$logs/google-build.log" 2>&1 &
@@ -245,7 +243,6 @@ jobs:
             "greeter:$pid_greeter:login/greeter/test" \
             "locker:$pid_locker:login/locker/test" \
             "boot:$pid_boot:login/boot/test" \
-            "menu:$pid_menu:login/boot/menu-test" \
             "google-check:$pid_check:google/check" \
             "google-build:$pid_build:google/build-test"; do
             IFS=: read -r key pid label <<<"$entry"
@@ -260,6 +257,9 @@ jobs:
             fi
           done
           (( failed == 0 ))
+      # On its own: its emulated computers take every processor, and the checks above wait on a clock.
+      - name: Verify the startup menu on dense displays
+        run: bash login/boot/menu-test
       - name: Check bundles
         run: |
           (cd build && sha256sum *.tar.gz >SHA256SUMS)
