@@ -1,0 +1,262 @@
+--- a/include/labwc.h
++++ b/include/labwc.h
+@@ -75,6 +75,9 @@
+ 	/* Set for pointer/touch devices */
+ 	double scroll_factor;
+ 	struct wl_listener destroy;
++	struct wl_listener switch_toggle;
++	bool is_tablet_switch;
++	bool tablet_switch_on;
+ 	struct wl_list link; /* seat.inputs */
+ };
+ 
+@@ -587,4 +590,12 @@
+ void constrain_cursor(struct server *server, struct wlr_pointer_constraint_v1
+ 	*constraint);
+ 
++struct wlr_output *lumen_tablet_default_touch_output(struct server *server);
++void lumen_tablet_init(struct server *server);
++void lumen_tablet_finish(struct server *server);
++void lumen_tablet_devices_changed(struct server *server);
++void lumen_tablet_note_touch(struct server *server, bool non_osk);
++void lumen_tablet_note_physical_key(struct server *server);
++void lumen_tablet_note_pointer(struct server *server);
++
+ #endif /* LABWC_H */
+--- a/src/seat.c
++++ b/src/seat.c
+@@ -7,6 +7,7 @@
+ #include <wlr/types/wlr_input_device.h>
+ #include <wlr/types/wlr_keyboard.h>
+ #include <wlr/types/wlr_pointer.h>
++#include <wlr/types/wlr_switch.h>
+ #include <wlr/types/wlr_touch.h>
+ #include <wlr/util/log.h>
+ #include "common/mem.h"
+@@ -33,7 +34,14 @@
+ 		wl_list_remove(&keyboard->modifier.link);
+ 		keyboard_cancel_keybind_repeat(keyboard);
+ 	}
++	if (input->wlr_input_device->type == WLR_INPUT_DEVICE_SWITCH) {
++		wl_list_remove(&input->switch_toggle.link);
++	}
++	struct seat *seat = input->seat;
+ 	free(input);
++	if (seat && seat->server) {
++		lumen_tablet_devices_changed(seat->server);
++	}
+ }
+ 
+ static enum lab_libinput_device_type
+@@ -369,6 +377,15 @@
+ 	}
+ 
+ 	char *output_name = touch->output_name ? touch->output_name : touch_config_output_name;
++	if (!output_name) {
++		struct wlr_output *def = lumen_tablet_default_touch_output(seat->server);
++		if (def) {
++			wlr_log(WLR_INFO, "map touch to default output %s", def->name);
++			wlr_cursor_map_input_to_output(seat->cursor, dev, def);
++			wlr_cursor_map_input_to_region(seat->cursor, dev, NULL);
++			return;
++		}
++	}
+ 	wlr_log(WLR_INFO, "map touch to output %s", output_name ? output_name : "unknown");
+ 	map_input_to_output(seat, dev, output_name);
+ }
+@@ -436,6 +453,38 @@
+ }
+ 
+ static void
++handle_switch_toggle(struct wl_listener *listener, void *data)
++{
++	struct input *input = wl_container_of(listener, input, switch_toggle);
++	struct wlr_switch_toggle_event *event = data;
++	if (event->switch_type == WLR_SWITCH_TYPE_TABLET_MODE) {
++		input->is_tablet_switch = true;
++		input->tablet_switch_on = (event->switch_state == WLR_SWITCH_STATE_ON);
++		if (input->seat && input->seat->server) {
++			lumen_tablet_devices_changed(input->seat->server);
++		}
++	}
++}
++
++static struct input *
++new_switch(struct seat *seat, struct wlr_input_device *dev)
++{
++	struct input *input = znew(*input);
++	input->wlr_input_device = dev;
++	dev->data = input;
++	if (wlr_input_device_is_libinput(dev)) {
++		struct libinput_device *ldev = wlr_libinput_get_device_handle(dev);
++		if (ldev && libinput_device_switch_has_switch(ldev, LIBINPUT_SWITCH_TABLET_MODE) > 0) {
++			input->is_tablet_switch = true;
++		}
++	}
++	struct wlr_switch *sw = wlr_switch_from_input_device(dev);
++	input->switch_toggle.notify = handle_switch_toggle;
++	wl_signal_add(&sw->events.toggle, &input->switch_toggle);
++	return input;
++}
++
++static void
+ seat_add_device(struct seat *seat, struct input *input)
+ {
+ 	input->seat = seat;
+@@ -444,6 +493,7 @@
+ 	wl_list_insert(&seat->inputs, &input->link);
+ 
+ 	seat_update_capabilities(seat);
++	lumen_tablet_devices_changed(seat->server);
+ }
+ 
+ static void
+@@ -469,6 +519,9 @@
+ 	case WLR_INPUT_DEVICE_TABLET_PAD:
+ 		input = new_tablet_pad(seat, device);
+ 		break;
++	case WLR_INPUT_DEVICE_SWITCH:
++		input = new_switch(seat, device);
++		break;
+ 	default:
+ 		wlr_log(WLR_INFO, "unsupported input device");
+ 		return;
+@@ -880,3 +933,5 @@
+ 
+ 	cursor_update_focus(seat->server);
+ }
++
++#include "tablet-mode.h"
+--- a/src/input/touch.c
++++ b/src/input/touch.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include <wayland-util.h>
+ #include <wlr/types/wlr_touch.h>
++#include <wlr/types/wlr_layer_shell_v1.h>
+ #include <linux/input-event-codes.h>
+ #include "common/macros.h"
+ #include "common/mem.h"
+@@ -80,12 +81,18 @@
+ 				double sx = lx - touch_point->x_offset;
+ 				double sy = ly - touch_point->y_offset;
+ 
+-				if (touch_point_count == 1) {
+-					wlr_cursor_warp_absolute(seat->cursor, &event->touch->base,
+-						event->x, event->y);
++				if (seat->server->input_mode != LAB_INPUT_STATE_PASSTHROUGH
++						&& touch_point_count == 1) {
++					cursor_emulate_move_absolute(seat, &event->touch->base,
++						event->x, event->y, event->time_msec);
++				} else {
++					if (touch_point_count == 1) {
++						wlr_cursor_warp_absolute(seat->cursor, &event->touch->base,
++							event->x, event->y);
++					}
++					wlr_seat_touch_notify_motion(seat->seat, event->time_msec,
++						event->touch_id, sx, sy);
+ 				}
+-				wlr_seat_touch_notify_motion(seat->seat, event->time_msec,
+-					event->touch_id, sx, sy);
+ 			} else {
+ 				if (touch_point_count == 1) {
+ 					cursor_emulate_move_absolute(seat, &event->touch->base,
+@@ -128,6 +135,13 @@
+ 	/* hide the cursor when starting touch input */
+ 	cursor_set_visible(seat, /* visible */ false);
+ 
++	struct wlr_layer_surface_v1 *ls = touch_point->surface
++		? wlr_layer_surface_v1_try_from_wlr_surface(touch_point->surface) : NULL;
++	bool is_osk = ls && ls->namespace && !strcmp(ls->namespace, "lumenstep-osk");
++	if (!is_osk) {
++		lumen_tablet_note_touch(seat->server, true);
++	}
++
+ 	if (touch_point->surface) {
+ 		seat_pointer_end_grab(seat, touch_point->surface);
+ 		/* Clear focus to not interfere with touch input */
+@@ -143,6 +157,16 @@
+ 		double sy = ly - y_offset;
+ 
+ 		struct view *view = view_from_wlr_surface(touch_point->surface);
++		if (touch_point_count == 1 && view) {
++			struct cursor_context ctx = {
++				.view = view,
++				.surface = touch_point->surface,
++				.type = LAB_SSD_CLIENT,
++				.sx = sx,
++				.sy = sy,
++			};
++			seat_set_pressed(seat, &ctx);
++		}
+ 		struct mousebind *mousebind;
+ 		wl_list_for_each(mousebind, &rc.mousebinds, link) {
+ 			if (mousebind->mouse_event == MOUSE_ACTION_PRESS
+@@ -183,6 +207,14 @@
+ 			if (touch_point->surface) {
+ 				wlr_seat_touch_notify_up(seat->seat, event->time_msec,
+ 					event->touch_id);
++				if (seat->server->input_mode != LAB_INPUT_STATE_PASSTHROUGH
++						&& wl_list_length(&seat->touch_points) <= 1) {
++					cursor_emulate_button(seat, BTN_LEFT,
++						WL_POINTER_BUTTON_STATE_RELEASED, event->time_msec);
++				} else if (wl_list_length(&seat->touch_points) <= 1
++						&& seat->pressed.surface == touch_point->surface) {
++					seat_reset_pressed(seat);
++				}
+ 			} else {
+ 				cursor_emulate_button(seat, BTN_LEFT,
+ 					WL_POINTER_BUTTON_STATE_RELEASED, event->time_msec);
+--- a/src/input/keyboard.c
++++ b/src/input/keyboard.c
+@@ -523,6 +523,10 @@
+ 	struct keyinfo keyinfo = get_keyinfo(wlr_keyboard, event->keycode);
+ 	bool locked = seat->server->session_lock_manager->locked;
+ 
++	if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED && !keyboard->is_virtual) {
++		lumen_tablet_note_physical_key(seat->server);
++	}
++
+ 	key_state_set_pressed(event->keycode,
+ 		event->state == WL_KEYBOARD_KEY_STATE_PRESSED);
+ 
+--- a/src/input/cursor.c
++++ b/src/input/cursor.c
+@@ -1275,6 +1275,9 @@
+ 	bool notify;
+ 	switch (event->state) {
+ 	case WL_POINTER_BUTTON_STATE_PRESSED:
++		if (wl_list_empty(&seat->touch_points)) {
++			lumen_tablet_note_pointer(seat->server);
++		}
+ 		notify = cursor_process_button_press(seat, event->button,
+ 			event->time_msec);
+ 		if (notify) {
+--- a/src/output.c
++++ b/src/output.c
+@@ -585,6 +585,7 @@
+ output_update_for_layout_change(struct server *server)
+ {
+ 	output_update_all_usable_areas(server, /*layout_changed*/ true);
++	seat_output_layout_changed(&server->seat);
+ 	session_lock_update_for_layout_change(server);
+ 
+ 	/*
+--- a/src/server.c
++++ b/src/server.c
+@@ -700,6 +700,7 @@
+ 	lumen_switcher_init(server);
+ 	lumen_workspaces_init(server);
+ 	lumen_overview_init(server);
++	lumen_tablet_init(server);
+ 	lumen_unresponsive_init(server);
+ 
+ 	/* These get cleaned up automatically on display destroy */
+@@ -759,6 +760,7 @@
+ 		wl_event_source_remove(sighup_source);
+ 	}
+ 	lumen_unresponsive_finish(server);
++	lumen_tablet_finish(server);
+ 	lumen_overview_finish(server);
+ 	lumen_workspaces_finish(server);
+ 	lumen_switcher_finish(server);

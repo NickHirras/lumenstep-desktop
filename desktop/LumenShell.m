@@ -38,6 +38,8 @@ static int number(NSDictionary *message, NSString *key) {
 - (NSArray *)desktopOutputs;
 - (int)desktopBufferScaleForWindow:(int)win size:(NSSize)size;
 - (void)desktopKeyboard:(unsigned)mode forWindow:(int)win top:(int)top left:(int)left;
+- (void)setDesktopMarginTop:(int)top right:(int)right bottom:(int)bottom left:(int)left
+                       zone:(int)zone forWindow:(int)win;
 - (BOOL)setDesktopLayer:(unsigned)layer forWindow:(int)win output:(NSString *)name
               namespace:(NSString *)space anchors:(unsigned)anchors
                    size:(NSSize)size zone:(int)zone bottom:(int)margin
@@ -429,6 +431,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
 }
 #include "NativeLauncher.inc"
 #include "NativeDialogs.inc"
+#include "NativeOSK.inc"
 
 @interface Shell : NSObject {
     NativeLauncher *launcher;
@@ -447,6 +450,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     PrivacyControls *privacy;
     DictationPillController *dictation;
     CaptionsBarController *captions;
+    OSKController *osk;
     NativeDialogs *dialogs;
     NSMutableDictionary *walls, *docks, *badges;
     NSDictionary *dockState;
@@ -769,6 +773,9 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     } else if ([kind isEqual:@"captionsBar"]) {
         if (!captions) captions = [CaptionsBarController new];
         [captions receive:message];
+    } else if ([kind isEqual:@"oskState"]) {
+        if (!osk) osk = [OSKController new];
+        [osk receive:message];
     } else if ([kind isEqual:@"mediaControls"] || [kind isEqual:@"controlCapture"]) {
         if (![message objectForKey:@"peak"]) {
             [panel hideHints];

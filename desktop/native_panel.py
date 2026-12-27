@@ -376,6 +376,11 @@ class NativePanel:
         qs_is_real = getattr(qs_ctrl, '_is_quick_settings', False) is True
         qs_model = qs_ctrl.panel_model() if qs_is_real else dict(visible=False)
         qs_open_out = qs_ctrl.native_output if qs_is_real else None
+        osk_ctrl = getattr(self.desktop, 'osk', None)
+        osk_btn = dict(
+            visible=bool(osk_ctrl is not None and osk_ctrl.panel_button_visible()),
+            active=bool(osk_ctrl is not None and osk_ctrl.visible),
+        )
         open_outputs = {
             'cast': cast_open_out,
             'bluetooth': bt_ctrl and bt_ctrl.native_output,
@@ -396,6 +401,7 @@ class NativePanel:
                      activityOpen=act_open,
                      quickSettings=qs_model,
                      quickSettingsOpen=bool(qs_open_out),
+                     oskButton=osk_btn,
                      openOutputs={key: output for key, output in open_outputs.items() if output},
                      indicators=indicators)
         from native_controls import artwork
@@ -449,6 +455,10 @@ class NativePanel:
                     ctrl.hide()
             if message['button'] == 1:
                 self.desktop.notifications.toggle(self.desktop.switcher._resolve_monitor(message['output'])[0])
+        elif kind == 'panelIndicator' and message['key'] == 'osk':
+            osk_ctrl = getattr(self.desktop, 'osk', None)
+            if osk_ctrl is not None and message['button'] == 1:
+                osk_ctrl.toggle()
         elif kind == 'panelIndicator' and message['key'] == 'clock':
             for attr in ('casting_controls', 'bluetooth_controls', 'network_controls', 'quick_settings'):
                 ctrl = getattr(getattr(self.desktop, 'settings', None), attr, None)

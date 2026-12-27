@@ -31,6 +31,10 @@ extern const struct wl_keyboard_listener keyboard_listener;
 
 extern const struct wl_pointer_listener pointer_listener;
 
+extern const struct wl_touch_listener touch_listener;
+
+extern void WLTouchClear(WaylandConfig *wlconfig);
+
 static void
 seat_handle_capabilities(void *data, struct wl_seat *seat,
 			 enum wl_seat_capability caps)
@@ -81,19 +85,23 @@ seat_handle_capabilities(void *data, struct wl_seat *seat,
       wlconfig->keyboard = NULL;
     }
 
-#if 0
-    if ((caps & WL_SEAT_CAPABILITY_TOUCH) && !input->touch) {
-	input->touch = wl_seat_get_touch(seat);
-	wl_touch_set_user_data(input->touch, input);
-	wl_touch_add_listener(input->touch, &touch_listener, input);
-    } else if (!(caps & WL_SEAT_CAPABILITY_TOUCH) && input->touch) {
-	if (input->seat_version >= WL_TOUCH_RELEASE_SINCE_VERSION)
-	    wl_touch_release(input->touch);
-	else
-	    wl_touch_destroy(input->touch);
-	input->touch = NULL;
+  if ((caps & WL_SEAT_CAPABILITY_TOUCH) && !wlconfig->touch)
+    {
+      wlconfig->primary_touch_id = -1;
+      wlconfig->has_primary_touch = NO;
+      wlconfig->touch = wl_seat_get_touch(seat);
+      wl_touch_set_user_data(wlconfig->touch, wlconfig);
+      wl_touch_add_listener(wlconfig->touch, &touch_listener, wlconfig);
     }
-#endif
+  else if (!(caps & WL_SEAT_CAPABILITY_TOUCH) && wlconfig->touch)
+    {
+      WLTouchClear(wlconfig);
+      if (wlconfig->seat_version >= WL_TOUCH_RELEASE_SINCE_VERSION)
+	wl_touch_release(wlconfig->touch);
+      else
+	wl_touch_destroy(wlconfig->touch);
+      wlconfig->touch = NULL;
+    }
 }
 
 static void

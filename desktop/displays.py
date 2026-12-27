@@ -3128,6 +3128,49 @@ class DisplaysPane:
             self._watchdog.set_deadline(self._confirm_deadline + self.watchdog_grace_seconds)
         return True
 
+    def apply_auto_rotation(self, output_name: str | None, transform: str) -> bool:
+        """Apply an orientation sensor transform immediately with no confirmation sheet."""
+        if transform not in ('normal', '90', '180', '270'):
+            return False
+        if self._applying or self._confirming:
+            return False
+        try:
+            live = self.backend.query()
+        except Exception:
+            return False
+        enabled = [o for o in live if o.enabled]
+        if not enabled:
+            return False
+        target = None
+        if output_name:
+            target = next((o for o in enabled if o.name == output_name), None)
+        if target is None:
+            target = next((o for o in enabled if is_internal_connector(o.name)), None)
+        if target is None and len(enabled) == 1:
+            target = enabled[0]
+        if target is None:
+            return False
+        if target.transform == transform:
+            return True
+        desired = [o.clone() for o in live]
+        for o in desired:
+            if o.name == target.name:
+                o.transform = transform
+                break
+        try:
+            self.backend.apply(desired, live, include_modes=False, require_supported_modes=False)
+        except Exception:
+            return False
+        self.live_outputs = [o.clone() for o in desired]
+        self.draft_outputs = [o.clone() for o in desired]
+        self._sync_ui_from_draft()
+        if callable(getattr(self, 'changed', None)):
+            try:
+                self.changed()
+            except Exception:
+                pass
+        return True
+
     def _begin_confirmation(self) -> None:
         self._confirming = True
         self._confirm_remaining = self.confirm_seconds

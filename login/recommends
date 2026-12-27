@@ -14,6 +14,7 @@ desktop=epiphany-browser | firefox | chromium-browser | www-browser
 desktop=pipewire-audio | pulseaudio, rtkit, alsa-utils, pavucontrol
 desktop=lumenstep-inference
 desktop=upower, power-profiles-daemon | tuned-ppd | tlp
+desktop=iio-sensor-proxy
 desktop=bluez, iw
 desktop=cups, ipp-usb, python3-cups, cups-pk-helper, avahi-daemon, libnss-mdns
 # A Print to PDF queue, and drivers for printers that predate driverless printing

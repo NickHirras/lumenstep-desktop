@@ -264,6 +264,10 @@ class NativeLayers:
             self.desktop.dictation.dispatch_native(message)
         elif kind == 'captionsBar':
             self.desktop.captions.dispatch_native(message)
+        elif kind.startswith('osk'):
+            osk = getattr(self.desktop, 'osk', None)
+            if osk is not None:
+                osk.dispatch_native(message)
         elif kind == 'castingControls':
             self.desktop.settings.casting_controls.dispatch_native(message)
         elif kind == 'bluetoothControls':
@@ -296,7 +300,7 @@ class NativeLayers:
             self.launcher.dispatch(message)
 
     def _sync_overlays(self):
-        for name in ('dictation', 'captions'):
+        for name in ('dictation', 'captions', 'osk'):
             controller = getattr(self.desktop, name, None)
             if controller is not None:
                 controller.on_outputs_changed()
@@ -411,7 +415,7 @@ class NativeLayers:
             controller = getattr(self.desktop, name, None)
             if controller is not None:
                 controller.hide()
-        for name in ('dictation', 'captions'):
+        for name in ('dictation', 'captions', 'osk'):
             controller = getattr(self.desktop, name, None)
             if controller is not None:
                 controller.on_native_reset()

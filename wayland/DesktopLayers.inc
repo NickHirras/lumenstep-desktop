@@ -95,6 +95,18 @@ static const struct wl_surface_listener desktopSurfaceListener = {
   wl_display_flush(wlconfig->display);
 }
 
+- (void)setDesktopMarginTop:(int)top right:(int)right bottom:(int)bottom left:(int)left
+                       zone:(int)zone forWindow:(int)win
+{
+  struct window *window = get_window_with_id(wlconfig, win);
+  if (!window || !window->layer_surface) return;
+  struct zwlr_layer_surface_v1 *role = window->layer_surface;
+  zwlr_layer_surface_v1_set_margin(role, top, right, bottom, left);
+  if (zone >= -1) zwlr_layer_surface_v1_set_exclusive_zone(role, zone);
+  wl_surface_commit(window->surface);
+  wl_display_flush(wlconfig->display);
+}
+
 // Assign the role before orderFront: so the surface can never be an xdg
 // toplevel. The layer and anchor values are the layer-shell protocol enums.
 - (BOOL)setDesktopLayer:(unsigned)layer forWindow:(int)win output:(NSString *)name

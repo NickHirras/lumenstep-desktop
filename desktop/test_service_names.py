@@ -23,6 +23,7 @@ from test_saved_passwords import NATIVE, ROOT, sentences
 PYTHON = ('desktop/settings.py', 'desktop/online_accounts.py', 'desktop/wifi.py', 'desktop/displays.py',
           'desktop/appearance.py', 'desktop/input_devices.py', 'desktop/user_profile.py', 'desktop/printers.py',
           'desktop/bluetooth.py', 'desktop/casting.py', 'desktop/casting_protocols.py', 'desktop/hardware_report.py',
+          'desktop/osk.py', 'desktop/autorotate.py',
           'google/hub.py', 'google/profiles.py', 'google/drive_mount.py', 'google/library_eds.py', 'google/sign_in.py')
 SERVICES = re.compile(
     r'(?<![\w/.~_-])(?:NetworkManager|power-profiles-daemon|AccountsService|GNOME Online Accounts|Evolution|'

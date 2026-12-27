@@ -198,6 +198,43 @@ def check_visual_cards_and_search(d: Driver):
     print('verified visual choice cards by search, keyboard arrows, and pointer clicks')
 
 
+def check_touchscreen_tab(d: Driver):
+    # Hidden by default when touch.shown is 0/absent; revealed by search or hardware presence.
+    push(d, extra=dict(page=INPUT_PAGE, tab=0))
+    assert 'Touchscreen' not in d.names(), d.names()
+    d.goto('touchscreen')
+    assert page() == 'Input Devices'
+    assert is_selected(d, 'Touchscreen'), d.names()
+    assert 'No touchscreen is connected. These settings apply when you connect one.' in d.names(), d.names()
+    d.shot('touchscreen-absent-light')
+
+    # Connected touchscreen exposes the 6th tab, display mapping, long-press, and rotation.
+    touch_inputs = sample_inputs(**{
+        'touch.shown': 1, 'touch.present': 1, 'touch.enabled': 1, 'touch.longPress': 1,
+        'touch.outputNames': ['Automatic (Built-in display)', 'eDP-1'], 'touch.outputIndex': 0,
+    })
+    extra = dict(
+        page=INPUT_PAGE,
+        tab=5,
+        osk=dict(visible=0, tabletMode=1, hasTouch=1, floating=0, activation=0,
+                 activationNames=['Automatic (tablet mode and touch)', 'Always when typing', 'Manual only'],
+                 panelButton=0, swipe=1, predictions=1, modifierRow=0,
+                 modifierRowNames=['Automatic (Terminal and code)', 'Always shown', 'Hidden until toggled']),
+        autorotate=dict(available=1, enabled=1, locked=0, orientation='normal', transform='normal'),
+    )
+    push(d, inputs=touch_inputs, extra=extra)
+    names = d.names()
+    assert 'Touchscreen' in names and 'Enable touchscreen' in names, names
+    assert 'Press and hold for secondary click' in names, names
+    assert 'Automatic screen rotation' in names, names
+    d.shot('touchscreen-light')
+    appearance('dark')
+    push(d, inputs=touch_inputs, extra=extra)
+    d.shot('touchscreen-dark')
+    appearance('light')
+    print('verified Touchscreen tab visibility, search, light and dark layouts')
+
+
 def check_absent_devices(d: Driver):
     """A touchpad or stick this computer never had has no tab, and search still reaches its settings."""
     note = 'No pointing stick is connected. These settings apply when you connect one.'
@@ -277,6 +314,7 @@ if __name__ == '__main__':
     try:
         check_tabs_and_keyboard(d)
         check_visual_cards_and_search(d)
+        check_touchscreen_tab(d)
         check_compact_and_dark(d)
         check_absent_devices(d)
     except AssertionError:

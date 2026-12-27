@@ -286,7 +286,7 @@ Some computers never have a touchpad or a pointing stick. Leave out the tab or s
 
 Use `setSegment:hidden:` on `LMSegments`. The other choices keep their index, and the arrow keys pass over the hidden one.
 
-**Acceptance.** In **System Settings → Input Devices** without a pointing stick, the tab is absent and Left and Right go between **Touchpad** and **Dictation**. Searching for “pointing stick speed” opens it with the sentence. Connect a keyboard with a stick: the tab appears and focus stays. Disconnect it: the tab remains. Repeat at 320 units and in dark appearance. `bash desktop/input-devices-ui-test` covers this.
+**Acceptance.** In **System Settings → Input Devices** without a pointing stick or touchscreen, those tabs are absent and Left and Right skip over them. Searching for “pointing stick speed” or “touchscreen” opens the tab with the sentence. Connect a device: its tab appears and focus stays. Disconnect it: the tab remains. Repeat at 320 units and in dark appearance. `bash desktop/input-devices-ui-test` covers this.
 
 ### Vertical tabs
 

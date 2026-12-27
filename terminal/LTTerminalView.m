@@ -9,6 +9,7 @@
 #import "../kit/LumenForm.h"
 #import "../kit/LumenScroll.h"
 #import <GNUstepGUI/GSTheme.h>
+#import <GNUstepGUI/GSDisplayServer.h>
 
 @interface NSWindow (LTScrolling)
 - (void)trackTerminal:(NSView *)view at:(NSPoint)point;
@@ -1452,6 +1453,19 @@ static BOOL persistentSessions;
     return YES;
 }
 
+- (int)lumenTextInputPurpose {
+    // ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_TERMINAL (12) tells the OSK to show
+    // the Linux modifier row (Esc, Tab, Ctrl, Alt, Super, arrows) and turn
+    // off prose auto-correction.
+    return 12;
+}
+
+- (void)lumenInsertCommittedText:(NSString *)text {
+    if ([text length]) {
+        [self insertText:text];
+    }
+}
+
 - (BOOL)becomeFirstResponder {
     viewFocused = YES;
     [self setJobFinished:NO];
@@ -1462,6 +1476,10 @@ static BOOL persistentSessions;
     [self _syncFocusSpringsAnimated:[self window] != nil && [[self window] isVisible]];
     [self _updateBlinkTimer];
     [self setNeedsDisplay:YES];
+    id server = GSCurrentServer();
+    if ([server respondsToSelector:@selector(lumenSyncTextInput)]) {
+        [server performSelector:@selector(lumenSyncTextInput) withObject:nil afterDelay:0.0];
+    }
     return YES;
 }
 
@@ -1474,6 +1492,10 @@ static BOOL persistentSessions;
     [self _syncFocusSpringsAnimated:[self window] != nil && [[self window] isVisible]];
     [self _updateBlinkTimer];
     [self setNeedsDisplay:YES];
+    id server = GSCurrentServer();
+    if ([server respondsToSelector:@selector(lumenSyncTextInput)]) {
+        [server performSelector:@selector(lumenSyncTextInput) withObject:nil afterDelay:0.0];
+    }
     return YES;
 }
 

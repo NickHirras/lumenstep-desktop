@@ -16,7 +16,7 @@ SYSTEM = Path('/etc/default/keyboard')
 # What udev says of each device, a file for each. 13 is the number of every input device.
 UDEV = Path('/run/udev/data')
 # The devices a computer may never have, by the flag the compositor and libinput know them by.
-OPTIONAL = {'pad': 'ID_INPUT_TOUCHPAD', 'stick': 'ID_INPUT_POINTINGSTICK'}
+OPTIONAL = {'pad': 'ID_INPUT_TOUCHPAD', 'stick': 'ID_INPUT_POINTINGSTICK', 'touch': 'ID_INPUT_TOUCHSCREEN'}
 LAYOUTS = {'': 'System default', 'us': 'English (US)', 'gb': 'English (UK)',
            'ca': 'Canadian', 'au': 'Australian', 'fr': 'French', 'de': 'German',
            'es': 'Spanish', 'latam': 'Latin American', 'it': 'Italian', 'pt': 'Portuguese',
@@ -34,6 +34,10 @@ PAD = dict(MOUSE, tap=1, disableWhileTyping=1, sendEventsMode=0, clickMethod=0, 
 GROUPS = {'mouse': ('non-touch', MOUSE), 'pad': ('touchpad', PAD), 'stick': ('pointing-stick', POINTER)}
 DEFAULTS = {f'{group}.{k}': v for group, (_, prefs) in GROUPS.items() for k,v in prefs.items()}
 DEFAULTS.update(repeatRate=25, repeatDelay=600, summonHeight=55)
+DEFAULTS['touch.enabled'] = 1
+DEFAULTS['touch.longPress'] = 1
+DEFAULTS['touch.output'] = ''
+TOUCH_SEND_EVENTS = ('disabled', 'yes')
 # The compositor leaves an unwritten option to the device. These defaults are
 # ours, so they are written for an account that never chose.
 WRITTEN = {key: DEFAULTS[key] for key in ('mouse.naturalScroll', 'pad.naturalScroll')}
@@ -42,6 +46,8 @@ OPTIONS = {'accelProfile': ('flat','adaptive'), 'sendEventsMode': ('yes','disabl
 
 
 def valid(key, value):
+    if key == 'touch.output':
+        return isinstance(value, str) and len(value) <= 64 and bool(re.fullmatch(r'[A-Za-z0-9._-]*', value))
     if key in CHOICES:
         return isinstance(value, str) and value in CHOICES[key]
     low, high = {'repeatRate': (1,60), 'repeatDelay': (200,1200), 'summonHeight': (30,90),
@@ -145,18 +151,39 @@ class Profile:
             except OSError:
                 pass  # Remembered until the end of this session.
 
-    def snapshot(self):
+    def snapshot(self, outputs=None):
         self.look()
         result = {**DEFAULTS, **self.values}
         for group in OPTIONAL:
-            here = self.present is None or group in self.present
+            if group == 'touch':
+                here = ((self.present is not None and 'touch' in self.present)
+                        or os.getenv('LUMEN_TOUCH_PRESENT') == '1')
+            else:
+                here = self.present is None or group in self.present
             result[group+'.present'] = int(here)
             result[group+'.shown'] = int(here or group in self.seen
                                          or any(key.startswith(group+'.') for key in self.values))
+        out_ids = [''] + [o for o in (outputs or []) if isinstance(o, str) and o]
+        out_names = ['Automatic (Built-in display)'] + out_ids[1:]
+        cur_out = self.values.get('touch.output', '')
+        if cur_out and cur_out not in out_ids:
+            out_ids.append(cur_out)
+            out_names.append(cur_out)
+        result['touch.outputIds'] = out_ids
+        result['touch.outputNames'] = out_names
+        result['touch.outputIndex'] = out_ids.index(cur_out) if cur_out in out_ids else 0
         for k, options in CHOICES.items():
             result[k] = list(options).index(self.values.get(k,''))
             result[k+'Names'] = list(options.values())
         return result
+
+    def _write_touch_runtime(self, values):
+        runtime = self.config.parent
+        try:
+            payload = {'longPress': bool(values.get('touch.longPress', 1))}
+            write(runtime / 'lumen-touch-settings.json', json.dumps(payload).encode())
+        except OSError:
+            pass
 
     def start(self):
         shutil.copytree(TEMPLATE, self.config)
@@ -181,6 +208,7 @@ class Profile:
         if opts:
             env.append('XKB_DEFAULT_OPTIONS=' + ','.join(opts))
         write(self.config / 'environment', ('\n'.join(env)+'\n').encode())
+        self._write_touch_runtime(self.values)
 
     def render(self, values):
         tree = ET.parse(TEMPLATE / 'rc.xml')
@@ -210,6 +238,17 @@ class Profile:
                 else:
                     text = OPTIONS.get(name, ('no','yes'))[value]
                 ET.SubElement(node, name).text = text
+        touch_enabled = values.get('touch.enabled', 1)
+        if not touch_enabled:
+            tnode = ET.SubElement(devices, 'device', category='touch')
+            ET.SubElement(tnode, 'sendEventsMode').text = TOUCH_SEND_EVENTS[0]
+        elif 'touch.enabled' in values:
+            tnode = ET.SubElement(devices, 'device', category='touch')
+            ET.SubElement(tnode, 'sendEventsMode').text = TOUCH_SEND_EVENTS[1]
+        touch_out = values.get('touch.output', '')
+        if touch_out:
+            ET.SubElement(tree.getroot(), 'touch', mapToOutput=touch_out)
+        self._write_touch_runtime(values)
         write(self.config / 'rc.xml', ET.tostring(tree.getroot(), encoding='utf-8'))
 
     def change(self, key, value):
@@ -226,6 +265,9 @@ class Profile:
         self.values = new
         if key == 'summonHeight':
             return 'Saved for the next time you summon Lumen.'
+        if key == 'touch.longPress':
+            self._write_touch_runtime(new)
+            return 'Touch preferences saved.'
         if key in CHOICES and key != 'summon':
             return 'Layout and Compose changes take effect at your next login.'
         self.render(new)

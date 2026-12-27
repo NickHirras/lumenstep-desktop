@@ -90,7 +90,7 @@ TILE_CATALOG: tuple[TileSpec, ...] = (
     # Utilities
     TileSpec('screen_capture', 'Screen capture', 'utilities', 'capture', can_toggle=False),
     TileSpec('modes', 'Modes', 'utilities', 'modes', can_toggle=True, sub_area='modes'),
-    TileSpec('keyboard', 'Keyboard', 'utilities', 'keyboard', can_toggle=False, sub_area='keyboard'),
+    TileSpec('keyboard', 'Keyboard', 'utilities', 'keyboard', can_toggle=True, sub_area='keyboard'),
     TileSpec('battery_saver', 'Battery Saver', 'utilities', 'battery_saver', can_toggle=True, sub_area='power'),
     TileSpec('keep_awake', 'Stay awake', 'utilities', 'awake', can_toggle=True, sub_area='power'),
     TileSpec('captions', 'Live Captions', 'utilities', 'captions', can_toggle=True),
@@ -101,6 +101,7 @@ TILE_CATALOG: tuple[TileSpec, ...] = (
     TileSpec('reduce_motion', 'Reduce motion', 'display', 'motion', can_toggle=True),
     TileSpec('accent_tint', 'Window tint', 'display', 'tint', can_toggle=True),
     TileSpec('displays', 'Displays', 'display', 'display', can_toggle=False),
+    TileSpec('auto_rotate', 'Auto-rotate', 'display', 'rotate', can_toggle=True),
     # Privacy & Audio
     TileSpec('mic_access', 'Mic access', 'privacy', 'mic', can_toggle=True, sub_area='sound'),
     TileSpec('camera_access', 'Camera access', 'privacy', 'camera', can_toggle=False, sub_area='privacy'),
@@ -533,11 +534,18 @@ class QuickSettingsControls:
                 pass
         dic = self._dictation_controller()
         dic_snap = dic.snapshot() if dic is not None else {'enabled': False, 'state': 'idle'}
+        osk = getattr(self._desktop(), 'osk', None)
+        osk_snap = osk.snapshot() if osk is not None and hasattr(osk, 'snapshot') else {}
         return {
             'layouts': layout_label,
             'dictationEnabled': bool(dic_snap.get('enabled')),
             'dictationState': str(dic_snap.get('state') or 'idle'),
             'dictationModel': str(dic_snap.get('modelLabel') or ''),
+            'oskAvailable': osk is not None,
+            'oskVisible': bool(osk_snap.get('visible')),
+            'oskFloating': bool(osk_snap.get('floating')),
+            'oskModifiers': bool(osk._show_modifiers()) if osk is not None and hasattr(osk, '_show_modifiers') else False,
+            'oskTabletMode': bool(osk_snap.get('tabletMode')),
             'canEdit': inputs is not None,
         }
 
@@ -748,8 +756,30 @@ class QuickSettingsControls:
             active = dark
             subtitle = 'On' if dark else 'Off'
         elif spec.id == 'keyboard':
-            subtitle = kb['layouts'] if kb['layouts'] != 'System default' else ''
-            active = bool(kb['dictationState'] == 'listening')
+            if kb.get('oskVisible'):
+                subtitle = 'Shown'
+                active = True
+            elif kb.get('oskTabletMode'):
+                subtitle = 'Tablet mode'
+                active = False
+            else:
+                subtitle = kb['layouts'] if kb['layouts'] != 'System default' else ''
+                active = bool(kb['dictationState'] == 'listening')
+        elif spec.id == 'auto_rotate':
+            ar = getattr(self._desktop(), 'autorotate', None)
+            if ar is None:
+                subtitle = 'Unavailable'
+                can_toggle = False
+                enabled = False
+            else:
+                ar_snap = ar.snapshot()
+                if not ar_snap.get('available'):
+                    subtitle = 'Unavailable'
+                    can_toggle = False
+                    enabled = False
+                else:
+                    active = bool(ar_snap.get('enabled'))
+                    subtitle = 'On' if active else 'Locked'
         elif spec.id == 'airplane_mode':
             active = self._airplane_on
             subtitle = 'On' if active else 'Off'
@@ -1167,7 +1197,17 @@ class QuickSettingsControls:
                 caps = getattr(self._desktop(), 'captions', None)
                 if getattr(caps, '_is_captions_controller', False) is True:
                     caps.toggle()
-        elif tile_id == 'dictation':
+        elif tile_id == 'keyboard':
+            osk = getattr(self._desktop(), 'osk', None)
+            if osk is not None:
+                osk.toggle()
+            else:
+                self.open_subarea('keyboard')
+                return
+        elif tile_id == 'auto_rotate':
+            ar = getattr(self._desktop(), 'autorotate', None)
+            if ar is not None:
+                ar.toggle()
             dic = self._dictation_controller()
             if dic is not None and dic.snapshot().get('enabled'):
                 dic.toggle()
@@ -1450,6 +1490,19 @@ class QuickSettingsControls:
             return
         if action == 'keyboardAction':
             sub = str(message.get('sub') or '')
+            osk = getattr(self._desktop(), 'osk', None)
+            if sub == 'toggleOsk' and osk is not None:
+                osk.toggle()
+                self.sync()
+                return
+            if sub == 'toggleModifiers' and osk is not None:
+                osk.dispatch_native({'kind': 'oskToggleModifiers'})
+                self.sync()
+                return
+            if sub == 'toggleFloating' and osk is not None:
+                osk.dispatch_native({'kind': 'oskSetFloat', 'floating': not bool(osk.prefs.get('floating'))})
+                self.sync()
+                return
             if sub == 'toggleDictation':
                 self._toggle_tile('dictation')
                 return

@@ -145,6 +145,7 @@ static const Destination destinations[]={
     {3,@"display.mode",@"Resolution and rate",@"refresh hz"},
     {3,@"display.scale",@"Scale",@"scaling zoom"},
     {3,@"display.transform",@"Orientation",@"rotation rotate portrait landscape"},
+    {3,@"autorotate.enabled",@"Automatic screen rotation",@"auto rotate portrait landscape sensor tablet convertible orientation"},
     {10,@"input.layout",@"Primary layout",@"keyboard"},
     {10,@"input.second",@"Second layout",@"keyboard switch"},
     {10,@"input.compose",@"Compose key",@"keyboard"},
@@ -169,6 +170,14 @@ static const Destination destinations[]={
     {10,@"dictation.enabled",@"Voice dictation",@"dictation voice speech whisper microphone rambler typing",4},
     {10,@"dictation.cleanSpeech",@"Clean up speech",@"dictation voice speech rambler filler stutter self correction prose punctuation",4},
     {10,@"dictation.engine",@"Speech engine",@"dictation voice speech whisper vulkan faster-whisper offline model",4},
+    {10,@"osk.activation",@"On-screen keyboard",@"virtual keyboard touch keyboard tablet convertible swipe glide",0},
+    {10,@"osk.panelButton",@"Keyboard button in top panel",@"on-screen keyboard toolbar panel touch",0},
+    {10,@"osk.swipe",@"Glide typing",@"swipe typing on-screen keyboard gesture",0},
+    {10,@"osk.predictions",@"Word suggestions",@"autocorrect prediction on-screen keyboard",0},
+    {10,@"osk.modifierRow",@"Linux modifier row",@"super ctrl alt esc arrows terminal on-screen keyboard",0},
+    {10,@"input.touch.enabled",@"Touchscreen",@"touch screen enable disable tablet convertible finger",5},
+    {10,@"input.touch.output",@"Touch display",@"touchscreen monitor mapping calibration rotate",5},
+    {10,@"input.touch.longPress",@"Press and hold for secondary click",@"touchscreen context menu right click long press",5},
     {18,@"printers.default",@"Default printer",@"printing choose"},
     {18,@"printers.list",@"Manage printers",@"printing pause resume remove test page ink toner paper supplies status"},
     {18,@"printers.queue",@"Print queue",@"printing jobs documents cancel waiting"},
@@ -2127,12 +2136,21 @@ static void drawInputDeviceGlyphInRect(int idx, NSRect rect, NSColor *ink) {
             [btns stroke];
             break;
         }
-        default: { // Dictation microphone
+        case 4: { // Dictation microphone
             [p appendBezierPathWithRoundedRect:NSMakeRect(6.6,2.0,4.8,8.0) xRadius:2.4 yRadius:2.4];
             [p appendBezierPathWithArcWithCenter:NSMakePoint(9.0,7.6) radius:4.6 startAngle:0 endAngle:180 clockwise:NO];
             [p moveToPoint:NSMakePoint(9.0,12.2)]; [p lineToPoint:NSMakePoint(9.0,15.6)];
             [p moveToPoint:NSMakePoint(6.2,15.6)]; [p lineToPoint:NSMakePoint(11.8,15.6)];
             [p stroke];
+            break;
+        }
+        default: { // Touchscreen (display frame + touch ripple + finger tap)
+            [p appendBezierPathWithRoundedRect:NSMakeRect(2.0,2.4,14.0,10.2) xRadius:1.8 yRadius:1.8];
+            [p appendBezierPathWithArcWithCenter:NSMakePoint(9.0,7.8) radius:2.6 startAngle:20 endAngle:160 clockwise:NO];
+            [p moveToPoint:NSMakePoint(9.0,7.8)]; [p lineToPoint:NSMakePoint(9.0,15.8)];
+            [p moveToPoint:NSMakePoint(6.8,15.8)]; [p lineToPoint:NSMakePoint(11.2,15.8)];
+            [p stroke];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(7.9,6.7,2.2,2.2)] fill];
             break;
         }
     }
@@ -2141,7 +2159,7 @@ static void drawInputDeviceGlyphInRect(int idx, NSRect rect, NSColor *ink) {
 
 @implementation InputDeviceSegments
 - (id)initWithTarget:(id)target action:(SEL)action {
-    NSArray *labels=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation");
+    NSArray *labels=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation|Touchscreen");
     if ((self=[super initWithFrame:NSZeroRect labels:labels target:target action:action])) {
         layoutMode=-1;
         [self setEqualWidths:NO];
@@ -2155,10 +2173,10 @@ static void drawInputDeviceGlyphInRect(int idx, NSRect rect, NSColor *ink) {
 }
 - (void)setSelectedIndex:(NSInteger)index {
     [super setSelectedIndex:index];
-    NSArray *fullTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation");
-    NSArray *shortTitles=words(@"Keyboard|Mouse|Touchpad|Stick|Dictation");
+    NSArray *fullTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation|Touchscreen");
+    NSArray *shortTitles=words(@"Keyboard|Mouse|Touchpad|Stick|Dictation|Touch");
     LMPalette pal=LMPaletteCurrent();
-    for (NSInteger i=0;i<5 && i<(NSInteger)[[self subviews] count];i++) {
+    for (NSInteger i=0;i<6 && i<(NSInteger)[[self subviews] count];i++) {
         LMSegmentButton *btn=(LMSegmentButton *)[self buttonAtIndex:i];
         NSString *shown=layoutMode==0 ? [fullTitles objectAtIndex:(NSUInteger)i]
             : (layoutMode==1 ? [shortTitles objectAtIndex:(NSUInteger)i] : @"");
@@ -2168,9 +2186,10 @@ static void drawInputDeviceGlyphInRect(int idx, NSRect rect, NSColor *ink) {
 - (CGFloat)configureForWidth:(CGFloat)width scale:(CGFloat)s selected:(int)sel {
     CGFloat sc=MAX(1.0,s);
     CGFloat share=[self visibleCount]/5.0; // Fewer devices keep their full names in a narrower window.
-    int nextMode=(width>=round(512*share*sc)) ? 0 : (width>=round(356*share*sc) ? 1 : 2);
-    NSArray *fullTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation");
-    NSArray *shortTitles=words(@"Keyboard|Mouse|Touchpad|Stick|Dictation");
+    CGFloat singleLineMin=[self visibleCount]>=6 ? 700.0 : 512.0*share;
+    int nextMode=(width>=round(singleLineMin*sc)) ? 0 : (width>=round(356*share*sc) ? 1 : 2);
+    NSArray *fullTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation|Touchscreen");
+    NSArray *shortTitles=words(@"Keyboard|Mouse|Touchpad|Stick|Dictation|Touch");
     if (nextMode!=layoutMode || fabs(sc-cachedScale)>0.01) {
         layoutMode=nextMode;
         cachedScale=sc;
@@ -2179,7 +2198,7 @@ static void drawInputDeviceGlyphInRect(int idx, NSRect rect, NSColor *ink) {
         [self setSymbolSize:iconSide aboveTitle:(layoutMode==1)];
         NSFont *segFont=LMFont((layoutMode==1 ? LMTypeCaptionSize : LMTypeLabelSize)*sc,NO);
         LMPalette pal=LMPaletteCurrent();
-        for (NSInteger i=0;i<5 && i<(NSInteger)[[self subviews] count];i++) {
+        for (NSInteger i=0;i<6 && i<(NSInteger)[[self subviews] count];i++) {
             LMSegmentButton *btn=(LMSegmentButton *)[self buttonAtIndex:i];
             NSString *shown=layoutMode==0 ? [fullTitles objectAtIndex:(NSUInteger)i]
                 : (layoutMode==1 ? [shortTitles objectAtIndex:(NSUInteger)i] : @"");
@@ -2188,7 +2207,7 @@ static void drawInputDeviceGlyphInRect(int idx, NSRect rect, NSColor *ink) {
         }
         [self resizeSubviewsWithOldSize:[self bounds].size];
     }
-    [self setSelectedIndex:MAX(0,MIN(4,sel))];
+    [self setSelectedIndex:MAX(0,MIN(5,sel))];
     if (layoutMode==1) return MAX(54.0,round(54.0*sc));
     if (layoutMode==2) return MAX(LMSizeTouchTarget,round(44.0*sc));
     return MAX(38.0,round(38.0*sc));
@@ -5266,6 +5285,7 @@ static NSArray *bundledProfileAvatars(void) {
         return;
     }
     if ([key isEqual:@"dictation.prepare"] || [key isEqual:@"dictation.cancelPrepare"] ||
+        [key isEqual:@"osk.toggle"] || [key isEqual:@"osk.clearWords"] ||
         [key isEqual:@"assistant.open"] || [key isEqual:@"assistant.refresh"] || [key isEqual:@"mcp.copyConfig"]) {
         [self send:key value:nil];
         return;
@@ -5862,6 +5882,53 @@ static NSArray *bundledProfileAvatars(void) {
     if ([modelStatus length] && ![modelStatus isEqualToString:dictErr]) [self help:modelStatus];
     else if (!ready && !canPrepare && ![dictErr length]) [self help:@"Offline and preview sessions cannot download speech models."];
 }
+- (void)oskSection {
+    NSDictionary *osk=field(state,@"osk");
+    if (![osk count]) return;
+    [self heading:@"On-Screen Keyboard"];
+    NSArray *actNames=field(osk,@"activationNames");
+    if ([actNames count])
+        [self choice:@"Show automatically" key:@"osk.activation" items:actNames index:number(osk,@"activation")];
+    [self check:@"Show keyboard button in top panel" key:@"osk.panelButton" on:number(osk,@"panelButton")];
+    [self check:@"Glide typing (swipe across letters)" key:@"osk.swipe" on:number(osk,@"swipe")];
+    [self check:@"Word suggestions and auto-correction" key:@"osk.predictions" on:number(osk,@"predictions")];
+    NSArray *modNames=field(osk,@"modifierRowNames");
+    if ([modNames count])
+        [self choice:@"Linux modifier row (Super, Ctrl, Alt, Esc)" key:@"osk.modifierRow"
+               items:modNames index:number(osk,@"modifierRow")];
+    NSString *toggleTitle=number(osk,@"visible") ? @"Hide On-Screen Keyboard" : @"Show On-Screen Keyboard";
+    [self buttons:[NSArray arrayWithObjects:
+        [self button:toggleTitle key:@"osk.toggle"],
+        [self button:@"Clear Learned Words" key:@"osk.clearWords"],nil]];
+}
+- (void)touchscreenTab {
+    NSDictionary *d=field(state,@"inputs");
+    NSDictionary *ar=field(state,@"autorotate");
+    NSDictionary *osk=field(state,@"osk");
+    [self heading:@"Touchscreen"];
+    [self check:@"Enable touchscreen" key:@"input.touch.enabled" on:number(d,@"touch.enabled")];
+    NSArray *outNames=field(d,@"touch.outputNames");
+    if ([outNames count])
+        [self choice:@"Touch display" key:@"input.touch.output" items:outNames index:number(d,@"touch.outputIndex")];
+    [self check:@"Press and hold for secondary click"
+         detail:@"Hold one finger on an item to open its context menu"
+            key:@"input.touch.longPress" on:number(d,@"touch.longPress")];
+    if ([ar count] && (number(ar,@"available") || number(ar,@"enabled"))) {
+        NSSwitch *rot=[self check:@"Automatic screen rotation"
+                           detail:@"Rotate the built-in display between landscape and portrait as you turn the device"
+                              key:@"autorotate.enabled" on:number(ar,@"enabled")];
+        [rot setEnabled:number(ar,@"available")];
+    }
+    if ([osk count]) {
+        [self heading:@"Convertible & Touch Keyboard"];
+        NSArray *actNames=field(osk,@"activationNames");
+        if ([actNames count])
+            [self choice:@"Show on-screen keyboard" key:@"osk.activation" items:actNames index:number(osk,@"activation")];
+        [self check:@"Show keyboard button in top panel" key:@"osk.panelButton" on:number(osk,@"panelButton")];
+        NSString *toggleTitle=number(osk,@"visible") ? @"Hide On-Screen Keyboard" : @"Show On-Screen Keyboard";
+        [self buttons:[NSArray arrayWithObject:[self button:toggleTitle key:@"osk.toggle"]]];
+    }
+}
 - (void)inputDevices {
     NSDictionary *d=field(state,@"inputs");
     BOOL hasInputs=[field(d,@"layoutNames") count]>0;
@@ -5869,10 +5936,11 @@ static NSArray *bundledProfileAvatars(void) {
         [self dictationTab];
         return;
     }
-    if (tab<0 || tab>4) tab=0;
-    // A touchpad or stick this computer never had has no tab, unless search or a command asked for it.
+    if (tab<0 || tab>5) tab=0;
+    // A touchpad, stick or touchscreen this computer never had has no tab, unless search or a command asked for it.
     [deviceTabs setSegment:2 hidden:tab!=2 && field(d,@"pad.shown") && !number(d,@"pad.shown")];
     [deviceTabs setSegment:3 hidden:tab!=3 && field(d,@"stick.shown") && !number(d,@"stick.shown")];
+    [deviceTabs setSegment:5 hidden:tab!=5 && !number(d,@"touch.shown")];
     [deviceTabs configureForWidth:560 scale:scale selected:tab];
     [nextControls setObject:deviceTabs forKey:@"tab"];
     if ([deviceTabs selectedButton]) [order addObject:[deviceTabs selectedButton]];
@@ -5880,16 +5948,22 @@ static NSArray *bundledProfileAvatars(void) {
     deviceTabsRow->ungrouped=YES;
     deviceTabsRow->gap=LMSpace4;
 
-    NSArray *tabTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation");
+    NSArray *tabTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation|Touchscreen");
     if (compact || NSWidth([self bounds])<440)
         [self heading:[tabTitles objectAtIndex:tab]];
     if (tab==2 && field(d,@"pad.present") && !number(d,@"pad.present"))
         [self help:@"No touchpad is connected. These settings apply when you connect one."];
     if (tab==3 && field(d,@"stick.present") && !number(d,@"stick.present"))
         [self help:@"No pointing stick is connected. These settings apply when you connect one."];
+    if (tab==5 && !number(d,@"touch.present"))
+        [self help:@"No touchscreen is connected. These settings apply when you connect one."];
 
     if (tab==4) {
         [self dictationTab];
+        return;
+    }
+    if (tab==5) {
+        [self touchscreenTab];
         return;
     }
     if (!tab) {
@@ -5913,6 +5987,7 @@ static NSArray *bundledProfileAvatars(void) {
             [self choice:@"Summon Lumen" key:@"input.summon" items:field(d,@"summonNames") index:number(d,@"summon")];
             [self slider:@"Lumen height" key:@"input.summonHeight" min:30 max:90 value:number(d,@"summonHeight")];
         }
+        [self oskSection];
         return;
     }
     NSString *prefix=[words(@"|mouse.|pad.|stick.") objectAtIndex:tab];
@@ -6123,6 +6198,15 @@ static NSArray *bundledProfileAvatars(void) {
         }
         [self choice:@"Scale" key:@"display.scale" items:scales index:number(d,@"scale")];
         [self choice:@"Orientation" key:@"display.transform" items:field(d,@"transforms") index:number(d,@"transform")];
+    }
+    NSDictionary *ar=field(state,@"autorotate");
+    if ([ar count]) {
+        BOOL avail=number(ar,@"available");
+        NSSwitch *rot=[self check:@"Automatic screen rotation"
+                           detail:avail ? @"Rotate the built-in display between landscape and portrait as you turn the device."
+                                        : @"Requires a built-in orientation sensor on a tablet or convertible laptop."
+                              key:@"autorotate.enabled" on:avail && number(ar,@"enabled")];
+        [rot setEnabled:avail];
     }
     if ([field(d,@"positions") count]>1) {
         NSMutableArray *directions=[NSMutableArray array];

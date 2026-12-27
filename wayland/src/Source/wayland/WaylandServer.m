@@ -56,6 +56,7 @@
 #include "WaylandDrag.inc"
 #include "DesktopLayers.inc"
 #include "TextInput.inc"
+#include "WaylandTouch.inc"
 #include "Beside.inc"
 #include "Activation.inc"
 #include "ShortcutsInhibit.inc"
@@ -96,7 +97,7 @@ handle_global(void *data, struct wl_registry *registry, uint32_t name,
   NSDebugLog(@"wayland: registering interface '%s'", interface);
   if (strcmp(interface, wl_data_device_manager_interface.name) == 0 && version >= 3)
     wlconfig->data_manager = wl_registry_bind(registry, name, &wl_data_device_manager_interface, 3);
-  else if (getenv("LUMEN_LAYER_CLIENT") && !strcmp(interface, zwp_text_input_manager_v3_interface.name))
+  else if (!strcmp(interface, zwp_text_input_manager_v3_interface.name))
     wlconfig->textManager = wl_registry_bind(registry, name, &zwp_text_input_manager_v3_interface, 1);
   else if (getenv("LUMEN_DESKTOP") && strcmp(interface, lumen_beside_v1_interface.name) == 0)
     wlconfig->beside_name = name;
@@ -294,6 +295,7 @@ NSToWayland(struct window *window, int ns_y)
     }
   if (wlconfig->seat && wlconfig->data_manager)
     wlconfig->drag = [[GSWaylandDrag alloc] initWithConfig:wlconfig];
+  wlconfig->primary_touch_id = -1;
 
   if (!wlconfig->compositor)
     {
@@ -350,11 +352,59 @@ NSToWayland(struct window *window, int ns_y)
 		   forMode:mode];
 }
 
+- (void)lumenSyncTextInput
+{
+  syncAppKitTextInput(wlconfig);
+}
+
+- (void)lumenTextInputChanged:(NSNotification *)note
+{
+  (void)note;
+  [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                           selector:@selector(lumenSyncTextInput)
+                                             object:nil];
+  [self performSelector:@selector(lumenSyncTextInput)
+             withObject:nil
+             afterDelay:0.0];
+}
+
+- (void)postEvent:(NSEvent *)anEvent atStart:(BOOL)flag
+{
+  [super postEvent:anEvent atStart:flag];
+  if (wlconfig && wlconfig->textSurfaceWindow && anEvent)
+    {
+      NSEventType t = [anEvent type];
+      if (t == NSLeftMouseUp || t == NSKeyDown || t == NSAppKitDefined)
+        {
+          [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                                   selector:@selector(lumenSyncTextInput)
+                                                     object:nil];
+          [self performSelector:@selector(lumenSyncTextInput)
+                     withObject:nil
+                     afterDelay:0.0];
+        }
+    }
+}
+
 - (id)initWithAttributes:(NSDictionary *)info
 {
   NSDebugLog(@"WaylandServer initWithAttributes");
   [super initWithAttributes:info];
   [self _initWaylandContext];
+
+  if (!wlconfig->textObserversAdded && wlconfig->textInput)
+    {
+      NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+      NSArray *names = [NSArray arrayWithObjects:
+        NSControlTextDidBeginEditingNotification,
+        NSControlTextDidEndEditingNotification,
+        NSWindowDidBecomeKeyNotification,
+        NSWindowDidResignKeyNotification,
+        nil];
+      for (NSString *n in names)
+        [nc addObserver:self selector:@selector(lumenTextInputChanged:) name:n object:nil];
+      wlconfig->textObserversAdded = YES;
+    }
 
   [self setupRunLoopInputSourcesForMode:NSDefaultRunLoopMode];
   [self setupRunLoopInputSourcesForMode:NSConnectionReplyMode];
@@ -367,6 +417,9 @@ NSToWayland(struct window *window, int ns_y)
 - (void)dealloc
 {
   WLStopKeyRepeat(wlconfig);
+  WLTouchClear(wlconfig);
+  [[NSNotificationCenter defaultCenter] removeObserver:self];
+  if (wlconfig->touch) wl_touch_destroy(wlconfig->touch);
   clearTransaction(wlconfig);
   if (wlconfig->textInput) zwp_text_input_v3_destroy(wlconfig->textInput);
   if (wlconfig->textManager) zwp_text_input_manager_v3_destroy(wlconfig->textManager);

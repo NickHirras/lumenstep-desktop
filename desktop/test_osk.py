@@ -1,0 +1,381 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Unit and headless Wayland session tests for LumenStep On-Screen Keyboard & Touchscreen."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import testenv
+testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] == ['shell'])
+
+import osk as osk_mod
+from osk_engine import OSKEngine
+
+
+class OSKUnitTests(unittest.TestCase):
+    def _make_rig(self, *, personal=False, config_path=None, user_words_path=None):
+        sent: list[dict] = []
+        layers_sent: list[tuple] = []
+        dic = MagicMock()
+        dic.snapshot.return_value = {'enabled': True, 'state': 'idle'}
+        clip = MagicMock()
+        layers = SimpleNamespace(
+            sizes={'HEADLESS-1': (1440, 900)},
+            send=lambda kind, **kw: layers_sent.append((kind, kw)),
+            panel=MagicMock(),
+        )
+        desktop = SimpleNamespace(
+            layers=layers,
+            dictation=dic,
+            clipboard=clip,
+            settings=SimpleNamespace(inputs=None, channel=None, quick_settings=None),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rt = Path(tmp)
+            engine = OSKEngine(
+                aspell_path=None,
+                user_words_path=user_words_path,
+                personal=personal,
+                load_aspell_async=False,
+            )
+            svc = osk_mod.OSKService(
+                desktop,
+                runtime=rt,
+                personal=personal,
+                config_path=config_path,
+                spawn_helper=False,
+                engine=engine,
+            )
+            svc._send_vkbd = lambda payload: (sent.append(payload), True)[1]
+            return svc, sent, layers_sent, dic, clip, rt
+
+    def test_prefs_persistence_and_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / 'osk.json'
+            words = Path(tmp) / 'words.json'
+            svc, _sent, _layers, _dic, _clip, _rt = self._make_rig(
+                personal=True, config_path=cfg, user_words_path=words
+            )
+            svc.set_preference('osk.activation', 1)
+            svc.set_preference('osk.panelButton', True)
+            svc.set_preference('osk.swipe', False)
+            self.assertEqual(stat.S_IMODE(cfg.stat().st_mode), 0o600)
+            loaded = osk_mod.load_prefs(cfg)
+            self.assertEqual(loaded['activation'], 'always')
+            self.assertTrue(loaded['panel_button'])
+            self.assertFalse(loaded['swipe'])
+            self.assertTrue(svc.panel_button_visible())
+
+            svc.engine.record_user_word('lumenstep')
+            self.assertGreaterEqual(svc.engine.learned_word_count(), 1)
+            msg = svc.set_preference('osk.clearWords', None)
+            self.assertEqual(msg, 'Learned words cleared.')
+            self.assertEqual(svc.engine.learned_word_count(), 0)
+
+    def test_auto_show_password_and_terminal_policies(self):
+        svc, sent, layers_sent, _dic, _clip, _rt = self._make_rig()
+        self.assertFalse(svc.visible)
+
+        # IME focus alone without touch/tablet does not auto-show in 'auto'.
+        svc._handle_helper_event({'type': 'ime', 'active': True, 'purpose': 0, 'hint': 0})
+        self.assertFalse(svc.visible)
+
+        # Tablet mode brings OSK up automatically.
+        svc.tablet_mode = True
+        svc._evaluate_visibility()
+        self.assertTrue(svc.visible)
+        self.assertTrue(layers_sent and layers_sent[-1][0] == 'oskState' and layers_sent[-1][1]['present'] == 1)
+
+        # Password field suppresses predictions, swipe, and word learning.
+        svc._handle_helper_event({'type': 'ime', 'active': True, 'purpose': osk_mod.PURPOSE_PASSWORD, 'hint': 0})
+        self.assertFalse(svc._predictions_active())
+        p = svc.payload()
+        self.assertEqual(p['sensitive'], 1)
+        self.assertEqual(p['swipeEnabled'], 0)
+        self.assertEqual(p['candidates'], ['', '', ''])
+        sent.clear()
+        svc.handle_swipe(svc.engine.ideal_swipe_path('hello'))
+        self.assertEqual(sent, [])
+
+        # Terminal auto-shows Linux modifier row and suppresses predictions.
+        svc._handle_helper_event({'type': 'ime', 'active': True, 'purpose': osk_mod.PURPOSE_TERMINAL, 'hint': 0})
+        self.assertTrue(svc._show_modifiers())
+        self.assertFalse(svc._predictions_active())
+
+        # Screen lock hides OSK and clears modifiers immediately.
+        svc.ctrl_state = 1
+        svc._set_locked(True)
+        self.assertFalse(svc.visible)
+        self.assertEqual(svc.ctrl_state, 0)
+
+    def test_tap_autocorrect_undo_swipe_and_super_double_tap(self):
+        svc, sent, _layers, dic, clip, _rt = self._make_rig()
+        svc.show(manual=True)
+        svc._handle_helper_event({'type': 'ime', 'active': True, 'purpose': 0, 'hint': 0})
+        svc.shift_state = 0
+
+        # Typo "teh " auto-corrects to "the ", Backspace reverts to "teh ".
+        for ch in 'teh':
+            svc.handle_key(ch)
+        sent.clear()
+        svc.handle_key('space')
+        self.assertEqual(
+            sent,
+            [
+                {'cmd': 'key', 'key': 'BackSpace', 'mods': 0},
+                {'cmd': 'key', 'key': 'BackSpace', 'mods': 0},
+                {'cmd': 'key', 'key': 'BackSpace', 'mods': 0},
+                {'cmd': 'text', 'text': 'the'},
+                {'cmd': 'text', 'text': ' '},
+            ],
+        )
+        sent.clear()
+        svc.handle_key('BackSpace')
+        self.assertEqual(
+            sent,
+            [
+                {'cmd': 'key', 'key': 'BackSpace', 'mods': 0},
+                {'cmd': 'key', 'key': 'BackSpace', 'mods': 0},
+                {'cmd': 'key', 'key': 'BackSpace', 'mods': 0},
+                {'cmd': 'key', 'key': 'BackSpace', 'mods': 0},
+                {'cmd': 'text', 'text': 'teh '},
+            ],
+        )
+
+        # Swipe commits top word.
+        sent.clear()
+        svc.handle_swipe(svc.engine.ideal_swipe_path('hello'))
+        self.assertTrue(any(c.get('cmd') == 'text' and 'hello' in c.get('text', '').lower() for c in sent), sent)
+
+        # Second tap on latched Super sends bare Super_L (All Apps).
+        sent.clear()
+        svc.handle_modifier('super')
+        self.assertEqual(svc.super_state, 1)
+        svc.handle_modifier('super')
+        self.assertEqual(svc.super_state, 0)
+        self.assertEqual(sent, [{'cmd': 'key', 'key': 'Super_L', 'mods': 0}])
+
+        # Dictation and Clipboard actions call shell controllers cleanly.
+        svc.dispatch_native({'kind': 'oskDictation'})
+        dic.toggle.assert_called_once()
+        svc.dispatch_native({'kind': 'oskClipboard'})
+        clip.show.assert_called_once()
+
+
+def _run_shell_integration():
+    import gi
+    import socket
+    gi.require_version('Gio', '2.0')
+    gi.require_version('Gtk', '3.0')
+    from gi.repository import Gtk
+    import shell
+
+    runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+    shots = Path('/shots')
+    os.environ['LUMEN_AUTOROTATE_TEST'] = '1'
+    os.environ['LUMEN_RUN'] = str(runtime)
+    ar_file = runtime / 'lumen-autorotate-test.json'
+    ar_file.write_text(json.dumps({'available': True, 'orientation': 'normal', 'immediate': True}), encoding='utf-8')
+
+    def pump(seconds: float = 0.0, cond=None):
+        deadline = time.monotonic() + seconds
+        while True:
+            while Gtk.events_pending():
+                Gtk.main_iteration_do(False)
+            if cond is not None and cond():
+                return
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.02)
+        if cond is not None:
+            raise AssertionError('Timed out waiting for condition')
+
+    def capture(filename: str, delay: float = 0.35):
+        if delay > 0:
+            pump(delay)
+        subprocess.run(['grim', str(shots / filename)], check=True)
+
+    def tablet_cmd(payload: dict):
+        sock_path = runtime / 'lumen-tablet.sock'
+        if not sock_path.is_socket():
+            return False
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(1.0)
+            s.connect(str(sock_path))
+            s.sendall((json.dumps(payload) + '\n').encode('utf-8'))
+        return True
+
+    desktop = shell.Desktop()
+    pump(4.0, lambda: bool(desktop.layers and desktop.layers.sizes))
+    out_name = next(iter(desktop.layers.sizes))
+    pump(0.4)
+
+    # 1. Convertible tablet-mode switch & docked OSK in Landscape Light.
+    tablet_cmd({'cmd': 'set_tablet_mode', 'enabled': True, 'has_touch': True})
+    pump(0.5)
+    desktop.osk.show(manual=True)
+    pump(0.6)
+    assert desktop.osk.visible
+    capture('osk-landscape-light.png')
+
+    def _virtual_pointer(width: int, height: int):
+        import struct
+
+        sock = socket.socket(socket.AF_UNIX)
+        sock.connect(os.path.join(os.environ['XDG_RUNTIME_DIR'], os.environ['WAYLAND_DISPLAY']))
+
+        def send(obj, opcode, *words):
+            sock.sendall(struct.pack(f'={len(words)+2}I', obj, (8 + 4 * len(words)) << 16 | opcode, *words))
+
+        send(1, 1, 2)
+        send(1, 0, 3)
+        iface = b'zwlr_virtual_pointer_manager_v1\0'
+        found = False
+        while True:
+            obj, hdr = struct.unpack('=II', sock.recv(8, socket.MSG_WAITALL))
+            data = sock.recv((hdr >> 16) - 8, socket.MSG_WAITALL)
+            if obj == 3:
+                break
+            if obj == 2 and data[8:8 + len(iface)] == iface:
+                name, = struct.unpack_from('=I', data)
+                padded = iface.ljust((len(iface) + 3) & ~3, b'\0')
+                send(2, 0, name, len(iface), *struct.unpack(f'={len(padded)//4}I', padded), 1, 4)
+                send(4, 0, 0, 5)
+                found = True
+        assert found, 'zwlr_virtual_pointer_manager_v1 missing'
+
+        def move(x, y):
+            now = int(time.monotonic() * 1000) & 0xffffffff
+            send(5, 1, now, int(x), int(y), int(width), int(height))
+            send(5, 4)
+
+        def button(down):
+            now = int(time.monotonic() * 1000) & 0xffffffff
+            send(5, 2, now, 0x110, 1 if down else 0)
+            send(5, 4)
+
+        return sock, move, button
+
+    # 2. Mid-swipe glide trail across letter grid (pointer drag on OSK surface: h -> e -> l -> o).
+    # Landscape 1440x900 docked OSK height ~258 -> y0=642; alpha grid row1 y~717, row2 y~769, centered 1180px wide.
+    vp_sock, vp_move, vp_button = _virtual_pointer(1440, 900)
+    try:
+        vp_move(755, 769)
+        pump(0.1)
+        vp_button(True)
+        for px, py in ((755, 769), (392, 717), (1073, 769), (1028, 717)):
+            vp_move(px, py)
+            pump(0.05)
+        capture('osk-swipe-trail-light.png', delay=0.02)
+        vp_button(False)
+        pump(0.4)
+
+        # 3. Emoji & Symbols picker.
+        # Toolbar emoji button is 2nd icon from left inside centered 1180px grid (x0=130).
+        vp_move(191, 664)
+        pump(0.1)
+        vp_button(True)
+        pump(0.05)
+        vp_button(False)
+        pump(0.5)
+        capture('osk-emoji-light.png')
+        # Emoji height is ~300px (y0=600); toolbar mid y is ~622.
+        vp_move(191, 622)
+        pump(0.1)
+        vp_button(True)
+        pump(0.05)
+        vp_button(False)  # back to alpha
+        pump(0.4)
+    finally:
+        vp_sock.close()
+
+    # 4. Linux modifier & navigation row in Dark appearance.
+    desktop.osk.modifiers_override = True
+    desktop.osk.ctrl_state = 1
+    desktop.osk.push_state()
+    desktop.toggle_scheme()
+    pump(0.6)
+    capture('osk-terminal-modifiers-dark.png')
+    desktop.toggle_scheme()
+    desktop.osk.modifiers_override = False
+    desktop.osk.ctrl_state = 0
+    desktop.osk.push_state()
+    pump(0.5)
+
+    # 5. Voice Dictation green Privacy Pill on toolbar.
+    orig_snap = desktop.dictation.snapshot
+    desktop.dictation.snapshot = lambda: dict(orig_snap(), enabled=1, state='listening')
+    desktop.osk.on_dictation_changed()
+    pump(0.5)
+    capture('osk-dictation-pill-light.png')
+    desktop.dictation.snapshot = orig_snap
+    desktop.osk.on_dictation_changed()
+    pump(0.4)
+
+    # 6. Quick Settings Keyboard sub-area alongside OSK.
+    qs = desktop.settings.quick_settings
+    qs.toggle_native(desktop.layers, out_name, 1440 - 135)
+    pump(2.0, lambda: qs.is_open())
+    qs.open_subarea('keyboard')
+    pump(0.6)
+    capture('osk-quick-settings-light.png')
+    qs.hide()
+    pump(1.5, lambda: not qs.is_open())
+
+    # 7. Floating mini-keyboard mode.
+    desktop.osk.dispatch_native({'kind': 'oskSetFloat', 'floating': True, 'x': 486, 'y': 280})
+    pump(0.6)
+    capture('osk-floating-light.png')
+    desktop.osk.dispatch_native({'kind': 'oskSetFloat', 'floating': False})
+    pump(0.5)
+
+    # 8. Auto-rotation: Landscape 1440x900 -> Portrait 900x1440 (90°).
+    ar_file.write_text(json.dumps({'available': True, 'orientation': 'left-up', 'immediate': True}), encoding='utf-8')
+    pump(5.0, lambda: desktop.layers.sizes.get(out_name) == (900, 1440))
+    desktop.osk.push_state()
+    pump(0.7)
+    capture('osk-portrait-light.png')
+
+    # Restore landscape and verify Reduced Motion stillness.
+    ar_file.write_text(json.dumps({'available': True, 'orientation': 'normal', 'immediate': True}), encoding='utf-8')
+    pump(4.0, lambda: desktop.layers.sizes.get(out_name) == (1440, 900))
+    os.environ['LUMEN_REDUCED_MOTION'] = 'YES'
+    try:
+        desktop.osk.ctrl_state = 1
+        desktop.osk.push_state()
+        pump(0.25)
+        capture('osk-rm-1.png')
+        capture('osk-rm-2.png')
+        # Compare the OSK region (exclude Editor's blinking text caret in the upper window).
+        diff = subprocess.run(
+            ['compare', '-metric', 'AE',
+             f'{shots}/osk-rm-1.png[1440x300+0+600]',
+             f'{shots}/osk-rm-2.png[1440x300+0+600]', 'null:'],
+            capture_output=True, text=True,
+        ).stderr.split()[0]
+        assert float(diff) == 0, f'{diff} pixels moved under LUMEN_REDUCED_MOTION=YES'
+        (shots / 'osk-rm-1.png').unlink(missing_ok=True)
+        (shots / 'osk-rm-2.png').unlink(missing_ok=True)
+    finally:
+        os.environ.pop('LUMEN_REDUCED_MOTION', None)
+
+    desktop.osk.hide(manual=True)
+    pump(0.4)
+    print('OSK headless Wayland checks passed:', out_name)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['shell']:
+        _run_shell_integration()
+    else:
+        unittest.main(argv=[sys.argv[0], *sys.argv[1:]])

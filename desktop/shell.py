@@ -39,6 +39,8 @@ from continuity import ContinuityService
 from casting import CastingService
 from dictation import DictationController
 from captions import CaptionsController
+from osk import OSKService
+from autorotate import AutoRotateController
 from lumen_mcp import MCPController, default_runtime_dir
 from assistant_broker import AssistantBroker
 from widgets import WidgetBroker
@@ -330,13 +332,23 @@ class Desktop:
             self,
             out_dir=OUT,
             personal=PERSONAL,
-            on_change=lambda: self.settings.publish() if self.settings.channel else None,
+            on_change=self._on_dictation_changed,
         )
         self.captions = CaptionsController(
             self,
             out_dir=OUT,
             personal=PERSONAL,
             on_change=lambda: self.settings.publish() if self.settings.channel else None,
+        )
+        self.osk = OSKService(
+            self,
+            runtime=default_runtime_dir(),
+            personal=PERSONAL,
+        )
+        self.autorotate = AutoRotateController(
+            self,
+            runtime=default_runtime_dir(),
+            personal=PERSONAL,
         )
         self.continuity = ContinuityService(
             desktop=self,
@@ -493,6 +505,8 @@ class Desktop:
             self.dictation.sync_appearance()
         if getattr(self, 'captions', None):
             self.captions.sync_appearance()
+        if getattr(self, 'osk', None):
+            self.osk.sync_appearance()
         if getattr(self, 'activities', None):
             self.activities.sync_appearance()
         if hasattr(self, 'launcher'):
@@ -611,6 +625,12 @@ class Desktop:
     def _on_casting_changed(self):
         self.settings.on_casting_changed()
 
+    def _on_dictation_changed(self):
+        if getattr(self, 'osk', None):
+            self.osk.on_dictation_changed()
+        if self.settings.channel:
+            self.settings.publish()
+
     def _on_casting_pairing(self, req):
         self.settings.on_casting_pairing(req)
 
@@ -631,6 +651,10 @@ class Desktop:
             self.dictation.shutdown()
         if getattr(self, 'captions', None):
             self.captions.shutdown()
+        if getattr(self, 'osk', None):
+            self.osk.shutdown()
+        if getattr(self, 'autorotate', None):
+            self.autorotate.shutdown()
         if getattr(self, 'assistant', None):
             self.assistant.shutdown()
         import local_models

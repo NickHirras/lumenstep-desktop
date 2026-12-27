@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Verify wl_touch single-finger mouse synthesis, double-tap, long-press
+// secondary click, 1-finger drag-scroll inside NSScrollView, multi-touch slot
+// delivery, and seat capability removal cleanup without physical touch hardware.
+#import <AppKit/AppKit.h>
+#import "wayland/WaylandServer.h"
+#include <assert.h>
+#include <sys/socket.h>
+#include <wayland-server-core.h>
+
+extern const struct wl_seat_listener seat_listener;
+extern const struct wl_touch_listener touch_listener;
+extern const struct wl_interface wl_seat_interface, wl_touch_interface;
+
+static NSMutableArray *mouseEvents;
+static NSMutableArray *multiEvents;
+static BOOL acceptMulti;
+static BOOL useScrollWin;
+static int touches;
+
+@interface TouchTestView : NSObject
+@end
+@implementation TouchTestView
+- (id)contentView { return self; }
+- (NSPoint)convertPoint:(NSPoint)pt fromView:(id)v { (void)v; return pt; }
+- (BOOL)lumenAcceptsMultiTouch { return acceptMulti; }
+- (void)lumenTouchDown:(int)tid point:(NSPoint)pt time:(NSTimeInterval)ts {
+  (void)ts;
+  [multiEvents addObject:[NSString stringWithFormat:@"down:%d:%.0f,%.0f", tid, pt.x, pt.y]];
+}
+- (void)lumenTouchMoved:(int)tid point:(NSPoint)pt time:(NSTimeInterval)ts {
+  (void)ts;
+  [multiEvents addObject:[NSString stringWithFormat:@"move:%d:%.0f,%.0f", tid, pt.x, pt.y]];
+}
+- (void)lumenTouchUp:(int)tid point:(NSPoint)pt time:(NSTimeInterval)ts {
+  (void)ts;
+  [multiEvents addObject:[NSString stringWithFormat:@"up:%d:%.0f,%.0f", tid, pt.x, pt.y]];
+}
+- (void)lumenTouchCancelled {
+  [multiEvents addObject:@"cancel"];
+}
+@end
+
+static TouchTestView *fakeWin;
+static NSObject *scrollWin;
+
+@interface FakeScrollWin : NSObject {
+  NSScrollView *_sv;
+}
+- (id)initWithScrollView:(NSScrollView *)sv;
+@end
+@implementation FakeScrollWin
+- (id)initWithScrollView:(NSScrollView *)sv {
+  if ((self = [super init])) _sv = [sv retain];
+  return self;
+}
+- (id)contentView { return _sv; }
+@end
+
+@interface TouchTestServer : NSObject
+@end
+@implementation TouchTestServer
++ (void)initializeMouseIfRequired {}
++ (void)postEvent:(NSEvent *)event atStart:(BOOL)flag {
+  (void)flag;
+  NSEventType t = [event type];
+  if (t == NSScrollWheel) {
+    double sx = [event deltaX] * 15.0 + 0.0;
+    double sy = [event deltaY] * 15.0 + 0.0;
+    [mouseEvents addObject:[NSString stringWithFormat:@"scroll:%.0f,%.0f", sx, sy]];
+  } else {
+    [mouseEvents addObject:[NSString stringWithFormat:@"%d:%d:%.0f,%.0f",
+      (int)t, (int)[event clickCount], [event locationInWindow].x, [event locationInWindow].y]];
+  }
+}
+@end
+
+GSDisplayServer *GSCurrentServer(void) { return (GSDisplayServer *)[TouchTestServer class]; }
+NSWindow *GSWindowWithNumber(NSInteger num) {
+  if (num != 1) return nil;
+  return (NSWindow *)(useScrollWin ? (id)scrollWin : (id)fakeWin);
+}
+
+static struct wl_resource *serverSeat;
+static void release(struct wl_client *c, struct wl_resource *r) { (void)c; wl_resource_destroy(r); }
+static void touchGone(struct wl_resource *r) { (void)r; touches--; }
+static const struct { void (*release)(struct wl_client *, struct wl_resource *); } touchCalls = { release };
+static void getPointer(struct wl_client *c, struct wl_resource *r, uint32_t id) { (void)c; (void)r; (void)id; assert(0); }
+static void getKeyboard(struct wl_client *c, struct wl_resource *r, uint32_t id) { (void)c; (void)r; (void)id; assert(0); }
+static void getTouch(struct wl_client *c, struct wl_resource *r, uint32_t id) {
+  (void)r;
+  touches++;
+  wl_resource_set_implementation(wl_resource_create(c, &wl_touch_interface, 5, id),
+                                 &touchCalls, NULL, touchGone);
+}
+static const struct {
+  void (*p)(struct wl_client *, struct wl_resource *, uint32_t);
+  void (*k)(struct wl_client *, struct wl_resource *, uint32_t);
+  void (*t)(struct wl_client *, struct wl_resource *, uint32_t);
+  void (*rel)(struct wl_client *, struct wl_resource *);
+} seatCalls = { getPointer, getKeyboard, getTouch, release };
+static void bindSeat(struct wl_client *c, void *d, uint32_t v, uint32_t id) {
+  (void)d;
+  serverSeat = wl_resource_create(c, &wl_seat_interface, v, id);
+  wl_resource_set_implementation(serverSeat, &seatCalls, NULL, NULL);
+}
+static void global(void *data, struct wl_registry *reg, uint32_t id, const char *name, uint32_t ver) {
+  (void)ver;
+  WaylandConfig *cfg = data;
+  if (!strcmp(name, "wl_seat")) {
+    cfg->seat = wl_registry_bind(reg, id, &wl_seat_interface, 5);
+    wl_seat_add_listener(cfg->seat, &seat_listener, cfg);
+  }
+}
+static void removed(void *data, struct wl_registry *reg, uint32_t id) { (void)data; (void)reg; (void)id; }
+static const struct wl_registry_listener regEvents = { global, removed };
+
+extern const struct wl_interface wl_compositor_interface, wl_surface_interface;
+static struct wl_compositor *comp;
+static void mk_surf(struct wl_client *c, struct wl_resource *r, uint32_t id) {
+  (void)r;
+  wl_resource_set_implementation(wl_resource_create(c, &wl_surface_interface, 3, id), NULL, NULL, NULL);
+}
+static const struct {
+  void (*create_surface)(struct wl_client *, struct wl_resource *, uint32_t);
+  void (*create_region)(struct wl_client *, struct wl_resource *, uint32_t);
+} compCalls = { mk_surf, NULL };
+static void bindComp(struct wl_client *c, void *d, uint32_t v, uint32_t id) {
+  (void)d;
+  struct wl_resource *sc = wl_resource_create(c, &wl_compositor_interface, v < 3 ? v : 3, id);
+  wl_resource_set_implementation(sc, &compCalls, NULL, NULL);
+}
+static void regComp(void *data, struct wl_registry *reg, uint32_t id, const char *name, uint32_t ver) {
+  (void)data; (void)ver;
+  if (!strcmp(name, "wl_compositor"))
+    comp = wl_registry_bind(reg, id, &wl_compositor_interface, 3);
+}
+static const struct wl_registry_listener compListener = { regComp, removed };
+
+static struct wl_display *server;
+static void serve(WaylandConfig *cfg) {
+  wl_display_flush(cfg->display);
+  wl_event_loop_dispatch(wl_display_get_event_loop(server), 0);
+  wl_display_flush_clients(server);
+}
+
+static void spinRunLoop(NSTimeInterval secs) {
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:secs]];
+}
+
+int main(void) {
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  mouseEvents = [NSMutableArray new];
+  multiEvents = [NSMutableArray new];
+  fakeWin = [TouchTestView new];
+
+  // Build a headless NSScrollView with tall content & child button (no display server needed).
+  NSScrollView *sv = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)] autorelease];
+  NSView *doc = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 400, 900)] autorelease];
+  NSView *btn = [[[NSView alloc] initWithFrame:NSMakeRect(40, 40, 120, 40)] autorelease];
+  [doc addSubview:btn];
+  [sv setDocumentView:doc];
+  scrollWin = [[FakeScrollWin alloc] initWithScrollView:sv];
+
+  int ends[2];
+  assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends));
+  server = wl_display_create();
+  assert(wl_global_create(server, &wl_seat_interface, 5, NULL, bindSeat));
+  assert(wl_client_create(server, ends[0]));
+
+  WaylandConfig cfg = {
+    .display = wl_display_connect_to_fd(ends[1]),
+    .seat_version = 5,
+    .primary_touch_id = -1,
+    .mouse_scroll_multiplier = 1.0f,
+  };
+  wl_registry_add_listener(wl_display_get_registry(cfg.display), &regEvents, &cfg);
+  serve(&cfg);
+  assert(wl_display_dispatch(cfg.display) >= 0);
+  serve(&cfg);
+  assert(serverSeat);
+
+  wl_resource_post_event(serverSeat, 0, WL_SEAT_CAPABILITY_TOUCH);
+  wl_display_flush_clients(server);
+  assert(wl_display_dispatch(cfg.display) >= 0);
+  serve(&cfg);
+  assert(cfg.touch && touches == 1);
+
+  struct window win = { .window_id = 1, .width = 400, .height = 300 };
+  assert(wl_global_create(server, &wl_compositor_interface, 3, NULL, bindComp));
+  wl_registry_add_listener(wl_display_get_registry(cfg.display), &compListener, NULL);
+  serve(&cfg);
+  assert(wl_display_dispatch(cfg.display) >= 0);
+  serve(&cfg);
+  assert(comp);
+  struct wl_surface *surface = wl_compositor_create_surface(comp);
+  wl_surface_set_user_data(surface, &win);
+
+  // 1. Single-touch mouse synthesis ignores secondary finger until primary lifts.
+  acceptMulti = NO;
+  useScrollWin = NO;
+  touch_listener.down(&cfg, cfg.touch, 1, 10, surface, 0, wl_fixed_from_int(50), wl_fixed_from_int(100));
+  touch_listener.down(&cfg, cfg.touch, 2, 11, surface, 1, wl_fixed_from_int(300), wl_fixed_from_int(200));
+  touch_listener.motion(&cfg, cfg.touch, 12, 1, wl_fixed_from_int(320), wl_fixed_from_int(220));
+  touch_listener.motion(&cfg, cfg.touch, 13, 0, wl_fixed_from_int(70), wl_fixed_from_int(120));
+  touch_listener.up(&cfg, cfg.touch, 3, 14, 1);
+  touch_listener.up(&cfg, cfg.touch, 4, 15, 0);
+  assert([mouseEvents count] == 3);
+  assert([[mouseEvents objectAtIndex:0] isEqual:@"1:1:50,200"]);
+  assert([[mouseEvents objectAtIndex:1] isEqual:@"6:1:70,180"]);
+  assert([[mouseEvents objectAtIndex:2] isEqual:@"2:1:70,180"]);
+
+  // 2. Finger-friendly double-tap (<= 380 ms, <= 20 pt) emits clickCount == 2.
+  [mouseEvents removeAllObjects];
+  touch_listener.down(&cfg, cfg.touch, 10, 1000, surface, 0, wl_fixed_from_int(80), wl_fixed_from_int(90));
+  touch_listener.up(&cfg, cfg.touch, 11, 1040, 0);
+  touch_listener.down(&cfg, cfg.touch, 12, 1220, surface, 0, wl_fixed_from_int(92), wl_fixed_from_int(96));
+  touch_listener.up(&cfg, cfg.touch, 13, 1260, 0);
+  assert([mouseEvents count] == 4);
+  assert([[mouseEvents objectAtIndex:0] isEqual:@"1:1:80,210"]);
+  assert([[mouseEvents objectAtIndex:2] isEqual:@"1:2:92,204"]);
+  assert([[mouseEvents objectAtIndex:3] isEqual:@"2:2:92,204"]);
+
+  // 3. Long-press (500 ms) cancels primary press and emits NSRightMouseDown/Up.
+  [mouseEvents removeAllObjects];
+  touch_listener.down(&cfg, cfg.touch, 20, 3000, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(100));
+  spinRunLoop(0.58);
+  touch_listener.up(&cfg, cfg.touch, 21, 3580, 0);
+  assert([mouseEvents count] == 4);
+  assert([[mouseEvents objectAtIndex:0] isEqual:@"1:1:100,200"]);
+  assert([[mouseEvents objectAtIndex:1] isEqual:@"2:0:-1000,1300"]);
+  assert([[mouseEvents objectAtIndex:2] isEqual:@"3:1:100,200"]);
+  assert([[mouseEvents objectAtIndex:3] isEqual:@"4:1:100,200"]);
+
+  // 4. Touch inside NSScrollView: quick tap clicks button; drag scrolls without clicking.
+  useScrollWin = YES;
+  [mouseEvents removeAllObjects];
+  touch_listener.down(&cfg, cfg.touch, 30, 5000, surface, 0, wl_fixed_from_int(80), wl_fixed_from_int(240));
+  touch_listener.up(&cfg, cfg.touch, 31, 5030, 0);
+  assert([mouseEvents count] == 2);
+  assert([[mouseEvents objectAtIndex:0] isEqual:@"1:1:80,60"]);
+  assert([[mouseEvents objectAtIndex:1] isEqual:@"2:1:80,60"]);
+
+  [mouseEvents removeAllObjects];
+  touch_listener.down(&cfg, cfg.touch, 32, 6000, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(200));
+  touch_listener.motion(&cfg, cfg.touch, 6016, 0, wl_fixed_from_int(100), wl_fixed_from_int(170));
+  touch_listener.motion(&cfg, cfg.touch, 6032, 0, wl_fixed_from_int(100), wl_fixed_from_int(140));
+  touch_listener.up(&cfg, cfg.touch, 33, 6050, 0);
+  assert([mouseEvents count] >= 2);
+  assert([[mouseEvents objectAtIndex:0] isEqual:@"scroll:0,-30"]);
+  assert([[mouseEvents objectAtIndex:1] isEqual:@"scroll:0,-30"]);
+
+  // 5. Multi-touch opt-in view gets every slot independently.
+  useScrollWin = NO;
+  acceptMulti = YES;
+  touch_listener.down(&cfg, cfg.touch, 5, 7020, surface, 0, wl_fixed_from_int(10), wl_fixed_from_int(20));
+  touch_listener.down(&cfg, cfg.touch, 6, 7021, surface, 1, wl_fixed_from_int(100), wl_fixed_from_int(50));
+  touch_listener.motion(&cfg, cfg.touch, 7022, 1, wl_fixed_from_int(110), wl_fixed_from_int(60));
+  touch_listener.up(&cfg, cfg.touch, 7, 7023, 0);
+  touch_listener.cancel(&cfg, cfg.touch);
+  assert([multiEvents count] == 5);
+  assert([[multiEvents objectAtIndex:0] isEqual:@"down:0:10,280"]);
+  assert([[multiEvents objectAtIndex:1] isEqual:@"down:1:100,250"]);
+  assert([[multiEvents objectAtIndex:2] isEqual:@"move:1:110,240"]);
+  assert([[multiEvents objectAtIndex:3] isEqual:@"up:0:10,280"]);
+  assert([[multiEvents objectAtIndex:4] isEqual:@"cancel"]);
+
+  // 6. Capability removal releases wl_touch and clears active slots.
+  touch_listener.down(&cfg, cfg.touch, 8, 8030, surface, 2, wl_fixed_from_int(5), wl_fixed_from_int(5));
+  wl_resource_post_event(serverSeat, 0, 0);
+  wl_display_flush_clients(server);
+  assert(wl_display_dispatch(cfg.display) >= 0);
+  serve(&cfg);
+  assert(!cfg.touch && touches == 0);
+  assert([[multiEvents lastObject] isEqual:@"cancel"]);
+
+  [pool release];
+  puts("Wayland multi-touch, double-tap, long-press, scroll-drag and capability removal passed");
+  return 0;
+}

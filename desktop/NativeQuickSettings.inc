@@ -194,6 +194,8 @@ static void qsDrawTileIcon(NSString *icon, CGFloat cx, CGFloat cy, CGFloat size,
         LMDrawIcon(LMIconStar, box, color, NO);
     } else if ([icon isEqual:@"display"]) {
         LMDrawIcon(LMIconComputer, box, color, NO);
+    } else if ([icon isEqual:@"rotate"]) {
+        LMDrawIcon(LMIconRefresh, box, color, NO);
     } else if ([icon isEqual:@"brightness"]) {
         qsDrawSunIcon(cx, cy, size * 0.95, color);
     } else if ([icon isEqual:@"shield"]) {
@@ -736,6 +738,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         }
     } else if ([view isEqual:@"keyboard"]) {
         cy += 48.0 + 48.0; // layout summary + dictation row
+        if (number(sub, @"oskAvailable")) cy += 44.0 + 44.0 + 44.0; // OSK + mod row + float
     } else if ([view isEqual:@"session"]) {
         if (number(sub, @"canLock")) cy += 44.0;
         if (number(sub, @"installed")) cy += 44.0; // Suspend
@@ -1140,6 +1143,26 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                 action:@"keyboardAction" kind:@"switchRow"
                payload:[NSDictionary dictionaryWithObject:@"toggleDictation" forKey:@"sub"]
               disabled:NO selected:dicEn && [[sub objectForKey:@"dictationState"] isEqual:@"listening"] inScroll:YES];
+        by += 48.0;
+        if (number(sub, @"oskAvailable")) {
+            [self addHitId:@"kb:osk" label:@"On-Screen Keyboard"
+                      rect:NSMakeRect(left, by, inner, 42.0)
+                    action:@"keyboardAction" kind:@"switchRow"
+                   payload:[NSDictionary dictionaryWithObject:@"toggleOsk" forKey:@"sub"]
+                  disabled:NO selected:number(sub, @"oskVisible") != 0 inScroll:YES];
+            by += 44.0;
+            [self addHitId:@"kb:mods" label:@"Linux modifier row"
+                      rect:NSMakeRect(left, by, inner, 42.0)
+                    action:@"keyboardAction" kind:@"switchRow"
+                   payload:[NSDictionary dictionaryWithObject:@"toggleModifiers" forKey:@"sub"]
+                  disabled:NO selected:number(sub, @"oskModifiers") != 0 inScroll:YES];
+            by += 44.0;
+            [self addHitId:@"kb:float" label:@"Floating keyboard"
+                      rect:NSMakeRect(left, by, inner, 42.0)
+                    action:@"keyboardAction" kind:@"switchRow"
+                   payload:[NSDictionary dictionaryWithObject:@"toggleFloating" forKey:@"sub"]
+                  disabled:NO selected:number(sub, @"oskFloating") != 0 inScroll:YES];
+        }
     } else if ([view isEqual:@"session"]) {
         if (number(sub, @"canLock")) {
             [self addHitId:@"sess:lock" label:@"Lock Screen" rect:NSMakeRect(left, by, inner, 38.0)
@@ -2652,6 +2675,26 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
             shellText(number(sub, @"dictationEnabled") ? (dicOn ? @"Listening" : @"Ready · Alt+D") : @"Off · Enable in Settings",
                       NSMakeRect(left, by + 22.0, inner - 52.0, 16.0), shellFont(11, NO, muted));
             connDrawSwitch(NSMakeRect(left + inner - 38.0, by + 11.0, 38.0, 20.0), dicOn ? 1.0 : 0.0, YES, [focusId isEqual:@"kb:dictation"], &pal, vAlpha);
+            by += 48.0;
+            if (number(sub, @"oskAvailable")) {
+                BOOL oskOn = number(sub, @"oskVisible") != 0;
+                shellText(@"On-Screen Keyboard", NSMakeRect(left, by + 4.0, inner - 52.0, 18.0), shellFont(12.5, YES, ink));
+                shellText(oskOn ? @"Shown" : (number(sub, @"oskTabletMode") ? @"Ready · Tablet mode" : @"Hidden"),
+                          NSMakeRect(left, by + 22.0, inner - 52.0, 16.0), shellFont(11, NO, muted));
+                connDrawSwitch(NSMakeRect(left + inner - 38.0, by + 11.0, 38.0, 20.0), oskOn ? 1.0 : 0.0, YES, [focusId isEqual:@"kb:osk"], &pal, vAlpha);
+                by += 44.0;
+                BOOL modsOn = number(sub, @"oskModifiers") != 0;
+                shellText(@"Linux modifier row", NSMakeRect(left, by + 4.0, inner - 52.0, 18.0), shellFont(12.5, YES, ink));
+                shellText(@"Super, Ctrl, Alt, Esc, and arrows",
+                          NSMakeRect(left, by + 22.0, inner - 52.0, 16.0), shellFont(11, NO, muted));
+                connDrawSwitch(NSMakeRect(left + inner - 38.0, by + 11.0, 38.0, 20.0), modsOn ? 1.0 : 0.0, YES, [focusId isEqual:@"kb:mods"], &pal, vAlpha);
+                by += 44.0;
+                BOOL fltOn = number(sub, @"oskFloating") != 0;
+                shellText(@"Floating keyboard", NSMakeRect(left, by + 4.0, inner - 52.0, 18.0), shellFont(12.5, YES, ink));
+                shellText(fltOn ? @"Compact movable window" : @"Docked at bottom edge",
+                          NSMakeRect(left, by + 22.0, inner - 52.0, 16.0), shellFont(11, NO, muted));
+                connDrawSwitch(NSMakeRect(left + inner - 38.0, by + 11.0, 38.0, 20.0), fltOn ? 1.0 : 0.0, YES, [focusId isEqual:@"kb:float"], &pal, vAlpha);
+            }
         } else if ([view isEqual:@"session"]) {
             NSArray *sIds = [NSArray arrayWithObjects:@"sess:lock", @"sess:suspend", @"sess:logout", @"sess:restart", @"sess:shutdown", @"sess:power", nil];
             for (NSString *sid in sIds) {

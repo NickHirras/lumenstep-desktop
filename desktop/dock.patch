@@ -76,7 +76,7 @@
  		 * We are not mixing the gamma state with
 --- a/src/layers.c
 +++ b/src/layers.c
-@@ -23,6 +23,132 @@
+@@ -23,6 +23,143 @@
  
  #define LAB_LAYERSHELL_VERSION 4
  
@@ -153,10 +153,21 @@
 +				break;
 +			}
 +		}
++		bool osk_docked = false;
++		struct wlr_scene_node *onode;
++		wl_list_for_each(onode, &tree->children, link) {
++			struct lab_layer_surface *olayer = node_layer_surface_from_node(onode);
++			struct wlr_layer_surface_v1 *osurf = olayer->scene_layer_surface->layer_surface;
++			if (osurf->surface->mapped && !strcmp(osurf->namespace, "lumenstep-osk")
++					&& osurf->current.exclusive_zone > 0) {
++				osk_docked = true;
++				break;
++			}
++		}
 +		/* Reverse along the same smoothstep curve. Only the bottom edge
 +		 * can interrupt a retreat, so sliding under the pointer never
 +		 * causes the dock to bounce back. */
-+		bool hide = overlap && !reveal;
++		bool hide = osk_docked || (overlap && !reveal);
 +		struct timespec now;
 +		clock_gettime(CLOCK_MONOTONIC, &now);
 +		int64_t tick = (int64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;

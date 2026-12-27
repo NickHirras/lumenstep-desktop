@@ -900,6 +900,33 @@ scroll_process(WaylandConfig *config, const struct scroll_frame *frame)
               time / 1000.0, source, surface, detents, stop, NO);
 }
 
+void
+WLScrollTouchFrame(WaylandConfig *config, struct window *window,
+                   float x, float y, uint32_t time,
+                   double dx, double dy, BOOL stop)
+{
+  if (!config || !window || window->ignoreMouse)
+    return;
+  config->pointer.focus = window;
+  config->pointer.x = x;
+  config->pointer.y = y;
+  struct scroll_frame frame = {0};
+  frame.has_source = YES;
+  frame.source = WL_POINTER_AXIS_SOURCE_FINGER;
+  frame.value[WL_POINTER_AXIS_HORIZONTAL_SCROLL] = dx;
+  frame.value[WL_POINTER_AXIS_VERTICAL_SCROLL] = dy;
+  frame.time[WL_POINTER_AXIS_HORIZONTAL_SCROLL] = time;
+  frame.time[WL_POINTER_AXIS_VERTICAL_SCROLL] = time;
+  if (stop)
+    {
+      frame.stop[WL_POINTER_AXIS_HORIZONTAL_SCROLL] = YES;
+      frame.stop[WL_POINTER_AXIS_VERTICAL_SCROLL] = YES;
+      frame.stop_time[WL_POINTER_AXIS_HORIZONTAL_SCROLL] = time;
+      frame.stop_time[WL_POINTER_AXIS_VERTICAL_SCROLL] = time;
+    }
+  scroll_process(config, &frame);
+}
+
 /* An optional axis_source belongs to the entire frame. It may arrive
    after the movement, and must never carry over into a later frame. */
 static void

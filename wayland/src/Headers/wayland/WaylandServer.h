@@ -152,10 +152,45 @@ typedef struct _WaylandConfig
   struct xdg_activation_v1 *activation;
   struct zwp_keyboard_shortcuts_inhibit_manager_v1 *shortcutsInhibitManager;
 
-// keyboard
+// touch
+  struct wl_touch *touch;
+  struct touch_slot {
+    BOOL active;
+    int32_t id;
+    struct window *window;
+    float x, y;
+    float start_x, start_y;
+    uint32_t time;
+  } touch_slots[10];
+  BOOL has_primary_touch;
+  int32_t primary_touch_id;
+  struct window *touch_primary_win;
+  uint32_t touch_down_serial;
+  uint32_t touch_down_time;
+  float touch_down_x, touch_down_y;
+  float touch_last_x, touch_last_y;
+  uint32_t last_touch_tap_time;
+  float last_touch_tap_x, last_touch_tap_y;
+  int last_touch_tap_win;
+  int touch_click_count;
+  BOOL touch_pending_down;
+  BOOL touch_sent_down;
+  BOOL touch_scrolling;
+  BOOL touch_long_pressed;
+  BOOL touch_can_scroll_v;
+  BOOL touch_can_scroll_h;
+  BOOL touch_allow_long_press;
+  NSTimer *touch_tap_timer;
+  NSTimer *touch_hold_timer;
+
   struct zwp_text_input_manager_v3 *textManager;
   struct zwp_text_input_v3 *textInput;
   struct window *textWindow;
+  struct window *textSurfaceWindow;
+  BOOL textEnabled;
+  uint32_t textContentHint;
+  uint32_t textContentPurpose;
+  BOOL textObserversAdded;
   NSString *pendingText, *pendingMark;
   struct xkb_context *xkb_context;
   struct xkb_compose_state *compose;
@@ -177,6 +212,10 @@ typedef struct _WaylandConfig
 void WLStopKeyRepeat(WaylandConfig *config);
 /* Stop momentum and forget the finger samples. */
 void WLScrollCancel(WaylandConfig *config);
+/* Feed a single-finger touch scroll delta into the seat scroll/momentum bridge. */
+void WLScrollTouchFrame(WaylandConfig *config, struct window *window,
+                        float x, float y, uint32_t time,
+                        double dx, double dy, BOOL stop);
 /* Advance momentum to a monotonic time in seconds. Returns NO once finished. */
 BOOL WLScrollMomentumAdvance(WaylandConfig *config, double now);
 

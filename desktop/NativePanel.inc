@@ -425,7 +425,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 
 @interface PanelView : NSView {
     PanelStatus *status;
-    PanelButton *bell, *star, *camera, *demoMode, *captureMic, *captureCam, *capturePause, *clipboardButton, *castButton, *bluetooth, *network, *sound, *battery, *quickButton, *clockButton, *workspaceButton, *privacyButton, *activityButton;
+    PanelButton *bell, *star, *camera, *demoMode, *captureMic, *captureCam, *capturePause, *clipboardButton, *castButton, *bluetooth, *network, *sound, *battery, *quickButton, *clockButton, *workspaceButton, *privacyButton, *activityButton, *oskButton;
     int lastGap;
     NativePanel *owner;
     NSDictionary *state;
@@ -493,6 +493,10 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [privacyButton setHidden:YES];
         activityButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         [activityButton setHidden:YES];
+        oskButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [oskButton setLabel:@"On-Screen Keyboard"];
+        [oskButton setHidden:YES];
+        [self addSubview:oskButton];
         [self addSubview:castButton];
         [self addSubview:bluetooth];
         [self addSubview:network];
@@ -756,7 +760,25 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         }
     }
     BOOL hasDemo = NO, hasCamera = NO, hasCaptureMic = NO, hasCaptureCam = NO, hasCapturePause = NO, hasClipboard = NO;
-    BOOL hasCast = NO, hasBluetooth = NO, hasNetwork = NO, hasSound = NO, hasBell = NO, hasBattery = NO;
+    BOOL hasCast = NO, hasBluetooth = NO, hasNetwork = NO, hasSound = NO, hasBell = NO, hasBattery = NO, hasOsk = NO;
+    NSDictionary *oskInfo = [state objectForKey:@"oskButton"];
+    if (!popup && oskInfo && number(oskInfo, @"visible")) {
+        CGFloat ow = 30.0;
+        if (end - ow >= reserved) {
+            hasOsk = YES;
+            end -= ow;
+            NSRect oRect = NSMakeRect(end, 0, ow, LMSizePanel);
+            NSDictionary *oItem = [NSDictionary dictionaryWithObjectsAndKeys:
+                @"osk", @"key", @"On-Screen Keyboard", @"hint", nil];
+            [self addHit:oItem rect:oRect depth:0];
+            [oskButton setFrame:oRect];
+            if (number(oskInfo, @"active") || [self highlight:oItem depth:0]) {
+                shellRound(NSInsetRect(oRect, 2, 4), number(oskInfo, @"active") ? [ink colorWithAlphaComponent:0.20] : hover);
+            }
+            LMDrawIcon(LMIconKeyboard, NSMakeRect(end + 6.0, 9.0, 18.0, 18.0), ink, NO);
+            end -= 2.0;
+        }
+    }
     for (NSDictionary *item in [[state objectForKey:@"indicators"] reverseObjectEnumerator]) {
         if ([[item objectForKey:@"key"] isEqual:@"demoMode"]) {
             NSString *label = compact ? @"Demo Mode" : [item objectForKey:@"title"];
@@ -1142,6 +1164,8 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     if (!hasPrivacy) [privacyButton setFrame:NSZeroRect];
     [activityButton setHidden:!hasActivity];
     if (!hasActivity) [activityButton setFrame:NSZeroRect];
+    [oskButton setHidden:!hasOsk];
+    if (!hasOsk) [oskButton setFrame:NSZeroRect];
     if (visibilityChanged)
         [[NSNotificationCenter defaultCenter]
             postNotificationName:LMAccessibilityCollectionChangedNotification object:self];

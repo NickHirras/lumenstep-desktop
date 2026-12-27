@@ -94,7 +94,8 @@ PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5,
              casting=20, cast=20)
 INPUT_TABS = dict(keyboard=0, mouse=1, touchpad=2, trackpad=2,
                   stick=3, trackpoint=3, dictation=4,
-                  **{'pointing-stick': 3, 'pointing_stick': 3})
+                  touch=5, touchscreen=5,
+                  **{'pointing-stick': 3, 'pointing_stick': 3, 'touch-screen': 5})
 RECENT_SETTINGS = {'recent.enabled': 'enabled', 'recent.days': 'days', 'recent.excluded': 'excluded'}
 NM = PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ and shutil.which('nmcli')
 AUDIO = PERSONAL and SEAT and ('LUMEN_INSTALLED' in os.environ or 'PULSE_SERVER' in os.environ)
@@ -155,8 +156,10 @@ def setting_page(key):
     if prefix in ('display', 'input', 'accounts', 'user', 'notifications', 'clipboard', 'about', 'printers',
                   'computerName'):
         return PAGES[{'display': 'displays', 'user': 'users', 'computerName': 'about'}.get(prefix, prefix)]
-    if prefix == 'dictation':
+    if prefix in ('dictation', 'osk'):
         return PAGES['input']
+    if prefix == 'autorotate':
+        return PAGES['displays']
     if prefix in ('recent', 'demo'):
         return PAGES['privacy']
     if prefix in ('assistant', 'mcp', 'actions', 'ai', 'ambient', 'launcher') or key == 'localPerformance':
@@ -1629,11 +1632,16 @@ class Settings:
         recent_settings = (dict({name: recent[name] for name in RECENT_SETTINGS.values()},
                                 retention=recent_history.RECENT_RETAIN_DAYS, limit=recent_history.RECENT_LIMIT)
                            if recent is not None else None)
+        live_output_names = [o.name for o in getattr(self.displays, 'live_outputs', ()) if getattr(o, 'enabled', False)]
+        osk_ctrl = getattr(self.desktop, 'osk', None)
+        ar_ctrl = getattr(self.desktop, 'autorotate', None)
         data = dict(self.data, **self.appearance.state, fonts=self.fonts, personal=PERSONAL, profile=self.profile,
                     about=about_data,
                     terminalFonts=list(self.monospace.values()), terminalSize=self.terminal['size'],
                     terminalFace=self.terminal['face'], terminalIndex=list(self.monospace).index(self.terminal['face']),
-                    inputs=self.inputs.snapshot() if self.inputs else {},
+                    inputs=self.inputs.snapshot(outputs=live_output_names) if self.inputs else {},
+                    osk=osk_ctrl.snapshot() if osk_ctrl is not None else {},
+                    autorotate=ar_ctrl.snapshot() if ar_ctrl is not None else {},
                     dictation=dictation.snapshot() if dictation is not None else {},
                     localModels=local_models.snapshot(),
                     ambient=self.desktop.ambient.snapshot() if getattr(self.desktop, 'ambient', None) else {},
@@ -2138,6 +2146,11 @@ class Settings:
             return {'size': list(SIZES.values()).index(prefs.size), 'dodge': int(prefs.dodge),
                     'startup': prefs.startups.index(prefs.startup)}
         if key.startswith('input.') and self.inputs:
+            if key == 'input.touch.output' and type(value) is int:
+                outs = [o.name for o in getattr(self.displays, 'live_outputs', ()) if getattr(o, 'enabled', False)]
+                ids = self.inputs.snapshot(outputs=outs)['touch.outputIds']
+                if 0 <= value < len(ids):
+                    value = ids[value]
             snapshot = self.inputs.snapshot()
             result = {key: snapshot[key[6:]]}
             if key == 'input.layout':
@@ -2233,7 +2246,14 @@ class Settings:
                 self.desktop.ambient.exclusions_changed()
                 self.desktop.ambient_changed()
         elif key.startswith('input.') and self.inputs:
-            self.note = self.inputs.change(key[6:], value)
+            sub_key = key[6:]
+            if sub_key == 'touch.output' and type(value) is int:
+                outs = [o.name for o in getattr(self.displays, 'live_outputs', ()) if getattr(o, 'enabled', False)]
+                ids = self.inputs.snapshot(outputs=outs)['touch.outputIds']
+                if not (0 <= value < len(ids)):
+                    raise ValueError()
+                value = ids[value]
+            self.note = self.inputs.change(sub_key, value)
             self.note_error = self.note == input_devices.REFUSED
         elif key == 'dictation.enabled':
             dictation = getattr(self.desktop, 'dictation', None)
@@ -2524,6 +2544,16 @@ class Settings:
                 dictation = getattr(self.desktop, 'dictation', None)
                 if dictation is not None:
                     dictation.toggle()
+            elif key.startswith('osk.'):
+                osk = getattr(self.desktop, 'osk', None)
+                if osk is not None:
+                    msg = osk.set_preference(key, value)
+                    if msg:
+                        say(self, msg, key)
+            elif key == 'autorotate.enabled':
+                ar = getattr(self.desktop, 'autorotate', None)
+                if ar is not None:
+                    ar.set_enabled(bool(value))
             elif key == 'assistant.model':
                 if (PERSONAL and isinstance(value, list) and len(value) == 2
                         and all(isinstance(item, str) for item in value)

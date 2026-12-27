@@ -6,11 +6,12 @@ FROM localhost/lumen-labwc-toolchain:latest
 WORKDIR /native
 COPY desktop/tile-geometry.h desktop/app-icons.h kit/LumenTokens.h include/
 COPY desktop/greeter-background.h desktop/arrange.h desktop/session-windows.h desktop/beside.h desktop/window-spring.h \
-     desktop/pip-cursor.h desktop/workspaces-ipc.h desktop/overview-gestures.h \
+     desktop/pip-cursor.h desktop/workspaces-ipc.h desktop/overview-gestures.h desktop/tablet-mode.h \
      desktop/protocols/beside.xml src/
+COPY desktop/lumen-vkbd.c /tmp/lumen-vkbd.c
 COPY desktop/greeter-background.patch desktop/arrange.patch desktop/session-windows.patch desktop/beside.patch \
      desktop/window-spring.patch desktop/pip-cursor.patch desktop/workspaces-ipc.patch \
-     desktop/overview-gestures.patch desktop/input.patch desktop/unified.patch \
+     desktop/overview-gestures.patch desktop/tablet-mode.patch desktop/input.patch desktop/unified.patch \
      desktop/dock.patch desktop/windows.patch desktop/switcher.patch \
      desktop/unresponsive.patch desktop/dock-windows.patch desktop/frames.patch desktop/undock.patch \
      desktop/shortcuts-inhibit.patch desktop/backend-lost.patch /tmp/
@@ -23,11 +24,24 @@ RUN tar xzf /labwc-src/labwc.tar.gz --strip-components=1 && \
     patch -p1 < /tmp/beside.patch && patch -p1 < /tmp/arrange.patch && \
     patch -p1 < /tmp/window-spring.patch && patch -p1 < /tmp/pip-cursor.patch && \
     patch -p1 < /tmp/workspaces-ipc.patch && patch -p1 < /tmp/overview-gestures.patch && \
+    patch -p1 < /tmp/tablet-mode.patch && \
     patch -p1 < /tmp/greeter-background.patch && patch -p1 < /tmp/undock.patch && \
     patch -p1 < /tmp/shortcuts-inhibit.patch && patch -p1 < /tmp/backend-lost.patch && \
     meson setup out --prefix=/usr --wrap-mode=nofallback -Dxwayland=disabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled -Dwerror=false && \
     ninja -C out -j 6 && \
     meson setup compat --prefix=/usr --wrap-mode=nofallback -Dxwayland=enabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled -Dwerror=false && \
     ninja -C compat -j 6 && \
+    mkdir -p /tmp/vkbd && \
+    vkp=$(find /native /src /usr/share/wayland-protocols -name 'virtual-keyboard-unstable-v1.xml' 2>/dev/null | head -n1) && \
+    imp=$(find /native /src /usr/share/wayland-protocols -name 'input-method-unstable-v2.xml' 2>/dev/null | head -n1) && \
+    test -n "$vkp" && test -n "$imp" && \
+    wayland-scanner client-header "$vkp" /tmp/vkbd/virtual-keyboard-client.h && \
+    wayland-scanner private-code "$vkp" /tmp/vkbd/virtual-keyboard-code.c && \
+    wayland-scanner client-header "$imp" /tmp/vkbd/input-method-client.h && \
+    wayland-scanner private-code "$imp" /tmp/vkbd/input-method-code.c && \
+    gcc -O2 -Wall -Wextra -std=gnu11 -I/tmp/vkbd -o /tmp/vkbd/lumen-vkbd \
+      /tmp/lumen-vkbd.c /tmp/vkbd/virtual-keyboard-code.c /tmp/vkbd/input-method-code.c \
+      -lwayland-client -lxkbcommon && \
     mkdir -p /out && cp out/labwc /out/labwc-native && cp compat/labwc /out/labwc-xwayland && \
-    rm -rf /native/out /native/compat /tmp/*.patch
+    cp /tmp/vkbd/lumen-vkbd /out/lumen-vkbd && \
+    rm -rf /native/out /native/compat /tmp/*.patch /tmp/vkbd /tmp/lumen-vkbd.c

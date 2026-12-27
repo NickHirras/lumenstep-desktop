@@ -372,7 +372,7 @@ class QuickSettingsUnitTests(unittest.TestCase):
         # Toggle tiles across controllers.
         for tid in ('wifi', 'bluetooth', 'modes', 'continuity', 'mic_access', 'dark_theme',
                     'airplane_mode', 'airplane_mode', 'hotspot', 'vpn', 'battery_saver',
-                    'keep_awake', 'captions', 'dictation', 'accent_tint'):
+                    'keep_awake', 'captions', 'dictation', 'accent_tint', 'keyboard', 'auto_rotate'):
             ctrl.dispatch_native({'serial': serial, 'action': 'toggleTile', 'id': tid})
         self.assertTrue(rig.appearance._dark)
         self.assertTrue(rig.appearance._tinted)
@@ -421,6 +421,7 @@ class QuickSettingsUnitTests(unittest.TestCase):
         ctrl.dispatch_native({'serial': serial, 'action': 'privacyAction', 'sub': 'stopSharing'})
         rig.priv.stop_sharing.assert_called_once()
         ctrl.dispatch_native({'serial': serial, 'action': 'keyboardAction', 'sub': 'toggleDictation'})
+        ctrl.dispatch_native({'serial': serial, 'action': 'keyboardAction', 'sub': 'toggleOsk'})
         ctrl.dispatch_native({'serial': serial, 'action': 'sessionAction', 'target': 'lock'})
         rig.settings.lock.assert_called_once()
 
