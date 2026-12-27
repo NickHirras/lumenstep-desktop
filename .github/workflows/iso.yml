@@ -73,8 +73,12 @@ jobs:
           sha256sum -c ./*.iso.sha256
           size=$(stat -c %s ./*.iso)
           if (( size >= 2 ** 31 )); then
-            echo "::error::The ISO is $size bytes. A GitHub release takes files under 2 GiB."
-            exit 1
+            # A rehearsal goes on to its tests, so one run says the size and whether the ISO works.
+            if [[ -n $RELEASE ]]; then
+              echo "::error::The ISO is $size bytes. A GitHub release takes files under 2 GiB."
+              exit 1
+            fi
+            echo "::warning::The ISO is $size bytes. A release could not publish it: GitHub takes files under 2 GiB."
           fi
           sha256=$(cut -d' ' -f1 ./*.iso.sha256)
           echo "sha256=$sha256" >>"$GITHUB_OUTPUT"

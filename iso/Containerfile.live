@@ -19,10 +19,26 @@ ARG DEBIAN_FRONTEND=noninteractive
 # again to get its pages back.
 # It also holds a stand-in for man that only says the system was made small,
 # kept in man's place by a diversion. Both go, so man-db's own program is man.
+#
+# Ubuntu's kernel depends on all of linux-firmware, about 700 MB that does not
+# compress, and a GitHub release takes no file of 2 GiB. Left out is firmware
+# for hardware that is not part of a PC: Qualcomm's phone and board chips
+# (their Wi-Fi and Bluetooth are in other folders and stay), Mellanox's and
+# Marvell's network switch chips and Netronome's server network cards. The
+# rule stays on an installed computer, so updates do not bring them back.
+# Remove /etc/dpkg/dpkg.cfg.d/lumenstep-firmware and install linux-firmware
+# again to have them.
 RUN rm -f /etc/apt/sources.list.d/* /etc/apt/apt.conf.d/docker-* /etc/dpkg/dpkg.cfg.d/docker* && \
     if [ -f /etc/dpkg/dpkg.cfg.d/excludes ]; then \
         sed -i '/^# Drop all man pages$/d; \|^path-exclude=/usr/share/man/|d' /etc/dpkg/dpkg.cfg.d/excludes; fi && \
     ! grep -rs 'path-exclude=/usr/share/man' /etc/dpkg/dpkg.cfg.d && \
+    printf '%s\n' \
+        '# Written by the LumenStep ISO. Firmware for hardware that is not part of a PC.' \
+        'path-exclude=/usr/lib/firmware/qcom/*' \
+        'path-exclude=/usr/lib/firmware/mellanox/*' \
+        'path-exclude=/usr/lib/firmware/mrvl/prestera/*' \
+        'path-exclude=/usr/lib/firmware/netronome/*' \
+        >/etc/dpkg/dpkg.cfg.d/lumenstep-firmware && \
     if dpkg-divert --list /usr/bin/man | grep -q 'local diversion'; then \
         rm -f /usr/bin/man && dpkg-divert --quiet --remove --rename /usr/bin/man; fi && \
     ! dpkg-divert --list | grep /usr/bin/man && \
