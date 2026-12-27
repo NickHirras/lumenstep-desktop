@@ -74,8 +74,18 @@ release=${kernel#boot/vmlinuz-}
 test -s "boot/initrd.img-$release"
 cp "$kernel" "$tree/live/vmlinuz"
 cp "boot/initrd.img-$release" "$tree/live/initrd.img"
-shim=usr/lib/shim/shimx64.efi.signed
-mok=usr/lib/shim/mmx64.efi.signed
+# Ubuntu keeps its signed shim behind an alternative: a link that starts at /,
+# which here would lead into this container and not into the system's tree.
+inside() {
+    local path=$1 target
+    while [[ -L $path ]]; do
+        target=$(readlink "$path")
+        if [[ $target == /* ]]; then path=${target#/}; else path=$(dirname "$path")/$target; fi
+    done
+    printf '%s\n' "$path"
+}
+shim=$(inside usr/lib/shim/shimx64.efi.signed)
+mok=usr/lib/shim/mmx64.efi
 grub=usr/lib/grub/x86_64-efi-signed/gcdx64.efi.signed
 test -s "$shim" -a -s "$mok" -a -s "$grub"
 if [[ -d boot/grub/themes/lumenstep ]]; then
