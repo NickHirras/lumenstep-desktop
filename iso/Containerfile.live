@@ -13,7 +13,14 @@ ARG DEBIAN_FRONTEND=noninteractive
 # Ubuntu's image comes with an account named ubuntu, numbered 1000. It must
 # not reach a computer: the live session's account takes that number, and
 # first start waits for a computer that has no person on it yet.
+#
+# The image is also told to leave out every manual page. An installed computer
+# has them, so that rule goes, and what the image already holds is installed
+# again to get its pages back.
 RUN rm -f /etc/apt/sources.list.d/* /etc/apt/apt.conf.d/docker-* /etc/dpkg/dpkg.cfg.d/docker* && \
+    if [ -f /etc/dpkg/dpkg.cfg.d/excludes ]; then \
+        sed -i '/^# Drop all man pages$/d; \|^path-exclude=/usr/share/man/|d' /etc/dpkg/dpkg.cfg.d/excludes; fi && \
+    ! grep -rs 'path-exclude=/usr/share/man' /etc/dpkg/dpkg.cfg.d && \
     printf '%s\n' \
         'Types: deb' \
         'URIs: http://archive.ubuntu.com/ubuntu/' \
@@ -30,6 +37,8 @@ RUN rm -f /etc/apt/sources.list.d/* /etc/apt/apt.conf.d/docker-* /etc/dpkg/dpkg.
     printf '%s\n' 'Acquire::Retries "5";' \
         'APT::Install-Recommends "true";' >/etc/apt/apt.conf.d/80lumenstep-iso && \
     apt-get update && apt-get -y dist-upgrade && \
+    apt-get -y install --reinstall $(dpkg-query -W -f='${binary:Package} ') && \
+    test -e /usr/share/man/man1/bash.1.gz && \
     rm -f /etc/update-motd.d/60-unminimize /usr/local/sbin/unminimize && \
     (id -u ubuntu >/dev/null 2>&1 && userdel -rf ubuntu || true) && \
     ! awk -F: '$3 >= 1000 && $3 < 65534' /etc/passwd | grep .
