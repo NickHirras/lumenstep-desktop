@@ -156,10 +156,22 @@ def check():
             state = ui_call(quick.popover_state)
             row = 36 + 6 + 14 + 40 + (48 if state['brightness']['present'] else 0)  # the volume row, under the header
 
+            def muted(kind, name, expected):
+                # A mute button says "mute" or "unmute" by what the shell last read of the device,
+                # not "the other one". A read that was under way at the press can bring the old
+                # answer back until the shell reads again, every 4 seconds at the latest, and a
+                # press in between says the same thing twice. So a change is over when the sound
+                # server has it, no read is under way and the last one says the same.
+                def read_back():
+                    settings = desktop.settings
+                    return not settings.pending and bool(settings.data[kind]['selected']['mute']) is expected
+                wait_until(lambda: ('yes' if expected else 'no') in audio(f'get-{kind}-mute', name)
+                           and ui_call(read_back), timeout=10.0, state=f'{name} muted {expected}')
+
             def mutes(kind, name, x, y):
-                for expected in ('yes', 'no'):
+                for expected in (True, False):
                     click(x, y)
-                    wait_until(lambda: expected in audio(f'get-{kind}-mute', name))
+                    muted(kind, name, expected)
 
             def level(kind, name, x, width, y, percent, most=100):
                 # A press on a slider sets it to where the pointer is.
@@ -202,11 +214,11 @@ def check():
             # Also verify Dark mode rendering of Sound & Media (with Output muted)
             ui_call(lambda: desktop.settings.appearance.set_mode('dark'))
             click(left + 19, top + 19)
-            wait_until(lambda: 'yes' in audio('get-sink-mute', 'speaker'))
+            muted('sink', 'speaker', True)
             time.sleep(.3)
             subprocess.run(['grim', str(OUT / 'quick-settings-sound-dark.png')], check=True)
             click(left + 19, top + 19)
-            wait_until(lambda: 'no' in audio('get-sink-mute', 'speaker'))
+            muted('sink', 'speaker', False)
             ui_call(lambda: desktop.settings.appearance.set_mode('light'))
             time.sleep(.2)
 
@@ -255,9 +267,9 @@ def check():
             activate('volume', 'Tab')
             subprocess.run(['wtype', '-M', 'ctrl', '-k', 'a', '-m', 'ctrl', '-s', '100', '48', '-k', 'Return'], check=True)
             wait_until(lambda: '48%' in audio('get-sink-volume', 'speaker'))
-            for expected in ('yes', 'no'):
+            for expected in (True, False):
                 activate('mute sound', 'space')
-                wait_until(lambda exp=expected: exp in audio('get-sink-mute', 'speaker'))
+                muted('sink', 'speaker', expected)
             print('Verified exact output volume, mute and 1-minute and disabled idle lock')
             activate('input level', 'Left')
             activate('mute microphone', 'space')
