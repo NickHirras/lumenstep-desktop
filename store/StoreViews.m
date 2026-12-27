@@ -1981,6 +1981,12 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     backend = [self newBackend];
     workers = [NSOperationQueue new];
     [workers setMaxConcurrentOperationCount:4];
+    // gnustep-base 1.31.1 fills in what a method takes and returns the first time that is asked, with no lock,
+    // and every method of one shape shares the answer. Operations that finished together on this queue asked for
+    // it first at the same moment, and Store closed as it started. So one empty operation finishes alone first.
+    NSOperation *first = [[NSOperation new] autorelease];
+    [workers addOperation:first];
+    [first waitUntilFinished];
     requests = [NSMutableDictionary new]; inventory = [NSMutableDictionary new];
     sourceErrors = [NSMutableDictionary new]; sourceResults = [NSMutableDictionary new];
     preferredSource = [[[NSUserDefaults standardUserDefaults] stringForKey:@"StorePreferredSource"] copy];

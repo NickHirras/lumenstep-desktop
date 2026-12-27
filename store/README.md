@@ -20,7 +20,7 @@ Where Store can match an app across sources, it shows one result and offers **Ge
 
 ### How Store checks an app change
 
-The native window runs searches, catalog reads, detail requests, image downloads and change reviews in background workers. A newer request retires an older read, even if its answer has already arrived. Remote artwork uses bounded HTTPS requests. Preview uses sample Snap and Flatpak data without contacting either service.
+The native window runs searches, catalog reads, detail requests, image downloads and change reviews in background workers. A newer request retires an older read, even if its answer has already arrived. Before the first of them Store runs one empty job alone, because gnustep-base 1.31.1 can end a program whose first background jobs finish at the same moment. Remote artwork uses bounded HTTPS requests. Preview uses sample Snap and Flatpak data without contacting either service.
 
 Only a confirmed review starts a change. The unprivileged worker rechecks Snap identity, revision, channel and access or resolves the Flatpak transaction again and compares its operations and commits. A different plan requires a new review. The service owns authorization and installation. **Activity** follows work after the window closes. If a worker stops unexpectedly, Store checks the local inventory on its next start. The private `snap.pending` or `flatpak.pending` marker in `$XDG_STATE_HOME/lumenstep/store` contains no plan or credentials. Check **Installed** before trying again. Store never repeats a change on its own.
 
