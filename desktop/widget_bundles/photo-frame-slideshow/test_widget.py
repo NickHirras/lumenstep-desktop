@@ -18,6 +18,9 @@ DESKTOP_DIR = BUNDLE_DIR.parents[1]
 if str(DESKTOP_DIR) not in sys.path:
     sys.path.insert(0, str(DESKTOP_DIR))
 
+import testenv  # noqa: E402
+testenv.isolate()
+
 import widgets  # noqa: E402
 
 # Valid 1x1 PNG (RGBA) bytes for isolated local photo scanning tests.
