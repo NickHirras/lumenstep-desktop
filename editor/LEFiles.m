@@ -3,7 +3,32 @@
 
 @interface LEEditor (FileOpening)
 - (void)open:(NSString *)path encoding:(NSString *)name recordRecent:(BOOL)recordRecent;
+- (void)open:(NSString *)path encoding:(NSString *)name recordRecent:(BOOL)recordRecent line:(NSInteger)line;
+- (void)openWaiting:(NSString *)path recordRecent:(BOOL)recordRecent;
+- (void)removeTabs:(NSArray *)targets;
 @end
+
+// Everything that touches the file, on a reader thread. A document may be on
+// a drive that answers late or never, and the window must not wait for it.
+// context: "encoding" when the person chose one.
+static id LEReadDocument(NSString *path, id context, LMDiskAsk *ask) {
+    NSString *resolved = [path stringByResolvingSymlinksInPath], *error = nil;
+    if ([[[resolved pathExtension] lowercaseString] isEqual:@"rtf"]) {
+        [ask fail:EINVAL reason:@"This is a rich text document. Preview it in Files or use a rich-text editor."];
+        return nil;
+    }
+    errno = 0;
+    LEBuffer *buffer = [LEBuffer openPath:resolved encoding:[context objectForKey:@"encoding"] error:&error];
+    if (!buffer) {
+        // What the disk said is put in a person's words by the kit. What
+        // Editor found in the file is Editor's to say.
+        int code = errno;
+        BOOL disk = code && [error isEqual:[NSString stringWithUTF8String:strerror(code)]];
+        [ask fail:code ?: EINVAL reason:disk ? nil : error];
+        return nil;
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:buffer, @"buffer", resolved, @"path", nil];
+}
 
 static NSString *LEDecodeLocalPath(NSString *entry) {
     if (![entry isKindOfClass:[NSString class]] || ![entry length]) return nil;
@@ -183,18 +208,22 @@ static BOOL LEHasSessionContent(NSArray *items) {
     NSUInteger index = 0;
     NSArray *restored = [session restore:&index errors:errors];
     [self restoreWindows:restored active:index];
-    for (NSString *file in paths)
-        [front open:file encoding:nil recordRecent:recordRecent];
     NSInteger startupLine = [[NSUserDefaults standardUserDefaults] integerForKey:@"LumenLine"];
-    if (startupLine > 0 && front && front->tab && [paths count] > 0) {
-        NSUInteger maxLine = MAX((NSUInteger)1, [front->tab->doc->buffer lineCount]);
-        NSUInteger clamped = MIN((NSUInteger)startupLine, maxLine);
-        front->tab->selection = NSMakeRange([front->tab->doc->buffer startOfLine:clamped - 1], 0);
-        [front showSelection];
-    }
+    // Last time's documents on a drive, a disc, a share or an account are read
+    // now that there is a window to say so in, and to stop them from.
+    for (NSDictionary *record in [session late])
+        [front open:[record objectForKey:@"path"]
+           encoding:[record objectForKey:@"diskEncoding"] ?: [record objectForKey:@"encoding"] recordRecent:NO line:0];
+    for (NSString *file in paths)
+        [front open:file encoding:nil recordRecent:recordRecent line:file == [paths lastObject] ? startupLine : 0];
     NSString *welcome = [[NSUserDefaults standardUserDefaults] stringForKey:@"LumenWelcome"];
     if (!tab && [welcome isAbsolutePath]) [self open:welcome encoding:nil recordRecent:NO];
-    if (!tab) [self command:@"New Tab"];
+    if (!tab) {
+        [self command:@"New Tab"];
+        // A document that is late takes this tab's place when it comes.
+        if ([[LMLoad loadsIn:front->window] count] && front->tab && !front->tab->doc->path)
+            front->placeholder = front->tab;
+    }
     [front->window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     if ([errors count])
@@ -351,7 +380,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
         if (!target) {
             return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Finish or dismiss the active sheet in Editor first.", @"error", nil];
         }
-        [target open:path encoding:nil recordRecent:YES];
+        [target openWaiting:path recordRecent:YES];
         NSString *resolved = [path stringByResolvingSymlinksInPath];
         LEEditor *ownerWin = nil;
         LETab *found = nil;
@@ -467,12 +496,10 @@ static BOOL LEHasSessionContent(NSArray *items) {
     [self open:path encoding:name recordRecent:YES];
 }
 - (void)open:(NSString *)path encoding:(NSString *)name recordRecent:(BOOL)recordRecent {
-    NSString *requestedPath = path;
-    path = [path stringByResolvingSymlinksInPath];
-    if ([[[path pathExtension] lowercaseString] isEqual:@"rtf"]) {
-        NSRunAlertPanel(@"Rich text document", @"Preview this file in Files or use a rich-text editor.", @"OK", nil, nil);
-        return;
-    }
+    [self open:path encoding:name recordRecent:recordRecent line:0];
+}
+// The tab that already shows this file, brought to the front. NO when there is none.
+- (BOOL)showOpen:(NSString *)path requested:(NSString *)requestedPath recordRecent:(BOOL)recordRecent {
     for (LEEditor *peer in root->windows)
         for (LETab *t in peer->tabs) if ([t->doc->path isEqual:path]) {
             if (!LMWindowHasActiveSheet(peer->window) && !peer->comparison) {
@@ -480,18 +507,72 @@ static BOOL LEHasSessionContent(NSArray *items) {
                 if (recordRecent) [self recordFileActivity:requestedPath];
             }
             [peer->window makeKeyAndOrderFront:nil];
-            return;
+            return YES;
         }
-    NSString *error = nil;
-    LEBuffer *b = [LEBuffer openPath:path encoding:name error:&error];
-    if (!b) {
-        NSRunAlertPanel(@"Cannot open file", @"%@\n%@", @"OK", nil, nil, path, error);
-        return;
-    }
+    return NO;
+}
+- (void)show:(LEBuffer *)b path:(NSString *)path requested:(NSString *)requestedPath recordRecent:(BOOL)recordRecent {
     LETab *t = [[[LETab alloc] initWithBuffer:b path:path] autorelease];
     [tabs insertObject:t atIndex:tab ? [tabs indexOfObject:tab]+1 : [tabs count]];
     [self activate:t];
     if (recordRecent) [self recordFileActivity:requestedPath];
+}
+// Opens the file before returning, however long its disk takes. Only for a
+// caller that must answer with the tab at once. A person's own Open goes
+// through -open:encoding:recordRecent:line:, which never waits.
+- (void)openWaiting:(NSString *)path recordRecent:(BOOL)recordRecent {
+    NSString *requestedPath = path;
+    path = [path stringByResolvingSymlinksInPath];
+    if ([self showOpen:path requested:requestedPath recordRecent:recordRecent]) return;
+    NSString *error = nil;
+    LEBuffer *b = [LEBuffer openPath:path encoding:nil error:&error];
+    if (b) [self show:b path:path requested:requestedPath recordRecent:recordRecent];
+}
+- (void)open:(NSString *)path encoding:(NSString *)name recordRecent:(BOOL)recordRecent line:(NSInteger)line {
+    if ([[[path pathExtension] lowercaseString] isEqual:@"rtf"]) {
+        NSRunAlertPanel(@"Rich text document", @"Preview this file in Files or use a rich-text editor.", @"OK", nil, nil);
+        return;
+    }
+    // By the name it was asked for, which needs no disk. A link to an open
+    // file is recognized when it has been read.
+    if ([self showOpen:path requested:path recordRecent:recordRecent]) return;
+    for (LMLoad *load in [LMLoad loadsIn:window]) if ([[load path] isEqual:path]) return;
+    NSMutableDictionary *asked = [NSMutableDictionary dictionary];
+    [asked setValue:name forKey:@"encoding"];
+    [asked setValue:[NSNumber numberWithBool:recordRecent] forKey:@"recent"];
+    [asked setValue:[NSNumber numberWithInteger:line] forKey:@"line"];
+    [LMLoad open:path work:LEReadDocument context:asked in:window target:self action:@selector(documentRead:)];
+}
+- (void)documentRead:(LMLoad *)load {
+    if ([load isStopped]) return;
+    // A question is being answered in this window. The document waits its turn.
+    if (LMWindowHasActiveSheet(window) || comparison) {
+        [self performSelector:_cmd withObject:load afterDelay:0.3];
+        return;
+    }
+    NSDictionary *read = [load result], *asked = [load context];
+    if (!read) {
+        NSRunAlertPanel(@"Cannot open file", @"%@", @"OK", nil, nil, [load failureMessage]);
+        return;
+    }
+    NSString *path = [read objectForKey:@"path"];
+    BOOL recordRecent = [[asked objectForKey:@"recent"] boolValue];
+    [session arrived:[load path]];
+    if (![self showOpen:path requested:[load path] recordRecent:recordRecent])
+        [self show:[read objectForKey:@"buffer"] path:path requested:[load path] recordRecent:recordRecent];
+    NSInteger line = [[asked objectForKey:@"line"] integerValue];
+    if (line > 0 && tab && [tab->doc->path isEqual:path]) {
+        NSUInteger clamped = MIN((NSUInteger)line, MAX((NSUInteger)1, [tab->doc->buffer lineCount]));
+        tab->selection = NSMakeRange([tab->doc->buffer startOfLine:clamped - 1], 0);
+        [self showSelection];
+    }
+    // The empty tab the window started with while its document was on the way.
+    LETab *blank = placeholder;
+    if ([[LMLoad loadsIn:window] count]) return;
+    placeholder = nil;
+    if (blank && blank != tab && [tabs containsObject:blank] && !blank->doc->path && !blank->doc->dirty &&
+        ![blank->doc->buffer length])
+        [self removeTabs:List(blank)];
 }
 - (BOOL)save:(LETab *)target as:(BOOL)saveAs automatic:(BOOL)automatic {
     if (saving) return NO;

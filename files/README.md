@@ -101,7 +101,7 @@ Files never waits for a disk. An online drive, a stick that is failing, a disc t
 - **A job is prepared off the main thread.** Whether a name is already in use, what the review says of the two items, where a trashed item came from, whether it is a virtual machine, a free name for an archive and what an image or a drive holds are read on a reader thread before the question or the job is shown. The path bar says **Preparing…** meanwhile, and **Stop** in File Activity ends a job that is still asking. **Keep Both** is checked once more by the job itself, so a destination that changed after the review is never written over.
 - **Files' own settings are written on a writer thread**, one write for any number of changes. A home folder on a share or a disk that is waking up does not hold the window.
 
-The same test covers jobs with `SLOW_ONLY=jobs`: a paste onto a name in use with **Keep Both**, the review before **Delete Permanently**, Compress and Extract on a drive that seeks slowly, and **Move to Trash** on a drive that stops and then refuses.
+The same test covers jobs with `SLOW_ONLY=jobs`: a paste onto a name in use with **Keep Both**, the review before **Delete Permanently**, Compress and Extract on a drive that seeks slowly, and **Move to Trash** on a drive that stops and then refuses. The Open and Save panel and the apps that open a chosen file are covered by `bash theme/panel-slow-test`.
 
 What a sheet checks while you type (a name for an archive or an image, a folder to extract into) is answered from what the folder has already said, and the job checks again on its own thread. On a place that has not answered yet the sheet may accept a name that the job then finds in use, and asks at that point.
 

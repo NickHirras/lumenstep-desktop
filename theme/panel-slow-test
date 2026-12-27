@@ -1,0 +1,38 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The Open and Save panel on folders that answer late, in two apps that use
+# it: Editor and Preview. files/slowfs.c stands in for a cloud drive, a disc
+# that has to spin up, a failing stick and a folder that never answers, inside
+# a disposable container with made-up files, as in files/slow-test. Each thing
+# a person does in the panel is timed by how long the app's main run loop went
+# without turning. The limit is a quarter of a second.
+#
+#   bash theme/panel-slow-test            every action, then the table and a verdict
+#   SLOW_REPORT=1 bash theme/panel-slow-test   the table only, never fails
+#   SLOW_ONLY="cloud silent" bash theme/panel-slow-test   some of: cloud harsh disc failing silent save unplugged motion local
+#   PANEL_APPS="editor" bash theme/panel-slow-test        one of the two apps
+#   LUMEN_TEST_APPEARANCE=dark bash theme/panel-slow-test
+#
+# Needs /dev/fuse. Nothing outside the container is mounted or read.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode=${LUMEN_TEST_APPEARANCE:-light}
+case $mode in light) out=build/panel-slow-test ;; dark) out=build/panel-slow-test-dark ;; *) exit 2 ;; esac
+[[ -x build/Lumen.theme/Lumen ]] || ./lumen build
+mkdir -p "$out"
+# The stand-in is compiled where the FUSE headers are. The apps are built and
+# run in the desktop image, which has what they link against.
+files=${LUMEN_FILES_IMAGE:-localhost/lumen-files}
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+podman run --rm --network=none "$files" test -e /usr/include/fuse3/fuse.h 2>/dev/null || {
+    echo 'theme/panel-slow-test: the Files image has no FUSE yet. Run ./lumen files-test once to rebuild it.' >&2
+    exit 2
+}
+podman run --rm --network=none -v "$PWD/files/slowfs.c:/slowfs.c:ro" -v "$PWD/$out:/out" "$files" \
+    bash -ec 'gcc -O1 -Wall -o /out/slowfs /slowfs.c $(pkg-config --cflags --libs fuse3) -lpthread'
+podman run -e LUMEN_TEST_APPEARANCE="$mode" -e SLOW_REPORT="${SLOW_REPORT:-}" -e SLOW_ONLY="${SLOW_ONLY:-}" \
+    -e PANEL_APPS="${PANEL_APPS:-editor preview}" -e PANEL_KEEP_APPS="${PANEL_KEEP_APPS:-}" \
+    --init -i --rm --network=none --device /dev/fuse --cap-add SYS_ADMIN --cpus=4 --user 0:0 \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD:/source:ro" -v "$PWD/$out:/out" \
+    "$image" \
+    xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- bash -e /source/theme/panel-slow-test.sh

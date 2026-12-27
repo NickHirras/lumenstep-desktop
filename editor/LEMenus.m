@@ -248,8 +248,9 @@ static NSArray *LERecentPaths(void) {
     if ([[item title] isEqual:@"Move Tab to New Window"]) return [tabs count] > 1 && !busy && ![LMReview activeIn:window] && ![LMPrintSheet activeIn:window];
     if (!tab) return YES;
     NSString *key = [item title], *group = [[item menu] title], *pref = [self preference:key];
+    // Asked with every key: the disk is not. The command looks whether the file is still there.
     if ([key isEqual:@"Keep on Desktop"] && [group isEqual:@"File"])
-        return [self savedDesktopPath] != nil || [tab->doc->buffer length] > 0;
+        return tab->doc->path != nil || [tab->doc->buffer length] > 0;
     if ([key isEqual:@"Undo"]) return [tab->doc->history canUndo];
     if ([key isEqual:@"Redo"]) return [tab->doc->history canRedo];
     if ([group isEqual:@"Markdown"] || [key isEqual:@"Export Plain Text…"])

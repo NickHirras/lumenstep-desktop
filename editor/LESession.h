@@ -35,11 +35,17 @@
 @interface LESession : NSObject {
  NSString *directory;
  int lockFD;
- NSMutableArray *unavailable;
+ NSMutableArray *unavailable, *late;
 }
 - (id)initAt:(NSString *)folder;
 - (BOOL)forward:(NSArray *)paths recordRecent:(BOOL)recordRecent;
 - (NSArray *)requests;
 - (NSArray *)restore:(NSUInteger *)index errors:(NSMutableArray *)errors;
+// After -restore:errors: the records of documents on a drive, a disc, a share
+// or an account. Nothing has been read from there: open them once the window
+// is up. Each stays in the session until -arrived: says it was read, so one
+// that is stopped, or whose drive is not there today, comes back next time.
+- (NSArray *)late;
+- (void)arrived:(NSString *)path;
 - (BOOL)checkpoint:(NSArray *)tabs active:(LETab *)active error:(NSString **)error;
 @end

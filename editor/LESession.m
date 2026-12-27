@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LESession.h"
 #import "LETools.h"
+#import "../kit/LumenDisk.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -151,6 +152,7 @@ static BOOL Sync(NSString *path)
     if ((self = [super init])) {
         directory = [folder copy];
         unavailable = [NSMutableArray new];
+        late = [NSMutableArray new];
         lockFD = -1;
         NSFileManager *fm = [NSFileManager defaultManager];
         const char *dir = [folder fileSystemRepresentation];
@@ -174,6 +176,7 @@ static BOOL Sync(NSString *path)
     if (lockFD >= 0) close(lockFD);
     [directory release];
     [unavailable release];
+    [late release];
     [super dealloc];
 }
 
@@ -212,6 +215,7 @@ static BOOL Sync(NSString *path)
     if (!records && [[NSFileManager defaultManager] fileExistsAtPath:manifest])
         [NSException raise:@"Recovery" format:@"Cannot read %@. Preserving session.", manifest];
     [unavailable removeAllObjects];
+    [late removeAllObjects];
     NSMutableSet *identities = [NSMutableSet set];
     for (NSDictionary *record in records) {
         NSString *path = [record objectForKey:@"path"], *draft = [record objectForKey:@"draft"];
@@ -219,6 +223,12 @@ static BOOL Sync(NSString *path)
         LEBuffer *b = nil;
         if (draft) {
             if (IsDraft(draft)) b = [LEBuffer openPath:[self file:draft] encoding:@"UTF-8" error:&error];
+        } else if (path && [[LMDisk shared] mayAnswerLate:path]) {
+            // Not from here: this runs before the window is up, and that place may
+            // take seconds or never answer. See -late.
+            [late addObject:record];
+            [unavailable addObject:record];
+            continue;
         } else if (path) {
             b = [LEBuffer openPath:path encoding:[record objectForKey:@"diskEncoding"] ?: encoding error:&error];
         } else {
@@ -276,6 +286,17 @@ static BOOL Sync(NSString *path)
         }
     }
     return tabs;
+}
+
+- (NSArray *)late { return [[late copy] autorelease]; }
+
+- (void)arrived:(NSString *)path
+{
+    for (NSDictionary *record in [[late copy] autorelease]) {
+        if (![[record objectForKey:@"path"] isEqual:path]) continue;
+        [unavailable removeObjectIdenticalTo:record];
+        [late removeObjectIdenticalTo:record];
+    }
 }
 
 - (NSDictionary *)viewRecord:(LETab *)t active:(BOOL)active {

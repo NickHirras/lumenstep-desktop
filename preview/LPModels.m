@@ -16,6 +16,10 @@
 
 static NSString *const LPErrorDomain = @"org.lumenstep.preview";
 
+// The most of a file that is kept in memory after reading it. A larger PDF is
+// read from its path as pages are needed.
+static const unsigned long long LPSourceInMemoryLimit = 512ULL * 1024 * 1024;
+
 static NSError *LPMakeError(NSInteger code, NSString *msg) {
     return [NSError errorWithDomain:LPErrorDomain
                                code:code
@@ -779,19 +783,33 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     return LMFormatDateTime(date, nil, LMDateYear);
 }
 
-- (BOOL)loadPDFAtPath:(NSString *)path password:(NSString *)password error:(NSError **)outError {
-    GError *gerr = NULL;
-    gchar *uri = g_filename_to_uri([path fileSystemRepresentation], NULL, &gerr);
-    if (!uri) {
-        if (outError) {
-            *outError = LPMakeError(200, gerr ? [NSString stringWithUTF8String:gerr->message] : @"Invalid PDF path.");
-        }
-        if (gerr) g_error_free(gerr);
-        return NO;
-    }
+static void LPReleaseSource(gpointer data) {
+    [(NSData *)data release];
+}
 
-    PopplerDocument *doc = poppler_document_new_from_file(uri, password ? [password UTF8String] : NULL, &gerr);
+// The PDF from the bytes that were read when it was opened. A drive that
+// answers late was waited for then, on a reader thread, and turning a page
+// must not wait for it again. A file too large to keep is read from its path.
+- (PopplerDocument *)newPopplerWithPassword:(NSString *)password error:(GError **)gerr {
+    const char *secret = [password length] ? [password UTF8String] : NULL;
+    if (sourceData) {
+        GBytes *bytes = g_bytes_new_with_free_func([sourceData bytes], [sourceData length], LPReleaseSource,
+                                                   [sourceData retain]);
+        PopplerDocument *doc = poppler_document_new_from_bytes(bytes, secret, gerr);
+        g_bytes_unref(bytes);
+        return doc;
+    }
+    gchar *uri = [filePath length] ? g_filename_to_uri([filePath fileSystemRepresentation], NULL, gerr) : NULL;
+    if (!uri) return NULL;
+    PopplerDocument *doc = poppler_document_new_from_file(uri, secret, gerr);
     g_free(uri);
+    return doc;
+}
+
+- (BOOL)loadPDFAtPath:(NSString *)path password:(NSString *)password error:(NSError **)outError {
+    (void)path;
+    GError *gerr = NULL;
+    PopplerDocument *doc = [self newPopplerWithPassword:password error:&gerr];
     if (!doc) {
         NSInteger code = (gerr && gerr->code == POPPLER_ERROR_ENCRYPTED) ? 201 : 202;
         NSString *msg = gerr ? [NSString stringWithUTF8String:gerr->message] : @"Failed to open PDF.";
@@ -861,12 +879,11 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     return YES;
 }
 
-- (BOOL)loadImageAtPath:(NSString *)path error:(NSError **)outError {
-    if (fileSizeBytes > 512ULL*1024*1024) {
+- (BOOL)loadImageData:(NSData *)data error:(NSError **)outError {
+    if (fileSizeBytes > LPSourceInMemoryLimit) {
         if (outError) *outError = LPMakeError(303, @"Image file exceeds 512 MiB.");
         return NO;
     }
-    NSData *data = [NSData dataWithContentsOfFile:path];
     if (![data length]) {
         if (outError) *outError = LPMakeError(300, @"Could not read image file.");
         return NO;
@@ -980,7 +997,7 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
 
     kind = LPDocumentKindImage;
     pageCount = 1;
-    NSString *ext = [[path pathExtension] uppercaseString];
+    NSString *ext = [[filePath pathExtension] uppercaseString];
     formatLabel = [[NSString stringWithFormat:@"%@ Image", [ext length] ? ext : @"Raster"] copy];
 
     LPPageState *st = [[[LPPageState alloc] init] autorelease];
@@ -1050,15 +1067,22 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     }
     sourceVersion = [LPFileVersion(expanded) copy];
     filePath = [expanded copy];
+    identityPath = [[expanded stringByResolvingSymlinksInPath] copy];
     fileName = [[expanded lastPathComponent] copy];
     NSDictionary *attrs = [fm attributesOfItemAtPath:expanded error:NULL];
     fileSizeBytes = [[attrs objectForKey:NSFileSize] unsignedLongLongValue];
     fileModifiedDate = [[attrs objectForKey:NSFileModificationDate] retain];
 
+    // The whole file, once. An app that opens a person's file has this done on
+    // a reader thread (kit/LumenLoad.h), since the drive may answer late.
+    NSData *bytes = fileSizeBytes <= LPSourceInMemoryLimit ? [NSData dataWithContentsOfFile:expanded] : nil;
     // Sniff magic bytes to distinguish PDF from raster images regardless of extension
-    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:expanded];
-    NSData *head = fh ? [fh readDataOfLength:8] : nil;
-    [fh closeFile];
+    NSData *head = bytes;
+    if (!head) {
+        NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:expanded];
+        head = fh ? [fh readDataOfLength:8] : nil;
+        [fh closeFile];
+    }
 
     BOOL isPDF = NO;
     if ([head length] >= 4 && memcmp([head bytes], "%PDF", 4) == 0) {
@@ -1069,8 +1093,9 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
 
     BOOL ok = NO;
     @try {
+        if (isPDF) sourceData = [bytes retain];
         ok = isPDF ? [self loadPDFAtPath:expanded password:password error:outError]
-                   : [self loadImageAtPath:expanded error:outError];
+                   : [self loadImageData:bytes error:outError];
     } @catch (NSException *exception) {
         if (outError) *outError = LPMakeError(3, @"The document could not be decoded.");
     }
@@ -1092,7 +1117,9 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
         baseRGBA = NULL;
     }
     [baseColorSpace release];
+    [sourceData release];
     [filePath release];
+    [identityPath release];
     [fileName release];
     [formatLabel release];
     [fileModifiedDate release];
@@ -1126,6 +1153,7 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
 
 - (LPDocumentKind)kind { return kind; }
 - (NSString *)filePath { return filePath; }
+- (NSString *)identityPath { return identityPath ?: filePath; }
 - (NSString *)fileName { return fileName; }
 - (NSString *)formatLabel { return formatLabel; }
 - (unsigned long long)fileSizeBytes { return fileSizeBytes; }
@@ -1846,14 +1874,7 @@ NSString *LPWriteRecognizedTextDraft(NSString *document, NSUInteger page, NSStri
 
 - (BOOL)saveNativePopplerPDFToTempPath:(NSString *)tmpPath error:(NSError **)outError {
     GError *gerr = NULL;
-    gchar *srcUri = g_filename_to_uri([filePath fileSystemRepresentation], NULL, &gerr);
-    if (!srcUri) {
-        if (outError) *outError = LPMakeError(401, @"Failed to construct source PDF URI.");
-        if (gerr) g_error_free(gerr);
-        return NO;
-    }
-    PopplerDocument *cloneDoc = poppler_document_new_from_file(srcUri, NULL, &gerr);
-    g_free(srcUri);
+    PopplerDocument *cloneDoc = [self newPopplerWithPassword:nil error:&gerr];
     if (!cloneDoc) {
         if (outError) *outError = LPMakeError(402, gerr ? [NSString stringWithUTF8String:gerr->message] : @"Failed to reload source PDF for safe save.");
         if (gerr) g_error_free(gerr);
@@ -2148,6 +2169,7 @@ NSString *LPWriteRecognizedTextDraft(NSString *document, NSUInteger page, NSStri
     copy->imageOwner = [self retain];
     copy->isEncrypted = isEncrypted;
     copy->pdfPassword = [pdfPassword copy];
+    copy->sourceData = [sourceData retain];
     return copy;
 }
 
@@ -2195,11 +2217,7 @@ static cairo_status_t lpCairoWriteToNSData(void *closure, const unsigned char *d
 - (BOOL)ensurePopplerLoaded {
     if (kind != LPDocumentKindPDF) return YES;
     if (popplerDoc) return YES;
-    if (![filePath length]) return NO;
-    gchar *uri = g_filename_to_uri([filePath fileSystemRepresentation], NULL, NULL);
-    if (!uri) return NO;
-    popplerDoc = poppler_document_new_from_file(uri, [pdfPassword length] ? [pdfPassword UTF8String] : NULL, NULL);
-    g_free(uri);
+    popplerDoc = [self newPopplerWithPassword:pdfPassword error:NULL];
     return popplerDoc != NULL;
 }
 
@@ -2396,9 +2414,7 @@ static NSRect lpFittedPrintBox(NSSize docPoints, NSRect printableRect, CGFloat s
         return NO;
     }
     if (kind == LPDocumentKindPDF) {
-        gchar *uri = g_filename_to_uri([filePath fileSystemRepresentation], NULL, NULL);
-        popplerDoc = uri ? poppler_document_new_from_file(uri,[pdfPassword UTF8String],NULL) : NULL;
-        g_free(uri);
+        popplerDoc = [self newPopplerWithPassword:pdfPassword error:NULL];
         if (!popplerDoc) {
             if (error) *error = LPMakeError(432, @"Could not reopen the PDF.");
             return NO;

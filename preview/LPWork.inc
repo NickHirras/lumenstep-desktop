@@ -17,6 +17,7 @@
         if (tab == activeTab) active = [paths count];
         [paths addObject:path];
     }
+    for (NSString *path in sessionAwaited) if (![paths containsObject:path]) [paths addObject:path];
     if (![paths count]) return [NSDictionary dictionary];
     return [NSDictionary dictionaryWithObjectsAndKeys:
         @"1", @"format",
@@ -47,7 +48,13 @@
     restoringSession = YES;
     NSUInteger i = 0;
     for (id entry in paths) {
-        if ([entry isKindOfClass:[NSString class]] && [entry isAbsolutePath] &&
+        if ([entry isKindOfClass:[NSString class]] && [entry isAbsolutePath] && [[LMDisk shared] mayAnswerLate:entry]) {
+            // On a drive, a disc, a share or an account, which may take seconds or never
+            // answer: not asked from here. It is read now that the window can say so.
+            if (!sessionAwaited) sessionAwaited = [NSMutableArray new];
+            [sessionAwaited addObject:entry];
+            [self openChosen:entry recordRecent:NO];
+        } else if ([entry isKindOfClass:[NSString class]] && [entry isAbsolutePath] &&
             [fm fileExistsAtPath:entry]) {
             if ([self openDocumentAtPath:entry] && i == targetIndex)
                 targetTab = activeTab;
@@ -56,7 +63,7 @@
     }
     restoringSession = NO;
     if (targetTab && targetTab != activeTab) [self activateTab:targetTab];
-    if ([tabs count]) [self enqueueSession];
+    if ([tabs count] || [sessionAwaited count]) [self enqueueSession];
     else [sessionCheckpoint clear];
 }
 
@@ -353,9 +360,13 @@ static void LPExportProgressTrampoline(NSUInteger completed, NSUInteger total, v
 }
 
 - (void)openQueuedDocument:(NSDictionary *)request {
-    [self openDocumentAtPath:[request objectForKey:@"path"]
-        allowPasswordPrompt:[[request objectForKey:@"prompt"] boolValue]
-        recordRecent:[[request objectForKey:@"recent"] boolValue]];
+    // Asked for while an export held the window. One that may ask for a
+    // password is a person's own, and is read without holding the window.
+    if ([[request objectForKey:@"prompt"] boolValue])
+        [self openChosen:[request objectForKey:@"path"] recordRecent:[[request objectForKey:@"recent"] boolValue]];
+    else
+        [self openDocumentAtPath:[request objectForKey:@"path"] allowPasswordPrompt:NO
+                    recordRecent:[[request objectForKey:@"recent"] boolValue]];
 }
 
 - (void)exportFinished:(NSDictionary *)result {

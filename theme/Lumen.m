@@ -18,6 +18,18 @@
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenAccessibleCollection.h"
 #import "../kit/LumenStall.h"
+// The Open and Save panel asks the disk through the kit's broker. An app may
+// compile the broker too, and this bundle is loaded into every app, so the
+// theme's copy goes by names of its own.
+#define LMDisk LMThemeDisk
+#define LMDiskAsk LMThemeDiskAsk
+#define LMDiskPlace LMThemeDiskPlace
+#define LMDiskDidAnswerNotification LMThemeDiskDidAnswerNotification
+#define LMDiskGrace LMThemeDiskGrace
+#define LMDiskReuse LMThemeDiskReuse
+#define LMDiskSilence LMThemeDiskSilence
+#import "../kit/LumenDisk.inc"
+#import "../kit/LumenWaiting.h"
 
 #define R NSMakeRect
 
@@ -462,6 +474,11 @@ static NSView *lmResolveScrollTarget(NSWindow *window) {
     st->lastPt = pt;
     st->lastHitPtr = (uintptr_t)hit;
 }
+@end
+
+// The kit's loader, where an app has one: see kit/LumenLoad.h.
+@interface NSObject (LMLoadStops)
++ (BOOL)stopIn:(NSWindow *)window;
 @end
 
 @interface NSObject (LMExpressiveFieldGeometry)
@@ -1222,6 +1239,67 @@ static CGFloat lmDrawTwoLineFilename(NSString *name, CGFloat x, CGFloat y, CGFlo
     return lineH * 2.0;
 }
 
+// Everything the preview needs from the disk, read on a reader thread: what
+// the path is, how many items a folder holds, and the bytes of a picture or
+// the start of a text. -lmShow:path: makes the preview from it on the main
+// thread and decides the same way which bytes it wants.
+static NSString *const LMPanelPreview = @"panel-preview";
+static id lmPreviewWork(NSString *path, id context, LMDiskAsk *ask) {
+    (void)context;
+    const char *fsPath = [path fileSystemRepresentation];
+    struct stat lst;
+    if (!fsPath || !*fsPath || lstat(fsPath, &lst) != 0) { [ask fail:errno ?: ENOENT reason:nil]; return nil; }
+    NSMutableDictionary *facts = [NSMutableDictionary dictionary];
+    struct stat st = lst;
+    if (S_ISLNK(lst.st_mode) && stat(fsPath, &st) != 0) {
+        st = lst;
+        [facts setObject:@"" forKey:@"broken"];
+    }
+    [facts setObject:[NSData dataWithBytes:&st length:sizeof st] forKey:@"stat"];
+    if ([facts objectForKey:@"broken"]) return facts;
+    if (S_ISDIR(st.st_mode)) {
+        int dfd = open(fsPath, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC);
+        DIR *dir = dfd >= 0 ? fdopendir(dfd) : NULL;
+        if (!dir) {
+            if (dfd >= 0) close(dfd);
+            return facts;
+        }
+        NSUInteger count = 0;
+        struct dirent *ent;
+        while (count <= LMFilePreviewDirCountCap && ![ask isCancelled] && (ent = readdir(dir)) != NULL) {
+            if (ent->d_name[0] == '.' &&
+                (ent->d_name[1] == '\0' || (ent->d_name[1] == '.' && ent->d_name[2] == '\0')))
+                continue;
+            count++;
+        }
+        closedir(dir);
+        [facts setObject:[NSNumber numberWithUnsignedInteger:count] forKey:@"items"];
+        return facts;
+    }
+    if (!S_ISREG(st.st_mode)) return facts;
+    NSString *name = [path lastPathComponent], *ext = nil, *badge = nil, *textKind = nil;
+    NSString *compoundExt = lmCompoundExtensionLower([name length] ? name : path, &ext);
+    BOOL trunc = NO;
+    if (lmIsPreviewImageExtension(ext, &badge)) {
+        size_t cap = [ext isEqual:@"svg"] ? LMFilePreviewMaxSVGBytes : LMFilePreviewMaxImageBytes;
+        if (st.st_size > 0 && (uint64_t)st.st_size <= (uint64_t)cap) {
+            NSData *data = lmReadBoundedRegularFile(fsPath, cap, NULL, &trunc);
+            if (data) [facts setObject:data forKey:@"image"];
+        }
+    } else {
+        LMIcon icon = LMIconDocument;
+        BOOL knownBinary = NO;
+        BOOL knownText = lmIsKnownPreviewTextFile(compoundExt, name, &textKind);
+        lmClassifyOtherFileKind(compoundExt, ext, &icon, &knownBinary);
+        if (st.st_size > 0 && (knownText || (!knownBinary && st.st_size <= LMFilePreviewMaxUnknownTextBytes))) {
+            NSData *head = lmReadBoundedRegularFile(fsPath, LMFilePreviewSnippetBytes, NULL, &trunc);
+            if (head) [facts setObject:head forKey:@"text"];
+        }
+    }
+    if (trunc) [facts setObject:@"" forKey:@"cut"];
+    return facts;
+}
+
 @interface LMFilePreviewView : NSView {
     NSString *_cachedPath;
     BOOL _hasCachedStat;
@@ -1241,8 +1319,12 @@ static CGFloat lmDrawTwoLineFilename(NSString *name, CGFloat x, CGFloat y, CGFlo
     NSString *_dateMeta;
     NSImage *_previewImage;
     NSString *_textSnippet;
+    BOOL _pending;   // The disk has not said yet what the file is.
 }
 - (void)setPreviewPath:(NSString *)path;
+- (void)lmPoll;
+- (void)lmLoad:(BOOL)ask;
+- (void)lmShow:(NSDictionary *)facts path:(NSString *)path;
 - (void)invalidateStatCache;
 - (LMFilePreviewKind)previewKind;
 @end
@@ -1295,34 +1377,53 @@ static CGFloat lmDrawTwoLineFilename(NSString *name, CGFloat x, CGFloat y, CGFlo
         if (_kind == LMFilePreviewNone && !_cachedPath) return;
         [_cachedPath release]; _cachedPath = nil;
         _hasCachedStat = NO;
+        _pending = NO;
         [self clearResolvedState];
         [self setNeedsDisplay:YES];
         return;
     }
-
-    const char *fsPath = [path fileSystemRepresentation];
-    struct stat lst;
-    if (!fsPath || !*fsPath || lstat(fsPath, &lst) != 0) {
+    if (![path isEqual:_cachedPath]) {
         [_cachedPath release]; _cachedPath = [path copy];
+        _hasCachedStat = NO;
+    }
+    [self lmLoad:YES];
+}
+
+// Called while an answer is awaited. The panel's own timer does it, since its
+// modal loop is one a late answer may not be handed to.
+- (void)lmPoll {
+    if (_pending) [self lmLoad:NO];
+}
+
+// Ask the disk about the file, or take the answer that has come. Until it
+// has, the preview says the file's name and that it is loading.
+- (void)lmLoad:(BOOL)ask {
+    NSString *path = _cachedPath;
+    if (!path) return;
+    LMDiskAsk *answer = ask ? [[LMDisk shared] ask:LMPanelPreview path:path context:nil work:lmPreviewWork]
+                            : [[LMDisk shared] known:LMPanelPreview path:path];
+    if (!answer) return;
+    _pending = ![answer isFinished];
+    NSDictionary *facts = [answer answer];
+    if (getenv("LUMEN_PANEL_TEST") && (ask || !_pending))
+        NSLog(@"LMPanel: preview of %@ %@", [path lastPathComponent], facts ? @"shown" : _pending ? @"loading" : @"unavailable");
+    if (!facts) {
         _hasCachedStat = NO;
         [self clearResolvedState];
         _kind = LMFilePreviewOther;
         _icon = LMIconDocument;
         _title = [[[path lastPathComponent] length] ? [path lastPathComponent] : path copy];
-        _primaryMeta = [@"Unavailable" retain];
+        _primaryMeta = [_pending ? @"Loading preview…" : @"Unavailable" retain];
         [self setNeedsDisplay:YES];
         return;
     }
+    [self lmShow:facts path:path];
+}
 
-    BOOL brokenLink = NO;
-    struct stat st = lst;
-    if (S_ISLNK(lst.st_mode)) {
-        if (stat(fsPath, &st) != 0) {
-            brokenLink = YES;
-            st = lst;
-        }
-    }
-
+- (void)lmShow:(NSDictionary *)facts path:(NSString *)path {
+    struct stat st;
+    [[facts objectForKey:@"stat"] getBytes:&st length:sizeof st];
+    BOOL brokenLink = [facts objectForKey:@"broken"] != nil;
     if (!brokenLink && _hasCachedStat && _cachedPath && [_cachedPath isEqualToString:path] &&
         st.st_dev == _cachedDev && st.st_ino == _cachedIno &&
         st.st_mode == _cachedMode && st.st_size == _cachedSize &&
@@ -1330,7 +1431,6 @@ static CGFloat lmDrawTwoLineFilename(NSString *name, CGFloat x, CGFloat y, CGFlo
         return;
     }
 
-    [_cachedPath release]; _cachedPath = [path copy];
     _hasCachedStat = !brokenLink;
     _cachedDev = st.st_dev;
     _cachedIno = st.st_ino;
@@ -1356,26 +1456,12 @@ static CGFloat lmDrawTwoLineFilename(NSString *name, CGFloat x, CGFloat y, CGFlo
     if (S_ISDIR(st.st_mode)) {
         _kind = LMFilePreviewDirectory;
         _icon = LMIconFolder;
-        int dfd = open(fsPath, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC);
-        DIR *dir = dfd >= 0 ? fdopendir(dfd) : NULL;
-        if (!dir) {
-            if (dfd >= 0) close(dfd);
+        NSNumber *items = [facts objectForKey:@"items"];
+        if (!items) {
             _primaryMeta = [@"Folder" retain];
         } else {
-            NSUInteger count = 0;
-            BOOL capped = NO;
-            struct dirent *ent;
-            while ((ent = readdir(dir)) != NULL) {
-                if (ent->d_name[0] == '.' &&
-                    (ent->d_name[1] == '\0' || (ent->d_name[1] == '.' && ent->d_name[2] == '\0')))
-                    continue;
-                count++;
-                if (count > LMFilePreviewDirCountCap) {
-                    capped = YES;
-                    break;
-                }
-            }
-            closedir(dir);
+            NSUInteger count = [items unsignedIntegerValue];
+            BOOL capped = count > LMFilePreviewDirCountCap;
             if (capped)
                 _primaryMeta = [[NSString alloc] initWithFormat:@"%d+ items", LMFilePreviewDirCountCap];
             else if (count == 1)
@@ -1411,9 +1497,8 @@ static CGFloat lmDrawTwoLineFilename(NSString *name, CGFloat x, CGFloat y, CGFlo
         _primaryMeta = [sizeStr copy];
         _icon = LMIconImage;
         if (st.st_size > 0 && (uint64_t)st.st_size <= (uint64_t)cap) {
-            BOOL trunc = NO;
-            struct stat fst;
-            NSData *data = lmReadBoundedRegularFile(fsPath, cap, &fst, &trunc);
+            BOOL trunc = [facts objectForKey:@"cut"] != nil;
+            NSData *data = [facts objectForKey:@"image"];
             if (data && [data length] > 0 && !trunc) {
                 const uint8_t *bytes = (const uint8_t *)[data bytes];
                 NSInteger pxW = 0, pxH = 0;
@@ -1484,8 +1569,8 @@ static CGFloat lmDrawTwoLineFilename(NSString *name, CGFloat x, CGFloat y, CGFlo
             return;
         }
         if (st.st_size > 0) {
-            BOOL trunc = NO;
-            NSData *head = lmReadBoundedRegularFile(fsPath, LMFilePreviewSnippetBytes, NULL, &trunc);
+            BOOL trunc = [facts objectForKey:@"cut"] != nil;
+            NSData *head = [facts objectForKey:@"text"];
             if (head && [head length] > 0) {
                 BOOL printable = NO;
                 size_t validLen = lmValidUTF8PrefixLength((const uint8_t *)[head bytes],
@@ -1675,24 +1760,6 @@ static CGFloat lmDrawTwoLineFilename(NSString *name, CGFloat x, CGFloat y, CGFlo
 - (void)_setFileName:(NSString *)filename;
 @end
 
-static NSString *lmDefaultFilePanelDirectory(void) {
-    NSFileManager *fm = [NSFileManager defaultManager];
-    BOOL isDir = NO;
-    NSString *saved = [[NSUserDefaults standardUserDefaults] stringForKey:@"NSDefaultOpenDirectory"];
-    if ([saved length] && [fm fileExistsAtPath:saved isDirectory:&isDir] && isDir)
-        return saved;
-    const char *envHome = getenv("HOME");
-    NSString *home = (envHome && envHome[0] == '/') ? [NSString stringWithUTF8String:envHome] : NSHomeDirectory();
-    if ([home length]) {
-        NSString *docs = [home stringByAppendingPathComponent:@"Documents"];
-        if ([fm fileExistsAtPath:docs isDirectory:&isDir] && isDir)
-            return docs;
-        if ([fm fileExistsAtPath:home isDirectory:&isDir] && isDir)
-            return home;
-    }
-    return [fm currentDirectoryPath];
-}
-
 static NSRange lmFilenameStemRange(NSString *filename) {
     if (![filename length]) return NSMakeRange(0, 0);
     NSString *ext = nil;
@@ -1825,6 +1892,832 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
     layoutFilePanelViews(panel, browser, form, ok, preview);
 }
 
+// ---- The file panel never waits for a disk ------------------------------------
+// GNUstep's panel lists a folder, tells files from folders and checks a name
+// before saving, all on the main thread. On a drive that is asleep, failing
+// or online any of those takes seconds, and the app stops answering while it
+// does. Both panels ask through the disk broker instead, show a folder when
+// it has answered and say meanwhile what Files says. See the HIG, "Never wait
+// for a disk".
+
+@interface NSSavePanel (LMGNUstepPrivate)
+- (void)_setDefaultDirectory;
+- (void)_updateDefaultDirectory;
+- (void)_selectCellName:(NSString *)title;
+- (void)_setFileName:(NSString *)name;
+- (BOOL)_shouldShowExtension:(NSString *)extension;
+- (NSComparisonResult)_compareFilename:(NSString *)n1 with:(NSString *)n2;
+- (BOOL)_browser:(NSBrowser *)sender selectCellWithString:(NSString *)title inColumn:(NSInteger)column;
+- (void)_setupForDirectory:(NSString *)path file:(NSString *)name;
+- (void)_selectText:(id)sender;
+@end
+
+@interface NSBrowser (LMGNUstepPrivate)
+- (void)_performLoadOfColumn:(NSInteger)column;
+@end
+
+static NSString *const LMPanelList = @"panel-list", *const LMPanelKind = @"panel-kind";
+static NSString *const LMPanelNames = @"names", *const LMPanelFolders = @"folders", *const LMPanelHidden = @"hidden";
+
+// The panel runs its own modal loop, which the default mode's timers never reach.
+static NSArray *lmPanelModes(void) {
+    return [NSArray arrayWithObjects:NSDefaultRunLoopMode, NSModalPanelRunLoopMode, NSEventTrackingRunLoopMode, nil];
+}
+
+// A path as typed or handed over, tidied without asking the disk about it.
+static NSString *lmPanelTidyPath(NSString *path) {
+    if (![path length]) return nil;
+    path = [path stringByExpandingTildeInPath];
+    if (![path isAbsolutePath]) return nil;
+    NSMutableArray *kept = [NSMutableArray array];
+    for (NSString *part in [path pathComponents]) {
+        if ([part isEqual:@"/"] || [part isEqual:@"."] || ![part length]) continue;
+        if ([part isEqual:@".."]) { [kept removeLastObject]; continue; }
+        [kept addObject:part];
+    }
+    return [@"/" stringByAppendingString:[kept componentsJoinedByString:@"/"]];
+}
+
+static NSString *lmPanelColumnFolder(NSBrowser *browser, NSInteger column) {
+    return lmPanelTidyPath([browser pathToColumn:column]) ?: @"/";
+}
+
+// One folder for a column: its names, and which of them are folders. The
+// folder's own entries say what most of them are. Only a link, or a disk that
+// does not say, takes a second question, and a link to nothing is left out.
+static id lmPanelListWork(NSString *path, id context, LMDiskAsk *ask) {
+    (void)context;
+    DIR *dir = opendir([path fileSystemRepresentation]);
+    if (!dir) { [ask fail:errno reason:nil]; return nil; }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray *names = [NSMutableArray array];
+    NSMutableSet *folders = [NSMutableSet set];
+    BOOL listsHidden = NO;
+    struct dirent *entry;
+    errno = 0;
+    while (![ask isCancelled] && (entry = readdir(dir))) {
+        const char *n = entry->d_name;
+        if (n[0] == '.' && (!n[1] || (n[1] == '.' && !n[2]))) continue;
+        BOOL folder = entry->d_type == DT_DIR;
+        if (entry->d_type == DT_LNK || entry->d_type == DT_UNKNOWN) {
+            struct stat st;
+            if (fstatat(dirfd(dir), n, &st, 0)) { errno = 0; continue; }
+            folder = S_ISDIR(st.st_mode);
+        }
+        NSString *name = [fm stringWithFileSystemRepresentation:n length:strlen(n)];
+        if ([name length]) {
+            [names addObject:name];
+            if (folder) [folders addObject:name];
+            if (!strcmp(n, ".hidden")) listsHidden = YES;
+        }
+        errno = 0;
+    }
+    int problem = errno;
+    closedir(dir);
+    if (problem) { [ask fail:problem reason:nil]; return nil; }
+    NSString *hidden = listsHidden ? [NSString stringWithContentsOfFile:[path stringByAppendingPathComponent:@".hidden"]] : nil;
+    return [NSDictionary dictionaryWithObjectsAndKeys:names, LMPanelNames, folders, LMPanelFolders,
+        hidden ? [hidden componentsSeparatedByString:@"\n"] : [NSArray array], LMPanelHidden, nil];
+}
+
+static id lmPanelKindWork(NSString *path, id context, LMDiskAsk *ask) {
+    (void)context;
+    struct stat st;
+    if (stat([path fileSystemRepresentation], &st)) { [ask fail:errno reason:nil]; return nil; }
+    return S_ISDIR(st.st_mode) ? @"folder" : @"file";
+}
+
+// A panel may start in a folder its place says is one, and in a folder whose
+// place has not said yet: the panel goes there and says how the wait stands.
+static BOOL lmPanelMayStartIn(NSString *folder) {
+    if (![folder length]) return NO;
+    LMDiskAsk *ask = [[LMDisk shared] ask:LMPanelKind path:folder context:nil work:lmPanelKindWork];
+    return ![ask isFinished] || [[ask answer] isEqual:@"folder"];
+}
+
+// Where a panel starts when the app names no folder: where one was last used, then Documents, then Home.
+static NSString *lmDefaultFilePanelDirectory(void) {
+    NSString *saved = [[NSUserDefaults standardUserDefaults] stringForKey:@"NSDefaultOpenDirectory"];
+    if (lmPanelMayStartIn(saved)) return saved;
+    const char *envHome = getenv("HOME");
+    NSString *home = (envHome && envHome[0] == '/') ? [NSString stringWithUTF8String:envHome] : NSHomeDirectory();
+    NSString *documents = [home stringByAppendingPathComponent:@"Documents"];
+    if (lmPanelMayStartIn(documents)) return documents;
+    if (lmPanelMayStartIn(home)) return home;
+    return [[NSFileManager defaultManager] currentDirectoryPath];
+}
+
+// Before a name is used for saving: what its folder is, and whether the name
+// is taken. context: the file, then the number of this check.
+static id lmPanelSaveWork(NSString *folder, id context, LMDiskAsk *ask) {
+    struct stat st;
+    NSString *is = @"folder";
+    if (stat([folder fileSystemRepresentation], &st)) {
+        if (errno != ENOENT && errno != ENOTDIR) { [ask fail:errno reason:nil]; return nil; }
+        is = @"missing";
+    } else if (!S_ISDIR(st.st_mode)) is = @"file";
+    BOOL taken = !stat([[context objectAtIndex:0] fileSystemRepresentation], &st);
+    return [NSArray arrayWithObjects:is, [NSNumber numberWithBool:taken], nil];
+}
+
+static id lmPanelMakeFolderWork(NSString *folder, id context, LMDiskAsk *ask) {
+    (void)context;
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES
+                                                    attributes:nil error:NULL]) {
+        [ask fail:EIO reason:nil];
+        return nil;
+    }
+    return @"made";
+}
+
+static NSComparisonResult lmPanelCompareNames(id a, id b, void *panel) {
+    return [(NSSavePanel *)panel _compareFilename:a with:b];
+}
+
+// Over the last column while its folder has not answered, or has refused.
+// It is the last subview of that column: GNUstep paints overlapping siblings
+// in the order they were added, and a browser asks to be painted again every
+// time it paints, so a view beside the browser is painted over at once.
+@interface LMPanelWaitView : NSView {
+@public
+    NSString *heading, *hint;
+    NSButton *again, *leave;
+    NSProgressIndicator *bar;
+}
+- (void)say:(NSString *)newHeading hint:(NSString *)newHint again:(BOOL)offerAgain leave:(NSString *)leaveTitle
+    working:(BOOL)working;
+@end
+
+@implementation LMPanelWaitView
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        bar = [[NSProgressIndicator alloc] initWithFrame:NSZeroRect];
+        [bar setStyle:NSProgressIndicatorBarStyle];
+        [bar setIndeterminate:YES];
+        [bar setHidden:YES];
+        [self addSubview:bar];
+        NSButton **buttons[] = { &again, &leave };
+        for (int i = 0; i < 2; i++) {
+            NSButton *button = [[NSButton alloc] initWithFrame:NSZeroRect];
+            [button setButtonType:NSMomentaryPushInButton];
+            [button setBezelStyle:NSRoundedBezelStyle];
+            [button setHidden:YES];
+            [self addSubview:button];
+            *buttons[i] = button;
+        }
+        [again setTitle:@"Try Again"];
+    }
+    return self;
+}
+- (void)dealloc {
+    [heading release]; [hint release];
+    [again release]; [leave release]; [bar release];
+    [super dealloc];
+}
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (NSString *)accessibilityRole { return NSAccessibilityGroupRole; }
+- (NSString *)accessibilityLabel { return heading ?: @""; }
+- (NSString *)accessibilityValue { return [hint stringByReplacingOccurrencesOfString:@"\n" withString:@" "] ?: @""; }
+
+- (NSDictionary *)attributes:(BOOL)forHeading palette:(LMPalette)p {
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        forHeading ? LMFontWeight(13, LMTypeSemiBoldWeight) : LMFont(LMTypeCaptionSize, NO), NSFontAttributeName,
+        rgb(forHeading ? p.ink : p.muted), NSForegroundColorAttributeName, nil];
+}
+
+- (CGFloat)height:(NSString *)text heading:(BOOL)forHeading width:(CGFloat)width {
+    if (![text length]) return 0;
+    NSRect box = [text boundingRectWithSize:NSMakeSize(width, 10000) options:NSStringDrawingUsesLineFragmentOrigin
+                                 attributes:[self attributes:forHeading palette:LMPaletteCurrent()]];
+    return ceil(NSHeight(box)) + 2;
+}
+
+- (void)lmArrange {
+    NSRect b = [self bounds];
+    CGFloat pad = 14, width = MAX(40, NSWidth(b) - 2 * pad);
+    [bar setFrame:R(pad, 12, width, 6)];
+    CGFloat y = 30 + [self height:heading heading:YES width:width];
+    if ([hint length]) y += 6 + [self height:hint heading:NO width:width];
+    y += 14;
+    CGFloat each = 96, x = pad;
+    BOOL stacked = width < 2 * each + 8;
+    for (NSButton *button in [NSArray arrayWithObjects:again, leave, nil]) {
+        if ([button isHidden]) continue;
+        [button setFrame:R(x, y, MIN(each, width), 29)];
+        if (stacked) y += 29 + 8; else x += each + 8;
+    }
+}
+
+- (void)say:(NSString *)newHeading hint:(NSString *)newHint again:(BOOL)offerAgain leave:(NSString *)leaveTitle
+    working:(BOOL)working {
+    BOOL changed = ![newHeading isEqual:heading];
+    // Asked ten times a second while a place is silent: nothing to do when nothing is new.
+    if (!changed && (newHint == hint || [newHint isEqual:hint]) && [again isHidden] == !offerAgain &&
+        [leave isHidden] == !leaveTitle && (!leaveTitle || [[leave title] isEqual:leaveTitle]) && [bar isHidden] == !working)
+        return;
+    [heading autorelease]; heading = [newHeading copy];
+    [hint autorelease]; hint = [newHint copy];
+    [again setHidden:!offerAgain];
+    [leave setHidden:!leaveTitle];
+    if (leaveTitle) [leave setTitle:leaveTitle];
+    [bar setHidden:!working];
+    [self lmArrange];
+    [self setNeedsDisplay:YES];
+    if (changed && [heading length]) NSAccessibilityPostNotificationWithUserInfo(self,
+        NSAccessibilityAnnouncementRequestedNotification,
+        [NSDictionary dictionaryWithObject:heading forKey:NSAccessibilityAnnouncementKey]);
+}
+
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    [self lmArrange];
+}
+
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    LMPalette p = LMPaletteCurrent();
+    NSRect b = [self bounds];
+    [[NSColor windowBackgroundColor] set];
+    NSRectFill(b);
+    CGFloat pad = 14, width = MAX(40, NSWidth(b) - 2 * pad), y = 30;
+    CGFloat h = [self height:heading heading:YES width:width];
+    [heading drawInRect:R(pad, y, width, h) withAttributes:[self attributes:YES palette:p]];
+    if ([hint length])
+        [hint drawInRect:R(pad, y + h + 6, width, [self height:hint heading:NO width:width])
+          withAttributes:[self attributes:NO palette:p]];
+}
+@end
+
+// What one panel is waiting for. Open and Save panels do not share a class
+// of their own, so each keeps one of these.
+@interface LMPanelWait : NSObject {
+@public
+    NSSavePanel *panel;            // Not retained. Cleared when the panel goes.
+    LMPanelWaitView *view;
+    NSMutableDictionary *shown;    // folder of a column to the listing its rows were made from
+    NSString *wanted, *wantedFile; // where the app or the person asked to go, until the columns are there
+    LMDiskAsk *check;              // Save: the question about the name, while it is out
+    SEL checked;                   // what the answer to it is sent to
+    NSUInteger checks;             // counts them, so an answer to an earlier one is not acted on
+    NSTimer *timer;
+    CGFloat width;                 // of the panel when the pane was last placed
+    BOOL checking, following, loading, walked;
+}
+- (void)tick:(NSTimer *)sender;
+- (void)stop;
+@end
+
+@interface NSSavePanel (LMNeverWaits)
+- (LMPanelWait *)lmWait;
+- (void)lmWatch;
+- (void)lmWatchSoon;
+- (void)lmFollowWanted;
+- (void)lmWant:(NSString *)folder file:(NSString *)file;
+- (void)lmFillColumn:(NSInteger)column matrix:(NSMatrix *)matrix;
+- (void)lmGoToDirectory:(NSString *)path;
+- (void)lmPersonActed:(BOOL)moved;
+- (void)lmStartOver;
+- (void)lmKeysFromHiddenColumn;
+- (void)lmSaveOk:(id)sender;
+- (void)lmSaveFinish;
+- (BOOL)lmDropped:(id<NSDraggingInfo>)sender;
+@end
+
+@implementation LMPanelWait
+- (id)init {
+    if ((self = [super init])) shown = [NSMutableDictionary new];
+    return self;
+}
+- (void)tick:(NSTimer *)sender {
+    (void)sender;
+    if (panel && [panel isVisible]) [panel lmWatch];
+    else [self stop];
+}
+- (void)run {
+    if (timer) return;
+    timer = [[NSTimer timerWithTimeInterval:0.1 target:self selector:@selector(tick:) userInfo:nil repeats:YES] retain];
+    for (NSString *mode in lmPanelModes()) [[NSRunLoop currentRunLoop] addTimer:timer forMode:mode];
+}
+- (void)stop {
+    [timer invalidate];
+    [timer release]; timer = nil;
+}
+- (void)dealloc {
+    [self stop];
+    [view removeFromSuperview];
+    [view release]; [shown release]; [wanted release]; [wantedFile release]; [check release];
+    [super dealloc];
+}
+@end
+
+@implementation NSSavePanel (LMNeverWaits)
+- (LMPanelWait *)lmWait { return nil; }
+
+// A folder package, which the browser shows as a file. NSWorkspace asks the
+// disk whether the path is a folder first. The column already knows.
+- (BOOL)lmIsPackage:(NSString *)extension {
+    if (![extension length]) return NO;
+    if ([extension isEqual:@"app"] || [extension isEqual:@"debug"] || [extension isEqual:@"profile"] ||
+        [extension isEqual:@"bundle"])
+        return YES;
+    return [[NSWorkspace sharedWorkspace] getBestAppInRole:nil forExtension:extension] != nil;
+}
+
+// The rows of one column, from what its folder last said. A folder that has
+// not answered yet shows none, and -lmWatch fills it when the answer comes.
+- (void)lmFillColumn:(NSInteger)column matrix:(NSMatrix *)matrix {
+    LMPanelWait *w = [self lmWait];
+    NSString *folder = lmPanelColumnFolder(_browser, column);
+    LMDiskAsk *ask = [[LMDisk shared] known:LMPanelList path:folder];
+    if (!w->loading) {
+        // Gone to again after it refused: the drive may have been put back, or the network be up.
+        if ([ask isFinished] && [ask failureCode]) [[LMDisk shared] forget:folder];
+        ask = [[LMDisk shared] ask:LMPanelList path:folder context:nil work:lmPanelListWork];
+    }
+    NSDictionary *listing = [ask answer];
+    [w->shown setObject:listing ?: (id)[NSNull null] forKey:folder];
+    [self lmWatchSoon];
+    if (!listing) return;
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    NSSet *folders = [listing objectForKey:LMPanelFolders];
+    NSArray *hidden = [listing objectForKey:LMPanelHidden];
+    NSString *directory = _directory ?: @"", *wanted = w->wanted ?: @"";
+    NSArray *names = [[listing objectForKey:LMPanelNames] sortedArrayUsingFunction:lmPanelCompareNames context:self];
+    NSUInteger rows = 0;
+    for (NSString *name in names) {
+        NSString *path = [folder stringByAppendingPathComponent:name], *extension = [name pathExtension];
+        NSString *below = [path stringByAppendingString:@"/"];
+        BOOL isFolder = [folders containsObject:name], show = YES;
+        // The folder the panel is on or on its way to and its parents are
+        // always shown, even when they are hidden or packages or the app's
+        // filter would leave them out. An online drive is mounted in a hidden
+        // folder, and a document from there is saved there.
+        BOOL onTheWay = isFolder && ([directory isEqual:path] || [directory hasPrefix:below] ||
+                                     [wanted isEqual:path] || [wanted hasPrefix:below]);
+        if (!onTheWay && !_showsHiddenFiles && ([name hasPrefix:@"."] || [hidden containsObject:name])) continue;
+        if (!onTheWay) {
+            if (isFolder && !_treatsFilePackagesAsDirectories &&
+                ([self lmIsPackage:extension] || [_allowedFileTypes containsObject:extension]))
+                isFolder = NO;
+            if (_delegateHasShowFilenameFilter) show = [_delegate panel:self shouldShowFilename:path];
+            if (show && !isFolder) show = [self _shouldShowExtension:extension];
+        }
+        if (!show) continue;
+        if (rows == 0) [matrix addColumn];
+        else [matrix insertRow:rows withCells:nil];
+        NSBrowserCell *cell = [matrix cellAtRow:rows column:0];
+        [cell setStringValue:name];
+        [cell setLeaf:!isFolder];
+        rows++;
+    }
+    if (getenv("LUMEN_PANEL_TEST")) NSLog(@"LMPanel: listed %@, %lu shown", folder, (unsigned long)rows);
+    [pool release];
+}
+
+- (void)lmWatchSoon {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(lmWatch) object:nil];
+    [self performSelector:@selector(lmWatch) withObject:nil afterDelay:0 inModes:lmPanelModes()];
+}
+
+// Make a column's rows again from an answer that has come, keeping what was
+// selected in it and the columns after it.
+- (void)lmReloadColumn:(NSInteger)column {
+    LMPanelWait *w = [self lmWait];
+    NSMutableArray *selected = [NSMutableArray array];
+    for (NSCell *cell in [[_browser matrixInColumn:column] selectedCells]) [selected addObject:[cell stringValue]];
+    BOOL last = column == [_browser lastColumn];
+    [self lmKeysFromHiddenColumn];
+    w->loading = YES;   // The answer is here: this is not the moment to ask again.
+    if (last || ![_browser respondsToSelector:@selector(_performLoadOfColumn:)]) [_browser reloadColumn:column];
+    else [_browser _performLoadOfColumn:column];
+    w->loading = NO;
+    NSMatrix *matrix = [_browser matrixInColumn:column];
+    BOOL found = NO;
+    for (NSInteger row = 0; row < [matrix numberOfRows] && [selected count]; row++) {
+        if (![selected containsObject:[[matrix cellAtRow:row column:0] stringValue]]) continue;
+        if (!found || [_browser allowsMultipleSelection]) [matrix selectCellAtRow:row column:0];
+        if (!found) [matrix scrollCellToVisibleAtRow:row column:0];
+        found = YES;
+    }
+    if (!last && !found) [_browser setLastColumn:column];
+    [_browser setNeedsDisplay:YES];
+}
+
+// GNUstep takes the keys from a view when it leaves the window. A column
+// scrolled out of sight has left it already, so its matrix would be freed
+// still holding them, and the next key or reload would reach freed memory.
+// Before columns are made again, the panel takes the keys from such a view.
+- (void)lmKeysFromHiddenColumn {
+    id holder = [self firstResponder];
+    if ([holder isKindOfClass:[NSView class]] && [(NSView *)holder window] != self) [self makeFirstResponder:self];
+}
+
+// Go as far towards the wanted folder as the folders on the way have answered.
+- (void)lmFollowWanted {
+    LMPanelWait *w = [self lmWait];
+    if (!w->wanted || w->following) return;
+    [self lmKeysFromHiddenColumn];
+    LMDisk *disk = [LMDisk shared];
+    LMDiskAsk *last = [disk known:LMPanelList path:lmPanelColumnFolder(_browser, [_browser lastColumn])];
+    // Nothing new since the last step: the column on the way is still unanswered.
+    if (w->walked && last && ![last isFinished] && ![last answer]) return;
+    w->walked = w->following = YES;
+    // A column made before this was asked for leaves a hidden folder on the way out. Make it again.
+    for (NSInteger column = 0; column <= [_browser lastColumn]; column++) {
+        NSString *folder = lmPanelColumnFolder(_browser, column);
+        NSString *below = [folder isEqual:@"/"] ? folder : [folder stringByAppendingString:@"/"];
+        if (![w->wanted hasPrefix:below]) break;
+        NSString *next = [[[w->wanted substringFromIndex:[below length]] pathComponents] firstObject];
+        NSDictionary *listing = [[disk known:LMPanelList path:folder] answer];
+        if (![next length] || ![[listing objectForKey:LMPanelFolders] containsObject:next]) continue;
+        BOOL there = NO;
+        for (NSCell *cell in [[_browser matrixInColumn:column] cells]) there = there || [[cell stringValue] isEqual:next];
+        if (!there) [self lmReloadColumn:column];
+    }
+    NSString *target = w->wantedFile ? [w->wanted stringByAppendingPathComponent:w->wantedFile] : w->wanted;
+    BOOL there = [_browser setPath:target];
+    NSString *reached = lmPanelColumnFolder(_browser, [_browser lastColumn]);
+    last = [disk known:LMPanelList path:reached];
+    // There, or as near as it gets: the name is not in a folder that has
+    // answered. A folder alone is reached as soon as its column is up.
+    BOOL atFolder = [reached isEqual:w->wanted] || [reached hasPrefix:[w->wanted stringByAppendingString:@"/"]];
+    BOOL arrived = there || (last && [last isFinished]) || (!w->wantedFile && atFolder);
+    // Until then the panel's folder is the one asked for, so running it again goes on from here.
+    ASSIGN(_directory, arrived ? reached : w->wanted);
+    if (arrived) {
+        NSString *file = [[w->wantedFile retain] autorelease];
+        DESTROY(w->wanted);
+        DESTROY(w->wantedFile);
+        if (file) {
+            [self _setFileName:file];
+            [self _browser:_browser selectCellWithString:[[_browser selectedCell] stringValue]
+                  inColumn:[_browser selectedColumn]];
+        } else if ([[[_form cellAtIndex:0] stringValue] length]) {
+            [self _selectCellName:[[_form cellAtIndex:0] stringValue]];
+        }
+    }
+    w->following = NO;
+}
+
+- (void)lmWant:(NSString *)folder file:(NSString *)file {
+    LMPanelWait *w = [self lmWait];
+    ASSIGN(w->wanted, lmPanelTidyPath(folder));
+    ASSIGN(w->wantedFile, [file length] ? file : nil);
+    w->walked = NO;
+    [self lmFollowWanted];
+    [self lmWatchSoon];
+}
+
+// -setDirectory: asks whether the path is a folder before going there. When
+// the place is late with that, go as far as is known: the columns say the rest.
+- (void)lmGoToDirectory:(NSString *)path {
+    NSString *folder = lmPanelTidyPath(path);
+    if (!folder) return;
+    LMDiskAsk *ask = [[LMDisk shared] ask:LMPanelKind path:folder context:nil work:lmPanelKindWork];
+    int refused = [ask isFinished] ? [ask failureCode] : 0;
+    if (refused && refused != ENOENT && refused != ENOTDIR) {
+        // The place refused, which it may not do now: ask it again, and let the column say how that goes.
+        [[LMDisk shared] forget:folder];
+    } else if ([ask isFinished] && ![[ask answer] isEqual:@"folder"]) return;
+    [self lmWant:folder file:nil];
+}
+
+// The person did something. A check before saving is about a name they may
+// have changed, so it is dropped. When they went somewhere else, so is the
+// folder the panel was still on its way to.
+- (void)lmPersonActed:(BOOL)moved {
+    LMPanelWait *w = [self lmWait];
+    if (moved) {
+        DESTROY(w->wanted);
+        DESTROY(w->wantedFile);
+    }
+    if (w->checking) {
+        w->checking = NO;
+        DESTROY(w->check);
+        [_okButton setEnabled:YES];
+    }
+    [self lmWatchSoon];
+}
+
+// The panel is one object that every Open or Save in the app shows again.
+- (void)lmStartOver {
+    LMPanelWait *w = [self lmWait];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(lmWatch) object:nil];
+    DESTROY(w->wanted);
+    DESTROY(w->wantedFile);
+    DESTROY(w->check);
+    w->checking = NO;
+    [w->view setHidden:YES];
+    [w stop];
+}
+
+- (void)lmWaitAgain:(id)sender {
+    (void)sender;
+    NSInteger column = [_browser lastColumn];
+    [[LMDisk shared] forget:lmPanelColumnFolder(_browser, column)];
+    [_browser reloadColumn:column];
+    [self lmWatch];
+}
+
+- (void)lmWaitLeave:(id)sender {
+    (void)sender;
+    LMPanelWait *w = [self lmWait];
+    BOOL wasChecking = w->checking;
+    [self lmPersonActed:YES];
+    NSInteger column = [_browser lastColumn];
+    if (!wasChecking && column > 0) {
+        [[_browser matrixInColumn:column - 1] deselectAllCells];
+        [_browser setLastColumn:column - 1];
+        ASSIGN(_directory, lmPanelColumnFolder(_browser, column - 1));
+    }
+    // The keys go to the column gone back to. The browser would hand them to the
+    // column of the selection, which may be scrolled out of sight.
+    NSMatrix *back = [_browser matrixInColumn:[_browser lastColumn]];
+    [self makeFirstResponder:[back window] == self ? (id)back : (id)self];
+    [self lmWatch];
+}
+
+// Show answers that have come, and say what the last column is waiting for.
+- (void)lmWatch {
+    LMPanelWait *w = [self lmWait];
+    if (!w || w->following) return;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(lmWatch) object:nil];
+    LMDisk *disk = [LMDisk shared];
+    BOOL pending = NO;
+    NSMutableSet *onScreen = [NSMutableSet set];
+    for (NSInteger column = 0; column <= [_browser lastColumn]; column++) {
+        NSString *folder = lmPanelColumnFolder(_browser, column);
+        [onScreen addObject:folder];
+        LMDiskAsk *ask = [disk known:LMPanelList path:folder];
+        if (!ask) continue;
+        if (![ask isFinished]) pending = YES;
+        id rows = [w->shown objectForKey:folder], answer = [ask answer] ?: (id)[NSNull null];
+        if (rows && ![rows isEqual:answer]) [self lmReloadColumn:column];
+    }
+    for (NSString *folder in [w->shown allKeys])
+        if (![onScreen containsObject:folder]) [w->shown removeObjectForKey:folder];
+    [self lmFollowWanted];
+
+    NSInteger column = [_browser lastColumn];
+    NSString *folder = w->checking && w->check ? [w->check path] : lmPanelColumnFolder(_browser, column);
+    LMWaitPhase phase = LMWaitReady;
+    int failure = 0;
+    NSTimeInterval waited = 0;
+    if (w->checking && w->check && [w->check isFinished]) {
+        // The answer is in. Take it here: a modal loop may not hand it over.
+        [self performSelector:w->checked withObject:[[w->check retain] autorelease]];
+        return;
+    }
+    if (w->checking && w->check) {
+        waited = [w->check waited];
+        phase = LMWaitPhaseAfter(waited);
+        pending = YES;
+    } else {
+        LMDiskAsk *ask = [disk known:LMPanelList path:folder];
+        if (ask && ![ask isFinished] && ![ask answer]) {
+            waited = [ask waited];
+            phase = LMWaitPhaseAfter(waited);
+        } else if (ask && [ask isFinished] && [ask failureCode]) {
+            phase = LMWaitFailed;
+            failure = [ask failureCode];
+        }
+    }
+    if (pending || w->wanted) [w run]; else [w stop];
+    if (phase == LMWaitReady || phase == LMWaitQuiet) {
+        if (w->view && ![w->view isHidden]) {
+            [w->view setHidden:YES];
+            if (getenv("LUMEN_PANEL_TEST")) NSLog(@"LMPanel: ready");
+        }
+        return;
+    }
+    if (!w->view) {
+        w->view = [[LMPanelWaitView alloc] initWithFrame:NSZeroRect];
+        [w->view->again setTarget:self];
+        [w->view->again setAction:@selector(lmWaitAgain:)];
+        [w->view->leave setTarget:self];
+        [w->view->leave setAction:@selector(lmWaitLeave:)];
+    }
+    // A panel made narrower leaves its last column out of sight. What that column says is why
+    // nothing else is happening, so it is brought back, once for each width.
+    if (w->width != NSWidth([self frame])) {
+        w->width = NSWidth([self frame]);
+        if (column > [_browser lastVisibleColumn]) [_browser scrollColumnToVisible:column];
+    }
+    NSView *host = [[_browser matrixInColumn:column] enclosingScrollView] ?: (NSView *)_browser;
+    if ([w->view superview] != host || [[host subviews] lastObject] != w->view) {
+        [w->view removeFromSuperview];
+        [host addSubview:w->view];
+    }
+    LMWaitReach reach = LMWaitAttached;
+    NSString *place = LMWaitPlaceName(folder, &reach), *name = LMWaitNameOf(folder);
+    NSString *heading = LMWaitHeading(phase, failure, name, place, YES);
+    NSString *hint = LMWaitHint(phase, failure, place, reach, LMWaitAppName(), YES, @"go back");
+    NSString *leave = phase == LMWaitOpening || column == 0 ? nil : @"Go Back";
+    if (w->checking && w->check) {
+        if (phase == LMWaitOpening)
+            heading = [NSString stringWithFormat:@"Checking “%@”…", [[self filename] lastPathComponent] ?: name];
+        else hint = [NSString stringWithFormat:@"Nothing has been saved yet. %@ is still asking whether the "
+            @"name is free.\nYou can wait, stop and save somewhere else, or cancel.", LMWaitAppName()];
+        leave = phase == LMWaitOpening ? nil : @"Stop";
+    }
+    NSRect frame = host == _browser ? [_browser frameOfColumn:column] : [host bounds];
+    if (!NSEqualRects(frame, [w->view frame])) [w->view setFrame:frame];
+    BOOL wasHidden = [w->view isHidden];
+    NSString *said = [[w->view->heading retain] autorelease];
+    [w->view say:heading hint:hint again:phase == LMWaitFailed leave:leave working:phase == LMWaitOpening];
+    [w->view setHidden:NO];
+    if (phase == LMWaitOpening && !LMReducedMotion()) [w->view->bar animate:nil];
+    if (getenv("LUMEN_PANEL_TEST") && (wasHidden || ![heading isEqual:said])) {
+        // Where the pane and its buttons are, from the top left of the window, for a test's pointer.
+        NSRect pane = [w->view convertRect:[w->view bounds] toView:nil];
+        NSMutableString *line = [NSMutableString stringWithFormat:@"LMPanel: %@ {%dx%d+%d+%d}", heading,
+            (int)NSWidth(pane), (int)NSHeight(pane), (int)NSMinX(pane), (int)(NSHeight([self frame]) - NSMaxY(pane))];
+        for (NSButton *button in [NSArray arrayWithObjects:w->view->again, w->view->leave, nil]) {
+            if ([button isHidden]) continue;
+            NSRect in = [button convertRect:[button bounds] toView:nil];
+            [line appendFormat:@" [%@ %d %d]", [button title], (int)NSMidX(in), (int)(NSHeight([self frame]) - NSMidY(in))];
+        }
+        NSLog(@"%@", line);
+    }
+}
+
+// Save. GNUstep's own -ok: asks the disk about the folder and the name right
+// there. This asks first and goes on when the answer is in, so a drive that
+// stops answering leaves the panel alive, and Cancel still cancels.
+- (void)lmSaveOk:(id)sender {
+    LMPanelWait *w = [self lmWait];
+    if (w->checking) return;
+    NSMatrix *matrix = [_browser matrixInColumn:[_browser lastColumn]];
+    NSBrowserCell *selectedCell = [matrix selectedCell];
+    if (selectedCell && ![selectedCell isLeaf]) {
+        [[_form cellAtIndex:0] setStringValue:@""];
+        [_browser doClick:matrix];
+        [_form selectTextAtIndex:0];
+        [_form setNeedsDisplay:YES];
+        [self lmWatchSoon];
+        return;
+    }
+    ASSIGN(_directory, [_browser pathToColumn:[_browser lastColumn]]);
+    NSString *filename = [[_form cellAtIndex:0] stringValue];
+    if (![filename isAbsolutePath]) filename = [_directory stringByAppendingPathComponent:filename];
+    ASSIGN(_fullFileName, lmPanelTidyPath(filename) ?: filename);
+    if (_delegateHasUserEnteredFilename) {
+        filename = [_delegate panel:self userEnteredFilename:_fullFileName confirmed:YES];
+        if (!filename) return;
+        if (![_fullFileName isEqual:filename]) {
+            ASSIGN(_directory, [filename stringByDeletingLastPathComponent]);
+            ASSIGN(_fullFileName, filename);
+            [_browser setPath:_fullFileName];
+            [self _setFileName:[_fullFileName lastPathComponent]];
+        }
+    }
+    // Warn when another extension than the document's was typed.
+    if (_allowedFileTypes && [_allowedFileTypes indexOfObject:@""] == NSNotFound) {
+        NSString *fileType = [_fullFileName pathExtension];
+        if ([fileType length] && [_allowedFileTypes indexOfObject:fileType] == NSNotFound) {
+            NSString *requiredType = [self requiredFileType], *altType = fileType;
+            NSString *message = @"You have used the extension '.%@'.\nThe standard extension is '.%@'.'";
+            if (![self allowsOtherFileTypes]) {
+                message = @"You cannot save this document with extension '.%@'.\nThe required extension is '.%@'.";
+                altType = [fileType stringByAppendingPathExtension:requiredType];
+            }
+            NSInteger result = NSRunAlertPanel(@"Save", message, [NSString stringWithFormat:@"Use .%@", requiredType],
+                @"Cancel", [NSString stringWithFormat:@"Use .%@", altType], fileType, requiredType);
+            if (result == NSAlertDefaultReturn)
+                filename = [[_fullFileName stringByDeletingPathExtension] stringByAppendingPathExtension:requiredType];
+            else if (result == NSAlertOtherReturn)
+                filename = altType != fileType ? [_fullFileName stringByAppendingPathExtension:requiredType] : _fullFileName;
+            else return;
+            if (![filename isEqual:_fullFileName]) {
+                ASSIGN(_fullFileName, filename);
+                [_browser setPath:_fullFileName];
+                [self _setFileName:[_fullFileName lastPathComponent]];
+            }
+        }
+    }
+    (void)sender;
+    w->checking = YES;
+    [_okButton setEnabled:NO];
+    NSArray *context = [NSArray arrayWithObjects:[self filename], [NSNumber numberWithUnsignedInteger:++w->checks], nil];
+    LMDiskAsk *ask = [[LMDisk shared] carryOut:lmPanelSaveWork path:[_fullFileName stringByDeletingLastPathComponent]
+                                       context:context target:self then:@selector(lmSaveChecked:)];
+    // A place that answers at once has been through -lmSaveChecked: by now.
+    if (w->checking && !w->check) { ASSIGN(w->check, ask); w->checked = @selector(lmSaveChecked:); }
+    [self lmWatch];
+}
+
+// YES when this answer is to the check the panel is still waiting for.
+- (BOOL)lmSaveTakes:(LMDiskAsk *)ask {
+    LMPanelWait *w = [self lmWait];
+    if (!w->checking || [[ask->context objectAtIndex:1] unsignedIntegerValue] != w->checks) return NO;
+    w->checking = NO;
+    DESTROY(w->check);
+    [_okButton setEnabled:YES];
+    [self lmWatch];
+    return YES;
+}
+
+- (void)lmSaveRefused:(LMDiskAsk *)ask {
+    LMWaitReach reach = LMWaitAttached;
+    NSString *folder = [ask path], *place = LMWaitPlaceName(folder, &reach);
+    NSString *heading = LMWaitHeading(LMWaitFailed, [ask failureCode], LMWaitNameOf(folder), place, YES);
+    NSString *hint = LMWaitHint(LMWaitFailed, [ask failureCode], place, reach, LMWaitAppName(), YES, @"cancel");
+    NSRunAlertPanel(@"Save", @"%@", @"Dismiss", nil, nil,
+        [hint length] ? [NSString stringWithFormat:@"%@. %@", heading, hint] : heading);
+}
+
+- (void)lmSaveChecked:(LMDiskAsk *)ask {
+    LMPanelWait *w = [self lmWait];
+    if (![self lmSaveTakes:ask]) return;
+    if ([ask failureCode]) { [self lmSaveRefused:ask]; return; }
+    NSString *folder = [ask path], *is = [[ask answer] objectAtIndex:0];
+    if ([is isEqual:@"missing"]) {
+        if (NSRunAlertPanel(@"Save", @"The directory '%@' does not exist, do you want to create it?",
+                            @"Yes", @"No", nil, folder) == NSAlertDefaultReturn) {
+            w->checking = YES;
+            [_okButton setEnabled:NO];
+            NSArray *context = [NSArray arrayWithObjects:[self filename],
+                [NSNumber numberWithUnsignedInteger:++w->checks], nil];
+            LMDiskAsk *making = [[LMDisk shared] carryOut:lmPanelMakeFolderWork path:folder context:context
+                                                   target:self then:@selector(lmSaveFolderMade:)];
+            if (w->checking && !w->check) { ASSIGN(w->check, making); w->checked = @selector(lmSaveFolderMade:); }
+            [self lmWatch];
+            return;
+        }
+    } else if ([is isEqual:@"file"]) {
+        NSRunAlertPanel(@"Save", @"The path '%@' is not a directory.", @"Dismiss", nil, nil, folder);
+        return;
+    }
+    if ([[[ask answer] objectAtIndex:1] boolValue] &&
+        NSRunAlertPanel(@"Save", @"The file '%@' in '%@' exists. Replace it?", @"Replace", @"Cancel", nil,
+                        [[self filename] lastPathComponent], _directory) != NSAlertDefaultReturn)
+        return;
+    [self lmSaveFinish];
+}
+
+- (void)lmSaveFolderMade:(LMDiskAsk *)ask {
+    if (![self lmSaveTakes:ask]) return;
+    if ([ask failureCode]) {
+        NSRunAlertPanel(@"Save", @"The directory '%@' could not be created.", @"Dismiss", nil, nil, [ask path]);
+        return;
+    }
+    [self lmSaveFinish];
+}
+
+- (void)lmSaveFinish {
+    if (_delegateHasValidNameFilter && ![_delegate panel:self isValidFilename:[self filename]]) return;
+    [self _updateDefaultDirectory];
+    [NSApp stopModalWithCode:NSOKButton];
+    [_okButton setEnabled:NO];
+    [self close];
+}
+
+// A file or folder dragged onto the panel.
+- (BOOL)lmDropped:(id<NSDraggingInfo>)sender {
+    NSPasteboard *pb = [sender draggingPasteboard];
+    if (![[pb types] containsObject:NSFilenamesPboardType]) return NO;
+    NSString *file = lmPanelTidyPath([[pb propertyListForType:NSFilenamesPboardType] lastObject]);
+    if (!file) return NO;
+    LMDiskAsk *ask = [[LMDisk shared] ask:LMPanelKind path:file context:nil work:lmPanelKindWork];
+    BOOL folder = [ask isFinished] && [[ask answer] isEqual:@"folder"];
+    [self lmWant:folder ? file : [file stringByDeletingLastPathComponent] file:folder ? nil : [file lastPathComponent]];
+    return YES;
+}
+@end
+
+// The same in both panels: where GNUstep's own methods would ask the disk.
+#define LM_PANEL_NEVER_WAITS \
+- (LMPanelWait *)lmWait { \
+    if (!_wait) { _wait = [LMPanelWait new]; _wait->panel = self; } \
+    return _wait; \
+} \
+- (void)browser:(NSBrowser *)sender createRowsForColumn:(NSInteger)column inMatrix:(NSMatrix *)matrix { \
+    (void)sender; \
+    [self lmFillColumn:column matrix:matrix]; \
+} \
+- (void)setDirectory:(NSString *)path { [self lmGoToDirectory:path]; } \
+- (void)_setupForDirectory:(NSString *)path file:(NSString *)name { \
+    [self lmKeysFromHiddenColumn]; \
+    if (!path && !_directory) [self _setDefaultDirectory]; \
+    NSString *folder = [[(path ?: _directory) retain] autorelease]; \
+    [super _setupForDirectory:path file:name]; \
+    [self lmWant:folder file:name]; \
+} \
+- (void)_selectText:(id)sender { \
+    [self lmPersonActed:YES]; \
+    [super _selectText:sender]; \
+} \
+- (void)controlTextDidChange:(NSNotification *)note { \
+    [self lmPersonActed:NO]; \
+    [super controlTextDidChange:note]; \
+} \
+- (void)cancel:(id)sender { \
+    [self lmStartOver]; \
+    [super cancel:sender]; \
+} \
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender { return [self lmDropped:sender]; }
+
 @class LMOpenPanel;
 @interface LMOpenPanelTimerProxy : NSObject {
 @public
@@ -1839,8 +2732,10 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
     NSTimer *_previewTimer;
     NSString *_lastPolledPath;
     BOOL _layingOut;
+    LMPanelWait *_wait;
 }
 - (NSString *)lmResolvedPreviewPath;
+- (BOOL)lmKnows:(NSString *)path;
 - (void)lmLayoutNow;
 - (void)lmRefreshPreview;
 - (void)lmStartPreviewTimer;
@@ -1862,11 +2757,14 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 
 @interface LMSavePanel : NSSavePanel {
     BOOL _layingOut;
+    LMPanelWait *_wait;
 }
 - (void)lmLayoutNow;
 @end
 
 @implementation LMOpenPanel
+LM_PANEL_NEVER_WAITS
+
 - (id)init {
     if ((self = [super init])) {
         NSView *top = [_browser superview], *bottom = [_form superview];
@@ -1895,6 +2793,9 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 - (void)dealloc {
     [self lmStopPreviewTimer];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    if (_wait) _wait->panel = nil;
+    [_wait release];
     [_lastPolledPath release];
     [_previewView release];
     [super dealloc];
@@ -1913,7 +2814,9 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 }
 
 - (void)_resetDefaults {
+    [self lmKeysFromHiddenColumn];
     [super _resetDefaults];
+    [self lmStartOver];
     [_okButton setTitle:@"Open"];
     [_lastPolledPath release]; _lastPolledPath = nil;
     [_previewView invalidateStatCache];
@@ -1940,6 +2843,7 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
     _layingOut = YES;
     layoutFilePanelViews(self, _browser, _form, _okButton, _previewView);
     _layingOut = NO;
+    if (_wait) [self lmWatchSoon];
 }
 
 - (void)lmFrameChanged:(NSNotification *)note {
@@ -1984,9 +2888,7 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
             NSString *typed = [formText hasPrefix:@"/"]
                 ? lmNormalizeFilePanelPath(formText)
                 : lmNormalizeFilePanelPath([dirPath stringByAppendingPathComponent:formText]);
-            struct stat st;
-            if ([typed length] && lstat([typed fileSystemRepresentation], &st) == 0)
-                return typed;
+            if ([self lmKnows:typed]) return typed;
         }
         return nil;
     }
@@ -1995,19 +2897,29 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
         NSString *typed = [formText hasPrefix:@"/"]
             ? lmNormalizeFilePanelPath(formText)
             : ([dirPath length] ? lmNormalizeFilePanelPath([dirPath stringByAppendingPathComponent:formText]) : nil);
-        struct stat st;
-        if ([typed length] && lstat([typed fileSystemRepresentation], &st) == 0)
-            return typed;
+        if ([self lmKnows:typed]) return typed;
     }
     return nil;
+}
+
+// Whether a typed name is a file or folder, from what its folder has already
+// said. The preview asks many times a second, so it never asks the disk here.
+- (BOOL)lmKnows:(NSString *)path {
+    if (![path length]) return NO;
+    LMDiskAsk *kind = [[LMDisk shared] known:LMPanelKind path:path];
+    if (kind && [kind isFinished] && [kind answer]) return YES;
+    NSDictionary *listing = [[[LMDisk shared] known:LMPanelList path:[path stringByDeletingLastPathComponent]] answer];
+    return [[listing objectForKey:LMPanelNames] containsObject:[path lastPathComponent]];
 }
 
 - (void)lmRefreshPreview {
     if (!_previewView || [_previewView isHidden]) return;
     NSString *next = [self lmResolvedPreviewPath];
     if ((next == nil && _lastPolledPath == nil) ||
-        (next != nil && _lastPolledPath != nil && [next isEqualToString:_lastPolledPath]))
+        (next != nil && _lastPolledPath != nil && [next isEqualToString:_lastPolledPath])) {
+        [_previewView lmPoll];
         return;
+    }
     [_lastPolledPath release];
     _lastPolledPath = [next copy];
     [_previewView setPreviewPath:next];
@@ -2069,6 +2981,14 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 @end
 
 @implementation LMSavePanel
+LM_PANEL_NEVER_WAITS
+
+- (void)ok:(id)sender {
+    // Nothing in the tree gives the panel a block to call. One that does keeps GNUstep's own way.
+    if (_completionHandler) [super ok:sender];
+    else [self lmSaveOk:sender];
+}
+
 - (id)init {
     if ((self = [super init])) {
         NSView *top = [_browser superview], *bottom = [_form superview];
@@ -2090,6 +3010,9 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    if (_wait) _wait->panel = nil;
+    [_wait release];
     [super dealloc];
 }
 
@@ -2102,7 +3025,9 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 }
 
 - (void)_resetDefaults {
+    [self lmKeysFromHiddenColumn];
     [super _resetDefaults];
+    [self lmStartOver];
     [_okButton setTitle:@"Save"];
     [self lmLayoutNow];
 }
@@ -2135,6 +3060,7 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
     _layingOut = YES;
     layoutFilePanelViews(self, _browser, _form, _okButton, nil);
     _layingOut = NO;
+    if (_wait) [self lmWatchSoon];
 }
 
 - (void)lmFrameChanged:(NSNotification *)note {
@@ -3592,6 +4518,13 @@ static BOOL lmIsInput(NSEvent *event) {
         unichar c = [key length] ? [key characterAtIndex:0] : 0;
         if ((c == NSMenuFunctionKey || (c == NSF10FunctionKey && ([event modifierFlags] & NSShiftKeyMask))) &&
             textMenu([event window], event)) return;
+        // Escape stops a document that is still being read into this window
+        // (kit/LumenLoad.h), whatever in the window holds the keys: a text
+        // view would keep Escape for itself.
+        if (c == 0x1b && !([event modifierFlags] & (NSShiftKeyMask | NSControlKeyMask | NSAlternateKeyMask | NSCommandKeyMask))) {
+            Class loads = NSClassFromString(@"LMLoad");
+            if ([loads respondsToSelector:@selector(stopIn:)] && [loads stopIn:[event window]]) return;
+        }
         if (textShortcut([event window], event)) return;
     }
     if ([event type] == NSRightMouseDown && textMenu([event window], event)) return;

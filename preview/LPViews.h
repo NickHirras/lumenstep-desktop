@@ -16,6 +16,7 @@
 #import "../kit/LumenLifetime.h"
 #import "../kit/LumenCheckpoint.h"
 #import "../kit/LumenPrint.h"
+#import "../kit/LumenLoad.h"
 
 @class LPWindowController, LPPreviewTab, LPTabStripView;
 @class LPSurfaceView;
@@ -300,6 +301,7 @@ typedef enum {
     NSUInteger exportCompletedPages, exportTotalPages;
     BOOL exportProgressVisible;
     LMCheckpoint *checkpoint, *sessionCheckpoint;
+    NSMutableArray *sessionAwaited;   // documents of last time on a drive or an account, not read yet
     NSUInteger queuedRevision;
     int draftLock;
     LPImageAdjustments originalAdjustment;
@@ -342,6 +344,7 @@ typedef enum {
     BOOL startupOpenMarkup;
     BOOL startupNoRecent;
     NSString *startupSearchQuery;
+    BOOL startupReturns; // The first document comes to the front again once the others are in.
     NSUInteger startupPage;
     BOOL awaitingPassword;
     NSString *awaitingPasswordPath;
@@ -373,6 +376,9 @@ typedef enum {
 - (void)closeTab:(id)sender;
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename;
 - (BOOL)openDocumentAtPath:(NSString *)path;
+// The same for a document a person chose, without waiting for its disk: the
+// tab appears when the file has been read. See kit/LumenLoad.h.
+- (BOOL)openChosen:(NSString *)path recordRecent:(BOOL)recordRecent;
 - (BOOL)openDocumentAtPath:(NSString *)path allowPasswordPrompt:(BOOL)allowPrompt;
 - (BOOL)attachDocumentTab:(LPDocument *)doc;
 - (void)applySearchQuery:(NSString *)query preferringPage:(NSInteger)preferredPageIndex;

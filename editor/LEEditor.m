@@ -8,6 +8,7 @@
 #import "../kit/LumenTabStrip.inc"
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
 #import "../kit/LumenPrint.inc"
+#import "../kit/LumenLoad.inc"
 
 // Only this slice enters AppKit's layout system. All document commands use
 // absolute offsets, including undo, search, and transformations across pages.

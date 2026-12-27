@@ -15,6 +15,7 @@
 #import "../kit/LumenProgress.h"
 #import "../kit/LumenTabStrip.h"
 #import "../kit/LumenPrint.h"
+#import "../kit/LumenLoad.h"
 enum { LETabTools = 2*LMSizeTarget + LMSpace3 + 2*LMSpace1 };
 typedef enum {
     LEIconNone = 0,
@@ -100,6 +101,7 @@ typedef enum {
     LESession *session;
     NSMutableArray *tabs;
     LETab *tab;
+    LETab *placeholder; // Not retained: the empty tab of a window whose document is still being read.
     NSWindow *window;
     LEPanel *surface, *strip, *status, *gutter, *find, *toolbar;
     LEMarkdown *markdown;

@@ -108,6 +108,8 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
 @interface LPDocument : NSObject {
 @private
     void *popplerDoc; // PopplerDocument *
+    NSData *sourceData; // A PDF as it was read. Pages are drawn from here, never from the disk again.
+    NSString *identityPath; // The file behind any links, as found when it was read.
     unsigned char *baseRGBA;
     NSInteger baseWidth;
     NSInteger baseHeight;
@@ -174,6 +176,9 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
 
 - (LPDocumentKind)kind;
 - (NSString *)filePath;
+// The same file under another name is the same document. Found when the file
+// was read, so comparing two documents never asks the disk.
+- (NSString *)identityPath;
 - (NSString *)fileName;
 - (NSString *)formatLabel;
 - (unsigned long long)fileSizeBytes;

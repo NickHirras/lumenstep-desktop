@@ -14,6 +14,7 @@
 #import "../kit/LumenProgress.inc"
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
 #import "../kit/LumenPrint.inc"
+#import "../kit/LumenLoad.inc"
 #import "../kit/LumenLayout.h"
 #import "../kit/LumenRecents.h"
 #import <GNUstepGUI/GSTheme.h>
@@ -696,7 +697,7 @@ static LPPillButton *makePillBtn(NSView *parent, NSString *title, NSRect frame,
     NSArray *files = [pb propertyListForType:NSFilenamesPboardType];
     if ([files isKindOfClass:[NSArray class]] && [files count] > 0) {
         BOOL opened = NO;
-        for (NSString *file in files) if ([controller openDocumentAtPath:file]) opened = YES;
+        for (NSString *file in files) if ([controller openChosen:file recordRecent:YES]) opened = YES;
         return opened;
     }
     return NO;
@@ -2248,6 +2249,8 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
 - (void)startPageWarmup;
 - (void)refreshProgressIndicator;
 - (BOOL)openDocumentAtPath:(NSString *)path allowPasswordPrompt:(BOOL)allowPrompt recordRecent:(BOOL)recordRecent;
+- (BOOL)openChosen:(NSString *)path password:(NSString *)password recordRecent:(BOOL)recordRecent
+              page:(NSUInteger)page search:(NSString *)query;
 @end
 
 @class LPTabItemButton;
@@ -2605,6 +2608,7 @@ static void lpResolvePrintScale(LMPrintSettings *settings, CGFloat *outFactor, B
     [self cancelPageWarmup];
     [self detachAllDrafts];
     [sessionCheckpoint release];
+    [sessionAwaited release];
     [tabs release];
     [additionalFiles release];
     [pendingOpen release];
@@ -3142,22 +3146,13 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     [NSApp activateIgnoringOtherApps:YES];
 
     if ([startupDocumentPath length] || [additionalFiles count]) {
-        if ([startupDocumentPath length]) {
-            [self openDocumentAtPath:startupDocumentPath allowPasswordPrompt:YES recordRecent:!startupNoRecent];
-            NSInteger prefPage = -1;
-            if (startupPage > 0 && document && [document pageCount] > 0) {
-                NSUInteger clamped = MIN(startupPage, [document pageCount]);
-                prefPage = (NSInteger)(clamped - 1);
-                [self scrollToPage:(NSUInteger)prefPage];
-                if (activeTab) activeTab->page = currentPage;
-            }
-            if ([startupSearchQuery length] && document && [document kind] == LPDocumentKindPDF && ![document isLocked]) {
-                [self applySearchQuery:startupSearchQuery preferringPage:prefPage];
-            }
-        }
+        if ([startupDocumentPath length])
+            [self openChosen:startupDocumentPath password:nil recordRecent:!startupNoRecent
+                        page:startupPage search:startupSearchQuery];
         for (NSString *path in additionalFiles)
-            [self openDocumentAtPath:path allowPasswordPrompt:YES recordRecent:!startupNoRecent];
-        if (startupPage > 0 && [additionalFiles count] > 0 && [tabs count] > 0) {
+            [self openChosen:path recordRecent:!startupNoRecent];
+        startupReturns = startupPage > 0 && [additionalFiles count] > 0 && [[LMLoad loadsIn:window] count] > 0;
+        if (startupPage > 0 && [additionalFiles count] > 0 && !startupReturns && [tabs count] > 0) {
             [self activateTab:[tabs objectAtIndex:0]];
             if ([startupSearchQuery length] && document && [document kind] == LPDocumentKindPDF && ![document isLocked]) {
                 [self applySearchQuery:startupSearchQuery preferringPage:(NSInteger)currentPage];
@@ -3203,7 +3198,8 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
 }
 
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
-    return [self openDocumentAtPath:filename];
+    (void)app;
+    return [self openChosen:filename recordRecent:!restoringSession];
 }
 
 - (void)activateWindow {
@@ -3222,7 +3218,7 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     BOOL opened = NO;
     for (NSString *entry in urls) {
         NSString *path = LPDecodeLocalPath(entry);
-        if ([path length] && [self openDocumentAtPath:path allowPasswordPrompt:YES recordRecent:recordRecent]) opened = YES;
+        if ([path length] && [self openChosen:path recordRecent:recordRecent]) opened = YES;
     }
     if (!opened) return NO;
     [self activateWindow];
@@ -3539,6 +3535,147 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
             [[document formatLabel] UTF8String]);
     fflush(stderr);
     return YES;
+}
+
+// Everything that touches the file, on a reader thread: it may be on a drive
+// that answers late or never, and the window must not wait for it.
+// context: "password" when the person has given one.
+static id LPReadDocument(NSString *path, id context, LMDiskAsk *ask) {
+    struct stat st;
+    if (stat([[path stringByStandardizingPath] fileSystemRepresentation], &st)) {
+        [ask fail:errno reason:nil];   // The kit says what a disk's refusal means.
+        return nil;
+    }
+    NSError *err = nil;
+    LPDocument *doc = [[[LPDocument alloc] initWithFilePath:path password:[context objectForKey:@"password"]
+                                                      error:&err] autorelease];
+    if (!doc) {
+        [ask fail:err ? (int)[err code] : EIO reason:err ? [err localizedDescription] : @"Unsupported format"];
+        return nil;
+    }
+    return doc;
+}
+
+// A document a person chose: from the Open panel, Files, Recent or a drop.
+// Returns at once. The tab appears when the file has been read, and the kit's
+// notice says so meanwhile and offers Stop.
+- (BOOL)openChosen:(NSString *)path recordRecent:(BOOL)recordRecent {
+    return [self openChosen:path password:nil recordRecent:recordRecent page:0 search:nil];
+}
+
+- (BOOL)openChosen:(NSString *)path password:(NSString *)password recordRecent:(BOOL)recordRecent
+              page:(NSUInteger)page search:(NSString *)query {
+    if (![path length]) return NO;
+    if (window && ([LMReview activeIn:window] || [LMPrintSheet activeIn:window])) return NO;
+    if (operation) {
+        NSDictionary *request = [NSDictionary dictionaryWithObjectsAndKeys:path, @"path",
+            [NSNumber numberWithBool:YES], @"prompt", [NSNumber numberWithBool:recordRecent], @"recent", nil];
+        NSUInteger index = [[pendingOpen valueForKey:@"path"] indexOfObject:path];
+        if (index == NSNotFound) [pendingOpen addObject:request];
+        else if (recordRecent) [pendingOpen replaceObjectAtIndex:index withObject:request];
+        return YES;
+    }
+    // By the name it was asked for, which needs no disk. A link to an open
+    // document is recognized when it has been read.
+    if (!password) for (LPPreviewTab *tab in tabs)
+        if ([[tab->doc filePath] isEqual:path] || [[tab->doc identityPath] isEqual:path]) {
+            [self activateTab:tab];
+            BOOL opened = ![tab->doc isLocked];
+            if (opened && recordRecent) LMRecentRecord(path, @"Preview");
+            return opened;
+        }
+    for (LMLoad *load in [LMLoad loadsIn:window]) if ([[load path] isEqual:path]) return YES;
+    if (!document && window) {
+        loadingDocument = YES;
+        [welcomeOpenBtn setHidden:YES];
+        [self refreshProgressIndicator];
+    }
+    NSMutableDictionary *asked = [NSMutableDictionary dictionary];
+    [asked setValue:password forKey:@"password"];
+    [asked setValue:[NSNumber numberWithBool:recordRecent] forKey:@"recent"];
+    [asked setValue:[NSNumber numberWithUnsignedInteger:page] forKey:@"page"];
+    [asked setValue:query forKey:@"search"];
+    [LMLoad open:path work:LPReadDocument context:asked in:window target:self action:@selector(documentRead:)];
+    return YES;
+}
+
+- (void)documentRead:(LMLoad *)load {
+    // An export or a question holds the window. The document waits its turn.
+    if (![load isStopped] && (operation || (window && ([LMReview activeIn:window] || [LMPrintSheet activeIn:window])))) {
+        [self performSelector:_cmd withObject:load afterDelay:0.3];
+        return;
+    }
+    BOOL last = ![[LMLoad loadsIn:window] count];
+    if (last && loadingDocument) {
+        loadingDocument = NO;
+        if (window) [self refreshProgressIndicator];
+    }
+    NSString *path = [load path];
+    NSDictionary *asked = [load context];
+    BOOL recordRecent = [[asked objectForKey:@"recent"] boolValue];
+    LPDocument *doc = [load result];
+    // A document of last time has come, or its place says it is gone. One that was
+    // stopped, or whose drive is away, stays in the session for next time.
+    if (doc || [load failureCode] == ENOENT) [sessionAwaited removeObject:path];
+    if ([load isStopped] || !doc) {
+        if (!document && window) [self layoutMainWindow];
+        if ([load isStopped]) return;
+        if ([load failureCode] == 201 && [load failureReason] && ![asked objectForKey:@"password"]) {
+            // A PDF with a password. Ask for it, then read the file again with it.
+            if (window) {
+                awaitingPassword = YES;
+                [awaitingPasswordPath release];
+                awaitingPasswordPath = [path copy];
+                NSString *pw = [self promptForAnnotationTextTitle:@"Password-Protected PDF" defaultText:@""];
+                awaitingPassword = NO;
+                [awaitingPasswordPath release];
+                awaitingPasswordPath = nil;
+                if ([pw length]) {
+                    [self openChosen:path password:pw recordRecent:recordRecent
+                                page:[[asked objectForKey:@"page"] unsignedIntegerValue] search:[asked objectForKey:@"search"]];
+                    return;
+                }
+            } else {
+                [self attachDocumentTab:[LPDocument lockedPDFDocumentWithFilePath:path]];
+                return;
+            }
+        }
+        if (window) {
+            // What the disk refused is in the kit's words. What Preview found in the file is its own.
+            NSString *why = [load failureReason]
+                ? [NSString stringWithFormat:@"Could not open %@: %@", [path lastPathComponent], [load failureReason]]
+                : [load failureMessage];
+            [self setStatusBanner:why isError:YES];
+        }
+        return;
+    }
+    LPPreviewTab *shown = nil;
+    for (LPPreviewTab *tab in tabs) if ([[tab->doc identityPath] isEqual:[doc identityPath]]) shown = tab;
+    if (shown) [self activateTab:shown];
+    else [self attachDocumentTab:doc];
+    if (recordRecent) LMRecentRecord(path, @"Preview");
+    fprintf(stderr, "Opened document: %s (%lu pages, %s)\n",
+            [[document fileName] UTF8String],
+            (unsigned long)[document pageCount],
+            [[document formatLabel] UTF8String]);
+    fflush(stderr);
+    NSUInteger page = [[asked objectForKey:@"page"] unsignedIntegerValue];
+    NSString *query = [asked objectForKey:@"search"];
+    NSInteger prefPage = -1;
+    if (page > 0 && document == doc && [document pageCount] > 0) {
+        prefPage = (NSInteger)(MIN(page, [document pageCount]) - 1);
+        [self scrollToPage:(NSUInteger)prefPage];
+        if (activeTab) activeTab->page = currentPage;
+    }
+    if ([query length] && document == doc && [document kind] == LPDocumentKindPDF && ![document isLocked])
+        [self applySearchQuery:query preferringPage:prefPage];
+    if (last && startupReturns) {
+        // Opened with several documents and a page to show: the first one is in front.
+        startupReturns = NO;
+        if ([tabs count]) [self activateTab:[tabs objectAtIndex:0]];
+        if ([startupSearchQuery length] && document && [document kind] == LPDocumentKindPDF && ![document isLocked])
+            [self applySearchQuery:startupSearchQuery preferringPage:(NSInteger)currentPage];
+    }
 }
 
 - (void)computeFitZoomForSpace:(NSSize)space widthOnly:(BOOL)widthOnly {
@@ -4481,7 +4618,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     [panel setAllowedFileTypes:[LPDocument supportedFileExtensions]];
     if ([panel runModal] == NSOKButton) {
         NSArray *urls = [panel filenames];
-        for (NSString *file in urls) [self openDocumentAtPath:file];
+        for (NSString *file in urls) [self openChosen:file recordRecent:YES];
     }
 }
 
