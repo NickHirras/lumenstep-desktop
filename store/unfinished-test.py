@@ -17,8 +17,9 @@ helper to put it right the way Store does:
     unfinished-test.py HELPER QUICK ARCHIVE
 
 HELPER is the helper as shipped and QUICK one that ends a setup step two
-seconds after it was asked to stop. ARCHIVE is the directory sample-updates
-made, for its package files.
+seconds after it was asked to stop, and waits two seconds for a requester
+that takes nothing. ARCHIVE is the directory sample-updates made, for its
+package files.
 """
 import fcntl
 import glob
@@ -396,6 +397,35 @@ def the_requester_goes_away():
          'the run went on, both packages were set up and the helper ended by itself')
 
 
+def a_requester_that_does_not_read():
+    """A refresh of the lists needs no password and holds the lists' lock while APT speaks. A caller hands
+    over a pipe that is full and that nobody reads."""
+    reading, writing = os.pipe()
+    os.set_blocking(writing, False)
+    try:
+        while True:
+            os.write(writing, b'.' * 4096)
+    except BlockingIOError:
+        pass
+    os.set_blocking(writing, True)  # as Store's would be: whoever writes to it now waits
+    started = time.monotonic()
+    job = subprocess.Popen([quick, 'catalog', 'refresh'], stdin=subprocess.DEVNULL, stdout=writing, stderr=writing)
+    try:
+        status = job.wait(40)
+    except subprocess.TimeoutExpired:
+        raise AssertionError('a refresh waits for a requester that does not read, with the lock of the lists')
+    took = time.monotonic() - started
+    assert 0 <= status < 126, 'the refresh ended with %d' % status
+    assert took > 1.5, 'the helper did not wait for its requester at all (%.1f s)' % took
+    with open('/var/lib/apt/lists/lock', 'w') as lock:
+        fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert os.get_blocking(writing), 'the helper changed how the requester\'s file behaves'
+    os.close(writing)
+    os.close(reading)
+    said('a refresh of the lists for a requester whose pipe is full and never read: waited for it once, '
+         'then went on unheard and ended after %.1f s with the lock of the lists free' % took)
+
+
 def timers_running():
     for timer in (signal.ITIMER_REAL, signal.ITIMER_VIRTUAL, signal.ITIMER_PROF):
         signal.setitimer(timer, 1)
@@ -582,6 +612,7 @@ a_step_that_does_not_end()
 what_a_caller_hands_over()
 what_a_caller_limits()
 the_requester_goes_away()
+a_requester_that_does_not_read()
 cut_off_while_finishing()
 cut_off_while_unpacking(update=False)
 cut_off_while_unpacking(update=True)

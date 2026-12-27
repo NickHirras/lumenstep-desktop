@@ -1234,11 +1234,12 @@ refused_class packages repair plan extra
 # script that fails, hangs or will not be told, the lock wait and its cancel,
 # the repair and its digest, a removal, a configuration file, a caller that
 # hands over blocked signals and an open file, and the finishing itself cut
-# off. The second helper ends a stubborn step sooner.
-gcc -std=gnu11 -O2 -DSTORE_STOP_GRACE=2 -o "$work/helper-quick" /demo/lumen-store-helper.c
+# off. The second helper ends a stubborn step sooner, and gives up sooner on
+# a requester that takes nothing.
+gcc -std=gnu11 -O2 -DSTORE_STOP_GRACE=2 -DSTORE_LISTEN_LIMIT=2 -o "$work/helper-quick" /demo/lumen-store-helper.c
 python3 -B /demo/unfinished-test.py "$helper" "$work/helper-quick" "$work/updates" | tee "$out/unfinished.txt" \
     || fail "the helper left an interrupted installation unfinished"
-test "$(grep -c '^unfinished: ' "$out/unfinished.txt")" = 15
+test "$(grep -c '^unfinished: ' "$out/unfinished.txt")" = 16
 rm -f "$work/helper-quick"
 
 cut_off() {  # FLAG SCRIPT COMMAND...: the command is ended at once while that script of it waits, as by a power cut
