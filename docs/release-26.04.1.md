@@ -17,6 +17,14 @@ LumenStep now ships for **Ubuntu 26.04 LTS on amd64 and arm64**. Version numbers
 - **Lumen**, the desktop console, adds a Home view, a command palette (**Ctrl+P**), a file browser, a Today view and tools for local Git changes.
 - **Everyday improvements** include one **Quick Settings** panel for network, Bluetooth, sound, casting and power with tiles you can edit, new widgets such as Weather, Sticky Notes, Reminders and World Clocks, app shortcuts and groups on the desktop, a sign-in screen that opens on the password when the computer has one account, text recognition for scanned PDFs in Preview, and natural scrolling by default for touchpads and mouse wheels. Change the direction in **System Settings → Input Devices**.
 
+### Fixed in 26.04.1-2
+
+26.04.1-2 replaces 26.04.1-1, which is withdrawn together with its ISO.
+
+- **The sign-in screen no longer stays black** on computers where the firmware's picture and the desktop come from different display drivers, such as laptops with two graphics chips. The sign-in screen now waits for the display's own driver, and starts again if the display changes under it.
+- **The startup menu can be read on dense displays.** With Secure Boot on, the menu could only use small type, which was hard to read on a 4K laptop screen. The menu of the USB drive and of an installed system now uses a lower screen mode there. Set `LUMENSTEP_GRUB_SCALE=1` in `/etc/default/grub` and run `sudo update-grub` to keep the screen's own mode.
+- **Computer name.** **System Settings → About → Computer name** shows the name other devices see for the computer, and **Change…** renames it with an administrator's password. Search Settings for "hostname" to find it.
+
 ### Before you upgrade
 
 - **LumenStep 0.11 on Debian 13 cannot be upgraded to this release.** Its APT repository is retired, so that installation receives no further LumenStep updates. To move to 26.04, install again: from this release's ISO, or by installing Ubuntu 26.04 LTS and running the install script. The installer does not install beside a Debian 13 system, so plan to erase its drive. First back up your personal files, SSH keys, saved passwords and account recovery codes to storage outside the computer, and check that the backup can be read. Check **System Settings → Online Accounts** for pending changes, and connect your accounts again afterwards.
