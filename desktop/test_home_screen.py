@@ -223,6 +223,17 @@ class HomeScreenTests(unittest.TestCase):
                 self.assertEqual(len(ref_errs), 3)
                 self.assertTrue(key.is_file())
 
+                # The Dock's Trash opens in Files through the file manager bridge.
+                bridge = SimpleNamespace(programs={'Files': ()}, shown=[])
+                bridge.dispatch_files = bridge.shown.append
+                self.assertTrue(desktop_trash.open_trash_in_files(SimpleNamespace(file_manager=bridge)))
+                self.assertEqual(bridge.shown, [[str(tfiles)]])
+                said = []
+                bare = SimpleNamespace(file_manager=SimpleNamespace(programs={}),
+                                       settings=SimpleNamespace(error=said.append))
+                self.assertFalse(desktop_trash.open_trash_in_files(bare))
+                self.assertEqual(len(said), 1)
+
                 removed, e_errs = desktop_trash.empty_trash_now()
                 self.assertEqual((removed, e_errs), (2, []))
                 self.assertEqual(desktop_trash.trash_item_count(), 0)

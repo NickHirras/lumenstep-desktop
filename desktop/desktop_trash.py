@@ -160,18 +160,19 @@ def empty_trash_now() -> tuple[int, list[str]]:
 
 
 def open_trash_in_files(desktop) -> bool:
+    """Show Trash in Files, in the window that is open or in a new one."""
     tdir = trash_dir()
     try:
         tdir.mkdir(parents=True, exist_ok=True)
     except OSError:
         pass
-    try:
-        desktop.open('files', args=[str(tdir)])
-        return True
-    except (AttributeError, KeyError, OSError):
+    bridge = getattr(desktop, 'file_manager', None)
+    if bridge is None or 'Files' not in bridge.programs:
         if hasattr(desktop, 'settings'):
-            desktop.settings.error('Could not open Trash in Files.')
+            desktop.settings.error('Trash needs Files, which is not installed.')
         return False
+    bridge.dispatch_files([str(tdir)])
+    return True
 
 
 def confirm_and_empty_trash(desktop, *, confirm: bool = True, on_done=None) -> bool:
