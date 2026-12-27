@@ -1,6 +1,14 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
+# How many pixels differ between two pictures. ImageMagick 7.1.2 writes the
+# count with its share after it, "347906 (0.404448)", and earlier ones the
+# count alone, at times as 1.2e+06.
+differing() {
+    local said
+    said=$(compare -metric AE "$1" "$2" null: 2>&1 || test "$?" = 1)
+    printf '%.0f\n' "${said%% *}"
+}
 cd /out
 export XDG_RUNTIME_DIR=$(mktemp -d)
 bash /demo/start >run.log 2>&1 &
@@ -47,7 +55,7 @@ click 67 74
 click 561 46
 click 768 144
 import -window "$win" grid.png
-test "$(compare -metric AE main.png grid.png null: 2>&1 || test "$?" = 1)" -gt 10000
+test "$(differing main.png grid.png)" -gt 10000
 
 click 651 46
 click 995 46
@@ -112,7 +120,7 @@ if command -v ffmpeg >/dev/null 2>&1; then
     import -window "$vwin" video-frame1.png
     sleep 1.0
     import -window "$vwin" video-frame2.png
-    test "$(compare -metric AE video-frame1.png video-frame2.png null: 2>&1 || test "$?" = 1)" -gt 2000
+    test "$(differing video-frame1.png video-frame2.png)" -gt 2000
     grep -Fq 'FilesMedia: open Sample Clip.mp4 (video)' run.log
 
     # Pause (p), mute (m), and scrub via keyboard
@@ -172,7 +180,7 @@ xdotool windowsize "$mwin" 640 600 sleep .6
 import -window "$mwin" markdown-tall.png
 xdotool mousemove --window "$mwin" 300 400 click --repeat 90 --delay 12 5 sleep .6
 import -window "$mwin" markdown-end.png
-test "$(compare -metric AE markdown-tall.png markdown-end.png null: 2>&1 || test "$?" = 1)" -gt 10000
+test "$(differing markdown-tall.png markdown-end.png)" -gt 10000
 # A live appearance change restyles the document without losing the place.
 echo 'dark 3465D8 0' >"$XDG_RUNTIME_DIR/next"
 mv "$XDG_RUNTIME_DIR/next" "$XDG_RUNTIME_DIR/lumen-appearance"
@@ -184,7 +192,7 @@ xdotool windowfocus "$mwin" key Right
 twin=$(find_window '^B Source.txt$')
 sleep .4
 import -window "$twin" markdown-source.png
-test "$(compare -metric AE markdown-tall.png markdown-source.png null: 2>&1 || test "$?" = 1)" -gt 10000
+test "$(differing markdown-tall.png markdown-source.png)" -gt 10000
 xdotool windowfocus "$twin" key space sleep .3
 
 # Full-size Dark Mode switch with active Search field editor (verifies LMSyncTextFieldEditor live sync)

@@ -4,6 +4,14 @@
 # 1. Runs exact upstream /desktop/files-native-test unchanged.
 # 2. Exercises all 8 requested features + captures screenshots to /out.
 set -euo pipefail
+# How many pixels differ between two pictures. ImageMagick 7.1.2 writes the
+# count with its share after it, "347906 (0.404448)", and earlier ones the
+# count alone, at times as 1.2e+06.
+differing() {
+    local said
+    said=$(compare -metric AE "$1" "$2" null: 2>&1 || test "$?" = 1)
+    printf '%.0f\n' "${said%% *}"
+}
 trap 'echo "Files native verification failed on line $LINENO" >&2' ERR
 exec </dev/null
 exec 3> >(python3 /desktop/pointer.py)
@@ -620,7 +628,7 @@ echo up >&3; sleep .35
 grep -Fq 'FilesScroll: content=' /out/Files.log
 point 1599 999
 grim /out/verify-scrollbars-list-scrolled.png
-test "$(compare -metric AE /out/verify-scrollbars-list-top.png /out/verify-scrollbars-list-scrolled.png null: 2>&1 || test "$?" = 1)" -gt 10000
+test "$(differing /out/verify-scrollbars-list-top.png /out/verify-scrollbars-list-scrolled.png)" -gt 10000
 
 # Page Up / Page Down keyboard scrolling in main list.
 click 820 450
@@ -630,7 +638,7 @@ grim /out/verify-scrollbars-pagedown.png
 wtype -k Page_Up
 sleep .25
 grim /out/verify-scrollbars-pageup.png
-test "$(compare -metric AE /out/verify-scrollbars-pagedown.png /out/verify-scrollbars-pageup.png null: 2>&1 || test "$?" = 1)" -gt 10000
+test "$(differing /out/verify-scrollbars-pagedown.png /out/verify-scrollbars-pageup.png)" -gt 10000
 
 # Drag left-panel sidebar scrollbar thumb down and verify sidebar scrolled.
 point 634 320
@@ -641,7 +649,7 @@ echo up >&3; sleep .35
 grep -Fq 'FilesScroll: sidebar=' /out/Files.log
 point 1599 999
 grim /out/verify-scrollbars-sidebar-scrolled.png
-test "$(compare -metric AE /out/verify-scrollbars-list-scrolled.png /out/verify-scrollbars-sidebar-scrolled.png null: 2>&1 || test "$?" = 1)" -gt 5000
+test "$(differing /out/verify-scrollbars-list-scrolled.png /out/verify-scrollbars-sidebar-scrolled.png)" -gt 5000
 
 # Icons (Grid) view scrollbar + Dark mode capture.
 wtype -M ctrl -k 2 -m ctrl
@@ -676,7 +684,7 @@ echo up >&3; sleep .35
 grep -Fq 'FilesScroll: columnsX=' /out/Files.log
 point 1599 999
 grim /out/verify-scrollbars-columns-scrolled.png
-test "$(compare -metric AE /out/verify-scrollbars-columns.png /out/verify-scrollbars-columns-scrolled.png null: 2>&1 || test "$?" = 1)" -gt 10000
+test "$(differing /out/verify-scrollbars-columns.png /out/verify-scrollbars-columns-scrolled.png)" -gt 10000
 # Drag ScrollBench's per-column vertical scrollbar down (col 1 right edge = 643 + 2*216 - 1 - 8 = 1066).
 point 1066 360
 echo down >&3; sleep .08
@@ -686,7 +694,7 @@ echo up >&3; sleep .35
 grep -Fq 'FilesScroll: column=1 ' /out/Files.log
 point 1599 999
 grim /out/verify-scrollbars-columns-vscrolled.png
-test "$(compare -metric AE /out/verify-scrollbars-columns-scrolled.png /out/verify-scrollbars-columns-vscrolled.png null: 2>&1 || test "$?" = 1)" -gt 5000
+test "$(differing /out/verify-scrollbars-columns-scrolled.png /out/verify-scrollbars-columns-vscrolled.png)" -gt 5000
 
 # Return to List view and clean up disposable folders before live-watch & per-folder checks.
 wtype -M ctrl -k 1 -m ctrl
@@ -720,7 +728,7 @@ test "$watch_ok" -eq 1
 grep -Fq 'FilesWatch: refresh WatchVideos' /out/Files.log
 point 1599 999
 grim /out/verify-autorefresh-after.png
-test "$(compare -metric AE /out/verify-autorefresh-before.png /out/verify-autorefresh-after.png null: 2>&1 || test "$?" = 1)" -gt 3000
+test "$(differing /out/verify-autorefresh-before.png /out/verify-autorefresh-after.png)" -gt 3000
 
 # Manual Refresh via Ctrl+R and F5
 wtype -M ctrl -k r -m ctrl

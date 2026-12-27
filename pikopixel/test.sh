@@ -1,6 +1,14 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
+# How many pixels differ between two pictures. ImageMagick 7.1.2 writes the
+# count with its share after it, "347906 (0.404448)", and earlier ones the
+# count alone, at times as 1.2e+06.
+differing() {
+    local said
+    said=$(compare -metric AE "$1" "$2" null: 2>&1 || test "$?" = 1)
+    printf '%.0f\n' "${said%% *}"
+}
 cd /piko
 /opt/PikoPixel.app/PikoPixel "$@" -GSFilePath /piko/Afterglow.png >run.log 2>&1 &
 pid=$!
@@ -20,7 +28,7 @@ xdotool mousemove --window "$win" 230 110 mousedown 1 sleep .1 \
 capture stroke
 xdotool key ctrl+z sleep .45
 capture undo
-diff=$(compare -metric AE canvas.png stroke.png null: 2>&1 || test "$?" = 1)
+diff=$(differing canvas.png stroke.png)
 echo "Changed canvas pixels: $diff"
 test "$diff" -gt 100
 compare -metric AE canvas.png undo.png null: 2>undo-difference.txt

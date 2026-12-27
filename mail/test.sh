@@ -1,6 +1,14 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
+# How many pixels differ between two pictures. ImageMagick 7.1.2 writes the
+# count with its share after it, "347906 (0.404448)", and earlier ones the
+# count alone, at times as 1.2e+06.
+differing() {
+    local said
+    said=$(compare -metric AE "$1" "$2" null: 2>&1 || test "$?" = 1)
+    printf '%.0f\n' "${said%% *}"
+}
 cd /out
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/lumen-mail-demo-run}"
 rm -rf "$XDG_RUNTIME_DIR"
@@ -21,7 +29,7 @@ import -window "$win" inbox.png
 import -window "$win" -crop 540x300+580+200 +repage first-body.png
 xdotool mousemove --window "$win" 384 258 sleep .1 mousedown 1 sleep .1 mouseup 1 sleep .5
 import -window "$win" -crop 540x300+580+200 +repage second-body.png
-diff=$(compare -metric AE first-body.png second-body.png null: 2>&1 || test "$?" = 1)
+diff=$(differing first-body.png second-body.png)
 test "$diff" -gt 1000
 click() {
     xdotool mousemove --window "$win" "$1" "$2" sleep .1 mousedown 1 sleep .1 mouseup 1 sleep .45

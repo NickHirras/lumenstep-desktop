@@ -3,6 +3,14 @@
 # Comprehensive verification suite executed strictly inside the disposable
 # Podman container (localhost/lumen-store). Never touches host state.
 set -euo pipefail
+# How many pixels differ between two pictures. ImageMagick 7.1.2 writes the
+# count with its share after it, "347906 (0.404448)", and earlier ones the
+# count alone, at times as 1.2e+06.
+differing() {
+    local said
+    said=$(compare -metric AE "$1" "$2" null: 2>&1 || test "$?" = 1)
+    printf '%.0f\n' "${said%% *}"
+}
 
 cd /out
 rm -f run.log run-deb.log dbg.log dbg.png main.png search.png detail.png repositories.png firmware.png localdeb.png confirm.png helper-tests.log
@@ -429,9 +437,9 @@ if grep -Ei 'exception|unrecognized selector' run.log run-deb.log; then exit 1; 
 for shot in main.png search.png detail.png repositories.png firmware.png localdeb.png confirm.png; do
     test -s "$shot"
 done
-test "$(compare -metric AE main.png detail.png null: 2>&1 || test "$?" = 1)" -gt 20000
-test "$(compare -metric AE main.png repositories.png null: 2>&1 || test "$?" = 1)" -gt 20000
-test "$(compare -metric AE main.png firmware.png null: 2>&1 || test "$?" = 1)" -gt 20000
-test "$(compare -metric AE main.png localdeb.png null: 2>&1 || test "$?" = 1)" -gt 20000
+test "$(differing main.png detail.png)" -gt 20000
+test "$(differing main.png repositories.png)" -gt 20000
+test "$(differing main.png firmware.png)" -gt 20000
+test "$(differing main.png localdeb.png)" -gt 20000
 
 echo "ALL LUMEN STORE VERIFICATION CHECKS PASSED!"
