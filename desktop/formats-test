@@ -258,7 +258,9 @@ assert clock_format.time_conventions().order == 'YMD'
 assert account_formats.unusable(wanted.values()) == ['en_DK.UTF-8', 'ja_JP.UTF-8'], account_formats.unusable(wanted.values())
 assert account_formats.prepare('JP', installed=True)
 assert account_formats.export(wanted) == []
-shown = subprocess.run(['bash', '-c', 'locale 2>&1 >/dev/null; date -d \"2026-12-25 14:05\" \"+%x %X\"; locale height'],
+# The C library writes the date, through bash: the date program of Ubuntu 26.04 LTS (uutils)
+# writes %x and %X the same way in every locale.
+shown = subprocess.run(['bash', '-c', 'locale 2>&1 >/dev/null; TZ=UTC printf \"%(%x %X)T\" 1798207500; echo; locale height'],
                        capture_output=True, text=True).stdout.split('\n')
 assert shown[:2] == ['2026-12-25 14:05:00', '297'], shown
 "
@@ -276,8 +278,10 @@ import sys
 
 sys.path.insert(0, '/usr/lib/lumenstep/desktop')
 STEP = '/usr/lib/lumenstep/region-formats'
-WHEN = '2026-12-25 14:05:09'
-SHOW = r'''date -d "$1" "+%x|%X"; printf "%'.2f\n" 1234567.891; locale height measurement currency_symbol
+# 2026-12-25 14:05:09 UTC, in seconds. bash's printf writes it through the C library: Ubuntu's own
+# date program (uutils) writes %x, %X and %A the same way in every locale.
+WHEN = '1798207509'
+SHOW = r'''printf "%(%x|%X)T\n" "$1"; printf "%'.2f\n" 1234567.891; locale height measurement currency_symbol
 python3 -B -c "
 import sys; sys.path.insert(0, '/usr/lib/lumenstep/desktop')
 import datetime, clock_format as c
@@ -368,7 +372,7 @@ if sys.argv[1] != 'quick':
         assert done.returncode == 0, (country, done.stderr)
         assert {name: configured()[name] for name in region_formats.VARIABLES} == region_formats.settings(country)
         # Every variable names a locale this system can now use, and the words are English.
-        check = subprocess.run(['bash', '-c', 'locale 2>&1 >/dev/null; date -d "$1" +%A', '_', WHEN],
+        check = subprocess.run(['bash', '-c', 'locale 2>&1 >/dev/null; TZ=UTC printf "%(%A)T\\n" "$1"', '_', WHEN],
                                env={**configured(), 'PATH': os.environ['PATH']}, capture_output=True, text=True)
         assert check.stdout == 'Friday\n', (country, check.stdout, check.stderr)
     made = subprocess.run(['locale', '-a'], capture_output=True, text=True).stdout.split()
