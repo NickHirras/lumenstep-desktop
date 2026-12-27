@@ -4002,7 +4002,7 @@ static const CGFloat ChatPad = 12.0;
         [codeText setEditable:NO];
         [codeText setSelectable:YES];
         [codeText setRichText:NO];
-        [codeText setFont:[NSFont userFixedPitchFontOfSize:12]];
+        [codeText setFont:LMCodeFont(12, NO)];
         [codeText setVerticallyResizable:YES];
         [codeText setHorizontallyResizable:NO];
         [[codeText textContainer] setWidthTracksTextView:NO];

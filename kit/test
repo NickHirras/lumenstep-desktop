@@ -83,7 +83,7 @@ shot compact
 # Check the rendered error, focus handoff, result and live dark canvas.
 measure() { convert "$out/$1.png" -crop "$2" -format "%[fx:$3]" info:; }
 awk -v error="$(measure invalid 270x16+16+154 'mean.r-mean.g')" \
-    -v focus="$(measure focused 300x2+40+118 'mean.b-mean.r')" \
+    -v focus="$(measure focused 300x2+40+120 'mean.b-mean.r')" \
     -v result="$(measure result 160x24+16+326 'mean')" \
     -v dark="$(measure compact 320x370+0+0 'mean')" \
     'BEGIN {exit !(error > 0.02 && focus > 0.2 && result < 0.97 && dark < 0.35)}'

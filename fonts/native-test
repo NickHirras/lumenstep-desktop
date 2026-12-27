@@ -73,7 +73,7 @@ expect() {
 }
 launch fonts
 shot specimen
-check 'Inter, Sans-Serif' slider
+check 'Google Sans Flex, Sans-Serif' slider
 wtype -k Right
 shot slider
 click 1271 392
@@ -108,14 +108,14 @@ click 765 313
 shot styles
 wtype -k Down -s 200 -k Return
 shot changed
-check "Style, Thin"
+check "Style, Italic"
 click 659 353
 wtype -M ctrl -k a -m ctrl -s 200 -d 30 "Bumblebee"
 shot custom
 check 'Bumblebee'
 wtype -M ctrl -k r -m ctrl
 sleep .6
-check 'Bumblebee' 'Style, Thin'
+check 'Bumblebee' 'Style, Italic'
 click 324 207
 shot collections
 wtype -k Down -s 200 -k Return

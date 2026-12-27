@@ -6455,7 +6455,12 @@ static NSArray *bundledProfileAvatars(void) {
     [label setStringValue:sample]; [label setTextColor:LMColorInk()];
     LMPreferenceRow *r=[form addRow:nil controls:[NSArray arrayWithObject:label]];
     r->sample=YES; r->height=MAX(LMSizeControl+8,size*2+10); r->gap=LMSpace4;
-    [label setFont:[NSFont fontWithName:face size:size] ?: LMFont(size,NO)];
+    // The desktop sends a family while Terminal sends a PostScript name.
+    NSFont *font = [face isEqual:@"Google Sans Flex"] ? LMFont(size, NO) :
+        [NSFont fontWithName:face size:size];
+    if (!font && [face length])
+        font = [[NSFontManager sharedFontManager] fontWithFamily:face traits:0 weight:5 size:size];
+    [label setFont:font ?: LMFont(size, NO)];
 }
 - (void)aboutPage {
     NSDictionary *info=field(state,@"about");

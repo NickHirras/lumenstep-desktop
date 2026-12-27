@@ -1242,15 +1242,15 @@ static BOOL persistentSessions;
 - (void)_reloadFontsForSize:(CGFloat)size {
     id choice = [LTFontSettings() objectForKey:@"face"];
     NSFont *base = [choice isKindOfClass:[NSString class]] ? [NSFont fontWithName:choice size:size] : nil;
-    if (!base) base = [NSFont fontWithName:@"JetBrainsMonoNFM-Regular" size:size];
+    if (!base) base = [NSFont fontWithName:@"GeistMonoNFM" size:size];
     NSFont *b = nil;
     NSFont *it = nil;
     NSFont *bi = nil;
 
-    if ([[base fontName] isEqual:@"JetBrainsMonoNFM-Regular"]) {
-        b = [NSFont fontWithName:@"JetBrainsMonoNFM-Bold" size:size];
-        it = [NSFont fontWithName:@"JetBrainsMonoNFM-Italic" size:size];
-        bi = [NSFont fontWithName:@"JetBrainsMonoNFM-BoldItalic" size:size];
+    if ([[base fontName] isEqual:@"GeistMonoNFM"]) {
+        b = [NSFont fontWithName:@"GeistMonoNFM-Bold" size:size];
+        it = [NSFont fontWithName:@"GeistMonoNFM-Italic" size:size];
+        bi = [NSFont fontWithName:@"GeistMonoNFM-BoldItalic" size:size];
     } else if (!base && (base = [NSFont fontWithName:@"DejaVuSansMono" size:size])) {
         b = [NSFont fontWithName:@"DejaVuSansMono-Bold" size:size];
         it = [NSFont fontWithName:@"DejaVuSansMono-Oblique" size:size];
@@ -2581,11 +2581,22 @@ static BOOL persistentSessions;
     return regularFont;
 }
 
+- (NSFont *)_font:(NSFont *)font forCharacter:(unichar)ch {
+    // Some backends draw '?' for missing symbols instead of consulting
+    // fontconfig. Keep the terminal grid even when a meter uses e.g. ■.
+    if (ch >= 0x2000 && ch < 0x2c00 && ![[font coveredCharacterSet] characterIsMember:ch]) {
+        NSFont *fallback = [NSFont fontWithName:@"DejaVuSansMono" size:[font pointSize]];
+        if ([[fallback coveredCharacterSet] characterIsMember:ch]) font = fallback;
+    }
+    return font;
+}
+
 - (void)_drawTextString:(NSString *)str
                  atRect:(NSRect)rect
                    font:(NSFont *)font
                   color:(NSColor *)fgColor {
     if (!str || [str length] == 0) return;
+    font = [self _font:font forCharacter:[str characterAtIndex:0]];
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         font, NSFontAttributeName,
         fgColor, NSForegroundColorAttributeName,

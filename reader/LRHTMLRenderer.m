@@ -59,30 +59,19 @@ static BOOL lrIsSuppressedContainerTag(NSString *tag) {
 }
 
 static NSFont *lrReaderFont(CGFloat size, BOOL bold, BOOL italic, BOOL mono, BOOL useSerif) {
-    NSFont *f = nil;
-    if (mono) {
-        f = [NSFont fontWithName:(bold ? @"DejaVuSansMono-Bold" : @"DejaVuSansMono") size:size];
-        if (!f) f = [NSFont userFixedPitchFontOfSize:size];
-    } else if (useSerif) {
+    if (mono) return LMCodeFont(size, bold);
+    if (useSerif) {
         NSString *name = @"DejaVuSerif";
         if (bold && italic) name = @"DejaVuSerif-BoldItalic";
         else if (bold) name = @"DejaVuSerif-Bold";
         else if (italic) name = @"DejaVuSerif-Italic";
-        f = [NSFont fontWithName:name size:size];
-    } else {
-        NSString *name = @"Inter";
-        if (bold && italic) name = @"Inter-SemiBoldItalic";
-        else if (bold) name = @"Inter-SemiBold";
-        else if (italic) name = @"Inter-Italic";
-        f = [NSFont fontWithName:name size:size];
-        if (!f && italic) {
-            f = [NSFont fontWithName:(bold ? @"DejaVuSans-BoldOblique" : @"DejaVuSans-Oblique") size:size];
-        }
+        NSFont *serif = [NSFont fontWithName:name size:size];
+        // Ubuntu's core DejaVu package lacks the slanted faces.
+        if (!serif && italic)
+            serif = [NSFont fontWithName:bold ? @"LiberationSerif-BoldItalic" : @"LiberationSerif-Italic" size:size];
+        if (serif) return serif;
     }
-    if (!f) {
-        f = LMFont(size, bold);
-    }
-    return f;
+    return italic ? LMItalicFont(size, bold) : LMFont(size, bold);
 }
 
 static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName) {

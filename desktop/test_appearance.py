@@ -52,6 +52,17 @@ def _rgba_to_rgb255(rgba: Gdk.RGBA) -> tuple[int, int, int]:
 
 
 class ColorAndContrastTests(unittest.TestCase):
+    def test_optical_families_and_overrides(self):
+        self.assertEqual(appearance.default_state()['font_family'], 'Google Sans Flex')
+        self.assertEqual(appearance.optical_family(19), 'Google Sans Flex')
+        self.assertEqual(appearance.optical_family(20), 'Google Sans Flex Display')
+        self.assertEqual(appearance.sanitize_state({'font_family': 'Inter'})['font_family'], 'Inter')
+        self.assertEqual(appearance.optical_family(26, 'Inter'), 'Inter')
+        css = appearance.build_shell_css('light')
+        self.assertIn('font-family: "Google Sans Flex Display", "Google Sans Flex", "Inter"', css)
+        custom = appearance.build_shell_css('light', font_family='DejaVu Sans')
+        self.assertNotIn('Google Sans Flex Display', custom)
+
     def test_hex_parsing_and_formatting(self):
         self.assertEqual(appearance.normalize_hex('#3465d8'), '3465D8')
         self.assertEqual(appearance.normalize_hex('  #abc '), 'AABBCC')
@@ -279,7 +290,7 @@ class AppearancePaneGtkTests(unittest.TestCase):
         provider.connect('parsing-error', lambda _p, _s, err: errors.append(str(err)))
 
         combos = [
-            ('light', '1766D8', False, 'Inter', 14),
+            ('light', '1766D8', False, 'Google Sans Flex', 14),
             ('light', '1766D8', True, 'DejaVu Sans', 12),
             ('dark', '3465D8', False, 'Liberation Sans', 16),
             ('dark', 'E11D48', True, 'DejaVu Serif', 18),
@@ -364,7 +375,7 @@ class AppearancePaneGtkTests(unittest.TestCase):
         self.assertEqual(pane2.state['font_size'], 16)
 
         pane2.reset_typography()
-        self.assertEqual(pane2.state['font_family'], 'Inter')
+        self.assertEqual(pane2.state['font_family'], 'Google Sans Flex')
         self.assertEqual(pane2.state['font_size'], 14)
 
     def test_live_css_overrides_shell_settings_displays_power_and_dialogs(self):

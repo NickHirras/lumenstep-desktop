@@ -41,7 +41,7 @@ def brand():
     star = Image.frombuffer("RGBA", (128, 128), surface.get_data(), "raw", "BGRA")
     image = Image.new("RGBA", (480, 248))
     image.paste(star, (176, 0))
-    font = ImageFont.truetype("/usr/share/fonts/opentype/inter/InterDisplay-SemiBold.otf", 80)
+    font = ImageFont.truetype("/usr/share/fonts/truetype/lumenstep/GoogleSansFlexDisplay-SemiBold.ttf", 80)
     ImageDraw.Draw(image).text((240, 192), "LumenStep", font=font, anchor="mm")
     return image
 

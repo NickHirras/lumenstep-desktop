@@ -1798,9 +1798,9 @@ class CaptionsController:
         self._last_bottom_margin = bottom_margin
         surface_alpha = 1.0 if reduced else 0.97
         font_family = (
-            self.desktop.settings.appearance.state.get('font_family', 'Inter')
+            self.desktop.settings.appearance.state.get('font_family', 'Google Sans Flex')
             if getattr(getattr(self.desktop, 'settings', None), 'appearance', None) is not None
-            else 'Inter'
+            else 'Google Sans Flex'
         )
         return {
             'state': self.state,

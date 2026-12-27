@@ -67,11 +67,11 @@ static LMScrollView *pane(NSView *parent, NSView *document) {
     return s;
 }
 
-static void textLineAligned(NSString *s, NSRect rect, CGFloat size, BOOL bold,
+static void weightedLine(NSString *s, NSRect rect, CGFloat size, int weight,
                             NSColor *color, NSTextAlignment align) {
     if (![s length] || NSWidth(rect) <= 0 || NSHeight(rect) <= 0) return;
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(size, bold), NSFontAttributeName,
+        LMFontWeight(size, weight), NSFontAttributeName,
         color, NSForegroundColorAttributeName, nil];
     NSString *fitted = LMFit(s, NSWidth(rect), attrs);
     NSSize extent = [fitted sizeWithAttributes:attrs];
@@ -80,6 +80,11 @@ static void textLineAligned(NSString *s, NSRect rect, CGFloat size, BOOL bold,
     else if (align == NSCenterTextAlignment) x = round(NSMidX(rect) - extent.width / 2.0);
     CGFloat y = floor(NSMidY(rect) - extent.height / 2.0);
     [fitted drawAtPoint:NSMakePoint(x, y) withAttributes:attrs];
+}
+
+static void textLineAligned(NSString *s, NSRect rect, CGFloat size, BOOL bold,
+                            NSColor *color, NSTextAlignment align) {
+    weightedLine(s, rect, size, bold ? LMTypeSemiBoldWeight : LMTypeRegularWeight, color, align);
 }
 
 static void textLine(NSString *s, NSRect rect, CGFloat size, BOOL bold, NSColor *color, BOOL rtl) {
@@ -337,7 +342,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     CGFloat margin = sidebar ? LMSpace2 : LMPageInset(size.width);
     CGFloat gap = sidebar ? 2 : LMSpace3;
     NSUInteger columns = sidebar ? 1 : MAX(1, MIN(3, floor((size.width - 2 * margin + gap) / (LMLayoutListInitial * scale + gap))));
-    CGFloat h = ceil((sidebar ? LMSizeRow : LMSizeMessageRow + LMSpace1) * scale);
+    CGFloat h = ceil((sidebar ? LMSizeRow : LMSizeMessageRow + LMSpace3) * scale);
     CGFloat w = floor((size.width - 2 * margin + gap) / columns) - gap;
     grid = (LMCollectionLayout){ NSMakePoint(margin, sidebar ? LMSpace3 : LMSpace1),
         NSMakeSize(w + gap, h + gap), NSMakeSize(MAX(1, w), h), columns, [items count] };
@@ -594,8 +599,9 @@ static LMIcon iconForCategory(StoreCategory cat) {
             }
             NSRect labelRect = LMLogicalRect(r, NSMakeRect(NSMinX(inner) + lead, NSMinY(r),
                 MAX(0, NSWidth(inner) - lead - trail), NSHeight(r)), rtl);
-            textLine([items objectAtIndex:i], labelRect, LMTypeLabelSize * scale,
-                     rowSelected || i < kSidebarCategoriesIndex, LMRawColor(p.ink), rtl);
+            weightedLine([items objectAtIndex:i], labelRect, LMTypeLabelSize * scale,
+                         rowSelected ? LMTypeSemiBoldWeight : LMTypeMediumWeight,
+                         LMRawColor(p.ink), rtl ? NSRightTextAlignment : NSLeftTextAlignment);
         } else {
             NSUInteger col = i % MAX(1, grid.columns);
             NSRect logicalCard = LMLogicalRect([self bounds], r, rtl);
@@ -643,19 +649,21 @@ static LMIcon iconForCategory(StoreCategory cat) {
 
             CGFloat textLead = side + LMSpace3;
             CGFloat textW = MAX(0, NSWidth(inner) - textLead);
-            CGFloat line = LMTypeLabelHeight * scale;
-            CGFloat startY = round(NSMidY(logicalCard) - 1.5 * line);
-            textLine([pkg displayName],
-                     LMLogicalRect(logicalCard, NSMakeRect(NSMinX(inner) + textLead, startY, textW, line), rtl),
-                     LMTypeBodySize * scale, YES, LMRawColor(p.ink), rtl);
+            CGFloat nameH = LMTypeCardTitleHeight * scale, summaryH = LMTypeLabelHeight * scale;
+            CGFloat metaH = LMTypeMetadataHeight * scale;
+            CGFloat top = round(NSMidY(logicalCard) - (nameH + summaryH + metaH) / 2.0);
+            NSTextAlignment align = rtl ? NSRightTextAlignment : NSLeftTextAlignment;
+            weightedLine([pkg displayName],
+                LMLogicalRect(logicalCard, NSMakeRect(NSMinX(inner) + textLead, top, textW, nameH), rtl),
+                LMTypeCardTitleSize * scale, LMTypeCardTitleWeight, LMRawColor(p.ink), align);
             textLine([pkg cardSummary],
-                     LMLogicalRect(logicalCard, NSMakeRect(NSMinX(inner) + textLead, startY + line, textW, line), rtl),
-                     LMTypeLabelSize * scale, NO, LMRawColor(p.muted), rtl);
+                LMLogicalRect(logicalCard, NSMakeRect(NSMinX(inner) + textLead, top + nameH, textW, summaryH), rtl),
+                LMTypeLabelSize * scale, NO, LMRawColor(p.muted), rtl);
             unsigned stateHex = [pkg isUpgradable] ? p.accentText :
-                ([pkg isInstalled] ? p.success : p.accentText);
-            textLine([pkg cardState],
-                     LMLogicalRect(logicalCard, NSMakeRect(NSMinX(inner) + textLead, startY + 2 * line, textW, line), rtl),
-                     LMTypeCaptionSize * scale, YES, LMRawColor(stateHex), rtl);
+                ([pkg isInstalled] ? p.success : p.mutedStrong);
+            weightedLine([pkg cardState],
+                LMLogicalRect(logicalCard, NSMakeRect(NSMinX(inner) + textLead, top + nameH + summaryH, textW, metaH), rtl),
+                LMTypeMetadataSize * scale, LMTypeMetadataWeight, LMRawColor(stateHex), align);
         }
     }
     if (sidebar && !drewSelected && selectedIdx != NSNotFound && selectedIdx < grid.count) {
@@ -1188,16 +1196,17 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [self flushActions];
     LMPalette p = LMPaletteCurrent();
     NSTextField *field = [self labelForKey:key];
+    BOOL prose = [key isEqual:@"description"];
     BOOL isSection = [key hasPrefix:@"section."], isTitle = [key isEqual:@"title"];
     if (isSection) y += LMSpace4;
     if (![[field stringValue] isEqual:text]) [field setStringValue:text];
     [field setFont:LMFont((isTitle ? LMTypeTitleSize : isSection ? LMTypeHeadingSize :
-        LMTypeLabelSize) * scale, isTitle || isSection)];
+        prose ? LMTypeBodySize : LMTypeLabelSize) * scale, isTitle || isSection)];
     unsigned fg = [key isEqual:@"error"] ? p.critical :
         ([key isEqual:@"trust"] ? p.warning :
         ([key isEqual:@"meta"] || [key isEqual:@"screenshots"] ? p.muted : p.ink));
     [field setTextColor:LMRawColor(fg)];
-    y = LMPlaceLabel(field, x, y, width, (isTitle ? LMTypeTitleHeight : isSection ? LMTypeHeadingHeight : LMTypeLabelHeight) * scale, nil) + LMSpace2;
+    y = LMPlaceLabel(field, x, y, width, (isTitle ? LMTypeTitleHeight : isSection ? LMTypeHeadingHeight : prose ? LMTypeBodyHeight : LMTypeLabelHeight) * scale, nil) + LMSpace2;
 }
 
 - (void)codeBlock:(NSString *)key text:(NSString *)text {
@@ -1206,7 +1215,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     LMPalette p = LMPaletteCurrent();
     NSTextField *field = [self labelForKey:key];
     if (![[field stringValue] isEqual:text]) [field setStringValue:text];
-    NSFont *mono = [NSFont userFixedPitchFontOfSize:LMTypeCodeSize * scale] ?: LMFont(LMTypeCodeSize * scale, NO);
+    NSFont *mono = LMCodeFont(LMTypeCodeSize * scale, NO);
     [field setFont:mono];
     [field setTextColor:LMRawColor(p.ink)];
     CGFloat pad = LMSpace3;

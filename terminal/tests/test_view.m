@@ -5,6 +5,10 @@
 #import "../LTTerminalView.h"
 #import "../../kit/LumenForm.h"
 
+@interface LTTerminalView (SymbolTesting)
+- (NSFont *)_font:(NSFont *)font forCharacter:(unichar)ch;
+@end
+
 @interface LTWheel : NSObject {
 @public
     CGFloat detents;
@@ -131,14 +135,31 @@ int main(void) {
     [win setReleasedWhenClosed:NO];
 
     LTTerminalView *view = [[LTTerminalView alloc] initWithFrame:NSMakeRect(0, 0, 760, 480)];
-    if (getenv("LUMEN_TEST_NERD_FONT") || [[NSFileManager defaultManager] fileExistsAtPath:@"/usr/share/fonts/truetype/lumenstep-terminal/JetBrainsMonoNerdFontMono-Regular.ttf"]) {
-        for (NSString *key in [NSArray arrayWithObjects:@"regularFont", @"boldFont", @"italicFont", @"boldItalicFont", nil]) {
+    if (getenv("LUMEN_TEST_NERD_FONT") || [[NSFileManager defaultManager] fileExistsAtPath:@"/usr/share/fonts/truetype/lumenstep-terminal/GeistMonoNerdFontMono-Regular.otf"]) {
+        NSDictionary *faces = [NSDictionary dictionaryWithObjectsAndKeys:
+            @"GeistMonoNFM", @"regularFont", @"GeistMonoNFM-Bold", @"boldFont",
+            @"GeistMonoNFM-Italic", @"italicFont", @"GeistMonoNFM-BoldItalic", @"boldItalicFont", nil];
+        // NSFont widthOfString: reports ink bounds on Cairo, not the cell advance.
+        NSDictionary *regular = [NSDictionary dictionaryWithObject:[view valueForKey:@"regularFont"] forKey:NSFontAttributeName];
+        CGFloat advance = [@"M" sizeWithAttributes:regular].width;
+        for (NSString *key in faces) {
             NSFont *face = [view valueForKey:key];
-            LT_ASSERT([[face fontName] hasPrefix:@"JetBrainsMonoNFM-"],
+            LT_ASSERT([[face fontName] isEqual:[faces objectForKey:key]],
                       "Unexpected font %s", [[face fontName] UTF8String]);
-            for (NSNumber *cp in [NSArray arrayWithObjects:[NSNumber numberWithInt:0xe0b0], [NSNumber numberWithInt:0xe725], [NSNumber numberWithInt:0xf07b], [NSNumber numberWithInt:0x280f], [NSNumber numberWithInt:0x2588], [NSNumber numberWithInt:0x2500], nil]) {
-                LT_ASSERT([[face coveredCharacterSet] characterIsMember:[cp unsignedIntValue]],
-                          "Missing U+%04x in %s", [cp unsignedIntValue], [[face fontName] UTF8String]);
+            NSFont *meter = [view _font:face forCharacter:0x25a0];
+            LT_ASSERT([[meter coveredCharacterSet] characterIsMember:0x25a0],
+                      "Missing btop CPU meter square in %s", [[meter fontName] UTF8String]);
+            LT_ASSERT([view _font:face forCharacter:0x2588] == face, "Keep native block glyphs");
+            // Powerline separators, Git and file icons, braille spinners, bars and borders.
+            NSDictionary *attrs = [NSDictionary dictionaryWithObject:face forKey:NSFontAttributeName];
+            NSString *cells = @"Mi\ue0b0\ue0b2\ue725\uf07b\ue5ff\uea60\u280f\u28ff\u2588\u2581\u2500\u2502\u256d";
+            for (NSUInteger i = 0; i < [cells length]; i++) {
+                unichar cp = [cells characterAtIndex:i];
+                LT_ASSERT([[face coveredCharacterSet] characterIsMember:cp],
+                          "Missing U+%04x in %s", cp, [[face fontName] UTF8String]);
+                CGFloat width = [[cells substringWithRange:NSMakeRange(i, 1)] sizeWithAttributes:attrs].width;
+                LT_ASSERT(width == advance, "U+%04x in %s spans %.2f instead of %.2f", cp,
+                          [[face fontName] UTF8String], width, advance);
             }
         }
     }

@@ -161,6 +161,24 @@ int main(int argc, const char *argv[]) {
               @"https: safe href preserved in NSAttributedString");
     }
 
+    // Body, emphasis and inline code follow the shared roles. Serif remains a reading choice.
+    for (int serif = 0; serif <= 1; serif++) {
+        NSAttributedString *sample = [LRHTMLRenderer attributedStringFromHTML:
+            @"body <em>emphasis</em> <code>example</code>" fontSize:15 useSerif:serif theme:LRThemeSepia];
+        NSArray *words = [NSArray arrayWithObjects:@"body", @"emphasis", @"example", nil];
+        NSString *slanted = [NSFont fontWithName:@"DejaVuSerif-Italic" size:15]
+            ? @"DejaVuSerif-Italic" : @"LiberationSerif-Italic";
+        NSArray *faces = [NSArray arrayWithObjects:serif ? @"DejaVuSerif" : @"GoogleSansFlex-Regular",
+                          serif ? slanted : @"GoogleSansFlex-Italic", @"GeistMono-Regular", nil];
+        for (NSUInteger i = 0; i < [words count]; i++) {
+            NSString *word = [words objectAtIndex:i];
+            NSUInteger pos = [[sample string] rangeOfString:word].location;
+            NSFont *font = pos == NSNotFound ? nil : [sample attribute:NSFontAttributeName atIndex:pos effectiveRange:NULL];
+            check([[font fontName] isEqual:[faces objectAtIndex:i]],
+                  [NSString stringWithFormat:@"Reader %@ %@ font", serif ? @"serif" : @"sans", word]);
+        }
+    }
+
     // 6. OPML import + unsafe URL drop + OPML 2.0 export round-trip
     {
         NSData *opml = [NSData dataWithContentsOfFile:[fixtureDir stringByAppendingPathComponent:@"sample-opml.opml"]];

@@ -768,56 +768,30 @@ enum {
     LMTypeBoldWeight = 700
 };
 
-static inline NSFont *lmFirstFontWithNames(NSString *const *names, size_t count, CGFloat size) {
-    for (size_t i = 0; i < count; i++) {
-        NSFont *font = [NSFont fontWithName:names[i] size:size];
-        if (font) return font;
-    }
-    return nil;
+// Prefer explicit static faces. GNUstep backends need not implement variable axes.
+static inline NSFont *LMFontWeight(CGFloat size, int weight) {
+    CGFloat pt = size > 0 ? size : (CGFloat)LMTypeLabelSize;
+    BOOL display = pt >= LMTypeOpticalDisplayMin;
+    static NSString *const text[] = {@"GoogleSansFlex-Regular", @"GoogleSansFlex-Medium",
+        @"GoogleSansFlex-SemiBold", @"GoogleSansFlex-Bold"};
+    static NSString *const titles[] = {@"GoogleSansFlexDisplay-Regular", @"GoogleSansFlexDisplay-Medium",
+        @"GoogleSansFlexDisplay-SemiBold", @"GoogleSansFlexDisplay-Bold"};
+    static NSString *const fallback[] = {@"Inter-Regular", @"Inter-Medium", @"Inter-SemiBold", @"Inter-Bold"};
+    int i = weight >= 650 ? 3 : weight >= 550 ? 2 : weight >= 450 ? 1 : 0;
+    NSFont *font = display ? [NSFont fontWithName:titles[i] size:pt] : nil;
+    return font ?: [NSFont fontWithName:text[i] size:pt] ?: [NSFont fontWithName:fallback[i] size:pt]
+        ?: (i >= 2 ? [NSFont boldSystemFontOfSize:pt] : [NSFont systemFontOfSize:pt]);
 }
 
-static inline NSFont *LMFontWeight(CGFloat size, int weight) {
-    CGFloat pt = size > 0.0 ? size : (CGFloat)LMTypeLabelSize;
-    BOOL display = (pt >= (CGFloat)LMTypeOpticalDisplayMin);
-    NSFont *font = nil;
-    if (weight >= 650) {
-        if (display) {
-            NSString *const names[] = { @"InterDisplay-Bold", @"Inter-Bold", @"InterDisplay-SemiBold", @"Inter-SemiBold" };
-            font = lmFirstFontWithNames(names, 4, pt);
-        } else {
-            NSString *const names[] = { @"Inter-Bold", @"Inter-SemiBold" };
-            font = lmFirstFontWithNames(names, 2, pt);
-        }
-        return font ?: [NSFont boldSystemFontOfSize:pt];
-    }
-    if (weight >= 550) {
-        if (display) {
-            NSString *const names[] = { @"InterDisplay-SemiBold", @"Inter-SemiBold", @"Inter-Bold" };
-            font = lmFirstFontWithNames(names, 3, pt);
-        } else {
-            NSString *const names[] = { @"Inter-SemiBold", @"Inter-Bold" };
-            font = lmFirstFontWithNames(names, 2, pt);
-        }
-        return font ?: [NSFont boldSystemFontOfSize:pt];
-    }
-    if (weight >= 450) {
-        if (display) {
-            NSString *const names[] = { @"InterDisplay-Medium", @"Inter-Medium", @"InterDisplay-Regular", @"Inter-Regular", @"Inter" };
-            font = lmFirstFontWithNames(names, 5, pt);
-        } else {
-            NSString *const names[] = { @"Inter-Medium", @"Inter-Regular", @"Inter" };
-            font = lmFirstFontWithNames(names, 3, pt);
-        }
-        return font ?: [NSFont systemFontOfSize:pt];
-    }
-    if (display) {
-        NSString *const names[] = { @"InterDisplay-Regular", @"Inter-Regular", @"Inter" };
-        font = lmFirstFontWithNames(names, 3, pt);
-    } else {
-        NSString *const names[] = { @"Inter-Regular", @"Inter" };
-        font = lmFirstFontWithNames(names, 2, pt);
-    }
-    return font ?: [NSFont systemFontOfSize:pt];
+static inline NSFont *LMCodeFont(CGFloat size, BOOL bold) {
+    return [NSFont fontWithName:bold ? @"GeistMono-Bold" : @"GeistMono-Regular" size:size]
+        ?: [NSFont userFixedPitchFontOfSize:size] ?: LMFontWeight(size, LMTypeCodeWeight);
+}
+
+static inline NSFont *LMItalicFont(CGFloat size, BOOL bold) {
+    return [NSFont fontWithName:bold ? @"GoogleSansFlex-SemiBoldItalic" : @"GoogleSansFlex-Italic" size:size]
+        ?: [NSFont fontWithName:bold ? @"Inter-SemiBoldItalic" : @"Inter-Italic" size:size]
+        ?: LMFontWeight(size, bold ? LMTypeSemiBoldWeight : LMTypeRegularWeight);
 }
 
 static inline NSFont *LMFont(CGFloat size, BOOL bold) {

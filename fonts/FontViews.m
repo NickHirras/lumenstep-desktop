@@ -781,7 +781,7 @@ static int specimenSize(id value) {
     if ([initial isEqual:@"repertoire"] || [initial isEqual:@"glyphs"]) mode = LFViewRepertoire;
     if ([initial isEqual:@"metadata"] || [initial isEqual:@"info"]) mode = LFViewMetadata;
     [modeSegments setSelectedIndex:mode];
-    preferredFamily = [@"Inter" copy];
+    preferredFamily = [@"Google Sans Flex" copy];
     requestedFamily = [cleanLine(launchArgument(@"-SelectFamily"),200) copy];
     page = initial || requestedFamily ? LMDetail : LMList;
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];

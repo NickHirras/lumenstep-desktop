@@ -18,7 +18,7 @@ gi.require_version('Gdk', '3.0')
 gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, PangoCairo
 
-from appearance import DEFAULT_ACCENT, DEFAULT_FONT_FAMILY, compute_palette
+from appearance import DEFAULT_ACCENT, DEFAULT_FONT_FAMILY, compute_palette, optical_family
 import art
 from arrangements import Arrangements
 
@@ -435,7 +435,8 @@ def _render_monogram_surface(label: str, size: int, scale: int) -> cairo.ImageSu
 
     letter = next((ch.upper() for ch in (label or '') if ch.isalnum()), 'A')
     layout = PangoCairo.create_layout(ctx)
-    desc = Pango.FontDescription(f'Inter Bold {max(12, int(round(size * 0.44)))}px')
+    px_size = max(12, int(round(size * 0.44)))
+    desc = Pango.FontDescription(f'{optical_family(px_size)} Bold {px_size}px')
     layout.set_font_description(desc)
     layout.set_text(letter, -1)
     _, logical = layout.get_pixel_extents()
@@ -945,7 +946,7 @@ class AppResolver:
           1. 'symbolic' — installed *-symbolic SVG tinted to tonal chip ink (16x16 logical).
           2. 'supplied' / 'x11' — real full-color icon inset at 18x18 (rx=4.5), softly
              desaturated and dimmed when inactive.
-          3. 'monogram' — 13.5px Inter Bold uppercase initial in tonal chip ink.
+          3. 'monogram' — 13.5px bold uppercase initial in tonal chip ink.
         """
         if dark:
             act_rgb = (0xB5 / 255.0, 0xC5 / 255.0, 1.0)
@@ -1024,7 +1025,7 @@ class AppResolver:
             grey = cairo.FontOptions()
             grey.set_antialias(cairo.ANTIALIAS_GRAY)
             PangoCairo.context_set_font_options(layout.get_context(), grey)
-            layout.set_font_description(Pango.FontDescription('Inter Bold 13.5px'))
+            layout.set_font_description(Pango.FontDescription(f'{DEFAULT_FONT_FAMILY} Bold 13.5px'))
             layout.set_text(letter, -1)
             ink, _ = layout.get_extents()
             scale_p = float(Pango.SCALE)

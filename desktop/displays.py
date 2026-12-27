@@ -2058,7 +2058,7 @@ class _ArrangementCanvas(Gtk.DrawingArea if Gtk is not None else object):
         outputs = self.pane.draft_outputs
         if not outputs:
             cr.set_source_rgb(0.35, 0.40, 0.51)
-            cr.select_font_face('Inter', 0, 0)
+            cr.select_font_face('Google Sans Flex', 0, 0)
             cr.set_font_size(13)
             msg = 'No displays detected'
             ext = cr.text_extents(msg)
@@ -2122,7 +2122,7 @@ class _ArrangementCanvas(Gtk.DrawingArea if Gtk is not None else object):
 
             # Number badge + name
             title = f'{idx} · {out.short_label()}'
-            cr.select_font_face('Inter', 0, 1)  # bold
+            cr.select_font_face('Google Sans Flex', 0, 1)  # bold
             cr.set_font_size(12.0 if is_enabled else 11.0)
             if is_enabled and selected:
                 cr.set_source_rgb(1.0, 1.0, 1.0)
@@ -2142,7 +2142,7 @@ class _ArrangementCanvas(Gtk.DrawingArea if Gtk is not None else object):
 
             # Subtitle (resolution & scale, or Off)
             if rh >= 50:
-                cr.select_font_face('Inter', 0, 0)
+                cr.select_font_face('Google Sans Flex', 0, 0)
                 cr.set_font_size(10.5)
                 if is_enabled:
                     mode = out.active_mode()
@@ -2159,7 +2159,7 @@ class _ArrangementCanvas(Gtk.DrawingArea if Gtk is not None else object):
                 cr.move_to(rx + max(6.0, (rw - sub_ext.width) / 2.0), text_y + 15.0)
                 cr.show_text(sub)
             elif not is_enabled and rh >= 32:
-                cr.select_font_face('Inter', 0, 0)
+                cr.select_font_face('Google Sans Flex', 0, 0)
                 cr.set_font_size(9.5)
                 cr.set_source_rgb(0.45, 0.50, 0.60)
                 sub = 'Off'
@@ -2171,7 +2171,7 @@ class _ArrangementCanvas(Gtk.DrawingArea if Gtk is not None else object):
 
         # Hint text at bottom-left when dragging is available
         if sum(1 for o in outputs if o.enabled) >= 2:
-            cr.select_font_face('Inter', 0, 0)
+            cr.select_font_face('Google Sans Flex', 0, 0)
             cr.set_font_size(11.0)
             cr.set_source_rgba(0.35, 0.40, 0.51, 0.85)
             cr.move_to(10.0, h - 6.0)

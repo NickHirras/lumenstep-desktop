@@ -244,6 +244,18 @@ static NSColor *rgba(NSArray *values) {
         alpha:[[values objectAtIndex:3] doubleValue]];
 }
 
+// The settings bridge sends a Pango family, not a PostScript face name.
+// Keep LumenKit's exact weights and optical cuts for the desktop default.
+static NSFont *overlayFont(NSDictionary *state, CGFloat size, BOOL bold) {
+    NSString *family = [state objectForKey:@"font"];
+    if ([family length] && ![family isEqual:@"Google Sans Flex"]) {
+        NSFont *font = [[NSFontManager sharedFontManager] fontWithFamily:family
+            traits:bold ? NSBoldFontMask : 0 weight:bold ? 9 : 5 size:size];
+        if (font) return font;
+    }
+    return LMFont(size, bold);
+}
+
 static NSDictionary *shellFont(int size, BOOL bold, NSColor *ink) {
     return [NSDictionary dictionaryWithObjectsAndKeys:LMFont(size, bold), NSFontAttributeName,
             ink, NSForegroundColorAttributeName, nil];
@@ -283,12 +295,11 @@ static void shellRound(NSRect r, NSColor *fill) {
     [icon drawInRect:NSMakeRect(18,21,32,32) fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1];
     NSColor *ink = rgba([state objectForKey:@"ink"]);
     NSColor *muted = rgba([state objectForKey:@"muted"]);
-    NSString *family = [state objectForKey:@"font"];
     NSDictionary *small = [NSDictionary dictionaryWithObjectsAndKeys:
-        [NSFont fontWithName:family size:12] ?: LMFont(12,NO), NSFontAttributeName,
+        overlayFont(state, 12, NO), NSFontAttributeName,
         muted, NSForegroundColorAttributeName, nil];
     NSDictionary *bold = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(13,YES), NSFontAttributeName, ink, NSForegroundColorAttributeName, nil];
+        overlayFont(state, 13, YES), NSFontAttributeName, ink, NSForegroundColorAttributeName, nil];
     NSString *value = [state objectForKey:@"value"];
     CGFloat w = ceil([value sizeWithAttributes:small].width);
     [value drawAtPoint:NSMakePoint(266-w,41) withAttributes:small];

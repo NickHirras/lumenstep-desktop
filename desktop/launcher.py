@@ -8,6 +8,7 @@ import subprocess
 
 import cairo
 from gi.repository import Gtk, Gdk, Gio, GLib
+from appearance import DEFAULT_FONT_FAMILY
 from arrangements import group_icon
 from catalog import Catalog, Pins
 from open_claims import Claims
@@ -313,7 +314,7 @@ def draw_status(ctx, width, height, count, active, ink, accent):
     ctx.fill()
     if count > 1:
         text = str(count) if count <= 99 else '99+'
-        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        ctx.select_font_face(DEFAULT_FONT_FAMILY, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
         ctx.set_font_size(10 if count > 99 else 11)
         x, y, w, h, *_ = ctx.text_extents(text)
         badge_h = 18.0

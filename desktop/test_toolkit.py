@@ -247,7 +247,7 @@ class ToolkitTests(unittest.TestCase):
                  mock.patch.object(toolkit.Gio.SettingsSchemaSource, 'get_default', return_value=FakeSource()), \
                  mock.patch.object(toolkit.Gio.Settings, 'new_full', side_effect=fake_new_full), \
                  mock.patch.object(toolkit.Gio.Settings, 'sync') as sync_mock:
-                toolkit.publish(palette, 'Inter', 13)
+                toolkit.publish(palette, appearance.DEFAULT_FONT_FAMILY, 14)
 
             self.assertEqual(interface_store['color-scheme'], 'prefer-dark')
             self.assertEqual(interface_store['gtk-theme'], 'LumenStep-dark-B')
@@ -255,9 +255,12 @@ class ToolkitTests(unittest.TestCase):
             self.assertEqual(wm_store['button-layout'], ':minimize,maximize,close')
             sync_mock.assert_called_once()
             for version in (3, 4):
+                font_file = Path(runtime) / 'lumen-config' / f'gtk-{version}.0' / 'settings.ini'
+                self.assertEqual(font_file.read_text(), '[Settings]\ngtk-font-name=Google Sans Flex 10\n')
                 theme_dir = Path(runtime) / 'lumen-config' / 'themes' / 'LumenStep-dark-B' / f'gtk-{version}.0'
                 css_file = theme_dir / 'gtk.css'
                 dark_css_file = theme_dir / 'gtk-dark.css'
+                self.assertIn('font-family: "Google Sans Flex", sans-serif; font-size: 14px;', css_file.read_text())
                 self.assertTrue(css_file.is_file(), f'Missing generated {css_file}')
                 self.assertTrue(dark_css_file.is_file(), f'Missing generated {dark_css_file}')
                 self.assertEqual(css_file.read_text(), dark_css_file.read_text())

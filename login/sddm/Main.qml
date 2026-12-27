@@ -5,6 +5,7 @@ import QtQuick.Controls.Basic
 Rectangle {
     id: root
     color: "#122768"
+    readonly property string uiFamily: "Google Sans Flex"
     property bool pending: false
     property string status: ""
     property string now: Qt.formatTime(new Date(), "hh:mm")
@@ -39,20 +40,20 @@ Rectangle {
         anchors { left: parent.left; top: parent.top; margins: 25 }
         text: "✦  LumenStep"
         color: "white"
-        font { pixelSize: 18; bold: true }
+        font { family: root.uiFamily; pixelSize: 18; weight: Font.DemiBold }
     }
     Text {
         anchors { right: parent.right; top: parent.top; margins: 25 }
         text: root.now
         color: "white"
-        font { pixelSize: 18; bold: true }
+        font { family: root.uiFamily; pixelSize: 18; weight: Font.DemiBold }
     }
     component Entry: TextField {
         width: parent.width
         height: 44
         leftPadding: 14
         color: "#142340"
-        font.pixelSize: 16
+        font { family: root.uiFamily; pixelSize: 16 }
         placeholderTextColor: "#607390"
         selectByMouse: true
         enabled: !root.pending
@@ -65,7 +66,7 @@ Rectangle {
     component Picker: ComboBox {
         width: parent.width
         height: 36
-        font.pixelSize: 14
+        font { family: root.uiFamily; pixelSize: 14 }
         textRole: "name"
         enabled: !root.pending
         palette.text: "#21375c"
@@ -91,7 +92,7 @@ Rectangle {
             spacing: 12
             Text {
                 text: qsTr("Sign in")
-                font { pixelSize: 28; bold: true }
+                font { family: "Google Sans Flex Display"; pixelSize: 28; weight: Font.DemiBold }
                 color: "#142340"
             }
             Entry {
@@ -117,7 +118,7 @@ Rectangle {
                 contentItem: Text {
                     text: root.pending ? qsTr("Signing in…") : qsTr("Sign in")
                     color: "white"
-                    font { pixelSize: 16; bold: true }
+                    font { family: root.uiFamily; pixelSize: 16; weight: Font.DemiBold }
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
@@ -132,7 +133,7 @@ Rectangle {
                 width: parent.width
                 text: root.status
                 color: "#a62a33"
-                font.pixelSize: 13
+                font { family: root.uiFamily; pixelSize: 13 }
                 wrapMode: Text.Wrap
                 visible: text.length > 0
             }
@@ -156,6 +157,7 @@ Rectangle {
         anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 18 }
         spacing: 16
         component Power: Button {
+            font.family: root.uiFamily
             width: 116
             height: 36
             palette.buttonText: "white"

@@ -20,7 +20,7 @@ Widgets compose a small set of semantic primitives—never pixel coordinates, ra
 | Category | Primitives | Behavior |
 | --- | --- | --- |
 | Layout | `column`, `row`, `grid`, `stack`, `spacer` | Adaptive token spacing and priority-ordered `keep` collapse (`keep: 1` dropped last) |
-| Readouts | `text`, `number`, `countdown`, `symbol`, `image`, `progress`, `gauge`, `sparkline`, `list`, `clockFace`, `calendarGrid` | Optical `Inter` / `Inter Display` sizing, uniform tabular digits (`LMDrawTabularString`), vector symbols (`LumenIcons.h`), `LMProgress` bars/rings, `gauge` dials, `LMChart` traces, scalloped/chronograph/stacked clock faces and 7-column month calendars |
+| Readouts | `text`, `number`, `countdown`, `symbol`, `image`, `progress`, `gauge`, `sparkline`, `list`, `clockFace`, `calendarGrid` | Optical `Google Sans Flex` / `Google Sans Flex Display` sizing, uniform tabular digits (`LMDrawTabularString`), vector symbols (`LumenIcons.h`), `LMProgress` bars/rings, `gauge` dials, `LMChart` traces, scalloped/chronograph/stacked clock faces and 7-column month calendars |
 | Controls | `button`, `switch`, `toggle`, `textInput`, `carousel`, `dropTarget` | `32 × 32` minimum targets, `38 × 22` HIG v1.11 switches (`toggle`/`switch`), on-demand keyboard `textInput` fields, multi-page `carousel` containers with automatic `tabs`→`arrows` step-down, `spatialFast` press/slide feedback, typed action IDs and reversible file/text drop intents |
 
 * **One view, four sizes.** Any node may carry `"sizes": ["medium", "large", "wide"]`. It is laid out only at those card sizes, so one view can show a single reading when Small and a multi-column layout when Medium, Large, or Wide without a second bundle.

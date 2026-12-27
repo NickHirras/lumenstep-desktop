@@ -2435,7 +2435,7 @@ def _render_verify_sheet(name: str, cells: list[dict], errors: list[str], target
     from PIL import Image, ImageDraw, ImageFont
 
     def _font(size: int):
-        for face in ('Inter-Regular.otf', 'Inter-Regular.ttf', 'DejaVuSans.ttf'):
+        for face in ('GoogleSansFlex-Regular.ttf', 'Inter-Regular.otf', 'Inter-Regular.ttf', 'DejaVuSans.ttf'):
             try:
                 return ImageFont.truetype(face, size)
             except OSError:

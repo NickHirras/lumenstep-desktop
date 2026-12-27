@@ -198,6 +198,13 @@ static void testUnicodeAndWideChars(void) {
               "Expected box-drawing match at row 0 cols 12..14, got found=%d row=%lu %d..%d",
               found, (unsigned long)mRow, mStart, mEnd);
 
+    // Powerline, Git, folder, supplementary Nerd Font icon, spinner, bar, border.
+    const char *icons = "\r\n\ue0b0\ue725\uf07b\U000f07c0\u280f\u2588\u2502";
+    [s feedOutputBytes:icons length:strlen(icons)];
+    VTermPos cursor = [s cursorPos];
+    LT_ASSERT(cursor.row == 1 && cursor.col == 7, "Expected seven icon cells, got row %d col %d",
+              cursor.row, cursor.col);
+
     [s release];
 }
 

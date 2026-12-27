@@ -141,10 +141,10 @@ TEST = 'LUMEN_SESSION_TEST' in os.environ
 _STYLE_DATA = b"""
 window {background: transparent;}
 menu {background: #fafbff; border: 1px solid #c7cbd8; border-radius: 9px; padding: 5px;}
-menuitem {color: #232a3a; padding: 6px 16px; font: 14px Inter; border-radius: 6px;}
+menuitem {color: #232a3a; padding: 6px 16px; font-size: 14px; border-radius: 6px;}
 menuitem > label, menuitem > box > label, menu menu > menuitem > label, menu menu > menuitem > box > label {color: #232a3a;}
 menu > menuitem:disabled > label, menu > menuitem:disabled > box > label {color:#858b99;}
-menu > menuitem > accelerator, menu > menuitem > label > accelerator {color:#697489; font:12px Inter;}
+menu > menuitem > accelerator, menu > menuitem > label > accelerator {color:#697489; font-size:12px;}
 menu > menuitem:hover > label,
 menu > menuitem:hover > box > label,
 menu > menuitem:hover > accel-label,

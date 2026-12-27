@@ -427,11 +427,11 @@ static NSArray *items(NSString *s);
         LMFontWeight(LMTypeActionSize,LMTypeSemiBoldWeight),NSFontAttributeName,
         color(accent),NSForegroundColorAttributeName,nil];
 
-    [@"OPTICAL DISPLAY (≥ 20 pt · Inter Display)" drawAtPoint:P(24,58) withAttributes:capAttrs];
+    [@"DISPLAY (≥ 20 pt · Google Sans Flex)" drawAtPoint:P(24,58) withAttributes:capAttrs];
     [@"Aa 52" drawAtPoint:P(24,74) withAttributes:dispAttrs];
     if (wide) [@"52 / 64 · SemiBold" drawAtPoint:P(204,104) withAttributes:metaAttrs];
-    [@"Title 24 · Inter Display" drawAtPoint:P(24,142) withAttributes:titleAttrs];
-    [@"UI WEIGHT RAMP (< 20 pt · Inter)" drawAtPoint:P(24,186) withAttributes:capAttrs];
+    [[NSString stringWithFormat:@"Title %d · Display", LMTypeTitleSize] drawAtPoint:P(24,142) withAttributes:titleAttrs];
+    [@"UI WEIGHTS (< 20 pt · Google Sans Flex)" drawAtPoint:P(24,186) withAttributes:capAttrs];
     [@"400 Regular · Resting labels and body text" drawAtPoint:P(24,208) withAttributes:w400];
     [@"500 Medium · Hover and subtle emphasis" drawAtPoint:P(24,232) withAttributes:w500];
     [@"600 SemiBold · Active tabs and primary actions" drawAtPoint:P(24,256) withAttributes:w600];
@@ -846,8 +846,8 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     label(b,@"Search field",22,60,300,13,YES,muted);
     field(b,[NSSearchField class],@"Lumen",R(24,86,332,35));
     label(b,@"Combo box",22,144,300,13,YES,muted);
-    NSComboBox *combo=(id)field(b,[NSComboBox class],@"Inter",R(24,170,332,35));
-    [combo addItemsWithObjectValues:items(@"Inter|DejaVu Sans|DejaVu Serif|Monospace")];
+    NSComboBox *combo=(id)field(b,[NSComboBox class],@"Google Sans Flex",R(24,170,332,35));
+    [combo addItemsWithObjectValues:items(@"Google Sans Flex|Geist Mono|Inter|DejaVu Sans|DejaVu Serif|Monospace")];
     b=card(page,@"Text view",39,692,380,280);
     NSScrollView *sc=scroll(b,R(24,62,332,190));
     NSTextView *text=[[[NSTextView alloc] initWithFrame:(NSRect){NSZeroPoint,[sc contentSize]}] autorelease];

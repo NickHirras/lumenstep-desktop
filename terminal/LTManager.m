@@ -181,7 +181,7 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
     preview = [[[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 720, 136)] autorelease];
     [preview setEditable:NO];
     [preview setRichText:NO];
-    [preview setFont:[NSFont userFixedPitchFontOfSize:12]];
+    [preview setFont:LMCodeFont(12, NO)];
     [preview setBackgroundColor:LMRawColor(LMPaletteDarkCanvas)];
     [preview setTextColor:LMRawColor(0xdfe6f0)];
     [preview setTextContainerInset:NSMakeSize(LMSpace2, 6)];

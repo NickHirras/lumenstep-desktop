@@ -60,7 +60,9 @@ DEFAULT_LIGHT_TIME = '07:00'
 DEFAULT_DARK_TIME = '19:00'
 DEFAULT_ACCENT = '1766D8'
 DEFAULT_TINTED = False
-DEFAULT_FONT_FAMILY = 'Inter'
+DEFAULT_FONT_FAMILY = 'Google Sans Flex'
+DISPLAY_FONT_FAMILY = 'Google Sans Flex Display'
+OPTICAL_DISPLAY_MIN = 20
 DEFAULT_FONT_SIZE = 14
 MIN_FONT_SIZE = 10
 MAX_FONT_SIZE = 22
@@ -84,6 +86,7 @@ FONT_SIZE_PRESETS = (
 )
 
 _PREFERRED_FONTS = (
+    DEFAULT_FONT_FAMILY,
     'Inter',
     'DejaVu Sans',
     'Liberation Sans',
@@ -252,6 +255,11 @@ def ensure_contrast(
         if contrast_ratio(cand, bg_rgb) >= min_ratio:
             return cand
     return target
+
+
+def optical_family(size: float, family: str = DEFAULT_FONT_FAMILY) -> str:
+    """Only the default family has a matching optical display cut."""
+    return DISPLAY_FONT_FAMILY if family == DEFAULT_FONT_FAMILY and size >= OPTICAL_DISPLAY_MIN else family
 
 
 def sanitize_font_family(family: str | None) -> str:
@@ -660,7 +668,11 @@ def build_shell_css(
     family = sanitize_font_family(font_family)
     size = sanitize_font_size(font_size)
 
-    css_family = f'"{family}", "Inter", sans-serif'
+    def css_fonts(px):
+        names = dict.fromkeys((optical_family(px, family), family, DEFAULT_FONT_FAMILY, 'Inter'))
+        return ', '.join(f'"{name}"' for name in names) + ', sans-serif'
+
+    css_family = css_fonts(size)
     heading_size = size + 10           # 24px at default 14px
     note_size = max(10, size - 1)      # 13px at default 14px
     subtle_size = max(10, size - 2)    # 12px at default 14px
@@ -748,7 +760,7 @@ menu > menuitem:disabled > label, menu > menuitem:disabled > box > label {{
 }}
 menu > menuitem > accelerator, menu > menuitem > label > accelerator {{
     color: {c['menu_accel']};
-    font-family: {css_family};
+    font-family: {css_fonts(subtle_size)};
     font-size: {subtle_size}px;
 }}
 menuitem:hover,
@@ -824,14 +836,14 @@ menu separator {{
 }}
 #preferences .heading {{
     color: {c['fg']};
-    font-family: {css_family};
+    font-family: {css_fonts(heading_size)};
     font-weight: bold;
     font-size: {heading_size}px;
     margin: 0 0 4px;
 }}
 #preferences .note {{
     color: {c['fg_note']};
-    font-family: {css_family};
+    font-family: {css_fonts(note_size)};
     font-size: {note_size}px;
 }}
 #setting-row {{
@@ -979,7 +991,7 @@ menu separator {{
 /* Power page */
 #preferences .power-warning {{
     color: {c['warning_fg']};
-    font-family: {css_family};
+    font-family: {css_fonts(note_size)};
     font-size: {note_size}px;
 }}
 #preferences button.power-btn {{
@@ -1061,7 +1073,7 @@ menu separator {{
     border: 1px solid {c['banner_border']};
     border-radius: 8px;
     padding: 8px 12px;
-    font-family: {css_family};
+    font-family: {css_fonts(note_size)};
     font-size: {note_size}px;
 }}
 .displays-banner-error,
@@ -1071,7 +1083,7 @@ menu separator {{
     border: 1px solid {c['error_border']};
     border-radius: 8px;
     padding: 8px 12px;
-    font-family: {css_family};
+    font-family: {css_fonts(note_size)};
     font-size: {note_size}px;
 }}
 .displays-primary,
@@ -1113,7 +1125,7 @@ dialog .displays-primary:disabled label {{
 .displays-subtle,
 #preferences .displays-subtle {{
     color: {c['fg_note']};
-    font-family: {css_family};
+    font-family: {css_fonts(subtle_size)};
     font-size: {subtle_size}px;
 }}
 
@@ -1207,7 +1219,7 @@ tooltip.background {{
     color: {c['menu_fg']};
     border: 1px solid {c['menu_border']};
     border-radius: 7px;
-    font-family: {css_family};
+    font-family: {css_fonts(note_size)};
     font-size: {note_size}px;
 }}
 tooltip label {{
@@ -1299,7 +1311,7 @@ tooltip label {{
 }}
 #preferences .appearance-preview-title {{
     color: {c['fg']};
-    font-family: {css_family};
+    font-family: {css_fonts(preview_title_size)};
     font-weight: bold;
     font-size: {preview_title_size}px;
 }}
@@ -1310,7 +1322,7 @@ tooltip label {{
 }}
 #preferences .appearance-preview-meta {{
     color: {c['fg_note']};
-    font-family: {css_family};
+    font-family: {css_fonts(subtle_size)};
     font-size: {subtle_size}px;
 }}
 """

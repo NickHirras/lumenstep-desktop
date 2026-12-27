@@ -2698,7 +2698,7 @@ def draw_tray_icon(ctx, width: int, height: int, state: str, countdown: int = 0,
         ctx.arc(cx, cy, r, 0, math.tau)
         ctx.fill()
         label = str(max(1, int(countdown)))
-        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        ctx.select_font_face('Google Sans Flex', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
         ctx.set_font_size(11.5 if len(label) == 1 else 9.5)
         ext = ctx.text_extents(label)
         ctx.set_source_rgba(1.0, 1.0, 1.0, 1.0)

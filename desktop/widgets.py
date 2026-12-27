@@ -67,9 +67,16 @@ except ImportError:  # pragma: no cover
 try:
     import appearance
     DEFAULT_ACCENT = appearance.DEFAULT_ACCENT
+    DEFAULT_FONT_FAMILY = appearance.DEFAULT_FONT_FAMILY
+    optical_family = appearance.optical_family
 except ImportError:  # pragma: no cover - pure-Python fallback without PyGObject
     appearance = None
     DEFAULT_ACCENT = '#4263EB'
+    DEFAULT_FONT_FAMILY = 'Google Sans Flex'
+
+    def optical_family(size):
+        return 'Google Sans Flex Display' if size >= 20 else DEFAULT_FONT_FAMILY
+
 try:
     import clock_calendar
 except ImportError:  # pragma: no cover
@@ -1243,7 +1250,7 @@ def _resolve_gauge(node: dict[str, Any], frame: dict[str, float], context: dict[
     while True:
         block = 0.72 * size + (13.0 if unit else 0.0)
         chord = 2 * math.sqrt(max(0.0, inner ** 2 - (block / 2) ** 2))
-        # Bold Inter runs up to 15% wider than the shared estimate.
+        # Bold type can run up to 15% wider than the shared estimate.
         if size <= smallest or 1.2 * _estimate_text_width(value, size, tabular=True) <= chord:
             break
         size -= 1
@@ -2612,7 +2619,7 @@ def _cairo_text(ctx: Any, text: str, x: float, mid_y: float, size: float, color:
     Like LMFitTabular, shorten it when the real font is wider than the solver's estimate."""
     if not text:
         return
-    ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD if bold else cairo.FONT_WEIGHT_NORMAL)
+    ctx.select_font_face(optical_family(size), cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD if bold else cairo.FONT_WEIGHT_NORMAL)
     ctx.set_font_size(size)
     ctx.set_source_rgb(*_hex_to_rgb(color))
     digit = max(ctx.text_extents(d).x_advance for d in '0123456789')
@@ -2964,8 +2971,8 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
     if ntype in ('text', 'number', 'countdown'):
         ctx.save()
         bold = int(node.get('weight', 400)) >= 600
-        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD if bold else cairo.FONT_WEIGHT_NORMAL)
         fsize = float(node.get('fontSize', 14))
+        ctx.select_font_face(optical_family(fsize), cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD if bold else cairo.FONT_WEIGHT_NORMAL)
         ctx.set_font_size(fsize)
         ctx.set_source_rgb(*fg)
         txt = str(node.get('text') or '')
@@ -3040,7 +3047,7 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
         else:
             ty = y + (16 if node.get('label') else 4)
             if node.get('label'):
-                ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+                ctx.select_font_face(DEFAULT_FONT_FAMILY, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
                 ctx.set_font_size(11)
                 ctx.set_source_rgb(*_hex_to_rgb(pal['secondary']))
                 ctx.move_to(x, y + 11)
@@ -3064,7 +3071,7 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
     elif ntype == 'list':
         ctx.save()
         rows = node.get('rows') or []
-        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+        ctx.select_font_face(DEFAULT_FONT_FAMILY, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
         ctx.set_font_size(12.5)
         if not rows:
             ctx.set_source_rgb(*_hex_to_rgb(pal['secondary']))
@@ -3102,7 +3109,7 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
             ctx.set_line_width(1.0)
             ctx.stroke()
             txt_rgb = _hex_to_rgb(pal['ink'])
-        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL,
+        ctx.select_font_face(DEFAULT_FONT_FAMILY, cairo.FONT_SLANT_NORMAL,
                              cairo.FONT_WEIGHT_BOLD if bstyle == 'primary' else cairo.FONT_WEIGHT_NORMAL)
         ctx.set_font_size(BUTTON_FONT_SIZE)
         ctx.set_source_rgb(*txt_rgb)
@@ -3113,7 +3120,7 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
         ctx.restore()
     elif ntype in ('switch', 'toggle'):
         ctx.save()
-        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+        ctx.select_font_face(DEFAULT_FONT_FAMILY, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
         ctx.set_font_size(12.5)
         ctx.set_source_rgb(*_hex_to_rgb(pal['ink']))
         checked = bool(node.get('checked'))
@@ -3156,7 +3163,7 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
         ctx.stroke()
         val = str(node.get('value') or '')
         shown = val if val else str(node.get('placeholder') or '')
-        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+        ctx.select_font_face(DEFAULT_FONT_FAMILY, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
         ctx.set_font_size(12.5)
         ctx.set_source_rgb(*_hex_to_rgb(pal['ink'] if val else pal['secondary']))
         ctx.move_to(x + 10, y + h * 0.5 + 4)
@@ -3183,7 +3190,7 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
         ctx.set_line_width(1.0)
         ctx.stroke()
         ctx.set_dash([])
-        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+        ctx.select_font_face(DEFAULT_FONT_FAMILY, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
         ctx.set_font_size(12)
         ctx.set_source_rgb(*_hex_to_rgb(pal['secondary']))
         ctx.move_to(x + 12, y + h * 0.5 + 4)
@@ -3269,7 +3276,7 @@ def render_contact_sheet(
     ctx.set_source_rgb(0.94, 0.95, 0.98)
     ctx.paint()
 
-    ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+    ctx.select_font_face(DEFAULT_FONT_FAMILY, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
     ctx.set_font_size(15)
     ctx.set_source_rgb(0.12, 0.17, 0.26)
     ctx.move_to(24, 34)
@@ -3283,7 +3290,7 @@ def render_contact_sheet(
         cy = 56 + row * row_h + 22
         pal = _palette_colors(cell['scheme'], accent_seed=accent_seed)
 
-        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+        ctx.select_font_face(DEFAULT_FONT_FAMILY, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
         ctx.set_font_size(11)
         status = 'PASS' if cell['passed'] else 'FAIL'
         ctx.set_source_rgb(0.08, 0.42, 0.26) if cell['passed'] else ctx.set_source_rgb(0.68, 0.12, 0.22)
@@ -4345,7 +4352,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
             'bundle': {
                 'widget': 1,
                 'name': 'Stacked Clock',
-                'description': 'Two-story typographic clock in Inter Display with local date.',
+                'description': 'Two-story typographic clock in Google Sans Flex Display with local date.',
                 'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'clock'},
                 'grants': {},

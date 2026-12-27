@@ -183,7 +183,7 @@ if [[ -f /opt/LumenGreeter.app/Resources/Dusk.png && -f /opt/lumen/themes.sha256
 else
     PYTHONPATH=desktop python3 -B -c 'import art, sys; art.wallpaper(1920,1200,False).write_to_png(sys.argv[1])' "$theme/Dusk.png"
 fi
-finish 'LumenStep login theme for SDDM'
+finish 'LumenStep login theme for SDDM' theme
 
 begin compositor
 install -Dm755 /opt/lumen/swaylock-lumen "$root/locker/swaylock-lumen"
@@ -200,6 +200,9 @@ cp /usr/share/doc/labwc/copyright "$doc/labwc.copyright"
 finish 'Optional on-demand X11 support for personal LumenStep sessions' session
 
 begin theme
+mkdir -p "$dest/usr/share/fonts/truetype"
+cp -r /usr/share/fonts/truetype/lumenstep "$dest/usr/share/fonts/truetype/"
+cp /usr/share/doc/lumenstep-theme/{googlesansflex,geistmono}-OFL.txt "$doc/"
 mkdir -p "$root/work/build"
 cp -r build/Lumen.theme "$root/work/build/"
 finish 'Lumen theme for GNUstep'

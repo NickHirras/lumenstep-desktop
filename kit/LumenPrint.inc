@@ -1260,7 +1260,7 @@ NSData *LMRenderPrintPDFData(id<LMPrintSource> source, NSArray *oneBasedPages,
     LMTextPrintSource *src = [[[self alloc] init] autorelease];
     src->jobTitle = [([title length] ? title : @"Untitled") copy];
     src->rawPlainText = [(text ?: @"") copy];
-    src->plainFont = [(font ?: [NSFont userFixedPitchFontOfSize:11.0] ?: LMFont(11.0, NO)) retain];
+    src->plainFont = [(font ?: LMCodeFont(11.0, NO)) retain];
     src->lineNumbersMode = offerLineNumbers;
     src->defaultLineNumbers = lineNumbersOn;
     src->showHeader = YES;
@@ -1599,7 +1599,7 @@ static void lmDrawMarkdownDecorationsForPage(NSTextStorage *storage,
         for (NSUInteger c = 0; c < charRange.location && c < [fullStr length]; c++) {
             if ([fullStr characterAtIndex:c] == '\n') lineNo++;
         }
-        NSFont *lnFont = [NSFont userFixedPitchFontOfSize:8.5] ?: LMFont(8.5, NO);
+        NSFont *lnFont = LMCodeFont(8.5, NO);
         NSColor *lnColor = [NSColor colorWithCalibratedWhite:0.52 alpha:1.0];
         NSDictionary *lnAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
             lnFont, NSFontAttributeName, lnColor, NSForegroundColorAttributeName, nil];

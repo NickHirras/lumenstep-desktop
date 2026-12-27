@@ -16,16 +16,12 @@ static const CGFloat MDCodePad = 10;
 
 static NSFont *markdownFont(CGFloat size, BOOL bold, BOOL italic)
 {
-    NSFont *font = LMFont(size, bold);
-    if (!italic) return font;
-    NSFont *slanted = [[NSFontManager sharedFontManager] convertFont:font toHaveTrait:NSItalicFontMask];
-    if (slanted && ![[slanted fontName] isEqual:[font fontName]]) return slanted;
-    return [NSFont fontWithName:bold ? @"Inter-SemiBoldItalic" : @"Inter-Italic" size:size] ?: font;
+    return italic ? LMItalicFont(size, bold) : LMFont(size, bold);
 }
 
 static NSFont *markdownCodeFont(CGFloat size)
 {
-    return [NSFont userFixedPitchFontOfSize:size] ?: LMFont(size, NO);
+    return LMCodeFont(size, NO);
 }
 
 // --- Tables ---

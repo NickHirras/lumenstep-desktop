@@ -1083,13 +1083,13 @@ def load(ctx):
         # The real font must fit the space the solver chose: "100%" is never shortened on a legible dial.
         import cairo
         ctx = cairo.Context(cairo.ImageSurface(cairo.FORMAT_RGB24, 8, 8))
-        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
         for width in range(44, 201, 4):
             for unit in ('', 'used'):
                 for fraction, digits in ((1.0, 3), (0.78, 2), (0.05, 1)):
                     node = widgets._resolve_gauge({'fraction': fraction, 'unit': unit},
                                                   {'x': 0, 'y': 0, 'w': width, 'h': 232}, {})
                     self.assertEqual(node['value'], node['fullValue'], width)
+                    ctx.select_font_face(widgets.optical_family(node['valueFontSize']), cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
                     ctx.set_font_size(node['valueFontSize'])
                     drawn = digits * max(ctx.text_extents(d).x_advance for d in '0123456789') + ctx.text_extents('%').x_advance
                     self.assertLessEqual(drawn, node['valueW'], width)
@@ -1162,7 +1162,7 @@ def load(ctx):
             out = self._solve(node, {'v': [3, 5], 'c': current, 'd': delta})
             self.assertEqual((out['current'], out['delta']), (current, delta))
             for key, size, weight in (('current', 12, cairo.FONT_WEIGHT_BOLD), ('delta', 11.5, cairo.FONT_WEIGHT_NORMAL)):
-                ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, weight)
+                ctx.select_font_face(widgets.optical_family(size), cairo.FONT_SLANT_NORMAL, weight)
                 ctx.set_font_size(size)
                 digit = max(ctx.text_extents(d).x_advance for d in '0123456789')
                 drawn = sum(digit if ch.isdecimal() else ctx.text_extents(ch).x_advance for ch in out[key])

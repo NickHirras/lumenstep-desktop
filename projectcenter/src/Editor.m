@@ -128,7 +128,7 @@ LPCGutter *LPCGutterFor(NSTextView *view) {
             NSNumber *key=[NSNumber numberWithInteger:issue->line], *old=[marks objectForKey:key];
             if (!old || [old intValue]>issue->level) [marks setObject:[NSNumber numberWithInt:issue->level] forKey:key];
         }
-    NSFont *font=[NSFont fontWithName:@"DejaVuSansMono" size:11] ?: [NSFont userFixedPitchFontOfSize:11];
+    NSFont *font=LMCodeFont(11, NO);
     for (NSUInteger i=first; i<count; i++) {
         NSRect line;
         if (starts[i]<length)

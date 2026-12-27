@@ -1320,17 +1320,13 @@ enum {
                     [stateCol colorWithAlphaComponent:[mode isEqual:@"listening"] ? 0.94 : 0.58]);
     }
 
-    NSString *family = [state objectForKey:@"font"] ?: @"Inter";
-    NSFont *titleFont = [NSFont fontWithName:family size:12.5] ?: LMFont(12.5, YES);
-    titleFont = [[NSFontManager sharedFontManager] convertFont:titleFont toHaveTrait:NSBoldFontMask];
-    NSFont *btnFont = [NSFont fontWithName:family size:11.5] ?: LMFont(11.5, YES);
-    btnFont = [[NSFontManager sharedFontManager] convertFont:btnFont toHaveTrait:NSBoldFontMask];
-    NSFont *closeFont = [NSFont fontWithName:family size:14.0] ?: LMFont(14.0, YES);
-    closeFont = [[NSFontManager sharedFontManager] convertFont:closeFont toHaveTrait:NSBoldFontMask];
+    NSFont *titleFont = overlayFont(state, 12.5, YES);
+    NSFont *btnFont = overlayFont(state, 11.5, YES);
+    NSFont *closeFont = overlayFont(state, 14.0, YES);
 
     CGFloat capPt = [[state objectForKey:@"captionFontSize"] doubleValue];
     if (capPt < 10.0) capPt = 14.0;
-    NSFont *capFont = [NSFont fontWithName:family size:capPt] ?: LMFont(capPt, NO);
+    NSFont *capFont = overlayFont(state, capPt, NO);
 
     NSRect srcRect = [self rectForButton:kCaptionBtnSource];
     CGFloat headerMidY = NSMinY(pf) + 21.0;

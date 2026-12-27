@@ -464,7 +464,7 @@ From this directory, run `./lumen` in an X11 or XWayland session. The first laun
 
 The launcher mounts this directory read/write. Interactive mode also shares the X socket and reads the session authority file, so run only trusted code. The running container has networking disabled. No GNUstep defaults are installed on the host. The container image remains cached as `localhost/lumen-dev`.
 
-If GNUstep GUI 0.32 with Cairo, gnustep-config, GCC Objective-C, Make, Inter and ImageMagick are installed locally, use `make run`. Testing also needs Xvfb, xauth and xdotool.
+If GNUstep GUI 0.32 with Cairo, gnustep-config, GCC Objective-C, Make, Google Sans Flex, Geist Mono and ImageMagick are installed locally, use `make run`. Testing also needs Xvfb, xauth and xdotool.
 
 ## Explore
 

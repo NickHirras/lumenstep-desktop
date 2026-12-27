@@ -22,7 +22,7 @@
     </g>
   </defs>
   <rect width="904" height="336" rx="16" fill="#E4EAF4"/>
-  <g font-family="Inter, sans-serif" font-size="14" fill="#202B43">
+  <g font-family="Google Sans Flex, sans-serif" font-size="14" fill="#202B43">
     <g transform="translate(32 0)">
       <text y="38" font-size="18" font-weight="600">Window header</text>
       <g transform="translate(0 60)">

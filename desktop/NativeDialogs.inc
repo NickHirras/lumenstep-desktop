@@ -61,8 +61,7 @@ static NSBezierPath *dialogBox(NSRect box, CGFloat radius, NSColor *fill) {
     [self setNeedsDisplay:YES];
 }
 - (NSDictionary *)attributes:(NSColor *)color size:(CGFloat)size bold:(BOOL)bold {
-    NSFont *font = [NSFont fontWithName:[state objectForKey:@"font"] size:size] ?: LMFont(size,NO);
-    if (bold) font = [[NSFontManager sharedFontManager] convertFont:font toHaveTrait:NSBoldFontMask];
+    NSFont *font = overlayFont(state, size, bold);
     return [NSDictionary dictionaryWithObjectsAndKeys:font, NSFontAttributeName,
         color, NSForegroundColorAttributeName, nil];
 }
@@ -1441,12 +1440,9 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
     [stateCol setFill];
     [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(dotX - 3.6, midY - 3.6, 7.2, 7.2)] fill];
 
-    NSString *family = [state objectForKey:@"font"] ?: @"Inter";
-    NSFont *boldFont = [NSFont fontWithName:family size:13.0] ?: LMFont(13.0, YES);
-    boldFont = [[NSFontManager sharedFontManager] convertFont:boldFont toHaveTrait:NSBoldFontMask];
-    NSFont *regFont = [NSFont fontWithName:family size:12.5] ?: LMFont(12.5, NO);
-    NSFont *btnFont = [NSFont fontWithName:family size:12.0] ?: LMFont(12.0, YES);
-    btnFont = [[NSFontManager sharedFontManager] convertFont:btnFont toHaveTrait:NSBoldFontMask];
+    NSFont *boldFont = overlayFont(state, 13.0, YES);
+    NSFont *regFont = overlayFont(state, 12.5, NO);
+    NSFont *btnFont = overlayFont(state, 12.0, YES);
 
     NSString *statusLabel = [state objectForKey:@"statusLabel"] ?: @"Listening…";
     NSDictionary *sAttrs = [NSDictionary dictionaryWithObjectsAndKeys:boldFont, NSFontAttributeName, ink, NSForegroundColorAttributeName, nil];

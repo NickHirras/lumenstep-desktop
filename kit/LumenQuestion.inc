@@ -38,7 +38,16 @@ static CGFloat LMQuestionHeader(void) { return LMHeaderClass() ? LMSizeHeader : 
 }
 
 - (void)present {
-    if (!presented) [self center];
+    if (!presented) {
+        // A centered odd-height question can land between pixels. Snap it
+        // before mapping so the backend keeps the same top on the next ask.
+        NSScreen *screen = [self screen] ?: [NSScreen mainScreen];
+        if (screen) {
+            NSRect area = [screen visibleFrame], frame = [self frame];
+            [self setFrameOrigin:NSMakePoint(round(NSMidX(area) - NSWidth(frame) / 2),
+                                             round(NSMidY(area) - NSHeight(frame) / 2))];
+        }
+    }
     presented = YES;
     [NSApp activateIgnoringOtherApps:YES];
     [self makeKeyAndOrderFront:nil];

@@ -30,7 +30,7 @@ static void rounded_border(cairo_t *cr, double x, double y, double w, double h,
 
 static double prepare_label(cairo_t *cr, const char *text, double size, bool bold,
         double max_width, cairo_text_extents_t *ext) {
-    cairo_select_font_face(cr, "Inter", CAIRO_FONT_SLANT_NORMAL,
+    cairo_select_font_face(cr, size >= 20 ? "Google Sans Flex Display" : "Google Sans Flex", CAIRO_FONT_SLANT_NORMAL,
         bold ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
     cairo_set_font_size(cr, size);
     cairo_text_extents(cr, text, ext);

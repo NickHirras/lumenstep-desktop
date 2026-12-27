@@ -103,7 +103,7 @@ BOOL LELooksLikeMarkdown(NSString *text) {
         NSMutableDictionary *style = [NSMutableDictionary dictionaryWithDictionary:attrs];
         NSFont *font = [attrs objectForKey:NSFontAttributeName];
         if (kind == 2) {
-            [style setObject:[NSFont userFixedPitchFontOfSize:[font pointSize] * .94] forKey:NSFontAttributeName];
+            [style setObject:LMCodeFont([font pointSize] * .94, NO) forKey:NSFontAttributeName];
             [style setObject:LMRawColor(palette.accentSoft) forKey:NSBackgroundColorAttributeName];
         } else if (kind == 3) {
             [style setObject:LMRawColor(palette.accentText) forKey:NSForegroundColorAttributeName];
@@ -111,9 +111,7 @@ BOOL LELooksLikeMarkdown(NSString *text) {
         } else if (kind >= 4) {
             NSFont *face = LMFont([font pointSize], YES);
             if (kind == 4 || kind >= 7)
-                face = [NSFont fontWithName:kind == 4 ? @"Inter-SemiBoldItalic" : @"Inter-Italic"
-                                      size:[font pointSize]] ?:
-                    [[NSFontManager sharedFontManager] convertFont:font toHaveTrait:NSItalicFontMask];
+                face = LMItalicFont([font pointSize], kind == 4);
             [style setObject:face ?: font forKey:NSFontAttributeName];
         }
         [spans addObject:[NSArray arrayWithObjects:[NSValue valueWithRange:body], [NSValue valueWithRange:full], nil]];
@@ -169,7 +167,7 @@ BOOL LELooksLikeMarkdown(NSString *text) {
         NSString *marker = m ? [line substringWithRange:[m rangeAtIndex:2]] : nil;
         NSUInteger level = [marker hasPrefix:@"#"] ? [marker length] : 0;
         CGFloat pt = level ? size * (level == 1 ? 1.8 : level == 2 ? 1.45 : 1.18) : size;
-        NSFont *font = code ? [NSFont userFixedPitchFontOfSize:size*.92] : LMFont(pt, level || header);
+        NSFont *font = code ? LMCodeFont(size*.92, NO) : LMFont(pt, level || header);
         NSMutableParagraphStyle *para = [[[NSParagraphStyle defaultParagraphStyle] mutableCopy] autorelease];
         [para setLineSpacing:size*.22];
         if (table) {

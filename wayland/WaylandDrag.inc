@@ -74,7 +74,7 @@ static struct wl_buffer *drawDragIcon(WaylandConfig *cfg, struct wl_surface *ico
       cairo_move_to(cr, 24, 17); cairo_line_to(cr, 24, 27);
       cairo_stroke(cr);
     }
-  cairo_select_font_face(cr, "Inter", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+  cairo_select_font_face(cr, "Google Sans Flex", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
   cairo_set_font_size(cr, 13);
   cairo_move_to(cr, 42, 27);
   NSString *label = fileCount ? [NSString stringWithFormat:@"%lu %@", (unsigned long)fileCount,

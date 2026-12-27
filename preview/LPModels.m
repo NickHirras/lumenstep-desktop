@@ -502,7 +502,7 @@ static void drawAnnotationCairo(cairo_t *cr, LPAnnotation *a) {
             cairo_set_line_width(cr, 1.4);
             cairo_stroke(cr);
 
-            cairo_select_font_face(cr, "Inter", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+            cairo_select_font_face(cr, "Google Sans Flex", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
             cairo_set_font_size(cr, 13.0);
             cairo_set_source_rgba(cr, r, g, b, 1.0);
             cairo_move_to(cr, x + 7.0, y + 17.5);
@@ -521,14 +521,14 @@ static void drawAnnotationCairo(cairo_t *cr, LPAnnotation *a) {
             cairo_set_line_width(cr, 1.3);
             cairo_stroke(cr);
 
-            cairo_select_font_face(cr, "Inter", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+            cairo_select_font_face(cr, "Google Sans Flex", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
             cairo_set_font_size(cr, 10.0);
             cairo_set_source_rgba(cr, 0.573, 0.251, 0.055, 1.0);
             cairo_move_to(cr, x + 8.0, y + 14.0);
             cairo_show_text(cr, "NOTE");
 
             NSString *txt = [a->text length] ? a->text : @"Sticky note";
-            cairo_select_font_face(cr, "Inter", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+            cairo_select_font_face(cr, "Google Sans Flex", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
             cairo_set_font_size(cr, 11.5);
             cairo_set_source_rgba(cr, 0.18, 0.22, 0.29, 1.0);
             cairo_move_to(cr, x + 8.0, y + 30.0);

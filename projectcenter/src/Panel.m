@@ -133,7 +133,7 @@ static const CGFloat Head=36, ResultHeight=28;
     [[scroll retain] autorelease];
     [scroll removeFromSuperview];
     [scroll setFrame:NSMakeRect(0,Head,NSWidth([self bounds]),NSHeight([self bounds])-Head)];
-    [view setFont:[NSFont fontWithName:@"DejaVuSansMono" size:12] ?: [NSFont userFixedPitchFontOfSize:12]];
+    [view setFont:LMCodeFont(12, NO)];
     [view setTextColor:LPCTextColor(0x3a475b)];
     [view setTextContainerInset:NSMakeSize(12,8)];
     [view setEditable:NO];

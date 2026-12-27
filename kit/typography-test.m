@@ -36,8 +36,8 @@ static void testOpticalAndWeightResolution(void) {
     assert(LMTypeSemiBoldWeight == 600);
     assert(LMTypeBoldWeight == 700);
 
-    BOOL hasInterRegular = ([NSFont fontWithName:@"Inter-Regular" size:14.0] != nil);
-    BOOL hasInterDisplay = ([NSFont fontWithName:@"InterDisplay-Regular" size:24.0] != nil);
+    BOOL hasFlexRegular = ([NSFont fontWithName:@"GoogleSansFlex-Regular" size:14.0] != nil);
+    BOOL hasGoogleSansFlexDisplay = ([NSFont fontWithName:@"GoogleSansFlexDisplay-Regular" size:24.0] != nil);
 
     NSFont *f14_400 = LMFontWeight(14.0, LMTypeRegularWeight);
     NSFont *f14_500 = LMFontWeight(14.0, LMTypeMediumWeight);
@@ -59,29 +59,35 @@ static void testOpticalAndWeightResolution(void) {
     assert([[LMFont(14.0, YES) fontName] isEqual:[f14_600 fontName]]);
     assert([[LMFont(24.0, YES) fontName] isEqual:[f24_600 fontName]]);
 
-    if (hasInterRegular) {
-        assert([[f14_400 familyName] isEqual:@"Inter"]);
-        assert([[f19_600 familyName] isEqual:@"Inter"]);
+    if (getenv("LUMEN_REQUIRE_FONTS")) {
+        assert(hasFlexRegular && hasGoogleSansFlexDisplay);
+        assert([[LMCodeFont(14, NO) fontName] isEqual:@"GeistMono-Regular"]);
+        assert([[LMCodeFont(14, YES) fontName] isEqual:@"GeistMono-Bold"]);
+        assert([[LMItalicFont(14, YES) fontName] isEqual:@"GoogleSansFlex-SemiBoldItalic"]);
+    }
+    if (hasFlexRegular) {
+        assert([[f14_400 familyName] isEqual:@"Google Sans Flex"]);
+        assert([[f19_600 familyName] isEqual:@"Google Sans Flex"]);
         assert(![[f14_400 fontName] isEqual:[f14_500 fontName]]);
         assert(![[f14_500 fontName] isEqual:[f14_600 fontName]]);
         assert(![[f14_600 fontName] isEqual:[f14_700 fontName]]);
-        assert([[f14_400 fontName] isEqual:@"Inter-Regular"]);
-        assert([[f14_500 fontName] isEqual:@"Inter-Medium"]);
-        assert([[f14_600 fontName] isEqual:@"Inter-SemiBold"]);
-        assert([[f14_700 fontName] isEqual:@"Inter-Bold"]);
+        assert([[f14_400 fontName] isEqual:@"GoogleSansFlex-Regular"]);
+        assert([[f14_500 fontName] isEqual:@"GoogleSansFlex-Medium"]);
+        assert([[f14_600 fontName] isEqual:@"GoogleSansFlex-SemiBold"]);
+        assert([[f14_700 fontName] isEqual:@"GoogleSansFlex-Bold"]);
     }
-    if (hasInterDisplay) {
-        assert([[f20_400 familyName] isEqual:@"Inter Display"]);
-        assert([[f24_600 familyName] isEqual:@"Inter Display"]);
-        assert([[f52_600 familyName] isEqual:@"Inter Display"]);
+    if (hasGoogleSansFlexDisplay) {
+        assert([[f20_400 familyName] isEqual:@"Google Sans Flex Display"]);
+        assert([[f24_600 familyName] isEqual:@"Google Sans Flex Display"]);
+        assert([[f52_600 familyName] isEqual:@"Google Sans Flex Display"]);
         assert(![[f19_600 familyName] isEqual:[f20_600 familyName]]);
         assert(![[f20_400 fontName] isEqual:[f20_500 fontName]]);
         assert(![[f20_500 fontName] isEqual:[f20_600 fontName]]);
         assert(![[f52_600 fontName] isEqual:[f52_700 fontName]]);
-        assert([[f20_400 fontName] isEqual:@"InterDisplay-Regular"]);
-        assert([[f20_500 fontName] isEqual:@"InterDisplay-Medium"]);
-        assert([[f20_600 fontName] isEqual:@"InterDisplay-SemiBold"]);
-        assert([[f52_700 fontName] isEqual:@"InterDisplay-Bold"]);
+        assert([[f20_400 fontName] isEqual:@"GoogleSansFlexDisplay-Regular"]);
+        assert([[f20_500 fontName] isEqual:@"GoogleSansFlexDisplay-Medium"]);
+        assert([[f20_600 fontName] isEqual:@"GoogleSansFlexDisplay-SemiBold"]);
+        assert([[f52_700 fontName] isEqual:@"GoogleSansFlexDisplay-Bold"]);
     }
 
     // LMStableTextWidth is always >= every weight <= maxWeight
@@ -291,16 +297,16 @@ static void testTabularNumerals(NSWindow *win) {
 
 static void testThemeOverrides(NSWindow *win) {
     NSView *root = [win contentView];
-    BOOL hasInterDisplay = ([NSFont fontWithName:@"InterDisplay-Regular" size:24.0] != nil);
+    BOOL hasGoogleSansFlexDisplay = ([NSFont fontWithName:@"GoogleSansFlexDisplay-Regular" size:24.0] != nil);
 
-    // Theme upgrades >= 20pt system/Inter NSTextField fonts to Inter Display,
+    // Theme upgrades >= 20pt system/Google Sans Flex NSTextField fonts to Google Sans Flex Display,
     // while leaving custom monospace fonts untouched.
     NSTextField *heading = [[NSTextField alloc] initWithFrame:NSMakeRect(10, 296, 260, 32)];
     [heading setFont:[NSFont boldSystemFontOfSize:24.0]];
     [heading setStringValue:@"Optical title"];
     [root addSubview:heading];
-    if (hasInterDisplay) {
-        assert([[[heading font] familyName] isEqual:@"Inter Display"]);
+    if (hasGoogleSansFlexDisplay) {
+        assert([[[heading font] familyName] isEqual:@"Google Sans Flex Display"]);
     }
 
     NSTextField *mono = [[NSTextField alloc] initWithFrame:NSMakeRect(10, 330, 260, 32)];

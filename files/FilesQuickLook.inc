@@ -1138,7 +1138,7 @@ static void lumenCleanupQuickLookTempDir(void)
                 textMode = YES;
                 rtfMode = NO;
                 NSFont *font = isCodeExtension(ext)
-                    ? ([NSFont userFixedPitchFontOfSize:12.5] ?: LMFont(13, NO))
+                    ? LMCodeFont(12.5, NO)
                     : LMFont(14, NO);
                 if (isMarkdownExtension(ext)) {
                     markdownSource = [plain copy];

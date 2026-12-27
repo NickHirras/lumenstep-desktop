@@ -1333,7 +1333,7 @@ static NSImage *qiRenderGlyphImage(NSString *glyph, BOOL isEmoji, CGFloat ptSize
     if (isEmoji) {
         snprintf(fontStr, sizeof(fontStr), "Noto Color Emoji, FreeSans, DejaVu Sans %.1f", ptSize * 1.5);
     } else {
-        snprintf(fontStr, sizeof(fontStr), "Inter, DejaVu Sans, FreeSans %.1f", ptSize * 1.5);
+        snprintf(fontStr, sizeof(fontStr), "Google Sans Flex, Inter, DejaVu Sans, FreeSans %.1f", ptSize * 1.5);
     }
     void *desc = pb->fontDescFromStr(fontStr);
     pb->setFontDesc(layout, desc);

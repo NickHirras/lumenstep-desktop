@@ -1164,7 +1164,7 @@ class Settings:
         self.revealed_serial = ''
         self.networks = self.saved = []
         self.defaults = self.desktop.preferences.defaults()
-        self.monospace = {'JetBrainsMonoNFM-Regular': 'JetBrains Mono Nerd Font'}
+        self.monospace = {'GeistMonoNFM': 'GeistMono Nerd Font Mono'}
         if shutil.which('fc-list'):
             result = subprocess.run(['fc-list', ':spacing=100:weight=80:slant=0',
                                      '-f', '%{postscriptname}\t%{family[0]}\n'],
@@ -1176,8 +1176,11 @@ class Settings:
         self.terminal = {'face': next(iter(self.monospace)), 'size': 13}
         try:
             config = json.loads(TERMINAL.read_text())
-            if config['face'] in self.monospace and type(config['size']) is int and 9 <= config['size'] <= 28:
-                self.terminal.update(face=config['face'], size=config['size'])
+            # Keep the user's zoom baseline when an upgrade replaces a bundled face.
+            if type(config['size']) is int and 9 <= config['size'] <= 28:
+                self.terminal['size'] = config['size']
+            if config['face'] in self.monospace:
+                self.terminal['face'] = config['face']
         except (KeyError, OSError, ValueError, TypeError):
             pass
         self.fonts = A.discover_font_families(Gtk.Label(), current=self.appearance.state['font_family'])

@@ -100,7 +100,7 @@ static NSScrollView *scroller(NSView *content, NSRect frame, int hex, unsigned m
 static void fitTitle(NSButtonCell *cell, CGFloat width) {
     if (![cell respondsToSelector:@selector(imagePosition)] || ![[cell title] length]) return;
     for (CGFloat size=[[cell font] pointSize];size>9 && [cell cellSize].width>width;size-=.5)
-        [cell setFont:[NSFont systemFontOfSize:size-.5]];
+        [cell setFont:LMFont(size-.5, NO)];
 }
 static void restyle(NSView *view) {
     if ([view class]==[NSBox class]) object_setClass(view,[GormCard class]);

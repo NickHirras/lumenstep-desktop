@@ -3636,9 +3636,9 @@ class DictationController:
             'height': PILL_CANVAS_H,
             'dark': int(dark),
             'font': (
-                self.desktop.settings.appearance.state.get('font_family', 'Inter')
+                self.desktop.settings.appearance.state.get('font_family', 'Google Sans Flex')
                 if getattr(getattr(self.desktop, 'settings', None), 'appearance', None) is not None
-                else 'Inter'
+                else 'Google Sans Flex'
             ),
             'surface': (*pal['card_bg'], 0.97),
             'border': (*pal['card_border'], 0.85),

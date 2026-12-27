@@ -1680,9 +1680,7 @@ static id lmPreviewWork(NSString *path, id context, LMDiskAsk *ask) {
         } else {
             [NSGraphicsContext saveGraphicsState];
             NSRectClip(paperIn);
-            NSFont *mono = [NSFont userFixedPitchFontOfSize:10.0]
-                ?: [NSFont fontWithName:@"DejaVu Sans Mono" size:10.0]
-                ?: LMFont(10.0, NO);
+            NSFont *mono = LMCodeFont(10.0, NO);
             NSColor *codeInk = [rgb(p.ink) colorWithAlphaComponent:0.85];
             NSDictionary *ca = [NSDictionary dictionaryWithObjectsAndKeys:
                 mono, NSFontAttributeName, codeInk, NSForegroundColorAttributeName, nil];
@@ -3256,7 +3254,7 @@ LM_PANEL_NEVER_WAITS
     [_colorWell setBordered:YES];
     [hex setAutoresizingMask:NSViewMinXMargin|NSViewMinYMargin];
     [hex setAlignment:NSCenterTextAlignment];
-    [hex setFont:[NSFont userFixedPitchFontOfSize:13]];
+    [hex setFont:LMCodeFont(13, NO)];
     [hex setToolTip:@"Enter a color as #RRGGBB"];
     [hex setTarget:hex];
     [hex setAction:@selector(applyHex:)];
@@ -4181,7 +4179,7 @@ static BOOL lmIsLumenUIFont(NSFont *font) {
     if (!font) return YES;
     NSString *name = [font fontName];
     NSString *family = [font familyName];
-    if ([name hasPrefix:@"Inter"] || [family hasPrefix:@"Inter"]) return YES;
+    if ([name hasPrefix:@"GoogleSansFlex-"] || [family isEqual:@"Google Sans Flex"]) return YES;
     NSFont *sys = [NSFont systemFontOfSize:[font pointSize] > 0 ? [font pointSize] : (CGFloat)LMTypeActionSize];
     return sys && family && [family isEqual:[sys familyName]];
 }
@@ -5219,10 +5217,10 @@ static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
     [(NSTextField *)self setNeedsDisplay:YES];
 }
 
-// Upgrade Lumen UI text labels at >= LMTypeOpticalDisplayMin (20 pt) to Inter Display.
+// Upgrade Lumen UI text labels at >= LMTypeOpticalDisplayMin (20 pt) to Google Sans Flex Display.
 - (void)_overrideNSTextFieldCellMethod_setFont:(NSFont *)font {
     if (font && [font pointSize] >= (CGFloat)LMTypeOpticalDisplayMin &&
-        lmIsLumenUIFont(font) && ![[font familyName] isEqual:@"Inter Display"]) {
+        lmIsLumenUIFont(font) && ![[font familyName] isEqual:@"Google Sans Flex Display"]) {
         NSFont *display = LMFontWeight([font pointSize], lmFontWeightFromFont(font));
         if (display) font = display;
     }

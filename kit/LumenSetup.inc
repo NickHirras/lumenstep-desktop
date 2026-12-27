@@ -1180,7 +1180,8 @@ typedef struct {
         g.emblem = showEmblem ? NSMakeRect(x, top, LMSizeSetupEmblemCompact, LMSizeSetupEmblemCompact) : NSZeroRect;
         CGFloat y = showEmblem ? NSMaxY(g.emblem) + LMSpace4 : top;
         g.lead = NSMakeRect(x, y, groupWidth, leadHeight);
-        y += leadHeight + LMSpace6;
+        // When space is tight, give the document the extra half-gap too.
+        y += leadHeight + (showEmblem ? LMSpace6 : LMSpace3);
         g.body = NSMakeRect(x, y, groupWidth, MAX(1, stageBottom - y));
     }
     g.emblem = LMLogicalRect(b, g.emblem, rtl);

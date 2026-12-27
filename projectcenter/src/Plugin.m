@@ -311,8 +311,8 @@ static void ended(id self, SEL cmd, NSNotification *note) {
     NSAutoreleasePool *pool=[NSAutoreleasePool new];
     // Upstream reads its settings, and stores the missing ones, before launch ends.
     [[NSUserDefaults standardUserDefaults] registerDefaults:[NSDictionary dictionaryWithObjectsAndKeys:
-        @"DejaVuSansMono",@"EditorTextFont",@"13",@"EditorTextFontSize",
-        @"DejaVuSansMono",@"ConsoleFixedFont",@"12",@"ConsoleFixedFontSize",
+        @"GeistMono-Regular",@"EditorTextFont",@"13",@"EditorTextFontSize",
+        @"GeistMono-Regular",@"ConsoleFixedFont",@"12",@"ConsoleFixedFontSize",
         @"RGB 0.141 0.173 0.224",@"EditorForegroundColor",@"White 1.0",@"EditorBackgroundColor",
         @"RGB 0.812 0.886 0.980",@"EditorSelectionColor",
         @"NO",@"PromtOnClean",@"NO",@"PromtOnQuit",@"NO",@"DisplayLog",@"YES",@"RememberWindows",

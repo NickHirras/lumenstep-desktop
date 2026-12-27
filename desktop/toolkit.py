@@ -358,7 +358,13 @@ def publish(palette, family, size):
         # Alternate names to reload CSS even when only the accent changed.
         old = settings.get_string('gtk-theme')
         theme = theme_name(palette, old)
+        # The GTK platform theme used by Qt can read GtkSettings even when
+        # a client does not inherit CSS from window.background. Publish the
+        # hint in the session's XDG_CONFIG_DIRS, below per-user settings.
+        from appearance import sanitize_font_family, sanitize_font_size
+        font = f'{sanitize_font_family(family)} {max(8, round(sanitize_font_size(size) * 0.75))}'
         for version in (3, 4):
+            replace(root / f'gtk-{version}.0' / 'settings.ini', f'[Settings]\ngtk-font-name={font}\n')
             directory = root / 'themes' / theme / f'gtk-{version}.0'
             css = gtk_css(palette, family, size, version)
             write_window_control_assets(directory, dark)

@@ -1183,7 +1183,7 @@ def icon(c, name):
         c.rectangle(0,0,52,14)
         c.fill()
         c.set_source_rgba(*color('26283c'))
-        c.select_font_face('Inter',0,1)
+        c.select_font_face('Google Sans Flex Display',0,1)
         c.set_font_size(27)
         text=str(date.today().day)
         c.move_to(26-c.text_extents(text).width/2,42)

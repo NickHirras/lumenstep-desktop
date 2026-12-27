@@ -20,7 +20,7 @@ static NSUInteger drawnGlyphs(NSString *text)
 {
     [storage beginEditing];
     [storage replaceCharactersInRange:NSMakeRange(0,[storage length]) withString:text];
-    [storage setAttributes:[NSDictionary dictionaryWithObject:font(@"Inter-Regular",16)
+    [storage setAttributes:[NSDictionary dictionaryWithObject:font(@"GoogleSansFlex-Regular",16)
         forKey:NSFontAttributeName] range:NSMakeRange(0,[storage length])];
     [storage endEditing];
     return [layout numberOfGlyphs];
@@ -41,7 +41,7 @@ static NSUInteger pixels(NSString *text, CGFloat alpha, BOOL colored)
     [[NSColor whiteColor] setFill];
     NSRectFill(bounds);
     [text drawAtPoint:NSMakePoint(4,4) withAttributes:[NSDictionary dictionaryWithObjectsAndKeys:
-        font(@"Inter-Regular",20), NSFontAttributeName,
+        font(@"GoogleSansFlex-Regular",20), NSFontAttributeName,
         [NSColor colorWithCalibratedWhite:0 alpha:alpha], NSForegroundColorAttributeName, nil]];
     [image unlockFocus];
     NSBitmapImageRep *bitmap = [NSBitmapImageRep imageRepWithData:[image TIFFRepresentation]];
@@ -74,7 +74,7 @@ int main(int argc, char **argv)
         [image lockFocus];
         [[NSColor colorWithCalibratedWhite:.18 alpha:1] setFill];
         NSRectFill(NSMakeRect(0,0,760,420));
-        NSString *fonts[] = { @"Inter-Regular", @"DejaVuSansMono" };
+        NSString *fonts[] = { @"GoogleSansFlex-Regular", @"GeistMono-Regular" };
         for (int i = 0; i < 2; i++)
             [sample drawInRect:NSMakeRect(12+375*i,10,370,400) withAttributes:[NSDictionary dictionaryWithObjectsAndKeys:
                 font(fonts[i], i ? 15 : 18), NSFontAttributeName,

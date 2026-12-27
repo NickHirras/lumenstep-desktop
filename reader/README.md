@@ -47,7 +47,7 @@ No additional Debian packages are required beyond `localhost/lumen-desktop:lates
 - `libgnustep-wayland` bundle (`/usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle`)
 - `curl` (`/usr/bin/curl`, for async HTTP/HTTPS feed fetching)
 - `desktop/local_summarize.py`, installed in `/usr/lib/lumenstep/desktop`, for summaries. Set `LUMEN_LOCAL_SUMMARIZE_HELPER` to use another copy.
-- `fonts-inter`, `fonts-dejavu-core` (UI & serif/monospace reading typography)
+- Google Sans Flex and Geist Mono from the LumenStep theme, with `fonts-inter` and `fonts-dejavu-core` for fallbacks and serif reading
 - `build/Lumen.theme` (LumenStep theme)
 - Optional LumenStep desktop bundles: `/opt/LumenHeader.bundle`, `/opt/LumenMenus.bundle`
 - Optional external link opener: `xdg-open` (gracefully falls back to copying link to clipboard)

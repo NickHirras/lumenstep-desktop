@@ -103,7 +103,7 @@ static NSString *lePathSuffix(NSString *dir, NSUInteger depth) {
     NSString *raw = [NSString stringWithString:(NSString *)tab->doc->buffer ?: @""];
     NSString *docTitle = [self titleForTab:tab];
     LMTextPrintSource *src = nil;
-    NSFont *monoFont = [NSFont userFixedPitchFontOfSize:10.5] ?: LMFont(10.5, NO);
+    NSFont *monoFont = LMCodeFont(10.5, NO);
     if ([self showsMarkdownControls]) {
         LMPalette paperPal = LMPaletteForAppearance(LMAppearanceDefault());
         LEMarkdown *md = [[[LEMarkdown alloc] initWithPage:raw zoom:100 palette:paperPal] autorelease];
@@ -553,7 +553,7 @@ static NSString *lePathSuffix(NSString *dir, NSUInteger depth) {
         [text setFrameSize:NSMakeSize(size.width, tab->wrap ? MAX(size.height, NSHeight(currentFrame)) : size.height)];
     [[text textContainer] setContainerSize:NSMakeSize(tab->wrap ? size.width - 2*[text textContainerInset].width : 10000000, 10000000)];
     [[text textContainer] setWidthTracksTextView:tab->wrap];
-    NSFont *font = [NSFont userFixedPitchFontOfSize:14. * tab->zoom / 100.];
+    NSFont *font = LMCodeFont(LMTypeCodeSize * tab->zoom / 100., NO);
     [text setFont:font];
     [text setBackgroundColor:LMRawColor(palette.controlBg)];
     [scroll setBackgroundColor:LMRawColor(palette.controlBg)];

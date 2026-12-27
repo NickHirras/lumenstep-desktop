@@ -749,7 +749,7 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
             LEBarButton *b = [self add:key label:label x:x y:6 width:width on:NO];
             [b setFont:LMFont(LMTypeActionSize, NO)];
             if (bold) [b setFont:LMFont(LMTypeActionSize, YES)];
-            if (italic) [b setFont:[NSFont fontWithName:@"Inter-Italic" size:LMTypeActionSize] ?: [b font]];
+            if (italic) [b setFont:LMItalicFont(LMTypeActionSize, NO)];
             x += width;
         }
     }

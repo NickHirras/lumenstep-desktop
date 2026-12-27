@@ -7926,7 +7926,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             [self showStatus:@"Could not read text file for printing."];
             return;
         }
-        NSFont *mono = [NSFont userFixedPitchFontOfSize:10.5] ?: LMFont(10.5, NO);
+        NSFont *mono = LMCodeFont(10.5, NO);
         if (isMarkdownExtension(ext)) {
             NSAttributedString *md = filesPaperRecolorAttributed(renderMarkdown(text));
             NSColor *paperInk = [NSColor colorWithCalibratedRed:0.10 green:0.13 blue:0.19 alpha:1.0];
