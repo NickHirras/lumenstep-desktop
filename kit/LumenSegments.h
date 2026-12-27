@@ -17,6 +17,9 @@
 - (void)setSelectedIndex:(NSInteger)index;
 - (NSButton *)buttonAtIndex:(NSInteger)index;
 - (NSButton *)selectedButton;
+// Leave out a choice that does not apply. The others keep their index. Never hide the selected one.
+- (void)setSegment:(NSInteger)index hidden:(BOOL)flag;
+- (NSInteger)visibleCount;
 - (void)setEnabled:(BOOL)flag;
 - (BOOL)isEnabled;
 - (void)setEqualWidths:(BOOL)flag;

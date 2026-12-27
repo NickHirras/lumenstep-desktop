@@ -26,7 +26,9 @@
                       key == NSRightArrowFunctionKey ? (rtl ? -1 : 1) : 0;
     if (!delta) { [super keyDown:event]; return; }
     NSInteger count = [[group subviews] count];
-    NSInteger next = ([self tag] + delta + count) % count;
+    NSInteger next = [self tag];
+    do next = (next + delta + count) % count;
+    while (next != [self tag] && [[group buttonAtIndex:next] isHidden]);
     [(LMSegmentButton *)[group buttonAtIndex:next] accessibilityPerformPress];
 }
 - (void)drawRect:(NSRect)dirtyRect {
@@ -72,6 +74,18 @@
 - (NSButton *)buttonAtIndex:(NSInteger)i { return [[self subviews] objectAtIndex:i]; }
 - (NSInteger)selectedIndex { return selected; }
 - (NSButton *)selectedButton { return [self buttonAtIndex:selected]; }
+- (NSArray *)visibleButtons {
+    NSMutableArray *shown = [NSMutableArray array];
+    for (NSButton *button in [self subviews]) if (![button isHidden]) [shown addObject:button];
+    return shown;
+}
+- (NSInteger)visibleCount { return [[self visibleButtons] count]; }
+- (void)setSegment:(NSInteger)index hidden:(BOOL)flag {
+    NSButton *button = [self buttonAtIndex:index];
+    if ([button isHidden] == flag) return;
+    [button setHidden:flag];
+    [self resizeSubviewsWithOldSize:[self bounds].size];
+}
 - (void)setEnabled:(BOOL)flag {
     for (NSButton *button in [self subviews]) [button setEnabled:flag];
     [self setNeedsDisplay:YES];
@@ -94,10 +108,11 @@
 }
 - (BOOL)equalWidths { return !unequalWidths; }
 - (CGFloat)minimumSingleLineWidth {
-    NSUInteger count = [[self subviews] count];
+    NSArray *shown = [self visibleButtons];
+    NSUInteger count = [shown count];
     if (!count) return 0;
     CGFloat sum = 0, maxSegW = LMSizeTarget;
-    for (NSButton *btn in [self subviews]) {
+    for (NSButton *btn in shown) {
         CGFloat segW = [self intrinsicWidthForButton:btn];
         sum += segW;
         if (segW > maxSegW) maxSegW = segW;
@@ -111,7 +126,8 @@
     else [self setNeedsDisplay:YES];
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
-    NSUInteger count = [[self subviews] count];
+    NSArray *shown = [self visibleButtons];
+    NSUInteger count = [shown count];
     if (!count) return;
     CGFloat totalW = NSWidth([self bounds]);
     BOOL rtl = LMViewIsRTL(self);
@@ -121,25 +137,25 @@
             CGFloat x0 = round(width * i);
             CGFloat w = round(width * (i + 1)) - x0;
             NSRect frame = NSMakeRect(rtl ? totalW - (x0 + w) : x0, 0, w, NSHeight([self bounds]));
-            [[self buttonAtIndex:i] setFrame:frame];
+            [[shown objectAtIndex:i] setFrame:frame];
         }
         [self setNeedsDisplay:YES];
         return;
     }
     CGFloat sumBase = 0;
     for (NSUInteger i = 0; i < count; i++)
-        sumBase += [self intrinsicWidthForButton:[self buttonAtIndex:i]];
+        sumBase += [self intrinsicWidthForButton:[shown objectAtIndex:i]];
     CGFloat extra = totalW >= sumBase ? (totalW - sumBase) / (CGFloat)count : 0;
     CGFloat scale = (totalW < sumBase && sumBase > 0) ? (totalW / sumBase) : 1.0;
     CGFloat acc = 0;
     for (NSUInteger i = 0; i < count; i++) {
         CGFloat x0 = round(acc);
-        CGFloat segW = [self intrinsicWidthForButton:[self buttonAtIndex:i]] * scale + extra;
+        CGFloat segW = [self intrinsicWidthForButton:[shown objectAtIndex:i]] * scale + extra;
         acc += segW;
         CGFloat x1 = (i + 1 == count) ? totalW : round(acc);
         CGFloat w = MAX(0, x1 - x0);
         NSRect frame = NSMakeRect(rtl ? totalW - (x0 + w) : x0, 0, w, NSHeight([self bounds]));
-        [[self buttonAtIndex:i] setFrame:frame];
+        [[shown objectAtIndex:i] setFrame:frame];
     }
     [self setNeedsDisplay:YES];
 }

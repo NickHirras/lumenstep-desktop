@@ -274,6 +274,20 @@ Escape first unwinds suggestions or composition, then exits search. Clearing col
 * In embedded content, the host reserves F6 and Shift+F6 to traverse regions, tab switching and window commands. A page cannot trap these shortcuts. Return to the last valid focus inside each region. Ordinary typing stays in the focused editor. Announce the active document when switching tabs.
 * Restore per-tab order, navigation position and viewport anchor. Keep private tabs and sensitive form data out of history and recovery. Restore entries requiring submission, live capture or a fresh grant to an inactive return page with an explicit next action. Never replay the original request on startup.
 
+### Settings for a device that may be absent
+
+Some computers never have a touchpad or a pointing stick. Leave out the tab or section for such a device until the account has a reason to see it.
+
+* Show it when the device is connected, has been connected in this account before, or has a setting the account changed. A device that was unplugged keeps its place, so nothing comes and goes.
+* Hide only on a certain answer. When the system cannot say what is connected, show everything. Use the same test as the code that applies the setting, so a setting that works is never hidden.
+* Keep hidden settings in search and in commands that name them. Opening one shows its tab for as long as it is selected, with one sentence saying the device is not connected and when the settings apply.
+* Bring the tab in as soon as the device is connected, without moving focus or changing the selected tab.
+* Always show what a person sets up before connecting, or what every computer has: **Keyboard**, **Mouse** and **Dictation**.
+
+Use `setSegment:hidden:` on `LMSegments`. The other choices keep their index, and the arrow keys pass over the hidden one.
+
+**Acceptance.** In **System Settings → Input Devices** without a pointing stick, the tab is absent and Left and Right go between **Touchpad** and **Dictation**. Searching for “pointing stick speed” opens it with the sentence. Connect a keyboard with a stick: the tab appears and focus stays. Disconnect it: the tab remains. Repeat at 320 units and in dark appearance. `bash desktop/input-devices-ui-test` covers this.
+
 ### Vertical tabs
 
 A vertical strip may stand in for the horizontal strip. Leave one short, stable target per occurrence in the collapsed strip. Use site icons in a browser and a document symbol for missing icons. Preserve the accessible title, position and total. Keep New Tab and the pin command reachable without hover. Show each full title, position and Close action when expanded. Use a distinct underline on the selected tab.

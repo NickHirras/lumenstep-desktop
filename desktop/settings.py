@@ -1008,6 +1008,8 @@ class Settings:
         if revision != self.revision:
             return self.refresh_once()
         self.updating = True
+        if self.inputs:
+            self.inputs.look()
         sink = data.get('sink') or {}
         sink_device = sink.get('selected') or {}
         sink['can_test'] = bool(

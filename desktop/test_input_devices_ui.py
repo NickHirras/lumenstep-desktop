@@ -118,6 +118,17 @@ def is_selected(d: Driver, name: str) -> bool:
     return st.contains(Atspi.StateType.SELECTED) or st.contains(Atspi.StateType.CHECKED)
 
 
+def focus_tab(d: Driver, name: str):
+    """Reach the selected tab by keyboard, starting from the text above the tabs."""
+    box = d.node('Set keyboard, pointer and on-device voice dictation preferences').get_extents(Atspi.CoordType.SCREEN)
+    d.xdo('mousemove', str(box.x + 12), str(box.y + 8), 'sleep', '.2', 'click', '1')
+    for _ in range(5):
+        if d.focus() == [name]:
+            break
+        d.key('Tab')
+    d.focused(name)
+
+
 def check_tabs_and_keyboard(d: Driver):
     push(d, extra=dict(page=INPUT_PAGE, tab=0))
     assert page() == 'Input Devices', page()
@@ -129,13 +140,7 @@ def check_tabs_and_keyboard(d: Driver):
     d.shot('keyboard-light')
 
     # Focus the selected segment tab and cycle across all 5 devices with Right/Left arrows.
-    box = d.node('Set keyboard, pointer and on-device voice dictation preferences').get_extents(Atspi.CoordType.SCREEN)
-    d.xdo('mousemove', str(box.x + 12), str(box.y + 8), 'sleep', '.2', 'click', '1')
-    for _ in range(5):
-        if d.focus() == ['Keyboard']:
-            break
-        d.key('Tab')
-    d.focused('Keyboard')
+    focus_tab(d, 'Keyboard')
 
     d.key('Right')
     d.focused('Mouse')
@@ -193,6 +198,58 @@ def check_visual_cards_and_search(d: Driver):
     print('verified visual choice cards by search, keyboard arrows, and pointer clicks')
 
 
+def check_absent_devices(d: Driver):
+    """A touchpad or stick this computer never had has no tab, and search still reaches its settings."""
+    note = 'No pointing stick is connected. These settings apply when you connect one.'
+    absent = {'pad.shown': 1, 'pad.present': 1, 'stick.shown': 0, 'stick.present': 0}
+    d.resize(900, 1240)
+    push(d, inputs=sample_inputs(**absent), extra=dict(page=INPUT_PAGE, tab=2))
+    names = d.names()
+    assert 'Pointing Stick' not in names and 'Dictation' in names, names
+    d.shot('no-stick-light')
+
+    # The arrows pass over it both ways.
+    focus_tab(d, 'Touchpad')
+    d.key('Right')
+    d.focused('Dictation')
+    d.key('Left')
+    d.focused('Touchpad')
+
+    # Search opens it, says why it was not there, and it goes when left.
+    d.goto('pointing stick speed')
+    names = d.names()
+    assert is_selected(d, 'Pointing Stick') and note in names, names
+    d.shot('no-stick-found')
+    push(d, inputs=sample_inputs(**absent), extra=dict(page=INPUT_PAGE, tab=1))
+    names = d.names()
+    assert 'Pointing Stick' not in names and note not in names, names
+
+    # Plugged in while the page is open: the tab arrives and the focus stays. Unplugged: the tab stays.
+    focus_tab(d, 'Mouse')
+    push(d, inputs=sample_inputs(**dict(absent, **{'stick.shown': 1, 'stick.present': 1})))
+    d.focused('Mouse')
+    assert 'Pointing Stick' in d.names(), d.names()
+    push(d, inputs=sample_inputs(**dict(absent, **{'stick.shown': 1})), extra=dict(page=INPUT_PAGE, tab=3))
+    assert note in d.names(), d.names()
+
+    # A desktop computer with neither, wide, dark and compact.
+    neither = sample_inputs(**dict(absent, **{'pad.shown': 0, 'pad.present': 0}))
+    appearance('dark')
+    push(d, inputs=neither, extra=dict(page=INPUT_PAGE, tab=1))
+    names = d.names()
+    assert 'Touchpad' not in names and 'Pointing Stick' not in names, names
+    d.shot('neither-dark')
+    d.resize(320, 640)
+    time.sleep(0.4)
+    inside_window(d, 'tab')
+    d.shot('neither-compact-320')
+    push(d, inputs=neither, extra=dict(page=INPUT_PAGE, tab=2))
+    assert 'No touchpad is connected. These settings apply when you connect one.' in d.names(), d.names()
+    d.shot('touchpad-found-compact-320')
+    appearance('light')
+    print('verified tabs of absent devices: hidden, passed over, found by search, and back when plugged in')
+
+
 def check_compact_and_dark(d: Driver):
     appearance('dark')
     push(d, extra=dict(page=INPUT_PAGE, tab=2))
@@ -221,6 +278,7 @@ if __name__ == '__main__':
         check_tabs_and_keyboard(d)
         check_visual_cards_and_search(d)
         check_compact_and_dark(d)
+        check_absent_devices(d)
     except AssertionError:
         d.shot('failure')
         raise

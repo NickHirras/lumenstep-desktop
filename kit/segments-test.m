@@ -48,6 +48,25 @@ int main(void) {
     assert(NSWidth([[devices buttonAtIndex:3] frame]) == wBefore);
     [devices setSymbolSize:LMSizeIcon aboveTitle:YES];
     assert([devices minimumSingleLineWidth] < propMin);
+
+    // A choice left out gives its room to the others, which keep their index, and the arrows pass over it.
+    [devices setSymbolSize:LMSizeIcon aboveTitle:NO];
+    [devices setSelectedIndex:2];
+    [devices setSegment:3 hidden:YES];
+    assert([devices visibleCount] == 4 && [devices minimumSingleLineWidth] < propMin);
+    assert(NSMinX([[devices buttonAtIndex:4] frame]) == NSMaxX([[devices buttonAtIndex:2] frame]));
+    assert(NSMaxX([[devices buttonAtIndex:4] frame]) == 620);
+    NSString *left = [NSString stringWithFormat:@"%C",(unichar)NSLeftArrowFunctionKey];
+    for (NSString *arrow in [NSArray arrayWithObjects:key,left,nil]) {
+        [[devices selectedButton] keyDown:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0
+            timestamp:0 windowNumber:[window windowNumber] context:nil characters:arrow charactersIgnoringModifiers:arrow
+            isARepeat:NO keyCode:0]];
+        assert([devices selectedIndex] == (arrow == key ? 4 : 2));
+    }
+    [devices setEqualWidths:YES];
+    assert(NSWidth([[devices buttonAtIndex:4] frame]) == 155);
+    [devices setSegment:3 hidden:NO];
+    assert([devices visibleCount] == 5 && NSWidth([[devices buttonAtIndex:3] frame]) == 124);
     [devices release];
 
     // Animated LMBarButton symbols: stateful popup-open springs, momentary pulses, and LMReducedMotion 0 ms settle.

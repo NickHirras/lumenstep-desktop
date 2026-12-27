@@ -2167,7 +2167,8 @@ static void drawInputDeviceGlyphInRect(int idx, NSRect rect, NSColor *ink) {
 }
 - (CGFloat)configureForWidth:(CGFloat)width scale:(CGFloat)s selected:(int)sel {
     CGFloat sc=MAX(1.0,s);
-    int nextMode=(width>=round(512*sc)) ? 0 : (width>=round(356*sc) ? 1 : 2);
+    CGFloat share=[self visibleCount]/5.0; // Fewer devices keep their full names in a narrower window.
+    int nextMode=(width>=round(512*share*sc)) ? 0 : (width>=round(356*share*sc) ? 1 : 2);
     NSArray *fullTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation");
     NSArray *shortTitles=words(@"Keyboard|Mouse|Touchpad|Stick|Dictation");
     if (nextMode!=layoutMode || fabs(sc-cachedScale)>0.01) {
@@ -5869,6 +5870,9 @@ static NSArray *bundledProfileAvatars(void) {
         return;
     }
     if (tab<0 || tab>4) tab=0;
+    // A touchpad or stick this computer never had has no tab, unless search or a command asked for it.
+    [deviceTabs setSegment:2 hidden:tab!=2 && field(d,@"pad.shown") && !number(d,@"pad.shown")];
+    [deviceTabs setSegment:3 hidden:tab!=3 && field(d,@"stick.shown") && !number(d,@"stick.shown")];
     [deviceTabs configureForWidth:560 scale:scale selected:tab];
     [nextControls setObject:deviceTabs forKey:@"tab"];
     if ([deviceTabs selectedButton]) [order addObject:[deviceTabs selectedButton]];
@@ -5879,6 +5883,10 @@ static NSArray *bundledProfileAvatars(void) {
     NSArray *tabTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation");
     if (compact || NSWidth([self bounds])<440)
         [self heading:[tabTitles objectAtIndex:tab]];
+    if (tab==2 && field(d,@"pad.present") && !number(d,@"pad.present"))
+        [self help:@"No touchpad is connected. These settings apply when you connect one."];
+    if (tab==3 && field(d,@"stick.present") && !number(d,@"stick.present"))
+        [self help:@"No pointing stick is connected. These settings apply when you connect one."];
 
     if (tab==4) {
         [self dictationTab];

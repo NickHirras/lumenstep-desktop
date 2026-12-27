@@ -13,6 +13,10 @@ TEMPLATE = Path(__file__).with_name('config')
 # The computer's own layout: the one the installer was told, which the sign-in
 # screen and first start read from the same file.
 SYSTEM = Path('/etc/default/keyboard')
+# What udev says of each device, a file for each. 13 is the number of every input device.
+UDEV = Path('/run/udev/data')
+# The devices a computer may never have, by the flag the compositor and libinput know them by.
+OPTIONAL = {'pad': 'ID_INPUT_TOUCHPAD', 'stick': 'ID_INPUT_POINTINGSTICK'}
 LAYOUTS = {'': 'System default', 'us': 'English (US)', 'gb': 'English (UK)',
            'ca': 'Canadian', 'au': 'Australian', 'fr': 'French', 'de': 'German',
            'es': 'Spanish', 'latam': 'Latin American', 'it': 'Italian', 'pt': 'Portuguese',
@@ -65,6 +69,22 @@ def system_layout(path):
     return (layout, variant) if layout else ('', '')
 
 
+def connected(udev):
+    """Which of OPTIONAL are connected, or None when udev does not say."""
+    flags = set()
+    try:
+        for record in udev.glob('c13:*'):
+            try:
+                flags.update(record.read_text(errors='replace').splitlines())
+            except FileNotFoundError:  # Unplugged since it was listed.
+                pass
+    except OSError:
+        return None
+    if 'E:ID_INPUT=1' not in flags:
+        return None
+    return {group for group, flag in OPTIONAL.items() if f'E:{flag}=1' in flags}
+
+
 def reload_compositor():
     pid = int(os.environ.get('LABWC_PID', '0'))
     if pid <= 1 or Path(f'/proc/{pid}/exe').readlink().name not in ('labwc-native', 'labwc-xwayland', 'labwc'):
@@ -91,7 +111,7 @@ REFUSED = 'Choose a different primary layout first.'
 
 
 class Profile:
-    def __init__(self, runtime, home, system=None):
+    def __init__(self, runtime, home, system=None, udev=UDEV):
         self.config = runtime / 'input-config'
         self.system = system
         self.path = home / '.config/lumenstep-input.json'
@@ -100,9 +120,39 @@ class Profile:
         except (OSError, ValueError):
             obj = {}
         self.values = {k:v for k,v in obj.items() if valid(k,v)} if isinstance(obj,dict) else {}
+        self.udev, self.looked, self.present = udev, None, None
+        self.seen_path = home / '.local/state/lumenstep/input-devices.json'
+        try:
+            seen = json.loads(self.seen_path.read_text())
+        except (OSError, ValueError):
+            seen = []
+        self.seen = {group for group in OPTIONAL if isinstance(seen, list) and group in seen}
+
+    def look(self):
+        """Notice the devices connected now, and remember them for this account."""
+        try:
+            changed = self.udev.stat().st_mtime_ns
+        except OSError:
+            changed = None
+        if changed is not None and changed == self.looked:
+            return
+        self.looked = changed
+        self.present = connected(self.udev)
+        if self.present and not self.present <= self.seen:
+            self.seen |= self.present
+            try:
+                write(self.seen_path, json.dumps(sorted(self.seen)).encode())
+            except OSError:
+                pass  # Remembered until the end of this session.
 
     def snapshot(self):
+        self.look()
         result = {**DEFAULTS, **self.values}
+        for group in OPTIONAL:
+            here = self.present is None or group in self.present
+            result[group+'.present'] = int(here)
+            result[group+'.shown'] = int(here or group in self.seen
+                                         or any(key.startswith(group+'.') for key in self.values))
         for k, options in CHOICES.items():
             result[k] = list(options).index(self.values.get(k,''))
             result[k+'Names'] = list(options.values())

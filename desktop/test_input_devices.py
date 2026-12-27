@@ -166,6 +166,58 @@ class InputTests(unittest.TestCase):
                 self.assertEqual(font.findtext('size'), '11')
                 self.assertEqual(font.findtext('weight'), 'bold')
 
+    def test_devices_the_computer_may_never_have(self):
+        udev = self.home/'udev'
+        def plug(number, *flags):
+            (udev/f'c13:{number}').write_text('I:1\nE:ID_INPUT=1\n' + ''.join(f'E:{flag}=1\n' for flag in flags))
+        def tabs(profile):
+            snapshot = profile.snapshot()
+            return [(snapshot[group+'.shown'], snapshot[group+'.present']) for group in ('pad', 'stick')]
+        def profile(name='account'):
+            return Profile(self.home/name, self.home/name, udev=udev)
+        # Shown whenever udev cannot say: no records, or none of an input device.
+        self.assertEqual(tabs(profile()), [(1, 1), (1, 1)])
+        udev.mkdir()
+        (udev/'c13:63').write_text('I:1\n')
+        self.assertEqual(tabs(profile()), [(1, 1), (1, 1)])
+        self.assertFalse(profile().seen_path.exists())
+        # A keyboard, a mouse and a touchpad, and another kind of device that is not looked at.
+        plug(64, 'ID_INPUT_KEYBOARD')
+        plug(65, 'ID_INPUT_MOUSE')
+        plug(66, 'ID_INPUT_TOUCHPAD')
+        (udev/'c81:0').write_text('E:ID_INPUT=1\nE:ID_INPUT_POINTINGSTICK=1\n')
+        account = profile()
+        self.assertEqual(tabs(account), [(1, 1), (0, 0)])
+        # A keyboard with a stick is plugged in while Settings is closed, then taken away.
+        plug(67, 'ID_INPUT_MOUSE', 'ID_INPUT_POINTINGSTICK')
+        account.looked = None  # Two changes can share a file system's clock tick.
+        account.look()
+        (udev/'c13:67').unlink()
+        account.looked = None
+        self.assertEqual(tabs(account), [(1, 1), (1, 0)])
+        self.assertEqual(tabs(profile()), [(1, 1), (1, 0)])
+        self.assertEqual(profile().values, {})
+        # Another account that never had one, until it changes a setting of it.
+        other = profile('other')
+        self.assertEqual(tabs(other), [(1, 1), (0, 0)])
+        with patch('input_devices.reload_compositor'):
+            other.start()
+            other.change('stick.speed', 70)
+        self.assertEqual(tabs(other), [(1, 1), (1, 0)])
+        # What was remembered is only ever a list of these devices.
+        account.seen_path.write_text('{"stick": 1}')
+        self.assertEqual(tabs(profile()), [(1, 1), (0, 0)])
+
+    def test_devices_are_read_again_only_after_a_change(self):
+        udev = self.home/'udev'
+        udev.mkdir()
+        (udev/'c13:64').write_text('E:ID_INPUT=1\n')
+        account = Profile(self.home/'account', self.home/'account', udev=udev)
+        with patch('input_devices.connected', return_value=set()) as read:
+            account.look()
+            account.look()
+            read.assert_called_once()
+
     def test_invalid(self):
         for key,value in [('layout', -1), ('layout','us\nBAD=1'), ('mouse.speed',101),
                           ('pad.tap',2), ('repeatDelay',-100), ('unknown',1)]:
