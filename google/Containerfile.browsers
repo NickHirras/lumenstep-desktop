@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# The real Firefox and Chrome, a small Wayland compositor to show them in and the tools to look at
+# The real GNOME Web, Firefox and Chrome, a small Wayland compositor to show them in and the tools to look at
 # its windows, on top of the Online Accounts test image, for google/sign-in-browser-test.
-# Ubuntu carries both browsers only as snaps, so each comes from its publisher (desktop/browser-source).
+# GNOME Web is Ubuntu's package, the one the ISO installs. Ubuntu carries the other two only as snaps,
+# so each comes from its publisher (desktop/browser-source).
 # Nothing here is packaged.
 FROM localhost/lumen-goa-test:latest
 ARG DEBIAN_FRONTEND=noninteractive
 COPY desktop/browser-source /usr/local/sbin/
 RUN browser-source firefox && browser-source chrome && apt-get install -y --no-install-recommends \
-        labwc grim wlrctl wlr-randr wtype libglib2.0-bin libnss3-tools fonts-dejavu-core procps \
+        epiphany-browser glib-networking labwc grim wlrctl wlr-randr wtype libglib2.0-bin libnss3-tools fonts-dejavu-core procps \
     && rm -rf /var/lib/apt/lists/*

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Turning Drive on with the real Firefox and the real Chrome, against the stand-in for Google.
+"""Turning Drive on with the real GNOME Web, Firefox and Chrome, against the stand-in for Google.
 
 google/sign-in-browser-test runs this as a made-up person in a container with no network, inside a
 Wayland compositor, with the session's own xdg-open first on the path. The browsers are their
@@ -306,6 +306,17 @@ class Chrome(Browser):
         subprocess.run(["certutil", "-d", f"sql:{store}", "-N", "--empty-password"], check=True, capture_output=True)
         subprocess.run(["certutil", "-d", f"sql:{store}", "-A", "-t", "C,,", "-n", "sign-in test", "-i", str(authority)],
                        check=True, capture_output=True)
+
+
+class Web(Browser):
+    """GNOME Web, the browser a LumenStep installed from the ISO comes with."""
+    entry, program = "org.gnome.Epiphany.desktop", "epiphany"
+
+    @classmethod
+    def trusts(cls, authority):
+        # GNOME Web trusts whom the computer trusts. The test's launcher made that list the person's to add to.
+        with open("/etc/ssl/certs/ca-certificates.crt", "a") as trusted:
+            trusted.write(Path(authority).read_text())
 
 
 del Browser     # only the browsers themselves are tests

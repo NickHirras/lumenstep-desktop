@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Turn Drive on with the real Firefox and the real Chrome as the person's browser, against the
+# Turn Drive on with the real GNOME Web, Firefox and Chrome as the person's browser, against the
 # stand-in for Google of google/sign-in-test, in a container with no network. The browsers are
 # started the way the session starts them: its xdg-open, gio, the person's default browser. See
 # test_sign_in_browsers.py. Building the image needs the network, the test has none. What each
@@ -37,6 +37,8 @@ install -m755 /src/login/xdg-open /usr/lib/lumenstep/bin/xdg-open
 install -m644 /src/login/lumenstep-mimeapps.list /usr/share/applications/lumenstep-mimeapps.list
 # Firefox reads which certificate authorities to add from here. The test names the stand-in's.
 install -d -o person /usr/lib/firefox-esr/distribution
+# GNOME Web trusts the authorities the computer trusts. The test adds the stand-in's to them.
+chown person /etc/ssl/certs/ca-certificates.crt
 runtime=$(mktemp -d)
 chown person "$runtime" /out
 status=0
