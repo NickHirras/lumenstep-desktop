@@ -20,8 +20,22 @@ static NSArray *pathsFromList(NSString *list)
       if ([path rangeOfString:@"%00"].location != NSNotFound) return nil;
       path = [path stringByRemovingPercentEncoding];
       if (![path hasPrefix:@"/"] || [path hasPrefix:@"//"] ||
-          [path rangeOfString:@"\0"].location != NSNotFound || [paths count] >= 1024) return nil;
+          [path rangeOfString:@"\0"].location != NSNotFound) return nil;
       [paths addObject:path];
     }
   return [paths count] ? paths : nil;
+}
+
+// Only the size of the whole list is limited, by whoever carries it. A folder
+// of photos can hold thousands, and Select All takes every one.
+static inline NSData *listFromPaths(NSArray *paths)
+{
+  if (![paths isKindOfClass:[NSArray class]] || ![paths count]) return nil;
+  NSMutableString *list = [NSMutableString string];
+  for (NSString *path in paths)
+    {
+      if (![path isKindOfClass:[NSString class]] || ![path hasPrefix:@"/"]) return nil;
+      [list appendFormat:@"%@\r\n", [[NSURL fileURLWithPath:path] absoluteString]];
+    }
+  return [list dataUsingEncoding:NSUTF8StringEncoding];
 }

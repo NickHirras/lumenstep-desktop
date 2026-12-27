@@ -10,6 +10,13 @@ int main(void)
     NSCAssert([paths count]==1 && [[paths firstObject] isEqual:@"/tmp/Screen # 1 é.mp4"], @"lost capture path");
     NSCAssert(!pathsFromList(@"file:///tmp/a\nfile://remote/other") &&
               !pathsFromList(@"file:///tmp/a%00b") && !pathsFromList(@"https://invalid/"), @"nonlocal path");
+    // Select All in a folder of photos.
+    NSMutableArray *photos = [NSMutableArray array];
+    int i;
+    for (i = 0; i < 5000; i++)
+        [photos addObject:[NSString stringWithFormat:@"/home/person/Photos/Été #%d.jpg", i]];
+    NSString *list = [[[NSString alloc] initWithData:listFromPaths(photos) encoding:NSUTF8StringEncoding] autorelease];
+    NSCAssert([pathsFromList(list) isEqual:photos], @"many files");
     NSCAssert(sensitiveTypes([NSArray arrayWithObject:@"application/x-kde-passwordManagerHint"]) &&
               sensitiveTypes([NSArray arrayWithObject:@"org.nspasteboard.ConcealedType"]) &&
               sensitiveTypes([NSArray arrayWithObjects:NSFilenamesPboardType, NSStringPboardType, nil]) &&

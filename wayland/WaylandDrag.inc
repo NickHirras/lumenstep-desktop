@@ -16,18 +16,6 @@
 
 #include "WaylandFileList.h"
 
-static NSData *listFromPaths(NSArray *paths)
-{
-  if (![paths isKindOfClass:[NSArray class]] || ![paths count] || [paths count] > 1024) return nil;
-  NSMutableString *list = [NSMutableString string];
-  for (NSString *path in paths)
-    {
-      if (![path isKindOfClass:[NSString class]] || ![path hasPrefix:@"/"]) return nil;
-      [list appendFormat:@"%@\r\n", [[NSURL fileURLWithPath:path] absoluteString]];
-    }
-  return [list dataUsingEncoding:NSUTF8StringEncoding];
-}
-
 // A small, non-interactive drag surface. Keep the document contents private.
 static struct wl_buffer *drawDragIcon(WaylandConfig *cfg, struct wl_surface *icon, NSUInteger fileCount)
 {
