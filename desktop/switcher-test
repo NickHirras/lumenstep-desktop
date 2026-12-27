@@ -157,8 +157,8 @@ for x in range(200, 1400):
 assert changed_xs, 'Dock did not change after launching Calculator and Gemini PWA'
 left, right = min(changed_xs), max(changed_xs)
 assert right > 1070 and left < 530, f'Expected centered dock expansion for 2 transient apps, got changed span {left}..{right}'
-# The two transient slots precede Settings. Calculator is third from the right.
-print(right - 4 - 2*56 - 28)
+# The two transient slots precede Settings and Trash. Calculator, opened first, is fourth from the right.
+print(right - 4 - 3*56 - 28)
 PY
 )
 echo "Transient Calculator dock slot x=$calc_x"
@@ -185,7 +185,7 @@ from PIL import Image
 before = Image.open('/out/dock-before.png').convert('RGB')
 after = Image.open('/out/dock-after.png').convert('RGB')
 
-# Outside the baseline 7-icon dock span (x=540..1060), dock-after must match dock-before.
+# Where the two extra icons widened the Dock, at both of its ends, dock-after must match dock-before.
 max_outer = 0
 for x in (*range(460, 540), *range(1060, 1140)):
     for y in range(918, 986, 2):
