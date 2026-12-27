@@ -242,7 +242,7 @@ The Btrfs file system holds six subvolumes at its top level (IDs 256 to 261), ea
 | `@cache` | `/var/cache` | Downloaded packages and caches are not worth copying. |
 | `@containers` | `/var/lib/containers` | Container images are large and rebuilt on demand. |
 
-The kernel starts with `rootflags=subvol=@rootfs`. Nothing is encrypted. Secure Boot is off on that laptop for unrelated reasons.
+The kernel starts with `rootflags=subvol=@rootfs`. Nothing is encrypted. Secure Boot is off on that laptop.
 
 Snapshot tooling: snapper 0.10.6 with one configuration, `root`, for `/`. Debian's package provides `/etc/apt/apt.conf.d/80snapper`, which takes a `pre` and a `post` snapshot described `apt` around every APT run, and the `snapper-timeline`, `snapper-cleanup` and `snapper-boot` timers. The configuration keeps 5 hourly and 7 daily timeline snapshots, 15 numbered ones (10 marked important), stops at half the drive (`SPACE_LIMIT="0.5"`) and keeps a fifth free (`FREE_LIMIT="0.2"`). Btrfs Assistant 2.1.1 is installed for browsing and restoring (`btrfs-assistant -l`, `-r <index>`), and `btrfsmaintenance` for scrub and balance. `grub-btrfs` is not in Debian 13, so that machine has no boot-menu entries for snapshots.
 
@@ -262,9 +262,9 @@ The smallest drive accepted is 20 GB (`requiredStorage` in `partition.conf`), so
 
 Beside another system, that system's volume shrinks to the size chosen and the space it gives up holds swap (a tenth of it, at most 8 GiB) and then the Btrfs volume. The startup volume is the one already on the drive, shared: the other system's files on it are not touched, and neither is the fallback path `EFI/BOOT`. There is no hibernation on a shared drive.
 
-The firmware entry is `debian` and the files are Debian's signed `shimx64.efi` and `grubx64.efi`, so Debian's own updates keep maintaining them. A whole-drive install also writes the same files to `EFI/BOOT`, the path every UEFI computer falls back to.
+The files are Ubuntu's signed `shimx64.efi` and `grubx64.efi` in `EFI/ubuntu`, so Ubuntu's own updates keep maintaining them, and the installer names the firmware entry that starts them LumenStep. A whole-drive install also writes the same files to `EFI/BOOT`, the path every UEFI computer falls back to.
 
-The startup menu calls the system **LumenStep GNU/Linux**. The installer copies `startup-name.cfg` from `lumenstep-boot` into `/etc/default/grub.d`, where it changes the name only while the menu is written. `grub-install` and Debian's package scripts read the same setting to find the `debian` folder, and for them it stays Debian's, so updates to the signed programs still land. Debian's menu script adds "GNU/Linux" to any name, and dropping it would mean replacing that script.
+The startup menu calls the system **LumenStep GNU/Linux**. The installer copies `startup-name.cfg` from `lumenstep-boot` into `/etc/default/grub.d`, where it changes the name only while the menu is written. `grub-install` and Ubuntu's package scripts read the same setting to find the `ubuntu` folder, and for them it stays Ubuntu's, so updates to the signed programs still land. The menu script adds "GNU/Linux" to the name, and dropping it would mean replacing that script.
 
 Other systems appear in the startup menu through `/etc/grub.d/25_lumenstep-other-systems` in `lumenstep-boot`, which the installer turns on. For each startup volume on a built-in drive it lists the systems whose startup programs are there and starts the chosen one the way the firmware would: by handing over to that system's own signed program (`shimx64.efi`, `bootmgfw.efi`). Debian's `os-prober` stays off. It starts another Linux by loading its kernel directly, which Secure Boot refuses unless Debian signed that kernel. Windows is left out of the menu when any drive is locked with BitLocker, because a Windows started through another system's menu asks for its recovery key. It stays in the computer's own startup menu.
 

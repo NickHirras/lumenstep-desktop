@@ -38,7 +38,7 @@ RUN apt-get -y install --no-install-recommends \
     sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen && locale-gen && \
     update-locale LANG=en_US.UTF-8
 
-# Startup: Debian's signed shim, GRUB and kernel, unmodified, so Secure Boot
+# Startup: Ubuntu's signed shim, GRUB and kernel, unmodified, so Secure Boot
 # needs no keys enrolled. live-boot is what finds the system on the USB drive.
 RUN apt-get -y install --no-install-recommends \
         linux-image-generic initramfs-tools live-boot live-boot-initramfs-tools \

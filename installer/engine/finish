@@ -3,7 +3,7 @@
 # Finishing touches on a freshly installed system. The install engine runs
 # this from the live system as the last step before the drive is released:
 # Calamares has set up startup and removed what only the USB drive needs. The
-# new system's root directory is the argument. Everything here uses Debian's
+# new system's root directory is the argument. Everything here uses Ubuntu's
 # own tools inside the new system.
 set -euo pipefail
 root=$1
@@ -24,11 +24,11 @@ install -Dm644 /dev/stdin "$root/etc/default/grub.d/61_lumenstep-other-systems.c
 # systems on this computer. Remove this file to stop listing them.
 export LUMENSTEP_OTHER_SYSTEMS=true
 END
-# The menu calls this system LumenStep, not Debian. See the file itself.
+# The menu calls this system LumenStep, not Ubuntu. See the file itself.
 install -m644 "$root/usr/lib/lumenstep/boot/startup-name.cfg" "$root/etc/default/grub.d/62_lumenstep-name.cfg"
 
 if [[ $mode == erase ]]; then
-    # The whole drive is LumenStep's, so Debian also keeps its signed startup
+    # The whole drive is LumenStep's, so Ubuntu also keeps its signed startup
     # programs at the path every UEFI computer falls back to. The answer is
     # stored where later GRUB updates read it. A shared drive keeps the other
     # system's fallback untouched.
@@ -57,7 +57,7 @@ if [[ -d $root/boot/efi/EFI/ubuntu ]]; then
     fi
 fi
 
-# The time zone, as Debian records it. The engine has checked the name.
+# The time zone, as Ubuntu records it. The engine has checked the name.
 [[ -f $root/usr/share/zoneinfo/$zone && $zone != *..* ]]
 ln -sfn "/usr/share/zoneinfo/$zone" "$root/etc/localtime"
 echo "$zone" >"$root/etc/timezone"
@@ -107,8 +107,8 @@ if [[ $account == first-start ]]; then
     # does besides making the account is done here, the way it does it: the
     # computer's name, the names every computer knows itself by, and a root
     # account nobody can sign in to. Members of the group sudo administer
-    # the computer by Debian's own rule, and the groups an account joins are
-    # all Debian's, so neither needs anything.
+    # the computer by Ubuntu's own rule, and the groups an account joins are
+    # all Ubuntu's, so neither needs anything.
     computer=$(</run/lumenstep-installer/computer)
     [[ $computer =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
     echo "$computer" | install -m644 /dev/stdin "$root/etc/hostname"
@@ -143,7 +143,7 @@ fi
 # this line carry the file readable by root alone, and Calamares keeps that.
 chmod 644 "$root/etc/hosts"
 
-# Debian's self-signed certificate, made here for this computer alone and
+# The self-signed certificate of ssl-cert, made here for this computer alone and
 # under its own name. The USB drive carries none: every computer installed
 # from it would hold the same private key. Nothing in LumenStep uses it, so
 # a failure is noted and the installation goes on.

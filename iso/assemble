@@ -92,8 +92,8 @@ env -u SOURCE_DATE_EPOCH mksquashfs . "$tree/live/filesystem.squashfs" -noappend
     -comp zstd -Xcompression-level "$level" -b 1M -processors "$jobs" \
     -mkfs-time "$SOURCE_DATE_EPOCH" >/dev/null
 
-# The startup partition of the USB drive: Debian's Microsoft-signed shim, which
-# loads Debian's signed GRUB, which loads Debian's signed kernel.
+# The startup partition of the USB drive: Ubuntu's Microsoft-signed shim, which
+# loads Ubuntu's signed GRUB, which loads Ubuntu's signed kernel.
 efi=$work/efi.img
 truncate -s 16M "$efi"
 mkfs.vfat --invariant -i "$(printf '%08x' "$((SOURCE_DATE_EPOCH & 0xffffffff))")" -n LUMENSTEP "$efi" >/dev/null
@@ -104,7 +104,7 @@ mcopy -i "$efi" "$mok" ::/EFI/BOOT/mmx64.efi
 
 cd "$tree"
 cp /source/grub.cfg boot/grub/grub.cfg
-# Debian's signed GRUB finds the drive by this file.
+# The signed GRUB finds the drive by this file.
 printf 'LumenStep %s amd64 (%s)\n' "$LUMEN_ISO_VERSION" "$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%d)" >.disk/info
 # Lets the live session check the stick before it installs from it.
 (cd live && sha256sum vmlinuz initrd.img filesystem.squashfs filesystem.size) >.disk/sha256sums

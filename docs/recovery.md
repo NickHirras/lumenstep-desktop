@@ -5,7 +5,7 @@
 1. Verify each checkout separately. Run `git status --short --branch`, `git remote -v` and `git branch -vv`. Compare `git rev-parse HEAD` with the branch on GitHub using `git ls-remote https://github.com/NickHirras/lumenstep-desktop.git refs/heads/main`. A local filesystem remote disappears with the laptop. Check other branches and uncommitted work too.
 2. Back up personal files, unpushed changes, SSH and signing keys, account recovery codes, keyrings and local-only data to encrypted storage off this laptop. Test restoring it. A Git bundle made with `git bundle create /path/on/backup/lumenstep.bundle --all` saves committed refs only. Keep any APT signing key and its revocation material separate from build artifacts.
 3. Check pending changes in Online Accounts. Resolve uncertain sends against Sent before retrying. Keep a private backup of ~/.local/share/lumenstep/online-accounts/ if needed. Reconnect through GOA after the reinstall. Never copy a live socket or assume queued changes reached Google.
-4. Save the matching release or Actions artifact off the machine if installing offline. Debian dependencies still need APT access or a local mirror. Actions artifacts expire. The repository holds the source and build instructions. It cannot restore local chat history, container caches or uncommitted work.
+4. Save the matching release or Actions artifact off the machine if installing offline. Ubuntu dependencies still need APT access or a local mirror. Actions artifacts expire. The repository holds the source and build instructions. It cannot restore local chat history, container caches or uncommitted work.
 
 ## Fresh Ubuntu 26.04 LTS
 
@@ -89,7 +89,7 @@ It names the rules that call for one: the last ISO's installer cannot update its
 3. **Try it.** Download the `iso` artifact from the run, write it to a USB drive and install on a real computer.
 4. **Approve** the waiting `publish` job, within 30 days. It attaches the ISO, its checksum and its build record to that same release and deploys the website, whose [/iso/](https://lumenstep.org/iso/) page leads to the newest one.
 
-Never replace a published ISO. A fix or a newer Debian snapshot goes into the next version. Never make a separate release for an ISO either: the website takes the APT archive from the latest release.
+Never replace a published ISO. A fix or a newer snapshot goes into the next version. Never make a separate release for an ISO either: the website takes the APT archive from the latest release.
 
 The wait for approval is a rule of the repository's `iso-release` environment, not of the workflow file. It must name the maintainer as required reviewer and allow only `main`. Without the environment GitHub makes an open one, and the ISO is published as soon as the tests pass.
 
