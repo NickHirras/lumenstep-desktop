@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """A window that opens maximized and draws the way Chromium and Electron do:
 with two buffers, and no new frame until the compositor hands the other back.
-Each line on stdin is answered with the number of frames drawn so far."""
+Each line on stdin is answered with the number of frames drawn so far, and the
+line "outputs" with the number of screens the compositor says show the window."""
 import os
 import select
 import socket
@@ -45,6 +46,7 @@ def messages():
 
 
 names = {}
+screens = []
 send(1, 1, struct.pack('=I', 2))  # wl_display.get_registry
 send(1, 0, struct.pack('=I', 3))  # sync
 listed = False
@@ -53,6 +55,8 @@ while not listed:
         if obj == 2 and opcode == 0:
             name, length = struct.unpack_from('=II', data)
             names[data[8:8 + length - 1].decode()] = name
+            if data[8:8 + length - 1] == b'wl_output':
+                screens.append(name)
         listed |= obj == 3
 
 
@@ -63,6 +67,10 @@ def bind(interface, version):
 
 
 compositor, shm, wm_base = bind('wl_compositor', 4), bind('wl_shm', 1), bind('xdg_wm_base', 1)
+# A surface is told only about the screens its client has asked for.
+for name in screens:
+    names['wl_output'] = name
+    bind('wl_output', 1)
 surface, xdg_surface, toplevel = new_id(), new_id(), new_id()
 send(compositor, 0, struct.pack('=I', surface))
 send(wm_base, 2, struct.pack('=II', xdg_surface, surface))
@@ -75,6 +83,7 @@ send(surface, 6)  # commit
 asked = size = (480, 300)
 buffers = {}  # The current pair: True while the compositor has one.
 frames = 0
+showing = set()
 callback = None
 waiting = False
 
@@ -117,9 +126,11 @@ def draw():
 while True:
     ready, _, _ = select.select([sock, 0], [], [])
     if 0 in ready:
-        if not os.read(0, 4096):
+        asked_for = os.read(0, 4096)
+        if not asked_for:
             break
-        print(frames, flush=True)
+        for line in asked_for.splitlines():
+            print(len(showing) if line.strip() == b'outputs' else frames, flush=True)
     if sock not in ready:
         continue
     for obj, opcode, data in messages():
@@ -127,6 +138,10 @@ while True:
             raise SystemExit(f'protocol error {data!r}')
         if obj == wm_base and opcode == 0:
             send(wm_base, 3, data)  # pong
+        elif obj == surface and opcode == 0:
+            showing.add(data[:4])  # enter
+        elif obj == surface and opcode == 1:
+            showing.discard(data[:4])  # leave
         elif obj == toplevel and opcode == 0:
             width, height = struct.unpack_from('=ii', data)
             asked = (width, height) if width > 0 and height > 0 else size

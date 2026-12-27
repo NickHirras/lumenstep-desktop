@@ -269,10 +269,26 @@ def run():
         assert restored['maximized'] == bool(maximized), restored
         assert maximized or restored['placement'][5:] == [640, 400], restored
         assert drawing(), ('stopped drawing', maximized, restored)
+
+    def screens():
+        swap.stdin.write('outputs\n')
+        swap.stdin.flush()
+        return int(swap.stdout.readline())
+
+    # Minimized and brought back, as from the dock. The client is told that no
+    # screen shows it and is given no frame to draw, then told it is back and
+    # draws at once: it has every buffer, and nothing it was told made it stop.
+    assert screens() == 1, 'the client was not told which screen shows it'
+    for hidden in (True, False):
+        sock.sendall(f"minimize_view {state()['Swap']['id']}\n".encode())
+        time.sleep(1)
+        assert state()['Swap']['minimized'] is hidden
+        assert screens() == (0 if hidden else 1), ('told the wrong screens', hidden)
+        assert drawing() is not hidden, ('drawing while hidden' if hidden else 'stopped drawing after minimize')
     swap.stdin.close()
     swap.wait(2)
     time.sleep(.1)
-    print('A client with two buffers kept drawing through restoration')
+    print('A client with two buffers kept drawing through restoration and a minimize')
 
     # Who is asked whether they still respond. An X program that never said it answers pings is not
     # sent one: it could not answer and would be called not responding for it, and xterm takes any

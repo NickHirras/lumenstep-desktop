@@ -1,19 +1,44 @@
+Tell a surface that it left its outputs when the compositor hides its window:
+minimized, on a workspace that is not on show, or rolled up. wlroots 0.18 says
+nothing, so a client never learns that nobody can see it.
+
+Backport to 0.18.2 of these upstream commits, without the Xwayland restacking
+that 0.19 added beside them:
+  ef19f52c wlr_scene: Update outputs when node is disabled (0.20.0)
+  56eb27ab wlr_scene: Don't recurse when disabling scene node if a child is
+           already disabled (0.20.0)
+  ed7b6336 wlr_scene: Only do disable cleanup when explicit damage is given (0.20.0)
+  3bd8f29b scene: don't send new dmabuf feedback after node disable (0.20.2)
+
 --- a/types/scene/wlr_scene.c
 +++ b/types/scene/wlr_scene.c
-@@ -576,6 +576,24 @@
+@@ -429,11 +429,6 @@
+ 		pixman_region32_fini(&intersection);
+ 	}
+ 
+-	if (old_primary_output != scene_buffer->primary_output) {
+-		scene_buffer->prev_feedback_options =
+-			(struct wlr_linux_dmabuf_feedback_v1_init_options){0};
+-	}
+-
+ 	uint64_t old_active = scene_buffer->active_outputs;
+ 	scene_buffer->active_outputs = active_outputs;
+ 
+@@ -576,13 +571,36 @@
  	pixman_region32_fini(&visible);
  }
  
-+/* A node that was just hidden shows on no output. Tell whoever follows it,
-+ * or a minimized window, and one on another workspace, would never be told
-+ * that it left its screens. */
-+static void scene_node_left_outputs(struct wlr_scene_node *node,
++static void scene_node_cleanup_when_disabled(struct wlr_scene_node *node,
 +		struct wl_list *outputs) {
 +	if (node->type == WLR_SCENE_NODE_TREE) {
 +		struct wlr_scene_tree *scene_tree = wlr_scene_tree_from_node(node);
 +		struct wlr_scene_node *child;
 +		wl_list_for_each(child, &scene_tree->children, link) {
-+			scene_node_left_outputs(child, outputs);
++			if (!child->enabled) {
++				continue;
++			}
++
++			scene_node_cleanup_when_disabled(child, outputs);
 +		}
 +		return;
 +	}
@@ -25,11 +50,14 @@
  static void scene_node_update(struct wlr_scene_node *node,
  		pixman_region32_t *damage) {
  	struct wlr_scene *scene = scene_node_get_root(node);
-@@ -583,6 +601,7 @@
+ 
  	int x, y;
  	if (!wlr_scene_node_coords(node, &x, &y)) {
++		// We assume explicit damage on a disabled tree means the node was just
++		// disabled.
  		if (damage) {
-+			scene_node_left_outputs(node, &scene->outputs);
++			scene_node_cleanup_when_disabled(node, &scene->outputs);
++
  			scene_update_region(scene, damage);
  			scene_damage_outputs(scene, damage);
  			pixman_region32_fini(damage);
