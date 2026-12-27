@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Wait for the display's driver before the sign-in screen
+# Ubuntu draws the firmware's picture through a card of its own until the
+# real driver is loaded from the installed system. A sign-in screen that
+# starts on that card loses it. Wait while the splash is still up, and never
+# hold greetd back for longer than the limit in display_ready.py.
+# With nomodeset no driver is coming.
+After=systemd-udev-trigger.service
+Before=lumenstep-handoff.service plymouth-quit.service greetd.service
+ConditionKernelCommandLine=!nomodeset
+# It runs again each time greetd starts again, however often that is.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /usr/lib/lumenstep/greeter/display_ready.py
+TimeoutStartSec=20s

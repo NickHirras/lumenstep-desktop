@@ -1,0 +1,60 @@
+--- a/include/labwc.h
++++ b/include/labwc.h
+@@ -237,6 +237,7 @@
+ 	struct wlr_renderer *renderer;
+ 	struct wlr_allocator *allocator;
+ 	struct wlr_backend *backend;
++	struct wl_listener backend_destroy;
+ 	struct headless {
+ 		struct wlr_backend *backend;
+ 	} headless;
+--- a/src/server.c
++++ b/src/server.c
+@@ -4,6 +4,7 @@
+ #include <signal.h>
+ #include <string.h>
+ #include <sys/wait.h>
++#include <unistd.h>
+ #include <wlr/backend/headless.h>
+ #include <wlr/backend/multi.h>
+ #include <wlr/types/wlr_data_control_v1.h>
+@@ -104,6 +105,22 @@
+ 	reload_config_and_theme(server);
+ 	output_virtual_update_fallback(server);
+ 	return 0;
++}
++
++/*
++ * wlroots destroys the whole backend, keyboards included, when the display
++ * device it started on goes away. That is what happens to a compositor that
++ * started on the firmware's framebuffer when the graphics card's own driver
++ * then takes its place: a black screen that no key can leave. Nothing brings
++ * the backend back, and the rest of this compositor still listens to it, so
++ * leave at once without unwinding. Whatever started the session can then
++ * start another on the device that is there now.
++ */
++static void
++handle_backend_destroy(struct wl_listener *listener, void *data)
++{
++	wlr_log(WLR_ERROR, "the display backend is gone, leaving");
++	_exit(EXIT_FAILURE);
+ }
+ 
+ static int
+@@ -473,6 +490,8 @@
+ 		fprintf(stderr, helpful_seat_error_message);
+ 		exit(EXIT_FAILURE);
+ 	}
++	server->backend_destroy.notify = handle_backend_destroy;
++	wl_signal_add(&server->backend->events.destroy, &server->backend_destroy);
+ 
+ 	/* Create headless backend to enable adding virtual outputs later on */
+ 	wlr_multi_for_each_backend(server->backend,
+@@ -785,6 +804,7 @@
+ 	lumen_workspaces_finish(server);
+ 	lumen_switcher_finish(server);
+ 	wl_display_destroy_clients(server->wl_display);
++	wl_list_remove(&server->backend_destroy.link);
+ 	wlr_backend_destroy(server->backend);
+ 	wlr_allocator_destroy(server->allocator);
+ 	wlr_renderer_destroy(server->renderer);

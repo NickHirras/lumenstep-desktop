@@ -1,0 +1,157 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Check that the sign-in service waits for the display's driver, with Ubuntu's
+# own systemd and greetd unit in a disposable container. The card of the
+# firmware, the driver that replaces it and udev's queue are made up, in a
+# folder the copy of display_ready.py here reads in place of /sys and /run,
+# and a stand-in records when greetd would have started. Nothing touches a
+# display. test_display_ready.py covers the decisions and login/greeter/test
+# what is packaged; this covers what systemd makes of the units at startup.
+# Needs network, no packages built.
+set -euo pipefail
+if (( ! $# )); then
+    cd "$(dirname "$0")/../.."
+    machine=lumen-display-test-$$
+    trap 'podman rm -f -t 0 "$machine" >/dev/null 2>&1 || :' EXIT
+    # systemd is the container's first process, as on a computer, once APT has put it there.
+    podman run -d --name "$machine" --systemd=always --cpus=2 -e DEBIAN_FRONTEND=noninteractive \
+        -v "$PWD/login:/login:ro" "docker.io/library/ubuntu:26.04" bash -ec '
+        apt-get -o APT::Update::Error-Mode=any update -qq
+        apt-get install -y -qq --no-install-recommends systemd-sysv dbus greetd python3 >/dev/null
+        bash /login/greeter/display-test prepare
+        exec /sbin/init' >/dev/null
+    for (( waited = 0; ; waited += 2 )); do
+        state=$(podman exec "$machine" systemctl is-system-running 2>/dev/null || :)
+        [[ $state == running || $state == degraded ]] && break
+        if (( waited > 300 )) || [[ $(podman inspect -f '{{.State.Running}}' "$machine" 2>/dev/null) != true ]]; then
+            podman logs --tail 20 "$machine" >&2 || :
+            echo 'The disposable Ubuntu did not start'; exit 1
+        fi
+        sleep 2
+    done
+    podman exec "$machine" timeout 120 bash /login/greeter/display-test inside
+    exit
+fi
+
+made=/var/lib/lumentest
+units=/usr/lib/systemd/system
+# A card as the kernel lists it: card NAME on DEVICE, bound to DRIVER.
+card() {
+    mkdir -p "$made/sys/devices/$2/drm/$1" "$made/sys/bus/drivers/$3" "$made/sys/class/drm"
+    ln -sfn "$made/sys/bus/drivers/$3" "$made/sys/devices/$2/driver"
+    ln -sfn "$made/sys/devices/$2" "$made/sys/devices/$2/drm/$1/device"
+    ln -sfn "$made/sys/devices/$2/drm/$1" "$made/sys/class/drm/$1"
+}
+firmware() { card card0 platform/simple-framebuffer.0 simple-framebuffer; }
+driver() { rm -f "$made/sys/class/drm/card0"; card card1 pci0000:00/0000:67:00.0 amdgpu; }
+loading() { mkdir -p "$made/run/udev"; if [[ $1 == yes ]]; then touch "$made/run/udev/queue"; else rm -f "$made/run/udev/queue"; fi; }
+
+if [[ $1 == prepare ]]; then
+    # What lumenstep-greeter installs, with its own lines from login/package.
+    cd /
+    root=/usr/lib/lumenstep dest=
+    mkdir -p "$root/greeter"
+    eval "$(sed -n '/^install -Dm644 login\/greeter\/lumenstep.conf/,/^finish .Native GNUstep Wayland login/p' login/package | grep -v '^finish')"
+    sed -e "s|sys_root='/sys'|sys_root='$made/sys'|" -e "s|run='/run'|run='$made/run'|" \
+        login/greeter/display_ready.py >"$root/greeter/display_ready.py"
+    grep -q "$made/sys" "$root/greeter/display_ready.py" && grep -q "$made/run" "$root/greeter/display_ready.py"
+    # greetd locks its memory, which a container that is not root on the host
+    # may not do, and such a container can run out of the kernel's keyrings.
+    # The unit is Ubuntu's otherwise, with a stand-in for the program.
+    mkdir -p "$units/greetd.service.d"
+    cat >"$units/greetd.service.d/zzz-test.conf" <<'CONF'
+[Service]
+KeyringMode=inherit
+ExecStart=
+ExecStart=/bin/sh -c 'cat /proc/uptime >/run/greetd-started; exec sleep infinity'
+CONF
+    # At startup the firmware's card is the only one and udev is loading
+    # drivers. The driver takes four seconds, and other devices longer.
+    firmware
+    loading yes
+    cat >"$units/lumentest-driver.service" <<'UNIT'
+[Unit]
+Description=A driver that takes four seconds to take over the display
+DefaultDependencies=no
+Before=sysinit.target
+
+[Service]
+ExecStart=/bin/sh -c 'sleep 4; exec bash /login/greeter/display-test driver'
+
+[Install]
+WantedBy=sysinit.target
+UNIT
+    systemctl enable -q lumentest-driver.service greetd.service
+    systemctl set-default -q graphical.target
+    exit
+fi
+if [[ $1 == driver ]]; then driver; exit; fi
+
+# Inside the started Ubuntu, as root.
+moment() { systemctl show -P "$2" "$1"; }
+seconds() { awk -v from="$1" -v to="$2" 'BEGIN { printf "%.1f", (to - from) / 1000000 }'; }
+between() { awk -v value="$1" -v low="$2" -v high="$3" 'BEGIN { exit !(value >= low && value <= high) }'; }
+# What display_ready.py wrote, without systemd's own lines about the unit.
+said() { journalctl --sync; journalctl -b _SYSTEMD_UNIT=lumenstep-display.service -o cat --no-pager; }
+systemd-analyze verify "$units/lumenstep-display.service"
+timeout 60 bash -c 'until systemctl is-active -q greetd.service && [[ -s /run/greetd-started ]]; do sleep 0.2; done' ||
+    { echo 'greetd did not start'; systemctl status --no-pager greetd.service lumenstep-display.service; exit 1; }
+[[ $(moment lumenstep-display.service Result) == success ]]
+
+# Startup: the wait lasted as long as the driver took, though udev was still
+# busy with other devices, and greetd started only after it.
+waited=$(seconds "$(moment lumenstep-display.service ExecMainStartTimestampMonotonic)" "$(moment lumenstep-display.service ExecMainExitTimestampMonotonic)")
+between "$waited" 2.5 8 || { echo "At startup the wait took $waited s, not about 4"; said; exit 1; }
+(( $(moment greetd.service ExecMainStartTimestampMonotonic) >= $(moment lumenstep-display.service ExecMainExitTimestampMonotonic) )) ||
+    { echo 'greetd started before the wait was over'; exit 1; }
+said | grep -Eq "^The display's driver took over from card0 after [0-9.]+ s\.$" || { said; exit 1; }
+echo "Startup: waited $waited s for the driver, then greetd started"
+
+# What greetd waits for when it starts again. `again` prints how long that
+# took, after restarting it or after the command it is given.
+again() {
+    local before after
+    before=$(awk '{print $1}' /proc/uptime)
+    if (( $# )); then "$@"; else systemctl restart greetd.service; fi
+    until after=$(awk '{print $1}' /run/greetd-started) && between "${after:-0}" "$before" 1e12; do sleep 0.1; done
+    awk -v from="$before" -v to="$after" 'BEGIN { printf "%.1f", to - from }'
+}
+# The driver is there: no wait, and nothing said.
+lines=$(said | wc -l)
+took=$(again)
+between "$took" 0 2 || { echo "With the driver's card there greetd took $took s to start"; exit 1; }
+(( $(said | wc -l) == lines )) || { said; exit 1; }
+echo "With the driver's card: greetd started again in $took s"
+
+# No driver claims the card and udev has finished: no wait either.
+firmware
+loading no
+took=$(again)
+between "$took" 0 2 || { echo "With a card no driver claims greetd took $took s to start"; exit 1; }
+said | tail -1 | grep -Fq 'No driver took over from card0' || { said; exit 1; }
+echo "With a card no driver claims: greetd started again in $took s"
+
+# The sign-in screen's compositor leaves when its display is replaced, and
+# greetd with it. systemd starts greetd again, and that waits as well.
+lines=$(said | wc -l)
+took=$(again systemctl kill --signal=KILL greetd.service)
+between "$took" 0.5 4 || { echo "After greetd died it took $took s to start again"; exit 1; }
+(( $(said | wc -l) == lines + 1 )) || { said; exit 1; }
+echo "After greetd died: systemd started it again in $took s, after the wait"
+
+# However often greetd starts again, the wait is never refused for it.
+# greetd's own unit allows five starts in thirty seconds.
+for _ in 1 2 3 4 5 6 7 8; do systemctl start lumenstep-display.service; done
+[[ $(moment lumenstep-display.service Result) == success ]] || { systemctl status --no-pager lumenstep-display.service; exit 1; }
+systemctl reset-failed greetd.service
+
+# Drivers that never finish loading are waited for up to the limit, and the
+# wait still ends well: greetd starts on the firmware's card.
+loading yes
+limit=$(sed -n 's/^LIMIT = //p' "/usr/lib/lumenstep/greeter/display_ready.py")
+took=$(again)
+between "$took" "$limit" "$(awk -v limit="$limit" 'BEGIN { print limit + 4 }')" ||
+    { echo "With drivers still loading greetd took $took s to start, not about $limit"; exit 1; }
+[[ $(moment lumenstep-display.service Result) == success ]]
+said | tail -1 | grep -Fq 'Drivers were still loading after' || { said; exit 1; }
+echo "With drivers still loading: greetd started again after $took s"

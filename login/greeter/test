@@ -8,6 +8,7 @@ if [[ ${1:-} != container ]]; then
 fi
 test -f /run/.containerenv
 python3 -B /src/login/greeter/test_power.py
+python3 -B /src/login/greeter/test_display_ready.py
 (
     cd "$(mktemp -d)"
     cc -Wall -Wextra -Werror -I/src/desktop /src/login/greeter/test-gpu.c -o test-gpu
@@ -40,6 +41,22 @@ assert service['Service']['ExecCondition'] == '/usr/bin/plymouth --has-active-vt
 assert {'plymouth-quit.service', 'greetd.service'} <= set(service['Unit']['Before'].split())
 assert 'plymouth-quit-wait.service' not in service['Unit']['After'].split()
 
+# The wait for the display's driver holds the splash, the switch and greetd,
+# and gives up on its own well before systemd would stop it.
+sys.path.insert(0, str(root / 'greeter'))
+import display_ready
+name = 'lumenstep-display.service'
+assert f'Wants={name}' in (units / 'greetd.service.d/lumenstep.conf').read_text().splitlines()
+service = configparser.ConfigParser(strict=False)
+service.read(units / name)
+assert service['Service']['ExecStart'] == '/usr/bin/python3 -IB /usr/lib/lumenstep/greeter/display_ready.py'
+assert {'lumenstep-handoff.service', 'plymouth-quit.service', 'greetd.service'} <= set(service['Unit']['Before'].split())
+assert service['Unit']['ConditionKernelCommandLine'] == '!nomodeset'
+assert service['Service']['Type'] == 'oneshot'
+assert service['Unit']['StartLimitIntervalSec'] == '0'
+assert display_ready.LIMIT + 2 < float(service['Service']['TimeoutStartSec'].removesuffix('s'))
+assert subprocess.run([sys.executable, '-IB', root / 'greeter/display_ready.py']).returncode == 0
+
 # The packaged clock rule follows the system locale.
 for locale, expected in (('en_US.UTF-8', '12h'), ('de_DE.UTF-8', '24h')):
     code = 'import sys; sys.path.insert(0, sys.argv[1]); import clock_format; print(clock_format.effective_clock_format("auto"))'
@@ -50,5 +67,26 @@ export LUMEN_GREETER_BACKGROUND="$ROOT/opt/LumenGreeter.app/Resources/Dusk.png"
 LD_LIBRARY_PATH="$ROOT/opt/lumen" timeout 150 dbus-run-session -- "$ROOT/opt/lumen/labwc-native" \
     -C "$ROOT/greeter" -S 'env -u LD_LIBRARY_PATH python3 -IB /src/login/greeter/mock.py'
 test -e "$HOME/passed"
+# A compositor whose display is taken away leaves, so that greetd can start
+# another on the display that is there now. It used to stay, with nothing to
+# draw on and no keyboard. A second compositor stands in for the display.
+(
+    export XDG_RUNTIME_DIR=$(mktemp -d)
+    compositor=("$ROOT/opt/lumen/labwc-native" -C "$ROOT/greeter")
+    LD_LIBRARY_PATH="$ROOT/opt/lumen" "${compositor[@]}" 2>/dev/null &
+    display=$!
+    timeout 10 bash -c 'until [[ -S $XDG_RUNTIME_DIR/wayland-0 ]]; do sleep 0.1; done'
+    env -u WLR_BACKENDS -u LUMEN_GREETER_BACKGROUND WAYLAND_DISPLAY=wayland-0 LD_LIBRARY_PATH="$ROOT/opt/lumen" \
+        "${compositor[@]}" 2>"$XDG_RUNTIME_DIR/log" &
+    nested=$!
+    timeout 10 bash -c 'until [[ -S $XDG_RUNTIME_DIR/wayland-1 ]]; do sleep 0.1; done'
+    kill -KILL "$display"
+    status=0
+    timeout 10 bash -c 'while kill -0 "$1" 2>/dev/null; do sleep 0.1; done' wait "$nested" ||
+        { kill -KILL "$nested"; echo 'The compositor stayed after its display was gone.' >&2; exit 1; }
+    wait "$nested" || status=$?
+    grep -Fq 'the display backend is gone, leaving' "$XDG_RUNTIME_DIR/log"
+    ((status == 1))
+)
 # The session that takes the sign-in screen's place on a computer set up for someone else.
 timeout 300 env -i PATH="$PATH" bash /src/first-start/session-test container
