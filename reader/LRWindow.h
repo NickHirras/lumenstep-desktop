@@ -144,7 +144,9 @@ typedef enum {
 
 // Programmatic helpers (used by CLI flags, Desktop MCP & tests)
 - (id)initWithHeadlessStore:(LRStore *)customStore;
+- (void)openOPMLFile:(NSString *)path;
 - (BOOL)importOPMLFromPath:(NSString *)path;
+- (BOOL)importOPMLData:(NSData *)data named:(NSString *)name;
 - (BOOL)exportOPMLToPath:(NSString *)path;
 - (BOOL)subscribeToURL:(NSString *)url title:(NSString *)title folder:(NSString *)folder;
 - (BOOL)selectArticleMatching:(NSString *)idOrQuery;

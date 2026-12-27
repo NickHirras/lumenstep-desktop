@@ -20,6 +20,7 @@
 #import "../kit/LumenProgress.inc"
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
 #import "../kit/LumenPrint.inc"
+#import "../kit/LumenLoad.inc"
 #import "../kit/LumenHelper.inc"
 #import "LMSummary.inc"
 #import "../kit/AccountClient.h"
@@ -490,6 +491,7 @@ static NSString *const LMDraftsSource = @"local:drafts";
     NSString *bodyError;
     NSMutableDictionary *attachmentStates, *attachmentFiles;
     NSString *savedAttachment;
+    LMOpener *savedOpening;
     unsigned attachmentSerial;
 
     unsigned writeSerial;
@@ -2095,18 +2097,47 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
     }
     return YES;
 }
+// The chosen files are read on a reader thread, since any of them may be on
+// a drive that answers late. context: "paths", "remaining" bytes of the
+// 5 MiB a message may carry, and "room" for that many more files.
+static id MailReadFiles(NSString *first, id context, LMDiskAsk *ask) {
+    (void)first;
+    NSUInteger remaining = [[context objectForKey:@"remaining"] unsignedIntegerValue];
+    NSUInteger room = [[context objectForKey:@"room"] unsignedIntegerValue];
+    NSMutableArray *read = [NSMutableArray array];
+    BOOL overflow = NO;
+    for (id path in [context objectForKey:@"paths"]) {
+        if ([ask isCancelled]) return nil;
+        if (![path isKindOfClass:[NSString class]]) continue;
+        if ([read count] >= room) { overflow = YES; break; }
+        NSDictionary *file = LMailImportFile(path,remaining);
+        [read addObject:file];
+        remaining -= MIN(remaining,LMailNumber([file objectForKey:@"size"]));
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:read, @"files", [NSNumber numberWithBool:overflow], @"overflow", nil];
+}
 - (void)importPaths:(NSArray *)paths {
     if (![self canEdit]) return;
+    NSString *first = nil;
+    for (id path in paths) if (!first && [path isKindOfClass:[NSString class]]) first = path;
+    if (!first) return;
+    if ([[LMLoad loadsIn:window] count]) {
+        [self setStatus:@"Still adding the files chosen before." error:NO];
+        return;
+    }
     NSUInteger remaining = 5U << 20;
     for (NSDictionary *f in files) remaining -= MIN(remaining,LMailNumber([f objectForKey:@"size"]));
-    BOOL overflow = NO;
-    for (id path in paths) {
-        if (![path isKindOfClass:[NSString class]]) continue;
-        if ([files count] >= 20) { overflow = YES; break; }
-        NSDictionary *file = LMailImportFile(path,remaining);
-        [files addObject:file];
-        remaining -= LMailNumber([file objectForKey:@"size"]);
-    }
+    NSDictionary *asked = [NSDictionary dictionaryWithObjectsAndKeys:paths, @"paths",
+        [NSNumber numberWithUnsignedInteger:remaining], @"remaining",
+        [NSNumber numberWithUnsignedInteger:20 - MIN((NSUInteger)20,[files count])], @"room", nil];
+    [LMLoad open:first work:MailReadFiles context:asked in:window target:self action:@selector(filesRead:)];
+}
+- (void)filesRead:(LMLoad *)load {
+    if ([load isStopped] || ![self canEdit]) return;
+    NSDictionary *read = [load result];
+    if (!read) { [self setStatus:[load failureMessage] error:YES]; return; }
+    BOOL overflow = [[read objectForKey:@"overflow"] boolValue];
+    [files addObjectsFromArray:[read objectForKey:@"files"]];
     [self contentChanged:nil];
     [self updateFiles]; [self layoutAll];
     if (overflow) [self setStatus:@"Only the first 20 files were added." error:YES];
@@ -2803,7 +2834,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     [listStatus release]; [listError release]; [query release]; [phaseText release];
     [selectedId release]; [selectedRow release]; [bodyError release];
     [notificationTarget release]; [wantedMessage release]; [wantedSources release];
-    [attachmentStates release]; [attachmentFiles release]; [savedAttachment release]; [pendingWrites release]; [bannerText release]; [pendingLocation release];
+    [attachmentStates release]; [attachmentFiles release]; [savedAttachment release]; [savedOpening stop]; [savedOpening release]; [pendingWrites release]; [bannerText release]; [pendingLocation release];
     [super dealloc];
 }
 
@@ -4613,13 +4644,22 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 // The saved copy opens in its app. When no app here opens its kind, the
 // shared sheet says so and leads to apps that do.
 - (void)openSavedFile:(NSString *)path {
-    NSString *name = [path lastPathComponent];
-    LMReview *review = nil;
-    LMOpenResult result = [LMOpener openPath:path owner:window header:0 review:&review];
-    [review setTextScale:MailScale() touch:NO rightToLeft:MailRTL(surface)];
-    LMTrace(@"Mail attachment: open %@ result=%d", name, (int)result);
-    if (result == LMOpenUnavailable)
+    // Asked without waiting: telling a file's kind reads its first bytes, and
+    // Downloads is not on this computer's own disk for everyone.
+    [savedOpening stop];
+    [savedOpening release];
+    savedOpening = [[LMOpener openPath:path owner:window header:0 target:self action:@selector(savedFileOpened:)] retain];
+}
+
+- (void)savedFileOpened:(LMOpener *)opener {
+    if (opener != savedOpening) return;
+    NSString *name = [[opener path] lastPathComponent];
+    [[opener review] setTextScale:MailScale() touch:NO rightToLeft:MailRTL(surface)];
+    LMTrace(@"Mail attachment: open %@ result=%d", name, (int)[opener result]);
+    if ([opener result] == LMOpenUnavailable)
         [self showBanner:[NSString stringWithFormat:@"“%@” couldn’t be opened. It is in Downloads.", name] kind:1];
+    [savedOpening autorelease];
+    savedOpening = nil;
 }
 
 - (void)openSavedAttachment:(id)sender { if (savedAttachment) [self openSavedFile:savedAttachment]; }

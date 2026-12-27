@@ -89,6 +89,9 @@ typedef enum {
 - (void)saveGamePanel:(id)sender;
 - (void)copyFEN:(id)sender;
 - (void)pasteFEN:(id)sender;
+// Reads on a reader thread and says what went wrong in the window.
+- (void)openGameFile:(NSString *)path;
+// Reads at once: for a file that is known to be at hand.
 - (BOOL)loadGameFromFile:(NSString *)path error:(NSString **)outError;
 - (BOOL)saveGameToFile:(NSString *)path error:(NSString **)outError;
 

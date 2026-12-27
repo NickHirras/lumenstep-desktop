@@ -16,6 +16,7 @@
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenHelper.inc"
+#import "../kit/LumenLoad.inc"
 #import "../mail/LMSummary.inc"
 
 @interface LRReaderController (Private) <LMTransitionLayout>
@@ -1207,7 +1208,7 @@ static NSString *lrFullDateString(NSDate *date) {
     NSString *path = [ud stringForKey:@"ImportOPML"], *url = [ud stringForKey:@"SubscribeURL"];
     NSString *selArt = [ud stringForKey:@"SelectArticle"];
     if ([store libraryUnreadable]) return;
-    if ([path length]) [self importOPMLFromPath:path];
+    if ([path length]) [self openOPMLFile:path];
     if ([url length]) [self subscribeToURL:url title:nil folder:@"Subscriptions"];
     if ([selArt length] && ([path length] || [url length])) {
         [self selectArticleMatching:selArt];
@@ -1263,11 +1264,44 @@ static NSString *lrFullDateString(NSDate *date) {
 #import "LRLayout.inc"
 #import "LRReading.inc"
 #import "LRUpdates.inc"
+// A list someone chose may be on a drive that answers late: a reader thread
+// fetches it, and the window carries on until then.
+- (void)openOPMLFile:(NSString *)path {
+    if ([store libraryUnreadable] || ![path length]) return;
+    [LMLoad open:path work:LMLoadBytes context:[NSNumber numberWithUnsignedLongLong:64ULL << 20] in:window
+          target:self action:@selector(opmlFileRead:)];
+}
+
+- (void)opmlFileRead:(LMLoad *)load {
+    if ([load isStopped]) return;
+    if ([load result]) [self importOPMLData:[load result] named:[[load path] lastPathComponent]];
+    else [self setBanner:[load failureMessage] isError:YES];
+}
+
+- (void)grrFileRead:(LMLoad *)load {
+    if ([load isStopped]) return;
+    if (![load result]) { [self setBanner:[load failureMessage] isError:YES]; return; }
+    NSString *err = nil;
+    NSUInteger count = [store importLegacyGrrPlistData:[load result] error:&err];
+    if (count > 0) {
+        [self saveLibrary];
+        [self reload];
+        [self setBanner:[NSString stringWithFormat:@"Migrated %lu feed%@ from legacy Grr library",
+            (unsigned long)count, count == 1 ? @"" : @"s"] isError:NO];
+    } else {
+        [self setBanner:(err ?: @"No feeds imported from Grr plist") isError:YES];
+    }
+}
+
+// Reads at once: for a file that is known to be at hand.
 - (BOOL)importOPMLFromPath:(NSString *)path {
+    return [self importOPMLData:[NSData dataWithContentsOfFile:path] named:[path lastPathComponent]];
+}
+
+- (BOOL)importOPMLData:(NSData *)data named:(NSString *)name {
     if ([store libraryUnreadable]) return NO;
-    NSData *data = [NSData dataWithContentsOfFile:path];
     if (![data length]) {
-        [self setBanner:[NSString stringWithFormat:@"Could not read OPML file: %@", [path lastPathComponent]] isError:YES];
+        [self setBanner:[NSString stringWithFormat:@"Could not read OPML file: %@", name] isError:YES];
         return NO;
     }
     NSString *err = nil;
@@ -1289,7 +1323,7 @@ static NSString *lrFullDateString(NSDate *date) {
     [self reload];
     if (!saved) return NO;
     [self setBanner:[NSString stringWithFormat:@"Imported %lu subscription%@ from %@",
-        (unsigned long)count, count == 1 ? @"" : @"s", [path lastPathComponent]] isError:NO];
+        (unsigned long)count, count == 1 ? @"" : @"s", name] isError:NO];
     return YES;
 }
 
@@ -1321,8 +1355,7 @@ static NSString *lrFullDateString(NSDate *date) {
     [panel setAllowsMultipleSelection:NO];
     [panel setAllowedFileTypes:[NSArray arrayWithObjects:@"opml", @"xml", nil]];
     if ([panel runModal] == NSOKButton) {
-        NSString *p = [[panel URL] path];
-        if ([p length]) [self importOPMLFromPath:p];
+        [self openOPMLFile:[[panel URL] path]];
     }
 }
 
@@ -1347,18 +1380,9 @@ static NSString *lrFullDateString(NSDate *date) {
     [panel setAllowsMultipleSelection:NO];
     if ([panel runModal] == NSOKButton) {
         NSString *p = [[panel URL] path];
-        if ([p length]) {
-            NSString *err = nil;
-            NSUInteger count = [store importLegacyGrrPlistAtPath:p error:&err];
-            if (count > 0) {
-                [self saveLibrary];
-                [self reload];
-                [self setBanner:[NSString stringWithFormat:@"Migrated %lu feed%@ from legacy Grr library",
-                    (unsigned long)count, count == 1 ? @"" : @"s"] isError:NO];
-            } else {
-                [self setBanner:(err ?: @"No feeds imported from Grr plist") isError:YES];
-            }
-        }
+        if ([p length])
+            [LMLoad open:p work:LMLoadBytes context:[NSNumber numberWithUnsignedLongLong:64ULL << 20] in:window
+                  target:self action:@selector(grrFileRead:)];
     }
 }
 

@@ -10,6 +10,7 @@
 #import "../kit/LumenScroll.inc"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenCheckpoint.inc"
+#import "../kit/LumenLoad.inc"
 
 enum {
     LCComputerSetupHeight = 88
@@ -1805,6 +1806,27 @@ typedef enum {
     return YES;
 }
 
+// A game someone chose may be on a drive that answers late: a reader thread
+// fetches it, and the board stays as it is until then.
+- (void)openGameFile:(NSString *)path {
+    if (![path length]) return;
+    [LMLoad open:path work:LMLoadBytes context:[NSNumber numberWithUnsignedLongLong:8ULL << 20] in:window
+          target:self action:@selector(gameFileRead:)];
+}
+
+- (void)gameFileRead:(LMLoad *)load {
+    if ([load isStopped]) return;
+    NSData *data = [load result];
+    NSString *text = data ? [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease] : nil;
+    NSString *err = data ? (text ? nil : @"Could not read file.") : [load failureMessage];
+    if (err || ![self importText:text error:&err]) {
+        [self showError:err ?: @"Load failed"];
+        fprintf(stderr, "Failed to load %s: %s\n", [[load path] UTF8String], [(err ?: @"unknown error") UTF8String]);
+        return;
+    }
+    fprintf(stderr,"Loaded game from %s (plies=%lu)\n",[[load path] UTF8String],(unsigned long)[game plyCount]);
+}
+
 - (BOOL)importText:(NSString *)text error:(NSString **)outError {
     BOOL preserve = [game plyCount] || [game isGameOver] || imported || !previous;
     NSDictionary *current = [self snapshot];
@@ -1849,12 +1871,7 @@ typedef enum {
     NSArray *types = [NSArray arrayWithObjects:@"pgn", @"fen", @"txt", nil];
     if ([panel runModalForDirectory:[self defaultGamesDirectory] file:nil types:types] == NSOKButton) {
         NSArray *files = [panel filenames];
-        if ([files count] > 0) {
-            NSString *err = nil;
-            if (![self loadGameFromFile:[files objectAtIndex:0] error:&err]) {
-                [self showError:err ?: @"Load failed"];
-            }
-        }
+        if ([files count] > 0) [self openGameFile:[files objectAtIndex:0]];
     }
 }
 

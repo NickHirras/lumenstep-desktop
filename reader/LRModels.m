@@ -989,7 +989,10 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
 }
 
 - (NSUInteger)importLegacyGrrPlistAtPath:(NSString *)path error:(NSString **)errorOut {
-    NSData *data = [NSData dataWithContentsOfFile:path];
+    return [self importLegacyGrrPlistData:[NSData dataWithContentsOfFile:path] error:errorOut];
+}
+
+- (NSUInteger)importLegacyGrrPlistData:(NSData *)data error:(NSString **)errorOut {
     if (![data length]) {
         if (errorOut) *errorOut = @"Could not read legacy Grr file";
         return 0;

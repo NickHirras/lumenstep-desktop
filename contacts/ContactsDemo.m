@@ -26,6 +26,7 @@
 #import "../kit/LumenLifetime.inc"
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
 #import "../kit/LumenPrint.inc"
+#import "../kit/LumenLoad.inc"
 #import "../kit/GoogleView.h"
 #import "../kit/AccountClient.h"
 
@@ -930,6 +931,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 - (void)closeEditForm;
 - (void)beginNew:(id)sender;
 - (BOOL)importVCardFiles:(NSArray *)paths;
+- (BOOL)importVCardTexts:(NSArray *)texts;
 - (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options;
 - (BOOL)lumenActivateWithOptions:(NSDictionary *)options;
 - (NSDictionary *)openContact:(NSString *)identifier query:(NSString *)query;
@@ -2887,8 +2889,19 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     [panel setTitle:@"Choose Contact Photo"];
     NSArray *types = [NSArray arrayWithObjects:@"png", @"jpg", @"jpeg", @"tiff", @"tif", @"gif", nil];
     if ([panel runModalForTypes:types] != NSOKButton) return;
-    NSString *path = [panel filename];
-    NSData *data = [NSData dataWithContentsOfFile:path];
+    // The picture may be on a drive that answers late: a reader thread fetches it.
+    [LMLoad open:[panel filename] work:LMLoadBytes context:[NSNumber numberWithUnsignedLongLong:64ULL << 20]
+              in:[self window] target:self action:@selector(photoRead:)];
+}
+
+- (void)photoRead:(LMLoad *)load {
+    if ([load isStopped] || !editing) return;
+    NSString *path = [load path];
+    NSData *data = [load result];
+    if (!data && [load failureCode] != EFBIG) {
+        [self showNotice:[load failureMessage] isError:YES isPositive:NO];
+        return;
+    }
     NSImage *img = data ? [[[NSImage alloc] initWithData:data] autorelease] : nil;
     if (!img || [img size].width <= 0 || [img size].height <= 0) {
         [self showNotice:@"Selected file is not a supported image." isError:YES isPositive:NO];
@@ -3836,8 +3849,41 @@ static NSString *contactsReadVCardFile(NSString *path) {
     return content;
 }
 
+// The text of each chosen vCard, on a reader thread: any of them may be on a
+// drive that answers late. context: the paths. One that cannot be read is "".
+static id contactsReadVCards(NSString *first, id context, LMDiskAsk *ask) {
+    (void)first;
+    NSMutableArray *texts = [NSMutableArray array];
+    for (id path in context) {
+        if ([ask isCancelled]) return nil;
+        [texts addObject:([path isKindOfClass:[NSString class]] ? contactsReadVCardFile(path) : nil) ?: @""];
+    }
+    return texts;
+}
+
 - (BOOL)importVCardFiles:(NSArray *)paths {
     if (!store || ![paths isKindOfClass:[NSArray class]] || ![paths count]) return NO;
+    [LMLoad open:[[paths objectAtIndex:0] description] work:contactsReadVCards context:paths in:[self window]
+          target:self action:@selector(vCardsRead:)];
+    return YES;
+}
+
+- (void)vCardsRead:(LMLoad *)load {
+    if ([load isStopped] || !store) return;
+    // Something else was begun while the files were on their way. They wait their turn.
+    if (editing || merging || creatingGroup || saving || LMWindowHasActiveSheet([self window])) {
+        [self performSelector:_cmd withObject:load afterDelay:0.3];
+        return;
+    }
+    if (![load result]) {
+        [self showNotice:[load failureMessage] isError:YES isPositive:NO];
+        return;
+    }
+    if ([self isOnlineMode]) [self switchToLocalGroup:nil favorites:NO];
+    [self importVCardTexts:[load result]];
+}
+
+- (BOOL)importVCardTexts:(NSArray *)paths {
     [progressBar setWavy:YES];
     [progressBar setCompleted:0 total:[paths count] label:@"Importing vCards"];
     [progressBar setWorkingDelayed:YES];
@@ -3846,8 +3892,7 @@ static NSString *contactsReadVCardFile(NSString *path) {
     NSUInteger imported = 0, fileIdx = 0;
     ADPerson *firstImported = nil;
     saving = YES;
-    for (NSString *path in paths) {
-        NSString *content = contactsReadVCardFile(path);
+    for (NSString *content in paths) {
         fileIdx++;
         [progressBar setCompleted:fileIdx total:[paths count] label:@"Importing vCards"];
         if (![content length]) continue;

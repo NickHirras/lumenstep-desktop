@@ -175,5 +175,6 @@ typedef enum {
 
 - (NSUInteger)markAllReadForFeedId:(NSString *)feedId;
 - (NSUInteger)importLegacyGrrPlistAtPath:(NSString *)path error:(NSString **)errorOut;
+- (NSUInteger)importLegacyGrrPlistData:(NSData *)data error:(NSString **)errorOut;
 
 @end

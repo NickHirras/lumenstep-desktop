@@ -12,6 +12,7 @@
 #include <taglib/tag_c.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <pthread.h>
 
 NSString *LMFormatDuration(double seconds) {
     if (seconds < 0 || seconds != seconds) seconds = 0;
@@ -201,6 +202,10 @@ static NSString *formatNameForPathAndSF(NSString *path, int sfFormat) {
         if (taglib_file_is_valid(tfile)) {
             TagLib_Tag *tag = taglib_file_tag(tfile);
             if (tag) {
+                // TagLib keeps the strings it hands out in one list for the whole
+                // process, and a file a person opens is read off the main thread.
+                static pthread_mutex_t strings = PTHREAD_MUTEX_INITIALIZER;
+                pthread_mutex_lock(&strings);
                 NSString *t = trimStr(taglib_tag_title(tag));
                 NSString *a = trimStr(taglib_tag_artist(tag));
                 NSString *al = trimStr(taglib_tag_album(tag));
@@ -214,6 +219,7 @@ static NSString *formatNameForPathAndSF(NSString *path, int sfFormat) {
                 if (y > 0) newYear = (NSInteger)y;
                 if (tr > 0) newTrack = (NSInteger)tr;
                 taglib_tag_free_strings();
+                pthread_mutex_unlock(&strings);
             }
             const TagLib_AudioProperties *props = taglib_file_audioproperties(tfile);
             if (props) {

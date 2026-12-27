@@ -13,6 +13,7 @@
 #import "../kit/LumenScroll.inc"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenCheckpoint.inc"
+#import "../kit/LumenLoad.inc"
 #import "LMMediaSession.inc"
 
 static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned ink) {
@@ -2220,13 +2221,42 @@ static NSString *LMAudioCastContentType(NSString *pathOrURL) {
     return [filename length] && [self openURLs:[NSArray arrayWithObject:filename] at:requestedSeek];
 }
 
+// The tags of each chosen file, on a reader thread: the files may be on a
+// drive that answers late or never. context: the paths.
+static id LMReadTracks(NSString *first, id context, LMDiskAsk *ask) {
+    (void)first;
+    NSMutableArray *read=[NSMutableArray array];
+    NSString *invalid=nil;
+    for (NSString *file in context) {
+        if ([ask isCancelled]) return nil;
+        LMTrack *track=[LMTrack isSupportedAudioPath:file]?[LMTrack trackFromFile:file]:nil;
+        if (track) [read addObject:track];
+        else if (!invalid) invalid=file;
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:read,@"tracks",invalid,@"invalid",nil];
+}
+
+- (void)tracksRead:(LMLoad *)load {
+    if ([load isStopped]) return;
+    NSDictionary *read=[load result];
+    NSArray *files=[read objectForKey:@"tracks"];
+    NSString *invalid=read?[read objectForKey:@"invalid"]:[load path];
+    double seconds=[[load context] count]==1?requestedSeek:-1;
+    if (!invalid && [files count] && [self loadIndex:0 context:files play:seconds<0 external:YES]) {
+        [self showFilePlayer];
+        if (seconds>=0) { [self applyRequestedSeek]; [engine play]; }
+        return;
+    }
+    [self raisePlayer:nil];
+    if (invalid) [self showToast:[NSString stringWithFormat:@"Could not open %@ · Check the audio file and try again",[invalid lastPathComponent]]];
+}
+
 - (BOOL)openURLs:(NSArray *)urls { return [self openURLs:urls at:-1]; }
 - (BOOL)openURLs:(NSArray *)urls at:(double)seconds {
     requestedSeek=seconds;
     if (![urls count]) { [self raisePlayer:nil]; return YES; }
     BOOL opened = NO;
     NSMutableArray *files=[NSMutableArray array];
-    NSString *invalid=nil;
     for (NSString *entry in urls) {
         NSString *path = LMDecodeLocalPath(entry);
         if (![path length]) continue;
@@ -2243,20 +2273,16 @@ static NSString *LMAudioCastContentType(NSString *pathOrURL) {
                 [self showToast:[NSString stringWithFormat:@"Imported playlist “%@”",[pl name]]];
                 opened=YES;
             }
-        } else {
-            LMTrack *track=[LMTrack isSupportedAudioPath:path]?[LMTrack trackFromFile:path]:nil;
-            if (track) [files addObject:track];
-            else if (!invalid) invalid=path;
-        }
+        } else [files addObject:path];
     }
-    if (!invalid && [files count] && [self loadIndex:0 context:files play:seconds<0 external:YES]) {
-        [self showFilePlayer];
-        if (seconds>=0) { [self applyRequestedSeek]; [engine play]; }
+    if ([files count]) {
+        // Reading a file's tags waits for its disk, so a reader thread does it.
+        // The notice goes in whichever window the person is looking at. With
+        // none on screen yet, the player the file will be shown in comes first.
+        if (![fileWindow isVisible] && ![mini isVisible] && ![window isVisible]) [self showFilePlayer];
+        NSWindow *shown=[fileWindow isVisible]?fileWindow:[mini isVisible]?mini:window;
+        [LMLoad open:[files objectAtIndex:0] work:LMReadTracks context:files in:shown target:self action:@selector(tracksRead:)];
         return YES;
-    }
-    if (invalid || [files count]) {
-        [self raisePlayer:nil];
-        if (invalid) [self showToast:[NSString stringWithFormat:@"Could not open %@ · Check the audio file and try again",[invalid lastPathComponent]]];
     }
     return opened;
 }

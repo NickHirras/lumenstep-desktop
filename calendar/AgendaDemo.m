@@ -19,6 +19,7 @@
 #import "../kit/LumenCheckpoint.inc"
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
 #import "../kit/LumenPrint.inc"
+#import "../kit/LumenLoad.inc"
 #import "../kit/GoogleView.h"
 #import "../kit/AccountClient.h"
 #include <fcntl.h>
@@ -1215,6 +1216,7 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 - (BOOL)createLocalEventIn:(AgendaCalendar *)calendar title:(NSString *)title start:(NSCalendarDate *)start
     minutes:(int)minutes allDay:(BOOL)allDay location:(NSString *)location;
 - (BOOL)importICSURLs:(NSArray *)urls;
+- (BOOL)importICSTexts:(NSArray *)texts;
 - (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options;
 - (BOOL)lumenActivateWithOptions:(NSDictionary *)options;
 - (NSDictionary *)openEvent:(NSString *)identifier query:(NSString *)query date:(NSString *)date;
@@ -3945,6 +3947,18 @@ static NSString *agendaPathFromURI(NSString *raw) {
     return YES;
 }
 
+// The text of each chosen calendar file, on a reader thread: any of them may
+// be on a drive that answers late. context: the paths.
+static id agendaReadICSFiles(NSString *first, id context, LMDiskAsk *ask) {
+    (void)first;
+    NSMutableArray *texts = [NSMutableArray array];
+    for (NSString *path in context) {
+        if ([ask isCancelled]) return nil;
+        [texts addObject:icsReadFileBounded(path) ?: @""];
+    }
+    return texts;
+}
+
 - (BOOL)importICSURLs:(NSArray *)urls {
     if (![urls isKindOfClass:[NSArray class]] || ![urls count]) return NO;
     NSMutableArray *paths = [NSMutableArray array];
@@ -3953,7 +3967,22 @@ static NSString *agendaPathFromURI(NSString *raw) {
         if (p) [paths addObject:p];
     }
     if (![paths count]) return NO;
+    [LMLoad open:[paths objectAtIndex:0] work:agendaReadICSFiles context:paths in:[self window]
+          target:self action:@selector(icsFilesRead:)];
+    return YES;
+}
 
+- (void)icsFilesRead:(LMLoad *)load {
+    if ([load isStopped]) return;
+    if (![load result]) {
+        [self showToast:[load failureMessage] error:YES];
+        return;
+    }
+    [self importICSTexts:[load result]];
+}
+
+// What the chosen files held, "" for one that could not be read.
+- (BOOL)importICSTexts:(NSArray *)paths {
     NSArray *locals = [self localCalendars];
     AgendaCalendar *target = nil;
     for (AgendaCalendar *cal in locals) {
@@ -3972,9 +4001,8 @@ static NSString *agendaPathFromURI(NSString *raw) {
     NSMutableArray *added = [NSMutableArray array];
     AgendaItem *firstExisting = nil;
     BOOL hadReadError = NO;
-    for (NSString *path in paths) {
-        NSString *content = icsReadFileBounded(path);
-        if (!content) { hadReadError = YES; continue; }
+    for (NSString *content in paths) {
+        if (![content length]) { hadReadError = YES; continue; }
         NSArray *parsed = icsParseEvents(content);
         for (NSDictionary *ev in parsed) {
             NSString *uid = [ev objectForKey:@"uid"];

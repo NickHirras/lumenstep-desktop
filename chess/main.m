@@ -258,14 +258,7 @@
             }
         }
     }
-    if (filePath && [filePath length] > 0) {
-        NSString *err = nil;
-        if (![windowController loadGameFromFile:filePath error:&err]) {
-            [windowController showError:err];
-            fprintf(stderr, "Failed to load %s: %s\n",
-                    [filePath UTF8String], [(err ?: @"unknown error") UTF8String]);
-        }
-    }
+    if ([filePath length]) [windowController openGameFile:filePath];
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {

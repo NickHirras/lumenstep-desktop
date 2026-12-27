@@ -238,7 +238,8 @@ static NSString *LRDecodeLocalPath(NSString *entry) {
     (void)app;
     NSString *ext = [[filename pathExtension] lowercaseString];
     if ([ext isEqualToString:@"opml"] || [ext isEqualToString:@"xml"]) {
-        return [controller importOPMLFromPath:filename];
+        [controller openOPMLFile:filename];
+        return YES;
     }
     return NO;
 }
