@@ -138,7 +138,7 @@ In **System Settings → Theme & Colors**, choose **Light**, **Dark** or **Autom
 
 **Other applications** can follow light and dark mode while running. Select the app’s system theme option. The native desktop publishes changes through GSettings, the XDG Settings portal and the Qt 6 GTK platform theme, including the unified trailing window button layout (`:minimize,maximize,close`) and always-visible symbols for standard GTK header bars. **Network → Manage connections** opens the GTK 3 NetworkManager editor. Apps with a forced theme, custom-drawn frames or sites without dark-mode styles may keep their own colors or button layout. GTK controls use Lumen colors and typography where supported.
 
-Run `bash desktop/toolkit-test` after building the desktop to check GTK 3, GTK 4, libadwaita, Qt 6 and Chromium on a private Wayland display. The optional `bash desktop/toolkit-test chrome` uses a read-only installation from `/opt/google/chrome` and a temporary browser profile. Both tests keep the clients open and check manual and scheduled changes against a local page using `prefers-color-scheme`.
+Run `bash desktop/toolkit-test` after building the desktop to check GTK 3, GTK 4, libadwaita, Qt 6 and Google Chrome on a private Wayland display. Chrome comes from Google's own signed archive, since Ubuntu carries Chromium only as a snap, and runs with a temporary profile. The test keeps the clients open and checks manual and scheduled changes against a local page using `prefers-color-scheme`.
 
 [![Network status in System Settings on Debian 13](docs/screenshots/settings.png)](docs/screenshots/settings.png)
 

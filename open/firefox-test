@@ -17,7 +17,7 @@ if [[ $stage == host ]]; then
     ls "$packages"/lumenstep-runtime_*.deb >/dev/null
     image=${LUMEN_OPEN_FIREFOX_IMAGE:-localhost/lumen-open-firefox-test}
     podman build -q -t "$image" --build-arg base="${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" \
-        -f open/test/Containerfile.firefox open/test
+        -f open/test/Containerfile.firefox .
     out=build/open-firefox
     rm -rf "$out" && mkdir -p "$out"
     exec podman run --rm --init --network=none --cpus=4 --security-opt mask=/usr/bin/Xwayland \

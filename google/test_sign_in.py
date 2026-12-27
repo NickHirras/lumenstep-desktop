@@ -135,7 +135,14 @@ if knocks:
         let_in(door)
         if set(door.reading) - before:
             note("connected")
-    sign_in.parsed, sign_in.stranger, sign_in.answer, sign_in.Door.admit = parsed, stranger, answer, admit
+    def leave(door, connection, go=sign_in.Door.leave):
+        # Whoever is no longer read, and how much they had said: all of a request, which is asked about
+        # next, or what they were hung up on in the middle of. A browser may connect and say nothing.
+        said = len(door.reading[connection][0])
+        go(door, connection)
+        note("left", said)
+    sign_in.parsed, sign_in.stranger, sign_in.answer = parsed, stranger, answer
+    sign_in.Door.admit, sign_in.Door.leave = admit, leave
 print(json.dumps(hub.respond(json.load(sys.stdin))))
 '''
 (WORK / "hub.py").write_text(HUB)

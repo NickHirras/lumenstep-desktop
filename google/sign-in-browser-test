@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Turn Drive on with the real Firefox and the real Chromium as the person's browser, against the
+# Turn Drive on with the real Firefox and the real Chrome as the person's browser, against the
 # stand-in for Google of google/sign-in-test, in a container with no network. The browsers are
 # started the way the session starts them: its xdg-open, gio, the person's default browser. See
 # test_sign_in_browsers.py. Building the image needs the network, the test has none. What each
@@ -13,7 +13,7 @@ if [[ $stage == host ]]; then
     if [[ -z ${LUMEN_SIGN_IN_BROWSERS_IMAGE:-} ]]; then
         python3 -B desktop/image_cache.py ensure localhost/lumen-goa-debs google/Containerfile.debs .
         python3 -B desktop/image_cache.py ensure localhost/lumen-goa-test google/Containerfile.test .
-        python3 -B desktop/image_cache.py ensure "$image" google/Containerfile.browsers google
+        python3 -B desktop/image_cache.py ensure "$image" google/Containerfile.browsers .
     fi
     out=build/sign-in-browsers
     rm -rf "$out" && mkdir -p "$out"

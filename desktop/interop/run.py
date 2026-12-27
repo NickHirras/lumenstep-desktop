@@ -68,7 +68,7 @@ try:
     for name in ('gtk', 'gtk4', 'qt', 'adw'):
         clients.append(subprocess.Popen([sys.executable, '-B', '/desktop/interop/probe.py', name]))
     with Path('/tmp/browser.log').open('w') as log:
-        browser = os.getenv('BROWSER', 'chromium')
+        browser = os.getenv('BROWSER', 'google-chrome')
         print('Testing', browser)
         clients.append(subprocess.Popen([browser, '--ozone-platform=wayland', '--no-first-run',
             '--no-default-browser-check', '--user-data-dir=/tmp/test-browser', '--disable-gpu',

@@ -1,0 +1,54 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# For test images only: install a real browser from its publisher's own signed APT archive.
+# Ubuntu 26.04 carries Firefox and Chromium only as snaps, which a container cannot run.
+#
+#     browser-source firefox    Firefox ESR, from Mozilla
+#     browser-source chrome     Google Chrome, from Google
+#
+# The archive is trusted for nothing but itself (Signed-By), and its key must be the one named
+# here: a key that changed fails the build. Where the publisher has no build for this
+# architecture, this says so and installs nothing, and a test goes without that browser.
+# Nothing here is packaged, and no LumenStep installation gets a browser this way.
+set -euo pipefail
+case ${1:-} in
+    firefox)
+        package=firefox-esr host=packages.mozilla.org suite=mozilla
+        archive=https://packages.mozilla.org/apt
+        key=https://packages.mozilla.org/apt/repo-signing-key.gpg
+        fingerprint=35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3 ;;
+    chrome)
+        package=google-chrome-stable host=dl.google.com suite=stable
+        archive=https://dl.google.com/linux/chrome/deb
+        key=https://dl.google.com/linux/linux_signing_key.pub
+        fingerprint=EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796
+        # Chrome's package would add an archive and a key of its own. This one stays the only one.
+        printf '%s\n' 'repo_add_once="false"' 'repo_reenable_on_distupgrade="false"' >/etc/default/google-chrome ;;
+    *) echo "usage: $0 firefox|chrome" >&2; exit 2 ;;
+esac
+[[ -e /run/.containerenv && $EUID == 0 ]] || { echo 'Only while building a test image.' >&2; exit 2; }
+export DEBIAN_FRONTEND=noninteractive
+apt-get -o APT::Update::Error-Mode=any update
+apt-get install -y --no-install-recommends ca-certificates curl gpg
+keyring=/etc/apt/keyrings/$host.asc
+install -d -m755 /etc/apt/keyrings
+curl -fsSL --proto '=https' "$key" -o "$keyring"
+chmod 644 "$keyring"
+# The fingerprint of every primary key in the file: exactly the one expected.
+scratch=$(mktemp -d)
+found=$(gpg --homedir "$scratch" --show-keys --with-colons "$keyring" |
+    awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }')
+rm -rf "$scratch"
+[[ $found == "$fingerprint" ]] || { echo "The key at $key is ${found:-unreadable}, not $fingerprint." >&2; exit 1; }
+printf '%s\n' 'Types: deb' "URIs: $archive" "Suites: $suite" 'Components: main' "Signed-By: $keyring" \
+    >"/etc/apt/sources.list.d/$host.sources"
+# An archive that cannot be read or whose signature does not hold ends the build here.
+apt-get -o APT::Update::Error-Mode=any update
+if ! apt-cache show "$package" >/dev/null 2>&1; then
+    echo "No $package for $(dpkg --print-architecture) at $host. Tests go without it."
+    exit 0
+fi
+apt-get install -y --no-install-recommends "$package"
+# It came from the publisher, not from an archive that happens to carry the same name.
+apt-cache policy "$package" | grep -A1 '^ \*\*\* ' | grep -F " $archive " >/dev/null ||
+    { echo "$package did not come from $archive." >&2; exit 1; }

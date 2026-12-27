@@ -22,7 +22,7 @@ PYTHONPATH=desktop /usr/bin/python3 -B -m unittest discover -s desktop -p 'test_
 ./lumen desktop-native-test      # Native Wayland shell, menus, and apps
 bash desktop/profile-shell       # Isolated idle and launcher CPU, memory and pactl counts
 bash desktop/about-ui-test       # Branded System Settings → About page across OEMs, themes, and 320px compact layout
-bash desktop/toolkit-test        # Live Light/Dark sync for GTK, Qt, and Chromium
+bash desktop/toolkit-test        # Live Light/Dark sync for GTK, Qt, and Chrome
 ./lumen switcher-test            # Alt+Tab Window Switcher overlay
 ./lumen unresponsive-test        # Not Responding detection and Force Quit overlay
 ./lumen media-keys-test          # Media, volume, and brightness keys + OSD

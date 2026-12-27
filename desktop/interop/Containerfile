@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+# GTK 3, GTK 4, libadwaita, Qt 6 and Chrome on top of the desktop image, for desktop/toolkit-test.
+# Ubuntu carries Chromium only as a snap, so Chrome comes from Google (desktop/browser-source).
 FROM localhost/lumen-desktop
 ARG DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    qt6-gtk-platformtheme chromium chromium-sandbox python3-pyqt6 gir1.2-gtk-4.0 gir1.2-adw-1 \
+COPY desktop/browser-source /usr/local/sbin/
+RUN browser-source chrome && apt-get install -y --no-install-recommends \
+    qt6-gtk-platformtheme python3-pyqt6 gir1.2-gtk-4.0 gir1.2-adw-1 \
     gsettings-desktop-schemas xdg-desktop-portal xdg-desktop-portal-gtk

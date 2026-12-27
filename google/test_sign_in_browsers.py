@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Turning Drive on with the real Firefox and the real Chromium, against the stand-in for Google.
+"""Turning Drive on with the real Firefox and the real Chrome, against the stand-in for Google.
 
 google/sign-in-browser-test runs this as a made-up person in a container with no network, inside a
-Wayland compositor, with the session's own xdg-open first on the path. The browsers are the ones
-Debian ships, with a new profile each, started the way the session starts them: xdg-open hands the
+Wayland compositor, with the session's own xdg-open first on the path. The browsers are their
+publishers' own builds, with a new profile each, started the way the session starts them: xdg-open hands the
 address to gio, and gio to the person's browser. Nothing drives them from inside. Where Google's
 page needs a click, the pointer clicks it, and a page is reloaded with F5.
 
@@ -100,8 +100,9 @@ def until(test, what, seconds=60):
 
 
 class Browser(T.Settings):
-    """One browser as the person's own. A subclass names its desktop entry and its program."""
-    entry = program = None
+    """One browser as the person's own. A subclass names its desktop entry, its program and what its
+    processes are called where that is not the program's name."""
+    entry = program = process = None
 
     @classmethod
     def setUpClass(cls):
@@ -123,11 +124,12 @@ class Browser(T.Settings):
 
     @classmethod
     def running(cls):
-        return subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", cls.program], capture_output=True).returncode == 0
+        return subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", cls.process or cls.program],
+                              capture_output=True).returncode == 0
 
     @classmethod
     def quit(cls, how=signal.SIGTERM):
-        subprocess.run(["pkill", f"-{int(how)}", "-u", str(os.getuid()), "-f", cls.program])
+        subprocess.run(["pkill", f"-{int(how)}", "-u", str(os.getuid()), "-f", cls.process or cls.program])
         for _ in range(100):
             if not cls.running():
                 break
@@ -213,9 +215,14 @@ class Browser(T.Settings):
         self.assertEqual(held, [(os.getuid(), "of this account")] * len(held), came)
         self.assertGreaterEqual(len(held), 2, came)
         self.assertNotIn("This page only opens once.", [title for _, title in answers], came)
-        # Everyone who connected was heard. A browser that is hung up on may ask again by itself, as
-        # Firefox does, or show the person that the site cannot be reached, as Chromium does.
-        self.assertEqual(sum(1 for line in came if line[0] == "connected"), len(asked), came)
+        # Everyone who said anything was heard to the end. A browser that is hung up on may ask again by
+        # itself, as Firefox does, or show the person that the site cannot be reached, as Chrome does.
+        # Chrome also connects ahead of what it asks and leaves some of those unused: they said nothing.
+        left = [(line[1], came[at + 1][0] if at + 1 < len(came) else None)
+                for at, line in enumerate(came) if line[0] == "left"]
+        unheard = [said for said, then in left if then != "asked"]
+        self.assertEqual(unheard, [0] * len(unheard), came)
+        self.assertEqual(len(left) - len(unheard), len(asked), came)
 
     def test_1_started_by_the_sign_in(self):
         self.assertFalse(self.running())
@@ -279,16 +286,21 @@ class Firefox(Browser):
 
     @classmethod
     def trusts(cls, authority):
-        # Firefox keeps its own list of authorities. Its policies add the stand-in's, and nothing else.
+        # Firefox keeps its own list of authorities. Its policies add the stand-in's. They also make the
+        # person someone who has opened Firefox before: Mozilla's build covers a new person's first page
+        # with its terms of use until they press Continue.
         Path("/usr/lib/firefox-esr/distribution/policies.json").write_text(json.dumps(
-            dict(policies=dict(Certificates=dict(Install=[str(authority)])))))
+            dict(policies=dict(Certificates=dict(Install=[str(authority)]), SkipTermsOfUse=True))))
 
 
-class Chromium(Browser):
-    entry, program = "chromium.desktop", "chromium"
+class Chrome(Browser):
+    entry, program, process = "google-chrome.desktop", "google-chrome", "/opt/google/chrome/chrome"
 
     @classmethod
     def trusts(cls, authority):
+        # Someone who has opened Chrome before: it asks nothing about itself before it shows a page.
+        (HOME / ".config/google-chrome").mkdir(parents=True, exist_ok=True)
+        (HOME / ".config/google-chrome/First Run").touch()
         store = HOME / ".pki/nssdb"
         store.mkdir(parents=True, exist_ok=True)
         subprocess.run(["certutil", "-d", f"sql:{store}", "-N", "--empty-password"], check=True, capture_output=True)
