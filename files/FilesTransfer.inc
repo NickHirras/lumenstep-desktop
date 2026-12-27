@@ -205,8 +205,12 @@ typedef enum { FilesDiskPreparing, FilesDiskErasing, FilesDiskCopying, FilesDisk
 @public
     FilesOperation operation, originalOperation;
     NSString *source, *target, *revision, *destinationID, *committed, *reason;
-    // What a name conflict review showed: the item in the way and the free name.
-    NSString *reviewedStamp, *alternative;
+    // What a name conflict review shows, read from the disk once and off the
+    // main thread: the item in the way as it was, a free name beside it, both
+    // ends in words, and whether the two look the same. See -collisionFacts.
+    NSString *reviewedStamp, *alternative, *reviewedTarget, *incoming, *inTheWay;
+    BOOL expected, same, keepsBoth, stale;
+    FilesTransfer *undo;        // What takes the finished work back, found by the worker.
     BOOL skipped, complete, collision, cloud, protectedSource, uncertain;
     int collides;       // Whether the target name was taken when the job was planned. -1: look.
     NSArray *archiveSources;
@@ -237,16 +241,20 @@ typedef enum { FilesDiskPreparing, FilesDiskErasing, FilesDiskCopying, FilesDisk
                             to:(NSString *)destination
                 explicitTarget:(BOOL)isExplicit;
 + (instancetype)writeImage:(NSString *)image toDrive:(FilesDrive *)picked installer:(FilesInstaller *)found;
+// The same from what a worker already read of the image, for the main thread.
++ (instancetype)writeImage:(NSString *)image as:(NSString *)stamp toDrive:(FilesDrive *)picked installer:(FilesInstaller *)found;
 + (instancetype)imageOfDrive:(FilesDrive *)picked to:(NSString *)destination;
 - (void)progressed;
+- (NSString *)sourcePath;
 - (NSString *)displayLabel;
 - (NSString *)incomingDescription;
 - (NSString *)phrase:(int)tense;
 - (NSString *)measure;
-- (BOOL)expectsCollision;
 - (BOOL)matchesTarget;
+- (NSDictionary *)collisionFacts;
+- (void)takeCollisionFacts:(NSDictionary *)facts;
+- (NSString *)run;
 - (NSString *)execute;
-- (FilesTransfer *)inverse;
 - (BOOL)canRetry;
 @end
 
@@ -377,6 +385,18 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
     if (!picked->optical) item->installer = [found retain];
     return item;
 }
++ (instancetype)writeImage:(NSString *)image as:(NSString *)stamp toDrive:(FilesDrive *)picked installer:(FilesInstaller *)found
+{
+    FilesTransfer *item = [[[self alloc] init] autorelease];
+    item->operation = item->originalOperation = FilesWriteImage;
+    item->source = [image copy];
+    item->revision = [stamp copy];
+    item->cloud = driveRoot(image) != nil;
+    item->cancel = g_cancellable_new();
+    item->drive = [picked retain];
+    if (!picked->optical) item->installer = [found retain];
+    return item;
+}
 + (instancetype)imageOfDrive:(FilesDrive *)picked to:(NSString *)destination
 {
     FilesTransfer *item = [self from:picked->device to:destination operation:FilesReadImage];
@@ -399,6 +419,7 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
         [[actCls shared] update];
     }
 }
+- (NSString *)sourcePath { return source; }
 - (NSString *)displayLabel
 {
     if (operation == FilesCompress && [archiveSources count] > 1) {
@@ -476,7 +497,7 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
     if (operation == FilesTrash || operation == FilesDelete) return NO;
     if (operation == FilesExtract && ![archiveEntryPath length] && !explicitTargetPath) return NO;
     // What the plan found a moment ago stands for the first look only.
-    if (collides >= 0) { BOOL found = collides; collides = -1; return found; }
+    if (collides >= 0) return collides;
     return fileStamp(target,YES) != nil;
 }
 - (BOOL)matchesTarget
@@ -484,11 +505,35 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
     return (operation == FilesCopy || operation == FilesMove || operation == FilesRestore) &&
         filesLookIdentical(source,target);
 }
+// Everything a name conflict review needs from the disk, for a reader thread
+// or the worker: nil when the name is free. Changes nothing here, so a look
+// that comes back after the job was stopped is simply dropped.
+- (NSDictionary *)collisionFacts
+{
+    if (!collision && ![self expectsCollision]) return nil;
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        uniqueDestinationPath([target stringByDeletingLastPathComponent],[target lastPathComponent]),@"alternative",
+        [self incomingDescription],@"incoming",describeFile(target),@"inTheWay",
+        [NSNumber numberWithBool:[self matchesTarget]],@"same",
+        // Last, so a name that was freed meanwhile ends the list.
+        fileStamp(target,NO),@"stamp",nil];
+}
+- (void)takeCollisionFacts:(NSDictionary *)facts
+{
+    collides = -1;
+    expected = facts != nil;
+    [reviewedStamp release]; reviewedStamp = [[facts objectForKey:@"stamp"] copy];
+    [alternative release]; alternative = [[facts objectForKey:@"alternative"] copy];
+    [incoming release]; incoming = [[facts objectForKey:@"incoming"] copy];
+    [inTheWay release]; inTheWay = [[facts objectForKey:@"inTheWay"] copy];
+    same = [[facts objectForKey:@"same"] boolValue];
+}
 - (void)dealloc
 {
     [machineFiles release]; [machineInfo release];
     [source release]; [target release]; [revision release]; [destinationID release];
     [committed release]; [reason release]; [reviewedStamp release]; [alternative release];
+    [reviewedTarget release]; [incoming release]; [inTheWay release]; [undo release];
     [archiveSources release]; [archiveSourceStamps release]; [archiveEntryPath release]; [drive release]; [installer release];
     g_object_unref(cancel);
     [super dealloc];
@@ -500,7 +545,7 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
 }
 - (FilesTransfer *)inverse
 {
-    if (!complete || !committed || operation == FilesDelete || operation == FilesWriteImage || cloud) return nil;
+    if (!committed || operation == FilesDelete || operation == FilesWriteImage || cloud) return nil;
     BOOL trash = (operation == FilesCopy || operation == FilesRestore ||
                   operation == FilesCompress || operation == FilesExtract || operation == FilesReadImage);
     FilesTransfer *back = [FilesTransfer from:target to:trash ? nil : source
@@ -766,5 +811,30 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
     }
     if (operation == FilesRestore) unlink([trashInfo(source) fileSystemRepresentation]);
     return nil;
+}
+
+// The whole of an item's turn on the worker: the work, and then everything
+// the window will want to know from the disk about how it ended, so the main
+// thread never has to ask a drive that may not answer.
+- (NSString *)run
+{
+    NSString *failure = nil;
+    stale = NO;
+    if (keepsBoth) {
+        // Keep Both holds only while the destination is as the review showed it.
+        keepsBoth = NO;
+        if (![reviewedStamp isEqual:fileStamp(reviewedTarget,NO)] || fileStamp(target,YES)) {
+            stale = YES;
+            collision = NO;
+            return @"Destination changed. Retry to review again.";
+        }
+    }
+    failure = [self execute];
+    if (collision) [self takeCollisionFacts:[self collisionFacts]];
+    else if (![failure length]) {
+        if (!committed) committed = [fileStamp(target,NO) copy];
+        [undo release]; undo = [[self inverse] retain];
+    }
+    return failure;
 }
 @end

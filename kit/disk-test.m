@@ -84,8 +84,29 @@ int main(void)
         name:LMDiskDidAnswerNotification object:nil];
     NSNumber *quick = [NSNumber numberWithInt:0], *slow = [NSNumber numberWithInt:400];
 
-    // A place that answers at once is read as a direct call would read it.
+    // While an app starts, all its questions together wait no longer than
+    // one would, and an answer that was not waited for does not make its
+    // place a slow one.
+    NSNumber *brief = [NSNumber numberWithInt:35];
+    [disk waitAtMost:0.05];
     double began = Now();
+    LMDiskAsk *first = [disk ask:@"test" path:@"/tmp/start/1" context:brief work:Answer];
+    LMDiskAsk *second = [disk ask:@"test" path:@"/tmp/start/2" context:brief work:Answer];
+    LMDiskAsk *third = [disk ask:@"test" path:@"/tmp/start/3" context:brief work:Answer];
+    double starting = Now() - began;
+    Require([first isFinished] && ![second isFinished] && ![third isFinished], "a starting app waits for what fits its allowance");
+    Require(starting < 0.075, "a starting app waits no longer than its allowance in all");
+    Require([disk stateOfPath:@"/tmp/start/2"] == LMPlacePrompt, "an answer not waited for leaves its place prompt");
+    Turn(0.1);
+    Require([second isFinished] && [third isFinished] && [listener->heard count] == 2, "what was not waited for arrives late");
+    [listener->heard removeAllObjects];
+    [disk waitAsUsual];
+    LMDiskAsk *usual = [disk ask:@"test" path:@"/tmp/start/4" context:brief work:Answer];
+    Require([usual isFinished], "after the start each answer has its own grace again");
+    [disk forget:@"/tmp/start"];
+
+    // A place that answers at once is read as a direct call would read it.
+    began = Now();
     LMDiskAsk *ask = [disk ask:@"test" path:@"/tmp/a" context:quick work:Answer];
     Require([ask isFinished] && [[ask answer] isEqual:@"said /tmp/a"], "a prompt answer comes back from the call");
     Require([disk stateOfPath:@"/tmp/a"] == LMPlacePrompt, "a prompt place stays prompt");
@@ -161,6 +182,16 @@ int main(void)
     Turn(0.7);
     Require([listener->carried count] == 2, "two changes to one path are both carried out");
 
+    // Questions asked in one breath are read side by side, a reader each,
+    // even while the readers that are idle have not woken to take the first.
+    Turn(0.3);
+    [listener->carried removeAllObjects];
+    double together = Now();
+    for (NSString *path in [NSArray arrayWithObjects:@"/tmp/g", @"/tmp/h", @"/tmp/i", @"/tmp/j", nil])
+        [disk carryOut:Answer path:path context:slow target:listener then:@selector(done:)];
+    while ([listener->carried count] < 4 && Now() - together < 3) Turn(0.02);
+    Require([listener->carried count] == 4 && Now() - together < 0.7, "questions asked together are read side by side");
+
     // Questions given up before a drive is ejected are never announced.
     [listener->heard removeAllObjects];
     for (int i = 0; i < 12; i++)
@@ -182,8 +213,13 @@ int main(void)
     Require(Now() - began < 0.25, "twenty answers of 40 ms each do not hold the caller for 800 ms");
     Turn(0.5);
 
+    // Which places an app leaves until its window is up, from the kernel's table alone.
+    Require(![disk mayAnswerLate:@"/"] && ![disk mayAnswerLate:NSTemporaryDirectory()],
+            "the computer's own disk is not a place that may answer late");
+    Require([disk mayAnswerLate:@"/proc/self/status"], "a place that is not formatted as a disk of the computer may answer late");
+
     [[NSNotificationCenter defaultCenter] removeObserver:listener];
-    puts("LumenKit disk: prompt, late, shared, partial, refused, outdated, forgotten, carried out, given up and budget passed");
+    puts("LumenKit disk: prompt, late, shared, partial, refused, outdated, forgotten, carried out, side by side, given up, budget, a rationed start and the computer's own disk passed");
     [pool drain];
     return 0;
 }

@@ -17,6 +17,7 @@
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenAccessibleCollection.h"
+#import "../kit/LumenStall.h"
 
 #define R NSMakeRect
 
@@ -3902,6 +3903,8 @@ static void refreshActiveControls(NSView *view) {
         [[[NSBundle bundleWithPath:path] principalClass] performSelector:@selector(start)];
     }
     [self startWatcher];
+    // For tests: every app that wears the theme can be measured for stalls.
+    LMStallWatchStart();
     [[NSNotificationCenter defaultCenter] postNotificationName:LMAppearanceDidChangeNotification object:self];
     [self redrawAllWindows];
 }

@@ -23,13 +23,21 @@
     }
     [job update];
     [[LMReview activeIn:[self window]] cancel:self];
+    // Stopped while a drive is still being asked whether the names are free:
+    // nothing has started, so nothing waits for its answer.
+    if (job->looking) {
+        [job->look cancel];
+        [job->look release]; job->look = nil;
+        job->looking = NO;
+        [self runNextTransfer];
+    }
 }
 
 - (void)transferWorker:(FilesTransfer *)item
 {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     NSString *failure = nil;
-    @try { failure = [item execute]; }
+    @try { failure = [item run]; }
     @catch (NSException *e) { item->uncertain = YES; failure = @"Operation interrupted. Check both locations."; }
     [self performSelectorOnMainThread:@selector(transferFinished:)
         withObject:failure ?: @"" waitUntilDone:NO];
@@ -100,10 +108,14 @@
     if (choice == FilesChoiceSkip) {
         item->skipped = YES;
         [item->reason release]; item->reason = [@"That name is already in use" copy];
-    } else if (![item->reviewedStamp isEqual:fileStamp(item->target,NO)] || fileStamp(item->alternative,YES)) {
+    } else if (!item->reviewedStamp || !item->alternative) {
         [item->reason release]; item->reason = [@"Destination changed. Retry to review again." copy];
     } else {
-        [item->target release]; item->target = [item->alternative copy];
+        // The worker looks once more before it writes, where a drive that is
+        // slow to say so holds nobody up. See -[FilesTransfer run].
+        [item->reviewedTarget release]; item->reviewedTarget = item->target;
+        item->target = [item->alternative copy];
+        item->keepsBoth = YES;
         [job->pending insertObject:item atIndex:0];
     }
 }
@@ -220,26 +232,18 @@
     [self runNextTransfer];
 }
 
-- (void)freezeCollision:(FilesTransfer *)item
-{
-    [item->reviewedStamp release]; item->reviewedStamp = [fileStamp(item->target,NO) copy];
-    [item->alternative release];
-    item->alternative = [uniqueDestinationPath([item->target stringByDeletingLastPathComponent],
-        [item->target lastPathComponent]) copy];
-}
-
 // One conflict: the item the worker stopped at, the only one found before
-// the job started, or the next of several reviewed one at a time.
+// the job started, or the next of several reviewed one at a time. What it
+// says of the two was read when the conflict was found, off the main thread.
 - (BOOL)presentCollisionFor:(FilesTransfer *)item kind:(FilesDecision)kind
 {
     FilesActivity *job = [FilesActivity shared];
-    [self freezeCollision:item];
-    BOOL same = [item matchesTarget];
+    BOOL same = item->same;
     BOOL before = kind == FilesDecisionStep;
     NSUInteger step = [job->answers count], steps = [job->conflicts count];
     NSMutableString *message = [NSMutableString string];
     if (before && steps > 1) [message appendFormat:@"Item %lu of %lu\n\n",(unsigned long)step + 1,(unsigned long)steps];
-    [message appendFormat:@"Incoming\n%@\n\nAlready here\n%@\n\n",[item incomingDescription],describeFile(item->target)];
+    [message appendFormat:@"Incoming\n%@\n\nAlready here\n%@\n\n",item->incoming,item->inTheWay];
     NSString *other = [item->alternative lastPathComponent];
     if (same) [message appendFormat:@"Both have the same size and date. Skip leaves the item already here as it is. Keep Both adds a second copy named “%@”.",other];
     else [message appendFormat:@"Keep Both uses “%@”. Skip leaves this item in place.",other];
@@ -260,14 +264,42 @@
     return [self presentCollisionFor:[job->conflicts objectAtIndex:[job->answers count]] kind:FilesDecisionStep];
 }
 
-// Find every name already in use before anything is copied, and ask once.
+// Which names are already in use, and what a review would say of each: read
+// on a reader thread before anything is copied, so a drive that answers late
+// leaves the window free and the job in the path bar, where Stop is.
+static id filesCollisionsWork(NSString *path, id context, LMDiskAsk *ask)
+{
+    (void)path;
+    NSMutableArray *found = [NSMutableArray array];
+    for (FilesTransfer *item in context) {
+        if ([ask isCancelled]) return nil;
+        [found addObject:[item collisionFacts] ?: (id)[NSNull null]];
+    }
+    return found;
+}
+
+- (void)collisionsLooked:(LMDiskAsk *)ask
+{
+    FilesActivity *job = [FilesActivity shared];
+    if (job->owner != self || !job->looking || (job->look && job->look != ask)) return;
+    [job->look release]; job->look = nil;
+    job->looking = NO;
+    NSArray *asked = ask->context, *found = [ask answer];
+    for (NSUInteger i = 0; i < [asked count] && i < [found count]; i++) {
+        id facts = [found objectAtIndex:i];
+        [(FilesTransfer *)[asked objectAtIndex:i] takeCollisionFacts:facts == [NSNull null] ? nil : facts];
+    }
+    if (job->stopping || ![self reviewExpectedCollisions]) [self runNextTransfer];
+}
+
+// Ask once about every name found in use before anything is copied.
 - (BOOL)reviewExpectedCollisions
 {
     FilesActivity *job = [FilesActivity shared];
     [self endDecision];
     job->standingChoice = FilesChoiceNone;
     for (FilesTransfer *item in job->pending)
-        if ([item expectsCollision]) [job->conflicts addObject:item];
+        if (item->expected) [job->conflicts addObject:item];
     if (![job->conflicts count]) return NO;
     if ([job->conflicts count] == 1 ? [self presentCollisionStep] : [self presentCollisionBatch]) return YES;
     [self endDecision];
@@ -283,8 +315,7 @@
     BOOL oneFolder = YES;
     NSMutableString *names = [NSMutableString string];
     for (FilesTransfer *item in job->conflicts) {
-        [self freezeCollision:item];
-        BOOL match = [item matchesTarget];
+        BOOL match = item->same;
         if (match) same++;
         NSString *parent = [item->target stringByDeletingLastPathComponent];
         if (folder && ![folder isEqual:parent]) oneFolder = NO;
@@ -319,13 +350,17 @@
     if (item->collision && !job->stopping) {
         // An earlier answer can cover every later conflict of the job.
         if (job->standingChoice) {
-            [self freezeCollision:item];
             [self apply:job->standingChoice to:item];
             job->running = nil;
             [self runNextTransfer];
             return;
         }
         if ([self presentCollisionFor:item kind:FilesDecisionRunning]) return;
+    }
+    if (item->stale) {
+        // Keep Both no longer held. The item is as it was before the review.
+        item->stale = NO;
+        [item->target release]; item->target = item->reviewedTarget; item->reviewedTarget = nil;
     }
     if ([failure length]) {
         item->reason = [failure copy];
@@ -334,9 +369,7 @@
         item->skipped = job->stopping && !item->committed && !halfWritten;
     } else {
         item->complete = YES;
-        if (!item->committed) item->committed = [fileStamp(item->target,NO) copy];
-        FilesTransfer *inverse = [item inverse];
-        if (inverse) [job->inverses addObject:inverse];
+        if (item->undo) [job->inverses addObject:item->undo];
         if (item->target) [job->created addObject:item->target];
         if (item->operation == FilesMove || item->operation == FilesTrash ||
             item->operation == FilesRestore || item->operation == FilesDelete) {
@@ -379,6 +412,8 @@
     for (FilesTransfer *item in job->batch) {
         if (retry && ![item canRetry]) continue;
         [item->reason release]; item->reason = nil;
+        [item->undo release]; item->undo = nil;
+        item->expected = NO;
         item->archiveCancelFlag = 0;
         item->subCompleted = 0ULL;
         item->subTotal = 0ULL;
@@ -393,7 +428,12 @@
     [self retain]; [job->owner release]; job->owner = self;
     job->registration = [LMActivity begin:name owner:self show:@selector(returnToTransfer:) stop:@selector(cancelTransfer:)];
     [self performSelector:@selector(showTransferProgress:) withObject:job->registration afterDelay:LMTimeActivityDelay/1000.];
-    if (![self reviewExpectedCollisions]) [self runNextTransfer];
+    FilesTransfer *first = [job->pending objectAtIndex:0];
+    job->looking = YES;
+    LMDiskAsk *ask = [[LMDisk shared] carryOut:filesCollisionsWork path:first->target ?: first->source
+        context:[[job->pending copy] autorelease] target:self then:@selector(collisionsLooked:)];
+    // Still out: the disk is late, and the answer finds its job by this.
+    if (job->looking) { [job->look release]; job->look = [ask retain]; [job update]; }
 }
 
 - (void)retryFailed:(id)sender
@@ -514,45 +554,133 @@ static id filesPlanWork(NSString *folder, id context, LMDiskAsk *ask)
     if ([statusMessage isEqual:@"Preparing…"]) [self showStatus:nil];
     [self startBatch:batch name:@"Trash" history:0];
 }
+// Restore, Delete Permanently, Compress, Extract and an image of a drive are
+// made of what the disk says now: where a trashed item came from, whether it
+// is a virtual machine, how each source stands, a name that is free. All of
+// it is read on a reader thread, and the window says Preparing… meanwhile
+// when the drive is late.
+static id filesMakeWork(NSString *path, id context, LMDiskAsk *ask)
+{
+    (void)path;
+    NSString *make = [context objectForKey:@"make"], *folder = [context objectForKey:@"folder"];
+    NSString *name = [context objectForKey:@"name"];
+    NSArray *paths = [context objectForKey:@"paths"];
+    NSMutableArray *batch = [NSMutableArray array];
+    if ([make isEqual:@"restore"] || [make isEqual:@"delete"]) {
+        BOOL restore = [make isEqual:@"restore"];
+        for (NSString *entry in paths) {
+            if ([ask isCancelled]) return nil;
+            [batch addObject:[FilesTransfer from:entry to:restore ? originalPath(entry) : nil
+                operation:restore ? FilesRestore : FilesDelete]];
+        }
+    } else if ([make isEqual:@"compress"]) {
+        NSString *archive = [[context objectForKey:@"free"] boolValue] ? uniqueDestinationPath(folder,name)
+            : [folder stringByAppendingPathComponent:name];
+        [batch addObject:[FilesTransfer compressSources:paths toArchive:archive
+            format:(LMArchiveFormat)[[context objectForKey:@"format"] intValue]]];
+    } else if ([make isEqual:@"extract"]) {
+        if ([[context objectForKey:@"newFolder"] boolValue] && mkdir([folder fileSystemRepresentation],0777) && errno != EEXIST) {
+            [ask fail:errno reason:@"Could not create destination folder"];
+            return nil;
+        }
+        NSString *archive = [context objectForKey:@"archive"];
+        // One archive on its own says at once when it is damaged or locked.
+        if (!archive && [[context objectForKey:@"check"] boolValue]) {
+            NSString *why = nil;
+            if (!LMFSArchive([paths firstObject],&why,NULL)) {
+                [ask fail:EIO reason:why ?: @"This archive is damaged or cannot be read."];
+                return nil;
+            }
+        }
+        for (NSString *each in paths) {
+            if ([ask isCancelled]) return nil;
+            if (!archive) [batch addObject:[FilesTransfer extractArchive:each entry:nil to:folder explicitTarget:NO]];
+            else if ([[each lastPathComponent] length])
+                [batch addObject:[FilesTransfer extractArchive:archive entry:each
+                    to:[folder stringByAppendingPathComponent:[each lastPathComponent]] explicitTarget:YES]];
+        }
+    } else if ([make isEqual:@"image"]) {
+        [batch addObject:[FilesTransfer imageOfDrive:[context objectForKey:@"drive"] to:[folder stringByAppendingPathComponent:name]]];
+    }
+    return batch;
+}
+
+// `what` names the job ("make", "title") and what it is made of. `path` is
+// the place whose answer everything waits for.
+- (void)make:(NSDictionary *)what at:(NSString *)path
+{
+    planning++;
+    [[LMDisk shared] carryOut:filesMakeWork path:path ?: @"" context:what target:self then:@selector(batchMade:)];
+    if (planning) [self showStatus:@"Preparing…"];
+}
+
+- (void)batchMade:(LMDiskAsk *)ask
+{
+    if (planning) planning--;
+    if ([statusMessage isEqual:@"Preparing…"]) [self showStatus:nil];
+    NSDictionary *what = ask->context;
+    NSArray *batch = [ask answer];
+    if (![batch count]) {
+        if ([[ask failure] length]) [self showStatus:[ask failure]];
+        return;
+    }
+    if ([FilesActivity shared]->registration) { [self showActivity:self]; return; }
+    if ([[what objectForKey:@"make"] isEqual:@"delete"]) {
+        [self reviewDeletionOf:batch named:[what objectForKey:@"names"]];
+        return;
+    }
+    if ([[what objectForKey:@"reveal"] boolValue])
+        for (FilesTransfer *item in batch) item->navigateToExtractedOnSuccess = YES;
+    if (getenv("LUMEN_FILES_TEST") && [what objectForKey:@"log"])
+        NSLog(@"FilesArchive: %@%@",[what objectForKey:@"log"],[[what objectForKey:@"make"] isEqual:@"compress"] ?
+            [@" target=" stringByAppendingString:((FilesTransfer *)[batch objectAtIndex:0])->target] : @"");
+    [self startBatch:batch name:[what objectForKey:@"title"] history:0];
+}
+
 - (void)restoreSelectedFromTrash:(id)sender
 {
     if (!isTrashDirectory([self currentPath])) return;
-    NSMutableArray *batch = [NSMutableArray array];
-    for (FSNode *n in [self selectedNodes])
-        [batch addObject:[FilesTransfer from:[n path] to:originalPath([n path]) operation:FilesRestore]];
-    [self startBatch:batch name:@"Restore" history:0];
+    NSArray *paths = [[self selectedNodes] valueForKey:@"path"];
+    if (![paths count]) return;
+    [self make:[NSDictionary dictionaryWithObjectsAndKeys:@"restore",@"make",@"Restore",@"title",paths,@"paths",nil]
+        at:[paths objectAtIndex:0]];
 }
 - (void)deleteReviewed:(LMReview *)sheet
 {
     if ([sheet confirmed]) [self startBatch:reviewedDeletion name:@"Delete" history:0];
     [reviewedDeletion release]; reviewedDeletion = nil;
 }
+// What is about to be lost is read first: a trashed virtual machine takes its
+// disks with it, and the review has to say so.
 - (void)reviewDeletion:(NSArray *)nodes
 {
-    if (![nodes count] || reviewedDeletion || [FilesActivity shared]->registration) return;
-    NSMutableArray *batch = [NSMutableArray array];
-    NSUInteger machines = 0;
-    for (FSNode *n in nodes) {
-        FilesTransfer *item = [FilesTransfer from:[n path] to:nil operation:FilesDelete];
-        if (item->machineFiles) machines++;
-        [batch addObject:item];
-    }
-    reviewedDeletion = [batch copy];
-    NSString *title = [nodes count] == 1 ? [NSString stringWithFormat:@"Delete “%@” permanently?",[[nodes firstObject] name]]
-        : [NSString stringWithFormat:@"Delete %lu items permanently?",(unsigned long)[nodes count]];
+    if (![nodes count] || reviewedDeletion || planning || [FilesActivity shared]->registration) return;
+    NSArray *paths = [nodes valueForKey:@"path"];
+    [self make:[NSDictionary dictionaryWithObjectsAndKeys:@"delete",@"make",paths,@"paths",
+        [nodes valueForKey:@"name"],@"names",nil] at:[paths objectAtIndex:0]];
+}
+- (void)reviewDeletionOf:(NSArray *)batch named:(NSArray *)names
+{
+    if (reviewedDeletion || LMWindowHasActiveSheet([self window])) return;
+    NSUInteger machines = 0, count = [batch count];
+    for (FilesTransfer *item in batch) if (item->machineFiles) machines++;
+    NSString *title = count == 1 ? [NSString stringWithFormat:@"Delete “%@” permanently?",[names objectAtIndex:0]]
+        : [NSString stringWithFormat:@"Delete %lu items permanently?",(unsigned long)count];
     NSString *loss = @"Files and empty folders cannot be recovered. Nonempty folders will be left in place.";
     if (machines) {
         loss = machines == 1 ? @"This deletes the virtual machine, everything on its disk and all its restore points." :
             [NSString stringWithFormat:@"This deletes %lu virtual machines, everything on their disks and all their restore points.", (unsigned long)machines];
-        if (machines < [nodes count])
+        if (machines < count)
             loss = [loss stringByAppendingString:@" Files and empty folders will also be deleted. Other nonempty folders will stay in Trash."];
         else loss = [loss stringByAppendingString:machines == 1 ? @" Your original image will stay where it is." : @" Your original images will stay where they are."];
         loss = [loss stringByAppendingString:@" You can’t undo this."];
     }
-    NSString *message = machines && [nodes count] == 1 ? loss : [NSString stringWithFormat:@"%@\n\n%@",loss,
-        [[nodes valueForKey:machines ? @"name" : @"path"] componentsJoinedByString:@"\n"]];
-    [LMReview presentIn:[self window] header:[self reviewHeaderHeight] title:title explanation:message
-        confirm:@"Delete Permanently" target:self action:@selector(deleteReviewed:)];
+    NSString *message = machines && count == 1 ? loss : [NSString stringWithFormat:@"%@\n\n%@",loss,
+        [(machines ? names : [batch valueForKey:@"sourcePath"]) componentsJoinedByString:@"\n"]];
+    if (![LMReview presentIn:[self window] header:[self reviewHeaderHeight] title:title explanation:message
+        confirm:@"Delete Permanently" target:self action:@selector(deleteReviewed:)]) return;
+    reviewedDeletion = [batch copy];
+    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesReview: %@",title);
 }
 - (void)deleteSelectedPermanently:(id)sender { if (![self inRecents]) [self reviewDeletion:[self selectedNodes]]; }
 - (void)emptyTrash:(id)sender

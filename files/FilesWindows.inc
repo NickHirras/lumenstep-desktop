@@ -588,6 +588,7 @@
         [footerCancelButton setEnabled:YES];
         [footerCancelButton setFrame:LMLogicalRect(footerBand,
             NSMakeRect(NSMaxX(footerBand) - 10 - cancelW, footY + 4, cancelW, Footer - 8), rtl)];
+        filesLogButton(@"Stop", footerCancelButton);
     }
     if (hasLiveJob) {
         CGFloat cancelW = 68;
@@ -658,8 +659,9 @@
     NSNumber *stamp = [entry objectForKey:@"time"];
     if (![stamp isKindOfClass:[NSNumber class]] || fabs([[NSDate date] timeIntervalSince1970]-[stamp doubleValue]) > 10 ||
         ![target isKindOfClass:[NSString class]] || ![target isAbsolutePath]) return;
-    BOOL directory = NO;
-    if (!isInsideRoot(target) || !LMFSExists(target, &directory)) {
+    // On a place that has not said yet it is shown in its folder, which says how the wait stands.
+    BOOL directory = NO, late = LMFSUnknown(target);
+    if (!isInsideRoot(target) || (!late && !LMFSExists(target, &directory))) {
         [self showStatus:@"File unavailable in this workspace"];
         return;
     }
@@ -826,8 +828,11 @@
             }
             continue;
         }
-        BOOL isDir = NO;
-        if (!LMFSExists(resolved, &isDir)) {
+        // A place that has not said yet is gone to like a folder, as from the
+        // path field. The pane there says how the wait stands and what the
+        // path turned out to be. To show a file there its folder is gone to.
+        BOOL late = LMFSUnknown(resolved), isDir = late && !revealMode;
+        if (!late && !LMFSExists(resolved, &isDir)) {
             lastError = revealMode ? @"File unavailable in this workspace" : @"Folder not found";
             if (getenv("LUMEN_FILES_TEST")) {
                 NSLog(@"FilesOpen: rejected action=%@ path=%@ reason=not-found",
@@ -860,7 +865,7 @@
         } else {
             NSString *parent = LMFSReal([resolved stringByDeletingLastPathComponent]);
             BOOL parentIsDir = NO;
-            if (isInsideRoot(parent) && LMFSExists(parent, &parentIsDir) && parentIsDir) {
+            if (isInsideRoot(parent) && (late || (LMFSExists(parent, &parentIsDir) && parentIsDir))) {
                 containerDir = parent;
                 selectPath = resolved;
             } else {
@@ -943,6 +948,9 @@
                 if (primaryIndex != NSNotFound) [collection focusIndex:primaryIndex];
                 [self syncSelection];
                 [self revealFocus];
+            } else {
+                // Its folder is still on its way: the file is selected when it is listed.
+                [self revealWhenListed:primaryPath];
             }
         }
 

@@ -10,7 +10,12 @@
 #include <dirent.h>
 #include <unistd.h>
 
-NSString *const LMDiskDidAnswerNotification = @"LMDiskDidAnswerNotification";
+// A bundle that is loaded into other apps, as the theme is, gives its copy of
+// these classes names of its own with #define before importing this file. The
+// notification then goes by that name too.
+#define LMDiskNamed2(name) @#name
+#define LMDiskNamed(name) LMDiskNamed2(name)
+NSString *const LMDiskDidAnswerNotification = LMDiskNamed(LMDiskDidAnswerNotification);
 const NSTimeInterval LMDiskGrace = 0.06, LMDiskReuse = 5.0, LMDiskSilence = 10.0;
 // How long a place stays slow after a late answer, and how many reads one
 // place gets at a time. A place that hangs keeps those readers and no more.
@@ -231,6 +236,21 @@ static NSInteger lmDiskLongerMount(id a, id b, void *unused)
     return type;
 }
 
+- (BOOL)mayAnswerLate:(NSString *)path
+{
+    pthread_mutex_lock(&lmDiskLock);
+    LMDiskPlace *place = [self placeFor:path];
+    NSString *mount = [[place->mount retain] autorelease], *type = [[place->type retain] autorelease];
+    pthread_mutex_unlock(&lmDiskLock);
+    // Where drives that are plugged in are mounted, whatever they are formatted as.
+    if ([mount hasPrefix:@"/media/"] || [mount hasPrefix:@"/run/media/"] || [mount hasPrefix:@"/mnt/"]) return YES;
+    // Elsewhere, by what a computer's own disk and memory are formatted as.
+    static NSSet *own;
+    if (!own) own = [[NSSet alloc] initWithObjects:@"ext4", @"ext3", @"ext2", @"btrfs", @"xfs", @"zfs", @"f2fs",
+        @"bcachefs", @"tmpfs", @"ramfs", @"overlay", @"fuse.fuse-overlayfs", @"squashfs", @"ecryptfs", nil];
+    return type && ![own containsObject:type];
+}
+
 - (LMPlaceState)stateOfPath:(NSString *)path
 {
     pthread_mutex_lock(&lmDiskLock);
@@ -442,7 +462,10 @@ static NSInteger lmDiskLongerMount(id a, id b, void *unused)
         [self forgetOld];
         [waiting addObject:ask];
         unanswered++;
-        if (!idle && readers < LMDiskReaders) {
+        // A reader for every question that has none: an idle one that has not
+        // woken yet still counts as idle, and two questions asked in one breath
+        // must not queue behind it.
+        if ([waiting count] > idle && readers < LMDiskReaders) {
             readers++;
             [NSThread detachNewThreadSelector:@selector(read:) toTarget:self withObject:nil];
         }
@@ -450,15 +473,20 @@ static NSInteger lmDiskLongerMount(id a, id b, void *unused)
     }
     [[ask retain] autorelease];
     if (!slow) {
+        // While the app starts, every place together gets what one answer gets.
+        double grace = rationed ? MIN(LMDiskGrace, MAX(0.0, allowance)) : LMDiskGrace;
         struct timespec until;
         clock_gettime(CLOCK_REALTIME, &until);
-        until.tv_nsec += (long)(LMDiskGrace * 1e9);
+        until.tv_nsec += (long)(grace * 1e9);
         if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
-        while (!ask->finished && pthread_cond_timedwait(&lmDiskDone, &lmDiskLock, &until) != ETIMEDOUT) {}
+        while (grace > 0 && !ask->finished && pthread_cond_timedwait(&lmDiskDone, &lmDiskLock, &until) != ETIMEDOUT) {}
         double after = lmDiskNow();
+        if (rationed) allowance -= after - now;
         if (after - place->waitedFrom > 1.0) { place->waitedFrom = now; place->waited = 0; }
         place->waited += after - now;
-        if (!ask->finished || place->waited > LMDiskBudget) place->slowUntil = after + LMDiskSlowFor;
+        // An answer nobody waited the whole grace for says nothing about its place.
+        if (grace >= LMDiskGrace && (!ask->finished || place->waited > LMDiskBudget))
+            place->slowUntil = after + LMDiskSlowFor;
     }
     if (!ask->finished) {
         ask->late = YES;
@@ -478,6 +506,21 @@ static NSInteger lmDiskLongerMount(id a, id b, void *unused)
 - (LMDiskAsk *)askAgain:(NSString *)kind path:(NSString *)path context:(id)context work:(LMDiskWork)work
 {
     return [self ask:kind path:path context:context work:work again:YES target:nil then:NULL];
+}
+
+- (void)waitAtMost:(NSTimeInterval)seconds
+{
+    pthread_mutex_lock(&lmDiskLock);
+    rationed = YES;
+    allowance = seconds;
+    pthread_mutex_unlock(&lmDiskLock);
+}
+
+- (void)waitAsUsual
+{
+    pthread_mutex_lock(&lmDiskLock);
+    rationed = NO;
+    pthread_mutex_unlock(&lmDiskLock);
 }
 
 - (LMDiskAsk *)carryOut:(LMDiskWork)work path:(NSString *)path context:(id)context target:(id)target then:(SEL)then

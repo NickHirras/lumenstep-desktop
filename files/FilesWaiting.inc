@@ -16,25 +16,12 @@ static NSString *filesPlaceName(NSString *path)
     return account.location == NSNotFound ? label : [label substringToIndex:account.location];
 }
 
-// A drive that was unplugged or a mount that went away, as opposed to one
-// folder that cannot be read.
-static BOOL filesPlaceIsGone(int failure)
-{
-    return failure == ENOTCONN || failure == ENODEV || failure == ENXIO || failure == ENOMEDIUM || failure == ESTALE;
-}
-
-static BOOL filesPlaceIsUnreachable(int failure)
-{
-    return failure == ETIMEDOUT || failure == ENETUNREACH || failure == EHOSTUNREACH || failure == ENETDOWN ||
-        failure == ECONNREFUSED || failure == ECONNRESET || failure == EHOSTDOWN;
-}
-
 // How one folder stands, for the pane or column that shows it.
-- (FilesFolderPhase)phaseOfFolder:(NSString *)folder since:(double)since failure:(int *)failure waited:(NSTimeInterval *)waited
+- (LMWaitPhase)phaseOfFolder:(NSString *)folder since:(double)since failure:(int *)failure waited:(NSTimeInterval *)waited
 {
     if (failure) *failure = 0;
     if (waited) *waited = 0;
-    if (![folder length] || [folder isEqual:FilesRecents]) return FolderReady;
+    if (![folder length] || [folder isEqual:FilesRecents]) return LMWaitReady;
     NSString *archive = nil;
     BOOL inArchive = LMArchiveParseVirtualPath(folder, &archive, NULL);
     LMFSNode *node = [LMFSNode nodeWithPath:inArchive ? archive : folder];
@@ -43,69 +30,29 @@ static BOOL filesPlaceIsUnreachable(int failure)
                 : ![node isPending] && !inArchive && ![node leadsToDirectory] ? ENOTDIR : state.failure;
     if (refused) {
         if (failure) *failure = refused;
-        return FolderFailed;
+        return LMWaitFailed;
     }
-    if (!state.loading && ![node isPending]) return FolderReady;
+    if (!state.loading && ![node isPending]) return LMWaitReady;
     NSTimeInterval late = state.loading ? state.waited : LMMotionNow() - since;
     if (waited) *waited = late;
     // What was shown before stays while the folder is read again. When the
     // place stops answering, that is said beside it.
-    if (state.refreshing) return late >= LMDiskSilence ? FolderSilent : FolderArriving;
-    if (state.arrived) return FolderArriving;
-    return late >= LMDiskSilence ? FolderSilent : late * 1000.0 >= LMTimeActivityDelay ? FolderOpening : FolderQuiet;
+    if (state.refreshing) return late >= LMDiskSilence ? LMWaitSilent : LMWaitArriving;
+    return state.arrived ? LMWaitArriving : LMWaitPhaseAfter(late);
 }
 
 - (NSString *)waitingHeading
 {
     NSString *cur = [self currentPath];
-    NSString *name = [self favoriteName:cur], *place = filesPlaceName(cur);
-    switch (folderPhase) {
-    case FolderOpening:
-        return [NSString stringWithFormat:@"Opening “%@”…", name];
-    case FolderSilent:
-        return place ? [NSString stringWithFormat:@"%@ is not answering", place] : @"This folder is not answering";
-    case FolderFailed:
-        if (filesPlaceIsGone(folderFailure))
-            return place ? [NSString stringWithFormat:@"%@ was disconnected", place] : @"The drive was disconnected";
-        if (filesPlaceIsUnreachable(folderFailure))
-            return place ? [NSString stringWithFormat:@"%@ could not be reached", place] : @"This folder could not be reached";
-        if (folderFailure == ENOENT || folderFailure == ENOTDIR)
-            return [NSString stringWithFormat:@"“%@” is no longer here", name];
-        if (folderFailure == EACCES || folderFailure == EPERM)
-            return [NSString stringWithFormat:@"You don’t have permission to open “%@”", name];
-        return [NSString stringWithFormat:@"“%@” could not be read", name];
-    default:
-        return nil;
-    }
+    return LMWaitHeading(folderPhase, folderFailure, [self favoriteName:cur], filesPlaceName(cur), YES);
 }
 
 - (NSString *)waitingHint
 {
+    if (folderPhase == LMWaitOpening) return @"Press Esc to go back.";
     NSString *cur = [self currentPath];
-    NSString *place = filesPlaceName(cur);
-    BOOL online = driveRoot(cur) != nil;
-    switch (folderPhase) {
-    case FolderOpening:
-        return @"Press Esc to go back.";
-    case FolderSilent:
-        if (networkRoot(cur)) return @"Files is still trying. Check your network connection, or go back.";
-        if (online) return @"Files is still trying, and will show this folder as soon as it can.\nCheck the internet connection, or go back.";
-        if (place) return @"Files is still trying, and will show this folder as soon as it can.\nThe drive may be busy or failing. You can go back.";
-        return @"Files is still trying, and will show this folder as soon as it can.\nYou can go back and carry on.";
-    case FolderFailed:
-        // Not "turn it on again": a Drive that stopped is tried again by itself, and one that was turned off
-        // can only be turned on where Online Accounts still offers Drive. The page says which.
-        if (filesPlaceIsGone(folderFailure)) return online ? @"Check Drive in System Settings → Online Accounts." : @"Connect it again to see its files.";
-        if (filesPlaceIsUnreachable(folderFailure)) return @"Check the internet connection, then try again.";
-        if (folderFailure == ENOENT || folderFailure == ENOTDIR) return @"It may have been moved, renamed or deleted.";
-        if (folderFailure == EACCES || folderFailure == EPERM) return @"";
-        if (networkRoot(cur)) return @"Check your network connection, then try again.";
-        if (online) return [NSString stringWithFormat:@"%@ reported a problem. Try again in a moment.", place ?: @"The account"];
-        if (place) return [NSString stringWithFormat:@"%@ reported a problem reading it. Try again, or check the drive for damage.", place];
-        return @"The disk reported a problem reading it. Try again.";
-    default:
-        return nil;
-    }
+    LMWaitReach reach = driveRoot(cur) ? LMWaitAccount : networkRoot(cur) ? LMWaitServer : LMWaitAttached;
+    return LMWaitHint(folderPhase, folderFailure, filesPlaceName(cur), reach, @"Files", YES, @"go back");
 }
 
 - (void)folderPhaseTick
@@ -118,13 +65,13 @@ static BOOL filesPlaceIsUnreachable(int failure)
 - (void)readFolderPhase
 {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(folderPhaseTick) object:nil];
-    FilesFolderPhase was = folderPhase;
+    LMWaitPhase was = folderPhase;
     NSTimeInterval waited = 0;
     folderPhase = [self phaseOfFolder:resolveBrowsePath([self currentPath]) since:folderSince
                               failure:&folderFailure waited:&waited];
-    BOOL reading = folderPhase == FolderQuiet || folderPhase == FolderOpening || folderPhase == FolderArriving;
-    BOOL shown = folderPhase == FolderOpening || folderPhase == FolderSilent ||
-        (folderPhase == FolderArriving && waited * 1000.0 >= LMTimeActivityDelay);
+    BOOL reading = folderPhase == LMWaitQuiet || folderPhase == LMWaitOpening || folderPhase == LMWaitArriving;
+    BOOL shown = folderPhase == LMWaitOpening || folderPhase == LMWaitSilent ||
+        (folderPhase == LMWaitArriving && waited * 1000.0 >= LMTimeActivityDelay);
     if (reading) {
         // The bar along the top of the folder appears after the same delay.
         [directoryProgress setWavy:YES];
@@ -141,7 +88,7 @@ static BOOL filesPlaceIsUnreachable(int failure)
         NSLog(@"FilesLoading: shown %@", displayPathName([self currentPath]));
     waitingShown = shown;
     if (folderPhase == was) return;
-    if (folderPhase == FolderOpening || folderPhase == FolderSilent || folderPhase == FolderFailed) {
+    if (folderPhase == LMWaitOpening || folderPhase == LMWaitSilent || folderPhase == LMWaitFailed) {
         LMAnnounce(self, [self waitingHeading]);
         if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesLoading: %@", [self waitingHeading]);
     }
@@ -153,12 +100,16 @@ static BOOL filesPlaceIsUnreachable(int failure)
 - (void)layoutWaitingControls:(LMPalette)p
 {
     FilesTab *tab = [self activeTab];
-    BOOL stuck = (folderPhase == FolderSilent || folderPhase == FolderFailed) && ![items count] &&
+    BOOL stuck = (folderPhase == LMWaitSilent || folderPhase == LMWaitFailed) && ![items count] &&
         tab && tab->viewMode != ViewColumns && ![self inRecents];
-    BOOL again = stuck && folderPhase == FolderFailed;
+    BOOL again = stuck && folderPhase == LMWaitFailed;
     [waitingRetryButton setHidden:!again];
     [waitingBackButton setHidden:!stuck];
-    if (!stuck) return;
+    if (!stuck) {
+        filesLogButton(@"Try Again", waitingRetryButton);
+        filesLogButton(@"Go Back", waitingBackButton);
+        return;
+    }
     BOOL grid = tab->viewMode == ViewGrid;
     CGFloat x = [self contentItemsStartX] + 26 + 54, y = [self contentTop] + (grid ? 1 : 34) + 34 + 70;
     BOOL rtl = LMViewIsRTL(self);
@@ -171,6 +122,8 @@ static BOOL filesPlaceIsUnreachable(int failure)
     }
     [waitingBackButton configure:@"Go back to the previous folder" label:@"Go Back" selected:NO palette:p];
     [waitingBackButton setFrame:LMLogicalRect(bounds, NSMakeRect(x, y, width, LMSizeControl), rtl)];
+    filesLogButton(@"Try Again", waitingRetryButton);
+    filesLogButton(@"Go Back", waitingBackButton);
 }
 
 // Leave a folder that has shown nothing yet, for the one that was in view
@@ -178,7 +131,7 @@ static BOOL filesPlaceIsUnreachable(int failure)
 - (BOOL)leaveUnopenedFolder
 {
     if ([self inRecents] || [items count]) return NO;
-    if (folderPhase != FolderQuiet && folderPhase != FolderOpening && folderPhase != FolderSilent && folderPhase != FolderFailed)
+    if (folderPhase != LMWaitQuiet && folderPhase != LMWaitOpening && folderPhase != LMWaitSilent && folderPhase != LMWaitFailed)
         return NO;
     FilesTab *tab = [self activeTab];
     if (!tab) return NO;
@@ -272,7 +225,7 @@ static BOOL filesPlaceIsUnreachable(int failure)
         if (renameRevealed) { renameRevealed = NO; [self beginRenameSelected:self]; }
         return;
     }
-    if (folderPhase == FolderReady || folderPhase == FolderFailed) {
+    if (folderPhase == LMWaitReady || folderPhase == LMWaitFailed) {
         [pendingReveal release]; pendingReveal = nil;
         renameRevealed = NO;
     }

@@ -177,6 +177,7 @@ static unsigned splitPartSize = 3800;       // MiB, as Microsoft's own steps use
 }
 - (NSString *)label;
 - (BOOL)holds:(NSString *)path;
+- (BOOL)holdsPath:(NSString *)path;
 - (NSString *)refusalForImage:(NSString *)path installer:(FilesInstaller *)installer;
 - (NSString *)refusalAsSource;
 @end
@@ -243,6 +244,13 @@ static NSString *discWriter(void)
     if (![path length] || stat([path fileSystemRepresentation],&st)) return NO;
     if ([numbers containsObject:[NSNumber numberWithUnsignedLongLong:st.st_dev]]) return YES;
     // Btrfs and overlays report a number of their own, so compare paths too.
+    for (NSString *mount in mounts)
+        if ([path isEqual:mount] || [path hasPrefix:[mount stringByAppendingString:@"/"]]) return YES;
+    return NO;
+}
+// The same by the path alone, for the main thread: it never asks the drive.
+- (BOOL)holdsPath:(NSString *)path
+{
     for (NSString *mount in mounts)
         if ([path isEqual:mount] || [path hasPrefix:[mount stringByAppendingString:@"/"]]) return YES;
     return NO;

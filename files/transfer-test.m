@@ -8,6 +8,7 @@
 #import "FilesTypes.inc"
 #import "FilesTransfer.inc"
 #include <assert.h>
+#include <pthread.h>
 
 // Inject an interruption after publishing, before source removal.
 @interface InterruptedTransfer : FilesTransfer
@@ -19,6 +20,51 @@
     return [super removeOriginal];
 }
 @end
+
+// What a name conflict review says, and whether Keep Both still holds, is
+// read by a reader thread or the worker and never by the main thread. Runs on
+// a thread of its own, as it does in Files. `arg` is the source and the name
+// in use.
+static void *testConflictOffMain(void *arg)
+{
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    NSString *path = [(NSArray *)arg objectAtIndex:0], *dest = [(NSArray *)arg objectAtIndex:1];
+    assert(![NSThread isMainThread]);
+    FilesTransfer *found = [FilesTransfer from:path to:dest operation:FilesCopy];
+    NSDictionary *facts = [found collisionFacts];
+    assert(facts && ![[facts objectForKey:@"same"] boolValue]);
+    assert([[facts objectForKey:@"stamp"] isEqual:fileStamp(dest,NO)]);
+    assert([[facts objectForKey:@"inTheWay"] hasPrefix:dest] && [[facts objectForKey:@"incoming"] hasPrefix:path]);
+    NSString *beside = [facts objectForKey:@"alternative"];
+    assert(![beside isEqual:dest] && !fileStamp(beside,YES));
+    assert(!found->expected && !found->alternative);      // Looking changes nothing.
+    [found takeCollisionFacts:facts];
+    assert(found->expected && [found->alternative isEqual:beside] && found->incoming && found->inTheWay);
+    // Keep Both writes beside the item in the way while that is as reviewed.
+    found->reviewedTarget = found->target;
+    found->target = [beside copy];
+    found->keepsBoth = YES;
+    assert(![found run] && !found->stale && found->committed && found->undo && fileStamp(beside,YES));
+    assert(found->undo->operation == FilesTrash && [found->undo->source isEqual:beside]);
+    assert(!unlink([beside fileSystemRepresentation]));
+    // Once it has changed, nothing is written and the item says so.
+    FilesTransfer *late = [FilesTransfer from:path to:dest operation:FilesCopy];
+    [late takeCollisionFacts:[late collisionFacts]];
+    assert([[@"changed since the review" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:dest atomically:NO]);
+    late->reviewedTarget = late->target;
+    late->target = [late->alternative copy];
+    late->keepsBoth = YES;
+    assert([[late run] hasPrefix:@"Destination changed"] && late->stale && !late->collision && !late->undo);
+    assert(!fileStamp(late->target,YES));
+    // A name that is free has nothing to review, and a conflict the worker
+    // runs into comes back with what the review will say.
+    assert(![[FilesTransfer from:path to:beside operation:FilesCopy] collisionFacts]);
+    FilesTransfer *met = [FilesTransfer from:path to:dest operation:FilesCopy];
+    met->collides = 0;      // The plan saw a free name a moment before.
+    assert([met run] && met->collision && met->expected && met->alternative && met->inTheWay && !met->undo);
+    [pool drain];
+    return NULL;
+}
 
 static void testMachineTrash(NSString *data)
 {
@@ -146,6 +192,10 @@ int main(void)
     assert([early expectsCollision] && [early matchesTarget]);
     assert([[@"a longer item" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:dest atomically:NO]);
     assert([early expectsCollision] && ![early matchesTarget]);
+    pthread_t reader;
+    assert(!pthread_create(&reader,NULL,testConflictOffMain,[NSArray arrayWithObjects:path,dest,nil]));
+    pthread_join(reader,NULL);
+    assert([[@"a longer item" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:dest atomically:NO]);
     assert(![[FilesTransfer from:path to:nil operation:FilesTrash] expectsCollision]);
     assert(![[FilesTransfer from:path to:path operation:FilesCopy] expectsCollision]);
     assert(![[FilesTransfer from:folder to:other operation:FilesCopy] matchesTarget]);

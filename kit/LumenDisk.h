@@ -33,7 +33,9 @@
 // the person has left is simply never asked for. Never keep a person waiting
 // behind a sheet or a modal loop for an answer.
 //
-// Import LumenDisk.inc once per executable.
+// Import LumenDisk.inc once per executable. The theme is loaded into every
+// app and keeps a copy under its own names for the Open and Save panel, so an
+// app's copy and the theme's never meet.
 #import <Foundation/Foundation.h>
 
 @class LMDiskAsk;
@@ -99,6 +101,8 @@ extern const NSTimeInterval LMDiskSilence;   // 10 s without an answer: say the 
     NSArray *mounts;               // the same places, longest mount point first
     double mountsRead;
     NSUInteger readers, idle, unanswered, forgetAt;
+    double allowance;              // what is left of -waitAtMost:, while rationed
+    BOOL rationed;
 }
 + (LMDisk *)shared;
 // Ask about a path. `kind` names the question, so the same question about
@@ -130,11 +134,24 @@ extern const NSTimeInterval LMDiskSilence;   // 10 s without an answer: say the 
 // path still holds, which a read under way leaves only when it returns.
 - (void)cancelUnder:(NSString *)path;
 - (NSUInteger)readingAt:(NSString *)path;
+// While an app starts. Until its first window is on screen the main thread
+// waits no longer than `seconds` in all, over every place together, so the
+// window never comes late because the folders it opens on do. What was not
+// waited for arrives as any late answer does. Call -waitAsUsual once the
+// window has been shown: from then on each place has its own grace again.
+- (void)waitAtMost:(NSTimeInterval)seconds;
+- (void)waitAsUsual;
 // The mount a path is on, from the kernel's table. Never touches the place.
 - (NSString *)placeOfPath:(NSString *)path;
 - (LMPlaceState)stateOfPath:(NSString *)path;
 // The kind of filesystem there ("ext4", "fuse.rclone", "iso9660"), or nil.
 - (NSString *)typeOfPath:(NSString *)path;
+// A place other than the computer's own disk: a drive that was plugged in, a
+// disc, a share, an online account. From the kernel's table, so asking never
+// touches the place. For what an app opens by itself, such as the documents
+// of last time: those on such a place are read once the window is up, with
+// LMLoad. What a person opens goes through -ask: or LMLoad wherever it is.
+- (BOOL)mayAnswerLate:(NSString *)path;
 // Reads still under way, for a test or a quit that wants to know.
 - (NSUInteger)pending;
 @end

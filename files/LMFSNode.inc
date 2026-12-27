@@ -5,6 +5,7 @@
 #import "../kit/LumenArchive.inc"
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenDisk.inc"
+#import "../kit/LumenWaiting.h"
 #include <dirent.h>
 #include <errno.h>
 #include <grp.h>

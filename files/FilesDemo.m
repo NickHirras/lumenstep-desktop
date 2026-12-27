@@ -24,7 +24,6 @@
 #import "ServerMount.inc"
 static NSString *const FilesConnect = @"Connect to Server…";
 #import "../kit/LumenRecents.h"
-#import "../kit/LumenStall.h"
 
 #include <sys/inotify.h>
 #include <sys/socket.h>
@@ -177,7 +176,7 @@ static void lumenSaveFolderViewPrefs(BOOL persistent)
     [defaults setInteger:(NSInteger)gFilesDefaultSortKey forKey:@"LumenFilesSortKey"];
     [defaults setBool:gFilesDefaultSortAscending forKey:@"LumenFilesSortAscending"];
     [defaults setObject:[NSDictionary dictionaryWithDictionary:gFilesFolderViewPrefs] forKey:@"LumenFilesFolderViews"];
-    [defaults synchronize];
+    filesSaveSettings();
 }
 
 static BOOL lumenLookupFolderView(NSString *folderPath, FilesViewMode *outMode, FilesSortKey *outSort, BOOL *outAsc)
@@ -997,7 +996,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     NSInteger pendingStep;
     NSString *failedPath;
     BOOL secondary;
-    FilesFolderPhase folderPhase;
+    LMWaitPhase folderPhase;
     int folderFailure;
     double folderSince;
     BOOL waitingShown, answersQueued, answering, readAgain, selectionPending, renameRevealed;
@@ -1077,7 +1076,11 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     LMFormSheet *imageSheet;
     LMChoice *imageDriveChoice, *imageFolderChoice;
     NSArray *imageDrives, *imageFolders;
-    NSString *imagePath;
+    NSString *imagePath, *imageStamp;
+    // Read with the drives, off the main thread: which drives hold each
+    // folder, the room each folder has, and whether the image is for a disc.
+    NSDictionary *imageHeld, *imageRoom;
+    BOOL imageForDisc;
     FilesInstaller *imageInstaller;
     FilesTransfer *reviewedImage;
     BOOL findingDrives, openingImage;
@@ -1219,10 +1222,14 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (void)restoreSelectedFromTrash:(id)sender;
 - (void)emptyTrash:(id)sender;
 - (void)reviewDeletion:(NSArray *)nodes;
+- (void)reviewDeletionOf:(NSArray *)batch named:(NSArray *)names;
+- (void)make:(NSDictionary *)what at:(NSString *)path;
 - (void)stagePaths:(NSArray *)staged cut:(BOOL)isCut;
 - (void)cancelSpring;
 - (NSDragOperation)previewDropAt:(NSPoint)p paths:(NSArray *)paths sender:(id<NSDraggingInfo>)sender;
 - (BOOL)presentCollisionStep;
+- (BOOL)reviewExpectedCollisions;
+- (void)runNextTransfer;
 - (BOOL)presentCollisionBatch;
 - (BOOL)presentCollisionFor:(FilesTransfer *)item kind:(FilesDecision)kind;
 - (void)deleteSelectedPermanently:(id)sender;
@@ -1943,7 +1950,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [data writeToFile:[runtime stringByAppendingPathComponent:name] atomically:YES];
     }
     [defaults setObject:serializedTabs forKey:@"LumenFilesTabs"];
-    [defaults synchronize];
+    filesSaveSettings();
 }
 
 - (void)loadPersistedState
@@ -1997,8 +2004,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
                 FSNode *vn = [LMFSNode nodeWithPath:real];
                 if (!isInsideRoot(real) || !vn || ![vn isValid] || ![vn isDirectory]) continue;
             } else if (![real isEqual:FilesRecents]) {
+                // A tab on a place that has not said yet is kept: its pane says how the wait stands.
                 BOOL isDir = NO;
-                if (!isInsideRoot(real) || !LMFSExists(real, &isDir) || !isDir) continue;
+                if (!isInsideRoot(real) || (!LMFSUnknown(real) && (!LMFSExists(real, &isDir) || !isDir))) continue;
             }
             FilesTab *tab = [[[FilesTab alloc] initWithPath:real] autorelease];
             id record = i < [navigation count] ? [navigation objectAtIndex:i] : nil;
@@ -4650,17 +4658,17 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 
         if (![colNodes count]) {
             // Each column says how its own folder stands.
-            FilesFolderPhase phase = [self phaseOfFolder:dirPath since:folderSince failure:NULL waited:NULL];
-            BOOL searching = phase == FolderReady && c == 0 && tab && [tab->searchQuery length];
-            NSString *emptyTitle = phase == FolderQuiet ? @""
-                : phase == FolderOpening || phase == FolderArriving ? @"Opening folder…"
-                : phase == FolderSilent ? @"Not answering"
-                : phase == FolderFailed ? @"Could not open"
+            LMWaitPhase phase = [self phaseOfFolder:dirPath since:folderSince failure:NULL waited:NULL];
+            BOOL searching = phase == LMWaitReady && c == 0 && tab && [tab->searchQuery length];
+            NSString *emptyTitle = phase == LMWaitQuiet ? @""
+                : phase == LMWaitOpening || phase == LMWaitArriving ? @"Opening folder…"
+                : phase == LMWaitSilent ? @"Not answering"
+                : phase == LMWaitFailed ? @"Could not open"
                 : (searching ? @"No matching items" : (LMArchiveIsVirtualPath(dirPath) ? @"Empty archive" : @"Empty folder"));
             LMDrawLabel(emptyTitle, NSMakeRect(colX + 14, rowYStart + 10, colW - 28, 18),
                         LMFont(12, YES), LMRawColor(p.mutedStrong));
-            if (phase == FolderSilent || phase == FolderFailed)
-                LMDrawLabel(phase == FolderSilent ? @"Files is still trying" : @"Go → Retry Opening Folder",
+            if (phase == LMWaitSilent || phase == LMWaitFailed)
+                LMDrawLabel(phase == LMWaitSilent ? @"Files is still trying" : @"Go → Retry Opening Folder",
                             NSMakeRect(colX + 14, rowYStart + 32, colW - 28, 18), LMFont(12, NO), LMRawColor(p.muted));
             if (searching) {
                 LMDrawLabel(@"Esc clears the search", NSMakeRect(colX + 14, rowYStart + 32, colW - 28, 18),
@@ -4779,8 +4787,8 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         [self drawDropOutline:dropTargetRect radius:10];
     }
 
-    BOOL waiting = folderPhase != FolderReady && folderPhase != FolderArriving && ![self inRecents];
-    if (![items count] && folderPhase == FolderQuiet && ![self inRecents]) {
+    BOOL waiting = folderPhase != LMWaitReady && folderPhase != LMWaitArriving && ![self inRecents];
+    if (![items count] && folderPhase == LMWaitQuiet && ![self inRecents]) {
         // Asked a moment ago. An empty pane for an instant is quieter than
         // words that would be replaced at once.
     } else if (![items count]) {
@@ -4790,7 +4798,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         [LMRawColor(p.accentSoft) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(left, y, 40, 40) xRadius:12 yRadius:12] fill];
         LMIcon emptyIcon = searching ? LMIconSearch : [self inRecents] ? LMIconHistory : (browsingArc ? LMIconArchive : LMIconFolder);
-        if (folderPhase == FolderArriving && ![self inRecents] && !searching) waiting = YES;
+        if (folderPhase == LMWaitArriving && ![self inRecents] && !searching) waiting = YES;
         LMDrawIcon(emptyIcon, NSMakeRect(left + 10, y + 10, 20, 20),
                    LMRawColor(p.accentText), rtl);
         NSString *emptyHeading = waiting ? ([self waitingHeading] ?: @"Opening folder…")
@@ -5228,9 +5236,9 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     } else if (openingShown && opening) {
         rightText = [NSString stringWithFormat:@"Opening %@…", displayPathName([opening path])];
         rightHex = p.accentText;
-    } else if (folderPhase == FolderSilent || folderPhase == FolderFailed) {
+    } else if (folderPhase == LMWaitSilent || folderPhase == LMWaitFailed) {
         rightText = [self waitingHeading];
-        rightHex = folderPhase == FolderFailed ? p.critical : p.mutedStrong;
+        rightHex = folderPhase == LMWaitFailed ? p.critical : p.mutedStrong;
     } else if (waitingShown && ![items count]) {
         rightText = @"Opening folder…";
         rightHex = p.mutedStrong;
@@ -6977,7 +6985,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 {
     (void)sender;
     if (failedPath) [self navigate:failedPath record:pendingStep == 0];
-    else if (folderPhase == FolderFailed) [self waitingTryAgain:self];
+    else if (folderPhase == LMWaitFailed) [self waitingTryAgain:self];
 }
 - (void)goBack:(id)sender
 {
@@ -8034,7 +8042,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
     if (sel_isEqual(action, @selector(writeSelectedImage:))) return [self writableDiskImage] && ![FilesActivity shared]->registration;
     if (sel_isEqual(action, @selector(createDiskImage:))) return installedSession() && ![FilesActivity shared]->registration;
 
-    if (sel_isEqual(action, @selector(retryNavigation:))) return failedPath != nil || folderPhase == FolderFailed;
+    if (sel_isEqual(action, @selector(retryNavigation:))) return failedPath != nil || folderPhase == LMWaitFailed;
     if (sel_isEqual(action,@selector(raiseCurrentFavorite:)) || sel_isEqual(action,@selector(lowerCurrentFavorite:))) {
         NSUInteger i = [favoritePaths indexOfObject:[self currentPath]];
         return i != NSNotFound && (sel_isEqual(action,@selector(raiseCurrentFavorite:)) ? i > 0 : i+1 < [favoritePaths count]);
@@ -8133,7 +8141,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         return [self currentFolderHasCustomView];
     }
     if (sel_isEqual(action, @selector(reloadFolder:))) {
-        return folderPhase == FolderReady || folderPhase == FolderFailed;
+        return folderPhase == LMWaitReady || folderPhase == LMWaitFailed;
     }
     return YES;
 }
@@ -8615,7 +8623,7 @@ static NSDictionary *filesMCPError(NSString *text)
     if (![resolveBrowsePath([self currentPath]) isEqual:path])
         return filesMCPError(@"Files could not open this folder.");
     return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], @"ok", path, @"path",
-        [NSNumber numberWithBool:folderPhase != FolderReady && folderPhase != FolderFailed], @"loading", nil];
+        [NSNumber numberWithBool:folderPhase != LMWaitReady && folderPhase != LMWaitFailed], @"loading", nil];
 }
 
 - (NSDictionary *)mcpSelectItems:(NSArray *)wanted byName:(BOOL)byName
@@ -8677,7 +8685,7 @@ static void migrateLegacyGWorkspaceDefaults(void)
         }
     }
     [defaults setBool:YES forKey:@"LumenFilesInitialized"];
-    [defaults synchronize];
+    filesSaveSettings();
 }
 
 static void parseLaunchOpenArguments(void)
@@ -8737,7 +8745,6 @@ static void parseLaunchOpenArguments(void)
 - (void)applicationWillFinishLaunching:(NSNotification *)note
 {
     (void)note;
-    LMStallWatchStart();
     if (!getenv("LUMEN_DESKTOP")) {
         NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Files"] autorelease];
         [menu addItemWithTitle:@"Quit Files" action:@selector(terminate:) keyEquivalent:@"q"];
@@ -8748,6 +8755,11 @@ static void parseLaunchOpenArguments(void)
 - (void)applicationDidFinishLaunching:(NSNotification *)note
 {
     (void)note;
+    // The window comes first. The sidebar, the saved tabs and the folder
+    // Files opens on may be on several places that each answer late, and each
+    // would be waited for in turn. Until the window is on screen they share
+    // the wait one answer gets, and what is late fills in as it arrives.
+    [[LMDisk shared] waitAtMost:LMDiskGrace];
     migrateLegacyGWorkspaceDefaults();
     parseLaunchOpenArguments();
     [[LMLifetime shared] handleTerminationOnMainThread];
@@ -8760,6 +8772,8 @@ static void parseLaunchOpenArguments(void)
     [win makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     [win makeMainWindow];
+    [[LMDisk shared] performSelector:@selector(waitAsUsual) withObject:nil afterDelay:0];
+    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesStart: window shown");
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)sender

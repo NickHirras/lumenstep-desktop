@@ -149,15 +149,11 @@ static NSString *resolveBrowsePath(NSString *path)
     NSString *baseArchiveName = ([sources count] == 1)
         ? [NSString stringWithFormat:@"%@.zip", LMArchiveStemForFilename([[sources firstObject] lastPathComponent])]
         : @"Archive.zip";
-    NSString *destArchive = uniqueDestinationPath(curDir, baseArchiveName);
-    FilesTransfer *jobItem = [FilesTransfer compressSources:sources
-                                                  toArchive:destArchive
-                                                     format:LMArchiveFormatZIP];
-    if (getenv("LUMEN_FILES_TEST")) {
-        NSLog(@"FilesArchive: compress count=%lu format=zip target=%@",
-              (unsigned long)[sources count], destArchive);
-    }
-    [self startBatch:[NSArray arrayWithObject:jobItem] name:@"Compress" history:0];
+    // The free name and how each source stands are read off the main thread.
+    [self make:[NSDictionary dictionaryWithObjectsAndKeys:@"compress",@"make",@"Compress",@"title",
+        sources,@"paths",curDir,@"folder",baseArchiveName,@"name",[NSNumber numberWithBool:YES],@"free",
+        [NSNumber numberWithInt:LMArchiveFormatZIP],@"format",
+        [NSString stringWithFormat:@"compress count=%lu format=zip",(unsigned long)[sources count]],@"log",nil] at:curDir];
 }
 
 // --- Create Archive… Owner-Bound Form Sheet ---
@@ -352,13 +348,10 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
     if (![destDir length]) return;
 
     LMArchiveFormat fmt = lmFilesSelectableArchiveFormatAtIndex(fmtIdx);
-    NSString *destArchive = [destDir stringByAppendingPathComponent:archiveName];
-    FilesTransfer *jobItem = [FilesTransfer compressSources:sources toArchive:destArchive format:fmt];
-    if (getenv("LUMEN_FILES_TEST")) {
-        NSLog(@"FilesArchive: create count=%lu format=%@ target=%@",
-              (unsigned long)[sources count], LMArchiveExtensionForFormat(fmt), destArchive);
-    }
-    [self startBatch:[NSArray arrayWithObject:jobItem] name:@"Compress" history:0];
+    [self make:[NSDictionary dictionaryWithObjectsAndKeys:@"compress",@"make",@"Compress",@"title",
+        sources,@"paths",destDir,@"folder",archiveName,@"name",[NSNumber numberWithInt:fmt],@"format",
+        [NSString stringWithFormat:@"create count=%lu format=%@",(unsigned long)[sources count],
+            LMArchiveExtensionForFormat(fmt)],@"log",nil] at:destDir];
 }
 
 - (void)presentCreateArchiveSheet:(id)sender
@@ -456,44 +449,35 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
 
 // --- Smart Extraction (1-Click & Extract to Folder…) ---
 
+// What each archive holds and how the folder stands are read off the main
+// thread. `check` reads a single archive first, so a damaged or locked one
+// says so at once, and `newFolder` makes the folder a sheet named.
 - (void)dispatchExtractArchives:(NSArray *)archiveFiles
                     toDirectory:(NSString *)destDir
                  navigateOnDone:(BOOL)navigateOnDone
+                          check:(BOOL)check
+                      newFolder:(BOOL)newFolder
 {
     if (![archiveFiles count] || ![destDir length]) return;
-    NSMutableArray *batch = [NSMutableArray arrayWithCapacity:[archiveFiles count]];
-    for (NSString *arc in archiveFiles) {
-        FilesTransfer *item = [FilesTransfer extractArchive:arc entry:nil to:destDir explicitTarget:NO];
-        item->navigateToExtractedOnSuccess = navigateOnDone;
-        [batch addObject:item];
-    }
-    if (getenv("LUMEN_FILES_TEST")) {
-        NSLog(@"FilesArchive: extract count=%lu dest=%@", (unsigned long)[batch count], destDir);
-    }
-    [self startBatch:batch name:@"Extract" history:0];
+    [self make:[NSDictionary dictionaryWithObjectsAndKeys:@"extract",@"make",@"Extract",@"title",
+        archiveFiles,@"paths",destDir,@"folder",[NSNumber numberWithBool:navigateOnDone],@"reveal",
+        [NSNumber numberWithBool:check],@"check",[NSNumber numberWithBool:newFolder],@"newFolder",
+        [NSString stringWithFormat:@"extract count=%lu dest=%@",(unsigned long)[archiveFiles count],destDir],@"log",nil]
+        at:destDir];
 }
 
 - (void)dispatchExtractVirtualEntries:(NSArray *)innerPaths
                           fromArchive:(NSString *)arcFile
                           toDirectory:(NSString *)destDir
                        navigateOnDone:(BOOL)navigateOnDone
+                            newFolder:(BOOL)newFolder
 {
     if (![innerPaths count] || ![arcFile length] || ![destDir length]) return;
-    NSMutableArray *batch = [NSMutableArray arrayWithCapacity:[innerPaths count]];
-    for (NSString *inner in innerPaths) {
-        NSString *leaf = [inner lastPathComponent];
-        if (![leaf length]) continue;
-        NSString *target = [destDir stringByAppendingPathComponent:leaf];
-        FilesTransfer *item = [FilesTransfer extractArchive:arcFile entry:inner to:target explicitTarget:YES];
-        item->navigateToExtractedOnSuccess = navigateOnDone;
-        [batch addObject:item];
-    }
-    if (![batch count]) return;
-    if (getenv("LUMEN_FILES_TEST")) {
-        NSLog(@"FilesArchive: extract-selected count=%lu archive=%@ dest=%@",
-              (unsigned long)[batch count], [arcFile lastPathComponent], destDir);
-    }
-    [self startBatch:batch name:@"Extract" history:0];
+    [self make:[NSDictionary dictionaryWithObjectsAndKeys:@"extract",@"make",@"Extract",@"title",
+        innerPaths,@"paths",arcFile,@"archive",destDir,@"folder",[NSNumber numberWithBool:navigateOnDone],@"reveal",
+        [NSNumber numberWithBool:newFolder],@"newFolder",
+        [NSString stringWithFormat:@"extract-selected count=%lu archive=%@ dest=%@",(unsigned long)[innerPaths count],
+            [arcFile lastPathComponent],destDir],@"log",nil] at:destDir];
 }
 
 - (void)extractSheetFinished:(LMFormSheet *)sheet
@@ -512,17 +496,13 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
     [self clearArchiveSheetContext];
 
     if (!confirmed || !destDir || err) return;
-    if (needsMake) {
-        if (mkdir([destDir fileSystemRepresentation], 0777) != 0 && errno != EEXIST) {
-            [self showStatus:@"Could not create destination folder"];
-            return;
-        }
-    }
     BOOL wasInsideThisArchive = ([singleArc length] > 0 && [[self currentBrowsedArchiveFile] isEqualToString:singleArc]);
     if (selective && [singleArc length] && [innerList count]) {
-        [self dispatchExtractVirtualEntries:innerList fromArchive:singleArc toDirectory:destDir navigateOnDone:wasInsideThisArchive];
+        [self dispatchExtractVirtualEntries:innerList fromArchive:singleArc toDirectory:destDir
+            navigateOnDone:wasInsideThisArchive newFolder:needsMake];
     } else if ([multiArcs count]) {
-        [self dispatchExtractArchives:multiArcs toDirectory:destDir navigateOnDone:wasInsideThisArchive];
+        [self dispatchExtractArchives:multiArcs toDirectory:destDir navigateOnDone:wasInsideThisArchive
+            check:NO newFolder:needsMake];
     }
 }
 
@@ -645,16 +625,8 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
         [self presentExtractSheetForArchives:archives innerNodes:nil];
         return;
     }
-    // Check readability upfront on single archive so damaged/password archives show immediate status.
-    if ([archives count] == 1) {
-        NSString *idxErr = nil;
-        LMArchiveIndex *idx = LMFSArchive([archives firstObject], &idxErr, NULL);
-        if (!idx) {
-            [self showStatus:idxErr ?: @"This archive is damaged or cannot be read."];
-            return;
-        }
-    }
-    [self dispatchExtractArchives:archives toDirectory:parentDir navigateOnDone:NO];
+    [self dispatchExtractArchives:archives toDirectory:parentDir navigateOnDone:NO
+        check:[archives count] == 1 newFolder:NO];
 }
 
 - (void)extractAllFromCurrentArchive:(id)sender
@@ -676,7 +648,8 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
         [self presentExtractSheetForArchives:[NSArray arrayWithObject:arcFile] innerNodes:nil];
         return;
     }
-    [self dispatchExtractArchives:[NSArray arrayWithObject:arcFile] toDirectory:parentDir navigateOnDone:YES];
+    [self dispatchExtractArchives:[NSArray arrayWithObject:arcFile] toDirectory:parentDir navigateOnDone:YES
+        check:NO newFolder:NO];
 }
 
 - (void)extractSelectedFromCurrentArchive:(id)sender
@@ -698,7 +671,7 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
         NSString *ip = [vn virtualArchiveInnerPath];
         if ([ip length]) [inners addObject:ip];
     }
-    [self dispatchExtractVirtualEntries:inners fromArchive:arcFile toDirectory:parentDir navigateOnDone:YES];
+    [self dispatchExtractVirtualEntries:inners fromArchive:arcFile toDirectory:parentDir navigateOnDone:YES newFolder:NO];
 }
 
 - (void)presentExtractDestinationSheet:(id)sender

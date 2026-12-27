@@ -146,6 +146,7 @@
         NSMutableArray *saved = [NSMutableArray arrayWithArray:[prefs stringArrayForKey:@"FilesSavedServers"]];
         [saved removeObject:[(LMChoice *)[sheet controlForKey:@"server"] titleOfSelectedItem]];
         [prefs setObject:saved forKey:@"FilesSavedServers"];
+        filesSaveSettings();
     }
     if (!closingWindow) [self showServerForm:nil error:nil];
 }
@@ -316,6 +317,7 @@
         [saved insertObject:server->address atIndex:0];
         if ([saved count] > 20) [saved removeLastObject];
         [prefs setObject:saved forKey:@"FilesSavedServers"];
+        filesSaveSettings();
     }
     [self checkDrives:nil];
     if (!networkRoot(server->path)) [self performSelector:@selector(checkDrives:) withObject:nil afterDelay:0.2];

@@ -51,7 +51,7 @@
     if ([self shouldPersist]) {
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
         [defaults setObject:[NSArray arrayWithArray:favoritePaths] forKey:@"LumenFilesFavorites"];
-        [defaults synchronize];
+        filesSaveSettings();
     }
     [[NSNotificationCenter defaultCenter] postNotificationName:@"FilesFavoritesChanged" object:nil];
 }

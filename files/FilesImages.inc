@@ -15,17 +15,46 @@
     return image && !remoteRoot(image) ? image : nil;
 }
 
-// Drives answer from another process, so never ask on the main thread.
+// Drives answer from another process, and the image or the folders may be on
+// a drive that answers late, so nothing here is asked on the main thread.
+// Everything the sheets say about them is read now and handed over.
 - (void)findDrives:(NSMutableDictionary *)request
 {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
-    NSString *failure = nil;
+    NSString *failure = nil, *path = [request objectForKey:@"path"];
     NSArray *drives = attachedDrives(&failure);
     if (drives) [request setObject:drives forKey:@"drives"];
     if (failure) [request setObject:failure forKey:@"failure"];
-    if ([[request objectForKey:@"next"] isEqual:@"presentWriteImage:"] && [drives count]) {
-        FilesInstaller *installer = installerInImage([request objectForKey:@"path"]);
+    if ([[request objectForKey:@"next"] isEqual:@"presentWriteImage:"]) {
+        FilesInstaller *installer = [drives count] ? installerInImage(path) : nil;
         if (installer) [request setObject:installer forKey:@"installer"];
+        NSMutableArray *refusals = [NSMutableArray array];
+        for (FilesDrive *drive in drives)
+            [refusals addObject:[drive refusalForImage:path installer:installer] ?: (id)[NSNull null]];
+        [request setObject:refusals forKey:@"refusals"];
+        struct stat st;
+        [request setObject:[NSNumber numberWithUnsignedLongLong:stat([path fileSystemRepresentation],&st) ? 0 : st.st_size]
+            forKey:@"size"];
+        FilesImageTraits traits = imageTraitsAtPath(path);
+        [request setObject:[NSNumber numberWithBool:traits.disc && !traits.startsFromDrive] forKey:@"forDisc"];
+        NSString *stamp = fileStamp(path,NO);
+        if (stamp) [request setObject:stamp forKey:@"stamp"];
+    } else {
+        // Which drives hold each folder, and the room each folder has.
+        NSMutableDictionary *held = [NSMutableDictionary dictionary], *room = [NSMutableDictionary dictionary];
+        NSArray *folders = [request objectForKey:@"folders"] ?: [NSArray array];
+        for (NSString *folder in path ? [folders arrayByAddingObject:path] : folders) {
+            NSMutableArray *holders = [NSMutableArray array];
+            for (FilesDrive *drive in drives) if ([drive holds:folder]) [holders addObject:drive];
+            [held setObject:holders forKey:folder];
+            struct statfs space;
+            if (!statfs([folder fileSystemRepresentation],&space))
+                [room setObject:[NSArray arrayWithObjects:
+                    [NSNumber numberWithUnsignedLongLong:(unsigned long long)space.f_bavail * space.f_bsize],
+                    [NSNumber numberWithLong:(long)space.f_type],nil] forKey:folder];
+        }
+        [request setObject:held forKey:@"held"];
+        [request setObject:room forKey:@"room"];
     }
     [self performSelectorOnMainThread:NSSelectorFromString([request objectForKey:@"next"]) withObject:request waitUntilDone:NO];
     [pool drain];
@@ -36,8 +65,15 @@
     if (findingDrives || LMWindowHasActiveSheet([self window])) return;
     if ([FilesActivity shared]->registration) { [self showActivity:self]; return; }
     findingDrives = YES;
-    [NSThread detachNewThreadSelector:@selector(findDrives:) toTarget:self withObject:
-        [NSMutableDictionary dictionaryWithObjectsAndKeys:NSStringFromSelector(next),@"next",path,@"path",nil]];
+    NSMutableDictionary *request = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        NSStringFromSelector(next),@"next",path,@"path",nil];
+    if (sel_isEqual(next,@selector(presentCreateImage:))) {
+        NSArray *folders = nil;
+        NSArray *labels = [self writableDestinationLabelsWithPreferred:nil preferredNote:nil outPaths:&folders];
+        [request setObject:folders ?: [NSArray array] forKey:@"folders"];
+        [request setObject:labels ?: [NSArray array] forKey:@"labels"];
+    }
+    [NSThread detachNewThreadSelector:@selector(findDrives:) toTarget:self withObject:request];
 }
 
 - (void)clearImageSheet
@@ -47,7 +83,16 @@
     [imageDrives release]; imageDrives = nil;
     [imageFolders release]; imageFolders = nil;
     [imagePath release]; imagePath = nil;
+    [imageStamp release]; imageStamp = nil;
     [imageInstaller release]; imageInstaller = nil;
+    [imageHeld release]; imageHeld = nil;
+    [imageRoom release]; imageRoom = nil;
+}
+
+// As the drives said when the sheet was made. Never asks the disk.
+- (BOOL)imageDrive:(FilesDrive *)drive holds:(NSString *)folder
+{
+    return drive && [[imageHeld objectForKey:folder] indexOfObjectIdenticalTo:drive] != NSNotFound;
 }
 
 - (BOOL)canPresentImageSheet { return [self window] && !LMWindowHasActiveSheet([self window]) && ![FilesActivity shared]->registration; }
@@ -134,9 +179,11 @@
     NSString *image = [found objectForKey:@"path"], *name = [image lastPathComponent];
     FilesInstaller *installer = [found objectForKey:@"installer"];
     NSMutableArray *usable = [NSMutableArray array], *refused = [NSMutableArray array];
-    for (FilesDrive *drive in [found objectForKey:@"drives"]) {
-        NSString *why = [drive refusalForImage:image installer:installer];
-        if (!why) [usable addObject:drive]; else if (![refused containsObject:why]) [refused addObject:why];
+    NSArray *drives = [found objectForKey:@"drives"], *refusals = [found objectForKey:@"refusals"];
+    for (NSUInteger i = 0; i < [drives count]; i++) {
+        id why = i < [refusals count] ? [refusals objectAtIndex:i] : nil;
+        if (!why || why == [NSNull null]) [usable addObject:[drives objectAtIndex:i]];
+        else if (![refused containsObject:why]) [refused addObject:why];
     }
     NSString *reasons = [refused componentsJoinedByString:@"\n"];
     if (![usable count]) {
@@ -147,8 +194,7 @@
             explanation:message confirm:nil target:nil action:NULL];
         return;
     }
-    struct stat st;
-    unsigned long long size = stat([image fileSystemRepresentation],&st) ? 0 : st.st_size;
+    unsigned long long size = [[found objectForKey:@"size"] unsignedLongLongValue];
     NSString *message = [NSString stringWithFormat:@"The image takes %@. You can check what will be erased before anything is written.%@%@",
         diskSize(installer ? installer->needs : size),[refused count] ? @"\n\n" : @"",reasons];
     LMFormSheet *sheet = [LMFormSheet presentFormIn:[self window] header:[self reviewHeaderHeight]
@@ -157,6 +203,8 @@
     if (!sheet) return;
     imageSheet = sheet;
     imagePath = [image copy];
+    imageStamp = [[found objectForKey:@"stamp"] copy];
+    imageForDisc = [[found objectForKey:@"forDisc"] boolValue];
     imageInstaller = [installer retain];
     imageDrives = [usable copy];
     imageDriveChoice = [self imageChoice:[usable valueForKey:@"label"] selected:0];
@@ -171,11 +219,14 @@
     FilesDrive *drive = [[[self chosenImageDrive] retain] autorelease];
     FilesInstaller *installer = [[imageInstaller retain] autorelease];
     NSString *image = [[imagePath retain] autorelease], *name = [image lastPathComponent];
+    NSString *stamp = [[imageStamp retain] autorelease];
+    BOOL forDisc = imageForDisc;
     [self clearImageSheet];
     if (![sheet confirmed] || !drive) return;
     [reviewedImage release];
-    // Both ends are fixed here. The review and the job use this same item.
-    reviewedImage = [[FilesTransfer writeImage:image toDrive:drive installer:installer] retain];
+    // Both ends are fixed here, as they were read when the drives were found.
+    // The review and the job use this same item.
+    reviewedImage = [[FilesTransfer writeImage:image as:stamp toDrive:drive installer:installer] retain];
     BOOL erases = !drive->blank;
     NSMutableString *message = [NSMutableString string];
     if (!erases) [message appendFormat:@"The blank %@ will be filled with this image.",drive->media];
@@ -184,11 +235,10 @@
             drive->optical ? @"the disc" : @"this drive",[drive->volumes componentsJoinedByString:@"”, “"]];
     else [message appendFormat:@"Everything on %@ will be lost. This can’t be undone.",drive->optical ? @"the disc" : @"this drive"];
     [message appendFormat:@"\n\nDrive\n%@\n%@\n\nImage\n%@",[drive label],drive->device,image];
-    FilesImageTraits traits = imageTraitsAtPath(image);
     if (reviewedImage->installer)
         [message appendString:@"\n\nThis is a Windows installer. Its files are set up so that a PC can start from the drive. "
             "PCs without UEFI, mostly from before 2012, can’t."];
-    else if (!drive->optical && traits.disc && !traits.startsFromDrive)
+    else if (!drive->optical && forDisc)
         [message appendString:@"\n\nThis image is made for a disc. A computer may not start from it on a USB drive."];
     if (!drive->optical && !reviewedImage->installer) [message appendString:@"\n\nYou may be asked for your password."];
     LMReview *review = [LMReview presentIn:[self window] header:[self reviewHeaderHeight]
@@ -204,7 +254,7 @@
     FilesTransfer *item = [reviewedImage autorelease];
     reviewedImage = nil;
     if (![review confirmed] || !item) return;
-    if ([item->drive holds:[self currentPath]]) [self navigate:NSHomeDirectory() record:YES];
+    if ([item->drive holdsPath:[self currentPath]]) [self navigate:NSHomeDirectory() record:YES];
     [self startBatch:[NSArray arrayWithObject:item] name:@"Write Image" history:0];
 }
 
@@ -258,15 +308,16 @@
     if (![[[name pathExtension] lowercaseString] isEqual:extension] || ![[name stringByDeletingPathExtension] length])
         return [NSString stringWithFormat:@"Enter a name that ends in .%@.",extension];
     if (!folder || ![self isWritableExtractionDirectory:folder]) return @"Files can’t be saved in that folder.";
-    if ([drive holds:folder]) return @"Save the image somewhere other than the drive it is made from.";
-    struct statfs space;
-    if (!statfs([folder fileSystemRepresentation],&space)) {
-        unsigned long long available = (unsigned long long)space.f_bavail * space.f_bsize;
+    if ([self imageDrive:drive holds:folder]) return @"Save the image somewhere other than the drive it is made from.";
+    // The room the folder had when the sheet was made. The job checks again.
+    NSArray *room = [imageRoom objectForKey:folder];
+    if (room) {
+        unsigned long long available = [[room objectAtIndex:0] unsignedLongLongValue];
         if (available < drive->size)
             return [NSString stringWithFormat:@"The image needs %@ and this folder has %@ available.",diskSize(drive->size),diskSize(available)];
-        if (space.f_type == 0x4d44 && drive->size >= 1ULL << 32) return @"That folder’s drive can’t hold files over 4 GB.";
+        if ([[room objectAtIndex:1] longValue] == 0x4d44 && drive->size >= 1ULL << 32) return @"That folder’s drive can’t hold files over 4 GB.";
     }
-    if (fileStamp([folder stringByAppendingPathComponent:name],YES))
+    if (LMFSExists([folder stringByAppendingPathComponent:name],NULL))
         return [NSString stringWithFormat:@"“%@” already exists in %@.",name,[self favoriteName:folder]];
     return nil;
 }
@@ -277,10 +328,12 @@
     if (![self canPresentImageSheet]) return;
     NSMutableArray *usable = [NSMutableArray array], *refused = [NSMutableArray array];
     NSUInteger preferred = 0;
+    NSDictionary *held = [found objectForKey:@"held"];
+    NSArray *here = [found objectForKey:@"path"] ? [held objectForKey:[found objectForKey:@"path"]] : nil;
     for (FilesDrive *drive in [found objectForKey:@"drives"]) {
         NSString *why = [drive refusalAsSource];
         if (why) { [refused addObject:why]; continue; }
-        if ([drive holds:[found objectForKey:@"path"]]) preferred = [usable count];
+        if ([here indexOfObjectIdenticalTo:drive] != NSNotFound) preferred = [usable count];
         [usable addObject:drive];
     }
     NSString *reasons = [refused componentsJoinedByString:@"\n"];
@@ -292,8 +345,7 @@
             explanation:message confirm:nil target:nil action:NULL];
         return;
     }
-    NSArray *folders = nil;
-    NSArray *labels = [self writableDestinationLabelsWithPreferred:nil preferredNote:nil outPaths:&folders];
+    NSArray *folders = [found objectForKey:@"folders"], *labels = [found objectForKey:@"labels"];
     if (![folders count]) { [self showStatus:@"No writable folder is available"]; return; }
     LMFormSheet *sheet = [LMFormSheet presentFormIn:[self window] header:[self reviewHeaderHeight]
         title:@"Create a disk image" explanation:[@"The image is an exact copy of the whole drive in one file, including space that looks "
@@ -304,6 +356,8 @@
     imageSheet = sheet;
     imageDrives = [usable copy];
     imageFolders = [folders copy];
+    imageHeld = [held copy];
+    imageRoom = [[found objectForKey:@"room"] copy];
     [sheet setValidator:self];
     imageDriveChoice = [self imageChoice:[usable valueForKey:@"label"] selected:preferred];
     [imageDriveChoice setTarget:self];
@@ -311,7 +365,7 @@
     [sheet addControl:@"drive" label:@"Drive" control:imageDriveChoice help:nil];
     [sheet addField:@"name" label:@"Image name" required:YES value:@"" help:nil remedy:@"Enter a name for the image."];
     NSUInteger folder = 0;
-    while (folder + 1 < [folders count] && [[self chosenImageDrive] holds:[folders objectAtIndex:folder]]) folder++;
+    while (folder + 1 < [folders count] && [self imageDrive:[self chosenImageDrive] holds:[folders objectAtIndex:folder]]) folder++;
     imageFolderChoice = [self imageChoice:labels selected:folder];
     [imageFolderChoice setTarget:self];
     [imageFolderChoice setAction:@selector(imageFolderChanged:)];
@@ -329,7 +383,7 @@
     NSString *name = [[sheet stringForKey:@"name"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     [self clearImageSheet];
     if (![sheet confirmed] || !drive || !folder || ![name length]) return;
-    if (!drive->optical && [drive holds:[self currentPath]]) [self navigate:folder record:YES];
-    [self startBatch:[NSArray arrayWithObject:[FilesTransfer imageOfDrive:drive to:[folder stringByAppendingPathComponent:name]]]
-        name:@"Create Image" history:0];
+    if (!drive->optical && [drive holdsPath:[self currentPath]]) [self navigate:folder record:YES];
+    [self make:[NSDictionary dictionaryWithObjectsAndKeys:@"image",@"make",@"Create Image",@"title",
+        drive,@"drive",folder,@"folder",name,@"name",nil] at:folder];
 }

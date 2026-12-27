@@ -6,6 +6,45 @@ static BOOL installedSession(void) { return getenv("LUMEN_INSTALLED") != NULL; }
 #import "../kit/LumenIcons.h"
 #import "Drive.inc"
 
+// Files' settings live in the home folder, and a home folder can be on a
+// share or a disk that is waking up. They are written on a writer thread,
+// one write for any number of changes made before it starts, and the window
+// never waits for it. AppKit writes once more when the app quits.
+static id filesSettingsWork(NSString *path, id context, LMDiskAsk *ask)
+{
+    (void)path; (void)context; (void)ask;
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    return nil;
+}
+
+static void filesSaveSettings(void)
+{
+    static LMDiskAsk *last;
+    // A write nobody has begun will carry this change too.
+    if (last && !last->started && !last->finished) return;
+    LMDiskAsk *ask = [[LMDisk shared] carryOut:filesSettingsWork path:NSHomeDirectory() context:nil
+        target:nil then:@selector(self)];
+    [last release]; last = [ask retain];
+}
+
+// For a test: where a button of a waiting state is, from the top left of the
+// window, and the name a screen reader is given for it. Said once per change.
+@interface NSObject (FilesSpokenName)
+- (NSString *)accessibilityLabel;
+@end
+static void filesLogButton(NSString *title, NSButton *button)
+{
+    static NSMutableDictionary *said;
+    if (!getenv("LUMEN_FILES_TEST")) return;
+    if (!said) said = [NSMutableDictionary new];
+    NSRect in = [button convertRect:[button bounds] toView:nil];
+    NSString *line = [button isHidden] || ![button window] ? @"" : [NSString stringWithFormat:@"[%@ %d %d] named “%@”",
+        title, (int)NSMidX(in), (int)(NSHeight([[button window] frame]) - NSMidY(in)), [(id)button accessibilityLabel]];
+    if ([[said objectForKey:title] isEqual:line]) return;
+    [said setObject:line forKey:title];
+    if ([line length]) NSLog(@"FilesButton: %@", line);
+}
+
 static NSString *documentsRoot(void)
 {
     if (installedSession()) return NSHomeDirectory();
@@ -69,15 +108,7 @@ typedef enum {
     ViewColumns = 2
 } FilesViewMode;
 
-// How the folder in view stands with its disk. See FilesWaiting.inc.
-typedef enum {
-    FolderReady,     // Everything it holds is shown.
-    FolderArriving,  // Some of it is shown, or what was there before, and more is coming.
-    FolderQuiet,     // Asked a moment ago. Nothing is said yet, as most folders answer now.
-    FolderOpening,   // Late: the folder says it is being opened.
-    FolderSilent,    // No answer for LMDiskSilence: the folder says so.
-    FolderFailed,    // The disk refused, or the folder is gone.
-} FilesFolderPhase;
+// How the folder in view stands with its disk is an LMWaitPhase. See FilesWaiting.inc.
 
 typedef enum {
     SortByName = 0,

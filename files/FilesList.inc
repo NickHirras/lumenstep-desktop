@@ -34,7 +34,7 @@
     NSUserDefaults *prefs = [NSUserDefaults standardUserDefaults];
     if ([self shouldPersist]) {
         [prefs setObject:state forKey:@"LumenFilesListColumns"];
-        [prefs synchronize];
+        filesSaveSettings();
     }
     [[NSNotificationCenter defaultCenter] postNotificationName:@"FilesListChanged" object:self userInfo:state];
     [self collectionChanged];

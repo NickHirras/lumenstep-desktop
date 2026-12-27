@@ -95,6 +95,9 @@ typedef enum {
     NSString *origin, *summary;
     NSInteger historyDirection;
     BOOL stopping, awaitingChoice;
+    // Before the first item runs, a reader thread asks which names are taken.
+    BOOL looking;
+    LMDiskAsk *look;
     // The open review: its kind, what each button means, the known conflicts
     // and the answers given so far when they are reviewed one at a time.
     FilesDecision decision;

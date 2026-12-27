@@ -9,7 +9,7 @@
 {
     if (![self inRecents] || [[collection selectedKeys] count] != 1) return;
     NSString *path = [[[selection path] copy] autorelease];
-    if (!LMFSExists(path, NULL)) {
+    if (!LMFSUnknown(path) && !LMFSExists(path, NULL)) {
         [self showStatus:@"This file is no longer available."];
         [self reloadFolder:self];
         return;

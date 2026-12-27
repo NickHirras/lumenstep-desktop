@@ -9,7 +9,7 @@
 #
 #   bash files/slow-test            every action, then the table and a verdict
 #   SLOW_REPORT=1 bash files/slow-test   the table only, never fails
-#   SLOW_ONLY="cloud local" bash files/slow-test   some of: cloud harsh disc failing silent unplugged local
+#   SLOW_ONLY="cloud local" bash files/slow-test   some of: cloud harsh disc failing jobs silent unplugged start motion local
 #   LUMEN_TEST_APPEARANCE=dark bash files/slow-test
 #
 # Needs /dev/fuse. Nothing outside the container is mounted or read.
@@ -25,6 +25,7 @@ podman run --rm --network=none "$image" test -e /usr/include/fuse3/fuse.h 2>/dev
     exit 2
 }
 podman run -e LUMEN_TEST_APPEARANCE="$mode" -e SLOW_REPORT="${SLOW_REPORT:-}" -e SLOW_ONLY="${SLOW_ONLY:-}" \
+    -e SLOW_REBUILD="${SLOW_REBUILD:-}" \
     --init -i --rm --network=none --device /dev/fuse --cap-add SYS_ADMIN --cpus=4 \
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD:/source:ro" -v "$PWD/$out:/out" \
     "$image" \

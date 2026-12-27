@@ -4,8 +4,9 @@
 // seconds. This finds the same stalls at a finer grain and says where the
 // main thread was. The frames of a stall come before its line.
 //
-// Call LMStallWatchStart() once after launch. It does nothing unless
-// LUMEN_STALL_LOG names a file. That file then gets one line per stall:
+// The theme calls LMStallWatchStart() when it is put on, so every app that
+// wears it is measured and none imports this file itself. It does nothing
+// unless LUMEN_STALL_LOG names a file. That file then gets one line per stall:
 //
 //   stall START_MS LENGTH_MS      the loop turned again after LENGTH_MS
 //   stuck START_MS LENGTH_MS      the loop has not turned for LENGTH_MS so far
