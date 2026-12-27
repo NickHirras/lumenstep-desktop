@@ -17,6 +17,7 @@ import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('GtkLayerShell', '0.1')
 
+import live_values
 import settings
 import status_controls as controls
 import wifi
@@ -74,7 +75,8 @@ class NetworkTests(unittest.TestCase):
 
 class PowerTests(unittest.TestCase):
     def setUp(self):
-        self.settings = Mock()
+        self.later = Mock(return_value=1)
+        self.settings = Mock(upower=False, live=live_values.LiveValues(later=self.later, cancel=Mock()))
         self.layers = self.settings.desktop.layers
         self.layers.sizes = {'Left': (640, 360)}
         self.allowed = Mock(return_value=True)
@@ -83,6 +85,7 @@ class PowerTests(unittest.TestCase):
         self.state = dict(battery=dict(present=True, capacity=68, status='Discharging', ac_online=False),
                           backlight=self.light)
         self.enterContext(patch.object(controls.power, 'read_power_state', return_value=self.state))
+        self.enterContext(patch.object(controls.power, 'read_backlight', return_value=self.light))
         self.open()
 
     def open(self):
@@ -99,7 +102,7 @@ class PowerTests(unittest.TestCase):
         self.controls.update(self.state)
         self.assertFalse(self.layers.send.call_args.kwargs['editable'])
         self.send()
-        self.assertFalse(self.controls.timer)
+        self.settings.request.assert_not_called()
         # Losing the battery changes the contents. Only False dismisses the popover.
         self.state['battery']['present'] = False
         self.controls.update(self.state)
@@ -114,7 +117,7 @@ class PowerTests(unittest.TestCase):
         for change in (dict(value=True), dict(value=0), dict(value=101), dict(device='other'),
                        dict(action='suspend'), dict(serial=0)):
             self.send(**change)
-        self.assertFalse(self.controls.timer)
+        self.settings.request.assert_not_called()
         self.open()
         self.send(action='settings')
         self.settings.show.assert_not_called()
@@ -122,19 +125,18 @@ class PowerTests(unittest.TestCase):
         self.settings.show.assert_called_once_with(6)
         self.settings.request.assert_not_called()
 
-    def test_recheck_device_and_access_at_commit(self):
-        with patch.object(controls.GLib, 'timeout_add', return_value=1) as schedule:
-            self.send()
-            _, commit, device, value = schedule.call_args.args
-            self.light['device'] = 'replacement'
-            commit(device, value)
-            self.light['device'] = device
-            self.allowed.return_value = False
-            commit(device, value)
-            self.settings.request.assert_not_called()
-            self.allowed.return_value = True
-            commit(device, value)
-            self.settings.request.assert_called_once_with(b'brightness 46')
+    def test_recheck_device_and_access_for_each_change(self):
+        self.light['device'] = 'replacement'
+        self.send()
+        self.light['device'] = 'panel'
+        self.controls.refresh()
+        self.allowed.return_value = False
+        self.send()
+        self.settings.request.assert_not_called()
+        self.allowed.return_value = True
+        self.controls.refresh()
+        self.send()
+        self.settings.request.assert_called_once_with(b'brightness 46')
 
     def test_battery_saver_badge_and_power_profile_selection(self):
         self.settings.power_profiles_snapshot.return_value = {
@@ -191,7 +193,8 @@ class ManagedPowerTests(unittest.TestCase):
                           backlight=dict(device='panel', percent=45, max=100) if laptop else None,
                           kbd_backlight=dict(device='tp::kbd_backlight', percent=50, max=2) if laptop else None,
                           lid=dict(present=laptop, state='Open' if laptop else None))
-        s = self.settings = Mock(appearance=None)
+        s = self.settings = Mock(appearance=None, upower=False,
+                                 live=live_values.LiveValues(later=Mock(return_value=1), cancel=Mock()))
         s.request = Mock()
         s.power_profiles_snapshot = lambda: profiles
         s.battery_saver = controls.power.BatterySaver(
@@ -205,6 +208,8 @@ class ManagedPowerTests(unittest.TestCase):
         self.controls = controls.PowerControls(s, self.allowed)
         s.power_changed.side_effect = self.controls.refresh
         self.enterContext(patch.object(controls.power, 'read_power_state', return_value=self.power))
+        self.enterContext(patch.object(controls.power, 'read_backlight', return_value=self.power['backlight']))
+        self.enterContext(patch.object(controls.power, 'read_kbd_backlight', return_value=self.power['kbd_backlight']))
         s.power_manager.observe(self.power, profiles, can_edit=True)
         self.controls.native(self.layers, dict(kind='panelIndicator', x=420, output='Left'))
 
@@ -271,29 +276,22 @@ class ManagedPowerTests(unittest.TestCase):
     def test_brightness_keyboard_and_profile_actions(self):
         self.start(laptop=True)
         self.settings.request.reset_mock()
-        with patch.object(controls.GLib, 'timeout_add', return_value=1) as schedule, \
-                patch.object(controls.GLib, 'source_remove'):
-            self.send('brightness', device='panel', value=62)
-            _, commit, *args = schedule.call_args.args
-            commit(*args)
-            for bad in (-1, 101, True, '5'):
-                schedule.reset_mock()
-                self.send('kbdBrightness', value=bad)
-                schedule.assert_not_called()
-            self.send('kbdBrightness', value=0)
-            _, commit, *args = schedule.call_args.args
-            commit(*args)
-        self.assertIn(b'brightness 62', [c.args[0] for c in self.settings.request.call_args_list])
+        self.send('brightness', device='panel', value=62)
+        for bad in (-1, 101, True, '5'):
+            self.send('kbdBrightness', value=bad)
+        self.settings.request.assert_called_once_with(b'brightness 62')
+        self.send('kbdBrightness', value=0)
         self.settings.request.assert_called_with(b'kbd-brightness 0')
+        self.controls.settle('brightness')
         self.assertEqual(self.settings.power_manager.config['battery']['brightness'], 62)
         self.send('profile', profile='performance')
         self.settings.set_power_mode.assert_called_once_with('performance')
 
         self.start(laptop=False)
-        with patch.object(controls.GLib, 'timeout_add') as schedule:
-            self.send('brightness', device='', value=62)
-            self.send('kbdBrightness', value=10)
-            schedule.assert_not_called()
+        self.settings.request.reset_mock()
+        self.send('brightness', device='', value=62)
+        self.send('kbdBrightness', value=10)
+        self.settings.request.assert_not_called()
         self.send('profile', profile='power-saver')
         self.settings.set_power_mode.assert_called_once_with('power-saver')
 
@@ -330,6 +328,7 @@ class PowerSettingsTests(unittest.TestCase):
         s.appearance = Mock()
         s.request, s.publish = Mock(), Mock()
         s.can_control_power = lambda: True
+        s.live, s.upower = live_values.LiveValues(later=Mock(return_value=1), cancel=Mock()), False
         s.power_profiles = dict(available=True, profiles=['balanced', 'performance'], active='balanced')
         s.charge_limit_pending, s._lid_timer = False, 0
         s._auto_set_power_profile = Mock()

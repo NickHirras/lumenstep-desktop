@@ -26,6 +26,7 @@ except (ImportError, ValueError):  # pragma: no cover - headless unit env withou
     Gdk = Gio = GLib = Gtk = None
 
 import power
+from live_values import GIVE_UP_MS
 
 
 def _run_command(*args, timeout: int = 5) -> str:
@@ -88,8 +89,6 @@ FINE_STEP = 1
 BRIGHTNESS_STEP = 5
 KBD_STEP = 10
 OSD_TIMEOUT_MS = 1600
-OPTIMISTIC_TTL = 2.5
-BRIGHTNESS_REPEAT_DEBOUNCE_MS = 35
 DISPLAYS_SETTINGS_PAGE = 3
 
 VALID_ACTIONS = frozenset({
@@ -542,24 +541,14 @@ class MediaKeys:
         self._sock: socket.socket | None = None
         self._io_watch: int | None = None
 
-        # Optimistic state to keep rapid key repeats smooth and monotonic.
-        self._opt_sink: tuple[int, bool, float] | None = None
-        self._opt_mic_mute: tuple[bool, float] | None = None
-        self._opt_brightness: tuple[int, float] | None = None
-        self._opt_kbd: tuple[int, float] | None = None
+        # Repeated presses count from what the last one asked for, as every open surface shows it.
+        self.live = self.settings.live
         self._last_nonzero_kbd: int = 100
 
-        # In-flight coalescing for audio and seat brightness commands.
+        # In-flight coalescing for audio commands.
         self._audio_inflight = False
         self._pending_sink_cmd: tuple[str, int, bool] | None = None
         self._pending_mic_cmd: tuple[str, bool] | None = None
-        self._brightness_timer: int = 0
-        self._pending_brightness: int | None = None
-        self._kbd_timer: int = 0
-        self._pending_kbd: int | None = None
-        self._power_refresh_timer: int = 0
-        self._last_brightness_sent: float = 0.0
-        self._last_kbd_sent: float = 0.0
 
         self.last_action: str | None = None
         self.last_osd: OsdState | None = None
@@ -663,15 +652,11 @@ class MediaKeys:
         data = self.settings.data or {}
         sink = (data.get('sink') or {}).get('selected')
         target = sink['id'] if sink and sink.get('id') else '@DEFAULT_SINK@'
-        now = time.monotonic()
-        if self._opt_sink is not None and (now - self._opt_sink[2]) < OPTIMISTIC_TTL:
-            return target, self._opt_sink[0], self._opt_sink[1]
         vol = sink['volume'] if sink and sink.get('volume') is not None else data.get('volume')
         mute = bool(sink['mute']) if sink else bool(data.get('mute'))
         return target, vol, mute
 
-    def _apply_optimistic_sink(self, volume: int, muted: bool) -> None:
-        self._opt_sink = (volume, muted, time.monotonic())
+    def _show_sink(self, volume: int, muted: bool, *, device: str = '') -> None:
         data = self.settings.data
         data['volume'] = volume
         data['mute'] = muted
@@ -679,10 +664,10 @@ class MediaKeys:
         if isinstance(sink, dict):
             sink['volume'] = volume
             sink['mute'] = muted
-        self.settings.revision += 1
+        device = device or (sink or {}).get('id', '')
+        self.live.expect('sink.volume', volume, device=device, give_up=GIVE_UP_MS)
+        self.live.expect('sink.mute', muted, device=device, give_up=GIVE_UP_MS)
         self.settings.publish_media()
-        if getattr(self.settings, 'channel', None):
-            self.settings.publish()
 
     def _handle_volume_step(self, delta: int) -> None:
         if not self.audio_enabled:
@@ -701,7 +686,7 @@ class MediaKeys:
             return
 
         new_vol, new_muted = step_volume(vol, muted, delta)
-        self._apply_optimistic_sink(new_vol, new_muted)
+        self._show_sink(new_vol, new_muted)
         self._enqueue_audio_cmd(sink=(target, new_vol, new_muted, True))
         self._show_osd(OsdState(
             icon=volume_icon_name(new_vol, new_muted, kind='sink'),
@@ -727,7 +712,7 @@ class MediaKeys:
             return
 
         new_muted = not muted
-        self._apply_optimistic_sink(vol, new_muted)
+        self._show_sink(vol, new_muted)
         self._enqueue_audio_cmd(sink=(target, vol, new_muted, False))
         self._show_osd(OsdState(
             icon=volume_icon_name(vol, new_muted, kind='sink'),
@@ -766,7 +751,7 @@ class MediaKeys:
                 ))
                 return
             target_id, new_vol, new_muted = result
-            self._apply_optimistic_sink(new_vol, new_muted)
+            self._show_sink(new_vol, new_muted, device=target_id)
             if delta is not None and not new_muted and new_vol > 0:
                 play_fb = getattr(self.settings, 'play_output_feedback', None)
                 if callable(play_fb):
@@ -791,23 +776,18 @@ class MediaKeys:
         source = (data.get('source') or {}).get('selected')
         target = source['id'] if source and source.get('id') else '@DEFAULT_SOURCE@'
         vol = source['volume'] if source and source.get('volume') is not None else data.get('input_volume')
-        now = time.monotonic()
-        if self._opt_mic_mute is not None and (now - self._opt_mic_mute[1]) < OPTIMISTIC_TTL:
-            return target, vol, self._opt_mic_mute[0]
         mute = bool(source['mute']) if source else bool(data.get('input_mute'))
         return target, vol, mute
 
-    def _apply_optimistic_mic(self, muted: bool) -> None:
-        self._opt_mic_mute = (muted, time.monotonic())
+    def _show_mic(self, muted: bool, *, device: str = '') -> None:
         data = self.settings.data
         data['input_mute'] = muted
         source = (data.get('source') or {}).get('selected')
         if isinstance(source, dict):
             source['mute'] = muted
-        self.settings.revision += 1
+        self.live.expect('source.mute', muted, device=device or (source or {}).get('id', ''),
+                         give_up=GIVE_UP_MS)
         self.settings.publish_media()
-        if getattr(self.settings, 'channel', None):
-            self.settings.publish()
 
     def _handle_mic_mute(self) -> None:
         if not self.audio_enabled:
@@ -825,7 +805,7 @@ class MediaKeys:
             return
 
         new_muted = not muted
-        self._apply_optimistic_mic(new_muted)
+        self._show_mic(new_muted)
         self._enqueue_audio_cmd(mic=(target, new_muted))
         level = min(1.0, max(0.0, vol / 100.0)) if vol is not None else None
         self._show_osd(OsdState(
@@ -846,7 +826,7 @@ class MediaKeys:
                     return None
                 new_muted = not bool(selected['mute'])
                 self._audio_runner('pactl', 'set-source-mute', selected['id'], '1' if new_muted else '0')
-                return (selected['volume'], new_muted)
+                return (selected['id'], selected['volume'], new_muted)
             except (OSError, subprocess.SubprocessError, ValueError, KeyError):
                 return None
 
@@ -860,8 +840,8 @@ class MediaKeys:
                     muted=True,
                 ))
                 return
-            vol, new_muted = result
-            self._apply_optimistic_mic(new_muted)
+            device, vol, new_muted = result
+            self._show_mic(new_muted, device=device)
             self._show_osd(OsdState(
                 icon=volume_icon_name(vol, new_muted, kind='source'),
                 title='Microphone',
@@ -907,16 +887,23 @@ class MediaKeys:
                     sink_ok = True
                 except (OSError, subprocess.SubprocessError):
                     pass
+            mic_ok = False
             if mic_cmd is not None:
                 target, muted = mic_cmd
                 try:
                     self._audio_runner('pactl', 'set-source-mute', target, '1' if muted else '0')
+                    mic_ok = True
                 except (OSError, subprocess.SubprocessError):
                     pass
-            return sink_ok
+            return sink_ok, mic_ok
 
         def finish(fut):
-            sink_ok = not fut.exception() and bool(fut.result())
+            sink_ok, mic_ok = (False, False) if fut.exception() else fut.result()
+            if sink_cmd is not None and not sink_ok:
+                self.live.failed('sink.volume', sink_cmd[1])
+                self.live.failed('sink.mute', sink_cmd[2])
+            if mic_cmd is not None and not mic_ok:
+                self.live.failed('source.mute', mic_cmd[1])
             if self._pending_sink_cmd is not None or self._pending_mic_cmd is not None:
                 self._flush_audio()
             else:
@@ -959,15 +946,9 @@ class MediaKeys:
             ))
             return
 
-        now = time.monotonic()
-        if self._opt_brightness is not None and (now - self._opt_brightness[1]) < OPTIMISTIC_TTL:
-            current = self._opt_brightness[0]
-        else:
-            current = bl['percent']
-
+        current = self.live.shown('brightness', bl['percent'], device=bl['device'])
         new_percent = step_brightness(current, delta, maximum=bl['max'])
-        self._opt_brightness = (new_percent, now)
-        self._schedule_brightness_send(new_percent)
+        self._write_light('brightness', new_percent, bl)
         self._show_osd(OsdState(
             icon='display-brightness',
             title='Brightness',
@@ -975,52 +956,31 @@ class MediaKeys:
             level=new_percent / 100.0,
         ))
 
-    def _schedule_brightness_send(self, percent: int) -> None:
-        self._pending_brightness = percent
-        now = time.monotonic()
-        elapsed_ms = (now - self._last_brightness_sent) * 1000.0
-        if GLib is None or (not self._brightness_timer and elapsed_ms >= BRIGHTNESS_REPEAT_DEBOUNCE_MS):
-            self._send_pending_brightness()
-            return
-        if self._brightness_timer:
-            GLib.source_remove(self._brightness_timer)
-        self._brightness_timer = GLib.timeout_add(
-            BRIGHTNESS_REPEAT_DEBOUNCE_MS, self._send_pending_brightness,
-        )
+    def _write_light(self, key: str, percent: int, light: dict) -> None:
+        def send(level):
+            try:
+                self._seat_sender(f'{power.LIGHTS[key][1]} {level}'.encode('ascii'))
+            except OSError:
+                pass
 
-    def _send_pending_brightness(self) -> bool:
-        self._brightness_timer = 0
-        percent = self._pending_brightness
-        self._pending_brightness = None
-        if percent is None:
-            return False
-        self._last_brightness_sent = time.monotonic()
-        try:
-            self._seat_sender(f'brightness {percent}'.encode('ascii'))
-        except OSError:
-            pass
-        self._schedule_power_publish()
-        return False
+        controls = getattr(self.settings, 'power_controls', None)
+        if controls is not None:
+            controls.show_light(key, percent)
+        self.live.write(key, percent, send, device=light['device'], within=power.level_rounding(light))
 
     def _handle_kbd_backlight(self, direction: str) -> None:
         kbd = power.read_kbd_backlight(self.sysfs)
         if kbd is None or not self.power_enabled:
             return
 
-        now = time.monotonic()
-        if self._opt_kbd is not None and (now - self._opt_kbd[1]) < OPTIMISTIC_TTL:
-            current_pct = self._opt_kbd[0]
-            current_raw = round(kbd['max'] * current_pct / 100)
-        else:
-            current_pct = kbd['percent']
-            current_raw = kbd['raw']
+        current_pct = self.live.shown('kbdBrightness', kbd['percent'], device=kbd['device'])
+        current_raw = kbd['raw'] if current_pct == kbd['percent'] else round(kbd['max'] * current_pct / 100)
 
         new_pct, remembered = step_kbd_backlight(
             current_pct, current_raw, kbd['max'], direction, self._last_nonzero_kbd,
         )
         self._last_nonzero_kbd = remembered
-        self._opt_kbd = (new_pct, now)
-        self._schedule_kbd_send(new_pct)
+        self._write_light('kbdBrightness', new_pct, kbd)
         self._show_osd(OsdState(
             icon='keyboard-brightness',
             title='Keyboard',
@@ -1028,47 +988,6 @@ class MediaKeys:
             level=new_pct / 100.0,
             muted=new_pct == 0,
         ))
-
-    def _schedule_kbd_send(self, percent: int) -> None:
-        self._pending_kbd = percent
-        now = time.monotonic()
-        elapsed_ms = (now - self._last_kbd_sent) * 1000.0
-        if GLib is None or (not self._kbd_timer and elapsed_ms >= BRIGHTNESS_REPEAT_DEBOUNCE_MS):
-            self._send_pending_kbd()
-            return
-        if self._kbd_timer:
-            GLib.source_remove(self._kbd_timer)
-        self._kbd_timer = GLib.timeout_add(
-            BRIGHTNESS_REPEAT_DEBOUNCE_MS, self._send_pending_kbd,
-        )
-
-    def _send_pending_kbd(self) -> bool:
-        self._kbd_timer = 0
-        percent = self._pending_kbd
-        self._pending_kbd = None
-        if percent is None:
-            return False
-        self._last_kbd_sent = time.monotonic()
-        try:
-            self._seat_sender(f'kbd-brightness {percent}'.encode('ascii'))
-        except OSError:
-            pass
-        return False
-
-    def _schedule_power_publish(self) -> None:
-        if GLib is None:
-            if getattr(self.settings, 'channel', None):
-                self.settings.publish()
-            return
-        if self._power_refresh_timer:
-            GLib.source_remove(self._power_refresh_timer)
-        self._power_refresh_timer = GLib.timeout_add(250, self._publish_settings)
-
-    def _publish_settings(self) -> bool:
-        self._power_refresh_timer = 0
-        if getattr(self.settings, 'channel', None):
-            self.settings.publish()
-        return False
 
     # ---- MPRIS media playback ----
 
@@ -1102,11 +1021,6 @@ class MediaKeys:
         if self._io_watch is not None and GLib is not None:
             GLib.source_remove(self._io_watch)
             self._io_watch = None
-        for attr in ('_brightness_timer', '_kbd_timer', '_power_refresh_timer'):
-            src = getattr(self, attr)
-            if src and GLib is not None:
-                GLib.source_remove(src)
-                setattr(self, attr, 0)
         if self._sock is not None:
             try:
                 self._sock.close()

@@ -25,6 +25,7 @@ from demo_mode import CHOICES as DEMO_CHOICES
 import status_controls
 from tray import Indicator
 import input_devices
+import live_values
 import motion
 import local_models
 import local_policy
@@ -212,7 +213,8 @@ audio_request = media.audio_request
 
 
 def status(selected_webcam=None, audio_query=command):
-    data = dict(device='', ip='', gateway='', connection='', internet='Unknown', wireless=None,
+    taken = time.monotonic()
+    data = dict(taken=taken, device='', ip='', gateway='', connection='', internet='Unknown', wireless=None,
                 volume=None, mute=False, input_volume=None, input_mute=False)
     if PERSONAL:
         try:
@@ -266,6 +268,7 @@ def status(selected_webcam=None, audio_query=command):
     )
     # A nested desktop can see its host's processes, which are not its own work.
     seated = PERSONAL and SEAT
+    data['upower'] = power.read_upower_display_device(enabled=seated) or False
     data['agents'] = power.scan_agent_processes() if seated else []
     data['ssh_sessions'] = power.detect_active_ssh_sessions(enabled=seated)
     return data
@@ -360,6 +363,10 @@ class Settings:
         self.displays.changed = self.publish
         if SEAT and PERSONAL and not (getattr(desktop, 'restart', False) or os.getenv('LUMEN_SHELL_RESTART')):
             self.displays.restore()
+        # What the person just set, on any surface, until the hardware has followed.
+        self.live = live_values.LiveValues(self._look_again)
+        # UPower's estimate from the last status. The main loop never waits for UPower.
+        self.upower = False
         self.can_control_power = lambda: bool(
             PERSONAL and SEAT and os.getenv('LUMEN_INSTALLED') == '1' and (RUNTIME / 'seat-control').is_socket()
         )
@@ -368,7 +375,7 @@ class Settings:
         self.battery_saver = power.BatterySaver(
             pref_path=power.default_power_pref_path() if PERSONAL else None,
             state_path=RUNTIME / 'battery-saver.json',
-            send_seat=self.request,
+            send_seat=self._auto_request,
             set_profile=self._auto_set_power_profile,
             on_hazard=self._on_battery_hazard,
             on_clear_hazard=self._on_battery_clear,
@@ -378,7 +385,7 @@ class Settings:
             pref_path=power.default_power_pref_path() if PERSONAL else None,
             runtime_dir=RUNTIME,
             idle_path=IDLE if PERSONAL and SEAT else None,
-            send_seat=self.request,
+            send_seat=self._auto_request,
             set_profile=self._auto_set_power_profile,
             lock=self.lock,
             restore=bool(getattr(desktop, 'restart', False) or os.getenv('LUMEN_SHELL_RESTART')),
@@ -388,6 +395,8 @@ class Settings:
         self.power_controls = status_controls.PowerControls(self, self.can_control_power)
         self.battery = Indicator('Power', 'battery-symbolic')
         self.pool = ThreadPoolExecutor(max_workers=1)
+        # A level or switch must not wait behind a slow status reading.
+        self.writes = ThreadPoolExecutor(max_workers=1)
         self.media_errors = {}
         self.level_writes = {}
         self.mic_test = None
@@ -397,7 +406,7 @@ class Settings:
         self.output_timer = 0
         self.feedback_proc = None
         self._last_feedback_at = 0.0
-        self.pending = self.updating = False
+        self.pending = self.updating = self.look_again = False
         self.pulse = media.PulseQueries()
         self.revision = 0
         self.selected_webcam = media.load_selected_webcam(PERSONAL)
@@ -417,6 +426,7 @@ class Settings:
             enabled=bt_enabled,
             on_change=self._on_bluetooth_changed,
             on_pairing=self._on_bluetooth_pairing,
+            live=self.live,
         )
         self.printer_service = printers.PrinterService(
             enabled=bool(PERSONAL and SEAT),
@@ -426,7 +436,7 @@ class Settings:
         self.network_controls = status_controls.NetworkControls(self)
         self.casting_controls = status_controls.CastingControls(self)
         self.quick_settings = status_controls.QuickSettingsControls(self, personal=PERSONAL)
-        self._sync_bluetooth_indicator(self.bluetooth_service.state)
+        self._sync_bluetooth_indicator(self.bluetooth_service.snapshot())
         self.refresh()
         GLib.timeout_add_seconds(4, self.refresh, True)
 
@@ -437,7 +447,7 @@ class Settings:
             self.bluetooth = Indicator(bluetooth.format_tooltip(bt_state), symbol + '-symbolic')
 
     def _on_bluetooth_changed(self, bt_state):
-        self._sync_bluetooth_indicator(bt_state)
+        self._sync_bluetooth_indicator(self.bluetooth_service.snapshot())
         self.bluetooth_controls.on_state_changed(bt_state)
         qs = getattr(self, 'quick_settings', None)
         if getattr(qs, '_is_quick_settings', False) is True:
@@ -540,6 +550,46 @@ class Settings:
                 channel.sendto(action, str(RUNTIME / 'seat-control'))
         except OSError as error:
             self.error(str(error))
+
+    def _auto_request(self, action):
+        """A request the power rules make on their own. Show its level at once, too."""
+        name, _, percent = action.decode('ascii').partition(' ')
+        for key, (light, command) in power.LIGHTS.items():
+            if name != command:
+                continue
+            device = power.read_backlight() if light == 'backlight' else power.read_kbd_backlight()
+            if device:
+                self.live.expect(key, int(percent), device=device['device'],
+                                 within=power.level_rounding(device), give_up=live_values.GIVE_UP_MS)
+        self.request(action)
+
+    def level_shown(self):
+        """A display or keyboard level moved under someone's hand. Move it on the other open surface."""
+        qs = getattr(self, 'quick_settings', None)
+        if getattr(qs, '_is_quick_settings', False) is True and qs.is_open():
+            qs.send_state()
+
+    def expect_wireless(self, enabled):
+        self.live.expect('wireless', enabled)
+        self.data['wireless'] = enabled
+
+    def _look_again(self, key):
+        """The hardware had time to follow a choice. Show what it made of it, everywhere."""
+        if key not in power.LIGHTS:
+            if key == 'sink.volume' and self.level_writes.get('sink'):
+                # One sound for a drag, at the level where it ended.
+                target, volume = self.level_writes.pop('sink')
+                self.play_output_feedback('volume', sink_id=target, volume=volume)
+            self.refresh_once()
+            return
+        if (RUNTIME / 'power-failed').exists():
+            self.live.forget(key)
+            self.power_controls.unsaved.pop(key, None)
+            self.refresh_once()   # Reports the refusal.
+        self.power_controls.settle(key)
+        self.level_shown()
+        if self.channel:
+            self.publish()
 
     def lock(self):
         self.stop_microphone()
@@ -899,7 +949,6 @@ class Settings:
         except ValueError:
             self.refresh()
             return
-        self.revision += 1
         if kind == 'source':
             if action in ('mute', 'device'):
                 self.stop_microphone()
@@ -925,31 +974,30 @@ class Settings:
             self.data.update(volume=current['volume'], mute=current['mute'])
         else:
             self.data.update(input_volume=current['volume'], input_mute=current['mute'])
-        self.publish_media()
-        if getattr(self, 'channel', None):
-            self.publish()
+        key, target_id = f'{kind}.{action}', current['id']
 
-        target_id = current['id']
-        target_vol = current.get('volume', 0)
-        target_mute = bool(current.get('mute'))
+        def replaced():
+            return action == 'volume' and self.level_writes.get(kind) != (target_id, value)
 
         def finish(success):
+            if replaced():
+                return
             if not success:
+                self.live.failed(key, value)
                 self.media_errors[kind] = 'Change failed · Try again'
-            else:
-                self.media_errors.pop(kind, None)
-                if kind == 'sink':
-                    if action == 'device' and target_id != prev_id:
-                        self.play_output_feedback(
-                            'device', sink_id=target_id, volume=target_vol, muted=target_mute
-                        )
-                    elif action == 'volume':
-                        self.play_output_feedback(
-                            'volume', sink_id=target_id, volume=target_vol, muted=target_mute
-                        )
-            self.refresh_once()
+                self.refresh_once()
+                return
+            self.media_errors.pop(kind, None)
+            if kind == 'sink' and action == 'device' and target_id != prev_id:
+                self.play_output_feedback('device', sink_id=target_id, volume=current.get('volume', 0),
+                                          muted=bool(current.get('mute')))
+            if action != 'volume':
+                self.refresh_once()
 
         def run():
+            # A slow sound server must not play back every step of a drag.
+            if replaced():
+                return
             try:
                 command(*cmd)
             except (OSError, subprocess.SubprocessError):
@@ -957,16 +1005,17 @@ class Settings:
             else:
                 GLib.idle_add(finish, True)
 
-        # A busy status worker must not play back every intermediate step.
-        # Cancel only a queued volume write to the same concrete device.
         if action == 'volume':
-            pending = self.level_writes.get(kind)
-            if pending and pending[0] == current['id']:
-                pending[1].cancel()
-            self.level_writes[kind] = current['id'], self.pool.submit(run)
+            self.level_writes[kind] = target_id, value
+            self.live.write(key, value, lambda _: self.writes.submit(run), device=target_id)
         else:
-            self.level_writes.pop(kind, None)
-            self.pool.submit(run)
+            self.live.expect(key, value, device='' if action == 'device' else target_id,
+                             give_up=live_values.GIVE_UP_MS)
+            self.writes.submit(run)
+        self.publish_media()
+        # Settings follows a drag on another surface when it ends.
+        if action != 'volume' and getattr(self, 'channel', None):
+            self.publish()
 
     def set_media_volume(self, kind, value):
         self._media_change(kind, 'volume', value)
@@ -1018,7 +1067,10 @@ class Settings:
         if not periodic:
             # A user action may complete before its subscription event arrives.
             self.pulse.invalidate()
-        if not self.pending:
+        if self.pending:
+            # The reading under way may be from before the action that asked for this one.
+            self.look_again = self.look_again or not periodic
+        else:
             self.pending = True
             revision = self.revision
             chosen_webcam = self.selected_webcam
@@ -1029,7 +1081,10 @@ class Settings:
     def update(self, data, revision):
         self.pending = False
         if revision != self.revision:
+            self.look_again = False
             return self.refresh_once()
+        self._keep_choices(data, data.pop('taken', None))
+        self.upower = data.pop('upower', False)
         self.updating = True
         if self.inputs:
             self.inputs.look()
@@ -1082,11 +1137,11 @@ class Settings:
         self.network = Indicator(' · '.join(filter(None, ('Network', title, net_detail))),
                                  (self.applet_symbol or self.network_symbol) + '-symbolic')
         self.network_controls.on_status_updated()
-        self._sync_bluetooth_indicator(self.bluetooth_service.state)
+        self._sync_bluetooth_indicator(self.bluetooth_service.snapshot())
         self.publish_media()
         if isinstance(data.get('power_profiles'), dict):
             self.power_profiles = data['power_profiles']
-        state = power.read_power_state()
+        state = power.shown_power_state(self.live, upower=self.upower)
         battery = state['battery']
         can_power = self.can_control_power()
         if not self._restored_battery_hazard:
@@ -1109,6 +1164,8 @@ class Settings:
             GLib.timeout_add(450, self.refresh_once)
         self.sync_power_indicator(battery)
         self._watch_lid(state['lid'])
+        # A power rule may have just asked for another level.
+        state = power.shown_power_state(self.live, upower=self.upower)
         self.power_controls.update(state, profiles=self.power_profiles,
                                    saver_active=self.battery_saver.saver_active)
         if (RUNTIME / 'power-failed').exists():
@@ -1121,7 +1178,35 @@ class Settings:
             (RUNTIME / 'lock-failed').unlink()
             self.error('Screen lock failed. Your session is still unlocked.')
         self.updating = False
+        if self.look_again:
+            self.look_again = False
+            self.refresh()
         return False
+
+    def _keep_choices(self, data, taken):
+        """Put what the person just set in place of a reading from before it took effect."""
+        for kind in ('sink', 'source'):
+            group = data.get(kind) or {}
+            current = group.get('selected') or {}
+            chosen = self.live.shown(f'{kind}.device', current.get('id'), taken=taken)
+            if chosen != current.get('id'):
+                current = next((d for d in group.get('devices') or () if d['id'] == chosen), current)
+                group['selected'] = current or None
+            if not current:
+                continue
+            for name in ('volume', 'mute'):
+                current[name] = self.live.shown(f'{kind}.{name}', current.get(name),
+                                                device=current['id'], taken=taken)
+            if kind == 'sink':
+                data.update(volume=current['volume'], mute=current['mute'])
+            else:
+                data.update(input_volume=current['volume'], input_mute=current['mute'])
+        if data.get('wireless') is not None:
+            data['wireless'] = self.live.shown('wireless', data['wireless'], taken=taken)
+        profiles = data.get('power_profiles')
+        if isinstance(profiles, dict) and profiles.get('available'):
+            data['power_profiles'] = dict(
+                profiles, active=self.live.shown('powerProfile', profiles.get('active'), taken=taken))
 
     def show(self, page=0, *, focus_key=None):
         tab = None
@@ -1441,32 +1526,39 @@ class Settings:
         if not (self.can_control_power() and self.power_profiles.get('available')
                 and profile in self.power_profiles.get('profiles', ())):
             return False
-        self.power_profiles = dict(self.power_profiles, active=profile)
-        self.pool.submit(power.set_power_profile, profile, enabled=True).add_done_callback(
-            lambda _: GLib.idle_add(self.refresh_once))
+        self._write_power_mode(profile, lambda ok: self.refresh_once())
         return True
+
+    def _write_power_mode(self, profile, finish):
+        self.power_profiles = dict(self.power_profiles, active=profile)
+        self.live.expect('powerProfile', profile)
+
+        def done(task):
+            ok = not task.exception() and bool(task.result())
+            if not ok:
+                self.live.failed('powerProfile', profile)
+            finish(ok)
+            return False
+
+        self.writes.submit(power.set_power_profile, profile, enabled=True).add_done_callback(
+            lambda task: GLib.idle_add(done, task))
 
     def set_power_mode(self, profile):
         profiles = self.power_profiles.get('profiles', ())
         if not (self.can_control_power() and self.power_profiles.get('available') and profile in profiles):
             raise ValueError('Power mode unavailable')
         self.power_manager.note_profile(profile)
-        self.power_profiles = dict(self.power_profiles, active=profile)
-        state = power.read_power_state()
-        self.power_controls.update(state, profiles=self.power_profiles,
-                                   saver_active=self.battery_saver.saver_active)
-        if self.channel:
-            self.publish()
 
-        def finish(task):
-            ok = not task.exception() and bool(task.result())
+        def finish(ok):
             if not ok:
                 print('Settings power: power-profiles-daemon refused the mode or did not answer', flush=True)
                 say(self, "The power mode couldn't be changed. Try again.", 'powerProfile', error=True)
             self.refresh_once()
 
-        self.pool.submit(power.set_power_profile, profile, enabled=True).add_done_callback(
-            lambda task: GLib.idle_add(finish, task))
+        self._write_power_mode(profile, finish)
+        self.power_controls.refresh()
+        if self.channel:
+            self.publish()
 
     def _power_choices(self, key, source=None):
         profiles = self.power_profiles_snapshot()
@@ -1648,7 +1740,7 @@ class Settings:
         if not self.channel:
             return
         prefs = self.desktop.preferences
-        state = power.read_power_state()
+        state = power.shown_power_state(self.live, upower=self.upower)
         about_data = dict(getattr(self, 'system_info', {}) or {})
         live_displays = self._about_displays()
         if about_data and live_displays and about_data.get('displays') != live_displays:
@@ -2035,6 +2127,8 @@ class Settings:
             task = lambda: wifi.nm('connection', 'up' if key == 'connect' else 'delete', 'uuid', uuid)
         def finish(result):
             self.network_busy = False
+            if key == 'wireless' and result.exception():
+                self.live.failed('wireless', bool(value))
             self.refresh()
             if self.channel is not channel:
                 self.publish()
@@ -2052,6 +2146,8 @@ class Settings:
                 self.saved = self.networks = []
             self.publish()
         self.network_busy = True
+        if key == 'wireless':
+            self.expect_wireless(bool(value))
         self.saved = self.networks = []
         say(self, NETWORK_WAITING[key], key)
         self.pool.submit(task).add_done_callback(lambda result: GLib.idle_add(finish, result))
@@ -2155,7 +2251,7 @@ class Settings:
             source, _ = value
             return {key: [source, self._power_value(key, source)]}
         if key == 'bluetooth.power' and self.bluetooth_service.state.get('present'):
-            return {key: int(bool(self.bluetooth_service.state.get('powered')))}
+            return {key: int(bool(self.bluetooth_service.snapshot().get('powered')))}
         if key == 'continuity.enabled' and getattr(self, 'continuity_service', None) is not None:
             return {key: int(bool(self.continuity_service.enabled))}
         if key == 'continuity.visibility' and getattr(self, 'continuity_service', None) is not None:
@@ -2695,15 +2791,11 @@ class Settings:
                 self.online.action(key[9:], value)
             elif key == 'lock' and SEAT:
                 self.lock()
-            elif key == 'brightness' and SEAT and PERSONAL and 1 <= value <= 100:
-                self.power_manager.note_brightness(int(value))
-                self.request(f'brightness {int(value)}'.encode())
-                GLib.timeout_add(450, self.refresh_once)
+            elif key == 'brightness' and SEAT and PERSONAL:
+                self.power_controls.change(self.power_controls.state.get('device'), value)
                 return
-            elif key == 'kbdBrightness' and SEAT and PERSONAL and 0 <= value <= 100:
-                self.battery_saver.note_manual_kbd_brightness(int(value))
-                self.request(f'kbd-brightness {int(value)}'.encode())
-                GLib.timeout_add(450, self.refresh_once)
+            elif key == 'kbdBrightness' and SEAT and PERSONAL:
+                self.power_controls.change_kbd_brightness(value)
                 return
             elif key in ('stayAwake', 'stayAwakeDuration'):
                 self._set_stay_awake(key, value)

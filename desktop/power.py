@@ -200,7 +200,11 @@ def read_upower_display_device(*, bus=None, enabled=True):
 
 
 def read_battery(sysfs=SYS_ROOT, *, bus=None, upower=None):
-    """Read system battery and AC adapter state from sysfs (read-only), with optional UPower smoothing."""
+    """Read system battery and AC adapter state from sysfs (read-only), with optional UPower smoothing.
+
+    upower is a reply from read_upower_display_device that the caller already has, False for
+    none, or None to ask UPower here. Asking waits for it, so never ask from the main loop.
+    """
     sysfs_path = Path(sysfs)
     is_live_sysfs = (sysfs_path == Path('/sys'))
     supply_dir = sysfs_path / 'class' / 'power_supply'
@@ -318,9 +322,10 @@ def read_battery(sysfs=SYS_ROOT, *, bus=None, upower=None):
 
     time_to_empty = None
     time_to_full = None
-    use_upower = (bus is not None or is_live_sysfs) if upower is None else bool(upower)
-    if status in ('Charging', 'Discharging') and use_upower:
-        up = read_upower_display_device(bus=bus, enabled=True)
+    if status in ('Charging', 'Discharging'):
+        up = upower or None
+        if upower is None or upower is True:
+            up = read_upower_display_device(bus=bus, enabled=upower or bus is not None or is_live_sysfs)
         if up is not None:
             if status == 'Discharging' and up['state'] in (2, None) and up['time_to_empty']:
                 time_to_empty = _sanitize_estimate_seconds(
@@ -527,15 +532,36 @@ def read_lid(sysfs=SYS_ROOT, procfs=PROC_ROOT):
     return {'present': False, 'state': None}
 
 
-def read_power_state(sysfs=SYS_ROOT, procfs=PROC_ROOT):
+def read_power_state(sysfs=SYS_ROOT, procfs=PROC_ROOT, *, upower=None):
     """Read battery, backlight and lid hardware state without mutating the host."""
     return {
-        'battery': read_battery(sysfs),
+        'battery': read_battery(sysfs, upower=upower),
         'backlight': read_backlight(sysfs),
         'kbd_backlight': read_kbd_backlight(sysfs),
         'lid': read_lid(sysfs, procfs),
         'external_display': read_external_display(sysfs),
     }
+
+
+def level_rounding(light):
+    """How far a coarse panel's nearest level can be from the percentage asked for."""
+    return max(1, math.ceil(100 / max(1, int((light or {}).get('max') or 100))))
+
+
+# What each light is called in LiveValues, and its request to the seat.
+LIGHTS = {'brightness': ('backlight', 'brightness'), 'kbdBrightness': ('kbd_backlight', 'kbd-brightness')}
+
+
+def shown_power_state(live, *, upower=None):
+    """The hardware's state, with a level the person just set in place of an older reading."""
+    state = read_power_state(upower=upower)
+    for key, (name, _) in LIGHTS.items():
+        light = state.get(name)
+        if light:
+            percent = live.shown(key, light['percent'], device=light['device'])
+            if percent != light['percent']:
+                state = dict(state, **{name: dict(light, percent=percent)})
+    return state
 
 
 # Command names and package directories used by agent CLIs and ACP adapters.
@@ -1706,8 +1732,7 @@ class PowerManager:
         self._save_session()
 
     def _tolerance(self, light):
-        # Coarse panels round a requested percentage to their nearest level.
-        return max(1, math.ceil(100 / max(1, int(light.get('max') or 100))))
+        return level_rounding(light)
 
     def _undimmed(self, state):
         """Hide the seat's idle dimming, which is neither a choice nor a new baseline."""

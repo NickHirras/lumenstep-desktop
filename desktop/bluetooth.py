@@ -8,6 +8,8 @@ from typing import Callable
 
 from gi.repository import Gio, GLib
 
+from live_values import LiveValues
+
 ADAPTER_IFACE = 'org.bluez.Adapter1'
 DEVICE_IFACE = 'org.bluez.Device1'
 BATTERY_IFACE = 'org.bluez.Battery1'
@@ -613,7 +615,9 @@ class BluetoothService:
         service_name: str | None = None,
         on_change: Callable[[dict], None] | None = None,
         on_pairing: Callable[[dict | None], None] | None = None,
+        live: LiveValues | None = None,
     ):
+        self.live = live or LiveValues()
         self.service_name = service_name or bluez_service_name()
         self.enabled = bool(enabled or bus is not None or os.getenv('LUMEN_BLUEZ_BUS', '').lower() == 'session')
         self._on_change = on_change
@@ -805,6 +809,7 @@ class BluetoothService:
     def snapshot(self) -> dict:
         return dict(
             self.state,
+            powered=self.live.shown('bluetooth', bool(self.state.get('powered'))),
             connected=[dict(d) for d in self.state.get('connected') or ()],
             paired=[dict(d) for d in self.state.get('paired') or ()],
             myDevices=[dict(d) for d in self.state.get('myDevices') or ()],
@@ -909,9 +914,14 @@ class BluetoothService:
         if not want and self._discoverable_owned:
             self.set_discoverable(False)
 
+        self.live.expect('bluetooth', want)
+        if self._on_change is not None:
+            self._on_change(self.state)
+
         def done(ok, msg):
             if not ok:
-                self._error = 'Could not change Bluetooth power state.'
+                self.live.failed('bluetooth', want)
+                self._error = 'Bluetooth could not be turned %s. Try again.' % ('on' if want else 'off')
                 self._rebuild()
             else:
                 self.refresh()

@@ -53,7 +53,7 @@ class PowerControls:
         self.state = {}
         self.output = self.sent = None
         self.serial = 0
-        self.timer = self.kbd_timer = 0
+        self.unsaved = {}
         self.notice = ''
 
     def _live_context(self):
@@ -137,25 +137,54 @@ class PowerControls:
         if self.output:
             self.sync()
 
+    def _read(self):
+        return power.shown_power_state(self.settings.live, upower=self.settings.upower)
+
     def refresh(self):
-        state = power.read_power_state()
+        state = self._read()
         self.update(state)
         self.settings.sync_power_indicator(state['battery'])
 
     def change(self, device, value):
-        if not (self.state.get('editable') and device == self.state['device']
-                and type(value) is int and 1 <= value <= 100):
-            return
-        if self.timer:
-            GLib.source_remove(self.timer)
-        self.timer = GLib.timeout_add(100, self.commit, device, value)
+        if self.state.get('editable') and type(value) is int and 1 <= value <= 100:
+            self._change_light('brightness', device, value)
 
     def change_kbd_brightness(self, value):
-        if not (self.state.get('kbdEditable') and type(value) is int and 0 <= value <= 100):
+        if self.state.get('kbdEditable') and type(value) is int and 0 <= value <= 100:
+            self._change_light('kbdBrightness', self.state['kbdDevice'], value)
+
+    def _change_light(self, key, device, value):
+        read = power.read_backlight if key == 'brightness' else power.read_kbd_backlight
+        light = read()
+        # Hotplug between press and release must never retarget a drag.
+        if (not light or light['device'] != device or not self.can_edit()
+                or device != self.state['device' if key == 'brightness' else 'kbdDevice']):
+            self.refresh()
             return
-        if self.kbd_timer:
-            GLib.source_remove(self.kbd_timer)
-        self.kbd_timer = GLib.timeout_add(100, self.commit_kbd, self.state['kbdDevice'], value)
+        self.show_light(key, value)
+        self.settings.live.write(key, value, lambda percent: self._send_light(key, percent),
+                                 device=device, within=power.level_rounding(light))
+
+    def _send_light(self, key, percent):
+        self.settings.request(f'{power.LIGHTS[key][1]} {percent}'.encode('ascii'))
+
+    def show_light(self, key, value):
+        """Show a level while the person sets it, without reading the hardware."""
+        self.unsaved[key] = value
+        self.state = dict(self.state, **{key: value})
+        if self.output:
+            self.sync()
+        self.settings.level_shown()
+
+    def settle(self, key):
+        """The person let go. Remember the choice, then show what the hardware made of it."""
+        value = self.unsaved.pop(key, None)
+        if value is not None and self.can_edit():
+            if key == 'brightness':
+                self.settings.power_manager.note_brightness(value)
+            else:
+                self.settings.battery_saver.note_manual_kbd_brightness(value)
+        self.refresh()
 
     def change_profile(self, profile):
         if not (self.state.get('profileEditable')
@@ -180,36 +209,6 @@ class PowerControls:
         accepted = self.settings.power_manager.set_stay_awake(mode, duration)
         self.notice = '' if accepted else 'The battery is too low. Connect a power source first.'
         self.settings.power_changed()
-
-    def commit(self, device, value):
-        self.timer = 0
-        # Hotplug between press and release must never retarget a drag.
-        current = power.read_power_state()
-        light = current['backlight']
-        if light and light['device'] == device and self.can_edit():
-            self.settings.power_manager.note_brightness(value)
-            self._request(f'brightness {value}')
-        else:
-            self.update(current)
-        return False
-
-    def commit_kbd(self, device, value):
-        self.kbd_timer = 0
-        current = power.read_power_state()
-        keyboard = current.get('kbd_backlight')
-        if keyboard and keyboard['device'] == device and self.can_edit():
-            self.settings.battery_saver.note_manual_kbd_brightness(value)
-            self._request(f'kbd-brightness {value}')
-        else:
-            self.update(current)
-        return False
-
-    def _request(self, command):
-        self.settings.request(command.encode('ascii'))
-        # Publish actual hardware readback even if the request was denied
-        # or rounded back to the previous setting on a coarse display.
-        self.sent = None
-        GLib.timeout_add(450, self.settings.refresh_once)
 
     def native(self, layers, message):
         if message['kind'] == 'powerControls':
@@ -239,7 +238,7 @@ class PowerControls:
         self.serial += 1
         self.sent = None
         self.notice = ''
-        self.update(power.read_power_state())
+        self.update(self._read())
 
     def sync(self):
         if self.output not in self.layers.sizes or self.settings.desktop.layers is not self.layers:
@@ -847,6 +846,7 @@ class NetworkControls(_ConnectivityPopoverBase):
             self._push_update()
             return
         self._busy = True
+        self.settings.expect_wireless(want)
         self._push_update()
 
         def run():
@@ -855,6 +855,7 @@ class NetworkControls(_ConnectivityPopoverBase):
         def finish(task):
             self._busy = False
             if task.exception():
+                self.settings.live.failed('wireless', want)
                 self._error = wifi.redact_error(task.exception())
             self.settings.refresh_once()
             self.refresh_popover()

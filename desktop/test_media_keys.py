@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
 testenv.isolate()
 
+import live_values
 import media_keys
 import power
 
@@ -26,7 +27,7 @@ def _write(path: Path, text: str) -> None:
 class _FakeSettings:
     def __init__(self, data=None):
         self.data = data if data is not None else {}
-        self.revision = 0
+        self.live = live_values.LiveValues(later=mock.Mock(return_value=1), cancel=mock.Mock())
         self.channel = None
         self.shown_pages: list[int] = []
         self.refreshed = 0
@@ -295,12 +296,16 @@ class MediaKeysControllerTests(unittest.TestCase):
         self.assertEqual(self.osd.history[-1].title, 'Brightness')
         self.assertEqual(self.osd.history[-1].value_text, '55%')
 
-        # Rapid second press uses optimistic brightness (55 -> 60 even before sysfs updates).
-        self.assertTrue(self.ctrl.handle('brightness-up'))
-        self.assertEqual(self.seat_messages[-1], b'brightness 60')
+        # A second press counts from 55, before the hardware has followed.
+        def due():
+            _, send, key = self.settings.live._later.call_args.args
+            send(key)
 
+        self.assertTrue(self.ctrl.handle('brightness-up'))
+        self.assertEqual(self.osd.history[-1].value_text, '60%')
         self.assertTrue(self.ctrl.handle('brightness-down-fine'))
-        self.assertEqual(self.seat_messages[-1], b'brightness 59')
+        due()
+        self.assertEqual(self.seat_messages, [b'brightness 55', b'brightness 59'])
 
         # Keyboard backlight steps discretely on a 2-level LED.
         self.assertTrue(self.ctrl.handle('kbd-brightness-up'))
@@ -309,10 +314,12 @@ class MediaKeysControllerTests(unittest.TestCase):
         self.assertEqual(self.osd.history[-1].value_text, '100%')
 
         self.assertTrue(self.ctrl.handle('kbd-brightness-toggle'))
+        due()
         self.assertEqual(self.seat_messages[-1], b'kbd-brightness 0')
         self.assertEqual(self.osd.history[-1].value_text, 'Off')
 
         self.assertTrue(self.ctrl.handle('kbd-brightness-toggle'))
+        due()
         self.assertEqual(self.seat_messages[-1], b'kbd-brightness 100')
 
     def test_missing_backlight_does_not_send_seat_request(self):

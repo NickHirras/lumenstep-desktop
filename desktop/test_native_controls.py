@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv
 testenv.isolate()
 
+import live_values
 from native_controls import NativeControls
 
 
@@ -240,10 +241,10 @@ class ControlIntegration(unittest.TestCase):
         import settings
         service = settings.Settings.__new__(settings.Settings)
         service.media_errors, service.level_writes = {}, {}
-        service.mic_test, service.revision = None, 0
+        service.mic_test, service.live = None, live_values.LiveValues(later=Mock(return_value=1), cancel=Mock())
         service.desktop, service.sound, service.media_popover = Mock(), Mock(), Mock()
-        service.pool, service.refresh_once = Mock(), Mock()
-        service.pool.submit.side_effect = lambda job: job()
+        service.writes, service.refresh_once = Mock(), Mock()
+        service.writes.submit.side_effect = lambda job: job()
         device = dict(id='usb', label='Studio', volume=62, mute=True)
         service.data = dict(source=dict(devices=[device], selected=device))
         with patch.object(settings, 'AUDIO', True), patch.object(settings, 'command') as command, \
@@ -445,7 +446,9 @@ class ControlIntegration(unittest.TestCase):
                 pool = ThreadPoolExecutor(max_workers=1)
                 self.addCleanup(pool.shutdown, wait=False)
                 self.addCleanup(svc.stop_microphone)
-                svc.pool = pool
+                svc.pool = svc.writes = pool
+                svc.live = live_values.LiveValues()
+                self.addCleanup(svc.live.close)
                 svc.publish_media = Mock()
 
                 def refresh_sync():

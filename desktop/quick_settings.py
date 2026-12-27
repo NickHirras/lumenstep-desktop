@@ -1047,6 +1047,11 @@ class QuickSettingsControls:
                 except Exception:
                     pass
 
+    def send_state(self) -> None:
+        """Send only this panel's own state. The top bar has not changed."""
+        if self.native_output is not None:
+            self._send_native(present=True)
+
     def _send_native(self, present: bool = True) -> None:
         layers = self._layers()
         if layers is None:
