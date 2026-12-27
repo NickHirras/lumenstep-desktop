@@ -328,6 +328,14 @@ class TestSwitcherHelpers(unittest.TestCase):
             self.assertGreater(mi_a, 100.0)
             self.assertGreater(m_rgb[2] - m_rgb[0], 90.0)
             self.assertLess(mi_rgb[2] - mi_rgb[0], 60.0)
+            # The letter is one ink on a transparent chip. Subpixel text, which
+            # Ubuntu turns on, would tint its edges red and blue.
+            for surf, ink in ((ma, (0x28, 0x47, 0xC7)), (mi, (0x45, 0x52, 0x6A))):
+                pixels = array('I')
+                pixels.frombytes(bytes(surf.get_data()))
+                for px in pixels:
+                    for shift, value in zip((16, 8, 0), ink):
+                        self.assertLessEqual(abs(((px >> shift) & 0xFF) - value * (px >> 24) / 255.0), 2.0)
 
 
 if __name__ == '__main__':

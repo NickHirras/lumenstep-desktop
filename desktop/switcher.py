@@ -1019,6 +1019,11 @@ class AppResolver:
             ctx.paint()
             ctx.set_operator(cairo.OPERATOR_OVER)
             layout = PangoCairo.create_layout(ctx)
+            # One ink over any frame: subpixel text, which Ubuntu turns on,
+            # would fringe the letter red and blue on a transparent chip.
+            grey = cairo.FontOptions()
+            grey.set_antialias(cairo.ANTIALIAS_GRAY)
+            PangoCairo.context_set_font_options(layout.get_context(), grey)
             layout.set_font_description(Pango.FontDescription('Inter Bold 13.5px'))
             layout.set_text(letter, -1)
             ink, _ = layout.get_extents()
