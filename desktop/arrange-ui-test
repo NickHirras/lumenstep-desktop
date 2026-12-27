@@ -9,11 +9,7 @@ if [[ ${1:-} != session ]]; then
         mkdir -p "$out"
         rm -f "$out/passed"
         opts=(-e LUMEN_NATIVE=1 --security-opt mask=/usr/bin/Xwayland)
-        if [[ $mode == reduced ]]; then
-            opts+=(-e LUMEN_REDUCED_MOTION=1)
-        else
-            opts+=(-e)
-        fi
+        if [[ $mode == reduced ]]; then opts+=(-e LUMEN_REDUCED_MOTION=1); fi
         podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
             -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless \
             -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION_TEST=1 -e LUMEN_FAMILY_TEST=1 -e LUMEN_ARRANGE_TEST=1 -e LUMEN_SESSION=1 "${opts[@]}" \
@@ -126,7 +122,7 @@ shot top
 wtype -k Escape; echo up >&3
 shot cancel
 mousepad >/out/mousepad.log 2>&1 &
-expect_active mousepad
+expect_active "$(window_id mousepad)"
 sleep .4
 wtype -M alt -k Tab -s 1200 -k Down -s 1100 -k Right -m alt &
 job=$!

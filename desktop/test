@@ -25,18 +25,37 @@ expect_active() {
     wlrctl toplevel list state:active
     exit 1
 }
+window_id() {
+    # The app id of a program's window. Mousepad 0.7 calls itself
+    # org.xfce.mousepad where 0.6 said mousepad.
+    local id
+    for _ in {1..50}; do
+        id=$(wlrctl toplevel list | sed -En "s/^(([A-Za-z0-9_-]+\.)*$1): .*/\1/p" | head -n1)
+        if [[ -n $id ]]; then echo "$id"; return; fi
+        sleep .1
+    done
+    echo "Expected a window of $1" >&2
+    wlrctl toplevel list >&2
+    exit 1
+}
 launch() {
     click "$1" 960
     expect_active "$2"
     sleep .65
 }
 check_qt_menu() {
-    # The Qt GTK platform theme registers its menu on the session bus.
-    # Check the focused client and the registrar, then exercise the menu.
-    grep -aq featherpad "$XDG_RUNTIME_DIR/lumen-active"
-    gdbus call --session --dest com.canonical.AppMenu.Registrar \
-        --object-path /com/canonical/AppMenu/Registrar \
-        --method com.canonical.AppMenu.Registrar.GetMenus | grep -q '/MenuBar/'
+    # Qt 6.10 gives the compositor its menu for the window and no longer
+    # registers it on the session bus. The panel reads the window's menu, so
+    # the focused FeatherPad must have one that answers with its titles.
+    local fields
+    mapfile -d '' fields <"$XDG_RUNTIME_DIR/lumen-active"
+    if [[ ${fields[1]} != featherpad || ${fields[2]} != DBusMenu || ${fields[4]} != /MenuBar/* ]] ||
+        ! gdbus call --session --dest "${fields[3]}" --object-path "${fields[4]}" \
+            --method com.canonical.dbusmenu.GetLayout 0 1 '@as []' | grep -q File; then
+        echo "Expected FeatherPad's menu in the panel" >&2
+        cat -v "$XDG_RUNTIME_DIR/lumen-active" >&2
+        exit 1
+    fi
 }
 native_launch() {
     # Eight pins between All Apps and Settings, with Trash after it: eleven 56-pixel slots centered on
@@ -213,7 +232,8 @@ PY
         else
             env -u DISPLAY GDK_BACKEND=wayland mousepad /tmp/Fieldwork.txt >/out/Mousepad.log 2>&1 &
         fi
-        expect_active "$app"
+        id=$(window_id "$app")
+        expect_active "$id"
         sleep .65
         wlrctl toplevel list state:active | grep -q "Fieldwork.txt"
         # Move the window clear of the open panel menu.
@@ -234,13 +254,14 @@ PY
         grim "/out/native-$app-drop.png"
         click 235 55
         wlrctl toplevel list state:active | tee "/out/native-$app-title"
-        grep -q "^$app: Untitled" "/out/native-$app-title"
+        grep -q "^$id: Untitled" "/out/native-$app-title"
     done
     # Carry LumenEditor's selection through the two real editors. Appending a
     # marker proves that each one pasted and exported a new selection.
     for app in featherpad mousepad; do
-        wlrctl toplevel focus "app_id:$app"
-        expect_active "$app"
+        id=$(window_id "$app")
+        wlrctl toplevel focus "app_id:$id"
+        expect_active "$id"
         click 921 411
         if [[ $app == mousepad ]]; then
             click 200 18
