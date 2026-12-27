@@ -15,11 +15,22 @@ clock=$(</run/lumenstep-installer/clock)
 # made, and its owner makes one at the first start.
 account=$(</run/lumenstep-installer/account)
 inside() { chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive "$@"; }
+# Writes what it reads to a file of the new system, with the given mode, in
+# place of any file of that name. Ubuntu's install cannot: asked to read a
+# pipe, it fails wherever the file is already there.
+put() {
+    local mode=$1 path=$2 new
+    mkdir -p "${path%/*}"
+    new=$(mktemp "$path.XXXXXX")
+    cat >"$new"
+    chmod "$mode" "$new"
+    mv -f "$new" "$path"
+}
 
 # Other systems on this computer stay reachable from the startup menu. Each
 # is started by its own startup program: see 25_lumenstep-other-systems.
 [[ -x $root/etc/grub.d/25_lumenstep-other-systems ]]
-install -Dm644 /dev/stdin "$root/etc/default/grub.d/61_lumenstep-other-systems.cfg" <<'END'
+put 644 "$root/etc/default/grub.d/61_lumenstep-other-systems.cfg" <<'END'
 # Written by the LumenStep installer. The startup menu lists the other
 # systems on this computer. Remove this file to stop listing them.
 export LUMENSTEP_OTHER_SYSTEMS=true
@@ -29,7 +40,7 @@ install -m644 "$root/usr/lib/lumenstep/boot/startup-name.cfg" "$root/etc/default
 # The menu shows for five seconds, as bootloader.conf has it. Ubuntu's own
 # settings hide it, and wait 30 seconds on every start of a system on Btrfs,
 # because GRUB cannot write there to note that the last start went well.
-install -m644 /dev/stdin "$root/etc/default/grub.d/63_lumenstep-menu.cfg" <<'END'
+put 644 "$root/etc/default/grub.d/63_lumenstep-menu.cfg" <<'END'
 # Written by the LumenStep installer. The startup menu shows for five
 # seconds. Without the last line Ubuntu waits 30 on every start, because
 # this system is on Btrfs.
@@ -122,8 +133,8 @@ if [[ $account == first-start ]]; then
     # all Ubuntu's, so neither needs anything.
     computer=$(</run/lumenstep-installer/computer)
     [[ $computer =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
-    echo "$computer" | install -m644 /dev/stdin "$root/etc/hostname"
-    install -m644 /dev/stdin "$root/etc/hosts" <<END
+    echo "$computer" | put 644 "$root/etc/hostname"
+    put 644 "$root/etc/hosts" <<END
 # Standard host addresses
 127.0.0.1  localhost
 ::1        localhost ip6-localhost ip6-loopback
@@ -143,7 +154,7 @@ END
     state=$root/var/lib/lumenstep-first-start
     helper=/usr/lib/lumenstep/first-start/helper
     [[ -x $root$helper && -d $state && ! -L $state ]]
-    echo 'lumenstep-first-start 1' | install -m644 -o root -g root /dev/stdin "$state/pending"
+    echo 'lumenstep-first-start 1' | put 644 "$state/pending"
     # The package's own answer decides: the marker stands and nobody has an
     # account. Anything else would be a computer nobody can sign in to, and
     # the installation fails here and says so.
