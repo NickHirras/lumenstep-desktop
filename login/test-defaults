@@ -21,9 +21,12 @@ podman run --rm --init -e DEBIAN_FRONTEND=noninteractive \
     done
     # Setting up a source later should need just the advertised package.
     apt-get -s --no-remove --no-install-recommends install ./lumenstep-{store,runtime,theme}_*.deb >/tmp/store
-    if grep -E "^Inst (snapd|flatpak) " /tmp/store; then
+    if grep -E "^Inst (snapd|flatpak|fwupd) " /tmp/store; then
         echo "Store requires an optional service"; exit 1
     fi
+    # Firmware updates come with APT's defaults, and with them Ubuntu's Secure Boot updates.
+    apt-get -s --no-remove --install-recommends install ./lumenstep-{store,runtime,theme}_*.deb >/tmp/store-defaults
+    grep -q "^Inst fwupd " /tmp/store-defaults || { echo "Store with recommendations leaves fwupd out"; exit 1; }
     for pkg in gir1.2-flatpak-1.0 libglib2.0-bin python3-gi python3-pil; do
         grep -q "^Inst $pkg " /tmp/store || dpkg-query -W -f="\${Status}" "$pkg" | grep -qx "install ok installed"
     done

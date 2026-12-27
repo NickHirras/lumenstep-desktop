@@ -64,7 +64,7 @@ RUN apt-get -y install \
         mesa-va-drivers libfdk-aac2 gstreamer1.0-fdkaac \
         intel-media-va-driver-non-free i965-va-driver-shaders \
         cups ipp-usb python3-cups cups-pk-helper avahi-daemon libnss-mdns \
-        printer-driver-cups-pdf printer-driver-all greetd mate-polkit swaybg
+        printer-driver-cups-pdf printer-driver-all greetd mate-polkit swaybg fwupd
 
 # LumenStep itself, as APT would install it from the published archive. The
 # build script chooses which packages are in this directory.
