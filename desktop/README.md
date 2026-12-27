@@ -22,6 +22,8 @@ PYTHONPATH=desktop /usr/bin/python3 -B -m unittest discover -s desktop -p 'test_
 ./lumen desktop-native-test      # Native Wayland shell, menus, and apps
 bash desktop/profile-shell       # Isolated idle and launcher CPU, memory and pactl counts
 bash desktop/about-ui-test       # Branded System Settings → About page across OEMs, themes, and 320px compact layout
+bash desktop/computer-name-ui-test  # System Settings → About → Computer name: the row, the sheet and a whole headless session
+bash desktop/computer-name-test  # Renaming a disposable container through Ubuntu's real hostnamed, polkit and PAM
 bash desktop/toolkit-test        # Live Light/Dark sync for GTK, Qt, and Chrome
 ./lumen switcher-test            # Alt+Tab Window Switcher overlay
 ./lumen unresponsive-test        # Not Responding detection and Force Quit overlay

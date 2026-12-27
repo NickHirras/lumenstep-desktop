@@ -158,6 +158,16 @@ Nothing needs signing out. The shell watches `/etc/localtime`, so a change made 
 
 A preview or nested desktop cannot change the host's time zone: the row is shown without **Change…** and says to use the host computer. `bash desktop/time-zone-ui-test` drives the page and a whole headless session against a stand-in for the time service.
 
+## Computer name
+
+The installer names the computer from who it is for and what kind it is, such as `maya-laptop`. Afterwards **System Settings → About → Computer name** shows the name, and **Change…** asks for another: letters, digits and hyphens, at most 63, with a letter or digit first and last. Search Settings for "computer name", "hostname" or "rename" to reach it.
+
+The change is made by systemd's own `org.freedesktop.hostname1` service (`SetStaticHostname`, with interactive authorization), so there is no LumenStep helper and no polkit rule. Ubuntu's policy for `org.freedesktop.hostname1.set-static-hostname` asks for an administrator's password and remembers it for a few minutes. A member of the `sudo` group types their own password in the session's authentication dialog, under "Authentication is required to set the statically configured local hostname, as well as the pretty hostname." The name is checked against the rule before it is sent. If the dialog is dismissed or the password refused, nothing changes and the page says the computer name was not changed and which name is still in use.
+
+Nothing needs signing out or restarting. The service writes `/etc/hostname` and gives the running system the name at once. It leaves `/etc/hosts` alone, where the installer wrote the first name beside `127.0.1.1`: `lumenstep-shell` depends on `libnss-myhostname`, which answers for whatever name the computer has, so `sudo` and other programs that look the computer's own name up keep working. The old line is harmless and can be edited by hand. A shell prompt in an open terminal shows the new name in its next window, and other devices that remembered the computer by its old name, such as a saved SSH host, need the new one.
+
+A preview or nested desktop cannot rename the host: the row is shown without **Change…** and says to use the host computer. `bash desktop/computer-name-ui-test` drives the page and a whole headless session against a stand-in for the hostname service, and `bash desktop/computer-name-test` renames a disposable container through the real service, polkit and PAM.
+
 ## Formats
 
 Dates, the clock, the first day of the week, numbers, paper, units and money follow the place the computer is in, and the language stays English. The installer sets them from the country of the time zone, without asking: see [Formats](../docs/installer.md#formats) for the table and how it is decided. A system installed before this, or with `docs/install.sh`, keeps what it has.

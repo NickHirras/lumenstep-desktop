@@ -51,6 +51,19 @@ int main(void) {
     NSCAssert([LMAccountComputerName(@"noor", nil) isEqual:@"noor-computer"], @"an unknown kind");
     NSCAssert([LMAccountComputerName(@"", nil) isEqual:@"lumenstep-computer"], @"nobody yet");
 
+    // The same rule installer/engine/finish and desktop/computer_name.py hold a name to.
+    for (NSString *name in [NSArray arrayWithObjects:@"z16", @"noor-laptop", @"a", @"7", @"x-1-y",
+            [@"" stringByPaddingToLength:63 withString:@"a" startingAtIndex:0], nil])
+        NSCAssert(LMAccountComputerNameIsValid(name), @"%@ is a name a computer can have", name);
+    for (NSString *name in [NSArray arrayWithObjects:@"", @"Z16", @"noor laptop", @"-laptop", @"laptop-", @"-",
+            @"noor_laptop", @"noor.local", @"localhost", @"büro", @"x\ny",
+            [@"" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0], nil])
+        NSCAssert(!LMAccountComputerNameIsValid(name), @"%@ is not a name a computer can have", name);
+    NSCAssert(!LMAccountComputerNameIsValid(nil), @"no name");
+    NSCAssert([LMAccountComputerNameFromTyped(@"  Z16 \n") isEqual:@"z16"], @"typed with spaces and capitals");
+    NSCAssert([LMAccountComputerNameFromTyped(@"Noor Laptop") isEqual:@"noor laptop"], @"a space inside is kept to be refused");
+    NSCAssert([LMAccountComputerNameFromTyped(nil) isEqual:@""], @"nothing typed");
+
     NSCAssert(LMAccountPasswordMinimum == 8, @"the shortest password");
     NSCAssert(LMAccountPasswordIsValid(@"12345678") && LMAccountPasswordIsValid(@"correct horse"), @"long enough");
     NSCAssert(LMAccountPasswordIsValid(@"pässwörd"), @"characters count, not bytes");

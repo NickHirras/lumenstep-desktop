@@ -17,6 +17,7 @@ import clock_format
 import my_place
 import region_formats
 import time_zone
+import computer_name
 import bluetooth
 import printers
 import recent_history
@@ -106,10 +107,20 @@ def idle_index():
         return DELAYS.index(600)
 
 
+def installed_login():
+    """A person signed in to the installed desktop at the computer itself, where the system can be asked."""
+    return bool(PERSONAL and SEAT and os.getenv('LUMEN_INSTALLED') == '1'
+                and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ)
+
+
 def may_change_time_zone():
     """Only an installed login may change the system's time zone. A test's stand-in is not the system's."""
-    return bool(time_zone.stand_in() or (PERSONAL and SEAT and os.getenv('LUMEN_INSTALLED') == '1'
-                                         and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ))
+    return bool(time_zone.stand_in() or installed_login())
+
+
+def may_change_computer_name():
+    """Only an installed login may rename the computer. A test's stand-in is not the system's."""
+    return bool(computer_name.stand_in() or installed_login())
 
 
 def may_send_hardware_report():
@@ -141,8 +152,9 @@ def setting_page(key):
     prefix = key.partition('.')[0]
     if prefix in ('sink', 'source', 'webcam'):
         return PAGES['sound']
-    if prefix in ('display', 'input', 'accounts', 'user', 'notifications', 'clipboard', 'about', 'printers'):
-        return PAGES[{'display': 'displays', 'user': 'users'}.get(prefix, prefix)]
+    if prefix in ('display', 'input', 'accounts', 'user', 'notifications', 'clipboard', 'about', 'printers',
+                  'computerName'):
+        return PAGES[{'display': 'displays', 'user': 'users', 'computerName': 'about'}.get(prefix, prefix)]
     if prefix == 'dictation':
         return PAGES['input']
     if prefix in ('recent', 'demo'):
@@ -309,6 +321,9 @@ class Settings:
         self.time_zone_follower = time_zone.Follower(self._time_zone_changed)
         # A stand-in's zone is this session's from the start, as /etc/localtime is a login's.
         time_zone.apply_to_process(self.time_zone_follower.zone)
+        self.computer_name = computer_name.ComputerNameService(enabled=may_change_computer_name())
+        self.computer_name_busy = False
+        self.computer_name_result = ''
         self.formats_busy = False
         self.formats_result = ''
         # The formats this account chose, for every app the session opens.
@@ -1294,8 +1309,7 @@ class Settings:
         if pool is None:
             return
         self.system_info_busy = True
-        can_reveal = bool(SEAT and PERSONAL and os.getenv('LUMEN_INSTALLED') == '1'
-                          and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ)
+        can_reveal = installed_login()
         xwayland = bool(os.getenv('DISPLAY'))
         displays = self._about_displays()
         revealed = getattr(self, 'revealed_serial', '')
@@ -1321,8 +1335,7 @@ class Settings:
     def reveal_serial(self):
         if getattr(self, 'system_info_busy', False):
             return
-        if not (SEAT and PERSONAL and os.getenv('LUMEN_INSTALLED') == '1'
-                and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ):
+        if not installed_login():
             say(self, 'Hardware serial lookup is available only in an installed session.', 'about.serial')
             self.publish()
             return
@@ -1681,7 +1694,7 @@ class Settings:
                     continuity=self.continuity_service.snapshot() if getattr(self, 'continuity_service', None) is not None else {},
                     casting=self.casting_service.snapshot() if getattr(self, 'casting_service', None) is not None else {},
                     vpns=list(self.data.get('vpns') or ()),
-                    **self.widget_state(), **self.place_state(), **self.time_zone_state(),
+                    **self.widget_state(), **self.place_state(), **self.time_zone_state(), **self.computer_name_state(),
                     **self.formats_state(),
                     **self.hardware_report_state())
         if page is not None:
@@ -1829,6 +1842,52 @@ class Settings:
         if self.channel is not None:
             self.last = None
             self.publish()
+
+    def computer_name_state(self):
+        """The computer's name and whether this session may change it."""
+        service = getattr(self, 'computer_name', None)
+        if service is None:
+            return {}
+        # A preview shows a sample computer, so it does not read this one's name.
+        return {'computerName': dict(name=service.name() if service.enabled else '', editable=service.enabled,
+                                     reason=service.reason, busy=self.computer_name_busy,
+                                     result=self.computer_name_result)}
+
+    def set_computer_name(self, name):
+        """Ask the system to rename the computer. It may ask an administrator for a password."""
+        service = self.computer_name
+        if self.computer_name_busy:
+            return
+        # A name no computer could have goes nowhere.
+        if not computer_name.valid_name(name):
+            self.computer_name_result = computer_name.INVALID
+        elif not service.enabled:
+            self.computer_name_result = computer_name.UNAVAILABLE
+        elif name != service.name():
+            self.computer_name_busy = True
+            threading.Thread(target=self._change_computer_name, args=(name,), daemon=True).start()
+        self.publish()
+
+    def _change_computer_name(self, name):
+        try:
+            self.computer_name.set(name)
+            result = 'changed'
+        except computer_name.ComputerNameError as refusal:
+            result = refusal.kind
+        except Exception:       # no bus to ask on
+            result = computer_name.UNAVAILABLE
+        GLib.idle_add(self._computer_name_set, result)
+
+    def _computer_name_set(self, result):
+        self.computer_name_busy = False
+        self.computer_name_result = result
+        if result == 'changed':
+            # About says the name in its summary and in what Copy System Info copies.
+            self.refresh_system_info()
+        if self.channel is not None:
+            self.last = None
+            self.publish()
+        return False
 
     def formats_state(self):
         """The country whose formats the account has. Settings names it and writes its examples."""
@@ -2399,6 +2458,7 @@ class Settings:
             if key not in ('gallery.previews', 'accounts.refresh'):
                 say(self, '', key)
                 self.time_zone_result = ''
+                self.computer_name_result = ''
                 self.formats_result = ''
                 self.last = None
             if key.startswith('user.'):
@@ -2417,6 +2477,8 @@ class Settings:
                 return self.place_action(key[6:], value)
             if key == 'timeZone.set':
                 return self.set_time_zone(value)
+            if key == 'computerName.set':
+                return self.set_computer_name(value)
             if key == 'formats.set':
                 return self.set_formats(value)
             before = self.values_for_edit(key, value)

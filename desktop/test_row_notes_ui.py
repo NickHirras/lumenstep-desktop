@@ -223,8 +223,18 @@ def check_about(d):
     page.answer(failed, 'about.serial', error=True)
     page.under('about.serial', failed, error=True)
     page.strip()
+    # A computer name that was not changed: under the Computer name row, as an error.
+    name = dict(name='sample', editable=True, reason='', busy=False, result='')
+    page.answer('', 'about.serial', computerName=dict(name, busy=True))
+    page.under('computerName.change', 'Waiting for permission to change the computer name…')
+    page.show(computerName=dict(name, result='denied'))
+    page.under('computerName.change', 'The computer name was not changed. It is still sample. '
+               'Changing it needs an administrator’s password.', error=True)
+    page.show(computerName=dict(name, name='z16', result='changed'))
+    page.under('computerName.change', 'The computer name is now z16.')
+    page.strip()
     page.shot('about')
-    print('About: what Copy System Info and Reveal… did is under their own buttons')
+    print('About: what Copy System Info, Reveal… and renaming the computer did is under their own buttons')
 
 
 def check_privacy(d):

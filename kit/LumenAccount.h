@@ -7,8 +7,9 @@
 // computer set up for someone else. Needs Foundation only. Import
 // LumenAccount.inc once per program.
 
-// The shortest password, in characters, and the longest sign-in name.
-enum { LMAccountPasswordMinimum = 8, LMAccountLoginMaximum = 31 };
+// The shortest password, in characters, the longest sign-in name and the
+// longest name for a computer.
+enum { LMAccountPasswordMinimum = 8, LMAccountLoginMaximum = 31, LMAccountComputerMaximum = 63 };
 
 // The name as the account record can hold it: single spaces, and none of the
 // characters that divide the record's fields. "" for nil.
@@ -27,5 +28,12 @@ NSSet *LMAccountLoginsTaken(NSString *passwd, NSString *group);
 // "maya-laptop": a name for the computer from who uses it and what kind it
 // is. chassis is the text of /sys/class/dmi/id/chassis_type, or nil.
 NSString *LMAccountComputerName(NSString *login, NSString *chassis);
+// A name a computer can go by on any network: a-z, 0-9 and hyphens, with a
+// letter or digit first and last, no longer than LMAccountComputerMaximum
+// and not "localhost", which is every computer's name for itself.
+BOOL LMAccountComputerNameIsValid(NSString *name);
+// What someone typed as a computer's name, as it would be kept: without the
+// spaces around it and in small letters. It may still not be a valid name.
+NSString *LMAccountComputerNameFromTyped(NSString *typed);
 // At least LMAccountPasswordMinimum characters, on one line.
 BOOL LMAccountPasswordIsValid(NSString *password);

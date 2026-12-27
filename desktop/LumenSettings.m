@@ -16,6 +16,7 @@
 #import "../kit/LumenPhotoSheet.inc"
 #import "../kit/LumenPlaces.inc"
 #import "../kit/LumenPlaceOptions.inc"
+#import "../kit/LumenAccount.inc"
 #include <sys/socket.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -271,6 +272,7 @@ static const Destination destinations[]={
     {14,@"about.copy",@"Copy System Info",@"about specs hardware cpu gpu ram memory storage bios uefi efi firmware model motherboard kernel os"},
     {14,@"about.refresh",@"Refresh System Info",@"about uptime storage hardware"},
     {14,@"about.serial",@"Serial Number",@"serial dmi hardware identifier"},
+    {14,@"computerName.change",@"Computer name",@"hostname host name rename device network identity"},
     {14,@"about.report",@"Hardware Report",@"send share report compatibility recognized parts help improve lumenstep project"}
 };
 
@@ -1934,7 +1936,14 @@ typedef enum {
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
 @end
 
-@interface SettingsView : NSView <NSTextFieldDelegate, LMSplitButtonMenuProvider> {
+// Why a change that needs an administrator did not happen. It follows what was not changed and what it still is.
+static NSString *refusalReason(NSString *result, NSString *unavailable) {
+    return [result isEqual:@"denied"] ? @" Changing it needs an administrator’s password." :
+        [result isEqual:@"no-agent"] ? @" This session has no way to ask for an administrator’s password." :
+        [result isEqual:@"unavailable"] ? unavailable : @" Try again.";
+}
+
+@interface SettingsView : NSView <NSTextFieldDelegate, LMSplitButtonMenuProvider, LMFormSheetValidator> {
     NSDictionary *state;
     NSArray *colors;
     SidebarRow visible[PageCount+MatchCount];
@@ -1999,6 +2008,7 @@ typedef enum {
     LMPreferenceLabel *formatsValue;    // The formats row's value, while the page shows it
     NSArray *formatOptions;         // What the formats sheet lists while nothing is typed
     LMPreferenceLabel *reportValue; // The hardware report row's value, while the page shows one
+    LMPreferenceLabel *computerValue;   // The computer name row's value, while the page shows it
     NSTimer *minute;                // Turns that row's clock, and the sheet's
     DisplaySheet *sheet;
     BluetoothPairingSheet *pairingSheet;
@@ -2043,6 +2053,9 @@ typedef enum {
 - (void)changeTimeZone;
 - (void)hardwareReportRows;
 - (void)reviewHardwareReport;
+- (NSString *)computerNameNote;
+- (void)computerNameRow;
+- (void)changeComputerName;
 - (void)zoneChosen:(LMOptionSheet *)asked;
 - (void)takePhoto;
 - (void)cropChosenPhoto:(NSString *)chosenPath;
@@ -4194,12 +4207,14 @@ static NSArray *bundledProfileAvatars(void) {
             (page==9 && (number(field(state,@"online"),@"busy") || !number(field(state,@"online"),@"loaded"))) ||
             (page==11 && number(field(state,@"profile"),@"busy")) ||
             (page==7 && number(field(state,@"timeZone"),@"busy")) ||
-            (page==14 && number(field(state,@"about"),@"busy"));
+            (page==14 && (number(field(state,@"about"),@"busy") || number(field(state,@"computerName"),@"busy")));
         if (pageBusy) {
             [busyIndicator setLabel:page==0 ? @"Updating Wi-Fi" : page==15 ? @"Scanning for Bluetooth devices" :
                 page==16 ? @"Scanning for nearby devices" :
                 page==18 ? (number(field(state,@"printers"),@"searching") ? @"Searching for printers" : @"Updating printers") :
-                page==9 ? @"Updating accounts" : page==14 ? @"Loading system information" :
+                page==9 ? @"Updating accounts" :
+                page==14 ? (number(field(state,@"computerName"),@"busy") ?
+                    @"Waiting for permission to change the computer name" : @"Loading system information") :
                 page==7 ? @"Waiting for permission to change the time zone" : @"Saving profile"];
             [busyIndicator setWorkingDelayed:YES];
         } else {
@@ -4383,8 +4398,10 @@ static NSArray *bundledProfileAvatars(void) {
 - (NSView *)destinationControl {
     const Destination *d=visibleCount ? visible[selected].destination : NULL;
     NSView *v=d ? [controls objectForKey:d->key] : nil;
-    // A report that was sent has no button. Its row is still what was looked for.
+    // A report that was sent has no button, and neither has a name this session cannot change.
+    // The row is still what was looked for.
     if (!v && d && [d->key isEqual:@"about.report"]) return reportValue;
+    if (!v && d && [d->key isEqual:@"computerName.change"]) return computerValue;
     if (!v && d && [d->key isEqual:@"delivery"]) {
         NSDictionary *first=[field(field(state,@"notifications"),@"apps") firstObject];
         if (first) return [controls objectForKey:[@"delivery." stringByAppendingString:text(first,@"id")]];
@@ -4456,7 +4473,7 @@ static NSArray *bundledProfileAvatars(void) {
     if (open) {
         // A row that only says something, such as a report already sent, has nothing to focus.
         // It is shown, and the keyboard stays where it was looked for.
-        BOOL says=v && v==reportValue;
+        BOOL says=v && (v==reportValue || v==computerValue);
         if (!says && (!v || ![v acceptsFirstResponder])) {
             v=nil;
             for (NSView *control in order) if ([control acceptsFirstResponder]) { v=control; break; }
@@ -4958,6 +4975,7 @@ static NSArray *bundledProfileAvatars(void) {
     }
     if ([key isEqual:@"place.clear"]) { [self send:key value:[NSNull null]]; return; }
     if ([key isEqual:@"timeZone.change"]) { [self changeTimeZone]; return; }
+    if ([key isEqual:@"computerName.change"]) { [self changeComputerName]; return; }
     if ([key isEqual:@"formats.change"]) { [self changeFormats]; return; }
     if ([key isEqual:@"user.camera"]) { [self takePhoto]; return; }
     if ([key isEqual:@"recent.days"]) {
@@ -6438,9 +6456,73 @@ static NSArray *bundledProfileAvatars(void) {
     if ([text(info,@"kernel") length]) [self row:@"Kernel" detail:text(info,@"kernel")];
     if ([text(info,@"windowing") length]) [self row:@"Windowing system" detail:text(info,@"windowing")];
     if ([text(info,@"renderer") length]) [self row:@"Shell renderer" detail:text(info,@"renderer")];
-    if ([text(info,@"hostname") length]) [self row:@"Hostname" detail:text(info,@"hostname")];
     if ([text(info,@"uptime") length]) [self row:@"Uptime" detail:text(info,@"uptime")];
+    [self computerNameRow];
     [self hardwareReportRows];
+}
+// The computer's name on the network. See "Computer name" in docs/hig/workflows.md.
+// The shell reads the name and asks the system to change it (desktop/computer_name.py).
+// A session that reads no name of its own, such as a preview, shows the summary's.
+- (NSString *)computerName {
+    NSString *name=text(field(state,@"computerName"),@"name");
+    return [name length] ? name : text(field(state,@"about"),@"hostname");
+}
+#define COMPUTER_NAME_RULE @"Use up to 63 letters, digits and hyphens, with a letter or digit first and last."
+// What became of the last request to rename the computer.
+- (NSString *)computerNameNote {
+    NSDictionary *info=field(state,@"computerName");
+    if (number(info,@"busy")) return @"Waiting for permission to change the computer name…";
+    NSString *result=text(info,@"result"), *name=[self computerName];
+    if (![result length]) return @"";
+    if ([result isEqual:@"changed"])
+        return [name length] ? [NSString stringWithFormat:@"The computer name is now %@.",name] : @"The computer name was changed.";
+    if ([result isEqual:@"invalid"]) return @"The computer name was not changed. " COMPUTER_NAME_RULE;
+    NSString *still=[name length] ? [NSString stringWithFormat:@" It is still %@.",name] : @"";
+    return [NSString stringWithFormat:@"The computer name was not changed.%@%@",still,
+        refusalReason(result,@" The system did not answer. Try again.")];
+}
+- (void)computerNameRow {
+    NSDictionary *info=field(state,@"computerName");
+    NSString *name=[self computerName];
+    if (![name length]) return;
+    computerValue=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
+    [computerValue setStringValue:name]; [computerValue setTextColor:LMColorInk()]; [computerValue setToolTip:name];
+    NSMutableArray *views=[NSMutableArray arrayWithObject:computerValue];
+    if (number(info,@"editable")) {
+        NSButton *change=[self control:[SettingsObjectButton class] key:@"computerName.change"];
+        [change setTitle:@"Change…"]; [change setToolTip:@"Change computer name"];
+        [change setEnabled:!number(info,@"busy")];
+        [views addObject:change];
+    }
+    LMPreferenceRow *row=[form addRow:@"Computer name" controls:views];
+    row->minimum=LMLayoutNavigationMin; row->gap=LMSpace4;
+    if (info && !number(info,@"editable")) [self help:@"Use the host computer to change the computer name."];
+}
+// One name to type, with the name in use in the field and selected.
+- (void)changeComputerName {
+    NSDictionary *info=field(state,@"computerName");
+    if (decision || sheet || pairingSheet || !number(info,@"editable") || number(info,@"busy")) return;
+    LMFormSheet *asked=[LMFormSheet presentFormIn:[self window] header:0 title:@"Change Computer Name"
+        explanation:@"Other computers and devices on a network see this computer by this name. Changing it needs an administrator’s password."
+        confirm:@"Change" target:self action:@selector(computerNameAnswered:)];
+    if (!asked) return;
+    decision=[[NSArray alloc] initWithObjects:@"computerName.set",nil];
+    NSString *name=text(info,@"name");
+    [asked setValidator:self];
+    [asked addField:@"name" label:@"Computer name" required:YES value:name
+        help:@"Letters, digits and hyphens. Capital letters become small ones." remedy:COMPUTER_NAME_RULE];
+    [asked setTextScale:scale touch:NO rightToLeft:rtl];
+    [asked focusFieldForKey:@"name" selectingRange:NSMakeRange(0,[name length])];
+}
+- (BOOL)formSheet:(LMFormSheet *)asked acceptsValue:(NSString *)value forKey:(NSString *)key {
+    return ![key isEqual:@"name"] || LMAccountComputerNameIsValid(LMAccountComputerNameFromTyped(value));
+}
+- (void)computerNameAnswered:(LMFormSheet *)asked {
+    NSString *name=[asked confirmed] ? LMAccountComputerNameFromTyped([asked stringForKey:@"name"]) : nil;
+    [decision release]; decision=nil;
+    // The name already in use is not a change, and asks nobody for a password.
+    if ([name length] && ![name isEqual:text(field(state,@"computerName"),@"name")])
+        [self send:@"computerName.set" value:name from:asker];
 }
 // The report Welcome offers at the first sign-in, for whoever left it for later.
 // Welcome's helper collects and sends it, so the rows are here only where the
@@ -6709,12 +6791,10 @@ static NSArray *bundledProfileAvatars(void) {
     if (![result length]) return @"";
     if ([result isEqual:@"changed"])
         return [name length] ? [NSString stringWithFormat:@"The time zone is now %@.",name] : @"The time zone was changed.";
-    NSString *still=[name length] ? [NSString stringWithFormat:@" It is still %@.",name] : @"";
-    NSString *why=[result isEqual:@"denied"] ? @" Changing it needs an administrator’s password." :
-        [result isEqual:@"no-agent"] ? @" This session has no way to ask for an administrator’s password." :
-        [result isEqual:@"unavailable"] ? @" The system’s time service did not answer. Try again." : @" Try again.";
     if ([result isEqual:@"invalid"]) return @"The time zone was not changed. This computer does not have that time zone.";
-    return [NSString stringWithFormat:@"The time zone was not changed.%@%@",still,why];
+    NSString *still=[name length] ? [NSString stringWithFormat:@" It is still %@.",name] : @"";
+    return [NSString stringWithFormat:@"The time zone was not changed.%@%@",still,
+        refusalReason(result,@" The system’s time service did not answer. Try again.")];
 }
 - (void)timeZoneRow {
     NSDictionary *info=field(state,@"timeZone");
@@ -7697,7 +7777,7 @@ static NSArray *bundledProfileAvatars(void) {
     [back setTitle:filtering ? @"‹ Search results" : @"‹ All Settings"];
     if (page!=7 || !visibleCount) browsing=NO;
     if (page!=4 || !visibleCount) { [accentPanel close]; custom=nil; }
-    aboutHeroRow=nil; aboutStorageRow=nil; zoneValue=nil; formatsValue=nil; reportValue=nil;
+    aboutHeroRow=nil; aboutStorageRow=nil; zoneValue=nil; formatsValue=nil; reportValue=nil; computerValue=nil;
     deviceTabsRow=nil; stickHeroRow=nil; userHeroRow=nil; userGalleryRow=nil; wallpaperHeroRow=nil;
     [form setGrouped:(page!=4)];
     [cardRows removeAllObjects];
@@ -8079,6 +8159,11 @@ static NSString *const DODGE_HINT=@"Move the pointer to the bottom edge to revea
         [self say:[self timeZoneNote] error:!number(zone,@"busy") && [result length] && ![result isEqual:@"changed"]
             under:@"timeZone.change" now:now];
         if (number(state,@"dodge")) [self say:DODGE_HINT error:NO under:@"dodge" now:now];
+    } else if (page==14) {
+        NSDictionary *computer=field(state,@"computerName");
+        NSString *result=text(computer,@"result");
+        [self say:[self computerNameNote] error:!number(computer,@"busy") && [result length] && ![result isEqual:@"changed"]
+            under:@"computerName.change" now:now];
     } else if (page==9) {
         NSDictionary *said=field(field(state,@"online"),@"row");
         NSString *service=text(said,@"service");
@@ -8136,6 +8221,7 @@ static NSString *const DODGE_HINT=@"Move the pointer to the bottom edge to revea
     }
     if (page==11) SAID(text(field(state,@"profile"),@"status"));
     if (page==7) SAID([self timeZoneNote]);
+    if (page==14) SAID([self computerNameNote]);
     if (number(state,@"notePage")==page) SAID(text(state,@"note"));
     if (page==7 && number(state,@"dodge")) SAID(DODGE_HINT);
     if (page==3) SAID(text(field(state,@"screens"),@"message"));

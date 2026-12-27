@@ -1,0 +1,68 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Rename a disposable container through Ubuntu's real systemd-hostnamed, polkit
+# and PAM, the way System Settings -> About renames a computer
+# (desktop/computer_name.py). Made-up accounts ask: one with no way to be asked
+# for a password, one who dismisses the prompt, a standard account who gives an
+# administrator's password, that administrator, and root. polkit's own text
+# agent stands in for the password dialog, answered by store/test-agent.py.
+# The container has its own name, apart from this computer's, and goes away
+# afterwards. Needs the network for Ubuntu's packages.
+#
+# hostnamed and polkit are started by hand: a container may not build the
+# sandbox their units ask systemd for. Giving the container's own name away
+# needs CAP_SYS_ADMIN over that name, and nothing else of the host's.
+set -euo pipefail
+if [[ ${1:-} == inside ]]; then
+    test -e /run/.containerenv
+    export DEBIAN_FRONTEND=noninteractive
+    printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d && chmod 755 /usr/sbin/policy-rc.d
+    apt-get update -qq
+    # libnss-myhostname is what lumenstep-shell depends on to keep a renamed computer known to itself.
+    grep -q '^shell=.*libnss-myhostname' /login/dependencies
+    apt-get install -y -qq --no-install-recommends systemd dbus polkitd python3-gi gir1.2-glib-2.0 \
+        libnss-myhostname >/dev/null
+    # The computer as the installer leaves it: its name, and the same name in /etc/hosts.
+    echo maya-laptop >/etc/hostname
+    hostname maya-laptop
+    printf '127.0.0.1  localhost\n127.0.1.1  maya-laptop\n' >/etc/hosts
+    useradd -m -G sudo ada      # an administrator
+    useradd -m kit              # a standard account
+    echo 'ada:ada-pass' | chpasswd
+    echo 'kit:kit-pass' | chpasswd
+    mkdir -p /run/dbus
+    dbus-uuidgen --ensure
+    dbus-daemon --system --fork
+    # Ubuntu's polkit starts the PAM helper through a socket. There is no systemd PID 1 here, so provide
+    # the socket and pass each connection to the packaged helper, as polkit-agent-helper@.service does.
+    if [[ -f /usr/lib/systemd/system/polkit-agent-helper.socket ]]; then
+        mkdir -p /run/polkit
+        systemd-socket-activate --accept --inetd --listen=/run/polkit/agent-helper.socket \
+            /usr/lib/polkit-1/polkit-agent-helper-1 --socket-activated >/tmp/polkit-agent.log 2>&1 &
+        for _ in {1..40}; do [[ -S /run/polkit/agent-helper.socket ]] && break; sleep 0.1; done
+        chmod 666 /run/polkit/agent-helper.socket
+    fi
+    runuser -u polkitd -- /usr/lib/polkit-1/polkitd --no-debug >/tmp/polkitd.log 2>&1 &
+    /usr/lib/systemd/systemd-hostnamed >/tmp/hostnamed.log 2>&1 &
+    for _ in {1..50}; do
+        owners=$(busctl --system list --no-legend 2>/dev/null |
+            awk '$1 ~ /^org\.freedesktop\.(hostname1|PolicyKit1)$/ && $2 != "-"' | wc -l)
+        [[ $owners == 2 ]] && break
+        sleep 0.2
+    done
+    [[ $owners == 2 ]] || { echo 'hostnamed or polkit did not start' >&2; cat /tmp/hostnamed.log /tmp/polkitd.log >&2; exit 1; }
+    as() { local user=$1; shift; runuser -u "$user" -- env HOME="/home/$user" timeout 180 python3 -IB /desktop/computer-name-test.py "$@"; }
+    timeout 60 python3 -IB /desktop/computer-name-test.py policy
+    as kit asked maya-laptop kit-laptop
+    as ada asked kit-laptop ada-laptop
+    timeout 120 python3 -IB /desktop/computer-name-test.py root ada-laptop
+    pkill -x systemd-hostnam
+    timeout 120 python3 -IB /desktop/computer-name-test.py unanswered
+    echo 'Verified renaming a computer through the real hostnamed and polkit'
+    exit 0
+fi
+cd "$(dirname "$0")/.."
+exec podman run --rm --init --cpus=2 --cap-add SYS_ADMIN --no-hostname --no-hosts \
+    -v "$PWD/desktop:/desktop:ro" -v "$PWD/login/dependencies:/login/dependencies:ro" \
+    -v "$PWD/store/test-agent.py:/store/test-agent.py:ro" \
+    "${LUMEN_TEST_IMAGE:-docker.io/library/ubuntu:26.04}" bash /desktop/computer-name-test inside

@@ -58,6 +58,22 @@ NSString *LMAccountComputerName(NSString *login, NSString *chassis) {
     return [NSString stringWithFormat:@"%@-%@", [login length] ? login : @"lumenstep", kind];
 }
 
+BOOL LMAccountComputerNameIsValid(NSString *name) {
+    NSUInteger length = [name length];
+    if (!length || length > LMAccountComputerMaximum || [name isEqual:@"localhost"]) return NO;
+    for (NSUInteger i = 0; i < length; i++) {
+        unichar c = [name characterAtIndex:i];
+        BOOL plain = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+        if (!plain && !(c == '-' && i && i < length - 1)) return NO;
+    }
+    return YES;
+}
+
+NSString *LMAccountComputerNameFromTyped(NSString *typed) {
+    return [[(typed ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        lowercaseString];
+}
+
 BOOL LMAccountPasswordIsValid(NSString *password) {
     return [password length] >= LMAccountPasswordMinimum && [password rangeOfString:@"\n"].location == NSNotFound
         && [password rangeOfString:@"\r"].location == NSNotFound;
