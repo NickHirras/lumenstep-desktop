@@ -54,7 +54,8 @@ echo rdown >&3
 sleep .1
 echo rup >&3
 shot desktop-menu
-wtype -k Down -s 100 -k Return
+# Desktop & Dock is the second item, after Browse Widgets.
+wtype -k Down -s 100 -k Down -s 100 -k Return
 expect_active LumenSettings
 shot desktop-settings
 grep -Fxq "Desktop & Dock" /out/settings-page
