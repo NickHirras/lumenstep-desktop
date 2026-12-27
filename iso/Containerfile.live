@@ -17,10 +17,15 @@ ARG DEBIAN_FRONTEND=noninteractive
 # The image is also told to leave out every manual page. An installed computer
 # has them, so that rule goes, and what the image already holds is installed
 # again to get its pages back.
+# It also holds a stand-in for man that only says the system was made small,
+# kept in man's place by a diversion. Both go, so man-db's own program is man.
 RUN rm -f /etc/apt/sources.list.d/* /etc/apt/apt.conf.d/docker-* /etc/dpkg/dpkg.cfg.d/docker* && \
     if [ -f /etc/dpkg/dpkg.cfg.d/excludes ]; then \
         sed -i '/^# Drop all man pages$/d; \|^path-exclude=/usr/share/man/|d' /etc/dpkg/dpkg.cfg.d/excludes; fi && \
     ! grep -rs 'path-exclude=/usr/share/man' /etc/dpkg/dpkg.cfg.d && \
+    if dpkg-divert --list /usr/bin/man | grep -q 'local diversion'; then \
+        rm -f /usr/bin/man && dpkg-divert --quiet --remove --rename /usr/bin/man; fi && \
+    ! dpkg-divert --list | grep /usr/bin/man && \
     printf '%s\n' \
         'Types: deb' \
         'URIs: http://archive.ubuntu.com/ubuntu/' \
@@ -50,7 +55,8 @@ RUN apt-get -y install --no-install-recommends \
         bash-completion less nano curl iproute2 iputils-ping pciutils usbutils util-linux-extra \
         zstd xz-utils file man-db && \
     sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen && locale-gen && \
-    update-locale LANG=en_US.UTF-8
+    update-locale LANG=en_US.UTF-8 && \
+    man --version >/dev/null && ! man --version | grep -qi minimized
 
 # Startup: Ubuntu's signed shim, GRUB and kernel, unmodified, so Secure Boot
 # needs no keys enrolled. live-boot is what finds the system on the USB drive.
