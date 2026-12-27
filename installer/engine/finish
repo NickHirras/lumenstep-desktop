@@ -26,6 +26,17 @@ export LUMENSTEP_OTHER_SYSTEMS=true
 END
 # The menu calls this system LumenStep, not Ubuntu. See the file itself.
 install -m644 "$root/usr/lib/lumenstep/boot/startup-name.cfg" "$root/etc/default/grub.d/62_lumenstep-name.cfg"
+# The menu shows for five seconds, as bootloader.conf has it. Ubuntu's own
+# settings hide it, and wait 30 seconds on every start of a system on Btrfs,
+# because GRUB cannot write there to note that the last start went well.
+install -m644 /dev/stdin "$root/etc/default/grub.d/63_lumenstep-menu.cfg" <<'END'
+# Written by the LumenStep installer. The startup menu shows for five
+# seconds. Without the last line Ubuntu waits 30 on every start, because
+# this system is on Btrfs.
+GRUB_TIMEOUT=5
+GRUB_TIMEOUT_STYLE=menu
+GRUB_RECORDFAIL_TIMEOUT=5
+END
 
 if [[ $mode == erase ]]; then
     # The whole drive is LumenStep's, so Ubuntu also keeps its signed startup
