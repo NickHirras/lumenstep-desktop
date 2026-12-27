@@ -274,6 +274,58 @@ def run():
     time.sleep(.1)
     print('A client with two buffers kept drawing through restoration')
 
+    # Who is asked whether they still respond. An X program that never said it answers pings is not
+    # sent one: it could not answer and would be called not responding for it, and xterm takes any
+    # such message as being asked to close. One that said so and then hangs is still found out, and
+    # is believed again once it answers.
+    if os.environ['COMPOSITOR'].endswith('-xwayland'):
+        def listed():
+            sock.sendall(b'list_windows\n')
+            for line in lines:
+                msg = json.loads(line)
+                if msg['type'] == 'windows':
+                    return {w['title']: w for w in msg['windows']}
+            raise AssertionError('lost compositor')
+
+        def x_program(title, *more):
+            program = subprocess.Popen([sys.executable, '-B', '/desktop/plain_x_client.py', title, *more], text=True,
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            for _ in range(100):
+                if title in state():
+                    break
+                time.sleep(.1)
+            box = state()[title]['placement']
+            point(box[3] + box[5] // 2, box[4] + box[6] // 2)
+            point('down')
+            point('up')
+            return program
+
+        def pings(program, line=''):
+            program.stdin.write(line + '\n')
+            program.stdin.flush()
+            return int(program.stdout.readline())
+
+        def until(what, seconds):
+            for _ in range(int(seconds * 10)):
+                if what():
+                    return True
+                time.sleep(.1)
+            return what()
+
+        plain = x_program('Plain X')
+        time.sleep(.5)
+        assert pings(plain) == 0, 'an X program that does not answer pings was sent one'
+        hung = x_program('Asked X', 'asked')
+        assert until(lambda: listed()['Asked X']['unresponsive'], 8), 'a hung X program that answers pings was not found out'
+        assert pings(hung) > 0 and pings(plain) == 0 and not listed()['Plain X']['unresponsive']
+        pings(hung, 'answer')
+        assert until(lambda: not listed()['Asked X']['unresponsive'], 6), 'an X program that answers again is still called hung'
+        for program in (plain, hung):
+            program.stdin.close()
+            program.wait(2)
+        time.sleep(.1)
+        print('An X program is asked whether it responds only if it said it answers')
+
     client('D')
     key('-M', 'logo', '-k', 'z', '-m', 'logo')
     assert panel and not panel['choices'][0]['error']

@@ -70,10 +70,19 @@ index fa84911..491cc00 100644
  
  /* All criteria is applied in AND logic */
 diff --git a/include/xwayland.h b/include/xwayland.h
-index 1db3c36..82fbb14 100644
+index 1db3c36..39990ba 100644
 --- a/include/xwayland.h
 +++ b/include/xwayland.h
-@@ -70,6 +70,7 @@ struct xwayland_view {
+@@ -36,6 +36,8 @@ static_assert(
+ 	"Xwayland atoms out of sync");
+ 
+ extern xcb_atom_t atoms[WINDOW_TYPE_LEN];
++/* What an X client lists in WM_PROTOCOLS when it answers pings */
++extern xcb_atom_t lumen_net_wm_ping;
+ 
+ struct xwayland_unmanaged {
+ 	struct server *server;
+@@ -70,6 +72,7 @@ struct xwayland_view {
  	struct wl_listener set_strut_partial;
  	struct wl_listener set_window_type;
  	struct wl_listener map_request;
@@ -191,10 +200,10 @@ index ce8cac4..d19516f 100644
  		handle_press_mousebinding(server, &ctx, button);
 diff --git a/src/lumen-unresponsive.c b/src/lumen-unresponsive.c
 new file mode 100644
-index 0000000..41cb197
+index 0000000..501ddc5
 --- /dev/null
 +++ b/src/lumen-unresponsive.c
-@@ -0,0 +1,822 @@
+@@ -0,0 +1,849 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +#define _GNU_SOURCE
 +#include <cairo.h>
@@ -449,10 +458,37 @@ index 0000000..41cb197
 +	return NULL;
 +}
 +
++/*
++ * An X client answers pings only if it lists _NET_WM_PING in WM_PROTOCOLS.
++ * One that does not is never pinged and never called unresponsive: it would
++ * not answer, and xterm takes any WM_PROTOCOLS message as a request to close.
++ * For the same reason labwc's ping of every new X window is taken out.
++ */
++static bool
++lumen_view_answers_ping(struct view *view)
++{
++#if HAVE_XWAYLAND
++	if (view && view->type == LAB_XWAYLAND_VIEW) {
++		struct xwayland_view *xw = (struct xwayland_view *)view;
++		struct wlr_xwayland_surface *surface = xw->xwayland_surface;
++		if (!surface || lumen_net_wm_ping == XCB_ATOM_NONE) {
++			return false;
++		}
++		for (size_t i = 0; i < surface->protocols_len; i++) {
++			if (surface->protocols[i] == lumen_net_wm_ping) {
++				return true;
++			}
++		}
++		return false;
++	}
++#endif
++	return view != NULL;
++}
++
 +static void
 +lumen_view_send_ping_raw(struct view *view)
 +{
-+	if (!view) {
++	if (!lumen_view_answers_ping(view)) {
 +		return;
 +	}
 +	if (view->type == LAB_XDG_SHELL_VIEW) {
@@ -473,7 +509,7 @@ index 0000000..41cb197
 +static bool
 +lumen_view_ping_is_pending(struct view *view)
 +{
-+	if (!view) {
++	if (!lumen_view_answers_ping(view)) {
 +		return false;
 +	}
 +	if (view->type == LAB_XDG_SHELL_VIEW) {
@@ -703,7 +739,7 @@ index 0000000..41cb197
 +void
 +lumen_unresponsive_on_ping_timeout(struct view *view)
 +{
-+	if (!view || !view->mapped || !getenv("LUMEN_SESSION")) {
++	if (!view || !view->mapped || !getenv("LUMEN_SESSION") || !lumen_view_answers_ping(view)) {
 +		return;
 +	}
 +	int64_t now = lumen_now_ms();
@@ -1033,7 +1069,7 @@ diff --git a/src/osd.c b/src/osd.c
 index 5f5d948..c24cf14 100644
 --- a/src/osd.c
 +++ b/src/osd.c
-@@ -340,10 +340,11 @@ lumen_switcher_send_show(struct server *server, struct wl_array *views)
+@@ -348,10 +348,11 @@ lumen_switcher_send_show(struct server *server, struct wl_array *views)
  		lumen_buf_add_json_str(&b, view_get_string_prop(v, "app_id"));
  		buf_add(&b, ",\"title\":");
  		lumen_buf_add_json_str(&b, view_get_string_prop(v, "title"));
@@ -1210,7 +1246,7 @@ index cd2200f..bdafa4a 100644
  	view_init(view);
  	wl_list_insert(&server->views, &view->link);
 diff --git a/src/xwayland.c b/src/xwayland.c
-index 1eb9c1a..2e2da7d 100644
+index 1eb9c1a..5abaf58 100644
 --- a/src/xwayland.c
 +++ b/src/xwayland.c
 @@ -10,6 +10,7 @@
@@ -1221,7 +1257,15 @@ index 1eb9c1a..2e2da7d 100644
  #include "node.h"
  #include "ssd.h"
  #include "view.h"
-@@ -332,6 +333,7 @@ handle_destroy(struct wl_listener *listener, void *data)
+@@ -19,6 +20,7 @@
+ #include "xwayland.h"
+ 
+ xcb_atom_t atoms[WINDOW_TYPE_LEN] = {0};
++xcb_atom_t lumen_net_wm_ping = XCB_ATOM_NONE;
+ 
+ static void xwayland_view_unmap(struct view *view, bool client_request);
+ 
+@@ -332,6 +334,7 @@ handle_destroy(struct wl_listener *listener, void *data)
  	wl_list_remove(&xwayland_view->set_strut_partial.link);
  	wl_list_remove(&xwayland_view->set_window_type.link);
  	wl_list_remove(&xwayland_view->map_request.link);
@@ -1229,7 +1273,7 @@ index 1eb9c1a..2e2da7d 100644
  
  	view_destroy(view);
  }
-@@ -968,6 +970,14 @@ static const struct view_impl xwayland_view_impl = {
+@@ -968,6 +971,14 @@ static const struct view_impl xwayland_view_impl = {
  	.get_pid = xwayland_view_get_pid,
  };
  
@@ -1244,7 +1288,7 @@ index 1eb9c1a..2e2da7d 100644
  void
  xwayland_view_create(struct server *server,
  		struct wlr_xwayland_surface *xsurface, bool mapped)
-@@ -1012,6 +1022,7 @@ xwayland_view_create(struct server *server,
+@@ -1012,6 +1023,7 @@ xwayland_view_create(struct server *server,
  	CONNECT_SIGNAL(xsurface, xwayland_view, set_strut_partial);
  	CONNECT_SIGNAL(xsurface, xwayland_view, set_window_type);
  	CONNECT_SIGNAL(xsurface, xwayland_view, map_request);
@@ -1252,3 +1296,31 @@ index 1eb9c1a..2e2da7d 100644
  
  	view_init(view);
  	wl_list_insert(&view->server->views, &view->link);
+@@ -1030,7 +1042,6 @@ handle_new_surface(struct wl_listener *listener, void *data)
+ 	struct server *server =
+ 		wl_container_of(listener, server, xwayland_new_surface);
+ 	struct wlr_xwayland_surface *xsurface = data;
+-	wlr_xwayland_surface_ping(xsurface);
+ 
+ 	/*
+ 	 * We do not create 'views' for xwayland override_redirect surfaces,
+@@ -1073,6 +1084,11 @@ sync_atoms(xcb_connection_t *xcb_conn)
+ 		free(reply);
+ 		free(err);
+ 	}
++
++	xcb_intern_atom_reply_t *ping = xcb_intern_atom_reply(xcb_conn,
++		xcb_intern_atom(xcb_conn, 0, strlen("_NET_WM_PING"), "_NET_WM_PING"), NULL);
++	lumen_net_wm_ping = ping ? ping->atom : XCB_ATOM_NONE;
++	free(ping);
+ }
+ 
+ static void
+@@ -1089,6 +1105,7 @@ handle_server_ready(struct wl_listener *listener, void *data)
+ 		for (size_t i = 0; i < WINDOW_TYPE_LEN; i++) {
+ 			atoms[i] = XCB_ATOM_NONE;
+ 		}
++		lumen_net_wm_ping = XCB_ATOM_NONE;
+ 		return;
+ 	}
+ 
