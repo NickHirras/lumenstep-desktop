@@ -24,6 +24,7 @@ export LUMEN_FILES_TEST=1 LUMEN_DESKTOP=1 LUMEN_INSTALLED=1 LUMEN_PERSONAL=1 HOM
 # thread, and a busy disk under the container would be counted as a slow folder.
 export LUMEN_RUN=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) GNUSTEP_USER_ROOT=/dev/shm/gs
 export XDG_DATA_HOME=$HOME/.local/share LUMEN_OPEN=/work/open/start
+echo "$LUMEN_TEST_APPEARANCE 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
 . files/slow-places.sh
 mkdir -p "$XDG_DATA_HOME/applications"
 slow_places
@@ -279,10 +280,10 @@ if wanted start; then
 # Start Files on a folder. Says how long it took until its window was shown.
 start_ms() {
     local from n
-    from=$(date +%s%3N)
+    from=$(now_ms)
     bash /work/files/start "$1" >>$log 2>&1 &
     for ((n = 0; n < 1000; n++)); do since | grep -Fq 'FilesStart: window shown' && break; sleep .02; done
-    started=$(( $(date +%s%3N) - from ))
+    started=$(( $(now_ms) - from ))
     win=$(timeout 20 xdotool search --sync --onlyvisible --name '^Files' | head -1)
     xdotool windowfocus "$win"
     sleep .6
@@ -334,7 +335,7 @@ fi
 if wanted local; then
 kind='local disk'
 begin; go "$HOME/Documents/Plenty"; await 'Files: Plenty, 6000 items' 30; row 'Open a folder of 6000 files' "$kind"
-took=$(( $(date +%s%3N) - t0 ))
+took=$(( $(now_ms) - t0 ))
 echo "local-6000-ms $took" >> /out/timing.log
 begin; key ctrl+2; sleep 1; key ctrl+1; sleep 1; key End; sleep .5; key Home; sleep .5; row 'Icons, list, End, Home' "$kind"
 begin; key ctrl+bracketleft; await 'Files: Documents,' 10; row 'Go back' "$kind"

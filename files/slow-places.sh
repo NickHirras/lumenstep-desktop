@@ -67,7 +67,10 @@ slow_places() {
 mark=0 t0=0
 key() { for k; do xdotool key "$k"; sleep .12; done; }
 # Each action starts with `begin`, and `row` writes down the longest stall since.
-begin() { sleep .25; mark=$(wc -l < "$log"); t0=$(date +%s%3N); }
+# The time in milliseconds, from the shell: `date +%s%3N` of Ubuntu's coreutils
+# leaves out the zeros of a second's first tenth and is up to 0.9 s ahead then.
+now_ms() { local t=${EPOCHREALTIME/[.,]/}; echo $((t / 1000)); }
+begin() { sleep .25; mark=$(wc -l < "$log"); t0=$(now_ms); }
 since() { tail -n +$((mark + 1)) "$log"; }
 # Wait for a line in the log written since `begin`. Says so and goes on when it never comes.
 await() {
