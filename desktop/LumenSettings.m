@@ -11,6 +11,7 @@
 #import "../kit/LumenProgress.inc"
 #import "../kit/LumenBar.inc"
 #import "../kit/LumenTransport.inc"
+#include "NativeLevel.inc"
 #import "../kit/LumenClipboard.h"
 #import "../kit/LumenOptionSheet.inc"
 #import "../kit/LumenPhotoSheet.inc"
@@ -4087,6 +4088,12 @@ static NSArray *bundledProfileAvatars(void) {
 }
 @end
 
+// A message with the whole state, not a picture, a sound level or the countdown for a display.
+static BOOL wholeState(id message) {
+    return [message isKindOfClass:[NSDictionary class]] && ![message objectForKey:@"previews"]
+        && ![message objectForKey:@"micPeak"] && !number(field(message,@"screens"),@"seconds");
+}
+
 @interface SettingsWindow : LMUtilityWindow
 @end
 @implementation SettingsWindow
@@ -4827,22 +4834,32 @@ static NSArray *bundledProfileAvatars(void) {
     }
 }
 - (void)applyUpdates {
-    // Don't replace the choice's target or action while its menu is open.
-    // Keep draining the socket while the menu owns the keyboard.
+    // Don't replace the choice's target or action while its menu is open, or the slider a pointer holds.
+    // Keep draining the socket until then.
     id owner=[[self window] firstResponder];
-    if ([owner isKindOfClass:[LMChoiceMenu class]] || ([owner isKindOfClass:[LMBarButton class]] && [owner isMenuOpen])) {
+    BOOL dragging=NO;
+    for (id control in [controls objectEnumerator])
+        dragging=dragging || ([control isKindOfClass:[LiveSlider class]] && [control isHeld]);
+    if (dragging || [owner isKindOfClass:[LMChoiceMenu class]] || ([owner isKindOfClass:[LMBarButton class]] && [owner isMenuOpen])) {
         waitingForMenu=YES;
         [self performSelector:@selector(applyUpdates) withObject:nil afterDelay:0.1];
         return;
     }
     waitingForMenu=NO;
+    NSMutableArray *read=[NSMutableArray array];
     while ([pending length]) {
         const char *p=[pending bytes], *end=memchr(p,'\n',[pending length]);
         if (!end) break;
         NSUInteger n=end-p;
         NSDictionary *next=[NSJSONSerialization JSONObjectWithData:[pending subdataWithRange:NSMakeRange(0,n)] options:0 error:NULL];
         [pending replaceBytesInRange:NSMakeRange(0,n+1) withBytes:NULL length:0];
+        [read addObject:next ?: (id)[NSNull null]];
+    }
+    for (NSUInteger i=0;i<[read count];i++) {
+        NSDictionary *next=[read objectAtIndex:i];
         if (![next isKindOfClass:[NSDictionary class]]) continue;
+        // Each state says everything, so only the last of several waiting ones is worth drawing.
+        if (i+1<[read count] && !photoSent && wholeState(next) && !field(next,@"page") && wholeState([read objectAtIndex:i+1])) continue;
         if (field(next,@"previews")) { [grid receive:field(next,@"previews")]; continue; }
         if ([next objectForKey:@"micPeak"] != nil) {
             [sourceMeter observePeak:[[next objectForKey:@"micPeak"] doubleValue] at:LMMotionNow()];
@@ -4986,6 +5003,12 @@ static NSArray *bundledProfileAvatars(void) {
             || ([key isEqual:@"assistant.model"] && [[[request lastObject] firstObject] isEqual:@"install"])];
         [review setTextScale:scale touch:NO rightToLeft:rtl];
     }
+}
+// The number beside a slider follows it, unless somebody is typing there.
+- (void)sliderSettled:(LiveSlider *)slider {
+    NSString *key=[[controls allKeysForObject:slider] firstObject];
+    NSTextField *exact=[controls objectForKey:[@"exact." stringByAppendingString:key ?: @""]];
+    if (![exact currentEditor]) { [exact setIntValue:[slider intValue]]; [exact setTag:0]; }
 }
 - (void)action:(NSControl *)sender {
     NSString *key=[[controls allKeysForObject:sender] firstObject];
@@ -5514,7 +5537,10 @@ static NSArray *bundledProfileAvatars(void) {
             NSDictionary *group=field(state,[[key componentsSeparatedByString:@"."] objectAtIndex:0]);
             value=field([field(group,@"devices") objectAtIndex:i],@"id");
         } else value=[NSNumber numberWithInteger:i];
-    } else if ([sender isKindOfClass:[NSSlider class]]) value=[NSNumber numberWithInt:[sender intValue]];
+    } else if ([sender isKindOfClass:[NSSlider class]]) {
+        value=[NSNumber numberWithInt:[sender intValue]];
+        [self sliderSettled:(LiveSlider *)sender];
+    }
     else if ([sender isKindOfClass:[NSSwitch class]]) value=[NSNumber numberWithInteger:[(NSSwitch *)sender state]];
     else if ([sender isKindOfClass:[NSButton class]]) value=[NSNumber numberWithInteger:[(NSButton *)sender state]];
     [self send:key value:value];
@@ -5708,8 +5734,10 @@ static NSArray *bundledProfileAvatars(void) {
     [t setDelegate:self]; return t;
 }
 - (void)slider:(NSString *)name key:(NSString *)key min:(int)min max:(int)max value:(int)value {
-    NSSlider *s=[self control:[LMValueSlider class] key:key];
-    [s setMinValue:min]; [s setMaxValue:max]; [s setIntValue:value]; [s setContinuous:NO];
+    LiveSlider *s=[self control:[LiveSlider class] key:key];
+    // The screen, the keys and the sound follow the drag. The rest is applied where it ends.
+    [s setWritesOnRelease:!([key isEqual:@"brightness"] || [key isEqual:@"kbdBrightness"] || [key hasSuffix:@".volume"])];
+    [s setMinValue:min]; [s setMaxValue:max]; [s showLevel:value]; value=[s intValue];
     NSString *unit=(max==100 || max==150 || [key isEqual:@"input.summonHeight"]) ? @"%" :
         max==60 ? @"/s" : max==1200 ? @"ms" : @"pt";
     NSString *title=[NSString stringWithFormat:@"%@ (%@)",name,unit];

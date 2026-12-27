@@ -748,7 +748,7 @@ enum {
     owner = controller;
     picker = -1;
     for (int i=0; i<kMediaRowCount; i++) {
-        Class cls = i==kMediaRowOutputLevel || i==kMediaRowInputLevel ? [LMLevelSlider class] :
+        Class cls = i==kMediaRowOutputLevel || i==kMediaRowInputLevel ? [LiveLevelSlider class] :
             i==kMediaRowOutputRoute || i==kMediaRowInputRoute || i==kMediaRowWebcamRoute ? [MediaRoute class] : [MediaButton class];
         NSControl *row = [[cls alloc] initWithFrame:NSMakeRect(0,0,LMSizePopover,LMSizeRow)];
         [row setTarget:self]; [row setAction:@selector(activate:)]; [row setTag:i];

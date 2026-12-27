@@ -676,6 +676,64 @@ def _run_shell_integration():
             pump(4.0, lambda: next(iter(desktop.layers.sizes.values()))[0] == 1440)
         print('4. Wi-Fi password by pointer and keyboard verified')
 
+        # Dragging a slider: heard while the button is down, evenly, and moved by nobody else.
+        from testpointer import virtual_pointer
+        pc = desktop.settings.power_controls
+        heard, times = [], []
+        sock, move, button = virtual_pointer(1440, 900)
+        # The card is 372 wide, 8 from the right edge, 14 inside. Brightness is its first row.
+        y = 115
+        def drag(start, stop, steps=24):
+            move(start, y)
+            pump(0.1)
+            button(True)
+            for i in range(1, steps + 1):
+                move(start + (stop - start) * i / steps, y)
+                if i % 6 == 0:
+                    qs.sync()       # A reading from before the drag: 72 percent.
+                pump(0.016)
+        def hear(_device, value):
+            heard.append(value)
+            times.append(time.monotonic())
+        with patch.object(pc, 'change', side_effect=hear):
+            qs.toggle_native(desktop.layers, out_name, panel_w - 135)
+            pump(2.0, lambda: qs.is_open())
+            pump(0.6)
+            drag(1120, 1260)
+            while_down = list(heard)
+            assert len(while_down) >= 5 and while_down == sorted(while_down), while_down
+            gaps = [b - a for a, b in zip(times, times[1:])]
+            assert max(gaps) < 0.2, gaps
+            capture('quick-settings-drag-held.png')
+            button(False)
+            pump(0.1)
+            qs.sync()               # Still the old reading.
+            pump(0.2)
+            capture('quick-settings-drag-released.png')
+            chosen = heard[-1]
+            assert chosen >= 40 and heard == sorted(heard), heard
+            pc.state = dict(pc.state, brightness=chosen)
+            qs.sync()               # The light has followed.
+            pump(0.8)
+            capture('quick-settings-drag-settled.png')
+            slider = ['convert', '-crop', '290x38+1074+96', '+repage']
+            for name in ('held', 'released'):
+                seen = [subprocess.run([*slider, str(shots_dir / f'quick-settings-drag-{n}.png'), 'rgb:-'],
+                                       check=True, capture_output=True).stdout for n in (name, 'settled')]
+                # Only the pressed look may differ, so the bar's end is compared, not every pixel.
+                row = 290 * 3 * 3
+                ends = [max((x for x in range(240) if abs(p[row + 3 * x + 2] - p[row + 3 * x + 5]) > 40), default=0)
+                        for p in seen]
+                assert abs(ends[0] - ends[1]) <= 6, (name, ends)
+            heard.clear()
+            subprocess.run(['wtype', '-s', '60', '-k', 'Right', '-k', 'Right', '-k', 'Right'], check=True, timeout=10)
+            pump(0.4)
+            assert heard == [chosen + 1, chosen + 2, chosen + 3], (chosen, heard)
+            qs.hide()
+            pump(2.0, lambda: not qs.is_open())
+        sock.close()
+        print(f'5. Slider drag verified: {len(while_down)} writes while held, ending at {chosen}')
+
         # Reduce Motion (0 ms instant settle).
         os.environ['LUMEN_REDUCED_MOTION'] = 'YES'
         try:
@@ -686,7 +744,7 @@ def _run_shell_integration():
             pump(0.3, lambda: not qs.is_open())
         finally:
             os.environ.pop('LUMEN_REDUCED_MOTION', None)
-        print('5. Reduce Motion (0 ms settle) verified')
+        print('6. Reduce Motion (0 ms settle) verified')
     finally:
         if 'orig_refresh' in locals():
             desktop.settings.refresh = orig_refresh

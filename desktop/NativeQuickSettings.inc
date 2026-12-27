@@ -228,7 +228,44 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
 - (void)syncOutputs:(NSDictionary *)walls;
 @end
 
-@interface QuickSettingsCard : NSView <LMAccessibleCollection, NSTextFieldDelegate> {
+@class QuickLevel;
+@protocol QuickLevelOwner <NSObject>
+- (void)level:(QuickLevel *)level changedTo:(int)value;
+- (void)levelSettled;
+@end
+
+// A drawn slider's level, and the device it was set for.
+@interface QuickLevel : NSObject <LiveLevelOwner> {
+@public
+    LiveLevel *live;
+    NSString *key, *device;
+    id<QuickLevelOwner> card;   // not retained
+}
+- (id)initWithKey:(NSString *)name card:(id<QuickLevelOwner>)view;
+- (int)shown:(int)report device:(NSString *)source;
+@end
+
+@implementation QuickLevel
+- (id)initWithKey:(NSString *)name card:(id<QuickLevelOwner>)view {
+    if ((self = [super init])) {
+        key = [name copy]; card = view;
+        live = [[LiveLevel alloc] initWithLevelOwner:self];
+    }
+    return self;
+}
+- (int)shown:(int)report device:(NSString *)source {
+    if (device != source && ![device isEqual:source]) {
+        [live forget];
+        [device release]; device = [source copy];
+    }
+    return [live shown:report];
+}
+- (void)writeLevel:(int)value { [card level:self changedTo:value]; }
+- (void)levelSettled:(int)value { [card levelSettled]; }
+- (void)dealloc { [live stop]; [live release]; [key release]; [device release]; [super dealloc]; }
+@end
+
+@interface QuickSettingsCard : NSView <LMAccessibleCollection, NSTextFieldDelegate, QuickLevelOwner> {
     QuickSettingsControls *owner;
     NSDictionary *state;
     NSString *currentView;
@@ -242,9 +279,8 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
     BOOL draggingTile;
     // Slider drag state
     NSString *dragSliderKey; // @"brightness", @"volume", @"inputVolume"
-    NSString *dragSliderDevice;
-    int dragSliderValue;
     NSRect dragSliderRect;
+    NSDictionary *levels;   // one QuickLevel for each of those keys
     // Sound sub-area route pickers
     BOOL outPickerOpen, inPickerOpen, camPickerOpen;
     // Network WPA password prompt
@@ -259,6 +295,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
 }
 - (id)initWithQuickSettingsOwner:(QuickSettingsControls *)controls;
 - (void)update:(NSDictionary *)message;
+- (void)readLevels;
 - (void)ensureHitVisible:(NSDictionary *)hit;
 @end
 
@@ -312,6 +349,10 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
     owner = controls;
     hits = [NSMutableArray new];
     currentView = [@"main" copy];
+    NSMutableDictionary *made = [NSMutableDictionary dictionary];
+    for (NSString *key in [NSArray arrayWithObjects:@"brightness", @"volume", @"inputVolume", nil])
+        [made setObject:[[[QuickLevel alloc] initWithKey:key card:self] autorelease] forKey:key];
+    levels = [made copy];
     pwField = [[NSSecureTextField alloc] initWithFrame:NSZeroRect];
     [[pwField cell] setPlaceholderString:@"Wi-Fi password"];
     [pwField setDelegate:self];
@@ -328,7 +369,8 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
     [dragTileId release];
     [dragOverId release];
     [dragSliderKey release];
-    [dragSliderDevice release];
+    for (QuickLevel *level in [levels allValues]) level->card = nil;
+    [levels release];
     [hoverId release];
     [pressedId release];
     [focusId release];
@@ -1255,6 +1297,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
     }
     [state release];
     state = [message retain];
+    [self readLevels];
     BOOL reduced = LMReducedMotion() || number(state, @"reducedMotion");
     if (!revealReady) {
         keyboardFocusVisible = NO;
@@ -1423,7 +1466,39 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
     return MAX(minV, MIN(maxV, val));
 }
 
-- (void)commitSliderKey:(NSString *)key device:(NSString *)dev value:(int)val {
+- (int)level:(NSString *)key { return [((QuickLevel *)[levels objectForKey:key])->live value]; }
+- (int)maximumOf:(NSString *)key { return [key isEqual:@"inputVolume"] ? 150 : 100; }
+- (int)minimumOf:(NSString *)key { return [key isEqual:@"brightness"] ? 1 : 0; }
+- (void)dragSliderTo:(CGFloat)x {
+    [((QuickLevel *)[levels objectForKey:dragSliderKey])->live hold:
+        [self sliderValueAtX:x rect:dragSliderRect min:[self minimumOf:dragSliderKey] max:[self maximumOf:dragSliderKey]]];
+    [self setNeedsDisplay:YES];
+}
+- (void)stepSlider:(NSDictionary *)hit by:(int)step {
+    NSString *key = [[hit objectForKey:@"id"] substringFromIndex:[@"slider:" length]];
+    if (dragSliderKey || number(hit, @"disabled")) return;
+    int next = MAX([self minimumOf:key], MIN([self maximumOf:key], [self level:key] + step));
+    [((QuickLevel *)[levels objectForKey:key])->live set:next];
+    [self setNeedsDisplay:YES];
+}
+// Every slider the card can draw, compared with what the service now says.
+- (void)readLevels {
+    NSDictionary *bright = [state objectForKey:@"brightness"], *vol = [state objectForKey:@"volume"];
+    if ([bright isKindOfClass:[NSDictionary class]])
+        [[levels objectForKey:@"brightness"] shown:number(bright, @"value") device:[bright objectForKey:@"device"]];
+    if ([vol isKindOfClass:[NSDictionary class]])
+        [[levels objectForKey:@"volume"] shown:number(vol, @"value") device:[vol objectForKey:@"device"]];
+    NSDictionary *sub = [state objectForKey:@"subarea"];
+    if (![currentView isEqual:@"sound"] || ![sub isKindOfClass:[NSDictionary class]]) return;
+    for (NSDictionary *group in [sub objectForKey:@"sections"]) {
+        NSString *kind = [group objectForKey:@"key"];
+        NSString *key = [kind isEqual:@"sink"] ? @"volume" : [kind isEqual:@"source"] ? @"inputVolume" : nil;
+        if (key) [[levels objectForKey:key] shown:number(group, @"volume") device:[group objectForKey:@"selected"]];
+    }
+}
+- (void)levelSettled { [self setNeedsDisplay:YES]; }
+- (void)level:(QuickLevel *)level changedTo:(int)val {
+    NSString *key = level->key, *dev = level->device;
     if ([key isEqual:@"brightness"]) {
         [self sendMsg:[NSDictionary dictionaryWithObjectsAndKeys:
             @"brightness", @"action", dev ?: @"", @"device",
@@ -1471,16 +1546,10 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         [pressedId release]; pressedId = [hid copy];
         NSString *kind = [hit objectForKey:@"kind"];
         if ([kind isEqual:@"slider"]) {
-            NSDictionary *pl = [hit objectForKey:@"payload"];
-            NSString *sKey = [hid isEqual:@"slider:brightness"] ? @"brightness" :
-                ([hid isEqual:@"slider:inputVolume"] ? @"inputVolume" : @"volume");
-            int minV = [sKey isEqual:@"brightness"] ? 1 : 0;
-            int maxV = [sKey isEqual:@"inputVolume"] ? 150 : 100;
+            NSString *sKey = [hid substringFromIndex:[@"slider:" length]];
             [dragSliderKey release]; dragSliderKey = [sKey copy];
-            [dragSliderDevice release]; dragSliderDevice = [[pl objectForKey:@"device"] copy];
             dragSliderRect = [[hit objectForKey:@"rect"] rectValue];
-            dragSliderValue = [self sliderValueAtX:pt.x rect:dragSliderRect min:minV max:maxV];
-            [self setNeedsDisplay:YES];
+            [self dragSliderTo:pt.x];
             return YES;
         }
         if ([currentView isEqual:@"edit"] && [kind isEqual:@"editTile"]) {
@@ -1495,10 +1564,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
 
     if (type == NSLeftMouseDragged) {
         if (dragSliderKey) {
-            int minV = [dragSliderKey isEqual:@"brightness"] ? 1 : 0;
-            int maxV = [dragSliderKey isEqual:@"inputVolume"] ? 150 : 100;
-            dragSliderValue = [self sliderValueAtX:pt.x rect:dragSliderRect min:minV max:maxV];
-            [self setNeedsDisplay:YES];
+            [self dragSliderTo:pt.x];
             return YES;
         }
         if (dragTileId) {
@@ -1527,13 +1593,9 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
 
     if (type == NSLeftMouseUp) {
         if (dragSliderKey) {
-            NSString *k = [[dragSliderKey copy] autorelease];
-            NSString *d = [[dragSliderDevice copy] autorelease];
-            int v = dragSliderValue;
+            [((QuickLevel *)[levels objectForKey:dragSliderKey])->live letGo];
             [dragSliderKey release]; dragSliderKey = nil;
-            [dragSliderDevice release]; dragSliderDevice = nil;
             [pressedId release]; pressedId = nil;
-            [self commitSliderKey:k device:d value:v];
             [self setNeedsDisplay:YES];
             return YES;
         }
@@ -1578,12 +1640,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
     if (type == NSScrollWheel) {
         NSDictionary *hit = [self hitAtPoint:pt];
         if (hit && [[hit objectForKey:@"kind"] isEqual:@"slider"]) {
-            NSString *hid = [hit objectForKey:@"id"];
-            NSDictionary *pl = [hit objectForKey:@"payload"];
-            int step = [event deltaY] > 0 ? 5 : -5;
-            NSString *sKey = [hid isEqual:@"slider:brightness"] ? @"brightness" :
-                ([hid isEqual:@"slider:inputVolume"] ? @"inputVolume" : @"volume");
-            [self commitSliderKey:sKey device:[pl objectForKey:@"device"] value:number(pl, @"value") + step];
+            if ([event deltaY]) [self stepSlider:hit by:[event deltaY] > 0 ? 5 : -5];
             return YES;
         }
         if (maxScrollY > 0 && NSPointInRect(pt, card)) {
@@ -1651,12 +1708,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         NSDictionary *curHit = [self hitForId:focusId];
         if (curHit && [[curHit objectForKey:@"kind"] isEqual:@"slider"] &&
             (key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey)) {
-            NSString *hid = [curHit objectForKey:@"id"];
-            NSDictionary *pl = [curHit objectForKey:@"payload"];
-            NSString *sKey = [hid isEqual:@"slider:brightness"] ? @"brightness" :
-                ([hid isEqual:@"slider:inputVolume"] ? @"inputVolume" : @"volume");
-            int delta = key == NSRightArrowFunctionKey ? 1 : -1;
-            [self commitSliderKey:sKey device:[pl objectForKey:@"device"] value:number(pl, @"value") + delta];
+            [self stepSlider:curHit by:key == NSRightArrowFunctionKey ? 1 : -1];
             return YES;
         }
 
@@ -1996,7 +2048,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         NSDictionary *bright = [state objectForKey:@"brightness"];
         if ([bright isKindOfClass:[NSDictionary class]] && number(bright, @"present")) {
             NSRect fullR = NSMakeRect(left, by, inner - 46.0, 38.0);
-            int val = [dragSliderKey isEqual:@"brightness"] ? dragSliderValue : number(bright, @"value");
+            int val = [self level:@"brightness"];
             [self drawPillSlider:fullR value:val min:1 max:100 icon:@"sun" muted:NO
                          focused:[focusId isEqual:@"slider:brightness"]
                         dragging:[dragSliderKey isEqual:@"brightness"]
@@ -2016,7 +2068,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         }
         NSDictionary *vol = [state objectForKey:@"volume"];
         NSRect vFull = NSMakeRect(left, by, inner - 46.0, 38.0);
-        int vVal = [dragSliderKey isEqual:@"volume"] ? dragSliderValue : number(vol, @"value");
+        int vVal = [self level:@"volume"];
         BOOL vMuted = [vol isKindOfClass:[NSDictionary class]] && number(vol, @"muted");
         [self drawPillSlider:vFull value:vVal min:0 max:100 icon:@"speaker" muted:vMuted
                      focused:([focusId isEqual:@"slider:volume"] || [focusId isEqual:@"btn:volMute"])
@@ -2335,7 +2387,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                 if ([focusId isEqual:rHid]) [self drawFocusRing:rBox radius:10 pal:&pal alpha:vAlpha];
                 by += 44.0;
                 NSString *sKey = si == 0 ? @"volume" : @"inputVolume";
-                int val = [dragSliderKey isEqual:sKey] ? dragSliderValue : number(g, @"volume");
+                int val = [self level:sKey];
                 NSRect sBox = NSMakeRect(left, by, inner, 34.0);
                 [self drawPillSlider:sBox value:val min:0 max:si == 0 ? 100 : 150
                                 icon:si == 0 ? @"speaker" : @"mic" muted:muted

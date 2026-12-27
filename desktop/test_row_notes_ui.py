@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 import unittest
@@ -181,6 +182,29 @@ def check_power(d):
     page.answer(failed, 'chargeLimit', error=True, power=power)
     page.under('chargeLimit', failed, error=True)
     print('Power: the charge limit waits, succeeds and fails under its own switch')
+
+    # The brightness follows the drag, and nothing the shell reports moves it from under the pointer.
+    page.show(brightness=40, power=power)
+    at = d.frame('brightness')
+    left, y = at[0] - at[2] // 2, at[1]
+    d.messages(0.1)
+    d.xdo('mousemove', '--window', d.window, str(left + at[2] * 2 // 5), str(y), 'sleep', '.1', 'mousedown', '1')
+    during = []
+    for step in range(1, 13):
+        d.xdo('mousemove', '--window', d.window, str(left + at[2] * 2 // 5 + at[2] * step // 40), str(y))
+        during += d.push({}, wait=0.03, **dict(page.state, brightness=40))
+    d.xdo('mouseup', '1')
+    sent = during + d.messages(0.1)
+    levels = [value for key, value in sent if key == 'brightness']
+    assert len(during) >= 5 and levels == sorted(levels) and 60 <= levels[-1] <= 80, (during, levels)
+    d.push({}, wait=0.15, **dict(page.state, brightness=40))      # a reading from before the last write
+    subprocess.run(['import', '-window', d.window, f'{OUT}/power-dragged.png'], check=True)
+    page.show(brightness=levels[-1])
+    page.shot('power-settled')
+    same = subprocess.run(['compare', '-metric', 'AE', '-fuzz', '4%', f'{OUT}/power-dragged.png',
+                           f'{OUT}/power-settled.png', 'null:'], capture_output=True, text=True).stderr
+    assert float(same.split()[0]) < 40, same
+    print(f'Power: {len(during)} brightness changes while the button was down, ending at {levels[-1]}')
 
 
 def check_input(d):

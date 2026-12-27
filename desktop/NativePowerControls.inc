@@ -43,7 +43,7 @@
     NSTextField *source, *summary, *stayLabel, *stayDetail, *modeLabel, *label;
     PowerSegments *staySegments, *durationSegments, *modeSegments;
     NSArray *modeTitles;
-    LMTransportSlider *slider;
+    LiveSlider *slider;
     LMBarField *exact;
     LMBarButton *saver, *settings;
     NSRect card, batteryBar;
@@ -179,8 +179,8 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
         target:self action:@selector(chooseStayAwake:)] autorelease];
     [self addSubview:staySegments]; [self addSubview:durationSegments];
     label = [self caption:LMTypeLabelSize bold:NO];
-    slider = [[[LMTransportSlider alloc] initWithFrame:NSZeroRect] autorelease];
-    [slider setMinValue:1]; [slider setMaxValue:100]; [slider setContinuous:NO];
+    slider = [[[LiveSlider alloc] initWithFrame:NSZeroRect] autorelease];
+    [slider setMinValue:1]; [slider setMaxValue:100];
     exact = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
     [exact setAlignment:NSCenterTextAlignment];
     settings = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
@@ -232,11 +232,14 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
         }
     }
     [label setStringValue:@"Display brightness (%)"];
-    [slider setIntValue:value]; [exact setIntValue:value];
+    if (sender == exact) [slider setIntValue:value]; else [exact setIntValue:value];
     LMSyncTextFieldEditor(exact);
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"powerControls",@"kind",@"brightness",@"action",
         [state objectForKey:@"device"],@"device",[state objectForKey:@"serial"],@"serial",
         [NSNumber numberWithInt:value],@"value",nil]);
+}
+- (void)sliderSettled:(LiveSlider *)sender {
+    if (![exact currentEditor]) [exact setIntValue:[sender intValue]];
 }
 - (void)place {
     CGFloat w = MIN(LMSizePopover, NSWidth([self bounds])-2*LMSpace2);
@@ -369,8 +372,8 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
     [label setHidden:!hasBattery && !editable && !value];
     [slider setHidden:!editable]; [exact setHidden:!editable];
     [slider setEnabled:editable]; [exact setEnabled:editable];
-    [slider setIntValue:value];
-    if (![exact currentEditor]) [exact setIntValue:value];
+    [slider showLevel:value];
+    if (![exact currentEditor]) [exact setIntValue:[slider intValue]];
     LMSyncTextFieldEditor(exact);
     [self place];
     // A row that just disappeared must not keep the keyboard.

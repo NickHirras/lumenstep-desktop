@@ -43,6 +43,8 @@ podman run --rm --init --network=none --cpus=4 \
         cd /tmp
         cp -r /source/desktop /source/kit .
         bash desktop/build-shell /out/LumenShell.app
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -o level-test desktop/level-test.m $(gnustep-config --gui-libs)
+        xvfb-run -a ./level-test
     '
 
 echo "=== Suite 1: Unit tests & regressions ==="

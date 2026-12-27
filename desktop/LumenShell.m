@@ -389,6 +389,7 @@ static double animationTime(void) {
 }
 
 #import "../kit/LumenAccessibleCollection.h"
+#include "NativeLevel.inc"
 #include "NativeDock.inc"
 #include "NativeControls.inc"
 #include "NativePowerControls.inc"
