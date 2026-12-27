@@ -231,7 +231,7 @@ With APT’s default settings the [recommendations](recommends) also cover the f
 
 | Group | Packages and services |
 | --- | --- |
-| Network, web and authentication | NetworkManager, Wi-Fi support, BlueZ Bluetooth support and Firefox ESR (unless Chromium or another web browser is already installed) |
+| Network, web and authentication | NetworkManager, Wi-Fi support, BlueZ Bluetooth support and GNOME Web (unless Firefox, Chromium or another web browser is already installed) |
 | Audio | PipeWire audio or PulseAudio, WirePlumber, RTKit, ALSA utilities and volume controls |
 | Printing and discovery | CUPS, IPP over USB, the CUPS bindings and polkit helper behind **System Settings → Printers**, a **PDF** printer that saves to `~/PDF`, Debian’s printer drivers for older models, Avahi and mDNS |
 | Storage | UDisks, udiskie, GVfs backends, FUSE, xorriso for writing discs, and dosfstools and wimtools for USB drives that install Windows |
@@ -372,7 +372,7 @@ The debuginfod server supplies symbols for Debian libraries such as GNUstep and 
 
 The installed desktop publishes its light/dark preference, GTK theme, `LumenStep` icon theme (inheriting Adwaita and hicolor) and unified trailing window button layout (`:minimize,maximize,close`) to the account’s shared dconf database, preserving explicit third-party icon theme overrides. Other desktops using the same keys can see these changes. The session restores the prior GTK theme, icon theme and button layout and removes its runtime toolkit overlay on normal logout. GTK 3 and 4 themes and symbolic `window-*-symbolic` icons live under the session runtime directory so standard GTK and Libadwaita header bar buttons use the same symbols as the compositor without rewriting `~/.config`. Qt 6 uses qt6-gtk-platformtheme to read GTK colors. Applications with their own styles or custom window frames may ignore them.
 
-The GTK portal backend provides the color preference over the standard Settings interface. Browser tests use independent temporary profiles. With default recommendations, the full desktop installs Firefox ESR unless Chromium or another web browser is already present.
+The GTK portal backend provides the color preference over the standard Settings interface. Browser tests use independent temporary profiles. With default recommendations, the full desktop installs GNOME Web unless Firefox, Chromium or another web browser is already present. A stock Ubuntu desktop has Firefox as a snap, which Ubuntu’s `firefox` package installs, so nothing is added there.
 
 ## Signed APT updates
 

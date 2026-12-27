@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -182,6 +183,65 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
                 XDG_DATA_DIRS=str(root / 'usr/share'),
             )
             subprocess.run([sys.executable, '-c', probe], env=env, check=True)
+
+    def test_web_links_go_to_a_browser_that_ubuntu_installed_as_a_snap(self):
+        """The dock's pin, Default Apps and xdg-open all ask GIO who opens a web link.
+
+        Ubuntu's Firefox and Chromium are snaps. Their entries carry the snap's name twice and sit in
+        snapd's own folder, which a session has on its XDG_DATA_DIRS."""
+        if not shutil.which('gio'):
+            self.skipTest('needs gio')
+        entry = ('[Desktop Entry]\nType=Application\nName={name}\nExec={run} %u\n'
+                 'MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;application/xhtml+xml;\n')
+        probe = ('from gi.repository import Gio\n'
+                 'print(Gio.AppInfo.get_default_for_uri_scheme("https").get_id(),'
+                 ' Gio.AppInfo.get_default_for_type("text/html", False).get_id())\n')
+        snap, ubuntu = 'var/lib/snapd/desktop/applications', 'usr/share/applications'
+        for present, expected in (
+            ({snap: ['firefox_firefox']}, 'firefox_firefox'),
+            ({snap: ['firefox_firefox'], ubuntu: ['org.gnome.Epiphany']}, 'firefox_firefox'),
+            ({snap: ['firefox_firefox', 'chromium_chromium']}, 'chromium_chromium'),
+            ({snap: ['chromium_chromium'], ubuntu: ['google-chrome']}, 'google-chrome'),
+            # GNOME Web, which the ISO installs, before a browser nobody here has heard of.
+            ({ubuntu: ['org.gnome.Epiphany', 'another-browser']}, 'org.gnome.Epiphany'),
+        ):
+            with self.subTest(present=present), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                opened = root / 'opened'
+                run = root / 'run'
+                run.write_text(f'#!/bin/sh\nprintf "%s\\n" "$0 $1" >{opened}\n')
+                run.chmod(0o755)
+                (root / ubuntu).mkdir(parents=True)
+                shutil.copy(LOGIN / 'lumenstep-mimeapps.list', root / ubuntu / 'lumenstep-mimeapps.list')
+                for folder, names in present.items():
+                    (root / folder).mkdir(parents=True, exist_ok=True)
+                    for name in names:
+                        # Each entry starts a program of its own name, so the one that ran can be told.
+                        (root / name).symlink_to(run)
+                        (root / folder / f'{name}.desktop').write_text(entry.format(name=name, run=root / name))
+                    # What update-desktop-database writes when a package or a snap is installed.
+                    (root / folder / 'mimeinfo.cache').write_text('[MIME Cache]\n' + ''.join(
+                        f'{kind}={";".join(f"{name}.desktop" for name in sorted(names))};\n'
+                        for kind in ('x-scheme-handler/http', 'x-scheme-handler/https', 'text/html')))
+                env = dict(
+                    os.environ,
+                    XDG_CURRENT_DESKTOP='LumenStep',
+                    XDG_CONFIG_HOME=str(root / 'empty-cfg'),
+                    XDG_CONFIG_DIRS=str(root / 'empty-etc'),
+                    XDG_DATA_HOME=str(root / 'empty-data'),
+                    XDG_DATA_DIRS=f'{root}/usr/share:{root}/var/lib/snapd/desktop',
+                    HOME=str(root),
+                    WAYLAND_DISPLAY='none',
+                    LUMEN_OPEN=str(root / 'no-opener'),
+                )
+                chosen = subprocess.run([sys.executable, '-c', probe], env=env, check=True, capture_output=True, text=True)
+                self.assertEqual(chosen.stdout.split(), [f'{expected}.desktop'] * 2)
+                subprocess.run(['sh', str(LOGIN / 'xdg-open'), 'https://example.org/sample'], env=env, check=True)
+                for _ in range(100):
+                    if opened.exists() and opened.read_text().endswith('\n'):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(opened.read_text().split(), [str(root / expected), 'https://example.org/sample'])
 
     def test_media_launchers_forward_ordered_files_under_the_player_id(self):
         with tempfile.TemporaryDirectory() as tmp:
