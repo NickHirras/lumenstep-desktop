@@ -247,6 +247,7 @@ enum {
     LMTimeWorkspace = 30000,
     LMTimeDisplayRevert = 15000,
     LMTimeConfirmArm = 1000,
+    LMTimeValueSettle = 1000,
     LMTimeCameraFrame = 50,
     LMTimeCameraSilent = 4000,
     LMTimeCameraUnused = 180000,

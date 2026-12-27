@@ -33,6 +33,12 @@ Center the visual mark inside the larger target. Use 20-unit checkbox (`LMRadius
 | Show a short, unquantified wait | [Loading indicator](#loading-and-progress-indicators) (`LMLoadingIndicator`), uncontained inline or in a tonal circular container | Reveal after 300 ms (`LMTimeActivityDelay`). Morph through rounded shapes while active; show a stationary clover mark with reduced motion |
 | Show measurable or long-running work | [Progress indicator](#loading-and-progress-indicators) (`LMProgress`), linear or circular, wavy or flat | Reveal after 300 ms. Report confirmed and total units when known. Announce milestones, failure and completion, never every tick |
 
+### Values that change elsewhere
+
+A switch or slider often shows something the computer also changes by itself or reports late: the brightness, the volume, Wi-Fi, a power mode. **What the person just set outranks any reading taken before it.** The control answers the press at once and holds what it was given. While a drag lasts, and for 1000 ms (`valueSettle`) after a change, a reading with another value waits. A reading with the new value is the change arriving and is shown. If a different one is still the latest at the end of the wait, it is what the change came to, because the device rounded or refused it, and the control moves there once. A refusal that is known is shown at once, with its reason. A control that comes to stand for another device takes that device's value at once. Use `displayReading:` on an `LMValueSlider`, or an `LMChosenValue` for a control of another kind.
+
+**Acceptance.** Drag a slider while its source reports the old value ten times a second, and let go: the thumb never moves back. Let the source round the value: after a second the thumb makes one move to it. Change the value from another place: the control follows. Click a switch twice quickly while the source is slow: it ends where the second click put it. Run `kit/transport-test.m` inside `./lumen kit-test`.
+
 ### Button roles
 
 **Color says what a click does. The keyboard default says what is safe.** Decide the two separately. A button never becomes the filled one because Return presses it.

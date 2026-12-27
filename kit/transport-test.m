@@ -7,6 +7,65 @@
 @implementation Target
 - (void)seek:(id)sender { commits++; }
 @end
+static void turn(double seconds) {
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+}
+// What the person set outranks what was read before it arrived.
+static void chosenValues(Target *target) {
+    LMChosenValue c = {0};
+    double shown = 0;
+    assert(!LMChosenOutranks(&c,40,0,1));              // Nothing set: every reading is shown.
+    LMChosenPress(&c);
+    assert(LMChosenOutranks(&c,41,0,2) && !LMChosenDue(&c,&shown,9));
+    LMChosenSet(&c,70,10); LMChosenRelease(&c,10);
+    assert(!LMChosenDue(&c,&shown,99));                // Read before the change, so it is dropped.
+    LMChosenSet(&c,70,10);
+    assert(LMChosenOutranks(&c,41,0,10.1));            // An older reading waits,
+    assert(!LMChosenOutranks(&c,70,0,10.2));           // the change arrives,
+    assert(LMChosenOutranks(&c,41,0,10.3));            // and a late poll still waits.
+    assert(!LMChosenOutranks(&c,70,0,10.4) && !LMChosenDue(&c,&shown,99));
+    assert(LMChosenOutranks(&c,68,0,10.9) && !LMChosenDue(&c,&shown,10.95));
+    assert(LMChosenDue(&c,&shown,11) && shown==68);    // The device rounded it: that is the value.
+    assert(!LMChosenDue(&c,&shown,12) && !LMChosenOutranks(&c,20,0,12));
+    LMChosenSet(&c,1,20); LMChosenForget(&c);          // A switch whose change was refused.
+    assert(!LMChosenOutranks(&c,0,0,20.1));
+
+    LMValueSlider *light = [[LMValueSlider alloc] initWithFrame:NSMakeRect(0,0,200,32)];
+    [light setMaxValue:100]; [light setTarget:target]; [light setAction:@selector(seek:)];
+    [light displayReading:40];
+    assert([light intValue]==40);
+    [light lumenAccessibilitySetValue:70];
+    [light displayReading:40];
+    assert([light intValue]==70);
+    [light displayReading:70]; [light displayReading:68];
+    assert([light intValue]==70);
+    turn(LMTimeValueSettle/1000.+.2);
+    assert([light intValue]==68);
+    [light adjustForKey:NSRightArrowFunctionKey]; [light forgetChosenValue];
+    [light displayReading:50];
+    assert([light intValue]==50);
+    [light release];
+
+    LMLevelSlider *level = [[LMLevelSlider alloc] initWithFrame:NSMakeRect(0,0,200,36)];
+    [level setTarget:target]; [level setAction:@selector(seek:)];
+    [level displayLevel:20 muted:NO identity:@"speaker"];
+    [level lumenAccessibilitySetValue:60];
+    [level displayLevel:20 muted:NO identity:@"speaker"];
+    assert([level intValue]==60);
+    [level displayLevel:35 muted:NO identity:@"headphones"];
+    assert([level intValue]==35);                      // Another device has its own level.
+    [level release];
+
+    LMPlaybackTime *time = [[LMPlaybackTime alloc] initWithFrame:NSMakeRect(0,0,200,32)];
+    [time setTarget:target]; [time setAction:@selector(seek:)];
+    [time displaySeconds:3 duration:600 identity:@"film"];
+    [time lumenAccessibilitySetValue:300];
+    [time displaySeconds:3.2 duration:600 identity:@"film"];
+    assert([time doubleValue]==300);
+    [time displaySeconds:300.4 duration:600 identity:@"film"];
+    assert([time doubleValue]==300.4);
+    [time release];
+}
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
@@ -84,6 +143,8 @@ int main(void) {
     [signal reset];
     assert([[signal accessibilityValue] isEqual:@"Waiting for signal"]);
     [signal release];
+    chosenValues(target);
     [time release]; [target release]; [window close]; [pool drain];
+    puts("LumenKit sliders, playback time, levels and values that outrank older readings passed");
     return 0;
 }

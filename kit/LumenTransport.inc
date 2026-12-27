@@ -39,12 +39,17 @@ static inline void LMDrawPlaybackClock(double seconds, NSPoint point, NSDictiona
 - (void)displaySeconds:(double)value duration:(double)duration identity:(id)key {
     if (![key isEqual:identity] || duration != [self maxValue]) {
         trackingTime = NO;
+        LMChosenForget(&chosen);
         [key retain]; [identity release]; identity = key;
         [self setMaxValue:MAX(0,duration)];
         [self setEnabled:key && duration > 0];
     }
     clockValue = value;
-    if (!trackingTime) [self setDoubleValue:value];
+    if (trackingTime) return;
+    // After a seek the player still reports the old place for a moment. The
+    // clock moves on by itself, so a place near the chosen one is the new one.
+    if (!LMChosenOutranks(&chosen,value,LMMediaSeekStepMs/2000.,LMMotionNow())) [self setDoubleValue:value];
+    else [self lmSettleLater];
 }
 - (void)cancelTrackingTime {
     trackingTime = NO;
@@ -176,17 +181,23 @@ static inline void LMDrawPlaybackClock(double seconds, NSPoint point, NSDictiona
 }
 - (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
 - (BOOL)resignFirstResponder { [self cancelLevel]; return YES; }
+- (void)showReading:(double)value {
+    confirmed = MAX(0, MIN([self maximumLevel], (NSInteger)llround(value)));
+    if (![self isEditingLevel]) [self setIntegerValue:confirmed];
+    [self setNeedsDisplay:YES];
+}
 - (void)displayLevel:(NSInteger)value muted:(BOOL)state identity:(id)key {
-    NSInteger cap = [self maximumLevel];
-    confirmed = MAX(0, MIN(cap, value));
+    NSInteger level = MAX(0, MIN([self maximumLevel], value));
     if (![key isEqual:route]) {
         [key retain]; [route release]; route = key;
+        [self forgetChosenValue];
+        confirmed = level;
         [self cancelLevel];
         LMSpringTarget(&position, confirmed, LMMotionNow(), YES);
     }
     [self setEnabled:route != nil];
     muted = state;
-    if (![self isEditingLevel]) [self setIntegerValue:confirmed];
+    [self displayReading:level];
     [self setNeedsDisplay:YES];
 }
 - (NSString *)accessibilityLabel { return [self toolTip]; }

@@ -2,7 +2,42 @@
 #pragma once
 #import "LumenValue.h"
 
+@interface LMValueSlider (LMChosen)
+- (void)lmSettleLater;
+@end
+
 @implementation LMValueSlider
+- (void)showReading:(double)value {
+    if (value != [self doubleValue]) [self setDoubleValue:value];
+}
+- (void)lmSettleValue {
+    double reading;
+    if (LMChosenDue(&chosen,&reading,LMMotionNow())) [self showReading:reading];
+    else if (chosen.keeping && !chosen.pressed) [self lmSettleLater];
+}
+- (void)lmSettleLater {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(lmSettleValue) object:nil];
+    [self performSelector:@selector(lmSettleValue) withObject:nil
+        afterDelay:MAX(0,chosen.until-LMMotionNow())
+        inModes:[NSArray arrayWithObjects:NSDefaultRunLoopMode,NSModalPanelRunLoopMode,nil]];
+}
+- (void)displayReading:(double)value {
+    if (!LMChosenOutranks(&chosen,value,0,LMMotionNow())) [self showReading:value];
+    else if (!chosen.pressed) [self lmSettleLater];
+}
+- (void)forgetChosenValue { LMChosenForget(&chosen); }
+// Pointer, keys and assistive technology all end here.
+- (BOOL)sendAction:(SEL)action to:(id)target {
+    LMChosenSet(&chosen,[self doubleValue],LMMotionNow());
+    return [super sendAction:action to:target];
+}
+- (void)mouseDown:(NSEvent *)event {
+    [[self retain] autorelease];
+    LMChosenPress(&chosen);
+    [super mouseDown:event];
+    LMChosenRelease(&chosen,LMMotionNow());
+    [self lmSettleValue];
+}
 - (BOOL)acceptsFirstResponder { return [self isEnabled]; }
 - (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
 - (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return YES; }
