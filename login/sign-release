@@ -23,7 +23,13 @@ done
 # The installer is for the USB drive, which is amd64 only. A release without
 # it would leave every USB drive with the installer it was made with.
 test -s "$packages/lumenstep-installer_${version}_amd64.deb"
-diff <(cd "$packages" && printf '%s\n' *_amd64.deb | sed 's/_amd64\.deb$//' | grep -vx "lumenstep-installer_$version") \
+# Every other package is built for both, but for the two optional backends
+# for on-device models that only amd64 processors have (login/package). A
+# package missing from one architecture for any other reason stops here.
+only_amd64="lumenstep-installer_$version
+lumenstep-inference-openvino_$version
+lumenstep-inference-ryzen_$version"
+diff <(cd "$packages" && printf '%s\n' *_amd64.deb | sed 's/_amd64\.deb$//' | grep -vxF "$only_amd64") \
     <(cd "$packages" && printf '%s\n' *_arm64.deb | sed 's/_arm64\.deb$//')
 bash login/archive "$key"
 gpgv --keyring "$PWD/docs/lumenstep-archive.gpg" build/archive/InRelease
