@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <langinfo.h>
+#include <limits.h>
 #include <locale.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -170,6 +171,12 @@ static inline NSString *lmArchiveCleanRelativePath(NSString *rawPath,
         ? [rawPath stringByReplacingOccurrencesOfString:@"\\" withString:@"/"]
         : rawPath;
 
+    // No disk takes a path this long, and one of ten thousand folders would
+    // use up the memory on its own.
+    if ([work lengthOfBytesUsingEncoding:NSUTF8StringEncoding] >= PATH_MAX) {
+        if (outUnsafe) *outUnsafe = YES;
+        return nil;
+    }
     if ([work characterAtIndex:0] == '/') {
         if (outUnsafe) *outUnsafe = YES;
         return nil;
@@ -299,6 +306,8 @@ static inline BOOL lmArchiveRawReaderHasCompressionFilter(struct archive *a) {
     pthread_mutex_unlock(&lmArchiveCacheMutex);
 }
 
+// Call once for each new entry. Searching the list for it first took minutes
+// for a folder of a hundred thousand files.
 static void lmArchiveInsertChildKey(NSMutableDictionary *childrenMap, NSString *parent, NSString *childPath) {
     NSString *pKey = parent ?: @"";
     NSMutableArray *list = [childrenMap objectForKey:pKey];
@@ -306,9 +315,7 @@ static void lmArchiveInsertChildKey(NSMutableDictionary *childrenMap, NSString *
         list = [NSMutableArray array];
         [childrenMap setObject:list forKey:pKey];
     }
-    if (![list containsObject:childPath]) {
-        [list addObject:childPath];
-    }
+    [list addObject:childPath];
 }
 
 static void lmArchiveEnsureAncestorDirs(NSString *archiveFile,
@@ -456,8 +463,15 @@ static void lmArchiveEnsureAncestorDirs(NSString *archiveFile,
         return nil;
     } else {
         int rc = firstRc;
+        NSUInteger seen = 0;
+        NSAutoreleasePool *pool = [NSAutoreleasePool new];
         while (rc == ARCHIVE_OK || rc == ARCHIVE_WARN) {
+            if (++seen % 256 == 0) {
+                [pool release];
+                pool = [NSAutoreleasePool new];
+            }
             if ([entryMap count] >= kLMArchiveMaxIndexedEntries) {
+                [pool release];
                 archive_read_free(a);
                 lmArchiveLeaveUTF8Locale(locGuard);
                 if (outError) *outError = @"Archive contains too many entries to browse safely.";
@@ -551,6 +565,8 @@ static void lmArchiveEnsureAncestorDirs(NSString *archiveFile,
             rc = archive_read_next_header(a, &ae);
         }
 
+        [pool release];
+
         if (archive_read_has_encrypted_entries(a) > 0) sawEncrypted = YES;
         if (rc != ARCHIVE_EOF) {
             NSString *err = lmArchiveReadableError(a, ae, @"This archive is damaged or cannot be read.");
@@ -579,9 +595,7 @@ static void lmArchiveEnsureAncestorDirs(NSString *archiveFile,
                 if (dropped && !dropped->directory && totalBytes >= dropped->uncompressedSize) {
                     totalBytes -= dropped->uncompressedSize;
                 }
-                NSString *p = dropped ? (dropped->parentInnerPath ?: @"") : @"";
-                [[childrenMap objectForKey:p] removeObject:k];
-                [childrenMap removeObjectForKey:k];
+                [childrenMap removeObjectForKey:k];    // Its parent's list skips it below.
                 [entryMap removeObjectForKey:k];
             }
         }
@@ -672,6 +686,7 @@ static void lmArchiveEnsureAncestorDirs(NSString *archiveFile,
                         intoFD:(int)outFD
                       maxBytes:(unsigned long long)maxBytes
                     cancelFlag:(volatile int *)cancelFlag
+                         links:(int)links
                          error:(NSString **)outError {
     if (outError) *outError = nil;
     LMArchiveEntry *meta = [self entryForInnerPath:targetInner];
@@ -734,13 +749,15 @@ static void lmArchiveEnsureAncestorDirs(NSString *archiveFile,
             failure = @"This archive is password-protected.";
             break;
         }
+        // A link names a file stored earlier, so a real archive needs one step.
+        // Two that name each other would go round forever.
         NSString *hard = rawSingleStream ? nil : lmArchiveEntryRawHardlink(ae);
         if ([hard length]) {
             BOOL hs = NO, hr = NO, hu = NO;
             NSString *cleanHard = lmArchiveCleanRelativePath(hard, convertBackslashes, &hs, &hr, &hu);
             archive_read_free(a);
             lmArchiveLeaveUTF8Locale(locGuard);
-            if (hu || hr || ![cleanHard length] || [cleanHard isEqualToString:meta->innerPath]) {
+            if (hu || hr || ![cleanHard length] || links >= 8) {
                 if (outError) *outError = @"Cannot read linked archive entry.";
                 return NO;
             }
@@ -749,6 +766,7 @@ static void lmArchiveEnsureAncestorDirs(NSString *archiveFile,
                                          intoFD:outFD
                                        maxBytes:maxBytes
                                      cancelFlag:cancelFlag
+                                          links:links + 1
                                           error:outError];
         }
 
@@ -813,7 +831,7 @@ static void lmArchiveEnsureAncestorDirs(NSString *archiveFile,
     NSUInteger cap = (meta && meta->uncompressedSize > 0 && meta->uncompressedSize <= 4ULL * 1024ULL * 1024ULL)
         ? (NSUInteger)meta->uncompressedSize : 4096U;
     NSMutableData *buf = [NSMutableData dataWithCapacity:cap];
-    if (![self streamEntryAtInnerPath:innerPath intoBuffer:buf intoFD:-1 maxBytes:maxBytes cancelFlag:NULL error:outError]) {
+    if (![self streamEntryAtInnerPath:innerPath intoBuffer:buf intoFD:-1 maxBytes:maxBytes cancelFlag:NULL links:0 error:outError]) {
         return nil;
     }
     return buf;
@@ -834,7 +852,7 @@ static void lmArchiveEnsureAncestorDirs(NSString *archiveFile,
         if (outError) *outError = @"Could not create temporary preview file.";
         return NO;
     }
-    BOOL ok = [self streamEntryAtInnerPath:innerPath intoBuffer:nil intoFD:fd maxBytes:maxBytes cancelFlag:cancelFlag error:outError];
+    BOOL ok = [self streamEntryAtInnerPath:innerPath intoBuffer:nil intoFD:fd maxBytes:maxBytes cancelFlag:cancelFlag links:0 error:outError];
     close(fd);
     if (!ok) {
         unlink(cpath);
@@ -1077,7 +1095,13 @@ static LMArchiveExtractResult lmArchiveExtractInternal(NSString *archivePath,
     unsigned long long doneEntries = 0ULL;
     unsigned long long doneBytes = 0ULL;
 
+    NSUInteger seen = 0;
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];    // Every failure below is a constant.
     while ((rc == ARCHIVE_OK || rc == ARCHIVE_WARN) && !failure) {
+        if (++seen % 256 == 0) {
+            [pool release];
+            pool = [NSAutoreleasePool new];
+        }
         if (cancelFlag && *cancelFlag) {
             res.canceled = YES;
             failure = @"Canceled";
@@ -1252,6 +1276,8 @@ static LMArchiveExtractResult lmArchiveExtractInternal(NSString *archivePath,
         if (progressFn) progressFn(doneEntries, totalGoalEntries, doneBytes, totalGoalBytes, progressContext);
         rc = archive_read_next_header(a, &ae);
     }
+
+    [pool release];
 
     if (!failure && rc != ARCHIVE_EOF) {
         failure = lmArchiveReadableError(a, ae, @"This archive is damaged or incomplete.");

@@ -103,6 +103,64 @@ static void buildRawGzip(NSString *gzPath, NSString *payload) {
     archive_write_free(a);
 }
 
+static void addEntry(struct archive *a, const char *name, const char *link) {
+    struct archive_entry *e = archive_entry_new();
+    archive_entry_set_pathname_utf8(e, name);
+    archive_entry_set_filetype(e, AE_IFREG);
+    archive_entry_set_perm(e, 0644);
+    archive_entry_set_size(e, 0);
+    if (link) archive_entry_set_hardlink_utf8(e, link);
+    assert(archive_write_header(a, e) == ARCHIVE_OK);
+    archive_entry_free(e);
+}
+static struct archive *newTar(NSString *path) {
+    struct archive *a = archive_write_new();
+    assert(archive_write_set_format_pax_restricted(a) == ARCHIVE_OK);
+    assert(archive_write_open_filename(a, [path fileSystemRepresentation]) == ARCHIVE_OK);
+    return a;
+}
+
+// Archives nobody packed by hand: links that name each other, a name of
+// thousands of folders, and one folder that holds everything.
+static void hostileAndHuge(NSString *work) {
+    LMArchiveLocaleGuard guard = lmArchiveEnterUTF8Locale();
+    NSString *path = [work stringByAppendingPathComponent:@"loop.tar"], *error = nil;
+    struct archive *a = newTar(path);
+    addEntry(a, "one", "two");
+    addEntry(a, "two", "one");
+    size_t deep = 20000;
+    char *name = malloc(deep * 2 + 2);
+    for (size_t i = 0; i < deep; i++) memcpy(name + i * 2, "d/", 2);
+    strcpy(name + deep * 2, "f");
+    addEntry(a, name, NULL);
+    free(name);
+    archive_write_free(a);
+    LMArchiveIndex *index = [LMArchiveIndex indexForArchiveAtPath:path error:&error];
+    assert(index && [index fileCount] == 2 && [index folderCount] == 0 && [index skippedUnsafeCount] == 1);
+    assert(![index dataForEntryAtInnerPath:@"one" maxBytes:1024 error:&error] && [error length]);
+
+    enum { Many = 40000 };
+    path = [work stringByAppendingPathComponent:@"camera.tar"];
+    a = newTar(path);
+    for (int i = 0; i < Many; i++) {
+        char photo[64];
+        snprintf(photo, sizeof photo, "Camera/IMG_%06d.jpg", i);
+        addEntry(a, photo, NULL);
+        snprintf(photo, sizeof photo, "__MACOSX/Camera/._IMG_%06d.jpg", i);
+        addEntry(a, photo, NULL);
+    }
+    archive_write_free(a);
+    lmArchiveLeaveUTF8Locale(guard);
+    NSDate *start = [NSDate date];
+    index = [LMArchiveIndex indexForArchiveAtPath:path error:&error];
+    NSTimeInterval took = -[start timeIntervalSinceNow];
+    printf("%d photos and their Mac companions listed in %.1f s\n", Many, took);
+    assert([index fileCount] == Many && [index folderCount] == 1);
+    assert([[index entriesInDirectory:@"Camera" includeHidden:YES] count] == Many);
+    assert([[index topLevelPayloadEntries] count] == 1);
+    assert(took < 15);
+}
+
 static unsigned long progressTicks = 0;
 static void trackProgress(unsigned long long ce, unsigned long long te,
                           unsigned long long cb, unsigned long long tb, void *ctx) {
@@ -316,6 +374,8 @@ int main(void) {
                                        LMArchiveFormatZIP, &cancelNow, NULL, NULL, NULL);
     assert([canErr isEqualToString:@"Canceled"]);
     assert(![fm fileExistsAtPath:canceledZip]);
+
+    hostileAndHuge(work);
 
     [fm removeItemAtPath:work error:NULL];
     printf("LumenKit archive indexing, multi-format creation, smart extraction and security passed\n");
