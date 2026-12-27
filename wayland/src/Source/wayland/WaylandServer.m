@@ -1335,6 +1335,12 @@ WaylandServer (SurfaceRoles)
     {
       [self destroySurfaceRole:child];
     }
+  // A menu's window is shown again each time it opens. Ordered out, it keeps
+  // the surface it had, and each opening makes a new one.
+  if (child->surface)
+    {
+      wl_surface_destroy(child->surface);
+    }
 
   child->surface = wl_compositor_create_surface(wlconfig->compositor);
   wl_surface_set_user_data(child->surface, child);
@@ -1441,6 +1447,20 @@ WaylandServer (SurfaceRoles)
   window->has_pending_configure = NO;
   window->resize_pending = NO;
   window->geometry_needs_update = NO;
+}
+
+/* The compositor took the window away, as it does with a menu whose parent
+   closed. The app still holds the window and will order it out, or show it
+   again, so leave nothing behind that was already destroyed. */
+- (void)surfaceDismissed:(struct window *)window
+{
+  [self destroySurfaceRole:window];
+  if (window->surface)
+    {
+      wl_surface_destroy(window->surface);
+      window->surface = NULL;
+    }
+  wl_display_flush(window->wlconfig->display);
 }
 
 - (void)destroyWindowShell:(struct window *)window

@@ -52,11 +52,7 @@ layer_surface_closed(void *data, struct zwlr_layer_surface_v1 *surface)
   struct window *window = data;
   WaylandConfig *wlconfig = window->wlconfig;
   NSDebugLog(@"layer_surface_closed %d", window->window_id);
-  // zwlr_layer_surface_v1_destroy(surface);
-  wl_surface_destroy(window->surface);
-  window->surface = NULL;
-  window->configured = NO;
-  window->layer_surface = NULL;
+  [window->instance surfaceDismissed:window];
 }
 
 const struct zwlr_layer_surface_v1_listener layer_surface_listener = {

@@ -306,4 +306,9 @@ WaylandServer (Cursor)
 - (void)initializeMouseIfRequired;
 @end
 
+@interface
+WaylandServer (Dismissal)
+- (void)surfaceDismissed:(struct window *)window;
+@end
+
 #endif /* _WaylandServer_h_INCLUDE */

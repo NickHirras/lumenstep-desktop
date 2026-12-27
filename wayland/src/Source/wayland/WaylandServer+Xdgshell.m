@@ -38,13 +38,6 @@ xdg_surface_on_configure(void *data, struct xdg_surface *xdg_surface,
 
   NSDebugLog(@"xdg_surface_on_configure: win=%d", window->window_id);
 
-  if (window->terminated == YES)
-    {
-      NSDebugLog(@"deleting window win=%d", window->window_id);
-      free(window);
-      return;
-    }
-
   BOOL wasConfigured = window->configured;
   window->configured = YES;
   window->pending_configure_serial = serial;
@@ -158,9 +151,7 @@ static void
 xdg_popup_done(void *data, struct xdg_popup *xdg_popup)
 {
   struct window *window = data;
-  window->terminated = YES;
-  xdg_popup_destroy(xdg_popup);
-  wl_surface_destroy(window->surface);
+  [window->instance surfaceDismissed:window];
 }
 
 static void
