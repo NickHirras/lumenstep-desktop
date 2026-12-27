@@ -4692,7 +4692,7 @@ class MCPController:
                 raise PermissionError('Pre-filled Drafts & Window Control tier is disabled in System Settings → Actions & AI.')
             if tier == TIER_WRITE:
                 if self.config.tier_write == 'off':
-                    raise PermissionError('Direct writes & Trash moves are disabled in System Settings → Actions & AI.')
+                    raise PermissionError('Saving items, changing settings and moving to Trash are set to Never in System Settings → Actions & AI.')
                 if sess is not None and callable(sess.get('permission_requester')):
                     if vm_write:
                         if not self.config.tier_read:

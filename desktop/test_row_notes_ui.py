@@ -295,7 +295,16 @@ def check_casting(d):
 
 
 def check_actions(d):
-    page = Page(d, 'actions', assistant={}, mcp={})
+    page = Page(d, 'actions', assistant={}, mcp=dict(enabled=True, tierWrite='ask'))
+    # The second choice says what it does: "Off" read as never asked as easily as never done.
+    d.click('mcp.tierWrite')
+    assert d.menu() == ['Ask Every Time', 'Never'], d.menu()
+    page.shot('actions-ai-writes')
+    d.press('Down')
+    assert d.press('Return') == [['mcp.tierWrite', 1]], d.last
+    page.show(mcp=dict(enabled=True, tierWrite='off'))
+    assert 'Save items, change settings & move to Trash, Never' in d.names(), d.names()
+    print('Actions & AI: saving, changing settings and moving to Trash is asked about every time, or never done')
     d.click('assistant.toggleAddCustom')
     assert d.click('assistant.saveCustom') == [], d.last
     page.under('assistant.saveCustom', 'Enter both an agent name and an ACP executable command.', error=True)

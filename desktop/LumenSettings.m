@@ -246,7 +246,7 @@ static const Destination destinations[]={
     {17,@"mcp.enabled",@"Work with open apps & windows",@"mcp lumen-mcp desktop tools server assistant access"},
     {17,@"mcp.tierRead",@"Read open windows, notes & screen text",@"mcp read inspect ocr windows files calendar mail contacts"},
     {17,@"mcp.tierDraft",@"Create drafts & arrange windows",@"mcp draft tile arrange workspaces notifications"},
-    {17,@"mcp.tierWrite",@"Save items, change settings & move to Trash",@"mcp write approval trash settings"},
+    {17,@"mcp.tierWrite",@"Save items, change settings & move to Trash",@"mcp write approval trash settings ask never allow"},
     {17,@"assistant.defaultFolderMode",@"New conversations can access",@"assistant folder scratch home workspace sandbox"},
     {17,@"mcp.allowExternalCLIs",@"External Terminal & IDE Agents (MCP)",@"external cli terminal ide mcp config copy"},
     {17,@"assistant.externalMcp",@"External Tool Servers (MCP)",@"external tool mcp servers stdio json import clipboard github sqlite workspace tools"},
@@ -7675,9 +7675,9 @@ static NSArray *bundledProfileAvatars(void) {
              key:@"mcp.tierDraft" on:tierDraft] setEnabled:mcpEnabled];
 
     [[self choice:@"Save items, change settings & move to Trash"
-           detail:@"Sending email and permanent deletion always wait for your own click in Safe Mode."
+           detail:@"Assistant asks before each of these, or never does them. Unsupervised Mode does them without asking. Sending email and permanent deletion always wait for your own click in Safe Mode."
               key:@"mcp.tierWrite"
-            items:words(@"Ask Every Time|Off") index:tierWriteIdx] setEnabled:mcpEnabled];
+            items:words(@"Ask Every Time|Never") index:tierWriteIdx] setEnabled:mcpEnabled];
 
     NSArray *folderModes=[field(asst,@"folderModeNames") count]
         ? field(asst,@"folderModeNames")
