@@ -36,7 +36,11 @@ for _ in {1..40}; do [[ -e "$OUT/ready" ]] && break; sleep .1; done
 if command -v orca >/dev/null; then
     Xvfb :72 -screen 0 800x600x24 -nolisten tcp >"$OUT/xvfb.log" 2>&1 &
     sleep .4
-    DISPLAY=:72 orca --debug-file=/tmp/orca-debug --disable=speech,braille --no-setup >"$OUT/orca.log" 2>&1 &
+    # Orca 50 has no option that keeps it quiet and reads its settings instead. A voice would play
+    # into the headphones and be moved to the speakers when they are pulled out.
+    gsettings set org.gnome.Orca.Speech:/org/gnome/orca/default/speech/ enable false
+    gsettings set org.gnome.Orca.Braille:/org/gnome/orca/default/braille/ enabled false
+    DISPLAY=:72 orca --debug-file=/tmp/orca-debug >"$OUT/orca.log" 2>&1 &
 fi
 sleep 1.3
 launch() {
