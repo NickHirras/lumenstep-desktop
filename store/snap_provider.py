@@ -359,13 +359,13 @@ def _review(request):
                 confirm = 'Change Release'
                 release_label = _tracking(local) + ' → ' + channel
         size = int(release.get('size') or release.get('download-size') or 0)
-        notes = [f'{version} · {release_label}']
+        notes = [] if release_label == 'latest/stable' else [f'{version} · {release_label}']
         if not channel.endswith('/stable'):
             notes.append('This is a test release. Some features may not work.')
         notes.append(_permission_text(release['confinement']))
         if size > 0:
             notes.append(f'Download about {max(1, round(size / 1000000))} MB for the app.')
-        notes.append('Extra components may be installed. Updates are automatic.')
+        notes.append('Updates are automatic.')
     elif action == 'remove':
         notes = [f"Version {_line(local['version'])}. This removes the app and its settings for everyone. "
                  "Save anything you need first."]
@@ -389,12 +389,15 @@ def _review(request):
     elif confirm == 'Change Release':
         question = f'Change the release for {title}?'
     publisher, verified = _publisher(snap)
-    source = 'Snap Store · ' + name
+    source = 'Snap Store'
     if publisher:
         source += ' · ' + ('Verified publisher ' if verified else 'Publisher ') + publisher
     notes.insert(0, source)
     notes.insert(0, 'For everyone on this computer. You may need an administrator’s password.\n')
-    return dict(title=question, body='\n'.join(notes), confirm=confirm,
+    details = 'Snap Store · ' + name
+    if action in ('install', 'update'):
+        details += f'\n{version} · {release_label} · Revision {revision}\nExtra components may be installed.'
+    return dict(title=question, body='\n'.join(notes), details=details, confirm=confirm,
                 name=name, snapId=snap['id'], publisherId=(snap.get('publisher') or {}).get('id', ''),
                 previous=str(local['revision']) if local else '', endpoint=endpoint, payload=payload,
                 previousChannel=_tracking(local) if local else '')

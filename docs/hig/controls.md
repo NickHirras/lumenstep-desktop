@@ -166,6 +166,10 @@ Use the [shared form behavior](native-apps.md#what-lumenkit-must-provide) in bot
 
   **Acceptance.** Run `kit/form-sheet-test.m` inside `./lumen kit-test`, then follow the [report in Settings](workflows.md#setup-flows) walkthrough: the sheet opens on **Don't Send** as a plain button with **Send** as the accent primary, the text is whole and the sheet scrolls, Tab goes **Don't Send**, **Send**, text and around, Ctrl+A and Ctrl+C select and copy without closing the sheet, Return from the text gives the safe answer, and the action receives the text that was shown.
 
+* **Optional review details.** Ask about the app or item by its familiar name. Keep the source, access, scope, authorization and any loss visible before the person answers. Use `LMReview` with `offerDetails:` for a longer technical record. **Show Details** expands the same question. **Hide Details** collapses it. Neither changes the decision, the default answer or the work under review.
+
+  **Acceptance.** In Store, open **Install…** on an app that needs many packages. The initial question fits without scrolling at standard size. Expand the list by keyboard, select and copy text, hide the list, and dismiss with Return. No installation starts. Repeat in Preview and at compact width. When the installation removes something, its name is visible with the details closed.
+
 * **Optional form details.** Put a single, named disclosure before a group whose defaults are safe to accept. Keep identity, permissions and consequences visible. Use a leading chevron and expose the expanded state. Preserve the values when collapsing and skip the hidden controls in keyboard navigation.
   **Acceptance.** Open a sheet with the disclosure below the fold. The heading and first field stay in view until you scroll. Expand **Customize hardware**, enter an invalid memory amount, collapse and submit. The group opens, focus moves to the error, the remedy is visible and other entries remain intact. Correct it and submit by keyboard.
 

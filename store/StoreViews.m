@@ -243,8 +243,8 @@ static LMIcon iconForCategory(StoreCategory cat) {
     switch (cat) {
         case StoreCategoryDiscover:     return LMIconHome;
         case StoreCategoryInstalled:    return LMIconCheck;
-        case StoreCategoryUpdates:      return LMIconDown;
-        case StoreCategoryFirmware:     return LMIconUp;
+        case StoreCategoryUpdates:      return LMIconUpdates;
+        case StoreCategoryFirmware:     return LMIconChip;
         case StoreCategoryCreate:       return LMIconImage;
         case StoreCategoryProductivity: return LMIconDocument;
         case StoreCategoryDeveloper:    return LMIconColumns;
@@ -1079,14 +1079,14 @@ static LMIcon iconForCategory(StoreCategory cat) {
         NSString *accName = F(@"Review Firmware Update for %@", [dev name]);
         LMBarButton *b = [controls objectForKey:btnKey];
         if (!b || ![b isKindOfClass:[LMBarButton class]]) {
-            b = barButton(self, accName, btnLabel, LMIconUp, NO, target, @selector(updateFirmwareDevice:));
+            b = barButton(self, accName, btnLabel, LMIconUpdates, NO, target, @selector(updateFirmwareDevice:));
             [controls setObject:b forKey:btnKey];
         }
         [used addObject:btnKey];
         [b setTarget:target];
         [b setAction:@selector(updateFirmwareDevice:)];
         [b setTag:(NSInteger)idx];
-        [b setIcon:LMIconUp];
+        [b setIcon:LMIconUpdates];
         [b setPrimary:YES];
         [b setDestructive:NO];
         [b setOutlined:NO];
@@ -1095,7 +1095,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
         [b setEnabled:enabled];
         [b setHidden:NO];
         CGFloat bh = controlHeight(scale);
-        CGFloat bw = MIN(innerW, barButtonWidth(btnLabel, LMIconUp, scale, LMSpace4));
+        CGFloat bw = MIN(innerW, barButtonWidth(btnLabel, LMIconUpdates, scale, LMSpace4));
         NSRect logical = LMLogicalRect(NSMakeRect(innerX, cy, innerW, bh), NSMakeRect(innerX, cy, bw, bh), rtl);
         [b setFrame:logical];
         [last setNextKeyView:b];
@@ -2021,8 +2021,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     back = barButton(surface, @"Browse", @"Browse", LMIconSidebarTrailing, YES, self, @selector(navigateBack:));
     clear = barButton(surface, @"Clear search", @"Clear", LMIconClose, YES, self, @selector(clearSearch:));
     reload = barButton(surface, @"Read this computer’s software lists again without going online (Ctrl+R)", @"Reload", LMIconRefresh, YES, self, @selector(refreshCatalog:));
-    checkButton = barButton(surface, @"Download the latest software lists (Ctrl+Shift+R)", @"Check for Updates", LMIconDown, YES, self, @selector(checkForUpdates:));
-    updateAllButton = barButton(surface, @"Review system package updates (Ctrl+Shift+U)", @"Update System Packages…", LMIconUp, NO, self, @selector(updateAll:));
+    checkButton = barButton(surface, @"Download the latest software lists (Ctrl+Shift+R)", @"Check for Updates", LMIconUpdates, YES, self, @selector(checkForUpdates:));
+    updateAllButton = barButton(surface, @"Review system package updates (Ctrl+Shift+U)", @"Update System Packages…", LMIconUpdates, NO, self, @selector(updateAll:));
     [updateAllButton setPrimary:YES];
     finishButton = barButton(surface, @"Finish the installation that was cut off (Ctrl+Shift+F)", @"Finish Installing", LMIconForward, NO, self, @selector(finishInstalling:));
     [finishButton setPrimary:YES];
@@ -2466,7 +2466,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             if (![localPreview isOk]) [page line:@"error" text:[localPreview errorMessage]];
             [page beginActions];
             if ([localPreview isOk]) {
-                [[page action:@"Review Install…" selector:@selector(change:) key:@"install-deb"
+                [[page action:@"Install…" selector:@selector(change:) key:@"install-deb"
                          icon:LMIconDown primary:!blocked] setEnabled:enabled && !blocked];
             }
             [page action:@"Choose Another File…" selector:@selector(openLocal:) key:@"local"
@@ -2485,13 +2485,13 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
                         icon:LMIconForward primary:!canUpgradeOrInstall];
             }
             if (canUpgradeOrInstall) {
-                [[page action:[pkg isInstalled] ? (switchChannel ? @"Review Switch…" : @"Review Update…") : @"Review Install…"
+                [[page action:[pkg isInstalled] ? (switchChannel ? @"Change Release…" : @"Update…") : @"Install…"
                      selector:@selector(change:) key:@"change"
-                         icon:[pkg isInstalled] ? LMIconUp : LMIconDown
+                         icon:[pkg isInstalled] ? LMIconUpdates : LMIconDown
                       primary:!blocked] setEnabled:enabled && !blocked];
             }
             if ([pkg isInstalled]) {
-                [[page action:@"Review Removal…" selector:@selector(remove:) key:@"remove"
+                [[page action:@"Remove…" selector:@selector(remove:) key:@"remove"
                          icon:LMIconTrash primary:NO] setEnabled:enabled && !blocked];
             }
             [page endActions];
@@ -2538,12 +2538,14 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         }
         [page line:@"maintainer" text:[pkg maintainer]];
         [page line:@"homepage" text:[pkg homepage]];
-        if ([[pkg depends] length]) {
-            [[page action:showTechnical ? @"Hide Dependencies" : @"Show Dependencies"
-                 selector:@selector(toggleDependencies:) key:@"show-deps" icon:-1 primary:NO] setEnabled:[self canNavigate]];
-            if (showTechnical) [page line:@"depends" text:[pkg depends]];
+        if (local || [[pkg depends] length]) {
+            NSString *label = local ? (showTechnical ? @"Hide Details" : @"Show Details")
+                                    : (showTechnical ? @"Hide Dependencies" : @"Show Dependencies");
+            [[page action:label selector:@selector(togglePackageDetails:) key:@"show-deps" icon:-1 primary:NO]
+                setEnabled:[self canNavigate]];
+            if (showTechnical && [[pkg depends] length]) [page line:@"depends" text:[pkg depends]];
         }
-        if (local) {
+        if (local && showTechnical) {
             [page section:@"APT simulation"];
             [page codeBlock:@"apt" text:[localPreview rawOutput]];
             [page section:@"Archive contents · first 30 entries"];
@@ -2645,7 +2647,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [page line:@"title" text:@"Open a software package"];
         [page line:@"meta" text:@"Choose a .deb, .flatpak, .flatpakref or .flatpakrepo file to review it."];
         [page dropWellTitle:inspecting ? @"Inspecting local package…" : @"Drop a package file anywhere in Store"
-                   subtitle:inspecting ? @"Reading archive headers and running a read-only APT simulation…"
+                   subtitle:inspecting ? @"Checking the file and what it needs…"
                                        : @"Inspection is read-only and never installs or executes package scripts."
                        busy:inspecting
                  showLoader:inspecting && showProgress];
@@ -2656,7 +2658,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [page end];
 }
 
-- (void)toggleDependencies:(id)sender {
+- (void)togglePackageDetails:(id)sender {
     if (![self canNavigate]) return;
     showTechnical = !showTechnical;
     [self updatePage];
@@ -3922,6 +3924,52 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
     [self showReview:preview];
 }
+// The same size and name formatting used for system updates.
+static NSString *batchEntryName(NSString *entry);
+static NSString *batchSizes(StoreTransactionPreview *preview);
+static NSString *namesInWords(NSArray *names, NSUInteger limit, NSString *more);
+
+// Keep the exact simulation available to inspect and copy. Opening the
+// disclosure never requests another plan or changes the approved target.
+static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
+    NSMutableString *body = [NSMutableString stringWithFormat:@"Remove %@   ·   Install %@   ·   Update %@",
+        N([[preview toRemove] count]), N([[preview toInstall] count]), N([[preview toUpgrade] count])];
+    // Put the requested package first even in very large plans. APT
+    // also emits Conf for ordinary installs. Call those out once.
+    NSString *prefix = F(@"%@ ", [preview targetName]);
+    NSArray *groups = [NSArray arrayWithObjects:[preview toRemove], [preview toInstall], [preview toUpgrade], nil];
+    NSArray *titles = [NSArray arrayWithObjects:@"Remove", @"Install", @"Update", nil];
+    NSMutableSet *configured = [NSMutableSet set];
+    NSMutableString *dependencies = [NSMutableString string];
+    for (NSUInteger i = 0; i < [groups count]; i++) {
+        NSMutableArray *others = [NSMutableArray array];
+        for (NSString *entry in [groups objectAtIndex:i]) {
+            if (i) [configured addObject:[[entry componentsSeparatedByString:@" "] firstObject]];
+            if ([entry hasPrefix:prefix]) [body appendFormat:@"\n\n%@ %@", [titles objectAtIndex:i], entry];
+            else [others addObject:entry];
+        }
+        if ([others count]) [dependencies appendFormat:@"\n\nAlso %@\n%@",
+            [[titles objectAtIndex:i] lowercaseString], [others componentsJoinedByString:@"\n"]];
+    }
+    [body appendString:@"\n\nPackage scripts can run as administrator and restart services."];
+    if ([[preview targetPath] length])
+        [body appendFormat:@"\n\nUnverified local file\n%@\nSHA-256  %@", [preview targetPath], [preview digest]];
+    else [body appendString:@"\n\nAPT uses the configured repositories and their trust settings."];
+    [body appendString:dependencies];
+    NSMutableArray *configure = [NSMutableArray array];
+    for (NSString *line in [[preview plan] componentsSeparatedByString:@"\n"]) {
+        if (![line hasPrefix:@"Conf "]) continue;
+        NSString *entry = [line substringFromIndex:5];
+        if (![configured containsObject:[[entry componentsSeparatedByString:@" "] firstObject]])
+            [configure addObject:entry];
+    }
+    if ([configured count]) [body appendString:@"\n\nAPT also configures the installed and updated packages."];
+    if ([configure count]) [body appendFormat:@"\n\nAlso configure\n%@", [configure componentsJoinedByString:@"\n"]];
+    for (NSString *info in [NSArray arrayWithObjects:[preview downloadSummary], [preview diskSummary], nil])
+        if ([info length]) [body appendFormat:@"\n%@", info];
+    return body;
+}
+
 - (void)showReview:(StoreTransactionPreview *)preview {
     NSString *action = [preview action];
     BOOL isFwupdAction = [action hasPrefix:@"fwupd-"];
@@ -3939,9 +3987,14 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         }
     }
     BOOL simulation = getenv("LUMEN_STORE_PREVIEW") != NULL;
+    NSString *question = [self isUpdateAll:preview] ? @"Update System Packages?" : [preview title];
+    NSString *details = nil;
     NSString *scope = [self authorizationScopeFor:action];
     NSString *verb = @"Install";
     NSMutableString *body = [NSMutableString stringWithString:scope];
+    if (simulation && ([action isEqual:@"install-pkg"] || [action isEqual:@"install-deb"] ||
+                       [action isEqual:@"remove-pkg"] || [action isEqual:@"upgrade-pkg"]))
+        [body insertString:@"For everyone on this computer. " atIndex:0];
     // APT estimates cover only system packages. Say when an app comes
     // from the Snap Store too, including a wrapper pulled in as a dependency.
     for (NSArray *changes in [NSArray arrayWithObjects:[preview toInstall], [preview toUpgrade], nil]) {
@@ -4015,47 +4068,34 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     } else {
         if ([action isEqual:@"remove-pkg"]) verb = @"Remove";
         if ([action isEqual:@"upgrade-pkg"]) verb = @"Update";
-        [body appendFormat:@"\n\nRemove %@   ·   Install %@   ·   Update %@",
-            N([[preview toRemove] count]), N([[preview toInstall] count]), N([[preview toUpgrade] count])];
-        // Put the requested package first even in very large plans. APT
-        // also emits Conf for ordinary installs. Call those out once.
-        NSString *prefix = F(@"%@ ", [preview targetName]);
-        NSArray *groups = [NSArray arrayWithObjects:[preview toRemove], [preview toInstall], [preview toUpgrade], nil];
-        NSArray *titles = [NSArray arrayWithObjects:@"Remove", @"Install", @"Update", nil];
-        NSMutableSet *configured = [NSMutableSet set];
-        NSMutableString *dependencies = [NSMutableString string];
-        for (NSUInteger i = 0; i < [groups count]; i++) {
-            NSMutableArray *others = [NSMutableArray array];
-            for (NSString *entry in [groups objectAtIndex:i]) {
-                if (i) [configured addObject:[[entry componentsSeparatedByString:@" "] firstObject]];
-                if ([entry hasPrefix:prefix]) [body appendFormat:@"\n\n%@ %@", [titles objectAtIndex:i], entry];
-                else [others addObject:entry];
-            }
-            if ([others count]) [dependencies appendFormat:@"\n\nAlso %@\n%@",
-                [[titles objectAtIndex:i] lowercaseString], [others componentsJoinedByString:@"\n"]];
+        NSString *target = [preview targetName];
+        NSString *name = [StoreValidators humanDisplayNameForPackage:target];
+        question = F(@"%@ %@?", verb, name);
+        BOOL file = [[preview targetPath] length] > 0;
+        if (file) {
+            [body appendFormat:@"\n\n%@\nOnly install this file if you trust its source. It can make changes as an administrator.", [preview targetPath]];
+        } else if (![[packagesByName objectForKey:target] installsSnap] && ![action isEqual:@"remove-pkg"]) {
+            [body insertString:@"From System Packages\n\n" atIndex:0];
         }
-        [body appendString:@"\n\nPackage scripts can run as administrator and restart services."];
-        if ([[preview targetPath] length])
-            [body appendFormat:@"\n\nUnverified local file\n%@\nSHA-256  %@", [preview targetPath], [preview digest]];
-        else [body appendString:@"\n\nAPT uses the configured repositories and their trust settings."];
-        [body appendString:dependencies];
-        NSMutableArray *configure = [NSMutableArray array];
-        for (NSString *line in [[preview plan] componentsSeparatedByString:@"\n"]) {
-            if (![line hasPrefix:@"Conf "]) continue;
-            NSString *entry = [line substringFromIndex:5];
-            if (![configured containsObject:[[entry componentsSeparatedByString:@" "] firstObject]])
-                [configure addObject:entry];
+        // A removal is a consequence, even when APT calls it a dependency.
+        NSMutableArray *removed = [NSMutableArray array];
+        for (NSString *entry in [preview toRemove]) {
+            NSString *other = batchEntryName(entry);
+            if (![other isEqual:target] || ![action isEqual:@"remove-pkg"])
+                [removed addObject:[StoreValidators humanDisplayNameForPackage:other]];
         }
-        if ([configured count]) [body appendString:@"\n\nAPT also configures the installed and updated packages."];
-        if ([configure count]) [body appendFormat:@"\n\nAlso configure\n%@", [configure componentsJoinedByString:@"\n"]];
-        for (NSString *info in [NSArray arrayWithObjects:[preview downloadSummary], [preview diskSummary], nil])
-            if ([info length]) [body appendFormat:@"\n%@", info];
+        if ([removed count])
+            [body appendFormat:@"\n\nThis will also remove %@.", namesInWords(removed, [removed count], nil)];
+        NSString *sizes = batchSizes(preview);
+        if ([sizes length]) [body appendFormat:@"\n\n%@", sizes];
+        details = packagePlanDetails(preview);
     }
     replace(&pending, preview);
     LMReview *sheet = [LMReview presentIn:window header:LMHeaderClass() ? LMSizeHeader : 0
-        title:[self isUpdateAll:preview] ? @"Update System Packages?" : [preview title] explanation:body confirm:simulation ? nil : verb target:self action:@selector(reviewed:)];
+        title:question explanation:body confirm:simulation ? nil : verb target:self action:@selector(reviewed:)];
     // Removing software or a source is the loss this sheet confirms. Installing and checking lose nothing.
-    [sheet setConstructive:![verb hasPrefix:@"Remove"] && !([action isEqual:@"repair"] && [[preview toRemove] count])];
+    [sheet setConstructive:![verb hasPrefix:@"Remove"] && ![[preview toRemove] count]];
+    [sheet offerDetails:details];
     if ([self isUpdateAll:preview]) {
         // The names and versions of every package, for whoever asks. A preview has no second button to ask with.
         if (batchExpanded || simulation) [sheet setDocument:[self updateAllDocument:preview]];

@@ -505,28 +505,38 @@ def _resolved(db, tx, item, action):
     verb = action.capitalize()
     title = _text(item.get('title'), 120) or item['name']
     source = _text(item.get('origin') or item['remote'])
-    if target['url']:
+    branch = item['ref'].split('/')[-1]
+    details = [f"{item['name']} · {branch}", _text(target['url'])]
+    # Keep unfamiliar origins and non-stable releases visible before consent.
+    if target['url'] and target['url'].rstrip('/') not in FLATHUB_URLS:
         source += ' · ' + _text(target['url'])
-    lines = [_scope(db), '', 'From ' + source, f"{item['name']} · {item['ref'].split('/')[-1]}"]
+    lines = ['From ' + source, _scope(db)]
     if action == 'remove':
-        lines += ['Version ' + (_text(item.get('installedVersion')) or target['previous'][:10]),
-                  'The app’s saved files and settings will stay on this computer.']
+        details.append('Version ' + (_text(item.get('installedVersion')) or target['previous'][:10]))
+        lines += ['', 'The app’s saved files and settings will stay on this computer.']
     else:
+        if branch != 'stable':
+            lines += ['', 'Release branch: ' + _text(branch)]
         if action == 'update':
-            lines.append('From ' + (_text(item.get('installedVersion')) or target['previous'][:10]))
+            details.append('From ' + (_text(item.get('installedVersion')) or target['previous'][:10]))
         revision = target['commit'][:10]
         version = _text(item.get('version'))
-        lines.append(('Version ' + version + ' · ' if version and version != revision else '') +
-                     'Revision ' + revision)
+        details.append(('Version ' + version + ' · ' if version and version != revision else '') +
+                       'Revision ' + revision)
         metadata = next(op.get_metadata() for op in changes if op.get_ref() == item['ref'])
         lines += ['', _permissions(metadata)]
         extra = [o['action'].capitalize() + ' ' + o['ref'].split('/')[1] +
                  ' (' + _text(o['remote']) + ')' for o in ops if o != target]
         if extra:
-            lines += ['', 'Also needed for this app', *extra]
+            details += ['', 'Also needed for this app', *extra]
+        other = sorted({_text(o['remote']) for o in ops if o['remote'] != target['remote']})
+        if other:
+            lines += ['', 'Also uses software from ' + ', '.join(other) + '.']
         lines += ['', 'Download up to ' + GLib.format_size(sum(o['size'] for o in ops)) + '.']
-    return _plan(f'{verb} {title}?', '\n'.join(lines), verb,
+    plan = _plan(f'{verb} {title}?', '\n'.join(lines), verb,
                  dict(installation=db.get_id(), id=item['id'], changes=ops))
+    plan['details'] = '\n'.join(details)
+    return plan
 
 
 def _run(tx, progress, resolve, approved):

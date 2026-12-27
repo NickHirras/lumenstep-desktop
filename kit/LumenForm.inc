@@ -942,6 +942,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [previous release];
+    [optionalDetails release];
     [highlightView release];
     [previousDefault release];
     [previousKey release];
@@ -991,6 +992,31 @@ static void LMAnnounce(NSView *view, NSString *text) {
     alternativeButton = [self button:title action:@selector(selectAlternative:)];
     if ([alternativeButton superview] != [cancelButton superview]) [[cancelButton superview] addSubview:alternativeButton];
     [self setTextScale:textScale touch:touch rightToLeft:rtl];
+}
+- (void)offerDetails:(NSString *)text {
+    if (dismissed || alternativeButton || reader || ![text length]) return;
+    optionalDetails = [text copy];
+    alternativeButton = [self button:NSLocalizedString(@"Show Details", nil) action:@selector(toggleReviewDetails:)];
+    if ([alternativeButton superview] != [cancelButton superview]) [[cancelButton superview] addSubview:alternativeButton];
+    [self setTextScale:textScale touch:touch rightToLeft:rtl];
+}
+- (void)toggleReviewDetails:(id)sender {
+    if (dismissed || !optionalDetails) return;
+    [[self window] makeFirstResponder:alternativeButton];
+    if (reader) {
+        [plate removeFromSuperview];
+        plate = nil;
+        reader = nil;
+        [alternativeButton setTitle:NSLocalizedString(@"Show Details", nil)];
+        [self setTextScale:textScale touch:touch rightToLeft:rtl];
+    } else {
+        [alternativeButton setTitle:NSLocalizedString(@"Hide Details", nil)];
+        [self setDocument:optionalDetails];
+    }
+    [[body documentView] scrollPoint:NSZeroPoint];
+    if ([alternativeButton superview] == [body documentView])
+        [[body documentView] scrollRectToVisible:[alternativeButton frame]];
+    LMAnnounce(self, reader ? NSLocalizedString(@"Details shown", nil) : NSLocalizedString(@"Details hidden", nil));
 }
 - (void)offerOption:(NSString *)title {
     if (dismissed || optionButton || ![title length]) return;

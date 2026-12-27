@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 if [[ ${1:-} != inside ]]; then
     image=${LUMEN_STORE_IMAGE:-localhost/lumen-store}
     mkdir -p build/store/sources
-    for kind in ${LUMEN_TEST_SOURCES:-snap flatpak setup reference preview bridge candidate}; do
+    for kind in ${LUMEN_TEST_SOURCES:-snap flatpak setup reference preview bridge candidate install conflict}; do
         user=()
         if [[ $kind != snap && $kind != candidate ]]; then user=(--userns=keep-id:uid=1000,gid=1000 --user 1000); fi
         nice -n 15 podman run --init --rm --network=none "${user[@]}" \
@@ -42,6 +42,26 @@ case $kind in
         printf '[Flatpak Ref]\nName=org.example.Brush\nUrl=https://source.example.invalid/repo/\nGPGKey=%s\n' \
             "$(gpg --export | base64 -w0)" >"${file[0]}"
         view=flatpak ;;
+    conflict)
+        # A local package which would remove a tool from this test image.
+        # Open and dismiss the real confirmation without starting the helper.
+        export LUMEN_STORE_OFFLINE=1
+        mkdir -p "$HOME/sample/DEBIAN"
+        cat >"$HOME/sample/DEBIAN/control" <<'CONTROL'
+Package: sample-paint
+Version: 1.0
+Architecture: all
+Maintainer: Store QA <qa@example.invalid>
+Description: Draw a picture
+Conflicts: apt-utils
+CONTROL
+        dpkg-deb --build --root-owner-group "$HOME/sample" "$HOME/Paint.deb"
+        view=localdeb
+        file=(-LocalDeb "$HOME/Paint.deb") ;;
+    install)
+        export LUMEN_STORE_PREVIEW=1 LUMEN_STORE_OFFLINE=1
+        view=discover
+        file=(-Package keepassxc) ;;
     candidate)
         # Two versions of the same package. APT pins the lower version,
         # which is a native app even though the Snap installer comes first.
@@ -111,6 +131,33 @@ if [[ $kind == setup || $kind == reference ]]; then
         shot offline
     fi
     test -z "$(flatpak --user remotes --columns=name)"
+    test "$(grep -c 'source=apply' "$log" || :)" = 0
+elif [[ $kind == conflict ]]; then
+    await_log 'local-deb pkg=sample-paint ok=1'
+    shot page
+    key Tab Tab Tab space
+    shot inspection
+    key space
+    key ISO_Left_Tab ISO_Left_Tab space
+    await_log 'preview-ready action=install-deb target=sample-paint'
+    shot warning
+    key Escape
+    test "$(grep -c 'transaction-done' "$log" || :)" = 0
+elif [[ $kind == install ]]; then
+    await_log 'detail=keepassxc version='
+    key Tab space
+    await_log 'preview-ready action=install-pkg target=keepassxc'
+    shot summary
+    key Tab space
+    shot details
+    key space
+    shot collapsed
+    xdotool windowsize "$win" 360 610
+    shot compact
+    key space
+    shot compact-details
+    key Escape
+    test "$(grep -c 'preview-ready' "$log")" = 1
     test "$(grep -c 'source=apply' "$log" || :)" = 0
 elif [[ $kind == candidate ]]; then
     await_log 'detail=lumen-paint version=1 source=System packages'
@@ -184,6 +231,8 @@ else
     key Tab space
     await_log 'source=review items=0 error=0'
     shot review
+    key Tab Tab space
+    shot details
     key Return
     test "$(grep -c 'source=apply' "$log" || :)" = 0
     if [[ $kind == snap ]]; then test ! -s /out/posts.log; else test -z "$(flatpak --user list --app)"; fi

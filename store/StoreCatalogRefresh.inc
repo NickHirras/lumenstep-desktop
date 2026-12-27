@@ -104,14 +104,14 @@ static NSString *ageText(NSDate *date) {
         case StoreAuthRoutePreview: return @"Preview only. Nothing will be changed.";
         case StoreAuthRouteRoot: return @"Running as root. This changes the entire current system.";
         case StoreAuthRouteSudo:
-            return @"For all users on this computer. No password is asked: this account may already make system changes without one.";
+            return @"For everyone on this computer. Your account can make this change without a password.";
         default: break;
     }
     // polkit keeps an administrator's answer for five minutes, and only for
     // software from the sources this computer already trusts.
     return [[StoreAPTBackend helperClassForAction:action] isEqual:@"sources"]
-        ? @"For all users on this computer. An administrator’s password is needed each time for this kind of change."
-        : @"For all users on this computer. An administrator’s password is needed, unless Store was given one in the last five minutes.";
+        ? @"For everyone on this computer. This change always needs an administrator’s password."
+        : @"For everyone on this computer. You may need an administrator’s password.";
 }
 
 - (NSString *)idleStatus {

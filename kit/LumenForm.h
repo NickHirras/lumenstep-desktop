@@ -74,6 +74,7 @@
     NSButton *cancelButton, *confirmButton, *saveButton, *alternativeButton, *optionButton;
     NSView *plate;
     NSTextView *reader;
+    NSString *optionalDetails;
     NSButtonCell *previousDefault;
     NSString *previousKey;
     NSRange selection;
@@ -123,6 +124,10 @@
 // One more way to answer that loses nothing, such as Review Each or Back. A
 // plain button at the leading edge. Check choseAlternative first.
 - (void)offerAlternative:(NSString *)title;
+// Optional supporting text, also available in read-only previews. Uses
+// the alternative button slot. Keep every consequence in the explanation.
+// Show Details and Hide Details never answer or dismiss the question.
+- (void)offerDetails:(NSString *)text;
 - (BOOL)choseAlternative;
 // An unchecked checkbox under the explanation that widens the answer, such as
 // applying it to the later items of a batch. Read it from the action.

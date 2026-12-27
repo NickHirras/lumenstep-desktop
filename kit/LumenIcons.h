@@ -18,7 +18,7 @@ typedef enum {
     LMIconClock, LMIconWarning, LMIconComputer, LMIconCast,
     LMIconGlobe, LMIconArrowUpLeft,
     LMIconMail, LMIconPhone, LMIconBuilding, LMIconEdit,
-    LMIconCalendar, LMIconSend, LMIconTag
+    LMIconCalendar, LMIconSend, LMIconTag, LMIconUpdates, LMIconChip
 } LMIcon;
 
 static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
@@ -99,6 +99,18 @@ static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
             LM_MOVE(4,7); LM_LINE(10,13); LM_LINE(16,7); break;
         case LMIconEllipsis:
             LM_OVAL(3.8,8.8,2.4,2.4); LM_OVAL(8.8,8.8,2.4,2.4); LM_OVAL(13.8,8.8,2.4,2.4); break;
+        case LMIconUpdates:
+            LM_MOVE(3,8); LM_CURVE(16.5,7, 5,1.5, 13,1.5);
+            LM_MOVE(16.5,3); LM_LINE(16.5,7); LM_LINE(12.5,7);
+            LM_MOVE(17,12); LM_CURVE(3.5,13, 15,18.5, 7,18.5);
+            LM_MOVE(3.5,17); LM_LINE(3.5,13); LM_LINE(7.5,13); break;
+        case LMIconChip:
+            LM_BOX(4,4,12,12,2); LM_BOX(7.5,7.5,5,5,0.8);
+            for (int i = 7; i <= 13; i += 3) {
+                LM_MOVE(i,2); LM_LINE(i,4); LM_MOVE(i,16); LM_LINE(i,18);
+                LM_MOVE(2,i); LM_LINE(4,i); LM_MOVE(16,i); LM_LINE(18,i);
+            }
+            break;
         case LMIconRefresh:
             [path appendBezierPathWithArcWithCenter:NSMakePoint(10,10) radius:5.8 startAngle:25 endAngle:315 clockwise:NO];
             LM_MOVE(14.1,3.1); LM_LINE(14.1,6.0); LM_LINE(11.2,6.0); break;

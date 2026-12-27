@@ -486,6 +486,7 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
         confirm:getenv("LUMEN_STORE_PREVIEW") ? nil : confirm target:self action:@selector(sourceReviewed:)];
     if (sheet) {
         replace(&sourceReview, apply);
+        [sheet offerDetails:[plan objectForKey:@"details"]];
         [sheet setConstructive:![confirm hasPrefix:@"Remove"]];
         [sheet setTextScale:scale touch:touch rightToLeft:rtl];
         [self layoutMainWindow];

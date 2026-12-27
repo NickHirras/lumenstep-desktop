@@ -188,6 +188,26 @@ int main(int argc, const char **argv) {
     // what is acted on is the text that was shown.
     NSMutableString *report = [NSMutableString stringWithString:@"Hardware report 2\n\n"];
     for (int i = 0; i < 40; i++) [report appendFormat:@"Part %d: found, with a driver\n", i];
+    // Optional text stays off the initial sheet. Toggling it neither
+    // answers the question nor changes the safe default, even in Preview.
+    for (int preview = 0; preview <= 1; preview++) {
+        harness->callbackFired = NO;
+        LMReview *asking = [LMReview presentIn:win header:0 title:@"Install Paint?"
+            explanation:@"For everyone." confirm:preview ? nil : @"Install" target:harness action:@selector(reviewDone:)];
+        [asking offerDetails:report];
+        assert(!textIn(asking));
+        NSButton *safe = (NSButton *)[win firstResponder];
+        assert([asking performKeyEquivalent:press(win, @"\t", NSShiftKeyMask)]);
+        NSButton *toggle = (NSButton *)[win firstResponder];
+        assert([[toggle title] isEqual:@"Show Details"]);
+        [toggle performClick:nil];
+        assert([[toggle title] isEqual:@"Hide Details"] && [[asking document] isEqual:report]);
+        assert(!harness->callbackFired && [win defaultButtonCell] == [safe cell]);
+        assert([asking performKeyEquivalent:press(win, @"\t", 0)] && [win firstResponder] == textIn(asking));
+        [toggle performClick:nil];
+        assert(!textIn(asking) && [win firstResponder] == toggle && !harness->callbackFired);
+        assert([asking performKeyEquivalent:press(win, @"\r", 0)] && harness->callbackFired && !harness->wasConfirmed);
+    }
     for (int send = 0; send <= 1; send++) {
         harness->callbackFired = NO;
         LMReview *asking = [LMReview presentIn:win header:0 title:@"Send this report?"
