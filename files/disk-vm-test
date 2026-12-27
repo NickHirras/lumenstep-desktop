@@ -98,8 +98,10 @@ test "$(disks list | wc -l)" = 2
 says /media/tester/PLAIN open /mnt/plain.iso
 says /media/tester/PLAIN open /mnt/plain.iso
 test "$(loops plain.iso)" = 1
-grep -q hello /media/tester/PLAIN/readme.txt
-udisksctl unmount -b "$(findmnt -no SOURCE /media/tester/PLAIN)"
+# UDisks mounts under /media/tester or /run/media/tester, as it was built.
+plain=$(findmnt -rno TARGET | grep '/media/tester/PLAIN$')
+grep -q hello "$plain/readme.txt"
+udisksctl unmount -b "$(findmnt -no SOURCE "$plain")"
 sleep 1
 test "$(loops plain.iso)" = 0
 says /media/tester/HYBRID open /mnt/hybrid.iso
