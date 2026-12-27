@@ -1208,6 +1208,7 @@ class QuickSettingsControls:
             ar = getattr(self._desktop(), 'autorotate', None)
             if ar is not None:
                 ar.toggle()
+        elif tile_id == 'dictation':
             dic = self._dictation_controller()
             if dic is not None and dic.snapshot().get('enabled'):
                 dic.toggle()

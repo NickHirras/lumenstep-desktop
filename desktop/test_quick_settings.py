@@ -347,6 +347,22 @@ class QuickSettingsUnitTests(unittest.TestCase):
         self.assertFalse(desktop_rig.ctrl.panel_model()['hasBattery'])
         self.assertFalse(desktop_rig.ctrl.popover_state()['batteryChip']['visible'])
 
+    def test_auto_rotate_and_dictation_tiles_do_only_their_own_work(self):
+        rig = self._make_rig()
+        rig.desktop.autorotate = MagicMock()
+        rig.dic.snapshot.return_value = dict(enabled=True)
+        rig.ctrl._toggle_tile('auto_rotate')
+        rig.desktop.autorotate.toggle.assert_called_once_with()
+        rig.dic.toggle.assert_not_called()
+        rig.ctrl._toggle_tile('dictation')
+        rig.dic.toggle.assert_called_once_with()
+        rig.desktop.autorotate.toggle.assert_called_once_with()
+        rig.dic.snapshot.return_value = dict(enabled=False)
+        rig.ctrl._toggle_tile('auto_rotate')
+        rig.settings.show.assert_not_called()
+        rig.ctrl._toggle_tile('dictation')
+        rig.settings.show.assert_called_once_with('dictation')
+
     def test_tile_toggles_subarea_forwards_stale_serial_and_mutual_dismiss(self):
         rig = self._make_rig()
         ctrl = rig.ctrl
