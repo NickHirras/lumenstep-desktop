@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Shared status and actions for the network and power indicators."""
 import os
+import sys
 import json
 from pathlib import Path
 from gi.repository import GLib
@@ -166,7 +167,11 @@ class PowerControls:
                                  device=device, within=power.level_rounding(light))
 
     def _send_light(self, key, percent):
-        self.settings.request(f'{power.LIGHTS[key][1]} {percent}'.encode('ascii'))
+        if self.settings.request(f'{power.LIGHTS[key][1]} {percent}'.encode('ascii')) is False:
+            self.settings.live.failed(key, percent)
+            self.unsaved.pop(key, None)
+            self.refresh()
+            self.settings.level_shown()
 
     def show_light(self, key, value):
         """Show a level while the person sets it, without reading the hardware."""
@@ -199,7 +204,8 @@ class PowerControls:
         try:
             self.settings.power_manager.set_manual_saver(enabled, profiles=profiles)
         except OSError as error:
-            self.settings.error(f'Battery Saver could not be saved. {error}')
+            print(f'Battery Saver was not saved: {error}', file=sys.stderr)
+            self.settings.error('Battery Saver could not be saved. Check that there is room in your home folder.')
         self.settings.power_changed()
 
     def set_stay_awake(self, mode, duration=None):

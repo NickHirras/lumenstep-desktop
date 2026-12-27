@@ -206,6 +206,20 @@ class SeatPowerTests(unittest.TestCase):
         self.run_command.assert_not_called()
 
 
+class QueuedRequestTests(unittest.TestCase):
+    def test_a_slow_light_gets_only_the_last_level(self):
+        shell, control = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        with shell, control:
+            control.settimeout(.4)
+            for request in (b'brightness 40', b'brightness 45', b'brightness 50', b'kbd-brightness 10',
+                            b'kbd-brightness 20', b'lock', b'brightness 60', b'idle', b'idle', b'suspend'):
+                shell.send(request)
+            self.assertEqual(seat.waiting_requests(control),
+                             [b'brightness 50', b'kbd-brightness 20', b'lock', b'brightness 60', b'idle', b'suspend'])
+            with self.assertRaises(socket.timeout):
+                seat.waiting_requests(control)
+
+
 class PowerPolicyTests(unittest.TestCase):
     def setUp(self):
         area = tempfile.TemporaryDirectory()

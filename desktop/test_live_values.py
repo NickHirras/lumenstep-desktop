@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """A level the person sets never jumps back to an older reading, on any surface."""
+import contextlib
+import io
 import os
 from pathlib import Path
+import socket
 import sys
 import tempfile
 import time
@@ -219,6 +222,33 @@ class SurfaceTests(unittest.TestCase):
         self.assertEqual(self.moves(self.popover), [40, 80, 40])
         self.settings.refresh_once.assert_called_once()
         self.settings.power_manager.note_brightness.assert_not_called()
+
+    def test_a_helper_that_is_gone_or_hangs_never_holds_up_the_desktop(self):
+        self.start()
+        del self.settings.request
+        self.settings.error = Mock()
+        self.set(80)
+        self.loop(.05)
+        self.assertEqual(self.moves(self.popover), [40, 80, 40])
+        self.settings.error.assert_called_once()
+        self.assertNotIn('Errno', self.settings.error.call_args.args[0])
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as hung:
+            hung.bind(str(settings.RUNTIME / 'seat-control'))
+            began = time.monotonic()
+            with contextlib.redirect_stderr(io.StringIO()):
+                answers = [self.settings.request(b'brightness %d' % (level % 100 + 1)) for level in range(600)]
+            self.assertLess(time.monotonic() - began, 1)
+            self.assertEqual((answers[0], answers[-1]), (True, False))
+
+    def test_failures_share_one_message(self):
+        self.start()
+        self.settings.error('First.')
+        shown = self.settings.error_dialog
+        self.settings.error('Second.')
+        self.assertIs(self.settings.error_dialog, shown)
+        self.assertEqual(shown.get_property('text'), 'Second.')
+        shown.destroy()
+        self.assertIsNone(self.settings.error_dialog)
 
     def test_a_coarse_panel_rounds_once(self):
         self.start(levels=10)

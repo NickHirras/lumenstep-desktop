@@ -86,6 +86,31 @@ def _cleanup(children):
             child.wait()
 
 
+def waiting_requests(control):
+    """The next request and all that queued behind it.
+
+    A slider asks for a new level many times a second, and logind can take
+    longer than that. Of several levels in a row for one light only the last
+    is kept, so the light never trails behind the hand. The same goes for
+    several requests to read the idle policy again.
+    """
+    kept = [control.recv(64)]
+    control.settimeout(0)
+    try:
+        for _ in range(64):
+            request = control.recv(64)
+            verb = request.partition(b' ')[0]
+            if verb in (b'brightness', b'kbd-brightness', b'idle') and verb == kept[-1].partition(b' ')[0]:
+                kept[-1] = request
+            else:
+                kept.append(request)
+    except BlockingIOError:
+        pass
+    finally:
+        control.settimeout(.4)
+    return kept
+
+
 def run(*, base_root=None, runtime=None, installed=None, shell_cmd=None,
         lock_cmd=None, idle_monitor=None):
     base = root if base_root is None else Path(base_root)
@@ -128,32 +153,33 @@ def run(*, base_root=None, runtime=None, installed=None, shell_cmd=None,
                 if idle is not None and idle.poll() is not None:
                     (run_dir / 'idle-failed').touch()
                 try:
-                    request = control.recv(64)
+                    requests = waiting_requests(control)
                 except socket.timeout:
                     continue
-                if request == b'lock':
-                    if subprocess.run([lock]).returncode:
-                        (run_dir / 'lock-failed').touch()
-                elif is_installed and seat_power.accepts(request):
-                    if request in (b'suspend', b'hybrid-sleep') and inhibitors is not None:
-                        inhibitors.release_sleep()
-                    seat_power.handle(request, lock, run_dir)
-                elif not is_installed and request in (b'dark', b'light'):
-                    from desktop.input_devices import set_dark
-                    set_dark(Path(os.environ["LUMEN_CONFIG_ROOT"]), request == b'dark')
-                elif request == b'idle':
-                    update_inhibitors()
-                    if idle is not None:
-                        # swayidle runs pending resume commands before it exits,
-                        # so a new policy never strands a dark or dimmed display.
-                        idle.terminate()
-                        idle.wait()
-                        if idle in children:
-                            children.remove(idle)
-                    (run_dir / 'idle-failed').unlink(missing_ok=True)
-                    idle = start_idle()
-                    if idle is not None and idle not in children:
-                        children.append(idle)
+                for request in requests:
+                    if request == b'lock':
+                        if subprocess.run([lock]).returncode:
+                            (run_dir / 'lock-failed').touch()
+                    elif is_installed and seat_power.accepts(request):
+                        if request in (b'suspend', b'hybrid-sleep') and inhibitors is not None:
+                            inhibitors.release_sleep()
+                        seat_power.handle(request, lock, run_dir)
+                    elif not is_installed and request in (b'dark', b'light'):
+                        from desktop.input_devices import set_dark
+                        set_dark(Path(os.environ["LUMEN_CONFIG_ROOT"]), request == b'dark')
+                    elif request == b'idle':
+                        update_inhibitors()
+                        if idle is not None:
+                            # swayidle runs pending resume commands before it exits,
+                            # so a new policy never strands a dark or dimmed display.
+                            idle.terminate()
+                            idle.wait()
+                            if idle in children:
+                                children.remove(idle)
+                        (run_dir / 'idle-failed').unlink(missing_ok=True)
+                        idle = start_idle()
+                        if idle is not None and idle not in children:
+                            children.append(idle)
             rc = shell.returncode
             return 128 - rc if rc < 0 else rc
     finally:

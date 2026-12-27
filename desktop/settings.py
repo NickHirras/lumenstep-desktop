@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """System Settings and shared panel controls for the LumenStep shell."""
 import os
+import sys
 import json
 from pathlib import Path
 import shutil
@@ -318,6 +319,8 @@ def animate_gtk(animate):
 
 
 class Settings:
+    error_dialog = None
+
     def __init__(self, desktop, root, theme):
         self.desktop, self.root, self.theme = desktop, root, theme
         self.inputs = (input_devices.Profile(RUNTIME, Path.home()) if os.getenv("LUMEN_INSTALLED")
@@ -544,12 +547,18 @@ class Settings:
         self.network = Indicator(self.network.title, (self.applet_symbol or self.network_symbol) + '-symbolic')
 
     def request(self, action):
+        """Ask the session's seat helper for something. Tells the person once when it does not listen."""
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
-                channel.settimeout(.25)
+                # Its queue is only full when it hangs. A drag must not wait for that at every step.
+                channel.settimeout(0 if b'brightness ' in action else .25)
                 channel.sendto(action, str(RUNTIME / 'seat-control'))
         except OSError as error:
-            self.error(str(error))
+            print(f'Seat helper did not take {action!r}: {error}', file=sys.stderr)
+            self.error('Your session did not respond, so nothing changed. '
+                       'If this keeps happening, save your work and sign out.')
+            return False
+        return True
 
     def _auto_request(self, action):
         """A request the power rules make on their own. Show its level at once, too."""
@@ -599,9 +608,15 @@ class Settings:
         self.request(b'lock')
 
     def error(self, text):
-        dialog = Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR, text=text,
+        if self.error_dialog is not None:       # one at a time, however often it fails
+            self.error_dialog.set_property('text', text)
+            return
+        self.error_dialog = dialog = Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR, text=text,
                                    buttons=Gtk.ButtonsType.CLOSE)
+        def closed(*_):
+            self.error_dialog = None
         dialog.connect('response', lambda w, *_: w.destroy())
+        dialog.connect('destroy', closed)
         dialog.show_all()
 
     def change(self, *args):
