@@ -877,7 +877,9 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
 #endif
 
         if (cwdDup && cwdDup[0] != '\0') {
-            (void)chdir(cwdDup);
+            // A saved directory can disappear. Keep the inherited directory in that case.
+            int changed = chdir(cwdDup);
+            (void)changed;
         }
 
         if (childEnv) {

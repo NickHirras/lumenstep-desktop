@@ -179,6 +179,23 @@ int main(void) {
     LT_ASSERT([navStr containsString:@"\x1bOP"] && [navStr containsString:@"\x1b[15~"],
               "F1/F5 reached inner PTY: %s", hexBytes(navData));
 
+    // A burst must be translated for the inner pane in either cursor mode.
+    for (int application = 1; application >= 0; application--) {
+        startRawReader(view, win, scriptPath, application ? @"\\x1b[?1h" : @"\\x1b[?1l",
+                       @"\\x1b[?1l", readyFile, outFile, 0.8);
+        for (int repeat = 0; repeat < 2; repeat++) {
+            sendKey(view, win, NSLeftArrowFunctionKey, 0);
+            sendKey(view, win, NSRightArrowFunctionKey, 0);
+            sendKey(view, win, NSDownArrowFunctionKey, 0);
+            sendKey(view, win, NSUpArrowFunctionKey, 0);
+        }
+        LT_ASSERT(waitForFileNonEmpty(outFile, 3000), "Received cursor burst");
+        NSData *burst = [NSData dataWithContentsOfFile:outFile];
+        NSString *four = application ? @"\033OD\033OC\033OB\033OA" : @"\033[D\033[C\033[B\033[A";
+        LT_ASSERT([burst isEqual:[[four stringByAppendingString:four] dataUsingEncoding:NSASCIIStringEncoding]],
+                  "Cursor mode %d, got %s", application, hexBytes(burst));
+    }
+
     // 2. Modified keys on primary screen (Shift+Arrow, Ctrl+Arrow, Alt+Arrow, Alt+b, Ctrl+U)
     printf("[Conformance] Modified keys on primary screen (no selection)...\n");
     startRawReader(view, win, scriptPath, @"", @"", readyFile, outFile, 0.8);

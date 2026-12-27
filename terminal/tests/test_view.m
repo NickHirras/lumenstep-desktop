@@ -3,6 +3,7 @@
 // interface + notifications under Xvfb.
 #import <AppKit/AppKit.h>
 #import "../LTTerminalView.h"
+#import "../LTSession.h"
 #import "../../kit/LumenForm.h"
 
 @interface LTTerminalView (SymbolTesting)
@@ -122,6 +123,29 @@ static BOOL waitForTitle(LTTerminalView *view, NSString *expected, int timeoutMs
     return [[view terminalTitle] isEqualToString:expected];
 }
 
+// Check actual ink across row and column boundaries, not just font coverage.
+static void checkBoxRules(LTTerminalView *view) {
+    LTSession *session = [view valueForKey:@"session"];
+    const char grid[] = "\033[97;40m┌───┐\r\n│   │\r\n├───┤\r\n│   │\r\n└───┘";
+    [session feedOutputBytes:grid length:sizeof(grid) - 1];
+    [view display];
+    [view lockFocus];
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithFocusedViewRect:[view bounds]];
+    [view unlockFocus];
+    int w = [[view valueForKey:@"cellWidth"] intValue], h = [[view valueForKey:@"cellHeight"] intValue];
+    int x = [[view valueForKey:@"padX"] intValue] + (w - 1) / 2;
+    int y = [[view valueForKey:@"padY"] intValue] + (h - 1) / 2;
+    BOOL vertical = YES, horizontal = YES;
+    for (int i = 0; i <= 4*h; i++)
+        vertical &= [[[rep colorAtX:x y:y+i] colorUsingColorSpaceName:NSCalibratedRGBColorSpace] redComponent] > .5;
+    for (int i = 0; i <= 4*w; i++)
+        horizontal &= [[[rep colorAtX:x+i y:y+2*h] colorUsingColorSpaceName:NSCalibratedRGBColorSpace] redComponent] > .5;
+    LT_ASSERT(vertical && horizontal, "Continuous grid at %dx%d, vertical=%d horizontal=%d", w, h, vertical, horizontal);
+    [rep release];
+    const char reset[] = "\033[0m\033[2J\033[H";
+    [session feedOutputBytes:reset length:sizeof(reset) - 1];
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     [NSApplication sharedApplication];
@@ -167,6 +191,11 @@ int main(void) {
     [win makeFirstResponder:view];
     [win makeKeyAndOrderFront:nil];
 
+    CGFloat originalSize = [[view valueForKey:@"regularFont"] pointSize];
+    checkBoxRules(view);
+    [view setFontSize:18];
+    checkBoxRules(view);
+    [view setFontSize:originalSize];
     ViewObserver *obs = [[ViewObserver alloc] init];
     [[NSNotificationCenter defaultCenter] addObserver:obs
                                              selector:@selector(onTitleChange:)

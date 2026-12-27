@@ -2572,6 +2572,60 @@ static BOOL persistentSessions;
     }
 }
 
+// A text glyph stops at the font's line box. TUI rules must span the
+// entire grid cell, including leading. Only replace solid box strokes,
+// leaving dashed rules, decorative glyphs and ordinary punctuation alone.
+static BOOL lt_draw_box(uint32_t cp, NSRect cell, NSColor *ink) {
+    enum { L = 1, R = 2, U = 4, D = 8 };
+    int arms;
+    BOOL heavy = NO, rounded = NO;
+    switch (cp) {
+        case 0x2500: case 0x2501: arms = L|R; heavy = cp == 0x2501; break;
+        case 0x2502: case 0x2503: arms = U|D; heavy = cp == 0x2503; break;
+        case 0x250c: case 0x250f: arms = R|D; heavy = cp == 0x250f; break;
+        case 0x2510: case 0x2513: arms = L|D; heavy = cp == 0x2513; break;
+        case 0x2514: case 0x2517: arms = R|U; heavy = cp == 0x2517; break;
+        case 0x2518: case 0x251b: arms = L|U; heavy = cp == 0x251b; break;
+        case 0x251c: case 0x2523: arms = R|U|D; heavy = cp == 0x2523; break;
+        case 0x2524: case 0x252b: arms = L|U|D; heavy = cp == 0x252b; break;
+        case 0x252c: case 0x2533: arms = L|R|D; heavy = cp == 0x2533; break;
+        case 0x2534: case 0x253b: arms = L|R|U; heavy = cp == 0x253b; break;
+        case 0x253c: case 0x254b: arms = L|R|U|D; heavy = cp == 0x254b; break;
+        case 0x256d: arms = R|D; rounded = YES; break;
+        case 0x256e: arms = L|D; rounded = YES; break;
+        case 0x256f: arms = L|U; rounded = YES; break;
+        case 0x2570: arms = R|U; rounded = YES; break;
+        default: return NO;
+    }
+    CGFloat w = MAX(1, round(NSWidth(cell) / 10)) * (heavy ? 2 : 1);
+    CGFloat x = floor(NSMidX(cell) - w / 2), y = floor(NSMidY(cell) - w / 2);
+    if (rounded) {
+        CGFloat cx = x + w / 2, cy = y + w / 2;
+        CGFloat edge = (arms & R) ? NSMaxX(cell) : NSMinX(cell);
+        CGFloat dy = ((arms & D) ? 1 : -1) * fabs(edge - cx);
+        NSBezierPath *path = [NSBezierPath bezierPath];
+        [path moveToPoint:NSMakePoint(edge, cy)];
+        [path curveToPoint:NSMakePoint(cx, cy + dy)
+             controlPoint1:NSMakePoint(cx + (edge - cx) * .448, cy)
+             controlPoint2:NSMakePoint(cx, cy + dy * .448)];
+        [path lineToPoint:NSMakePoint(cx, (arms & D) ? NSMaxY(cell) : NSMinY(cell))];
+        [path setLineWidth:w];
+        [ink setStroke];
+        [path stroke];
+    } else {
+        [ink setFill];
+        if (arms & (L|R)) {
+            CGFloat start = (arms & L) ? NSMinX(cell) : x;
+            NSRectFill(NSMakeRect(start, y, ((arms & R) ? NSMaxX(cell) : x + w) - start, w));
+        }
+        if (arms & (U|D)) {
+            CGFloat start = (arms & U) ? NSMinY(cell) : y;
+            NSRectFill(NSMakeRect(x, start, w, ((arms & D) ? NSMaxY(cell) : y + w) - start));
+        }
+    }
+    return YES;
+}
+
 // --- Rendering ---
 
 - (NSFont *)_fontForAttrs:(VTermScreenCellAttrs)attrs {
@@ -2832,6 +2886,12 @@ static BOOL persistentSessions;
                 continue;
             }
 
+            if (cw == 1 && cell->chars[0] >= 0x2500 && cell->chars[0] <= 0x2570 &&
+                !cell->chars[1] && lt_draw_box(cell->chars[0],
+                    NSMakeRect(padX + c * cellWidth, y, cellWidth, cellHeight), fgColor)) {
+                c++;
+                continue;
+            }
             NSFont *font = [self _fontForAttrs:cell->attrs];
             BOOL isSimpleAscii = (cw == 1 &&
                                   cell->chars[0] >= 0x21 && cell->chars[0] <= 0x7E &&

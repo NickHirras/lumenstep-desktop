@@ -42,6 +42,8 @@ In **Running Sessions**, enter a trusted SSH alias or `user@host` and choose **C
 
 Terminal uses a dedicated tmux server named `lumenstep-terminal` and skips personal tmux configuration. The tab bar, shortcuts and split panes belong to Terminal. An ordinary `ssh` command inside a local tab still runs on that tab’s host. Use **New SSH Session** to put the persistent shell on the remote machine itself. Terminal never starts an SSH server or opens a listening network port.
 
+Terminal disables timing-based paste detection on its dedicated tmux server when creating or attaching a session. Rapid arrow presses follow the active pane’s cursor mode. Explicit bracketed paste still works.
+
 ### Logout and restart
 
 In an installed session, **Sessions → Keep Sessions After Logout** offers to enable systemd user lingering. This affects the entire account. User services may start at boot and remain active after logout. The option launches the next local session server in a systemd user scope. End existing sessions first for a new server to take effect. Turning off the preference leaves the account setting intact so other services can continue. Use `loginctl disable-linger` only if you also want to disable lingering for the account.
@@ -49,6 +51,8 @@ In an installed session, **Sessions → Keep Sessions After Logout** offers to e
 Session survival depends on the host’s login policy. Graphical apps can lose their display and older shells may retain stale desktop environment variables after sign-in. Preview and nested test sessions end when their sandbox is destroyed. Restarting the host ends running processes. Save a workspace to reopen its layout after a restart.
 
 ## Font and zoom
+
+Terminal draws solid light and heavy box borders, intersections and rounded corners to the edges of each cell so adjacent lines meet even with extra line spacing. Copying a border preserves the original Unicode text.
 
 The Terminal package includes GeistMono Nerd Font Mono in regular, bold, italic and bold italic. Choose a monospace font and a base size in **System Settings → Fonts & Text Size**, then restart Terminal. Ctrl+0 restores that size. The preview and installed sessions have separate preferences. The isolated standalone build can fall back to a system monospace font. Nerd Font icons need a matching application configuration. Terminal draws a fixed grid and does not shape programming ligatures.
 

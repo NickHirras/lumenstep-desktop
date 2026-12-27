@@ -89,8 +89,13 @@ static NSString *query(NSArray *args, NSString *host, NSString **error) {
 + (NSArray *)launchArgumentsForSession:(NSString *)sid host:(NSString *)host
                              directory:(NSString *)cwd create:(BOOL)create {
     if (!validID(sid) || ([cwd length] && ![cwd isAbsolutePath])) return nil;
+    // tmux's timing heuristic can forward the tail of a key burst as raw
+    // paste, bypassing the pane's cursor mode. Real pastes use brackets.
+    NSArray *keys = [NSArray arrayWithObjects:@"set", @"-g", @"assume-paste-time", @"0", nil];
     if (!create) {
         NSMutableArray *args = [NSMutableArray arrayWithObjects:@"-N", @"-T", @"RGB", nil];
+        [args addObjectsFromArray:keys];
+        [args addObject:@";"];
         if (!host) [args addObjectsFromArray:[NSArray arrayWithObjects:@"set", @"-s", @"extended-keys", @"on", @";", nil]];
         [args addObjectsFromArray:[NSArray arrayWithObjects:@"attach-session", @"-d", @"-t", [@"=" stringByAppendingString:sid], nil]];
         return command(args, host, YES, nil);
@@ -127,6 +132,8 @@ static NSString *query(NSArray *args, NSString *host, NSString **error) {
         @";", @"set-hook", @"-g", @"client-detached",
             @"run-shell 'tmux -L lumenstep-terminal -N set-option -t #{q:session_id} @lumen-detached \"$(date +%s.%N)\"'",
         nil];
+    [args addObject:@";"];
+    [args addObjectsFromArray:keys];
     // Only clients that request modified keys will receive Shift+Return.
     if (!host) [args addObjectsFromArray:[NSArray arrayWithObjects:@";", @"set", @"-s", @"extended-keys", @"on", nil]];
     // A new tmux server resolves the login shell itself. Refresh it on
