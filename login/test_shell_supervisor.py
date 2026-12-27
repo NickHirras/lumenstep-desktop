@@ -509,6 +509,11 @@ raise SystemExit(0)
             f'assert sys.flags.ignore_environment == 1, sys.flags\n'
             f'assert sys.flags.no_user_site == 1, sys.flags\n'
             f'assert sys.flags.dont_write_bytecode == 1, sys.flags\n'
+            'dirs = os.environ["XDG_DATA_DIRS"].split(":")\n'
+            'assert dirs == ["/custom", "/var/lib/snapd/desktop",\n'
+            '                os.environ["XDG_DATA_HOME"] + "/flatpak/exports/share",\n'
+            '                "/var/lib/flatpak/exports/share", os.environ["LUMEN_RUN"] + "/open"], dirs\n'
+            'assert os.environ["PATH"].split(":").count("/snap/bin") == 1\n'
             f'pathlib.Path({str(report)!r}).write_text("ok\\n", encoding="utf-8")\n',
             encoding='utf-8',
         )
@@ -527,9 +532,11 @@ raise SystemExit(0)
         fake_home.mkdir()
         env = self._base_env(
             HOME=str(fake_home),
+            XDG_DATA_HOME=str(fake_home / 'App data'),
+            XDG_DATA_DIRS='/custom:/var/lib/snapd/desktop',
             LUMEN_RUN=str(self.runtime),
             LUMEN_LOGS=str(self.out),
-            PATH=f'{bad_bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
+            PATH=f'{bad_bin}:/usr/bin:/bin',
             PYTHONPATH=str(self.tmp / 'bogus-pythonpath'),
             PYTHONHOME=str(self.tmp / 'bogus-pythonhome'),
         )

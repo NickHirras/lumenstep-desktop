@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #import "StoreViews.h"
 #import "StorePlan.h"
+#import "../kit/LumenChoice.h"
+#include "StoreWorker.inc"
 #import "StoreKinds.h"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenMenu.h"
@@ -81,8 +86,35 @@ static void textLine(NSString *s, NSRect rect, CGFloat size, BOOL bold, NSColor 
 
 // Use Debian's installed file list and let GIO interpret desktop Exec field codes.
 // Never execute package names or catalog strings as commands.
+static BOOL flatpakFile(NSString *path) {
+    NSString *type = [[path pathExtension] lowercaseString];
+    return [type isEqual:@"flatpak"] || [type isEqual:@"flatpakrepo"] || [type isEqual:@"flatpakref"];
+}
+static BOOL packageFile(NSString *path) {
+    return [[[path pathExtension] lowercaseString] isEqual:@"deb"] || flatpakFile(path);
+}
+
 static NSArray *launchArguments(StorePackage *pkg) {
     if (![pkg isInstalled]) return nil;
+    if ([pkg edition]) {
+        NSString *entry = [[pkg edition] objectForKey:@"desktop"];
+        if (![entry hasSuffix:@".desktop"] || ![[entry lastPathComponent] isEqual:entry] || [entry hasPrefix:@"-"]) return nil;
+        // Flatpak's exported desktop entry can resolve to a different
+        // installation of the same app. Bind Open to the local ref.
+        if ([[pkg provider] isEqual:@"flatpak"]) {
+            NSDictionary *item = [pkg edition];
+            NSString *installation = [item objectForKey:@"installation"];
+            NSArray *ref = [[item objectForKey:@"ref"] componentsSeparatedByString:@"/"];
+            if (![installation length] || [ref count] != 4 || ![[ref firstObject] isEqual:@"app"] ||
+                ![[ref objectAtIndex:1] isEqual:[pkg packageID]] || [[pkg packageID] hasPrefix:@"-"]) return nil;
+            NSString *scope = [[item objectForKey:@"scope"] isEqual:@"user"] ? @"--user" :
+                [installation isEqual:@"default"] ? @"--system" : F(@"--installation=%@", installation);
+            return [NSArray arrayWithObjects:@"/usr/bin/flatpak", @"run", scope,
+                F(@"--arch=%@", [ref objectAtIndex:2]), F(@"--branch=%@", [ref objectAtIndex:3]), [pkg packageID], nil];
+        }
+        return [NSArray arrayWithObjects:@"/usr/bin/gio", @"launch",
+            [@"/var/lib/snapd/desktop/applications" stringByAppendingPathComponent:entry], nil];
+    }
     NSString *name = [pkg name];
     if (![name length] || [name rangeOfString:@"/"].location != NSNotFound) return nil;
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -165,6 +197,11 @@ static NSString *formatElapsedClock(NSTimeInterval elapsed) {
 // Supports tactile 6% press compression and squircle corner morphing (12 -> 8).
 static void drawPackageBadge(StorePackage *pkg, NSRect r, CGFloat press) {
     if (NSIsEmptyRect(r)) return;
+    if ([pkg artwork]) {
+        [[pkg artwork] drawInRect:r fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1
+                     respectFlipped:YES hints:nil];
+        return;
+    }
     LMPalette p = LMPaletteCurrent();
     unsigned roles[] = {p.accentText, p.success, p.warning, p.critical};
     unsigned roleHex = roles[[[pkg name] hash] % 4];
@@ -194,7 +231,7 @@ static const StoreCategory categories[] = {
     StoreCategoryDiscover, StoreCategoryInstalled, StoreCategoryUpdates, StoreCategoryFirmware,
     StoreCategoryCreate, StoreCategoryProductivity, StoreCategoryDeveloper,
     StoreCategoryInternet, StoreCategoryGames, StoreCategoryScience, StoreCategorySystem,
-    StoreCategoryRepositories, StoreCategoryLocalDeb
+    StoreCategoryAPT, StoreCategorySnap, StoreCategoryFlatpak, StoreCategoryRepositories, StoreCategoryLocalDeb
 };
 static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
 static const NSUInteger kSidebarCategoriesIndex = 4;
@@ -213,6 +250,9 @@ static LMIcon iconForCategory(StoreCategory cat) {
         case StoreCategoryGames:        return LMIconGrid;
         case StoreCategoryScience:      return LMIconSearch;
         case StoreCategorySystem:       return LMIconFolder;
+        case StoreCategoryAPT: return LMIconPackage;
+        case StoreCategorySnap: return LMIconGrid;
+        case StoreCategoryFlatpak: return LMIconColumns;
         case StoreCategoryRepositories: return LMIconArchive;
         case StoreCategoryLocalDeb:     return LMIconPackage;
         case StoreCategoryOpens:        return LMIconPackage;
@@ -321,7 +361,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
         return title;
     }
     StorePackage *pkg = [items objectAtIndex:i];
-    return F(@"%@, %@, %@, %@", [pkg displayName], [pkg name], [pkg summary],
+    return F(@"%@, %@, %@, %@", [pkg displayName], [pkg sourceTitle], [pkg summary],
         [pkg isUpgradable] ? @"Update available" : [pkg isInstalled] ? @"Installed" : @"Available");
 }
 - (BOOL)selectRow:(NSUInteger)i {
@@ -612,6 +652,8 @@ static LMIcon iconForCategory(StoreCategory cat) {
             NSString *state = [pkg isUpgradable] ? F(@"Update  %@ → %@", [pkg installedVersion], [pkg version]) :
                 [pkg isInstalled] ? F(@"Installed  %@", [pkg installedVersion]) :
                 F(@"%@   ·   %@", [pkg categoryTitle], [pkg formattedInstalledSize]);
+            if ([pkg edition]) state = ([pkg isInstalled] || [pkg isUpgradable]) ?
+                F(@"%@ · %@", [pkg sourceTitle], state) : [pkg sourceTitle];
             unsigned stateHex = [pkg isUpgradable] ? p.accentText :
                 ([pkg isInstalled] ? p.success : p.accentText);
             textLine(state,
@@ -883,6 +925,11 @@ static LMIcon iconForCategory(StoreCategory cat) {
 
     NSString *metaText = F(@"%@  ·  %@  ·  %@  ·  %@", [pkg name], [pkg version], [pkg architecture],
                            local ? @"Local file" : [pkg categoryTitle]);
+    if ([pkg edition]) {
+        NSString *who = [[pkg maintainer] length] ? [pkg maintainer] : [pkg packageID];
+        metaText = F(@"%@%@  ·  %@", who, [[[pkg edition] objectForKey:@"verified"] boolValue] ?
+            @" (verified publisher)" : @"", [pkg version]);
+    }
     NSTextField *metaField = [self labelForKey:@"meta"];
     [metaField setFont:LMFont(LMTypeLabelSize * scale, NO)];
     [metaField setTextColor:LMRawColor(p.muted)];
@@ -891,7 +938,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
 
     NSString *pill = local ? @"Local .deb package" :
         [pkg isUpgradable] ? F(@"Update  %@ → %@", [pkg installedVersion], [pkg version]) :
-        [pkg isInstalled] ? F(@"Installed  %@", [pkg installedVersion]) : @"Available in APT catalog";
+        [pkg isInstalled] ? F(@"Installed  %@", [pkg installedVersion]) : [pkg edition] ? [pkg sourceTitle] : @"System package";
     replace(&heroPillText, pill);
     unsigned role = local ? p.warning : ([pkg isUpgradable] ? p.accentText : ([pkg isInstalled] ? p.success : p.accentText));
     heroPillFg = role;
@@ -1257,6 +1304,34 @@ static LMIcon iconForCategory(StoreCategory cat) {
     return b;
 }
 
+- (void)choice:(NSString *)key names:(NSArray *)titles keys:(NSArray *)keys current:(NSString *)current
+      selector:(SEL)action enabled:(BOOL)enabled {
+    [self flushActions];
+    LMChoice *picker = [controls objectForKey:key];
+    if (!picker) {
+        picker = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+        [picker setTarget:target]; [picker setAction:action];
+        [controls setObject:picker forKey:key]; [self addSubview:picker];
+    }
+    [used addObject:key];
+    if (![picker accessibilityExpanded]) {
+        if (![[picker itemTitles] isEqual:titles]) {
+            [picker removeAllItems];
+            [picker addItemsWithTitles:titles];
+        }
+        for (NSUInteger i = 0; i < [keys count]; i++)
+            [[picker itemAtIndex:i] setRepresentedObject:[NSArray arrayWithObject:[keys objectAtIndex:i]]];
+        NSUInteger index = [keys indexOfObject:current ?: @""];
+        [picker selectItemAtIndex:index == NSNotFound ? 0 : index];
+    }
+    [picker setEnabled:enabled]; [picker setHidden:NO];
+    [picker setFont:LMFont(LMTypeBodySize * scale, NO)];
+    [picker setToolTip:[picker titleOfSelectedItem]];
+    CGFloat h = controlHeight(scale);
+    [picker setFrame:NSMakeRect(x, y, width, h)];
+    y += h + LMSpace3;
+    [last setNextKeyView:picker]; last = picker;
+}
 - (void)gallery:(NSArray *)shots {
     if (![shots count]) return;
     [self flushActions];
@@ -1597,7 +1672,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
         path = [url path];
     }
     if (![path isKindOfClass:[NSString class]] || ![path hasPrefix:@"/"] ||
-        [path hasPrefix:@"//"] || ![path hasSuffix:@".deb"]) return nil;
+        [path hasPrefix:@"//"] || !packageFile(path)) return nil;
     return path;
 }
 - (NSDragOperation)draggingEntered:(id <NSDraggingInfo>)sender {
@@ -1608,7 +1683,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
         ![[pb types] containsObject:NSURLPboardType];
     NSString *path = textOnly ? nil : [self extractDebPathFromPasteboard:pb];
     if (!textOnly && !path) return NSDragOperationNone;
-    NSString *name = path ? [path lastPathComponent] : @"a local .deb URL";
+    NSString *name = path ? [path lastPathComponent] : @"a package file";
     [self setDragHover:YES hint:[NSString stringWithFormat:@"Drop %@ to inspect", name]];
     return NSDragOperationCopy;
 }
@@ -1632,7 +1707,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
 @end
 @implementation StoreWindow
 - (void)sendEvent:(NSEvent *)event {
-    if ([event type] == NSKeyDown && ![LMReview activeIn:self]) {
+    if ([event type] == NSKeyDown && ![LMReview activeIn:self] && ![[self firstResponder] isKindOfClass:[LMChoiceMenu class]]) {
         id resp = [self firstResponder];
         BOOL composing = [resp respondsToSelector:@selector(hasMarkedText)] && [(NSTextView *)resp hasMarkedText];
         if (!composing) {
@@ -1660,7 +1735,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
 @interface StoreSearch : LMBarField
 @end
 @implementation StoreSearch
-- (NSString *)accessibilityLabel { return @"Search all packages"; }
+- (NSString *)accessibilityLabel { return @"Search apps and packages"; }
 @end
 
 @implementation StoreAppController
@@ -1675,6 +1750,9 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [pageTransition release];
     [window setDelegate:nil]; [activityWindow setDelegate:nil];
     [window release]; [activityWindow release]; [lightboxWindow release];
+    [workers release]; [requests release]; [inventory release]; [sourceErrors release];
+    [sourceResults release]; [iconPaths release]; [iconBatch release]; [appIDs release]; [sourceReview release];
+    [matches release]; [remotes release]; [editions release]; [preferredSource release]; [selectedChannel release]; [sourceProgress release]; [issueEdition release];
     [lumenTheme release]; [backend release];
     [allPackages release]; [featuredPackages release]; [repositories release]; [packagesByName release];
     [firmwareDevices release]; [firmwareStatus release]; [firmwareError release];
@@ -1792,7 +1870,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             startupView = [[args objectAtIndex:++i] copy];
         } else if (literal || ![a hasPrefix:@"-"]) {
             NSString *decoded = StoreDecodeLocalPath(a);
-            if ([decoded length] && [[decoded lowercaseString] hasSuffix:@".deb"]) {
+            if ([decoded length] && packageFile(decoded)) {
                 [startupLocalDeb release];
                 startupLocalDeb = [decoded copy];
             }
@@ -1837,7 +1915,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [[browse addItemWithTitle:@"Open Local Package…" action:@selector(openLocal:) keyEquivalent:@"o"] setTarget:self];
     [[browse addItemWithTitle:@"Reload Catalog" action:@selector(refreshCatalog:) keyEquivalent:@"r"] setTarget:self];
     [[browse addItemWithTitle:@"Check for Updates" action:@selector(checkForUpdates:) keyEquivalent:@"R"] setTarget:self];
-    [[browse addItemWithTitle:@"Update All…" action:@selector(updateAll:) keyEquivalent:@"U"] setTarget:self];
+    [[browse addItemWithTitle:@"Update System Packages…" action:@selector(updateAll:) keyEquivalent:@"U"] setTarget:self];
     [browse addItem:[NSMenuItem separatorItem]];
     for (NSUInteger i = 0; i < categoryCount; i++) {
         StoreCategory cat = categories[i];
@@ -1897,6 +1975,11 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [self loadLumenTheme];
     [self installMainMenu];
     backend = [self newBackend];
+    workers = [NSOperationQueue new];
+    [workers setMaxConcurrentOperationCount:4];
+    requests = [NSMutableDictionary new]; inventory = [NSMutableDictionary new];
+    sourceErrors = [NSMutableDictionary new]; sourceResults = [NSMutableDictionary new];
+    preferredSource = [[[NSUserDefaults standardUserDefaults] stringForKey:@"StorePreferredSource"] copy];
     searchQuery = [@"" copy];
     pageProgress = 1.0;
     pageTransition = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
@@ -1926,14 +2009,14 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [searchField setSearchMode:YES];
     [surface addSubview:searchField];
     [searchField setDelegate:self]; [searchField setTarget:self]; [searchField setAction:@selector(searchSubmitted:)];
-    [[searchField cell] setPlaceholderString:@"Search all packages"];
-    [searchField setToolTip:@"Search all packages (Ctrl+F)"];
+    [[searchField cell] setPlaceholderString:@"Search apps and packages"];
+    [searchField setToolTip:@"Search apps and packages (Ctrl+F)"];
 
     back = barButton(surface, @"Browse", @"Browse", LMIconSidebarTrailing, YES, self, @selector(navigateBack:));
     clear = barButton(surface, @"Clear search", @"Clear", LMIconClose, YES, self, @selector(clearSearch:));
     reload = barButton(surface, @"Read this computer’s software lists again without going online (Ctrl+R)", @"Reload", LMIconRefresh, YES, self, @selector(refreshCatalog:));
     checkButton = barButton(surface, @"Download the latest software lists (Ctrl+Shift+R)", @"Check for Updates", LMIconDown, YES, self, @selector(checkForUpdates:));
-    updateAllButton = barButton(surface, @"Review and install every update at once (Ctrl+Shift+U)", @"Update All…", LMIconUp, NO, self, @selector(updateAll:));
+    updateAllButton = barButton(surface, @"Review system package updates (Ctrl+Shift+U)", @"Update System Packages…", LMIconUp, NO, self, @selector(updateAll:));
     [updateAllButton setPrimary:YES];
 
     filter = [[[StoreSegments alloc] initWithFrame:NSMakeRect(0, 0, 240, LMSizeTarget)
@@ -1982,13 +2065,14 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [NSApp activateIgnoringOtherApps:YES];
     for (NSUInteger i = 0; i < categoryCount; i++) {
         StoreCategory cat = categories[i];
-        if ([startupView isEqual:[[StoreValidators titleForCategory:cat] lowercaseString]]) activeCategory = cat;
+        if ([[startupView lowercaseString] isEqual:[[StoreValidators titleForCategory:cat] lowercaseString]]) activeCategory = cat;
     }
-    if ([startupView isEqual:@"localdeb"]) activeCategory = StoreCategoryLocalDeb;
+    if ([[startupView lowercaseString] isEqual:@"localdeb"]) activeCategory = StoreCategoryLocalDeb;
     if (kinds) activeCategory = StoreCategoryOpens;
     [self selectCategory:activeCategory];
     [kinds load];
     [self refreshCatalog:nil];
+    [self readSources:NO];
     [self refreshFirmware:nil];
     if ([startupLocalDeb length]) [self inspectLocalDebPath:startupLocalDeb];
 }
@@ -2062,7 +2146,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 
 - (BOOL)canNavigate { return ![LMReview activeIn:window] && !job; }
 - (BOOL)showPage {
-    return detailPackage || (![searchQuery length] &&
+    return detailPackage || [self needsSourceSetup] || (![searchQuery length] &&
         (activeCategory == StoreCategoryRepositories || activeCategory == StoreCategoryLocalDeb ||
          activeCategory == StoreCategoryFirmware || activeCategory == StoreCategoryOpens));
 }
@@ -2072,17 +2156,20 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 - (NSString *)emptyCatalogHeading {
     if (!catalogLoaded && ![catalogError length]) return @"Loading software catalog…";
-    if (loading) return @"Reloading local APT indexes…";
+    if (loading) return @"Reading software lists…";
+    if ([self sourceHint]) return [self sourceHint];
     if (searchTimer != nil) return @"Searching packages…";
     if ([catalogError length]) return @"Catalog unavailable";
     if ([self missingCatalogHeading]) return [self missingCatalogHeading];
     if ([searchQuery length]) return @"No matching packages";
-    if (activeCategory == StoreCategoryUpdates) return @"All packages are up to date";
+    if (activeCategory == StoreCategoryUpdates) return @"No updates listed";
     return @"No packages in this section";
 }
 - (NSString *)emptyCatalogDetail {
     if ((!catalogLoaded && ![catalogError length]) || loading)
-        return @"Reading cached Debian APT metadata. Packages will appear momentarily.";
+        return @"Reading software lists saved on this computer.";
+    if ([self sourceHint]) return activeCategory == StoreCategoryFlatpak && ![remotes count] ?
+        @"Open Repositories to add Flathub or another source." : @"";
     if (searchTimer != nil) return @"Matching names, descriptions, and sections…";
     if ([catalogError length]) return catalogError;
     if ([self missingCatalogHeading]) return [self missingCatalogDetail];
@@ -2128,6 +2215,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (!compact) showNavigation = NO;
     BOOL navOnly = NSIsEmptyRect(layout.detail);
     BOOL showPage = [self showPage], list = !showPage && !editingRepo;
+    BOOL focusPage = showPage && [window firstResponder] == results;
+    BOOL focusResults = list && [window firstResponder] == page;
     if (NSIsEmptyRect(layout.navigation) && [window firstResponder] == navigation)
         [window makeFirstResponder:back];
     [sidebar setHidden:NSIsEmptyRect(layout.navigation)];
@@ -2180,6 +2269,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         NSMakeRect(left, y, searchW, buttonH), rtl)];
 
     BOOL canNav = [self canNavigate];
+    NSString *placeholder = activeCategory == StoreCategorySnap ? @"Search the Snap Store" :
+        activeCategory == StoreCategoryFlatpak ? @"Search Flatpak apps" :
+        activeCategory == StoreCategoryAPT ? @"Search system packages" : @"Search apps and packages";
+    if (![[[searchField cell] placeholderString] isEqual:placeholder]) [[searchField cell] setPlaceholderString:placeholder];
     [searchField setEnabled:canNav];
     [back setEnabled:canNav];
     [clear setEnabled:canNav];
@@ -2198,7 +2291,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 
     // Where there is nothing to filter yet, or in Updates, the same place holds Check for Updates.
     BOOL showCheck = list && !navOnly && [self showsCheckButton];
-    BOOL showFilter = list && !navOnly && !showCheck && (searching || activeCategory < StoreCategoryInstalled);
+    BOOL showFilter = list && !navOnly && !showCheck && (searching || activeCategory < StoreCategoryInstalled || (activeCategory >= StoreCategoryAPT && activeCategory <= StoreCategoryFlatpak));
     // Update All sits after Check for Updates, as Update All Firmware does on its page.
     BOOL showAll = list && !navOnly && [self showsUpdateAllButton];
     [checkButton setHidden:!showCheck];
@@ -2226,10 +2319,12 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [NSDictionary dictionaryWithObject:[heading font] forKey:NSFontAttributeName]) : title];
 
         NSString *hint = nil;
-        if (!catalogLoaded) {
-            hint = catalogError ?: @"Reading the local APT indexes…";
+        if ([self sourceHint]) {
+            hint = [self sourceHint];
+        } else if (!catalogLoaded) {
+            hint = catalogError ?: @"Reading software lists…";
         } else if (loading && !results->grid.count) {
-            hint = @"Reloading local APT indexes…";
+            hint = @"Reading software lists…";
         } else if ([self listsHint]) {
             hint = [self listsHint];
         } else if (searchTimer != nil && !results->grid.count) {
@@ -2239,11 +2334,11 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         } else if (activeCategory == StoreCategoryUpdates && !results->grid.count && !searching) {
             hint = @"Everything is up to date.";
         } else if (!searching && activeCategory == StoreCategoryDiscover && ![filter selectedIndex]) {
-            hint = @"Featured software from your APT catalog";
+            hint = @"Apps to try from your software sources";
         } else if (activeCategory == StoreCategoryUpdates && !searching) {
             hint = results->grid.count == 1 ? @"1 update is ready" : F(@"%@ updates are ready", N(results->grid.count));
         } else {
-            hint = F(@"%@ packages in the local catalog", N(results->grid.count));
+            hint = results->grid.count == 1 ? @"1 result" : F(@"%@ results", N(results->grid.count));
         }
         [subtitle setStringValue:hint];
         CGFloat start = y;
@@ -2277,6 +2372,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (![listScroll isHidden]) { [listScroll setFrame:body]; [results fit:[listScroll contentSize]]; }
     if (![pageScroll isHidden]) { [pageScroll setFrame:body]; [self updatePage]; }
 
+    if (!navOnly && focusPage) [window makeFirstResponder:page];
+    if (!navOnly && focusResults) [window makeFirstResponder:results];
     surface->footerTopY = foot;
     CGFloat aw = MAX(ceil(80 * scale), barButtonWidth(@"Activity", -1, scale, LMSpace3));
     NSRect actLocal = NSMakeRect(w - inset - aw, foot + LMSpace3, aw, buttonH);
@@ -2331,6 +2428,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         StorePackage *pkg = detailPackage;
         BOOL local = [[pkg localDebPath] length] > 0;
         [page packageHeader:pkg local:local];
+        if ([pkg edition]) enabled = [self canNavigate] && !needsReload;
         if (local) {
             [page line:@"path" text:[pkg localDebPath]];
             [page line:@"trust" text:@"Local files can run administrator scripts. Verify the source and checksum before installing."];
@@ -2345,7 +2443,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [page endActions];
             [self renderLiveTransactionOnPage];
         } else {
-            BOOL canUpgradeOrInstall = ![pkg isInstalled] || [pkg isUpgradable];
+            BOOL switchChannel = selectedChannel && ![selectedChannel isEqual:[[pkg edition] objectForKey:@"channel"]];
+            BOOL canUpgradeOrInstall = ![pkg isInstalled] || [pkg isUpgradable] || switchChannel;
             [page beginActions];
             if ([pkg isInstalled] && [kinds file] && [kinds appForPackage:[pkg name]]) {
                 [page action:F(StoreText(@"opens.open"), [kinds fileName]) selector:@selector(openKindFile:)
@@ -2355,7 +2454,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
                         icon:LMIconForward primary:!canUpgradeOrInstall];
             }
             if (canUpgradeOrInstall) {
-                [[page action:[pkg isInstalled] ? @"Review Update…" : @"Review Install…"
+                [[page action:[pkg isInstalled] ? (switchChannel ? @"Review Switch…" : @"Review Update…") : @"Review Install…"
                      selector:@selector(change:) key:@"change"
                          icon:[pkg isInstalled] ? LMIconUp : LMIconDown
                       primary:YES] setEnabled:enabled];
@@ -2367,9 +2466,24 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [page endActions];
             [self renderLiveTransactionOnPage];
         }
-        [page line:@"description" text:[pkg fullDescription]];
-        if (!local) {
-            [page section:@"Debian Screenshots"];
+        if ([issueEdition isEqual:[pkg name]] && failed && [outcome length] && !job)
+            [page line:@"app-error" text:outcome];
+        if (!local) [self showEditions];
+        if ([[pkg fullDescription] length]) {
+            [page section:local ? @"About this package" : @"About"];
+            [page line:@"description" text:[pkg fullDescription]];
+        }
+        if ([pkg edition]) {
+            if ([detailScreenshots count]) [page gallery:detailScreenshots];
+            else if (screenshotsFetching && screenshotProgressVisible)
+                [page loadingLine:@"details" text:@"Getting app details…" label:@"Getting app details" active:YES];
+            if ([screenshotStatus length]) [page line:@"source-note" text:screenshotStatus];
+            [page line:@"identifier" text:F(@"%@  ·  %@", [pkg sourceTitle], [pkg packageID])];
+            [page end];
+            return;
+        }
+        if (!local && ([detailScreenshots count] || screenshotsFetching)) {
+            [page section:@"Screenshots"];
             if ([detailScreenshots count]) {
                 [page gallery:detailScreenshots];
             } else {
@@ -2385,8 +2499,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [page line:@"maintainer" text:[pkg maintainer]];
         [page line:@"homepage" text:[pkg homepage]];
         if ([[pkg depends] length]) {
-            [page section:@"Dependencies"];
-            [page line:@"depends" text:[pkg depends]];
+            [[page action:showTechnical ? @"Hide Dependencies" : @"Show Dependencies"
+                 selector:@selector(toggleDependencies:) key:@"show-deps" icon:-1 primary:NO] setEnabled:[self canNavigate]];
+            if (showTechnical) [page line:@"depends" text:[pkg depends]];
         }
         if (local) {
             [page section:@"APT simulation"];
@@ -2394,12 +2509,16 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [page section:@"Archive contents · first 30 entries"];
             [page codeBlock:@"contents" text:[pkg debContents]];
         }
+    } else if ([self needsSourceSetup]) {
+        [self showSourceSetup];
     } else if (activeCategory == StoreCategoryRepositories) {
         [page line:@"title" text:@"Repositories"];
-        [page line:@"meta" text:@"APT reads software from these sources. Only sources added by Store can be removed here."];
-        [[page action:@"Add Repository…" selector:@selector(addSource:) key:@"add"
+        [page line:@"meta" text:@"Choose where to get apps. You’ll review any changes before they happen."];
+        [[page action:@"Add System Repository…" selector:@selector(addSource:) key:@"add"
                  icon:LMIconPlus primary:YES] setEnabled:enabled || (!loading && [self canNavigate])];
         [self renderLiveTransactionOnPage];
+        [self showSourceSettings];
+        [page section:@"System package sources"];
         for (StoreRepository *repo in repositories) {
             NSString *rid = [repo repoId];
             NSUInteger index = [repositories indexOfObjectIdenticalTo:repo];
@@ -2483,9 +2602,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             }
         }
     } else {
-        [page line:@"title" text:@"Inspect a Debian package"];
-        [page line:@"meta" text:@"Review package metadata, contents, and simulated APT dependency changes before deciding."];
-        [page dropWellTitle:inspecting ? @"Inspecting local package…" : @"Drop a .deb file anywhere in Store"
+        [page line:@"title" text:@"Open a software package"];
+        [page line:@"meta" text:@"Choose a .deb, .flatpak, .flatpakref or .flatpakrepo file to review it."];
+        [page dropWellTitle:inspecting ? @"Inspecting local package…" : @"Drop a package file anywhere in Store"
                    subtitle:inspecting ? @"Reading archive headers and running a read-only APT simulation…"
                                        : @"Inspection is read-only and never installs or executes package scripts."
                        busy:inspecting
@@ -2495,6 +2614,12 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         if (failed) [page line:@"error" text:outcome];
     }
     [page end];
+}
+
+- (void)toggleDependencies:(id)sender {
+    if (![self canNavigate]) return;
+    showTechnical = !showTechnical;
+    [self updatePage];
 }
 
 - (void)launch:(id)sender {
@@ -2515,28 +2640,36 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (void)publishResults:(NSString *)selected {
     BOOL searching = [searchQuery length] > 0;
     NSInteger mode = [filter selectedIndex];
-    NSArray *source = !searching && activeCategory == StoreCategoryDiscover ? featuredPackages : allPackages;
-    NSMutableArray *exact = [NSMutableArray array], *prefix = [NSMutableArray array], *rest = [NSMutableArray array];
-    for (StorePackage *pkg in source) {
-        if (!searching) {
-            if (activeCategory == StoreCategoryInstalled && ![pkg isInstalled]) continue;
-            if (activeCategory == StoreCategoryUpdates && ![pkg isUpgradable]) continue;
-            if (activeCategory > StoreCategoryDiscover && activeCategory < StoreCategoryInstalled &&
-                [pkg category] != activeCategory) continue;
-            if (activeCategory >= StoreCategoryRepositories) break;
+    NSArray *source = searching ? matches : activeCategory == StoreCategoryDiscover ? featuredPackages : allPackages;
+    NSMutableArray *rows = [NSMutableArray array];
+    // Browsing starts with graphical apps. A typed search still reaches
+    // every system package, including command-line tools and libraries.
+    if (!searching && activeCategory == StoreCategoryAPT) {
+        NSMutableSet *names = [NSMutableSet setWithArray:[appIDs allValues] ?: [NSArray array]];
+        [names addObjectsFromArray:[featuredPackages valueForKey:@"name"]];
+        NSMutableArray *apps = [NSMutableArray array];
+        for (NSString *name in [[names allObjects] sortedArrayUsingSelector:@selector(compare:)]) {
+            StorePackage *app = [packagesByName objectForKey:name];
+            if (app) [apps addObject:app];
         }
-        if ((mode == 1 && ![pkg isInstalled]) || (mode == 2 && [pkg isInstalled])) continue;
-        if (!searching) { [rest addObject:pkg]; continue; }
-        NSString *name = [pkg name], *display = [[pkg displayName] lowercaseString];
-        if ([name isEqual:searchQuery] || [display isEqual:searchQuery]) [exact addObject:pkg];
-        else if ([name hasPrefix:searchQuery] || [display hasPrefix:searchQuery]) [prefix addObject:pkg];
-        else if ([name rangeOfString:searchQuery].location != NSNotFound ||
-            [[pkg summary] rangeOfString:searchQuery options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [[pkg section] rangeOfString:searchQuery options:NSCaseInsensitiveSearch].location != NSNotFound) [rest addObject:pkg];
+        if ([apps count]) source = apps;
     }
-    [exact addObjectsFromArray:prefix];
-    [exact addObjectsFromArray:rest];
-    [results display:exact selected:selected];
+    if (activeCategory != StoreCategorySnap && activeCategory != StoreCategoryFlatpak) {
+        for (StorePackage *pkg in source) {
+            if (!searching) {
+                if (activeCategory == StoreCategoryInstalled && ![pkg isInstalled]) continue;
+                if (activeCategory == StoreCategoryUpdates && ![pkg isUpgradable]) continue;
+                if (activeCategory > StoreCategoryDiscover && activeCategory < StoreCategoryInstalled &&
+                    [pkg category] != activeCategory) continue;
+                if (activeCategory >= StoreCategoryRepositories && activeCategory != StoreCategoryAPT) break;
+            }
+            if ((mode == 1 && ![pkg isInstalled]) || (mode == 2 && [pkg isInstalled])) continue;
+            [rows addObject:pkg];
+        }
+    }
+    [self mergeApps:rows];
+    [results display:rows selected:selected];
+    [self loadIcons];
     NSMutableArray *titles = [NSMutableArray array];
     for (NSUInteger i = 0; i < categoryCount; i++) [titles addObject:[StoreValidators titleForCategory:categories[i]]];
     [navigation display:titles selected:searching || activeCategory == StoreCategoryOpens ? nil
@@ -2551,6 +2684,11 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 
 - (void)leaveDetail {
+    for (NSString *key in [NSArray arrayWithObjects:@"detail", @"media", nil]) {
+        [[requests objectForKey:key] stopReading]; [requests removeObjectForKey:key];
+    }
+    showTechnical = showChannels = reloadEdition = NO;
+    replace(&editions, nil); replace(&selectedChannel, nil);
     screenshotGeneration++;
     screenshotsFetching = screenshotProgressVisible = lightboxLoadingFull = NO;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealLightboxProgress) object:nil];
@@ -2577,6 +2715,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [searchField setStringValue:@""];
     [filter setSelectedIndex:0];
     if (cat >= StoreCategoryRepositories) [self triggerPageSettle];
+    [self searchSources];
     [self publishResults:nil];
     [results scrollPoint:NSZeroPoint];
     [page scrollPoint:NSZeroPoint];
@@ -2585,8 +2724,11 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [StoreValidators titleForCategory:cat], (unsigned long)results->grid.count);
 }
 
-- (void)openPackageDetail:(StorePackage *)pkg {
-    if (!pkg || ![self canNavigate] || [packagesByName objectForKey:[pkg name]] != pkg) return;
+- (void)openPackageDetail:(StorePackage *)pkg fetchMedia:(BOOL)fetch {
+    submitAfterSearch = NO;
+    if (!pkg || ![self canNavigate]) return;
+    if ([pkg edition]) { [self openEdition:pkg]; return; }
+    if ([packagesByName objectForKey:[pkg name]] != pkg) return;
     [self leaveDetail];
     replace(&detailPackage, pkg);
     replace(&launchCommand, launchArguments(pkg));
@@ -2599,12 +2741,20 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [self layoutMainWindow];
     [page scrollPoint:NSZeroPoint];
     [window makeFirstResponder:page];
+    [self findEditions];
+    [self updatePage];
     if (![pkg detailsLoaded]) [backend loadDetailsForPackageAsync:[pkg name] generation:screenshotGeneration];
-    [backend fetchScreenshotsForPackageAsync:[pkg name] generation:screenshotGeneration];
+    if (!fetch) screenshotsFetching = NO;
+    else [backend fetchScreenshotsForPackageAsync:[pkg name] generation:screenshotGeneration];
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: detail=%@ version=%@", [pkg name], [pkg version]);
 }
 
+- (void)openPackageDetail:(StorePackage *)pkg {
+    [self openPackageDetail:pkg fetchMedia:YES];
+}
+
 - (void)navigateBack:(id)sender {
+    submitAfterSearch = NO;
     if (![self canNavigate]) return;
     if (detailPackage || editingRepo) {
         BOOL local = [[detailPackage localDebPath] length] > 0;
@@ -2630,13 +2780,14 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [self reopen:nil];
     showNavigation = editingRepo = NO;
     if (detailPackage) [self leaveDetail];
-    if (activeCategory >= StoreCategoryRepositories && ![searchQuery length]) [self selectCategory:StoreCategoryDiscover];
+    if ([self showPage] && ![searchQuery length] && ![self needsSourceSetup]) [self selectCategory:StoreCategoryDiscover];
     [self layoutMainWindow];
     [searchField selectText:nil];
 }
 
 - (void)controlTextDidChange:(NSNotification *)note {
     if ([note object] != searchField || ![self canNavigate]) return;
+    submitAfterSearch = NO;
     [searchTimer invalidate];
     searchTimer = [NSTimer scheduledTimerWithTimeInterval:LMTimeActivityDelay / 1000.0
         target:self selector:@selector(searchTimer:) userInfo:nil repeats:NO];
@@ -2649,7 +2800,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (void)searchSubmitted:(id)sender {
     if (![self canNavigate]) return;
     [self applySearchNow];
-    if ([searchQuery length] && results->grid.count) [results activateRow:0];
+    if ([searchQuery length] && ([requests objectForKey:@"matches"] || (!results->grid.count &&
+        ([requests objectForKey:@"find.snap"] || [requests objectForKey:@"find.flatpak"])))) submitAfterSearch = YES;
+    else if ([searchQuery length] && results->grid.count) [results activateRow:0];
 }
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)command {
     if (control != searchField || [editor hasMarkedText]) return NO;
@@ -2691,11 +2844,13 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (![q length]) [filter setSelectedIndex:savedFilter];
     [self leaveDetail];
     replace(&searchQuery, q);
+    [self searchSources];
     [self publishResults:[q length] ? nil : savedSelection];
     [results scrollPoint:[q length] ? NSZeroPoint : savedPosition];
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: search=<%@>", q);
 }
 - (void)filterChanged:(id)sender {
+    submitAfterSearch = NO;
     [self publishResults:[results selected]];
     [results scrollPoint:NSZeroPoint];
 }
@@ -2719,7 +2874,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [results setNeedsDisplay:YES];
     [self layoutMainWindow];
     [backend loadCatalogAsync];
-    if (sender) [self refreshFirmware:nil];
+    if (sender) { [self reloadApps]; [self refreshFirmware:nil]; }
 }
 
 - (void)revealFirmwareProgress {
@@ -2796,11 +2951,12 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     } else if (needsReload && failed) {
         [self reconcileRecoveryWithCatalog];
     }
-    if (detailPackage && ![[detailPackage localDebPath] length]) {
+    if (detailPackage && [self canNavigate] && ![detailPackage edition] && ![[detailPackage localDebPath] length]) {
         StorePackage *updated = [packagesByName objectForKey:[detailPackage name]];
         [self leaveDetail];
-        if (updated) [self openPackageDetail:updated];
+        if (updated) [self openPackageDetail:updated fetchMedia:!localReload];
     }
+    [self filterSystemPackages];
     [self publishResults:[results selected]];
     [self considerListRefresh];
     [self layoutMainWindow];
@@ -2954,7 +3110,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [detailPackage displayName], (long)(index + 1), (unsigned long)count]];
     [lightboxSurface setScreenshotImage:[shot fullImage] ?: [shot smallImage]];
     [lightboxCaption setStringValue:[detailPackage displayName]];
-    [lightboxMeta setStringValue:[NSString stringWithFormat:@"%@  ·  Debian v%@  ·  screenshots.debian.net",
+    [lightboxMeta setStringValue:[detailPackage edition] ? [detailPackage sourceTitle] : [NSString stringWithFormat:@"%@  ·  Debian v%@  ·  screenshots.debian.net",
         [detailPackage name], [shot version]]];
     [self layoutLightbox];
     if (![lightboxWindow isVisible]) [lightboxWindow center];
@@ -3080,6 +3236,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
 }
 - (NSString *)liveTransactionHeading {
+    if (sourceApplying) return [job label];
     NSTimeInterval now = LMMotionNow();
     NSString *clock = formatElapsedClock(txStartedAt > 0 ? (now - txStartedAt) : 0);
     BOOL fwJob = [[pending action] hasPrefix:@"fwupd-"];
@@ -3108,6 +3265,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
 }
 - (NSString *)liveApplyingSummary {
+    if (sourceApplying) return sourceProgress ?: [job label];
     if ([self isUpdateAll:pending]) return [self updateAllSummary];
     NSString *title = [pending title] ?: @"Transaction";
     if (cancelTooLate) title = F(@"%@ · %@", title, kCancelTooLate);
@@ -3168,6 +3326,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     return cancelTooLate ? @"Cancel came a moment too late: the installation had begun, and stopping it part-way would leave software half installed.\n" : @"";
 }
 - (NSString *)liveTransactionGuidance {
+    if (sourceApplying) return @"You can close Store. Activity will show how the change finishes.";
     if ([self isUpdateAll:pending]) return [self updateAllGuidance];
     NSTimeInterval now = LMMotionNow();
     NSTimeInterval elapsed = txStartedAt > 0 ? MAX(0.0, now - txStartedAt) : 0.0;
@@ -3253,7 +3412,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
               body:[self liveTransactionGuidance]
             accent:YES];
     [page beginActions];
-    [page action:@"View Live Output…" selector:@selector(showActivity:) key:@"live.activity"
+    [page action:sourceApplying ? @"Show Activity" : @"View Live Output…" selector:@selector(showActivity:) key:@"live.activity"
             icon:LMIconDocument primary:NO];
     if ([job canStop]) {
         [page action:@"Cancel" selector:@selector(stop:) key:@"live.cancel"
@@ -3295,6 +3454,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (void)beginJob:(NSString *)label canStop:(BOOL)safe {
     NSAssert(!job, @"Concurrent Store transaction");
     batchUnfinished = NO;
+    replace(&issueEdition, nil);
     job = [LMActivity begin:label owner:self show:@selector(reopen:) stop:safe ? @selector(cancelJob:) : NULL];
     [job setAppIdentifier:@"org.lumenstep.store"];
     if (applying) showProgress = YES;
@@ -3324,6 +3484,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 - (void)cancelJob:(LMActivity *)sender {
     if (sender != job || canceling || cancelingAuth || cancelingWait) return;
+    if ([requests objectForKey:@"review"]) { [self cancelSourceReview]; return; }
     if (applying) {
         // Before the password, the request is withdrawn. While the helper
         // waits for another package manager, it is asked to stop and answers
@@ -3365,7 +3526,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [job setStatusText:liveJobSummary];
     }
     NSString *summary = job ? liveJobSummary :
-        loading ? @"Reading local APT indexes…" :
+        loading ? @"Reading software lists…" :
         refreshing ? F(@"%@%@", listCount ? @"Checking for updates…" : @"Downloading the software catalog…",
             refreshPercent > 0 ? F(@" %ld%%", (long)refreshPercent) : @"") :
         (firmwareLoading && activeCategory == StoreCategoryFirmware) ? @"Checking firmware devices…" :
@@ -3375,9 +3536,13 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     BOOL warnLock = (job && applying && txPhase == StoreTxPhaseWaitingLock);
     unsigned statusHex = (!job && (failed || catalogError)) ? p.critical :
         ((warnIdleAuth || warnLock) ? p.warning : p.muted);
+    BOOL inlineIssue = !job && failed && !catalogError && summary == outcome &&
+        ([issueEdition isEqual:[detailPackage name]] || [self needsSourceSetup] ||
+         (activeCategory == StoreCategoryLocalDeb && !detailPackage && ![pageScroll isHidden]));
+    // Keep the full issue in Activity and by the action that can resolve it.
     [status setTextColor:LMRawColor(statusHex)];
-    [status setToolTip:summary];
-    [status setStringValue:LMFit(summary, MAX(1, NSWidth([status frame]) - LMSpace2),
+    [status setToolTip:inlineIssue ? nil : summary];
+    [status setStringValue:LMFit(inlineIssue ? @"" : summary, MAX(1, NSWidth([status frame]) - LMSpace2),
         [NSDictionary dictionaryWithObject:[status font] forKey:NSFontAttributeName])];
     [cancel setHidden:![job canStop]];
 
@@ -3421,7 +3586,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         NSLog(@"Store: activity says <%@>", here);
     }
     if (job) {
-        if (applying) {
+        if (sourceApplying) {
+            [activityPage line:@"guidance" text:@"You can keep working. Leave the computer on until this finishes."];
+        } else if (applying) {
             [activityPage infoCard:@"pipeline"
                              title:@"Transaction stages"
                               body:[self livePipelineText]
@@ -3452,7 +3619,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [activityPage action:@"Show Store" selector:@selector(reopen:) key:@"return"
                         icon:-1 primary:NO];
         [activityPage endActions];
-        if (applying) {
+        if (applying && !sourceApplying) {
             [activityPage section:@"Live output"];
             [activityPage codeBlock:@"log" text:[txLiveOutput length] ? txLiveOutput :
                 (txPhase == StoreTxPhaseAuthorizing
@@ -3479,7 +3646,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [activityPage endActions];
         if (failed || catalogError) {
             [activityPage line:@"help" text:batchUnfinished ?
-                @"Updates that were installed stay installed. The details below say what stopped the others. When that is put right, choose Update All again." :
+                @"Updates that were installed stay installed. The details below say what stopped the others. When that is put right, choose Update System Packages again." :
                 needsReload ?
                 @"Store could not tell how this ended. Reload Catalog reads what is installed now, and Installed shows it. Then review the change again: Store checks a plan once more before it changes anything." :
                 @"No packages were modified. Check the details below, then return to Store when ready."];
@@ -3539,7 +3706,13 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 - (NSApplicationTerminateReply)requestQuit {
     if ([LMReview activeIn:window]) { [[LMReview activeIn:window] cancel:self]; return NSTerminateCancel; }
-    if (!job) return NSTerminateNow;
+    if (!job) {
+        for (NSOperation *operation in [requests allValues]) {
+            if ([operation isKindOfClass:[StoreWorker class]]) [(StoreWorker *)operation stopReading];
+            else [operation cancel];
+        }
+        return NSTerminateNow;
+    }
     if (applying) [self showActivity:nil];
     else { quitPending = YES; [self stop:nil]; }
     return NSTerminateCancel;
@@ -3550,10 +3723,11 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if ([[detailPackage localDebPath] length]) [self selectCategory:StoreCategoryLocalDeb];
     recovering = YES;
     [self refreshCatalog:nil];
+    [self reloadApps];
     [self refreshFirmware:nil];
 }
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
-    if (![self canNavigate] || ![[filename lowercaseString] hasSuffix:@".deb"]) return NO;
+    if (![self canNavigate] || !packageFile(filename)) return NO;
     [self inspectLocalDebPath:filename];
     return YES;
 }
@@ -3572,12 +3746,13 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     [panel setAllowsMultipleSelection:NO];
     [panel setCanChooseDirectories:NO];
-    [panel setTitle:@"Inspect a Debian package"];
+    [panel setTitle:@"Open a software package"];
     if ([panel runModal] == NSOKButton) [self inspectLocalDebPath:[[panel filenames] firstObject]];
 }
 - (void)inspectLocalDebPath:(NSString *)path {
     if (![self canNavigate]) return;
     [self selectCategory:StoreCategoryLocalDeb];
+    if (flatpakFile(path)) { [self inspectFlatpak:path]; return; }
     inspecting = YES;
     [self beginJob:@"Inspecting local package…" canStop:YES];
     [backend inspectLocalDebAsync:path];
@@ -3659,6 +3834,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [backend previewRemoveRepoAsync:[r repoId]];
 }
 - (void)change:(id)sender {
+    if ([detailPackage edition]) {
+        [self requestChange:[detailPackage isInstalled] ? @"update" : @"install"]; return;
+    }
     if (![self canPlan] || !detailPackage) return;
     if (localPreview) { [self showReview:localPreview]; return; }
     [self beginJob:F(@"Checking dependencies for %@…", [detailPackage name]) canStop:YES];
@@ -3666,6 +3844,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         packageName:[detailPackage name]];
 }
 - (void)remove:(id)sender {
+    if ([detailPackage edition]) { [self requestChange:@"remove"]; return; }
     if (![self canPlan] || ![detailPackage isInstalled]) return;
     [self beginJob:F(@"Checking removal of %@…", [detailPackage name]) canStop:YES];
     [backend previewPackageActionAsync:@"remove-pkg" packageName:[detailPackage name]];
@@ -3754,7 +3933,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [body appendString:@"\n\nAC power required: Keep your computer connected to mains power during the updates."];
         }
     } else if ([self isUpdateAll:preview]) {
-        verb = @"Update All";
+        verb = @"Update";
         [body appendFormat:@"\n\n%@", [self updateAllExplanation:preview]];
     } else {
         if ([action isEqual:@"remove-pkg"]) verb = @"Remove";
@@ -3797,7 +3976,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
     replace(&pending, preview);
     LMReview *sheet = [LMReview presentIn:window header:LMHeaderClass() ? LMSizeHeader : 0
-        title:[preview title] explanation:body confirm:simulation ? nil : verb target:self action:@selector(reviewed:)];
+        title:[self isUpdateAll:preview] ? @"Update System Packages?" : [preview title] explanation:body confirm:simulation ? nil : verb target:self action:@selector(reviewed:)];
     // Removing software or a source is the loss this sheet confirms. Installing and checking lose nothing.
     [sheet setConstructive:![verb hasPrefix:@"Remove"]];
     if ([self isUpdateAll:preview]) {
@@ -3970,7 +4149,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         replace(&outcome, code == STORE_CANCELLED
             ? (batch ? @"Update All was canceled while it waited. Nothing was changed, and the updates are still here."
                      : F(@"%@ · Canceled while it waited. Nothing was changed.", [preview title]))
-            : (batch ? @"Another program was still installing software after ten minutes, so nothing was updated. Choose Update All again when it has finished."
+            : (batch ? @"Another program was still installing software after ten minutes, so nothing was updated. Choose Update System Packages again when it has finished."
                      : F(@"%@ · Another program was still installing software after ten minutes, so nothing was changed. Try again when it has finished.", [preview title])));
         replace(&diagnostic, output);
         replace(&pending, nil);
@@ -4028,6 +4207,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [self refreshFirmware:nil];
         }
         if (!isFwupdAction) {
+            [self reloadApps];
             [self refreshCatalog:nil];
         }
     }
@@ -4198,5 +4378,6 @@ static NSDictionary *bridgeError(NSString *text) {
 }
 @end
 
+#include "StoreSources.inc"
 #include "StoreCatalogRefresh.inc"
 #include "StoreUpdateAll.inc"

@@ -10,12 +10,12 @@ cat > "$app/Resources/Info-gnustep.plist" <<'PLIST'
     NSExecutable = LumenStore;
     NSPrincipalClass = NSApplication;
     ApplicationName = "Lumen Store";
-    ApplicationDescription = "Native GNUstep Debian APT App Store for LumenStep";
+    ApplicationDescription = "Native GNUstep App Store for LumenStep";
     NSTypes = (
         {
-            NSUnixExtensions = ( "deb" );
+            NSUnixExtensions = ( "deb", "flatpak", "flatpakref", "flatpakrepo" );
             NSRole = Viewer;
-            NSHumanReadableName = "Debian Package";
+            NSHumanReadableName = "Software Package";
         }
     );
 }
@@ -32,7 +32,7 @@ gcc $flags -o "$app/LumenStore" \
 # table it shares with the opener.
 rm -rf "$app/Resources/English.lproj"
 cp -r store/English.lproj "$app/Resources/"
-install -m644 store/app_kinds.py open/kinds.json "$app/Resources/"
+install -m644 store/app_kinds.py store/providers.py store/snap_provider.py store/flatpak_provider.py open/kinds.json "$app/Resources/"
 
 gcc -std=gnu11 -O2 -Wall -Wextra -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
     -o build/store/lumen-store-helper store/lumen-store-helper.c

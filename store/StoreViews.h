@@ -45,6 +45,12 @@
     NSInteger savedFilter;
     NSTimer *searchTimer;
 
+    NSOperationQueue *workers;
+    NSMutableDictionary *requests, *inventory, *sourceErrors, *sourceResults;
+    NSDictionary *appIDs, *sourceReview, *iconPaths, *iconBatch;
+    NSArray *remotes, *editions, *matches;
+    NSString *preferredSource, *selectedChannel, *sourceProgress, *issueEdition;
+    BOOL submitAfterSearch, sourceApplying, showTechnical, showChannels, localReload, reloadEdition;
     StorePackage *detailPackage;
     NSArray *detailScreenshots;
     NSString *screenshotStatus;

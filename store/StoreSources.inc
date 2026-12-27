@@ -1,0 +1,627 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Included by StoreViews.m. Catalog identity, presentation and the review
+// boundary are separate. Grouping never changes an operation's provider.
+static NSArray *appProviders(void) {
+    return [NSArray arrayWithObjects:@"snap", @"flatpak", nil];
+}
+static NSMutableDictionary *appRequest(NSString *provider, NSString *op) {
+    return [NSMutableDictionary dictionaryWithObjectsAndKeys:provider, @"provider", op, @"op", nil];
+}
+static NSString *pickerKey(LMChoice *sender) {
+    return [[[sender selectedItem] representedObject] firstObject];
+}
+static NSString *appScope(NSDictionary *item) {
+    return [[item objectForKey:@"scope"] isEqual:@"user"] ? @"Just you" : @"Everyone";
+}
+static BOOL isSnapBridge(StorePackage *pkg) {
+    return ![pkg edition] && ([[pkg name] isEqual:@"firefox"] || [[pkg name] isEqual:@"thunderbird"] ||
+        [[pkg name] isEqual:@"chromium-browser"])
+        && ([[pkg version] rangeOfString:@"snap"].location != NSNotFound ||
+            [[pkg summary] rangeOfString:@"snap" options:NSCaseInsensitiveSearch].location != NSNotFound);
+}
+// Stable releases and personal installations take precedence over an
+// arbitrary sort by installation ID. An installed copy always comes first.
+static BOOL preferEdition(StorePackage *candidate, StorePackage *current, NSString *preferred) {
+    if (!current) return YES;
+    if ([candidate isInstalled] != [current isInstalled]) return [candidate isInstalled];
+    BOOL chosen = [[candidate provider] isEqual:preferred];
+    if (chosen != [[current provider] isEqual:preferred]) return chosen;
+    NSDictionary *a = [candidate edition], *b = [current edition];
+    BOOL stable = [[[a objectForKey:@"channel"] lastPathComponent] isEqual:@"stable"];
+    if (stable != [[[b objectForKey:@"channel"] lastPathComponent] isEqual:@"stable"]) return stable;
+    BOOL personal = [[a objectForKey:@"scope"] isEqual:@"user"];
+    if (personal != [[b objectForKey:@"scope"] isEqual:@"user"]) return personal;
+    return [[candidate name] compare:[current name]] == NSOrderedAscending;
+}
+static NSComparisonResult compareApps(id a, id b, void *context) {
+    NSComparisonResult order = [[a displayName] caseInsensitiveCompare:[b displayName]];
+    return order ?: [[a name] compare:[b name]];
+}
+
+@implementation StoreAppController (AppSources)
+- (void)runSource:(NSDictionary *)request slot:(NSString *)slot {
+    [[requests objectForKey:slot] stopReading];
+    StoreWorker *worker = [[[StoreWorker alloc] initWithOwner:self slot:slot request:request] autorelease];
+    if ([slot isEqual:@"review"] || [slot isEqual:@"apply"] || [slot isEqual:@"detail"])
+        [worker setQueuePriority:NSOperationQueuePriorityHigh];
+    [requests setObject:worker forKey:slot];
+    [workers addOperation:worker];
+}
+- (void)filterSystemPackages {
+    [[requests objectForKey:@"matches"] cancel];
+    [requests removeObjectForKey:@"matches"];
+    replace(&matches, nil);
+    if (![searchQuery length] || !allPackages || activeCategory == StoreCategorySnap ||
+        activeCategory == StoreCategoryFlatpak) return;
+    StoreMatches *operation = [[[StoreMatches alloc] initWithOwner:self packages:allPackages query:searchQuery] autorelease];
+    [operation setQueuePriority:NSOperationQueuePriorityVeryHigh];
+    [requests setObject:operation forKey:@"matches"];
+    [workers addOperation:operation];
+}
+- (void)readSources:(BOOL)online {
+    for (NSString *provider in appProviders()) {
+        [self runSource:appRequest(provider, online ? @"updates" : @"catalog") slot:provider];
+    }
+    [self runSource:appRequest(@"apt", @"catalog") slot:@"ids"];
+}
+- (void)reloadApps {
+    localReload = YES;
+    // A local reload cannot issue an online lookup, including artwork.
+    // Older network responses must not restore stale Open or Remove actions.
+    for (NSString *key in [NSArray arrayWithObjects:@"detail", @"media", @"icons", @"find.snap", @"find.flatpak", nil]) {
+        [[requests objectForKey:key] stopReading];
+        [requests removeObjectForKey:key];
+        [sourceErrors removeObjectForKey:key];
+    }
+    for (NSString *provider in appProviders()) {
+        NSMutableDictionary *available = [NSMutableDictionary dictionary];
+        for (StorePackage *pkg in [[sourceResults objectForKey:provider] allValues])
+            if (![pkg isInstalled]) [available setObject:pkg forKey:[pkg name]];
+        [sourceResults setObject:available forKey:provider];
+    }
+    if ([detailPackage edition]) {
+        reloadEdition = YES;
+        screenshotsFetching = NO;
+        replace(&launchCommand, nil);
+    }
+    [self readSources:NO];
+}
+- (void)searchProvider:(NSString *)provider {
+    NSString *slot = F(@"find.%@", provider);
+    [[requests objectForKey:slot] stopReading];
+    [requests removeObjectForKey:slot];
+    [sourceErrors removeObjectForKey:slot];
+    if (activeCategory == StoreCategoryAPT ||
+        (activeCategory == StoreCategorySnap && ![provider isEqual:@"snap"]) ||
+        (activeCategory == StoreCategoryFlatpak && ![provider isEqual:@"flatpak"])) return;
+    if (![searchQuery length] && activeCategory != StoreCategoryDiscover &&
+        activeCategory != StoreCategorySnap && activeCategory != StoreCategoryFlatpak) return;
+    if (getenv("LUMEN_STORE_OFFLINE") && !strcmp(getenv("LUMEN_STORE_OFFLINE"), "1") &&
+        !getenv("LUMEN_STORE_PREVIEW")) return;
+    NSMutableDictionary *request = appRequest(provider, @"search");
+    [request setObject:searchQuery forKey:@"query"];
+    [self runSource:request slot:slot];
+}
+- (void)searchSources {
+    localReload = submitAfterSearch = NO;
+    [self filterSystemPackages];
+    [sourceResults removeAllObjects];
+    replace(&iconBatch, nil);
+    for (NSString *provider in appProviders()) [self searchProvider:provider];
+}
+- (NSString *)sourceHint {
+    if ([requests objectForKey:@"matches"]) return @"Searching this computer…";
+    if ([requests objectForKey:@"find.snap"] || [requests objectForKey:@"find.flatpak"])
+        return @"Looking for more apps…";
+    if (![searchQuery length] && activeCategory == StoreCategoryUpdates &&
+        ([requests objectForKey:@"snap"] || [requests objectForKey:@"flatpak"])) return @"Checking app sources…";
+    NSString *provider = activeCategory == StoreCategorySnap ? @"snap" :
+        activeCategory == StoreCategoryFlatpak ? @"flatpak" : nil;
+    if (provider) {
+        NSString *note = [sourceErrors objectForKey:F(@"find.%@", provider)] ?: [sourceErrors objectForKey:provider];
+        if (note) return note;
+        if ([requests objectForKey:provider]) return @"Reading apps…";
+        if (activeCategory == StoreCategoryFlatpak && ![remotes count]) return @"Add a source to find more apps";
+    } else if ([searchQuery length] || activeCategory == StoreCategoryUpdates) {
+        for (NSString *name in appProviders()) {
+            NSString *issue = [sourceErrors objectForKey:[searchQuery length] ? F(@"find.%@", name) : name];
+            if (issue && [inventory objectForKey:name]) return issue;
+        }
+    }
+    return nil;
+}
+
+// Fall back to exact AppStream IDs where available. The short table covers
+// well-known legacy IDs and catalogs missing the optional DEP-11 index.
+- (NSString *)family:(StorePackage *)pkg {
+    if (![pkg edition]) return [pkg name];
+    static NSDictionary *legacy;
+    if (!legacy) legacy = [[NSDictionary alloc] initWithObjectsAndKeys:
+        @"gimp", @"org.gimp.GIMP", @"blender", @"org.blender.Blender",
+        @"inkscape", @"org.inkscape.Inkscape", @"krita", @"org.kde.krita",
+        @"vlc", @"org.videolan.VLC", @"firefox", @"org.mozilla.firefox",
+        @"chromium-browser", @"org.chromium.Chromium", @"audacity", @"org.audacityteam.Audacity",
+        @"obs-studio", @"com.obsproject.Studio", @"thunderbird", @"org.mozilla.Thunderbird",
+        @"libreoffice", @"org.libreoffice.LibreOffice", @"kdenlive", @"org.kde.kdenlive", nil];
+    NSString *identifier = [pkg packageID];
+    if ([[pkg provider] isEqual:@"snap"]) {
+        if ([identifier isEqual:@"chromium"]) return @"chromium-browser";
+        if ([[legacy allValues] containsObject:identifier]) return identifier;
+        identifier = [[pkg edition] objectForKey:@"commonId"];
+        if (![identifier length]) return [pkg name];
+        if ([identifier hasSuffix:@".desktop"]) identifier = [identifier stringByDeletingPathExtension];
+    }
+    return [legacy objectForKey:identifier] ?: [appIDs objectForKey:identifier] ?: F(@"app:%@", identifier);
+}
+- (NSDictionary *)availableApps {
+    NSMutableDictionary *apps = [NSMutableDictionary dictionary];
+    for (NSString *key in appProviders()) {
+        NSDictionary *local = [inventory objectForKey:key], *found = [sourceResults objectForKey:key];
+        if (found) [apps addEntriesFromDictionary:found];
+        // Installed state and update eligibility always come from the
+        // local inventory, even when an online search answers later.
+        for (NSString *key in local) {
+            StorePackage *pkg = [local objectForKey:key];
+            if ([pkg isInstalled] || ![found objectForKey:key]) [apps setObject:pkg forKey:key];
+        }
+    }
+    return apps;
+}
+- (void)findEditions {
+    if (!detailPackage || [detailPackage localDebPath]) return;
+    NSString *key = [self family:detailPackage];
+    NSMutableArray *options = [NSMutableArray array];
+    StorePackage *system = [packagesByName objectForKey:key];
+    if (system && !isSnapBridge(system)) [options addObject:system];
+    for (StorePackage *pkg in [[self availableApps] allValues])
+        if ([[self family:pkg] isEqual:key] && ![[pkg name] isEqual:[detailPackage name]]) [options addObject:pkg];
+    if (![options containsObject:detailPackage]) [options addObject:detailPackage];
+    [options sortUsingFunction:compareApps context:NULL];
+    replace(&editions, options);
+}
+- (void)mergeApps:(NSMutableArray *)rows {
+    NSDictionary *apps = [self availableApps];
+    NSUInteger installed = installedCount, updates = upgradableCount;
+    NSMutableDictionary *groups = [NSMutableDictionary dictionary];
+    BOOL searching = [searchQuery length] > 0;
+    NSInteger mode = [filter selectedIndex];
+    BOOL library = !searching && (activeCategory == StoreCategoryInstalled || activeCategory == StoreCategoryUpdates);
+    for (StorePackage *pkg in [apps allValues]) {
+        if ([pkg isInstalled]) installed++;
+        if ([pkg isUpgradable]) updates++;
+        NSString *provider = [pkg provider];
+        if (activeCategory == StoreCategoryAPT ||
+            (activeCategory == StoreCategorySnap && ![provider isEqual:@"snap"]) ||
+            (activeCategory == StoreCategoryFlatpak && ![provider isEqual:@"flatpak"])) continue;
+        if (!searching) {
+            if (activeCategory == StoreCategoryDiscover) {
+                if (![[sourceResults objectForKey:provider] objectForKey:[pkg name]]) continue;
+            } else if (activeCategory == StoreCategoryInstalled) {
+                if (![pkg isInstalled]) continue;
+            } else if (activeCategory == StoreCategoryUpdates) {
+                if (![pkg isUpgradable]) continue;
+            } else if (activeCategory != StoreCategorySnap && activeCategory != StoreCategoryFlatpak &&
+                       [pkg category] != activeCategory) continue;
+        } else if (![[sourceResults objectForKey:provider] objectForKey:[pkg name]] &&
+                   [[pkg displayName] rangeOfString:searchQuery options:NSCaseInsensitiveSearch].location == NSNotFound &&
+                   [[pkg packageID] rangeOfString:searchQuery options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
+        if ((mode == 1 && ![pkg isInstalled]) || (mode == 2 && [pkg isInstalled])) continue;
+        NSString *family = library ? [pkg name] : [self family:pkg];
+        StorePackage *old = [groups objectForKey:family];
+        if (preferEdition(pkg, old, preferredSource)) [groups setObject:pkg forKey:family];
+    }
+    navigation->installed = installed; navigation->updates = updates;
+    [navigation setNeedsDisplay:YES];
+    if (![groups count]) return;
+    if (!library && activeCategory != StoreCategorySnap && activeCategory != StoreCategoryFlatpak) {
+        for (NSUInteger i = 0; i < [rows count]; i++) {
+            StorePackage *pkg = [rows objectAtIndex:i], *other = [groups objectForKey:[pkg name]];
+            if (!other) continue;
+            if (isSnapBridge(pkg) || (![pkg isInstalled] && ([other isInstalled] ||
+                [[other provider] isEqual:preferredSource]))) [rows replaceObjectAtIndex:i withObject:other];
+            [groups removeObjectForKey:[pkg name]];
+        }
+    }
+    NSArray *extra = [[groups allValues] sortedArrayUsingFunction:compareApps context:NULL];
+    NSUInteger position = 0;
+    if (searching && [rows count] && [[[[rows firstObject] packageID] lowercaseString] isEqual:searchQuery]) position++;
+    if (activeCategory == StoreCategoryDiscover && !searching) position = MIN(2, [rows count]);
+    for (StorePackage *pkg in extra) {
+        if (searching && ![[[pkg displayName] lowercaseString] hasPrefix:searchQuery] &&
+            ![[[pkg packageID] lowercaseString] isEqual:searchQuery]) [rows addObject:pkg];
+        else [rows insertObject:pkg atIndex:position++];
+        if (!searching && activeCategory == StoreCategoryDiscover && position >= 8) break;
+    }
+}
+- (void)loadIcons {
+    NSMutableDictionary *icons = [NSMutableDictionary dictionary];
+    for (StorePackage *pkg in results->items) {
+        NSString *url = [pkg edition] ? [[pkg edition] objectForKey:@"icon"] : [iconPaths objectForKey:[pkg name]];
+        if (localReload && ![url hasPrefix:@"/"]) continue;
+        if ([url length] && ![pkg artwork]) [icons setObject:url forKey:[pkg name]];
+        if ([icons count] >= 16) break;
+    }
+    if (![icons count] || [icons isEqual:iconBatch]) return;
+    replace(&iconBatch, icons);
+    NSMutableDictionary *request = appRequest(@"flatpak", @"icons");
+    [request setObject:icons forKey:@"icons"];
+    [self runSource:request slot:@"icons"];
+}
+- (void)openEdition:(StorePackage *)pkg {
+    [[pkg retain] autorelease];
+    [self leaveDetail];
+    replace(&detailPackage, pkg);
+    replace(&launchCommand, launchArguments(pkg));
+    [self findEditions];
+    screenshotsFetching = YES;
+    [self performSelector:@selector(revealScreenshotProgress:)
+               withObject:[NSNumber numberWithInteger:screenshotGeneration] afterDelay:LMTimeActivityDelay / 1000.0];
+    NSMutableDictionary *request = appRequest([pkg provider], @"detail");
+    [request setObject:[pkg edition] forKey:@"item"];
+    [self runSource:request slot:@"detail"];
+    [self triggerPageSettle]; [self layoutMainWindow];
+    [page scrollPoint:NSZeroPoint]; [window makeFirstResponder:page];
+}
+- (void)chooseEdition:(LMChoice *)sender {
+    if (![self canNavigate]) return;
+    for (StorePackage *pkg in [[editions retain] autorelease]) {
+        if ([[pkg name] isEqual:pickerKey(sender)]) { [self openPackageDetail:pkg]; break; }
+    }
+}
+- (void)revealChannels:(id)sender {
+    if (![self canNavigate]) return;
+    showChannels = YES; [self updatePage];
+    [window makeFirstResponder:page];
+}
+- (void)chooseChannel:(LMChoice *)sender {
+    if (![self canNavigate]) return;
+    replace(&selectedChannel, pickerKey(sender));
+    [self updatePage];
+}
+- (void)showEditions {
+    if (isSnapBridge(detailPackage))
+        [page line:@"snap-bridge" text:@"This system package installs the Snap edition and adds desktop integration."];
+    if ([editions count] > 1) {
+        NSMutableArray *titles = [NSMutableArray array], *keys = [NSMutableArray array];
+        for (StorePackage *pkg in editions) {
+            NSString *where = [[pkg provider] isEqual:@"flatpak"] ?
+                F(@" · %@ · %@", appScope([pkg edition]), [[pkg edition] objectForKey:@"channel"] ?: @"stable") : @"";
+            NSString *label = F(@"%@%@%@%@", [pkg sourceTitle], where, [[pkg version] length] ?
+                F(@" · %@", [pkg version]) : @"", [pkg isInstalled] ? @" · Installed" : @"");
+            if ([titles containsObject:label]) label = F(@"%@ (%@)", label, [pkg name]);
+            [titles addObject:label]; [keys addObject:[pkg name]];
+        }
+        [page section:@"Get this app from"];
+        [page choice:@"edition" names:titles keys:keys current:[detailPackage name]
+              selector:@selector(chooseEdition:) enabled:[self canNavigate]];
+    }
+    NSDictionary *item = [detailPackage edition];
+    if (!item) return;
+    NSArray *channels = [item objectForKey:@"channels"];
+    NSString *channel = selectedChannel ?: [item objectForKey:@"channel"];
+    if ([channels count] > 1 && !showChannels) {
+        [[page action:@"Change Release…" selector:@selector(revealChannels:) key:@"releases" icon:-1
+              primary:NO] setEnabled:[self canNavigate]];
+    }
+    if ([channels count] > 1 && showChannels) {
+        [page section:@"Release channel"];
+        [page choice:@"channel" names:channels keys:channels current:channel
+              selector:@selector(chooseChannel:) enabled:[self canNavigate]];
+        if (![channel hasSuffix:@"stable"])
+            [page line:@"preview-warning" text:@"This is a test release. Some features may not work."];
+    }
+    [page line:@"scope" text:[[item objectForKey:@"scope"] isEqual:@"user"] ?
+        @"For your account only" : @"For everyone on this computer"];
+    NSDictionary *release = selectedChannel ? [[item objectForKey:@"releases"] objectForKey:selectedChannel] : nil;
+    NSString *access = [release objectForKey:@"permissions"] ?: [item objectForKey:@"permissions"];
+    if (release) [page line:@"release-version" text:F(@"Selected version · %@", [release objectForKey:@"version"])];
+    if ([access length]) {
+        [page section:@"Access"];
+        [page line:@"permissions" text:access];
+    }
+    for (NSDictionary *permission in [item objectForKey:@"access"]) {
+        NSString *title = [[permission objectForKey:@"connected"] boolValue] ? @"Turn Off" : @"Allow";
+        LMBarButton *button = [page action:F(@"%@ %@…", title, [permission objectForKey:@"label"])
+            selector:@selector(changePermission:) key:F(@"access.%@", [permission objectForKey:@"id"]) icon:-1 primary:NO];
+        [button setTag:[[item objectForKey:@"access"] indexOfObjectIdenticalTo:permission]];
+        [button setEnabled:[self canNavigate]];
+    }
+}
+
+- (BOOL)needsSourceSetup {
+    if ([searchQuery length] || detailPackage || (activeCategory != StoreCategoryFlatpak && activeCategory != StoreCategorySnap))
+        return NO;
+    NSString *provider = activeCategory == StoreCategoryFlatpak ? @"flatpak" : @"snap";
+    if ([requests objectForKey:provider] || [requests objectForKey:F(@"find.%@", provider)] ||
+        [[inventory objectForKey:provider] count] || [[sourceResults objectForKey:provider] count]) return NO;
+    return (activeCategory == StoreCategoryFlatpak && ![remotes count]) || [sourceErrors objectForKey:provider] != nil;
+}
+- (void)showSourceSetup {
+    BOOL flat = activeCategory == StoreCategoryFlatpak;
+    NSString *package = flat ? @"flatpak" : @"snapd";
+    NSString *provider = flat ? @"flatpak" : @"snap";
+    BOOL missing = [sourceErrors objectForKey:provider] && ![[packagesByName objectForKey:package] isInstalled];
+    [page line:@"title" text:flat ? @"Flatpak apps" : @"Snap Store"];
+    [page line:@"meta" text:[sourceErrors objectForKey:provider] ?: [sourceErrors objectForKey:F(@"find.%@", provider)] ?:
+        @"Flathub is a collection of apps for Linux. Add it for your account to see its apps here and in search."];
+    [page beginActions];
+    if (missing) {
+        LMBarButton *button = [page action:flat ? @"Set Up Flatpak…" : @"Set Up Snap Store…"
+            selector:@selector(installSupport:) key:@"setup" icon:LMIconDown primary:YES];
+        [button setTag:flat]; [button setEnabled:[self canPlan]];
+    } else if (flat && ![remotes count]) {
+        [[page action:@"Add Flathub…" selector:@selector(addFlathub:) key:@"setup-flathub"
+            icon:LMIconPlus primary:YES] setEnabled:[self canNavigate] && !needsReload];
+        [[page action:@"Open Source File…" selector:@selector(openLocal:) key:@"setup-file"
+            icon:LMIconFolder primary:NO] setEnabled:[self canNavigate]];
+    } else {
+        [[page action:@"Try Again" selector:@selector(retrySource:) key:@"retry" icon:LMIconRefresh primary:YES]
+            setEnabled:[self canNavigate]];
+    }
+    [page endActions];
+    if (failed && [outcome length]) [page line:@"setup-error" text:outcome];
+    [self renderLiveTransactionOnPage];
+}
+- (void)retrySource:(id)sender {
+    if (![self canNavigate]) return;
+    [self readSources:NO]; [self searchSources]; [self layoutMainWindow];
+}
+- (void)choosePreference:(LMChoice *)sender {
+    if (![self canNavigate]) return;
+    replace(&preferredSource, pickerKey(sender));
+    [[NSUserDefaults standardUserDefaults] setObject:preferredSource forKey:@"StorePreferredSource"];
+}
+- (void)installSupport:(LMBarButton *)sender {
+    NSString *name = [sender tag] ? @"flatpak" : @"snapd";
+    if (![self canPlan]) return;
+    [self beginJob:@"Checking what’s needed…" canStop:YES];
+    [backend previewPackageActionAsync:@"install-pkg" packageName:name];
+}
+- (void)showSourceSettings {
+    BOOL enabled = [self canNavigate] && !needsReload;
+    [page section:@"Preferred source"];
+    [page choice:@"preference" names:[NSArray arrayWithObjects:@"Automatic", @"System packages", @"Snap Store", @"Flatpak", nil]
+        keys:[NSArray arrayWithObjects:@"auto", @"apt", @"snap", @"flatpak", nil] current:preferredSource
+        selector:@selector(choosePreference:) enabled:enabled];
+    [page line:@"preference-note" text:@"When more than one source offers an app, Store shows the installed edition first. Changing this choice never replaces your apps."];
+    [page section:@"Snap Store"];
+    [page line:@"snap-status" text:[sourceErrors objectForKey:@"snap"] ?:
+        @"Search looks online for Snaps. Installed Snaps normally update automatically."];
+    [page section:@"Flatpak"];
+    BOOL flathub = NO;
+    for (NSDictionary *source in remotes) {
+        if ([[source objectForKey:@"title"] isEqual:@"Flathub"]) flathub = YES;
+        [page line:F(@"remote.%@", [source objectForKey:@"id"]) text:F(@"%@ · %@%@\n%@",
+            [source objectForKey:@"title"], appScope(source),
+            [source objectForKey:@"enabled"] && ![[source objectForKey:@"enabled"] boolValue] ? @" · Disabled" : @"",
+            [source objectForKey:@"url"])];
+        LMBarButton *button = [page action:@"Remove Source…" selector:@selector(deleteRemote:)
+            key:F(@"forget.%@", [source objectForKey:@"id"]) icon:LMIconTrash primary:NO];
+        [button setTag:[remotes indexOfObjectIdenticalTo:source]]; [button setEnabled:enabled];
+    }
+    [page line:@"flatpak-status" text:[sourceErrors objectForKey:@"flatpak"] ?:
+        @"Add Flathub for your account or open a .flatpakrepo file from a source you trust."];
+    [page beginActions];
+    if (!flathub) [[page action:@"Add Flathub…" selector:@selector(addFlathub:) key:@"add-flathub"
+        icon:LMIconPlus primary:NO] setEnabled:enabled];
+    [[page action:@"Open Source File…" selector:@selector(openLocal:) key:@"file-source" icon:LMIconFolder primary:NO]
+        setEnabled:enabled];
+    [page endActions];
+    for (NSString *provider in appProviders()) {
+        BOOL flat = [provider isEqual:@"flatpak"];
+        NSString *name = flat ? @"flatpak" : @"snapd";
+        if ([sourceErrors objectForKey:provider] && ![[packagesByName objectForKey:name] isInstalled]) {
+            LMBarButton *button = [page action:flat ? @"Set Up Flatpak…" : @"Set Up Snap Store…"
+                selector:@selector(installSupport:) key:F(@"setup.%@", provider) icon:LMIconDown primary:NO];
+            [button setEnabled:[self canPlan]]; [button setTag:flat];
+        }
+    }
+}
+- (void)reviewSource:(NSMutableDictionary *)request {
+    if (![self canNavigate] || needsReload) return;
+    [request setObject:[request objectForKey:@"op"] forKey:@"action"];
+    [request setObject:@"review" forKey:@"op"];
+    [self runSource:request slot:@"review"];
+    [self beginJob:@"Checking what will change…" canStop:YES];
+}
+- (void)addFlathub:(id)sender {
+    [self reviewSource:appRequest(@"flatpak", @"add")];
+}
+- (void)deleteRemote:(LMBarButton *)sender {
+    if ((NSUInteger)[sender tag] >= [remotes count]) return;
+    NSMutableDictionary *request = appRequest(@"flatpak", @"delete");
+    [request setObject:[remotes objectAtIndex:[sender tag]] forKey:@"item"];
+    [self reviewSource:request];
+}
+- (void)inspectFlatpak:(NSString *)path {
+    NSMutableDictionary *request = appRequest(@"flatpak", @"file");
+    [request setObject:path forKey:@"path"];
+    [self reviewSource:request];
+}
+- (void)changePermission:(LMBarButton *)sender {
+    NSArray *access = [[detailPackage edition] objectForKey:@"access"];
+    if ((NSUInteger)[sender tag] >= [access count]) return;
+    NSDictionary *entry = [access objectAtIndex:[sender tag]];
+    NSMutableDictionary *request = appRequest(@"snap", [[entry objectForKey:@"connected"] boolValue] ? @"disconnect" : @"connect");
+    [request setObject:[entry objectForKey:@"id"] forKey:@"permission"];
+    [request setObject:[detailPackage edition] forKey:@"item"];
+    [self reviewSource:request];
+}
+- (void)requestChange:(NSString *)action {
+    NSMutableDictionary *request = appRequest([detailPackage provider], action);
+    [request setObject:[detailPackage edition] forKey:@"item"];
+    if (selectedChannel) [request setObject:selectedChannel forKey:@"channel"];
+    [self reviewSource:request];
+}
+- (void)cancelSourceReview {
+    [[requests objectForKey:@"review"] stopReading];
+    [requests removeObjectForKey:@"review"];
+    replace(&outcome, @"Canceled. Nothing changed.");
+    [self finishJob];
+}
+- (void)sourceReviewed:(LMReview *)sheet {
+    if ([sheet confirmed] && sourceReview && !getenv("LUMEN_STORE_PREVIEW") && [self canNavigate] && !needsReload) {
+        NSString *action = [sourceReview objectForKey:@"action"];
+        NSString *app = [detailPackage displayName] ?: @"the app";
+        NSString *title = [action isEqual:@"install"] ? F(@"Installing %@…", app) :
+            [action isEqual:@"update"] ? F(@"Updating %@…", app) :
+            [action isEqual:@"remove"] ? F(@"Removing %@…", app) :
+            [action isEqual:@"delete"] ? @"Removing the source…" :
+            [action isEqual:@"add"] ? @"Adding the source…" : @"Applying changes…";
+        failed = NO;
+        applying = sourceApplying = YES;
+        replace(&sourceProgress, @"Checking the reviewed changes…");
+        [self beginJob:title canStop:NO];
+        [self runSource:sourceReview slot:@"apply"];
+    }
+    replace(&sourceReview, nil);
+    [self layoutMainWindow];
+    if (![sheet confirmed] && detailPackage) [window makeFirstResponder:page];
+}
+- (void)presentSourceReview:(NSDictionary *)plan request:(NSDictionary *)request {
+    NSMutableDictionary *apply = [NSMutableDictionary dictionaryWithDictionary:request];
+    [apply setObject:plan forKey:@"plan"];
+    [apply setObject:@"apply" forKey:@"op"];
+    NSString *confirm = [plan objectForKey:@"confirm"];
+    LMReview *sheet = [LMReview presentIn:window header:LMHeaderClass() ? LMSizeHeader : 0
+        title:[plan objectForKey:@"title"] explanation:[plan objectForKey:@"body"]
+        confirm:getenv("LUMEN_STORE_PREVIEW") ? nil : confirm target:self action:@selector(sourceReviewed:)];
+    if (sheet) {
+        replace(&sourceReview, apply);
+        [sheet setConstructive:![confirm hasPrefix:@"Remove"]];
+        [sheet setTextScale:scale touch:touch rightToLeft:rtl];
+        [self layoutMainWindow];
+    }
+}
+- (void)workerReply:(NSDictionary *)reply {
+    NSString *slot = [reply objectForKey:@"slot"];
+    if ([requests objectForKey:slot] != [reply objectForKey:@"worker"]) return;
+    NSDictionary *request = [reply objectForKey:@"request"], *response = [reply objectForKey:@"response"];
+    NSDictionary *apps = [reply objectForKey:@"apps"];
+    NSString *op = [request objectForKey:@"op"], *provider = [request objectForKey:@"provider"];
+    NSString *error = [response objectForKey:@"error"], *message = [response objectForKey:@"message"];
+    if ([response objectForKey:@"progress"]) {
+        if (sourceApplying && [slot isEqual:@"apply"]) {
+            replace(&sourceProgress, [response objectForKey:@"progress"]);
+            double fraction = [[response objectForKey:@"fraction"] doubleValue];
+            txTotal = fraction < 0 ? 0 : 100;
+            txCompleted = fraction < 0 ? 0 : round(fraction * 100);
+            [self updateStatus];
+        }
+        return;
+    }
+    [requests removeObjectForKey:slot];
+    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: source=%@ items=%lu error=%d", slot, (unsigned long)[apps count], !!error);
+    if ([slot isEqual:@"review"]) {
+        [self finishJob];
+        if (error || ![response objectForKey:@"plan"]) {
+            if ([request objectForKey:@"item"]) replace(&issueEdition, [detailPackage name]);
+            [self recordFailure:error ?: @"Couldn’t check this change. Please try again." details:nil];
+        } else if ([window isVisible]) [self presentSourceReview:[response objectForKey:@"plan"] request:request];
+        return;
+    }
+    if ([slot isEqual:@"apply"]) {
+        sourceApplying = NO;
+        failed = error != nil;
+        if (failed && [request objectForKey:@"item"]) replace(&issueEdition, [detailPackage name]);
+        replace(&diagnostic, nil); replace(&outcome, error ?: message);
+        replace(&sourceProgress, nil);
+        [self finishJob];
+        LMAnnounce(status, outcome);
+        // Only this source changed. Don't resubmit the person's search to
+        // other services or discard their saved update lists and selection.
+        [self runSource:appRequest(provider, @"catalog") slot:provider];
+        NSString *action = [request objectForKey:@"action"];
+        BOOL removing = [action isEqual:@"remove"];
+        if (!error && removing) [self navigateBack:nil];
+        if (removing || [action isEqual:@"add"] || [action isEqual:@"delete"] || [action isEqual:@"file"]) {
+            [sourceResults removeObjectForKey:provider];
+            [self searchProvider:provider];
+        }
+        if ([detailPackage edition]) [self openEdition:detailPackage];
+        return;
+    }
+    if ([slot isEqual:@"detail"]) {
+        StorePackage *updated = [apps objectForKey:[detailPackage name]];
+        replace(&screenshotStatus, error ?: message);
+        if (updated) {
+            [updated setArtwork:[detailPackage artwork]];
+            replace(&detailPackage, updated);
+            replace(&launchCommand, launchArguments(updated));
+            [self findEditions];
+        }
+        NSDictionary *item = [detailPackage edition];
+        if ([[item objectForKey:@"screenshots"] count] || [[item objectForKey:@"icon"] length]) {
+            NSMutableDictionary *media = appRequest(provider, @"media");
+            [media setObject:item forKey:@"item"];
+            [self runSource:media slot:@"media"];
+        } else screenshotsFetching = NO;
+        [self updatePage];
+        return;
+    }
+    if ([slot isEqual:@"media"]) {
+        screenshotsFetching = NO;
+        if ([[response objectForKey:@"icon"] length]) [detailPackage setArtwork:storeImage([response objectForKey:@"icon"])];
+        NSMutableArray *gallery = [NSMutableArray array];
+        for (NSString *bytes in [response objectForKey:@"images"]) {
+            NSImage *image = storeImage(bytes);
+            if (!image) continue;
+            StoreScreenshot *shot = [[[StoreScreenshot alloc] init] autorelease];
+            [shot setSmallImage:image]; [shot setFullImage:image];
+            [gallery addObject:shot];
+        }
+        replace(&detailScreenshots, gallery);
+        [self updatePage]; return;
+    }
+    if ([slot isEqual:@"icons"]) {
+        NSDictionary *byName = [self availableApps];
+        for (NSString *key in [response objectForKey:@"icons"]) {
+            StorePackage *pkg = [byName objectForKey:key] ?: [packagesByName objectForKey:key];
+            NSString *url = [pkg edition] ? [[pkg edition] objectForKey:@"icon"] : [iconPaths objectForKey:key];
+            if ([url isEqual:[[request objectForKey:@"icons"] objectForKey:key]])
+                [pkg setArtwork:storeImage([[response objectForKey:@"icons"] objectForKey:key])];
+        }
+        [results setNeedsDisplay:YES]; [page setNeedsDisplay:YES]; return;
+    }
+    if ([slot isEqual:@"matches"]) replace(&matches, [reply objectForKey:@"rows"]);
+    else if ([slot isEqual:@"ids"]) {
+        replace(&appIDs, [response objectForKey:@"ids"]);
+        replace(&iconPaths, [response objectForKey:@"paths"]);
+    }
+    else {
+        if (error || [message length]) [sourceErrors setObject:error ?: message forKey:slot];
+        else [sourceErrors removeObjectForKey:slot];
+        if ([response objectForKey:@"remotes"]) replace(&remotes, [response objectForKey:@"remotes"]);
+        if (apps) {
+            if ([op isEqual:@"search"]) [sourceResults setObject:apps forKey:provider];
+            else {
+                [inventory setObject:apps forKey:provider];
+                if ([[detailPackage provider] isEqual:provider] &&
+                    !job && ![LMReview activeIn:window]) {
+                    StorePackage *local = [apps objectForKey:[detailPackage name]];
+                    if ([detailPackage isInstalled] && ![local isInstalled]) [self navigateBack:nil];
+                    else if (local && ([detailPackage isInstalled] != [local isInstalled] ||
+                             [detailPackage isUpgradable] != [local isUpgradable] ||
+                             ![[detailPackage installedVersion] isEqual:[local installedVersion]] ||
+                             reloadEdition)) {
+                        [local setArtwork:[detailPackage artwork]];
+                        replace(&detailPackage, local);
+                        replace(&launchCommand, launchArguments(local));
+                    }
+                    reloadEdition = NO;
+                }
+            }
+        }
+        if ([[response objectForKey:@"interrupted"] boolValue])
+            replace(&outcome, @"A change was interrupted. Check Installed before trying again.");
+    }
+    [self findEditions];
+    [self publishResults:[results selected]];
+    if (submitAfterSearch && ([slot isEqual:@"matches"] || [slot hasPrefix:@"find."]) &&
+        ![requests objectForKey:@"matches"] && (results->grid.count ||
+        (![requests objectForKey:@"find.snap"] && ![requests objectForKey:@"find.flatpak"]))) {
+        submitAfterSearch = NO;
+        if (results->grid.count && [self canNavigate] && !detailPackage && !searchTimer) [results activateRow:0];
+    }
+}
+@end

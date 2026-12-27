@@ -20,7 +20,11 @@ APPS = {
     'calendar': ('Calendar', 'Office;Calendar', 'agenda;events;ics', 'text/calendar'),
     'contacts': ('Contacts', 'Office;ContactManagement', 'address book;vcard;vcf', 'text/vcard;text/x-vcard'),
     'mail': ('Mail', 'Network;Email', 'email;inbox;mailto', 'x-scheme-handler/mailto'),
-    'store': ('Store', 'Settings;PackageManager', 'software;packages;deb', 'application/vnd.debian.binary-package'),
+    'store': (
+        'Store', 'Settings;PackageManager', 'software;apps;packages;deb;snap;flatpak;flathub',
+        'application/vnd.debian.binary-package;application/vnd.flatpak;application/vnd.flatpak.ref;'
+        'application/vnd.flatpak.repo',
+    ),
     'editor': ('Editor', 'Utility;TextEditor', 'text;code;markdown;notes;notepad', 'text/plain;text/markdown;text/x-markdown'),
     'controls': ('Controls', 'Development', 'gallery;widgets', ''),
     'preview': ('Preview', 'Graphics;Viewer', 'images;photos;PDF', 'application/pdf;image/jpeg;image/png;image/tiff;image/webp'),

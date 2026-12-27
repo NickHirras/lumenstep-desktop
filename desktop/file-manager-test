@@ -118,7 +118,10 @@ for pair in \
     "x-scheme-handler/mailto=org.lumenstep.mail.desktop" \
     "text/calendar=org.lumenstep.calendar.desktop" \
     "text/vcard=org.lumenstep.contacts.desktop" \
-    "application/vnd.debian.binary-package=org.lumenstep.store.desktop"
+    "application/vnd.debian.binary-package=org.lumenstep.store.desktop" \
+    "application/vnd.flatpak=org.lumenstep.store.desktop" \
+    "application/vnd.flatpak.ref=org.lumenstep.store.desktop" \
+    "application/vnd.flatpak.repo=org.lumenstep.store.desktop"
 do
     mime=${pair%%=*}
     expected=${pair#*=}
@@ -340,5 +343,35 @@ wtype -k Return
 wait_for_track Watch "Local movie"
 grim /tmp/captures/09-movie.png
 wtype -M ctrl -k q -m ctrl
+
+# 9. A local app or source opens for review in the existing Store. The
+# packaged launcher, GIO file associations and session bus are all real.
+export LUMEN_STORE_TEST=1 LUMEN_STORE_PREVIEW=1 LUMEN_STORE_OFFLINE=1
+store_log="$LUMEN_OUT/store-test.log"
+lumen-store >"$store_log" 2>&1 &
+store_pid=$!
+for _ in {1..80}; do
+    if grep -q 'Store: catalog-loaded' "$store_log" &&
+       gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+           --method org.freedesktop.DBus.NameHasOwner org.lumenstep.store | grep -q true; then
+        break
+    fi
+    sleep .1
+done
+reviews=0
+for ext in flatpakref flatpakrepo flatpak; do
+    package="$HOME/Downloads/Sample app.$ext"
+    echo sample >"$package"
+    gio open "$package"
+    reviews=$((reviews+1))
+    for _ in {1..50}; do
+        if [[ $(grep -c 'source=review .*error=0' "$store_log") = "$reviews" ]]; then break; fi
+        sleep .1
+    done
+    test "$(grep -c 'source=review .*error=0' "$store_log")" = "$reviews"
+    test "$(pgrep -x LumenStore)" = "$store_pid"
+    wtype -s 250 -k Escape -s 250
+    test "$(cat "$package")" = sample
+done
 
 touch "$LUMEN_RUN/passed"

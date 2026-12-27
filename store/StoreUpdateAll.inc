@@ -255,7 +255,7 @@ static BOOL restartIsWaiting(void) {
         needsReload = NO;
         failed = code != STORE_STALE;
         replace(&outcome, code == STORE_STALE
-            ? @"The updates changed while Store was getting ready, so nothing was installed. Choose Update All to review what there is now."
+            ? @"The updates changed while Store was getting ready, so nothing was installed. Choose Update System Packages to review the new list."
             : F(@"Update All stopped before anything was changed.%@", kActivityHasReason));
         [self finishJob];
         LMAnnounce(status, outcome);

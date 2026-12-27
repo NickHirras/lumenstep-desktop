@@ -81,15 +81,18 @@ static NSString *ageText(NSDate *date) {
 - (NSString *)listsHint {
     if (!catalogLoaded || loading) return nil;
     BOOL searching = [searchQuery length] > 0;
+    if (activeCategory == StoreCategorySnap || activeCategory == StoreCategoryFlatpak) return nil;
     if (refreshing) return listCount ? @"Checking for updates…" : @"Downloading the list of available software…";
     if ([self catalogMissing]) {
         if (activeCategory == StoreCategoryInstalled && !searching) return nil;
+        if ([[inventory objectForKey:@"flatpak"] count] || [[sourceResults objectForKey:@"snap"] count])
+            return @"Some system packages are missing. Choose Check for Updates to get the list.";
         return results->grid.count ? @"Only installed software is listed until the catalog is downloaded."
                                    : @"No list of available software on this computer yet";
     }
     if (searching || activeCategory != StoreCategoryUpdates) return nil;
-    NSString *count = !upgradableCount ? @"Up to date" :
-        F(@"%@ %@", N(upgradableCount), upgradableCount == 1 ? @"update" : @"updates");
+    NSString *count = !navigation->updates ? @"No listed updates" :
+        F(@"%@ %@", N(navigation->updates), navigation->updates == 1 ? @"update" : @"updates");
     if (!listsRefreshed) return count;
     return F(@"%@ · %@ %@", count, [refreshOutcome isEqual:StoreRefreshOffline] ?
         @"Offline, software lists from" : @"Software lists from", ageText(listsRefreshed));
@@ -153,6 +156,7 @@ static NSString *ageText(NSDate *date) {
 
 - (void)checkForUpdates:(id)sender {
     if (![self canCheckForUpdates]) return;
+    [self readSources:YES];
     [self startListRefresh:NO];
 }
 

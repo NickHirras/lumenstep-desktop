@@ -57,7 +57,9 @@ DEFAULT_CATEGORIES = [
         'application/zstd', 'application/x-zstd-compressed-tar',
         'application/vnd.rar', 'application/x-rar', 'application/x-cpio',
     )),
-    ('Packages', 'application/vnd.debian.binary-package', ()),
+    ('Packages', 'application/vnd.debian.binary-package', (
+        'application/vnd.flatpak', 'application/vnd.flatpak.ref', 'application/vnd.flatpak.repo',
+    )),
 ]
 
 CORE_SCHEMES = {'http', 'https', 'mailto'}

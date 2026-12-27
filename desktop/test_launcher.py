@@ -20,6 +20,65 @@ LOGIN = HERE.parent / 'login'
 
 
 class LauncherTest(unittest.TestCase):
+    def test_exported_apps_appear_at_first_install_and_resolve_to_dock_pins(self):
+        # GIO caches paths per process. Start before any of the export
+        # directories exist, as on a first sign-in with no apps installed.
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'menus').mkdir()
+            shutil.copy(HERE / 'lumenstep-applications.menu', root / 'menus')
+            paths = [root / path for path in (
+                'My data/flatpak/exports/share', 'var/lib/flatpak/exports/share', 'var/lib/snapd/desktop',
+            )]
+            subprocess.run([sys.executable, '-B', '-c', r"""
+import os
+from pathlib import Path
+import gi
+gi.require_version('GtkLayerShell', '0.1')
+from catalog import Catalog, Gio, GLib
+from switcher import AppResolver
+
+shares = [Path(path) for path in os.environ['XDG_DATA_DIRS'].split(':')]
+catalog = Catalog()
+assert not catalog.apps, catalog.apps
+loop = GLib.MainLoop()
+monitor = Gio.AppInfoMonitor.get()
+seen = []
+def refresh(*args):
+    # Re-arm as the shell's open_claims.Claims does.
+    Gio.AppInfo.get_default_for_type('inode/directory', False)
+    seen.append(Catalog())
+    if len(seen[-1].apps) == 3:
+        loop.quit()
+monitor.connect('changed', refresh)
+refresh()
+for path, key, fields in zip(shares, ('org.example.Paper', 'org.example.Book-viewer', 'ink_ink'), (
+        'X-Flatpak=org.example.Paper',
+        'X-Flatpak=org.example.Book',
+        'X-SnapInstanceName=ink\nX-SnapAppName=ink\nX-SnapCommonID=org.example.Ink.desktop')):
+    apps = path / 'applications'
+    apps.mkdir(parents=True)
+    (apps / (key + '.desktop')).write_text(
+        '[Desktop Entry]\nName=' + key + '\nType=Application\nExec=/bin/true\nCategories=Office;\n'
+        + fields + '\nIcon=' + key + '\n')
+GLib.timeout_add_seconds(4, loop.quit)
+loop.run()
+catalog = seen[-1]
+assert len(catalog.apps) == 3, catalog.apps
+resolver = AppResolver()
+for ident, name in [('org.example.Paper', 'org.example.Paper'), ('org.example.Book', 'org.example.Book-viewer'),
+                    ('ink', 'ink_ink'), ('org.example.Ink', 'ink_ink')]:
+    key, info = resolver.match_catalog_entry(ident, catalog.apps, allow_fallback=True)
+    assert key == name + '.desktop', (key, name)
+    assert info.get_icon().get_names()[0] == name
+    assert catalog.search(name, 'Office') == [key]
+assert resolver.match_catalog_entry('ink', catalog.apps, allow_fallback=False) == (None, None)
+catalog.apps['ink_2_ink.desktop'] = catalog.apps['ink_ink.desktop']
+assert resolver.match_catalog_entry('ink', catalog.apps, allow_fallback=True) == (None, None)
+"""], cwd=HERE, env=dict(os.environ, HOME=tmp, XDG_MENU_PREFIX='lumenstep-', XDG_CURRENT_DESKTOP='LumenStep',
+                         XDG_CONFIG_HOME=tmp, XDG_CONFIG_DIRS=tmp + '/etc', XDG_DATA_HOME=str(root / 'My data'),
+                         XDG_DATA_DIRS=os.pathsep.join(map(str, paths))), check=True, timeout=10)
+
     def test_menu_and_pins(self):
         # GIO caches XDG locations, so isolate the entire process.
         with TemporaryDirectory() as tmp:

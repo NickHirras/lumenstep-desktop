@@ -16,10 +16,13 @@ typedef enum {
     StoreCategoryRepositories,
     StoreCategoryLocalDeb,
     StoreCategoryFirmware,
+    StoreCategoryAPT, StoreCategorySnap, StoreCategoryFlatpak,
     StoreCategoryOpens      // apps that open one kind of file; reached from a file, not the sidebar
 } StoreCategory;
 
 @interface StorePackage : NSObject {
+    NSDictionary *edition;
+    NSImage *artwork;
     NSString *name;
     NSString *displayName;
     NSString *summary;
@@ -42,6 +45,13 @@ typedef enum {
     BOOL detailsLoaded;
     StoreCategory category;
 }
++ (StorePackage *)edition:(NSDictionary *)data provider:(NSString *)provider;
+- (NSDictionary *)edition;
+- (NSString *)provider;
+- (NSString *)sourceTitle;
+- (NSString *)packageID;
+- (NSImage *)artwork;
+- (void)setArtwork:(NSImage *)image;
 - (NSString *)name;
 - (void)setName:(NSString *)v;
 - (NSString *)displayName;

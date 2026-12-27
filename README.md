@@ -421,13 +421,15 @@ In the nested demo, open **All Apps → Store**, then open **Files → Assets**.
 
 [![Store showing the package received from Files and the APT simulation](docs/screenshots/native-package.png)](docs/screenshots/native-package.png)
 
-The disposable demo uses the cached Debian catalog. Personal sessions can fetch screenshots over HTTPS. Run `./lumen store` from X11 or XWayland for the standalone preview with live images from [Debian Screenshots](https://screenshots.debian.net/). Search for GIMP and select a screenshot to enlarge it.
+Search once in **Discover** for system packages, Ubuntu Snaps and Flatpak apps. Store shows an installed edition first. To see another edition, open the app and use **Get this app from**. Select **Flatpak → Add Flathub…** to add Flathub for your account. You can also open a source file from a publisher you trust. **Installed** and **Updates** show what you have across sources.
+
+The disposable demo uses its cached system catalog and sample apps. Personal sessions can fetch screenshots over HTTPS. Run `./lumen store` from X11 or XWayland for the standalone preview with live images from [Debian Screenshots](https://screenshots.debian.net/). Search for GIMP and select a screenshot to enlarge it.
 
 | Discover | Package details |
 | --- | --- |
-| [![Discover Debian software](docs/screenshots/store.png)](docs/screenshots/store.png) | [![GIMP with Debian screenshots](docs/screenshots/store-detail.png)](docs/screenshots/store-detail.png) |
+| [![Discover software](docs/screenshots/store.png)](docs/screenshots/store.png) | [![GIMP with Debian screenshots](docs/screenshots/store-detail.png)](docs/screenshots/store-detail.png) |
 
-In the installed desktop, **Store changes the real Debian system** after confirmation and administrator authentication. Only use packages and repositories you trust. Open **Firmware** (**Ctrl+U**) for optional device firmware updates via Debian’s `fwupd` (LVFS) service, with guided one-click `fwupd` installation when absent and explicit device/version/power/reboot review before applying updates. Nested demos and Preview show simulations. `./lumen store-sandbox` runs transactions in a disposable rootless Podman container. See [Store setup and verification](store/README.md).
+On the installed desktop, **Store makes real changes** after review. Check whether the change affects your account or everyone. Some changes require an administrator’s password. Only use packages and repositories you trust. Open **Firmware** (**Ctrl+U**) for optional device firmware updates via Ubuntu’s `fwupd` (LVFS) service, with guided one-click `fwupd` installation when absent and explicit device/version/power/reboot review before applying updates. Nested demos and Preview show simulations. `./lumen store-sandbox` runs transactions in a disposable rootless Podman container. See [Store setup and verification](store/README.md).
 
 ## Offline Mail demo
 

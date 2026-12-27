@@ -165,6 +165,9 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
                 '  "text/calendar": "org.lumenstep.calendar.desktop",\n'
                 '  "text/vcard": "org.lumenstep.contacts.desktop",\n'
                 '  "application/vnd.debian.binary-package": "org.lumenstep.store.desktop",\n'
+                '  "application/vnd.flatpak": "org.lumenstep.store.desktop",\n'
+                '  "application/vnd.flatpak.ref": "org.lumenstep.store.desktop",\n'
+                '  "application/vnd.flatpak.repo": "org.lumenstep.store.desktop",\n'
                 '  "text/x-opml": "org.lumenstep.reader.desktop",\n'
                 '  "application/zip": "org.lumenstep.files.desktop",\n'
                 '  "application/gzip": "org.lumenstep.files.desktop",\n'
@@ -242,6 +245,27 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
                         break
                     time.sleep(0.05)
                 self.assertEqual(opened.read_text().split(), [str(root / expected), 'https://example.org/sample'])
+
+    def test_store_early_launch_receives_one_local_package(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / 'home'
+            home.mkdir()
+            env = dict(os.environ, HOME=str(home), LUMEN_APP_ID='org.lumenstep.files', WAYLAND_DISPLAY='sample')
+            subprocess.run([sys.executable, '-B', LOGIN / 'app-entries.py', 'store', root], check=True)
+            prefix = root / 'usr/lib/lumenstep'
+            target = prefix / 'work/store/start-installed'
+            target.parent.mkdir(parents=True)
+            target.write_text('#!/bin/sh\nprintf "%s\\n" "$LUMEN_APP_ID" "$@"\n')
+            target.chmod(0o755)
+            launcher = prefix / 'launch/store'
+            launcher.write_text(launcher.read_text().replace('/usr/lib/lumenstep', str(prefix)))
+            for ext in ('flatpak', 'flatpakref', 'flatpakrepo', 'deb'):
+                name = 'An app.' + ext
+                args = subprocess.check_output([launcher, name], env=env, cwd=root, text=True)
+                self.assertEqual(args.splitlines(), [
+                    'org.lumenstep.store', '-GSBackend', 'libgnustep-wayland', str(root / name),
+                ])
 
     def test_media_launchers_forward_ordered_files_under_the_player_id(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -484,6 +508,9 @@ def on_call(conn, sender, path, iface, method, params, inv):
     inv.return_value(GLib.Variant('(s)', ('{{"ok":true}}',)) if method == 'Perform' else None)
 
 bus.register_object('/org/lumenstep/files', node.interfaces[0], on_call, None, None)
+bus.register_object('/org/lumenstep/store', node.interfaces[0], on_call, None, None)
+bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName',
+              GLib.Variant('(su)', ('org.lumenstep.store', 0)), None, Gio.DBusCallFlags.NONE, -1, None)
 bus.register_object('/org/lumenstep/preview', node.interfaces[0], on_call, None, None)
 bus.register_object('/org/lumenstep/preview', node.interfaces[1], on_call, None, None)
 bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName',
@@ -501,6 +528,9 @@ def run_clients():
         assert subprocess.run(page + ['-LumenNoRecent', 'YES'], env=env).returncode == 0
         assert subprocess.run([BIN, 'org.lumenstep.preview', '-LumenNoRecent', 'YES', 'manual.pdf'],
                               env=env).returncode == 0
+        for ext in ('flatpakref', 'flatpakrepo', 'flatpak'):
+            subprocess.run([BIN, 'org.lumenstep.store', '-GSBackend', 'libgnustep-wayland',
+                            'An app.' + ext], env=env, check=True)
     except BaseException as exc:
         errors.append(exc)
     finally:
@@ -515,7 +545,7 @@ loop.run()
 if errors:
     raise errors[0]
 
-assert len(calls) == 6, calls
+assert len(calls) == 9, calls
 assert calls[0][0] == 'Activate' and calls[0][1][0]['activation-token'] == 'tok-xyz'
 assert calls[1][0] == 'Open' and calls[1][1][0] == [f'file://{{TMP}}/sub/folder']
 assert calls[2][0] == 'ActivateAction' and calls[2][1][0] == 'select' and calls[2][1][1] == [[f'file://{{TMP}}/note.txt']]
@@ -525,6 +555,8 @@ for call in calls[3:5]:
 assert json.loads(calls[3][1][1])['user_open'] is True
 assert 'user_open' not in json.loads(calls[4][1][1])
 assert calls[5][0] == 'Open' and calls[5][1][1]['lumen-no-recent'] == 'yes'
+for call, ext in zip(calls[6:], ('flatpakref', 'flatpakrepo', 'flatpak')):
+    assert call[0] == 'Open' and call[1][0] == [f'file://{{TMP}}/An%20app.' + ext], call
 """)
             subprocess.run(['dbus-run-session', '--', sys.executable, str(harness)], check=True)
 

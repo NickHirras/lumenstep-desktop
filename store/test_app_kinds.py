@@ -179,6 +179,25 @@ class Lookup(unittest.TestCase):
 
 
 class Reader(unittest.TestCase):
+    def test_store_catalog_includes_apps_without_file_types_only_for_editions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'ubuntu_dep11_Components-arm64.yml')
+            with open(path, 'w', encoding='utf-8') as metadata:
+                metadata.write(
+                    '---\nFile: DEP-11\nOrigin: ubuntu\n---\nType: desktop-application\n'
+                    'ID: org.example.Calculator\nPackage: calc\nName:\n  C: Calculator\n'
+                    '---\nType: desktop-application\nID: org.example.Game\nPackage: game\n'
+                    'Name:\n  C: Game\nProvides:\n  binaries:\n  - game\n'
+                    '---\nType: font\nID: org.example.Font\nPackage: sample-font\nName:\n  C: Font\n')
+            # Both modes can share a cache directory without changing which
+            # apps the file opener considers.
+            for _ in range(2):
+                self.assertEqual(app_kinds.load_catalog(tmp, tmp), ([], True))
+                apps, present = app_kinds.load_catalog(tmp, tmp, all_apps=True)
+                self.assertTrue(present)
+                self.assertEqual([(a['id'], a['package'], a['types']) for a in apps],
+                                 [('org.example.Calculator', 'calc', []), ('org.example.Game', 'game', [])])
+
     def test_the_reader_takes_what_it_needs_and_nothing_else(self):
         # In the shape Debian writes: a long line continues on the next, indented.
         text = ('---\nFile: DEP-11\nVersion: \'1.0\'\nOrigin: sample\n---\nType: desktop-application\n'

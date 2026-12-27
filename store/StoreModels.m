@@ -7,11 +7,49 @@
 #define SET_RETAIN(ivar, val) do { id _r = [(val) retain]; [(ivar) release]; (ivar) = _r; } while (0)
 
 @implementation StorePackage
+// A provider key is deliberately outside the APT name grammar. Do not use
+// display names, translated titles or the package name as a transaction ID.
++ (StorePackage *)edition:(NSDictionary *)data provider:(NSString *)provider {
+    if (![[data objectForKey:@"id"] length] || ![[data objectForKey:@"name"] length]) return nil;
+    StorePackage *pkg = [[[self alloc] init] autorelease];
+    NSMutableDictionary *item = [NSMutableDictionary dictionaryWithDictionary:data];
+    [item setObject:provider forKey:@"provider"];
+    pkg->edition = [item copy];
+    [pkg setName:[NSString stringWithFormat:@"%@:%@", provider, [data objectForKey:@"id"]]];
+    [pkg setDisplayName:[data objectForKey:@"title"] ?: [data objectForKey:@"name"]];
+    [pkg setSummary:[data objectForKey:@"summary"]];
+    [pkg setFullDescription:[data objectForKey:@"description"]];
+    [pkg setVersion:[data objectForKey:@"version"]];
+    [pkg setInstalledVersion:[data objectForKey:@"installedVersion"]];
+    [pkg setInstalled:[[data objectForKey:@"installed"] boolValue]];
+    [pkg setUpgradable:[[data objectForKey:@"upgradable"] boolValue]];
+    [pkg setMaintainer:[data objectForKey:@"publisher"]];
+    NSString *group = [data objectForKey:@"category"] ?: @"";
+    [pkg setSection:group];
+    if ([group isEqual:@"Create"] || [group isEqual:@"Graphics"]) [pkg setCategory:StoreCategoryCreate];
+    else if ([group isEqual:@"Developer"] || [group isEqual:@"Development"]) [pkg setCategory:StoreCategoryDeveloper];
+    else if ([group isEqual:@"Internet"] || [group isEqual:@"Network"] || [group hasPrefix:@"Audio"] || [group isEqual:@"Video"]) [pkg setCategory:StoreCategoryInternet];
+    else if ([group hasPrefix:@"Game"]) [pkg setCategory:StoreCategoryGames];
+    else if ([group isEqual:@"Science"] || [group isEqual:@"Education"]) [pkg setCategory:StoreCategoryScience];
+    else if ([group isEqual:@"System"] || [group isEqual:@"Settings"]) [pkg setCategory:StoreCategorySystem];
+    else [pkg setCategory:StoreCategoryProductivity];
+    return pkg;
+}
+- (NSDictionary *)edition { return edition; }
+- (NSString *)packageID { return [edition objectForKey:@"name"] ?: name; }
+- (NSString *)provider { return [edition objectForKey:@"provider"] ?: @"apt"; }
+- (NSString *)sourceTitle {
+    if (!edition) return @"System packages";
+    if ([[self provider] isEqual:@"snap"]) return @"Snap Store";
+    return [NSString stringWithFormat:@"%@ · Flatpak", [edition objectForKey:@"origin"] ?: @"Local"];
+}
+- (NSImage *)artwork { return artwork; }
+- (void)setArtwork:(NSImage *)image { SET_RETAIN(artwork, image); }
 - (void)dealloc {
     [name release]; [displayName release]; [summary release]; [fullDescription release];
     [version release]; [installedVersion release]; [section release]; [architecture release];
     [maintainer release]; [homepage release]; [depends release]; [localDebPath release];
-    [debContents release];
+    [debContents release]; [edition release]; [artwork release];
     [super dealloc];
 }
 - (NSString *)name { return name ?: @""; }
@@ -444,7 +482,10 @@
         case StoreCategoryInstalled: return @"Installed";
         case StoreCategoryUpdates: return @"Updates";
         case StoreCategoryRepositories: return @"Repositories";
-        case StoreCategoryLocalDeb: return @"Local .deb";
+        case StoreCategoryLocalDeb: return @"Local Package";
+        case StoreCategoryAPT: return @"System Packages";
+        case StoreCategorySnap: return @"Snap Store";
+        case StoreCategoryFlatpak: return @"Flatpak";
         case StoreCategoryFirmware: return @"Firmware";
         case StoreCategoryOpens: return @"Apps for a File";
     }

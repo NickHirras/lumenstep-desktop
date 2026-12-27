@@ -35,7 +35,7 @@ helper_bin=build/store/lumen-store-helper
 if [[ ! -x "$app_bin" || ! -x "$helper_bin" ]]; then
     needs_build=1
 else
-    for dep in store/build.sh store/lumen-store-helper.c store/*.h store/*.m store/*.inc store/app_kinds.py store/English.lproj/* open/kinds.json kit/*.h kit/*.inc; do
+    for dep in store/build.sh store/lumen-store-helper.c store/*.h store/*.m store/*.inc store/*.py store/English.lproj/* open/kinds.json kit/*.h kit/*.inc; do
         if [[ "$dep" -nt "$app_bin" || "$dep" -nt "$helper_bin" ]]; then
             needs_build=1
             break
@@ -106,12 +106,13 @@ if [[ ${1:-} == --keyring ]]; then
     shift 2
 fi
 if [[ ${1:-} == -LocalDeb ]]; then shift; fi
-if [[ ${1:-} == *.deb ]]; then
+if [[ ${1:-} =~ \.(deb|flatpak|flatpakref|flatpakrepo)$ ]]; then
     deb=$(realpath -- "$1")
     [[ -f $deb && $deb != *:* ]] || exit 2
-    opts+=(-v "$deb:/tmp/selected.deb:ro")
+    selected="/tmp/selected.${BASH_REMATCH[1]}"
+    opts+=(-v "$deb:$selected:ro")
     shift
-    set -- -LocalDeb /tmp/selected.deb "$@"
+    set -- "$selected" "$@"
 fi
 
 # Opt in to applying changes only inside a fresh rootless Podman container.

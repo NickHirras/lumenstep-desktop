@@ -150,12 +150,16 @@ def _extract_webapp_id(value: str) -> str | None:
     return None
 
 
-def _desktop_wm_class(info) -> str:
+def _desktop_field(info, field: str) -> str:
     try:
-        wm = info.get_string('StartupWMClass') if hasattr(info, 'get_string') else None
+        value = info.get_string(field)
     except Exception:
-        wm = None
-    return (wm or '').strip()
+        return ''
+    return value.strip() if isinstance(value, str) else ''
+
+
+def _desktop_wm_class(info) -> str:
+    return _desktop_field(info, 'StartupWMClass')
 
 
 def _desktop_commandline(info) -> str:
@@ -672,7 +676,24 @@ class AppResolver:
         if not allow_fallback:
             return None, None
 
-        # 5. Reverse-DNS tail stem match (e.g. org.xfce.mousepad <-> mousepad).
+        # Snap desktop IDs normally have an instance prefix, while the client
+        # reports its own app ID. Match exported aliases only for display and
+        # grouping, never to choose a program to launch on session restore.
+        # Several apps can share one Flatpak ID or one Snap command name.
+        aliases = []
+        for key, info in apps.items():
+            if '_' in key and _desktop_field(info, 'X-SnapInstanceName'):
+                names = (_desktop_field(info, 'X-SnapAppName'), _desktop_field(info, 'X-SnapCommonID'))
+            elif key.casefold().startswith(aid_cf):
+                names = (_desktop_field(info, 'X-Flatpak'),)
+            else:
+                continue
+            if any(name.casefold().removesuffix('.desktop') == aid_cf for name in names):
+                aliases.append((key, info))
+        if aliases:
+            return aliases[0] if len(aliases) == 1 else (None, None)
+
+        # Reverse-DNS tail stem match (e.g. org.xfce.mousepad <-> mousepad).
         tail_cf = ident.split('.')[-1].casefold()
         for key, info in apps.items():
             stem_cf = key.removesuffix('.desktop').casefold()
@@ -680,13 +701,13 @@ class AppResolver:
             if stem_cf == tail_cf or ('.' not in ident and stem_tail == aid_cf):
                 return key, info
 
-        # 6. Executable basename match, excluding browser web apps so regular
-        # Chrome/Chromium windows never collide with installed PWA entries.
+        # Skip shared wrappers and browser web apps. Neither a wrapper name
+        # nor a browser executable identifies one particular app.
         for key, info in apps.items():
             if _is_webapp_desktop_entry(key, info):
                 continue
             exe = (info.get_executable() or '').split('/')[-1].casefold()
-            if exe and (exe == aid_cf or exe == tail_cf):
+            if exe and exe not in ('env', 'snap', 'flatpak') and (exe == aid_cf or exe == tail_cf):
                 return key, info
 
         return None, None

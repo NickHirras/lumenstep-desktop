@@ -2,10 +2,13 @@
 FROM localhost/lumen-dev:latest
 ARG DEBIAN_FRONTEND=noninteractive
 # Keep /var/lib/apt/lists populated so LumenStore browses and searches the
-# real Debian trixie APT catalog immediately inside the disposable container.
+# real Ubuntu APT catalog immediately inside the disposable container.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl ca-certificates gnupg apt-utils python3 pkexec sudo procps \
+    libglib2.0-bin appstream apt-config-icons \
+    python3-pil python3-gi gir1.2-flatpak-1.0 flatpak curl ca-certificates gnupg apt-utils python3 pkexec sudo procps \
+    && apt-get update \
     && mkdir -p /usr/libexec /etc/apt/keyrings /usr/share/polkit-1/actions \
+    && if id ubuntu >/dev/null 2>&1; then userdel -r ubuntu; fi \
     && useradd -m -u 1000 lumen
 # polkit runs as its own account: the policy must be readable whatever mode the checkout gave it.
 COPY --chmod=644 store/org.lumenstep.store.policy /usr/share/polkit-1/actions/org.lumenstep.store.policy

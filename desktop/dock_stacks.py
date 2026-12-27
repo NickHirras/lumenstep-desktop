@@ -69,7 +69,7 @@ _KIND_EXTENSIONS = {
     'audio': {'.mp3', '.m4a', '.aac', '.wav', '.flac', '.ogg', '.opus', '.aiff', '.wma', '.mka', '.m4b'},
     'video': {'.mp4', '.m4v', '.mov', '.mkv', '.webm', '.avi', '.ogv', '.mpeg', '.mpg', '.ts', '.flv', '.wmv', '.3gp'},
     'archive': {'.zip', '.tar', '.gz', '.bz2', '.xz', '.zst', '.7z', '.rar', '.tgz'},
-    'package': {'.deb', '.rpm', '.flatpak', '.appimage'},
+    'package': {'.deb', '.rpm', '.flatpak', '.flatpakref', '.flatpakrepo', '.appimage'},
 }
 
 _KIND_TINTS = {

@@ -6,6 +6,23 @@ root=/usr/lib/lumenstep
 export LUMEN_LOGIN=1 LUMEN_DESKTOP=1 LUMEN_NATIVE=1 LUMEN_OUT="$LUMEN_RUN/out"
 export GDK_BACKEND=wayland PYTHONDONTWRITEBYTECODE=1
 export PATH="$root/bin:$PATH"
+# greetd need not have run /etc/profile.d. Publish app, icon and MIME
+# directories before the toolkit starts portals or GIO caches its search path.
+# Include the locations even before the first app creates them. Keep inherited
+# precedence and leave lumen-open's fallback last.
+export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+user_data=${XDG_DATA_HOME:-$HOME/.local/share}
+for share in "$user_data/flatpak/exports/share" /var/lib/flatpak/exports/share /var/lib/snapd/desktop; do
+    [[ $share = /* && $share != *:* ]] || continue
+    case ":$XDG_DATA_DIRS:" in
+        *":$share:"*|*":$share/:"*) ;;
+        *) XDG_DATA_DIRS+=":$share" ;;
+    esac
+done
+case ":$PATH:" in
+    *:/snap/bin:*|*:/snap/bin/:*) ;;
+    *) PATH+=:/snap/bin ;;
+esac
 source "$root/desktop/toolkit-env"
 # Last among the data folders comes lumen-open's hidden entry for the kinds of
 # file no app opens, so every real app is found before it. The shell keeps it
@@ -13,7 +30,7 @@ source "$root/desktop/toolkit-env"
 # with the session. See open/README.md.
 export LUMEN_OPEN_CLAIMS="$LUMEN_RUN/open"
 mkdir -p "$LUMEN_OPEN_CLAIMS/applications"
-export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:$LUMEN_OPEN_CLAIMS"
+export XDG_DATA_DIRS="$XDG_DATA_DIRS:$LUMEN_OPEN_CLAIMS"
 if [[ -n ${DISPLAY:-} ]]; then
     export GDK_BACKEND=wayland,x11 QT_QPA_PLATFORM='wayland;xcb'
     dbus-update-activation-environment --systemd DISPLAY || true

@@ -203,8 +203,8 @@ def _icons(body):
             for icon in icons if icon.get('name')]
 
 
-def read_catalog(text, languages=('C',)):
-    """The apps in one catalog file that say which kinds of file they open."""
+def read_catalog(text, languages=('C',), *, all_apps=False):
+    """Read desktop apps, normally only those that say which files they open."""
     apps, origin = [], ''
     for chunk in re.split(r'^---[ \t]*\n', text, flags=re.M):
         if not origin:
@@ -212,9 +212,13 @@ def read_catalog(text, languages=('C',)):
             if match and 'File: DEP-11' in chunk:
                 origin = _scalar(match.group(1))
                 continue
-        if '\nType: desktop-application\n' not in '\n' + chunk or '  mediatypes:\n' not in chunk:
+        if '\nType: desktop-application\n' not in '\n' + chunk:
             continue
-        app = {'origin': origin}
+        # Store also needs identities for apps without a document type, such
+        # as calculators and games, to group their editions across sources.
+        if not all_apps and '  mediatypes:\n' not in chunk:
+            continue
+        app = {'origin': origin, 'types': []}
         for match in _SECTION.finditer(chunk):
             key, inline, body = match.group(1), match.group(2), match.group(3)
             if key in ('ID', 'Package') and inline:
@@ -232,7 +236,7 @@ def read_catalog(text, languages=('C',)):
                 app['desktop'] = ids[0] if ids else ''
             elif key == 'Provides':
                 app['types'] = _items(body, 'mediatypes')
-        if app.get('id') and app.get('package') and app.get('name') and app.get('types'):
+        if app.get('id') and app.get('package') and app.get('name') and (all_apps or app['types']):
             apps.append(app)
     return apps
 
@@ -261,7 +265,7 @@ def languages():
     return tuple(tags) + ('C',)
 
 
-def load_catalog(lists=LISTS, cache=None, tags=None):
+def load_catalog(lists=LISTS, cache=None, tags=None, *, all_apps=False):
     """Every app in the catalog files with the kinds it opens, kept in a private index.
 
     Reading 20 MB takes about a second, so the answer is saved and used again
@@ -276,7 +280,7 @@ def load_catalog(lists=LISTS, cache=None, tags=None):
         except OSError:
             continue
         stamp.append([path, status.st_mtime_ns, status.st_size])
-    index = os.path.join(cache, 'app-kinds.json') if cache else ''
+    index = os.path.join(cache, 'apps.json' if all_apps else 'app-kinds.json') if cache else ''
     if index:
         try:
             with open(index, encoding='utf-8') as source:
@@ -288,7 +292,7 @@ def load_catalog(lists=LISTS, cache=None, tags=None):
     apps = []
     for path in files:
         try:
-            apps += read_catalog(_read(path), tags)
+            apps += read_catalog(_read(path), tags, all_apps=all_apps)
         except (OSError, EOFError, ValueError):
             continue
     if index and files:

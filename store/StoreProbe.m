@@ -460,9 +460,30 @@
 }
 @end
 
+static void checkEditionOrder(void) {
+    NSMutableDictionary *item = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        @"default:paint", @"id", @"org.example.Paint", @"name", @"system", @"scope", @"stable", @"channel", nil];
+    StorePackage *system = [StorePackage edition:item provider:@"flatpak"];
+    [item setObject:@"user:paint" forKey:@"id"];
+    [item setObject:@"user" forKey:@"scope"];
+    StorePackage *personal = [StorePackage edition:item provider:@"flatpak"];
+    [item setObject:@"beta" forKey:@"channel"];
+    StorePackage *beta = [StorePackage edition:item provider:@"flatpak"];
+    [item setObject:@"latest/stable" forKey:@"channel"];
+    [item setObject:@"system" forKey:@"scope"];
+    StorePackage *snap = [StorePackage edition:item provider:@"snap"];
+    NSCAssert(preferEdition(personal, system, nil) && !preferEdition(system, personal, nil),
+              @"Offer an available personal copy before the same system release");
+    NSCAssert(preferEdition(system, beta, nil), @"Avoid suggesting a preview over a stable release");
+    NSCAssert(preferEdition(snap, personal, @"snap"), @"Honor the preferred source when both are available");
+    [personal setInstalled:YES];
+    NSCAssert(!preferEdition(snap, personal, @"snap"), @"Keep the installed edition first");
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
+    checkEditionOrder();
     ProbeController *probe = [ProbeController new];
     [NSApp setDelegate:probe];
     [NSApp run];

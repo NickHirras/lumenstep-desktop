@@ -1,0 +1,13 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Disposable repository, key, home and bus. No host services or public remotes.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-store}
+exec podman run --rm --init --network none --userns=keep-id:uid=1000,gid=1000 --user 1000 --env HOME=/home/lumen -v "$PWD/store:/store:ro" \
+    "$image" dbus-run-session -- bash -ec '
+        export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" GIO_USE_VFS=local
+        export XDG_RUNTIME_DIR=$(mktemp -d)
+        cd "$HOME"
+        exec python3 -B /store/test_flatpak_provider.py -v
+    '

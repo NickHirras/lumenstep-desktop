@@ -1,0 +1,162 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Build first with LUMEN_STORE_IMAGE=... bash store/run build.
+# A real signed Flatpak repo, a private snapd socket and the native Store.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ ${1:-} != inside ]]; then
+    image=${LUMEN_STORE_IMAGE:-localhost/lumen-store}
+    mkdir -p build/store/sources
+    for kind in ${LUMEN_TEST_SOURCES:-snap flatpak setup reference preview}; do
+        user=()
+        if [[ $kind != snap ]]; then user=(--userns=keep-id:uid=1000,gid=1000 --user 1000); fi
+        nice -n 15 podman run --init --rm --network=none "${user[@]}" \
+            -v "$PWD/store:/work/store:ro" -v "$PWD/build/store/LumenStore.app:/opt/LumenStore.app:ro" \
+            -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/build/store/sources:/out" \
+            "$image" dbus-run-session -- xvfb-run -a -s '-screen 0 1440x960x24' bash store/sources-ui-test inside "$kind"
+    done
+    exit 0
+fi
+test -f /run/.containerenv
+kind=$2
+export LUMEN_STORE_TEST=1 GIO_USE_VFS=local DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
+export HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d)
+export XDG_STATE_HOME=$HOME/.local/state XDG_CACHE_HOME=$HOME/.cache
+unset LUMEN_STORE_PREVIEW LUMEN_STORE_OFFLINE
+file=()
+case $kind in
+    snap)
+        echo 'dark 4263EB 1' >"$XDG_RUNTIME_DIR/lumen-appearance"
+        python3 -B store/test_snap_provider.py --serve >/out/posts.log &
+        for i in {1..60}; do test -S /run/snapd.socket && break; sleep .1; done
+        test -S /run/snapd.socket
+        view="snap store" ;;
+    flatpak)
+        python3 -B store/test_flatpak_provider.py --prepare
+        view=flatpak ;;
+    setup) view=flatpak ;;
+    reference)
+        export GNUPGHOME=$(mktemp -d)
+        gpg --quiet --batch --passphrase '' --quick-gen-key 'Source <source@example.invalid>' ed25519 sign 1d
+        file=("$HOME/Brush.flatpakref")
+        printf '[Flatpak Ref]\nName=org.example.Brush\nUrl=https://source.example.invalid/repo/\nGPGKey=%s\n' \
+            "$(gpg --export | base64 -w0)" >"${file[0]}"
+        view=flatpak ;;
+    preview)
+        export LUMEN_STORE_PREVIEW=1 LUMEN_STORE_OFFLINE=1
+        view=discover ;;
+esac
+log=/out/$kind.log
+bash store/start -View "$view" -LumenReducedMotion YES "${file[@]}" >"$log" 2>&1 &
+pid=$!
+trap 'import -window "${win:-root}" "/out/$kind-failure.png" || true; tail -30 "$log" >&2; kill "$pid" 2>/dev/null || true' ERR
+win=$(timeout 15 xdotool search --sync --onlyvisible --name 'Lumen Store' | tail -1)
+xdotool windowfocus "$win"
+await_log() {
+    for i in $(seq 1 "${3:-200}"); do
+        if [[ $(grep -Fc "$1" "$log" || :) -ge ${2:-1} ]]; then return; fi
+        kill -0 "$pid"
+        sleep .1
+    done
+    echo "Missing $1" >&2
+    return 1
+}
+key() { xdotool key "$@"; sleep .22; }
+shot() { sleep .35; import -window "$win" "/out/$kind-$1.png"; }
+card() { xdotool mousemove --window "$win" 345 175 sleep .1 mousedown 1 sleep .1 mouseup 1 sleep .2; }
+await_log 'catalog-loaded total='
+if [[ $kind == setup || $kind == reference ]]; then
+    await_log 'source=flatpak items=0 error=0'
+    if [[ $kind == reference ]]; then
+        await_log 'source=review items=0 error=0'
+        shot review
+        key Escape
+    else
+        await_log 'source=find.flatpak items=0 error=0'
+        shot empty
+        key Tab space
+        await_log 'source=review items=0 error=1'
+        shot offline
+    fi
+    test -z "$(flatpak --user remotes --columns=name)"
+    test "$(grep -c 'source=apply' "$log" || :)" = 0
+elif [[ $kind == preview ]]; then
+    await_log 'source=icons'
+    shot discover
+    key alt+f
+    xdotool type --delay 25 gimp
+    await_log 'source=matches'
+    key Return
+    await_log 'detail=gimp'
+    key Tab Tab space
+    shot editions
+    key Down Return
+    await_log 'source=detail items=1 error=0'
+    key Tab space
+    await_log 'source=review items=0 error=0'
+    key Return
+    xdotool windowsize "$win" 320 610
+    shot compact
+    test "$(grep -c 'source=apply' "$log" || :)" = 0
+else
+    await_log "source=find.$kind items=1 error=0"
+    if [[ $kind == snap ]]; then
+        # The first query takes three seconds. The next one must win before
+        # then, and the first answer must never replace this app.
+        key alt+f
+        xdotool type slow
+        await_log 'search=<slow>'
+        key ctrl+a
+        xdotool type lens
+        await_log 'search=<lens>' 1 10
+        await_log 'source=find.snap items=1 error=0' 2 10
+    fi
+    card
+    await_log 'source=detail items=1 error=0'
+    key Tab space
+    await_log 'source=review items=0 error=0'
+    shot review
+    key Return
+    test "$(grep -c 'source=apply' "$log" || :)" = 0
+    if [[ $kind == snap ]]; then test ! -s /out/posts.log; else test -z "$(flatpak --user list --app)"; fi
+    xdotool mousemove --window "$win" 350 228 sleep .1 mousedown 1 sleep .1 mouseup 1
+    await_log 'source=review items=0 error=0' 2
+    key Tab space
+    if [[ $kind == snap ]]; then
+        for i in {1..50}; do test -s /out/posts.log && break; sleep .1; done
+        grep -Fq '"action":"install"' /out/posts.log
+        key alt+w
+        activity=$(timeout 5 xdotool search --sync --onlyvisible --name 'Store Activity' | tail -1)
+        xdotool windowfocus "$activity"
+        import -window "$activity" /out/snap-activity.png
+        key alt+w
+        win=$(timeout 5 xdotool search --sync --onlyvisible --name 'Lumen Store' | tail -1)
+        xdotool windowfocus "$win"
+        test "$(grep -c 'source=apply' "$log" || :)" = 0
+    fi
+    await_log 'source=apply items=0 error=0'
+    await_log 'source=detail items=1 error=0' 2
+    shot installed
+    if [[ $kind == snap ]]; then
+        grep -Fq '"action":"install"' /out/posts.log
+        key Tab space
+    else
+        flatpak --user info org.example.Brush >/dev/null
+        key Tab Tab space
+    fi
+    await_log 'source=review items=0 error=0' 3
+    key Tab space
+    await_log 'source=apply items=0 error=0' 2
+    if [[ $kind == snap ]]; then
+        grep -Fq '"action":"remove"' /out/posts.log
+        test "$(wc -l </out/posts.log)" = 2
+    else
+        test -z "$(flatpak --user list --app)"
+    fi
+fi
+key alt+w
+for i in {1..50}; do kill -0 "$pid" 2>/dev/null || break; sleep .1; done
+if kill -0 "$pid" 2>/dev/null; then echo "Store did not close" >&2; exit 1; fi
+wait "$pid"
+if grep -Ei 'exception|unrecognized selector|assertion failed' "$log"; then exit 1; fi
+echo "Store $kind passed"

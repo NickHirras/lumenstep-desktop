@@ -24,6 +24,12 @@ unset LUMEN_STORE_PREVIEW LUMEN_STORE_OFFLINE
 rm -rf "$out" "$work"
 mkdir -p "$out" "$work"
 chmod 1777 "$work"
+# A private checkout may leave scripts, translations and the theme unreadable
+# to the test accounts. Give them installed permissions inside the container.
+install -m 644 -t "$work" /demo/start /demo/test-agent.py
+cp -R /opt/LumenStore.app /work/build/Lumen.theme "$work/"
+chmod -R a+rX "$work/LumenStore.app" "$work/Lumen.theme"
+export LUMEN_STORE_APP="$work/LumenStore.app/LumenStore" LUMEN_STORE_THEME="$work/Lumen.theme"
 cd "$out"
 
 log=
@@ -223,7 +229,7 @@ test "$rc" = 42
 no_lists
 (umask 077; "$helper" catalog refresh >>"$out/helper.log" 2>&1)
 test -z "$(find /var/lib/apt/lists -maxdepth 1 -type f ! -name lock ! -perm -004)" || fail "lists unreadable after a refresh under umask 077"
-runuser -u lumen -- apt-cache policy lumen-auth-one | grep -Fq 'Candidate: 1.0'
+runuser -u lumen -- apt-cache policy lumen-auth-one | grep -F 'Candidate: 1.0' >/dev/null
 (umask 077; "$helper" packages install-pkg lumen-auth-one "$plan_one" >>"$out/helper.log" 2>&1)
 installed lumen-auth-one
 test "$(cat /var/lib/lumen-auth-umask)" = 0022 || fail "a package script ran with umask $(cat /var/lib/lumen-auth-umask)"
@@ -260,7 +266,8 @@ for user in sam ada kit; do
     if as "$user" "$helper" catalog refresh >/dev/null 2>&1; then fail "$user ran the helper directly"; fi
 done
 install -m 4755 "$helper" "$work/helper-setuid"
-as kit "$work/helper-setuid" check-policy | grep -Fq "OK uid=$uid_kit euid=0 file_repos=0 caller=none:$uid_kit"
+as kit "$work/helper-setuid" check-policy | grep -Fq "OK uid=$uid_kit euid=0 file_repos=0 caller=none:$uid_kit" \
+    || fail "the set-user-ID test needs a container that allows privilege changes (check NoNewPrivs and nosuid)"
 rc=0; as kit env PKEXEC_UID=0 SUDO_UID=0 "$work/helper-setuid" catalog refresh >/dev/null 2>&1 || rc=$?
 test "$rc" = 126
 rm -f "$work/helper-setuid"
@@ -286,6 +293,17 @@ grep -Eq "uid $uid_sam through sudo: packages install-pkg lumen-auth-one ended w
 echo "=== [4/10] polkit as shipped, then as for a person at the computer ==="
 mkdir -p /run/dbus
 dbus-daemon --system --fork
+# Ubuntu's polkit 127 starts the PAM helper through a socket. There is no
+# systemd PID 1 here, so provide the socket and pass each connection to the
+# packaged helper as polkit-agent-helper@.service does.
+if [[ -f /usr/lib/systemd/system/polkit-agent-helper.socket ]]; then
+    socket=/run/polkit/agent-helper.socket
+    mkdir -p /run/polkit
+    systemd-socket-activate --accept --inetd --listen="$socket" \
+        /usr/lib/polkit-1/polkit-agent-helper-1 --socket-activated >"$out/polkit-agent.log" 2>&1 &
+    for _ in $(seq 1 40); do [[ -S $socket ]] && break; sleep .1; done
+    chmod 666 "$socket" || fail "polkit's password helper did not start"
+fi
 /usr/lib/polkit-1/polkitd --no-debug >"$out/polkitd.log" 2>&1 &
 for _ in $(seq 1 40); do pkaction --action-id org.lumenstep.store.manage-packages >/dev/null 2>&1 && break; sleep .25; done
 : >"$record"; chmod 666 "$record"
@@ -295,7 +313,7 @@ start_agent() {  # USER PID IDENTITY PASSWORD|--dismiss
     stop_agent
     local secret=(--password "$4")
     [[ $4 == --dismiss ]] && secret=(--dismiss)
-    as "$1" python3 /demo/test-agent.py --process "$2" --identity "$3" "${secret[@]}" \
+    as "$1" python3 "$work/test-agent.py" --process "$2" --identity "$3" "${secret[@]}" \
         --record "$record" --transcript "$work/transcript" &
     agent_pid=$!
     sleep 1.2
@@ -437,10 +455,10 @@ start_store() {  # NAME USER [VAR=value...]
     : >"$log"
     store_logs+=("$log")
     if [[ $user == root ]]; then
-        env HOME=/tmp/root-home XDG_STATE_HOME="/tmp/root-home/state-$name" "$@" bash /demo/start >"$log" 2>&1 &
+        env HOME=/tmp/root-home XDG_STATE_HOME="/tmp/root-home/state-$name" "$@" bash "$work/start" >"$log" 2>&1 &
     else
         (cd / && as "$user" XDG_STATE_HOME="/home/$user/.local/state" XDG_CACHE_HOME="/home/$user/.cache" \
-            XDG_RUNTIME_DIR="$work/run-$user" "$@" bash /demo/start >"$log" 2>&1) &
+            XDG_RUNTIME_DIR="$work/run-$user" "$@" bash "$work/start" >"$log" 2>&1) &
     fi
     win=$(timeout 30 xdotool search --sync --onlyvisible --name '^Lumen Store$' | head -1)
     [[ -n $win ]] || fail "Store did not open for $user"
@@ -692,7 +710,9 @@ all_at() {  # VERSION NAME...: each is installed, whole, at that version
         installed "lumen-sample-$name" && [[ $(version "$name") == "$want" ]] || fail "lumen-sample-$name is at '$(version "$name")', expected $want"
     done
 }
-untouched() { all_at 1.0 studio plugin; apt-mark showauto | grep -Fxq lumen-sample-engine || fail "Update All changed what was installed on purpose"; }
+# Query one mark at a time. With pipefail, grep -q exiting early on the full
+# system list can make apt-mark die with SIGPIPE even when the mark is right.
+untouched() { all_at 1.0 studio plugin; apt-mark showauto lumen-sample-engine | grep -Fxq lumen-sample-engine || fail "Update All changed what was installed on purpose"; }
 batch_plan() { LC_ALL=C.UTF-8 apt-get -s --no-show-upgraded --no-remove --with-new-pkgs upgrade | grep -E '^(Inst|Remv|Conf|Purg) '; }
 hold_lock() {  # SECONDS: another package manager at work, as far as anyone can tell
     python3 -c 'import fcntl, sys, time
@@ -811,8 +831,8 @@ test "$(grep -n 'LOCK:' "$work/waited.out" | tail -1 | cut -d: -f1)" -lt "$(grep
 if grep -Fq 'CANCEL:listening' "$work/waited.out"; then fail "a helper started from a script said it could be cancelled"; fi
 all_at 2.0 "${updated[@]}"
 untouched
-apt-mark showauto | grep -Fxq lumen-sample-codec || fail "a package the updates needed was marked as chosen"
-apt-mark showmanual | grep -Fxq lumen-sample-atlas
+apt-mark showauto lumen-sample-codec | grep -Fxq lumen-sample-codec || fail "a package the updates needed was marked as chosen"
+apt-mark showmanual lumen-sample-atlas | grep -Fxq lumen-sample-atlas
 wait "$lock_pid"
 
 updates_page() {  # BATCH HELD: open Updates and check what this Store read

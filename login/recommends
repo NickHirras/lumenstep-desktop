@@ -3,6 +3,7 @@ session=network-manager, wpasupplicant, polkitd, network-manager-applet, nm-conn
 session=pipewire-pulse | pulseaudio, wireplumber
 shell=mesa-va-drivers, libfdk-aac2, gstreamer1.0-fdkaac
 shell.amd64=intel-media-va-driver-non-free | intel-media-va-driver, i965-va-driver-shaders | i965-va-driver
+store=snapd, flatpak
 
 # Desktop services and common hardware support
 # Prefer our Wayland greeter on a bare system. Respect an existing display manager.
