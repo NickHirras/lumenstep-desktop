@@ -36,7 +36,7 @@ section p{margin-left:0}
 .links a{font-weight:600}
 kbd{font:inherit;font-size:.9em;background:white;border:1px solid #cad5e4;border-bottom-width:2px;border-radius:5px;padding:1px 5px;white-space:nowrap}
 @media(max-width:420px){nav strong{font-size:1.05rem}footer{gap:16px;flex-wrap:wrap}}
-.more{margin:16px 0 0}
+.more{margin:16px 0 0}header .more{margin-inline:auto}
 .intro{margin-left:0}
 .tour{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin:0 auto 56px;padding:0;border:0;min-width:0;max-width:980px}
 .tour legend,.tour input{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
