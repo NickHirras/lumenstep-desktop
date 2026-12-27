@@ -112,6 +112,8 @@ static BOOL matchesSearch(NSArray *terms, NSString *title, NSString *keywords) {
     return YES;
 }
 
+static NSArray *actionsTabTitles(void) { return words(@"Assistant|Permissions|On This Device|Actions & Recall|Connections"); }
+
 // Each match names its destination. Never route a search by translated text or row index.
 typedef struct { int page; NSString *key, *name, *aliases; int tab; } Destination;
 static const Destination destinations[]={
@@ -243,23 +245,23 @@ static const Destination destinations[]={
     {6,@"suspend",@"Suspend",@"sleep"},
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
     {2,@"lock",@"Lock now",@"manual"},
-    {17,@"ambient.enabled",@"On-Device Assistance",@"ambient semantic recall natural language launcher writing notification summaries meeting transcript organization classification indexing pause"},
-    {17,@"launcher.webSuggestions",@"Web search suggestions in All Apps",@"launcher super web search autocomplete google duckduckgo browser suggestions online"},
-    {17,@"ambient.clear",@"Clear Recall Index…",@"delete local search data"},
-    {17,@"assistant.models",@"Local Models",@"on device download offline local qwen gemma smolvlm pictures vision ai inference llama gguf unload gpu npu openvino ryzen xdna fastflowlm qualcomm snapdragon hexagon adreno opencl"},
-    {17,@"localPerformance",@"Local Model Performance",@"on device model automatic best performance balanced battery gpu calibration processor"},
-    {17,@"assistant.defaultModel",@"Default Local Model",@"on device model offline writing tools console"},
-    {17,@"assistant.services",@"Other Model Services",@"ollama snap gemma qwen local services connect"},
+    {17,@"ambient.enabled",@"On-Device Assistance",@"ambient semantic recall natural language launcher writing notification summaries meeting transcript organization classification indexing pause",3},
+    {17,@"launcher.webSuggestions",@"Web search suggestions in All Apps",@"launcher super web search autocomplete google duckduckgo browser suggestions online",3},
+    {17,@"ambient.clear",@"Clear Recall Index…",@"delete local search data",3},
+    {17,@"assistant.models",@"Local Models",@"on device download offline local qwen gemma smolvlm pictures vision ai inference llama gguf unload gpu npu openvino ryzen xdna fastflowlm qualcomm snapdragon hexagon adreno opencl",2},
+    {17,@"localPerformance",@"Local Model Performance",@"on device model automatic best performance balanced battery gpu calibration processor",2},
+    {17,@"assistant.defaultModel",@"Default Local Model",@"on device model offline writing tools console",2},
+    {17,@"assistant.services",@"Other Model Services",@"ollama snap gemma qwen local services connect",2},
     {17,@"assistant.defaultProvider",@"Default Assistant",@"assistant ai agent claude codex antigravity grok copilot github copilot acp subscription model effort"},
     {17,@"assistant.open",@"Open Assistant (Super+A)",@"assistant super a chat threads"},
-    {17,@"mcp.enabled",@"Work with open apps & windows",@"mcp lumen-mcp desktop tools server assistant access"},
-    {17,@"mcp.tierRead",@"Read open windows, notes & screen text",@"mcp read inspect ocr windows files calendar mail contacts"},
-    {17,@"mcp.tierDraft",@"Create drafts & arrange windows",@"mcp draft tile arrange workspaces notifications"},
-    {17,@"mcp.tierWrite",@"Save items, change settings & move to Trash",@"mcp write approval trash settings ask never allow"},
-    {17,@"assistant.defaultFolderMode",@"New conversations can access",@"assistant folder scratch home workspace sandbox"},
-    {17,@"mcp.allowExternalCLIs",@"External Terminal & IDE Agents (MCP)",@"external cli terminal ide mcp config copy"},
-    {17,@"assistant.externalMcp",@"External Tool Servers (MCP)",@"external tool mcp servers stdio json import clipboard github sqlite workspace tools"},
-    {17,@"assistant.fullAccessDefault",@"New conversations start in",@"yolo full access unsupervised safe mode danger skip permissions ask"},
+    {17,@"mcp.enabled",@"Work with open apps & windows",@"mcp lumen-mcp desktop tools server assistant access",1},
+    {17,@"mcp.tierRead",@"Read open windows, notes & screen text",@"mcp read inspect ocr windows files calendar mail contacts",1},
+    {17,@"mcp.tierDraft",@"Create drafts & arrange windows",@"mcp draft tile arrange workspaces notifications",1},
+    {17,@"mcp.tierWrite",@"Save items, change settings & move to Trash",@"mcp write approval trash settings ask never allow",1},
+    {17,@"assistant.defaultFolderMode",@"New conversations can access",@"assistant folder scratch home workspace sandbox",1},
+    {17,@"mcp.allowExternalCLIs",@"External Terminal & IDE Agents (MCP)",@"external cli terminal ide mcp config copy",4},
+    {17,@"assistant.externalMcp",@"External Tool Servers (MCP)",@"external tool mcp servers stdio json import clipboard github sqlite workspace tools",4},
+    {17,@"assistant.fullAccessDefault",@"New conversations start in",@"yolo full access unsupervised safe mode danger skip permissions ask",1},
     {13,@"clipboard",@"Clipboard History",@"copy paste remember text super v"},
     {13,@"clipboard.images",@"Remember Images",@"screenshot photo picture png jpeg"},
     {13,@"clipboard.panel",@"Show in top panel",@"indicator icon status bar tray"},
@@ -1956,7 +1958,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     NSDictionary *state;
     NSArray *colors;
     SidebarRow visible[PageCount+MatchCount];
-    int visibleCount, selected, sidebarHeight, originalPage, originalTab;
+    int visibleCount, selected, sidebarHeight, originalPage, originalTab, originalActionsTab;
     CGFloat scale;
     BOOL compact, detail, filtering, rtl, originalBrowsing;
     NSPoint savedScroll, savedList;
@@ -1989,7 +1991,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     NSPopUpButton *networks, *saved;
     LMScrollView *sidebar, *content, *feedback;
     LMLoadingIndicator *busyIndicator;
-    int page, tab, lastPage, lastTab;
+    int page, tab, actionsTab, lastPage, lastTab;   // tab is Input Devices' own, actionsTab Actions & AI's
     // The power source whose rules are shown. -1 follows the one in use.
     int ruleSource;
     BOOL browsing, lastBrowsing, waitingForMenu;
@@ -1999,6 +2001,8 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     SystemAboutHero *aboutHero;
     SystemStorageBar *aboutStorageBar;
     InputDeviceSegments *deviceTabs;
+    LMSegments *actionsTabs;
+    BOOL actionsTabsAsMenu;
     PointingStickHeroView *stickHero;
     UserProfileHero *userHero;
     UsersAvatarGallery *userGallery;
@@ -2045,6 +2049,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 - (void)buildPage;
 - (NSString *)ruleSourceKey;
 - (void)render;
+- (int *)tabRef;
 - (void)submitAccount;
 - (void)accountAction:(NSString *)key sender:(NSControl *)sender;
 - (NSRect)rowRect:(NSView *)view;
@@ -4267,6 +4272,14 @@ static NSArray *bundledProfileAvatars(void) {
             }
         }
         [content setFrame:NSMakeRect(x,top,w,MAX(1,h-top-footer))];
+        // Joined segments keep every label on one line, or the whole set becomes a choice menu. Measure as if
+        // the page scrolled, so that a tab long enough to scroll cannot change the answer.
+        CGFloat narrowest=w-[NSScroller scrollerWidth];
+        BOOL asMenu=LMFormWidth(narrowest,LMPageInset(narrowest))<[actionsTabs minimumSingleLineWidth];
+        if (page==17 && visibleCount && asMenu!=actionsTabsAsMenu) {
+            actionsTabsAsMenu=asMenu;
+            [self performSelector:@selector(render) withObject:nil afterDelay:0];
+        }
         for (int pass=0;pass<2;pass++) {
             CGFloat cw=[content contentSize].width;
             CGFloat fw=LMFormWidth(cw,LMPageInset(cw));
@@ -4354,6 +4367,8 @@ static NSArray *bundledProfileAvatars(void) {
     aboutHero=[SystemAboutHero new];
     aboutStorageBar=[SystemStorageBar new];
     deviceTabs=[[InputDeviceSegments alloc] initWithTarget:self action:@selector(action:)];
+    actionsTabs=[[LMSegments alloc] initWithFrame:NSZeroRect labels:actionsTabTitles() target:self action:@selector(action:)];
+    [actionsTabs setEqualWidths:NO];
     stickHero=[PointingStickHeroView new];
     userHero=[UserProfileHero new];
     userGallery=[UsersAvatarGallery new];
@@ -4482,11 +4497,13 @@ static NSArray *bundledProfileAvatars(void) {
     }
     return v;
 }
+// Input Devices and Actions & AI each remember the tab they were left on.
+- (int *)tabRef { return page==17 ? &actionsTab : &tab; }
 - (BOOL)select:(NSUInteger)i open:(BOOL)open {
     if (i>=visibleCount) return NO;
     if (page==11 && visible[i].item->page!=11) [self flushPendingProfileEdits];
     selected=i; page=visible[i].item->page; browsing=NO;
-    if (visible[i].destination) tab=visible[i].destination->tab;
+    if (visible[i].destination) *[self tabRef]=visible[i].destination->tab;
     detail=open;
     [self render]; [self revealSelection];
     NSView *v=[self destinationControl];
@@ -4509,10 +4526,10 @@ static NSArray *bundledProfileAvatars(void) {
     NSArray *terms=[query componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     BOOL restore=filtering && ![query length];
     if (!filtering && [query length]) {
-        originalPage=page; originalTab=tab; originalBrowsing=browsing;
+        originalPage=page; originalTab=tab; originalActionsTab=actionsTab; originalBrowsing=browsing;
         savedScroll=[form visibleRect].origin; savedList=[list visibleRect].origin;
     }
-    if (restore) { page=originalPage; tab=originalTab; browsing=originalBrowsing; }
+    if (restore) { page=originalPage; tab=originalTab; actionsTab=originalActionsTab; browsing=originalBrowsing; }
     const Destination *prior=visibleCount ? visible[selected].destination : NULL;
     filtering=[query length]>0;
     if (filtering && changed) browsing=NO;
@@ -4555,7 +4572,7 @@ static NSArray *bundledProfileAvatars(void) {
     }
     if (visibleCount) {
         page=visible[selected].item->page;
-        if (changed && visible[selected].destination) tab=visible[selected].destination->tab;
+        if (changed && visible[selected].destination) *[self tabRef]=visible[selected].destination->tab;
     }
     [self render];
     if (restore) { [form scrollPoint:savedScroll]; [list scrollPoint:savedList]; }
@@ -4847,7 +4864,7 @@ static NSArray *bundledProfileAvatars(void) {
         if (select) {
             if ([search currentEditor]) [[self window] makeFirstResponder:nil];
             filtering=browsing=NO; page=number(next,@"page"); detail=page!=0;
-            if (field(next,@"tab")) tab=number(next,@"tab");
+            if (field(next,@"tab")) *[self tabRef]=number(next,@"tab");
             [search setStringValue:@""];
         }
         NSDictionary *oldProfile=field(state,@"profile"), *newProfile=field(next,@"profile");
@@ -5446,13 +5463,12 @@ static NSArray *bundledProfileAvatars(void) {
     }
     if ([key isEqual:@"tab"]) {
         id oldFocus=[[self window] firstResponder];
-        BOOL wasInTabs=[oldFocus isKindOfClass:[NSView class]] && [(NSView *)oldFocus isDescendantOf:deviceTabs];
-        tab=[sender isKindOfClass:[LMSegments class]]
-            ? (int)[(LMSegments *)sender selectedIndex]
-            : (int)[(NSPopUpButton *)sender indexOfSelectedItem];
+        LMSegments *segments=[sender isKindOfClass:[LMSegments class]] ? (LMSegments *)sender : nil;
+        BOOL wasInTabs=segments && [oldFocus isKindOfClass:[NSView class]] && [(NSView *)oldFocus isDescendantOf:segments];
+        *[self tabRef]=segments ? (int)[segments selectedIndex] : (int)[(NSPopUpButton *)sender indexOfSelectedItem];
         [self render];
-        if (wasInTabs && [deviceTabs selectedButton])
-            [[self window] makeFirstResponder:[deviceTabs selectedButton]];
+        if (wasInTabs && [segments selectedButton])
+            [[self window] makeFirstResponder:[segments selectedButton]];
         return;
     }
     id value=@"";
@@ -7676,9 +7692,8 @@ static NSArray *bundledProfileAvatars(void) {
     }
 }
 
-- (void)actionsAndAIPage {
+- (void)assistantAccountsTab {
     NSDictionary *asst=field(state,@"assistant");
-    NSDictionary *mcp=field(state,@"mcp");
 
     NSButton *openBtn=[self button:@"Open Assistant (Super+A)" key:@"assistant.open"];
     [openBtn setToolTip:@"Launch or focus Assistant (Super+A)"];
@@ -7693,9 +7708,6 @@ static NSArray *bundledProfileAvatars(void) {
     NSArray *provList=field(asst,@"providers");
     for (NSUInteger i=0;i<MIN([provList count],[provNames count]);i++)
         [[defaults itemAtIndex:i] setRepresentedObject:text([provList objectAtIndex:i],@"id")];
-
-    [self ambientPage:field(state,@"ambient")];
-    [self localModelsPage:field(state,@"localModels")];
 
     [self heading:@"AI Accounts"];
     [self help:@"Detected automatically · uses your existing subscription through official browser sign-in, with no API keys required. Install runs the agent’s own installer in Terminal for your account only."];
@@ -7747,13 +7759,14 @@ static NSArray *bundledProfileAvatars(void) {
             [self button:@"Add Agent" key:@"assistant.saveCustom"],
             [self button:@"Cancel" key:@"assistant.toggleAddCustom"], nil]];
     }
-
-    [self heading:@"Desktop Access"];
+}
+- (void)assistantPermissionsTab {
+    NSDictionary *asst=field(state,@"assistant");
+    NSDictionary *mcp=field(state,@"mcp");
     BOOL mcpEnabled=number(mcp,@"enabled");
     BOOL tierRead=mcp ? ([mcp objectForKey:@"tierRead"] ? number(mcp,@"tierRead") : YES) : YES;
     BOOL tierDraft=mcp ? ([mcp objectForKey:@"tierDraft"] ? number(mcp,@"tierDraft") : YES) : YES;
     int tierWriteIdx=[text(mcp,@"tierWrite") isEqual:@"off"] ? 1 : 0;
-    BOOL extCLIs=number(mcp,@"allowExternalCLIs");
     BOOL fullAccess=number(asst,@"fullAccessDefault");
 
     [self check:@"Work with open apps & windows"
@@ -7801,8 +7814,11 @@ static NSArray *bundledProfileAvatars(void) {
     } else {
         assistantCustomFolderField=nil;
     }
-
-    [self heading:@"Advanced"];
+}
+- (void)assistantConnectionsTab {
+    NSDictionary *asst=field(state,@"assistant");
+    NSDictionary *mcp=field(state,@"mcp");
+    BOOL mcpEnabled=number(mcp,@"enabled"), extCLIs=number(mcp,@"allowExternalCLIs");
     [[self check:@"External Terminal & IDE Agents (MCP)"
           detail:@"Allow standalone CLI or editor agents outside Assistant to use LumenStep desktop tools."
              key:@"mcp.allowExternalCLIs" on:extCLIs] setEnabled:mcpEnabled];
@@ -7855,7 +7871,8 @@ static NSArray *bundledProfileAvatars(void) {
     [self buttons:[NSArray arrayWithObjects:
         [self button:@"Add Server" key:@"assistant.mcpAdd"],
         [self button:@"Import JSON from Clipboard" key:@"assistant.mcpImportClipboard"], nil]];
-
+}
+- (void)selectionServices {
     NSArray *providers=field(state,@"actionsProviders");
     if ([providers count]) {
         [self heading:@"Selection Services (Super+/)"];
@@ -7872,6 +7889,35 @@ static NSArray *bundledProfileAvatars(void) {
         }
     }
 }
+- (void)actionsAndAIPage {
+    if (actionsTab<0 || actionsTab>4) actionsTab=0;
+    NSArray *titles=actionsTabTitles();
+    // The names are measured at this text size even while the menu stands in for them, or they could never return.
+    [actionsTabs setSegmentFont:LMFont(LMTypeLabelSize*scale,NO)];
+    LMPreferenceRow *row;
+    if (actionsTabsAsMenu) {
+        LMPreferenceChoice *menu=[self control:[LMPreferenceChoice class] key:@"tab"];
+        [menu setToolTip:@"Section"];
+        if (![[menu itemTitles] isEqual:titles]) { [menu removeAllItems]; [menu addItemsWithTitles:titles]; }
+        [menu selectItemAtIndex:actionsTab];
+        row=[form addRow:nil controls:[NSArray arrayWithObject:menu]];
+    } else {
+        [actionsTabs setSelectedIndex:actionsTab];
+        [nextControls setObject:actionsTabs forKey:@"tab"];
+        if ([actionsTabs selectedButton]) [order addObject:[actionsTabs selectedButton]];
+        row=[form addRow:nil controls:[NSArray arrayWithObject:actionsTabs]];
+        row->height=MAX(38.0,round(38.0*scale));
+    }
+    row->ungrouped=YES;
+    row->gap=LMSpace4;
+    switch (actionsTab) {
+        case 0: [self assistantAccountsTab]; break;
+        case 1: [self assistantPermissionsTab]; break;
+        case 2: [self localModelsPage:field(state,@"localModels")]; break;
+        case 3: [self ambientPage:field(state,@"ambient")]; [self selectionServices]; break;
+        case 4: [self assistantConnectionsTab]; break;
+    }
+}
 - (void)render {
     if (!state) return;
     scale=MAX(1,number(state,@"font_size")/(CGFloat)LMTypeLabelSize);
@@ -7886,9 +7932,11 @@ static NSArray *bundledProfileAvatars(void) {
     if (page!=4 || !visibleCount) { [accentPanel close]; custom=nil; }
     aboutHeroRow=nil; aboutStorageRow=nil; zoneValue=nil; formatsValue=nil; reportValue=nil; computerValue=nil;
     deviceTabsRow=nil; stickHeroRow=nil; userHeroRow=nil; userGalleryRow=nil; wallpaperHeroRow=nil;
+    // A field belongs to one tab of Actions & AI and is gone while another tab shows.
+    acpNameField=acpCmdField=acpArgsField=mcpSrvNameField=mcpSrvCmdField=mcpSrvArgsField=assistantCustomFolderField=nil;
     [form setGrouped:(page!=4)];
     [cardRows removeAllObjects];
-    BOOL changed=page!=lastPage || tab!=lastTab || browsing!=lastBrowsing;
+    BOOL changed=page!=lastPage || *[self tabRef]!=lastTab || browsing!=lastBrowsing;
     NSPoint priorScroll=[form visibleRect].origin;
     id focus=[[[[self window] firstResponder] retain] autorelease];
     if ([focus isKindOfClass:[NSText class]]) focus=[[[(NSText *)focus delegate] retain] autorelease];
@@ -7958,7 +8006,7 @@ static NSArray *bundledProfileAvatars(void) {
     if (printing!=(lastPage==18)) [self send:@"printers.pageActive" value:[NSNumber numberWithBool:printing]];
     BOOL castingPageOn=visibleCount && page==20;
     if (castingPageOn!=(lastPage==20)) [self send:@"casting.pageActive" value:[NSNumber numberWithBool:castingPageOn]];
-    lastPage=visibleCount ? page : -1; lastTab=tab; lastBrowsing=browsing;
+    lastPage=visibleCount ? page : -1; lastTab=*[self tabRef]; lastBrowsing=browsing;
     // State arrives without an input event. Tell the accessibility bridge the controls changed.
     [[self window] update];
 }

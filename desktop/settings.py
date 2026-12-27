@@ -96,6 +96,26 @@ INPUT_TABS = dict(keyboard=0, mouse=1, touchpad=2, trackpad=2,
                   stick=3, trackpoint=3, dictation=4,
                   touch=5, touchscreen=5,
                   **{'pointing-stick': 3, 'pointing_stick': 3, 'touch-screen': 5})
+# The tabs of Actions & AI, by the names show() accepts. LumenSettings.m keeps the same order.
+ACTIONS_TABS = dict(permissions=1, models=2, recall=3, connections=4)
+
+
+def actions_tab(key):
+    """The tab of Actions & AI that holds the setting with this key."""
+    prefix = key.partition('.')[0]
+    if key == 'mcp.allowExternalCLIs' or key.startswith(('assistant.externalMcp', 'assistant.mcp')):
+        return ACTIONS_TABS['connections']
+    if prefix == 'mcp' or key.startswith(('assistant.fullAccessDefault', 'assistant.defaultFolderMode',
+                                          'assistant.customFolder')):
+        return ACTIONS_TABS['permissions']
+    if prefix == 'model' or key in ('assistant.models', 'assistant.defaultModel', 'assistant.services',
+                                    'localPerformance'):
+        return ACTIONS_TABS['models']
+    if prefix in ('ambient', 'launcher', 'actions'):
+        return ACTIONS_TABS['recall']
+    return 0
+
+
 RECENT_SETTINGS = {'recent.enabled': 'enabled', 'recent.days': 'days', 'recent.excluded': 'excluded'}
 NM = PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ and shutil.which('nmcli')
 AUDIO = PERSONAL and SEAT and ('LUMEN_INSTALLED' in os.environ or 'PULSE_SERVER' in os.environ)
@@ -1109,8 +1129,12 @@ class Settings:
             norm = page.strip().lower()
             if norm in INPUT_TABS:
                 page, tab = PAGES['input'], INPUT_TABS[norm]
+            elif norm in ACTIONS_TABS:
+                page, tab = PAGES['actions'], ACTIONS_TABS[norm]
             else:
                 page = PAGES.get(norm, 0)
+        if page == PAGES['actions'] and tab is None and focus_key:
+            tab = actions_tab(str(focus_key))
         bt = getattr(self, 'bluetooth_controls', None)
         if bt is not None:
             bt.hide()

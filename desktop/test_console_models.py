@@ -105,7 +105,7 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(panel.key(self.view, '\n')[1].line, '/preferences')
         panel.key(self.view, '\x15')
         panel.paste('Assistant default')
-        self.assertEqual(panel.key(self.view, '\n')[1].line, '/settings open ai')
+        self.assertEqual(panel.key(self.view, '\n')[1].line, '/settings open models')
         self.worker.assert_not_called()
         self.assertEqual(self.rpc.call_count, 1)
         for hidden in ('sensitive', '/private', 'private reply', str(self.file)):

@@ -2,6 +2,7 @@
 """Run with /usr/bin/python3 desktop/test_settings_accounts.py. Needs PyGObject, never a real session."""
 import os
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -178,6 +179,36 @@ class SettingsAccountsTest(unittest.TestCase):
         stub.online.action.side_effect = None
         stub.dispatch(stub.channel, ['accounts.toggle', ['id', 'mail', True]])
         self.assertEqual((stub.note, stub.note_for, stub.note_error), ('', 'accounts.toggle', False))
+
+    def test_a_setting_of_actions_and_ai_opens_on_its_tab(self):
+        tabs = settings.ACTIONS_TABS
+        for key, tab in (('assistant.defaultProvider', 0), ('assistant.open', 0),
+                         ('mcp.enabled', tabs['permissions']), ('mcp.tierWrite', tabs['permissions']),
+                         ('assistant.fullAccessDefault', tabs['permissions']),
+                         ('assistant.defaultFolderMode', tabs['permissions']),
+                         ('assistant.models', tabs['models']), ('localPerformance', tabs['models']),
+                         ('assistant.services', tabs['models']),
+                         ('ambient.enabled', tabs['recall']), ('launcher.webSuggestions', tabs['recall']),
+                         ('actions.provider.translate', tabs['recall']),
+                         ('mcp.allowExternalCLIs', tabs['connections']),
+                         ('assistant.externalMcp', tabs['connections']), ('assistant.mcpAdd', tabs['connections'])):
+            self.assertEqual(settings.actions_tab(key), tab, key)
+            self.assertEqual(settings.setting_page(key), settings.PAGES['actions'], key)
+        # The page's own source lists the same tabs in the same order.
+        source = (Path(settings.__file__).parent / 'LumenSettings.m').read_text()
+        self.assertIn('words(@"Assistant|Permissions|On This Device|Actions & Recall|Connections")', source)
+        for key, tab in (('mcp.tierWrite', 1), ('assistant.models', 2), ('ambient.enabled', 3),
+                         ('mcp.allowExternalCLIs', 4)):
+            self.assertRegex(source, r'\{17,@"%s",[^\n]*,%d\},' % (re.escape(key), tab))
+        stub = self.stub()
+        stub.desktop.assistant = MagicMock()
+        with patch.object(settings.subprocess, 'Popen'):
+            stub.show('models')
+            stub.show('actions')
+            stub.show('actions', focus_key='mcp.tierWrite')
+        self.assertEqual([(c.args, c.kwargs) for c in stub.publish.call_args_list],
+                         [((17,), dict(tab=tabs['models'])), ((17,), dict(tab=None)),
+                          ((17,), dict(tab=tabs['permissions'], focus_key='mcp.tierWrite'))])
 
     def test_pages_open_by_name_and_refresh_accounts(self):
         self.assertEqual(settings.PAGES['accounts'], 9)

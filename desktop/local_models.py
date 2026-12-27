@@ -728,7 +728,7 @@ def update_activity(desktop):
 
     def control(command, _item):
         if command == 'show':
-            desktop.settings.show(17)
+            desktop.settings.show('models')
             return True
         if command == 'stop':
             stopped.set()

@@ -45,7 +45,7 @@ Enter `/ambient` or run `lumen ambient` from a terminal. From a checkout use `./
 | `/ambient railway` | In Midnight Freight, downloads cross the near line to the right and uploads cross the viaduct to the left. Faster transfers send longer trains: coaches for a small one, freight and a caboose for a large one. A lone engine sometimes checks a quiet track. |
 | `/ambient christmas` | Snow, lights in the pines, presents, festive hats and an occasional sleigh visit Night Shift. |
 
-Night Shift seats the agents shown under **System Settings → Actions & AI → AI Accounts** as connected, including ones you added yourself, and any other agent with a task under way. A tag such as `[Claude x2]` counts that agent's tasks. The camp makes room as agents come and go: figures shrink when the terminal is narrow, and when there are more agents than seats the rest wait in a tent marked `[+3]`, which lights up if one of them needs you.
+Night Shift seats the agents shown under **System Settings → Actions & AI → Assistant → AI Accounts** as connected, including ones you added yourself, and any other agent with a task under way. A tag such as `[Claude x2]` counts that agent's tasks. The camp makes room as agents come and go: figures shrink when the terminal is narrow, and when there are more agents than seats the rest wait in a tent marked `[+3]`, which lights up if one of them needs you.
 
 The cursor hides while a scene has focus and returns when you switch to a prompt. **← →** change scenes. **i** cycles readings, a scrolling ticker and fictional stories. **t** changes the palette: Night, Amber, Frost and Phosphor. **f** hides the controls and **?** shows help. **Space** pauses motion while readings continue. **e** toggles economy mode (four frames per second, the default over SSH). Reduce Motion keeps the picture still. **Return** leaves the scene for Agents or Status. **Esc** or **q** goes back, or exits when launched directly.
 
@@ -226,7 +226,7 @@ Use quotes around names with spaces or choose a completion. Lists such as `/widg
 
 Use an installed personal LumenStep session for this step. The disposable demo is offline. LumenStep uses your existing subscription and the provider’s own command-line tool, which is not bundled.
 
-1. Open **System Settings → Actions & AI → AI Accounts**. Choose **Install…** if you need the official tool for Claude Code, OpenAI Codex, Google Antigravity, Grok Build or GitHub Copilot. It runs that tool's own installer in Terminal for your account.
+1. Open **System Settings → Actions & AI → Assistant → AI Accounts**. Choose **Install…** if you need the official tool for Claude Code, OpenAI Codex, Google Antigravity, Grok Build or GitHub Copilot. It runs that tool's own installer in Terminal for your account.
 2. Choose **Sign In…** and follow the provider’s instructions in Terminal and your browser. Once the account shows **Connected**, select it under **Default Assistant**. Keep passwords, API keys and sign-in codes out of chat.
 3. At an empty Lumen prompt, press **F4** or enter `/chat new`. The new conversation starts in Safe Mode with its own scratch folder. Try `Suggest three titles for a field journal.` and press **Return**.
 4. Review the exact message, provider, model, folder access and Desktop MCP status. Press **Esc** to edit or **y** to send. The provider may retain what you send and count it against your quota. Sending from the console does not enable Desktop MCP.

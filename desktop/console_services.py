@@ -217,15 +217,15 @@ def set_preference(desktop, key, value):
 
 
 def _settings(desktop, args):
+    from settings import ACTIONS_TABS, PAGES
+    pages = sorted([*PAGES, *ACTIONS_TABS, 'dictation'])    # a page, or a tab of Input Devices or Actions & AI
     if not args:
-        from settings import PAGES
         values = preferences(desktop)
-        return dict(lines=[f'{k}  {v}' for k, v in values.items()], settings=values, pages=sorted([*PAGES, 'dictation']))
+        return dict(lines=[f'{k}  {v}' for k, v in values.items()], settings=values, pages=pages)
     if len(args) == 2 and args[0] == 'open':
-        from settings import PAGES
         page = args[1].lower()
-        if page not in PAGES and page != 'dictation':
-            raise ValueError('Choose a page from ' + ', '.join(sorted([*PAGES, 'dictation'])))
+        if page not in pages:
+            raise ValueError('Choose a page from ' + ', '.join(pages))
         desktop.settings.show(page)
         return dict(lines=[f'Opening System Settings · {page}'], page=page)
     if not ((len(args) == 2 and args[0] == 'get') or (len(args) == 3 and args[0] == 'set')):

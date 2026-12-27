@@ -221,7 +221,7 @@ class Models:
         if action == 'details':
             self.detail = b.selected
         elif action == 'settings':
-            return 'run', lists.Command(('settings', 'open', 'ai'))
+            return 'run', lists.Command(('settings', 'open', 'models'))
         elif action == 'preferences':
             return 'run', lists.Command(('preferences',))
         else:
