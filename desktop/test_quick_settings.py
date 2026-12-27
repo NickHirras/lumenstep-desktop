@@ -576,6 +576,89 @@ def _run_shell_integration():
         pump(2.0, lambda: not qs.is_open())
         print('3. Sub-areas (Wi-Fi/Bluetooth/Sound) & stepped Escape unwind verified')
 
+        # Wi-Fi password: pointer and keyboard, through redraws and state updates.
+        def click(x, y):
+            subprocess.run(['wlrctl', 'pointer', 'move', '-9999', '-9999'], check=True)
+            subprocess.run(['wlrctl', 'pointer', 'move', str(x), str(y)], check=True)
+            pump(0.15)
+            subprocess.run(['wlrctl', 'pointer', 'click', 'left'], check=True)
+            pump(0.3)
+
+        def type_keys(*args):
+            subprocess.run(['wtype', '-s', '60', *args], check=True, timeout=10)
+            pump(0.3)
+
+        # The card is 372 wide, 8 from the right edge. Rows are 42 apart from y=158.
+        row, field, join = (1200, 303), (1240, 366), (1373, 399)
+        joined = []
+        net_ctrl = desktop.settings.network_controls
+        with patch.object(net_ctrl, 'connect_wifi',
+                          side_effect=lambda entry, password=None: joined.append((entry['ssid'], password))):
+            qs.toggle_native(desktop.layers, out_name, panel_w - 135)
+            pump(2.0, lambda: qs.is_open())
+            qs.open_subarea('network')
+            pump(0.8)
+            click(*row)
+            type_keys('open')          # The field has the keyboard as soon as it appears.
+            qs.sync()                  # A refresh arrives while typing.
+            pump(0.4)
+            type_keys('sesame')
+            capture('quick-settings-wifi-password-light.png')
+            type_keys('-k', 'Return')
+            assert joined == [('Neighbor Net', 'opensesame')], joined
+
+            joined.clear()
+            click(*row)
+            click(*field)              # Clicking into the field keeps it usable.
+            type_keys('click')
+            subprocess.run(['wlrctl', 'pointer', 'move', '0', '-120'], check=True)
+            pump(0.3)                  # Hovering a row redraws the card.
+            click(*field)
+            type_keys('-k', 'End', 'ed-in')
+            desktop.toggle_scheme()
+            pump(0.6)
+            capture('quick-settings-wifi-password-dark.png')
+            desktop.toggle_scheme()
+            pump(0.6)
+            click(*join)
+            assert joined == [('Neighbor Net', 'clicked-in')], joined
+
+            joined.clear()
+            click(*row)
+            type_keys('discarded')
+            type_keys('-k', 'Escape')  # Escape leaves only the prompt.
+            assert qs.is_open() and qs.view == 'network' and not joined
+            click(*row)
+            type_keys('fresh', '-k', 'Return')
+            assert joined == [('Neighbor Net', 'fresh')], joined
+            qs.hide()
+            pump(2.0, lambda: not qs.is_open())
+
+            # On a short display the prompt opens below the fold and is scrolled into view.
+            joined.clear()
+            busy = sample_network_fixture()
+            busy['networks'] += [dict(busy['networks'][-1], ssid=f'Flat {i}', bssid=f'00:11:22:33:55:0{i}')
+                                 for i in range(1, 7)]
+            fixture_path.write_text(json.dumps(busy), encoding='utf-8')
+            subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', '1024x500'], check=True)
+            pump(4.0, lambda: next(iter(desktop.layers.sizes.values()))[0] == 1024)
+            pump(0.5)
+            qs.toggle_native(desktop.layers, out_name, 1024 - 135)
+            pump(2.0, lambda: qs.is_open())
+            qs.open_subarea('network')
+            pump(0.8)
+            click(1024 - 240, 303)
+            type_keys('compact')
+            capture('quick-settings-wifi-password-compact.png')
+            type_keys('-k', 'Return')
+            assert joined == [('Neighbor Net', 'compact')], joined
+            qs.hide()
+            pump(2.0, lambda: not qs.is_open())
+            fixture_path.write_text(json.dumps(sample_network_fixture()), encoding='utf-8')
+            subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', '1440x900'], check=True)
+            pump(4.0, lambda: next(iter(desktop.layers.sizes.values()))[0] == 1440)
+        print('4. Wi-Fi password by pointer and keyboard verified')
+
         # Reduce Motion (0 ms instant settle).
         os.environ['LUMEN_REDUCED_MOTION'] = 'YES'
         try:
@@ -586,7 +669,7 @@ def _run_shell_integration():
             pump(0.3, lambda: not qs.is_open())
         finally:
             os.environ.pop('LUMEN_REDUCED_MOTION', None)
-        print('4. Reduce Motion (0 ms settle) verified')
+        print('5. Reduce Motion (0 ms settle) verified')
     finally:
         if 'orig_refresh' in locals():
             desktop.settings.refresh = orig_refresh

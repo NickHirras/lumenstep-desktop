@@ -257,6 +257,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
 }
 - (id)initWithQuickSettingsOwner:(QuickSettingsControls *)controls;
 - (void)update:(NSDictionary *)message;
+- (void)ensureHitVisible:(NSDictionary *)hit;
 @end
 
 @implementation QuickSettingsControls
@@ -410,7 +411,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
     CGFloat headerH = 0.0;
     CGFloat footerH = 0.0;
     CGFloat bodyContentH = 0.0;
-    [pwField setHidden:YES];
+    NSRect pwRect = NSZeroRect;
 
     if ([view isEqual:@"main"]) {
         // Header: [Edit tiles] [Settings] [Battery chip?] ... [Power v]
@@ -771,8 +772,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
             if (![nets count]) by += 26.0;
             if (promptingWifi) {
                 NSRect fieldR = NSMakeRect(left + 8.0, by + 26.0, inner - 16.0, 28.0);
-                [pwField setFrame:fieldR];
-                [pwField setHidden:!NSIntersectsRect(fieldR, contentClip)];
+                if (NSIntersectsRect(fieldR, contentClip)) pwRect = fieldR;
                 [self addHitId:@"wifi:cancel" label:@"Cancel password"
                           rect:NSMakeRect(left + inner - 156.0, by + 60.0, 68.0, 26.0)
                         action:@"netCancelPrompt" kind:@"pillSecondary" payload:nil
@@ -1197,6 +1197,12 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                payload:[NSDictionary dictionaryWithObject:fPage forKey:@"page"]
               disabled:NO selected:NO inScroll:NO];
     }
+
+    // This runs on every draw. Hiding a field that is being edited takes the
+    // keyboard away from it, so touch the field only when something changed.
+    BOOL pwHidden = NSIsEmptyRect(pwRect);
+    if (!pwHidden && !NSEqualRects([pwField frame], pwRect)) [pwField setFrame:pwRect];
+    if ([pwField isHidden] != pwHidden) [pwField setHidden:pwHidden];
 }
 
 - (void)resizeSubviewsWithOldSize:(NSSize)size {
@@ -1301,9 +1307,11 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                 [pl objectForKey:@"bssid"] ?: @"", @"bssid", nil]];
         } else if ([mode isEqual:@"password"]) {
             promptingWifi = YES;
+            [pwField setStringValue:@""];
             [promptSsid release]; promptSsid = [[pl objectForKey:@"ssid"] copy];
             [promptBssid release]; promptBssid = [[pl objectForKey:@"bssid"] copy];
             [self rebuildLayout];
+            [self ensureHitVisible:[self hitForId:@"wifi:join"]];
             [[self window] makeFirstResponder:pwField];
             [self setNeedsDisplay:YES];
         } else {
