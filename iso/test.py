@@ -307,7 +307,8 @@ def live(run):
         echo "updates on their own: $(systemctl is-active apt-daily.timer apt-daily-upgrade.timer | paste -sd' ')"
         pgrep -u live -x labwc-native >/dev/null && echo compositor running
         pgrep -u live -f desktop/shell.py >/dev/null && echo shell running
-        ls /etc/ssl/private/*.key 2>/dev/null | sed 's/^/made with the image: /'
+        image=/run/live/rootfs/filesystem.squashfs; [ -d $image/etc/ssl ] && echo 'image read'
+        ls $image/etc/ssl/private/*.key 2>/dev/null | sed 's/^/made with the image: /'
         findmnt -n -o SOURCE,FSTYPE /run/live/medium''')
     for line in state.splitlines():
         run.note(line)
@@ -316,8 +317,9 @@ def live(run):
     assert 'failed units: 0' in state, run.guest('systemctl --failed --no-legend')
     # Nothing fetches or installs updates while the computer runs from the USB drive.
     assert 'updates on their own: inactive inactive' in state, state
-    # No private key that every copy of the ISO would share.
-    assert 'made with the image' not in state, state
+    # No private key that every copy of the ISO would share. The image itself
+    # is read: Ubuntu makes a key of this session's own at each start.
+    assert 'image read' in state and 'made with the image' not in state, state
     estimated_zone(run)
     # Keep Exploring closes the installer and leaves the desktop.
     assert run.page() == 'welcome'
