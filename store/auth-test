@@ -1238,7 +1238,7 @@ refused_class packages repair plan extra
 gcc -std=gnu11 -O2 -DSTORE_STOP_GRACE=2 -o "$work/helper-quick" /demo/lumen-store-helper.c
 python3 -B /demo/unfinished-test.py "$helper" "$work/helper-quick" "$work/updates" | tee "$out/unfinished.txt" \
     || fail "the helper left an interrupted installation unfinished"
-test "$(grep -c '^unfinished: ' "$out/unfinished.txt")" = 13
+test "$(grep -c '^unfinished: ' "$out/unfinished.txt")" = 15
 rm -f "$work/helper-quick"
 
 cut_off() {  # FLAG SCRIPT COMMAND...: the command is ended at once while that script of it waits, as by a power cut

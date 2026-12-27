@@ -207,17 +207,18 @@ def shut_out():
           'one owner of both locks from before the comparison into dpkg')
 
 
-def has_child(pid):
+def attempting(pid):
+    """True while the helper started as `pid` has a process for an attempt. The process that was started only
+    passes on what the work says. The work is its child, and each attempt is a child of that."""
+    parents = {}
     for entry in os.listdir('/proc'):
         if entry.isdigit():
             try:
                 with open('/proc/%s/stat' % entry) as stat:
-                    parent = int(stat.read().rsplit(')', 1)[1].split()[1])
+                    parents[int(entry)] = int(stat.read().rsplit(')', 1)[1].split()[1])
             except (OSError, IndexError, ValueError):
                 continue
-            if parent == pid:
-                return True
-    return False
+    return any(parents.get(parent) == pid for parent in parents.values())
 
 
 def keeps_coming_back():
@@ -231,11 +232,11 @@ def keeps_coming_back():
         # The helper's other process is there from the moment the lock was seen
         # free. Take the lock while it pauses, and let go once it has left.
         while going:
-            if has_child(run.process.pid):
+            if attempting(run.process.pid):
                 with open(FRONTEND, 'w') as lock:
                     fcntl.lockf(lock, fcntl.LOCK_EX)
                     reaches.append(time.monotonic())
-                    while going and has_child(run.process.pid):
+                    while going and attempting(run.process.pid):
                         time.sleep(0.02)
             time.sleep(0.02)
     flapper = threading.Thread(target=flap)

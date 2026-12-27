@@ -18,7 +18,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/pidfd.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <syslog.h>
@@ -46,6 +49,11 @@
 // A setup step that was asked to stop is given this long, in seconds, before it is ended.
 #ifndef STORE_STOP_GRACE
 #define STORE_STOP_GRACE 10
+#endif
+// How long the requester is waited for when it does not take what the run
+// says, in seconds. After that the run goes on and is no longer heard.
+#ifndef STORE_LISTEN_LIMIT
+#define STORE_LISTEN_LIMIT 20
 #endif
 // The longest command the helper builds: a repair names the packages to install again.
 #define REPAIR_NAMES 64
@@ -301,17 +309,47 @@ static int wait_for_package_managers(void) {
     }
 }
 
-// A caller chooses which signals it blocks and ignores and which files it has
-// open, and a program it starts inherits all three, through sudo and pkexec
-// too. The limits here count on SIGALRM, ending a setup step on SIGTERM, and
-// every status on SIGCHLD being delivered. A file left open would be open in
-// APT, dpkg and every package script as well.
+// A resource limit of the caller's is raised to `least` where it is below it.
+// Root may raise the ceiling too. Where it may not, as in a container that
+// has its own accounts, the limit goes as high as the ceiling allows.
+static void at_least(int which, rlim_t least) {
+    struct rlimit limit;
+    if (getrlimit(which, &limit) != 0) return;
+    if (limit.rlim_cur == RLIM_INFINITY || (least != RLIM_INFINITY && limit.rlim_cur >= least)) return;
+    bool low_ceiling = limit.rlim_max != RLIM_INFINITY && (least == RLIM_INFINITY || limit.rlim_max < least);
+    struct rlimit raised = { least, low_ceiling ? least : limit.rlim_max };
+    if (setrlimit(which, &raised) != 0) {
+        raised.rlim_cur = raised.rlim_max = limit.rlim_max;
+        setrlimit(which, &raised);
+    }
+}
+
+// A caller chooses which signals it blocks and ignores, which files it has
+// open, its resource limits and its interval timers, and a program it starts
+// inherits all five, through sudo and pkexec too. The limits here count on
+// SIGALRM, ending a setup step on SIGTERM, and every status on SIGCHLD being
+// delivered. A file left open would be open in APT, dpkg and every package
+// script as well. A small limit on file size, processor time or open files
+// would end the reviewed run part-way, in dpkg or in a script, and a timer
+// that was already running would end the helper while they go on. The limits
+// are those desktop/region_formats.py gives its helper.
 static void inherit_nothing(void) {
     sigset_t none;
     sigemptyset(&none);
     sigprocmask(SIG_SETMASK, &none, NULL);
     for (int sig = 1; sig < NSIG; sig++)
         if (sig != SIGKILL && sig != SIGSTOP) signal(sig, SIG_DFL);
+    static const struct itimerval never;
+    for (int timer = ITIMER_REAL; timer <= ITIMER_PROF; timer++) setitimer(timer, &never, NULL);
+    static const int unlimited[] = { RLIMIT_FSIZE, RLIMIT_CPU, RLIMIT_AS, RLIMIT_DATA, RLIMIT_NPROC };
+    for (size_t i = 0; i < sizeof(unlimited) / sizeof(*unlimited); i++) at_least(unlimited[i], RLIM_INFINITY);
+    at_least(RLIMIT_STACK, 8 << 20);
+    at_least(RLIMIT_NOFILE, 1024);
+    struct rlimit core;
+    if (getrlimit(RLIMIT_CORE, &core) == 0) {
+        core.rlim_cur = 0;
+        setrlimit(RLIMIT_CORE, &core);
+    }
     if (close_range(3, ~0U, 0) != 0) {
         long limit = sysconf(_SC_OPEN_MAX);
         for (int fd = 3; fd < (limit > 0 && limit < 1 << 20 ? limit : 1 << 20); fd++) close(fd);
@@ -439,16 +477,18 @@ static void exec_setup(int progress) {
 // which is the state the package was in before, and goes on with the others.
 // Programs a step started that no longer belong to it, such as a service,
 // are not among dpkg's descendants and are left alone.
-struct step_process {
-    pid_t pid;
-    unsigned long long started;
-};
-static struct step_process stopping[64];
+//
+// Each process is held by a descriptor of the process itself, not by its
+// number, which another process may be given once this one has ended. A
+// number read from the list is only believed if the process behind the
+// descriptor says the same parent: that also throws out a number the read
+// cut short, where a process has more children than the 2,047 bytes hold.
+static int stopping[64];
 static size_t stopping_count;
 static time_t stopping_until;
 
-// When this process was started, as the kernel counts it, or 0 if it is gone.
-static unsigned long long process_started(pid_t pid) {
+// The parent of this process, or 0 if it is gone.
+static pid_t parent_of(pid_t pid) {
     char path[64], text[1024];
     snprintf(path, sizeof(path), "/proc/%ld/stat", (long)pid);
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -457,10 +497,10 @@ static unsigned long long process_started(pid_t pid) {
     close(fd);
     if (n <= 0) return 0;
     text[n] = '\0';
-    // The name may hold anything. The numbered fields follow its last bracket.
+    // The name may hold anything. The state and the parent follow its last bracket.
     char *field = strrchr(text, ')');
-    for (int i = 0; field && i < 20; i++) field = strchr(field + 1, ' ');
-    return field ? strtoull(field + 1, NULL, 10) : 0;
+    long parent = 0;
+    return field && sscanf(field + 1, " %*c %ld", &parent) == 1 ? (pid_t)parent : 0;
 }
 
 static void collect_step(pid_t parent, int depth) {
@@ -476,17 +516,25 @@ static void collect_step(pid_t parent, int depth) {
     for (char *word; (word = strsep(&rest, " \n")) != NULL; ) {
         long pid = strtol(word, NULL, 10);
         if (pid <= 1 || stopping_count >= sizeof(stopping) / sizeof(*stopping)) continue;
-        struct step_process found = { (pid_t)pid, process_started((pid_t)pid) };
-        if (!found.started) continue;
-        stopping[stopping_count++] = found;
+        int held = pidfd_open((pid_t)pid, 0);  // closed on execve by itself
+        if (held < 0) continue;
+        if (parent_of((pid_t)pid) != parent) {
+            close(held);
+            continue;
+        }
+        stopping[stopping_count++] = held;
         if (depth < 16) collect_step((pid_t)pid, depth + 1);
     }
 }
 
+static void forget_step(void) {
+    while (stopping_count) close(stopping[--stopping_count]);
+}
+
 static void stop_setup_step(pid_t dpkg) {
-    stopping_count = 0;
+    forget_step();
     collect_step(dpkg, 0);
-    for (size_t i = 0; i < stopping_count; i++) kill(stopping[i].pid, SIGTERM);
+    for (size_t i = 0; i < stopping_count; i++) pidfd_send_signal(stopping[i], SIGTERM, NULL, 0);
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     stopping_until = now.tv_sec + STORE_STOP_GRACE;
@@ -498,10 +546,9 @@ static void end_stopped_step(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     if (!stopping_count || now.tv_sec < stopping_until) return;
-    // Only what was told to stop, and only if it is still that process.
-    for (size_t i = 0; i < stopping_count; i++)
-        if (process_started(stopping[i].pid) == stopping[i].started) kill(stopping[i].pid, SIGKILL);
-    stopping_count = 0;
+    // Only what was told to stop: a process that has ended since is not found again.
+    for (size_t i = 0; i < stopping_count; i++) pidfd_send_signal(stopping[i], SIGKILL, NULL, 0);
+    forget_step();
 }
 
 // Passes a run's progress on to the requester line by line, until the run
@@ -563,9 +610,13 @@ static void relay_status(int progress, bool watch_locks, pid_t setup) {
         fflush(stderr);
     }
     close(progress);
+    forget_step();
 }
 
-// APT for the software lists. It may wait half a minute for a lock.
+// APT for the software lists. It may wait half a minute for a lock. It needs
+// no password, and it holds the lists' lock while it writes to standard
+// output: to the relay's pipe (work_behind_a_relay), never to a requester
+// that could leave it unread.
 static int run_apt_with_status(char *const base_argv[]) {
     report_apt_locks();
     int status_pipe[2];
@@ -1012,7 +1063,12 @@ static bool reviewed_command(char *argv[PLAN_ARGV], char pinned[PATH_MAX], const
 // then becomes APT holds them without a break: APT asks for the first again
 // and is given what its process already has. The descriptors stay open on
 // purpose, above the one APT reports on, because closing one would drop its
-// lock. They are let go when the process ends.
+// lock. They are let go when the process ends. That is also why they are not
+// marked close-on-exec, which would close them in APT or dpkg itself. So the
+// scripts dpkg starts for "finish" have them open too. A script is root and
+// could open the two files itself, and nothing it does with its copies moves
+// the locks, which belong to dpkg's process. APT marks every file it was not
+// told to keep close-on-exec before it starts dpkg, so there they stop at APT.
 static int hold_package_system(void) {
     static const char *const locks[] = { FRONTEND_LOCK, LISTS_LOCK };
     for (size_t i = 0; i < sizeof(locks) / sizeof(*locks); i++) {
@@ -1042,8 +1098,11 @@ static int hold_package_system(void) {
 // between the comparison and the run. This process relays APT's progress.
 // "finish" is the one action with nothing reviewed: it only sets up what an
 // earlier run left (exec_setup), so steps 2 and 3 do not apply to it, and the
-// process ends as dpkg. Whatever runs from here has no terminal to ask on:
-// the process leaves its session first.
+// process ends as dpkg. Whatever runs from here cannot ask on the terminal
+// the helper was started from: the process leaves its session first. dpkg
+// started here for "finish" has no terminal at all. APT gives the dpkg it
+// starts a pseudo-terminal of its own, for what dpkg prints. Nobody types on
+// that one, and a script that read from it would wait until the run is ended.
 // False if another program had a lock, which means: wait again. Otherwise
 // *status is how the attempt ended.
 static bool attempt(const char *action, char *target, const char *digest, int *status) {
@@ -1067,9 +1126,9 @@ static bool attempt(const char *action, char *target, const char *digest, int *s
     if (pid == 0) {
         close(began[0]);
         close(progress[0]);
-        // Whatever is said from here on is said with the locks held. A
-        // requester that stops listening must not keep every other package
-        // manager out for as long as it likes, so the wait for it is bounded.
+        // From here on the locks are held, and every other package manager
+        // is kept out. So the time until the run begins is bounded, whatever
+        // the simulations or the requester's line take.
         alarm(STORE_HOLD_LIMIT);
         setsid();
 #ifdef STORE_TEST_PAUSE_MS  // for store/auth-test: time for another program to get in first
@@ -1853,6 +1912,131 @@ static int run_command(int argc, char **argv) {
     return 2;
 }
 
+// The requester's two files, standard output and standard error, are its
+// own: it may stop reading them, close them or end, at any moment. Whatever
+// writes to them then waits for as long as the requester likes, or is ended
+// by SIGPIPE: APT with the lists' lock held, dpkg between two packages, or
+// the process that reads dpkg's progress, after which dpkg ends on its next
+// line. So nothing that does the work writes to them. The work is done by a
+// second process, and it and everything it starts write to two pipes that
+// belong to this one, which stays behind and passes on what they say:
+// - A requester that takes nothing for STORE_LISTEN_LIMIT seconds, or whose
+//   file is closed, is no longer heard on that file. What the run says after
+//   that is read and dropped, so the run never waits for its requester again.
+// - This process ignores SIGPIPE. It has no lock and changes nothing.
+// - It never changes how the requester's files behave (O_NONBLOCK belongs to
+//   the open file, which the requester shares).
+// - It ends when the work has ended and says how. A program a package script
+//   left running with the pipes open does not keep it.
+// - A signal that asks this process to end is handed to the one that does
+//   the work, which it ends as it ended the whole helper before: sudo passes
+//   such a signal on, and Store sends one to a question that takes too long.
+// The requester's line for a cancel is standard input and stays with the
+// process that does the work.
+static pid_t worker;
+
+static void tick(int sig) { (void)sig; }
+
+static void hand_on(int sig) {
+    if (worker > 0) kill(worker, sig);
+}
+
+static bool pass_on(int to, const char *data, size_t length) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    time_t until = now.tv_sec + STORE_LISTEN_LIMIT;
+    while (length > 0) {
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec >= until) return false;
+        struct pollfd ready = { .fd = to, .events = POLLOUT };
+        int pr = poll(&ready, 1, 1000);
+        if (pr < 0 && errno != EINTR) return false;
+        if (pr <= 0) continue;
+        if (ready.revents & (POLLERR | POLLNVAL)) return false;
+        // A file that said it was ready and then takes nothing: the timer interrupts the write.
+        ssize_t wrote = write(to, data, length);
+        if (wrote < 0 && errno != EINTR && errno != EAGAIN) return false;
+        if (wrote > 0) {
+            data += wrote;
+            length -= (size_t)wrote;
+        }
+    }
+    return true;
+}
+
+// Returns in the process that does the work with -1, and in the one that
+// stays behind with the status the work ended with.
+static int work_behind_a_relay(void) {
+    int said[2][2];
+    if (pipe2(said[0], O_CLOEXEC) != 0) return 127;
+    if (pipe2(said[1], O_CLOEXEC) != 0) return 127;
+    fflush(NULL);
+    worker = fork();
+    if (worker < 0) {
+        perror("fork");
+        return 127;
+    }
+    if (worker == 0) {
+        if (dup2(said[0][1], STDOUT_FILENO) < 0 || dup2(said[1][1], STDERR_FILENO) < 0) _exit(126);
+        for (int i = 0; i < 2; i++) {
+            close(said[i][0]);
+            close(said[i][1]);
+        }
+        return -1;
+    }
+    redirect_stdin_devnull();
+    signal(SIGPIPE, SIG_IGN);
+    static const int ending[] = { SIGTERM, SIGINT, SIGHUP, SIGQUIT };
+    struct sigaction handed = { .sa_handler = hand_on }, every = { .sa_handler = tick };
+    sigemptyset(&handed.sa_mask);
+    sigemptyset(&every.sa_mask);
+    for (size_t i = 0; i < sizeof(ending) / sizeof(*ending); i++) sigaction(ending[i], &handed, NULL);
+    // Once a second, so that no write to the requester waits unseen.
+    sigaction(SIGALRM, &every, NULL);
+    struct itimerval second = { { 1, 0 }, { 1, 0 } };
+    setitimer(ITIMER_REAL, &second, NULL);
+    struct {
+        int from, to;
+        bool heard;
+    } file[2] = { { said[0][0], STDOUT_FILENO, true }, { said[1][0], STDERR_FILENO, true } };
+    close(said[0][1]);
+    close(said[1][1]);
+    int status = 0;
+    bool ended = false;
+    while (file[0].from >= 0 || file[1].from >= 0) {
+        if (!ended) {
+            pid_t found = waitpid(worker, &status, WNOHANG);
+            ended = found == worker || (found < 0 && errno != EINTR);
+            if (found < 0 && errno != EINTR) status = 127 << 8;
+        }
+        struct pollfd waiting[2] = { { file[0].from, POLLIN, 0 }, { file[1].from, POLLIN, 0 } };
+        int pr = poll(waiting, 2, ended ? 0 : 1000);
+        if (pr < 0 && errno != EINTR) break;
+        if (pr == 0 && ended) break;
+        for (int i = 0; pr > 0 && i < 2; i++) {
+            if (!waiting[i].revents) continue;
+            char chunk[4096];
+            ssize_t n = read(file[i].from, chunk, sizeof(chunk));
+            if (n > 0) {
+                if (file[i].heard && !pass_on(file[i].to, chunk, (size_t)n)) file[i].heard = false;
+            } else if (n == 0 || errno != EINTR) {
+                close(file[i].from);
+                file[i].from = -1;
+            }
+        }
+    }
+    if (!ended) {
+        while (waitpid(worker, &status, 0) < 0)
+            if (errno != EINTR) return 127;
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) {
+        syslog(LOG_WARNING, "the run was ended by signal %d", WTERMSIG(status));
+        return 128 + WTERMSIG(status);
+    }
+    return 1;
+}
+
 int main(int argc, char **argv) {
     inherit_nothing();
     ensure_standard_fds();
@@ -1890,6 +2074,8 @@ int main(int argc, char **argv) {
     const char *subject = named ? argv[3] : "", *space = named ? " " : "";
     openlog("lumen-store-helper", LOG_PID, LOG_AUTHPRIV);
     syslog(LOG_NOTICE, "uid %ld through %s: %s %s%s%s", who.uid, who.route, argv[1], argv[2], space, subject);
+    int ended = work_behind_a_relay();
+    if (ended >= 0) return ended;
     fprintf(stderr, "@@LUMEN_STORE:CALLER:%s:%ld\n", who.route, who.uid);
     // A pipe as standard input is the requester's cancel line. Say so, so that
     // Store offers Cancel only where the helper is listening.

@@ -24,6 +24,7 @@ import fcntl
 import glob
 import hashlib
 import os
+import resource
 import select
 import signal
 import subprocess
@@ -355,6 +356,91 @@ def what_a_caller_hands_over():
          'statuses still read, and a step still ended when asked')
 
 
+# Store as it starts the helper: it reads both of the helper's files, and
+# here it closes them and is ended once the helper has said the word.
+REQUESTER = '''
+import os, signal, subprocess, sys
+job = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+heard = b''
+while sys.argv[1].encode() not in heard:
+    more = os.read(job.stderr.fileno(), 4096)
+    if not more:
+        sys.exit('the helper ended before it said ' + sys.argv[1])
+    heard += more
+job.stdout.close()
+job.stderr.close()
+os.kill(os.getpid(), signal.SIGKILL)
+'''
+
+
+def the_requester_goes_away():
+    """Store is closed, or ended, in the middle of a run. The run goes on to its end."""
+    open(FLAGS[0], 'w').close()
+    run('dpkg', '--unpack', deb('slow'), deb('onslow'))
+    command = [helper, 'packages', 'finish']
+    requester = subprocess.Popen([sys.executable, '-c', REQUESTER, 'lumen-sample-slow: half-configured', *command])
+    assert requester.wait(60) == -signal.SIGKILL, requester.returncode
+    time.sleep(0.5)
+    at_work = len(processes(' '.join(command)))
+    assert at_work, 'the helper ended with its requester'
+    # What follows is said to nobody: the end of this step, and the whole of the next package.
+    os.unlink(FLAGS[0])
+    end = time.monotonic() + 60
+    while processes(' '.join(command)):
+        assert time.monotonic() < end, 'the helper did not end once its run had'
+        time.sleep(0.1)
+    assert whole('slow', 'onslow') and not unfinished(), \
+        'the run ended with its requester: %s %s\n%s' % (state('slow'), state('onslow'), run('dpkg', '--audit').stdout)
+    clean('onslow', 'slow')
+    said('the requester closed both of the helper\'s files and was ended in the middle of a run: '
+         'the run went on, both packages were set up and the helper ended by itself')
+
+
+def timers_running():
+    for timer in (signal.ITIMER_REAL, signal.ITIMER_VIRTUAL, signal.ITIMER_PROF):
+        signal.setitimer(timer, 1)
+
+
+def small_limits():
+    for which, value in ((resource.RLIMIT_FSIZE, 0), (resource.RLIMIT_CPU, 1), (resource.RLIMIT_NOFILE, 16)):
+        resource.setrlimit(which, (value, resource.getrlimit(which)[1]))
+
+
+def a_whole_run_for(before):
+    """A run from a caller that did `before` to itself first. What it did must stop at the helper."""
+    def limit(pid, name):
+        for line in open(f'/proc/{pid}/limits'):
+            if line.startswith(name):
+                return line[len(name):].split()[0]
+
+    open(FLAGS[0], 'w').close()
+    run('dpkg', '--unpack', deb('slow'), deb('onslow'))
+    job = Run(helper, 'finish', before=before)
+    job.wait_for('lumen-sample-slow: half-configured')
+    while not processes('lumen-sample-slow.postinst'):
+        assert job.read(0.05), 'the run ended before its setup step:\n' + job.text
+    for pid in processes('dpkg --status-fd', 'lumen-sample-slow.postinst'):
+        found = [limit(pid, name) for name in ('Max file size', 'Max cpu time', 'Max open files')]
+        assert found[:2] == ['unlimited', 'unlimited'] and int(found[2]) >= 1024, \
+            'process %d inherited the caller\'s limits: %s' % (pid, found)
+    assert job.quiet_for(2.5), 'a timer the caller had running ended the helper:\n' + job.text
+    os.unlink(FLAGS[0])
+    assert job.end() == 0 and whole('slow', 'onslow') and not unfinished(), \
+        'status %s, %s %s\n%s' % (job.status, state('slow'), state('onslow'), job.text)
+    clean('onslow', 'slow')
+
+
+def what_a_caller_limits():
+    def both():
+        small_limits()
+        timers_running()
+
+    for before in (timers_running, small_limits, both):
+        a_whole_run_for(before)
+    said('a caller with no file size to write, a second of processor time, sixteen open files and three timers '
+         'running: none of it reached dpkg or a script, and the run was whole')
+
+
 def cut_off_while_finishing():
     open(FLAGS[0], 'w').close()
     run('dpkg', '--unpack', deb('slow'), deb('onslow'))
@@ -494,6 +580,8 @@ cancel_while_waiting()
 a_script_that_fails()
 a_step_that_does_not_end()
 what_a_caller_hands_over()
+what_a_caller_limits()
+the_requester_goes_away()
 cut_off_while_finishing()
 cut_off_while_unpacking(update=False)
 cut_off_while_unpacking(update=True)
