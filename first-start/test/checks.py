@@ -333,7 +333,9 @@ def finishes(groups):
     assert (sam.pw_gecos, sam.pw_shell, sam.pw_dir) == ('Sam Example', '/bin/bash', '/home/sam'), sam
     assert sam.pw_uid == 1000 and sh('id -ng sam') == 'sam'
     assert sorted(sh('id -nG sam').split()) == sorted(groups + ['sam']), sh('id -nG sam')
-    assert sh('stat -c "%U:%G %a" /home/sam') == 'sam:sam 700' and os.path.exists('/home/sam/.bashrc')
+    # The folder has the mode this system gives a new home (HOME_MODE): 750 on Ubuntu, 700 on Debian.
+    mode = sh("awk '$1 == \"HOME_MODE\" { print $2 + 0 }' /etc/login.defs")
+    assert sh('stat -c "%U:%G %a" /home/sam') == f'sam:sam {mode}' and os.path.exists('/home/sam/.bashrc')
     assert signs_in('sam', PASSWORD) and not signs_in('sam', 'tide pool 43') and not signs_in('sam', '')
     assert works('runuser -u sam -- true') and 'sudo' in sh('id -nG sam').split()
     assert sh('getent shadow root') == root and sh('passwd -S root').split()[1] == 'L', 'root is no longer locked'

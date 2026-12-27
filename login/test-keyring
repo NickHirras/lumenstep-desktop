@@ -76,8 +76,9 @@ if not child:
     os.setgid(who.pw_gid)
     os.setuid(who.pw_uid)
     os.chdir(who.pw_dir)
-    os.execvpe(command[0], command, dict(os.environ, HOME=who.pw_dir, USER=user,
-                                         **dict(each.split('=', 1) for each in session.getenvlist())))
+    # PAM's own list may name HOME and USER too, as it does on Ubuntu: what it says wins.
+    os.execvpe(command[0], command, {**os.environ, 'HOME': who.pw_dir, 'USER': user,
+                                     **dict(each.split('=', 1) for each in session.getenvlist())})
 status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
 session.close_session()
 sys.exit(status)

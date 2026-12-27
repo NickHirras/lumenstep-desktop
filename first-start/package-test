@@ -17,6 +17,9 @@ if [[ ${1:-} == start ]]; then
     export DEBIAN_FRONTEND=noninteractive
     # No service starts because a package was installed.
     printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d && chmod 755 /usr/sbin/policy-rc.d
+    # Ubuntu's image comes with an account for a person (ubuntu, 1000). A computer set up for
+    # someone else has none, and the checks count the people a computer has.
+    if id -u ubuntu >/dev/null 2>&1; then userdel -rf ubuntu; fi
     if ! dpkg-query -W $needs >/dev/null 2>&1; then
         apt-get update -qq
         apt-get install -y -qq --no-install-recommends $needs >/dev/null
