@@ -10,6 +10,9 @@ FROM docker.io/library/ubuntu:26.04
 ARG SNAPSHOT
 ARG DEBIAN_FRONTEND=noninteractive
 
+# Ubuntu's image comes with an account named ubuntu, numbered 1000. It must
+# not reach a computer: the live session's account takes that number, and
+# first start waits for a computer that has no person on it yet.
 RUN rm -f /etc/apt/sources.list.d/* /etc/apt/apt.conf.d/docker-* /etc/dpkg/dpkg.cfg.d/docker* && \
     printf '%s\n' \
         'Types: deb' \
@@ -27,7 +30,9 @@ RUN rm -f /etc/apt/sources.list.d/* /etc/apt/apt.conf.d/docker-* /etc/dpkg/dpkg.
     printf '%s\n' 'Acquire::Retries "5";' \
         'APT::Install-Recommends "true";' >/etc/apt/apt.conf.d/80lumenstep-iso && \
     apt-get update && apt-get -y dist-upgrade && \
-    rm -f /etc/update-motd.d/60-unminimize /usr/local/sbin/unminimize
+    rm -f /etc/update-motd.d/60-unminimize /usr/local/sbin/unminimize && \
+    (id -u ubuntu >/dev/null 2>&1 && userdel -rf ubuntu || true) && \
+    ! awk -F: '$3 >= 1000 && $3 < 65534' /etc/passwd | grep .
 
 # Base system. A system installed from this image must work without the USB drive.
 RUN apt-get -y install --no-install-recommends \
