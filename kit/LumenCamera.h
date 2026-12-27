@@ -15,6 +15,9 @@
 // LUMEN_CAMERA_SOURCE stands in for the camera in tests: a picture, or a
 // folder of pictures shown in turn. Anything else that is not a camera gives
 // no picture at all, which is how a camera in use by another app looks.
+// LUMEN_CAMERA_UNUSED, in milliseconds, makes a camera that is left on turn
+// off sooner than LMTimeCameraUnused, so that a test need not wait for it.
+// It cannot make the camera stay on for longer.
 
 // A camera, giving the picture people expect of themselves: the middle
 // square, mirrored. It reads in a thread of its own, so a slow or silent
@@ -47,11 +50,11 @@ typedef enum {
     LMCameraLive,
     LMCameraSilent,    // Open, and no picture is arriving.
     LMCameraStill,     // A photo. The camera is closed.
-    LMCameraPaused     // Closed because nobody could see its picture.
+    LMCameraPaused     // Closed because nobody could see its picture, or nobody used its window.
 } LMCameraState;
 
 // Posted by a camera view that has just closed its camera because nobody
-// could see the picture.
+// could see the picture, or because it was left on.
 extern NSString * const LMCameraDidPauseNotification;
 
 // The live picture, then the photo, in the shape the sign-in screen gives an
@@ -62,13 +65,22 @@ extern NSString * const LMCameraDidPauseNotification;
 // A camera is never open while nobody can see its picture. The view also
 // closes it when its window is minimized, when the app is hidden, when the
 // compositor shows the window on no screen (minimized from the header or the
-// dock, or on a workspace that is not on show) and when the session locks,
-// which is where idle, sleep and a lock asked of the system all arrive. It is
-// then LMCameraPaused, shows the paused sentence and posts
-// LMCameraDidPauseNotification. It never opens the camera again by itself:
-// the app turns an action of its own, such as its primary button, into the
-// one that calls -startWithDevice:. LMPhotoSheet does this for a sheet.
+// dock, on a workspace that is not on show, or with its screens turned off)
+// and when the session locks, which is where idle, sleep and a lock asked of
+// the system all arrive. It is then LMCameraPaused, shows the paused sentence
+// and posts LMCameraDidPauseNotification. It never opens the camera again by
+// itself: the app turns an action of its own, such as its primary button,
+// into the one that calls -startWithDevice:. LMPhotoSheet does this for a
+// sheet.
 // Losing focus closes nothing: a window behind another is still in view.
+//
+// A camera is not left on either. After LMTimeCameraUnused with no key and no
+// pointer in its window the view closes it the same way, into the same
+// state. A key, a button, a pointer that moves and an action asked for by
+// assistive technology each start the count again, and so does turning the
+// camera on. A photo is not a camera, so nothing counts while one is shown.
+// LumenStep's theme tells the view when its window was last used. Under
+// another theme the count runs from when the camera was turned on.
 @interface LMCameraView : NSView {
     LMCamera *camera;
     NSTimer *clock;
@@ -76,7 +88,7 @@ extern NSString * const LMCameraDidPauseNotification;
     NSBitmapImageRep *sourceRep;
     NSString *viewName, *starting, *live, *silent, *still, *paused;
     LMCameraState state;
-    NSTimeInterval since, drawn, cost;
+    NSTimeInterval since, drawn, cost, used, unused;
     CGFloat cropCenterX, cropCenterY, cropZoom;
     CGFloat autoCenterX, autoCenterY, autoZoom;
     NSPoint dragStartPoint;
@@ -88,8 +100,9 @@ extern NSString * const LMCameraDidPauseNotification;
 // starting and silent sentences are also drawn where the picture would be.
 - (void)setName:(NSString *)name starting:(NSString *)first live:(NSString *)second
          silent:(NSString *)third still:(NSString *)fourth;
-// The sentence for a camera that closed because nobody could see its picture.
-// It should say that the camera is off, since the action beside it turns it on.
+// The sentence for a camera that closed because nobody could see its picture
+// or because it was left on: one sentence, true of both. It should say that
+// the camera is off, since the action beside it turns it on.
 - (void)setPausedSentence:(NSString *)sentence;
 // Opens the camera, unless nobody could see its picture now: then the view
 // is LMCameraPaused at once.

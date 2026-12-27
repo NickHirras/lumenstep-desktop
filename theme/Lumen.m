@@ -3511,7 +3511,45 @@ static void publishText(NSTextView *editor, BOOL cut, id sender) {
 }
 - (void)_overrideNSTextViewMethod_cut:(id)sender { publishText((id)self, YES, sender); }
 
+// When a person last used each window, on LMMotionNow's clock: a key, a button, the pointer or the
+// wheel. LumenKit's camera reads it, to turn itself off in a window that is left alone. Assistive
+// technology that acts without a key or a pointer is reported by the accessibility bridge.
+enum { LMInputWindows = 8 };
+static struct { NSInteger window; NSTimeInterval at; } lmInputs[LMInputWindows];
+static void lmNoteInput(NSInteger window) {
+    if (window <= 0) return;
+    int slot = 0;
+    for (int i = 0; i < LMInputWindows; i++) {
+        if (lmInputs[i].window == window) { slot = i; break; }
+        if (lmInputs[i].at < lmInputs[slot].at) slot = i;
+    }
+    lmInputs[slot].window = window;
+    lmInputs[slot].at = LMMotionNow();
+}
+static BOOL lmIsInput(NSEvent *event) {
+    switch ([event type]) {
+        case NSKeyDown: case NSKeyUp: case NSFlagsChanged: case NSMouseMoved:
+        case NSLeftMouseDown: case NSLeftMouseUp: case NSLeftMouseDragged:
+        case NSRightMouseDown: case NSRightMouseUp: case NSRightMouseDragged:
+        case NSOtherMouseDown: case NSOtherMouseUp: case NSOtherMouseDragged:
+            return YES;
+        case NSScrollWheel:
+            // Coasting after the fingers have left is nobody's hand.
+            return !([event respondsToSelector:@selector(lumenIsMomentum)] && [event lumenIsMomentum]);
+        default:
+            return NO;
+    }
+}
+
+- (void)lumenNoteInputInWindow:(NSWindow *)window { lmNoteInput([window windowNumber]); }
+- (NSTimeInterval)lumenInputTimeInWindow:(NSWindow *)window {
+    NSInteger number = [window windowNumber];
+    for (int i = 0; i < LMInputWindows; i++)
+        if (number > 0 && lmInputs[i].window == number) return lmInputs[i].at;
+    return 0;
+}
 - (void)_overrideNSApplicationMethod_sendEvent:(NSEvent *)event {
+    if (lmIsInput(event)) lmNoteInput([event windowNumber]);
     // AppKit can keep a key window after the Wayland seat has left the process.
     if (getenv("LUMEN_NATIVE") && [event type] == NSAppKitDefined &&
         ([event subtype] == GSAppKitWindowFocusIn || [event subtype] == GSAppKitWindowFocusOut))

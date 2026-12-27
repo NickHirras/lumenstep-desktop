@@ -6979,7 +6979,7 @@ static NSArray *bundledProfileAvatars(void) {
     [[asked cameraView] setName:@"Camera" starting:@"Starting the camera…" live:@"The camera is on"
         silent:@"No picture is arriving from the camera. If another app is using it, close that app."
         still:@"The photo you took"];
-    [asked setPausedSentence:@"The camera is off. It turns off whenever this window can’t be seen."
+    [asked setPausedSentence:@"The camera is off. It turns off when this window can’t be seen or hasn’t been used for a few minutes."
         turnOn:@"Turn On Camera"];
     [asked setTextScale:scale touch:NO rightToLeft:rtl];
     [asked start];

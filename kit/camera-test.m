@@ -494,6 +494,58 @@ int main(int argc, const char *argv[]) {
     [center postNotificationName:@"LumenWindowDidLeaveScreens" object:window];
     NSCAssert(photo && [view state] == LMCameraStill && [view photo] == photo && watcher->pauses == 4, @"a photo stays on show");
     [files removeItemAtPath:mark error:NULL];
+
+    // A camera is not left on. In a window nobody uses it turns itself off the same way, after
+    // three minutes. A test may ask for that sooner, and nothing makes it later.
+    NSCAssert(LMTimeCameraUnused == 180000, @"three minutes");
+    setenv("LUMEN_CAMERA_UNUSED", "999999999", 1);
+    NSCAssert(LMCameraUnused() == LMTimeCameraUnused / 1000.0, @"a camera cannot be made to stay on for longer");
+    setenv("LUMEN_CAMERA_UNUSED", "1200", 1);
+    NSCAssert(LMCameraUnused() == 1.2, @"a test need not wait three minutes");
+    NSEvent *typed = [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
+        windowNumber:[window windowNumber] context:nil characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:0];
+    NSEvent *moved = [NSEvent mouseEventWithType:NSMouseMoved location:NSMakePoint(4, 4) modifierFlags:0 timestamp:0
+        windowNumber:[window windowNumber] context:nil eventNumber:0 clickCount:0 pressure:0];
+    id theme = [GSTheme theme];
+    NSCAssert([theme respondsToSelector:@selector(lumenInputTimeInWindow:)]
+        && [theme respondsToSelector:@selector(lumenNoteInputInWindow:)], @"the theme knows when a window was last used");
+    [view startWithDevice:@"/dev/video-none"];
+    UNTIL([view state] == LMCameraLive, 3);
+    // A key, the pointer and what assistive technology is asked to do each start the count again.
+    for (int i = 0; i < 9; i++) {
+        spin(0.2);
+        if (i % 3 == 0) [NSApp sendEvent:typed];
+        else if (i % 3 == 1) [NSApp sendEvent:moved];
+        else [theme lumenNoteInputInWindow:window];
+    }
+    NSCAssert([view state] == LMCameraLive && [[view camera] isOpen] && watcher->pauses == 4, @"a window in use keeps its camera on");
+    // Another window being used is not this one.
+    NSWindow *another = [[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 80, 80) styleMask:NSTitledWindowMask
+        backing:NSBackingStoreBuffered defer:NO] autorelease];
+    began = LMMotionNow();
+    while ([view state] == LMCameraLive && LMMotionNow() - began < 3) {
+        spin(0.1);
+        [theme lumenNoteInputInWindow:another];
+    }
+    NSCAssert([view state] == LMCameraPaused && ![view camera] && ![view photo] && watcher->pauses == 5
+        && LMMotionNow() - began > 1.0 && LMMotionNow() - began < 2.0
+        && [[view accessibilityHelp] isEqual:@"The camera is off."], @"left alone, the camera turns off and the view says so");
+    // Turning it on starts the count again, and a photo is not a camera: nothing counts while one is shown.
+    spin(1.3);
+    [view startWithDevice:@"/dev/video-none"];
+    UNTIL([view state] == LMCameraLive, 3);
+    spin(0.6);
+    NSCAssert([view state] == LMCameraLive, @"the count starts when the camera is turned on");
+    photo = [view takePhoto];
+    spin(1.6);
+    NSCAssert(photo && [view state] == LMCameraStill && [view photo] == photo && watcher->pauses == 5, @"a photo is never taken away");
+    // A camera that is on with no picture arriving turns off the same way.
+    setenv("LUMEN_CAMERA_SOURCE", "/nonexistent/camera", 1);
+    [view startWithDevice:@"/dev/video-none"];
+    UNTIL([view state] == LMCameraPaused, 3);
+    NSCAssert([view state] == LMCameraPaused && ![view camera] && watcher->pauses == 6, @"with no picture too");
+    setenv("LUMEN_CAMERA_SOURCE", [pictures fileSystemRepresentation], 1);
+    unsetenv("LUMEN_CAMERA_UNUSED");
     [center removeObserver:watcher];
     [view stop];
 
@@ -696,6 +748,18 @@ int main(int argc, const char *argv[]) {
     UNTIL([[sheet cameraView] state] == LMCameraLive, 3);
     NSCAssert(press(sheet, @"\r", 0) && [[sheet cameraView] state] == LMCameraStill && [[[sheet verb] title] isEqual:@"Use Photo"],
         @"a click turns it on as well, and the photo is taken as before");
+    // Left on, the sheet's camera turns off the same way, and the same verb turns it on.
+    setenv("LUMEN_CAMERA_UNUSED", "1200", 1);
+    [[sheet retake] performClick:nil];
+    UNTIL([[sheet cameraView] state] == LMCameraLive, 3);
+    before = asker->answers;
+    UNTIL([[sheet cameraView] state] == LMCameraPaused, 3);
+    NSCAssert([[sheet cameraView] state] == LMCameraPaused && [LMReview activeIn:window] == sheet
+        && [[[sheet verb] title] isEqual:@"Turn On Camera"] && [[sheet retake] isHidden] && asker->answers == before,
+        @"a sheet left alone says the camera is off and offers to turn it on");
+    unsetenv("LUMEN_CAMERA_UNUSED");
+    NSCAssert(press(sheet, @"\r", 0) && [[sheet cameraView] state] == LMCameraStarting && [[[sheet verb] title] isEqual:@"Take Photo"],
+        @"and Return turns it on");
     press(sheet, @"\033", 0);
     asker->answers = 2; // Keep subsequent answer counter expectations aligned.
 
@@ -731,7 +795,7 @@ int main(int argc, const char *argv[]) {
     [files removeItemAtPath:folder error:NULL];
     [window release];
     [pool drain];
-    printf("LumenKit camera square, mirror, stand-in, view states, closing when unseen, photo file, page body, "
+    printf("LumenKit camera square, mirror, stand-in, view states, closing when unseen or left on, photo file, page body, "
         "smart portrait crop and photo sheet passed\n");
     return 0;
 }

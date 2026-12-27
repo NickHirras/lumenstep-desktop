@@ -3,10 +3,11 @@
 
 Run by desktop/users-photo-ui-test in a headless session. The window is
 minimized the way the dock does it, sent to a workspace that is not on show,
-and the screen is "locked" with the file a locked session keeps. No camera is
-opened: the camera is a drawn picture. No screen is locked: the file is made
-in the test's own runtime folder. No account is read: a session that is not
-installed has none, so the page is given a made-up one.
+the screen is "locked" with the file a locked session keeps, and the screen of
+the test's own compositor is turned off. No camera is opened: the camera is a
+drawn picture. No screen is locked: the file is made in the test's own runtime
+folder. No account is read: a session that is not installed has none, so the
+page is given a made-up one.
 """
 from __future__ import annotations
 
@@ -154,6 +155,17 @@ with patch.object(shell, 'choose_startup_app', return_value=None):
         pump(2)
         assert not camera_open(), 'The camera opened by itself when the screen was unlocked'
         shot('session-unlocked-camera-off')
+        turn_on()
+
+        # A screen that is turned off without a lock, the way the session does it after a while unused.
+        subprocess.run(['wlopm', '--off', 'HEADLESS-1'], check=True)
+        try:
+            closes('the screen is turned off')
+        finally:
+            subprocess.run(['wlopm', '--on', 'HEADLESS-1'], check=True)
+        pump(2)
+        assert not camera_open(), 'The camera opened by itself when the screen came back on'
+        shot('session-screen-on-camera-off')
         turn_on()
 
         # A photo can still be taken, and Escape leaves everything as it was.

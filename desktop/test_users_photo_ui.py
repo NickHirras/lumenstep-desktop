@@ -34,7 +34,9 @@ STARTING = 'Starting the camera…'
 LIVE = 'The camera is on'
 SILENT = 'No picture is arriving from the camera. If another app is using it, close that app.'
 STILL = 'The photo you took'
-OFF = 'The camera is off. It turns off whenever this window can’t be seen.'
+OFF = 'The camera is off. It turns off when this window can’t be seen or hasn’t been used for a few minutes.'
+# A camera left on turns off after three minutes. The test asks for it sooner, in seconds here.
+UNUSED = 2.5
 TURN_ON = 'Turn On Camera'
 # What a session keeps for as long as its screen is locked.
 LOCKED = Path(RUNTIME, 'locked')
@@ -303,6 +305,47 @@ def check_unseen(d):
     print('a locked screen closes the camera, and only Turn On Camera opens it again')
 
 
+def check_left_on(d):
+    """A camera left on in a window nobody uses turns itself off, and opens again only because the person asks."""
+    push(d, extra=dict(page=USERS))
+    open_sheet(d)
+    says(d, LIVE)
+    # A key within the time keeps it on, for longer than the time: Tab goes to Cancel and back.
+    for _ in range(4):
+        time.sleep(UNUSED * 0.6)
+        d.key('Tab')
+    d.focused('Take Photo')
+    assert camera_open(d), 'The camera turned off in a window that was in use'
+    began = time.time()
+    says(d, OFF, seconds=UNUSED + 3)
+    assert time.time() - began > UNUSED * 0.6, 'The camera turned off too soon after a key'
+    assert not camera_open(d), 'The camera stayed open after the sheet said it was off'
+    names = d.names()
+    assert SHEET in names and TURN_ON in names and 'Take Photo' not in names, names
+    d.focused(TURN_ON)
+    assert not d.messages(0.1) and not photos()
+    d.shot('sheet-left-on')
+    appearance('dark')
+    time.sleep(0.8)
+    d.shot('sheet-left-on-dark')
+    appearance('light')
+    time.sleep(0.8)
+    # Return turns it on and takes nothing, and the time starts again.
+    assert d.press('Return') == []
+    says(d, LIVE)
+    time.sleep(UNUSED * 0.6)
+    assert camera_open(d), 'The time did not start again when the camera was turned on'
+    # A photo is not a camera: nothing takes it away, however long it is looked at.
+    assert d.press('Return') == []
+    says(d, STILL)
+    time.sleep(UNUSED + 1)
+    says(d, STILL)
+    d.focused('Use Photo')
+    assert d.press('Escape') == [] and closed(d)
+    assert not camera_open(d) and not photos()
+    print('a camera left on turns itself off, and only Turn On Camera opens it again')
+
+
 def check_pointer(d):
     """The same by pointer, aimed through each control's reported position."""
     def click(name):
@@ -409,6 +452,16 @@ if __name__ == '__main__':
     try:
         for check in (check_page, check_search, check_take, check_cancel, check_pointer, check_unseen, check_sizes):
             check(d)
+    except AssertionError:
+        print('last messages:', d.last)
+        d.shot('failure')
+        raise
+    finally:
+        d.close()
+
+    d = Driver(LUMEN_CAMERA_SOURCE=CAMERA, LUMEN_CAMERA_UNUSED=str(int(UNUSED * 1000)))
+    try:
+        check_left_on(d)
     except AssertionError:
         print('last messages:', d.last)
         d.shot('failure')

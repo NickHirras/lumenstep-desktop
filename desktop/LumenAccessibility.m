@@ -2,8 +2,13 @@
 // AppKit owns the UI. ATK supplies the Linux accessibility interfaces and
 // libatk-bridge handles registration, client caches and AT-SPI wire events.
 #import "../kit/LumenAccessibleCollection.h"
+#import <GNUstepGUI/GSTheme.h>
 #include <atk/atk.h>
 #include <atk-bridge.h>
+
+@interface NSObject (LumenInput)
+- (void)lumenNoteInputInWindow:(NSWindow *)window;
+@end
 
 @interface NSView (LumenAccessible)
 - (NSString *)accessibilityLabel;
@@ -193,10 +198,20 @@ static BOOL available(NSView *view) {
            (!sheet || [view isDescendantOf:sheet] || isMenu(view)) &&
            (![NSApp modalWindow] || [NSApp modalWindow] == window) && ![window attachedSheet];
 }
+// An action asked for over the accessibility bus is its person's input, and comes with no key or
+// pointer event. The theme keeps when each window was last used: see lmNoteInput in theme/Lumen.m.
+static void used(id target) {
+    NSWindow *window = [target isKindOfClass:[NSWindow class]] ? target :
+                       [target isKindOfClass:[NSView class]] ? [target window] : nil;
+    GSTheme *theme = [GSTheme theme];
+    if (window && [theme respondsToSelector:@selector(lumenNoteInputInWindow:)])
+        [(id)theme lumenNoteInputInWindow:window];
+}
 static gboolean focus(AtkComponent *component) {
     if (((LMNode *)component)->itemIndex >= 0) return itemCommand((LMNode *)component, NO);
     id view = ((LMNode *)component)->target;
     if (![view isKindOfClass:[NSView class]] || !available(view) || !activeWindow([view window])) return FALSE;
+    used(view);
     BOOL focused = [[view window] makeFirstResponder:view];
     scheduleUpdate();
     return focused;
@@ -259,6 +274,7 @@ static gdouble sliderStep(AtkValue *value) {
 }
 static void setSlider(AtkValue *value, gdouble number) {
     NSSlider *slider = ((LMNode *)value)->target;
+    used(slider);
     if (available(slider) && [slider lumenAccessibilitySetValue:number]) scheduleUpdate();
 }
 static void sliderInterface(AtkValueIface *iface) {
@@ -288,6 +304,7 @@ static gboolean press(AtkAction *action, gint i) {
     if (((LMNode *)action)->itemIndex >= 0) return !i && itemCommand((LMNode *)action, YES);
     id view = ((LMNode *)action)->target;
     if (i < 0 || i >= actions(action) || !available(view)) return FALSE;
+    used(view);
     if (ATK_IS_VALUE(action)) {
         double delta = [view lumenAccessibilityStep] * (i ? -1 : 1);
         BOOL accepted = [view lumenAccessibilitySetValue:[view doubleValue] + delta];
@@ -375,6 +392,7 @@ static gboolean setSelection(AtkText *text, gint i, gint start, gint end) {
     if (i || start < 0 || end < start || end > node->length || !available(node->target)) return FALSE;
     NSText *editor = editorFor(node->target);
     if (![editor isSelectable] || ![[editor string] isEqual:node->snapshot]) return FALSE;
+    used(node->target);
     NSUInteger pos = unitsAt(node, start);
     NSRange range = NSMakeRange(pos, unitsAt(node, end)-pos);
     [editor setSelectedRange:range];
@@ -596,6 +614,7 @@ static BOOL itemEnabled(LMNode *item) {
 }
 static BOOL setIndexes(LMCollection *c, NSIndexSet *indexes) {
     id v = c->node.target;
+    used(v);
     if (!collectionAvailable(v) || !currentModel(c) ||
         ([indexes count] && [indexes lastIndex] >= c->count) ||
         ([indexes count] > 1 && !multiple(v))) return NO;
@@ -616,6 +635,7 @@ static BOOL itemCommand(LMNode *item, BOOL activate) {
     if (!collectionAvailable(v) || !currentItem(item)) return NO;
     NSInteger i = item->itemIndex;
     if (!itemEnabled(item) || (activate && NSIsEmptyRect(visibleFrame(item)))) return NO;
+    used(v);
     scheduleUpdate();
     if (activate) return [v lumenAccessibilityActivateAtIndex:i];
     if (customCollection(v)) return [v lumenAccessibilityFocusAtIndex:i];

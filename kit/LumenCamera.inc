@@ -2,6 +2,7 @@
 #pragma once
 #import "LumenCamera.h"
 #import "LumenSetup.inc"
+#import <GNUstepGUI/GSTheme.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <libv4l2.h>
@@ -942,6 +943,22 @@ enum {
 };
 
 NSString * const LMCameraDidPauseNotification = @"LMCameraDidPauseNotification";
+
+// LumenStep's theme: when a key or the pointer was last used in a window, on
+// LMMotionNow's clock, and 0 for a window nobody has used. See lmNoteInput in
+// theme/Lumen.m.
+@interface NSObject (LumenInput)
+- (NSTimeInterval)lumenInputTimeInWindow:(NSWindow *)window;
+// For what acts without a key or the pointer, as the accessibility bridge does.
+- (void)lumenNoteInputInWindow:(NSWindow *)window;
+@end
+
+// How long a camera stays on in a window nobody uses, in seconds.
+static NSTimeInterval LMCameraUnused(void) {
+    const char *sooner = getenv("LUMEN_CAMERA_UNUSED");
+    long asked = sooner ? atol(sooner) : 0;
+    return (asked > 0 && asked < LMTimeCameraUnused ? asked : LMTimeCameraUnused) / 1000.0;
+}
 // From the Wayland backend, about a window that no screen shows any more.
 static NSString * const LMCameraWindowLeftScreens = @"LumenWindowDidLeaveScreens";
 static NSString * const LMCameraSessionDidLock = @"LMCameraSessionDidLock";
@@ -1221,7 +1238,8 @@ static int LMCameraLockFD = -1;
     }
     camera = [[LMCamera alloc] initWithDevice:path];
     [camera open];
-    since = LMMotionNow();
+    since = used = LMMotionNow();
+    unused = LMCameraUnused();
     drawn = cost = 0;
     waiting = NO;
     clock = [NSTimer scheduledTimerWithTimeInterval:LMTimeCameraFrame / 1000.0 target:self
@@ -1249,6 +1267,11 @@ static int LMCameraLockFD = -1;
         picture = nil;
         [self lmEnter:LMCameraSilent];
     }
+    // Left on in a window nobody uses, the camera goes off as it does when nobody can see it.
+    id theme = [GSTheme theme];
+    if ([theme respondsToSelector:@selector(lumenInputTimeInWindow:)])
+        used = MAX(used, [theme lumenInputTimeInWindow:[self window]]);
+    if (now - used > unused) [self lmAway:nil];
 }
 - (NSImage *)takePhoto {
     if (state != LMCameraLive || !picture) return nil;

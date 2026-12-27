@@ -32,7 +32,7 @@ subprocess.run(['convert', '-size', '640x480', 'gradient:#dbe7f5-#9db7d8',
 
 class Welcome:
     def __init__(self, first='welcome', size=(960, 640), helper=None, motion=True, pick=None, state=None, source=None,
-                 **settings):
+                 unused=None, **settings):
         # `state` is an earlier run's folder, for the same account opening Welcome again.
         self.state = state or tempfile.mkdtemp(prefix='welcome-state-')
         self.set(**settings)
@@ -41,6 +41,9 @@ class Welcome:
                    LUMEN_CAMERA_SOURCE=source or 'none')
         if pick:
             env['LUMEN_WELCOME_PICK'] = pick
+        if unused:
+            # A camera left on turns off after three minutes. A test asks for it sooner, in seconds here.
+            env['LUMEN_CAMERA_UNUSED'] = str(int(unused * 1000))
         if not motion:
             env['LUMEN_REDUCED_MOTION'] = '1'
         try:
@@ -450,6 +453,38 @@ def photo():
     # Leaving the page still closes it.
     app.go('picture', 'Escape')
     assert not app.camera_open()
+    app.close()
+    assert not photos()
+
+    # A camera left on in a window nobody uses turns itself off: the page says the camera is off, and
+    # its button turns it on. A key within the time keeps it on, for longer than the time.
+    unused = 2.5
+    app = Welcome(source=CAMERA, unused=unused)
+    app.go('picture')
+    app.go('photo', 'Tab', 'Tab', 'space')
+    for _ in range(4):
+        time.sleep(unused * .6)
+        app.stay('photo', 'shift', settle=0)
+    assert app.camera_open(), 'The camera turned off in a window that was in use'
+    began = time.time()
+    assert app.camera_closes(unused + 3), 'The camera stayed on in a window nobody used'
+    assert time.time() - began > unused * .6, 'The camera turned off too soon after a key'
+    assert app.page() == 'photo'
+    app.shot('98a-photo-left-on')
+    appearance('dark')
+    app.shot('98b-photo-left-on-dark', settle=.8)
+    appearance('light')
+    time.sleep(.8)
+    # Return turns it on and takes nothing, and the time starts again. The next Return takes the photo.
+    app.stay('photo', 'Return', settle=unused * .6)
+    assert app.camera_open(), 'The button did not turn the camera on, or the time did not start again'
+    app.go('taken')
+    # A photo is not a camera: nothing takes it away, however long it is looked at.
+    time.sleep(unused + 1)
+    app.stay('taken')
+    assert not app.camera_open() and not photos()
+    app.go('picture')
+    assert len(photos()) == 1 and not app.changes()
     app.close()
     assert not photos()
 

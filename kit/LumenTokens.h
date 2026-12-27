@@ -237,6 +237,7 @@ enum {
     LMTimeConfirmArm = 1000,
     LMTimeCameraFrame = 50,
     LMTimeCameraSilent = 4000,
+    LMTimeCameraUnused = 180000,
     LMTimePowerConfirm = 12000,
     LMDragThreshold = 6,
     LMDragEdgeWidth = 24,
