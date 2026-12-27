@@ -38,7 +38,7 @@ Start from the [Live ISO](https://lumenstep.org/iso/) on an amd64 UEFI PC, or ad
 curl -fsSL https://lumenstep.org/install.sh | bash
 ```
 
-The script verifies and installs the LumenStep archive key and APT source (`https://lumenstep.org/apt/resolute/`), refreshes APT and asks you to confirm the desktop installation. Releases use Ubuntu-aligned `YY.MM.PATCH-REV` versions starting at `26.04.0-1`. Updates arrive through APT. If curl is missing, run `sudo apt install curl ca-certificates` first.
+The script verifies and installs the LumenStep archive key and APT source (`https://lumenstep.org/apt/resolute/`), refreshes APT and asks you to confirm the desktop installation. Releases use Ubuntu-aligned `YY.MM.PATCH-REV` versions starting at `26.04.1-1`. Updates arrive through APT. If curl is missing, run `sudo apt install curl ca-certificates` first.
 
 For a minimal Ubuntu server installation, leave desktop environments unchecked. With default recommendations and no existing display manager, the packages install Lumen Greeter on Wayland using greetd. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
 

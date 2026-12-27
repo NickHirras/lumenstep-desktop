@@ -1,6 +1,6 @@
 ## LumenStep 26.04
 
-LumenStep now ships for **Ubuntu 26.04 LTS on amd64 and arm64**. Version numbers follow Ubuntu's from this release on, starting at 26.04.0-1. Debian 13 support ended with 0.11.0-1. This release retires the Debian 13 APT repository.
+LumenStep now ships for **Ubuntu 26.04 LTS on amd64 and arm64**. Version numbers follow Ubuntu's from this release on, starting at 26.04.1-1. Debian 13 support ended with 0.11.0-1. This release retires the Debian 13 APT repository.
 
 - **Install from a USB drive.** The ISO starts LumenStep from a USB drive without changing the computer. **Install LumenStep** in the dock then puts it on a whole drive, or beside the Windows or Linux already there when that is safe. It asks one question per page and writes nothing before a confirmation that names the drive. Choose **Set Up for Someone Else** to prepare a computer for another person: at its first start it asks its owner for a network, the time zone, a name and a password.
 - **Restore LumenStep** goes back to a saved copy of the system, from the desktop or from the startup menu when the desktop won't start. A system installed from the ISO saves a copy before and after every update. Restoring leaves the files in home folders alone.
