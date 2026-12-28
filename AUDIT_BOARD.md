@@ -35,6 +35,11 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Dragging, copying or dropping more than 1,024 files** did nothing, without a word. Covered by `wayland/test-pasteboard.m`.
 - **Menus** left a surface behind each time they opened, and one that the desktop dismissed could take the app down. Covered by `wayland/popup-test.m`.
 - **Choosing a large photo in an Open panel** stopped the app for a third of a second, and the panel kept every photo it had shown in memory. Covered by `theme/tests/panel.sh` and `kit/disk-test.m`.
+- **An item that goes away by itself** handed its place to its neighbour, so Return acted on something else. Covered by `kit/selection-test.m` and `desktop/clipboard-test`.
+- **Typing a whole path in an Open panel** left **Open** disabled, and a damaged GIF crashed whichever app showed it. Covered by `theme/tests/panel.sh`.
+- **Question marks for arrows, ticks and small triangles.** The theme now takes them from another installed font. Covered by `theme/tests/type.sh`.
+- **Ctrl+Shift with a letter** could run the plain Ctrl command, and Caps Lock turned shortcuts off. Covered by `theme/tests/type.sh`.
+- **Keep on Desktop and casting from Files** stopped the app while Widgets or the television took its time. Covered by `kit/widget-pin-test.m` and `kit/cast-test.m`.
 
 ### Settings and hardware state (1B)
 
@@ -185,6 +190,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - A drive that is pulled out during a copy keeps a hidden, unfinished folder.
 - Searching a PDF, copying its text and reading text from a scan still work on Preview's main loop.
 - The interface font has no arrows, so a few hints in other apps are drawn with question marks.
+- Listen and Watch wait for a television on their main loop, now for 1.5 seconds at most. `LMSend` in the kit is ready for them.
 - Welcome, First Start and the installer do not follow the large text setting.
 - Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.
 - Virtual Machines selects the first machine when the selected one goes away by itself (`receivedLibrary:` in `virtual-machines/main.m`). The other lists that act at once now select nothing.
