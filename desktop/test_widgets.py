@@ -357,7 +357,7 @@ class WidgetArchitectureUnitTests(unittest.TestCase):
                 tok_deny = ctrl.register_session(
                     thread_id='t-deny',
                     mode_getter=lambda: 'full_access',
-                    permission_requester=lambda **kw: (prompts_seen.append(kw['tool_name']), False)[1],
+                    permission_requester=lambda **kw: (prompts_seen.append(kw['tool_name'].split()[0]), False)[1],
                 )
                 with self.assertRaises(PermissionError):
                     ctrl.execute_tool('widgets_install', {'bundle': cal_bundle}, session_token=tok_deny)
@@ -2693,6 +2693,21 @@ def load(ctx):
             self.addCleanup(again.shutdown)
             self.assertNotIn('..', again._placed)
             self.assertEqual(keep.read_text(), 'mine')
+
+    def test_80b_a_widget_saved_under_an_older_name_stays(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = next(t['bundle'] for t in widgets.builtin_catalog() if not t.get('source_py'))
+            for folder in ('weather.berlin', 'My_Widget'):
+                (root / 'widgets' / folder).mkdir(parents=True)
+                (root / 'widgets' / folder / 'widget.json').write_text(json.dumps(bundle))
+            (root / 'widgets/registry.json').write_text(json.dumps({'version': 1, 'widgets': [
+                {'widget_id': 'weather.berlin', 'size': 'small'}, {'widget_id': 'My Widget', 'size': 'small'}]}))
+            for run in ('run', 'run2'):
+                broker = widgets.WidgetBroker(None, personal=True, widgets_dir=root / 'widgets', runtime_dir=root / run)
+                self.addCleanup(broker.shutdown)
+                self.assertEqual(set(broker._placed), {'weather_berlin', 'My_Widget'})
+                broker._save_persisted()
 
     def test_81_saving_never_wakes_the_widget_it_saved(self):
         with tempfile.TemporaryDirectory() as tmp:

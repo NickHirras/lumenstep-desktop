@@ -10,13 +10,13 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 | --- | --- | --- | --- |
 | 1A | Foundation | `kit`, `theme`, `wayland`, `gallery` | Merged |
 | 1B | Settings and hardware state | System Settings, Quick Settings, power, sound, network, displays, media keys | Merged |
-| 2A | Shell | Dock, launcher, panel, notifications, switcher, widgets, capture, clipboard, session, greeter | In progress |
+| 2A | Shell | Dock, launcher, panel, notifications, switcher, widgets, capture, clipboard, session, greeter | Merged |
 | 2B | Assistant and automation | Assistant, actions, MCP, console, dictation, captions | Merged |
 | 2C | Files and Preview | `files`, `open`, `preview`, `restore` | In progress |
 | 2D | People and accounts | `mail`, `contacts`, `calendar`, `google` | Merged |
-| 2E | Media | `music`, `tv`, `camera`, `recorder`, casting | In progress |
+| 2E | Media | `music`, `tv`, `camera`, `recorder`, casting | Merged |
 | 2F | Store and system | `store`, `virtual-machines`, `activity`, `installer`, `first-start`, `welcome`, `protection` | Merged |
-| 2G | Editor, Terminal, Reader and small apps | `editor`, `terminal`, `reader`, `dictionary`, `calculator`, `chess`, `fonts`, `projectcenter`, `gorm` | In progress |
+| 2G | Editor, Terminal, Reader and small apps | `editor`, `terminal`, `reader`, `dictionary`, `calculator`, `chess`, `fonts`, `projectcenter`, `gorm` | Merged |
 
 ## First scan
 
@@ -57,6 +57,16 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 ### Shell (2A)
 
 - **Signing in could delete a folder.** The new reader of `~/.profile` removed its temporary folder by a variable's name, and a profile that set the same name pointed it at a folder of the person's. It was on `main` for under an hour and in no release. Covered by `login/greeter/profile-test`.
+- **A computer locked by itself did not go to sleep**, and a lock screen that crashed left a locked screen with nothing to type into. It now comes back, and the desktop stays private until the right password. Covered by `login/locker/recovery-test`.
+- **A media player that hangs** stalled the whole desktop for more than half a second at a time. Covered by `desktop/activities-test`.
+- **Emptying Trash from the Dock** asked nothing. It now asks, and Return alone never says yes. Large copies and drops no longer stop the Dock. Covered by `desktop/dock-stacks-test`.
+- **Every open app woke ten times a second** for a screen reader that was not there.
+- **One program could crowd out or imitate the notifications of others**, or fill the panel with icons. Covered by `desktop/notification-test` and `desktop/test_tray.py`.
+- **A held Backspace** went on deleting after the on-screen keyboard was gone.
+- **A screen recording** could outlive its stop button, and its parts were hidden files when the disk was too full to join them. Covered by `desktop/test_capture.py`.
+- **A widget's name could point at another folder**, which Remove then deleted. Such names are refused. Covered by `desktop/test_widgets.py`.
+- **Widgets** that read a slow folder or a slow server no longer hold up the desktop, and the cards come back after a crash.
+- **Copied passwords** stayed in the clipboard helper's memory after they were forgotten.
 
 ### Assistant and automation (2B)
 
@@ -81,6 +91,26 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Editing the notes** of a three-day event cut it to one day, and importing a calendar file dropped its repeats. Repeating events can be deleted, with Undo.
 - **A contact the service refused** could never be saved again, and one with only a phone number or an email address could not be saved at all.
 
+### Media (2E)
+
+- **A recording was lost** when Recorder crashed, and deleted when the disk was full. It is now written as it is made, and found again at the next start. Without a microphone Recorder says so, where it used to save silence. Covered by `recorder/tests.m`.
+- **Miracast showed the screen to whoever connected first.** Only the TV that was chosen gets it. Covered by `desktop/test_casting.py`.
+- **A cast to a TV that was switched off** was still called casting, and one malformed answer stopped it from ever noticing. Answers without end no longer hang. Covered by `desktop/test_casting.py`.
+- **A channel that dropped or froze** stayed dead. It opens again by itself. Channel lists from the internet can no longer name files on the computer. Covered by `tv/tests_resilience.m`.
+- **Recording a channel** stops before the disk is full.
+- **Listen** read every song again at each start, and forgot the library when its drive was not plugged in. Covered by `music/tests_engine.m`.
+- **An unplugged webcam** stayed "on" in Camera. Covered by `camera/tests_camera.m`.
+
+### Editor, Terminal, Reader and small apps (2G)
+
+- **Editor kept showing an old text** after another app changed the file. It now follows the file, and never replaces text with unsaved changes. A file that was removed is kept as unsaved text. Covered by `editor/tests`.
+- **Saving to a network drive or an online account** failed because such drives rename a file after each upload. Covered by `editor/tests/buffer.m`.
+- **A damaged list of open documents** stopped Editor from starting. The drafts now come back in untitled tabs. Covered by `editor/tests/session.m`.
+- **Closing a Terminal window** could wait for a program that would not end, and a full scrollback of short lines takes a fraction of the memory. Covered by `terminal/tests/test_session.m`.
+- **Reader accepts the address of a site** and finds its feed. A small download can no longer unpack into a huge one, and a mistake in an article's markup no longer hides the rest of it. Covered by `reader/tests.m`.
+- **Calculator** takes a percentage the way a shop does, so 50 + 10% is 55, and shows no rounding dust. Covered by `calculator/tests.m`.
+- **Chess** refuses positions that cannot be played, and its engine rests while nobody plays. Covered by `chess/tests/test_engine.m`.
+
 ## Redesigned
 
 - **Settings → Network** was a menu of percentages and security codes beside a password field that was always there. It now looks for networks by itself, and each has its own row with **Connect**, **Join…** or **Forget…**. The password is asked for under the network it belongs to.
@@ -89,10 +119,14 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Virtual Machines and Activity Monitor** say what is wrong and what to do in plain words. Process numbers and technical names are behind **Show Details**.
 - **Assistant** starts with one step, **Install…** or **Sign In…**, in place of suggestions nothing could answer. A question is as tall as its content and says what **Allow in Thread** covers. A failed reply gives its whole reason and puts the message back in the composer.
 - **Mail** has a calmer toolbar while reading, and shows Previous and Next only when the list is hidden. **Discard** acts at once and can be undone for 30 days. Without an account, **Accounts…** stands where **Send** would be.
+- **Watch** opens on "What would you like to watch?" with free TV, a video or a link, where it used to ask for playlists and guides. A channel that fails says so where the picture would be, with **Try Again** and **Next Channel**.
+- **Notifications** look like the calendar beside them. With nothing to read there is no search field and no footer, only "All caught up".
+- **Clipboard History** says what it keeps, for how long, and that passwords can end up in it, before it is turned on.
+- **Editor, Terminal, Reader, Chess and Fonts** say what happened and what to do, in place of system errors, "faces", "lingering" and HTTP numbers.
 
 ## Open
 
-- Files keeps the contents and full-size pictures of what it has shown in memory (2C has it).
+- Files keeps the contents and full-size pictures of what it has shown in memory. 2C has it.
 - The theme checks a few files four times a second in every app. It is cheap, but could wait for a change instead.
 - The print notice redraws ten times a second even when its window is behind others.
 - Applying a display layout, two clipboard buttons and switching auto-rotate still work on the panel's main loop, each with a short limit.
@@ -106,3 +140,9 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - Paired computers are not remembered after a restart.
 - Calendar gives its reminders in its own window only. They need a desktop notification.
 - Contact photos are kept at full size in memory, and a full Trash blocks deleting a contact.
+- Watch does not go to full screen for a movie in its walkthrough. It is not known yet if that happens on a real display.
+- Recorder keeps the whole recording in memory and stops answering while it makes a transcript after **Stop**.
+- An AirPlay cast does not notice when its TV is switched off.
+- Copying files to a folder in the Dock leaves a partial file behind when the session ends meanwhile.
+- GNUstep ignores Shift in menu shortcuts, so Ctrl+Shift with a letter can run the plain Ctrl command. Listen and Watch work around it.
+- Fonts cannot change favorites again once the list of them is damaged.

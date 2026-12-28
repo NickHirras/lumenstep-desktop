@@ -6290,6 +6290,21 @@ class WidgetBroker:
             raise ValueError(f'Not a widget ID: {widget_id!r}')
         return self.widgets_dir / widget_id
 
+    def _adopt_old_name(self, widget_id: str) -> str:
+        """Names were freer once. Keep such a widget, in a folder whose name follows the rule."""
+        old = self.widgets_dir / re.sub(r'[^A-Za-z0-9_.-]', '_', widget_id)[:64]
+        if old.name.startswith('.'):
+            return ''
+        name = old.name.replace('.', '_')
+        if name != old.name and old.is_dir():
+            if self._bundle_dir(name).exists():
+                name = f'w-{uuid.uuid4().hex[:8]}'
+            try:
+                old.rename(self._bundle_dir(name))
+            except OSError:
+                return ''
+        return name
+
     def _load_persisted(self) -> None:
         if self.personal:
             try:
@@ -6319,7 +6334,10 @@ class WidgetBroker:
                 self._placed[wid] = pw
                 continue
             if not WIDGET_ID.fullmatch(wid):
-                continue
+                wid = self._adopt_old_name(wid)
+                if not wid:
+                    continue
+                entry = {**entry, 'widget_id': wid}
             bdir = self._bundle_dir(wid)
             mpath = bdir / 'widget.json'
             if not mpath.is_file():
