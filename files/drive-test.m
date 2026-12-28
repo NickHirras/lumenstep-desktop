@@ -50,6 +50,16 @@ int main(void) {
     assert([[NSJSONSerialization dataWithJSONObject:both options:0 error:NULL] writeToFile:manifest atomically:YES]);
     assert(updateDriveRoots() && [driveRoot(other) isEqual:other] && [driveRoot(manifest) isEqual:dir]);
     assert([displayPathName(other) isEqual:@"Google Drive · Work"]);
+    // The path bar and the title name a place as the sidebar does.
+    NSString *home=NSHomeDirectory(), *trash=[home stringByAppendingPathComponent:@".local/share/Trash/files"];
+    setenv("LUMEN_TRASH",[trash UTF8String],1);
+    assert([placeTitle(home) isEqual:@"Home"] && [placeTitle(trash) isEqual:@"Trash"] && [placeTitle(@"/") isEqual:@"File System"]);
+    assert([placeTitle([home stringByAppendingPathComponent:@"Pictures"]) isEqual:@"Pictures"]);
+    assert([relativeDisplayPath([home stringByAppendingPathComponent:@"Pictures/2026"]) isEqual:@"Home / Pictures / 2026"]);
+    assert([relativeDisplayPath([LMFSReal(trash) stringByAppendingPathComponent:@"Old"]) isEqual:@"Trash / Old"]);
+    assert([placeRoot([home stringByAppendingPathComponent:@"Pictures/2026"]) isEqual:LMFSReal(home)]);
+    assert([placeRoot([LMFSReal(trash) stringByAppendingPathComponent:@"Old"]) isEqual:LMFSReal(trash)]);
+    assert([placeRoot([home stringByAppendingString:@"2"]) isEqual:@"/"] && [placeRoot(@"/etc") isEqual:@"/"]);
     NSString *doc=[dir stringByAppendingPathComponent:@"Plan.url"];
     assert([@"[InternetShortcut]\r\nURL=https://docs.google.com/document/d/123\r\n"
         writeToFile:doc atomically:YES encoding:NSUTF8StringEncoding error:NULL]);

@@ -209,14 +209,32 @@ static NSString *kind(FSNode *node)
     if (driveRoot([node path]) && [extension(node) isEqual:@"url"]) return @"Web shortcut";
     LMArchiveFormat arcFmt = LMArchiveFormatForFilename(displayNodeName(node));
     if (arcFmt != LMArchiveFormatUnknown) return LMArchiveKindDescription(arcFmt);
-    NSDictionary *types = [NSDictionary dictionaryWithObjectsAndKeys:
+    static NSDictionary *types;
+    if (!types) types = [[NSDictionary alloc] initWithObjectsAndKeys:
         @"PNG image", @"png",
         @"JPEG image", @"jpg",
         @"JPEG image", @"jpeg",
         @"GIF image", @"gif",
         @"TIFF image", @"tiff",
         @"TIFF image", @"tif",
+        @"HEIC image", @"heic",
+        @"WebP image", @"webp",
+        @"Bitmap image", @"bmp",
         @"Vector image", @"svg",
+        @"PDF document", @"pdf",
+        @"Word document", @"doc",
+        @"Word document", @"docx",
+        @"Text document", @"odt",
+        @"Excel spreadsheet", @"xls",
+        @"Excel spreadsheet", @"xlsx",
+        @"Spreadsheet", @"ods",
+        @"Table", @"csv",
+        @"PowerPoint slides", @"ppt",
+        @"PowerPoint slides", @"pptx",
+        @"Presentation", @"odp",
+        @"E-book", @"epub",
+        @"Web page", @"html",
+        @"Web page", @"htm",
         @"Rich text", @"rtf",
         @"Plain text", @"txt",
         @"Markdown", @"md",
@@ -231,6 +249,17 @@ static NSString *kind(FSNode *node)
         @"Archive", @"zip",
         @"Shell script", @"sh",
         @"Python script", @"py",
+        @"App shortcut", @"desktop",
+        @"Program", @"run",
+        @"Program", @"appimage",
+        @"Windows program", @"exe",
+        @"Windows program", @"com",
+        @"Windows program", @"scr",
+        @"Windows program", @"pif",
+        @"Windows program", @"bat",
+        @"Windows program", @"cmd",
+        @"Windows installer", @"msi",
+        @"Windows shortcut", @"lnk",
         @"Objective-C", @"m",
         @"Header", @"h",
         @"JSON", @"json",
@@ -340,6 +369,57 @@ static NSString *formatPermissions(FSNode *node)
     return write ? @"Write Only" : @"No Access";
 }
 
+static BOOL isTrashDirectory(NSString *path);
+
+// What the sidebar calls a place, where it is shown as one: nobody put their
+// photos in "/", and Trash is not "files".
+static NSString *placeTitle(NSString *path)
+{
+    if (installedSession()) {
+        if ([path isEqual:@"/"]) return @"File System";
+        if ([path isEqual:documentsRoot()]) return @"Home";
+        if (isTrashDirectory(path)) return @"Trash";
+    }
+    return displayPathName(path);
+}
+
+// Where the path bar starts: the place a person knows, as in the sidebar. Up
+// and File System go beyond it.
+static NSString *placeRoot(NSString *real)
+{
+    if (!installedSession()) return navigationRoot();
+    const char *trash = getenv("LUMEN_TRASH");
+    NSString *places[] = { trash ? LMFSReal([NSString stringWithUTF8String:trash]) : nil, LMFSReal(documentsRoot()) };
+    for (int i = 0; i < 2; i++)
+        if ([places[i] length] > 1 && ([real isEqual:places[i]] || [real hasPrefix:[places[i] stringByAppendingString:@"/"]]))
+            return places[i];
+    return navigationRoot();
+}
+
+// As much of a place as fits, from its end: the folder nearest to the item says most.
+static NSString *fittedPlace(NSString *place, CGFloat width)
+{
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(12, NO) forKey:NSFontAttributeName];
+    NSMutableArray *parts = [NSMutableArray arrayWithArray:[place componentsSeparatedByString:@" / "]];
+    NSString *fitted = place;
+    while ([fitted sizeWithAttributes:attrs].width > width && [parts count] > 1) {
+        [parts removeObjectAtIndex:0];
+        fitted = [@"… / " stringByAppendingString:[parts componentsJoinedByString:@" / "]];
+    }
+    return fitted;
+}
+
+// Typing "Sunset.jpg" over the name of "IMG_4025.jpg", whose ending stays
+// unselected, means that and not "Sunset.jpg.jpg".
+static NSString *nameWithOneEnding(NSString *name, NSString *old)
+{
+    NSString *ending = [old pathExtension], *stem = [name stringByDeletingPathExtension];
+    if (![ending length] || [[name pathExtension] caseInsensitiveCompare:ending] || ![[stem stringByDeletingPathExtension] length] ||
+        [[stem pathExtension] caseInsensitiveCompare:ending] ||
+        ![[[old stringByDeletingPathExtension] pathExtension] caseInsensitiveCompare:ending]) return name;
+    return stem;
+}
+
 static NSString *relativeDisplayPath(NSString *path)
 {
     NSString *arcFile = nil, *arcInner = nil;
@@ -348,10 +428,9 @@ static NSString *relativeDisplayPath(NSString *path)
         if (![arcInner length]) return arcRel;
         return [NSString stringWithFormat:@"%@ / %@", arcRel, [[arcInner pathComponents] componentsJoinedByString:@" / "]];
     }
-    NSString *root = LMFSReal(documentsRoot());
     NSString *real = LMFSReal(path);
-    root = remoteRoot(real) ?: root;
-    NSString *rootName = displayPathName(root);
+    NSString *root = remoteRoot(real) ?: (installedSession() ? placeRoot(real) : LMFSReal(documentsRoot()));
+    NSString *rootName = remoteRoot(real) ? displayPathName(root) : placeTitle(root);
     if ([real isEqual:root]) return rootName;
     if ([real hasPrefix:[root stringByAppendingString:@"/"]]) {
         NSString *rel = [real substringFromIndex:[root length] + 1];
@@ -487,6 +566,15 @@ static NSInteger compareNodes(id left, id right, void *ctx)
     return res;
 }
 
+// Whether a place for drives has one. The system keeps an empty folder for
+// each account in /media.
+static BOOL holdsDrives(NSString *path)
+{
+    for (FSNode *node in [LMFSNode nodesInFolder:path])
+        if (![[node name] isEqual:NSUserName()] || [[LMFSNode nodesInFolder:[node path]] count]) return YES;
+    return NO;
+}
+
 static NSArray *favorites(void)
 {
     if (installedSession()) {
@@ -499,7 +587,7 @@ static NSArray *favorites(void)
             if ([entry isEqual:@"Mounts"]) path = @"/mnt";
             if ([entry isEqual:@"Trash"]) path = [NSString stringWithUTF8String:getenv("LUMEN_TRASH") ?: ""];
             BOOL dir = NO;
-            if (LMFSExists(path, &dir) && dir) [names addObject:entry];
+            if (LMFSExists(path, &dir) && dir && ([entry isEqual:@"Trash"] || holdsDrives(path))) [names addObject:entry];
         }
         return names;
     }

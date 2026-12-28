@@ -104,7 +104,7 @@ xdotool windowfocus "$win" sleep .7
 click 300 164
 xdotool key ctrl+c sleep .4
 grep -F 'Copied Agenda.txt' /out/files.log
-click 80 389
+click 80 321
 shot connect
 xdotool type '127.0.0.1/Family/Photos'
 click 370 420

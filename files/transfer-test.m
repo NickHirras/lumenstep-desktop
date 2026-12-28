@@ -246,6 +246,7 @@ int main(void)
     LMFSNode *arcNode = [LMFSNode nodeWithPath:tarGz];
     assert([arcNode isValid] && [arcNode isArchive] && ![arcNode isDirectory]);
     assert([kind(arcNode) isEqualToString:@"Gzip TAR archive"]);
+    assert([kind([LMFSNode nodeWithPath:@"/tmp/Trail.PDF"]) isEqual:@"PDF document"]);
     assert([uniqueDestinationPath(folder, @"Fieldwork.tar.gz")
             isEqualToString:[folder stringByAppendingPathComponent:@"Fieldwork copy.tar.gz"]]);
 

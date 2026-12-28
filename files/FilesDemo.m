@@ -1520,7 +1520,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
         [menu addItem:[NSMenuItem separatorItem]];
         for (NSUInteger i = 0; i < [tabList count]; i++) {
             FilesTab *tab = [tabList objectAtIndex:i];
-            NSString *name = displayPathName(tab->currentPath) ?: @"Files";
+            NSString *name = placeTitle(tab->currentPath) ?: @"Files";
             NSMenuItem *entry = [menu addItemWithTitle:name
                                                 action:@selector(selectTabFromMenu:)
                                          keyEquivalent:@""];
@@ -1625,7 +1625,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
         [cb setTag:(NSInteger)i];
         FilesTab *tab = [tabList objectAtIndex:i];
         [tb setIcon:LMArchiveIsVirtualPath(tab->currentPath) ? LMIconArchive : LMIconFolder];
-        NSString *name = displayPathName(tab->currentPath) ?: @"Files";
+        NSString *name = placeTitle(tab->currentPath) ?: @"Files";
         BOOL active = (i == activeIdx);
         CGFloat x = (CGFloat)i * m.stride;
         NSRect logTab = LMLogicalRect(docBounds, NSMakeRect(x, ty, m.tabWidth, 30), rtl);
@@ -4514,9 +4514,9 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     NSString *cur = resolveBrowsePath([self currentPath]);
     NSString *remote = remoteRoot(cur);
     NSString *phoneRoot = remote ? nil : continuityMountRoot(cur);
-    NSString *root = [self inRecents] ? FilesRecents : (remote ?: phoneRoot ?: navigationRoot());
+    NSString *root = [self inRecents] ? FilesRecents : (remote ?: phoneRoot ?: placeRoot(cur));
     NSMutableArray *allParts = [NSMutableArray array];
-    NSString *rootLabel = remote ? displayPathName(remote) : (phoneRoot ? continuityMountName(phoneRoot) : [root lastPathComponent]);
+    NSString *rootLabel = remote ? displayPathName(remote) : (phoneRoot ? continuityMountName(phoneRoot) : [self inRecents] ? [root lastPathComponent] : placeTitle(root));
     [allParts addObject:[NSDictionary dictionaryWithObjectsAndKeys:
         rootLabel, @"name", root, @"path", nil]];
     NSMutableArray *segPaths = [NSMutableArray array];
@@ -4685,7 +4685,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         CGFloat colBarW = [self columnScrollerWidthForNodes:colNodes];
         NSString *headerName = (tab && [tab->searchQuery length] > 0 && c == 0)
             ? [NSString stringWithFormat:@"Search: %@", tab->searchQuery]
-            : displayPathName(dirPath);
+            : placeTitle(dirPath);
         NSString *cntStr = [NSString stringWithFormat:@"%lu", (unsigned long)[colNodes count]];
         CGFloat cntW = ceil([cntStr sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(10.5, NO) forKey:NSFontAttributeName]].width) + 6;
         LMDrawLabel(headerName, NSMakeRect(colX + 12, top + 6, colW - 26 - cntW, 17), LMFont(11, YES), LMRawColor(p.mutedStrong));
@@ -5014,9 +5014,9 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         }
         LMDrawLabel([NSString stringWithFormat:@"%lu items selected", (unsigned long)[selList count]],
                     NSMakeRect(x + inset, y, Preview - 2 * inset, 22), LMFont(16, YES), LMRawColor(p.ink));
-        NSString *summary = [NSString stringWithFormat:@"%lu %@, %lu %@",
-            (unsigned long)folderCount, folderCount == 1 ? @"folder" : @"folders",
-            (unsigned long)fileCount, fileCount == 1 ? @"file" : @"files"];
+        NSString *folders = [NSString stringWithFormat:@"%lu %@", (unsigned long)folderCount, folderCount == 1 ? @"folder" : @"folders"];
+        NSString *files = [NSString stringWithFormat:@"%lu %@", (unsigned long)fileCount, fileCount == 1 ? @"file" : @"files"];
+        NSString *summary = !folderCount ? files : !fileCount ? folders : [NSString stringWithFormat:@"%@, %@", folders, files];
         LMDrawLabel(summary, NSMakeRect(x + inset, y + 24, Preview - 2 * inset, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
         [LMRawColor(p.border) setFill];
         NSRectFill(NSMakeRect(x + inset, y + 48, Preview - 2 * inset, LMStrokeRule));
@@ -5026,7 +5026,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         LMDrawLabel(fileCount ? formatByteSize(totalBytes) : @"—", NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
         rowY += 23;
         LMDrawLabel(@"Where", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
-        LMDrawLabel(([self inRecents] ? @"Recents" : relativeDisplayPath([self currentPath])), NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
+        LMDrawLabel([self inRecents] ? @"Recents" : fittedPlace(relativeDisplayPath([self currentPath]), Preview - 114), NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
         [NSGraphicsContext restoreGraphicsState];
         return;
     }
@@ -5127,7 +5127,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     }
 
     BOOL atDrive = [[inspected path] isEqual:driveRoot([inspected path])];
-    NSString *label = displayNodeName(inspected);
+    NSString *label = [[inspected path] isEqual:[self currentPath]] ? placeTitle([inspected path]) : displayNodeName(inspected);
     BOOL showAccount = atDrive && [label hasPrefix:@"Google Drive · "];
     LMDrawLabel(showAccount ? @"Google Drive" : label,
                 NSMakeRect(x + inset, y, Preview - 2 * inset, 22), LMFont(16, YES), LMRawColor(p.ink));
@@ -5152,16 +5152,17 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         : (inspectedArcIdx && [inspected isVirtualArchiveEntry] && ![[inspected virtualArchiveInnerPath] length])
         ? [NSString stringWithFormat:@"%@ unpacked", formatByteSize([inspectedArcIdx totalUncompressedBytes])]
         : [inspected isDirectory]
-        ? [NSString stringWithFormat:@"%lu items", (unsigned long)[[self sortedSubnodesOfPath:[inspected path]] count]]
+        ? [NSString stringWithFormat:@"%lu %@", (unsigned long)[[self sortedSubnodesOfPath:[inspected path]] count],
+            [[self sortedSubnodesOfPath:[inspected path]] count] == 1 ? @"item" : @"items"]
         : ([[inspected sizeDescription] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] ?: @"—");
     LMDrawLabel(sizeStr, NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
     rowY += 23;
 
     LMDrawLabel(@"Where", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
     NSString *wherePath = [self inRecents] ? recentWhere([inspected path], Preview-114) : [[inspected path] isEqual:driveRoot([inspected path])]
-        ? @"Google Drive" : [[inspected path] isEqual:networkRoot([inspected path])] ? @"Network" : [[inspected path] isEqual:documentsRoot()]
+        ? @"Google Drive" : [[inspected path] isEqual:networkRoot([inspected path])] ? @"Network" : !installedSession() && [[inspected path] isEqual:documentsRoot()]
         ? [documentsRoot() lastPathComponent]
-        : relativeDisplayPath([inspected parentPath]);
+        : isTrashDirectory([inspected path]) ? @"This computer" : fittedPlace(relativeDisplayPath([inspected parentPath]), Preview - 114);
     LMDrawLabel(wherePath, NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
     rowY += 23;
 
@@ -5316,6 +5317,12 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     rightW = MIN(rightW, MAX(24, NSWidth(footerBand) - trailControlsW - 54));
     NSRect bgMask = LMLogicalRect(footerBand,
         NSMakeRect(NSMaxX(footerBand) - trailControlsW - rightW - 8, y + 1, rightW + 12, Footer - 1), rtl);
+    // A folder the words would cut in half steps aside whole. The toolbar still names the last one.
+    for (NSUInteger i = [segs count]; i-- > 1;) {
+        NSRect rect = [[[segs objectAtIndex:i] objectForKey:@"rect"] rectValue];
+        if (NSIntersectsRect(rect, bgMask))
+            bgMask = NSUnionRect(bgMask, NSMakeRect(NSMinX(rect) - 20, NSMinY(bgMask), NSWidth(rect) + 40, NSHeight(bgMask)));
+    }
     [LMRawColor(p.windowBg) setFill];
     NSRectFill(bgMask);
     NSRect textBox = LMLogicalRect(footerBand,
@@ -7617,6 +7624,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     NSString *oldPath = [[renamingPath retain] autorelease];
     NSString *oldName = [oldPath lastPathComponent];
     NSString *newName = [[inlineEditField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+    newName = nameWithOneEnding(newName, oldName);
 
     if (![newName length] || [newName isEqual:oldName]) {
         committingRename = NO;

@@ -382,7 +382,7 @@
         BOOL showCompactLoc = !pathEditing && locAvail >= 76;
         [locationButton setHidden:!showCompactLoc];
         if (showCompactLoc) {
-            NSString *folderTitle = displayPathName([self currentPath]) ?: @"Files";
+            NSString *folderTitle = placeTitle([self currentPath]) ?: @"Files";
             [locationButton configure:[NSString stringWithFormat:@"%@ — Edit Location (Ctrl+L)", [self currentPath]]
                                 label:folderTitle selected:NO palette:p];
             [locationButton setFrame:LMLogicalRect(band, NSMakeRect(x, y1, locAvail, LMSizeControl), rtl)];
@@ -539,7 +539,7 @@
             CGFloat availLoc = rx - leadEnd;
             BOOL showCopy = !recents && availLoc >= 124;
             CGFloat maxLocW = MAX(56, availLoc - (showCopy ? 36 : 0));
-            NSString *folderTitle = displayPathName([self currentPath]) ?: @"Files";
+            NSString *folderTitle = placeTitle([self currentPath]) ?: @"Files";
             if (maxLocW < 110 && [[self currentPath] isEqual:driveRoot([self currentPath])]) {
                 folderTitle = @"Drive";
             }

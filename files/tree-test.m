@@ -193,7 +193,11 @@ static void testNames(void)
     assert([now count] == 2 && ![ask failureCode]);
     FilesTransfer *back = [FilesTransfer from:at(@"renamed") to:at(@"new") operation:FilesMove
         revision:[now objectAtIndex:0] destinationID:[now objectAtIndex:1]];
+    assert([[back phrase:2] isEqual:@"Renamed to “new”"]);
     assert(![back run] && there(at(@"new")));
+    assert([nameWithOneEnding(@"Sunset.jpg.JPG",@"IMG_1.JPG") isEqual:@"Sunset.jpg"] && [nameWithOneEnding(@"a.tar.gz",@"b.gz") isEqual:@"a.tar.gz"]);
+    assert([nameWithOneEnding(@"a.md.md",@"b.md.md") isEqual:@"a.md.md"] && [nameWithOneEnding(@"Sunset",@"a.jpg") isEqual:@"Sunset"]);
+    assert([nameWithOneEnding(@".md.md",@"b.md") isEqual:@".md.md"]);
     assert(!filesRenameWork(at(@"new"),[NSArray arrayWithObjects:at(@"taken"),[NSNull null],nil],ask) && [ask failureCode] == EEXIST);
     // Another name of the same file is a name in use, not another spelling of this one.
     sh(@"echo a > letter; ln letter Letter");

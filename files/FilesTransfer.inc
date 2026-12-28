@@ -552,6 +552,10 @@ static void filesTreeProgress(void *context)
     }
     if (operation == FilesTrash || operation == FilesDelete || ![target length]) return verb;
     NSString *folder = [target stringByDeletingLastPathComponent];
+    if (operation == FilesMove && [folder isEqual:[source stringByDeletingLastPathComponent]]) {
+        static NSString *const names[] = { @"Rename to", @"Renaming to", @"Renamed to" };
+        return [NSString stringWithFormat:@"%@ “%@”",names[tense],[target lastPathComponent]];
+    }
     return [NSString stringWithFormat:@"%@ “%@”",verb,[folder isEqual:@"/"] ? @"File System" : [folder lastPathComponent]];
 }
 // How far the running item is, when the worker can tell.
