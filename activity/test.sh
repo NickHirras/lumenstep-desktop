@@ -273,6 +273,22 @@ shot grouped-mode
 shortcut g
 sleep .3
 
+# A process that ends leaves nothing selected: Suspend or Quit must never
+# move on to the one beside it.
+shortcut f
+wtype sleep -s 300 -k Return -s 250
+wtype -k Home -k Down -k Down -k Down -k Down -k Down -s 250
+probe tree-chosen
+chosen=$(sed -n 's/^list item .* PID \([0-9]*\), .* SELECTED FOCUSED$/\1/p' tree-chosen)
+test -n "$chosen" && test "$chosen" != "$dummy" && test "$chosen" != "$stale"
+kill "$chosen"
+sleep .8
+probe tree-ended
+grep -q '^list item .*sleep' tree-ended
+! grep -q '^list item .*SELECTED' tree-ended || exit 1
+shortcut f
+wtype -k Escape -s 300
+
 find_pid "$dummy"
 shortcut u
 sleep .35
@@ -288,7 +304,7 @@ shot review
 # Quit… and Force Quit… only open a review, and asking a process to quit is not a loss: nothing is red.
 no_red review 60x26+999+671
 no_red review 96x26+1072+671
-no_red review 70x24+713+231
+no_red review 70x24+713+197
 probe tree-review
 grep -q '^dialog Quit sleep?' tree-review
 grep -q '^button Cancel .*FOCUSED' tree-review
@@ -313,7 +329,7 @@ probe tree-force
 grep -q '^dialog Force Quit python3?' tree-force
 shot force
 # Force Quit confirms a loss. It is the one red fill, at the trailing edge beside Cancel.
-awk -v share="$(red force 110x24+671+231)" 'BEGIN { exit !(share > 0.6) }'
+awk -v share="$(red force 110x24+671+197)" 'BEGIN { exit !(share > 0.6) }'
 no_red force 96x26+1072+671
 wtype -k Escape -s 300
 kill -0 "$stubborn"
@@ -332,7 +348,7 @@ kill "$stale"
 wait "$stale" || true
 confirm
 probe tree-stale
-grep -q 'Process changed or exited' tree-stale
+grep -q 'already quit' tree-stale
 shot stale
 shortcut r
 shortcut p

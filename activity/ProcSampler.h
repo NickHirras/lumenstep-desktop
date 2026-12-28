@@ -56,6 +56,9 @@ typedef enum {
 
 - (NSString *)identity;
 - (NSString *)signalRestriction;
+// The desktop itself runs in this process: the window manager, or what started
+// this session. Stopping it freezes the screen or signs the person out.
+- (BOOL)holdsSession;
 - (BOOL)stillMatches;
 - (int)pid;
 - (int)ppid;
@@ -314,4 +317,7 @@ typedef struct {
 - (id)initWithEntry:(LAProcessEntry *)process signal:(int)number error:(NSString **)error;
 - (NSString *)sendOnce;
 + (NSString *)setNice:(int)niceValue forEntry:(LAProcessEntry *)process;
+// Whether this account may move a process from one priority to another. Linux
+// lets anyone lower a priority, and few people raise it again.
++ (BOOL)mayChangeNice:(int)from to:(int)to;
 @end

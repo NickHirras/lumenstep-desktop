@@ -2,6 +2,7 @@
 #import "ProcSampler.h"
 #import "../kit/LumenChart.h"
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -394,6 +395,44 @@ static void testTreeGroupServicesAndControls(void) {
     assert([LAProcessReview setNice:19 forEntry:resumed] == nil);
     LAProcSampler *afterNice = advance(afterCont);
     assert([find(afterNice, c1) niceValue] == 19);
+
+    // Linux keeps a priority for each thread, so lowering the main one alone
+    // leaves the threads that do the work as they were.
+    pid_t c3 = fork();
+    assert(c3 >= 0);
+    if (c3 == 0) {
+        execlp("python3","python3","-c",
+            "import threading,time\nfor i in range(3): threading.Thread(target=time.sleep,args=(30,)).start()",(char *)NULL);
+        _exit(1);
+    }
+    usleep(600000);
+    LAProcSampler *withThreads = advance(afterNice);
+    LAProcessEntry *worker = find(withThreads,c3);
+    assert([worker threads] == 4);
+    assert([LAProcessReview setNice:10 forEntry:worker] == nil);
+    NSString *tasks = [NSString stringWithFormat:@"/proc/%d/task",c3];
+    NSArray *ids = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:tasks error:NULL];
+    assert([ids count] == 4);
+    for (NSString *thread in ids) assert(getpriority(PRIO_PROCESS,[thread intValue]) == 10);
+    // Nobody but an administrator gets a priority back, so it is not offered.
+    assert([LAProcessReview mayChangeNice:0 to:10] && [LAProcessReview mayChangeNice:10 to:10]);
+    if (geteuid()) {
+        struct rlimit none = {0,0};
+        assert(setrlimit(RLIMIT_NICE,&none) == 0);
+        assert(![LAProcessReview mayChangeNice:10 to:0]);
+        NSString *refusal = [LAProcessReview setNice:0 forEntry:find(advance(withThreads),c3)];
+        assert([refusal rangeOfString:@"administrator"].location != NSNotFound);
+    }
+    kill(c3,SIGKILL);
+    waitpid(c3,NULL,0);
+
+    // What this session runs in is never suspended: nothing would be left to resume it.
+    LAProcessEntry *above = find(withThreads,getppid());
+    if (![above signalRestriction]) {
+        assert([above holdsSession] && ![find(withThreads,c1) holdsSession]);
+        assert(![[LAProcessReview alloc] initWithEntry:above signal:SIGSTOP error:&err] &&
+            [err rangeOfString:@"freeze"].location != NSNotFound);
+    }
 
     // Systemd services fixture test (sorting: failed -> running -> inactive)
     writeMetric("/tmp/test-services.tsv",

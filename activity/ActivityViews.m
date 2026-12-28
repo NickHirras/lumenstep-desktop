@@ -318,7 +318,13 @@ enum { ColumnCount = 8 };
         y = 0;
         [rowSelection setIndexes:[NSIndexSet indexSet]];
     }
+    NSString *chosen = [[rowSelection indexes] count] ? [[rowSelection focusedKey] copy] : nil;
     [rowSelection publish:keys];
+    // A process that ended leaves nothing selected. Moving the selection to the
+    // one beside it would point Suspend, Priority or Quit at a process nobody
+    // chose. The keyboard still continues from there.
+    if (chosen && ![keys containsObject:chosen]) [rowSelection replaceSelection:[NSIndexSet indexSet]];
+    [chosen release];
     if ([keys count] && ![[rowSelection indexes] count] && (reset || ![rowSelection focusedKey]))
         [rowSelection setIndexes:[NSIndexSet indexSetWithIndex:0]];
     [self fitRows];
@@ -711,7 +717,7 @@ enum { ColumnCount = 8 };
         LMControlUpdate(&rowMotion, self, YES, hoveredRow != NSNotFound && hoveredRow == activeRow, NO, NO);
     }
     if (![rows count]) {
-        LAText(emptyMessage ?: @"No systemd services detected",
+        LAText(emptyMessage ?: @"No services found",
             NSMakeRect(0, LMSpace4, NSWidth([self bounds]), rowHeight),
             LMTypeLabelSize*scale, YES, p.muted, NSCenterTextAlignment);
         return;
@@ -988,11 +994,11 @@ enum { ColumnCount = 8 };
     [self add:@"Copy Info" to:process action:@selector(copyInfo:) key:@"" tag:0];
     [process addItem:[NSMenuItem separatorItem]];
     [self add:@"Suspend Process" to:process action:@selector(toggleSuspend:) key:@"" tag:0];
-    NSMenu *priority = LMSubmenu(process,@"Priority (Nice)");
-    [self add:@"High (-5)" to:priority action:@selector(setNice:) key:@"" tag:-5];
-    [self add:@"Normal (0)" to:priority action:@selector(setNice:) key:@"" tag:0];
-    [self add:@"Low (+10)" to:priority action:@selector(setNice:) key:@"" tag:10];
-    [self add:@"Idle (+19)" to:priority action:@selector(setNice:) key:@"" tag:19];
+    NSMenu *priority = LMSubmenu(process,@"Priority");
+    [self add:@"High" to:priority action:@selector(setNice:) key:@"" tag:-5];
+    [self add:@"Normal" to:priority action:@selector(setNice:) key:@"" tag:0];
+    [self add:@"Low" to:priority action:@selector(setNice:) key:@"" tag:10];
+    [self add:@"Lowest" to:priority action:@selector(setNice:) key:@"" tag:19];
     [process addItem:[NSMenuItem separatorItem]];
     [self add:@"Quit Process…" to:process action:@selector(signal:) key:@"k" tag:SIGTERM];
     [self add:@"Force Quit Process…" to:process action:@selector(signal:) key:@"K" tag:SIGKILL];
@@ -1032,8 +1038,10 @@ enum { ColumnCount = 8 };
                 if (d < best) { best = d; closest = levels[i]; }
             }
             [item setState:[item tag] == closest];
-        } else [item setState:NO];
-        return liveProcess;
+            return liveProcess && [LAProcessReview mayChangeNice:(int)nv to:(int)[item tag]];
+        }
+        [item setState:NO];
+        return NO;
     }
     if (action==@selector(selectParent:)) return procMode && [list selected] && ![[list selected] isGroup] && [[list selected] ppid] > 0;
     if (action==@selector(signal:)) return liveProcess;
@@ -1211,7 +1219,7 @@ enum { ColumnCount = 8 };
         (unsigned long)[sample historyCount],[sample historyCount] == 1 ? @"" : @"s",interval];
     else if (mode==Services) {
         if (!servicesLoaded) text = @"Loading services…";
-        else if (![services count]) text = @"No systemd services detected";
+        else if (![services count]) text = @"No services found";
         else {
             NSUInteger running = 0;
             for (LAServiceEntry *e in services) if ([e isRunning]) running++;
@@ -1221,7 +1229,7 @@ enum { ColumnCount = 8 };
         }
     }
     if (paused) text = [@"Paused   ·   " stringByAppendingString:text];
-    if (unavailable) text = @"Cannot read /proc. Refresh to retry.";
+    if (unavailable) text = @"Processes can’t be read right now. Choose Refresh to try again.";
     else if (message) text = message;
     else if (showDetail && mode!=Resources && mode!=Services && [[list selected] signalRestriction]) text = [[list selected] signalRestriction];
     [status setTextColor:LMRawColor(unavailable || problem ? LMPaletteCurrent().critical : LMPaletteCurrent().muted)];
@@ -1522,8 +1530,8 @@ enum { ColumnCount = 8 };
         [filtered addObject:e];
     }
     NSString *empty = !servicesLoaded ? @"Loading services…" :
-        ![services count] ? @"No systemd services detected" :
-        (serviceScope != ServiceScopeAll || [q length]) ? @"No matching services · Clear filters" : @"No systemd services detected";
+        ![services count] ? @"No services found" :
+        (serviceScope != ServiceScopeAll || [q length]) ? @"No matching services · Clear filters" : @"No services found";
     [serviceList replace:filtered emptyMessage:empty reset:reset];
 }
 - (void)serviceScope:(id)sender {
@@ -1638,8 +1646,8 @@ enum { ColumnCount = 8 };
     [op release];
     if (failure) { [self feedback:failure error:YES]; return; }
     NSString *msg = resume
-        ? [NSString stringWithFormat:@"Resumed %@ (PID %d).", [entry name], [entry pid]]
-        : [NSString stringWithFormat:@"Suspended %@ (PID %d). Choose Resume Process to continue.", [entry name], [entry pid]];
+        ? [NSString stringWithFormat:@"%@ is running again.", [entry name]]
+        : [NSString stringWithFormat:@"%@ is suspended and won’t respond. Choose Resume Process to let it continue.", [entry name]];
     [self feedback:msg error:NO];
     if (!paused) [self refresh:nil];
 }
@@ -1650,14 +1658,17 @@ enum { ColumnCount = 8 };
     int niceVal = (int)[sender tag];
     NSString *error = [LAProcessReview setNice:niceVal forEntry:entry];
     if (error) { [self feedback:error error:YES]; return; }
-    [self feedback:[NSString stringWithFormat:@"Set priority of %@ (PID %d) to %d.",
-        [entry name], [entry pid], niceVal] error:NO];
+    NSString *level = niceVal < 0 ? @"high" : niceVal == 0 ? @"normal" : niceVal < 19 ? @"low" : @"the lowest";
+    // Say so when there is no way back but starting the app again.
+    [self feedback:[NSString stringWithFormat:[LAProcessReview mayChangeNice:niceVal to:(int)[entry niceValue]]
+        ? @"%@ now runs at %@ priority." : @"%@ now runs at %@ priority until it is opened again.",
+        [entry name], level] error:NO];
     if (!paused) [self refresh:nil];
 }
 - (void)copyReport:(id)sender {
     if (review || !sample) return;
     NSString *report = [sample exportTextReportFahrenheit:useFahrenheit];
-    if (![report length]) { [self feedback:@"No telemetry available to copy." error:YES]; return; }
+    if (![report length]) { [self feedback:@"There is nothing to copy yet." error:YES]; return; }
     if (LMCopyPlainText(report, self, [self visibleRect]))
         [self feedback:@"Copied system report to clipboard." error:NO];
     else
@@ -1666,7 +1677,7 @@ enum { ColumnCount = 8 };
 - (void)exportSnapshot:(id)sender {
     if (review || !sample) return;
     NSString *json = [sample exportJSONReport];
-    if (![json length]) { [self feedback:@"No snapshot data available to export." error:YES]; return; }
+    if (![json length]) { [self feedback:@"There is nothing to save yet." error:YES]; return; }
     NSFileManager *fm = [NSFileManager defaultManager];
     const char *envDir = getenv("LUMEN_ACTIVITY_EXPORT_DIR");
     NSString *dir = (envDir && *envDir) ? [NSString stringWithUTF8String:envDir] : nil;
@@ -1692,7 +1703,9 @@ enum { ColumnCount = 8 };
     if ([json writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&err])
         [self feedback:[NSString stringWithFormat:@"Saved snapshot to %@", [path lastPathComponent]] error:NO];
     else
-        [self feedback:[NSString stringWithFormat:@"Export failed: %@", [err localizedDescription] ?: @"cannot write file"] error:YES];
+        [self feedback:[err code] == NSFileWriteOutOfSpaceError
+            ? @"There isn’t enough space to save the snapshot. Free some space, then try again."
+            : [NSString stringWithFormat:@"The snapshot couldn’t be saved in %@.", [dir lastPathComponent]] error:YES];
 }
 - (void)temperatureUnit:(id)sender {
     if (review) return;
@@ -1840,16 +1853,18 @@ enum { ColumnCount = 8 };
     NSDate *start = [NSDate dateWithTimeIntervalSinceNow:
         (double)[entry startTimeTicks]/sysconf(_SC_CLK_TCK)-boot.tv_sec-boot.tv_nsec/1e9];
     NSString *started = LMFormatDateTime(start,nil,LMDateFigures|LMDateSeconds);
-    NSString *body = [NSString stringWithFormat:@"PID %d   ·   %@\nStarted %@\n\n%@",
-        [entry pid],[entry user],started,hard ?
-        @"SIGKILL stops this process immediately. Unsaved work will be lost." :
-        @"SIGTERM asks this process to quit. Unsaved work may be lost. The process can ignore the request."];
-    receipt = [[NSString alloc] initWithFormat:@"%@ sent to PID %d. Refresh to check its state.",
-        hard ? @"SIGKILL" : @"SIGTERM",[entry pid]];
+    NSString *body = [entry holdsSession] ?
+        @"Your desktop runs in this process. It will close every app and sign you out, and unsaved work will be lost." :
+        hard ? @"It stops at once, and unsaved work will be lost." :
+        @"Unsaved work may be lost. If it doesn’t quit, use Force Quit.";
+    receipt = [[NSString alloc] initWithFormat:hard ? @"%@ was forced to quit." : @"%@ was asked to quit.",
+        [entry name]];
     LMReview *sheet = [LMReview presentIn:[self window] header:header title:title explanation:body
         confirm:verb target:self action:@selector(reviewed:)];
     // SIGKILL loses unsaved work for certain. SIGTERM leaves that to the process.
-    [sheet setConstructive:!hard];
+    [sheet setConstructive:!hard && ![entry holdsSession]];
+    [sheet offerDetails:[NSString stringWithFormat:@"PID %d   ·   %@\nStarted %@\nSignal %@",
+        [entry pid],[entry user],started,hard ? @"SIGKILL" : @"SIGTERM"]];
     if (sheet) [sheet setTextScale:scale touch:touch rightToLeft:rtl];
     else [self reviewed:nil];
 }

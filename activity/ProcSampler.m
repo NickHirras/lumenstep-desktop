@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #import "ProcSampler.h"
 #include <ctype.h>
 #include <errno.h>
@@ -14,6 +17,8 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
@@ -63,7 +68,58 @@ static NSString *processName(const char *start, size_t length) {
     return displayName(name);
 }
 
+// The process at the other end of this session's display socket.
+static pid_t compositorPID(void) {
+    static pid_t found;
+    if (found) return found;
+    const char *display = getenv("WAYLAND_DISPLAY"), *runtime = getenv("XDG_RUNTIME_DIR");
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    if (!display || !*display) display = "wayland-0";
+    int length = display[0] == '/' ? snprintf(addr.sun_path,sizeof(addr.sun_path),"%s",display)
+        : snprintf(addr.sun_path,sizeof(addr.sun_path),"%s/%s",runtime ?: "",display);
+    if (length <= 0 || length >= (int)sizeof(addr.sun_path)) return 0;
+    int fd = socket(AF_UNIX,SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK,0);
+    if (fd < 0) return 0;
+    struct ucred peer;
+    socklen_t size = sizeof(peer);
+    if (connect(fd,(struct sockaddr *)&addr,sizeof(addr)) == 0 &&
+        getsockopt(fd,SOL_SOCKET,SO_PEERCRED,&peer,&size) == 0) found = peer.pid;
+    close(fd);
+    return found;
+}
+static pid_t parentOf(pid_t pid) {
+    char path[64], buffer[512];
+    snprintf(path,sizeof(path),"/proc/%d/stat",pid);
+    FILE *file = fopen(path,"r");
+    if (!file) return 0;
+    size_t n = fread(buffer,1,sizeof(buffer)-1,file);
+    fclose(file);
+    buffer[n] = 0;
+    char *end = strrchr(buffer,')');
+    int parent = 0;
+    return end && sscanf(end+1," %*c %d",&parent) == 1 ? parent : 0;
+}
+static BOOL isAncestor(pid_t candidate, pid_t pid) {
+    for (int depth = 0; pid > 1 && depth < 64; depth++) {
+        pid = parentOf(pid);
+        if (pid == candidate) return YES;
+    }
+    return NO;
+}
+// What went wrong, for a person. The number of a process and the name of an
+// error help nobody decide what to do next.
+static NSString *plainError(int code) {
+    if (code == ESRCH) return @"It has already quit.";
+    if (code == EPERM || code == EACCES) return @"Only an administrator can change this process.";
+    return @"The system didn’t allow it. Refresh, then try again.";
+}
+
 @implementation LAProcessEntry
+- (BOOL)holdsSession {
+    if (groupMemberCount > 0 || pid <= 1 || pid == getpid()) return NO;
+    pid_t compositor = compositorPID();
+    return pid == compositor || isAncestor(pid,getpid()) || (compositor > 1 && isAncestor(pid,compositor));
+}
 - (NSString *)identity {
     if (groupMemberCount > 0) {
         return [NSString stringWithFormat:@"group:%@", [self appGroup]];
@@ -73,7 +129,7 @@ static NSString *processName(const char *start, size_t length) {
 
 - (NSString *)signalRestriction {
     if (groupMemberCount > 0) return @"Expand this group or switch to Flat/Tree view to control individual processes.";
-    if (pid <= 1) return @"The system manager is protected.";
+    if (pid <= 1) return @"This process runs the whole computer, so it can’t be stopped here.";
     if (pid == getpid()) return @"Use Ctrl+Q to quit Activity Monitor.";
     if (uid != getuid()) return @"Only your own processes can be stopped.";
     if (stateChar == 'Z' || stateChar == 'X') return @"This process has already exited.";
@@ -267,10 +323,12 @@ ioWriteBytesPerSec:(double)aIoWrite
     BOOL allowedSig = (number == SIGTERM || number == SIGKILL ||
                        number == SIGSTOP || number == SIGCONT);
     if (!process || !allowedSig) failure = @"Select a process first.";
+    if (!failure && number == SIGSTOP && [process holdsSession])
+        failure = @"Your desktop runs in this process. Suspending it would freeze the screen.";
     if (!failure) {
         handle = pidfd_open([process pid],0);
-        if (handle < 0) failure = [NSString stringWithFormat:@"Cannot open process · %s",strerror(errno)];
-        else if (![process stillMatches]) failure = @"Process changed or exited. Refresh and select again.";
+        if (handle < 0) failure = plainError(errno);
+        else if (![process stillMatches]) failure = @"This process has already quit. Select another.";
     }
     if (failure) {
         if (error) *error = failure;
@@ -284,12 +342,45 @@ ioWriteBytesPerSec:(double)aIoWrite
 - (NSString *)sendOnce {
     if (handle < 0) return @"Review the process again.";
     NSString *failure = [entry signalRestriction];
-    if (!failure && ![entry stillMatches]) failure = @"Process changed or exited. Refresh and select again.";
+    if (!failure && ![entry stillMatches]) failure = @"This process has already quit. Select another.";
     if (!failure && pidfd_send_signal(handle,requested,NULL,0) != 0)
-        failure = [NSString stringWithFormat:@"Could not signal PID %d · %s",[entry pid],strerror(errno)];
+        failure = plainError(errno);
     close(handle);
     handle = -1;
     return failure;
+}
++ (BOOL)mayChangeNice:(int)from to:(int)to {
+    if (to >= from || geteuid() == 0) return YES;
+    struct rlimit limit;
+    // The limit counts from 1 for 19 to 40 for -20.
+    return getrlimit(RLIMIT_NICE,&limit) == 0 &&
+        (limit.rlim_cur == RLIM_INFINITY || 20 - to <= (long)limit.rlim_cur);
+}
+// Linux keeps a priority for each thread. A thread that starts later takes
+// the one of the thread that starts it, so go round again until none is new.
+static int niceEveryThread(pid_t pid, int niceValue) {
+    char path[64];
+    snprintf(path,sizeof(path),"/proc/%d/task",pid);
+    int problem = 0;
+    for (int pass = 0; pass < 4; pass++) {
+        DIR *tasks = opendir(path);
+        if (!tasks) return errno == ENOENT ? ESRCH : errno;
+        BOOL changed = NO;
+        struct dirent *item;
+        problem = 0;
+        while ((item = readdir(tasks))) {
+            int thread = atoi(item->d_name);
+            if (thread <= 0) continue;
+            errno = 0;
+            int now = getpriority(PRIO_PROCESS,(id_t)thread);
+            if (errno || now == niceValue) continue;
+            if (setpriority(PRIO_PROCESS,(id_t)thread,niceValue) == 0) changed = YES;
+            else if (errno != ESRCH) problem = errno;
+        }
+        closedir(tasks);
+        if (!changed || problem) break;
+    }
+    return problem;
 }
 + (NSString *)setNice:(int)niceValue forEntry:(LAProcessEntry *)process {
     if (!process) return @"Select a process first.";
@@ -298,12 +389,15 @@ ioWriteBytesPerSec:(double)aIoWrite
     if (failure) return failure;
     int fd = pidfd_open([process pid], 0);
     if (fd < 0) {
-        return [NSString stringWithFormat:@"Cannot open process · %s", strerror(errno)];
+        return plainError(errno);
     }
     if (![process stillMatches]) {
-        failure = @"Process changed or exited. Refresh and select again.";
-    } else if (setpriority(PRIO_PROCESS, (id_t)[process pid], niceValue) != 0) {
-        failure = [NSString stringWithFormat:@"Cannot change priority · %s", strerror(errno)];
+        failure = @"This process has already quit. Select another.";
+    } else {
+        int problem = niceEveryThread([process pid],niceValue);
+        if (problem == EPERM || problem == EACCES)
+            failure = @"Only an administrator can raise the priority of a process.";
+        else if (problem) failure = plainError(problem);
     }
     close(fd);
     return failure;
