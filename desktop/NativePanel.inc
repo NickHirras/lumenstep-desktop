@@ -1982,13 +1982,17 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
                 shellFont(13, YES, active ? accentText : ink));
         }
 
-        // Rename button glyph
-        NSRect er = editRects[i];
-        NSDictionary *ef = shellFont(12, NO, muted);
-        NSSize es = [@"✎" sizeWithAttributes:ef];
-        [@"✎" drawAtPoint:NSMakePoint(round(NSMidX(er) - es.width / 2),
-                                      round(NSMidY(er) - es.height / 2))
-           withAttributes:ef];
+        // A drawn pencil. No font of the desktop has the character for one.
+        NSBezierPath *pencil = [NSBezierPath bezierPath];
+        NSPoint at = NSMakePoint(round(NSMidX(editRects[i])), round(NSMidY(editRects[i])));
+        [pencil moveToPoint:NSMakePoint(at.x - 5, at.y + 5)];
+        [pencil lineToPoint:NSMakePoint(at.x - 4, at.y + 1)];
+        [pencil lineToPoint:NSMakePoint(at.x + 2, at.y - 5)];
+        [pencil lineToPoint:NSMakePoint(at.x + 5, at.y - 2)];
+        [pencil lineToPoint:NSMakePoint(at.x - 1, at.y + 4)];
+        [pencil closePath];
+        [muted setFill];
+        [pencil fill];
 
         // Remove button glyph
         if (canRemove) {

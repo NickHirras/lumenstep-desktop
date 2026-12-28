@@ -1030,8 +1030,11 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
         NSDictionary *nAttrs = [self attributes:[(isActive || isDrop) ? ink : muted colorWithAlphaComponent:alpha] size:12.5 bold:YES];
         NSString *fitName = LMFit(wname, MAX(20.0, NSWidth(pr) - 36.0 - countSpace), nAttrs);
         NSSize nSz = [fitName sizeWithAttributes:nAttrs];
-        [fitName drawAtPoint:NSMakePoint(NSMinX(pr) + 33.0, round(NSMidY(pr) - nSz.height * 0.5))
-              withAttributes:nAttrs];
+        // With many workspaces the number alone says as much as a cut-off “Workspace 3”.
+        if ([fitName isEqualToString:wname]
+            || ![wname isEqualToString:[NSString stringWithFormat:@"Workspace %d", i + 1]])
+            [fitName drawAtPoint:NSMakePoint(NSMinX(pr) + 33.0, round(NSMidY(pr) - nSz.height * 0.5))
+                  withAttributes:nAttrs];
 
         if (countSpace > 0.0) {
             NSString *ct = [NSString stringWithFormat:@"%d", number(ws, @"windows")];
