@@ -26,8 +26,14 @@
 @end
 @implementation LMChoiceCell
 - (void)_drawText:(NSString *)text inFrame:(NSRect)frame {
-    frame.size.width=MAX(0,MIN(NSWidth(frame),NSMaxX([[self controlView] bounds])-LMSpace6-NSMinX(frame)));
-    [super _drawText:LMFit(text,NSWidth(frame),[NSDictionary dictionaryWithObject:[self font] forKey:NSFontAttributeName]) inFrame:frame];
+    // From the leading edge as far as the words in a field, or nearer where they only just fit.
+    NSRect box=[[self controlView] bounds];
+    NSDictionary *face=[NSDictionary dictionaryWithObject:[self font] forKey:NSFontAttributeName];
+    CGFloat near=LMSpace1, room=NSWidth(box)-LMSpace6-near, taken=ceil([text sizeWithAttributes:face].width)+1;
+    CGFloat lead=near+MAX(0,MIN(LMSpace3-near,room-taken));
+    frame.size.width=MAX(0,MIN(taken,room));
+    frame.origin.x=LMViewIsRTL([self controlView]) ? NSMaxX(box)-lead-NSWidth(frame) : NSMinX(box)+lead;
+    [super _drawText:LMFit(text,NSWidth(frame),face) inFrame:frame];
 }
 @end
 

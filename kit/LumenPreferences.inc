@@ -63,6 +63,7 @@
     NSArray *controls;
     CGFloat size, minimum, height, gap, topGap;
     BOOL bold, muted, stacked, separated, sample, hugControls, ungrouped;
+    BOOL noteInside; // the one control draws a card, and the note is written at its foot
     NSRect frame, plateRect;
 }
 - (void)setDetail:(NSString *)text;
@@ -95,15 +96,19 @@ static CGFloat lmPrefButtonWidth(NSButton *button, NSFont *font, CGFloat scale) 
     return MAX(round(88*scale),ceil(textW+imgW+2*LMSpace4));
 }
 
-static CGFloat lmPrefChoiceWidth(NSPopUpButton *popup, NSFont *font, CGFloat scale, CGFloat available) {
+// The room its longest words need.
+static CGFloat lmPrefChoiceNeed(NSPopUpButton *popup, NSFont *font, CGFloat scale) {
     CGFloat pt=[font pointSize]>0 ? [font pointSize] : LMTypeLabelSize*scale;
     CGFloat widest=0;
     for (NSString *item in [popup itemTitles]) {
         CGFloat iw=LMStableTextWidth(item,pt,LMTypeMediumWeight);
         if (iw>widest) widest=iw;
     }
-    CGFloat natural=MAX(round(204*scale),ceil(widest+52*scale));
-    return MIN(available,natural);
+    return ceil(widest+52*scale);
+}
+
+static CGFloat lmPrefChoiceWidth(NSPopUpButton *popup, NSFont *font, CGFloat scale, CGFloat available) {
+    return MIN(available,MAX(round(204*scale),lmPrefChoiceNeed(popup,font,scale)));
 }
 
 @interface LMPreferences : NSView {
@@ -320,12 +325,15 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
                 (row->hugControls && allPlainButtons && hugRowWidth>0 && hugRowWidth<=rw*0.52) ? (rw-hugRowWidth-LMSpace3) :
                 (row->detail ? floor(rw*0.46) : floor(rw*0.38));
             CGFloat neededRight=(row->hugControls && allPlainButtons) ? hugRowWidth : count*(minWidth+LMSpace2)-LMSpace2;
+            // A menu whose longest words would be cut beside its label gets a line of its own.
+            if (count==1 && [[row->controls firstObject] isKindOfClass:[NSPopUpButton class]])
+                neededRight=MAX(neededRight,MIN(rw,lmPrefChoiceNeed([row->controls firstObject],font,scale)));
             BOOL stack=row->stacked || (!toggle && (labelWidth>column-LMSpace2 || column+neededRight>rw));
             CGFloat lw=count && !stack ? column-LMSpace2 : rw;
             [row->label setFont:labelFont];
             [row->label setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
             [row->label setTextColor:LMRawColor(row->muted ? p.muted : p.ink)];
-            CGFloat lh=ceil([[row->label stringValue] boundingRectWithSize:NSMakeSize(MAX(1,lw-LMSpace2),CGFLOAT_MAX)
+            CGFloat lh=ceil([[row->label stringValue] boundingRectWithSize:NSMakeSize(MAX(1,lw-LMSpace1),CGFLOAT_MAX)
                 options:NSStringDrawingUsesLineFragmentOrigin attributes:[NSDictionary dictionaryWithObject:labelFont
                 forKey:NSFontAttributeName]].size.height)+LMSpace1;
             CGFloat dh=0;
@@ -333,7 +341,7 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
                 [row->detail setFont:detailFont];
                 [row->detail setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
                 [row->detail setTextColor:LMRawColor(p.muted)];
-                dh=ceil([[row->detail stringValue] boundingRectWithSize:NSMakeSize(MAX(1,lw-LMSpace2),CGFLOAT_MAX)
+                dh=ceil([[row->detail stringValue] boundingRectWithSize:NSMakeSize(MAX(1,lw-LMSpace1),CGFLOAT_MAX)
                     options:NSStringDrawingUsesLineFragmentOrigin attributes:[NSDictionary dictionaryWithObject:detailFont
                     forKey:NSFontAttributeName]].size.height)+2;
             }
@@ -397,7 +405,7 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
                 NSButton *actBtn=(NSButton *)[row->controls objectAtIndex:1];
                 CGFloat bw=MIN(available*0.5,lmPrefButtonWidth(actBtn,font,scale));
                 CGFloat lw2=MAX(40,available-bw-LMSpace2);
-                CGFloat lh2=ceil([[valLbl stringValue] boundingRectWithSize:NSMakeSize(MAX(1,lw2-LMSpace2),CGFLOAT_MAX)
+                CGFloat lh2=ceil([[valLbl stringValue] boundingRectWithSize:NSMakeSize(MAX(1,lw2-LMSpace1),CGFLOAT_MAX)
                     options:NSStringDrawingUsesLineFragmentOrigin attributes:[NSDictionary dictionaryWithObject:[valLbl font]
                     forKey:NSFontAttributeName]].size.height)+LMSpace1;
                 CGFloat rowH=MAX(target,MAX(controlH,lh2));
@@ -443,10 +451,15 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
                         cx+=bw+LMSpace2;
                         lineMaxY=MAX(lineMaxY,cy+controlH);
                     }
-                    y=lineMaxY;
+                    y=MAX(y+target,lineMaxY); // the words beside may be taller
                 }
             } else if (row->sample && count==1) {
                 NSView *sampleView=[row->controls firstObject];
+                if ([sampleView isKindOfClass:[NSTextField class]]) // all of the sample, on as many lines as it takes
+                    target=MAX(target,ceil([[(NSTextField *)sampleView stringValue]
+                        boundingRectWithSize:NSMakeSize(MAX(1,available-2*LMSpace3-LMSpace1),CGFLOAT_MAX)
+                        options:NSStringDrawingUsesLineFragmentOrigin attributes:[NSDictionary dictionaryWithObject:[(NSTextField *)sampleView font]
+                        forKey:NSFontAttributeName]].size.height)+LMSpace1+2*LMSpace2);
                 NSRect plate=NSMakeRect(areaX,y,available,target);
                 [sampleView setFrame:NSInsetRect(plate,LMSpace3,LMSpace2)];
                 y=NSMaxY(plate);
@@ -467,7 +480,7 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
                             LMSizeSwitchWidth,LMSizeSwitchHeight);
                     }
                     if ([v isKindOfClass:[LMPreferenceLabel class]]) {
-                        CGFloat lh=ceil([[(NSTextField *)v stringValue] boundingRectWithSize:NSMakeSize(MAX(1,cell.size.width-LMSpace2),CGFLOAT_MAX)
+                        CGFloat lh=ceil([[(NSTextField *)v stringValue] boundingRectWithSize:NSMakeSize(MAX(1,cell.size.width-LMSpace1),CGFLOAT_MAX)
                             options:NSStringDrawingUsesLineFragmentOrigin attributes:[NSDictionary dictionaryWithObject:[(NSTextField *)v font]
                             forKey:NSFontAttributeName]].size.height)+LMSpace1;
                         cell.origin.y+=MAX(0,floor((cell.size.height-lh)/2));
@@ -475,18 +488,21 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
                         area.size.height=MAX(area.size.height,lh);
                     }
                     if (rtl) cell.origin.x=NSMaxX(area)-NSMaxX(cell)+NSMinX(area);
-                    [v setFrame:cell];
+                    // Room for the ring around a switch, which draws itself in the middle.
+                    [v setFrame:[v isKindOfClass:[NSSwitch class]] ? NSInsetRect(cell,-LMSpace1,-LMSpace1) : cell];
                 }
                 y=NSMaxY(area);
             }
         }
         if (row->note) {
             // Under the label and the control, which stay where they were without it.
+            BOOL inside=row->noteInside && count==1;
+            if (inside) { rx+=LMSpace3; rw=MAX(1,rw-2*LMSpace3); y-=LMSpace3; }
             CGFloat side=round(LMTypeCaptionSize*scale)+2, lead=side+LMSpace1, nw=MAX(1,rw-lead);
             NSDictionary *face=[NSDictionary dictionaryWithObject:detailFont forKey:NSFontAttributeName];
             CGFloat nh=0;
             for (NSString *words in row->noteRoom)
-                nh=MAX(nh,ceil([words boundingRectWithSize:NSMakeSize(MAX(1,nw-LMSpace2),CGFLOAT_MAX)
+                nh=MAX(nh,ceil([words boundingRectWithSize:NSMakeSize(MAX(1,nw-LMSpace1),CGFLOAT_MAX)
                     options:NSStringDrawingUsesLineFragmentOrigin attributes:face].size.height)+2);
             y+=LMSpace1;
             CGFloat inset=row->noteError ? lead : 0;
@@ -500,6 +516,13 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
                 [row->mark setNeedsDisplay:YES];
             }
             y+=nh;
+            if (inside) {
+                y+=LMSpace3;
+                NSView *card=[row->controls firstObject];
+                NSRect grown=[card frame];
+                grown.size.height=y-NSMinY(grown);
+                [card setFrame:grown];
+            }
         }
         if (plated) {
             y+=round((nextPlated ? 10 : 12)*scale);

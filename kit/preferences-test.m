@@ -163,7 +163,7 @@ int main(void) {
 #define say(words,error,width) speaking=noted(page,three,words,error,width,&silent)
     [page setGrouped:YES];
     say(nil,NO,680);
-    NSRect bare=[sw frame], label=[speaking->label frame];
+    NSRect bare=[sw frame] /* with room around it for its ring */, label=[speaking->label frame];
     CGFloat next=NSMinY([below frame]);
     NSCAssert(!speaking->note && !silent->note,@"A row with nothing to say has no line under it");
     say(plain,NO,680);
@@ -172,7 +172,7 @@ int main(void) {
     NSCAssert(NSEqualRects([sw frame],bare) && NSEqualRects([speaking->label frame],label),@"The label and the switch stay where they were");
     NSCAssert(NSMinY([speaking->note frame])>=MAX(NSMaxY(bare),NSMaxY(label)) && NSMaxY([speaking->note frame])<NSMinY([quiet frame]),
         @"The words are under their own row and above the next");
-    NSCAssert(NSMinX([speaking->note frame])==NSMinX(label) && NSMaxX([speaking->note frame])==NSMaxX(bare),@"The words take the width of the row");
+    NSCAssert(NSMinX([speaking->note frame])==NSMinX(label) && NSMaxX([speaking->note frame])==NSMaxX(bare)-LMSpace1,@"The words take the width of the row");
     NSCAssert([speaking->note superview]==page && [[speaking->note stringValue] isEqual:plain] && ![speaking->mark superview] &&
         [[speaking->note textColor] isEqual:LMRawColor(palette.muted)] && ![[speaking->note textColor] isEqual:danger],
         @"Plain words are muted, with no mark and no red");
