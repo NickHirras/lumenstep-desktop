@@ -54,6 +54,10 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **A virtual machine that is slow to answer** became "Unavailable" and could not be turned off. It keeps its name and can be forced off. Copies cut short by a power cut no longer block Trash and restore points or fill the disk. A long copy no longer holds up the library.
 - **Clone This Computer** stopped with an error on every Ubuntu 26.04 computer, because it did not know how its kernel modules are compressed.
 
+### Shell (2A)
+
+- **Signing in could delete a folder.** The new reader of `~/.profile` removed its temporary folder by a variable's name, and a profile that set the same name pointed it at a folder of the person's. It was on `main` for under an hour and in no release. Covered by `login/greeter/profile-test`.
+
 ## Redesigned
 
 - **Settings → Network** was a menu of percentages and security codes beside a password field that was always there. It now looks for networks by itself, and each has its own row with **Connect**, **Join…** or **Forget…**. The password is asked for under the network it belongs to.
