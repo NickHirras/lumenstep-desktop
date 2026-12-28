@@ -32,9 +32,10 @@ enum { ColumnCount = 8 };
 @class LAMonitor, LAProcessList, LAServiceList, LAServiceHeader, LARecorderScrubber;
 
 @interface LABarButton : LMBarButton {
-    BOOL tabGroupButton;
+    BOOL tabGroupButton, opensMenu;
 }
 - (void)setTabGroupButton:(BOOL)flag;
+- (void)setOpensMenu:(BOOL)flag;
 @end
 
 @interface LAMonitor : NSView <NSWindowDelegate,NSTextFieldDelegate> {
@@ -122,6 +123,18 @@ enum { ColumnCount = 8 };
 
 @implementation LABarButton
 - (void)setTabGroupButton:(BOOL)flag { tabGroupButton = flag; }
+- (void)setOpensMenu:(BOOL)flag { opensMenu = flag; }
+// Drawn, because the interface font has no such arrow.
+- (void)drawRect:(NSRect)area {
+    [super drawRect:area];
+    if (!opensMenu) return;
+    NSRect b = [self bounds];
+    BOOL rtl = [(LAMonitor *)[self superview] isRightToLeft];
+    CGFloat side = LMSpace3*MAX(1,[[self font] pointSize]/LMTypeLabelSize);
+    NSRect arrow = NSMakeRect(NSMaxX(b)-side-LMSpace2,floor(NSMidY(b)-side/2),side,side);
+    LMPalette p = LMPaletteCurrent();
+    LMDrawIcon(LMIconChevronDown,LMLogicalRect(b,arrow,rtl),LMRawColor([self isEnabled] ? p.mutedStrong : p.border),rtl);
+}
 - (void)keyDown:(NSEvent *)event {
     if (tabGroupButton) {
         NSString *s = [event charactersIgnoringModifiers];
@@ -1106,8 +1119,10 @@ enum { ColumnCount = 8 };
     clear = [self button:@"Clear" action:@selector(clear:) tag:0];
     [clear setOutlined:YES];
     scopeMenu = [self button:@"Filter" action:@selector(menu:) tag:0];
+    [scopeMenu setOpensMenu:YES];
     [scopeMenu setOutlined:YES];
     sortMenu = [self button:@"Sort" action:@selector(menu:) tag:0];
+    [sortMenu setOpensMenu:YES];
     [sortMenu setOutlined:YES];
     inspect = [self button:@"Details" action:@selector(toggleDetail:) tag:0];
     [inspect setOutlined:YES];
@@ -1402,11 +1417,10 @@ enum { ColumnCount = 8 };
     if (isServices) {
         NSString *sLabel = filter < 2*unit && serviceScope==ServiceScopeAll ? @"All" : serviceScopes[serviceScope];
         [scopeMenu configure:serviceScopes[serviceScope]
-            label:serviceScope ? sLabel : [sLabel stringByAppendingString:@" ▾"]
-            selected:serviceScope!=ServiceScopeAll palette:p];
+            label:sLabel selected:serviceScope!=ServiceScopeAll palette:p];
     } else {
         NSString *filterLabel = filter < 2*unit ? (scope==LAFilterAll ? @"All" : scope==LAFilterMine ? @"Mine" : @"Active") : scopes[scope];
-        [scopeMenu configure:scopes[scope] label:scope ? filterLabel : [filterLabel stringByAppendingString:@" ▾"] selected:scope!=0 palette:p];
+        [scopeMenu configure:scopes[scope] label:filterLabel selected:scope!=0 palette:p];
     }
     NSString *order = [NSString stringWithFormat:@"%@ %@",columns[sort],ascending ? @"↑" : @"↓"];
     NSString *sortTitle = [@"Sort by " stringByAppendingString:order];
