@@ -794,14 +794,15 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
     LMPalette p = LMPaletteCurrent();
     [rangeLabel setTextColor:LMRawColor(p.ink)];
     [rangeLabel setStringValue:LWGuideFormatRangeLabel(windowStart, windowStart + kLWGuideWindowSpan)];
-    [prevHourBtn configure:@"Previous hour" label:@"← -1h" selected:NO palette:p];
+    [prevHourBtn configure:@"Previous hour" label:@"Earlier" selected:NO palette:p];
     [nowBtn configure:@"Jump to current time" label:@"Now" selected:NO palette:p];
-    [nextHourBtn configure:@"Next hour" label:@"+1h →" selected:NO palette:p];
+    [nextHourBtn configure:@"Next hour" label:@"Later" selected:NO palette:p];
     [watchBtn configure:@"Watch selected channel" label:@"Watch Channel" selected:NO palette:p];
     [recordBtn configure:@"Record selected channel" label:@"Record Live" selected:NO palette:p];
     [rulerView setNeedsDisplay:YES];
     [canvasView setNeedsDisplay:YES];
     [detailView setNeedsDisplay:YES];
+    [self layoutSubviews];
     [self setNeedsDisplay:YES];
 }
 
@@ -814,17 +815,25 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
 
     [watchBtn setTitle:(w < 420.0) ? @"Watch" : @"Watch Channel"];
     [recordBtn setTitle:(w < 420.0) ? @"Record" : @"Record Live"];
+    // Too narrow for the words, so the buttons show arrows. What they say aloud stays the same.
+    BOOL arrows = (w < 480.0);
+    [prevHourBtn setTitle:arrows ? @"" : @"Earlier"];
+    [prevHourBtn setIcon:arrows ? LMIconBack : -1];
+    [nextHourBtn setTitle:arrows ? @"" : @"Later"];
+    [nextHourBtn setIcon:arrows ? LMIconForward : -1];
 
     if (compact) {
         [rangeLabel setFrame:NSMakeRect(LMSpace3, 6.0, MAX(40.0, w - 2.0 * LMSpace3), 22.0)];
         CGFloat y2 = 34.0;
         CGFloat x = LMSpace2;
-        [prevHourBtn setFrame:NSMakeRect(x, y2, 54.0, 30.0)]; x += 58.0;
-        [nowBtn setFrame:NSMakeRect(x, y2, 46.0, 30.0)]; x += 50.0;
-        [nextHourBtn setFrame:NSMakeRect(x, y2, 54.0, 30.0)];
+        CGFloat earlierW = arrows ? 34.0 : 72.0;
+        CGFloat laterW = arrows ? 34.0 : 60.0;
+        [prevHourBtn setFrame:NSMakeRect(x, y2, earlierW, 30.0)]; x += earlierW + LMSpace1;
+        [nowBtn setFrame:NSMakeRect(x, y2, 46.0, 30.0)]; x += 46.0 + LMSpace1;
+        [nextHourBtn setFrame:NSMakeRect(x, y2, laterW, 30.0)]; x += laterW + LMSpace1;
         CGFloat recW = (w < 420.0) ? 68.0 : 96.0;
         CGFloat watchW = (w < 420.0) ? 68.0 : 122.0;
-        [recordBtn setFrame:NSMakeRect(MAX(x + 58.0, w - LMSpace2 - recW), y2, recW, 30.0)];
+        [recordBtn setFrame:NSMakeRect(MAX(x + watchW + LMSpace1, w - LMSpace2 - recW), y2, recW, 30.0)];
         [watchBtn setFrame:NSMakeRect(NSMinX([recordBtn frame]) - LMSpace1 - watchW, y2, watchW, 30.0)];
     } else {
         CGFloat recW = 104.0;
@@ -833,12 +842,12 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
         [recordBtn setFrame:NSMakeRect(rx, 4.0, recW, 32.0)];
         rx -= (LMSpace2 + watchW);
         [watchBtn setFrame:NSMakeRect(rx, 4.0, watchW, 32.0)];
-        rx -= (LMSpace3 + 62.0);
-        [nextHourBtn setFrame:NSMakeRect(rx, 4.0, 62.0, 32.0)];
+        rx -= (LMSpace3 + 64.0);
+        [nextHourBtn setFrame:NSMakeRect(rx, 4.0, 64.0, 32.0)];
         rx -= (LMSpace1 + 52.0);
         [nowBtn setFrame:NSMakeRect(rx, 4.0, 52.0, 32.0)];
-        rx -= (LMSpace1 + 62.0);
-        [prevHourBtn setFrame:NSMakeRect(rx, 4.0, 62.0, 32.0)];
+        rx -= (LMSpace1 + 76.0);
+        [prevHourBtn setFrame:NSMakeRect(rx, 4.0, 76.0, 32.0)];
         [rangeLabel setFrame:NSMakeRect(LMSpace3, 9.0, MAX(40.0, rx - LMSpace3 - LMSpace2), 22.0)];
     }
 

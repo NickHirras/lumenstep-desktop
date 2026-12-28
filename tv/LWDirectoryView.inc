@@ -434,7 +434,7 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
             } else {
                 [LMRawColor(p.accentSoft) setFill];
                 [actionPath fill];
-                [self drawCenteredText:@"Added ✓"
+                [self drawCenteredText:@"Added"
                                 inRect:actionRect
                                   font:LMFont(LMTypeActionSize, YES)
                                  color:LMRawColor(p.accentText)];

@@ -255,6 +255,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     NSTextField *clockLabel;
     LMBarButton *muteBtn;
     LMLevelSlider *volSlider;
+    BOOL laidOutSeekable;
     LMBarButton *audioBtn;
     LMBarButton *ccBtn;
     LMBarButton *castBtn;
@@ -1862,7 +1863,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
 
     [recordBtn setHidden:!showRecord];
     if (showRecord) {
-        CGFloat rw = [controller->recorder isRecording] ? 86.0 : 68.0;
+        CGFloat rw = [controller->recorder isRecording] ? 106.0 : 68.0;
         rx -= rw;
         [recordBtn setFrame:NSMakeRect(rx, y, rw, 32.0)];
         rx -= LMSpace1;
@@ -1963,7 +1964,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     BOOL isRec = [controller->recorder isRecording];
     LWRecording *activeRec = [controller->recorder activeRecording];
     NSString *recLabel = isRec
-        ? [NSString stringWithFormat:@"● %@", [activeRec formattedDuration] ?: @"0:00"]
+        ? [NSString stringWithFormat:@"Stop %@", [activeRec formattedDuration] ?: @"0:00"]
         : @"Record";
     [recordBtn setEnabled:[controller canToggleRecording]];
     [recordBtn configure:isRec ? @"Stop recording" : @"Record this channel" label:recLabel selected:isRec palette:p];
@@ -1997,6 +1998,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     LWStreamEngine *engine = controller->engine;
     BOOL playing = [engine isPlaying];
     BOOL seekable = [engine isSeekable] && [engine durationSeconds] > 0.0;
+    if (!movieTransport && laidOutSeekable != [engine isSeekable]) [self layoutSubviews];
     double pos = [engine positionSeconds];
     double dur = seekable ? [engine durationSeconds] : 0.0;
     id ident = [engine currentURI] ? [NSNumber numberWithUnsignedInteger:controller->loadGeneration] : nil;
@@ -6483,7 +6485,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
 - (void)updateRecordButton:(LMBarButton *)button palette:(LMPalette)p {
     BOOL recording = [recorder isRecording];
     NSString *label = recording
-        ? [NSString stringWithFormat:@"● REC %@", [[recorder activeRecording] formattedDuration] ?: @"0:00"]
+        ? [NSString stringWithFormat:@"Stop %@", [[recorder activeRecording] formattedDuration] ?: @"0:00"]
         : @"Record";
     [button configure:recording ? @"Stop recording" : @"Record this channel"
                 label:label selected:recording palette:p];
