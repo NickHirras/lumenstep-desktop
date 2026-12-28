@@ -17,8 +17,9 @@ rm -f run.log run-deb.log dbg.log dbg.png main.png search.png detail.png reposit
 
 echo "=== [1/4] Building harmless fixture .deb & signed local APT repository ==="
 work=/tmp/store-fixtures
+arch=$(dpkg --print-architecture)
 rm -rf "$work"
-mkdir -p "$work"/{deb-src/DEBIAN,deb-src/usr/share/lumen-fixture-demo,repo/pool/main,repo/dists/trixie/main/binary-amd64,badrepo/dists/trixie/main/binary-amd64,gnupg}
+mkdir -p "$work"/{deb-src/DEBIAN,deb-src/usr/share/lumen-fixture-demo,repo/pool/main,repo/dists/trixie/main/binary-$arch,badrepo/dists/trixie/main/binary-$arch,gnupg}
 chmod 700 "$work/gnupg"
 
 # Harmless fixture package #1 (for direct .deb drag-and-drop / local install)
@@ -64,14 +65,14 @@ gpg --batch --export "LumenStore Fixture Repo" > "$work/fixture-repo.gpg"
 # Build signed APT repository metadata (Packages, Release, InRelease, Release.gpg)
 (
     cd "$work/repo"
-    dpkg-scanpackages --multiversion pool/main > dists/trixie/main/binary-amd64/Packages 2>/dev/null
-    gzip -kf dists/trixie/main/binary-amd64/Packages
+    dpkg-scanpackages --multiversion pool/main > dists/trixie/main/binary-$arch/Packages 2>/dev/null
+    gzip -kf dists/trixie/main/binary-$arch/Packages
     apt-ftparchive \
         -o APT::FTPArchive::Release::Origin="LumenFixture" \
         -o APT::FTPArchive::Release::Label="LumenFixture" \
         -o APT::FTPArchive::Release::Suite="trixie" \
         -o APT::FTPArchive::Release::Codename="trixie" \
-        -o APT::FTPArchive::Release::Architectures="amd64 all" \
+        -o APT::FTPArchive::Release::Architectures="$arch all" \
         -o APT::FTPArchive::Release::Components="main" \
         release dists/trixie > dists/trixie/Release
     gpg --batch --yes --digest-algo SHA256 --clearsign -o dists/trixie/InRelease dists/trixie/Release
@@ -80,7 +81,7 @@ gpg --batch --export "LumenStore Fixture Repo" > "$work/fixture-repo.gpg"
 
 # Build intentionally UNSIGNED repo to verify rejection & rollback
 cp -r "$work/repo/pool" "$work/badrepo/"
-cp "$work/repo/dists/trixie/main/binary-amd64/Packages"* "$work/badrepo/dists/trixie/main/binary-amd64/"
+cp "$work/repo/dists/trixie/main/binary-$arch/Packages"* "$work/badrepo/dists/trixie/main/binary-$arch/"
 cp "$work/repo/dists/trixie/Release" "$work/badrepo/dists/trixie/Release"
 unset GNUPGHOME
 

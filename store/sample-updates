@@ -54,7 +54,8 @@ extra=${4:-}
 }
 
 repo=$dir/repo
-index=$repo/dists/trixie/main/binary-amd64/Packages
+arch=$(dpkg --print-architecture)
+index=$repo/dists/trixie/main/binary-$arch/Packages
 export GNUPGHOME=$dir/gnupg
 
 package() {  # NAME APP-NAME|- [CONTROL-LINE...]; scripts in $preinst, $postinst and $prerm, a configuration file in $conffile
@@ -101,9 +102,9 @@ sign() {
         cd "$repo/dists/trixie"
         {
             echo 'Origin: StoreSample'; echo 'Suite: trixie'; echo 'Codename: trixie'
-            echo 'Architectures: amd64 all'; echo 'Components: main'; echo "Date: $(date -Ru)"; echo 'SHA256:'
-            printf ' %s %s main/binary-amd64/Packages\n' "$(sha256sum main/binary-amd64/Packages | cut -d' ' -f1)" \
-                "$(stat -c %s main/binary-amd64/Packages)"
+            echo 'Architectures: '"$arch all"; echo 'Components: main'; echo "Date: $(date -Ru)"; echo 'SHA256:'
+            printf ' %s %s %s\n' "$(sha256sum "main/binary-$arch/Packages" | cut -d' ' -f1)" \
+                "$(stat -c %s "main/binary-$arch/Packages")" "main/binary-$arch/Packages"
         } >Release
         gpg --batch --yes --digest-algo SHA256 --clearsign -o InRelease Release 2>/dev/null
     )

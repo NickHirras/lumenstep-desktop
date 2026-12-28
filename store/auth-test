@@ -62,7 +62,8 @@ digest() { sha256sum -- "$1" | cut -d' ' -f1; }
 as() { local user=$1; shift; runuser -u "$user" -- env HOME="/home/$user" "$@"; }
 
 echo "=== [1/11] An archive signed on the spot, and no package lists ==="
-mkdir -p "$work"/repo/{pool/main,dists/trixie/main/binary-amd64} "$work/gnupg" "$work/bad/dists/trixie/main/binary-amd64"
+arch=$(dpkg --print-architecture)
+mkdir -p "$work"/repo/{pool/main,dists/trixie/main/binary-$arch} "$work/gnupg" "$work/bad/dists/trixie/main/binary-$arch"
 chmod 700 "$work/gnupg"
 for name in one two three four five six; do
     pkg=$work/src-$name
@@ -91,15 +92,15 @@ GNUPGHOME=$work/gnupg gpg --batch --armor --export 'Store Auth Test' >"$work/key
 chmod 644 /etc/apt/keyrings/auth-test.gpg
 (
     cd "$work/repo"
-    dpkg-scanpackages --multiversion pool/main >dists/trixie/main/binary-amd64/Packages 2>/dev/null
-    gzip -kf dists/trixie/main/binary-amd64/Packages
+    dpkg-scanpackages --multiversion pool/main >dists/trixie/main/binary-$arch/Packages 2>/dev/null
+    gzip -kf dists/trixie/main/binary-$arch/Packages
     apt-ftparchive -o APT::FTPArchive::Release::Origin=AuthTest -o APT::FTPArchive::Release::Suite=trixie \
-        -o APT::FTPArchive::Release::Codename=trixie -o APT::FTPArchive::Release::Architectures='amd64 all' \
+        -o APT::FTPArchive::Release::Codename=trixie -o APT::FTPArchive::Release::Architectures="$arch all" \
         -o APT::FTPArchive::Release::Components=main release dists/trixie >dists/trixie/Release
     GNUPGHOME=$work/gnupg gpg --batch --yes --digest-algo SHA256 --clearsign -o dists/trixie/InRelease dists/trixie/Release
 )
 # The same archive without a signature, for a refresh that fails outright.
-cp "$work"/repo/dists/trixie/main/binary-amd64/Packages* "$work/bad/dists/trixie/main/binary-amd64/"
+cp "$work"/repo/dists/trixie/main/binary-$arch/Packages* "$work/bad/dists/trixie/main/binary-$arch/"
 cp "$work/repo/dists/trixie/Release" "$work/bad/dists/trixie/Release"
 chmod -R a+rX "$work/repo" "$work/bad"
 
