@@ -43,7 +43,7 @@ enum { ColumnCount = 8 };
     NSString *detailKey;
     NSOperationQueue *worker;
     NSTimer *timer;
-    double interval;
+    double interval, unseen, sinceServices;
     BOOL sampling, paused, closed, unavailable, manualPending, restartSeries;
     LAProcessReview *review;
     NSString *receipt;
@@ -1917,7 +1917,20 @@ enum { ColumnCount = 8 };
     [self layout];
     if (!paused) [self refresh:nil];
 }
-- (void)tick:(id)sender { if (!paused) [self refresh:nil]; }
+- (void)tick:(id)sender {
+    if (paused) return;
+    // Reading every process is work, and nobody sees it in a minimized window.
+    // Read often enough for the charts to have the time in between.
+    unseen = [[self window] isMiniaturized] ? unseen+interval : 0;
+    if (unseen && unseen < 10) return;
+    unseen = 0;
+    [self refresh:nil];
+    sinceServices += interval;
+    if (mode==Services && sinceServices >= 5) {
+        sinceServices = 0;
+        [self requestServices];
+    }
+}
 
 // One sampler at a time. Workers never access views. Detail jobs carry the
 // exact process and are discarded on a selection change, even when paused.

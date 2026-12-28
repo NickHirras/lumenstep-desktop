@@ -198,7 +198,9 @@ static void testTelemetryAndSensors(void) {
         "Inter-|   Receive                                                |  Transmit\n"
         " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
         "    lo: 100000 100 0 0 0 0 0 0 100000 100 0 0 0 0 0 0\n"
-        " wlan0: 1048576 900 0 0 0 0 0 0 524288 450 0 0 0 0 0 0");
+        " wlan0: 1048576 900 0 0 0 0 0 0 524288 450 0 0 0 0 0 0\n"
+        "  tun0: 1000000 900 0 0 0 0 0 0 500000 450 0 0 0 0 0 0");
+    makeDir("/tmp/test-sys/class/net/wlan0/device");
     writeMetric("/tmp/test-proc/pressure/cpu", "some avg10=2.40 avg60=1.80 avg300=1.10 total=12345");
     writeMetric("/tmp/test-proc/pressure/memory",
         "some avg10=8.50 avg60=4.20 avg300=2.10 total=23456\n"
@@ -224,7 +226,8 @@ static void testTelemetryAndSensors(void) {
         "Inter-|   Receive                                                |  Transmit\n"
         " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
         "    lo: 900000 900 0 0 0 0 0 0 900000 900 0 0 0 0 0 0\n"
-        " wlan0: 2097152 1800 0 0 0 0 0 0 1048576 900 0 0 0 0 0 0");
+        " wlan0: 2097152 1800 0 0 0 0 0 0 1048576 900 0 0 0 0 0 0\n"
+        "  tun0: 2000000 1800 0 0 0 0 0 0 1000000 900 0 0 0 0 0 0");
 
     LAProcSampler *s1 = advance(s0);
     assert([s1 historyCount] == 1);
@@ -300,8 +303,11 @@ static void testTelemetryAndSensors(void) {
     assert([disk historyReadBytesPerSec][0] > 0);
 
     LANetworkStats *net = [tel network];
-    assert([net available] && [[net interfaces] count] == 1);
-    assert([[[[net interfaces] objectAtIndex:0] name] isEqual:@"wlan0"]);
+    // A VPN's traffic is the network card's traffic too. It is listed, and counted once.
+    assert([net available] && [[net interfaces] count] == 2);
+    NSArray *names = [[net interfaces] valueForKey:@"name"];
+    assert([names containsObject:@"wlan0"] && [names containsObject:@"tun0"]);
+    assert([net totalRxBytes] == 2097152 && [net totalTxBytes] == 1048576);
     assert([net rxBytesPerSec] > 0 && [net txBytesPerSec] > 0);
     assert([net historyRxBytesPerSec][0] > 0);
 

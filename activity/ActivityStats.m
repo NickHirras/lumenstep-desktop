@@ -942,7 +942,9 @@ static void ringSegment(NSPoint center, CGFloat radius, CGFloat thickness,
     }
     if (isfinite([power headlinePowerWatts])) {
         [rows addObject:[NSDictionary dictionaryWithObjectsAndKeys:
-            @"Power draw", @"k", [LAPowerStatus formatWatts:[power headlinePowerWatts]], @"v",
+            // The battery reports one figure. While it charges, that is what goes into it.
+            [[power batteryStatus] caseInsensitiveCompare:@"Charging"] == NSOrderedSame ? @"Charging at" : @"Power draw",
+            @"k", [LAPowerStatus formatWatts:[power headlinePowerWatts]], @"v",
             [NSNumber numberWithUnsignedInt:p.ink], @"c", nil]];
     }
     if (isfinite([power batteryTempCelsius])) {
@@ -973,14 +975,12 @@ static void ringSegment(NSPoint center, CGFloat radius, CGFloat thickness,
     }
     if ([power hasThrottleInfo]) {
         unsigned long long count = [power thermalThrottleCount];
-        BOOL active = count > 0;
-        NSString *val = active
-            ? [NSString stringWithFormat:@"%@ · Active", formatGroupedInt(count)]
-            : @"0";
+        // The kernel counts from the last start and never goes back, so a
+        // number says that it happened, not that it is happening.
+        NSString *val = count ? [NSString stringWithFormat:@"%@ since startup", formatGroupedInt(count)] : @"None";
         [rows addObject:[NSDictionary dictionaryWithObjectsAndKeys:
-            @"Thermal throttles", @"k", val, @"v",
-            [NSNumber numberWithUnsignedInt:active ? p.warning : p.ink], @"c",
-            [NSNumber numberWithBool:active], @"dot", nil]];
+            @"Slowed by heat", @"k", val, @"v",
+            [NSNumber numberWithUnsignedInt:p.ink], @"c", nil]];
     }
     for (NSDictionary *r in rows) {
         if (draw) {

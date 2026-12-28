@@ -1229,6 +1229,9 @@ static NSComparisonResult compareNetInterfaces(id a, id b, void *ctx) {
     double prevTs = prevNet ? [prevNet sampleTimestamp] : 0.0;
     double dt = (prevTs > 0.0) ? (now - prevTs) : 0.0;
     NSMutableArray *ifList = [NSMutableArray array];
+    // Everything a VPN, a bridge or a container carries also passes through
+    // the network hardware. Count it there and once.
+    NSMutableArray *hardware = [NSMutableArray array];
     char line[512];
     int lineNo = 0;
     while (fgets(line, sizeof(line), f)) {
@@ -1267,13 +1270,17 @@ static NSComparisonResult compareNetInterfaces(id a, id b, void *ctx) {
                                                              previous:oldIface
                                                             deltaTime:dt] autorelease];
 
+        [ifList addObject:iface];
+        NSString *device = [[opPath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"device"];
+        if (access([device fileSystemRepresentation], F_OK) == 0) [hardware addObject:iface];
+    }
+    fclose(f);
+    for (LANetInterface *iface in [hardware count] ? hardware : ifList) {
         ns->rxBytesPerSec += [iface rxBytesPerSec];
         ns->txBytesPerSec += [iface txBytesPerSec];
         ns->totalRxBytes += [iface totalRxBytes];
         ns->totalTxBytes += [iface totalTxBytes];
-        [ifList addObject:iface];
     }
-    fclose(f);
 
     [ifList sortUsingFunction:compareNetInterfaces context:NULL];
     ns->available = ([ifList count] > 0);
