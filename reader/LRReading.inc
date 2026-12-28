@@ -121,6 +121,7 @@
     [sidebar publish:rows selected:key];
 }
 - (void)reload {
+    searchDue = NO;
     NSArray *arts = [store articlesForFeedId:selectedFeedId filter:activeFilter searchQuery:searchQuery];
     if (folder) {
         NSSet *feeds = [NSSet setWithArray:[[store feedsInFolder:folder] valueForKey:@"feedId"]];
@@ -231,6 +232,7 @@
     }
 }
 - (void)markAllReadAction:(id)sender {
+    [self finishSearch];
     NSMutableDictionary *changes = [NSMutableDictionary dictionary];
     for (LRArticle *a in visibleArticles) if (![a isRead]) [changes setObject:[NSNumber numberWithBool:YES] forKey:[a rowKey]];
     [self applyFlags:changes favorite:NO];
@@ -279,9 +281,17 @@
     if (![query length]) { [self clearSearch:searchField]; return; }
     [self saveVisit];
     [searchQuery release]; searchQuery = [query copy];
+    searchDue = YES;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(finishSearch) object:nil];
+    // Looking through a large library for every letter would hold up the next one.
+    if ([store takesLongToRead]) [self performSelector:@selector(finishSearch) withObject:nil afterDelay:0.25];
+    else [self finishSearch];
+}
+- (void)finishSearch {
+    if (!searchDue) return;
     [self reload]; [list revealSelection];
 }
-- (void)searchSubmitted:(id)sender { [self showList:nil]; }
+- (void)searchSubmitted:(id)sender { [self finishSearch]; [self showList:nil]; }
 - (void)clearSearch:(id)sender {
     [searchField setStringValue:@""];
     [searchQuery release]; searchQuery = nil;

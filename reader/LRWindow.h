@@ -73,7 +73,7 @@ typedef enum {
     NSLock *saveLock;
     NSUInteger saveCount; // under saveLock
     BOOL opening; // a large library is being read on another thread
-    BOOL saveSoon, saveRunning, reloadDue;
+    BOOL saveSoon, saveRunning, reloadDue, searchDue;
     BOOL readingMode, readerUseSerif, rtl, touch, bannerIsError, saveFailed;
     BOOL canceling, quitting, layingOut, animatingFilter;
     NSUInteger started, completed;

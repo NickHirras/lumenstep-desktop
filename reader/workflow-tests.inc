@@ -17,6 +17,7 @@
 @end
 @interface LRReaderController (Tests)
 - (void)exercise:(NSString *)base;
+- (void)searchFor:(NSString *)words;
 + (void)exerciseLargeLibrary;
 @end
 
@@ -51,9 +52,21 @@
     check([[[reader store] feeds] count] == 3,@"A feed list chosen meanwhile is imported afterwards");
     LRStore *restart = [[[LRStore alloc] initWithStoragePath:path] autorelease];
     check([restart loadOrSeedDemo] && [[restart feeds] count] == 3 && [restart totalArticleCount] == 250,@"A large library is saved whole");
+    [reader searchFor:@"never matches"];
+    check([[reader visibleArticles] count],@"A search of a large library waits for a pause in typing");
+    deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+    while ([[reader visibleArticles] count] && [deadline timeIntervalSinceNow] > 0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.025]];
+    check(![[reader visibleArticles] count],@"The search follows by itself");
+    [reader clearSearch:nil];
+    check([[reader visibleArticles] count],@"Clearing the search brings the articles back at once");
+    [reader searchFor:@"never matches"]; [reader markAllReadAction:nil];
+    check(![[reader visibleArticles] count] && [[reader store] totalUnreadCount] >= 250,
+        @"Mark Visible Read right after typing leaves what the search hides alone");
     [[reader window] close];
     [[NSFileManager defaultManager] removeItemAtPath:folder error:NULL];
 }
+- (void)searchFor:(NSString *)words { [searchField setStringValue:words]; [self searchChanged:nil]; }
 - (void)drainLayout {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:1.8];
     while ([self isAnimatingLayout] && [deadline timeIntervalSinceNow] > 0)
