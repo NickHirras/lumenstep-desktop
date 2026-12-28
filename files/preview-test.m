@@ -76,6 +76,24 @@ int main(int argc, char **argv)
         assert([LMFSPreviews shared]->bytes <= LMFSKeptBytes);
     }
     assert(show(last,&took) && took < 2);
+    // The cover of a song comes from a stranger's file: small, upright, or nothing.
+    NSData *plain = [NSData dataWithContentsOfFile:last];
+    const uint8_t *p = [plain bytes];
+    NSMutableData *turned = [NSMutableData dataWithBytes:p length:2];
+    [turned appendBytes:"\xff\xe1\0\x22" "Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0" length:36];
+    [turned appendBytes:p + 2 length:[plain length] - 2];
+    NSImage *cover = coverPicture(plain);
+    assert([cover size].width == 4000 && [[[cover representations] objectAtIndex:0] pixelsWide] == LMFSPictureEdge);
+    cover = coverPicture(turned);
+    assert([cover size].width == 3000 && [cover size].height == 4000 && [[[cover representations] objectAtIndex:0] pixelsHigh] == LMFSPictureEdge);
+    NSMutableData *huge = [NSMutableData dataWithData:plain];
+    uint8_t *h = [huge mutableBytes];
+    for (NSUInteger i = 2; i + 9 < [huge length]; i += 2 + (h[i + 2] << 8 | h[i + 3]))
+        if (h[i + 1] == 0xc0) { memset(h + i + 5,0xff,4); break; }
+    assert(LMPhotoLook(huge).wide == 65535 && !coverPicture(huge));
+    assert(!coverPicture([@"no picture" dataUsingEncoding:NSUTF8StringEncoding]) && !coverPicture([NSData data]) && !coverPicture(nil));
+    // A long place keeps its end, the folder nearest to the item.
+    assert([fittedPlace(@"Home / Pictures / DCIM / 100CANON",120) hasPrefix:@"… / "] && [fittedPlace(@"Home / Pictures / DCIM / 100CANON",120) hasSuffix:@"/ 100CANON"]);
     // Text is kept the same way, and a disk remembers neither.
     NSString *note = [[last stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"note.txt"];
     assert([@"one\n" writeToFile:note atomically:YES encoding:NSUTF8StringEncoding error:NULL]);

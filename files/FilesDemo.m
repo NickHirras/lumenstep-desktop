@@ -3493,15 +3493,10 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
             thumbnail = [poster retain];
             mediaThumbnailIsVideo = YES;
         }
-    } else if (!res->isVideo && res->coverArtData) {
-        NSImage *art = [[NSImage alloc] initWithData:res->coverArtData];
-        if (art && [art size].width > 0 && [art size].height > 0) {
-            [thumbnail release];
-            thumbnail = art;
-            mediaThumbnailIsVideo = NO;
-        } else {
-            [art release];
-        }
+    } else if (!res->isVideo && res->coverArt) {
+        [thumbnail release];
+        thumbnail = [res->coverArt retain];
+        mediaThumbnailIsVideo = NO;
     }
     [self setNeedsDisplay:YES];
 }

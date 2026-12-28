@@ -752,14 +752,7 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
     }
     if (!coverArt) {
         NSData *artData = lumenExtractCoverArtData(tags);
-        if (artData) {
-            NSImage *img = [[NSImage alloc] initWithData:artData];
-            if (img && [img size].width > 0 && [img size].height > 0) {
-                coverArt = img;
-            } else {
-                [img release];
-            }
-        }
+        if (artData) coverArt = [coverPicture(artData) retain];
     }
 }
 
@@ -974,7 +967,7 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
     NSData *posterRGB;
     int posterWidth;
     int posterHeight;
-    NSData *coverArtData;
+    NSImage *coverArt;
 }
 @end
 
@@ -986,7 +979,7 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
     [artist release];
     [album release];
     [posterRGB release];
-    [coverArtData release];
+    [coverArt release];
     [super dealloc];
 }
 @end
@@ -1101,9 +1094,9 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
                                 res->album = [[NSString stringWithUTF8String:s] copy];
                                 g_free(s); s = NULL;
                             }
-                            if (!res->coverArtData) {
+                            if (!res->coverArt) {
                                 NSData *art = lumenExtractCoverArtData(tags);
-                                if (art) res->coverArtData = [art retain];
+                                if (art) res->coverArt = [coverPicture(art) retain];
                             }
                             gst_tag_list_unref(tags);
                         }
@@ -1126,9 +1119,9 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
                                         res->artist = [[NSString stringWithUTF8String:s] copy];
                                         g_free(s); s = NULL;
                                     }
-                                    if (!res->coverArtData) {
+                                    if (!res->coverArt) {
                                         NSData *art = lumenExtractCoverArtData(tags);
-                                        if (art) res->coverArtData = [art retain];
+                                        if (art) res->coverArt = [coverPicture(art) retain];
                                     }
                                     gst_tag_list_unref(tags);
                                 }
