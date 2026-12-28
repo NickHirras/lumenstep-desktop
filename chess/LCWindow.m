@@ -1000,8 +1000,8 @@ typedef enum {
     LCPosition pos = [controller displayedPosition];
     BOOL computer = [controller gameMode]==LCGameModeComputer;
     BOOL opponent = computer && [controller humanColor]!=color;
-    NSString *name = opponent ? [controller engineDisplayName] : color==LCColorWhite ? @"White" : @"Black";
-    if (computer && !opponent) name = [name stringByAppendingString:@" · You"];
+    NSString *name = color==LCColorWhite ? @"White" : @"Black";
+    if (computer) name = [name stringByAppendingString:opponent ? @" · Computer" : @" · You"];
     BOOL turn = pos.sideToMove==color && ([controller isViewingHistory] || ![[controller game] isGameOver]);
     LCDrawChessPiece(LCPieceKing,color,NSMakeRect(NSMinX(r),NSMinY(r)+4,28,28),NO,1);
     CGFloat titleW = MIN(172,NSWidth(r)-132);
@@ -1512,7 +1512,7 @@ typedef enum {
     if (hint) {
         [self refreshUI];
         [boardView setHintFrom:best.from to:best.to];
-        [self showBanner:[NSString stringWithFormat:@"Hint · %@ → %@",[LCChessGame squareName:best.from],
+        [self showBanner:[NSString stringWithFormat:@"Hint · %@ to %@",[LCChessGame squareName:best.from],
             [LCChessGame squareName:best.to]]];
         fprintf(stderr,"Hint suggested: %s\n",[move UTF8String]);
     } else if ([game makeUCIMove:move]) {
