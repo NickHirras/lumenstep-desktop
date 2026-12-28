@@ -16,13 +16,13 @@
     if (![self allows:_cmd]) return;
     soundOn = !soundOn;
     [display setSoundEnabled:soundOn];
-    [self notice:soundOn ? @"Guest sound on" : @"Guest muted"];
+    [self notice:soundOn ? @"Sound on" : @"Sound off"];
 }
 - (void)toggleResize:(id)sender {
     if (![self allows:_cmd]) return;
     resizeOn = !resizeOn;
     [display setAutomaticResize:resizeOn];
-    [self notice:resizeOn ? @"Matching window size where supported" : @"Keeping the current guest resolution"];
+    [self notice:resizeOn ? @"The screen follows the window, if the machine can" : @"The screen keeps its size"];
 }
 - (void)screenshotDone:(NSString *)path {
     [captureActivity finish]; captureActivity = nil;
@@ -60,7 +60,7 @@
     if (![self allows:_cmd]) return;
     NSBitmapImageRep *frame = [display snapshot];
     if (!frame) { [self showProblem:@"Wait for the screen to appear, then try again."]; return; }
-    captureActivity = [LMActivity begin:@"Saving guest screenshot" owner:owner show:@selector(showWindow:) stop:NULL];
+    captureActivity = [LMActivity begin:@"Saving a picture of the screen" owner:owner show:@selector(showWindow:) stop:NULL];
     [self layout];
     [captureActivity setAppIdentifier:@"org.lumenstep.virtual-machines"];
     [NSThread detachNewThreadSelector:@selector(writeScreenshot:) toTarget:self withObject:frame];
@@ -68,7 +68,7 @@
 - (void)sharingHelp:(id)sender {
     [display releaseInput];
     [LMReview presentIn:window header:[self inset] title:@"Sharing with this machine"
-        explanation:@"Shut this machine down, then open its Settings and turn on Share Text or Send Files.\n\nEach time, choose from Machine Actions which text or file to send. No folders are shared.\n\nIf nothing arrives, install the “spice-vdagent” package in the machine and restart it."
+        explanation:@"Shut this machine down, then open its Settings and turn on Share Text or Send Files.\n\nEach time, choose from Machine Actions which text or file to send. No folders are shared.\n\nIf nothing arrives, sign in to the machine’s desktop and try again. Some systems first need a helper program, which Linux calls “spice-vdagent”. Install it inside the machine, then restart it."
         confirm:nil target:nil action:NULL];
 }
 - (void)reviewTransfer:(NSString *)verb heading:(NSString *)heading details:(NSString *)message confirm:(NSString *)confirm {
@@ -100,7 +100,7 @@
     Replace(&fingerprint,VMFingerprint(st));
     [self reviewTransfer:@"send-file"
         heading:[NSString stringWithFormat:@"Send a file to “%@”?",VMName([self items],selected)]
-        details:[NSString stringWithFormat:@"Send a copy of “%@” (%@). Look in the guest’s Downloads folder. No other files will be shared.",
+        details:[NSString stringWithFormat:@"Send a copy of “%@” (%@). Look in the machine’s Downloads folder. No other files will be shared.",
             [path lastPathComponent],VMSize([NSNumber numberWithLongLong:st.st_size])] confirm:@"Send File"];
 }
 - (void)sendText:(id)sender {
@@ -114,14 +114,14 @@
     }
     Replace(&input,bytes);
     [self reviewTransfer:@"send-text" heading:[NSString stringWithFormat:@"Send text to “%@”?",VMName([self items],selected)]
-        details:[NSString stringWithFormat:@"Share the text you just copied (%@) once. Anything running in the guest could read it. Choose Send Text, then paste inside the guest within 30 seconds.",
+        details:[NSString stringWithFormat:@"Share the text you just copied (%@) once. Any app in the machine could read it. Choose Send Text, then paste inside the machine within 30 seconds.",
             VMSize([NSNumber numberWithUnsignedInteger:[input length]])] confirm:@"Send Text"];
 }
 - (void)receiveText:(id)sender {
     if (![self allows:_cmd]) return;
     [display releaseInput];
     [self reviewTransfer:@"receive-text" heading:[NSString stringWithFormat:@"Get text from “%@”?",VMName([self items],selected)]
-        details:@"Choose Continue, then copy the text inside the guest within 30 seconds. You’ll review it before it replaces this computer’s clipboard." confirm:@"Continue"];
+        details:@"Choose Continue, then copy the text inside the machine within 30 seconds. You’ll see it before it replaces what you last copied here." confirm:@"Continue"];
 }
 - (void)confirmTransfer:(LMReview *)sheet {
     if ([sheet confirmed]) {
@@ -168,6 +168,6 @@
                 VMSize([NSNumber numberWithUnsignedInteger:[transferText lengthOfBytesUsingEncoding:NSUTF8StringEncoding]]),sample]
             confirm:@"Copy Text" target:self action:@selector(copyReceivedText:)];
         [sheet setConstructive:YES];
-    } else [self notice:@"Sent to the guest"];
+    } else [self notice:@"Sent to the machine"];
     canceling = NO;
 }

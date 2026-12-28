@@ -150,7 +150,7 @@ def validate(config):
 
 # A power cut can leave one of these. Earlier builds used Python's own names.
 UNFINISHED = re.compile(r"\.saving-[a-z0-9_]{8}|tmp[a-z0-9_]{8}")
-STAGES = (".import-", ".clone-", ".duplicate-", ".point-")
+STAGES = (".deleted-", ".import-", ".clone-", ".duplicate-", ".point-")
 
 
 def drop_unfinished(folder):
@@ -237,20 +237,20 @@ def disk_info(path, kind, expected=None):
         if kind == "iso":
             stream.seek(16 * 2048)
             magic = stream.read(6)[1:]
-            require(magic in (b"CD001", b"BEA01"), "Choose an ISO installation disc image.")
+            require(magic in (b"CD001", b"BEA01"), "This file isn’t a complete installer disc. Download it again, or choose another.")
             return size
         if kind == "raw":
             require(not header.startswith(b"QFI\xfb") and size % 512 == 0,
-                    "Choose a raw disk image, or use .qcow2 for a QCOW2 file.")
+                    "This disk file is damaged, or its name has the wrong ending. A QCOW2 disk must end in .qcow2.")
             return size
         require(kind == "qcow2" and len(header) == 104 and header[:4] == b"QFI\xfb",
-                "Choose a standalone QCOW2 image.")
+                "This QCOW2 disk is damaged. Copy or download it again.")
         version, backing, backing_size, cluster, virtual, encryption = struct.unpack_from(
             ">IQIIQI", header, 4)
         flags = struct.unpack_from(">Q", header, 72)[0] if version == 3 else 0
         require(version in (2, 3) and 9 <= cluster <= 21 and not encryption and
                 not backing and not backing_size and not flags & 4 and 0 < virtual <= 2048 * GiB,
-                "Use an unencrypted QCOW2 image with its own data and no backing file.")
+                "This QCOW2 disk is locked, or needs another file to work. Choose one that is complete by itself.")
         return virtual
 
 
@@ -261,11 +261,11 @@ def check_qcow(path):
                             "/usr/bin/qemu-img", "info", "-f", "qcow2", "--output=json", "/image"],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, timeout=15)
-    require(result.returncode == 0, "Cannot open this QCOW2 disk in isolation. Check the image.")
+    require(result.returncode == 0, "This QCOW2 disk is damaged. Copy or download it again.")
     meta = json.loads(result.stdout)
     require("backing-filename" not in meta and
             "data-file" not in meta.get("format-specific", {}).get("data", {}),
-            "Use a standalone QCOW2 file with its own data.")
+            "This QCOW2 disk needs another file to work. Choose one that is complete by itself.")
 
 
 def source_id(info):
@@ -276,9 +276,9 @@ def open_image(path, expected, *, allow_empty=False):
     stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
     try:
         info = os.fstat(stream.fileno())
-        require(expected is None or source_id(info) == expected, "The image changed. Choose it again.")
-        require(stat.S_ISREG(info.st_mode), "Choose a regular image file.")
-        require((allow_empty or info.st_size > 0) and info.st_size <= 2048 * GiB, "Choose a nonempty image up to 2 TiB.")
+        require(expected is None or source_id(info) == expected, "The file has changed. Choose it again.")
+        require(stat.S_ISREG(info.st_mode), "Choose an installer or disk file.")
+        require((allow_empty or info.st_size > 0) and info.st_size <= 2048 * GiB, "This file is empty or too large. Choose one up to 2 TB.")
         return stream
     except BaseException:
         stream.close()
@@ -317,7 +317,7 @@ def copy_image(source, destination, expected, progress, offset=0, batch_size=Non
                 out.seek(done)
             while done < end:
                 chunk = src.read(min(4 * MiB, end - done))
-                require(chunk, "The image changed while copying. Choose it again.")
+                require(chunk, "The file changed while it was copied. Choose it again.")
                 if budget < len(chunk):
                     budget = min(end - done, 64 * MiB)
                     check_space(destination.parent, budget)
@@ -329,7 +329,7 @@ def copy_image(source, destination, expected, progress, offset=0, batch_size=Non
                     last = time.monotonic()
         now = os.fstat(src.fileno())
         require(source_id(info) == source_id(now),
-                "The image changed while copying. Choose it again.")
+                "The file changed while it was copied. Choose it again.")
         out.truncate(total)
         out.flush()
         os.fsync(out.fileno())
@@ -345,7 +345,7 @@ def inspect_image(args):
         args.if_source = source_id(info)
     kind = {".iso": "iso", ".raw": "raw", ".img": "raw", ".qcow2": "qcow2"}.get(source.suffix.lower())
     require(kind and source.name.isprintable() and stat.S_ISREG(info.st_mode),
-            "Choose an ISO, IMG, RAW or QCOW2 file. Links and devices cannot be used.")
+            "Choose an installer or disk file on this computer. Its name ends in .iso, .img, .raw or .qcow2.")
     size = disk_info(source, kind, args.if_source)
     limit = recommended_limit()
     host = defaults(limit)
@@ -459,7 +459,7 @@ def prepare_clone(destination, progress, personal=False):
                 for line in errors.read(4096).decode(errors="replace").splitlines():
                     if line.startswith("Clone: "):
                         raise ValueError(line[7:])
-                require(helper.returncode != 127, "Administrator authorization is required to clone this computer.")
+                require(helper.returncode != 127, "Copying this computer needs an administrator’s password.")
                 raise
             require(helper.wait() == 0, "Couldn’t finish the system copy. No machine was added.")
             return size
@@ -472,7 +472,7 @@ def clone(args):
     require(args.yes, "Review the system copy and confirm with --yes.")
     require(ARCH == "amd64" and os.path.isfile(CLONE_HELPER),
             "This computer can’t be cloned. Cloning needs an Intel or AMD computer that was set up with the LumenStep installer.")
-    require(os.access("/dev/kvm", os.R_OK | os.W_OK), "Virtualization is turned off on this computer. Turn it on in the computer’s firmware settings, then try again.")
+    require(os.access("/dev/kvm", os.R_OK | os.W_OK), "This needs “virtualization”, which is off or missing on this computer. If the computer has it, you can turn it on in the settings that open before the system starts. The computer’s maker says how.")
     folder = LIBRARY / uuid.uuid4().hex
     config = defaults()
     config.update(name=args.name if args.name is not None else "Clone of This Computer", disk=CLONE_SIZE // GiB,
@@ -595,7 +595,7 @@ class Monitor:
         while True:
             response = self.read()
             if "event" not in response:
-                require("return" in response, "The guest did not accept this action. Check its screen.")
+                require("return" in response, "The machine didn’t do that. Look at its screen.")
                 return response["return"]
 
     def eject(self):
@@ -709,7 +709,7 @@ def command(folder, config, lease, kvm):
     if config["firmware"] == "uefi":
         code, template = FIRMWARE[guest_arch]
         require(os.path.isfile(code) and os.path.isfile(template),
-                "This computer is missing the startup firmware for this machine. Install Virtual Machines again from Store.")
+                "This computer is missing the software to start this machine. Install Virtual Machines again from Store.")
         variables = folder / variables_name
         if not variables.exists():
             copy_sparse_template(template, variables)
@@ -725,7 +725,7 @@ def command(folder, config, lease, kvm):
              ("virtio-blk-pci" if arm else "ide-hd,bus=ide.0") + ",drive=system,bootindex=1"]
     if config["media"]:
         require((folder / "disc.iso").exists(), "The installer disc is missing. If the system is installed, "
-                "choose Installation Finished to start from the virtual disk.")
+                "choose Installation Finished to start it.")
         regular(folder / "disc.iso")
         bind += ["--ro-bind", str(folder / "disc.iso"), "/disc"]
         if arm:
@@ -805,7 +805,7 @@ def start(folder, config):
     accelerators = [] if config.get("temporary") else [False]
     if config["arch"] == ARCH and os.access("/dev/kvm", os.R_OK | os.W_OK):
         accelerators.insert(0, True)
-    require(accelerators, "This temporary clone needs access to KVM hardware virtualization.")
+    require(accelerators, "This copy needs “virtualization”, which is off or missing on this computer.")
     for kvm in accelerators:
         config["acceleration"] = "kvm" if kvm else "tcg"
         save(folder, config)
@@ -835,8 +835,8 @@ def start(folder, config):
             errors.seek(0)
             detail = errors.read(4096).decode(errors="replace")
             require(kvm or not detail.startswith("bwrap:"),
-                    "Cannot start in isolation. Check that Bubblewrap and user namespaces are available.")
-    raise ValueError("Cannot start this virtual machine. Check its disk, memory and firmware.")
+                    "This machine couldn’t be kept apart from your files, so it wasn’t started. Restart the computer and try again.")
+    raise ValueError("This machine couldn’t start. Close other apps or give it less memory in Settings, then try again.")
 
 
 # One atomic machine.json replacement selects the writable disk and its UEFI
@@ -1113,28 +1113,27 @@ def boot_tips(item):
     if item["low_space"]:
         tips.append("Space is low on this computer. Free some space before installing or starting the machine.")
     if not item["media"] and item["iso"] and not item["disk_allocated_bytes"]:
-        tips.append("The virtual disk appears empty. Choose Insert Disc while shut down, start the machine "
+        tips.append("This machine’s disk looks empty. Choose Insert Disc while shut down, start the machine "
                     "and follow the installer inside its window.")
     elif item["media"]:
-        tips.append("If you see the installer again, shut down inside the guest. Choose Installation Finished to "
-                    "eject the disc and start from the virtual disk.")
+        tips.append("If you see the installer again, shut down from its own menus. Then choose Installation Finished "
+                    "to start the installed system.")
         if item["network"] == "off" and item.get("os") == "debian":
-            tips.append("A Debian network installer needs internet access for a desktop. After shutting down, "
-                        "you can enable sharing in Settings if you trust this machine.")
+            tips.append("This installer needs the internet to add a desktop. Shut the machine down, then set "
+                        "Network in Settings to this computer’s connection.")
     elif item["iso"]:
         tips.append("The installer is out. If installation didn’t finish, shut down and choose Insert Disc to try again.")
     else:
-        tips.append(f"Check that the image contains a bootable system for this machine’s architecture ({item['arch']}). "
-                    "A data disk alone can’t start a machine.")
+        tips.append("Check that the file you chose has a system on it. A disk that holds only files can’t start a machine.")
     if item["os"] == "ubuntu" and item["memory"] < 4096:
         tips.append("Ubuntu may need more memory for the desktop. If this computer has enough free memory, "
                     "try 4096 MB or more in Settings while shut down.")
     if live and item.get("acceleration") == "tcg":
-        tips.append("Software emulation can take several minutes to start. Give it time if the screen is blank.")
+        tips.append("This machine is slower on this computer and can take several minutes to start. Give it time if the screen is blank.")
     if item["arch"] == "amd64":
-        other = "Legacy BIOS" if item["firmware"] == "uefi" else "UEFI"
-        tips.append(f"If no boot device is found, check Startup firmware in Settings while shut down. "
-                    f"Some images need {other}. You can switch back.")
+        other = "Older systems (BIOS)" if item["firmware"] == "uefi" else "Standard (UEFI)"
+        tips.append("If the screen says there is nothing to start from, shut down and open Settings. Under "
+                    f"Customize hardware, set Start as to {other}. You can switch back.")
     return tips
 
 
@@ -1248,7 +1247,35 @@ def contents(folder, config):
     return stamps
 
 
+class NoRoom(ValueError):
+    """Even the small note that goes with a machine in Trash has no room."""
+
+
 def move_to_trash(folder, config):
+    try:
+        return trash_machine(folder, config)
+    except OSError as exc:
+        if exc.errno not in (errno.ENOSPC, errno.EDQUOT):
+            raise
+        raise NoRoom("This computer is full, so this machine couldn’t be moved to Trash. It is still here. "
+                     "Empty the Trash or delete files you don’t need, then try again.") from None
+
+
+def delete_machine(folder, config):
+    # Only when the computer is too full for Trash. The machine leaves the
+    # library in one step, whole or not at all. What a crash leaves after
+    # that is cleaned up like an abandoned copy.
+    room = os.statvfs(LIBRARY)
+    require(room.f_bavail * room.f_frsize < 1 << 20, "There is room in Trash. Move this machine there instead.")
+    contents(folder, config)
+    gone = LIBRARY / f".deleted-{folder.name}"
+    move_exclusive(folder, gone)
+    sync(LIBRARY)
+    shutil.rmtree(gone, ignore_errors=True)
+    return dict(id=folder.name, deleted=True)
+
+
+def trash_machine(folder, config):
     trash_dirs(create=True)
     contents(folder, config)
     require(folder.stat().st_dev == FILES.stat().st_dev,
@@ -1377,7 +1404,7 @@ def action(folder, config, args, lease, monitor):
             "This machine has changed. Review it again before continuing.")
     # Earlier builds only marked deleted rows. Allow explicitly moving those
     # to the desktop Trash, without migrating anything during a read.
-    require((not config["trashed"] and verb not in ("restore", "purge")) or
+    require((not config["trashed"] and verb != "restore") or
             (config["trashed"] and verb in ("trash", "restore")),
             "This machine has moved. Refresh your library.")
     if verb in ("pause", "resume", "shutdown", "force-off"):
@@ -1454,6 +1481,10 @@ def action(folder, config, args, lease, monitor):
             config["media"] = config["iso"]
         elif verb == "trash":
             return move_to_trash(folder, config)
+        elif verb == "purge":
+            require(args.yes and args.if_revision,
+                    "Deleting permanently removes this machine and its disk. Use --yes and --if-revision.")
+            return delete_machine(folder, config)
         elif verb == "restore":
             config["trashed"] = 0
     save(folder, config)
@@ -1829,13 +1860,13 @@ if __name__ == "__main__":
             error = ("There isn’t enough free space on this computer. Delete restore points or files you don’t need, "
                      "then try again.")
         elif isinstance(exc, FileNotFoundError):
-            error = "A required file is missing. Check the image and your Virtual Machines installation."
+            error = "A file this needs is missing. Check that the file you chose is still there, then try again."
         elif isinstance(exc, PermissionError):
             error = "Cannot access a required file. Check your access and try again."
         else:
             error = "Cannot reach this machine. Check your library before trying again."
         if "--json" in sys.argv:
-            print(json.dumps({"error": error}))
+            print(json.dumps(dict(error=error, full=True) if isinstance(exc, NoRoom) else dict(error=error)))
         else:
             print(error, file=sys.stderr)
         sys.exit(1)

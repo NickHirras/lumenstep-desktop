@@ -249,7 +249,7 @@ def _session(endpoint, clipboard):
             if clipboard and not peer & BY_DEMAND:
                 raise ValueError(UNSUPPORTED)
             if not clipboard and peer & FILE_DISABLED:
-                raise ValueError("The guest has disabled file transfers.")
+                raise ValueError("The machine doesn’t take files.")
             agent.selection = bool(clipboard and peer & SELECTION)
             yield agent
         finally:
@@ -280,16 +280,16 @@ def send_text(path: Path | socket.socket, text: str) -> None:
                 if data is None:
                     continue
                 if kind == GRAB:
-                    raise ValueError("The guest clipboard changed. Start a new exchange to send text.")
+                    raise ValueError("Something else was copied in the machine. Send the text again.")
                 if kind == REQUEST and UINT.unpack(data)[0] == UTF8:
                     if len(encoded) > agent.max_clipboard:
-                        raise ValueError("The text is too large for the guest clipboard.")
+                        raise ValueError("The text is too long for the machine.")
                     agent.send_clipboard(CLIPBOARD, UINT.pack(UTF8) + encoded, deadline)
                     return
         except TimeoutError:
-            raise ValueError("The guest did not request the text. Start again and paste in the guest.") from None
+            raise ValueError("The text wasn’t pasted in time. Send it again, then paste in the machine.") from None
         except OSError:
-            raise ValueError("The guest disconnected before the clipboard exchange finished.") from None
+            raise ValueError("The machine stopped answering. Try again.") from None
 
 
 def receive_text(path: Path | socket.socket) -> str:
@@ -307,16 +307,16 @@ def receive_text(path: Path | socket.socket) -> str:
                     continue
                 if kind == GRAB:
                     if requested:
-                        raise ValueError("The guest clipboard changed before it could be copied.")
+                        raise ValueError("Something else was copied in the machine. Try again.")
                     if any(value == UTF8 for (value,) in UINT.iter_unpack(data)):
                         agent.send_clipboard(REQUEST, UINT.pack(UTF8), deadline)
                         requested = True
                 elif kind == RELEASE and requested:
-                    raise ValueError("The guest clipboard changed before it could be copied.")
+                    raise ValueError("Something else was copied in the machine. Try again.")
                 elif kind == CLIPBOARD and requested:
                     content = data[4:]
                     if UINT.unpack_from(data)[0] != UTF8:
-                        raise ValueError("The guest clipboard does not contain plain text.")
+                        raise ValueError("What was copied in the machine isn’t text.")
                     if len(content) > MAX_TEXT:
                         raise ValueError("Choose up to 64 KB of text.")
                     if b"\0" in content:
@@ -326,9 +326,9 @@ def receive_text(path: Path | socket.socket) -> str:
                     except UnicodeDecodeError:
                         raise ValueError("The text in the machine can’t be read. Copy plain text there, then try again.") from None
         except TimeoutError:
-            raise ValueError("No guest text arrived. Start again and copy the text in the guest.") from None
+            raise ValueError("No text arrived. Try again, then copy the text in the machine.") from None
         except OSError:
-            raise ValueError("The guest disconnected before the clipboard exchange finished.") from None
+            raise ValueError("The machine stopped answering. Try again.") from None
 
 
 def _file_status(agent, identifier, deadline, wait=True):
@@ -355,7 +355,7 @@ def _accepted(status, expected):
             4: "The guest does not have enough space for the file.",
             5: "Unlock the guest before sending a file.",
             6: UNSUPPORTED,
-            7: "The guest has disabled file transfers.",
+            7: "The machine doesn’t take files.",
         }
         if status not in failures:
             raise _ProtocolError(INVALID)
@@ -413,9 +413,9 @@ def send_file(path: Path | socket.socket, stream, name: str, size: int, progress
             finished = True
         except (OSError, _ProtocolError, ExchangeCancelled, KeyboardInterrupt) as error:
             if last_block:
-                raise ValueError("The guest did not confirm whether the file was saved.") from None
+                raise ValueError("The machine didn’t say whether it saved the file. Look in its Downloads folder.") from None
             if isinstance(error, OSError):
-                raise ValueError("The file transfer stopped before all bytes reached the guest.") from None
+                raise ValueError("The file didn’t reach the machine completely. Send it again.") from None
             raise
         finally:
             if started and not finished:

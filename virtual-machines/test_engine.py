@@ -348,33 +348,55 @@ class Machines(unittest.TestCase):
         self.assertEqual(len(self.vm("show", ident)["points"]), 2)
         self.assertFalse((folder / ".point-transaction").exists())
 
-    def test_delete_point_on_a_full_disk(self):
-        # A real, small file system, filled to its last byte.
+    def full_library(self, before):
+        """The library that before() makes, on a real, small file system filled to its last byte."""
         room = shutil.disk_usage("/dev/shm")
         if room.total > 256 << 20 or room.free < 16 << 20:
             self.skipTest("needs a small /dev/shm")
-        with self.img.open("ab") as image:
-            image.write(b"X" * (4 << 20))
-        ident = self.vm("create", self.img)["id"]
-        self.vm("save-point", ident, "--name", "Before the update")
+        before()
         small = tempfile.TemporaryDirectory(prefix="vm-full-", dir="/dev/shm")
         self.addCleanup(small.cleanup)
         shutil.copytree(self.home / "data", small.name, dirs_exist_ok=True)
         self.env["XDG_DATA_HOME"] = small.name
         self.library = Path(small.name) / "lumenstep/virtual-machines"
-        saved = self.vm("show", ident)
-        filler = Path(small.name) / "photos"
-        with filler.open("wb", buffering=0) as out, contextlib.suppress(OSError):
+        with (Path(small.name) / "photos").open("wb", buffering=0) as out, contextlib.suppress(OSError):
             while out.write(b"X" * (1 << 20)):
                 pass
         self.assertEqual(shutil.disk_usage(small.name).free, 0)
+        return small.name
+
+    def test_delete_point_on_a_full_disk(self):
+        def machine():
+            with self.img.open("ab") as image:
+                image.write(b"X" * (4 << 20))
+            self.vm("save-point", self.vm("create", self.img)["id"], "--name", "Before the update")
+        small = self.full_library(before=machine)
+        saved, = self.vm("list")
+        ident = saved["id"]
         self.vm("configure", ident, "--name", "No room", rejected=True)
         point, = saved["points"]
         after = self.vm("delete-point", ident, "--point", point["id"], "--yes", "--if-revision", saved["revision"])
         self.assertEqual(after["points"], [])
-        self.assertGreaterEqual(shutil.disk_usage(small.name).free, 3 << 20)
+        self.assertGreaterEqual(shutil.disk_usage(small).free, 3 << 20)
         self.assertEqual({path.name for path in (self.library / ident).iterdir()}, {"machine.json", "lease", "disk"})
         self.assertEqual(self.vm("configure", ident, "--name", "Room again")["name"], "Room again")
+
+    def test_trash_on_a_full_disk(self):
+        small = self.full_library(before=lambda: self.vm("create", self.img)["id"])
+        ident, = (row["id"] for row in self.vm("list"))
+        row = self.vm("show", ident)
+        refused = self.vm("trash", ident, rejected=True)
+        self.assertTrue(refused["full"])
+        self.assertIn("still here", refused["error"])
+        self.assertEqual(list((Path(small) / "Trash").glob("info/*")), [])
+        self.assert_same_machine(self.vm("show", ident), row)
+        # Deleting it needs no room, only an answer about this very machine.
+        self.vm("purge", ident, "--yes", rejected=True)
+        self.vm("purge", ident, "--yes", "--if-revision", "0" * 32, rejected=True)
+        self.assertEqual(self.vm("purge", ident, "--yes", "--if-revision", row["revision"]), dict(id=ident, deleted=True))
+        self.assertEqual(self.vm("list"), [])
+        self.assertEqual([p.name for p in self.library.iterdir() if ident in p.name], [])
+        self.assertGreater(shutil.disk_usage(small).free, 0)
 
     def test_interrupted_point_deletion(self):
         from unittest.mock import patch
@@ -615,7 +637,7 @@ class Machines(unittest.TestCase):
         self.assertTrue(cross["compatible"])
         self.assertEqual(cross["arch"], other)
         self.assertEqual(cross["supported_arches"], [other])
-        self.assertIn("software emulation", cross["warning"])
+        self.assertIn("slower", cross["warning"])
         self.vm("inspect", source, "--if-source", report["source_id"], rejected=True)
         self.vm("create", source, "--if-source", report["source_id"], rejected=True)
         wrong = self.vm("inspect", source, "--arch", host)
@@ -891,9 +913,9 @@ class Machines(unittest.TestCase):
         row = self.vm("create", source, "--memory", "512", "--cpus", "1", "--disk", "4")
         self.assertEqual((row["arch"], row["firmware"], row["os"]), (other, "uefi", "debian"))
         if other == "amd64":
-            self.assertTrue(any("Startup firmware" in tip for tip in row["boot_tips"]))
+            self.assertTrue(any("Start as" in tip for tip in row["boot_tips"]))
         else:
-            self.assertFalse(any("Legacy BIOS" in tip for tip in row["boot_tips"]))
+            self.assertFalse(any("BIOS" in tip for tip in row["boot_tips"]))
         ident = row["id"]
         live = self.vm("start", ident)
         self.assertEqual((live["state"], live["arch"], live["acceleration"]), ("running", other, "tcg"))

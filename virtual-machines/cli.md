@@ -167,8 +167,8 @@ Successful sends return the machine `id` in JSON mode. No connection is kept ope
 | `force-off ID --yes` | Immediately turn off the guest. Unsaved work may be lost |
 | `finish-install ID --yes --if-revision REV` | Eject the installer and start a stopped guest from its virtual disk. Use `--if-revision REV` from the reviewed row |
 | `eject ID` / `insert ID` | Remove the installer disc or, while stopped, reattach the same private copy |
-| `trash ID` / `restore ID` | Move a stopped machine to Trash or return it to the library |
-| `purge ID --yes --if-revision REV` | Permanently delete the reviewed machine in Trash, including its private disk and restore points |
+| `trash ID` / `restore ID` | Move a stopped machine to Trash or return it to the library. When the computer is too full to move it, the error has `"full": true` and the machine stays |
+| `purge ID --yes --if-revision REV` | Permanently delete the reviewed machine in Trash, including its private disk and restore points. A stopped machine that Trash has no room for can be deleted from the library |
 
 The library lives under `$XDG_DATA_HOME/lumenstep/virtual-machines` (normally `~/.local/share/lumenstep/virtual-machines`). Each stopped machine moves as a single folder to the freedesktop home Trash under `$XDG_DATA_HOME/Trash`. Its `.trashinfo` points back to the original library ID. Restoring in Files needs no running VM service. `list --trash` reads this same Trash. Names can repeat, so use the ID and a fresh revision for actions. If the library and Trash are on different drives or Trash is unavailable, the move fails and the machine stays in the library.
 

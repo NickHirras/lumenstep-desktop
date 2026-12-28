@@ -121,7 +121,7 @@ def _open_image(url):
 
 def _stream_image(response, out, size, digest, progress):
     if response.status != 200 or response.headers.get("Content-Encoding", "identity").lower() != "identity":
-        raise ValueError("The server did not return a complete installer image.")
+        raise ValueError("The server did not send the complete installer. Try again.")
     lengths = response.headers.get_all("Content-Length", [])
     if lengths and lengths != [str(size)]:
         raise ValueError("The server’s installer size differs from the catalog.")

@@ -180,7 +180,7 @@ class ExchangeTest(unittest.TestCase):
             self.closed(sock)
 
         with self.peer(scenario) as path:
-            with self.assertRaisesRegex(ValueError, "clipboard changed"):
+            with self.assertRaisesRegex(ValueError, "Something else was copied"):
                 vm_exchange.receive_text(path)
 
     def test_rejects_oversize_and_invalid_guest_text(self):
@@ -237,7 +237,7 @@ class ExchangeTest(unittest.TestCase):
             self.closed(sock)
 
         with patch.object(vm_exchange, "CLIPBOARD_TIMEOUT", 0.1), self.peer(scenario) as path:
-            with self.assertRaisesRegex(ValueError, "paste in the guest"):
+            with self.assertRaisesRegex(ValueError, "paste in the machine"):
                 vm_exchange.send_text(path, "expires")
         nonexistent = Path("/invalid/exchange")
         for text, reason in (("é" * 32769, "64 KB"), ("a\0b", "can’t be sent"), ("\ud800", "can’t be sent")):
@@ -309,7 +309,7 @@ class ExchangeTest(unittest.TestCase):
             self.assertEqual(read(sock), (12, struct.pack("<IQ", identifier, 1) + b"X"))
 
         with self.peer(disconnected) as path:
-            with self.assertRaisesRegex(ValueError, "did not confirm"):
+            with self.assertRaisesRegex(ValueError, "didn’t say whether"):
                 vm_exchange.send_file(path, io.BytesIO(b"X"), "x", 1, lambda *_: None)
 
     def test_malformed_final_status_leaves_file_outcome_unconfirmed(self):
@@ -323,7 +323,7 @@ class ExchangeTest(unittest.TestCase):
             self.closed(sock)
 
         with self.peer(scenario) as path:
-            with self.assertRaisesRegex(ValueError, "did not confirm"):
+            with self.assertRaisesRegex(ValueError, "didn’t say whether"):
                 vm_exchange.send_file(path, io.BytesIO(b"X"), "x", 1, lambda *_: None)
 
     def test_invalid_filename_and_size_fail_before_reading(self):

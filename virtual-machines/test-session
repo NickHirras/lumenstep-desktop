@@ -28,7 +28,7 @@ click() {
 python3 -c 'from pathlib import Path
 Path("Trial.iso").write_bytes(bytes(32769) + b"CD001" + bytes(2042))'
 sha256sum Trial.iso >original
-# A longer name places the sheet actions directly over Choose Image.
+# A longer name places the sheet actions directly over Clone This Computer.
 cp Trial.iso test-desktop-linux-amd64.iso
 wlrctl pointer move -4000 -4000
 wlrctl pointer move 855 658
@@ -53,16 +53,16 @@ sleep .8
 grim /out/new.png
 # Cross the covered button without leaving the window. Its hover redraw
 # used to paint over both actions, even after the pointer moved away.
-actions() { grim -g '550,563 290x48' -t ppm "$1"; }
+actions() { grim -g '550,597 290x48' -t ppm "$1"; }
 actions /tmp/before.ppm
-wlrctl pointer move -210 -71
+wlrctl pointer move -247 -38
 sleep .3
-wlrctl pointer move 210 71
+wlrctl pointer move 247 38
 sleep .3
 actions /tmp/after.ppm
 cmp /tmp/before.ppm /tmp/after.ppm
 # The overlapping point belongs to Cancel. The next open must be accepted.
-click 635 586
+click 608 620
 test "$(lumen-vm --json list)" = '[]'
 # Both entry points show the same clone review. Cancel before approval,
 # recover from a refusal, then cancel a temporary clone during the copy.

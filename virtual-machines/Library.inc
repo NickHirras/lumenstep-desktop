@@ -64,14 +64,11 @@ static NSImage *VMSystemImage(NSString *system) {
     return image;
 }
 
+// The processor a system is made for, by the name on a computer's box.
 static NSString *VMArchLabel(NSString *arch) {
-    if ([arch isEqual:@"arm64"]) return @"ARM64";
-    if ([arch isEqual:@"amd64"]) return @"AMD64";
+    if ([arch isEqual:@"arm64"]) return @"Arm";
+    if ([arch isEqual:@"amd64"]) return @"Intel or AMD";
     return @"";
-}
-
-static NSString *VMArchTitle(NSString *arch) {
-    return [arch isEqual:@"arm64"] ? @"ARM64 (64-bit Arm)" : @"AMD64 (64-bit Intel or AMD)";
 }
 
 static NSString *VMState(NSDictionary *machine) {
@@ -377,7 +374,7 @@ enum { VMHardware, VMCapacity, VMStorage, VMHistoryStorage, VMFreeSpace, VMNetwo
 - (BOOL)isFlipped { return YES; }
 - (id)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
-        NSString *names[] = {@"Hardware", @"Virtual capacity", @"On this computer", @"Includes restore points", @"Free on this computer", @"Network", @"Startup"};
+        NSString *names[] = {@"Memory and processor", @"Disk size", @"Space it uses here", @"Used by restore points", @"Free on this computer", @"Network", @"Startup"};
         for (int i=0; i<VMFactCount; i++) {
             labels[i] = VMLabel(self,LMTypeLabelSize,NO);
             values[i] = VMLabel(self,LMTypeLabelSize,YES);
@@ -389,26 +386,25 @@ enum { VMHardware, VMCapacity, VMStorage, VMHistoryStorage, VMFreeSpace, VMNetwo
 }
 - (void)showMachine:(NSDictionary *)m {
     NSString *media = [m objectForKey:@"media"];
-    NSString *startup = [media length] ? media : [NSString stringWithFormat:@"Disk · %@",
-        [[m objectForKey:@"firmware"] uppercaseString]];
+    NSString *startup = [media length] ? media : @"From its own disk";
     NSString *arch = [m objectForKey:@"arch"];
-    NSString *hardware = [NSString stringWithFormat:@"%@ · %@ CPU%@", VMMemory(m), [m objectForKey:@"cpus"],
+    NSString *hardware = [NSString stringWithFormat:@"%@ · %@ processor%@", VMMemory(m), [m objectForKey:@"cpus"],
         [[m objectForKey:@"cpus"] integerValue] == 1 ? @"" : @"s"];
     if ([arch length])
         hardware = [NSString stringWithFormat:@"%@ · %@", VMArchLabel(arch), hardware];
     [values[VMHardware] setStringValue:hardware];
     [values[VMCapacity] setStringValue:VMSize([m objectForKey:@"disk_bytes"])];
-    [values[VMCapacity] setToolTip:@"Capacity visible inside the virtual machine"];
+    [values[VMCapacity] setToolTip:@"The most this machine can hold. It only takes up space here as it fills."];
     [values[VMStorage] setStringValue:VMSize([m objectForKey:@"storage_bytes"])];
     [values[VMStorage] setToolTip:[NSString stringWithFormat:
-        @"Space used on this computer, including the virtual disk (%@), restore points and any installer disc.",
+        @"Space used on this computer, including its disk (%@), restore points and any installer disc.",
         VMSize([m objectForKey:@"disk_allocated_bytes"])]];
     [values[VMHistoryStorage] setStringValue:VMSize([m objectForKey:@"points_bytes"])];
     [values[VMHistoryStorage] setToolTip:@"Space used by restore points, included in space used on this computer"];
     lowSpace = [[m objectForKey:@"low_space"] boolValue];
     [values[VMFreeSpace] setStringValue:VMSize([m objectForKey:@"free_bytes"])];
     [values[VMFreeSpace] setToolTip:lowSpace ? @"Free up space on this computer to give this machine room to run and save changes." : nil];
-    [values[VMNetwork] setStringValue:[[m objectForKey:@"network"] isEqual:@"nat"] ? @"Shared" : @"Offline"];
+    [values[VMNetwork] setStringValue:[[m objectForKey:@"network"] isEqual:@"nat"] ? @"Connected" : @"Offline"];
     [labels[VMStartup] setStringValue:[media length] ? @"Disc" : @"Startup"];
     [values[VMStartup] setStringValue:startup];
     [values[VMStartup] setToolTip:startup];
@@ -464,7 +460,7 @@ enum { VMHardware, VMCapacity, VMStorage, VMHistoryStorage, VMFreeSpace, VMNetwo
 @implementation VMCatalogPane
 - (id)initWithArches:(NSArray *)labels chooser:(LMSetupChooser *)picker target:(id)target action:(SEL)action {
     if (!(self = [super initWithFrame:NSZeroRect])) return nil;
-    archLabel = [self label:@"Architecture" font:LMFont(LMTypeLabelSize, YES) role:LMSetupRoleInk];
+    archLabel = [self label:@"Made for" font:LMFont(LMTypeLabelSize, YES) role:LMSetupRoleInk];
     [archLabel setAlignment:LMViewIsRTL(self) ? NSRightTextAlignment : NSLeftTextAlignment];
     archSegments = [[[LMSegments alloc] initWithFrame:NSZeroRect labels:labels target:target action:action] autorelease];
     [archSegments setEqualWidths:NO];

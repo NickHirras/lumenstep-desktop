@@ -24,7 +24,7 @@
 <label for="choose">Choose a system</label>
 <figure>
 <a class="shot" href="../../screenshots/tour/virtual-machines.webp"><img src="../../screenshots/tour/virtual-machines.webp" width="1160" height="736" alt="LumenStep, Ubuntu, Debian and Alpine Linux in the installer catalog on an amd64 PC"></a>
-<figcaption id="choose-tip">Choose <b>Download an OS…</b> to browse verified installers for <b>AMD64</b> or <b>ARM64</b>, starting with this computer’s architecture. Already have an ISO or disk image? Drop it into the window. The app works from a private copy.</figcaption>
+<figcaption id="choose-tip">Choose <b>Download a System…</b> to browse verified installers, starting with those made for this computer. Already have an ISO or disk image? Drop it into the window. The app works from a private copy.</figcaption>
 </figure>
 <input id="review" name="view" type="radio" aria-describedby="review-tip">
 <label for="review">Review settings</label>
@@ -101,8 +101,8 @@
 <p>Open <a href="../files/">Files</a> → <b>Trash</b>, right-click the machine and choose <b>Restore from Trash</b>. Its disk and restore points return together. Emptying Trash deletes them permanently.</p></article>
 <article><h3>Share one item at a time</h3>
 <p>Clipboard and file sharing are off by default. Install <code>spice-vdagent</code> inside a trusted machine, then shut it down and turn on the sharing you want in Settings. Use <b>Share</b> to review each transfer. Text can go both ways. Files go into the machine.</p></article>
-<article><h3>Capture just the guest</h3>
-<p>Choose <b>View → Save Guest Screenshot</b> to save a picture at the guest’s own resolution. Your other windows, the toolbar and the rest of your desktop stay out of the picture.</p></article>
+<article><h3>Capture just the machine</h3>
+<p>Choose <b>View → Save Picture of Screen</b> to save a picture at the machine’s own resolution. Your other windows, the toolbar and the rest of your desktop stay out of the picture.</p></article>
 </div>
 
 <h2 id="automation">Scripts and agents</h2>
@@ -111,7 +111,7 @@
 <p>With the app installed, open <a href="../lumen/">Lumen</a> and enter <code>/vm</code> to browse machines or <code>/vm catalog</code> to choose an installer. For scripts, try <code>lumen-vm --json list</code>.</p>
 <a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/virtual-machines/cli.md">Command and JSON guide ↗</a></article>
 <article><h3>Review a command in a sandbox</h3>
-<p>Start from a clean machine with <code>qemu-guest-agent</code> installed. Turn on <b>Guest commands</b> in the sandbox’s settings before starting it. In <a href="../assistant/">Assistant</a> Safe Mode, review each Desktop MCP command before it runs. Commands can run as administrator and reveal file contents from the copy.</p>
+<p>Start from a clean machine with <code>qemu-guest-agent</code> installed. Turn on <b>Let tools run programs</b> in the sandbox’s settings before starting it. In <a href="../assistant/">Assistant</a> Safe Mode, review each Desktop MCP command before it runs. Commands can run as administrator and reveal file contents from the copy.</p>
 <a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/console.md#desktop-mcp-for-virtual-machines">Desktop MCP guide ↗</a></article>
 </div>
 

@@ -14,15 +14,15 @@ APT pulls in QEMU and UEFI firmware for both **amd64** and **arm64**, Bubblewrap
 
 ## Try a system
 
-1. Open **Virtual Machines**. Choose **Download an OS…** (Ctrl+D) to browse verified installers. The selector starts on this computer’s architecture and lets you switch between **AMD64** and **ARM64**; the catalog includes LumenStep on amd64 and Ubuntu, Debian and Alpine on both amd64 and arm64. Cross-architecture guests run with software emulation, which is slower than hardware acceleration. Browsing works offline. Select a system and choose **Continue** to review the source, size and suggested settings.
-2. Already have a file? Choose **Choose Image…** (Ctrl+O) or drop it into the library. An **ISO** is a disc for trying or installing a system. An **IMG**, **RAW** or standalone **QCOW2** is an existing virtual disk. Extract compressed files first. The app looks for a system name and processor type without mounting the image. A filename is only a hint. Confirmed AMD64 and ARM64 images automatically pick the matching architecture (running the other with software emulation); if an image doesn’t lock the architecture, you can pick **AMD64** or **ARM64** under **Customize hardware**. Unsupported bootloaders such as 32-bit-only UEFI images are rejected before copying.
+1. Open **Virtual Machines**. Choose **Download a System…** (Ctrl+D) to browse verified installers. The selector starts on **This computer** and lets you switch to systems made for the other kind of processor, **Arm** (arm64) or **Intel or AMD** (amd64); the catalog includes LumenStep on amd64 and Ubuntu, Debian and Alpine on both amd64 and arm64. A system made for the other kind runs with software emulation, which is slower. Browsing works offline. Select a system and choose **Continue** to review the source, size and suggested settings.
+2. Already have a file? Choose **Choose File…** (Ctrl+O) or drop it into the library. An **ISO** is a disc for trying or installing a system. An **IMG**, **RAW** or standalone **QCOW2** is an existing virtual disk. Extract compressed files first. The app looks for a system name and processor type without mounting the image. A filename is only a hint. Confirmed AMD64 and ARM64 images automatically pick the matching architecture (running the other with software emulation); if an image doesn’t lock the architecture, you can pick it as **Made for** under **Customize hardware**. Unsupported bootloaders such as 32-bit-only UEFI images are rejected before copying.
 3. Review the name. **Customize hardware** lets you change the architecture (when the image allows either), suggested memory, processors, startup firmware on AMD64 machines and disk limit for an installer. A new virtual disk uses space as you fill it.
-4. Leave **Network** set to **Offline** for a local trial. This computer can download an installer while the guest stays offline. Debian’s network installer needs internet access to install a desktop. Choose **Share this computer’s connection** only if you trust the guest. It can then reach services on your computer and local network as well as the internet.
+4. Leave **Network** set to **Offline** for a local trial. This computer can download an installer while the guest stays offline. Debian’s network installer needs internet access to install a desktop. Choose **Use this computer’s connection** only if you trust the guest. It can then reach services on your computer and local network as well as the internet.
 5. Choose **Download and Start** or **Create and Start**. The app checks the size and checksum of a catalog download before using it. You can cancel from the window or Activities. Once a local copy finishes, you can move or remove your original file.
 
 Follow the installer inside the guest. If it asks you to remove the disc, choose **Installation Finished… → Eject Disc** and follow its restart instructions. If you already shut down the guest, choose **Installation Finished… → Eject and Start** in the library to boot from its virtual disk. **Insert Disc** puts the installer back while the guest is off.
 
-If a machine won’t start, open **Startup Help** in its details or the screen’s **…** menu. It checks the attached disc, free space and settings. For an older PC image, shut down, open **Settings…** and try **Legacy BIOS**. Memory, processors and network can also be changed while the machine is off.
+If a machine won’t start, open **Startup Help** in its details or the screen’s **…** menu. It checks the attached disc, free space and settings. For an older PC image, shut down, open **Settings…** and set **Start as** to **Older systems (BIOS)**. Memory, processors and network can also be changed while the machine is off.
 
 ## Return to the desktop
 
@@ -34,7 +34,7 @@ Click the screen or **Use Keyboard** to type inside the guest. While captured, d
 
 **Mute** silences this window. **… → Match Window Size** asks a compatible guest to adjust its resolution. Other guests, including most startup screens, scale to fit. To change either default, shut down the machine and open **Settings…**. Guests have a playback device only. They cannot record your microphone through it.
 
-Choose **View → Save Guest Screenshot** or the picture button. With the keyboard released you can also use **Ctrl+S**. The PNG contains the guest’s screen at its original resolution, without window controls or anything else on the desktop. It goes into the screenshot folder you chose in LumenStep, normally Pictures. It leaves the clipboard alone.
+Choose **View → Save Picture of Screen** or the picture button. With the keyboard released you can also use **Ctrl+S**. The PNG contains the guest’s screen at its original resolution, without window controls or anything else on the desktop. It goes into the screenshot folder you chose in LumenStep, normally Pictures. It leaves the clipboard alone.
 
 ## Share one item at a time
 
@@ -42,8 +42,8 @@ While the machine is shut down, open **Settings…**. Turn on **Share text**, **
 
 Use **…** in the guest window or the **Share** menu. Each transfer has its own review.
 
-* **Send Clipboard Text…** offers the text you just copied on this computer. Confirm, then paste inside the guest within 30 seconds. Any application in that guest could read the text.
-* **Get Guest Text…** waits for you to copy text inside the guest. Copy it again if it was already selected. Review the result before replacing this computer’s clipboard. Both directions accept plain text up to 64 KiB.
+* **Send Copied Text…** offers the text you just copied on this computer. Confirm, then paste inside the guest within 30 seconds. Any application in that guest could read the text.
+* **Get Text…** waits for you to copy text inside the guest. Copy it again if it was already selected. Review the result before replacing this computer’s clipboard. Both directions accept plain text up to 64 KiB.
 * **Send File…** gives the guest a copy of one regular file up to 512 MiB. Look in the guest’s Downloads folder. The guest chooses the destination. No host folder is mounted and there is no automatic return path.
 
 ## Clone this computer
@@ -71,9 +71,9 @@ Cloning requires KVM on an amd64 installation with the LumenStep Btrfs layout, a
 
 Select a shut-down machine or one of its restore points. Choose **Machine → Create Sandbox…** (Ctrl+B). The sandbox gets an independent copy of the guest disk, including its accounts, credentials and files. Use a clean base image when granting tools access. Changes in the sandbox stay separate from the original.
 
-The sandbox is offline, with clipboard and file sharing disabled. You can use it normally without giving any tool access. For automation, install **qemu-guest-agent** inside the base system before making the copy. Shut down the sandbox, open **Settings…**, turn on **Guest commands** and start it. Programs can run as administrator inside the sandbox and return their output. See the [command API](cli.md#disposable-environments) for examples.
+The sandbox is offline, with clipboard and file sharing disabled. You can use it normally without giving any tool access. For automation, install **qemu-guest-agent** inside the base system before making the copy. Shut down the sandbox, open **Settings…**, turn on **Let tools run programs** and start it. Programs can run as administrator inside the sandbox and return their output. See the [command API](cli.md#disposable-environments) for examples.
 
-A sandbox stays in the library across restarts. Shut it down and choose **… → Keep Sandbox…** to turn it into a regular machine with guest commands revoked. **Discard Sandbox to Trash** moves the whole copy to the system Trash, where Files can restore it. Neither choice modifies the original.
+A sandbox stays in the library across restarts. Shut it down and choose **… → Keep Sandbox…** to turn it into a regular machine in which tools can’t run programs. **Discard Sandbox to Trash** moves the whole copy to the system Trash, where Files can restore it. Neither choice modifies the original.
 
 ## Save a place to come back to
 
@@ -83,13 +83,13 @@ Shut down the guest. Choose **Restore Points → Create Restore Point…** and g
 * **New Machine from Point…** makes an independent copy and leaves the original alone. For a copy of the current state, choose **Machine → Duplicate…** instead. Copies start shut down, offline, with no restore points. Files and accounts inside the guest are copied too.
 * **Delete Point…** permanently removes just that point after review. It works on a full disk too, and frees the point’s space at once. A machine can hold up to 64 points. When it is full, choose which point to remove before saving or restoring another one.
 
-**Virtual capacity** is the disk size the guest sees. **On this computer** includes the space allocated to the disk, installer copy, settings and all restore points. A nearly empty 64 GiB disk can use very little space. This measurement cannot tell how much free space the guest sees inside its own filesystem.
+**Disk size** is the disk size the guest sees. **Space it uses here** includes the space allocated to the disk, installer copy, settings and all restore points. A nearly empty 64 GiB disk can use very little space. This measurement cannot tell how much free space the guest sees inside its own filesystem.
 
 Saving and restoring copy disk data and can take time. Cancel from the window or Activities. Keep separate backups of important files. A restore point lives on the same drive as its machine.
 
 ## Trash
 
-Choose **… → Move to Trash** on a stopped machine. Its settings, private disk, restore points and installer copy move together to your computer’s Trash. The image you started with stays where you put it.
+Choose **… → Move to Trash** on a stopped machine. Its settings, private disk, restore points and installer copy move together to your computer’s Trash. The image you started with stays where you put it. When the disk is too full for that, the machine stays where it is and Virtual Machines says so. It then also offers **Delete Permanently**, which needs no free space.
 
 To get the machine back, open **Files → Trash**, right-click **Name (Virtual Machine)** and choose **Restore from Trash**. It reappears in Virtual Machines, ready to start. You can also choose **View → Trash** in Virtual Machines and click **Restore**. Both apps show the same machines.
 

@@ -227,8 +227,8 @@ static NSArray *ImageTypes(void) {
 - (void)installMenu {
     NSMenu *machines = LMUtilityMenu(AppTitle, @"Machine", YES);
     [self menu:machines title:@"New Virtual Machine…" action:@selector(openCatalog:) key:@"n"];
-    [self menu:machines title:@"Choose Image…" action:@selector(choose:) key:@"o"];
-    [self menu:machines title:@"Download an Operating System…" action:@selector(openCatalog:) key:@"d"];
+    [self menu:machines title:@"Choose File…" action:@selector(choose:) key:@"o"];
+    [self menu:machines title:@"Download a System…" action:@selector(openCatalog:) key:@"d"];
     [self menu:machines title:@"Clone This Computer…" action:@selector(cloneComputer:) key:@"k"];
     [self menu:machines title:@"Settings…" action:@selector(edit:) key:@","];
     [machines addItem:[NSMenuItem separatorItem]];
@@ -255,12 +255,12 @@ static NSArray *ImageTypes(void) {
         key:[NSString stringWithFormat:@"%C",(unichar)NSF11FunctionKey]];
     [fullItem setKeyEquivalentModifierMask:0];
     [self menu:view title:@"Release Keyboard" action:@selector(releaseKeyboard:) key:@""];
-    [self menu:view title:@"Save Guest Screenshot" action:@selector(saveScreenshot:) key:@"s"];
-    [self menu:view title:@"Play Guest Sound" action:@selector(toggleSound:) key:@""];
+    [self menu:view title:@"Save Picture of Screen" action:@selector(saveScreenshot:) key:@"s"];
+    [self menu:view title:@"Play Sound" action:@selector(toggleSound:) key:@""];
     [self menu:view title:@"Match Window Size" action:@selector(toggleResize:) key:@""];
     NSMenu *share = LMSubmenu([NSApp mainMenu],@"Share");
-    [self menu:share title:@"Send Clipboard Text…" action:@selector(sendText:) key:@""];
-    [self menu:share title:@"Get Guest Text…" action:@selector(receiveText:) key:@""];
+    [self menu:share title:@"Send Copied Text…" action:@selector(sendText:) key:@""];
+    [self menu:share title:@"Get Text…" action:@selector(receiveText:) key:@""];
     [self menu:share title:@"Send File…" action:@selector(sendFile:) key:@""];
     [self menu:share title:@"About Sharing…" action:@selector(sharingHelp:) key:@""];
     [self menu:view title:@"Send Ctrl+Alt+Delete" action:@selector(sendCAD:) key:@""];
@@ -506,7 +506,7 @@ static NSArray *ImageTypes(void) {
 - (void)help:(id)sender {
     [display releaseInput];
     [LMReview presentIn:window header:[self inset] title:@"Using Virtual Machines"
-        explanation:@"Choose an image or download a verified installer. An installer sees only the virtual disk. After installing, shut down inside the guest and choose Installation Finished. For an existing IMG, RAW or QCOW2 disk, choose the image itself.\n\nClick the screen to type. Desktop shortcuts such as Alt+Tab and Super go to the guest while captured. The pointer is always free. Click Release Keyboard or tap Left Ctrl+Alt to return here. F11 switches full screen.\n\nClosing the screen leaves the machine running. Shut it down from inside the guest before logging out."
+        explanation:@"A virtual machine is a second computer in a window. It has its own disk and can’t see your files.\n\nDownload a system, or choose an installer or disk file you already have. When its installer has finished, shut the machine down from its own menus and choose Installation Finished.\n\nClick the machine’s screen to type in it. Shortcuts such as Alt+Tab then go to the machine. To come back, click Release Keyboard or tap the left Ctrl and Alt keys together. F11 fills the screen.\n\nClosing the window leaves the machine on. Shut it down from its own menus before you log out."
         confirm:nil target:nil action:NULL];
 }
 - (void)showProblem:(NSString *)message {
@@ -624,40 +624,39 @@ static NSArray *ImageTypes(void) {
     } else if (empty) {
         heading = inTrash ? @"No virtual machines in Trash" : @"Create a virtual machine";
         sub = inTrash ? @"Machines you move to Trash also appear in Files." :
-            @"Choose an image, download a system or clone this computer. Each machine gets its own virtual disk.";
-        action = inTrash ? @"All Machines" : @"Choose Image…";
+            @"A virtual machine is a second computer in a window. Try another system without changing this one.";
+        action = inTrash ? @"All Machines" : @"Choose File…";
         icon = inTrash ? LMIconBack : LMIconFolder;
-        note = inTrash ? @"" : @"You can also drop an ISO, IMG, RAW or QCOW2 file here.";
+        note = inTrash ? @"" : @"You can also drop an .iso, .img, .raw or .qcow2 file here.";
     } else {
         heading = VMName([self items],selected);
         sub = inTrash ? [NSString stringWithFormat:@"Moved to Trash on %@", LMFormatDateTime(
             [NSDate dateWithTimeIntervalSince1970:[[selected objectForKey:@"trashed"] doubleValue]],nil,LMDateYear)] : VMStateForHost(selected,[self hostArch]);
         if (live && ![[selected objectForKey:@"sandbox"] boolValue]) {
             NSString *acceleration = [selected objectForKey:@"acceleration"];
-            if ([acceleration isEqual:@"kvm"]) sub = [sub stringByAppendingString:@" · Hardware acceleration"];
-            if ([acceleration isEqual:@"tcg"]) sub = [sub stringByAppendingString:@" · Software emulation"];
+            if ([acceleration isEqual:@"tcg"]) sub = [sub stringByAppendingString:@" · Slower on this computer"];
         }
         action = !available ? @"Refresh" : inTrash ? @"Restore" : live ? @"Show Screen" : @"Start";
         icon = !available ? LMIconRefresh : inTrash ? LMIconUndo : live ? LMIconComputer : LMIconPlay;
         note = stuck ? @"This machine is on but doesn’t answer. It may be busy, so wait a moment and refresh. If that doesn’t help, choose Force Off in More Actions." :
             copied ? @"A copy of this machine is being made. You can use it again when that is done." :
             !available ? @"Its files may have been moved, or belong to a drive that isn’t connected. Look for them in Files, then refresh." :
-            inTrash ? @"Restore here or in Files. Emptying Trash permanently deletes this machine, its virtual disk and restore points." :
+            inTrash ? @"Restore here or in Files. Emptying Trash permanently deletes this machine, everything on its disk and its restore points." :
             [[selected objectForKey:@"temporary"] boolValue] ?
                 @"Turning off this temporary clone permanently deletes it and everything on its disk. Closing its window leaves it running." :
             [[selected objectForKey:@"sandbox"] boolValue] ?
                 ([[selected objectForKey:@"guest_commands"] boolValue] ?
-                @"Guest commands are on. Shut down and open Settings to turn them off." :
+                @"Tools you approve can run programs in this copy. Shut down and open Settings to turn that off." :
                 @"Offline copy. Use More Actions to keep it or move it to Trash.") :
             live ? @"Closing the screen leaves this machine on. Shut it down before logging out." :
-            inserted ? @"The installer can only see this machine’s virtual disk." :
-            @"Changes stay on this machine’s private disk.";
+            inserted ? @"The installer can’t reach this computer’s files. It only sees this machine’s own disk." :
+            @"Whatever you do in this machine stays in it.";
     }
     if (job && !copying) {
-        sub = [[job name] isEqual:@"inspect"] ? @"Checking the image…" :
+        sub = [[job name] isEqual:@"inspect"] ? @"Checking the file…" :
             ([[job name] isEqual:@"start"] || [[job name] isEqual:@"finish-install"]) ? @"Starting…" : @"Updating…";
     } else if ([shutdownID isEqual:[selected objectForKey:@"id"]] && live) {
-        note = @"Shutdown requested. Check the machine’s screen for a question.";
+        note = @"The machine was asked to shut down. If it stays on, look at its screen for a question.";
     } else if (lowSpace && !inTrash) {
         note = @"Low space on this computer. Free up space for this machine to run and save changes.";
     }
@@ -694,7 +693,7 @@ static NSArray *ImageTypes(void) {
     CGFloat mw = VMStyle(more,@"More Actions",LMIconEllipsis,YES);
     [disc setAction:inserted ? @selector(finishInstall:) : @selector(changeMedia:)];
     CGFloat dw = VMStyle(disc,inserted ? @"Installation Finished…" : @"Insert Disc",inserted ? LMIconEject : LMIconDrive,NO);
-    CGFloat downloadWidth = VMStyle(downloadButton,@"Download an OS…",LMIconDown,NO);
+    CGFloat downloadWidth = VMStyle(downloadButton,@"Download a System…",LMIconDown,NO);
     CGFloat cloneWidth = VMStyle(cloneButton,@"Clone This Computer…",LMIconCopy,NO);
     CGFloat helpWidth = VMStyle(bootHelp,@"Startup Help",LMIconInfo,NSWidth(frame) < LMSizeSheet+LMSpace8);
     NSString *pointsLabel = [NSString stringWithFormat:@"Restore Points (%lu)",(unsigned long)[[self points] count]];
@@ -932,7 +931,7 @@ static NSArray *ImageTypes(void) {
     CGFloat reserve = lw+5*gap+LMStableTextWidth(focused ? @"Left Ctrl+Alt releases the keyboard" :
         @"Click the screen to type",LMTypeLabelSize,LMTypeBoldWeight);
     CGFloat soundWidth = VMStyle(soundButton,soundOn ? @"Mute" : @"Unmute",LMIconAudio,NO);
-    CGFloat shotWidth = VMStyle(shotButton,@"Save Guest Screenshot",LMIconImage,YES);
+    CGFloat shotWidth = VMStyle(shotButton,@"Save Picture of Screen",LMIconImage,YES);
     [soundButton setHidden:trailing < reserve+soundWidth];
     if (![soundButton isHidden]) {
         trailing -= soundWidth+gap;
@@ -944,7 +943,7 @@ static NSArray *ImageTypes(void) {
         trailing -= shotWidth+gap;
         [shotButton setFrame:LMLogicalRect(area,NSMakeRect(trailing,y,shotWidth,LMSizeTarget),rtl)];
         [shotButton setEnabled:!job && !captureActivity && [display isConnected]];
-        [shotButton setToolTip:@"Save Guest Screenshot (Ctrl+S)"];
+        [shotButton setToolTip:@"Save Picture of Screen (Ctrl+S)"];
     }
     CGFloat labelWidth = trailing-lw-4*gap;
     NSString *status = paused ? @"Paused" : focused ? @"Left Ctrl+Alt releases the keyboard" :
@@ -972,8 +971,8 @@ static NSArray *ImageTypes(void) {
     if (![connection isHidden]) {
         NSString *message = displayStatus ?: problem ?: noticeText;
         if (transferring) {
-            message = canceling ? @"Canceling…" : [transferVerb isEqual:@"send-text"] ? @"Paste in the guest now" :
-                [transferVerb isEqual:@"receive-text"] ? @"Copy text in the guest now" : @"Sending file to the guest…";
+            message = canceling ? @"Canceling…" : [transferVerb isEqual:@"send-text"] ? @"Paste in the machine now" :
+                [transferVerb isEqual:@"receive-text"] ? @"Copy text in the machine now" : @"Sending the file…";
             CGFloat stopWidth = VMStyle(transferStop,@"Cancel",-1,NO);
             [transferStop setEnabled:!canceling];
             [transferStop setFrame:LMLogicalRect(area,NSMakeRect(w-stopWidth-gap,NSMinY(screen),stopWidth,LMSizeTarget),rtl)];
@@ -1006,7 +1005,7 @@ static NSArray *ImageTypes(void) {
         caption = [caption stringByAppendingString:@"  ·  Temporary sandbox · Deleted at shutdown"];
     else if (viewing && [[selected objectForKey:@"sandbox"] boolValue])
         caption = [caption stringByAppendingString:[[selected objectForKey:@"guest_commands"] boolValue] ?
-            @"  ·  Sandbox · Guest commands on" : @"  ·  Sandbox"];
+            @"  ·  Sandbox · Tools can run programs" : @"  ·  Sandbox"];
     if (![[window title] isEqual:caption]) [window setTitle:caption];
     if ([window isKeyWindow]) [(owner ?: self)->fullItem setTitle:fs ? @"Leave Full Screen" : @"Enter Full Screen"];
     for (NSView *v in [NSArray arrayWithObjects:display,library,guestFinish,keyboard,full,tools,pause,guestLabel,connection,retry,nil])
@@ -1276,7 +1275,7 @@ static NSArray *ImageTypes(void) {
             Replace(&source,nil);
             Replace(&fingerprint,nil);
             [self layout];
-            [LMReview presentIn:window header:[self inset] title:@"Choose another image"
+            [LMReview presentIn:window header:[self inset] title:@"This file can’t be used"
                 explanation:reason confirm:nil target:nil action:NULL];
         } else {
             Replace(&profile,result);
@@ -1307,6 +1306,11 @@ static NSArray *ImageTypes(void) {
             [self layout];
             [LMReview presentIn:window header:[self inset] title:@"The installer is still attached"
                 explanation:error confirm:nil target:nil action:NULL];
+        } else if ([verb isEqual:@"trash"] && [[result objectForKey:@"full"] boolValue] && [window isVisible] &&
+                   [[selected objectForKey:@"state"] isEqual:@"stopped"]) {
+            [self layout];
+            [self offerDeletion:[NSString stringWithFormat:@"“%@” couldn’t be moved to Trash",VMName([self items],selected)]
+                explanation:@"This computer is full. To keep the machine, choose Cancel, then empty the Trash or delete files you don’t need.\n\nYou can also delete the machine right now. Everything on its disk and all of its restore points would be gone for good."];
         } else [self showProblem:error];
         if (showingPoints && [window isKeyWindow]) [self focusPoints];
         [self refresh];
@@ -1317,8 +1321,8 @@ static NSArray *ImageTypes(void) {
     if ([verb isEqual:@"delete-point"]) notice = @"Restore point deleted.";
     if ([verb isEqual:@"restore-point"]) notice = @"Restored. You can return to the previous state with the new “Before restore” point.";
     if ([verb isEqual:@"duplicate"]) notice = @"New machine ready. Its network is offline.";
-    if ([verb isEqual:@"sandbox"]) notice = @"Sandbox ready. Its network, sharing and guest commands are off.";
-    if ([verb isEqual:@"keep"]) notice = @"Machine kept. Guest commands are off.";
+    if ([verb isEqual:@"sandbox"]) notice = @"Sandbox ready. It is offline and shares nothing.";
+    if ([verb isEqual:@"keep"]) notice = @"Machine kept. Tools can’t run programs in it.";
     if (notice) {
         [self publishPointJobResult:result verb:verb];
         Replace(&pointStatus,showingPoints ? notice : nil);
@@ -1368,7 +1372,7 @@ static NSArray *ImageTypes(void) {
     NSString *host = [[NSURL URLWithString:[item objectForKey:@"url"]] host];
     BOOL emulated = item && ![[item objectForKey:@"arch"] isEqual:[self hostArch]];
     NSString *caption = item ? [NSString stringWithFormat:
-        emulated ? @"%@ from %@ · Verified · Emulated in software" : @"%@ from %@ · Verified before starting",
+        emulated ? @"%@ from %@ · Slower on this computer" : @"%@ from %@ · Checked before it starts",
         VMSize([item objectForKey:@"size"]),host] : @"Choose a system to continue.";
     [catalogChoices setCaption:caption attention:NO];
 }
@@ -1402,7 +1406,7 @@ static NSArray *ImageTypes(void) {
     if (![self canOpen] || catalogFlow) return;
     NSArray *catalog = [snapshot objectForKey:@"catalog"];
     if (![catalog count]) {
-        [self showProblem:@"No downloads are available. Choose a local image instead."];
+        [self showProblem:@"There is nothing to download right now. Choose a file you already have instead."];
         return;
     }
     Replace(&problem,nil);
@@ -1418,20 +1422,20 @@ static NSArray *ImageTypes(void) {
     catalogFlow = [[[LMSetupFlow alloc] initWithFrame:[surface bounds] delegate:self] autorelease];
     [surface addSubview:catalogFlow];
     catalogChoices = [[[LMSetupChooser alloc] initWithName:@"Operating systems" searchable:NO compact:NO] autorelease];
-    catalogPane = [[[VMCatalogPane alloc] initWithArches:[NSArray arrayWithObjects:VMArchLabel(host),VMArchLabel(other),nil]
+    catalogPane = [[[VMCatalogPane alloc] initWithArches:[NSArray arrayWithObjects:@"This computer",VMArchLabel(other),nil]
         chooser:catalogChoices target:self action:@selector(catalogArchChanged:)] autorelease];
     catalogArch = [catalogPane archSegments];
     [catalogArch setSelectedIndex:initialIndex];
     [[catalogChoices picker] setTarget:self changed:@selector(catalogChanged:)];
     [self populateCatalogForArch:[catalogArches objectAtIndex:initialIndex] preferOS:nil];
     LMSetupPage *page = [LMSetupPage pageWithIdentifier:@"catalog" title:@"Choose an operating system"
-        message:@"Download a verified installer. Starts on this computer’s architecture, or switch to emulate the other."];
+        message:@"The system is downloaded, checked and started in its own window. Nothing on this computer is replaced."];
     page->icon = LMIconDown;
     page->shape = 3;
     page->body = [catalogPane retain];
     page->focus = [[[catalogChoices picker] list] retain];
     page->leading = @"Back";
-    page->secondary = @"Choose Image…";
+    page->secondary = @"Choose File…";
     page->primary = @"Continue";
     [catalogFlow present:page forward:YES animated:NO];
     [self layout];
@@ -1464,7 +1468,7 @@ static NSArray *ImageTypes(void) {
     if (![self allows:_cmd]) return;
     [display releaseInput];
     NSString *tips = [[selected objectForKey:@"boot_tips"] componentsJoinedByString:@"\n\n"];
-    if (![tips length]) tips = @"Check that the virtual disk and installer are available, then refresh the library.";
+    if (![tips length]) tips = @"Choose Machines, then Refresh. If the machine still doesn’t start, look for its files in Files.";
     NSString *question = [NSString stringWithFormat:@"Starting “%@”",VMName([self items],selected)];
     [LMReview presentIn:window header:[self inset] title:question explanation:tips confirm:nil target:nil action:NULL];
 }
@@ -1475,7 +1479,7 @@ static NSArray *ImageTypes(void) {
     BOOL live = Live(reviewed);
     NSString *message = live ?
         @"If the installer asks you to remove the disc, eject it here. Then follow its restart instructions inside the machine. If it hasn’t finished, choose Cancel." :
-        @"This removes the installer disc and starts the installed system from its virtual disk. You can insert the disc again while the machine is shut down.";
+        @"This removes the installer disc and starts the installed system. You can insert the disc again while the machine is shut down.";
     if (!live && [[reviewed objectForKey:@"network"] isEqual:@"nat"])
         message = [message stringByAppendingString:@" This machine shares your network connection."];
     LMReview *sheet = [LMReview presentIn:window header:[self inset]
@@ -1497,8 +1501,8 @@ static NSArray *ImageTypes(void) {
 - (void)choose:(id)sender {
     if (![self canOpen]) return;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
-    [panel setTitle:@"Choose an Installer or Disk Image"];
-    [panel setPrompt:@"Image"];
+    [panel setTitle:@"Choose an Installer or Disk File"];
+    [panel setPrompt:@"File"];
     [panel setResolvesAliases:NO];
     NSString *downloads = [NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
     [panel setDirectory:[[NSFileManager defaultManager] fileExistsAtPath:downloads] ? downloads : NSHomeDirectory()];
@@ -1528,7 +1532,7 @@ static NSArray *ImageTypes(void) {
     struct stat st;
     if (![path isAbsolutePath] || ![ImageTypes() containsObject:[[path pathExtension] lowercaseString]] ||
         lstat([path fileSystemRepresentation],&st) || !S_ISREG(st.st_mode)) {
-        [self showProblem:@"Choose a local ISO, IMG, RAW or QCOW2 file. Links and devices can’t be used."];
+        [self showProblem:@"Choose an installer or disk file on this computer. Its name ends in .iso, .img, .raw or .qcow2."];
         return;
     }
     Replace(&fingerprint,VMFingerprint(st));
@@ -1546,8 +1550,8 @@ static NSArray *ImageTypes(void) {
     NSNumber *cpus = [data objectForKey:@"cpus"];
     NSString *disk = [data objectForKey:@"disk_bytes"] ? VMSize([data objectForKey:@"disk_bytes"]) :
         [NSString stringWithFormat:@"%@ GB",[data objectForKey:@"disk"]];
-    return [NSString stringWithFormat:@"%@ · Suggested hardware · %@ memory · %@ %@ · %@ disk",
-        VMArchLabel(arch),VMMemory(data),cpus,[cpus integerValue] == 1 ? @"processor" : @"processors",disk];
+    return [NSString stringWithFormat:@"%@%@ memory · %@ %@ · %@ disk",
+        [arch isEqual:[self hostArch]] ? @"" : [VMArchLabel(arch) stringByAppendingString:@" · "],VMMemory(data),cpus,[cpus integerValue] == 1 ? @"processor" : @"processors",disk];
 }
 - (void)sheetArchChanged:(LMChoice *)sender {
     LMFormSheet *sheet = (LMFormSheet *)[LMReview activeIn:window];
@@ -1585,11 +1589,11 @@ static NSArray *ImageTypes(void) {
     BOOL crossArch = ![guestArch isEqual:host];
     NSString *name = [reviewed objectForKey:@"name"];
     NSString *message = downloading ? [NSString stringWithFormat:
-        @"This computer will download %@ from %@ and verify it. The installer gets its own virtual disk.",
+        @"This computer will download %@ from %@ and check it. The machine gets its own disk and can’t change your files.",
         VMSize([profile objectForKey:@"size"]),[[NSURL URLWithString:[profile objectForKey:@"url"]] host]] :
         creating ? [NSString stringWithFormat:installer ?
-        @"Start from a copy of “%@”. The installer gets a new virtual disk. Your original file and drives stay separate." :
-        @"Start from a private copy of “%@”. Changes stay in the copy. Your original image and drives stay separate.",
+        @"Start from a copy of “%@”. The machine gets its own disk and can’t change your files." :
+        @"Start from a copy of “%@”. Your file stays as it is, and the machine can’t change your other files.",
         [source lastPathComponent]] :
         @"These settings apply to this machine the next time it starts.";
     if (downloading && crossArch) {
@@ -1599,7 +1603,7 @@ static NSArray *ImageTypes(void) {
             if ([tagged length] <= 80) name = tagged;
         }
         message = [message stringByAppendingFormat:
-            @" This %@ machine runs with software emulation on this computer.",tag];
+            @" It is made for %@ computers, so it is slower on this one.",tag];
     }
     if ([[profile objectForKey:@"warning"] length])
         message = [message stringByAppendingFormat:@"\n\n%@",[profile objectForKey:@"warning"]];
@@ -1613,37 +1617,36 @@ static NSArray *ImageTypes(void) {
         remedy:@"Use 1 to 80 characters on one line."];
     BOOL sandboxed = [[reviewed objectForKey:@"sandbox"] boolValue];
     LMChoice *net = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
-    [net addItemsWithTitles:[NSArray arrayWithObjects:@"Offline",@"Share this computer’s connection",nil]];
+    [net addItemsWithTitles:[NSArray arrayWithObjects:@"Offline",@"Use this computer’s connection",nil]];
     [net selectItemAtIndex:[[reviewed objectForKey:@"network"] isEqual:@"nat"]];
     [net setToolTip:@"Network"];
     [net setEnabled:!sandboxed];
     [sheet addControl:@"network" label:@"Network" control:net
-        help:sandboxed ? @"Sandboxes stay offline. Keep this machine to enable networking." :
-            @"Sharing lets the machine reach the internet, your local network and services on this computer."];
+        help:sandboxed ? @"A sandbox stays offline. To connect it, choose Keep Sandbox first." :
+            @"Connected, the machine can reach the internet, the other devices on your network and this computer."];
     if (!creating) {
         if (sandboxed) {
-            [self addSwitch:@"guest_commands" label:@"Guest commands" to:sheet
-                help:@"Allow approved tools to run programs and read their output in this copy. They can use administrator privileges inside it. The system in the machine needs the “qemu-guest-agent” package."];
+            [self addSwitch:@"guest_commands" label:@"Let tools run programs" to:sheet
+                help:@"Tools you approve, such as Assistant, can run programs in this copy, also as its administrator. The copy needs the helper program “qemu-guest-agent”."];
         } else {
             [self addSwitch:@"clipboard" label:@"Share text" to:sheet
-                help:@"Send or receive plain text once at a time. The clipboard never syncs by itself. The system in the machine needs the “spice-vdagent” package; many already have it."];
+                help:@"Send or get copied text, one piece at a time. Nothing is shared by itself."];
             [self addSwitch:@"files" label:@"Send files" to:sheet
-                help:@"Choose and confirm one file at a time. No folders are shared. The system in the machine needs the “spice-vdagent” package; many already have it."];
+                help:@"Send one file at a time. No folders are shared."];
         }
-        [self addSwitch:@"sound" label:@"Play sound" to:sheet help:@"Only while the screen is open. The microphone stays private."];
+        [self addSwitch:@"sound" label:@"Play sound" to:sheet help:@"Only while the machine’s screen is open. It can’t use your microphone."];
         [self addSwitch:@"auto_resize" label:@"Match window size" to:sheet
-            help:@"Ask the guest to change resolution. Other screens scale to fit."];
+            help:@"The machine’s screen changes size with its window."];
     }
     [sheet addDetailsDisclosure:@"Customize hardware"];
     NSArray *allowed = [profile objectForKey:@"supported_arches"];
     if (creating && !downloading) {
         LMChoice *archChoice = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
         [archChoice setAutoenablesItems:NO];
-        [archChoice addItemsWithTitles:[NSArray arrayWithObjects:VMArchTitle(host),VMArchTitle(other),nil]];
-        [[archChoice itemAtIndex:0] setRepresentedObject:@"This computer"];
-        [[archChoice itemAtIndex:1] setRepresentedObject:@"Emulated"];
+        [archChoice addItemsWithTitles:[NSArray arrayWithObjects:@"This computer’s kind",[VMArchLabel(other) stringByAppendingString:@" (slower)"],nil]];
+        [[archChoice itemAtIndex:0] setRepresentedObject:VMArchLabel(host)];
         [archChoice selectItemAtIndex:[guestArch isEqual:other] ? 1 : 0];
-        [archChoice setToolTip:@"Architecture"];
+        [archChoice setToolTip:@"Made for"];
         BOOL locked = [allowed isKindOfClass:[NSArray class]] && [allowed count] == 1;
         if (locked) {
             [[archChoice itemAtIndex:[guestArch isEqual:host] ? 1 : 0] setEnabled:NO];
@@ -1652,27 +1655,27 @@ static NSArray *ImageTypes(void) {
             [archChoice setTarget:self];
             [archChoice setAction:@selector(sheetArchChanged:)];
         }
-        [sheet addControl:@"arch" label:@"Architecture" control:archChoice
-            help:locked ? [NSString stringWithFormat:@"This image’s startup files require %@.",VMArchLabel(guestArch)] :
-                @"Defaults to this computer’s processor, or emulates the other in software."];
+        [sheet addControl:@"arch" label:@"Made for" control:archChoice
+            help:locked ? [NSString stringWithFormat:@"This system only runs on %@ computers.",VMArchLabel(guestArch)] :
+                @"The kind of processor the system is made for. If you aren’t sure, leave it."];
     }
     [sheet addField:@"memory" label:@"Memory (MB)" required:YES value:[[reviewed objectForKey:@"memory"] stringValue]
         help:@"1,024 MB is 1 GB." remedy:@"Enter a whole number from 256 to 65536."];
     [sheet addField:@"cpus" label:@"Processors" required:YES value:[[reviewed objectForKey:@"cpus"] stringValue]
         help:nil remedy:@"Enter a whole number from 1 to 32."];
-    if (installer) [sheet addField:@"disk" label:@"Virtual disk limit (GB)" required:YES
+    if (installer) [sheet addField:@"disk" label:@"Disk size (GB)" required:YES
         value:[[reviewed objectForKey:@"disk"] stringValue] help:@"Space is used as you fill the disk."
         remedy:@"Enter a whole number from 1 to 2048."];
     BOOL canOfferBios = [guestArch isEqual:@"amd64"] || (creating && !downloading &&
         (![allowed isKindOfClass:[NSArray class]] || [allowed count] != 1 || [allowed containsObject:@"amd64"]));
     if (canOfferBios) {
         LMChoice *boot = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
-        [boot addItemsWithTitles:[NSArray arrayWithObjects:@"UEFI",@"Legacy BIOS",nil]];
+        [boot addItemsWithTitles:[NSArray arrayWithObjects:@"Standard (UEFI)",@"Older systems (BIOS)",nil]];
         [boot selectItemAtIndex:[guestArch isEqual:@"amd64"] && [[reviewed objectForKey:@"firmware"] isEqual:@"bios"]];
         [boot setEnabled:[guestArch isEqual:@"amd64"]];
-        [boot setToolTip:@"Startup firmware"];
-        [sheet addControl:@"firmware" label:@"Startup firmware" control:boot
-            help:@"Use Legacy BIOS for older AMD64 systems that won’t start with UEFI. ARM64 uses UEFI."];
+        [boot setToolTip:@"Start as"];
+        [sheet addControl:@"firmware" label:@"Start as" control:boot
+            help:@"Choose Older systems if one from before about 2012 doesn’t start. You can switch back."];
     }
     [sheet setTextScale:1 touch:NO rightToLeft:LMViewIsRTL(surface)];
     [sheet focusFieldForKey:@"name" selectingRange:NSMakeRange(0,[name length])];
@@ -1804,7 +1807,7 @@ static NSArray *ImageTypes(void) {
 }
 - (void)createPoint:(id)sender {
     if (![self allows:_cmd]) return;
-    NSString *message = [NSString stringWithFormat:@"Save the virtual disk and settings of “%@” so you can return to them later.",
+    NSString *message = [NSString stringWithFormat:@"Save “%@” as it is now, with its files and settings, so you can return to it later.",
         VMName([self items],selected)];
     [self namePointCommand:@"save-point" point:nil title:@"Create Restore Point" explanation:message confirm:@"Create" name:@""];
 }
@@ -1816,7 +1819,7 @@ static NSArray *ImageTypes(void) {
         explanation:@"Copy system apps and your Dock preferences into an offline sandbox. It signs in by itself with administrator access. You will be asked for a password."
         confirm:@"Clone and Start" target:self action:@selector(confirmClone:)];
     [sheet setValidator:self];
-    [sheet addField:@"name" label:@"Name" required:YES value:name help:@"The virtual disk starts at 32 GB and grows to fit your files."
+    [sheet addField:@"name" label:@"Name" required:YES value:name help:@"It has room for 32 GB, or more if your files need it."
         remedy:@"Use 1 to 80 characters on one line."];
     NSButton *personal = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
     [personal setButtonType:NSSwitchButton];
@@ -1849,7 +1852,7 @@ static NSArray *ImageTypes(void) {
     NSString *machine = VMName([self items],selected);
     NSString *from = point ? [NSString stringWithFormat:@"“%@” on “%@”",VMPointName([self points],point),machine] :
         [NSString stringWithFormat:@"“%@”",machine];
-    NSString *message = [NSString stringWithFormat:@"Try changes in a separate copy of %@. It includes the files and accounts on that disk. The original stays untouched.\n\nThe copy starts offline with sharing and guest commands off. Keep it or move it to Trash when you’re done.",from];
+    NSString *message = [NSString stringWithFormat:@"Try changes in a separate copy of %@. It includes the files and accounts on that disk. The original stays untouched.\n\nThe copy starts offline and shares nothing with this computer. Keep it or move it to Trash when you’re done.",from];
     NSString *name = [@"Sandbox of " stringByAppendingString:[selected objectForKey:@"name"]];
     [self namePointCommand:@"sandbox" point:point title:@"Create Sandbox" explanation:message
         confirm:@"Create Sandbox" name:[name length] <= 80 ? name : @"Sandbox"];
@@ -1859,7 +1862,7 @@ static NSArray *ImageTypes(void) {
     Replace(&reviewed,selected);
     LMReview *sheet = [LMReview presentIn:window header:[self inset]
         title:[NSString stringWithFormat:@"Keep “%@”?",VMName([self items],reviewed)]
-        explanation:@"This copy becomes a regular virtual machine. Guest commands turn off. The network and sharing stay off until you enable them."
+        explanation:@"This copy becomes a regular virtual machine. It stays offline and shares nothing until you change that in Settings."
         confirm:@"Keep Machine" target:self action:@selector(confirmSandbox:)];
     [sheet setConstructive:YES];
 }
@@ -2022,13 +2025,15 @@ static NSArray *ImageTypes(void) {
             @"Unsaved work in this virtual machine will be lost. Try Shut Down first. This computer will stay on."
         confirm:[[reviewed objectForKey:@"temporary"] boolValue] ? @"Force Off and Delete" : @"Force Off" target:self action:@selector(confirm:)];
 }
+- (void)offerDeletion:(NSString *)question explanation:(NSString *)message {
+    Replace(&reviewed,selected);
+    [LMReview presentIn:window header:[self inset] title:question explanation:message
+        confirm:@"Delete Permanently" target:self action:@selector(confirm:)];
+}
 - (void)destructiveTrash:(id)sender {
     if (![self allows:_cmd]) return;
-    Replace(&reviewed,selected);
-    [LMReview presentIn:window header:[self inset]
-        title:[NSString stringWithFormat:@"Delete “%@” permanently?",VMName([self items],reviewed)]
-        explanation:@"This permanently deletes the machine, everything on its virtual disk and all of its restore points. Your original image is left alone."
-        confirm:@"Delete Permanently" target:self action:@selector(confirm:)];
+    [self offerDeletion:[NSString stringWithFormat:@"Delete “%@” permanently?",VMName([self items],selected)]
+        explanation:@"This deletes the machine, everything on its disk and all of its restore points. The installer or disk file you started from stays."];
 }
 - (void)confirm:(LMReview *)sheet {
     if ([sheet confirmed]) [self run:Live(reviewed) || Unanswering(reviewed) ? @"force-off" : @"purge" machine:reviewed
@@ -2047,14 +2052,14 @@ static NSArray *ImageTypes(void) {
     if (inTrash) [self menu:menu title:@"Delete Permanently…" action:@selector(destructiveTrash:) key:@""];
     else if (Live(selected)) {
         if (viewing) {
-            [self menu:menu title:@"Save Guest Screenshot" action:@selector(saveScreenshot:) key:@""];
-            [self menu:menu title:@"Play Guest Sound" action:@selector(toggleSound:) key:@""];
+            [self menu:menu title:@"Save Picture of Screen" action:@selector(saveScreenshot:) key:@""];
+            [self menu:menu title:@"Play Sound" action:@selector(toggleSound:) key:@""];
             [self menu:menu title:@"Match Window Size" action:@selector(toggleResize:) key:@""];
             [menu addItem:[NSMenuItem separatorItem]];
             if (![[selected objectForKey:@"sandbox"] boolValue]) {
                 if ([[selected objectForKey:@"clipboard"] boolValue]) {
-                    [self menu:menu title:@"Send Clipboard Text…" action:@selector(sendText:) key:@""];
-                    [self menu:menu title:@"Get Guest Text…" action:@selector(receiveText:) key:@""];
+                    [self menu:menu title:@"Send Copied Text…" action:@selector(sendText:) key:@""];
+                    [self menu:menu title:@"Get Text…" action:@selector(receiveText:) key:@""];
                 }
                 if ([[selected objectForKey:@"files"] boolValue])
                     [self menu:menu title:@"Send File…" action:@selector(sendFile:) key:@""];

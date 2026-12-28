@@ -18,6 +18,7 @@ ARCH_NAMES = {"amd64": "64-bit Intel or AMD", "arm64": "64-bit Arm", "i386": "32
               "armhf": "32-bit Arm", "armel": "32-bit Arm",
               "riscv64": "64-bit RISC-V", "ppc64el": "64-bit PowerPC",
               "s390x": "IBM Z", "loong64": "64-bit LoongArch"}
+SLOWER = "This system is made for {} computers, so it is slower on this one."
 
 # Label prefix, user-facing name, memory in MiB, blank disk in GiB, CPUs.
 SYSTEMS = {
@@ -555,23 +556,18 @@ def identify(stream, filename, kind, defaults, requested_arch=None):
             compatible=False,
             arch=host,
             supported_arches=[],
-            warning=(f"This image needs {processors} UEFI firmware. "
-                     "Choose a 64-bit Intel or AMD (amd64) or 64-bit Arm (arm64) image."),
+            warning=(f"This system is made for {processors} computers, which a virtual machine can’t be here. "
+                     "Choose one for 64-bit Intel or AMD, or for 64-bit Arm."),
         )
         return result
 
     if requested_arch and bootable is not None and requested_arch not in bootable:
         if bios and requested_arch == "arm64" and "arm64" not in arches:
-            if not efi:
-                warning = ("This disc starts with Legacy BIOS, which requires an amd64 virtual machine. "
-                           "Choose amd64 or pick a 64-bit Arm (arm64) image with UEFI.")
-            else:
-                processors = " or ".join(ARCH_NAMES[arch] for arch in sorted(arches))
-                warning = (f"This disc starts with Legacy BIOS or {processors} UEFI, which cannot start as "
-                           "64-bit Arm (arm64). Choose amd64 or pick a 64-bit Arm (arm64) image with UEFI.")
+            warning = ("This system is made for Intel or AMD computers and can’t start as 64-bit Arm (arm64). "
+                       "Choose Intel or AMD (amd64), or another file.")
         else:
             processors = " or ".join(ARCH_NAMES[arch] for arch in sorted(arches or bootable))
-            warning = (f"This image needs {processors} UEFI firmware and cannot start as "
+            warning = (f"This system is made for {processors} computers and can’t start as "
                        f"{ARCH_NAMES[requested_arch]} ({requested_arch}).")
         result.update(
             compatible=False,
@@ -602,30 +598,28 @@ def identify(stream, filename, kind, defaults, requested_arch=None):
 
     if stored_arch and filename_arch and stored_arch != filename_arch and not arches:
         hint = "installer metadata" if info_arch else "disc label"
-        result["warning"] = f"The file name and {hint} disagree about the processor type."
+        result["warning"] = f"The file name and {hint} disagree about the kind of computer this is made for."
     elif arches and target_arch not in arches and not (bios and target_arch == "amd64"):
         processors = " or ".join(ARCH_NAMES[arch] for arch in sorted(arches))
-        result["warning"] = (f"The detected UEFI bootloader is for {processors}. "
-                             "Check the architecture under Customize hardware.")
+        result["warning"] = (f"This system looks made for {processors} computers. "
+                             "Check Made for under Customize hardware.")
     elif target_arch != host:
         if arches and filename_arch and filename_arch not in arches:
-            result["warning"] = (f"The file name and UEFI bootloader disagree. "
-                                 f"This {ARCH_NAMES[target_arch]} ({target_arch}) image will run with software emulation on this computer.")
+            result["warning"] = ("The file’s name and its contents disagree. "
+                                 f"It is made for {ARCH_NAMES[target_arch]} computers, so it is slower on this one.")
         elif arches or (bios and not efi and complete):
-            result["warning"] = (f"This {ARCH_NAMES[target_arch]} ({target_arch}) image will run with "
-                                 "software emulation on this computer.")
+            result["warning"] = SLOWER.format(ARCH_NAMES[target_arch])
         elif detected == target_arch:
             hint = ("installer metadata" if info_arch else "disc label") if stored_arch else "file name"
-            result["warning"] = (f"The {hint} suggests {ARCH_NAMES[target_arch]} ({target_arch}), "
-                                 "which runs with software emulation on this computer.")
+            result["warning"] = (f"The {hint} says this is made for {ARCH_NAMES[target_arch]} computers, "
+                                 "so it is slower on this one.")
         else:
-            result["warning"] = (f"This {ARCH_NAMES[target_arch]} ({target_arch}) machine will run with "
-                                 "software emulation on this computer.")
+            result["warning"] = SLOWER.format(ARCH_NAMES[target_arch])
     elif detected == host and filename_arch and arches and filename_arch not in arches:
-        result["warning"] = (f"The file name and UEFI bootloader disagree. "
-                             f"The bootloader is for {ARCH_NAMES[detected]}.")
+        result["warning"] = ("The file’s name and its contents disagree. "
+                             f"It is made for {ARCH_NAMES[detected]} computers.")
     elif detected and not arches and detected != host and (detected, host) != ("i386", "amd64"):
         hint = "installer metadata" if stored_arch else "file name"
         processor = ARCH_NAMES[detected]
-        result["warning"] = f"The {hint} suggests {processor}. Check that the image matches the selected architecture."
+        result["warning"] = f"The {hint} says this is made for {processor} computers. Check Made for under Customize hardware."
     return result
