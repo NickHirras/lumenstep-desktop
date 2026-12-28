@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 import zlib
@@ -276,6 +277,19 @@ EXPECTED_PROBE = {
 
 
 class ProjectStudioUnitTests(unittest.TestCase):
+    def test_a_build_that_never_stops_talking_or_leaves_something_running(self):
+        run = lambda script, timeout=20: project_studio._run_bounded_command(
+            ['bash', '-c', script], cwd=Path('/tmp'), env=dict(os.environ), timeout=timeout)
+        code, said, late = run('head -c 5000000 /dev/zero | tr "\\0" x; echo; echo END; exit 3')
+        self.assertEqual((code, late, said.endswith('END\n')), (3, False, True))
+        self.assertLessEqual(len(said), project_studio.MAX_BUILD_OUTPUT)
+        started = time.monotonic()
+        self.assertEqual(run('echo done; sleep 20 &')[:2], (0, 'done\n'))
+        self.assertLess(time.monotonic() - started, 10)
+        code, said, late = run('echo begun; sleep 20', timeout=0.5)
+        self.assertEqual((code, late), (124, True))
+        self.assertIn('begun', said)
+
     def setUp(self):
         self.enterContext(patch.object(lumen_mcp, 'GLib', None))
         self._tmp = tempfile.TemporaryDirectory(prefix='lumen-studio-test-')

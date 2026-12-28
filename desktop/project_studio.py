@@ -1562,28 +1562,42 @@ def _sanitized_build_env(*, extra_cpath: Path | None = None) -> dict[str, str]:
     return env
 
 
+MAX_BUILD_OUTPUT = 1 << 20
+
+
 def _run_bounded_command(cmd: list[str], *, cwd: Path, env: dict[str, str], timeout: float) -> tuple[int, str, bool]:
+    """Run a build within its time. Of what it prints, the last megabyte is kept."""
     proc = subprocess.Popen(
-        cmd,
-        cwd=str(cwd),
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        errors='replace',
-        start_new_session=True,
+        cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, start_new_session=True,
     )
+    out = bytearray()
+
+    def drain():
+        with proc.stdout:
+            while chunk := proc.stdout.read1(65536):
+                out.extend(chunk)
+                if len(out) > 2 * MAX_BUILD_OUTPUT:
+                    del out[:-MAX_BUILD_OUTPUT]
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+    late = False
     try:
-        out, _ = proc.communicate(timeout=timeout)
-        return int(proc.returncode or 0), out or '', False
+        proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
+        late = True
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
             proc.kill()
-        out, _ = proc.communicate()
-        return 124, (out or '') + f'\nbuild timed out after {timeout:.0f}s\n', True
+        proc.wait()
+    # A program the build left running may hold its output open. Nobody waits for that one.
+    reader.join(2.0)
+    said = bytes(out[-MAX_BUILD_OUTPUT:]).decode('utf-8', 'replace')
+    if late:
+        return 124, f'{said}\nbuild timed out after {timeout:.0f}s\n', True
+    return int(proc.returncode or 0), said, False
 
 
 def build_lumenkit_project(
