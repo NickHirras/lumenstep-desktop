@@ -63,6 +63,27 @@ END:VEVENT
         self.assertEqual([datetime.fromtimestamp(row["start"], timezone.utc).hour for row in rows], [14, 13, 13])
         self.assertEqual([row["end"] - row["start"] for row in rows], [3600] * 3)
 
+    def test_rule_that_never_rests(self):
+        # A stranger's invitation must not take the calendar away.
+        events = Book("calendar", self.registry.ref_default_calendar())
+        client = events.backend().client
+        flags = ECal.OperationFlags.DISABLE_ITIP_MESSAGE
+        rules = {"plain": "", "weekly": "RRULE:FREQ=WEEKLY;COUNT=3\n", "second": "RRULE:FREQ=SECONDLY\n",
+                 "minutes": "RRULE:FREQ=DAILY;BYHOUR=1,2,3;BYMINUTE=" + ",".join(map(str, range(60))) + "\n"}
+        for name, rule in rules.items():
+            event = I.Component.new_from_string(
+                f"BEGIN:VEVENT\nUID:rest-{name}\nSUMMARY:{name}\nDTSTART:20260601T090000Z\n"
+                f"DTEND:20260601T100000Z\n{rule}END:VEVENT\n")
+            _, uid = client.create_object_sync(event, flags, None)
+            self.addCleanup(client.remove_object_sync, uid, None, ECal.ObjModType.ALL, flags, None)
+        start = datetime(2026, 6, 1, tzinfo=timezone.utc)
+        begun = time.monotonic()
+        rows = events.request(dict(op="list", start=start.timestamp(), end=(start + timedelta(days=300)).timestamp(),
+                                   offset=0, limit=50))["rows"]
+        self.assertLess(time.monotonic() - begun, 5)
+        titles = sorted(row["title"] for row in rows)
+        self.assertEqual(titles, ["minutes", "plain", "second", "weekly", "weekly", "weekly"])
+
     def test_contact_work_details(self):
         people = Book("contacts", self.registry.ref_default_address_book())
         backend = people.backend()

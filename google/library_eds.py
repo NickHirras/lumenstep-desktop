@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Read a calendar interval or a page of an address book. Apply account-scoped changes."""
 import random
+import re
 import threading
 import time
 import unicodedata
@@ -10,6 +11,11 @@ from eds import AddressBook, Calendar, Conflict, contact_record, event_record, v
 from gi.repository import GObject
 from google_card import GoogleCards
 from profiles import Notice
+
+
+# An event that repeats more often than hourly. No calendar shows one usefully, and a
+# single invitation with such a rule makes millions of dates out of a year.
+RELENTLESS = re.compile(r"^RRULE[^:]*:.*(FREQ=(SECONDLY|MINUTELY)|BY(SECOND|MINUTE)=[^;]*,)", re.M | re.I)
 
 
 def folded(text):
@@ -131,7 +137,23 @@ class Book:
             if folded(req.get("q", "")) in folded(record["detail"]):
                 rows.append(record)
             return True
-        client.generate_instances_sync(start, end, None, collect, None)
+        repeating = client.get_object_list_sync("(has-recurrences?)", None)[1]
+        relentless = {event.get_uid() for event in repeating
+                      if RELENTLESS.search(event.as_ical_string().replace("\r\n ", ""))}
+        if not relentless:
+            client.generate_instances_sync(start, end, None, collect, None)
+        else:
+            # Everything else is still expanded. These show their first date only.
+            seen = set()
+            for event in client.get_object_list_sync("#t", None)[1]:
+                uid = event.get_uid()
+                if uid in seen:
+                    continue
+                seen.add(uid)
+                if uid not in relentless:
+                    client.generate_instances_for_object_sync(event, start, end, None, collect)
+                elif start <= event.get_dtstart().as_timet_with_zone(event.get_dtstart().get_timezone()) < end:
+                    collect(event, None, None)
         return page(sorted(rows, key=lambda row: (row["start"], row["id"])), req)
 
     def get(self, uid):
