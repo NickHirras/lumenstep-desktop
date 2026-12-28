@@ -736,7 +736,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             }
             gx += 16.0;
             if (btConn) {
-                connDrawBtRune(gx + 6.5, gy, 0.85, ink);
+                drawBluetoothRune(gx + 6.5, gy, 0.85, ink);
                 gx += 16.0;
             }
             if (quietOn) {

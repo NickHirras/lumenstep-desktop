@@ -395,6 +395,21 @@ def check_casting(d):
     page.shot('casting-refused')
     page.show(casting=dict(casting, devices=devices, error='Selected TV is no longer available.', errorTarget=''))
     page.strip('Selected TV is no longer available.')
+    # Forgetting a device says what it will take to cast to it again.
+    known = [dict(devices[1], paired=True), dict(devices[0], id='cast:den', name='Den TV', protocol='googlecast', manual=True)]
+    page.show(casting=dict(casting, devices=known))
+    for tid, name, again in (('airplay:1', 'Living Room TV', 'type the code it shows'), ('cast:den', 'Den TV', 'enter its address')):
+        assert d.click('casting.forget.' + tid) == [], d.last
+        words = ' '.join(str(name) for name in d.names())
+        assert f'Forget “{name}”?' in words and f'To cast to it again, you will have to {again}.' in words, words
+        page.shot('casting-forget')
+        d.key('Escape')
+    # Each device is pictured as what it is.
+    page.show(casting=dict(casting, devices=[
+        dict(devices[1], kind='tv', active=True), dict(devices[0], kind='computer'),
+        dict(devices[1], id='airplay:2', name='Kitchen', kind='speaker')],
+        session=dict(state='casting', status='Casting', targetName='Living Room TV', protocolLabel='AirPlay 2')))
+    page.shot('casting-kinds')
     # With large text the words on a device's own buttons grow as the page's do, and not only the buttons.
     page.show(casting=dict(casting, devices=devices), font_size=20)
     page.shot('casting-large')

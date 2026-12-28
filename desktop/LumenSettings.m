@@ -12,6 +12,7 @@
 #import "../kit/LumenBar.inc"
 #import "../kit/LumenTransport.inc"
 #include "NativeLevel.inc"
+#include "NativeDeviceIcon.inc"
 #import "../kit/LumenClipboard.h"
 #import "../kit/LumenOptionSheet.inc"
 #import "../kit/LumenPhotoSheet.inc"
@@ -1131,63 +1132,6 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
 }
 @end
 
-// Vector Bluetooth device category glyph drawn crisply inside `box`.
-static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color) {
-    CGFloat side=MIN(NSWidth(box),NSHeight(box));
-    CGFloat s=side/16.0;
-    CGFloat cx=NSMidX(box), cy=NSMidY(box);
-    [NSGraphicsContext saveGraphicsState];
-    [color setStroke];
-    [color setFill];
-    NSBezierPath *path=[NSBezierPath bezierPath];
-    [path setLineWidth:MAX(1.2,1.5*s)];
-    [path setLineCapStyle:NSRoundLineCapStyle];
-    [path setLineJoinStyle:NSRoundLineJoinStyle];
-    if ([cat isEqual:@"headphones"]) {
-        [path appendBezierPathWithArcWithCenter:NSMakePoint(cx,cy-0.5*s) radius:5.0*s startAngle:180 endAngle:360];
-        [path stroke];
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx-6.1*s,cy-0.5*s,2.7*s,5.6*s) xRadius:1.2*s yRadius:1.2*s] fill];
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx+3.4*s,cy-0.5*s,2.7*s,5.6*s) xRadius:1.2*s yRadius:1.2*s] fill];
-    } else if ([cat isEqual:@"speaker"]) {
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx-4.6*s,cy-6.0*s,9.2*s,12.0*s) xRadius:1.8*s yRadius:1.8*s] stroke];
-        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx-1.3*s,cy-3.8*s,2.6*s,2.6*s)] fill];
-        [path appendBezierPathWithOvalInRect:NSMakeRect(cx-2.5*s,cy-0.2*s,5.0*s,5.0*s)];
-        [path stroke];
-    } else if ([cat isEqual:@"keyboard"]) {
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx-6.4*s,cy-4.0*s,12.8*s,8.0*s) xRadius:1.5*s yRadius:1.5*s] stroke];
-        CGFloat kxs[]={-3.8,-1.3,1.3,3.8};
-        for (int i=0;i<4;i++)
-            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx+kxs[i]*s-0.7*s,cy-2.0*s,1.4*s,1.4*s)] fill];
-        [path moveToPoint:NSMakePoint(cx-3.4*s,cy+1.8*s)];
-        [path lineToPoint:NSMakePoint(cx+3.4*s,cy+1.8*s)];
-        [path stroke];
-    } else if ([cat isEqual:@"mouse"]) {
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx-3.9*s,cy-5.8*s,7.8*s,11.6*s) xRadius:3.9*s yRadius:3.9*s] stroke];
-        [path moveToPoint:NSMakePoint(cx,cy-3.5*s)];
-        [path lineToPoint:NSMakePoint(cx,cy-0.8*s)];
-        [path stroke];
-    } else if ([cat isEqual:@"phone"]) {
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx-3.7*s,cy-6.0*s,7.4*s,12.0*s) xRadius:1.4*s yRadius:1.4*s] stroke];
-        [path moveToPoint:NSMakePoint(cx-1.2*s,cy+3.7*s)];
-        [path lineToPoint:NSMakePoint(cx+1.2*s,cy+3.7*s)];
-        [path stroke];
-    } else if ([cat isEqual:@"computer"]) {
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx-5.8*s,cy-4.6*s,11.6*s,7.4*s) xRadius:1.3*s yRadius:1.3*s] stroke];
-        [path moveToPoint:NSMakePoint(cx-6.8*s,cy+4.6*s)];
-        [path lineToPoint:NSMakePoint(cx+6.8*s,cy+4.6*s)];
-        [path stroke];
-    } else {
-        [path moveToPoint:NSMakePoint(cx-3.6*s,cy-3.0*s)];
-        [path lineToPoint:NSMakePoint(cx+3.6*s,cy+3.0*s)];
-        [path lineToPoint:NSMakePoint(cx,cy+5.8*s)];
-        [path lineToPoint:NSMakePoint(cx,cy-5.8*s)];
-        [path lineToPoint:NSMakePoint(cx+3.6*s,cy-3.0*s)];
-        [path lineToPoint:NSMakePoint(cx-3.6*s,cy+3.0*s)];
-        [path stroke];
-    }
-    [NSGraphicsContext restoreGraphicsState];
-}
-
 @interface BluetoothDeviceRow : NSView {
     NSDictionary *device;
     NSButton *primaryBtn, *secondaryBtn;
@@ -1318,7 +1262,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     NSBezierPath *chipPath=[NSBezierPath bezierPathWithRoundedRect:chip xRadius:9 yRadius:9];
     [LMRawColor(connected ? p.accentSoft : p.surfaceAltBg) setFill];
     [chipPath fill];
-    drawBluetoothCategoryIcon(text(device,@"category"),NSInsetRect(chip,7,7),
+    drawDeviceIcon(text(device,@"category"),NSMidX(chip),NSMidY(chip),chipSize-14,
         LMRawColor(connected ? p.accentText : p.muted));
 
     CGFloat reserveRight=pad;
@@ -5251,11 +5195,16 @@ static BOOL wholeState(id message) {
     }
     if ([key hasPrefix:@"casting.forget."]) {
         NSString *tid=[key substringFromIndex:15];
-        NSString *tName=@"this TV";
+        NSDictionary *found=nil;
         for (NSDictionary *dev in field(field(state,@"casting"),@"devices"))
-            if ([text(dev,@"id") isEqual:tid]) { tName=text(dev,@"name"); break; }
-        [self review:@"Forget TV?"
-              reason:[NSString stringWithFormat:@"Forget “%@”? Any saved pairing credentials for this TV will be removed.",tName]
+            if ([text(dev,@"id") isEqual:tid]) { found=dev; break; }
+        NSMutableArray *again=[NSMutableArray array];
+        if (number(found,@"manual")) [again addObject:@"enter its address"];
+        if (number(found,@"paired")) [again addObject:@"type the code it shows"];
+        [self review:[NSString stringWithFormat:@"Forget “%@”?",found ? text(found,@"name") : @"This TV"]
+              reason:[again count] ? [NSString stringWithFormat:@"To cast to it again, you will have to %@.",
+                                                                [again componentsJoinedByString:@" and "]]
+                                   : @"It leaves this list until it is found again."
              confirm:@"Forget"
              request:[NSArray arrayWithObjects:@"casting.forget",tid,nil]];
         return;
@@ -7514,7 +7463,7 @@ static BOOL wholeState(id message) {
             [rowDict setObject:[NSNumber numberWithBool:active] forKey:@"connected"];
             [rowDict setObject:[NSNumber numberWithBool:pairing] forKey:@"connecting"];
             [rowDict setObject:sub forKey:@"subtitle"];
-            [rowDict setObject:[text(dev,@"category") isEqual:@"speaker"] ? @"speaker" : @"computer" forKey:@"category"];
+            [rowDict setObject:[text(dev,@"kind") length] ? text(dev,@"kind") : @"tv" forKey:@"category"];
             NSButton *pBtn=active
                 ? [self button:[sState isEqual:@"casting"] ? @"Stop" : @"Cancel" key:@"casting.stop.device"]
                 : [self button:@"Cast" key:[@"casting.cast." stringByAppendingString:tid]];

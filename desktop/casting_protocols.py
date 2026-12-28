@@ -113,10 +113,21 @@ class CastTarget:
     p2p_peer_path: str = ''
     hw_address: str = ''
 
+    @property
+    def kind(self) -> str:
+        """What a person would call the device, for its picture: a Mac takes AirPlay as a television does."""
+        if self.protocol == 'airplay2':
+            if self.model.startswith(('Mac', 'iMac')):
+                return 'computer'
+            if self.model.startswith('AudioAccessory'):     # Apple's own speakers
+                return 'speaker'
+        return 'speaker' if self.category == 'speaker' else 'tv'
+
     def to_dict(self, *, active: bool = False) -> dict:
         return {
             'id': self.id,
             'name': self.name,
+            'kind': self.kind,
             'protocol': self.protocol,
             'protocolLabel': PROTOCOL_LABELS.get(self.protocol, self.protocol),
             'host': self.host,

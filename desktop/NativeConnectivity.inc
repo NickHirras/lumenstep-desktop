@@ -1,75 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Native Temporary-plane Bluetooth & Network Quick-Controls cards for LumenShell.
 #import "../kit/LumenBar.inc"
+#include "NativeDeviceIcon.inc"
 
 static void connDrawRoundedStroke(NSRect r, CGFloat radius, CGFloat width, NSColor *color) {
     NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius];
     [p setLineWidth:width];
     [color setStroke];
     [p stroke];
-}
-
-static void connDrawBtRune(CGFloat cx, CGFloat cy, CGFloat s, NSColor *color) {
-    NSBezierPath *p = [NSBezierPath bezierPath];
-    [p setLineWidth:MAX(1.2, 1.5 * s)];
-    [p setLineCapStyle:NSRoundLineCapStyle];
-    [p setLineJoinStyle:NSRoundLineJoinStyle];
-    [p moveToPoint:NSMakePoint(cx - 3.6 * s, cy - 3.0 * s)];
-    [p lineToPoint:NSMakePoint(cx + 3.6 * s, cy + 3.0 * s)];
-    [p lineToPoint:NSMakePoint(cx, cy + 6.0 * s)];
-    [p lineToPoint:NSMakePoint(cx, cy - 6.0 * s)];
-    [p lineToPoint:NSMakePoint(cx + 3.6 * s, cy - 3.0 * s)];
-    [p lineToPoint:NSMakePoint(cx - 3.6 * s, cy + 3.0 * s)];
-    [color setStroke];
-    [p stroke];
-}
-
-static void connDrawBtCategory(NSString *cat, CGFloat cx, CGFloat cy, CGFloat size, NSColor *color) {
-    CGFloat s = size / 16.0;
-    [NSGraphicsContext saveGraphicsState];
-    [color setStroke];
-    [color setFill];
-    NSBezierPath *p = [NSBezierPath bezierPath];
-    [p setLineWidth:MAX(1.2, 1.5 * s)];
-    [p setLineCapStyle:NSRoundLineCapStyle];
-    [p setLineJoinStyle:NSRoundLineJoinStyle];
-    if ([cat isEqual:@"headphones"]) {
-        [p appendBezierPathWithArcWithCenter:NSMakePoint(cx, cy - 0.5 * s) radius:5.0 * s startAngle:180 endAngle:360];
-        [p stroke];
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - 6.1 * s, cy - 0.5 * s, 2.7 * s, 5.6 * s) xRadius:1.2 * s yRadius:1.2 * s] fill];
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx + 3.4 * s, cy - 0.5 * s, 2.7 * s, 5.6 * s) xRadius:1.2 * s yRadius:1.2 * s] fill];
-    } else if ([cat isEqual:@"speaker"]) {
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - 4.6 * s, cy - 6.0 * s, 9.2 * s, 12.0 * s) xRadius:1.8 * s yRadius:1.8 * s] stroke];
-        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 1.3 * s, cy - 3.8 * s, 2.6 * s, 2.6 * s)] fill];
-        [p appendBezierPathWithOvalInRect:NSMakeRect(cx - 2.5 * s, cy - 0.2 * s, 5.0 * s, 5.0 * s)];
-        [p stroke];
-    } else if ([cat isEqual:@"keyboard"]) {
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - 6.4 * s, cy - 4.0 * s, 12.8 * s, 8.0 * s) xRadius:1.5 * s yRadius:1.5 * s] stroke];
-        CGFloat kxs[] = {-3.8, -1.3, 1.3, 3.8};
-        for (int i = 0; i < 4; i++)
-            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx + kxs[i] * s - 0.7 * s, cy - 2.0 * s, 1.4 * s, 1.4 * s)] fill];
-        [p moveToPoint:NSMakePoint(cx - 3.4 * s, cy + 1.8 * s)];
-        [p lineToPoint:NSMakePoint(cx + 3.4 * s, cy + 1.8 * s)];
-        [p stroke];
-    } else if ([cat isEqual:@"mouse"]) {
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - 3.9 * s, cy - 5.8 * s, 7.8 * s, 11.6 * s) xRadius:3.9 * s yRadius:3.9 * s] stroke];
-        [p moveToPoint:NSMakePoint(cx, cy - 3.5 * s)];
-        [p lineToPoint:NSMakePoint(cx, cy - 0.8 * s)];
-        [p stroke];
-    } else if ([cat isEqual:@"phone"]) {
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - 3.7 * s, cy - 6.0 * s, 7.4 * s, 12.0 * s) xRadius:1.4 * s yRadius:1.4 * s] stroke];
-        [p moveToPoint:NSMakePoint(cx - 1.2 * s, cy + 3.7 * s)];
-        [p lineToPoint:NSMakePoint(cx + 1.2 * s, cy + 3.7 * s)];
-        [p stroke];
-    } else if ([cat isEqual:@"computer"]) {
-        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - 5.8 * s, cy - 4.6 * s, 11.6 * s, 7.4 * s) xRadius:1.3 * s yRadius:1.3 * s] stroke];
-        [p moveToPoint:NSMakePoint(cx - 6.8 * s, cy + 4.6 * s)];
-        [p lineToPoint:NSMakePoint(cx + 6.8 * s, cy + 4.6 * s)];
-        [p stroke];
-    } else {
-        connDrawBtRune(cx, cy, s, color);
-    }
-    [NSGraphicsContext restoreGraphicsState];
 }
 
 static void connDrawWifiSignal(int bars, BOOL secured, CGFloat cx, CGFloat cy, CGFloat size, NSColor *fg, NSColor *muted) {
@@ -452,7 +390,7 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
         }
         BOOL conn = number(dev, @"connected");
         BOOL busy = number(dev, @"connecting");
-        connDrawBtCategory([dev objectForKey:@"category"] ?: @"bluetooth",
+        drawDeviceIcon([dev objectForKey:@"category"] ?: @"bluetooth",
                            NSMinX(rr) + 14, NSMidY(rr), 16.0, conn ? accentText : muted);
         CGFloat rightLimit = NSMinX(br) - 6;
         id batObj = [dev objectForKey:@"battery"];
@@ -1070,7 +1008,7 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
             [hoverFill setFill];
             [[NSBezierPath bezierPathWithRoundedRect:rr xRadius:8 yRadius:8] fill];
         }
-        connDrawBtCategory(@"phone", NSMinX(rr) + 13, NSMidY(rr), 15.0, hotspotConnected ? accentText : muted);
+        drawDeviceIcon(@"phone", NSMinX(rr) + 13, NSMidY(rr), 15.0, hotspotConnected ? accentText : muted);
         CGFloat textW = MAX(32, NSMinX(br) - (NSMinX(rr) + 30) - 8);
         shellText([hs objectForKey:@"name"] ?: @"Phone", NSMakeRect(NSMinX(rr) + 30, NSMinY(rr) + 4, textW, 17), shellFont(13, YES, ink));
         id batObj = [hs objectForKey:@"battery"];
@@ -1587,9 +1525,8 @@ static void castDrawWords(NSString *words, CGFloat x, CGFloat y, CGFloat width, 
                 [hoverFill setFill];
                 [[NSBezierPath bezierPathWithRoundedRect:rr xRadius:8 yRadius:8] fill];
             }
-            NSString *cat = [d objectForKey:@"category"] ?: @"tv";
-            connDrawBtCategory([cat isEqual:@"speaker"] ? @"speaker" : @"computer",
-                               NSMinX(rr) + 12, NSMidY(rr), 15.0, isAct ? accentText : muted);
+            drawDeviceIcon([d objectForKey:@"kind"] ?: @"tv",
+                           NSMinX(rr) + 12, NSMidY(rr), 15.0, isAct ? accentText : muted);
             CGFloat textW = MAX(40, NSMinX(br) - (NSMinX(rr) + 30) - 6);
             shellText([d objectForKey:@"name"] ?: @"TV", NSMakeRect(NSMinX(rr) + 30, NSMinY(rr) + 4, textW, 17), shellFont(12.5, YES, online ? ink : muted));
             NSString *proto = [d objectForKey:@"protocolLabel"] ?: @"Cast";

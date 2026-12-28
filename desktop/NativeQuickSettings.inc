@@ -156,7 +156,7 @@ static void qsDrawTileIcon(NSString *icon, CGFloat cx, CGFloat cy, CGFloat size,
     if ([icon isEqual:@"wifi"]) {
         connDrawWifiSignal(active ? 4 : 1, NO, cx, cy, size * 0.92, color, [color colorWithAlphaComponent:0.32]);
     } else if ([icon isEqual:@"bluetooth"]) {
-        connDrawBtRune(cx, cy, size / 16.0, color);
+        drawBluetoothRune(cx, cy, size / 16.0, color);
     } else if ([icon isEqual:@"cast"]) {
         connDrawCastGlyph(cx, cy, size, color);
     } else if ([icon isEqual:@"capture"]) {
@@ -176,7 +176,7 @@ static void qsDrawTileIcon(NSString *icon, CGFloat cx, CGFloat cy, CGFloat size,
     } else if ([icon isEqual:@"airplane"]) {
         drawStatusAirplaneIcon(cx, cy, size * 0.95, color);
     } else if ([icon isEqual:@"hotspot"]) {
-        connDrawBtCategory(@"phone", cx, cy, size * 0.92, color);
+        drawDeviceIcon(@"phone", cx, cy, size * 0.92, color);
     } else if ([icon isEqual:@"vpn"]) {
         connDrawVpn(cx, cy, size * 0.92, color);
     } else if ([icon isEqual:@"battery_saver"] || [icon isEqual:@"awake"]) {
@@ -2285,7 +2285,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                 BOOL hsConn = number(hs, @"connected");
                 NSBezierPath *rp = [NSBezierPath bezierPathWithRoundedRect:rr xRadius:10 yRadius:10];
                 [(hsConn ? accentSoft : btnBg) setFill]; [rp fill];
-                connDrawBtCategory(@"phone", NSMinX(rr) + 16.0, NSMidY(rr), 15.0, hsConn ? accentText : muted);
+                drawDeviceIcon(@"phone", NSMinX(rr) + 16.0, NSMidY(rr), 15.0, hsConn ? accentText : muted);
                 shellText([hs objectForKey:@"name"] ?: @"Phone", NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 5.0, inner - 118.0, 17.0), shellFont(12.5, YES, ink));
                 shellText(hsConn ? @"Connected" : @"Available", NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 22.0, inner - 118.0, 15.0), shellFont(10.5, NO, hsConn ? accentText : muted));
                 shellText(hsConn ? @"Disconnect" : @"Connect", NSMakeRect(NSMaxX(rr) - 76.0, NSMinY(rr), 68.0, 44.0), shellFont(11.5, YES, accentText));
@@ -2333,7 +2333,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                         NSBezierPath *rp = [NSBezierPath bezierPathWithRoundedRect:rr xRadius:10 yRadius:10];
                         if (isConn) { [accentSoft setFill]; [rp fill]; }
                         else if ([hoverId isEqual:hid]) { [hoverWash setFill]; [rp fill]; }
-                        connDrawBtCategory([d objectForKey:@"category"] ?: @"bluetooth", NSMinX(rr) + 15.0, NSMidY(rr), 16.0, isConn ? accentText : muted);
+                        drawDeviceIcon([d objectForKey:@"category"] ?: @"bluetooth", NSMinX(rr) + 15.0, NSMidY(rr), 16.0, isConn ? accentText : muted);
                         id bat = [d objectForKey:@"battery"];
                         NSString *subLbl = isConn ? @"Connected" : @"Not connected";
                         if (bat && bat != [NSNull null]) subLbl = [NSString stringWithFormat:@"%@ · %d%%", subLbl, [bat intValue]];
@@ -2608,7 +2608,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
             for (NSDictionary *d in pDevs) {
                 NSRect rr = NSMakeRect(left, by, inner, 40.0);
                 [btnBg setFill]; [[NSBezierPath bezierPathWithRoundedRect:rr xRadius:10 yRadius:10] fill];
-                connDrawBtCategory(@"phone", NSMinX(rr) + 16.0, NSMidY(rr), 15.0, accentText);
+                drawDeviceIcon(@"phone", NSMinX(rr) + 16.0, NSMidY(rr), 15.0, accentText);
                 shellText([d objectForKey:@"name"] ?: @"Device", NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 4.0, inner - 50.0, 17.0), shellFont(12.5, YES, ink));
                 shellText(number(d, @"online") ? @"Nearby" : @"Away", NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 21.0, inner - 50.0, 14.0), shellFont(10.5, NO, muted));
                 by += 44.0;

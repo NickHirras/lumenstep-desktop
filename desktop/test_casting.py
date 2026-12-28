@@ -1182,6 +1182,19 @@ class HostileDeviceTests(unittest.TestCase):
         self.assertEqual(svc.note, '')
         self.assertIn('192.0.2.9 stopped answering.', svc.error)
 
+    def test_a_device_is_pictured_as_what_a_person_would_call_it(self):
+        def kind(protocol, model, category='tv'):
+            return casting.CastTarget(id='x', name='X', protocol=protocol, host='192.0.2.1', port=1,
+                                      model=model, category=category).to_dict()['kind']
+        for model in ('MacBookPro18,1', 'Mac14,2', 'Macmini9,1', 'iMac21,1'):
+            self.assertEqual(kind('airplay2', model), 'computer', model)
+        self.assertEqual(kind('airplay2', 'AppleTV14,1'), 'tv')
+        self.assertEqual(kind('airplay2', 'AudioAccessory5,1'), 'speaker')
+        self.assertEqual(kind('airplay2', 'Beam', 'speaker'), 'speaker')
+        self.assertEqual(kind('googlecast', 'BRAVIA 4K UR3'), 'tv')
+        self.assertEqual(kind('googlecast', 'MacroVision'), 'tv')
+        self.assertEqual(kind('googlecast', 'Google Home Mini', 'speaker'), 'speaker')
+
     def test_names_from_the_system_discovery_are_cleaned_before_they_are_shown(self):
         line = '=;eth0;IPv4;Den;_googlecast._tcp;local;den.local;192.0.2.9;8009;"fn=Den\x1b[2J' + 'x' * 500 + '"'
         with patch.object(casting.shutil, 'which', return_value='/usr/bin/avahi-browse'), \
