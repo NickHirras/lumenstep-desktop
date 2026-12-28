@@ -22,12 +22,15 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import struct
 import subprocess
 import tempfile
 import threading
 import time
 import uuid
+
+import assistant_approvals
 
 
 # Each built-in `install_hint` is the vendor's own Linux installer command. It installs for the
@@ -1439,7 +1442,8 @@ def build_codex_command(binary: str, req: TurnRequest) -> list[str]:
     if req.mcp_session_token:
         cmd.extend([
             '-c',
-            f'mcp_servers.lumenstep.env={{LUMEN_MCP_SESSION_TOKEN={json.dumps(req.mcp_session_token)}}}',
+            # By name only. Everybody on this computer can read a program's arguments.
+            'mcp_servers.lumenstep.env_vars=["LUMEN_MCP_SESSION_TOKEN","LUMEN_MCP_SOCKET","XDG_RUNTIME_DIR"]',
         ])
     for srv in sanitize_external_mcp_servers(req.external_mcp_servers):
         sid = srv['id']
@@ -1498,38 +1502,193 @@ def _close_proc_pipes(proc: subprocess.Popen | None) -> None:
 
 
 class BaseTurnHandle:
+    GRACE = 2.0  # how long an agent may take to end by itself after Stop
+
     def __init__(self):
         self._cancel_event = threading.Event()
         self._proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
+
+    def adopt(self, proc: subprocess.Popen) -> None:
+        """Take over a process that was just started. Stop may have come before it did."""
+        with self._lock:
+            self._proc = proc
+        if self._cancel_event.is_set():
+            self.cancel()
 
     def cancel(self) -> None:
         self._cancel_event.set()
         with self._lock:
             proc = self._proc
         if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
+            _signal_agent(proc, signal.SIGTERM)
+            timer = threading.Timer(self.GRACE, _signal_agent, (proc, signal.SIGKILL))
+            timer.daemon = True
+            timer.start()
 
 
-def _finish_driver(proc, reader=None):
-    if proc.poll() is None:
-        proc.terminate()
+def _signal_agent(proc: subprocess.Popen, number: int) -> None:
+    """Signal an agent and what it started. A command it left running would hold its output open."""
+    try:
+        if os.getpgid(proc.pid) == proc.pid:
+            os.killpg(proc.pid, number)
+            return
+    except ProcessLookupError:
+        # The agent is gone. Its group is still there while one of its commands is.
         try:
-            proc.wait(timeout=2.0)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-    if reader:
-        reader.join(timeout=1)
-    for stream in (proc.stdin, proc.stdout, proc.stderr):
-        if stream and not (stream is proc.stdout and reader and reader.is_alive()):
+            os.killpg(proc.pid, number)
+        except OSError:
+            pass
+        return
+    except OSError:
+        pass
+    try:
+        proc.send_signal(number)
+    except OSError:
+        pass
+
+
+class _Agent:
+    """An agent's process: its own group, so Stop reaches what it started, and its last words."""
+
+    def __init__(self, name: str, cmd: list[str], req: TurnRequest, handle: BaseTurnHandle, *,
+                 env: dict[str, str], stdin=subprocess.PIPE, quiet: bool = False):
+        self.name = name
+        self._tail = bytearray()
+        # With a picture in the request an agent may repeat the request itself among its errors.
+        self.proc = subprocess.Popen(
+            cmd, cwd=req.cwd, stdin=stdin, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL if quiet or req.image else subprocess.PIPE,
+            text=True, encoding='utf-8', errors='replace', env=env, start_new_session=True)
+        self._listener = None
+        if self.proc.stderr is not None:
+            # An agent that is never listened to stops once it has written 64 KB.
+            self._listener = threading.Thread(target=self._listen, daemon=True)
+            self._listener.start()
+        handle.adopt(self.proc)
+
+    def _listen(self) -> None:
+        try:
+            while chunk := os.read(self.proc.stderr.fileno(), 8192):
+                self._tail += chunk
+                del self._tail[:-4096]
+        except (OSError, ValueError):
+            pass
+
+    def stopped_early(self) -> RuntimeError:
+        """What to show when it ended by itself: plain words, then its own last line."""
+        if self._listener is not None:
+            self._listener.join(timeout=0.5)
+        lines = [line.strip() for line in bytes(self._tail).decode('utf-8', 'replace').splitlines() if line.strip()]
+        said = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', lines[-1]) if lines else ''
+        said = ''.join(ch for ch in said if ch.isprintable())[:240]
+        return RuntimeError(f'{self.name} stopped before it finished.'
+                            + (f' It said: “{said}”' if said else ' Check its sign-in in Actions & AI, then try again.'))
+
+    def finish(self, reader: threading.Thread | None = None) -> None:
+        proc = self.proc
+        if proc.poll() is None:
+            _signal_agent(proc, signal.SIGTERM)
             try:
-                stream.close()
-            except OSError:
-                pass
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                _signal_agent(proc, signal.SIGKILL)
+                proc.wait()
+        if reader:
+            reader.join(timeout=1)
+        for stream, thread in ((proc.stdin, None), (proc.stdout, reader), (proc.stderr, self._listener)):
+            # Closing a pipe another thread reads would wait for that read.
+            if stream and not (thread and thread.is_alive()):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+
+class _AgentRpc:
+    """JSON-RPC over an agent's pipes. Every question it asks is answered, and nothing waits for a dead agent."""
+
+    IDLE = 1800.0  # an agent at work can be quiet this long, during a build for one
+
+    def __init__(self, agent: _Agent, handle: BaseTurnHandle, on_message):
+        self.agent = agent
+        self.handle = handle
+        self.on_message = on_message  # returns True when it answered a question or took a notice
+        self.closed = threading.Event()
+        self.failure: Exception | None = None
+        self._heard = time.monotonic()
+        self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        self._next = 1
+        self._pending: dict[int, tuple[threading.Event, dict]] = {}
+        self.thread = threading.Thread(target=self._read, daemon=True)
+
+    def send(self, obj: dict) -> None:
+        raw = json.dumps(obj, separators=(',', ':')) + '\n'
+        try:
+            with self._write_lock:
+                self.agent.proc.stdin.write(raw)
+                self.agent.proc.stdin.flush()
+        except (OSError, ValueError):
+            raise self.agent.stopped_early() from None
+
+    def call(self, method: str, params: dict, timeout: float | None) -> dict:
+        """Ask and wait. With no timeout, wait for as long as the agent keeps working."""
+        done, box = threading.Event(), {}
+        with self._lock:
+            rid, self._next = self._next, self._next + 1
+            self._pending[rid] = (done, box)
+        self.send({'jsonrpc': '2.0', 'id': rid, 'method': method, 'params': params})
+        self._heard = started = time.monotonic()
+        while not done.wait(0.1):
+            now = time.monotonic()
+            if self.closed.is_set() or self.handle._cancel_event.is_set():
+                done.wait(0.1)
+                break
+            if (now - started >= timeout) if timeout is not None else (now - self._heard >= self.IDLE):
+                with self._lock:
+                    self._pending.pop(rid, None)
+                raise TimeoutError(f'{self.agent.name} did not answer. Try again.')
+        if 'error' in box:
+            error = box['error']
+            words = error.get('message') if isinstance(error, dict) else error
+            raise RuntimeError(f'{self.agent.name} could not do this. It said: “{str(words)[:240]}”' if words
+                               else f'{self.agent.name} could not do this. Try again.')
+        if not done.is_set():
+            raise self.failure or self.agent.stopped_early()
+        return box.get('result') if isinstance(box.get('result'), dict) else {}
+
+    def _read(self) -> None:
+        try:
+            for line in self.agent.proc.stdout:
+                self._heard = time.monotonic()
+                try:
+                    msg = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                if 'method' not in msg:
+                    with self._lock:
+                        rid = msg.get('id')
+                        entry = self._pending.pop(rid, None) if isinstance(rid, int) else None
+                    if entry is not None:
+                        done, box = entry
+                        box['error' if 'error' in msg else 'result'] = msg.get('error', msg.get('result'))
+                        done.set()
+                    continue
+                params = msg.get('params') if isinstance(msg.get('params'), dict) else {}
+                answered = self.on_message(str(msg['method']), params, msg.get('id'))
+                if 'id' in msg and not answered:
+                    # Left without an answer, the agent would wait for one until the person stops it.
+                    self.send({'jsonrpc': '2.0', 'id': msg['id'],
+                               'error': {'code': -32601, 'message': 'Not available in LumenStep Assistant.'}})
+                self._heard = time.monotonic()  # the person may have taken a while to answer
+        except Exception as exc:  # shown by whichever call is waiting
+            if not isinstance(exc, (OSError, ValueError)):
+                self.failure = exc
+        finally:
+            self.closed.set()
 
 
 def run_claude_turn(
@@ -1546,32 +1705,24 @@ def run_claude_turn(
     fd, cfg_name = tempfile.mkstemp(prefix='claude-mcp-', suffix='.json', dir=str(cfg_dir))
     cfg_path = Path(cfg_name)
     mcp_payload = build_claude_mcp_payload(req)
-    proc = None
+    agent = None
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
             json.dump(mcp_payload, f)
         cmd = build_claude_command(binary, req, cfg_path)
-        proc = subprocess.Popen(
-            cmd,
-            cwd=req.cwd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL if req.image else subprocess.PIPE,
-            text=True,
-            env=_child_env(req),
-        )
-        with handle._lock:
-            handle._proc = proc
+        agent = _Agent('Claude Code', cmd, req, handle, env=_child_env(req))
+        proc = agent.proc
 
         user_msg = {
             'type': 'user',
             'message': {'role': 'user', 'content': _content(req, 'claude_stream')},
         }
-        assert proc.stdin is not None
-        proc.stdin.write(json.dumps(user_msg) + '\n')
-        proc.stdin.flush()
-        proc.stdin.close()
+        try:
+            proc.stdin.write(json.dumps(user_msg) + '\n')
+            proc.stdin.close()
+        except OSError:
+            pass  # it ended already, and why is read below
 
         collected = []
         saw_deltas = False
@@ -1643,19 +1794,63 @@ def run_claude_turn(
                     collected.append(res_txt)
                     if callable(cb.on_text_delta):
                         cb.on_text_delta(res_txt)
+                # The last event. A command it left running may keep the output open much longer.
+                return ''.join(collected)
 
-        proc.wait(timeout=5.0)
-        if proc.returncode not in (0, None) and not handle._cancel_event.is_set():
-            err_out = (proc.stderr.read() if proc.stderr else '').strip()
-            raise RuntimeError(err_out or f'Claude CLI exited with code {proc.returncode}')
+        if handle._cancel_event.is_set():
+            return ''.join(collected)
+        try:
+            failed = proc.wait(timeout=5.0) != 0
+        except subprocess.TimeoutExpired:
+            failed = True
+        if failed:
+            raise agent.stopped_early()
         return ''.join(collected)
     finally:
-        if proc is not None:
-            _finish_driver(proc)
+        if agent is not None:
+            agent.finish()
         try:
             cfg_path.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+# An ACP agent says what kind of tool it wants. Anything that is not plainly a read or an edit is
+# taken for one that runs its arguments, so a yes covers that one request.
+_ACP_TOOLS = {'read': 'Read', 'search': 'Read', 'edit': 'Edit'}
+_ACP_QUESTIONS = {
+    'read': 'Read these files?', 'edit': 'Change these files?', 'delete': 'Delete these files?',
+    'move': 'Move these files?', 'execute': 'Run this command?', 'fetch': 'Open this web address?',
+}
+
+
+def _ask(cb: TurnCallbacks, title: str, tool: str, args: dict) -> bool:
+    asked = assistant_approvals.request(tool, args)
+    return bool(cb.on_permission_request(title[:200], asked['detail'], asked['tool_name']))
+
+
+def _acp_action(title: str, tool_call: dict) -> dict:
+    """Everything an ACP agent said about the tool it wants to use, without its own bookkeeping."""
+    args = {'action': title}
+    raw = tool_call.get('rawInput')
+    if isinstance(raw, dict):
+        args.update(raw)
+    elif raw is not None:
+        args['input'] = raw
+    places = [str(place.get('path')) for place in tool_call.get('locations') or ()
+              if isinstance(place, dict) and place.get('path')]
+    if places and not any(str(value) in places for value in args.values()):
+        args['files'] = places
+    changes = [part for part in tool_call.get('content') or () if isinstance(part, dict)]
+    for number, part in enumerate(changes[:20], 1):
+        label = 'change' if len(changes) == 1 else f'change {number}'
+        if part.get('type') == 'diff':
+            args[label] = f'{part.get("path") or ""}\n{part.get("newText") or ""}'
+        elif isinstance(part.get('content'), dict) and part['content'].get('text'):
+            args.setdefault('note' if len(changes) == 1 else f'note {number}', part['content']['text'])
+    if len(changes) > 20:
+        args['more changes'] = f'{len(changes) - 20} {assistant_approvals.HIDDEN}'
+    return args
 
 
 def _acp_permission(options, req, cb, title, tool_call):
@@ -1673,11 +1868,19 @@ def _acp_permission(options, req, cb, title, tool_call):
             choices.setdefault(kind, oid)
     approved = req.full_access
     if not approved and 'allow_once' in choices and callable(cb.on_permission_request):
-        approved = bool(cb.on_permission_request(title, json.dumps(tool_call)[:300], title))
+        approved = _ask(cb, _ACP_QUESTIONS.get(tool_call.get('kind'), title), _ACP_TOOLS.get(tool_call.get('kind'), 'execute'), _acp_action(title, tool_call))
     chosen = choices.get('allow_once' if approved else 'reject_once')
     if not chosen:
         return {'outcome': 'cancelled'}
     return {'outcome': 'selected', 'optionId': chosen}
+
+
+_ACP_STOPS = {
+    'cancelled': '{name} stopped before it finished.',
+    'max_tokens': '{name} reached the longest reply it can write. Ask it to go on.',
+    'max_turn_requests': '{name} reached the number of steps it may take for one message. Ask it to go on.',
+    'refusal': '{name} declined this request.',
+}
 
 
 def run_acp_turn(
@@ -1689,119 +1892,59 @@ def run_acp_turn(
     is_agy: bool = True,
     is_copilot: bool = False,
     extra_args: list[str] | None = None,
+    name: str = '',
 ) -> str:
     """Execute one streaming turn over Agent Client Protocol (ACP) JSON-RPC 2.0 stdio."""
     cmd = build_acp_command(binary, req, extra_args=extra_args, is_agy=is_agy, is_copilot=is_copilot)
-    proc = subprocess.Popen(
-        cmd,
-        cwd=req.cwd,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL if req.image else subprocess.PIPE,
-        text=True,
-        env=_child_env(req, is_agy=is_agy, is_copilot=is_copilot),
-    )
-    with handle._lock:
-        handle._proc = proc
-
-    assert proc.stdin is not None and proc.stdout is not None
-    write_lock = threading.Lock()
-    next_id = 1
-    pending: dict[int, tuple[threading.Event, dict]] = {}
+    name = name or ('Google Antigravity' if is_agy else 'GitHub Copilot' if is_copilot else 'The agent')
+    agent = _Agent(name, cmd, req, handle, env=_child_env(req, is_agy=is_agy, is_copilot=is_copilot))
     collected: list[str] = []
     accepting_updates = False
     saw_message_id = False
 
-    def _send(obj: dict) -> None:
-        with write_lock:
-            proc.stdin.write(json.dumps(obj, separators=(',', ':')) + '\n')
-            proc.stdin.flush()
-
-    def _rpc(method: str, params: dict, timeout: float = 300.0) -> dict:
-        nonlocal next_id
-        rid = next_id
-        next_id += 1
-        ev = threading.Event()
-        box: dict = {}
-        pending[rid] = (ev, box)
-        _send({'jsonrpc': '2.0', 'id': rid, 'method': method, 'params': params})
-        if not ev.wait(timeout):
-            pending.pop(rid, None)
-            raise TimeoutError(f'ACP request {method} timed out.')
-        if 'error' in box:
-            err = box['error']
-            msg = err.get('message') if isinstance(err, dict) else str(err)
-            raise RuntimeError(str(msg or f'ACP {method} failed'))
-        return box.get('result') if isinstance(box.get('result'), dict) else {}
-
-    def _reader() -> None:
+    def on_message(method: str, params: dict, rid) -> bool:
         nonlocal saw_message_id
-        for line in proc.stdout:
-            raw = line.strip()
-            if not raw:
-                continue
-            try:
-                msg = json.loads(raw)
-            except ValueError:
-                continue
-            if not isinstance(msg, dict):
-                continue
-            if 'id' in msg and ('result' in msg or 'error' in msg):
-                entry = pending.pop(msg['id'], None)
-                if entry is not None:
-                    ev, box = entry
-                    if 'error' in msg:
-                        box['error'] = msg['error']
-                    else:
-                        box['result'] = msg.get('result')
-                    ev.set()
-                continue
+        if method == 'session/update':
+            if not accepting_updates:
+                return True
+            upd = params.get('update') if isinstance(params.get('update'), dict) else params
+            kind = upd.get('sessionUpdate') or upd.get('type')
+            content = upd.get('content') if isinstance(upd.get('content'), dict) else {}
+            if kind == 'agent_message_chunk':
+                if upd.get('messageId'):
+                    saw_message_id = True
+                txt = content.get('text') if isinstance(content.get('text'), str) else str(upd.get('text') or '')
+                if txt:
+                    collected.append(txt)
+                    if callable(cb.on_text_delta):
+                        cb.on_text_delta(txt)
+            elif kind == 'agent_thought_chunk':
+                txt = content.get('text') if isinstance(content.get('text'), str) else ''
+                if txt and callable(cb.on_thinking_delta):
+                    cb.on_thinking_delta(txt)
+            elif kind in ('tool_call', 'tool_call_update') and callable(cb.on_tool_event):
+                st = str(upd.get('status') or ('running' if kind == 'tool_call' else 'done'))
+                cb.on_tool_event(
+                    str(upd.get('toolCallId') or uuid.uuid4().hex[:8]),
+                    clean_tool_display_name(str(upd.get('title') or upd.get('name') or 'tool')),
+                    'done' if st in ('completed', 'done') else ('error' if st == 'failed' else 'running'),
+                    '',
+                )
+        elif method == 'session/request_permission' and rid is not None:
+            options = params.get('options') if isinstance(params.get('options'), list) else []
+            tc = params.get('toolCall') if isinstance(params.get('toolCall'), dict) else {}
+            title = str(tc.get('title') or params.get('title') or 'Allow this action?')
+            outcome = _acp_permission(options, req, cb, title, tc)
+            rpc.send({'jsonrpc': '2.0', 'id': rid, 'result': {'outcome': outcome}})
+        else:
+            return False
+        return True
 
-            method = msg.get('method')
-            params = msg.get('params') if isinstance(msg.get('params'), dict) else {}
-            if method == 'session/update':
-                if not accepting_updates:
-                    continue
-                upd = params.get('update') if isinstance(params.get('update'), dict) else params
-                kind = upd.get('sessionUpdate') or upd.get('type')
-                content = upd.get('content') if isinstance(upd.get('content'), dict) else {}
-                if kind == 'agent_message_chunk':
-                    if upd.get('messageId'):
-                        saw_message_id = True
-                    txt = content.get('text') if isinstance(content.get('text'), str) else str(upd.get('text') or '')
-                    if txt:
-                        collected.append(txt)
-                        if callable(cb.on_text_delta):
-                            cb.on_text_delta(txt)
-                elif kind == 'agent_thought_chunk':
-                    txt = content.get('text') if isinstance(content.get('text'), str) else ''
-                    if txt and callable(cb.on_thinking_delta):
-                        cb.on_thinking_delta(txt)
-                elif kind in ('tool_call', 'tool_call_update') and callable(cb.on_tool_event):
-                    st = str(upd.get('status') or ('running' if kind == 'tool_call' else 'done'))
-                    cb.on_tool_event(
-                        str(upd.get('toolCallId') or uuid.uuid4().hex[:8]),
-                        clean_tool_display_name(str(upd.get('title') or upd.get('name') or 'tool')),
-                        'done' if st in ('completed', 'done') else ('error' if st == 'failed' else 'running'),
-                        '',
-                    )
-            elif method == 'session/request_permission' and 'id' in msg:
-                req_id = msg['id']
-                options = params.get('options') if isinstance(params.get('options'), list) else []
-                tc = params.get('toolCall') if isinstance(params.get('toolCall'), dict) else {}
-                title = str(tc.get('title') or params.get('title') or 'Allow agent tool?')
-                outcome = _acp_permission(options, req, cb, title, tc)
-                _send({'jsonrpc': '2.0', 'id': req_id, 'result': {'outcome': outcome}})
-
-        for _rid, (ev, box) in list(pending.items()):
-            box['error'] = {'message': 'ACP process exited.'}
-            ev.set()
-
-    reader_thread = threading.Thread(target=_reader, daemon=True)
-    reader_thread.start()
+    rpc = _AgentRpc(agent, handle, on_message)
+    rpc.thread.start()
     try:
         client_caps = {'_meta': {'github.com/copilot': {'interactive': True}}} if is_copilot else {}
-        hello = _rpc(
+        hello = rpc.call(
             'initialize',
             {
                 'protocolVersion': 1,
@@ -1813,13 +1956,13 @@ def run_acp_turn(
         agent_caps = hello.get('agentCapabilities') if isinstance(hello.get('agentCapabilities'), dict) else {}
         supports_acp_image = bool((agent_caps.get('promptCapabilities') or {}).get('image'))
         if req.image and not supports_acp_image:
-            raise RuntimeError('The connected ACP agent does not accept images.')
+            raise RuntimeError(f'{name} does not accept pictures. Choose another agent, or attach the text of the picture.')
         mcp_servers = build_acp_mcp_servers(req)
         session_id = ''
         sess_res: dict = {}
         if req.remote_session_id and agent_caps.get('loadSession'):
             try:
-                sess_res = _rpc(
+                sess_res = rpc.call(
                     'session/load',
                     {'sessionId': req.remote_session_id, 'cwd': req.cwd, 'mcpServers': mcp_servers},
                     timeout=20.0,
@@ -1829,10 +1972,10 @@ def run_acp_turn(
                 session_id = ''
                 sess_res = {}
         if not session_id:
-            sess_res = _rpc('session/new', {'cwd': req.cwd, 'mcpServers': mcp_servers}, timeout=20.0)
+            sess_res = rpc.call('session/new', {'cwd': req.cwd, 'mcpServers': mcp_servers}, timeout=20.0)
             session_id = str(sess_res.get('sessionId') or '')
         if not session_id:
-            raise RuntimeError('The ACP agent did not create a session.')
+            raise RuntimeError(f'{name} could not start a conversation. Try again.')
         if callable(cb.on_remote_session):
             cb.on_remote_session(session_id)
         if req.model and req.model != 'default':
@@ -1845,7 +1988,7 @@ def run_acp_turn(
                     target_mid = combined
             # Never route the reviewed question to an unapproved fallback model.
             if (sess_res.get('models') or {}).get('currentModelId') != target_mid:
-                _rpc('session/set_model', {'sessionId': session_id, 'modelId': target_mid}, timeout=10.0)
+                rpc.call('session/set_model', {'sessionId': session_id, 'modelId': target_mid}, timeout=10.0)
         if req.effort and req.model != 'auto':
             for opt in sess_res.get('configOptions') or ():
                 if not isinstance(opt, dict) or opt.get('id') != 'reasoning_effort':
@@ -1856,20 +1999,20 @@ def run_acp_turn(
                     if isinstance(c, dict) and c.get('value')
                 }
                 if req.effort in valid_vals and opt.get('currentValue') != req.effort:
-                    _rpc(
+                    rpc.call(
                         'session/set_config_option',
                         {'sessionId': session_id, 'configId': 'reasoning_effort', 'value': req.effort},
                         timeout=10.0,
                     )
                 break
         accepting_updates = True
-        result = _rpc(
+        result = rpc.call(
             'session/prompt',
             {'sessionId': session_id, 'prompt': _content(req, 'acp', supports_acp_image=supports_acp_image)},
-            timeout=600.0,
+            timeout=None,
         )
         if result.get('stopReason') in ('cancelled', 'max_tokens', 'max_turn_requests', 'refusal'):
-            raise RuntimeError('The ACP agent stopped before finishing the request.')
+            raise RuntimeError(_ACP_STOPS[result['stopReason']].format(name=name))
         full_text = ''.join(collected)
         if is_copilot and not saw_message_id and not result.get('usage') and full_text.lstrip().startswith('Error:'):
             raise RuntimeError(full_text.strip())
@@ -1877,7 +2020,24 @@ def run_acp_turn(
             _report_usage(cb, result.get('usage'))
         return full_text
     finally:
-        _finish_driver(proc, reader_thread)
+        agent.finish(rpc.thread)
+
+
+def _codex_action(method: str, params: dict, changes: dict[str, dict]) -> tuple[str, str, dict]:
+    """The question, the kind of tool and everything Codex said about what it wants to do."""
+    if method == 'item/commandExecution/requestApproval':
+        args = {'command': params.get('command'), 'cwd': params.get('cwd'), 'description': params.get('reason')}
+        args = {key: value for key, value in args.items() if value}
+        return 'Let Codex run this command?', 'Bash', args or {'request': params}
+    item = changes.get(str(params.get('itemId') or ''), {})
+    args = {key: params.get(key) for key in ('reason', 'grantRoot') if params.get(key)}
+    for number, change in enumerate(item.get('changes') or (), 1):
+        if isinstance(change, dict):
+            args[f'file {number}'] = str(change.get('path') or '')
+            args[f'change {number}'] = change.get('diff')
+    # With no word on what it changes, or with a wish for a whole folder, a yes counts for this once.
+    known = bool(item.get('changes')) and not params.get('grantRoot')
+    return 'Let Codex change these files?', 'Edit' if known else 'execute', args or {'request': params}
 
 
 def run_codex_turn(
@@ -1888,124 +2048,63 @@ def run_codex_turn(
 ) -> str:
     """Execute one streaming turn over `codex app-server` JSON-RPC 2.0 stdio."""
     cmd = build_codex_command(binary, req)
-    proc = subprocess.Popen(
-        cmd,
-        cwd=req.cwd,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL if req.image else subprocess.PIPE,
-        text=True,
-        env=_child_env(req),
-    )
-    with handle._lock:
-        handle._proc = proc
-
-    assert proc.stdin is not None and proc.stdout is not None
-    write_lock = threading.Lock()
-    next_id = 1
-    pending: dict[int, tuple[threading.Event, dict]] = {}
+    agent = _Agent('Codex', cmd, req, handle, env=_child_env(req))
     turn_done = threading.Event()
     completed = False
     tid = ''
-    turn_usage = None
+    turn_usage = totals = None
     collected: list[str] = []
+    changes: dict[str, dict] = {}  # the files of each edit, which its approval names only by ID
 
-    def _send(obj: dict) -> None:
-        with write_lock:
-            proc.stdin.write(json.dumps(obj, separators=(',', ':')) + '\n')
-            proc.stdin.flush()
+    def on_message(method: str, params: dict, rid) -> bool:
+        nonlocal completed, turn_usage, totals
+        if method == 'item/agentMessage/delta':
+            delta = str(params.get('delta') or '')
+            if delta:
+                collected.append(delta)
+                if callable(cb.on_text_delta):
+                    cb.on_text_delta(delta)
+        elif method in ('item/started', 'item/completed'):
+            item = params.get('item') if isinstance(params.get('item'), dict) else {}
+            itype = str(item.get('type') or '')
+            if itype == 'fileChange' and item.get('id'):
+                changes[str(item['id'])] = item
+            if itype in ('mcpToolCall', 'commandExecution', 'fileChange') and callable(cb.on_tool_event):
+                label = str(item.get('tool') or item.get('command') or itype)
+                cb.on_tool_event(
+                    str(item.get('id') or uuid.uuid4().hex[:8]),
+                    label[:80],
+                    'running' if method == 'item/started' else 'done',
+                    '',
+                )
+        elif method in ('item/commandExecution/requestApproval', 'item/fileChange/requestApproval') and rid is not None:
+            approved = req.full_access
+            if not approved and callable(cb.on_permission_request):
+                approved = _ask(cb, *_codex_action(method, params, changes))
+            rpc.send({'jsonrpc': '2.0', 'id': rid, 'result': {'decision': 'accept' if approved else 'decline'}})
+        elif method == 'thread/tokenUsage/updated':
+            # Totals cover all model calls in a new thread. Never assign
+            # cumulative figures from earlier turns to a resumed request.
+            usage = params.get('tokenUsage')
+            if (not req.remote_session_id and tid and params.get('threadId') == tid
+                    and params.get('turnId') and isinstance(usage, dict)):
+                totals = (params['turnId'], usage.get('total'))
+        elif method == 'turn/completed':
+            turn = params.get('turn', {})
+            completed = (isinstance(turn, dict) and turn.get('status', 'completed') == 'completed'
+                         and not turn.get('error'))
+            if completed and totals and totals[0] == turn.get('id'):
+                turn_usage = totals[1]
+            turn_done.set()
+        else:
+            return False
+        return True
 
-    def _rpc(method: str, params: dict, timeout: float = 30.0) -> dict:
-        nonlocal next_id
-        rid = next_id
-        next_id += 1
-        ev = threading.Event()
-        box: dict = {}
-        pending[rid] = (ev, box)
-        _send({'jsonrpc': '2.0', 'id': rid, 'method': method, 'params': params})
-        if not ev.wait(timeout):
-            pending.pop(rid, None)
-            raise TimeoutError(f'Codex app-server {method} timed out.')
-        if 'error' in box:
-            err = box['error']
-            msg = err.get('message') if isinstance(err, dict) else str(err)
-            raise RuntimeError(str(msg or f'Codex {method} failed'))
-        return box.get('result') if isinstance(box.get('result'), dict) else {}
-
-    def _reader() -> None:
-        nonlocal completed, turn_usage
-        totals = None
-        for line in proc.stdout:
-            raw = line.strip()
-            if not raw:
-                continue
-            try:
-                msg = json.loads(raw)
-            except ValueError:
-                continue
-            if not isinstance(msg, dict):
-                continue
-            if 'id' in msg and ('result' in msg or 'error' in msg):
-                entry = pending.pop(msg['id'], None)
-                if entry is not None:
-                    ev, box = entry
-                    if 'error' in msg:
-                        box['error'] = msg['error']
-                    else:
-                        box['result'] = msg.get('result')
-                    ev.set()
-                continue
-
-            method = msg.get('method') or ''
-            params = msg.get('params') if isinstance(msg.get('params'), dict) else {}
-            if method == 'item/agentMessage/delta':
-                delta = str(params.get('delta') or '')
-                if delta:
-                    collected.append(delta)
-                    if callable(cb.on_text_delta):
-                        cb.on_text_delta(delta)
-            elif method in ('item/started', 'item/completed') and callable(cb.on_tool_event):
-                item = params.get('item') if isinstance(params.get('item'), dict) else {}
-                itype = str(item.get('type') or '')
-                if itype in ('mcpToolCall', 'commandExecution', 'fileChange'):
-                    label = str(item.get('tool') or item.get('command') or itype)
-                    cb.on_tool_event(
-                        str(item.get('id') or uuid.uuid4().hex[:8]),
-                        label[:80],
-                        'running' if method == 'item/started' else 'done',
-                        '',
-                    )
-            elif method in ('item/commandExecution/requestApproval', 'item/fileChange/requestApproval') and 'id' in msg:
-                approved = req.full_access
-                if not req.full_access and callable(cb.on_permission_request):
-                    detail = str(params.get('command') or params.get('reason') or json.dumps(params)[:280])
-                    approved = bool(cb.on_permission_request('Allow Codex action?', detail, method))
-                _send({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'decision': 'accept' if approved else 'decline'}})
-            elif method == 'thread/tokenUsage/updated':
-                # Totals cover all model calls in a new thread. Never assign
-                # cumulative figures from earlier turns to a resumed request.
-                usage = params.get('tokenUsage')
-                if (not req.remote_session_id and tid and params.get('threadId') == tid
-                        and params.get('turnId') and isinstance(usage, dict)):
-                    totals = (params['turnId'], usage.get('total'))
-            elif method == 'turn/completed':
-                turn = params.get('turn', {})
-                completed = (isinstance(turn, dict) and turn.get('status', 'completed') == 'completed'
-                             and not turn.get('error'))
-                if completed and totals and totals[0] == turn.get('id'):
-                    turn_usage = totals[1]
-                turn_done.set()
-
-        turn_done.set()
-        for _rid, (ev, box) in list(pending.items()):
-            box['error'] = {'message': 'Codex app-server exited.'}
-            ev.set()
-
-    reader_thread = threading.Thread(target=_reader, daemon=True)
-    reader_thread.start()
+    rpc = _AgentRpc(agent, handle, on_message)
+    rpc.thread.start()
     try:
-        _rpc('initialize', {'clientInfo': {'name': 'LumenAssistant', 'version': '0.10.0'}}, timeout=15.0)
-        _send({'jsonrpc': '2.0', 'method': 'initialized', 'params': {}})
+        rpc.call('initialize', {'clientInfo': {'name': 'LumenAssistant', 'version': '0.10.0'}}, timeout=15.0)
+        rpc.send({'jsonrpc': '2.0', 'method': 'initialized', 'params': {}})
         approval = 'never' if req.full_access else 'on-request'
         sandbox = (
             'danger-full-access'
@@ -2013,12 +2112,12 @@ def run_codex_turn(
             else ('workspace-write' if req.mcp_command else 'read-only')
         )
         if req.remote_session_id:
-            t_res = _rpc('thread/resume', {'threadId': req.remote_session_id}, timeout=20.0)
+            t_res = rpc.call('thread/resume', {'threadId': req.remote_session_id}, timeout=20.0)
         else:
             start_params = {'cwd': req.cwd, 'approvalPolicy': approval, 'sandbox': sandbox}
             if req.model and req.model != 'default':
                 start_params['model'] = req.model
-            t_res = _rpc('thread/start', start_params, timeout=20.0)
+            t_res = rpc.call('thread/start', start_params, timeout=20.0)
         thread_obj = t_res.get('thread') if isinstance(t_res.get('thread'), dict) else t_res
         tid = str(thread_obj.get('id') or req.remote_session_id or '')
         if tid and callable(cb.on_remote_session):
@@ -2033,17 +2132,19 @@ def run_codex_turn(
             turn_params['model'] = req.model
         if req.effort:
             turn_params['effort'] = req.effort
-        _rpc('turn/start', turn_params, timeout=20.0)
-        while not turn_done.wait(0.25):
-            if handle._cancel_event.is_set():
+        rpc.call('turn/start', turn_params, timeout=20.0)
+        while not turn_done.wait(0.1):
+            if handle._cancel_event.is_set() or rpc.closed.is_set():
                 break
+            if time.monotonic() - rpc._heard >= rpc.IDLE:
+                raise TimeoutError('Codex did not answer. Try again.')
         if not completed and not handle._cancel_event.is_set():
-            raise RuntimeError('Codex did not finish the turn. Check the conversation before retrying.')
+            raise rpc.failure or RuntimeError('Codex did not finish the turn. Check the conversation before retrying.')
         if turn_usage is not None:
             _report_usage(cb, turn_usage)
         return ''.join(collected)
     finally:
-        _finish_driver(proc, reader_thread)
+        agent.finish(rpc.thread)
 
 
 def run_grok_turn(
@@ -2054,17 +2155,9 @@ def run_grok_turn(
 ) -> str:
     """Execute one streaming turn over `grok -p --output-format stream-json`."""
     cmd = build_grok_command(binary, req)
-    proc = subprocess.Popen(
-        cmd,
-        cwd=req.cwd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        env=_child_env(req),
-    )
-    with handle._lock:
-        handle._proc = proc
+    # Its errors can repeat the prompt, which is among its arguments.
+    agent = _Agent('Grok', cmd, req, handle, env=_child_env(req), stdin=subprocess.DEVNULL, quiet=True)
+    proc = agent.proc
     try:
         collected: list[str] = []
         assert proc.stdout is not None
@@ -2093,12 +2186,17 @@ def run_grok_turn(
                 collected.append(txt)
                 if callable(cb.on_text_delta):
                     cb.on_text_delta(txt)
-        proc.wait(timeout=5.0)
-        if proc.returncode and not handle._cancel_event.is_set():
-            raise RuntimeError('Grok exited without completing the request. Check sign-in in Actions & AI.')
+        if handle._cancel_event.is_set():
+            return ''.join(collected)
+        try:
+            failed = proc.wait(timeout=5.0) != 0
+        except subprocess.TimeoutExpired:
+            failed = True
+        if failed:
+            raise agent.stopped_early()
         return ''.join(collected)
     finally:
-        _finish_driver(proc)
+        agent.finish()
 
 
 def run_fixture_turn(
@@ -2362,7 +2460,7 @@ def execute_provider_turn(
     bin_spec = str(provider_spec.get('binary') or provider_spec.get('command') or '')
     binary = find_cli_binary(bin_spec)
     if not binary:
-        raise RuntimeError(f"{provider_spec.get('name', 'Agent')} CLI (`{bin_spec}`) is not installed.")
+        raise RuntimeError(f"{provider_spec.get('name') or 'This agent'} is not installed. Install it in Actions & AI.")
     if protocol == 'claude_stream':
         return run_claude_turn(binary, req, cb, handle, runtime_dir)
     if protocol == 'codex_app_server':
@@ -2374,4 +2472,5 @@ def execute_provider_turn(
     extra_args = shlex.split(str(provider_spec.get('args') or '')) if provider_spec.get('args') else None
     is_agy = (provider_spec.get('id') == 'antigravity')
     is_copilot = (provider_spec.get('id') == 'copilot')
-    return run_acp_turn(binary, req, cb, handle, is_agy=is_agy, is_copilot=is_copilot, extra_args=extra_args)
+    return run_acp_turn(binary, req, cb, handle, is_agy=is_agy, is_copilot=is_copilot, extra_args=extra_args,
+                        name=str(provider_spec.get('name') or ''))
