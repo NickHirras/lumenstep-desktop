@@ -1690,7 +1690,13 @@ class MiracastSession:
             return
         self._rtsp_buf.clear()
         try:
-            conn, peer = srv.accept()
+            while True:
+                conn, peer = srv.accept()
+                # The screen goes to whoever connects, so only the chosen one may. Over
+                # Wi-Fi Direct the link itself has no one else on it.
+                if self.target.transport != 'mice' or peer[0] == socket.gethostbyname(self.target.host):
+                    break
+                conn.close()
             self._rtsp_conn = conn
             self._sink_ip = peer[0]
             conn.settimeout(5.0)
