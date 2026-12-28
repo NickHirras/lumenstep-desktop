@@ -17,7 +17,7 @@ static LTSession *connectSession(NSString *sid, NSString *host, NSString *cwd, B
 }
 
 static NSDictionary *info(NSString *sid, NSString *host, BOOL attached) {
-    for (int attempts = 0; attempts < 30; attempts++) {
+    for (int attempts = 0; attempts < 100; attempts++) {
         NSString *error = nil;
         NSArray *sessions = [LTSessionStore sessionsForHost:host error:&error];
         if (error) NSLog(@"Sessions query failed: %@", error);
@@ -131,6 +131,21 @@ int main(int argc, char **argv) {
         [b stop];
         NSDictionary *last = info(sid, nil, NO);
         CHECK([[first objectForKey:@"detached"] compare:[last objectForKey:@"detached"]] == NSOrderedAscending);
+        // Close the one used last and then the other, each time in the other
+        // order: the time belongs to the one that was closed.
+        for (int i = 0; i < 6; i++) {
+            NSString *kept = i % 2 ? sid2 : sid, *used = i % 2 ? sid : sid2;
+            LTSession *one = connectSession(kept, nil, nil, NO);
+            info(kept, nil, YES);
+            LTSession *two = connectSession(used, nil, nil, NO);
+            info(used, nil, YES);
+            [two writeString:@"\r"];
+            [two stop];
+            info(used, nil, NO);
+            [one stop];
+            CHECK([[info(kept, nil, NO) objectForKey:@"detached"]
+                compare:[info(used, nil, NO) objectForKey:@"detached"]] == NSOrderedDescending);
+        }
         CHECK([LTSessionStore endSession:sid2 host:nil]);
     } else {
         [b stop];

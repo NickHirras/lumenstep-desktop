@@ -126,11 +126,15 @@ static NSString *query(NSArray *args, NSString *host, NSString **error) {
             @"DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR SSH_AUTH_SOCK SSH_AGENT_PID "
             "SSH_CONNECTION XAUTHORITY XDG_CURRENT_DESKTOP XDG_CONFIG_HOME XDG_DATA_DIRS XDG_SESSION_TYPE "
             "XDG_SESSION_ID DESKTOP_SESSION COLORTERM LANG LC_ALL LC_CTYPE PATH",
-        // session_activity records keystrokes, not detach order. Use the
-        // server's internal session ID here, never a user-provided name.
+        // session_activity records keystrokes, not detach order. By the time
+        // this runs, tmux may have forgotten which session the client showed and
+        // name another one, so note every session that nobody shows any more. Use
+        // the server's internal session ID here, never a user-provided name.
         @";", @"set-hook", @"-g", @"client-attached", @"set-option -u @lumen-detached ; set-option -u @lumen-finished",
         @";", @"set-hook", @"-g", @"client-detached",
-            @"run-shell 'tmux -L lumenstep-terminal -N set-option -t #{q:session_id} @lumen-detached \"$(date +%s.%N)\"'",
+            @"run-shell 'for s in $(tmux -L lumenstep-terminal -N list-sessions -F "
+            "\"##{?session_attached,,##{?@lumen-detached,,##{session_id}}}\"); do "
+            "tmux -L lumenstep-terminal -N set-option -t \"$s\" @lumen-detached \"$(date +%s.%N)\"; done'",
         nil];
     [args addObject:@";"];
     [args addObjectsFromArray:keys];
