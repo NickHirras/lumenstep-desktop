@@ -132,7 +132,7 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(part.read_bytes(), PROJECTOR[:12])
         self.assertEqual(models.providers(), [])
         self.assertEqual(state['defaultModel'], '')
-        with self.assertRaisesRegex(ValueError, 'Download this model'):
+        with self.assertRaisesRegex(ValueError, 'not on this computer'):
             models.generate('local', VISION, IMAGE_MESSAGES, print, lambda: False)
         self.fetch.side_effect = [Response(PROJECTOR, offset=12)]
         state = self.run_job('install', VISION)
@@ -154,7 +154,7 @@ class CatalogTest(unittest.TestCase):
     def test_vision_rejects_unverified_projector_and_passes_verified_paths(self):
         weights, projector = self.add_vision()
         self.fetch.side_effect = [Response(), Response(bytes(len(PROJECTOR)))]
-        self.assertIn('Verification failed', self.run_job('install', VISION)['status'])
+        self.assertIn('arrived damaged', self.run_job('install', VISION)['status'])
         self.assertFalse(projector.exists())
         self.assertFalse(projector.with_suffix('.part').exists())
         self.fetch.side_effect = [Response(PROJECTOR)]
@@ -173,9 +173,9 @@ class CatalogTest(unittest.TestCase):
                 with self.subTest(path=path.name):
                     good = path.read_bytes()
                     path.write_bytes(bytes(len(good)))
-                    with self.assertRaisesRegex(ValueError, 'Verification failed'):
+                    with self.assertRaisesRegex(ValueError, 'file is damaged'):
                         models.generate('local', VISION, IMAGE_MESSAGES, print, lambda: False)
-                    self.assertIn('Verification failed', self.run_job('optimize', VISION)['status'])
+                    self.assertIn('file is damaged', self.run_job('optimize', VISION)['status'])
                     path.write_bytes(good)
             generate.assert_called_once()
             optimize.assert_called_once()
@@ -232,7 +232,7 @@ class CatalogTest(unittest.TestCase):
 
     def test_verification_failure_never_publishes_or_generates(self):
         self.fetch.side_effect = lambda *_a, **_kw: Response(bytes(len(BODY)))
-        self.assertIn('Verification failed', self.run_job()['status'])
+        self.assertIn('arrived damaged', self.run_job()['status'])
         self.assertFalse(self.path.exists())
         self.assertFalse(self.part.exists())
         self.path.write_bytes(BODY)
@@ -240,7 +240,7 @@ class CatalogTest(unittest.TestCase):
         with patch.object(local_runtime, 'generate') as generate:
             models.generate('local', KEY, MESSAGES, print, lambda: False)
             self.path.write_bytes(bytes(len(BODY)))
-            with self.assertRaisesRegex(ValueError, 'Verification failed'):
+            with self.assertRaisesRegex(ValueError, 'file is damaged'):
                 models.generate('local', KEY, MESSAGES, print, lambda: False)
             generate.assert_called_once()
 
@@ -261,7 +261,7 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(self.part.read_bytes(), BODY[:12])
         self.assertFalse(self.path.exists())
         self.fetch.side_effect = lambda *_a, **_kw: Response(offset=13)
-        self.assertIn('range', self.run_job()['status'])
+        self.assertIn('could not continue', self.run_job()['status'])
         models.action('remove', KEY)
         self.assertFalse(self.part.exists())
 
@@ -282,7 +282,7 @@ class CatalogTest(unittest.TestCase):
         with patch.object(models.shutil, 'disk_usage', return_value=SimpleNamespace(free=1)):
             self.assertIn('storage', self.run_job()['status'])
         local_runtime.status.return_value['available'] = False
-        self.assertIn('runtime', self.run_job()['status'])
+        self.assertIn('from Store', self.run_job()['status'])
         self.fetch.assert_not_called()
 
     def test_symlink_is_not_followed(self):
@@ -414,7 +414,7 @@ class CatalogTest(unittest.TestCase):
             try:
                 models.action('remove', KEY)
                 self.assertTrue(self.path.exists())
-                self.assertIn('Stop', models.snapshot()['status'])
+                self.assertIn('in use', models.snapshot()['status'])
                 with self.assertRaisesRegex(ValueError, 'busy'):
                     models.monitor('sample')
             finally:

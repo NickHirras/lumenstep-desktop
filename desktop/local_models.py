@@ -100,7 +100,7 @@ def _ensure_root():
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = root.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
-        raise ValueError('Choose a private data directory for models.')
+        raise ValueError('The folder for models can be changed by other people, so nothing was saved there. Make lumenstep/models in your data folder writable only by you.')
     return root
 
 
@@ -177,7 +177,7 @@ def _companion_row(key, installed):
     item = 'ryzen-' + key
     return dict(id=item, name=_title(item), terms='', recommended=False, companion=True,
                 unavailable=not usable, installed=complete, partial=present and not complete,
-                detail='FastFlowLM · Apache 2.0' if usable else 'Needs the base model and Ryzen AI runtime',
+                detail='FastFlowLM · Apache 2.0' if usable else 'Needs the original model, a Ryzen AI processor and lumenstep-inference-ryzen',
                 size=f'{sum(f[3] for f in files) / 1e9:.2f} GB')
 
 
@@ -264,7 +264,7 @@ def monitor(instance=None):
     with _lock:
         if instance is not None:
             if not instance or _in_use or not local_runtime.unload(expected=instance):
-                raise ValueError('The model changed or is busy. Refresh and try again.')
+                raise ValueError('The model is busy or has changed. Wait a moment, then try again.')
             return {'unloaded': True}
         runtime = local_runtime.status(resources=True)
         fields = ('ram_mib', 'vram_mib', 'tokens_per_second', 'requests', 'last_used', 'fallback')
@@ -382,7 +382,7 @@ def _verify_model(key, cancelled):
         if cancelled():
             raise _Paused
         if not _verify(path, spec, cancelled):
-            raise ValueError('Verification failed. Remove and download this model again.')
+            raise ValueError('This model’s file is damaged. Remove the model and download it again.')
     if cancelled():
         raise _Paused
 
@@ -396,16 +396,16 @@ def _download_file(path, spec, stopped, changed, prior, total):
     root = path.parent
     partial = path.with_suffix('.part')
     if path.is_symlink() or path.exists():
-        raise ValueError('Remove the existing file before downloading again.')
+        raise ValueError('An older file is in the way. Choose Remove… for this model, then download it again.')
     info = _fingerprint(partial)
     if not info and (partial.is_symlink() or partial.exists()):
-        raise ValueError('The partial download is not a private file.')
+        raise ValueError('The unfinished download can’t be continued. Choose Remove… for this model, then download it again.')
     offset = info[0] if info else 0
     if offset > spec.size:
         partial.unlink()
         offset = 0
     if shutil.disk_usage(root).free < total - prior - offset + (64 << 20):
-        raise ValueError('Free up storage and try downloading again.')
+        raise ValueError('There is not enough free storage for this model. Free some space, then download it again.')
     if stopped.is_set():
         raise _Paused
     if offset < spec.size:
@@ -419,7 +419,7 @@ def _download_file(path, spec, stopped, changed, prior, total):
                 offset = 0  # The server ignored the range. Start from the beginning.
             elif response.status != 206 or response.headers.get('Content-Range') != (
                     f'bytes {offset}-{spec.size - 1}/{spec.size}'):
-                raise ValueError('Unexpected download range. Try again.')
+                raise ValueError('The download could not continue where it stopped. Choose Resume to try again.')
             last_update = 0
             with open(partial, 'ab' if offset else 'wb', opener=_no_follow) as dest:
                 while offset < spec.size:
@@ -440,11 +440,11 @@ def _download_file(path, spec, stopped, changed, prior, total):
                 dest.flush()
                 os.fsync(dest.fileno())
     with _lock:
-        _progress, _status = (prior + spec.size) / total, f'Verifying {spec.name}…'
+        _progress, _status = (prior + spec.size) / total, f'Checking {spec.name}…'
     changed()
     if not _verify(partial, spec, stopped.is_set):
         partial.unlink(missing_ok=True)
-        raise ValueError('Verification failed. Download the model again.')
+        raise ValueError('The download arrived damaged and was discarded. Download the model again.')
     with _lock:
         if stopped.is_set():
             raise _Paused
@@ -540,7 +540,7 @@ def _job(command, key, stopped, changed):
             _status = str(exc)
     except (OSError, http.client.HTTPException):
         with _lock:
-            _status = 'Check your connection and storage, then try again.'
+            _status = 'The download or connection failed. Check your internet connection and free storage, then try again.'
     finally:
         with _lock:
             if command in ('install', 'optimize'):
@@ -556,7 +556,7 @@ def action(command, item_id, changed=lambda: None):
     with _lock:
         try:
             if 'LUMEN_PERSONAL' not in os.environ:
-                raise ValueError('Models are available in a personal session.')
+                raise ValueError('Models are not available in Preview.')
             if not isinstance(item_id, str):
                 raise ValueError('Choose a model or service.')
             base = _companion(item_id)
@@ -564,7 +564,7 @@ def action(command, item_id, changed=lambda: None):
                 raise ValueError('Choose the original model to optimize or set a default.')
             if command in ('connect', 'disconnect') and item_id in SERVICES:
                 if item_id in _connecting:
-                    raise ValueError('Wait for the service check to finish.')
+                    raise ValueError('Still connecting to this service. Wait a moment, then try again.')
                 if command == 'disconnect':
                     services = _services()
                     services.pop(item_id, None)
@@ -577,10 +577,10 @@ def action(command, item_id, changed=lambda: None):
                 if item_id not in policy.MODES:
                     raise ValueError('Choose a local model performance setting.')
                 policy.save(_ensure_root()/'performance', item_id)
-                _status = 'Performance setting saved for the next local request.'
+                _status = 'Saved. The next request uses it.'
             elif command == 'unload':
                 monitor(item_id)
-                _status = 'Model unloaded.'
+                _status = 'The model no longer uses memory.'
             elif not base and item_id not in CATALOG:
                 raise ValueError('Choose a model.')
             elif command == 'default':
@@ -593,11 +593,11 @@ def action(command, item_id, changed=lambda: None):
                 _status = 'Stopping…'
             elif command in ('install', 'optimize'):
                 if _active:
-                    raise ValueError('Finish or stop the current job first.')
+                    raise ValueError('Another model is being downloaded or tested. Wait for it to finish, or cancel it.')
                 if not local_runtime.status()['available']:
-                    raise ValueError('Install the LumenStep inference runtime first.')
+                    raise ValueError(local_runtime.NOT_INSTALLED)
                 if base and not (_installed(base) and local_runtime.supports_ryzen(base)):
-                    raise ValueError('Install the original model and the Ryzen AI runtime on a compatible PC.')
+                    raise ValueError('This download needs the original model, a Ryzen AI processor and lumenstep-inference-ryzen. Install what is missing first.')
                 if command == 'optimize' and not _installed(item_id):
                     raise ValueError('Download the model first.')
                 _active, _progress, _stop = item_id, 0.0, threading.Event()
@@ -606,10 +606,10 @@ def action(command, item_id, changed=lambda: None):
                 key = base or item_id
                 path = _file(key)
                 if key in (_active, _companion(_active)) or key in _in_use:
-                    raise ValueError('Stop the current job before removing the model.')
+                    raise ValueError('This model is in use. Cancel its download or test, or wait for the answer, then remove it.')
                 runtime = local_runtime.status()
                 if runtime['loaded'] == path.name and not local_runtime.unload(expected=runtime['instance']):
-                    raise ValueError('Wait for the current response before removing the model.')
+                    raise ValueError('This model is answering. Wait for it to finish, then remove it.')
                 _ensure_root()
                 targets = (p for p, *_ in ryzen.files(_root(), base)) if base else (p for p, _ in _files(key))
                 for target in targets:
@@ -618,13 +618,13 @@ def action(command, item_id, changed=lambda: None):
                     _verified.pop(target, None)
                 _status = f'{_title(item_id)} removed.'
             else:
-                raise ValueError('The model or service changed. Check its status.')
+                raise ValueError('This model or service has changed. Look at it again, then choose.')
             if command in ('install', 'connect', 'optimize'):
                 threading.Thread(target=_job, args=(command, item_id, _stop, changed), daemon=True).start()
         except ValueError as exc:
             _status = str(exc)
         except OSError:
-            _status = 'Check your storage and permissions, then try again.'
+            _status = 'The change could not be saved. Check that there is free storage, then try again.'
     changed()
 
 
@@ -659,9 +659,9 @@ def _exercise(command, key, fingerprint, instance, stop, changed):
         try:
             _verify_model(key, cancelled)
         except ValueError as exc:
-            raise ValueError('Model verification failed. Check Actions & AI.') from exc
+            raise ValueError('This model’s file is damaged. In System Settings → Actions & AI, remove it and download it again.') from exc
         if _model_fingerprint(key) != fingerprint:
-            raise ValueError('Model changed. Review again.')
+            raise ValueError('This model has changed since it was chosen. Choose it again.')
         if cancelled():
             raise _Paused
         result = local_runtime.exercise(path, instance, command == 'benchmark', cancelled, **_runtime_options(key))
@@ -692,7 +692,7 @@ def start_trial(command, key, fingerprint, instance, changed):
                 or _active or _in_use or not runtime['available'] or runtime['busy']
                 or runtime['instance'] != instance
                 or instance and (command == 'load' or runtime['loaded'] != _file(key).name)):
-            raise ValueError('Model changed or busy. Refresh and review again.')
+            raise ValueError('The model is busy or has changed. Wait a moment, then choose it again.')
         _active, _stop, _progress = key, threading.Event(), 0.0
         _status = ('Loading ' if command == 'load' else 'Benchmarking ') + _title(key) + '…'
         _trial = dict(id=time.monotonic_ns(), running=True, status=_status)
@@ -700,7 +700,7 @@ def start_trial(command, key, fingerprint, instance, changed):
             threading.Thread(target=_exercise, daemon=True,
                              args=(command, key, fingerprint, instance, _stop, changed)).start()
         except RuntimeError:
-            _active, _trial, _status = '', {}, 'Could not start the model job.'
+            _active, _trial, _status = '', {}, 'The model could not be started. Close other apps and try again.'
             raise
     changed()
 
@@ -709,7 +709,7 @@ def stop_trial(job):
     global _status
     with _lock:
         if not _trial.get('running') or _trial['id'] != job or _stop.is_set():
-            raise ValueError('Job ended. Refresh to see the result.')
+            raise ValueError('This has already ended. The result is in the list.')
         _stop.set()
         _status = _trial['status'] = 'Stopping…'
 
@@ -786,7 +786,7 @@ def _external(key, model, messages, on_text, cancelled):
 
 def generate(provider_id, model, messages, on_text, cancelled, *, grammar=None):
     if 'LUMEN_PERSONAL' not in os.environ:
-        raise ValueError('Models are available in a personal session.')
+        raise ValueError('Models are not available in Preview.')
     if cancelled():
         return ''
     if (provider_id != 'local' or not supports_vision(model)) and any(
@@ -794,11 +794,11 @@ def generate(provider_id, model, messages, on_text, cancelled, *, grammar=None):
         raise ValueError('Choose an on-device model that supports images or remove the images before sending.')
     if provider_id != 'local':
         if model not in _services().get(provider_id, ()):
-            raise ValueError('Connect to this service and select a model first.')
+            raise ValueError('This service is not connected. Connect it in System Settings → Actions & AI, then choose a model.')
         return _external(provider_id, model, messages, on_text, cancelled)
     with _lock:
         if model not in CATALOG or not _installed(model):
-            raise ValueError('Download this model in Actions & AI before sending.')
+            raise ValueError('This model is not on this computer. Download it in System Settings → Actions & AI, or choose another.')
         _in_use[model] = _in_use.get(model, 0) + 1
     try:
         _verify_model(model, cancelled)
@@ -807,7 +807,7 @@ def generate(provider_id, model, messages, on_text, cancelled, *, grammar=None):
     except _Paused:
         return ''
     except OSError:
-        raise ValueError('Could not open this model. Check storage and permissions.') from None
+        raise ValueError('This model could not be opened. In System Settings → Actions & AI, remove it and download it again.') from None
     finally:
         with _lock:
             _in_use[model] -= 1

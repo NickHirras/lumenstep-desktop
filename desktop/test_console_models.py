@@ -188,7 +188,7 @@ class Dashboard(unittest.TestCase):
         done = threading.Event()
         models.start_trial('load', 'tiny', models._fingerprint(self.file), '', lambda: not models._active and done.set())
         self.assertTrue(done.wait(2))
-        self.assertIn('verification failed', self.request()['status'])
+        self.assertIn('file is damaged', self.request()['status'])
         self.worker.assert_not_called()
 
     def test_vision_trial_reviews_and_verifies_the_pair(self):

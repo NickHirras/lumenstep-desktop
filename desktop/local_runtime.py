@@ -28,6 +28,7 @@ if not _RUNTIME.exists() and Path(__file__).parent == Path('/desktop'):
     _RUNTIME = Path('/opt/inference')
 
 _MIB = 1024 * 1024
+NOT_INSTALLED = 'Models can’t run on this computer yet. Install lumenstep-inference from Store, then try again.'
 CONTEXT = 4096
 SAMPLE = 'Count from 1 to 20 in digits, separated by spaces.'
 SAMPLE_LIMIT = 32
@@ -438,7 +439,7 @@ class _Worker:
             self.proof.batch.clear()
         answer = self._stream(messages, delta, limit, grammar)
         if self.proof and self.proof.hexagon and (not self.proof.batch.wait(.5) or self.proof.failed):
-            raise RuntimeError('Hexagon did not confirm this request. Run Optimize again.')
+            raise RuntimeError('The faster processor did not finish this answer. In System Settings → Actions & AI, choose Optimize for this model, then try again.')
         elapsed = time.monotonic() - start
         self.stats['total'] = elapsed
         if 'tokens' in self.stats and elapsed > 0:
@@ -465,7 +466,7 @@ class _Worker:
                 if response.status == 413 or error.get('type') == 'exceed_context_size_error':
                     raise ContextTooLong('This request does not fit the model. Shorten the message or attachment.')
             if response.status != 200:
-                raise RuntimeError('The local model could not answer. Try again.')
+                raise RuntimeError('The model on this computer could not answer. Try again.')
             return read_stream(response, on_text, self.cancelled, limit, self.stats)
         finally:
             conn.close()
@@ -533,35 +534,35 @@ atexit.register(shutdown)
 
 def _check(cancelled):
     if cancelled() or _closed.is_set():
-        raise RuntimeError('Local request stopped.')
+        raise RuntimeError('Stopped.')
 
 
 @contextmanager
 def _turn(path, cancelled, expected=None, *, projector=None):
     if not _available():
-        raise RuntimeError('Install lumenstep-inference to run models on this computer.')
+        raise RuntimeError(NOT_INSTALLED)
     if expected is None:
         while not _gate.acquire(timeout=.1):
             _check(cancelled)
     else:
         # Reject before ordinary error cleanup so a replacement survives.
         if not _gate.acquire(blocking=False):
-            raise RuntimeError('Model busy. Review again when idle.')
+            raise RuntimeError('The model is busy with another request. Try again when it has finished.')
         if status()['instance'] != expected or (expected and (_worker.path != path or _worker.projector != projector)):
             _gate.release()
-            raise RuntimeError('Model changed. Review again.')
+            raise RuntimeError('Another model was loaded in the meantime. Check the choice and try again.')
     try:
         _check(cancelled)
         for item in (path, projector):
             if item is not None and (not item.is_absolute() or item.is_symlink() or not item.is_file()):
-                raise RuntimeError('Download the model again in Actions & AI.')
+                raise RuntimeError('This model’s file is missing. Download it again in System Settings → Actions & AI.')
         yield
     except ContextTooLong:
         raise  # Rejected before generation. The loaded model can take a shorter request.
     except (OSError, HTTPException, KeyError, IndexError, TypeError, json.JSONDecodeError):
         _drop()
         _check(cancelled)
-        raise RuntimeError('Local inference stopped. Check available memory and try again.') from None
+        raise RuntimeError('The model stopped before it finished. Close apps you are not using to free memory, then try again.') from None
     except Exception:
         _drop()
         raise
@@ -582,7 +583,7 @@ def _start(path, device, cancelled, projector):
     _check(cancelled)
     free = _free_ram()
     if free is not None and free < _weights_mib(path, projector) + 1024:
-        raise RuntimeError('Too little memory. Close other apps or choose a smaller model.')
+        raise RuntimeError('There is not enough free memory for this model. Close other apps or choose a smaller model.')
     if device.fastflow and free is not None:
         size = sum(entry[1] for entry in ryzen.BUNDLES[path.stem][2])
         if free < size // _MIB + 1024:
@@ -618,7 +619,7 @@ def _prepare(model_path, cancelled, grammar=None, *, projector=None):
             if _start(model_path, device, cancelled, projector):
                 break
         else:
-            raise RuntimeError('Could not start the isolated model. Check Bubblewrap and graphics drivers.')
+            raise RuntimeError('The model could not be started. Restart the computer and try again, or choose a smaller model.')
         _worker.profile, _worker.order = profile, order
         _worker.fallback = f'{choices[0].label} unavailable' if device != choices[0] else ''
 
@@ -739,7 +740,7 @@ def optimize(path, progress, cancelled, *, projector=None):
         if winner is None:
             # Do not keep authorizing an experimental processor after a failed retest.
             profile.unlink(missing_ok=True)
-            raise RuntimeError('No processor completed the test. Try again with a smaller model.')
+            raise RuntimeError('The test could not finish on this computer. Close other apps and try again, or choose a smaller model.')
         choice = next(d for d in devices if d.id == winner)
         try:
             profile.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
