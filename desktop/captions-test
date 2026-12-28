@@ -27,7 +27,8 @@ if "$py_bin" -c "import gi, cairo" >/dev/null 2>&1; then
         desktop/test_media.py \
         desktop/test_input_devices.py
 else
-    nice -n 15 podman run --rm --init --network=none --cpus=2 \
+    # The label of an SELinux computer keeps GTK's sandboxed icon loader from starting, and icons are part of the test.
+    nice -n 15 podman run --rm --init --network=none --security-opt label=disable --cpus=2 \
         --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
         -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=1 \
         -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig:/docs/hig:ro" \

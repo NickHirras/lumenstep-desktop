@@ -47,7 +47,8 @@ podman run --rm --init --network=none --cpus=4 \
     '
 
 echo "=== Suite 1: Unit & D-Bus tests + regressions ==="
-podman run --rm --init --network=none --cpus=4 \
+# The label of an SELinux computer keeps GTK's sandboxed icon loader from starting, and icons are part of the test.
+podman run --rm --init --network=none --security-opt label=disable --cpus=4 \
     --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
     -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=1 \
     -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig:/docs/hig:ro" \
