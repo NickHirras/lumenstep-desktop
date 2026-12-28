@@ -673,6 +673,134 @@ static NSString *placeOf(NSString *address) {
     return nil;
 }
 
+// How many letters are wrong, left out, added or swapped with the next one,
+// or "limit" + 1 when there are more than that.
+static int misspelled(const char *a, int m, const char *b, int n, int limit) {
+    int rows[3][34];
+    if (m > 32 || n > 32 || abs(m - n) > limit) return limit + 1;
+    for (int j = 0; j <= n; j++) rows[0][j] = j;
+    for (int i = 1; i <= m; i++) {
+        int *row = rows[i % 3], *up = rows[(i - 1) % 3], *before = rows[(i + 1) % 3], best = row[0] = i;
+        for (int j = 1; j <= n; j++) {
+            row[j] = MIN(MIN(up[j], row[j - 1]) + 1, up[j - 1] + (a[i - 1] != b[j - 1]));
+            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) row[j] = MIN(row[j], before[j - 2] + 1);
+            best = MIN(best, row[j]);
+        }
+        if (best > limit) return limit + 1;
+    }
+    return MIN(rows[m % 3][n], limit + 1);
+}
+
+// Everything a package may be found by.
+static NSString *searchText(StorePackage *pkg) {
+    return [[NSString stringWithFormat:@"%@ %@ %@ %@", [pkg name], [pkg displayName] ?: @"",
+        [pkg summary] ?: @"", [pkg section] ?: @""] lowercaseString];
+}
+
+// Packages which have every one of these words, and those whose name has one first.
+static NSArray *havingWords(NSArray *packages, NSArray *words, NSOperation *operation) {
+    NSMutableArray *named = [NSMutableArray array], *rest = [NSMutableArray array];
+    NSUInteger index = 0;
+    NSAutoreleasePool *batch = [NSAutoreleasePool new];
+    for (StorePackage *pkg in packages) {
+        if (++index % 1024 == 0) {
+            [batch drain]; batch = [NSAutoreleasePool new];
+            if ([operation isCancelled]) break;
+        }
+        NSString *text = searchText(pkg), *name = [[pkg displayName] lowercaseString];
+        BOOL all = YES, inName = NO;
+        for (NSString *word in words) {
+            // "photos" also finds a photo editor.
+            NSString *root = [word length] > 4 && [word hasSuffix:@"s"] ? [word substringToIndex:[word length] - 1] : word;
+            if (!(all = [text rangeOfString:root].location != NSNotFound)) break;
+            inName |= [name rangeOfString:root].location != NSNotFound;
+        }
+        if (all) [inName ? named : rest addObject:pkg];
+    }
+    [batch drain];
+    [named addObjectsFromArray:rest];
+    return named;
+}
+
+// The word in use that is closest to this one. Words of apps count for more
+// than those of the parts behind them.
+static NSString *closestWord(NSArray *packages, NSString *typed, NSOperation *operation) {
+    const char *want = [typed UTF8String];
+    int length = (int)strlen(want), limit = length < 4 ? 0 : length < 8 ? 1 : 2, best = limit + 1;
+    if (!limit || length > 32) return nil;
+    NSCountedSet *found = [NSCountedSet set];
+    NSUInteger index = 0;
+    NSAutoreleasePool *batch = [NSAutoreleasePool new];
+    for (StorePackage *pkg in packages) {
+        if (++index % 1024 == 0) {
+            [batch drain]; batch = [NSAutoreleasePool new];
+            if ([operation isCancelled]) break;
+        }
+        const char *c = [searchText(pkg) UTF8String];
+        while (*c) {
+            while (*c && !isalnum((unsigned char)*c) && !(*c & 0x80)) c++;
+            const char *start = c;
+            while (*c && (isalnum((unsigned char)*c) || (*c & 0x80))) c++;
+            int wrong = misspelled(want, length, start, (int)(c - start), limit);
+            // The first letter is nearly always right, or swapped with the second.
+            if (wrong > best || wrong > limit || (*start != *want && start[1] != *want)) continue;
+            if (wrong < best) { best = wrong; [found removeAllObjects]; }
+            NSString *word = [[[NSString alloc] initWithBytes:start length:c - start encoding:NSUTF8StringEncoding] autorelease];
+            for (int i = [pkg isComponent] ? 1 : 20; word && i; i--) [found addObject:word];
+        }
+    }
+    [batch drain];
+    NSString *closest = nil;
+    for (NSString *word in found) {
+        NSUInteger count = [found countForObject:word], most = closest ? [found countForObject:closest] : 0;
+        if (count > most || (count == most && [word compare:closest] == NSOrderedAscending)) closest = word;
+    }
+    return closest;
+}
+
++ (NSArray *)packages:(NSArray *)packages matching:(NSString *)query meant:(NSString **)meant during:(NSOperation *)operation {
+    NSMutableArray *exact = [NSMutableArray array], *prefix = [NSMutableArray array], *rest = [NSMutableArray array];
+    NSUInteger index = 0;
+    NSAutoreleasePool *batch = [NSAutoreleasePool new];
+    for (StorePackage *pkg in packages) {
+        if (++index % 1024 == 0) {
+            [batch drain]; batch = [NSAutoreleasePool new];
+            if ([operation isCancelled]) break;
+        }
+        NSString *name = [pkg name], *display = [[pkg displayName] lowercaseString];
+        if ([name isEqual:query] || [display isEqual:query]) [exact addObject:pkg];
+        else if ([name hasPrefix:query] || [display hasPrefix:query]) [prefix addObject:pkg];
+        else if ([name rangeOfString:query].location != NSNotFound ||
+            [[pkg summary] rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [[pkg section] rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound) [rest addObject:pkg];
+    }
+    [batch drain];
+    [exact addObjectsFromArray:prefix]; [exact addObjectsFromArray:rest];
+    if ([exact count] || [operation isCancelled]) return exact;
+
+    NSMutableArray *words = [NSMutableArray array];
+    for (NSString *word in [query componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]])
+        if ([word length] && [words count] < 8) [words addObject:word];
+    NSArray *rows = [words count] > 1 ? havingWords(packages, words, operation) : exact;
+    if ([rows count] || [operation isCancelled]) return rows;
+    BOOL changed = NO;
+    for (NSUInteger i = 0; i < [words count] && ![operation isCancelled]; i++) {
+        NSString *word = [words objectAtIndex:i];
+        if ([words count] > 1 && [havingWords(packages, [NSArray arrayWithObject:word], operation) count]) continue;
+        NSString *closest = closestWord(packages, word, operation);
+        if (!closest) return exact;
+        [words replaceObjectAtIndex:i withObject:closest];
+        changed = YES;
+    }
+    if (!changed || [operation isCancelled]) return exact;
+    NSString *better = [words componentsJoinedByString:@" "];
+    // It has words in use now, so this ends here.
+    rows = [words count] > 1 ? havingWords(packages, words, operation)
+                             : [self packages:packages matching:better meant:NULL during:operation];
+    if ([rows count] && meant) *meant = better;
+    return rows;
+}
+
 + (NSArray *)sourceProblems:(NSString *)output {
     NSMutableArray *problems = [NSMutableArray array];
     NSMutableSet *seen = [NSMutableSet set];

@@ -43,6 +43,9 @@
 
 static NSImage *storeImage(NSString *data) {
     if (![data length]) return nil;
+// The app sources beside APT. In StoreSources.inc.
+static NSArray *appProviders(void);
+
     NSData *bytes = [[[NSData alloc] initWithBase64EncodedString:data options:0] autorelease];
     return bytes ? [[[NSImage alloc] initWithData:bytes] autorelease] : nil;
 }
@@ -193,25 +196,10 @@ static NSImage *storeImage(NSString *data) {
 }
 - (void)main {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
-    NSMutableArray *exact = [NSMutableArray array], *prefix = [NSMutableArray array], *rest = [NSMutableArray array];
-    NSUInteger index = 0;
-    NSAutoreleasePool *batch = [NSAutoreleasePool new];
-    for (StorePackage *pkg in packages) {
-        if (++index % 1024 == 0) {
-            [batch drain]; batch = [NSAutoreleasePool new];
-            if ([self isCancelled]) break;
-        }
-        NSString *name = [pkg name], *display = [[pkg displayName] lowercaseString];
-        if ([name isEqual:query] || [display isEqual:query]) [exact addObject:pkg];
-        else if ([name hasPrefix:query] || [display hasPrefix:query]) [prefix addObject:pkg];
-        else if ([name rangeOfString:query].location != NSNotFound ||
-            [[pkg summary] rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [[pkg section] rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound) [rest addObject:pkg];
-    }
-    [batch drain];
-    [exact addObjectsFromArray:prefix]; [exact addObjectsFromArray:rest];
+    NSString *meant = nil;
+    NSArray *rows = [StoreValidators packages:packages matching:query meant:&meant during:self];
     if (![self isCancelled]) [owner performSelectorOnMainThread:@selector(workerReply:)
-        withObject:[NSDictionary dictionaryWithObjectsAndKeys:self, @"worker", @"matches", @"slot", exact, @"rows", nil]
+        withObject:[NSDictionary dictionaryWithObjectsAndKeys:self, @"worker", @"matches", @"slot", rows, @"rows", meant, @"meant", nil]
         waitUntilDone:NO];
     [pool drain];
 }

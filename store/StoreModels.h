@@ -365,6 +365,10 @@ typedef enum {
 // is the address without its scheme, or the path of a file that makes no
 // sense, "name" the part to show and "reason" one sentence.
 + (NSArray *)sourceProblems:(NSString *)output;
+// What a typed search finds, best first. Words may stand in any order. When
+// nothing has them, words nobody uses are read as the closest one that is used,
+// and "meant" says what was looked for instead.
++ (NSArray *)packages:(NSArray *)packages matching:(NSString *)query meant:(NSString **)meant during:(NSOperation *)operation;
 + (NSString *)humanDisplayNameForPackage:(NSString *)name;
 + (NSArray *)featuredPackageNames;
 @end

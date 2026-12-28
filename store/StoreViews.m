@@ -1809,7 +1809,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [localPreview release]; [pending release];
     [txStep release]; [txLockHolder release]; [txLiveOutput release]; [recoveryRecord release];
     [launchCommand release]; [outcome release]; [diagnostic release]; [checkpoint release];
-    [listsRefreshed release]; [refreshOutcome release]; [sourceProblems release]; [unfinished release];
+    [listsRefreshed release]; [refreshOutcome release]; [meantQuery release]; [sourceProblems release]; [unfinished release];
     [super dealloc];
 }
 
@@ -2232,7 +2232,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (searchTimer != nil) return @"";
     if ([catalogError length]) return @"Choose Reload to try again. Activity has the details.";
     if ([self missingCatalogHeading]) return [self missingCatalogDetail];
-    if ([searchQuery length]) return @"Check the spelling, or try a shorter word.";
+    // Without Flathub, many well-known apps are not there to be found.
+    if ([searchQuery length]) return [appProviders() containsObject:@"flatpak"] && ![remotes count]
+        ? @"Add Flathub in App Sources to find more apps."
+        : @"It may have another name here.";
     if (activeCategory == StoreCategoryUpdates && unfinished) return @"Updates are shown here once it is finished.";
     if (activeCategory == StoreCategoryUpdates) return getenv("LUMEN_STORE_PREVIEW")
         ? @"The preview does not look for newer versions." : @"Choose Check for Updates to look for newer versions.";
@@ -2398,7 +2401,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         } else if (searchTimer != nil && !results->grid.count) {
             hint = @"Searching…";
         } else if (searching && !results->grid.count) {
-            hint = @"Nothing found. Try another name.";
+            hint = @"Check the spelling, or try a shorter word.";
         } else if (activeCategory == StoreCategoryUpdates && !results->grid.count && !searching) {
             hint = @"Everything is up to date.";
         } else if (!searching && activeCategory == StoreCategoryDiscover && ![filter selectedIndex]) {
@@ -2407,6 +2410,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             hint = results->grid.count == 1 ? @"1 update is ready" : F(@"%@ updates are ready", N(results->grid.count));
         } else {
             hint = [self countHint];
+            if (searching && [meantQuery length]) hint = F(@"Results for “%@” · %@", meantQuery, hint);
         }
         [subtitle setStringValue:hint];
         CGFloat start = y;

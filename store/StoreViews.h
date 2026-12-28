@@ -86,6 +86,7 @@
     NSUInteger listCount;
     NSDate *listsRefreshed;
     NSString *refreshOutcome;
+    NSString *meantQuery;          // The word that was looked for in place of a mistyped one.
     NSArray *sourceProblems;        // +[StoreValidators sourceProblems:] of the last time the sources were read.
 
     // StoreUpdateAll.inc: every update under one review.

@@ -610,6 +610,31 @@ static void checkWords(void) {
               @"A problem belongs to one source, not to all of its host");
     NSCAssert(![StoreValidators plainReason:@"E: Something new"] && ![StoreValidators plainReason:nil], @"No guess about what is not known");
     StorePackage *pkg = [[[StorePackage alloc] init] autorelease];
+    // A person who has never seen these names types them as they sound.
+    NSMutableArray *shelf = [NSMutableArray array];
+    struct { NSString *name, *summary; BOOL part; } things[] = {
+        { @"gnome-calendar", @"Calendar application for GNOME", NO }, { @"shotwell", @"digital photo organizer", NO },
+        { @"gthumb", @"image viewer and photo editor", NO }, { @"libreoffice", @"office productivity suite", NO },
+        { @"libphone0", @"phone library", YES }, { @"gimp", @"GNU Image Manipulation Program", NO },
+    };
+    for (size_t i = 0; i < sizeof(things) / sizeof(*things); i++) {
+        StorePackage *thing = [[[StorePackage alloc] init] autorelease];
+        [thing setName:things[i].name]; [thing setSummary:things[i].summary]; [thing setComponent:things[i].part];
+        [shelf addObject:thing];
+    }
+    struct { NSString *typed, *first, *meant; } tries[] = {
+        { @"photo", @"shotwell", nil }, { @"phoot", @"shotwell", @"photo" }, { @"calender", @"gnome-calendar", @"calendar" },
+        { @"libre ofice", @"libreoffice", @"libre office" }, { @"libreofice", @"libreoffice", @"libreoffice" },
+        { @"editor photos", @"gthumb", nil }, { @"gmip", @"gimp", @"gimp" }, { @"gimpp", @"gimp", @"gimp" },
+        { @"spotify", nil, nil }, { @"xyz", nil, nil }, { @"photo spotify", nil, nil },
+    };
+    for (size_t i = 0; i < sizeof(tries) / sizeof(*tries); i++) {
+        NSString *meant = nil;
+        NSArray *rows = [StoreValidators packages:shelf matching:tries[i].typed meant:&meant during:nil];
+        NSString *first = [[rows firstObject] name];
+        NSCAssert((first == tries[i].first || [first isEqual:tries[i].first]) && (meant == tries[i].meant || [meant isEqual:tries[i].meant]),
+                  @"Searching for %@ found %@ as %@", tries[i].typed, first, meant);
+    }
     [pkg setName:@"libpaint1"];
     [pkg setComponent:YES];
     NSCAssert([[pkg cardState] isEqual:@"System component"], @"A part says that it is one");

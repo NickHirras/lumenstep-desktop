@@ -50,7 +50,7 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
 - (void)filterSystemPackages {
     [[requests objectForKey:@"matches"] cancel];
     [requests removeObjectForKey:@"matches"];
-    replace(&matches, nil);
+    replace(&matches, nil); replace(&meantQuery, nil);
     if (![searchQuery length] || !allPackages || activeCategory == StoreCategorySnap ||
         activeCategory == StoreCategoryFlatpak) return;
     StoreMatches *operation = [[[StoreMatches alloc] initWithOwner:self packages:allPackages query:searchQuery] autorelease];
@@ -623,7 +623,10 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
         }
         [results setNeedsDisplay:YES]; [page setNeedsDisplay:YES]; return;
     }
-    if ([slot isEqual:@"matches"]) replace(&matches, [reply objectForKey:@"rows"]);
+    if ([slot isEqual:@"matches"]) {
+        replace(&matches, [reply objectForKey:@"rows"]);
+        replace(&meantQuery, [reply objectForKey:@"meant"]);
+    }
     else if ([slot isEqual:@"ids"]) {
         replace(&appIDs, [response objectForKey:@"ids"]);
         replace(&appNames, [response objectForKey:@"names"]);
