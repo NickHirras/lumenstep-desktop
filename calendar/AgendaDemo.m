@@ -342,11 +342,7 @@ static NSString *reminderCompact(AgendaItem *item) {
     if (![alarms count]) return nil;
     id alarm=[alarms objectAtIndex:0];
     if ([alarm isAbsoluteTrigger]) return @"Alert";
-    NSInteger mins=(NSInteger)llround(-[alarm relativeTrigger]/60.0);
-    if (mins<=0) return @"At start";
-    if (mins%1440==0) return [NSString stringWithFormat:@"%ldd",(long)(mins/1440)];
-    if (mins%60==0) return [NSString stringWithFormat:@"%ldh",(long)(mins/60)];
-    return [NSString stringWithFormat:@"%ldm",(long)mins];
+    return reminderLabelForOffset([alarm relativeTrigger]);
 }
 
 static NSString *reminderSummary(AgendaItem *item) {
@@ -2058,7 +2054,7 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     [outer setLineWidth:LMStrokeRule];
     [outer stroke];
 
-    LMDrawLabel(@"Reminders on this device",NSMakeRect(16,12,232,20),LMFont(LMTypeActionSize,YES),LMRawColor(p.ink));
+    LMDrawLabel(@"Reminder",NSMakeRect(16,12,232,20),LMFont(LMTypeActionSize,YES),LMRawColor(p.ink));
     NSRect closeRect=NSMakeRect(w-36,8,28,28);
     if (hoveredSpot==100 && hoverWash.value>0.001) {
         [[LMRawColor(p.ink) colorWithAlphaComponent:hoverWash.value] setFill];
@@ -2111,10 +2107,10 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
         [LMRawColor(p.border) setStroke];
         [cust setLineWidth:LMStrokeRule];
         [cust stroke];
-        LMDrawLabel(@"C   Configure custom alarms…",NSMakeRect(28,y+5,w-56,16),LMFont(11,YES),LMRawColor(p.accentText));
+        LMDrawLabel(@"C   Custom…",NSMakeRect(28,y+5,w-56,16),LMFont(11,YES),LMRawColor(p.accentText));
         y+=36;
     } else {
-        LMDrawLabel(online?@"Reminders are not available for online events.":@"Select an event to set a reminder.",
+        LMDrawLabel(online?@"Online events have no reminders here.":@"Select an event to set a reminder.",
             NSMakeRect(16,y+4,w-32,18),LMFont(11.5,NO),LMRawColor(p.muted));
         y+=32;
     }
@@ -3645,7 +3641,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     }
     [self recordChange:copy previous:before name:@"Change Reminder"];
     [self selectDay:selectedDay event:[AgendaItem localEvent:copy]];
-    [self showToast:[alarms count]?@"Reminder updated on this device.":@"Reminder removed on this device." error:NO];
+    [self showToast:[alarms count]?@"Reminder set.":@"Reminder removed." error:NO];
     [self updateReminderBadge];
     [self setNeedsDisplay:YES];
     [timelineView setNeedsDisplay:YES];

@@ -35,7 +35,7 @@
     if ([self activeReminder]) return [NSString stringWithFormat:@"%@. %lu due. S to snooze five minutes, Escape to dismiss.",
         reminderText([self activeReminder]),(unsigned long)[[reminders waiting] count]];
     if (remindersOpen && [selectedEvent event]) return [NSString stringWithFormat:
-        @"Reminders on this device for %@. 1 none, 2 at start, 3 ten minutes, 4 fifteen minutes, 5 thirty minutes, 6 one hour before. C for custom.",
+        @"Reminder for %@. 1 none, 2 at start, 3 ten minutes, 4 fifteen minutes, 5 thirty minutes, 6 one hour before. C for custom.",
         [selectedEvent summary]];
     BOOL failed, retry;
     NSString *message=[self bannerMessage:&failed retry:&retry];

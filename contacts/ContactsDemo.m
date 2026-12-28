@@ -2518,9 +2518,9 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
         NSBezierPath *cardPath = [NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusControl yRadius:LMRadiusControl];
         [LMRawColor(pal.controlBg) setFill]; [cardPath fill];
         [LMRawColor(pal.border) setStroke]; [cardPath setLineWidth:LMStrokeRule]; [cardPath stroke];
-        drawSemanticText(@"No online books", LMLogicalRect(sideBounds, NSMakeRect(20, y + 10, NSWidth(box) - 16, 17), rtl),
+        drawSemanticText(@"No online contacts", LMLogicalRect(sideBounds, NSMakeRect(20, y + 10, NSWidth(box) - 16, 17), rtl),
                          12, YES, LMRawColor(pal.ink), rtl);
-        drawWrappedSemanticLabel(@"Connect an account to browse synced contacts.",
+        drawWrappedSemanticLabel(@"Add an account to see its contacts here.",
                                  LMLogicalRect(sideBounds, NSMakeRect(20, y + 28, MAX(20, NSWidth(box) - 16), 30), rtl),
                                  10.5, NO, LMRawColor(pal.mutedStrong), 2, rtl);
         NSRect btnR = NSMakeRect(20, y + 60, MAX(1, SidebarWidth - 40), 27);

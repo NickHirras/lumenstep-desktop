@@ -207,7 +207,7 @@ static BOOL expiredEntry(NSDictionary *entry) {
             [undoHistory removeObject:entry];
             [self updateTrash];
             [redoHistory removeAllObjects];
-            if (!toastFailed) [self showToast:@"Event restored on this device." error:NO];
+            if (!toastFailed) [self showToast:@"Event restored." error:NO];
         }
         return;
     }
