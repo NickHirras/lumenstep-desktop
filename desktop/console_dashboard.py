@@ -494,7 +494,7 @@ class Dashboard:
                 hint += '  Enter Fill'
             if self.data.get('stayAwakeMode'):
                 hint += '  a Awake' if w < 60 else '   a ' + (
-                    'Keep Awake 1 hr' if self.data['stayAwakeMode'] == 'off' else 'Allow sleep')
+                    'Keep Awake 1 hr' if self.data['stayAwakeMode'] == 'off' else 'Allow suspend')
             if self.data['hasBattery'] and self.data.get('saverActive') is not None and w >= 32:
                 hint += '  s Saver' if w < 60 else '   s Battery Saver'
             return hint

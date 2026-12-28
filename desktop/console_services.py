@@ -499,7 +499,7 @@ def power_rule(data):
     if not rule:
         return ''
     return ' · '.join([rule, *(f'{label} {_minutes(data[key])}' for label, key in (
-        ('Display off', 'displayOffSeconds'), ('Lock', 'lockDelaySeconds'), ('Sleep', 'sleepDelaySeconds'))
+        ('Display off', 'displayOffSeconds'), ('Lock', 'lockDelaySeconds'), ('Suspend', 'sleepDelaySeconds'))
         if data.get(key) is not None)])
 
 
@@ -639,7 +639,7 @@ def _keep_unlocked(settings, args):
     confirm = 'Turn on Keep Unlocked'
     lines = [f'{confirm} · {period}',
              'The screen will not lock automatically while idle. Anyone nearby can use this session.',
-             'Super+L and locking before sleep stay active.']
+             'Super+L and locking before suspend stay active.']
     if current[0] != 'off':
         lines.append(f'Replaces {AWAKE_MODES[current[0]]}.')
     fingerprint = hashlib.sha256(json.dumps([lines, args, current]).encode()).hexdigest()

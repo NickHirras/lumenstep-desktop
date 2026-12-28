@@ -61,7 +61,7 @@ _EXAMPLES = (
     Example('Power', 'Battery saver', 'Enable battery saver',
             'Review the power settings that will change on this computer.'),
     Example('Power', 'Keep awake', 'Keep my laptop awake while my agents are running',
-            'Prevent automatic sleep during agent work. The screen can still lock.'),
+            'Prevent automatic suspend during agent work. The screen can still lock.'),
     Example('Routines', 'Presentation', 'Mute alerts for an hour and keep my laptop awake for 1h',
             'Review Do Not Disturb and Keep Awake together before presenting.', 'plan notifications'),
     Example('Routines', 'Evening', 'Switch to dark mode, set the volume to 30% and open Editor',

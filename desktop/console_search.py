@@ -25,7 +25,7 @@ PAGES = {
     'lock': ('Lock Screen', 'Automatic locking and idle time'),
     'network': ('Network', 'Wi-Fi, wireless, Ethernet and VPN'),
     'notifications': ('Notifications', 'Alerts and Do Not Disturb'),
-    'power': ('Power', 'Battery, brightness, charging and sleep'),
+    'power': ('Power', 'Battery, brightness, charging and suspend'),
     'printers': ('Printers', 'Print queues and jobs'),
     'privacy': ('Privacy', 'Recent files, history and excluded folders'),
     'sound': ('Sound', 'Audio volume, speakers, microphone and webcam'),

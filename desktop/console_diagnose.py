@@ -234,7 +234,7 @@ def power(text, data):
         if data.get('brightness') is not None:
             lines.append(f"Display brightness · {data['brightness']}%. A dimmer display uses less power.")
         if data.get('effectiveKeepAwake'):
-            lines.append('Keep Awake is preventing automatic sleep. Check /power for details.')
+            lines.append('Keep Awake is preventing automatic suspend. Check /power for details.')
         if not services.power_watts(data):
             lines.append('The battery is discharging. No power draw was reported.')
         lines.append('One reading cannot identify a particular app. Compare /health readings under similar loads.')
@@ -266,21 +266,21 @@ def _sleep(text, data):
     manual = services.AWAKE_MODES.get(data.get('stayAwakeMode'))
     reasons = data.get('autoAwakeReasons') or []
     if manual:
-        lines.append(f'{manual} is preventing automatic sleep · {services.power_awake(data)}')
+        lines.append(f'{manual} is preventing automatic suspend · {services.power_awake(data)}')
     if reasons:
         lines.append('Automatically kept awake by ' + ', '.join(reasons) + '.')
-        lines.append('Sleep resumes when this ends. Review automatic Keep Awake in System Settings → Power.')
+        lines.append('Automatic suspend resumes when this ends. Review automatic Keep Awake in System Settings → Power.')
     if manual:
         lines.append(f'Review turning off {manual}.')
         return _report(lines, ['power', 'awake', 'off'], 'power', before=manual, fix=f'Turn off {manual}')
     if data.get('effectiveKeepAwake') and not reasons:
-        lines.append('Automatic Keep Awake is preventing sleep. Review it in System Settings → Power.')
+        lines.append('Automatic Keep Awake is preventing suspend. Review it in System Settings → Power.')
     elif not reasons:
         if data.get('sleepDelaySeconds') == 0:
-            lines.append('Automatic sleep is off for this power source.')
+            lines.append('Automatic suspend is off for this power source.')
         elif 'stayAwakeMode' in data and data['stayAwakeMode'] == 'off':
-            lines.append('Keep Awake is off. Another app or a connected device may be blocking sleep.')
-        lines.append('Check sleep and lid settings in System Settings → Power.')
+            lines.append('Keep Awake is off. Another app or a connected device may be blocking suspend.')
+        lines.append('Check suspend and lid settings in System Settings → Power.')
     return _report(lines)
 
 

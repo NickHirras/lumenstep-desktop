@@ -166,7 +166,7 @@ def check_lock(d):
 
 def check_power(d):
     rule = dict(ruleProfile=1, displayOff=1, lockDelay=1, sleepDelay=1, lidAction=0,
-                lidActions=['Sleep', 'Lock screen', 'Do nothing'])
+                lidActions=['Suspend', 'Lock screen', 'Do nothing'])
     power = dict(battery='82% · 5 hr 10 min left', source='battery', health='94% · 212 cycles', lidPresent=1,
                  chargeLimitSupported=1, chargeLimited=0, chargeLimitPending=0, kbdBrightness=50,
                  autoSaverLevels=['Never', 'At 15%', 'At 20%', 'At 30%'], autoSaverLevel=2, agentKeepAwake=1, sshKeepAwake=1,

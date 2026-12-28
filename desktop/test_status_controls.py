@@ -268,7 +268,7 @@ class ManagedPowerTests(unittest.TestCase):
             sent = self.send('stayAwake', mode='unlocked', duration='1h')
             self.assertEqual((sent['stayAwakeMode'], sent['stayAwakeRemaining']), ('unlocked', 3600))
             self.assertEqual(sent['source'], source + ' · Keep Unlocked')
-            self.assertEqual(sent['stayAwakeDetail'], '1 hr left · Blocks idle lock & sleep')
+            self.assertEqual(sent['stayAwakeDetail'], '1 hr left · Will not lock or suspend')
             self.assertTrue(sent['effectiveKeepAwake'] and sent['effectiveKeepUnlocked'])
             sent = self.send('stayAwake', mode='awake', duration='indefinite')
             self.assertEqual(sent['source'], source + ' · Keep Awake')

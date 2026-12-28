@@ -12,7 +12,7 @@ For a presentation, try this request.
 Mute alerts for an hour and keep my laptop awake for 1h
 ```
 
-Check the two timers. **e** edits a step. **Enter** opens the final review. **y** approves the changes. **Esc** goes back. Keep Awake prevents automatic sleep. Your screen can still lock. Open your slides separately. Lumen won't close other windows for you.
+Check the two timers. **e** edits a step. **Enter** opens the final review. **y** approves the changes. **Esc** goes back. Keep Awake prevents automatic suspend. Your screen can still lock. Open your slides separately. Lumen won't close other windows for you.
 
 ## How requests work
 

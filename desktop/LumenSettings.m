@@ -92,7 +92,7 @@ static const SettingsPage settingsPages[] = {
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
     {19, System, @"Privacy", @"Manage file history and what to show in recordings",
      @"privacy recent files history remember retention exclude private folders clear forget demo recording"},
-    {6, System, @"Power", @"Battery, stay awake, power mode, brightness and sleep rules",
+    {6, System, @"Power", @"Battery, brightness, power mode and when to suspend",
      @"battery suspend brightness lid sleep backlight energy saver performance balanced low stay awake caffeine health charge limit keyboard display off timers"},
     {2, System, @"Lock Screen", @"Protect your session when you step away",
      @"security password idle automatic delay timeout lock after now never"},
@@ -241,8 +241,8 @@ static const Destination destinations[]={
     {6,@"brightness",@"Brightness",@"backlight"},
     {6,@"kbdBrightness",@"Keyboard backlight",@"keys illumination led brightness"},
     {6,@"displayOff",@"Turn display off after",@"screen blank dpms monitor power save"},
-    {6,@"sleepDelay",@"Put computer to sleep after",@"suspend automatic idle battery plugged in"},
-    {6,@"lidAction",@"When laptop lid closes",@"clamshell docked cover external monitor sleep"},
+    {6,@"sleepDelay",@"Suspend after",@"put computer to sleep after automatic idle battery plugged in"},
+    {6,@"lidAction",@"When laptop lid closes",@"suspend sleep clamshell docked cover external monitor"},
     {6,@"suspend",@"Suspend",@"sleep"},
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
     {2,@"lock",@"Lock now",@"manual"},
@@ -5802,7 +5802,7 @@ static BOOL wholeState(id message) {
         index:number(rule,@"displayOff")] setEnabled:live];
     [[self choice:@"Lock screen after" key:@"lockDelay" items:field(power,@"lockDelayChoices")
         index:number(rule,@"lockDelay")] setEnabled:live];
-    [[self choice:@"Put computer to sleep after" key:@"sleepDelay" items:field(power,@"sleepDelayChoices")
+    [[self choice:@"Suspend after" key:@"sleepDelay" items:field(power,@"sleepDelayChoices")
         index:number(rule,@"sleepDelay")] setEnabled:live];
     if (laptop && number(power,@"lidPresent"))
         [[self choice:@"When laptop lid closes" key:@"lidAction" items:field(rule,@"lidActions")
@@ -8142,7 +8142,7 @@ static BOOL wholeState(id message) {
                 [self choice:@"Lock after" detail:powerNote key:@"idle"
                        items:words(@"1 minute|5 minutes|10 minutes|15 minutes|30 minutes|Never")
                        index:number(state,@"idle")];
-            if (personal && number(state,@"idle")==5) [self row:@"Idle lock is off" detail:@"Lock manually or before sleep."];
+            if (personal && number(state,@"idle")==5) [self row:@"Idle lock is off" detail:@"The screen locks when you lock it or suspend."];
             if (seat) {
                 LMPreferenceRow *lr=[form addRow:@"Lock screen" controls:[NSArray arrayWithObject:[self button:@"Lock now" key:@"lock"]]];
                 [lr setDetail:@"Shortcut: Super + L"];

@@ -427,7 +427,7 @@ class ConsoleServices(unittest.TestCase):
         review = self.call(*args, '--dry-run')
         self.assertTrue(review['preview'])
         text = ' '.join(review['lines'])
-        for part in ('for 1 hr', 'will not lock automatically', 'Super+L', 'before sleep'):
+        for part in ('for 1 hr', 'will not lock automatically', 'Super+L', 'before suspend'):
             self.assertIn(part, text)
         for bad in (['power', 'keep-unlocked', 'indefinite'], args):
             controls.state['stayAwakeMode'] = 'off' if bad != args else 'awake'

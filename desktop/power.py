@@ -61,7 +61,7 @@ STAY_AWAKE_MODES = ('off', 'awake', 'unlocked')
 STAY_AWAKE_SECONDS = {'30m': 1800, '1h': 3600, '2h': 7200}
 STAY_AWAKE_DURATIONS = (*STAY_AWAKE_SECONDS, 'agents', 'indefinite')
 STAY_AWAKE_TITLES = ('Normal', 'Awake', 'Unlocked')
-STAY_AWAKE_NAMES = ('Normal sleep and lock', 'Keep Awake', 'Keep Unlocked')
+STAY_AWAKE_NAMES = ('Suspend and lock as usual', 'Keep Awake', 'Keep Unlocked')
 STAY_AWAKE_DURATION_NAMES = ('30 minutes', '1 hour', '2 hours', 'While AI agents work', 'Until you turn it off')
 AGENT_GRACE_SECONDS = 30
 # Long enough for logind to act on an explicit Suspend once our own inhibitor
@@ -1905,7 +1905,7 @@ def stay_awake_detail(state):
     """Format the power source and discharge rate."""
     mode = state.get('stayAwakeMode')
     if mode in ('awake', 'unlocked'):
-        effect = 'Blocks idle lock & sleep' if mode == 'unlocked' else 'Blocks sleep'
+        effect = 'Will not lock or suspend' if mode == 'unlocked' else 'Will not suspend'
         remaining = state.get('stayAwakeRemaining')
         if state.get('stayAwakeDuration') == 'agents':
             limit = 'While agents run'

@@ -59,7 +59,7 @@
 
 static NSArray *stayAwakeModes(void) { return [NSArray arrayWithObjects:@"off",@"awake",@"unlocked",nil]; }
 static NSArray *stayAwakeNames(void) {
-    return [NSArray arrayWithObjects:@"Normal sleep and lock",@"Keep Awake",@"Keep Unlocked",nil];
+    return [NSArray arrayWithObjects:@"Suspend and lock as usual",@"Keep Awake",@"Keep Unlocked",nil];
 }
 static NSArray *stayAwakeDurations(void) {
     return [NSArray arrayWithObjects:@"30m",@"1h",@"2h",@"agents",@"indefinite",nil];

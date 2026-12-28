@@ -177,7 +177,7 @@ def _power(desktop, argv):
     if action == 'awake':
         prior, deadline = services.awake_state(settings)
         value = ('off', None) if target == 'off' else ('awake', 'indefinite' if target == 'on' else target)
-        label = 'Allow automatic sleep' if target == 'off' else 'Keep Awake · ' + {
+        label = 'Allow automatic suspend' if target == 'off' else 'Keep Awake · ' + {
             'on': 'until turned off', 'agents': 'while agents run'}.get(target, target)
         if prior[0] == 'unlocked':
             label += ' · ends Keep Unlocked'

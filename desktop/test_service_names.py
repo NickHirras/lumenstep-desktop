@@ -98,6 +98,30 @@ class ServiceNames(unittest.TestCase):
         listed = re.search(r'@"assistant\.externalMcp",@"([^"]*)"', source).group(1)
         self.assertEqual(listed, heading)
 
+    def settings_words(self):
+        """(shown, searched): what the pages say, and the name and other words each search result has."""
+        source = (ROOT / 'desktop/LumenSettings.m').read_text(encoding='utf-8')
+        tables = source[:source.index('typedef struct { int page; NSString *key, *name, *aliases; int tab; } Destination;')]
+        entries = re.findall(r'^    \{(\d+),\s*@"([^"]*)",\s*@"([^"]*)",\s*@"([^"]*)"', source, re.M)
+        body = source[source.index('static const Destination destinations[]'):]
+        body = body[body.index('\n};'):]
+        titles = re.findall(r'^    \{\d+, \w+, @"([^"]*)", @"([^"]*)"', tables, re.M)
+        return ([text for pair in titles for text in pair] + NATIVE.findall(body),
+                {key: (name, f'{name} {more}'.lower()) for _, key, name, more in entries})
+
+    def test_suspend_has_one_name_and_two_ways_to_find_it(self):
+        """The session menu says Suspend, so every page does. Someone looking for sleep finds it too."""
+        shown, searched = self.settings_words()
+        shown += NATIVE.findall((ROOT / 'desktop/NativePowerControls.inc').read_text(encoding='utf-8'))
+        shown += sentences((ROOT / 'desktop/power.py').read_text(encoding='utf-8'))
+        self.assertEqual([text for text in shown if spoken(text) and re.search(r'\bsleep', text, re.I)
+                          and '\n' not in text and not text.startswith('LumenStep ')], [])
+        for key in ('sleepDelay', 'suspend', 'lidAction', 'criticalAction'):
+            name, words = searched[key]
+            self.assertNotIn('sleep', name.lower())
+            self.assertIn('sleep', words, key)
+            self.assertIn('suspend', words, key)
+
     def test_the_rule_reads_what_it_should(self):
         self.assertEqual(trouble('Contacting NetworkManager…'), 'names a service')
         self.assertEqual(trouble('Could not change power mode. Check power-profiles-daemon permissions.'), 'names a service')

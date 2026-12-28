@@ -43,7 +43,7 @@ SETTINGS_DESTINATIONS: tuple[dict[str, str], ...] = (
     {'page': 'displays', 'key': 'display', 'title': 'Displays', 'keywords': 'monitor resolution scale refresh rate night light'},
     {'page': 'appearance', 'key': 'mode', 'title': 'Appearance & Theme', 'keywords': 'dark light theme accent color reduced motion tint'},
     {'page': 'typography', 'key': 'family', 'title': 'Typography & Fonts', 'keywords': 'font text size monospace terminal font'},
-    {'page': 'power', 'key': 'batterySaver', 'title': 'Power & Battery', 'keywords': 'battery saver charge limit sleep brightness lid'},
+    {'page': 'power', 'key': 'batterySaver', 'title': 'Power & Battery', 'keywords': 'battery saver charge limit suspend sleep brightness lid'},
     {'page': 'lock', 'key': 'idle', 'title': 'Lock Screen', 'keywords': 'lock idle timeout automatic security password'},
     {'page': 'desktop', 'key': 'wallpaper', 'title': 'Desktop & Dock', 'keywords': 'wallpaper background dock size dodge icons widgets clock 12h 24h time zone'},
     {'page': 'defaults', 'key': 'defaults', 'title': 'Default Apps', 'keywords': 'browser mail terminal pdf open with associations'},

@@ -506,7 +506,7 @@ def usage(args):
         if cmd == 'settings':
             lines.append(' · '.join(KEYS))
         if cmd == 'power':
-            lines.extend(['TIME · 30m, 1h or 2h. Keep Awake prevents automatic sleep and still locks the screen.',
+            lines.extend(['TIME · 30m, 1h or 2h. Keep Awake prevents automatic suspend and still locks the screen.',
                           'Keep Unlocked also pauses the idle lock. Use --dry-run to review it first.',
                           'In Lumen, /power opens a live view. Use /undo plan to reverse planned changes.'])
         if cmd == 'widgets':

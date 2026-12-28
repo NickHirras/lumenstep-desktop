@@ -294,7 +294,7 @@ def _power_advice(data):
     if not data.get('available'):
         return
     if manual := services.AWAKE_MODES.get(data.get('stayAwakeMode')):
-        yield f'{manual} prevents automatic sleep. Use lumen power awake off.'
+        yield f'{manual} prevents automatic suspend. Use lumen power awake off.'
     if reasons := data.get('autoAwakeReasons'):
         yield 'Automatically kept awake by ' + ', '.join(reasons) + '. Review this in Settings → Power.'
     if services.draining(data):
