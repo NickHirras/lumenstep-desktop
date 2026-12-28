@@ -119,6 +119,9 @@ typedef enum {
 extern NSString *const StoreRefreshOK, *const StoreRefreshOffline, *const StoreRefreshPartial,
     *const StoreRefreshFailed, *const StoreRefreshBusy, *const StoreRefreshDenied, *const StoreRefreshSkipped;
 
+// A PNG or JPEG of a reasonable size, or nil. Pictures from outside go through this.
+NSImage *StoreBoundedImage(NSData *data);
+
 @interface StoreAPTBackend (Authorization)
 // The helper's first argument: it selects the polkit action, so it decides
 // how often a password is asked. Nil for an action the helper does not have.

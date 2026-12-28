@@ -335,6 +335,48 @@ static NSString *fileDigest(NSString *path, off_t limit) {
     return [sum substringToIndex:64];
 }
 
+// Pictures come from outside, and a small file can claim to be a picture of any
+// size. Its header is read first: only a PNG or JPEG of up to 16 million
+// points is handed to the decoder.
+NSImage *StoreBoundedImage(NSData *data) {
+    const unsigned char *b = [data bytes];
+    NSUInteger length = [data length];
+    unsigned long long wide = 0, high = 0;
+    if (length > 24 && !memcmp(b, "\x89PNG\r\n\x1a\n", 8) && !memcmp(b + 12, "IHDR", 4)) {
+        wide = ((unsigned long long)b[16] << 24) | b[17] << 16 | b[18] << 8 | b[19];
+        high = ((unsigned long long)b[20] << 24) | b[21] << 16 | b[22] << 8 | b[23];
+    } else if (length > 4 && b[0] == 0xff && b[1] == 0xd8) {
+        for (NSUInteger at = 2; at + 9 < length && b[at] == 0xff;) {
+            unsigned char kind = b[at + 1];
+            if (kind == 0xff) { at++; continue; }
+            if (kind >= 0xc0 && kind <= 0xcf && kind != 0xc4 && kind != 0xc8 && kind != 0xcc) {
+                high = b[at + 5] << 8 | b[at + 6];
+                wide = b[at + 7] << 8 | b[at + 8];
+                break;
+            }
+            at += 2 + (b[at + 2] << 8 | b[at + 3]);
+        }
+    }
+    if (!wide || !high || wide * high > 16000000) return nil;
+    return [[[NSImage alloc] initWithData:data] autorelease];
+}
+
+// This account's own cache folder, never a shared one: another account must
+// not be able to choose what Store shows or where it writes.
+static NSString *pictureCache(void) {
+    const char *given = getenv("XDG_CACHE_HOME");
+    const char *home = getenv("HOME");
+    NSString *base = given && given[0] == '/' ? [NSString stringWithUTF8String:given]
+        : [home && home[0] == '/' ? [NSString stringWithUTF8String:home] : NSHomeDirectory()
+            stringByAppendingPathComponent:@".cache"];
+    return [base stringByAppendingPathComponent:@"lumenstep/store/screenshots"];
+}
+
+static NSTimeInterval fileAge(NSString *path) {
+    NSDate *changed = [[[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL] fileModificationDate];
+    return changed ? -[changed timeIntervalSinceNow] : 0;
+}
+
 static NSString *sourcePath(NSString *repo) {
     return [NSString stringWithFormat:@"/etc/apt/sources.list.d/lumen-store-%@.sources", repo];
 }
@@ -535,12 +577,9 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     NSFileManager *fm = [NSFileManager defaultManager];
     helperPath = [@"/usr/libexec/lumen-store-helper" retain];
 
-    const char *xdgCache = getenv("XDG_CACHE_HOME");
-    NSString *baseCache = (xdgCache && xdgCache[0] == '/')
-        ? [NSString stringWithUTF8String:xdgCache]
-        : @"/tmp/lumen-store-cache";
-    cacheDir = [[baseCache stringByAppendingPathComponent:@"lumen-store/screenshots"] retain];
-    [fm createDirectoryAtPath:cacheDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    cacheDir = [pictureCache() retain];
+    [fm createDirectoryAtPath:cacheDir withIntermediateDirectories:YES
+        attributes:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0700] forKey:NSFilePosixPermissions] error:NULL];
 
     struct stat st;
     allowFileRepos = (lstat("/etc/lumen-store/allow-file-repos", &st) == 0 &&
@@ -1293,7 +1332,15 @@ static BOOL requiresSnapdInString(NSString *text) {
     NSData *jsonData = nil;
     NSString *statusMsg = @"";
 
-    if ([fm fileExistsAtPath:jsonPath]) {
+    // What has not been looked at for a month goes, so the folder stays small.
+    static BOOL tidied;
+    if (!__sync_lock_test_and_set(&tidied, YES))
+        for (NSString *old in [fm contentsOfDirectoryAtPath:cacheDir error:NULL]) {
+            NSString *path = [cacheDir stringByAppendingPathComponent:old];
+            if (fileAge(path) > 30 * 86400) [fm removeItemAtPath:path error:NULL];
+        }
+
+    if ([fm fileExistsAtPath:jsonPath] && (offline || fileAge(jsonPath) < 30 * 86400)) {
         jsonData = [NSData dataWithContentsOfFile:jsonPath];
     } else if (!offline) {
         NSString *apiURL = [NSString stringWithFormat:@"https://screenshots.debian.net/json/package/%@", pkgName];
@@ -1302,10 +1349,10 @@ static BOOL requiresSnapdInString(NSString *text) {
             [fm createDirectoryAtPath:pkgCacheDir withIntermediateDirectories:YES attributes:nil error:NULL];
             [jsonData writeToFile:jsonPath atomically:YES];
         } else {
-            statusMsg = @"No screenshots available on screenshots.debian.net for this package.";
+            statusMsg = @"No pictures of this app were found.";
         }
     } else {
-        statusMsg = @"Offline mode: screenshots.debian.net preview unavailable.";
+        statusMsg = @"You’re offline, so pictures can’t be shown.";
     }
 
     NSMutableArray *shots = [NSMutableArray array];
@@ -1320,7 +1367,8 @@ static BOOL requiresSnapdInString(NSString *text) {
                     if (![item isKindOfClass:[NSDictionary class]]) continue;
                     NSString *smallURL = [item objectForKey:@"small_image_url"];
                     NSString *fullURL = [item objectForKey:@"screenshot_image_url"];
-                    NSString *ver = [item objectForKey:@"version"] ?: @"";
+                    NSString *ver = [item objectForKey:@"version"];
+                    if (![ver isKindOfClass:[NSString class]]) ver = @"";
                     if (![StoreValidators isValidScreenshotURL:smallURL]) continue;
                     if (fullURL && ![StoreValidators isValidScreenshotURL:fullURL]) fullURL = smallURL;
 
@@ -1331,12 +1379,14 @@ static BOOL requiresSnapdInString(NSString *text) {
                         imgData = [NSData dataWithContentsOfFile:imgPath];
                     } else if (!offline) {
                         imgData = [self downloadHttpsURL:smallURL maxBytes:4194304];
-                        if (imgData && [imgData length] > 0) {
+                        // A connection that is gone would keep each of the others waiting as long.
+                        if (!imgData) break;
+                        if ([imgData length] > 0) {
                             [fm createDirectoryAtPath:pkgCacheDir withIntermediateDirectories:YES attributes:nil error:NULL];
                             [imgData writeToFile:imgPath atomically:YES];
                         }
                     }
-                    NSImage *img = imgData ? [[[NSImage alloc] initWithData:imgData] autorelease] : nil;
+                    NSImage *img = StoreBoundedImage(imgData);
                     if (img) {
                         StoreScreenshot *shot = [[[StoreScreenshot alloc] init] autorelease];
                         [shot setVersion:ver];
@@ -1350,7 +1400,7 @@ static BOOL requiresSnapdInString(NSString *text) {
         }
     }
     if (![shots count] && ![statusMsg length]) {
-        statusMsg = @"No screenshots available on screenshots.debian.net for this package.";
+        statusMsg = @"No pictures of this app were found.";
     }
 
     NSDictionary *payload = [NSDictionary dictionaryWithObjectsAndKeys:
@@ -1396,10 +1446,12 @@ static BOOL requiresSnapdInString(NSString *text) {
             ? [NSData dataWithContentsOfFile:imgPath]
             : [self downloadHttpsURL:url maxBytes:8388608];
         if (data && [data length] > 0) {
-            [[NSFileManager defaultManager] createDirectoryAtPath:pkgCacheDir
-                                      withIntermediateDirectories:YES attributes:nil error:NULL];
-            [data writeToFile:imgPath atomically:YES];
-            img = [[[NSImage alloc] initWithData:data] autorelease];
+            if (![[NSFileManager defaultManager] fileExistsAtPath:imgPath]) {
+                [[NSFileManager defaultManager] createDirectoryAtPath:pkgCacheDir
+                                          withIntermediateDirectories:YES attributes:nil error:NULL];
+                [data writeToFile:imgPath atomically:YES];
+            }
+            img = StoreBoundedImage(data);
         }
     }
     if (!img) img = [shot smallImage];

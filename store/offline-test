@@ -150,6 +150,9 @@ await_log 'search=<gimp>'
 snap search
 key Return
 await_log 'screenshots pkg=gimp'
+# Pictures are kept in this account's own folder, which no other account can open.
+test "$(stat -c %a "$HOME/.cache/lumenstep/store/screenshots")" = 700
+test ! -e /tmp/lumen-store-cache
 snap detail
 key Tab space
 await_log 'preview-ready action=install-pkg'

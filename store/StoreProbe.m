@@ -224,6 +224,18 @@
     NSCAssert(fcntl(0, F_GETFD) >= 0 && fcntl(1, F_GETFD) >= 0 && fcntl(2, F_GETFD) >= 0,
               @"Standard descriptors 0..2 guaranteed open before GNUstep thread pipe");
 
+    // A picture from outside is measured before it is decoded.
+    NSBitmapImageRep *drawn = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:40 pixelsHigh:30
+        bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
+        bytesPerRow:0 bitsPerPixel:0] autorelease];
+    NSMutableData *png = [[[drawn representationUsingType:NSPNGFileType properties:nil] mutableCopy] autorelease];
+    NSData *jpeg = [drawn representationUsingType:NSJPEGFileType properties:nil];
+    NSCAssert(StoreBoundedImage(png) && StoreBoundedImage(jpeg), @"Ordinary pictures are shown");
+    [png replaceBytesInRange:NSMakeRange(16, 8) withBytes:"\x00\x00\xff\xff\x00\x00\xff\xff"];
+    NSCAssert(!StoreBoundedImage(png) && !StoreBoundedImage([NSData dataWithBytes:"\xff\xd8\xff" length:3]) &&
+              !StoreBoundedImage([@"<svg width='9' height='9'/>" dataUsingEncoding:NSUTF8StringEncoding]) &&
+              !StoreBoundedImage(nil), @"A huge, cut-off or unknown picture is not decoded");
+
     // Each action reaches the helper under one class, and so under one polkit action.
     NSCAssert([[StoreAPTBackend helperClassForAction:@"refresh"] isEqual:@"catalog"] &&
               [[StoreAPTBackend helperClassForAction:@"install-pkg"] isEqual:@"packages"] &&
