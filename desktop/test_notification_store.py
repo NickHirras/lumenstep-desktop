@@ -194,6 +194,39 @@ class NotificationStore(unittest.TestCase):
         for invalid in (0, -1, 1, 15.0, '60'):
             self.assertFalse(self.store.snooze(regular, invalid))
 
+    def test_a_reminder_stays_until_it_is_answered(self):
+        """As Calendar sends one: no timeout, its own Snooze, and a name for the reminder."""
+        def remind(token):
+            ident = self.store.notify(
+                ':1.1', 'Calendar', 0, '', 'Dentist', '14:00 · Orchard Lane',
+                ['default', 'Open', 'snooze', 'Snooze 5 Minutes'],
+                {'desktop-entry': 'sample', 'x-lumenstep-reminder': token}, -1)
+            return self.store.entries[ident]
+
+        # Its cue in the panel goes by. The reminder itself has no time limit.
+        first = remind('one')
+        self.store.present.assert_called_once()
+        self.assertFalse(first.timer)
+        self.assertEqual(first.section, 'New')
+        # One that finds the panel busy, or notifications off, is in the list all the same.
+        second = remind('two')
+        self.store.present.assert_called_once()
+        self.store.dnd = True
+        third = remind('three')
+        self.store.present.assert_called_once()
+        self.assertEqual({e.id for e in self.store.quiet_entries()}, {third.id})
+        self.assertEqual(self.store.counts(), (0, 1))     # one app has something new
+        self.store.set_preference('dnd', False)
+        self.assertEqual([e.section for e in (first, second, third)], ['New']*3)
+        self.store.signal.assert_not_called()
+        # Calendar's own Snooze is the only one, and Calendar hears of it.
+        self.assertFalse(first.can_snooze)
+        self.assertTrue(self.store.activate(first, 'snooze'))
+        self.assertEqual([call.args[1:] for call in self.store.signal.call_args_list],
+                         [('ActionInvoked', '(us)', first.id, 'snooze'),
+                          ('NotificationClosed', '(uu)', first.id, 2)])
+        self.assertEqual(set(self.store.entries), {second.id, third.id})
+
     def test_expiry_withdrawal_and_eviction_cancel_wake(self):
         for reason in ('expiry', 'withdrawal', 'eviction'):
             with self.subTest(reason=reason), patch.dict('notifications.POLICY', historyEntries=1):

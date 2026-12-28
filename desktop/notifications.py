@@ -137,7 +137,8 @@ class Entry:
 
     @property
     def can_snooze(self):
-        return not self.attention and not self.transient
+        # A reminder brings its own Snooze. Two that mean different things would only confuse.
+        return not self.attention and not self.transient and 'snooze' not in self.actions
 
     @property
     def bundle(self):
