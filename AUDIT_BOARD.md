@@ -12,7 +12,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 | 1B | Settings and hardware state | System Settings, Quick Settings, power, sound, network, displays, media keys | Merged |
 | 2A | Shell | Dock, launcher, panel, notifications, switcher, widgets, capture, clipboard, session, greeter | Merged |
 | 2B | Assistant and automation | Assistant, actions, MCP, console, dictation, captions | Merged |
-| 2C | Files and Preview | `files`, `open`, `preview`, `restore` | In progress |
+| 2C | Files and Preview | `files`, `open`, `preview`, `restore` | Merged |
 | 2D | People and accounts | `mail`, `contacts`, `calendar`, `google` | Merged |
 | 2E | Media | `music`, `tv`, `camera`, `recorder`, casting | Merged |
 | 2F | Store and system | `store`, `virtual-machines`, `activity`, `installer`, `first-start`, `welcome`, `protection` | Merged |
@@ -80,6 +80,16 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Replace** put half of a long answer in place of the whole selection, and a note made from a selection was gone after signing out. Covered by `desktop/test_actions.py`.
 - **"Sent" and "Connected"** were said when nothing had happened. Files now go to phones through KDE Connect. Covered by `desktop/test_continuity.py`.
 
+### Files and Preview (2C)
+
+- **Copying a folder changed the permissions of files outside it** when a link in the folder led to them. Files never follows a link now while it copies, moves or deletes. Covered by `files/tree-test.m`.
+- **A folder could not be moved to another drive**, or deleted from Trash unless it was empty. Both work now and can be stopped half way. An original goes only when its copy is on the disk and the same, and anything that changed meanwhile stays. Covered by `files/tree-test.m`.
+- **A copy that will not fit** says so at once, with how much room is missing, and not after an hour.
+- **Every photo shown stayed in memory** at full size. Files keeps the last few, no larger than the screen, and shows them the right way up. Covered by `files/preview-test.m`.
+- **A long log or a file of short lines** stopped Quick Look for seconds. It shows the beginning and says how long the file is. Text from an older Windows can be read.
+- **A heavy PDF page froze Preview** for as long as it took. Pages are drawn away from the window now, and only the ones that are looked at. Covered by `preview/LPTests.m`.
+- **A damaged GIF or TIFF** could crash Files or Preview, and a small file could take all the memory. Covered by `kit/photo-test.m`.
+
 ### People and accounts (2D)
 
 - **Reminders never fired.** Nothing had turned them on. They now come when they are due, for each date of a repeating event too, and Today moves on at midnight. Covered by `calendar/test-dates`.
@@ -119,6 +129,8 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Virtual Machines and Activity Monitor** say what is wrong and what to do in plain words. Process numbers and technical names are behind **Show Details**.
 - **Assistant** starts with one step, **Install…** or **Sign In…**, in place of suggestions nothing could answer. A question is as tall as its content and says what **Allow in Thread** covers. A failed reply gives its whole reason and puts the message back in the composer.
 - **Mail** has a calmer toolbar while reading, and shows Previous and Next only when the list is hidden. **Discard** acts at once and can be undone for 30 days. Without an account, **Accounts…** stands where **Send** would be.
+- **Files** says what a job did in one sentence, such as "3 items copied to “Notes”", where it counted "3 complete, 0 failed, 0 skipped, 0 pending". A name that is already in use shows both items with their size and date, and says which is newer.
+- **Preview** says in the middle of the window why a file did not open and what to do, where it used to show an empty window with small print.
 - **Watch** opens on "What would you like to watch?" with free TV, a video or a link, where it used to ask for playlists and guides. A channel that fails says so where the picture would be, with **Try Again** and **Next Channel**.
 - **Notifications** look like the calendar beside them. With nothing to read there is no search field and no footer, only "All caught up".
 - **Clipboard History** says what it keeps, for how long, and that passwords can end up in it, before it is turned on.
@@ -126,7 +138,10 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 
 ## Open
 
-- Files keeps the contents and full-size pictures of what it has shown in memory. 2C has it.
+- Files does not show items whose names are in an old encoding, and Empty Trash leaves hidden items.
+- A drive that is pulled out during a copy keeps a hidden, unfinished folder.
+- Searching a PDF, copying its text and reading text from a scan still work on Preview's main loop.
+- The interface font has no arrows, so a few hints in other apps are drawn with question marks.
 - The theme checks a few files four times a second in every app. It is cheap, but could wait for a change instead.
 - The print notice redraws ten times a second even when its window is behind others.
 - Applying a display layout, two clipboard buttons and switching auto-rotate still work on the panel's main loop, each with a short limit.
