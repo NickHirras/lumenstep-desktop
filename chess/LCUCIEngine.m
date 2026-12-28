@@ -50,13 +50,13 @@
 
 + (NSString *)displayNameForDifficulty:(LCDifficulty)diff {
     switch (diff) {
-        case LCDifficultyBeginner: return @"Beginner (1320)";
-        case LCDifficultyCasual:   return @"Casual (1550)";
-        case LCDifficultyClub:     return @"Club (1900)";
-        case LCDifficultyStrong:   return @"Strong (2300)";
-        case LCDifficultyMaster:   return @"Master (Max)";
+        case LCDifficultyBeginner: return @"Beginner";
+        case LCDifficultyCasual:   return @"Casual";
+        case LCDifficultyClub:     return @"Club";
+        case LCDifficultyStrong:   return @"Strong";
+        case LCDifficultyMaster:   return @"Master";
     }
-    return @"Club (1900)";
+    return @"Club";
 }
 
 + (int)fallbackDepthForDifficulty:(LCDifficulty)diff {

@@ -843,7 +843,7 @@ typedef enum {
     computerReveal->strengthTrackRect = strTrack;
     [strengthMark setFrame:strTrack];
 
-    static NSString *const kStrengthShort[5] = {@"1320", @"1550", @"1900", @"2300", @"Max"};
+    static NSString *const kStrengthShort[5] = {@"1", @"2", @"3", @"4", @"5"};
     int activeDiff = MIN(4, MAX(0, (int)[controller difficulty]));
     for (int i = 0; i < 5; i++) {
         int slot = rtl ? (4 - i) : i;
@@ -851,7 +851,7 @@ typedef enum {
         LCStrengthButton *sb = strengthButtons[i];
         [sb setFrame:cell];
         [sb setEnabled:computer];
-        NSString *fullName = [NSString stringWithFormat:@"Strength: %@",
+        NSString *fullName = [NSString stringWithFormat:@"Strength %d of 5: %@", i + 1,
             [LCUCIEngine displayNameForDifficulty:(LCDifficulty)i]];
         [sb configure:fullName label:kStrengthShort[i] selected:(i == activeDiff) palette:p];
     }
@@ -893,7 +893,7 @@ typedef enum {
     }
     rects[Live] = LMLogicalRect(nav, NSMakeRect(NSMaxX(nav) - liveW, NSMinY(nav), liveW, LMSizeTarget), rtl);
 
-    // Footer action controls (Save, Open, FEN, Resign)
+    // Footer action controls (Save, Open, Copy, Resign)
     NSRect footer = NSMakeRect(x, h - LMSpace8, width, LMSizeControl);
     for (int i = Save; i <= Resign; i++) {
         int slot = rtl ? (3 - (i - Save)) : (i - Save);
@@ -915,7 +915,7 @@ typedef enum {
         showingMoves ? @"Board" : @"Moves",
         @"", @"", @"",
         @"", @"", @"", @"Live",
-        @"Save", @"Open", @"FEN", @"Resign"
+        @"Save", @"Open", @"Copy", @"Resign"
     };
     NSString *names[] = {
         @"New game (Ctrl+N)", @"Undo (Ctrl+Z)", @"Redo (Ctrl+Shift+Z)", @"Hint (Ctrl+H)",
