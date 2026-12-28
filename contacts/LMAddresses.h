@@ -122,6 +122,7 @@ extern NSString *const ADAddressHomeLabel;
     NSMutableDictionary *recordsByUID;
     NSString *storagePath;
     BOOL dirty;
+    BOOL unreadable;
 }
 + (ADAddressBook *)sharedAddressBook;
 - (NSArray *)people;
@@ -133,6 +134,7 @@ extern NSString *const ADAddressHomeLabel;
 - (BOOL)addMember:(ADPerson *)person forGroup:(ADGroup *)group;
 - (BOOL)removeMember:(ADPerson *)person forGroup:(ADGroup *)group;
 - (BOOL)hasUnsavedChanges;
+- (BOOL)unreadable;
 - (BOOL)save;
 - (void)revert;
 @end

@@ -1107,7 +1107,13 @@ static NSString *LMVCardDetectImageType(NSData *data, NSString *hint) {
     }
 }
 
+// The file is there and is not an address book that can be read.
+- (BOOL)unreadable {
+    return unreadable;
+}
+
 - (void)loadFromDisk {
+    unreadable = NO;
     [peopleList removeAllObjects];
     [groupsList removeAllObjects];
     [recordsByUID removeAllObjects];
@@ -1121,12 +1127,13 @@ static NSString *LMVCardDetectImageType(NSData *data, NSString *hint) {
     }
 
     NSData *data = [NSData dataWithContentsOfFile:storagePath];
-    if (![data length]) {
+    if (data && ![data length]) {
         dirty = NO;
         return;
     }
-    id root = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:NULL];
+    id root = !data ? nil : [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:NULL];
     if (![root isKindOfClass:[NSDictionary class]]) {
+        unreadable = YES;
         dirty = NO;
         return;
     }
@@ -1279,6 +1286,13 @@ static NSString *LMVCardDetectImageType(NSData *data, NSString *hint) {
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:root
         format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
     if (![data length]) return NO;
+    // What could not be read may still be somebody's contacts. It is never written over.
+    if (unreadable) {
+        NSString *aside = [NSString stringWithFormat:@"%@/AddressBook.unreadable-%@.plist", dir, [[NSUUID UUID] UUIDString]];
+        if (rename([storagePath fileSystemRepresentation], [aside fileSystemRepresentation]) != 0) return NO;
+        unreadable = NO;
+        NSLog(@"Contacts kept an unreadable address book at %@", aside);
+    }
     if (![data writeToFile:storagePath atomically:YES]) return NO;
     chmod([storagePath fileSystemRepresentation], 0600);
     dirty = NO;

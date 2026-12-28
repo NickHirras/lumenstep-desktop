@@ -51,11 +51,14 @@ static NSString *property(ADRecord *record, NSString *key) {
 static BOOL isFavorite(ADPerson *person) {
     return person && [property(person, FavoriteProperty) isEqualToString:@"YES"];
 }
+static NSString *primaryText(ADPerson *person, NSString *key);
 static NSString *personName(ADPerson *person) {
     NSString *name = [[NSString stringWithFormat:@"%@ %@", property(person, ADFirstNameProperty),
                         property(person, ADLastNameProperty)]
                       stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
     if (![name length]) name = property(person, ADOrganizationProperty);
+    if (![name length]) name = primaryText(person, ADEmailProperty);
+    if (![name length]) name = primaryText(person, ADPhoneProperty);
     return [name length] ? name : @"Unnamed contact";
 }
 static NSInteger compareContacts(id a, id b, void *context) {
@@ -927,6 +930,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 - (void)rebuildRowPositions;
 - (void)layoutControls;
 - (void)showNotice:(NSString *)message;
+- (void)noteUnreadableBook;
 - (void)showNotice:(NSString *)message isError:(BOOL)err isPositive:(BOOL)pos;
 - (void)closeEditForm;
 - (void)beginNew:(id)sender;
@@ -1879,6 +1883,19 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
         if (cancelled) {
             [self showNotice:nil];
             [self layoutControls];
+            return;
+        }
+        // The service says when it cannot tell whether a change arrived. Any other
+        // refusal is final: nothing was saved, and the draft can be changed and sent again.
+        BOOL refused = [err length] && !jsonBool(reply,@"uncertain") &&
+            ![err hasPrefix:@"Could not confirm"] && ![err hasPrefix:@"Could not load"];
+        if (refused) {
+            if (deleting) { [recovery removeObjectForKey:@"deletion"]; [store flush:recovery]; }
+            else { uncertain = verified = NO; [self checkpoint:YES]; }
+            [self showNotice:deleting ? [NSString stringWithFormat:@"Not deleted. %@", err] :
+                [NSString stringWithFormat:@"Not saved. %@", err] isError:YES isPositive:NO];
+            [self layoutControls];
+            ContactLog(@"Online contact write refused (%@): %@", act ?: @"", err);
             return;
         }
         if (!acknowledged) {
@@ -2848,6 +2865,13 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     [self setNeedsDisplay:YES];
 }
 
+- (void)noteUnreadableBook {
+    if (![book unreadable]) return;
+    [self showNotice:@"Your contacts couldn’t be read, so the list is empty. The old file is kept when you add someone."
+             isError:YES isPositive:NO];
+    ContactLog(@"Contacts unreadable");
+}
+
 - (void)showNotice:(NSString *)message {
     [self showNotice:message isError:NO isPositive:NO];
 }
@@ -3481,8 +3505,8 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     for (NSUInteger i = 0; i < [fields count]; i++)
         values[i] = [[(LMLabeledField *)[fields objectAtIndex:i] currentValue] stringByTrimmingCharactersInSet:
                     [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (!values[0].length && !values[1].length && !values[3].length) {
-        [self showNotice:@"Enter a name or company." isError:YES isPositive:NO];
+    if (!values[0].length && !values[1].length && !values[3].length && !values[4].length && !values[5].length) {
+        [self showNotice:@"Enter a name, company, email, or mobile number." isError:YES isPositive:NO];
         [[self window] makeFirstResponder:[fields firstObject]];
         return;
     }
@@ -3824,7 +3848,7 @@ static NSString *contactsPathFromURI(NSString *raw) {
 
 static NSString *contactsReadVCardFile(NSString *path) {
     if (![path isAbsolutePath]) return nil;
-    static const size_t kMaxVCardSize = 8U * 1024U * 1024U;
+    static const size_t kMaxVCardSize = 64U * 1024U * 1024U;
     int fd = open([path fileSystemRepresentation], O_RDONLY | O_CLOEXEC);
     if (fd < 0) return nil;
     struct stat st;
@@ -3889,13 +3913,13 @@ static id contactsReadVCards(NSString *first, id context, LMDiskAsk *ask) {
     [progressBar setWorkingDelayed:YES];
 
     NSMutableArray *importedPeople = [NSMutableArray array];
-    NSUInteger imported = 0, fileIdx = 0;
+    NSUInteger imported = 0, fileIdx = 0, unread = 0;
     ADPerson *firstImported = nil;
     saving = YES;
     for (NSString *content in paths) {
         fileIdx++;
         [progressBar setCompleted:fileIdx total:[paths count] label:@"Importing vCards"];
-        if (![content length]) continue;
+        if (![content length]) { unread++; continue; }
         ADVCFConverter *conv = [[[ADVCFConverter alloc] initForInput] autorelease];
         [conv useString:content];
         ADRecord *rec = nil;
@@ -3929,12 +3953,16 @@ static id contactsReadVCards(NSString *first, id context, LMDiskAsk *ask) {
         selection = firstImported;
         [self reloadContacts];
         [self triggerDetailTransition];
-        [self showNotice:[NSString stringWithFormat:@"Imported %lu %@", (unsigned long)imported,
-            imported == 1 ? @"contact" : @"contacts"] isError:NO isPositive:YES];
+        NSString *said = [NSString stringWithFormat:@"Imported %lu %@", (unsigned long)imported,
+            imported == 1 ? @"contact" : @"contacts"];
+        if (unread) said = [said stringByAppendingFormat:@". %lu %@ couldn’t be read.", (unsigned long)unread,
+            unread == 1 ? @"file" : @"files"];
+        [self showNotice:said isError:unread > 0 isPositive:!unread];
         ContactLog(@"Imported vCard: %lu contacts", (unsigned long)imported);
         return YES;
     } else if (!imported) {
-        [self showNotice:@"No contacts found in vCard." isError:YES isPositive:NO];
+        [self showNotice:unread ? @"This vCard can’t be read. It may be damaged or larger than 64 MB." :
+            @"This file has no contacts to add." isError:YES isPositive:NO];
         return NO;
     } else {
         [self showNotice:@"Could not save imported contacts." isError:YES isPositive:NO];
@@ -4489,6 +4517,7 @@ static NSInteger queryRank(NSString *query, NSString *name, NSArray *emails) {
     [[LMLifetime shared] openWindow:window];
     [window makeKeyAndOrderFront:nil];
     [self openInitialURLs];
+    [surface noteUnreadableBook];
     ContactLog(@"Contacts demo ready");
 }
 

@@ -532,7 +532,7 @@
     NSString *text = notice;
     if (![text length] && merging) text = @"Duplicate moves to Trash · Undo with Ctrl+Z.";
     if (![text length] && editing) text = onlineWriting ? @"Saving…" :
-        editingOnline ? @"Enter a name, email or mobile number." : @"Enter a name or company.";
+        editingOnline ? @"Enter a name, email or mobile number." : @"Enter a name, company, email or mobile number.";
     if (![text length] && [self draftWaits]) text = jsonBool([recovery objectForKey:@"online"],@"unknown") ?
         @"Save unconfirmed. Its account is not available." : @"Draft kept on this computer. Its account is not available.";
     if (![text length] && activeOnlineSource) text = onlineError ?: onlineStatus;

@@ -89,6 +89,12 @@ wait_log "$log" 'Review contact field Mobile'
 sleep .4
 xdotool key Return sleep .5
 import -window "$win" /out/merged.png
+# A refusal is final. The draft stays open and can be saved again.
+echo refuse >"$LUMEN_RUN/response"
+xdotool key ctrl+s
+wait_log "$log" 'Online contact write refused'
+sleep .3
+import -window "$win" /out/refused.png
 echo drop >"$LUMEN_RUN/response"
 xdotool key ctrl+s
 wait_log "$log" 'Online contact write failed'
@@ -114,7 +120,7 @@ python3 - <<'PY'
 import json
 events = [json.loads(line) for line in open('/out/recovery-requests.jsonl')]
 writes = [e['req'] for e in events if e['req']['op']=='write']
-assert len(writes)==1 and writes[0]['id']=='c-00001' and writes[0]['source']=='src-primary', writes
+assert len(writes)==2 and writes[0]==writes[1] and writes[0]['id']=='c-00001' and writes[0]['source']=='src-primary', writes
 assert writes[0]['values'][3]=='503-555-0111', writes
 assert writes[0]['version']=='v3-c-00001', writes
 assert writes[0]['values'][4]=='Draft Studio', writes

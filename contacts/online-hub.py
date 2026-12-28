@@ -245,6 +245,10 @@ def main():
             scenario = state.read_text().strip() if review and state.exists() else ""
             if scenario == "offline":
                 resp = {"error": "Offline fixture"}
+            elif scenario == "refuse" and op == "write":
+                resp = {"error": "The item changed or the fields are invalid. Reopen it before saving."}
+            elif scenario == "unsure" and op == "write":
+                resp = {"error": "Could not confirm the change. Check the service before trying again.", "uncertain": True}
             elif req.get("service") != "contacts":
                 resp = {"error": "Unexpected service"}
             elif op in ("sync", "checkCard"):

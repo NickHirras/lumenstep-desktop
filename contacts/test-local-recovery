@@ -178,5 +178,43 @@ done
 test "$(grep -c 'Recovery file protected' more.log)" -eq $((2 * ${#cases[@]}))
 test "$(grep -c 'Edit blocked by protected recovery' more.log)" -eq ${#cases[@]}
 test "$(grep -c 'Protected recovery remained read-only on focus loss' more.log)" -ge ${#cases[@]}
+
+# An address book that cannot be read is said to be, and never written over.
+cp /tmp/pristine "$path"
+book="$HOME/GNUstep/Library/LumenContacts/AddressBook.plist"
+head -c 400 /dev/urandom >"$book"
+cp "$book" /tmp/damaged
+open_contacts() {
+    local line=$(wc -l <more.log)
+    /opt/LumenContacts.app/LumenContacts -GSTheme /theme/Lumen.theme -GSSuppressAppIcon YES \
+        -NSInterfaceStyleDefault NSWindows95InterfaceStyle >>more.log 2>&1 &
+    pid=$!
+    for _ in {1..50}; do
+        tail -n "+$((line+1))" more.log | grep -q 'Contacts demo ready' && break
+        sleep .1
+    done
+    win=$(timeout 10 xdotool search --sync --onlyvisible --name '^Contacts$'|head -1)
+    xdotool windowfocus "$win" sleep .5
+}
+open_contacts
+shot damaged-book
+grep -q 'Contacts unreadable' more.log
+cmp "$book" /tmp/damaged
+# A phone number is enough to keep somebody.
+xdotool key ctrl+n sleep .4 key Tab sleep .1 key Tab sleep .1 key Tab sleep .1 key Tab sleep .1 key Tab sleep .1
+xdotool type --delay 40 '5550142'
+xdotool sleep .2 key ctrl+s sleep .5
+shot phone-only
+grep -q 'Contact saved: 5550142' more.log
+cmp "$(dirname "$book")"/AddressBook.unreadable-*.plist /tmp/damaged
+xdotool key ctrl+w
+timeout 5 tail --pid="$pid" -f /dev/null
+wait "$pid"
+open_contacts
+expect_count 1
+if [[ $(grep -c 'Contacts unreadable' more.log) != 1 ]]; then exit 1; fi
+xdotool key ctrl+w
+timeout 5 tail --pid="$pid" -f /dev/null
+wait "$pid"
 if grep -Ei 'exception|unrecognized selector' more.log; then exit 1; fi
-echo 'Local save rejection, retry, undo, redo, Trash expiry, draft recovery and protected files passed'
+echo 'Local save rejection, retry, undo, redo, Trash expiry, draft recovery, protected files and a damaged address book passed'
