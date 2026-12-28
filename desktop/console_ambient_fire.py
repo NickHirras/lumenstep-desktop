@@ -96,39 +96,41 @@ class Fire:
         # Pressure, starting from the last answer.
         div = [((b-a+d-c)*.5) for a, b, c, d in zip(u[lo-1:hi-1], u[lo+1:hi+1], v[:hi-nx], v[lo+nx:])]
         p, edge = self.p, [0.]*nx
-        for _ in range(9):
+        for _ in range(6):
             p = edge+[(a+b+c+d-e)*.25 for a, b, c, d, e in zip(p[lo-1:], p[lo+1:], p, p[lo+nx:], div)]+edge
         self.p = p
         keep = self.keep
         u = edge+[(a-(r-l)*.5)*k for a, l, r, k in zip(u[lo:hi], p[lo-1:], p[lo+1:], keep[lo:])]+edge
         v = edge+[(a-(r-l)*.5)*k for a, l, r, k in zip(v[lo:hi], p, p[lo+nx:], keep[lo:])]+edge
         # Everything moves with the flow. A cell asks where its contents came from.
-        nu, nv, nh = [0.]*n, [0.]*n, [0.]*n
-        xmax, ymax, exp = nx-1.01, ny-1.01, math.exp
+        # Only the air around the flames is followed: flames rise as far as six cells in a step. Further out
+        # the air keeps its speed, which the pressure above goes on shaping.
+        nu, nv, nh = u[:], v[:], [0.]*n
+        xmax, ymax, exp, chill = nx-1.01, ny-1.01, math.exp, self.chill
         cool = dt*(1.3-.75*power)
-        for i in range(lo, hi):
-            if not keep[i]:
+        spans = [(min(hot), max(hot)) if hot else None
+                 for hot in ([x for x, h in enumerate(heat[y*nx:y*nx+nx]) if h > .003] for y in range(ny))]
+        for row in range(1, ny-1):
+            near = [s for s in spans[max(0, row-2):row+7] if s]
+            if not near:
                 continue
-            a, b = u[i], v[i]
-            if -.02 < a < .02 and -.02 < b < .02 and heat[i] < .02:
-                continue
-            y, x = divmod(i, nx)
-            x -= a*dt
-            y -= b*dt
-            x = 0 if x < 0 else xmax if x > xmax else x
-            y = 0 if y < 0 else ymax if y > ymax else y
-            xi, yi = int(x), int(y)
-            fx, fy = x-xi, y-yi
-            j = yi*nx+xi
-            k = j+nx
-            wa, wb, wc, wd = (1-fx)*(1-fy), fx*(1-fy), (1-fx)*fy, fx*fy
-            nu[i] = u[j]*wa+u[j+1]*wb+u[k]*wc+u[k+1]*wd
-            nv[i] = v[j]*wa+v[j+1]*wb+v[k]*wc+v[k+1]*wd
-            h = heat[j]*wa+heat[j+1]*wb+heat[k]*wc+heat[k+1]*wd
-            if h > .003:
-                # Slow while hot, sudden once thin, so tongues taper and snap off.
-                h -= cool*(.4+.8*h+exp(-h*6)+self.chill[i])
-                nh[i] = h if h > 0 else 0.
+            for i in range(row*nx+max(1, min(s[0] for s in near)-4), row*nx+min(nx-1, max(s[1] for s in near)+5)):
+                x = i % nx-u[i]*dt
+                y = row-v[i]*dt
+                x = 0 if x < 0 else xmax if x > xmax else x
+                y = 0 if y < 0 else ymax if y > ymax else y
+                xi, yi = int(x), int(y)
+                fx, fy = x-xi, y-yi
+                j = yi*nx+xi
+                k = j+nx
+                wa, wb, wc, wd = (1-fx)*(1-fy), fx*(1-fy), (1-fx)*fy, fx*fy
+                nu[i] = u[j]*wa+u[j+1]*wb+u[k]*wc+u[k+1]*wd
+                nv[i] = v[j]*wa+v[j+1]*wb+v[k]*wc+v[k+1]*wd
+                h = heat[j]*wa+heat[j+1]*wb+heat[k]*wc+heat[k+1]*wd
+                if h > .003:
+                    # Slow while hot, sudden once thin, so tongues taper and snap off.
+                    h -= cool*(.4+.8*h+exp(-h*6)+chill[i])
+                    nh[i] = h if h > 0 else 0.
         self.u, self.v, self.heat = nu, nv, nh
         aim = clamp(sum(nh)/(half*2*ny*(.2+.2*power)), .5, 1.4)
         self.flicker += (aim-self.flicker)*.5
@@ -182,17 +184,16 @@ class Fire:
                 continue
             above, up, down, below = rows[2*y-1] if y else zero, rows[2*y], rows[2*y+1], rows[2*y+2]
             row, ink, paper = c.rows[y0+y], c.ink[y0+y], c.paper[y0+y]
-            for x in range(max(0, -x0), min(cols, c.w-x0)):
+            first, end = max(0, -x0), min(cols, c.w-x0)
+            for x in [x for x, (p, q) in enumerate(zip(up, down)) if (p >= .02 or q >= .02) and first <= x < end]:
                 p, q = up[x], down[x]
-                if p < EDGE and q < EDGE:
-                    if (p > .07 or q > .07) and 0 < x < cols-1 and max(up[x-1], up[x+1], down[x-1], down[x+1], above[x], below[x]) < EDGE:
-                        # A veil of dull red around the flame.
-                        at = x0+x
-                        back = c.mean(at, y0+y)
-                        row[at], ink[at], paper[at] = '▀', mix(back, FLAME[6], clamp(p*3)), mix(back, FLAME[6], clamp(q*3))
-                        continue
-                    if max(p, q) < .02:
-                        continue
+                if p < EDGE and q < EDGE and (p > .07 or q > .07) and 0 < x < cols-1 and max(
+                        up[x-1], up[x+1], down[x-1], down[x+1], above[x], below[x]) < EDGE:
+                    # A veil of dull red around the flame.
+                    at = x0+x
+                    back = c.mean(at, y0+y)
+                    row[at], ink[at], paper[at] = '▀', mix(back, FLAME[6], clamp(p*3)), mix(back, FLAME[6], clamp(q*3))
+                    continue
                 at = x0+x
                 hot = int(p*top) if p < 1 else top
                 low = int(q*top) if q < 1 else top
@@ -205,8 +206,11 @@ class Fire:
                         row[at], ink[at], paper[at] = '▀', FLAME[hot], FLAME[low]
                     continue
                 l, r = max(0, x-1), min(cols-1, x+1)
-                g, swap = contour((above[l]+above[x]+up[l]+p)/4, (above[x]+above[r]+p+up[r])/4,
-                                  (down[l]+q+below[l]+below[x])/4, (q+down[r]+below[x]+below[r])/4, EDGE)
+                a, b = (above[l]+above[x]+up[l]+p)/4, (above[x]+above[r]+p+up[r])/4
+                d, e = (down[l]+q+below[l]+below[x])/4, (q+down[r]+below[x]+below[r])/4
+                if a < EDGE and b < EDGE and d < EDGE and e < EDGE:
+                    continue                # outside the outline: nothing of the flame shows here
+                g, swap = contour(a, b, d, e, EDGE)
                 back = c.mean(at, y0+y)
                 tone = max(hot, low, int(EDGE*top)+1)
                 flame = mix(back, FLAME[tone], max(.6, VEIL[tone]))

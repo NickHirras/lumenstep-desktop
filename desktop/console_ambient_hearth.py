@@ -45,7 +45,7 @@ class Hearth:
         calm = back.under(whole)
         self.levels = [back.under(whole.plus(self.flicker, .17*(i-2)), out=calm.copy(), area=area) for i in range(LEVELS)]
         self.logs = self.front()
-        self.fire = Fire(self.fw, self.fh+1, .8, .13, 950)
+        self.fire = Fire(self.fw, self.fh+1, .8, .13, 700)
         self.snow = [(random.Random(i).random(), random.Random(i+99).random(), .5+chance(i, 4)) for i in range(26)]
         self.canvas = self.levels[2].copy()
 

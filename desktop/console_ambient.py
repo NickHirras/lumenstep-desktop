@@ -101,7 +101,8 @@ class Ambient:
         self.motion = view.prefs['motion'] == 'system'
         self.economy = bool(os.getenv('SSH_CONNECTION'))
         self.icons = os.getenv('TERM_PROGRAM') == 'LumenStepTerminal' and view.palette.rich
-        self.t = self.due = 0
+        self.t = self.due = self.frame = 0
+        self.fresh, self.shown = True, None
         self.personal = None
         self.tracks = [Track(0), Track(1)]
         self.stages, self.size, self.canvas, self.resized = {}, None, None, 0
@@ -111,6 +112,17 @@ class Ambient:
         self.refresh()
 
     def sample(self):
+        was = self.seats()
+        self.read()
+        # A picture that stands still shows each reading. One that moves has it in a moment anyway, unless
+        # the people in it changed: a name that is to be hidden goes at once.
+        if self.still or self.paused or was != self.seats():
+            self.fresh = True
+
+    def seats(self):
+        return [vars(who) for who in getattr(self, 'campers', ())]
+
+    def read(self):
         state = home._fetch('status')
         self.still = not self.motion or console_art.reduced_motion() or state.get('reduced_motion')
         self.active = self.waiting = 0
@@ -145,15 +157,22 @@ class Ambient:
                 self.campers = campers(data, self.active, self.waiting)
 
     def refresh(self):
+        """Take a reading when one is due and say when to come back. The console also wakes for reasons of
+        its own, several times a second. Time in the scene moves only when the scene's own clock says so,
+        and a moment that was drawn is not drawn again."""
         now = time.monotonic()
         if now >= self.due:
             self.sample()
             self.due = now+1
-        if not self.paused and not self.still:
-            self.t += min(.3, now-self.last)
-        self.last = now
+        moving = not self.paused and not self.still
         interval = .25 if self.economy else 1/(self.stage.rate if self.stage else 12)
-        self.next_tick = self.due if self.paused or self.still else min(self.due, now+interval)
+        if not moving:
+            self.last = now
+        elif now >= self.frame-.002:
+            self.t += min(.3, now-self.last)
+            self.last = now
+            self.frame = self.frame+interval if now-self.frame < interval else now+interval
+        self.next_tick = min(self.due, self.frame) if moving else self.due
 
     def close(self):
         self.next_tick = None
@@ -178,6 +197,7 @@ class Ambient:
             self.theme = (self.theme+1) % len(GRADES)
         elif key in ('\r', '\n', curses.KEY_ENTER):
             return 'run', Command(('agents' if self.index in CAMPS else 'status',))
+        self.fresh = True
         self.refresh()
 
     def draw(self, view, put, h, w, age=None):
@@ -214,7 +234,9 @@ class Ambient:
                 self.next_tick = min(self.next_tick or now+SETTLE, now+SETTLE)
                 return self.cut(w, h)
             stage = self.stages[self.index] = STAGES[self.index](w, h)
-        self.stage = stage
+        elif self.shown == (self.index, self.t) and not self.fresh and (self.canvas.w, self.canvas.h) == (w, h):
+            return self.canvas.copy()
+        self.stage, self.fresh, self.shown = stage, False, (self.index, self.t)
         t = self.t+START[self.index]
         if self.index == 0:
             c = stage.draw(t, (self.values()[0] or 0)/100)

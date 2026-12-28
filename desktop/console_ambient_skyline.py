@@ -12,6 +12,7 @@ from console_pixels import (Canvas, HOLE, Plate, Sprite, chance, clamp, encode, 
 
 sin, cos, tau = math.sin, math.cos, math.tau
 CYCLE = 210                         # seconds from one dusk to the next
+TURNS = 24                          # pictures of the wheel in a third of a turn
 DUSK = dict(s0=0x12355C, s1=0x3F7A8C, s2=0xF09A72, s3=0xFFD394, hill=0x7D8A8C, far=0x4F7184, mid=0x2C5470,
             near=0x16344F, cloud=0xFFC9A0, stars=.1, glow=.75)
 NIGHT = dict(s0=0x040A1C, s1=0x081D3A, s2=0x0F4058, s3=0x2A8486, hill=0x14485C, far=0x0F3A54, mid=0x0A2842,
@@ -87,7 +88,7 @@ class Materials:
 
 
 class Skyline:
-    rate = 10
+    rate = 8
     wet = None
 
     def __init__(self, w, h):
@@ -113,7 +114,7 @@ class Skyline:
             tone=round(r.uniform(.88, 1.2), 2), gap=self.s4(8) if r.random() < .3 else 0))
         self.front = self.strip(11, 3*len(LANDMARKS), self.plot)
         self.sprites = {}
-        self.sky = Canvas(w, h)
+        self.sky, self.night = Canvas(w, h), Canvas(w, h)
         self.canvas = Canvas(w, h)
         self.version = None
 
@@ -317,7 +318,7 @@ class Skyline:
         c = m.mix(self.near, self.cream, .42)
         for s in (-1, 1):
             p.poly([(cx-k, cy), (cx+k, cy), (cx+s*17*k+2*k, base), (cx+s*17*k-2*k, base)], c)
-        a, thick = turn*tau/3/32, max(1, round(k*.8))
+        a, thick = turn*tau/3/TURNS, max(1, round(k*.8))
         for i in range(12):
             b = a+i/12*tau
             p.line(cx, cy, cx+cos(b)*r, cy+sin(b)*r, c, thick)
@@ -557,12 +558,13 @@ class Skyline:
     # --- Frames ------------------------------------------------------------------------------
 
     def sprite(self, key, x, w, h, draw):
-        key = *key, x & 3
+        # Everything moves by half cells: an edge there is one clean glyph, and a building is drawn twice, not four times.
+        key = *key, x & 2
         if key not in self.sprites:
             if len(self.sprites) > 900:
                 self.sprites.clear()
             p = Plate((int(w)//4+2)*4, -(-int(h)//8)*8)
-            draw(p, x & 3)
+            draw(p, x & 2)
             self.sprites[key] = Sprite(encode(p, lambda c: luma(self.m.tone[c])))
         sprite = self.sprites[key]
         if len(self.colors) < len(self.m.recipes):
@@ -655,11 +657,14 @@ class Skyline:
             if fresh:
                 self.heavens(p)
             self.solve()
+            # Stars twinkle slowly, so the sky with its stars is made with the table, not with every frame.
+            night = self.night
+            night.load(self.sky, 0, self.water//8)
+            if self.hour['stars'] > .12:
+                for x, y, b, phase, speed in self.stars:
+                    night.dot(x, y, 0xFFF8D8, b*self.hour['stars']*(.62+.38*sin(t*speed+phase)))
         now, glow = self.hour, self.hour['glow']
-        c.load(self.sky, 0, self.water//8)
-        if now['stars'] > .12:
-            for x, y, b, phase, speed in self.stars:
-                c.dot(x, y, 0xFFF8D8, b*now['stars']*(.62+.38*sin(t*speed+phase)))
+        c.load(self.night, 0, self.water//8)
         self.ridge(c, t)
         fade = clamp(now['stars']*1.4-.4)
         for x, y, v, s in self.lanterns:
@@ -742,7 +747,7 @@ class Skyline:
         cx = x+item['w']/2
         if kind == 'ferris':
             c.shine(cx, base-44*k, 47*k, 47*k, 0xFF9A6A, .16*glow)
-            self.building(c, item, x, (int(t*.16/(tau/3)*32) % 32,))
+            self.building(c, item, x, (int(t*.16/(tau/3)*TURNS) % TURNS,))
             for i in range(0, 12, 2):
                 b = t*.16+i/12*tau
                 c.shine(cx+cos(b)*35*k, base-44*k+sin(b)*35*k+2*k, 7*k, 7*k, (CORAL, GOLD, MINT, 0x7FC8FF)[i % 4], .3*glow)

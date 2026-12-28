@@ -36,6 +36,7 @@ class City:
         self.light = Light(w, h)
         self.build()
         back = encode(self.plate).lit(self.light)
+        back.stamp(*self.disc())
         self.stars = self.scatter(back)
         self.states = [self.freeze(back, state) for state in self.live]
         self.back = back
@@ -49,6 +50,21 @@ class City:
         self.spawn(0, .66)
         self.spawn(1, .12)
         self.canvas = back.copy()
+
+    def disc(self):
+        """The moon, cut out on its own so that its rim is one clean line against any sky."""
+        mx, my, r = self.moon
+        left, top = int(mx-r)//4*4, int(my-r)//8*8
+        p = Plate((int(mx+r)//4+1)*4-left, (int(my+r)//8+1)*8-top)
+        tones = 12 if r > 18 else 5
+        for y in range(p.h):
+            for x in range(p.w):
+                dx, dy = (x+.5+left-mx)/r, (y+.5+top-my)/r
+                if dx*dx+dy*dy < 1:
+                    m = .72+.2*noise(dx*2.2+5, dy*2.2+9, 2)-.22*smooth(.45, .7, noise(dx*1.7+1, dy*1.7+4, 7))
+                    m = round(m*tones)/tones
+                    p.px[y][x] = pack(250*m, 236*m, 200*m)
+        return Sprite(encode(p)), left//4, top//8
 
     # Units are a 320-wide stage, measured up from the pavement.
     def X(self, u):
@@ -70,13 +86,6 @@ class City:
         my = max(my, ground-H*.62)
         self.moon = mx, my, r
         self.light.glow(mx, my, r*6, r*6, 0x292B42, 1, 3)
-        for y in range(int(my-r), int(my+r)+1):
-            for x in range(int(mx-r), int(mx+r)+1):
-                dx, dy = (x+.5-mx)/r, (y+.5-my)/r
-                if dx*dx+dy*dy < 1:
-                    m = .72+.2*noise(dx*2.2+5, dy*2.2+9, 2)-.22*smooth(.45, .7, noise(dx*1.7+1, dy*1.7+4, 7))
-                    m = round(m*12)/12
-                    p.set(x, y, pack(250*m, 236*m, 200*m))
         self.towers(5, 56, 118, 24, 44, 0x1D1A44, .30, .42, 1)
         for y in range(0, ground, 4):
             p.wash(0, y, W, 4, 0x6A2F66, .26*smooth(.35, 1, y/ground))

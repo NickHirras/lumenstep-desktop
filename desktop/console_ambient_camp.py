@@ -31,6 +31,8 @@ class Camp:
 
     def __init__(self, w, h, snow):
         self.w, self.h, self.snow = w, h, snow
+        if snow:
+            self.rate = 8               # snow, lights and the northern lights cost more, and none of them hurries
         self.W, self.H = W, H = w*4, h*8
         self.k = k = H/192
         self.cx = W//8*4
@@ -55,7 +57,7 @@ class Camp:
         self.levels = [back.under(whole.plus(soft, .13*(i-2)), out=calm.copy(), area=area) for i in range(LEVELS)]
         self.stars = self.sky(back)
         cols, rows = max(7, round(self.half*2.9/4)) | 1, max(4, round(self.base/8*.86))
-        self.fire = Fire(cols, rows, .66, .07, 950, seed=5)
+        self.fire = Fire(cols, rows, .66, .07, 700, seed=5)
         self.fire_at = self.cx//4-cols//2, self.base//8-rows+1
         self.logs()
         self.figures, self.props = {}, {}
@@ -427,6 +429,8 @@ class Camp:
         if abs(want-self.level) > .7:
             self.level = min(LEVELS-1, max(0, round(want)))
         c.load(self.levels[self.level])
+        if self.snow:
+            self.northern(c, t)
         for x, y, b, phase, speed in self.stars:
             c.dot(x, y, 0xDCE6FF, b*(.66+.34*sin(t*speed+phase)))
         self.shooting(c, t)
@@ -526,16 +530,6 @@ class Camp:
 
     def festive(self, c, t):
         k = self.k
-        # Northern lights. They drift slowly, so their shape is good for a few frames.
-        if self.aurora is None or not 0 <= t-self.aurora[0] < .3:
-            self.aurora = t, self.curtain(t)
-        rows, inks, papers = c.rows, c.ink, c.paper
-        for j, x, tone, f in self.aurora[1]:
-            g = rows[j][x]
-            if g == '▀' or g == ' ' or g >= '\u2800':
-                papers[j][x] = mix(papers[j][x], tone, f)
-                if g != ' ':
-                    inks[j][x] = mix(inks[j][x], tone, f)
         for x, y, i in self.lights:
             if i < 0:
                 c.shine(x, y, 9*k+2, 9*k+3, 0xFFE07A, 1+.2*sin(t*3))
@@ -550,6 +544,26 @@ class Camp:
         self.sleigh(c, t)
 
     aurora = None
+
+    def northern(self, c, t):
+        """Northern lights over the sky. They drift slowly, so the sky under them is good for a few frames:
+        it is kept for each brightness of the fire, and the stars come out on top of it."""
+        if self.aurora is None or not 0 <= t-self.aurora[0] < .3:
+            self.aurora = t, self.curtain(t), {}
+        _, cells, skies = self.aurora
+        sky = skies.get(self.level)
+        if sky is None:
+            touched = sorted({j for j, x, tone, f in cells})
+            sky = skies[self.level] = {j: (c.rows[j][:], c.ink[j][:], c.paper[j][:]) for j in touched}
+            for j, x, tone, f in cells:
+                rows, inks, papers = sky[j]
+                g = rows[x]
+                if g == '▀' or g == ' ':
+                    papers[x] = mix(papers[x], tone, f)
+                    if g != ' ':
+                        inks[x] = mix(inks[x], tone, f)
+        for j, (rows, inks, papers) in sky.items():
+            c.rows[j][:], c.ink[j][:], c.paper[j][:] = rows, inks, papers
 
     def curtain(self, t):
         k, cells = self.k, []

@@ -526,7 +526,7 @@ class Sprite:
     """Cells that may have gaps, sorted into solid runs and edge cells so drawing one is mostly slices."""
     def __init__(self, cells):
         self.w, self.h = cells.w, cells.h
-        self.version, self.shown = None, None
+        self.version, self.shown, self.ids, self.now = None, None, None, None
         self.runs = []
         for y in range(cells.h):
             g, i, p = cells.rows[y], cells.ink[y], cells.paper[y]
@@ -546,14 +546,20 @@ class Sprite:
 
 
     def under(self, colors, version):
-        """The same sprite with its color numbers looked up in a table, kept until the table changes."""
+        """The same sprite with its color numbers looked up in a table, kept until its own colors change."""
         if self.version != version:
-            shown = Sprite.__new__(Sprite)
-            shown.w, shown.h = self.w, self.h
-            shown.runs = [([(a, b, g, [colors[c] for c in i], [colors[c] for c in p]) for a, b, g, i, p in runs],
-                           [(a, g, i if i == HOLE else colors[i], p if p == HOLE else colors[p]) for a, g, i, p in edges])
-                          for runs, edges in self.runs]
-            self.version, self.shown = version, shown
+            self.version = version
+            if self.ids is None:
+                self.ids = sorted({c for runs, edges in self.runs for run in runs for part in run[3:] for c in part}
+                                  | {c for runs, edges in self.runs for edge in edges for c in edge[2:]} - {HOLE})
+            now = [colors[c] for c in self.ids]
+            if now != self.now:
+                shown = Sprite.__new__(Sprite)
+                shown.w, shown.h = self.w, self.h
+                shown.runs = [([(a, b, g, [colors[c] for c in i], [colors[c] for c in p]) for a, b, g, i, p in runs],
+                               [(a, g, i if i == HOLE else colors[i], p if p == HOLE else colors[p]) for a, g, i, p in edges])
+                              for runs, edges in self.runs]
+                self.now, self.shown = now, shown
         return self.shown
 
 
@@ -739,8 +745,12 @@ class Painter:
             self.old = [[None]*canvas.h for _ in range(3)]
         oldg, oldi, oldp = self.old
         out = []
-        cell = self.exact(out, *self.codes[grade]) if self.true else self.woven(out, *self.codes[grade])
         add = out.append
+        if self.true:
+            inks, papers = self.codes[grade]
+            ink = paper = None
+        else:
+            cell = self.woven(out, *self.codes[grade])
         for y in range(canvas.h):
             g, a, b = canvas.rows[y], canvas.ink[y], canvas.paper[y]
             if fresh:
@@ -752,27 +762,27 @@ class Painter:
                          if p != q or r != s or t != u and p != ' ']
             oldg[y], oldi[y], oldp[y] = g[:], a[:], b[:]
             at = -1
+            if self.true:
+                # Exact color is most of what a terminal is sent, so its cells are written here, not in a call each.
+                for x in dirty:
+                    if x != at:
+                        add(f'\x1b[{top+y+1};{left+x+1}H')
+                    at = x+1
+                    ch = g[x]
+                    if b[x] != paper:
+                        paper = b[x]
+                        add(papers[paper])
+                    if ch != ' ' and a[x] != ink:
+                        ink = a[x]
+                        add(inks[ink])
+                    add(ch)
+                continue
             for x in dirty:
                 if x != at:
                     add(f'\x1b[{top+y+1};{left+x+1}H')
                 cell(x, y, g[x], a[x], b[x])
                 at = x+1
         return ''.join(out)
-
-    @staticmethod
-    def exact(out, inks, papers):
-        """Cells in 24-bit color."""
-        add, now = out.append, [None, None]
-
-        def cell(x, y, ch, a, b):
-            if b != now[1]:
-                add(papers[b])
-                now[1] = b
-            if ch != ' ' and a != now[0]:
-                add(inks[a])
-                now[0] = a
-            add(ch)
-        return cell
 
     @staticmethod
     def woven(out, pairs):
