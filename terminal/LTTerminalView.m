@@ -1038,7 +1038,7 @@ static BOOL persistentSessions;
         : [NSString stringWithFormat:@"Paste %@?", countLabel];
     BOOL trailing = [text hasSuffix:@"\n"] || [text hasSuffix:@"\r"];
     NSString *message = [NSString stringWithFormat:
-        @"This text contains %lu line break%@%@. A line break can run the line before it as a command. Change this anytime in Edit → Confirm Multiline Paste.",
+        @"This text contains %lu line break%@%@. A line break can run the line before it as a command. To stop this question, turn off Confirm Multiline Paste in the Edit menu.",
         (unsigned long)breaks, breaks == 1 ? @"" : @"s",
         trailing ? @" (including a final Return)" : @""];
     pendingPaste = [text copy];

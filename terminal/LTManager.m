@@ -392,9 +392,9 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
     NSArray *cols = [table tableColumns];
     if ([cols count] == 4) {
         CGFloat tableW = [listScroll contentSize].width;
-        CGFloat ageW = compact ? 56.0 : 84.0;
-        CGFloat cmdW = round(tableW * (compact ? 0.2 : 0.24));
-        CGFloat stateW = round(tableW * (compact ? 0.28 : 0.33));
+        CGFloat ageW = compact ? 54.0 : 84.0;
+        CGFloat cmdW = round(tableW * 0.24);
+        CGFloat stateW = round(tableW * (compact ? 0.26 : 0.33));
         CGFloat nameColW = MAX(72.0, tableW - ageW - cmdW - stateW - 8.0);
         [[cols objectAtIndex:0] setWidth:nameColW];
         [[cols objectAtIndex:1] setWidth:cmdW];
@@ -558,7 +558,7 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
     sessions = [rows copy];
     [status setTextColor:LMRawColor(p.ink)];
     [status setStringValue:[NSString stringWithFormat:@"%@  ·  %@", host ?: @"This Computer",
-        [sessions count] ? @"Select a session to preview its output" : @"No running sessions"]];
+        [sessions count] ? @"Choose one to see its output" : @"No running sessions"]];
     [table reloadData];
     if ([sessions count]) {
         [table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
@@ -593,7 +593,7 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
     sessions = [[request objectForKey:@"rows"] copy];
     [status setTextColor:LMRawColor(p.ink)];
     [status setStringValue:[NSString stringWithFormat:@"%@  ·  %@", host ?: @"This Computer",
-        [sessions count] ? @"Select a session to preview its output" : @"No running sessions"]];
+        [sessions count] ? @"Choose one to see its output" : @"No running sessions"]];
     [table reloadData];
     if ([sessions count]) {
         NSUInteger row = [[sessions valueForKey:@"id"] indexOfObject:sid ?: @""];

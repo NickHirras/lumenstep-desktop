@@ -1110,8 +1110,8 @@ typedef enum {
     [status setSelectable:NO];
     [status setDrawsBackground:NO];
     [self addSubview:status];
-    prev = ltTool(self, ctrl, @selector(findPrevious:), @"Previous Match", @"↑", -1);
-    next = ltTool(self, ctrl, @selector(findNext:), @"Next Match", @"↓", -1);
+    prev = ltTool(self, ctrl, @selector(findPrevious:), @"Previous Match", @"", LMIconUp);
+    next = ltTool(self, ctrl, @selector(findNext:), @"Next Match", @"", LMIconDown);
     close = ltTool(self, ctrl, @selector(hideFindBar:), @"Close Find", @"", LMIconClose);
     [self setTabSearch:NO];
     return self;
