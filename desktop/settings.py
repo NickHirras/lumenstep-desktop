@@ -90,6 +90,7 @@ POWER_RULES = {'displayOff': 'display_off', 'lockDelay': 'lock_delay', 'sleepDel
                'lidAction': 'lid_action', 'ruleProfile': 'profile'}
 POWER_CHOICES = ('autoSaverLevel', 'batterySaver', 'criticalAction', 'agentKeepAwake', 'sshKeepAwake', *POWER_RULES)
 # Names accepted by show() and by the show-settings request file.
+BUNDLED_MONOSPACE = {'GeistMonoNFM': 'GeistMono Nerd Font Mono'}
 PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6,
              desktop=7, widgets=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13,
              about=14, bluetooth=15, continuity=16, actions=17, ai=17, printers=18, privacy=19,
@@ -359,6 +360,7 @@ class Settings:
         account_formats.enter_session(personal=PERSONAL, installed=INSTALLED, runtime=RUNTIME)
         self.undo, self.redo = [], []
         self.appearance = ShellAppearance(None, None, PERSONAL)
+        self.monospace, self.faces_known = dict(BUNDLED_MONOSPACE), False
         # The session restored Reduce motion before the compositor started.
         if motion.reduced():
             animate_gtk(False)
@@ -1298,25 +1300,9 @@ class Settings:
         self.revealed_serial = ''
         self.networks = self.saved = []
         self.defaults = self.desktop.preferences.defaults()
-        self.monospace = {'GeistMonoNFM': 'GeistMono Nerd Font Mono'}
-        if shutil.which('fc-list'):
-            result = subprocess.run(['fc-list', ':spacing=100:weight=80:slant=0',
-                                     '-f', '%{postscriptname}\t%{family[0]}\n'],
-                                    capture_output=True, text=True)
-            for line in sorted(result.stdout.splitlines()):
-                face, _, label = line.partition('\t')
-                if face and label:
-                    self.monospace.setdefault(face, label)
-        self.terminal = {'face': next(iter(self.monospace)), 'size': 13}
-        try:
-            config = json.loads(TERMINAL.read_text())
-            # Keep the user's zoom baseline when an upgrade replaces a bundled face.
-            if type(config['size']) is int and 9 <= config['size'] <= 28:
-                self.terminal['size'] = config['size']
-            if config['face'] in self.monospace:
-                self.terminal['face'] = config['face']
-        except (KeyError, OSError, ValueError, TypeError):
-            pass
+        self._read_terminal_font()
+        self.pool.submit(monospace_faces).add_done_callback(
+            lambda task: GLib.idle_add(self._monospace_found, task))
         self.fonts = A.discover_font_families(Gtk.Label(), current=self.appearance.state['font_family'])
         self.displays.reset()
         self.displays.refresh()
@@ -1348,6 +1334,30 @@ class Settings:
             pass
         finally:
             GLib.idle_add(self.closed, channel)
+
+    def _read_terminal_font(self):
+        self.terminal = {'face': next(iter(self.monospace)), 'size': 13}
+        try:
+            config = json.loads(TERMINAL.read_text())
+            # Keep the user's zoom baseline when an upgrade replaces a bundled face.
+            if type(config['size']) is int and 9 <= config['size'] <= 28:
+                self.terminal['size'] = config['size']
+            if config['face'] in self.monospace:
+                self.terminal['face'] = config['face']
+            elif not self.faces_known and isinstance(config['face'], str) and config['face']:
+                # Shown under its own name until fontconfig has listed the names people know.
+                self.monospace[config['face']] = self.terminal['face'] = config['face']
+        except (KeyError, OSError, ValueError, TypeError):
+            pass
+
+    def _monospace_found(self, task):
+        if task.exception() is not None:
+            print('Fonts could not be listed:', repr(task.exception()), file=sys.stderr, flush=True)
+            return
+        self.monospace = {**BUNDLED_MONOSPACE, **{face: label for face, label in task.result() if face not in BUNDLED_MONOSPACE}}
+        self.faces_known = True
+        self._read_terminal_font()
+        self.publish()
 
     def closed(self, channel):
         channel.close()
@@ -2568,6 +2578,26 @@ class Settings:
             if is_default_setting_key(key):
                 self.defaults = self.desktop.preferences.defaults()
 
+    def _later(self, work, done):
+        """Run work() off the main loop, then done(result, error) on it, and show what changed."""
+        def finish(task):
+            error = task.exception()
+            done(None if error else task.result(), error)
+            self.publish()
+            return False
+        self.writes.submit(work).add_done_callback(lambda task: GLib.idle_add(finish, task))
+
+    def _import_mcp(self, text, key):
+        assistant = getattr(self.desktop, 'assistant', None)
+        if assistant is None:
+            return
+        try:
+            assistant.import_external_mcp_json(text)
+        except ValueError as err:
+            assistant._last_error = str(err)
+            assistant._last_note = ''
+            say(self, str(err), key, error=True)
+
     def set_clock_format(self, index):
         if type(index) is not int or not 0 <= index < len(clock_format.VALID_CLOCK_FORMATS):
             raise ValueError()
@@ -2778,53 +2808,14 @@ class Settings:
             elif key == 'assistant.mcpImportClipboard':
                 assistant = getattr(self.desktop, 'assistant', None)
                 if assistant is not None:
-                    raw_clip = ''
-                    if os.environ.get('WAYLAND_DISPLAY') and shutil.which('wl-paste'):
-                        try:
-                            proc = subprocess.run(
-                                ['wl-paste', '-n'],
-                                stdin=subprocess.DEVNULL,
-                                capture_output=True,
-                                text=True,
-                                timeout=1.5,
-                                check=False,
-                            )
-                            if proc.returncode == 0 and (proc.stdout or '').strip():
-                                raw_clip = proc.stdout
-                        except (OSError, subprocess.SubprocessError):
-                            pass
-                    if not raw_clip.strip() and Gdk.Display.get_default() is not None:
-                        try:
-                            gtkc = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
-                            fetched = gtkc.wait_for_text() if gtkc is not None else None
-                            if isinstance(fetched, str) and fetched.strip():
-                                raw_clip = fetched
-                        except Exception:
-                            pass
-                    if not raw_clip.strip() and isinstance(value, str):
-                        raw_clip = value
-                    try:
-                        assistant.import_external_mcp_json(raw_clip)
-                    except ValueError as err:
-                        assistant._last_error = str(err)
-                        assistant._last_note = ''
-                        say(self, str(err), key, error=True)
+                    typed = value if isinstance(value, str) else ''
+                    self._later(clipboard_text, lambda text, _error: self._import_mcp(text if text and text.strip() else typed, key))
             elif key == 'mcp.copyConfig':
                 mcp = getattr(self.desktop, 'mcp', None)
                 snippet = mcp.snapshot().get('configSnippet', '') if mcp is not None else ''
                 if snippet:
-                    try:
-                        subprocess.run(
-                            ['wl-copy', '--type', 'text/plain;charset=utf-8'],
-                            input=snippet.encode('utf-8'),
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            timeout=2,
-                            check=False,
-                        )
-                    except OSError:
-                        pass
-                    say(self, 'Copied lumen-mcp configuration JSON to the clipboard.', key)
+                    self._later(lambda: copy_text(snippet), lambda _done, error: say(
+                        self, 'Could not copy. Try again.' if error else 'Copied to the clipboard.', key, error=bool(error)))
             elif key.startswith('accounts.'):
                 self.online.action(key[9:], value)
             elif key == 'lock' and SEAT:
@@ -2998,6 +2989,32 @@ class Settings:
                 'schedule': 'Use 24-hour times from 00:00 to 23:59.',
             }.get(key, 'Could not apply this setting. Check the value and availability.')
         self.publish()
+
+
+def monospace_faces():
+    """(PostScript name, family) of each installed font a terminal can use. fontconfig can take a while."""
+    if not shutil.which('fc-list'):
+        return []
+    listed = subprocess.run(['fc-list', ':spacing=100:weight=80:slant=0', '-f', '%{postscriptname}\t%{family[0]}\n'],
+                            capture_output=True, text=True, timeout=30).stdout
+    rows = [line.partition('\t') for line in sorted(listed.splitlines())]
+    return [(face, label) for face, _, label in rows if face and label]
+
+
+def clipboard_text():
+    """The text on the clipboard, or '' when there is none or its owner does not answer."""
+    if not os.environ.get('WAYLAND_DISPLAY') or not shutil.which('wl-paste'):
+        return ''
+    try:
+        found = subprocess.run(['wl-paste', '-n'], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=1.5)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ''
+    return found.stdout if found.returncode == 0 else ''
+
+
+def copy_text(text):
+    subprocess.run(['wl-copy', '--type', 'text/plain;charset=utf-8'], input=text.encode(),
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=True)
 
 
 class ShellAppearance(A.AppearancePane):

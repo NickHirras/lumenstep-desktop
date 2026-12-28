@@ -379,5 +379,82 @@ class ReadingTests(unittest.TestCase):
         s.pool.submit.assert_not_called()
 
 
+class SlowProgramTests(unittest.TestCase):
+    """fc-list, wl-copy and wl-paste can take their time. The panel does not wait with them."""
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ('fc-list', 'wl-copy', 'wl-paste'):
+            tool = root / name
+            tool.write_text('#!/bin/bash\nsleep .4\n' + {
+                'fc-list': "printf 'Hack-Regular\\tHack\\nGeistMonoNFM\\tOther\\n'",
+                'wl-copy': f'cat > {root}/copied; [ ! -e {root}/refuse ]',
+                'wl-paste': f'cat {root}/copied'}[name] + '\n')
+            tool.chmod(0o755)
+        self.root = root
+        self.enterContext(patch.dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}', WAYLAND_DISPLAY='none'))
+        self.enterContext(patch.object(settings, 'TERMINAL', root / 'terminal.json'))
+        self.enterContext(patch.object(settings.A, 'discover_font_families', return_value=[]))
+        s = self.settings = settings.Settings.__new__(settings.Settings)
+        s.desktop, s.displays, s.appearance = Mock(), Mock(), Mock()
+        s.desktop.preferences.choices = {}
+        s.desktop.mcp.snapshot.return_value = dict(configSnippet='{"lumenstep": 1}')
+        s.channel, s.publish, s.undo, s.redo = object(), Mock(), [], []
+        s.last, s.note, s.note_page = None, '', 0
+        s.pool, s.writes = ThreadPoolExecutor(2), ThreadPoolExecutor(1)
+        self.addCleanup(s.pool.shutdown)
+        self.addCleanup(s.writes.shutdown)
+
+    def press(self, key, value=''):
+        start = time.monotonic()
+        self.settings.dispatch(self.settings.channel, [key, value])
+        self.assertLess(time.monotonic() - start, .2, f'{key} held up the panel')
+        self.assertEqual(self.settings.note, '')
+
+    def until(self, condition):
+        end = time.monotonic() + 5
+        while not condition():
+            self.assertLess(time.monotonic(), end)
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.002)
+
+    def test_copying_says_so_once_it_is_done(self):
+        said = []
+        with patch.object(settings, 'say', lambda _s, text, _key='', error=False, **_: text and said.append((text, error))):
+            self.press('mcp.copyConfig')
+            self.assertEqual(said, [])
+            self.until(lambda: said)
+            self.assertEqual((self.root / 'copied').read_text(), '{"lumenstep": 1}')
+            (self.root / 'refuse').touch()
+            self.press('mcp.copyConfig')
+            self.until(lambda: len(said) == 2)
+        self.assertEqual(said, [('Copied to the clipboard.', False), ('Could not copy. Try again.', True)])
+
+    def test_importing_reads_the_clipboard_and_then_what_was_sent(self):
+        taken = self.settings.desktop.assistant.import_external_mcp_json
+        (self.root / 'copied').write_text('from the clipboard')
+        self.press('assistant.mcpImportClipboard', 'typed')
+        self.until(lambda: taken.called)
+        taken.assert_called_once_with('from the clipboard')
+        (self.root / 'copied').unlink()
+        self.press('assistant.mcpImportClipboard', 'typed')
+        self.until(lambda: taken.call_count == 2)
+        taken.assert_called_with('typed')
+
+    def test_the_terminal_font_is_kept_until_the_fonts_are_listed(self):
+        s = self.settings
+        settings.TERMINAL.write_text(json.dumps(dict(face='Hack-Regular', size=15)))
+        s.monospace, s.faces_known = dict(settings.BUNDLED_MONOSPACE), False
+        s._read_terminal_font()
+        self.assertEqual(s.terminal, dict(face='Hack-Regular', size=15))
+        s.pool.submit(settings.monospace_faces).add_done_callback(lambda t: GLib.idle_add(s._monospace_found, t))
+        self.until(lambda: s.publish.called)
+        self.assertEqual(s.monospace, {'GeistMonoNFM': 'GeistMono Nerd Font Mono', 'Hack-Regular': 'Hack'})
+        self.assertEqual(s.terminal, dict(face='Hack-Regular', size=15))
+        # A font that was removed falls back to the bundled one once the list is in.
+        settings.TERMINAL.write_text(json.dumps(dict(face='Gone', size=15)))
+        s._read_terminal_font()
+        self.assertEqual(s.terminal, dict(face='GeistMonoNFM', size=15))
+
+
 if __name__ == '__main__':
     unittest.main()
