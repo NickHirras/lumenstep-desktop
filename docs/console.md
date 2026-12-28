@@ -15,7 +15,7 @@ Lumen lets you check what’s running, troubleshoot a problem and plan desktop c
 **To try a sample session**, start the [disposable desktop](../README.md#try-it-in-a-window) with `./lumen desktop`. Inside that window, choose **All Apps → Lumen**. Live commands need the LumenStep shell on the same Wayland display.
 
 1. Press **F5** or enter `/status`. In the disposable desktop the graphs show sample readings. Press **Esc** to return to the prompt.
-2. Type `/wndws` and press **Tab**. Lumen fills in `/windows`. Press **Return** to see the windows on each workspace. Type part of a title, use **↑↓** to select a window and press **Return** to focus it. Try **→** for tiling or moving a window.
+2. Type `/wndws` and press **Tab**. Lumen fills in `/windows`. Press **Return** to see the windows on each workspace. Type part of a title, use **↑↓** to select a window and press **Return** to focus it. Try **→** for tiling or moving a window. A small display beside each row shows where the window sits, and a tall terminal draws every workspace below the list.
 3. Type `Switch to dark mode and silence notifications for 30 minutes` and press **Return**. Lumen turns the request into two editable steps locally. Press **Return** again to review them.
 4. Press **Esc** to return to the steps and **Esc** again to discard the plan. Only **y** at the plan review applies it. Direct commands such as `/theme dark` take effect on **Return**.
 
@@ -40,16 +40,22 @@ Enter `/ambient` or run `lumen ambient` from a terminal. From a checkout use `./
 
 | Command | What to watch |
 | --- | --- |
-| `/ambient hearth` | A firebox seen from close up. Flames climb with CPU use over split logs and a bed of coals. Check memory, home disk and battery along the bottom. |
-| `/ambient campfire` | In Night Shift every connected AI agent has a camper at the fire, with its name on a tag underneath. A camper opens a laptop while its agent works and raises a lantern when the agent has a question or needs permission. The others toast marshmallows, sip or doze. |
-| `/ambient railway` | In Midnight Freight, downloads cross the near line to the right and uploads cross the viaduct to the left. Faster transfers send longer trains: coaches for a small one, freight and a caboose for a large one. A lone engine sometimes checks a quiet track. |
-| `/ambient christmas` | Snow, lights in the pines, presents, festive hats and an occasional sleigh visit Night Shift. |
+| `/ambient hearth` | A stone fireplace on a snowy night, with a cat on the rug. The fire is a small simulation: flames climb with CPU use over split logs and coals and light the whole room. Check memory, home disk and battery along the bottom. |
+| `/ambient campfire` | In Night Shift every connected AI agent has a camper at the fire, with its name on a tag underneath. A camper works at a laptop while its agent works and holds up a **?** when the agent has a question or needs permission. The others sip, toast marshmallows or doze. |
+| `/ambient railway` | In Midnight Freight, downloads cross the near line to the right and uploads cross the viaduct to the left. Faster transfers send longer trains. A lone engine sometimes checks a quiet track. |
+| `/ambient christmas` | Night Shift in falling snow, with lights in the pines, presents, festive hats and an occasional sleigh. |
+| `/ambient city` | After the Rain: a diner, a jazz bar and a hotel on a wet street. Taxis, umbrellas and neon, each with its reflection. |
+| `/ambient skyline` | Vesper Quay: an invented city glides past at dusk, with its trams, bridges, airships and a few things in the water worth waiting for. |
+| `/ambient tux` | Tux, built from the characters of a boot log. He breathes, blinks and looks around. Tux was created by Larry Ewing (lewing@isc.tamu.edu) with The GIMP. This is a new drawing of him. |
+| `/ambient lava` | Slow Wax: a lava lamp and the light it throws on the wall. |
 
-Night Shift seats the agents shown under **System Settings → Actions & AI → Assistant → AI Accounts** as connected, including ones you added yourself, and any other agent with a task under way. A tag such as `[Claude x2]` counts that agent's tasks. The camp makes room as agents come and go: figures shrink when the terminal is narrow, and when there are more agents than seats the rest wait in a tent marked `[+3]`, which lights up if one of them needs you.
+Hearth, Night Shift and Midnight Freight show readings in the picture. City, Skyline, Tux and Lava keep theirs in the line along the bottom.
+
+Night Shift seats the agents shown under **System Settings → Actions & AI → Assistant → AI Accounts** as connected, including ones you added yourself, and any other agent with a task under way. The mark on a tag gives the state: **▸** working, **?** waiting for you, **·** idle. A tag such as `▸ Claude ×2` counts that agent's tasks. The camp makes room as agents come and go: figures shrink when the terminal is narrow, and when there are more agents than seats the rest wait in a tent marked `+3`, which lights up if one of them needs you.
 
 The cursor hides while a scene has focus and returns when you switch to a prompt. **← →** change scenes. **i** cycles readings, a scrolling ticker and fictional stories. **t** changes the palette: Night, Amber, Frost and Phosphor. **f** hides the controls and **?** shows help. **Space** pauses motion while readings continue. **e** toggles economy mode (four frames per second, the default over SSH). Reduce Motion keeps the picture still. **Return** leaves the scene for Agents or Status. **Esc** or **q** goes back, or exits when launched directly.
 
-A personal desktop login supplies readings. Preview uses labeled samples. Offline artwork still works. Sharing or locking clears readings and name tags. Tags show agent names only. No chat text or conversation title is displayed or sent to a model. A 256-color terminal at 80×24 or larger works best, and the scenes add detail as the window grows. Without color the pictures are drawn in plain and bold text. Lumen Terminal adds a Nerd Font title icon.
+A personal desktop login supplies readings. Preview uses labeled samples. Offline artwork still works. Sharing or locking clears readings and name tags. Tags show agent names only. No chat text or conversation title is displayed or sent to a model. The scenes look best in a terminal with 24-bit color (`COLORTERM=truecolor`) at 80×24 or larger, and add detail as the window grows. Lumen uses the nearest of 256 colors elsewhere. Without color the pictures are drawn in shades of plain, bold and reversed text. Lumen Terminal adds a Nerd Font title icon.
 
 ## What comes with LumenStep
 
@@ -264,7 +270,7 @@ Use `/preferences` or **F6** at an empty command prompt. Select a row with the a
 
 Preferences are stored in `$XDG_CONFIG_HOME/lumenstep/console/preferences.json`, normally under `~/.config`. They contain model identifiers and console settings. Credentials stay with the provider.
 
-In a 256-color terminal the sunrise and wordmark light up briefly on launch. Wider windows show the full landscape and two columns of clickable shortcuts. Start with `LUMEN_REDUCED_MOTION=1 lumen` for a still display or `NO_COLOR=1 lumen` for monochrome output.
+The sun comes up behind the wordmark on launch. Taller windows show more of the landscape and wider ones two columns of clickable shortcuts. Start with `LUMEN_REDUCED_MOTION=1 lumen` for a still display or `NO_COLOR=1 lumen` for monochrome output.
 
 ## Sign in over SSH
 

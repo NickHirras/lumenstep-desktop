@@ -6,18 +6,18 @@ Enter **`/themes`** to open the gallery. Move with **↑** and **↓**, scroll t
 
 To try a theme alongside other settings, press **F6** at an empty prompt or enter `/preferences` and open **Theme**. Here **Return** or a double-click updates your draft. Press **s** or click **Save** to keep the changes. **Esc** goes back one level. Leaving Preferences without saving discards the draft. You can also assign `/themes` to a function key.
 
-The preview shows a selection and a sample progress bar. Wider terminals also show the wordmark and example jobs. These examples use local sample data and never start a job. A 256-color terminal shows a gradient beside each palette.
+The preview shows a selection and a sample progress bar. Wider terminals also show the welcome picture in the theme’s colors and example jobs. These examples use local sample data and never start a job. A 256-color terminal shows a gradient beside each palette.
 
 * **System** uses your desktop accent. **Ocean**, **Violet** and **Amber** shift the gradient around one hue.
-* **Aurora** blends green, cyan and purple. **Ember** runs from gold to deep pink. **Orchid** moves from blue through violet to coral. **Lagoon** runs from blue through turquoise to green. **Solstice** blends indigo, pink and gold. These themes also recolor the mountains and their reflection on the welcome screen.
+* **Aurora** blends green, cyan and purple. **Ember** runs from gold to deep pink. **Orchid** moves from blue through violet to coral. **Lagoon** runs from blue through turquoise to green. **Solstice** blends indigo, pink and gold. Every theme also colors the charts, meters and the lake and mountains on the welcome screen.
 * **Meadow** shifts from mint to lemon. **Glacier** pairs icy cyan with indigo.
-* **Mono** uses the terminal’s ink. You can still preview another palette in the gallery. Set `NO_COLOR` to suppress color even in previews. On terminals with a smaller palette, Lumen uses the terminal’s own colors. The selection arrow, checkboxes and diff markers work without color.
+* **Mono** uses the terminal’s ink. You can still preview another palette in the gallery. Set `NO_COLOR` to suppress color even in previews. Pictures and gradients use 24-bit color where the terminal announces it with `COLORTERM`, and the nearest of 256 colors elsewhere. On terminals with a smaller palette, Lumen uses the terminal’s own colors. The selection arrow, checkboxes and diff markers work without color.
 
 ## Follow work in progress
 
 Open `/center` to check jobs. When the desktop reports a percentage, Lumen shows the number and adds a bar where space permits. Streams with an unknown total show a traveling highlight as updates arrive. In **Activity**, **✓ Completed** and **× Failed** distinguish the outcomes of builds. **!** draws attention to a partial result or a question that needs your answer.
 
-The welcome screen uses a short sunrise animation. A glint crosses the rule when a view opens. In lists the highlight moves immediately, with a brief trail along the left edge. Choose **Motion → Reduced** or start with `LUMEN_REDUCED_MOTION=1 lumen` for a still view. The desktop’s Reduce Motion setting takes precedence. Counts, selection and results remain visible.
+The welcome screen shows first light over a lake, and noon colors on a light terminal. The sun comes up as it opens, then the picture is still. It grows with the terminal. A glint crosses the rule when a view opens. In lists the highlight moves immediately, with a brief trail along the left edge. Choose **Motion → Reduced** or start with `LUMEN_REDUCED_MOTION=1 lumen` for a still view. The desktop’s Reduce Motion setting takes precedence. Counts, selection and results remain visible.
 
 ## Read a reply
 

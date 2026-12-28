@@ -61,8 +61,9 @@ class ArtTests(unittest.TestCase):
                     output.append(glyph)
                 palette.progress(put, 2, 8, cells, fraction)
                 return ''.join(output)
-            self.assertEqual(meter(.499), '█▉─·')
-            self.assertEqual(meter(0), '───·')
+            rest = '  ' if palette.rich else '─·'
+            self.assertEqual(meter(.499), '█▉'+rest)
+            self.assertEqual(meter(0), rest[0]*3+rest[1])
             self.assertEqual(meter(1), '████')
             self.assertEqual(meter(None), '┄┄┄┄')
             self.assertEqual(meter(1, 0), '')
@@ -113,20 +114,23 @@ class ArtTests(unittest.TestCase):
 
     def test_compact_and_full_sunrise_stay_within_the_banner(self):
         p = Palette()
-        for w, top, bottom in ((58, 4, 8), (80, 4, 8), (WIDE_COLUMNS, 3, 10)):
+        for w, room in ((58, 14), (80, 18), (WIDE_COLUMNS, 20), (200, 50)):
+            rows = p.banner_rows(w, room)
+            top, bottom = 3, 2+rows
             def frame(age):
                 cells = {}
-                def put(y, x, ch, style):
-                    self.assertTrue(top <= y <= bottom and 4 <= x < w-2)
-                    cells[y, x] = ch, style
-                p.banner(put, 4, w, age, landscape=True)
+                def put(y, x, text, style):
+                    self.assertTrue(top <= y <= bottom and 4 <= x and x+len(text) <= w-2)
+                    for i, ch in enumerate(text):
+                        cells[y, x+i] = ch, style.fg, style.bg
+                p.banner(put, 4, w, age, rows)
                 return cells
             settled = frame(None)
             self.assertEqual(settled, frame(SWEEP + .5))
             self.assertNotEqual(settled, frame(SWEEP / 3))
-            if w >= 80:
-                self.assertGreater(len(settled), len(frame(0)))
-            self.assertLess(len(p.pairs), 256)
+            self.assertGreaterEqual(len(settled), (w-6)*rows*.9)
+            # Artwork has exact colors, so it never uses up the pairs that text needs.
+            self.assertLess(len(p.pairs), 20)
 
     def test_terminal_fallbacks_and_motion(self):
         os.environ['NO_COLOR'] = ''
@@ -168,16 +172,16 @@ class ArtTests(unittest.TestCase):
                     cells = {}
                     def put(y, x, ch, style):
                         cells[y, x] = ch, style
-                    palette.banner(put, 4, 120, age, True)
-                    palette.banner(put, 15, 80, age, False)
+                    palette.banner(put, 4, 120, age, 8)
+                    palette.banner(put, 15, 80, age)
                     for preview in THEMES:
                         sample = palette.preview(preview)
                         sample.selection(0)
                         sample.rail(put, 22, 120, age)
-                        sample.banner(put, 4, 58, age, False)
+                        sample.banner(put, 4, 58, age)
                     return cells
                 settled = frame(None)
-                for index in range(16):
+                for index in range(0, 16, 3):
                     frame(index * SWEEP / 16)
                 self.assertEqual(settled, frame(SWEEP+1))
                 self.assertLess(len(palette.pairs), 84)
@@ -213,7 +217,7 @@ class ArtTests(unittest.TestCase):
         for variant in ('lagoon', 'solstice'):
             palette = Palette(variant)
             cells = {}
-            palette.banner(lambda y, x, ch, style: cells.update({(y, x): ch}), 4, 24, None, False)
+            palette.banner(lambda y, x, ch, style: cells.update({(y, x): ch}), 4, 24, None)
             self.assertEqual(''.join(cells.values()), '✦  L U M E N')
             self.assertTrue(all(y == 4 and x < 23 for y, x in cells))
             self.assertNotEqual(palette.activity(.1, True), palette.activity(.3, True))

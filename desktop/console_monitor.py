@@ -360,7 +360,7 @@ class Monitor:
         span = min(60, max(0, cols-22))
         if cols > 22:
             put(2, cols-1, f'{span}s', 'muted')
-        stride = 2 if h >= 19 else 1
+        stride = 3 if h >= 34 else 2 if h >= 19 else 1
         for i, metric in enumerate(self.visible):
             y = 3 + stride*i
             self.cells[y] = (cols+2, metric)
@@ -376,7 +376,7 @@ class Monitor:
         if split:
             for y in range(3, h-4):
                 put(y, cols+3, '│', 'rule')
-            chart(put, palette, samples, self.selected, cols+6, 3, w-cols-8, min(h-7, 14))
+            chart(put, palette, samples, self.selected, cols+6, 3, w-cols-8, min(h-7, max(14, (w-cols)//3)))
         return cols, 3+len(self.visible)*stride
 
     def draw_disk(self, put, palette, samples, w, h):
@@ -397,7 +397,7 @@ class Monitor:
                 share(put, palette, y, 31, max(0, min(100, w-33)), start/total, value/total, i/2)
                 start += value
         if h >= 22:
-            chart(put, palette, samples, 'Disk', 2, 10, w-4, min(14, h-16))
+            chart(put, palette, samples, 'Disk', 2, 10, w-4, min(24, h-16))
         if w >= 45:
             put(h-5, 2, 'Reserved space is unavailable to apps.', 'muted')
 
@@ -425,7 +425,7 @@ class Monitor:
             def part(row):
                 return row.memory/most
         if meter:
-            put(3, bar, clip('Share of one core' if self.by_cpu else 'Next to the largest', meter), 'muted')
+            put(3, bar, clip('Of one core' if self.by_cpu else 'Of the largest', meter), 'muted')
         for i, row in enumerate(rows[self.offset:self.offset+self.page], self.offset):
             y = 4+i-self.offset
             self.cells[y] = (w, row.identity)

@@ -40,6 +40,8 @@ class WelcomeTests(unittest.TestCase):
 
     def test_landscape_needs_room_and_color(self):
         self.assertIn('48;5;', self.frame(113))
+        with patch.dict(os.environ, COLORTERM='truecolor'):
+            self.assertIn('48;2;', self.frame(113))
         self.assertIn('▀', SGR.sub('', self.frame(113)))
         self.assertNotIn('38;5;', self.frame(113, rich=False))
         self.assertNotIn('█', self.frame(40))

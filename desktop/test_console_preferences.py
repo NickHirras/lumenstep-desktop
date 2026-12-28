@@ -260,8 +260,8 @@ class ConsolePreferences(unittest.TestCase):
         view.key(curses.KEY_F6)
         view.key(ENTER)
         view.draw()
-        strips = [[c.args[3] for c in screen.addstr.call_args_list
-                   if c.args[0] == y and c.args[2] == '━'] for y in (4, 5, 6)]
+        strips = [[c.args[3].fg for c in screen.addstr.call_args_list
+                   if c.args[0] == y and c.args[2] == '▆'] for y in (4, 5, 6)]
         self.assertTrue(all(len(strip) == 12 for strip in strips))
         self.assertNotEqual(strips[0], strips[1])
         self.assertNotEqual(strips[1], strips[2])

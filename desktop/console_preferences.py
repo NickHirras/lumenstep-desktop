@@ -2,15 +2,18 @@
 """Local console preferences. Navigation keys can only open known views."""
 from copy import deepcopy
 import curses
-from console_lists import Collection, Item
 import json
+import math
 import os
 from pathlib import Path
 
 import console_art
+from console_charts import area
+from console_lists import Collection, Item
 from console_rich import clip, width, wrap
 import console_storage as storage
 
+_GRAPH = tuple(round(34+22*math.sin(i/3.1)+16*math.sin(i/1.3+1)) for i in range(52))
 THEMES = ('system', *console_art.HUES, *console_art.SKIES, 'mono')
 MOTION = ('system', 'reduced')
 _DEFAULTS = ('/chats', '/agents', '/chat new', '/status', '/preferences')
@@ -309,6 +312,10 @@ class Preferences:
                 mark, ink = console_art.outcome(state)
                 put(y+offset, left, name, sample.styles['text'])
                 put(y+offset, left+span-len(state)-2, mark + ' ' + state, sample.styles[ink])
+        if y+13 < h-5:
+            put(y+9, left, 'Graph', sample.styles['text'])
+            area(put, sample, y+9, left+8, span-8, min(6, h-y-15), _GRAPH, 100)
+
 
     def draw(self, view, put, h, w, age=None):
         palette = view.palette

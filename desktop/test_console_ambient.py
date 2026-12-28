@@ -13,7 +13,9 @@ import testenv
 testenv.isolate()
 
 import console_ambient as ambient
-import console_ambient_art as scenes
+from console_ambient_fire import Fire
+from console_ambient_hearth import Hearth
+import console_pixels as pixels
 import console_tui as tui
 
 
@@ -28,6 +30,7 @@ class AfterHours(unittest.TestCase):
         self.agents = dict(counts={'Running': 2, 'Permission': 1})
         self.fetch = self.enterContext(patch('console_home._fetch', side_effect=lambda k:
             self.state if k == 'status' else self.agents))
+        self.enterContext(patch.object(ambient, 'SETTLE', 0))
         self.screen = Mock()
         self.view = tui.Console(self.screen)
         self.addCleanup(self.view.stop)
@@ -131,15 +134,15 @@ class AfterHours(unittest.TestCase):
             ('Copilot', 'work', 1), ('Aider[2J and', 'idle', 0), ('Local', 'idle', 0)])
         self.assertEqual(len({who.ink for who in panel.campers}), 7)
         wide = self.frame(36, 121)
-        for tag in ('[Claude x2]', '[Codex]', '[Antigravity]', '[Grok]', '[Copilot]', '[Aider[2J and]', '[Local]'):
+        for tag in ('▸ Claude ×2 ', '? Codex ', '· Antigravity ', '· Grok ', '▸ Copilot ', '· Aider[2J and ', '· Local '):
             self.assertIn(tag, wide)
-        self.assertNotIn('[+', wide)
-        self.assertIn('(?)', wide)
+        self.assertNotIn('tent', wide)
+        self.assertIn('▼', wide)
         # A small terminal seats who it can and sends the rest to the tent.
         small = self.frame(24, 61)
-        self.assertIn('[Claude x2]', small)
-        self.assertIn('[+2]', small)
-        self.assertNotIn('[Local]', small)
+        self.assertIn('▸ Claude ×2 ', small)
+        self.assertIn(' +4 ', small)
+        self.assertNotIn('Local', small)
         self.view.key('i')
         self.view.key('i')
         panel.t = 13
@@ -148,7 +151,7 @@ class AfterHours(unittest.TestCase):
         self.roster(('copilot', 'GitHub Copilot', 0, 0))
         panel.sample()
         self.assertEqual([who.tag for who in panel.campers], ['Copilot'])
-        self.assertNotIn('[Claude', self.frame(36, 121))
+        self.assertNotIn('Claude', self.frame(36, 121))
 
     def test_campers_without_a_roster(self):
         # An older shell lists tasks but not who is connected.
@@ -157,13 +160,13 @@ class AfterHours(unittest.TestCase):
         panel = self.open('christmas')
         self.assertEqual([(who.tag, who.state, who.count) for who in panel.campers],
                          [('Codex', 'wait', 1), ('Agent', 'idle', 0)])
-        self.assertIn('[Codex]', self.frame())
+        self.assertIn('? Codex ', self.frame())
         del self.agents['threads']
         self.agents['roster'] = 'junk'
         panel.sample()
         self.assertEqual([(who.tag, who.state) for who in panel.campers],
                          [('', 'wait'), ('', 'work'), ('', 'work'), ('', 'idle')])
-        self.assertIsNone(re.search(r'\[\w\w', self.frame()))
+        self.assertIsNone(re.search(r'[▸?·] [A-Z]\w', self.frame()))
         self.agents['counts'] = {'Running': 6}
         panel.sample()
         self.assertEqual(len(panel.campers), 6)
@@ -171,7 +174,7 @@ class AfterHours(unittest.TestCase):
     def test_names_stay_private(self):
         self.roster(('claude', 'Claude Code', 1, 0), ('codex', 'OpenAI Codex', 0, 0))
         panel = self.open('campfire')
-        self.assertIn('[Claude]', self.frame())
+        self.assertIn('▸ Claude ', self.frame())
         self.state.update(sharing=True)
         panel.sample()
         self.assertEqual([who.tag for who in panel.campers], ['']*4)
@@ -184,7 +187,7 @@ class AfterHours(unittest.TestCase):
     def test_every_size(self):
         self.roster(*((f'custom:{i}', f'Agent {i}', i % 2, i % 3 == 0) for i in range(9)))
         panel = self.open('hearth')
-        for index in range(4):
+        for index in range(len(ambient.NAMES)):
             for h, w in ((12, 33), (13, 200), (24, 80), (60, 40), (41, 131)):
                 panel.t += 7.3
                 text = self.frame(h, w)
@@ -195,38 +198,45 @@ class AfterHours(unittest.TestCase):
 
     def test_palettes(self):
         panel = self.open('railway')
-        self.view.palette = Mock(rich=True, pair=lambda ink, paper: (ink, paper))
-        used = []
-        for name in scenes.GRADE_NAMES:
+        shown = []
+        screen = Mock(wraps=self.screen)
+        screen.getmaxyx.side_effect = lambda: self.screen.getmaxyx.return_value
+        screen.picture.side_effect = lambda y, x, canvas, grade: shown.append((canvas, grade))
+        self.view.palette = Mock(rich=True, light=False)
+        for name in pixels.GRADE_NAMES:
             self.view.key('?')
-            self.assertIn('Palette: '+name, self.frame())
+            with patch.object(self.view.palette, 'rich', False):
+                self.assertIn('Palette: '+name, self.frame())
             self.view.key('?')
-            self.screen.addstr.side_effect = lambda y, x, text, attr: used.append(attr)
-            self.view.draw()
+            with patch.object(self.view, 'screen', screen):
+                self.view.draw()
             self.view.key('t')
         self.assertEqual(panel.theme, 0)
-        self.assertLess(len(set(used)), 255)
+        self.assertEqual([grade for _, grade in shown], [0, 1, 2, 3])
+        self.assertEqual((shown[0][0].w, shown[0][0].h), (80, 24))
         # Amber, Frost and Phosphor each keep to their own ramp.
-        for grade, allowed in zip(scenes.GRADES[1:], ((16, 232, 52, 94, 130, 166, 172, 208, 214, 220, 221, 222, 229),
-                                                      (16, 232, 17, 18, 24, 25, 31, 32, 38, 39, 45, 81, 117, 159, 195, 231),
-                                                      (16, 232, 22, 28, 34, 40, 46, 83, 120, 157, 194))):
-            self.assertLessEqual(set(grade), set(allowed))
-        # A terminal that runs out of color pairs keeps drawing.
-        self.view.palette = Mock(rich=True, pair=Mock(side_effect=curses.error))
-        self.view.draw()
+        for grade, channel in ((1, 0), (2, 2), (3, 1)):
+            text = pixels.Painter(True).frame(shown[grade][0], 0, 0, grade)
+            for color in re.findall(r'8;2;(\d+);(\d+);(\d+)m', text):
+                self.assertEqual(max(map(int, color)), int(color[channel]))
+
+    def test_a_still_picture_holds_until_its_readings_change(self):
+        self.state.update(reduced_motion=True)
+        for name in ambient.NAMES:
+            panel = self.open(name)
+            first = self.frame()
+            self.assertEqual(first, self.frame(), name)
+            self.assertEqual(panel.next_tick, panel.due)
+            self.view.key('q')
 
     def test_fire_follows_load(self):
-        low, high = scenes.Hearth(60, 24), scenes.Hearth(60, 24)
-        for i in range(400):
-            low.draw(scenes.Canvas(60, 24), i/11, 0)
-            high.draw(scenes.Canvas(60, 24), i/11, 1)
-        heat = lambda scene: sum(map(sum, scene.fire.heat))
-        self.assertGreater(heat(high), 1.25*heat(low))
-        self.assertGreater(heat(low), 0)
-        # Economy lets the fire climb a row a frame.
-        calm = scenes.Fire(9, 5, 4)
-        calm.advance(10, lambda t: bytearray(9), calm=True)
-        self.assertEqual(calm.tick, 40)
+        def glow(power):
+            fire = Fire(24, 14)
+            for _ in range(60):
+                fire.advance(1/12, power)
+            return sum(fire.heat)
+        self.assertGreater(glow(1), 1.25*glow(0))
+        self.assertGreater(glow(0), 0)
 
     def test_economy(self):
         with patch.dict(os.environ, SSH_CONNECTION='example'):

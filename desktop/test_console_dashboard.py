@@ -319,7 +319,8 @@ class Dashboards(unittest.TestCase):
         self.assertIn('0%', first)
         self.assertEqual(first.count('▁'), 1)
         cpu.extend([None, 100])
-        self.assertIn('▁ █', self.draw(dash, 24, 12))
+        # A second without a reading is a dot on the floor. Zero has a line of its own.
+        self.assertIn('▁·█', self.draw(dash, 24, 12))
         cpu.extend([5] * 60)
         self.assertEqual(trace(dash.samples, 'CPU', 60)[0], [5] * 60)
         self.assertIn('Peak 5%', self.draw(dash, 124, 40))

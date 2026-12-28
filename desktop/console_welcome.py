@@ -60,14 +60,15 @@ class Canvas:
     def render(self):
         lines = []
         for y in range(max(self.rows, default=-1) + 1):
-            row, line, last = self.rows.get(y, {}), '', 0
+            row, line, last = self.rows.get(y, {}), '', self.ink.sgr(0)
             for x in range(max(row, default=-1) + 1):
                 ch, style = row.get(x, (' ', 0))
-                if style != last:
-                    line += self.ink.sgr(style)
-                    last = style
+                code = self.ink.sgr(style)
+                if code != last:
+                    line += code
+                    last = code
                 line += ch
-            lines.append(line + ('\033[0m' if last else ''))
+            lines.append(line + ('' if last == self.ink.sgr(0) else '\033[0m'))
         return '\n'.join(lines) + '\n'
 
 

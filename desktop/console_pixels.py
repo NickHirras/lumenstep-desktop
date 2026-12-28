@@ -638,7 +638,7 @@ def xterm(c):
     level = 8+10*gray
     # A gray is only right for something close to gray. Otherwise a dark blue would lose its color.
     near = 3*(r-_STEPS[i])**2 + 5*(g-_STEPS[j])**2 + 2*(b-_STEPS[k])**2
-    plain = 3*(r-level)**2 + 5*(g-level)**2 + 2*(b-level)**2
+    plain = 3*(r-level)**2 + 5*(g-level)**2 + 2*(b-level)**2 + 2*(max(r, g, b)-min(r, g, b))**2
     return 232+gray if plain < near else 16+36*i+6*j+k
 
 
@@ -717,17 +717,22 @@ class Painter:
         return ''.join(out)
 
 
+def _letter(g):
+    return g not in ('', ' ') and g not in SHAPES and not '\u2800' <= g <= '\u28ff'
+
+
 def plain(canvas, screen, light=False):
     """A picture without color: tone from shades, bold and reverse video only."""
     looks = (0, curses.A_BOLD, curses.A_REVERSE)
     for y in range(canvas.h):
         line, look = [], []
-        for x, (g, a, b) in enumerate(zip(canvas.rows[y], canvas.ink[y], canvas.paper[y])):
+        row, papers = canvas.rows[y], canvas.paper[y]
+        for x, (g, a, b) in enumerate(zip(row, canvas.ink[y], papers)):
             a, b = luma(a)**.62, luma(b)**.62
             style = 0
-            if g != ' ' and g not in SHAPES and not '\u2800' <= g <= '\u28ff':
-                # Lettering always shows. A bright tag stays a bright tag.
-                style = 2 if b > .6 and b > a else 1 if a > .8 else 0
+            if _letter(g) or g == ' ' and any(_letter(row[i]) and papers[i] == papers[x] for i in (x-1, x+1) if 0 <= i < canvas.w):
+                # Lettering always shows, on one even strip. A bright tag stays a bright tag.
+                style = 2 if b > .6 and (b > a or g == ' ') else 1 if a > .8 else 0
             elif abs(a-b) > .28 and g != ' ':
                 if '\u2800' <= g:
                     g = '·' if a > .6 else ' '
@@ -806,7 +811,8 @@ class Glass:
         self.screen.addstr(y, x, text, attr)
         self.lines.setdefault(y, []).append((x, text, int(attr)))
         row = self.tints.get(y)
-        if isinstance(attr, Tint):
+        # A palette of 256 already has the exact color of a pair, chosen for contrast.
+        if isinstance(attr, Tint) and (self.true or not attr):
             if row is None:
                 row = self.tints[y] = {}
             look = attr.fg, attr.bg, attr.bold, attr.turned

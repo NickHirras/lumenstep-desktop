@@ -243,6 +243,6 @@ def dawn(cols, rows, ramp, light):
     key = cols, rows, tuple(ramp), light
     picture = _drawn.pop(key, None) or Dawn(cols, rows, ramp, light)
     _drawn[key] = picture
-    while len(_drawn) > 4:
+    while len(_drawn) > 32:
         del _drawn[next(iter(_drawn))]
     return picture
