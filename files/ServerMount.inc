@@ -114,7 +114,7 @@ static void serverMounted(GObject *source, GAsyncResult *result, gpointer data)
         if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED))
             server->failure = @"Check your user name, password and permission to open this folder.";
         else if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED))
-            server->failure = @"This connection type is unavailable. Check that GVfs backends are installed.";
+            server->failure = @"This computer can’t connect to that kind of server. Try another connection type.";
         else
             server->failure = @"Check the server address, shared folder and network connection, then try again.";
     }
@@ -175,7 +175,7 @@ static void serverMounted(GObject *source, GAsyncResult *result, gpointer data)
             }
             g_usleep(100000);
         }
-        if (!path) failure = @"The server connected, but its folder is unavailable. Check that GVfs FUSE is running.";
+        if (!path) failure = @"The server answered, but its folder can’t be shown here. Try again, or restart the computer.";
         else if (g_file_query_file_type(file, G_FILE_QUERY_INFO_NONE, cancel) != G_FILE_TYPE_DIRECTORY)
             failure = @"The server connected. Check the folder name and your permission to open it.";
     }

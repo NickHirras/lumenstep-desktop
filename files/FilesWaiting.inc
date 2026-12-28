@@ -322,7 +322,7 @@ static id filesNewFolderWork(NSString *dir, id context, LMDiskAsk *ask)
         gchar *uri = g_filename_to_uri([path fileSystemRepresentation], NULL, &error);
         if (uri && g_app_info_launch_default_for_uri(uri, NULL, &error))
             LMRecentRecord(path, @"Files");
-        else [self showStatus:@"Could not open file."];
+        else [self showStatus:[NSString stringWithFormat:@"“%@” could not be opened. Choose another app with Open With.", displayPathName(path)]];
         g_clear_error(&error);
         g_free(uri);
     }

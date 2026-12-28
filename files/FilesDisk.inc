@@ -80,7 +80,7 @@ static NSString *diskFailure(GError *error, NSString *name)
     if ([kind hasSuffix:@"DeviceBusy"] || [text rangeOfString:@"busy" options:NSCaseInsensitiveSearch].location != NSNotFound)
         return [NSString stringWithFormat:@"“%@” is in use. Close its files and try again.",name];
     if ([kind hasSuffix:@"ServiceUnknown"] || g_error_matches(error,G_IO_ERROR,G_IO_ERROR_NOT_FOUND))
-        return @"Drives are not available. Install the udisks2 package.";
+        return @"Drives can’t be reached right now. Restart the computer and try again.";
     return [NSString stringWithFormat:@"“%@” could not be opened.",name];
 }
 

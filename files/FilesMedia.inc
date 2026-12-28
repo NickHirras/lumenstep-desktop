@@ -573,7 +573,7 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
     const char *cpath = [path fileSystemRepresentation];
     if (!cpath || !cpath[0]) {
         hasError = YES;
-        errorMessage = [@"Invalid media path." copy];
+        errorMessage = [@"This file can’t be played." copy];
         return NO;
     }
 
@@ -581,9 +581,8 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
     gchar *uri = gst_filename_to_uri(cpath, &uriErr);
     if (!uri) {
         hasError = YES;
-        errorMessage = [[NSString stringWithFormat:@"Cannot open media URI: %s",
-            uriErr ? uriErr->message : "unknown error"] copy];
-        if (uriErr) g_error_free(uriErr);
+        errorMessage = [@"This file can’t be played." copy];
+        g_clear_error(&uriErr);
         return NO;
     }
 
@@ -591,7 +590,7 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
     if (!playbin) {
         g_free(uri);
         hasError = YES;
-        errorMessage = [@"Install gstreamer1.0-plugins-base to preview media files." copy];
+        errorMessage = [@"This computer has no player for sound and video." copy];
         return NO;
     }
 
@@ -606,7 +605,7 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
         if (!vbin) {
             [self stop];
             hasError = YES;
-            errorMessage = [@"Could not initialize video playback pipeline." copy];
+            errorMessage = [@"The video can’t be shown here. Open it in an app instead." copy];
             return NO;
         }
         g_object_set(playbin, "video-sink", vbin, NULL);
@@ -819,11 +818,8 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
                 hasError = YES;
                 playing = NO;
                 [errorMessage release];
-                errorMessage = [[NSString stringWithFormat:@"%s",
-                    (err && err->message) ? err->message : "Unable to play this media file."] copy];
-                if (getenv("LUMEN_FILES_TEST")) {
-                    NSLog(@"FilesMedia: error %@", errorMessage);
-                }
+                errorMessage = [@"This file is damaged, or of a kind this computer can’t play." copy];
+                NSLog(@"FilesMedia: error %s", err ? err->message : "unknown");
                 if (err) g_error_free(err);
                 g_free(dbg);
                 gst_element_set_state(playbin, GST_STATE_NULL);

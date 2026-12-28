@@ -580,7 +580,7 @@ static id filesMakeWork(NSString *path, id context, LMDiskAsk *ask)
             format:(LMArchiveFormat)[[context objectForKey:@"format"] intValue]]];
     } else if ([make isEqual:@"extract"]) {
         if ([[context objectForKey:@"newFolder"] boolValue] && mkdir([folder fileSystemRepresentation],0777) && errno != EEXIST) {
-            [ask fail:errno reason:@"Could not create destination folder"];
+            { int code = errno; [ask fail:code reason:filesTrouble(code, NO, [folder lastPathComponent], LMWaitNameOf([folder stringByDeletingLastPathComponent]))]; }
             return nil;
         }
         NSString *archive = [context objectForKey:@"archive"];
