@@ -779,7 +779,7 @@ static NSString *LEBeside(NSString *path) {
     LMReview *sheet = [LMReview presentIn:window header:LMHeaderClass() ? LMSizeHeader : 0
         title:F(@"Another app also changed “%@”",[path lastPathComponent])
         explanation:F(@"Keep Both saves your text beside it as “%@”. Replace puts your text in the file%@.",
-            [beside lastPathComponent],kept ? @" and keeps the other text in File → Version History" : @" and the other text is lost")
+            [beside lastPathComponent],kept ? @" and keeps the other text in Version History" : @" and the other text is lost")
         confirm:@"Replace" target:self action:@selector(whatToKeepChosen:)];
     if (!sheet) return;
     [sheet offerSafeDefault:@"Keep Both"];
