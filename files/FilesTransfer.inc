@@ -196,15 +196,32 @@ static NSDictionary *trashedMachine(NSString *entry)
     return files;
 }
 
+// What tells two items of one name apart: kind, size and when it changed.
 static NSString *describeFile(NSString *path)
 {
-    NSDictionary *a = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL];
-    NSString *type = [[a fileType] isEqual:NSFileTypeDirectory] ? @"Folder" :
-        [[a fileType] isEqual:NSFileTypeSymbolicLink] ? @"Link" : @"File";
-    if (!a) return [path stringByAppendingString:@"\nUnavailable"];
-    NSDate *changed = [a fileModificationDate];
-    return [NSString stringWithFormat:@"%@\n%@ · %@ · %@",path,type,formatByteSize([a fileSize]),
-        changed ? LMFormatDateTime(changed,nil,LMDateYear|LMDateSeconds) : @"Unknown modification time"];
+    struct stat st;
+    if (lstat([path fileSystemRepresentation], &st)) return @"No longer there";
+    NSString *kind = S_ISDIR(st.st_mode) ? @"Folder" : S_ISLNK(st.st_mode) ? @"Link" : @"File", *size = nil;
+    if (S_ISDIR(st.st_mode)) {
+        unsigned count = 0;
+        DIR *folder = opendir([path fileSystemRepresentation]);
+        for (struct dirent *entry; folder && count <= 1000 && (entry = readdir(folder));)
+            if (entry->d_name[0] != '.') count++;
+        if (folder) closedir(folder);
+        size = !folder ? nil : !count ? @"empty" : count > 1000 ? @"more than 1,000 items"
+            : [NSString stringWithFormat:@"%u item%s", count, count == 1 ? "" : "s"];
+    } else if (S_ISREG(st.st_mode)) size = formatByteSize(st.st_size);
+    NSString *changed = LMFormatDateTime([NSDate dateWithTimeIntervalSince1970:st.st_mtime], nil, LMDateYear);
+    return [[NSArray arrayWithObjects:kind, size ?: changed, size ? changed : nil, nil] componentsJoinedByString:@" · "];
+}
+
+// Which of the two changed last, when that is worth a word.
+static NSString *filesNewer(NSString *incoming, NSString *there)
+{
+    struct stat x, y;
+    if (lstat([incoming fileSystemRepresentation],&x) || lstat([there fileSystemRepresentation],&y) ||
+        !S_ISREG(x.st_mode) || !S_ISREG(y.st_mode) || labs((long)(x.st_mtim.tv_sec - y.st_mtim.tv_sec)) <= 2) return @"";
+    return x.st_mtim.tv_sec > y.st_mtim.tv_sec ? @"newer" : @"older";
 }
 
 // Two regular files of one size, changed in the same moment. A second copy
@@ -244,7 +261,7 @@ typedef enum { FilesDiskPreparing, FilesDiskErasing, FilesDiskCopying, FilesDisk
     // What a name conflict review shows, read from the disk once and off the
     // main thread: the item in the way as it was, a free name beside it, both
     // ends in words, and whether the two look the same. See -collisionFacts.
-    NSString *reviewedStamp, *alternative, *reviewedTarget, *incoming, *inTheWay;
+    NSString *reviewedStamp, *alternative, *reviewedTarget, *incoming, *inTheWay, *newer;
     BOOL expected, same, keepsBoth, stale;
     FilesTransfer *undo;        // What takes the finished work back, found by the worker.
     BOOL skipped, complete, collision, cloud, protectedSource, uncertain;
@@ -482,17 +499,17 @@ static void filesTreeProgress(void *context)
     if (operation == FilesExtract && [archiveEntryPath length]) {
         LMFSNode *vn = [LMFSNode nodeWithPath:LMArchiveVirtualPath(source, archiveEntryPath)];
         if (vn && [vn isValid]) {
-            return [NSString stringWithFormat:@"%@  (inside %@)\n%@ · %@",
-                archiveEntryPath, [source lastPathComponent],
-                [vn isDirectory] ? @"Folder" : @"File",
-                [vn isDirectory] ? @"Archive folder" : [vn sizeDescription]];
+            return [NSString stringWithFormat:[vn isDirectory] ? @"Folder in “%@”" : @"File in “%@” · %@",
+                [source lastPathComponent], [vn sizeDescription]];
         }
     }
     if (operation == FilesCompress && [archiveSources count] > 1) {
-        return [NSString stringWithFormat:@"%lu selected items\n%@",
+        return [NSString stringWithFormat:@"%lu selected items · %@",
             (unsigned long)[archiveSources count], LMArchiveKindDescription(archiveFormat)];
     }
-    return describeFile(source);
+    if (operation == FilesCompress || operation == FilesExtract)
+        return [NSString stringWithFormat:@"From “%@”", [source lastPathComponent]];
+    return [NSString stringWithFormat:@"%@ · from “%@”", describeFile(source), LMWaitNameOf([source stringByDeletingLastPathComponent])];
 }
 // The work as a phrase: 0 still to do, 1 under way, 2 done.
 - (NSString *)phrase:(int)tense
@@ -558,6 +575,7 @@ static void filesTreeProgress(void *context)
         uniqueDestinationPath([target stringByDeletingLastPathComponent],[target lastPathComponent]),@"alternative",
         [self incomingDescription],@"incoming",describeFile(target),@"inTheWay",
         [NSNumber numberWithBool:[self matchesTarget]],@"same",
+        operation == FilesExtract || operation == FilesCompress ? @"" : filesNewer(source,target),@"newer",
         // Last, so a name that was freed meanwhile ends the list.
         fileStamp(target,NO),@"stamp",nil];
 }
@@ -569,6 +587,7 @@ static void filesTreeProgress(void *context)
     [alternative release]; alternative = [[facts objectForKey:@"alternative"] copy];
     [incoming release]; incoming = [[facts objectForKey:@"incoming"] copy];
     [inTheWay release]; inTheWay = [[facts objectForKey:@"inTheWay"] copy];
+    [newer release]; newer = [[facts objectForKey:@"newer"] copy];
     same = [[facts objectForKey:@"same"] boolValue];
 }
 - (void)dealloc
@@ -576,7 +595,7 @@ static void filesTreeProgress(void *context)
     [machineFiles release]; [machineInfo release];
     [source release]; [target release]; [revision release]; [destinationID release];
     [committed release]; [reason release]; [reviewedStamp release]; [alternative release];
-    [reviewedTarget release]; [incoming release]; [inTheWay release]; [undo release];
+    [reviewedTarget release]; [incoming release]; [inTheWay release]; [newer release]; [undo release];
     [archiveSources release]; [archiveSourceStamps release]; [archiveEntryPath release]; [drive release]; [installer release];
     g_object_unref(cancel);
     [super dealloc];

@@ -34,7 +34,10 @@ static void *testConflictOffMain(void *arg)
     NSDictionary *facts = [found collisionFacts];
     assert(facts && ![[facts objectForKey:@"same"] boolValue]);
     assert([[facts objectForKey:@"stamp"] isEqual:fileStamp(dest,NO)]);
-    assert([[facts objectForKey:@"inTheWay"] hasPrefix:dest] && [[facts objectForKey:@"incoming"] hasPrefix:path]);
+    // Both are told apart by size, date and folder, and never by a raw path.
+    NSString *folder = [NSString stringWithFormat:@" · from “%@”",LMWaitNameOf([path stringByDeletingLastPathComponent])];
+    assert([[facts objectForKey:@"inTheWay"] isEqual:describeFile(dest)] && [describeFile(dest) hasPrefix:@"File · "]);
+    assert([[facts objectForKey:@"incoming"] isEqual:[describeFile(path) stringByAppendingString:folder]]);
     NSString *beside = [facts objectForKey:@"alternative"];
     assert(![beside isEqual:dest] && !fileStamp(beside,YES));
     assert(!found->expected && !found->alternative);      // Looking changes nothing.

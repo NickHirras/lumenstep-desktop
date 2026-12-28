@@ -95,7 +95,7 @@
     [self showStatus:wrote ? [NSString stringWithFormat:@"“%@” is ready on “%@”",
         [only->source lastPathComponent],only->drive->title] : job->summary];
     if (only && only->drive) [self checkDrives:nil];
-    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesActivity: %@",job->summary);
+    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesActivity: %@",job->tally);
     if (failed) [job show:self];
 }
 
@@ -200,7 +200,7 @@
         [own makeKeyAndOrderFront:self];
     }
     [[window contentView] setNeedsDisplay:YES];
-    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesConflict: %@",title);
+    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesConflict: %@",kind == FilesDecisionBatch ? title : @"That name is already in use");
     return sheet;
 }
 
@@ -243,12 +243,14 @@
     NSUInteger step = [job->answers count], steps = [job->conflicts count];
     NSMutableString *message = [NSMutableString string];
     if (before && steps > 1) [message appendFormat:@"Item %lu of %lu\n\n",(unsigned long)step + 1,(unsigned long)steps];
-    [message appendFormat:@"Incoming\n%@\n\nAlready here\n%@\n\n",item->incoming,item->inTheWay];
+    NSString *mine = [item->newer length] ? [NSString stringWithFormat:@"You are adding the %@ one",item->newer] : @"You are adding";
+    [message appendFormat:@"%@\n%@\n\nAlready there\n%@\n\n",mine,item->incoming,item->inTheWay];
     NSString *other = [item->alternative lastPathComponent];
-    if (same) [message appendFormat:@"Both have the same size and date. Skip leaves the item already here as it is. Keep Both adds a second copy named “%@”.",other];
-    else [message appendFormat:@"Keep Both uses “%@”. Skip leaves this item in place.",other];
+    if (same) [message appendFormat:@"Both have the same size and date. Skip leaves the one already there as it is. Keep Both adds yours as “%@”.",other];
+    else [message appendFormat:@"Keep Both adds yours as “%@”. Skip leaves it out. Nothing is replaced.",other];
     [message appendString:before ? @" Cancel leaves everything as it is." : @" Cancel stops the remaining items."];
-    LMReview *sheet = [self presentCollision:@"That name is already in use" message:message keepBothFirst:!same
+    LMReview *sheet = [self presentCollision:[NSString stringWithFormat:@"“%@” is already in “%@”",
+        [item->target lastPathComponent],LMWaitNameOf([item->target stringByDeletingLastPathComponent])] message:message keepBothFirst:!same
         labels:[NSArray arrayWithObjects:@"Keep Both",@"Skip",nil] kind:kind];
     if (!sheet) return NO;
     if (before && step) [sheet offerAlternative:@"Back"];

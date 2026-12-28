@@ -255,6 +255,11 @@ for _ in {1..20}; do grep -Fq 'Files: Archive, 1 items' run.log && break; sleep 
 xdotool windowfocus "$win" key ctrl+v
 for _ in {1..40}; do test -f "/tmp/Studio/Archive/A Sample.md" && break; sleep .1; done
 test -f "/tmp/Studio/Archive/A Sample.md"
+# The path bar says what happened to what, as a person would.
+for _ in {1..20}; do grep -Fq 'FilesStatus: “A Sample.md” extracted to “Archive”' run.log && break; sleep .1; done
+grep -Fq 'FilesStatus: 4 items compressed into “Archive.zip”' run.log
+grep -Fq 'FilesStatus: Undone: “Archive.zip” moved to Trash' run.log
+grep -Fq 'FilesStatus: “A Sample.md” extracted to “Archive”' run.log
 
 # 3. Create Archive… form sheet on Projects/Fieldwork (.tar.gz) + Column view + Dark Mode + Keep Both
 click 69 108

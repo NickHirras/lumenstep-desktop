@@ -92,7 +92,8 @@ typedef enum {
     FilesTransfer *running;
     LMActivity *registration;
     FilesDemo *owner;
-    NSString *origin, *summary;
+    NSString *origin, *summary;     // as a person would say it
+    NSString *tally;                // the counts, for the log
     NSInteger historyDirection;
     BOOL stopping, awaitingChoice;
     // Before the first item runs, a reader thread asks which names are taken.
@@ -129,13 +130,27 @@ typedef enum {
 - (void)reviewDecision:(id)sender;
 @end
 
+@interface FilesActivityList (Rows)
+- (NSString *)detailFor:(FilesTransfer *)item;
+@end
+
 @implementation FilesActivityList
 - (void)dealloc { [rows release]; [selectedKey release]; free(tops); [super dealloc]; }
 - (NSString *)accessibilityLabel { return @"File activity"; }
-- (CGFloat)heightOf:(FilesActivityRow *)row
+// A failure says all of what happened and what to do, on as many lines as that
+// takes. In a long list of failures the selected one does.
+- (CGFloat)reasonHeight:(NSUInteger)i
 {
+    FilesActivityRow *row = [rows objectAtIndex:i];
+    FilesItemState state = [job stateOf:row->item];
+    if ((state != FilesItemFailed && state != FilesItemUnknown) || (i >= 50 && ![row->key isEqual:selectedKey])) return LMTypeLabelHeight;
+    return MAX(LMTypeLabelHeight, LMTextHeight([self detailFor:row->item], LMFont(LMTypeLabelSize, NO), NSWidth([self bounds]) - 2 * LMSpace4));
+}
+- (CGFloat)heightOf:(NSUInteger)i
+{
+    FilesActivityRow *row = [rows objectAtIndex:i];
     if (!row->item) return LMSizeRow;
-    CGFloat h = 2 * LMSpace2 + LMTypeBodyHeight + LMTypeLabelHeight;
+    CGFloat h = 2 * LMSpace2 + LMTypeBodyHeight + [self reasonHeight:i];
     // The selected item also names both ends in full.
     if ([row->key isEqual:selectedKey])
         h += LMSpace1 + ([row->item->target length] ? 2 : 1) * LMTypeLabelHeight;
@@ -146,12 +161,14 @@ typedef enum {
     free(tops);
     tops = calloc([rows count] + 1, sizeof(CGFloat));
     for (NSUInteger i = 0; i < [rows count]; i++)
-        tops[i + 1] = tops[i] + [self heightOf:[rows objectAtIndex:i]];
+        tops[i + 1] = tops[i] + [self heightOf:i];
 }
 - (CGFloat)contentHeight { return tops ? tops[[rows count]] + LMSpace1 : 0; }
 - (void)fit
 {
     NSSize clip = [[self superview] bounds].size;
+    [self setFrameSize:NSMakeSize(clip.width, NSHeight([self frame]))];
+    [self measure];
     [self setFrameSize:NSMakeSize(clip.width, MAX(clip.height, [self contentHeight]))];
 }
 - (void)setRows:(NSArray *)next
@@ -159,7 +176,6 @@ typedef enum {
     [rows autorelease]; rows = [next copy];
     NSArray *keys = [rows valueForKey:@"key"];
     if (selectedKey && ![keys containsObject:selectedKey]) { [selectedKey release]; selectedKey = nil; }
-    [self measure];
     [self fit];
     [self publishRows:keys selected:selectedKey];
 }
@@ -173,7 +189,6 @@ typedef enum {
     if (i >= [rows count]) return NO;
     FilesActivityRow *row = [rows objectAtIndex:i];
     [selectedKey autorelease]; selectedKey = [row->key copy];
-    [self measure];
     [self fit];
     [self publishRows:[rows valueForKey:@"key"] selected:selectedKey];
     [self scrollRectToVisible:[self rectForRow:i]];
@@ -278,10 +293,15 @@ typedef enum {
         LMDrawLabel([row->item displayLabel], LMLogicalRect(bounds, NSMakeRect(x, y, w - stateW - LMSpace3, LMTypeBodyHeight), rtl),
             body, LMRawColor(p.ink));
         y += LMTypeBodyHeight;
-        LMDrawLabel([self detailFor:row->item], LMLogicalRect(bounds, NSMakeRect(x, y, w, LMTypeLabelHeight), rtl),
-            label, LMRawColor(p.mutedStrong));
+        CGFloat reason = [self reasonHeight:i];
+        NSRect detail = LMLogicalRect(bounds, NSMakeRect(x, y, w, reason), rtl);
+        if (reason > LMTypeLabelHeight)
+            [[self detailFor:row->item] drawWithRect:detail options:NSStringDrawingUsesLineFragmentOrigin
+                attributes:[NSDictionary dictionaryWithObjectsAndKeys:label,NSFontAttributeName,
+                    LMRawColor(p.mutedStrong),NSForegroundColorAttributeName,nil]];
+        else LMDrawLabel([self detailFor:row->item], detail, label, LMRawColor(p.mutedStrong));
         if (![row->key isEqual:selectedKey]) continue;
-        y += LMTypeLabelHeight + LMSpace1;
+        y += reason + LMSpace1;
         LMDrawLabel([@"From  " stringByAppendingString:row->item->source],
             LMLogicalRect(bounds, NSMakeRect(x, y, w, LMTypeLabelHeight), rtl), label, LMRawColor(p.mutedStrong));
         if ([row->item->target length])
@@ -437,6 +457,39 @@ typedef enum {
         [rows addObject:row];
     }
 }
+// “Budget.pdf” copied to “Studio”, or 12 items copied, 1 failed.
+- (NSString *)tellDone:(NSArray *)finished failed:(NSUInteger)failed skipped:(NSUInteger)skipped remaining:(NSUInteger)remaining
+{
+    NSUInteger done = [finished count], all = [batch count];
+    if (registration && remaining) {
+        NSString *doing = [(FilesTransfer *)(running ?: [batch objectAtIndex:0]) phrase:1];
+        return all == 1 ? doing : [NSString stringWithFormat:@"%@   ·   %lu of %lu done",doing,(unsigned long)done,(unsigned long)all];
+    }
+    NSMutableArray *parts = [NSMutableArray array];
+    if (done) {
+        NSString *how = nil;
+        for (FilesTransfer *item in finished) {
+            NSString *phrase = [item phrase:2];
+            if (how && ![how isEqual:phrase]) { how = @"Done"; break; }
+            how = phrase;
+        }
+        how = [[[how substringToIndex:1] lowercaseString] stringByAppendingString:[how substringFromIndex:1]];
+        if ([how hasPrefix:@"image created"]) how = [how substringFromIndex:6];
+        FilesTransfer *only = done == 1 ? [finished objectAtIndex:0] : nil;
+        NSString *what = [NSString stringWithFormat:@"%lu items",(unsigned long)done];
+        if (only) what = [NSString stringWithFormat:@"“%@”",[only->archiveEntryPath length] ? [only->archiveEntryPath lastPathComponent] : [only displayLabel]];
+        if (only && only->operation == FilesCompress) {
+            if ([only->archiveSources count] > 1) what = [NSString stringWithFormat:@"%lu items",(unsigned long)[only->archiveSources count]];
+            how = [NSString stringWithFormat:@"compressed into “%@”",[only->target lastPathComponent]];
+        }
+        [parts addObject:[NSString stringWithFormat:@"%@ %@",what,how]];
+    }
+    if (failed) [parts addObject:all == 1 ? @"It did not work" : [NSString stringWithFormat:@"%lu failed",(unsigned long)failed]];
+    if (skipped) [parts addObject:done || failed ? [NSString stringWithFormat:@"%lu skipped",(unsigned long)skipped] : @"Nothing was changed"];
+    NSString *said = [parts componentsJoinedByString:@", "];
+    return [origin hasPrefix:@"Undo"] ? [@"Undone: " stringByAppendingString:said] :
+        [origin hasPrefix:@"Redo"] ? [@"Redone: " stringByAppendingString:said] : said;
+}
 - (void)update
 {
     NSUInteger done = 0, failed = 0, skipped = 0, unknown = 0;
@@ -459,8 +512,10 @@ typedef enum {
     NSString *totals = [NSString stringWithFormat:@"%lu complete, %lu failed, %lu skipped, %lu pending",
         (unsigned long)done,(unsigned long)failed,(unsigned long)skipped,(unsigned long)remaining];
     if (unknown) totals = [totals stringByAppendingFormat:@", %lu unknown",(unsigned long)unknown];
+    [tally release];
+    tally = [[NSString alloc] initWithFormat:@"%@   ·   %@",origin ?: @"Files",totals];
     [summary release];
-    summary = [[NSString alloc] initWithFormat:@"%@   ·   %@",origin ?: @"Files",totals];
+    summary = [[self tellDone:finished failed:failed + unknown skipped:skipped remaining:remaining] copy];
     [registration setStatusText:awaitingChoice && !stopping ? @"Needs a decision" : nil];
     [[NSNotificationCenter defaultCenter] postNotificationName:FilesActivityDidUpdateNotification object:self];
     if (!list) return;
