@@ -1,0 +1,133 @@
+--- a/src/dnd.c
++++ b/src/dnd.c
+@@ -14,11 +14,17 @@
+ {
+ 	struct seat *seat = wl_container_of(listener, seat, drag.events.request);
+ 	struct wlr_seat_request_start_drag_event *event = data;
++	struct wlr_touch_point *point = NULL;
+ 
+ 	if (wlr_seat_validate_pointer_grab_serial(
+ 			seat->seat, event->origin, event->serial)) {
+ 		wlr_seat_start_pointer_drag(seat->seat, event->drag,
+ 			event->serial);
++	} else if (wlr_seat_validate_touch_grab_serial(
++			seat->seat, event->origin, event->serial, &point)) {
++		dnd_icons_move(seat, seat->cursor->x, seat->cursor->y);
++		wlr_seat_start_touch_drag(seat->seat, event->drag,
++			event->serial, point);
+ 	} else {
+ 		wlr_data_source_destroy(event->drag->source);
+ 		wlr_log(WLR_ERROR, "wrong source for drag request");
+--- a/src/input/touch.c
++++ b/src/input/touch.c
+@@ -1,14 +1,17 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include <wayland-util.h>
++#include <wlr/types/wlr_data_device.h>
+ #include <wlr/types/wlr_touch.h>
+ #include <wlr/types/wlr_layer_shell_v1.h>
+ #include <linux/input-event-codes.h>
+ #include "common/macros.h"
+ #include "common/mem.h"
+ #include "common/scene-helpers.h"
++#include "dnd.h"
+ #include "idle.h"
+ #include "input/touch.h"
+ #include "labwc.h"
++#include "layers.h"
+ #include "config/mousebind.h"
+ #include "action.h"
+ 
+@@ -57,6 +60,72 @@
+ 	return surface;
+ }
+ 
++/* The drag that this finger carries, if any */
++static struct wlr_drag *
++touch_get_drag(struct seat *seat, int32_t touch_id)
++{
++	struct wlr_drag *drag = seat->seat->drag;
++	return drag && drag->grab_type == WLR_DRAG_GRAB_KEYBOARD_TOUCH
++		&& drag->touch_id == touch_id ? drag : NULL;
++}
++
++/*
++ * A finger normally stays with the surface it went down on. One that drags
++ * reports to whatever lies beneath it, like the pointer does.
++ */
++static void
++touch_drag_motion(struct seat *seat, struct wlr_touch_motion_event *event)
++{
++	double x_offset, y_offset;
++	struct wlr_surface *surface = touch_get_coords(seat, event->touch,
++		event->x, event->y, &x_offset, &y_offset);
++
++	wlr_cursor_warp_absolute(seat->cursor, &event->touch->base,
++		event->x, event->y);
++	double lx = seat->cursor->x, ly = seat->cursor->y;
++	dnd_icons_move(seat, lx, ly);
++
++	/* A hidden dock shows itself to a drag at its edge */
++	struct output *output;
++	wl_list_for_each(output, &seat->server->outputs, link) {
++		if (output_is_usable(output) && output->scene_output) {
++			lumen_dock_update(output);
++		}
++	}
++
++	if (surface) {
++		wlr_seat_touch_point_focus(seat->seat, surface, event->time_msec,
++			event->touch_id, lx - x_offset, ly - y_offset);
++		wlr_seat_touch_notify_motion(seat->seat, event->time_msec,
++			event->touch_id, lx - x_offset, ly - y_offset);
++	} else {
++		wlr_seat_touch_point_clear_focus(seat->seat, event->time_msec,
++			event->touch_id);
++	}
++}
++
++/*
++ * End a drag that was let go where nothing takes it. wlroots would drop it on
++ * the surface it last crossed, or never tell the source that it is over.
++ */
++static void
++touch_drag_cancel_unwanted(struct seat *seat, int32_t touch_id)
++{
++	struct wlr_drag *drag = touch_get_drag(seat, touch_id);
++	struct wlr_touch_point *point =
++		wlr_seat_touch_get_point(seat->seat, touch_id);
++	if (!drag || !drag->source || !drag->source->impl->dnd_finish) {
++		return;
++	}
++	bool over = point && point->focus_surface
++		&& point->focus_surface == drag->focus;
++	if (!over || !drag->source->accepted
++			|| !drag->source->current_dnd_action) {
++		/* This ends the grab and frees the drag */
++		wlr_data_source_destroy(drag->source);
++	}
++}
++
+ static void
+ handle_touch_motion(struct wl_listener *listener, void *data)
+ {
+@@ -65,6 +134,11 @@
+ 
+ 	idle_manager_notify_activity(seat->seat);
+ 
++	if (touch_get_drag(seat, event->touch_id)) {
++		touch_drag_motion(seat, event);
++		return;
++	}
++
+ 	int touch_point_count = wl_list_length(&seat->touch_points);
+ 
+ 	/* Find existing touch point to determine initial offsets to subtract */
+@@ -205,6 +279,7 @@
+ 	wl_list_for_each_safe(touch_point, tmp, &seat->touch_points, link) {
+ 		if (touch_point->touch_id == event->touch_id) {
+ 			if (touch_point->surface) {
++				touch_drag_cancel_unwanted(seat, event->touch_id);
+ 				wlr_seat_touch_notify_up(seat->seat, event->time_msec,
+ 					event->touch_id);
+ 				if (seat->server->input_mode != LAB_INPUT_STATE_PASSTHROUGH

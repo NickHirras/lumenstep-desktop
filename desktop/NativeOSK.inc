@@ -11,6 +11,8 @@
 - (void)lumenTouchCancelled;
 @end
 
+enum { OSKSwipePoints = 96 };
+
 @interface OSKKey : NSObject {
 @public
     NSString *keyId;
@@ -313,6 +315,7 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
     int altState;
     int superState;
     NSRect gridRect;
+    NSDictionary *sentGeometry; // letter -> center last given to the word engine
     NSRect dragHandleRect;
     NSTimeInterval lastModTapTime;
     NSString *lastModTapName;
@@ -327,6 +330,8 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
 }
 - (id)initWithOwner:(OSKController *)controller;
 - (void)updateState:(NSDictionary *)msg;
+- (void)rebuildKeys;
+- (void)sendGeometry:(NSString *)layoutCode;
 - (CGFloat)preferredHeightForWidth:(CGFloat)width;
 - (BOOL)isFloating;
 @end
@@ -366,6 +371,7 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
     [keys release];
     [toolbarHits release];
     [trailSamples release];
+    [sentGeometry release];
     [state release];
     [lastModTapName release];
     [super dealloc];
@@ -626,6 +632,7 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
     if (!compact) {
         // 11-column ChromeOS Desktop / Tablet Portrait layout (matching references 4429.jpg & 4431.jpg)
         CGFloat kw = (maxInner - 10.0 * gap) / 11.2;
+        gridRect.size.width = isAlpha ? 10.0 * (kw + gap) : 0; // Letters only, without Backspace
         // Row 1: 10 chars + Backspace (1.2u)
         CGFloat rx1 = x0;
         for (NSUInteger i = 0; i < [r1 length]; i++) {
@@ -811,6 +818,7 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
                                  accent:YES active:NO locked:NO]];
     }
     dragHandleRect = floating ? NSMakeRect(x0, NSHeight(b) - 20.0, maxInner, 20.0) : NSZeroRect;
+    if (isAlpha) [self sendGeometry:layoutCode];
 }
 
 - (OSKKey *)keyAtPoint:(NSPoint)pt {
@@ -847,6 +855,23 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
     double nx = (pt.x - NSMinX(gridRect)) / MAX(1.0, NSWidth(gridRect));
     double ny = (pt.y - NSMinY(gridRect)) / MAX(1.0, NSHeight(gridRect));
     return NSMakePoint(MAX(0.0, MIN(1.0, nx)), MAX(0.0, MIN(1.0, ny)));
+}
+
+// The word engine measures a glide against the keys as they are drawn here.
+- (void)sendGeometry:(NSString *)layoutCode {
+    NSMutableDictionary *centers = [NSMutableDictionary dictionary];
+    for (OSKKey *k in keys) {
+        if (![k->kind isEqual:@"char"] || [k->emitKey length] != 1 || [k->emitKey characterAtIndex:0] > 127 || !isalpha([k->emitKey characterAtIndex:0])) continue;
+        NSPoint c = [self normalizeToGrid:NSMakePoint(NSMidX(k->rect), NSMidY(k->rect))];
+        [centers setObject:[NSArray arrayWithObjects:[NSNumber numberWithDouble:c.x],
+            [NSNumber numberWithDouble:c.y], nil] forKey:k->emitKey];
+    }
+    NSDictionary *event = [NSDictionary dictionaryWithObjectsAndKeys:
+        @"oskGeometry", @"kind", layoutCode, @"layout", centers, @"keys", nil];
+    if ([event isEqual:sentGeometry]) return;
+    [sentGeometry release];
+    sentGeometry = [event retain];
+    sendEvent(event);
 }
 
 - (int)heldModMaskExcluding:(OSKTouchState *)exclude {
@@ -1069,8 +1094,8 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
             lastTrailTime = LMMotionNow();
             if (!LMReducedMotion()) LMRequestFrame(self, &animRequested);
             [self setNeedsDisplay:YES];
+            ts->lastPt = pt; // A slow finger adds up to the next sample
         }
-        ts->lastPt = pt;
     }
 }
 
@@ -1100,13 +1125,16 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
     OSKKey *k = ts->downKey;
     [self animateKey:k pressed:NO];
 
-    if (ts->swiping && [ts->swipeSamples count] >= 2) {
-        NSMutableArray *pts = [NSMutableArray arrayWithCapacity:[ts->swipeSamples count]];
-        for (NSValue *v in ts->swipeSamples) {
-            NSPoint p = [v pointValue];
-            [pts addObject:[NSDictionary dictionaryWithObjectsAndKeys:
-                [NSNumber numberWithDouble:p.x], @"x",
-                [NSNumber numberWithDouble:p.y], @"y", nil]];
+    if (ts->swiping) {
+        [ts->swipeSamples addObject:[NSValue valueWithPoint:[self normalizeToGrid:pt]]];
+        // The shell drops a view whose event is longer than 8 KB. Thin a long
+        // glide evenly: the decoder resamples the path to far fewer points.
+        NSUInteger total = [ts->swipeSamples count], sent = MIN(total, (NSUInteger)OSKSwipePoints);
+        NSMutableArray *pts = [NSMutableArray arrayWithCapacity:sent];
+        for (NSUInteger i = 0; i < sent; i++) {
+            NSPoint p = [[ts->swipeSamples objectAtIndex:i * (total - 1) / (sent - 1)] pointValue];
+            [pts addObject:[NSArray arrayWithObjects:
+                [NSNumber numberWithDouble:p.x], [NSNumber numberWithDouble:p.y], nil]];
         }
         lastTrailTime = LMMotionNow();
         if (!LMReducedMotion()) LMRequestFrame(self, &animRequested);

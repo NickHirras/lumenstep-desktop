@@ -47,6 +47,10 @@ def build_key_geometry(layout: str = 'us') -> tuple[dict[str, tuple[float, float
         for c_idx, ch in enumerate(row):
             x = (c_idx + 0.5 + off) / 10.0
             coords[ch] = (min(0.98, max(0.02, x)), y)
+    return coords, key_neighbors(coords)
+
+
+def key_neighbors(coords: dict[str, tuple[float, float]]) -> dict[str, set[str]]:
     # Add 1-ring neighbor lookup (radius ~0.165 covers adjacent horizontal & diagonal keys).
     neighbors: dict[str, set[str]] = {}
     for ch, (x1, y1) in coords.items():
@@ -59,7 +63,7 @@ def build_key_geometry(layout: str = 'us') -> tuple[dict[str, tuple[float, float
             if dx * dx + dy * dy <= 0.145 * 0.145:
                 nset.add(other)
         neighbors[ch] = nset
-    return coords, neighbors
+    return neighbors
 
 
 def _damerau_distance(a: str, b: str, limit: int = 2) -> int:
@@ -234,9 +238,18 @@ class OSKEngine:
 
     def set_layout(self, layout: str) -> None:
         code = (layout or 'us').split(',', 1)[0].split('_', 1)[0].lower()
+        code = code if code in LAYOUT_ROWS else 'us'
         with self._lock:
-            self.layout = code if code in LAYOUT_ROWS else 'us'
-            self.coords, self.neighbors = build_key_geometry(self.layout)
+            if self.coords and code == self.layout:
+                return
+            self.layout = code
+            self.coords, self.neighbors = build_key_geometry(code)
+            self._template_cache.clear()
+
+    def set_geometry(self, coords: dict[str, tuple[float, float]]) -> None:
+        """Use the centers of the keys on screen, in units of ten letter keys across and three rows down."""
+        with self._lock:
+            self.coords, self.neighbors = dict(coords), key_neighbors(coords)
             self._template_cache.clear()
 
     def _add_word(self, word: str, freq: float) -> None:

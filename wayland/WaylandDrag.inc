@@ -433,9 +433,9 @@ static const struct wl_data_source_listener sourceEvents = {
 - (void)dragImage:(NSImage *)img at:(NSPoint)where offset:(NSSize)offset
             event:(NSEvent *)event pasteboard:(NSPasteboard *)pb source:(id)object slideBack:(BOOL)slide
 {
-  if (outgoing || config->pointer.button_state != WL_POINTER_BUTTON_STATE_PRESSED) return;
   struct window *win = get_window_with_id(config, [event windowNumber]);
-  if (!win || win != config->pointer.focus || !win->surface) return;
+  uint32_t serial;
+  if (outgoing || !win || !win->surface || !WLPressSerial(config, win, &serial)) return;
   if ([object respondsToSelector:@selector(draggingSourceOperationMaskForLocal:)] &&
       !([object draggingSourceOperationMaskForLocal:NO] & (NSDragOperationCopy | NSDragOperationGeneric))) return;
   BOOL files = [[pb types] containsObject:NSFilenamesPboardType];
@@ -451,7 +451,8 @@ static const struct wl_data_source_listener sourceEvents = {
   if (!files) wl_data_source_offer(outgoing, DND_PLAIN);
   wl_data_source_set_actions(outgoing, DND_COPY);
   icon = wl_compositor_create_surface(config->compositor);
-  wl_data_device_start_drag(device, outgoing, win->surface, icon, config->pointer.serial);
+  wl_data_device_start_drag(device, outgoing, win->surface, icon, serial);
+  if (config->has_primary_touch) WLTouchDragStarted(config);
   iconBuffer = drawDragIcon(config, icon, [paths count]);
   wl_display_flush(config->display);
   if ([sender respondsToSelector:@selector(draggedImage:beganAt:)])

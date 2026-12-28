@@ -180,7 +180,7 @@ static const Destination destinations[]={
     {10,@"osk.modifierRow",@"Linux modifier row",@"super ctrl alt esc arrows terminal on-screen keyboard",0},
     {10,@"input.touch.enabled",@"Touchscreen",@"touch screen enable disable tablet convertible finger",5},
     {10,@"input.touch.output",@"Touch display",@"touchscreen monitor mapping calibration rotate",5},
-    {10,@"input.touch.longPress",@"Press and hold for secondary click",@"touchscreen context menu right click long press",5},
+    {10,@"input.touch.longPress",@"Press and hold for secondary click",@"touchscreen context menu right click long press drag drop two finger tap",5},
     {18,@"printers.default",@"Default printer",@"printing choose"},
     {18,@"printers.list",@"Manage printers",@"printing pause resume remove test page ink toner paper supplies status"},
     {18,@"printers.queue",@"Print queue",@"printing jobs documents cancel waiting"},
@@ -5986,7 +5986,7 @@ static BOOL wholeState(id message) {
     if ([outNames count])
         [self choice:@"Touch display" key:@"input.touch.output" items:outNames index:number(d,@"touch.outputIndex")];
     [self check:@"Press and hold for secondary click"
-         detail:@"Hold one finger on an item to open its context menu"
+         detail:@"Hold an item and lift your finger to open its menu. Hold and move to drag it. A two-finger tap always opens the menu."
             key:@"input.touch.longPress" on:number(d,@"touch.longPress")];
     if ([ar count] && (number(ar,@"available") || number(ar,@"enabled"))) {
         NSSwitch *rot=[self check:@"Automatic screen rotation"

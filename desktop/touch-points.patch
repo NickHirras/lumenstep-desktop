@@ -1,0 +1,16 @@
+--- a/types/seat/wlr_seat_touch.c
++++ b/types/seat/wlr_seat_touch.c
+@@ -214,9 +214,11 @@
+ 		return 0;
+ 	}
+ 
+-	return grab->interface->up(grab, time, point);
+-
++	// Without this every finger that ever touched still counts as down, and no
++	// drag can start from the only one that is.
++	uint32_t serial = grab->interface->up(grab, time, point);
+ 	touch_point_destroy(point);
++	return serial;
+ }
+ 
+ void wlr_seat_touch_notify_motion(struct wlr_seat *seat, uint32_t time,

@@ -204,6 +204,8 @@ class NativeLayers:
             with channel.makefile('rb') as stream:
                 while line := stream.readline(8193):
                     if len(line) > 8192:
+                        # Name it: the restart that follows looks like a crash.
+                        print(f'LumenShell event is over 8 KB: {line[:60]!r}', flush=True)
                         break
                     message = json.loads(line)
                     if gen == self.generation:

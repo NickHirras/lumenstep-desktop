@@ -171,6 +171,38 @@ class OSKUnitTests(unittest.TestCase):
         svc.dispatch_native({'kind': 'oskClipboard'})
         clip.show.assert_called_once()
 
+    def test_glide_after_a_space_adds_no_second_one(self):
+        svc, _sent, _layers, _dic, _clip, _rt = self._make_rig()
+        del svc._send_vkbd
+        written = []
+        svc._proc = SimpleNamespace(stdin=SimpleNamespace(
+            write=lambda data: written.append(json.loads(data)), flush=lambda: None))
+        svc.show(manual=True)
+        svc.shift_state = 0
+        hello = svc.engine.ideal_swipe_path('hello')
+        for ch in 'say':
+            svc.handle_key(ch)
+        svc.handle_key('space')
+        written.clear()
+        svc.handle_swipe(hello)
+        svc.handle_swipe(hello)
+        self.assertEqual([c['text'] for c in written], ['hello', ' hello'])
+        svc._proc = None
+
+    def test_glide_is_read_against_the_keys_on_screen(self):
+        svc, sent, _layers, _dic, _clip, _rt = self._make_rig()
+        svc.show(manual=True)
+        svc.shift_state = 0
+        # Keys drawn elsewhere than the built-in map has them, as in the wide layout.
+        drawn = {ch: [x * .85 + .02, y] for ch, (x, y) in svc.engine.coords.items()}
+        svc.dispatch_native({'kind': 'oskGeometry', 'layout': 'us', 'keys': drawn})
+        for word in ('hello', 'people', 'world', 'keyboard'):
+            path = [list(p) for p in svc.engine.ideal_swipe_path(word, 24)]
+            sent.clear()
+            svc.dispatch_native({'kind': 'oskSwipe', 'points': path})
+            self.assertEqual(sent[-1]['text'].strip(), word)
+        self.assertEqual(svc.engine.coords['p'], tuple(drawn['p']))
+
 
 def _run_shell_integration():
     import gi

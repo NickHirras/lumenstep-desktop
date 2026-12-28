@@ -1,0 +1,47 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Drive the desktop with a made-up touchscreen in a headless session: hold to
+# drag or open a menu, two fingers, glides across the On-Screen Keyboard. Pass
+# drag or glide to run one of its two sessions.
+# Needs ./lumen desktop-native-test or another run that built the image.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+toolchain=${LUMEN_TOOLCHAIN_IMAGE:-localhost/lumen-labwc-toolchain}
+root_out=$PWD/build/touch
+rm -rf "$root_out" && mkdir -p "$root_out"
+podman run --rm --network=none -v "$PWD/desktop:/desktop:ro" -v "$root_out:/out" "$toolchain" bash -ec '
+    gcc -shared -fPIC -O2 -Wall -Wextra -DWLR_USE_UNSTABLE -o /out/test-touch.so /desktop/test-touch.c \
+        $(pkg-config --cflags wlroots-0.18 wayland-server) -ldl'
+run() {
+    local part=$1 out=$root_out/$1
+    mkdir -p "$out"
+    podman run --rm --init --network=none --cpus=4 \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        --security-opt mask=/usr/bin/Xwayland \
+        -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+        -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 -e LUMEN_NATIVE=1 -e GDK_BACKEND=wayland \
+        -e LUMEN_RUN=/tmp/runtime -e LUMEN_TEST=1 -e LUMEN_FILES_TEST=1 \
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig:/docs/hig:ro" \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$PWD/build/Gallery.app:/work/build/Gallery.app:ro" \
+        -v "$root_out/test-touch.so:/test-touch.so:ro" -v "$out:/out" -e PART="$part" "$image" bash -ec '
+            mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+            python3 /desktop/decorations.py
+            cp -r /desktop/config /tmp/config
+            cp /seed/FieldNotes.rtf /tmp
+            export PATH="/opt/lumen:$PATH" LD_LIBRARY_PATH=/opt/lumen
+            timeout 100 dbus-run-session -- env LD_PRELOAD=/test-touch.so /opt/lumen/labwc-native -C /tmp/config \
+                -S "bash -c \"gpbs --no-fork >/out/pasteboard.log 2>&1 & wlr-randr --output HEADLESS-1 --custom-mode 1440x900; python3 -Bu /desktop/test_touch.py shell $PART >/out/touch.log 2>&1 && touch /out/passed; labwc-native --exit\"" \
+                2>/out/labwc.log || true
+        '
+    tail -12 "$out/touch.log"
+    test -f "$out/passed" || { tail -20 "$out/labwc.log"; return 1; }
+}
+pids=()
+for part in ${*:-drag glide}; do
+    run "$part" &
+    pids+=("$!")
+done
+for pid in "${pids[@]}"; do wait "$pid"; done

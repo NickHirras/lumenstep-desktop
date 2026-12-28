@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-// Multi-touch forwarding for opt-in views (OSKView) and rich single-finger
-// touchscreen synthesis (double/triple-tap, press-and-hold secondary click,
-// and 1-finger drag-to-scroll with LumenFling momentum) for AppKit apps.
+// Multi-touch forwarding for opt-in views (OSKView) and mouse synthesis for
+// every other AppKit view: double/triple-tap, one-finger drag-to-scroll with
+// LumenFling momentum, press and hold (then move to drag, or lift for a
+// secondary click), and two fingers to tap (secondary click) or scroll.
 #import <AppKit/NSView.h>
 #import <AppKit/NSWindow.h>
 #import <AppKit/NSEvent.h>
@@ -20,6 +21,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+
+#define TOUCH_SLOP          10.0f  /* units a resting finger may wander */
+#define TOUCH_SCROLL_SLOP   8.0f
+#define TOUCH_HOLD          0.50   /* seconds until a press counts as held */
+#define TOUCH_TOGETHER      150    /* ms in which two fingers land as one tap */
 
 @interface NSView (LumenTouchInput)
 - (BOOL)lumenAcceptsMultiTouch;
@@ -79,6 +85,15 @@ touchFindSlot(WaylandConfig *cfg, int32_t touchId)
   return NULL;
 }
 
+static BOOL
+touchWindowHasFinger(WaylandConfig *cfg, struct window *win)
+{
+  int i;
+  for (i = 0; i < 10; i++)
+    if (cfg->touch_slots[i].active && cfg->touch_slots[i].window == win) return YES;
+  return NO;
+}
+
 static struct touch_slot *
 touchAllocSlot(WaylandConfig *cfg, int32_t touchId)
 {
@@ -122,16 +137,10 @@ touchPostMouse(WaylandConfig *cfg, struct window *win, NSEventType type,
 static void
 touchCancelTimers(WaylandConfig *cfg)
 {
-  if (cfg->touch_tap_timer)
-    {
-      [cfg->touch_tap_timer invalidate];
-      cfg->touch_tap_timer = nil;
-    }
-  if (cfg->touch_hold_timer)
-    {
-      [cfg->touch_hold_timer invalidate];
-      cfg->touch_hold_timer = nil;
-    }
+  [cfg->touch_tap_timer invalidate];
+  cfg->touch_tap_timer = nil;
+  [cfg->touch_hold_timer invalidate];
+  cfg->touch_hold_timer = nil;
 }
 
 static void
@@ -248,6 +257,15 @@ touchCancelActiveMouse(WaylandConfig *cfg)
   cfg->touch_pending_down = NO;
 }
 
+static void
+touchSecondaryClick(WaylandConfig *cfg, float sx, float sy, uint32_t time, uint32_t serial)
+{
+  touchCancelActiveMouse(cfg);
+  cfg->last_touch_tap_time = 0;
+  touchPostMouse(cfg, cfg->touch_primary_win, NSRightMouseDown, sx, sy, time, serial, 1, BTN_RIGHT);
+  touchPostMouse(cfg, cfg->touch_primary_win, NSRightMouseUp, sx, sy, time, serial, 1, BTN_RIGHT);
+}
+
 @interface LumenTouchTimerTarget : NSObject
 + (void)tapDelayFired:(NSTimer *)timer;
 + (void)holdFired:(NSTimer *)timer;
@@ -258,30 +276,20 @@ touchCancelActiveMouse(WaylandConfig *cfg)
 {
   WaylandConfig *cfg = [[timer userInfo] pointerValue];
   cfg->touch_tap_timer = nil;
-  if (!cfg->has_primary_touch || cfg->touch_scrolling || cfg->touch_long_pressed)
-    return;
-  touchFlushPendingDown(cfg);
+  if (cfg->has_primary_touch) touchFlushPendingDown(cfg);
 }
 
+// The finger has rested long enough to pick the item up. Its press stays
+// down: moving drags from here instead of scrolling, and lifting without
+// moving opens the context menu.
 + (void)holdFired:(NSTimer *)timer
 {
   WaylandConfig *cfg = [[timer userInfo] pointerValue];
   cfg->touch_hold_timer = nil;
-  if (!cfg->has_primary_touch || cfg->touch_scrolling || cfg->touch_long_pressed
-      || !cfg->touch_primary_win || !cfg->touch_allow_long_press)
-    return;
-  if (!touchLongPressEnabled()) return;
-  cfg->touch_long_pressed = YES;
+  if (!cfg->has_primary_touch || cfg->touch_moved) return;
+  touchFlushPendingDown(cfg);
+  cfg->touch_held = YES;
   cfg->last_touch_tap_time = 0;
-  touchCancelActiveMouse(cfg);
-  touchPostMouse(cfg, cfg->touch_primary_win, NSRightMouseDown,
-                 cfg->touch_down_x, cfg->touch_down_y,
-                 cfg->touch_down_time, cfg->touch_down_serial,
-                 1, BTN_RIGHT);
-  touchPostMouse(cfg, cfg->touch_primary_win, NSRightMouseUp,
-                 cfg->touch_down_x, cfg->touch_down_y,
-                 cfg->touch_down_time, cfg->touch_down_serial,
-                 1, BTN_RIGHT);
 }
 @end
 
@@ -295,9 +303,51 @@ touchResetPrimaryState(WaylandConfig *cfg)
   cfg->touch_pending_down = NO;
   cfg->touch_sent_down = NO;
   cfg->touch_scrolling = NO;
-  cfg->touch_long_pressed = NO;
+  cfg->touch_held = NO;
+  cfg->touch_moved = NO;
+  cfg->touch_two_finger = NO;
   cfg->touch_can_scroll_v = NO;
   cfg->touch_can_scroll_h = NO;
+}
+
+// The press a drag, a window move or a window menu starts from: a mouse button
+// held down in this window, or the finger that stands in for one.
+BOOL
+WLPressSerial(WaylandConfig *cfg, struct window *win, uint32_t *serial)
+{
+  if (!win) return NO;
+  if (cfg->pointer.focus == win
+      && cfg->pointer.button_state == WL_POINTER_BUTTON_STATE_PRESSED)
+    {
+      *serial = cfg->pointer.serial;
+      return YES;
+    }
+  if (cfg->touch_sent_down && cfg->touch_primary_win == win)
+    {
+      *serial = cfg->touch_down_serial;
+      return YES;
+    }
+  return NO;
+}
+
+void
+WLTouchForgetWindow(WaylandConfig *cfg, struct window *win)
+{
+  int i;
+  for (i = 0; i < 10; i++)
+    if (cfg->touch_slots[i].window == win) cfg->touch_slots[i] = (struct touch_slot){0};
+  if (cfg->touch_primary_win == win) touchResetPrimaryState(cfg);
+}
+
+// The compositor keeps the rest of a dragging finger's events, its release
+// included, so the finger must not count as down once the drag is over.
+void
+WLTouchDragStarted(WaylandConfig *cfg)
+{
+  struct touch_slot *slot = cfg->has_primary_touch
+    ? touchFindSlot(cfg, cfg->primary_touch_id) : NULL;
+  if (slot) *slot = (struct touch_slot){0};
+  touchResetPrimaryState(cfg);
 }
 
 void
@@ -388,8 +438,6 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
       cfg->touch_down_y = sy;
       cfg->touch_last_x = sx;
       cfg->touch_last_y = sy;
-      cfg->touch_scrolling = NO;
-      cfg->touch_long_pressed = NO;
 
       // Multi-tap detection with finger-friendly 380 ms / 20 pt window.
       if (cfg->last_touch_tap_time > 0
@@ -433,9 +481,9 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
                          cfg->touch_click_count, BTN_LEFT);
         }
 
-      if (allowHold && cfg->touch_click_count == 1 && touchLongPressEnabled())
+      if (allowHold && cfg->touch_click_count == 1)
         {
-          cfg->touch_hold_timer = [NSTimer timerWithTimeInterval:0.50
+          cfg->touch_hold_timer = [NSTimer timerWithTimeInterval:TOUCH_HOLD
               target:[LumenTouchTimerTarget class]
               selector:@selector(holdFired:)
               userInfo:[NSValue valueWithPointer:cfg]
@@ -443,13 +491,27 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
           touchAddTimer(cfg->touch_hold_timer);
         }
     }
-  else
+  else if (!cfg->touch_moved && !cfg->touch_two_finger && win == cfg->touch_primary_win)
     {
-      // A second finger cancels long-press secondary click.
-      if (cfg->touch_hold_timer)
+      // Two resting fingers act as they do on a touchpad: lifting them is a
+      // secondary click and moving them scrolls. Once the first finger scrolls
+      // or drags, another one is a stray touch.
+      touchCancelTimers(cfg);
+      touchCancelActiveMouse(cfg);
+      cfg->last_touch_tap_time = 0;
+      cfg->touch_two_finger = YES;
+      cfg->touch_can_scroll_v = cfg->touch_can_scroll_h = YES;
+      // Fingers that land together straddle their target. One that joins
+      // later leaves the target under the first.
+      if (time - cfg->touch_down_time <= TOUCH_TOGETHER)
         {
-          [cfg->touch_hold_timer invalidate];
-          cfg->touch_hold_timer = nil;
+          cfg->touch_tap_x = (cfg->touch_down_x + sx) / 2;
+          cfg->touch_tap_y = (cfg->touch_down_y + sy) / 2;
+        }
+      else
+        {
+          cfg->touch_tap_x = cfg->touch_down_x;
+          cfg->touch_tap_y = cfg->touch_down_y;
         }
     }
 }
@@ -465,6 +527,7 @@ touch_handle_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
   if (!slot) return;
   struct window *win = slot->window;
   float sx = slot->x, sy = slot->y;
+  BOOL wandered = hypotf(sx - slot->start_x, sy - slot->start_y) > TOUCH_SLOP;
   slot->active = NO;
   slot->window = NULL;
 
@@ -476,13 +539,32 @@ touch_handle_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
       return;
     }
 
+  if (cfg->touch_two_finger && !cfg->touch_moved && win == cfg->touch_primary_win)
+    {
+      // The last finger to lift completes the tap, so that a menu it opens
+      // never sees a release meant for the window below.
+      if (wandered) cfg->touch_moved = YES;
+      if (touchWindowHasFinger(cfg, win) && !cfg->touch_moved) return;
+      if (!cfg->touch_moved)
+        touchSecondaryClick(cfg, cfg->touch_tap_x, cfg->touch_tap_y, time, serial);
+      if (!touchWindowHasFinger(cfg, win))
+        {
+          touchResetPrimaryState(cfg);
+          return;
+        }
+    }
+
   if (cfg->has_primary_touch && cfg->primary_touch_id == touchId)
     {
       if (cfg->touch_scrolling)
         {
           WLScrollTouchFrame(cfg, win, sx, sy, time, 0, 0, YES);
         }
-      else if (!cfg->touch_long_pressed)
+      else if (cfg->touch_held && !cfg->touch_moved && touchLongPressEnabled())
+        {
+          touchSecondaryClick(cfg, cfg->touch_down_x, cfg->touch_down_y, time, serial);
+        }
+      else if (!cfg->touch_two_finger)
         {
           if (cfg->touch_pending_down)
             touchFlushPendingDown(cfg);
@@ -519,16 +601,14 @@ touch_handle_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
 
   if (cfg->has_primary_touch && cfg->primary_touch_id == touchId)
     {
-      if (cfg->touch_long_pressed)
-        return;
-
       float totalDx = sx - cfg->touch_down_x;
       float totalDy = sy - cfg->touch_down_y;
-      if (hypotf(totalDx, totalDy) > 10.0f && cfg->touch_hold_timer)
+      if (!cfg->touch_moved && hypotf(totalDx, totalDy) > TOUCH_SLOP)
         {
+          cfg->touch_moved = YES;
+          cfg->last_touch_tap_time = 0;
           [cfg->touch_hold_timer invalidate];
           cfg->touch_hold_timer = nil;
-          cfg->last_touch_tap_time = 0;
         }
 
       if (cfg->touch_scrolling)
@@ -541,20 +621,13 @@ touch_handle_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
           return;
         }
 
-      if ((cfg->touch_can_scroll_v && fabsf(totalDy) > 8.0f)
-          || (cfg->touch_can_scroll_h && fabsf(totalDx) > 8.0f))
+      if (!cfg->touch_held
+          && ((cfg->touch_can_scroll_v && fabsf(totalDy) > TOUCH_SCROLL_SLOP)
+              || (cfg->touch_can_scroll_h && fabsf(totalDx) > TOUCH_SCROLL_SLOP)))
         {
-          if (cfg->touch_tap_timer)
-            {
-              [cfg->touch_tap_timer invalidate];
-              cfg->touch_tap_timer = nil;
-            }
-          if (cfg->touch_hold_timer)
-            {
-              [cfg->touch_hold_timer invalidate];
-              cfg->touch_hold_timer = nil;
-            }
+          touchCancelTimers(cfg);
           cfg->touch_scrolling = YES;
+          cfg->touch_moved = YES;
           cfg->last_touch_tap_time = 0;
           touchCancelActiveMouse(cfg);
           double sdx = cfg->touch_can_scroll_h ? (double)(cfg->touch_down_x - sx) : 0.0;
@@ -565,7 +638,9 @@ touch_handle_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
           return;
         }
 
-      if (cfg->touch_sent_down)
+      // A finger is never quite still. Wait until it means to move, or a hold
+      // would end in a small drag instead of a menu.
+      if (cfg->touch_sent_down && (cfg->touch_moved || !cfg->touch_allow_long_press))
         {
           touchPostMouse(cfg, win, NSLeftMouseDragged, sx, sy, time,
                          cfg->event_serial, cfg->touch_click_count, BTN_LEFT);

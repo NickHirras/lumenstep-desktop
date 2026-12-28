@@ -176,7 +176,10 @@ typedef struct _WaylandConfig
   BOOL touch_pending_down;
   BOOL touch_sent_down;
   BOOL touch_scrolling;
-  BOOL touch_long_pressed;
+  BOOL touch_held;		// rested long enough to drag or open a menu
+  BOOL touch_moved;		// left its starting point
+  BOOL touch_two_finger;
+  float touch_tap_x, touch_tap_y;
   BOOL touch_can_scroll_v;
   BOOL touch_can_scroll_h;
   BOOL touch_allow_long_press;
@@ -210,6 +213,12 @@ typedef struct _WaylandConfig
 } WaylandConfig;
 
 void WLStopKeyRepeat(WaylandConfig *config);
+/* The serial of the mouse button or finger held down in a window. */
+BOOL WLPressSerial(WaylandConfig *config, struct window *window, uint32_t *serial);
+/* Forget the finger that the compositor now drags with. */
+void WLTouchDragStarted(WaylandConfig *config);
+/* Forget the fingers that rest on a window about to go away. */
+void WLTouchForgetWindow(WaylandConfig *config, struct window *window);
 /* Stop momentum and forget the finger samples. */
 void WLScrollCancel(WaylandConfig *config);
 /* Feed a single-finger touch scroll delta into the seat scroll/momentum bridge. */

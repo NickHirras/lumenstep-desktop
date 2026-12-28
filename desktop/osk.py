@@ -203,6 +203,7 @@ class OSKService:
         self.touch_points: list[tuple[float, float]] = []
         self.prev_word = ''
         self.last_space_at = 0.0
+        self.after_space = False  # the last thing typed was a space
         self.last_word_committed = ''
         self.last_word_auto_space = False
         self.last_dictation_pill = ''
@@ -482,6 +483,7 @@ class OSKService:
             self.push_state()
 
     def _send_vkbd(self, payload: dict) -> bool:
+        self.after_space = payload.get('text', '').endswith(' ')
         if self._proc is None or self._proc.stdin is None:
             return False
         try:
@@ -725,6 +727,8 @@ class OSKService:
             self.handle_text(str(message.get('text', '')))
         elif kind == 'oskMod':
             self.handle_modifier(str(message.get('mod', '')), double=bool(message.get('double')))
+        elif kind == 'oskGeometry':
+            self.engine.set_geometry({ch: (float(x), float(y)) for ch, (x, y) in message['keys'].items()})
         elif kind == 'oskSwipe':
             self.handle_swipe(message.get('points') or [])
         elif kind == 'oskCandidate':
@@ -972,9 +976,7 @@ class OSKService:
             return
         norm_pts: list[tuple[float, float]] = []
         for pt in points:
-            if isinstance(pt, dict) and 'x' in pt and 'y' in pt:
-                norm_pts.append((float(pt['x']), float(pt['y'])))
-            elif isinstance(pt, (list, tuple)) and len(pt) >= 2:
+            if isinstance(pt, (list, tuple)) and len(pt) >= 2:
                 norm_pts.append((float(pt[0]), float(pt[1])))
         if not norm_pts:
             return
@@ -990,7 +992,8 @@ class OSKService:
         if not words:
             return
         chosen = words[0]
-        prefix = ' ' if self.prev_word or self.last_word_auto_space else ''
+        follows = self.prev_word or self.current_word or self.last_word_auto_space
+        prefix = ' ' if follows and not self.after_space else ''
         self._send_vkbd({'cmd': 'text', 'text': prefix + chosen})
         self.engine.record_user_word(chosen, sensitive=self._is_sensitive_focus(), locked=self.locked)
         self.prev_word = chosen

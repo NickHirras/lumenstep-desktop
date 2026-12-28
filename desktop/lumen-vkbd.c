@@ -546,7 +546,7 @@ im_done(void *data, struct zwp_input_method_v2 *im)
 	st->im_purpose = st->im_pending_purpose;
 	st->im_ever_reported = true;
 	if (changed) {
-		printf("{\"event\":\"ime\",\"available\":true,\"active\":%s,\"hint\":%u,\"purpose\":%u,\"serial\":%u}\n",
+		printf("{\"type\":\"ime\",\"available\":true,\"active\":%s,\"hint\":%u,\"purpose\":%u,\"serial\":%u}\n",
 			st->im_active ? "true" : "false", st->im_hint, st->im_purpose, st->im_serial);
 		fflush(stdout);
 	}
@@ -562,7 +562,7 @@ im_unavailable(void *data, struct zwp_input_method_v2 *im)
 	}
 	st->im_available = false;
 	st->im_active = false;
-	printf("{\"event\":\"ime\",\"available\":false,\"active\":false}\n");
+	printf("{\"type\":\"ime\",\"available\":false,\"active\":false}\n");
 	fflush(stdout);
 }
 
@@ -739,14 +739,14 @@ static void
 handle_command(struct state *st, const char *line)
 {
 	char op[32] = {0};
-	if (!json_get_str(line, "op", op, sizeof(op))) {
+	if (!json_get_str(line, "cmd", op, sizeof(op))) {
 		return;
 	}
 	if (!strcmp(op, "key")) {
 		char sym[64] = {0};
 		uint32_t mods = 0;
 		json_get_uint(line, "mods", &mods);
-		if (json_get_str(line, "sym", sym, sizeof(sym))) {
+		if (json_get_str(line, "key", sym, sizeof(sym))) {
 			tap_sym_with_mods(st, sym, mods);
 		}
 	} else if (!strcmp(op, "mods")) {
@@ -836,7 +836,7 @@ main(void)
 	}
 	wl_display_roundtrip(st.display);
 
-	printf("{\"event\":\"ready\",\"layout\":\"%s\",\"ime\":%s}\n",
+	printf("{\"type\":\"ready\",\"layout\":\"%s\",\"ime\":%s}\n",
 		st.layout, st.im ? "true" : "false");
 	fflush(stdout);
 

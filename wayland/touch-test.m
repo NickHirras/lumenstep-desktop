@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Verify wl_touch single-finger mouse synthesis, double-tap, long-press
-// secondary click, 1-finger drag-scroll inside NSScrollView, multi-touch slot
+// Verify wl_touch mouse synthesis, double-tap, press and hold to drag or open a
+// menu, two-finger tap and scroll, 1-finger drag-scroll, multi-touch slot
 // delivery, and seat capability removal cleanup without physical touch hardware.
 #import <AppKit/AppKit.h>
 #import "wayland/WaylandServer.h"
 #include <assert.h>
 #include <sys/socket.h>
+#include <unistd.h>
 #include <wayland-server-core.h>
 
 extern const struct wl_seat_listener seat_listener;
@@ -196,13 +197,13 @@ int main(void) {
   struct wl_surface *surface = wl_compositor_create_surface(comp);
   wl_surface_set_user_data(surface, &win);
 
-  // 1. Single-touch mouse synthesis ignores secondary finger until primary lifts.
+  // 1. Once the first finger drags, a stray second one changes nothing.
   acceptMulti = NO;
   useScrollWin = NO;
   touch_listener.down(&cfg, cfg.touch, 1, 10, surface, 0, wl_fixed_from_int(50), wl_fixed_from_int(100));
-  touch_listener.down(&cfg, cfg.touch, 2, 11, surface, 1, wl_fixed_from_int(300), wl_fixed_from_int(200));
-  touch_listener.motion(&cfg, cfg.touch, 12, 1, wl_fixed_from_int(320), wl_fixed_from_int(220));
-  touch_listener.motion(&cfg, cfg.touch, 13, 0, wl_fixed_from_int(70), wl_fixed_from_int(120));
+  touch_listener.motion(&cfg, cfg.touch, 11, 0, wl_fixed_from_int(70), wl_fixed_from_int(120));
+  touch_listener.down(&cfg, cfg.touch, 2, 12, surface, 1, wl_fixed_from_int(300), wl_fixed_from_int(200));
+  touch_listener.motion(&cfg, cfg.touch, 13, 1, wl_fixed_from_int(320), wl_fixed_from_int(220));
   touch_listener.up(&cfg, cfg.touch, 3, 14, 1);
   touch_listener.up(&cfg, cfg.touch, 4, 15, 0);
   assert([mouseEvents count] == 3);
@@ -221,16 +222,63 @@ int main(void) {
   assert([[mouseEvents objectAtIndex:2] isEqual:@"1:2:92,204"]);
   assert([[mouseEvents objectAtIndex:3] isEqual:@"2:2:92,204"]);
 
-  // 3. Long-press (500 ms) cancels primary press and emits NSRightMouseDown/Up.
+  // 3. Hold, then lift without moving: the press is taken back and the menu
+  // opens on release. A finger that trembles is still resting.
   [mouseEvents removeAllObjects];
   touch_listener.down(&cfg, cfg.touch, 20, 3000, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(100));
+  touch_listener.motion(&cfg, cfg.touch, 3100, 0, wl_fixed_from_int(104), wl_fixed_from_int(97));
   spinRunLoop(0.58);
+  assert([mouseEvents count] == 1);
   touch_listener.up(&cfg, cfg.touch, 21, 3580, 0);
   assert([mouseEvents count] == 4);
   assert([[mouseEvents objectAtIndex:0] isEqual:@"1:1:100,200"]);
   assert([[mouseEvents objectAtIndex:1] isEqual:@"2:0:-1000,1300"]);
   assert([[mouseEvents objectAtIndex:2] isEqual:@"3:1:100,200"]);
   assert([[mouseEvents objectAtIndex:3] isEqual:@"4:1:100,200"]);
+
+  // With the setting off, the same gesture is an ordinary click.
+  char dir[] = "/tmp/touch-XXXXXX";
+  assert(mkdtemp(dir) && !setenv("LUMEN_RUN", dir, 1));
+  NSString *settings = [NSString stringWithFormat:@"%s/lumen-touch-settings.json", dir];
+  assert([@"{\"longPress\": false}" writeToFile:settings atomically:NO]);
+  [mouseEvents removeAllObjects];
+  touch_listener.down(&cfg, cfg.touch, 22, 3700, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(100));
+  spinRunLoop(0.58);
+  touch_listener.up(&cfg, cfg.touch, 23, 4300, 0);
+  assert([mouseEvents count] == 2);
+  assert([[mouseEvents objectAtIndex:1] isEqual:@"2:1:100,200"]);
+  unlink([settings fileSystemRepresentation]);
+
+  // Two fingers that tap together click between them, once both have lifted.
+  [mouseEvents removeAllObjects];
+  touch_listener.down(&cfg, cfg.touch, 24, 4400, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(100));
+  touch_listener.down(&cfg, cfg.touch, 25, 4420, surface, 1, wl_fixed_from_int(180), wl_fixed_from_int(120));
+  touch_listener.up(&cfg, cfg.touch, 26, 4500, 0);
+  assert([mouseEvents count] == 2);
+  touch_listener.up(&cfg, cfg.touch, 27, 4520, 1);
+  assert([mouseEvents count] == 4);
+  assert([[mouseEvents objectAtIndex:1] isEqual:@"2:0:-1000,1300"]);
+  assert([[mouseEvents objectAtIndex:2] isEqual:@"3:1:140,190"]);
+  assert([[mouseEvents objectAtIndex:3] isEqual:@"4:1:140,190"]);
+  assert(!cfg.has_primary_touch);
+
+  // A second finger that joins later leaves the target under the first, and
+  // two fingers scroll where one would drag.
+  [mouseEvents removeAllObjects];
+  touch_listener.down(&cfg, cfg.touch, 28, 4600, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(100));
+  touch_listener.down(&cfg, cfg.touch, 29, 4900, surface, 1, wl_fixed_from_int(180), wl_fixed_from_int(120));
+  touch_listener.up(&cfg, cfg.touch, 30, 4950, 1);
+  touch_listener.up(&cfg, cfg.touch, 31, 4960, 0);
+  assert([[mouseEvents objectAtIndex:2] isEqual:@"3:1:100,200"]);
+  [mouseEvents removeAllObjects];
+  touch_listener.down(&cfg, cfg.touch, 32, 4970, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(200));
+  touch_listener.down(&cfg, cfg.touch, 33, 4975, surface, 1, wl_fixed_from_int(180), wl_fixed_from_int(200));
+  touch_listener.motion(&cfg, cfg.touch, 4985, 0, wl_fixed_from_int(100), wl_fixed_from_int(170));
+  touch_listener.up(&cfg, cfg.touch, 34, 4990, 0);
+  touch_listener.up(&cfg, cfg.touch, 35, 4995, 1);
+  assert([[mouseEvents objectAtIndex:2] isEqual:@"scroll:0,-30"]);
+  for (NSString *event in mouseEvents) assert(![event hasPrefix:@"3:"]);
+  assert(!cfg.has_primary_touch);
 
   // 4. Touch inside NSScrollView: quick tap clicks button; drag scrolls without clicking.
   useScrollWin = YES;
@@ -249,6 +297,24 @@ int main(void) {
   assert([mouseEvents count] >= 2);
   assert([[mouseEvents objectAtIndex:0] isEqual:@"scroll:0,-30"]);
   assert([[mouseEvents objectAtIndex:1] isEqual:@"scroll:0,-30"]);
+
+  // Held first, the same movement drags the item instead of scrolling. Only a
+  // press that is down lends its serial, and a window that goes takes it along.
+  uint32_t serial = 0;
+  WLScrollCancel(&cfg);
+  [mouseEvents removeAllObjects];
+  touch_listener.down(&cfg, cfg.touch, 40, 6500, surface, 0, wl_fixed_from_int(100), wl_fixed_from_int(200));
+  assert(!WLPressSerial(&cfg, &win, &serial));
+  spinRunLoop(0.58);
+  assert(WLPressSerial(&cfg, &win, &serial) && serial == 40);
+  touch_listener.motion(&cfg, cfg.touch, 7100, 0, wl_fixed_from_int(100), wl_fixed_from_int(140));
+  assert([mouseEvents count] == 2);
+  assert([[mouseEvents objectAtIndex:0] isEqual:@"1:1:100,100"]);
+  assert([[mouseEvents objectAtIndex:1] isEqual:@"6:1:100,160"]);
+  WLTouchForgetWindow(&cfg, &win);
+  assert(!WLPressSerial(&cfg, &win, &serial));
+  touch_listener.up(&cfg, cfg.touch, 41, 7150, 0);
+  assert([mouseEvents count] == 2);
 
   // 5. Multi-touch opt-in view gets every slot independently.
   useScrollWin = NO;
@@ -275,6 +341,6 @@ int main(void) {
   assert([[multiEvents lastObject] isEqual:@"cancel"]);
 
   [pool release];
-  puts("Wayland multi-touch, double-tap, long-press, scroll-drag and capability removal passed");
+  puts("Wayland multi-touch, double-tap, hold to drag or open a menu, two-finger tap and scroll, and capability removal passed");
   return 0;
 }

@@ -439,13 +439,13 @@ NSToWayland(struct window *window, int ns_y)
   return wlconfig && wlconfig->decorations != NULL;
 }
 
-// Unified AppKit headers use the serial of the initiating pointer press.
+// Unified AppKit headers use the serial of the press that started the move.
 - (void)moveToplevel:(int)win
 {
   struct window *window = get_window_with_id(wlconfig, win);
-  if (!window || !window->toplevel || window != wlconfig->pointer.focus ||
-      wlconfig->pointer.button_state != WL_POINTER_BUTTON_STATE_PRESSED) return;
-  xdg_toplevel_move(window->toplevel, wlconfig->seat, wlconfig->pointer.serial);
+  uint32_t serial;
+  if (!window || !window->toplevel || !WLPressSerial(wlconfig, window, &serial)) return;
+  xdg_toplevel_move(window->toplevel, wlconfig->seat, serial);
   wl_display_flush(wlconfig->display);
 }
 
@@ -482,8 +482,12 @@ NSToWayland(struct window *window, int ns_y)
 - (void)showWindowMenu:(int)win atPoint:(NSPoint)point
 {
   struct window *window = get_window_with_id(wlconfig, win);
-  if (!window || !window->toplevel || window != wlconfig->pointer.focus) return;
-  xdg_toplevel_show_window_menu(window->toplevel, wlconfig->seat, wlconfig->pointer.serial,
+  if (!window || !window->toplevel) return;
+  // A touch leaves the pointer without a window, and has lifted by now.
+  BOOL touched = !wlconfig->pointer.focus && window->window_id == wlconfig->last_touch_tap_win;
+  if (window != wlconfig->pointer.focus && !touched) return;
+  xdg_toplevel_show_window_menu(window->toplevel, wlconfig->seat,
+                                touched ? wlconfig->event_serial : wlconfig->pointer.serial,
                                 point.x, window->height - point.y);
   wl_display_flush(wlconfig->display);
 }
@@ -1396,6 +1400,7 @@ WaylandServer (SurfaceRoles)
       return;
     }
   [window->wlconfig->drag forgetWindow:window->window_id];
+  WLTouchForgetWindow(window->wlconfig, window);
   if (window->wlconfig->pointer.focus == window)
     {
       window->wlconfig->pointer.focus = NULL;
