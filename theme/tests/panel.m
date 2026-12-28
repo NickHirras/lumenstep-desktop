@@ -92,6 +92,21 @@ static void colors(NSImage *image, CGFloat top[3], CGFloat bottom[3]) {
 static BOOL near(CGFloat *is, int r, int g, int b) {
     return fabs(is[0] - r) < 9 && fabs(is[1] - g) < 9 && fabs(is[2] - b) < 9;
 }
+// Files that GNUstep's own reader crashes on: a GIF without colors, one with an
+// empty note before its picture, one cut off in that note, and one for more than 4 GB.
+static NSArray *damaged(void) {
+    static const char gif[] = "GIF89a\2\0\2\0\0\0\0,\0\0\0\0\2\0\2\0\0\2\2\204Q\0;",
+        note[] = "GIF89a\2\0\2\0\200\0\0\0\0\0\377\377\377!\371\0,\0\0\0\0\2\0\2\0\0\2\2\204Q\0;";
+    return [NSArray arrayWithObjects:[NSData dataWithBytes:gif length:sizeof gif - 1],
+        [NSData dataWithBytes:note length:sizeof note - 1], [NSData dataWithBytes:note length:22], nil];
+}
+// The photo as a camera held on its side stores it.
+static NSData *turned(NSData *jpeg) {
+    NSMutableData *to = [NSMutableData dataWithBytes:"\xff\xd8\xff\xe1\0\x22" "Exif\0\0" length:12];
+    [to appendBytes:"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0" length:26];
+    [to appendData:[jpeg subdataWithRange:NSMakeRange(2, [jpeg length] - 2)]];
+    return to;
+}
 static NSString *folder(NSString *root, NSString *name) {
     NSString *path = [root stringByAppendingPathComponent:name];
     [[NSFileManager defaultManager] createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -189,7 +204,7 @@ int main(void) {
     NSData *photo = [flag(6000, 4000, 255, NO) representationUsingType:NSJPEGFileType properties:nil];
     for (int i = 0; i < Photos; i++)
         [photo writeToFile:[photos stringByAppendingPathComponent:[NSString stringWithFormat:@"%d.jpg", i]] atomically:NO];
-    NSArray *others = [NSArray arrayWithObjects:@"clear.png", @"gray.png", @"gray.jpg", @"small.tiff", nil];
+    NSArray *others = [NSArray arrayWithObjects:@"clear.png", @"gray.png", @"gray.jpg", @"small.tiff", @"upright.jpg", nil];
     [[flag(900, 600, 128, NO) representationUsingType:NSPNGFileType properties:nil]
         writeToFile:[photos stringByAppendingPathComponent:@"clear.png"] atomically:NO];
     [[flag(900, 600, 255, YES) representationUsingType:NSPNGFileType properties:nil]
@@ -198,6 +213,14 @@ int main(void) {
         writeToFile:[photos stringByAppendingPathComponent:@"gray.jpg"] atomically:NO];
     [[flag(30, 20, 255, NO) TIFFRepresentation]
         writeToFile:[photos stringByAppendingPathComponent:@"small.tiff"] atomically:NO];
+    [turned([flag(900, 600, 255, NO) representationUsingType:NSJPEGFileType properties:nil])
+        writeToFile:[photos stringByAppendingPathComponent:@"upright.jpg"] atomically:NO];
+    for (NSData *data in damaged()) {
+        [data writeToFile:[photos stringByAppendingPathComponent:[NSString stringWithFormat:@"a%lu.gif",
+            (unsigned long)[data length]]] atomically:NO];
+        Require(![[[NSImage alloc] initWithData:data] autorelease] && ![NSBitmapImageRep imageRepWithData:data] &&
+            ![[[NSBitmapImageRep alloc] initWithData:data] autorelease], "a damaged GIF is taken for a picture");
+    }
     [[@"not a picture" dataUsingEncoding:NSUTF8StringEncoding]
         writeToFile:[photos stringByAppendingPathComponent:@"torn.jpg"] atomically:NO];
     last = now();
@@ -256,6 +279,12 @@ int main(void) {
         spin(.5);
         Require([[preview accessibilityValue] hasPrefix:name] && shown(preview), [name UTF8String]);
         colors(shown(preview), top, bottom);
+        // Its red top is on the right once it stands. Down the middle both halves are half and half.
+        if ([name isEqual:@"upright.jpg"]) {
+            Require([[preview accessibilityValue] rangeOfString:@"600 × 900 px"].location != NSNotFound &&
+                [shown(preview) size].height > [shown(preview) size].width, "a photo taken upright lies on its side");
+            continue;
+        }
         BOOL right = [name isEqual:@"clear.png"] ? near(top, 237, 147, 142) && near(bottom, 147, 227, 142)
             : [name hasPrefix:@"gray"] ? near(top, 220, 220, 220) && near(bottom, 40, 40, 40)
             : near(top, 220, 40, 30) && near(bottom, 40, 200, 30);
@@ -263,7 +292,14 @@ int main(void) {
             top[0], top[1], top[2], bottom[0], bottom[1], bottom[2]);
         Require(right, "a picture has other colors in its preview");
     }
-    [browser selectRow:[files numberOfRows] - 1 inColumn:[browser lastColumn]];
+    for (NSInteger row = 0; row < [files numberOfRows]; row++) {
+        if (![[[files cellAtRow:row column:0] stringValue] hasSuffix:@".gif"]) continue;
+        [browser selectRow:row inColumn:[browser lastColumn]];
+        spin(.4);
+        Require([[preview accessibilityValue] hasPrefix:@"a"] && !shown(preview), "a damaged GIF has a preview");
+    }
+    for (NSInteger row = 0; row < [files numberOfRows]; row++)
+        if ([[[files cellAtRow:row column:0] stringValue] isEqual:@"torn.jpg"]) [browser selectRow:row inColumn:[browser lastColumn]];
     spin(.5);
     Require([[preview accessibilityValue] hasPrefix:@"torn.jpg"] && !shown(preview), "a file that is no picture has a preview");
 

@@ -18,6 +18,7 @@
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenAccessibleCollection.h"
 #import "../kit/LumenStall.h"
+#import "../kit/LumenPhoto.h"
 // The Open and Save panel asks the disk through the kit's broker. An app may
 // compile the broker too, and this bundle is loaded into every app, so the
 // theme's copy goes by names of its own.
@@ -593,6 +594,36 @@ static NSImage *branchGlyph(BOOL selected, const LMPalette *p) {
 + (void)drawGlyphSelected:(id)rep;
 + (void)drawGlyphNibble:(id)rep;
 + (void)drawGlyphSearch:(id)rep;
+@end
+
+// GNUstep reads past the end of some damaged GIF files, and of a TIFF made for
+// more than 4 GB, and the app crashes. Every app shows pictures from outside: a
+// cover, a favicon, an avatar. So each of them looks at the header first.
+@implementation NSBitmapImageRep (LMSoundPictures)
+static id (*lmPicturesIn)(id, SEL, NSData *);
+static id (*lmFirstPictureIn)(id, SEL, NSData *);
+static BOOL lmPictureCrashes(NSData *data) {
+    const char *p = [data bytes];
+    size_t length = [data length];
+    if (length < 4 || (memcmp(p, "GIF", 3) && memcmp(p, "II", 2) && memcmp(p, "MM", 2))) return NO;
+    return LMPhotoLook(data).broken;
+}
++ (NSArray *)lmSoundRepsWithData:(NSData *)data {
+    return lmPictureCrashes(data) ? [NSArray array] : lmPicturesIn(self, @selector(imageRepsWithData:), data);
+}
+- (id)lmSoundInitWithData:(NSData *)data {
+    if (!lmPictureCrashes(data)) return lmFirstPictureIn(self, @selector(initWithData:), data);
+    [self release];
+    return nil;
+}
++ (void)load {
+    Method theirs = class_getClassMethod(self, @selector(imageRepsWithData:));
+    lmPicturesIn = (id (*)(id, SEL, NSData *))method_setImplementation(theirs,
+        method_getImplementation(class_getClassMethod(self, @selector(lmSoundRepsWithData:))));
+    theirs = class_getInstanceMethod(self, @selector(initWithData:));
+    lmFirstPictureIn = (id (*)(id, SEL, NSData *))method_setImplementation(theirs,
+        method_getImplementation(class_getInstanceMethod(self, @selector(lmSoundInitWithData:))));
+}
 @end
 
 @implementation LumenThemeImage
@@ -1300,47 +1331,6 @@ static id lmPreviewWork(NSString *path, id context, LMDiskAsk *ask) {
     return facts;
 }
 
-// The bitmap averaged down to w by h pixels, or nil for one laid out in a way
-// this does not read.
-static NSBitmapImageRep *lmPreviewShrink(NSBitmapImageRep *from, NSInteger w, NSInteger h) {
-    NSInteger parts = [from samplesPerPixel], sw = [from pixelsWide], sh = [from pixelsHigh];
-    NSString *space = [from colorSpaceName];
-    if ([from bitsPerSample] != 8 || [from isPlanar] || parts != ([from hasAlpha] ? 4 : 3) ||
-        ([from bitmapFormat] & ~NSAlphaNonpremultipliedBitmapFormat) ||
-        !([space isEqual:NSCalibratedRGBColorSpace] || [space isEqual:NSDeviceRGBColorSpace])) return nil;
-    NSBitmapImageRep *to = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h
-        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:space
-        bytesPerRow:w * 4 bitsPerPixel:32] autorelease];
-    const uint8_t *in = [from bitmapData];
-    uint8_t *out = [to bitmapData];
-    if (!in || !out) return nil;
-    BOOL plain = ([from bitmapFormat] & NSAlphaNonpremultipliedBitmapFormat) != 0;
-    NSInteger stride = [from bytesPerRow], step = [from bitsPerPixel] / 8;
-    for (NSInteger y = 0; y < h; y++) {
-        NSInteger top = y * sh / h, bottom = MAX(top + 1, (y + 1) * sh / h);
-        for (NSInteger x = 0; x < w; x++, out += 4) {
-            NSInteger left = x * sw / w, right = MAX(left + 1, (x + 1) * sw / w);
-            uint64_t r = 0, g = 0, b = 0, a = 0, n = (uint64_t)((bottom - top) * (right - left));
-            for (NSInteger row = top; row < bottom; row++) {
-                const uint8_t *px = in + row * stride + left * step;
-                for (NSInteger column = left; column < right; column++, px += step) {
-                    unsigned alpha = parts == 4 ? px[3] : 255, weight = plain ? alpha : 255;
-                    r += px[0] * weight; g += px[1] * weight; b += px[2] * weight; a += alpha;
-                }
-            }
-            out[0] = (uint8_t)(r / (n * 255)); out[1] = (uint8_t)(g / (n * 255));
-            out[2] = (uint8_t)(b / (n * 255)); out[3] = (uint8_t)(a / n);
-        }
-    }
-    return to;
-}
-
-@interface NSBitmapImageRep (LMPreview)   // GNUstep's own, which its backends draw with.
-- (NSBitmapImageRep *)_convertToFormatBitsPerSample:(NSInteger)bps samplesPerPixel:(NSInteger)spp hasAlpha:(BOOL)alpha
-    isPlanar:(BOOL)planar colorSpaceName:(NSString *)space bitmapFormat:(NSBitmapFormat)format
-    bytesPerRow:(NSInteger)rowBytes bitsPerPixel:(NSInteger)pixelBits;
-@end
-
 // One picture made small for the preview, away from the main thread: a photo
 // from a camera takes a third of a second to decode. It is not work for LMDisk,
 // which would take the time for a sign that the disk is slow. One is decoded
@@ -1364,34 +1354,18 @@ static int lmPreviewPictures;
     [super dealloc];
 }
 - (void)decode {
-    NSImage *source = [[[NSImage alloc] initWithData:data] autorelease];
-    if (!source || [source size].width <= 0.5 || [source size].height <= 0.5) return;
-    NSImageRep *rep = nil;
-    for (NSImageRep *each in [source representations])
-        if ([each pixelsWide] > 0 && [each pixelsHigh] > 0) { rep = each; break; }
-    if (wide <= 0) wide = rep ? [rep pixelsWide] : (NSInteger)llround([source size].width);
-    if (high <= 0) high = rep ? [rep pixelsHigh] : (NSInteger)llround([source size].height);
+    LMPhotoFacts facts;
+    NSImage *made = LMPhotoMake(data, LMFilePreviewThumbMaxEdge, &facts);
+    if (!made) return;
+    if (facts.wide > 0 && facts.high > 0) { wide = facts.wide; high = facts.high; }    // As a person sees it.
+    if (wide <= 0 || high <= 0) {
+        wide = (NSInteger)llround([made size].width);
+        high = (NSInteger)llround([made size].height);
+    }
     if (wide <= 0 || high <= 0 || wide > 16384 || high > 16384) return;
     CGFloat scale = MIN(1.0, (CGFloat)LMFilePreviewThumbMaxEdge / MAX(wide, high));
-    NSSize size = NSMakeSize(MAX(1.0, round(wide * scale)), MAX(1.0, round(high * scale)));
-    if ([rep isKindOfClass:[NSBitmapImageRep class]]) {
-        NSBitmapImageRep *from = (NSBitmapImageRep *)rep;
-        NSBitmapImageRep *small = lmPreviewShrink(from, (NSInteger)size.width, (NSInteger)size.height);
-        // Gray, 16-bit, indexed and print colors go through the usual kind first. Alpha is only asked for
-        // where there is some: GNUstep fills in what is missing as all but clear.
-        if (!small && [from respondsToSelector:@selector(_convertToFormatBitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:)])
-            small = lmPreviewShrink([from _convertToFormatBitsPerSample:8 samplesPerPixel:[from hasAlpha] ? 4 : 3
-                hasAlpha:[from hasAlpha] isPlanar:NO
-                colorSpaceName:NSCalibratedRGBColorSpace bitmapFormat:0 bytesPerRow:0 bitsPerPixel:0],
-                (NSInteger)size.width, (NSInteger)size.height);
-        if (small) {
-            source = [[[NSImage alloc] initWithSize:size] autorelease];
-            [small setSize:size];
-            [source addRepresentation:small];
-        }
-    }
-    [source setSize:size];
-    picture = [source retain];
+    [made setSize:NSMakeSize(MAX(1.0, round(wide * scale)), MAX(1.0, round(high * scale)))];
+    picture = [made retain];
 }
 - (void)run:(id)unused {
     (void)unused;
@@ -1652,6 +1626,7 @@ static int lmPreviewPictures;
                     _making->wide = pxW;
                     _making->high = pxH;
                 }
+                if (LMPhotoLook(data).turn >= 5) { NSInteger side = pxW; pxW = pxH; pxH = side; }    // Taken upright.
                 if (pxW > 0 && pxH > 0)
                     _secondaryMeta = [[NSString alloc] initWithFormat:@"%ld × %ld px", (long)pxW, (long)pxH];
             }
