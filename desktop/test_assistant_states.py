@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Drive the real Assistant for desktop/assistant-states-test. The broker here is a stand-in.
 
-First use, a question that is longer than the window, a failed reply and a conversation the
-window already has. Pictures of each in light and dark go to build/assistant-states/.
+First use, a question that is longer than the window, a failed reply, a conversation the window
+already has and a new one. Pictures of each in light and dark go to build/assistant-states/.
 """
 import io
 import json
@@ -68,8 +68,8 @@ def main(out: Path) -> None:
 
     threading.Thread(target=listen, daemon=True).start()
 
-    def show(active: dict, provider: dict = CLAUDE, pause: float = .5) -> None:
-        state = {'op': 'state', 'threads': [active], 'active_thread_id': active['id'], 'providers': [provider],
+    def show(active: dict, *others: dict, provider: dict = CLAUDE, pause: float = .5) -> None:
+        state = {'op': 'state', 'threads': [*others, active], 'active_thread_id': active['id'], 'providers': [provider],
                  'raise_window': False, 'mcp_enabled': True}
         broker.sendall(json.dumps(state).encode() + b'\n')
         time.sleep(pause)
@@ -112,12 +112,12 @@ def main(out: Path) -> None:
     assert {'op': 'keeps_messages'} in heard, heard
 
     # First use: one thing to do, and nothing that cannot work yet.
-    show(thread(), ABSENT)
+    show(thread(), provider=ABSENT)
     both('first-use')
     frame('Summarize my open Editor notes', wanted=False)
     click('Install Claude Code')
     assert heard[-1] == {'op': 'install_provider', 'provider': 'claude'}, heard[-1]
-    show(thread(), SIGNED_OUT)
+    show(thread(), provider=SIGNED_OUT)
     both('signed-out')
     click('See every agent, and the models that run on this computer, in System Settings')
     assert heard[-1] == {'op': 'open_settings'}, heard[-1]
@@ -159,8 +159,18 @@ def main(out: Path) -> None:
     kept.pop('messages')
     show(kept)
     assert screen('kept-after').crop((520, 230, 1140, 560)).tobytes() == whole, 'The conversation was lost'
+
+    # News that was on its way when New Tab was pressed does not hide the new conversation.
+    old = thread(title='Tidy the notes in my project', messages=TALK)
+    show(old)
+    frame('Summarize my open Editor notes', wanted=False)
+    click('New Tab')
+    assert heard[-1] == {'op': 'new_thread'}, heard[-1]
+    show(old)
+    show(thread(id='t-2', numeric_id=2), old)
+    frame('Summarize my open Editor notes')
     assert app.poll() is None, 'Assistant quit'
-    print('First use, questions, a failure and kept messages')
+    print('First use, questions, a failure, kept messages and a new tab')
 
 
 if __name__ == '__main__':

@@ -2079,6 +2079,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSArray *modelIDs;
     NSArray *effortIDs;
     NSString *selectedThreadID;
+    NSArray *tabsBeforeNew; // after New Tab, the conversations there were, until the new one arrives
     NSString *lastSyncedDraftThreadID;
     NSString *noticeText;
     NSInteger lastDraftRevision;
@@ -2543,6 +2544,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [modelIDs release];
     [effortIDs release];
     [selectedThreadID release];
+    [tabsBeforeNew release];
     [lastSyncedDraftThreadID release];
     [shownApprovalID release];
     [window setDelegate:nil];
@@ -2620,6 +2622,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     if ([LMReview activeIn:window]) return;
     [selectedThreadID release];
     selectedThreadID = nil;
+    [tabsBeforeNew release];
+    tabsBeforeNew = [[dictArr([AssistantBrokerClient shared]->state, @"threads") valueForKey:@"id"] copy];
     [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"new_thread" forKey:@"op"]];
 }
 
@@ -2631,6 +2635,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
             NSString *tid = dictStr(t, @"id");
             [selectedThreadID release];
             selectedThreadID = [tid copy];
+            [tabsBeforeNew release]; tabsBeforeNew = nil;
             stickToBottom = YES;
             [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
                 @"select_thread", @"op", tid, @"thread_id", nil]];
@@ -4399,7 +4404,11 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 
     NSDictionary *cur = [self currentThread];
     NSString *curID = dictStr(cur, @"id");
-    if ([curID length] && (!selectedThreadID || ![selectedThreadID isEqualToString:curID])) {
+    // News from before New Tab was heard may still arrive. Settling on its conversation would hide the new one.
+    if (tabsBeforeNew && [curID length] && ![tabsBeforeNew containsObject:curID]) {
+        [tabsBeforeNew release]; tabsBeforeNew = nil;
+    }
+    if (!tabsBeforeNew && [curID length] && (!selectedThreadID || ![selectedThreadID isEqualToString:curID])) {
         [selectedThreadID release];
         selectedThreadID = [curID copy];
     }
@@ -4949,6 +4958,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
             if ([activeID length]) {
                 [primary->selectedThreadID release];
                 primary->selectedThreadID = [activeID copy];
+                [primary->tabsBeforeNew release]; primary->tabsBeforeNew = nil;
                 [primary applyBrokerState:newState];
             }
             [primary->window makeKeyAndOrderFront:nil];
