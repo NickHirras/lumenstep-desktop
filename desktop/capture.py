@@ -30,6 +30,7 @@ import uuid
 import media
 from demo_mode import DemoMode
 from capture_cli import CaptureServer
+from notifications import CAPTURE
 
 try:
     import gi
@@ -3703,6 +3704,24 @@ class Capture:
         self._set_state('idle')
         self._sync_live_previews()
         self.publish()
+        self._tell_saved(saved)
+
+    def _tell_saved(self, saved: Path):
+        """The panel has closed and the picture is nowhere on the screen: say where it went."""
+        store = getattr(self.desktop, 'notifications', None)
+        if store is None:
+            return
+        store.clear_notice('capture:saved')  # One entry, for the latest.
+        folder = saved.parent.name or str(saved.parent)
+        kind = 'Recording' if saved.suffix.lower() == '.mp4' else 'Screenshot'
+        store.shell_notice('capture:saved', source=CAPTURE, summary=f'{kind} saved in {folder}', body=saved.name,
+                           action='Show in Files', opens=lambda: self._show_saved(saved))
+
+    def _show_saved(self, saved: Path):
+        if saved.is_file():
+            self._reveal(saved)
+        else:
+            self.desktop.settings.error(f'“{saved.name}” is no longer in {saved.parent.name or saved.parent}.')
 
     def _failed(self, reason):
         self._pending_save_detail = ''

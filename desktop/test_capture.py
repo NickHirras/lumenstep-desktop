@@ -751,8 +751,20 @@ class CaptureUnitTests(unittest.TestCase):
         self.assertTrue(svc.scroll_window)
         with patch('capture.GLib') as glib:
             glib.timeout_add.return_value = 1
+            svc.desktop = Mock()
             svc._finish_saved(Path('/tmp/Screenshot 2026-12-21.png'))
         self.assertFalse(svc.scroll_window)
+        # The panel has closed, so a notification says where the picture is and leads there.
+        notice = svc.desktop.notifications.shell_notice.call_args.kwargs
+        self.assertEqual((notice['summary'], notice['body']), ('Screenshot saved in tmp', 'Screenshot 2026-12-21.png'))
+        with patch.object(svc, '_reveal') as reveal:
+            notice['opens']()
+            reveal.assert_not_called()
+            svc.desktop.settings.error.assert_called_once_with('“Screenshot 2026-12-21.png” is no longer in tmp.')
+            with tempfile.NamedTemporaryFile(suffix='.png') as kept:
+                svc._tell_saved(Path(kept.name))
+                svc.desktop.notifications.shell_notice.call_args.kwargs['opens']()
+                reveal.assert_called_once_with(Path(kept.name))
 
     def test_recording_elapsed_clock_and_agc_meter_helpers(self):
         self.assertEqual(capture.format_recording_elapsed(-5), '00:00')

@@ -19,13 +19,14 @@ from gi.repository import Atk, Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer, Pang
 
 import appearance
 import clock_format
-from notifications import Store, POWER, PRINTERS, FOCUS, UPDATES, UNKNOWN, POLICY, TOKENS
+from notifications import Store, POWER, PRINTERS, FOCUS, UPDATES, CAPTURE, UNKNOWN, POLICY, TOKENS
 import power
 from switcher import APP_ID_TO_DESKTOP, rounded_rect
 
 APP_ICONS = {desktop.removesuffix('.desktop'): key for key, desktop in APP_ID_TO_DESKTOP.items()}
 APP_ICONS[POWER] = APP_ICONS[PRINTERS] = APP_ICONS[UPDATES] = 'LumenSettings'
 APP_ICONS[FOCUS] = 'LumenCalendar'
+APP_ICONS[CAPTURE] = 'LumenCapture'
 
 SIZE = TOKENS['size']
 GAP = SIZE['headerInset']
