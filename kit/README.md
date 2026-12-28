@@ -275,7 +275,9 @@ Recompute frames after a resize or text scale change. Reveal the row only when m
 
 ## Declare a form
 
-Use `addSecureField:label:help:remedy:` for a required password or token. It starts empty, uses an `NSSecureTextFieldCell` and follows the same focus order and validation as other fields. Read the untrimmed value through `stringForKey:` on submit. Clear it on dismissal and keep it out of help, validation messages, logs and recovery state. See [Listen’s server connection](../music/LMServices.inc).
+Use `addSecureField:label:help:remedy:` for a required password or token. It starts empty, uses an `NSSecureTextFieldCell` and follows the same focus order and validation as other fields. Read the untrimmed value through `stringForKey:` on submit. An `LMFormSheet` empties and overwrites its secure fields after its action, or at once when it is canceled. Clear an `LMForm`'s yourself. Keep a password out of help, validation messages, logs and recovery state. See [Listen’s server connection](../music/LMServices.inc).
+
+On an `LMFormSheet`, `offerReveal:` adds the one checkbox that shows them. When only the work can say whether the answers were right, keep the sheet open for it: return `NO` from `formSheetMayClose:`, call `setWorking:` with a sentence, stop in `formSheetStopWork:`, and end with `finishWork`, `answerProblem:forKey:` or `setWorking:nil` and `cancel:`. Set the validator before the sheet is seen, so the line for that sentence has its room. Import `LumenProgress.inc` for the activity indicator beside it. See [the password sheet](../desktop/NativePassword.inc).
 
 A controller adopts `LMFormDelegate`. Give the delegate a lifetime at least as long as the form. The form stores a non-owning reference. This example assumes `window` is the app's content window.
 

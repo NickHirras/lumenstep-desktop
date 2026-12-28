@@ -5,6 +5,30 @@
 #import <LumenStep/LumenArchive.h>
 #include <assert.h>
 
+@interface NSSecureTextFieldCell (Drawn)
+- (NSAttributedString *)_drawAttributedString;
+@end
+
+// A sheet that does its work before it may close.
+@interface WorkHarness : NSObject <LMFormSheetValidator> {
+@public
+    int asked, stopped, answered;
+    BOOL confirmed;
+    NSString *read;
+}
+@end
+@implementation WorkHarness
+- (void)dealloc { [read release]; [super dealloc]; }
+- (BOOL)formSheetMayClose:(LMFormSheet *)sheet { asked++; return NO; }
+- (void)formSheetStopWork:(LMFormSheet *)sheet { stopped++; }
+- (void)done:(LMFormSheet *)sheet {
+    answered++;
+    confirmed = [sheet confirmed];
+    [read release];
+    read = [[sheet stringForKey:@"new"] copy];
+}
+@end
+
 @interface SheetHarness : NSObject <LMFormSheetValidator> {
 @public
     BOOL callbackFired;
@@ -18,6 +42,106 @@ static NSEvent *press(NSWindow *window, NSString *key, NSUInteger flags) {
     return [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:flags timestamp:0
         windowNumber:[window windowNumber] context:nil characters:key charactersIgnoringModifiers:key
         isARepeat:NO keyCode:0];
+}
+
+static BOOL shows(NSTextField *field, NSString *text) {
+    return [[[(NSSecureTextFieldCell *)[field cell] _drawAttributedString] string] isEqual:text];
+}
+
+static NSTextField *labelIn(NSView *view, NSString *text) {
+    if ([view isKindOfClass:[NSTextField class]] && ![(NSTextField *)view isEditable]
+        && [[(NSTextField *)view stringValue] isEqual:text]) return (NSTextField *)view;
+    for (NSView *child in [view subviews]) {
+        NSTextField *found = labelIn(child, text);
+        if (found) return found;
+    }
+    return nil;
+}
+
+// Passwords, and work that decides whether the sheet may close.
+static void secretsAndWork(NSWindow *win) {
+    WorkHarness *work = [[WorkHarness new] autorelease];
+    LMFormSheet *sheet = [LMFormSheet presentFormIn:win header:0 title:@"Change Password" explanation:nil
+        confirm:@"Change" target:work action:@selector(done:)];
+    [sheet setValidator:work];
+    NSTextField *old = [sheet addSecureField:@"old" label:@"Current password" help:nil remedy:@"Enter it."];
+    NSTextField *new = [sheet addSecureField:@"new" label:@"New password" help:nil remedy:@"Choose one."];
+    NSButton *reveal = [sheet offerReveal:@"Show passwords"];
+    NSButton *cancel = nil, *change = nil;
+
+    // Nothing typed is no answer. Spaces are, in a password.
+    [sheet submitSheet:nil];
+    assert(!work->asked && [[(LMFormInput *)old accessibilityHelp] isEqual:@"Enter it."]);
+    [sheet setString:@"    " forKey:@"old"];
+    [sheet setString:@"river stone" forKey:@"new"];
+
+    // Hidden until asked, then shown, while being typed and after. It stays a password field throughout.
+    assert(shows(new, @"\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022"));
+    [sheet focusFieldForKey:@"new" selectingRange:NSMakeRange(2, 3)];
+    NSGlyphGenerator *plain = [NSGlyphGenerator sharedGlyphGenerator];
+    assert([[(NSTextView *)[new currentEditor] layoutManager] glyphGenerator] != plain);
+    [reveal performClick:nil];
+    assert([reveal state] == NSOnState && shows(new, @"river stone") && shows(old, @"    "));
+    if (![new currentEditor]) [sheet focusFieldForKey:@"new" selectingRange:NSMakeRange(2, 3)];
+    NSTextView *editor = (NSTextView *)[new currentEditor];
+    assert([[editor layoutManager] glyphGenerator] == plain && [[editor string] isEqual:@"river stone"]);
+    assert([editor isKindOfClass:NSClassFromString(@"NSSecureTextView")]);
+    [editor selectAll:nil];
+    assert(![editor writeSelectionToPasteboard:[NSPasteboard pasteboardWithUniqueName]
+        types:[NSArray arrayWithObject:NSStringPboardType]]);
+
+    // The work starts: the answers are hidden and still, and the keyboard is on Cancel.
+    [sheet submitSheet:nil];
+    assert(work->asked == 1 && !work->answered && [LMReview activeIn:win] == sheet);
+    CGFloat top, height = NSHeight([[[sheet subviews] objectAtIndex:0] frame]);
+    [sheet setWorking:@"Changing it…"];
+    assert(NSHeight([[[sheet subviews] objectAtIndex:0] frame]) == height);
+    cancel = (NSButton *)[win firstResponder];
+    assert([[cancel title] isEqual:@"Cancel"] && [sheet isWorking] && labelIn(sheet, @"Changing it…"));
+    assert(![old isEnabled] && ![new isEnabled] && ![reveal isEnabled] && !shows(new, @"river stone"));
+    [sheet submitSheet:nil];
+    assert([sheet performKeyEquivalent:press(win, @"\t", 0)] && [win firstResponder] == cancel);
+    assert(work->asked == 1);
+    // Escape asks for the work to stop. Past the last moment it does nothing.
+    assert([sheet performKeyEquivalent:press(win, @"\033", 0)] && work->stopped == 1 && !work->answered);
+    [sheet setCancelable:NO];
+    assert([sheet performKeyEquivalent:press(win, @"\033", 0)] && work->stopped == 1);
+
+    // Turned down: the reason is under its field, which has the keyboard, and typing clears it.
+    [sheet clearSecret:@"old"];
+    [sheet answerProblem:@"That isn’t it." forKey:@"old"];
+    assert(![sheet isWorking] && [old isEnabled] && [cancel isEnabled] && [old currentEditor]);
+    assert(!labelIn(sheet, @"Changing it…") && labelIn(sheet, @"That isn’t it."));
+    assert(![[sheet stringForKey:@"old"] length] && [[sheet stringForKey:@"new"] isEqual:@"river stone"]);
+    assert(shows(new, @"river stone"));
+    [[old currentEditor] insertText:@"brook"];
+    assert(!labelIn(sheet, @"That isn’t it.") && [[sheet stringForKey:@"old"] isEqual:@"brook"]);
+
+    // Not the fault of an answer: the reason is under them all, and Return tries again.
+    [sheet submitSheet:nil];
+    [sheet setWorking:@"Changing it…"];
+    top = NSMinY([cancel frame]);
+    [sheet answerProblem:@"It took too long. Try again." forKey:nil];
+    change = (NSButton *)[win firstResponder];
+    assert([[change title] isEqual:@"Change"] && labelIn(sheet, @"It took too long. Try again."));
+    assert(NSMinY([cancel frame]) == top);
+    assert([sheet performKeyEquivalent:press(win, @"\r", 0)] && work->asked == 3);
+    assert(!labelIn(sheet, @"It took too long. Try again."));
+
+    // Done: the action reads the answers, and then they are gone.
+    [sheet setWorking:@"Changing it…"];
+    [[sheet retain] autorelease];
+    [sheet finishWork];
+    assert(work->answered == 1 && work->confirmed && [work->read isEqual:@"river stone"]);
+    assert(![[old stringValue] length] && ![[new stringValue] length] && ![LMReview activeIn:win]);
+
+    // Canceled: gone before anything else can read them.
+    sheet = [LMFormSheet presentFormIn:win header:0 title:@"Change Password" explanation:nil
+        confirm:@"Change" target:work action:@selector(done:)];
+    [sheet addSecureField:@"new" label:@"New password" help:nil remedy:@"Choose one."];
+    [sheet setString:@"river stone" forKey:@"new"];
+    [sheet cancel:nil];
+    assert(work->answered == 2 && !work->confirmed && ![work->read length]);
 }
 
 static NSTextView *textIn(NSView *view) {
@@ -166,6 +290,8 @@ int main(int argc, const char **argv) {
     assert([[(NSButton *)[win firstResponder] title] isEqual:@"Guest"]);
     assert([login performKeyEquivalent:press(win, @"\r", 0)]);
     assert([login choseAlternative] && !harness->wasConfirmed && ![LMReview activeIn:win]);
+
+    secretsAndWork(win);
 
     for (int tab = 0; tab <= 1; tab++) {
         LMFormSheet *consent = [LMFormSheet presentFormIn:win header:0

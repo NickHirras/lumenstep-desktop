@@ -158,6 +158,13 @@
 @optional
 - (BOOL)formSheet:(LMFormSheet *)sheet acceptsValue:(NSString *)value forKey:(NSString *)key;
 - (NSString *)formSheet:(LMFormSheet *)sheet remedyForKey:(NSString *)key value:(NSString *)value;
+// Asked once every answer is valid. Return NO to do the work with the sheet
+// still open: call setWorking: and, when it is over, answerProblem:forKey: or
+// finishWork. The sheet's action is sent only then.
+- (BOOL)formSheetMayClose:(LMFormSheet *)sheet;
+// Cancel, Escape or the owner's Close while the sheet works. Stop the work and
+// call setWorking:nil and cancel: once it has stopped.
+- (void)formSheetStopWork:(LMFormSheet *)sheet;
 @end
 
 // Owner-bound form sheet flush with the window header, sharing LMReview's scrim,
@@ -165,8 +172,10 @@
 @interface LMFormSheet : LMReview <NSTextFieldDelegate> {
     id<LMFormSheetValidator> validator;
     NSMutableArray *entries;
-    BOOL submittingSheet, explicitConfirmation;
-    NSButton *disclosure;
+    BOOL submittingSheet, explicitConfirmation, working;
+    NSButton *disclosure, *revealButton;
+    NSTextField *outcome;
+    NSView *activity;
 }
 + (instancetype)presentFormIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
     explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector;
@@ -176,6 +185,13 @@
                     value:(NSString *)value help:(NSString *)help remedy:(NSString *)remedy;
 - (NSTextField *)addSecureField:(NSString *)key label:(NSString *)label
                           help:(NSString *)help remedy:(NSString *)remedy;
+// One checkbox under the secure fields that shows what was typed in all of
+// them. It starts off, and nothing shown can be copied, undone or read out.
+- (NSButton *)offerReveal:(NSString *)title;
+// Empties the secure fields, or one of them, and writes over what they held.
+// The sheet does it itself when it goes, after its action.
+- (void)clearSecret:(NSString *)key;
+- (void)clearSecrets;
 - (void)addControl:(NSString *)key label:(NSString *)label control:(NSControl *)control help:(NSString *)help;
 // A single optional group at the end of this sheet. Add its fields as usual.
 // Collapsing preserves answers. Invalid answers reopen the group on submit.
@@ -189,4 +205,16 @@
 // Reversible consent. Cancel owns initial focus and Return until Tab reaches the verb.
 - (void)requireExplicitConfirmation;
 - (void)submitSheet:(id)sender;
+// Work that decides whether the sheet may close. While it runs the answers are
+// hidden and still, the words say what is going on, and Cancel stops it. nil
+// gives the sheet back.
+- (void)setWorking:(NSString *)words;
+- (BOOL)isWorking;
+// Work past the point where it can be stopped: Cancel no longer answers.
+- (void)setCancelable:(BOOL)flag;
+// Why the work did not succeed, and what to do: under the field with this key,
+// which takes the keyboard, or for a nil key under all of them.
+- (void)answerProblem:(NSString *)words forKey:(NSString *)key;
+// The work succeeded: the sheet goes, confirmed, and its action is sent.
+- (void)finishWork;
 @end

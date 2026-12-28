@@ -6,6 +6,32 @@
 #import "LumenIcons.h"
 #import "LumenClipboard.h"
 
+// A password's cell. It hides what is typed until it is revealed, and even then
+// it stays a secure cell: never copied, undone, checked, learned or read out.
+@interface LMSecretCell : NSSecureTextFieldCell {
+    BOOL revealed;
+}
+- (void)setRevealed:(BOOL)flag;
+@end
+@interface NSTextFieldCell (LMSecretDrawing)
+- (NSAttributedString *)_drawAttributedString;
+@end
+@implementation LMSecretCell
+- (void)setRevealed:(BOOL)flag { revealed = flag; }
+// GNUstep draws a dot for each character here. Shown, or with nothing to
+// hide, the text is drawn as any field's.
+- (NSAttributedString *)_drawAttributedString {
+    if (!revealed && [[self stringValue] length]) return [super _drawAttributedString];
+    IMP plain = [NSTextFieldCell instanceMethodForSelector:_cmd];
+    return ((NSAttributedString *(*)(id, SEL))plain)(self, _cmd);
+}
+- (NSText *)setUpFieldEditorAttributes:(NSText *)text {
+    NSText *editor = [super setUpFieldEditorAttributes:text];
+    if (revealed) [[(NSTextView *)editor layoutManager] setGlyphGenerator:[NSGlyphGenerator sharedGlyphGenerator]];
+    return editor;
+}
+@end
+
 @interface LMFormPage : NSView
 @end
 @implementation LMFormPage
@@ -16,11 +42,54 @@
 @public
     NSString *key, *help, *remedy, *pairedWithKey;
     NSTextField *hint;
-    BOOL required, changed, invalid;
+    BOOL required, changed, invalid, secret;
 }
 @end
 
 @implementation LMFormInput
+// Spaces alone are no answer, except in a password.
+- (BOOL)isBlank {
+    NSString *value = [self currentValue] ?: @"";
+    return ![value length] || (!secret && ![[value stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]] length]);
+}
+- (void)hideTyping {
+    LMSecretCell *cell = [[[LMSecretCell alloc] initTextCell:@""] autorelease];
+    [cell setEditable:YES]; [cell setSelectable:YES]; [cell setBezeled:YES]; [cell setEchosBullets:YES];
+    [cell setScrollable:YES]; [cell setFont:[self font]];
+    [cell setDrawsBackground:[self drawsBackground]];   // or the text stands on a gray bar in dark
+    [self setCell:cell];
+    secret = YES;
+}
+- (void)setRevealed:(BOOL)flag {
+    NSWindow *owner = [self window];
+    NSText *editor = [self currentEditor];
+    NSRange chosen = editor ? [editor selectedRange] : NSMakeRange(0, 0);
+    // The editor learns how to draw when it starts, so editing starts again.
+    id delegate = [self delegate];
+    [self setDelegate:nil];
+    if (editor) [owner makeFirstResponder:nil];
+    [(LMSecretCell *)[self cell] setRevealed:flag];
+    if (editor && [owner makeFirstResponder:self]) {
+        LMSyncTextFieldEditor(self);
+        [[self currentEditor] setSelectedRange:chosen];
+    }
+    [self setDelegate:delegate];
+    [self setNeedsDisplay:YES];
+}
+// Writes over the characters before letting go of them. Copies the text system
+// made on the way are beyond reach.
+- (void)wipe {
+    NSText *editor = [self currentEditor];
+    if ([editor isKindOfClass:[NSTextView class]]) {
+        NSTextStorage *held = [(NSTextView *)editor textStorage];
+        NSUInteger length = [held length];
+        if (length) [held replaceCharactersInRange:NSMakeRange(0, length)
+            withString:[@"" stringByPaddingToLength:length withString:@" " startingAtIndex:0]];
+    }
+    [self setStringValue:@""];
+    changed = NO;
+}
 - (void)dealloc {
     [key release]; [help release]; [remedy release]; [pairedWithKey release];
     [hint release];
@@ -237,10 +306,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
 - (NSTextField *)addSecureField:(NSString *)key label:(NSString *)label
                           help:(NSString *)help remedy:(NSString *)remedy {
     NSTextField *field=[self addField:key label:label required:YES value:@"" help:help remedy:remedy];
-    NSSecureTextFieldCell *cell=[[[NSSecureTextFieldCell alloc] initTextCell:@""] autorelease];
-    [cell setEditable:YES]; [cell setSelectable:YES]; [cell setBezeled:YES]; [cell setEchosBullets:YES];
-    [cell setScrollable:YES]; [cell setFont:[field font]];
-    [field setCell:cell];
+    [(LMFormInput *)field hideTyping];
     [self refreshColors:nil];
     return field;
 }
@@ -357,9 +423,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
 - (BOOL)validateInput:(LMFormInput *)input {
     NSString *value = [input currentValue];
-    BOOL blank = ![[value stringByTrimmingCharactersInSet:
-        [NSCharacterSet whitespaceAndNewlineCharacterSet]] length];
-    BOOL valid = blank ? !input->required : (![formDelegate respondsToSelector:@selector(form:acceptsValue:forKey:)] ||
+    BOOL valid = [input isBlank] ? !input->required : (![formDelegate respondsToSelector:@selector(form:acceptsValue:forKey:)] ||
         [formDelegate form:self acceptsValue:value forKey:input->key]);
     input->changed = NO;
     NSString *remedy = input->remedy;
@@ -393,9 +457,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     // A correction clears its error at once. A new error waits for the field to be left.
     if (input->invalid) {
         NSString *value = [input currentValue];
-        BOOL blank = ![[value stringByTrimmingCharactersInSet:
-            [NSCharacterSet whitespaceAndNewlineCharacterSet]] length];
-        if (blank ? !input->required : (![formDelegate respondsToSelector:@selector(form:acceptsValue:forKey:)] ||
+        if ([input isBlank] ? !input->required : (![formDelegate respondsToSelector:@selector(form:acceptsValue:forKey:)] ||
                 [formDelegate form:self acceptsValue:value forKey:input->key]))
             [self validateInput:input];
     }
@@ -1270,6 +1332,10 @@ static void LMAnnounce(NSView *view, NSString *text) {
 - (NSString *)accessibilityLabel { return [self toolTip]; }
 @end
 
+@interface LMFormSheet ()
+- (void)sayOutcome:(NSString *)words;
+- (void)tellWindow;
+@end
 @implementation LMFormSheet
 
 + (instancetype)presentFormIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
@@ -1299,7 +1365,19 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [super dealloc];
 }
 
-- (void)setValidator:(id<LMFormSheetValidator>)delegate { validator = delegate; }
+- (void)setValidator:(id<LMFormSheetValidator>)delegate {
+    validator = delegate;
+    if (outcome || ![delegate respondsToSelector:@selector(formSheetMayClose:)]) return;
+    outcome = LMFormLabel([body documentView], @"");
+    // Drawn where the app has LumenProgress.inc. The words say the same.
+    Class mark = NSClassFromString(@"LMLoadingIndicator");
+    if (mark) {
+        activity = [[[mark alloc] initWithFrame:NSZeroRect] autorelease];
+        [activity setHidden:YES];
+        [[body documentView] addSubview:activity];
+    }
+    [self setTextScale:textScale touch:touch rightToLeft:rtl];
+}
 - (id<LMFormSheetValidator>)validator { return validator; }
 
 - (void)refreshColors:(NSNotification *)note {
@@ -1324,6 +1402,10 @@ static void LMAnnounce(NSView *view, NSString *text) {
             [row->control setNeedsDisplay:YES];
         }
     }
+    [outcome setTextColor:working ? secondary : danger];
+    if (revealButton) [revealButton setAttributedTitle:[[[NSAttributedString alloc] initWithString:[revealButton title]
+        attributes:[NSDictionary dictionaryWithObjectsAndKeys:[revealButton font], NSFontAttributeName,
+            ink, NSForegroundColorAttributeName, nil]] autorelease]];
     [self setNeedsDisplay:YES];
     [panel setNeedsDisplay:YES];
     (void)note;
@@ -1345,6 +1427,14 @@ static void LMAnnounce(NSView *view, NSString *text) {
         [row->helpView setHidden:collapsed];
         if (row->textInput) [row->textInput->hint setHidden:collapsed];
         if (collapsed) continue;
+        if (row->control == revealButton) {
+            [row->labelView setHidden:YES];
+            CGFloat h = MAX(minTarget, LMTextHeight([revealButton title], [revealButton font],
+                MAX(1, width - LMSizeTarget)) + LMSpace2);
+            [revealButton setFrame:NSMakeRect(0, y + LMSpace3, width, h)];
+            y += LMSpace3 + h;
+            continue;
+        }
         y += LMSpace4;
         if (row->control == disclosure) {
             collapsed = [disclosure state] != NSOnState;
@@ -1361,6 +1451,13 @@ static void LMAnnounce(NSView *view, NSString *text) {
             y += LMSpace1;
             y = LMPlaceLabel(row->helpView, 0, y, width, LMTypeCaptionHeight * textScale, nil);
         }
+    }
+    if (outcome) {
+        // Its line is kept from the start, so the actions stay put when the work begins.
+        CGFloat line = LMTypeBodyHeight * textScale, mark = activity && ![activity isHidden] ? line + LMSpace2 : 0;
+        y += LMSpace3;
+        [activity setFrame:NSMakeRect(rtl ? width - line : 0, y, line, line)];
+        y = LMPlaceLabel(outcome, rtl ? 0 : mark, y, MAX(1, width - mark), line, nil);
     }
     return y;
 }
@@ -1380,6 +1477,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
             [row->helpView setAlignment:[row->labelView alignment]];
         }
     }
+    [outcome setFont:LMFont(LMTypeBodySize * (scale > 0 ? scale : 1), NO)];
+    [outcome setAlignment:rightToLeft ? NSRightTextAlignment : NSLeftTextAlignment];
     [super setTextScale:scale touch:coarse rightToLeft:rightToLeft];
 }
 
@@ -1391,8 +1490,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
         }
     }
     if (alternativeButton) [order addObject:alternativeButton];
-    if (cancelButton) [order addObject:cancelButton];
-    if (confirmButton) [order addObject:confirmButton];
+    if (cancelButton && [cancelButton isEnabled]) [order addObject:cancelButton];
+    if (confirmButton && [confirmButton isEnabled]) [order addObject:confirmButton];
     return order;
 }
 
@@ -1460,10 +1559,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
 - (NSTextField *)addSecureField:(NSString *)key label:(NSString *)label
                           help:(NSString *)help remedy:(NSString *)remedy {
     NSTextField *field = [self addField:key label:label required:YES value:@"" help:help remedy:remedy];
-    NSSecureTextFieldCell *cell = [[[NSSecureTextFieldCell alloc] initTextCell:@""] autorelease];
-    [cell setEditable:YES]; [cell setSelectable:YES]; [cell setBezeled:YES]; [cell setEchosBullets:YES];
-    [cell setScrollable:YES]; [cell setFont:[field font]];
-    [field setCell:cell];
+    [(LMFormInput *)field hideTyping];
     [self refreshColors:nil];
     return field;
 }
@@ -1485,6 +1581,93 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
     [self rebuildFocusRing];
     [self setTextScale:textScale touch:touch rightToLeft:rtl];
+}
+
+- (NSButton *)offerReveal:(NSString *)title {
+    NSParameterAssert(!revealButton && [title length]);
+    revealButton = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [revealButton setButtonType:NSSwitchButton];
+    [revealButton setTitle:title];
+    [[revealButton cell] setWraps:YES];
+    [revealButton setTarget:self];
+    [revealButton setAction:@selector(reveal:)];
+    [self addControl:@"LMFormReveal" label:nil control:revealButton help:nil];
+    [self refreshColors:nil];
+    return revealButton;
+}
+- (void)reveal:(id)sender {
+    (void)sender;
+    for (LMFormSheetRow *row in entries)
+        if (row->textInput && row->textInput->secret)
+            [row->textInput setRevealed:[revealButton state] == NSOnState && !working];
+}
+- (void)clearSecret:(NSString *)key {
+    LMFormInput *input = (LMFormInput *)[self fieldForKey:key];
+    if (input && input->secret) [input wipe];
+}
+- (void)clearSecrets {
+    for (LMFormSheetRow *row in entries) if (row->textInput) [self clearSecret:row->key];
+}
+
+- (BOOL)isWorking { return working; }
+- (void)setCancelable:(BOOL)flag {
+    if (!flag && [[self window] firstResponder] == cancelButton) [[self window] makeFirstResponder:self];
+    [cancelButton setEnabled:flag];
+    [self rebuildFocusRing];
+    [self tellWindow];
+}
+// The work reports from outside any event, and assistive technology reads the
+// window after one.
+- (void)tellWindow { [[self window] update]; }
+- (void)setWorking:(NSString *)words {
+    BOOL starts = [words length] > 0;
+    if (starts && !working) {
+        // The keyboard waits on Cancel, the one thing left to answer.
+        [[self window] makeFirstResponder:cancelButton];
+    }
+    working = starts;
+    [self reveal:nil];
+    for (LMFormSheetRow *row in entries) [row->control setEnabled:!starts];
+    [confirmButton setEnabled:!starts];
+    [cancelButton setEnabled:YES];
+    [self sayOutcome:words];
+    [self rebuildFocusRing];
+    [self tellWindow];
+}
+- (void)sayOutcome:(NSString *)words {
+    if (!outcome) return;
+    [outcome setStringValue:words ?: @""];
+    [activity setHidden:!working];
+    [activity performSelector:@selector(setLabel:) withObject:words];
+    [self refreshColors:nil];
+    [self resizeSubviewsWithOldSize:NSZeroSize];
+    if ([words length]) {
+        [[body documentView] scrollRectToVisible:[outcome frame]];
+        LMAnnounce(outcome, words);
+    }
+}
+- (void)finishWork {
+    working = NO;
+    [self finish:YES closing:NO];
+}
+- (void)answerProblem:(NSString *)words forKey:(NSString *)key {
+    if (working) [self setWorking:nil];
+    LMFormInput *input = (LMFormInput *)[self fieldForKey:key];
+    if (!input) {
+        // Nothing typed was wrong, so the keyboard is where trying again is.
+        [self sayOutcome:words];
+        [[self window] makeFirstResponder:confirmButton];
+        [self tellWindow];
+        return;
+    }
+    input->invalid = YES;
+    [input->hint setStringValue:words ?: input->remedy];
+    [self refreshColors:nil];
+    [self resizeSubviewsWithOldSize:NSZeroSize];
+    [self focusFieldForKey:key selectingRange:NSMakeRange(0, NSUIntegerMax)];
+    [[body documentView] scrollRectToVisible:NSUnionRect([input->fieldLabel frame], [input->hint frame])];
+    LMAnnounce(input, [input->hint stringValue]);
+    [self tellWindow];
 }
 
 - (void)toggleDetails:(id)sender {
@@ -1527,10 +1710,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
 - (BOOL)validateSheetInput:(LMFormInput *)input {
     NSString *value = [input currentValue] ?: @"";
-    BOOL blank = ![[value stringByTrimmingCharactersInSet:
-        [NSCharacterSet whitespaceAndNewlineCharacterSet]] length];
     BOOL valid = YES;
-    if (blank) {
+    if ([input isBlank]) {
         valid = !input->required;
     } else if ([validator respondsToSelector:@selector(formSheet:acceptsValue:forKey:)]) {
         valid = [validator formSheet:self acceptsValue:value forKey:input->key];
@@ -1681,7 +1862,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
 - (void)submitSheet:(id)sender {
     (void)sender;
-    if (dismissed || submittingSheet) return;
+    if (dismissed || submittingSheet || working) return;
     if ([[NSApp currentEvent] type] == NSKeyDown && [[NSApp currentEvent] isARepeat]) return;
     submittingSheet = YES;
     LMFormInput *firstInvalid = nil;
@@ -1702,20 +1883,35 @@ static void LMAnnounce(NSView *view, NSString *text) {
         submittingSheet = NO;
         return;
     }
+    [self sayOutcome:nil];
+    BOOL closes = ![validator respondsToSelector:@selector(formSheetMayClose:)] || [validator formSheetMayClose:self];
     submittingSheet = NO;
-    [self finish:YES closing:NO];
+    if (closes) [self finish:YES closing:NO];
+}
+
+- (void)cancel:(id)sender {
+    if (!working) { [super cancel:sender]; return; }
+    if ([cancelButton isEnabled] && [validator respondsToSelector:@selector(formSheetStopWork:)])
+        [validator formSheetStopWork:self];
 }
 
 - (void)finish:(BOOL)accepted closing:(BOOL)closing {
+    [[self retain] autorelease];
     if (!dismissed) {
         for (LMFormSheetRow *row in entries) {
-            if (row->textInput) [row->textInput setDelegate:nil];
+            if (!row->textInput) continue;
+            [row->textInput setDelegate:nil];
+            // The sheet is drawn once more on its way out.
+            if (row->textInput->secret) [row->textInput setRevealed:NO];
         }
+        if (!accepted) [self clearSecrets];
         if ([self window] && [[[self window] firstResponder] isKindOfClass:[NSText class]]) {
             [[self window] makeFirstResponder:nil];
         }
     }
     [super finish:accepted closing:closing];
+    // The action has read what it needed.
+    [self clearSecrets];
 }
 
 @end
