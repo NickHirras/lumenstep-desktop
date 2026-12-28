@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import plistlib
 import re
 import secrets
@@ -1722,6 +1723,29 @@ class CastingUnitTests(unittest.TestCase):
         label = patch.object(casting, 'screencast_encoder_label', return_value='Software (H.264)')
         label.start()
         self.addCleanup(label.stop)
+
+    def test_activities_say_pairing_until_something_is_on_the_tv(self):
+        shown = {}
+
+        class Activities:
+            def set_local(self, _id, **row):
+                shown.update(row)
+
+            def drop_local(self, _id):
+                shown.clear()
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        svc = casting.CastingService(enabled=True, runtime_dir=Path(tmp.name), start_socket=False)
+        self.addCleanup(svc.shutdown)
+        svc.desktop = SimpleNamespace(activities=Activities())
+        svc._session_info = {'state': 'pairing', 'status': 'Waiting for its code', 'targetName': 'Den TV',
+                             'sourceMode': 'screen'}
+        svc._sync_activities()
+        self.assertEqual((shown['label'], shown['status']), ('Pairing with Den TV', 'Waiting for its code'))
+        svc._session_info.update(state='casting', status='Casting')
+        svc._sync_activities()
+        self.assertEqual((shown['label'], shown['status']), ('Screen Cast', 'Casting to Den TV'))
 
     def test_crypto_primitives_and_hap_socket(self):
         # TLV8 fragmentation > 255 bytes

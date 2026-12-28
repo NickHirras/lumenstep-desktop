@@ -495,12 +495,13 @@ class CastingService:
             return
         st = self._session_info.get('state', 'idle')
         if st in ('connecting', 'pairing', 'casting'):
-            label = self._session_info.get('mediaTitle') or f"{self._session_info.get('sourceMode', 'screen').title()} Cast"
             target_name = self._session_info.get('targetName') or 'TV'
-            status = (
-                f'Casting to {target_name}' if st == 'casting'
-                else f'Connecting to {target_name}…'
-            )
+            if st == 'casting':
+                label = self._session_info.get('mediaTitle') or f"{self._session_info.get('sourceMode', 'screen').title()} Cast"
+                status = f'Casting to {target_name}'
+            else:   # nothing is shown on it yet: say what it waits for
+                label = f'Pairing with {target_name}' if st == 'pairing' else f'Connecting to {target_name}'
+                status = self._session_info.get('status') or 'Connecting…'
             if self._session_info.get('paused'):
                 status = f'Paused on {target_name}'
             act.set_local(
