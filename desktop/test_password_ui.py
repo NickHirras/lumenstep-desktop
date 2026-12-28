@@ -52,7 +52,7 @@ def wait_for(what, check, seconds=5):
 
 def open_sheet(d):
     d.goto('change password')
-    assert page() == 'Users', page()
+    wait_for('Users did not open', lambda: page() == 'Users')
     d.focused(BUTTON)
     assert d.press('space') == [], d.last
     wait_for('the sheet did not open', lambda: SHEET in d.names())

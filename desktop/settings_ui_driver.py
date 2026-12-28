@@ -80,8 +80,16 @@ class Driver:
         self.key('ctrl+f')
         self.key('ctrl+a')
         self.type(query)
+        end = time.monotonic() + 10
+        while query not in self.typed() and time.monotonic() < end:
+            time.sleep(0.1)         # Return opens what matches so far
         self.key('Return')
         time.sleep(0.15)
+
+    def typed(self):
+        """What the field with the keyboard holds, as assistive technology reads it."""
+        return [Atspi.Text.get_text(node, 0, -1) for node in self.nodes()
+                if node.get_state_set().contains(Atspi.StateType.FOCUSED) and node.is_text()]
 
     def press(self, *names):
         """Everything these keys send."""
