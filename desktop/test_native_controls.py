@@ -330,24 +330,44 @@ class ControlIntegration(unittest.TestCase):
                             '-s', '80', '64', '-k', 'Return'], check=True)
             pump(2, lambda: set_volume.call_count == 2)
             set_volume.assert_called_with('sink', 64)
-            # Right output, center of the output slider. Only release sends
-            # an edit. A new default invalidates the gesture before release.
+            # Right output, center of the output slider. The volume is heard while it moves,
+            # at most every 40 ms, and always ends where the hand lets go.
             def point(x, y):
                 move(f"{round(800+800*x/right['width'])} {round(1000*y/right['height'])}")
 
+            def volumes():
+                return [call.args[1] for call in set_volume.call_args_list]
+
+            set_volume.reset_mock()
             point(375, 126)
             move('down')
-            point(470, 126)
-            self.assertEqual(set_volume.call_count, 2)
+            began = time.monotonic()
+            for x in range(385, 480, 10):
+                point(x, 126)
+            pump(2, lambda: len(volumes()) > 1)
+            held = volumes()
+            self.assertGreater(len(held), 1)
+            self.assertEqual(held, sorted(held))
             move('up')
-            pump(2, lambda: set_volume.call_count == 3)
+            pump(.25)
+            self.assertLessEqual(len(volumes()), (time.monotonic()-began)/.04 + 2)
+            self.assertGreaterEqual(volumes()[-1], held[-1])
+            # A new default output ends the drag. The rest of it reaches neither device.
+            point(400, 126)
             move('down')
+            count = len(volumes())
+            point(420, 126)
+            pump(2, lambda: len(volumes()) > count)
+            pump(.1)
+            count = len(volumes())
             replacement = dict(speaker, id='replacement')
             desktop.settings.data['sink'] = dict(devices=[replacement], selected=replacement)
             layers.controls.tick()
             pump(.25)
+            point(300, 126)
             move('up')
-            self.assertEqual(set_volume.call_count, 3)
+            pump(.25)
+            self.assertEqual(len(volumes()), count)
             subprocess.run(['wtype', '-s', '80', '-k', 'Escape'], check=True)
             pump(2, lambda: layers.controls.output is None)
 
