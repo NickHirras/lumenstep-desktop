@@ -185,7 +185,6 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - A drive that is pulled out during a copy keeps a hidden, unfinished folder.
 - Searching a PDF, copying its text and reading text from a scan still work on Preview's main loop.
 - The interface font has no arrows, so a few hints in other apps are drawn with question marks.
-- The theme checks a few files four times a second in every app. It is cheap, but could wait for a change instead.
 - The print notice redraws ten times a second even when its window is behind others.
 - Welcome, First Start and the installer do not follow the large text setting.
 - Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.

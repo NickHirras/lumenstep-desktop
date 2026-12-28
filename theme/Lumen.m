@@ -8,7 +8,9 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <limits.h>
 #include <spawn.h>
+#include <sys/inotify.h>
 #include <sys/wait.h>
 #include <signal.h>
 #import "../kit/LumenMotion.h"
@@ -3443,13 +3445,16 @@ LM_PANEL_NEVER_WAITS
     BOOL hasAppearance;
     BOOL active;
     BOOL refreshing;
-    NSTimer *watcher;
+    NSTimer *watcher;    // Only while a folder cannot be watched.
+    int changes;         // The kernel's notes about the files below, or -1.
+    struct { int id; char folder[PATH_MAX], name[NAME_MAX + 1]; } watched[4];
 }
 - (LMPalette)currentPalette;
 - (uint32_t)lumenAppearancePacked;
 - (uint32_t)lumenRefreshAppearance;
 - (void)checkAppearance:(NSTimer *)timer;
 - (void)checkTimeZone;
+- (void)stopWatcher;
 - (void)redrawAllWindows;
 @end
 
@@ -4720,12 +4725,12 @@ static BOOL lmIsInput(NSEvent *event) {
     if (!self) return nil;
     appearance = applicationAppearance();
     hasAppearance = YES;
+    changes = -1;
     return self;
 }
 
 - (void)dealloc {
-    [watcher invalidate];
-    [watcher release];
+    [self stopWatcher];
     [palette release];
     [super dealloc];
 }
@@ -4748,23 +4753,116 @@ static BOOL lmIsInput(NSEvent *event) {
     return [self lumenAppearancePacked];
 }
 
+// The appearance, the time zone and the account's formats are small files that
+// something else replaces. The kernel says when, so an app with nothing to do
+// sleeps. The folder is watched and not the file, which may not be there yet.
+static NSArray *lmWatchModes(void) {
+    // An open alert or menu changes its colors along with the compositor.
+    return [NSArray arrayWithObjects:NSDefaultRunLoopMode, NSModalPanelRunLoopMode, NSEventTrackingRunLoopMode, nil];
+}
+
+- (void)watch:(const char *)path at:(int)place {
+    const char *slash = strrchr(path, '/');
+    if (!slash || strlen(slash + 1) > NAME_MAX || slash - path >= PATH_MAX) return;
+    snprintf(watched[place].folder, PATH_MAX, "%.*s", slash == path ? 1 : (int)(slash - path), path);
+    snprintf(watched[place].name, NAME_MAX + 1, "%s", slash + 1);
+}
+
+// Whether all the folders are watched. Asking again is cheap, and finds one
+// that has been made or replaced.
+- (BOOL)watchFolders {
+    if (changes < 0) return NO;
+    BOOL all = YES;
+    for (int i = 0; i < 4; i++) {
+        if (!watched[i].folder[0]) continue;
+        watched[i].id = inotify_add_watch(changes, watched[i].folder, IN_CREATE | IN_MOVED_TO | IN_CLOSE_WRITE |
+            IN_DELETE | IN_MOVED_FROM | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR);
+        all = all && watched[i].id >= 0;
+    }
+    return all;
+}
+
+// Look now, and four times a second for as long as a folder cannot be watched.
+- (void)checkAll:(id)unused {
+    (void)unused;
+    BOOL all = [self watchFolders];
+    [self checkAppearance:nil];
+    if (all) {
+        [watcher invalidate];
+        [watcher release];
+        watcher = nil;
+    } else if (!watcher) {
+        watcher = [[NSTimer timerWithTimeInterval:0.25 target:self
+            selector:@selector(checkAll:) userInfo:nil repeats:YES] retain];
+        for (NSString *mode in lmWatchModes()) [[NSRunLoop currentRunLoop] addTimer:watcher forMode:mode];
+    }
+}
+
+// Defaults may be changed on any thread, and by an action that is still under way.
+- (void)checkSoon:(NSNotification *)note {
+    if (![NSThread isMainThread]) {
+        [self performSelectorOnMainThread:_cmd withObject:note waitUntilDone:NO];
+        return;
+    }
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(checkAll:) object:nil];
+    [self performSelector:@selector(checkAll:) withObject:nil afterDelay:0 inModes:lmWatchModes()];
+}
+
 - (void)startWatcher {
-    if (watcher) return;
-    watcher = [[NSTimer timerWithTimeInterval:0.25 target:self
-        selector:@selector(checkAppearance:) userInfo:nil repeats:YES] retain];
-    NSRunLoop *rl = [NSRunLoop currentRunLoop];
-    [rl addTimer:watcher forMode:NSDefaultRunLoopMode];
-    [rl addTimer:watcher forMode:NSRunLoopCommonModes];
-    // GNUstep leaves this out of the common modes, which kept an open alert
-    // in its old colors while the compositor had already switched.
-    [rl addTimer:watcher forMode:NSModalPanelRunLoopMode];
+    if (changes >= 0 || watcher) return;
+    char path[PATH_MAX];
+    const char *runtime = getenv("XDG_RUNTIME_DIR"), *zone = getenv("LUMEN_LOCALTIME");
+    memset(watched, 0, sizeof watched);
+    if (runtime && runtime[0] == '/') {
+        snprintf(path, sizeof path, "%s/lumen-appearance", runtime);
+        [self watch:path at:0];
+    }
+    [self watch:zone && *zone ? zone : "/etc/localtime" at:1];
+    LMFormatsSettingsPath(path, sizeof path, "LUMEN_FORMATS_FILE", "lumenstep-formats.conf");
+    [self watch:path at:2];
+    LMFormatsSettingsPath(path, sizeof path, NULL, "lumenstep-clock.json");
+    [self watch:path at:3];
+    changes = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (changes >= 0)
+        for (NSString *mode in lmWatchModes())
+            [[NSRunLoop currentRunLoop] addEvent:(void *)(intptr_t)changes type:ET_RDESC watcher:(id<RunLoopEvents>)self forMode:mode];
+    // An app may choose its own appearance, and one of the files may lead to another place.
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserver:self selector:@selector(checkSoon:) name:NSUserDefaultsDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(checkSoon:) name:NSApplicationDidBecomeActiveNotification object:nil];
+    [self checkAll:nil];
+}
+
+- (void)receivedEvent:(void *)data type:(RunLoopEventType)type extra:(void *)extra forMode:(NSString *)mode {
+    (void)data; (void)type; (void)extra; (void)mode;
+    char buffer[8192] __attribute__((aligned(__alignof__(struct inotify_event))));
+    BOOL ours = NO;
+    ssize_t count;
+    while ((count = read(changes, buffer, sizeof buffer)) > 0) {
+        for (char *at = buffer; at < buffer + count;) {
+            const struct inotify_event *event = (const struct inotify_event *)at;
+            // The folder itself went, or there were too many notes to keep: look at everything.
+            if (event->mask & (IN_Q_OVERFLOW | IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF)) ours = YES;
+            for (int i = 0; i < 4 && event->len; i++)
+                ours = ours || (event->wd == watched[i].id && !strcmp(event->name, watched[i].name));
+            at += sizeof *event + event->len;
+        }
+    }
+    if (ours) [self checkAll:nil];
 }
 
 - (void)stopWatcher {
-    if (!watcher) return;
     [watcher invalidate];
     [watcher release];
     watcher = nil;
+    if (changes < 0) return;
+    for (NSString *mode in lmWatchModes())
+        [[NSRunLoop currentRunLoop] removeEvent:(void *)(intptr_t)changes type:ET_RDESC forMode:mode all:YES];
+    close(changes);
+    changes = -1;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(checkAll:) object:nil];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:NSUserDefaultsDidChangeNotification object:nil];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:NSApplicationDidBecomeActiveNotification object:nil];
 }
 
 - (void)redrawAllWindows {
