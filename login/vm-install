@@ -31,7 +31,7 @@ if [[ $profile = desktop ]]; then
     apt-get -s --no-remove --install-recommends install lumenstep-desktop >/tmp/plan
     { dpkg-query -W -f='${Package}\n'; awk '/^Inst / {print $2}' /tmp/plan; } >/tmp/planned
     for pkg in epiphany-browser cups printer-driver-cups-pdf printer-driver-all rtkit avahi-daemon libnss-mdns udiskie udisks2 gvfs-backends \
-            pipewire-audio upower desktop-base fonts-noto-color-emoji gstreamer1.0-libav; do
+            pipewire-audio upower fonts-noto-color-emoji gstreamer1.0-libav; do
         grep -qx "$pkg" /tmp/planned || { echo "Missing recommendation: $pkg" >/dev/ttyS0; exit 1; }
     done
     echo LUMEN_RECOMMENDS_PASS >/dev/ttyS0

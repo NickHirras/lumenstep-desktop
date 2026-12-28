@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import struct
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
@@ -25,7 +26,7 @@ gi.require_version('GdkPixbuf', '2.0')
 from gi.repository import GdkPixbuf
 
 import art
-from backgrounds import BUILTINS, Gallery, render, thumbnail
+from backgrounds import BUILTINS, PERSONAL, WORKERS, Gallery, render, thumbnail
 
 
 class BackgroundTests(unittest.TestCase):
@@ -37,7 +38,7 @@ class BackgroundTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         for key, value in [('system_data_dirs', [str(root/'system')]), ('user_data_dir', str(root/'user')),
-                           ('user_config_dir', str(root/'.config')), ('user_special_dir', str(root/'Pics'))]:
+                           ('user_config_dir', str(root/'.config')), ('user_cache_dir', str(root/'.cache')), ('user_special_dir', str(root/'Pics'))]:
             mock = patch('backgrounds.GLib.get_' + key, return_value=value)
             mock.start()
             self.addCleanup(mock.stop)
@@ -137,12 +138,17 @@ class BackgroundTests(unittest.TestCase):
         self.assertIn(user, gallery.entries)
         self.assertIn(other, gallery.entries)
         page = gallery.request('filter', 2)
+        self.assertIn(system, gallery.entries)
+        self.assertNotIn(user, gallery.entries)
+        self.assertTrue(set(BUILTINS).isdisjoint(gallery.entries))
+        page = gallery.request('filter', PERSONAL)
+        self.assertFalse(page['removable'])
         self.assertEqual(page['total'], 32)
         self.assertNotIn('items', page)
         generation = page['generation']
         with patch('backgrounds.thumbnail', return_value='jpeg') as make:
-            self.assertEqual(len(gallery.previews(generation, 9)['items']), 8)
-            self.assertEqual(make.call_count, 8)
+            self.assertEqual(len(gallery.previews(generation, 9)['items']), WORKERS)
+            self.assertEqual(make.call_count, WORKERS)
             self.assertEqual(len(gallery.previews(generation, 30)['items']), 2)
             gallery.request('refresh', None)
             self.assertEqual(gallery.previews(generation, 9)['items'], [])
@@ -160,6 +166,7 @@ class BackgroundTests(unittest.TestCase):
             gallery.request('pick', builtin)
             self.assertEqual(Gallery(True).current, builtin)
         page = gallery.request('add', [str(source)])
+        page_index = page['index']
         page = gallery.previews(page['generation'], 0)
         self.assertTrue(page['items'][0]['preview'])
         self.assertEqual(page['items'][0]['name'], image)
@@ -168,7 +175,8 @@ class BackgroundTests(unittest.TestCase):
         gallery = Gallery(True)
         self.assertEqual(gallery.current, image)
         self.assertEqual(gallery.sources, [str(source)])
-        gallery.request('filter', 3)
+        page = gallery.request('filter', page_index)
+        self.assertTrue(page['removable'])
         other = self.picture('New collection/extra.png')
         gallery.request('refresh', None)
         self.assertIn(other, gallery.entries)
@@ -183,6 +191,93 @@ class BackgroundTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             thumbnail(image)
         self.assertIn(other, json.loads(gallery.config.read_text())['sources'])
+
+    def test_return_from_personal_photo(self):
+        photo = self.picture('Summer.png')
+        gallery = Gallery(True)
+        gallery.request('add', [photo])
+        gallery.request('pick', photo)
+        gallery = Gallery(True)
+        page = gallery.request('open', None)
+        self.assertEqual(gallery.entries[page['selected']], photo)
+        self.assertEqual(tuple(gallery.entries[:len(BUILTINS)]), BUILTINS)
+        page = gallery.request('filter', page['sources'].index('LumenStep'))
+        self.assertEqual(tuple(gallery.entries), BUILTINS)
+        self.assertFalse(page['removable'])
+        self.assertEqual(page['selected'], -1)
+        gallery.request('pick', 'Prism')
+        self.assertEqual(Gallery(True).current, 'Prism')
+        self.assertEqual(Gallery(True).sources, [photo])
+
+    def test_parallel_scroll_back_and_refresh(self):
+        for i in range(12):
+            self.picture(f'user/backgrounds/{i}.png')
+        gallery = Gallery(False)
+        gen = gallery.request('filter', PERSONAL)['generation']
+        barrier = threading.Barrier(WORKERS, timeout=5)
+
+        def decode(name):
+            barrier.wait()
+            return 'jpeg'
+
+        with patch('backgrounds.thumbnail', side_effect=decode) as make:
+            self.assertEqual(len(gallery.previews(gen, 0)['items']), WORKERS)
+            make.side_effect = None
+            make.return_value = 'jpeg'
+            i = 0
+            while i < 12:
+                i += len(gallery.previews(gen, i)['items'])
+            gallery.previews(gen, 0)
+            self.assertEqual(make.call_count, 12)
+            gen = gallery.request('refresh', None)['generation']
+            gallery.previews(gen, 0)
+            self.assertEqual(make.call_count, 12)
+            self.assertFalse((self.root/'.cache').exists())
+
+    def test_large_collection_outlives_memory_cache(self):
+        folder = self.root/'Album'
+        folder.mkdir()
+        for i in range(600):
+            (folder/f'{i:03}.jpg').touch()
+        gallery = Gallery(True)
+        gallery.request('open', None)
+        gen = gallery.request('add', [str(folder)])['generation']
+        sample = thumbnail('Dusk')
+        with patch('backgrounds.thumbnail', return_value=sample) as make:
+            i = 0
+            while i < 600:
+                batch = gallery.previews(gen, i)['items']
+                self.assertTrue(batch)
+                i += len(batch)
+            self.assertLess(len(gallery.cache), 600)
+            self.assertEqual(make.call_count, 600)
+            for start in range(592, -1, -8):
+                batch = gallery.previews(gen, start)['items']
+                self.assertEqual([item['preview'] for item in batch], [sample] * 8)
+            self.assertEqual(make.call_count, 600)
+
+    def test_disk_previews_follow_changes_across_sessions(self):
+        path = self.picture('user/backgrounds/one.png')
+        self.picture('user/backgrounds/two.png')
+
+        def load(gallery):
+            gallery.request('open', None)
+            gen = gallery.request('filter', PERSONAL)['generation']
+            return [item['preview'] for item in gallery.previews(gen, 0)['items']]
+
+        first = load(Gallery(True))
+        self.assertTrue(all(first))
+        gallery = Gallery(True)
+        with patch('backgrounds.thumbnail', wraps=thumbnail) as make:
+            self.assertEqual(load(gallery), first)
+            make.assert_not_called()
+            render('Prism', 150, 150).write_to_png(path)
+            changed = load(gallery)
+            self.assertNotEqual(first[0], changed[0])
+            self.assertEqual(first[1], changed[1])
+            make.assert_called_once_with(path)
+            Path(path).unlink()
+            self.assertEqual(load(gallery), first[1:])
 
     def test_previous_selection(self):
         (self.root/'.config').mkdir()

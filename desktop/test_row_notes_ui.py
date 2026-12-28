@@ -125,6 +125,61 @@ def check_wallpaper(d):
     print('Desktop & Dock: a damaged wallpaper is refused, and a whole one shows')
 
 
+def check_gallery(d):
+    from backgrounds import Gallery, BUILTINS
+    gallery = Gallery(False)
+    photo = str(Path(OUT, 'Summer.png'))
+    subprocess.run(['convert', '-size', '200x120', 'xc:#20C040', photo], check=True)
+    # Reopen on a saved photo well below the first screen.
+    folder = Path(OUT, 'pictures')
+    folder.mkdir(exist_ok=True)
+    for i in range(40):
+        (folder/f'{i}.png').write_bytes(Path(photo).read_bytes())
+    gallery.sources = [str(folder), photo]
+    gallery.current = photo
+    d.resize(1140, 920)
+    Page(d, 'desktop', wallpaper=photo)
+    expect(d.click('browse'), 'gallery.open')
+    state = gallery.request('open', None)
+    assert state['selected'] >= 40
+
+    def show(state):
+        messages = d.push({}, wallpaper=gallery.current, gallery=state)
+        generation, start = expect(messages, 'gallery.previews')[1]
+        assert start == 0, start
+        return d.push({}, previews=gallery.previews(generation, start))
+
+    # Fill the rest of the first viewport and scroll away and back. A return
+    # to the first rows should not need another trip to the shell.
+    messages = show(state)
+    x, y, _, _ = d.frame('gallery.filter')
+
+    def fill(messages):
+        while messages:
+            generation, start = expect(messages, 'gallery.previews')[1]
+            assert start >= len(BUILTINS), start
+            messages = d.push({}, previews=gallery.previews(generation, start), wait=0.2)
+
+    fill(messages)
+    d.xdo('mousemove', '--window', d.window, str(x), str(y + 150),
+          'click', '--repeat', '16', '--delay', '30', '5')
+    messages = d.messages()
+    expect(messages, 'gallery.previews')
+    fill(messages)
+    d.xdo('click', '--repeat', '16', '--delay', '30', '4')
+    returned = d.messages()
+    assert not returned, returned
+
+    d.xdo('mousemove', '--window', d.window, str(x), str(y), 'click', '1')
+    expect(d.press('Down', 'Return'), 'gallery.filter', 1)
+    show(gallery.request('filter', 1))
+    names = d.names()
+    assert 'Collection, LumenStep' in names and set(BUILTINS).issubset(names), names
+    assert 'Remove source' not in names
+    d.shot('wallpapers-lumenstep')
+    expect(d.press('Tab', 'Right', 'Return'), 'gallery.pick', 'Dawn')
+
+
 def check_appearance(d):
     page = Page(d, 'appearance', accent='1766D8', tinted=0, mode=0, lightTime='07:00', darkTime='19:00')
     d.click('custom')
@@ -810,7 +865,7 @@ def check_stopping(d):
     print('Asked to stop while it draws a page, Settings stops, fifteen times of fifteen')
 
 
-CHECKS = [check_desktop, check_wallpaper, check_appearance, check_typography, check_lock, check_power, check_sound_and_displays, check_adaptive_brightness, check_input, check_about,
+CHECKS = [check_desktop, check_wallpaper, check_gallery, check_appearance, check_typography, check_lock, check_power, check_sound_and_displays, check_adaptive_brightness, check_input, check_about,
           check_privacy, check_users, check_printers, check_casting, check_pairing, check_actions, check_actions_tabs,
           check_network, check_preview,
           check_stopping]

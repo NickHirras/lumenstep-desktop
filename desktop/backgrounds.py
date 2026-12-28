@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Local wallpaper sources and viewport previews for the native Settings app."""
 import base64
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -10,10 +14,16 @@ import cairo
 import gi
 gi.require_version('Gdk', '3.0')
 from gi.repository import Gdk, GdkPixbuf, GLib
+from PIL import Image
 from art import wallpaper
 
 BUILTINS = ('Dusk', 'Dawn', 'Aurora', 'Dunes', 'Fjord', 'Canopy', 'Prism', 'Obsidian')
+COLLECTIONS = ('All backgrounds', 'LumenStep', 'System', 'My backgrounds')
+ALL, LUMENSTEP, SYSTEM, PERSONAL = range(len(COLLECTIONS))
 BATCH = 8
+CACHE_SIZE = 512
+DISK_LIMIT = 2048
+WORKERS = 3
 EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tiff', '.tif', '.svg', '.jxl', '.avif'}
 ERRORS = (GLib.Error, OSError, ValueError, OverflowError, cairo.Error)
 
@@ -49,8 +59,12 @@ def render(name, width, height):
 def thumbnail(name):
     surface = render(name, 168, 94)
     pix = Gdk.pixbuf_get_from_surface(surface, 0, 0, 168, 94)
-    _, data = pix.save_to_bufferv('jpeg', ['quality'], ['88'])
-    return base64.b64encode(data).decode('ascii')
+    # Encode our own small RGB buffer locally. GdkPixbuf's JPEG writer
+    # otherwise starts a sandboxed image editor for a thumbnail on Ubuntu.
+    data = BytesIO()
+    Image.frombytes('RGB', (168, 94), pix.get_pixels(), 'raw', 'RGB', pix.get_rowstride()).save(
+        data, 'JPEG', quality=88)
+    return base64.b64encode(data.getvalue()).decode('ascii')
 
 
 def images(path):
@@ -71,6 +85,10 @@ class Gallery:
         self.current, self.sources = 'Dusk', []
         self.index = self.generation = 0
         self.entries = []
+        self.cache = OrderedDict()
+        self.cache_dir = Path(GLib.get_user_cache_dir()) / 'lumenstep' / 'wallpapers' if personal else None
+        self.writes = 0
+        self.decoders = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix='wallpaper')
         if personal:
             if (Path.home()/'.config/lumenstep-dawn').exists():
                 self.current = 'Dawn'
@@ -94,28 +112,32 @@ class Gallery:
         os.replace(f.name, self.config)
 
     def scan(self):
-        system = [Path(p)/d for p in GLib.get_system_data_dirs() for d in ('backgrounds','wallpapers')]
-        system.append(Path('/usr/share/images/desktop-base'))
-        system.extend(Path('/usr/share/desktop-base').glob('*/wallpaper'))
-        user = [Path(GLib.get_user_data_dir())/d for d in ('backgrounds','wallpapers')]
-        pictures = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
-        user.extend(Path(pictures or Path.home()/'Pictures')/d for d in ('Wallpapers','Backgrounds'))
-        groups = [[], system, user] + [[Path(p)] for p in self.sources]
-        self.entries = []
+        self.entries = list(BUILTINS) if self.index in (ALL, LUMENSTEP) else []
+        if self.index == LUMENSTEP:
+            return
+        roots = []
+        if self.index in (ALL, SYSTEM):
+            system = [Path(p)/d for p in GLib.get_system_data_dirs() for d in ('backgrounds', 'wallpapers')]
+            system.append(Path('/usr/share/images/desktop-base'))
+            system.extend(Path('/usr/share/desktop-base').glob('*/wallpaper'))
+            roots.extend(system)
+        if self.index in (ALL, PERSONAL):
+            user = [Path(GLib.get_user_data_dir())/d for d in ('backgrounds', 'wallpapers')]
+            pictures = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
+            user.extend(Path(pictures or Path.home()/'Pictures')/d for d in ('Wallpapers', 'Backgrounds'))
+            roots.extend(user)
+            roots.extend(Path(p) for p in self.sources)
+        elif self.index >= len(COLLECTIONS):
+            roots.append(Path(self.sources[self.index - len(COLLECTIONS)]))
         seen = set()
-        for i, roots in enumerate(groups):
-            if self.index and self.index != i and not (self.index == 2 and i >= 3):
-                continue
-            if not i:
-                self.entries.extend(BUILTINS)
-            for root in roots:
-                for path in images(root):
-                    if path.suffix.lower() not in EXTENSIONS or not path.is_file():
-                        continue
-                    key = os.path.realpath(path)
-                    if key not in seen:
-                        seen.add(key)
-                        self.entries.append(str(path))
+        for root in roots:
+            for path in images(root):
+                if path.suffix.lower() not in EXTENSIONS or not path.is_file():
+                    continue
+                key = os.path.realpath(path)
+                if key not in seen:
+                    seen.add(key)
+                    self.entries.append(str(path))
 
     def request(self, action, value):
         # Called serially on a worker, never during GTK drawing.
@@ -126,20 +148,20 @@ class Gallery:
                 if not p.is_absolute():
                     raise ValueError()
                 if not p.is_dir():
-                    thumbnail(path)
+                    self.validate(path)
                 if path not in self.sources and path not in added:
                     added.append(path)
             self.sources.extend(added)
-            self.index = self.sources.index(value[0]) + 3 if len(value) == 1 else 2
+            self.index = self.sources.index(value[0]) + len(COLLECTIONS) if len(value) == 1 else PERSONAL
             self.save()
-        elif action == 'remove' and self.index >= 3:
-            self.sources.pop(self.index-3)
+        elif action == 'remove' and self.index >= len(COLLECTIONS):
+            self.sources.pop(self.index - len(COLLECTIONS))
             self.index = 0
             self.save()
-        elif action == 'filter' and 0 <= value < 3+len(self.sources):
+        elif action == 'filter' and 0 <= value < len(COLLECTIONS) + len(self.sources):
             self.index = value
         elif action == 'pick' and value in self.entries:
-            thumbnail(value)
+            self.validate(value)
             self.current = value
             self.save()
         elif action == 'open':
@@ -147,22 +169,102 @@ class Gallery:
         elif action != 'refresh':
             raise ValueError()
         if action != 'pick':
+            if action == 'open' and self.cache_dir:
+                self.trim_cache()
             self.scan()
             self.generation += 1
         return dict(total=len(self.entries), generation=self.generation,
                     selected=self.entries.index(self.current) if self.current in self.entries else -1,
                     current=self.current, index=self.index,
-                    sources=['All backgrounds','System','My backgrounds',*self.sources])
+                    removable=self.index >= len(COLLECTIONS), sources=[*COLLECTIONS, *self.sources])
+
+    def trim_cache(self):
+        # Each file is a single small JPEG. Never put originals or their
+        # filenames in the cache, or write anything in Preview.
+        try:
+            self.cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            files = sorted(self.cache_dir.glob('*.jpg'), key=lambda p: p.stat().st_mtime_ns)
+            for path in files[:-DISK_LIMIT]:
+                path.unlink()
+        except OSError:
+            pass  # A read-only or full cache must not prevent browsing.
+
+    def cached(self, name):
+        if name in BUILTINS:
+            key = name
+        else:
+            info = os.stat(name)
+            key = (name, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        if key in self.cache:
+            self.cache.move_to_end(key)
+            return key, None, self.cache[key]
+        if not self.cache_dir or name in BUILTINS:
+            return key, None, None
+        digest = hashlib.sha256(repr(('v1', key)).encode()).hexdigest()
+        path = self.cache_dir / (digest + '.jpg')
+        try:
+            with path.open('rb') as stream:
+                data = stream.read(65536)
+            if data.startswith(b'\xff\xd8') and data.endswith(b'\xff\xd9'):
+                return key, path, base64.b64encode(data).decode('ascii')
+        except OSError:
+            pass
+        return key, path, None
+
+    def validate(self, name):
+        key, path, preview = self.cached(name)
+        if preview is None:
+            self.remember(key, path, thumbnail(name))
+
+    def remember(self, key, path, preview):
+        self.cache[key] = preview
+        if len(self.cache) > CACHE_SIZE:
+            self.cache.popitem(last=False)
+        if path is None:
+            return
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=self.cache_dir, delete=False) as f:
+                temporary = Path(f.name)
+                f.write(base64.b64decode(preview))
+            temporary.replace(path)
+        except OSError:
+            if temporary:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return
+        self.writes += 1
+        if self.writes % 128 == 0:
+            self.trim_cache()
 
     def previews(self, generation, start):
-        # Never accept a path from the view. An older scan may finish after
-        # the user has already switched collections.
+        # The serial wallpaper worker owns both caches and the scan. Only
+        # independent decodes run in parallel. Limit cold work to one wave
+        # so a scroll jump never queues a whole collection of originals.
         items = []
+        pending = []
         if generation == self.generation and type(start) is int and 0 <= start < len(self.entries):
             for name in self.entries[start:start+BATCH]:
+                item = dict(name=name, preview='')
+                items.append(item)
                 try:
-                    preview = thumbnail(name)
+                    key, path, preview = self.cached(name)
+                except OSError:
+                    continue
+                if preview is None:
+                    pending.append((item, key, path, self.decoders.submit(thumbnail, name)))
+                    if len(pending) >= WORKERS and name not in BUILTINS:
+                        break
+                else:
+                    item['preview'] = preview
+                    self.remember(key, None, preview)
+            for item, key, path, job in pending:
+                try:
+                    preview = job.result()
                 except ERRORS:
-                    preview = ''
-                items.append(dict(name=name, preview=preview))
+                    continue
+                item['preview'] = preview
+                self.remember(key, path, preview)
         return dict(generation=generation, start=start, items=items)

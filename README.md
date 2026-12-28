@@ -69,7 +69,7 @@ To open a [network folder](files/README.md#network-folders), choose **Connect to
 
 In an installed session, double-click an MP4 in Files to play it in [Watch](tv/README.md). Double-click an MP3 for the compact [Listen](music/README.md) player, or select several songs and press **Return** to play them in order. Choose **Add to Library** to keep a track. **Space** still previews the selection in Files. Change the players in **System Settings → Default Apps**.
 
-APT normally recommends services for networking, sound, printing, discovery, storage and power management, plus fonts, wallpapers and media codecs. Review APT’s proposed changes. Add `--no-install-recommends` for a lean install. Some host services still need desktop integration.
+APT normally recommends services for networking, sound, printing, discovery, storage and power management, plus fonts and media codecs. Review APT’s proposed changes. Add `--no-install-recommends` for a lean install. Some host services still need desktop integration.
 
 The [package guide](login/README.md) covers minimal installs, profile migration, removal and APT signing. Run `./lumen session-test` for automated installation and login tests in a disposable QEMU guest.
 
@@ -115,7 +115,7 @@ Press **Super**, search for **System Settings** or **Preferences**, and press **
 
 ### Wallpapers
 
-Open **System Settings → Desktop & Dock → Browse**. Scroll through the collection and choose a thumbnail to apply it immediately. The grid fills the available width and loads previews as you scroll. Eight built-in procedural wallpapers ship out of the box (**Dusk**, **Dawn**, **Aurora**, **Dunes**, **Fjord**, **Canopy**, **Prism** and **Obsidian**). Switch collections to browse installed backgrounds, your pictures or an added source. **Add Files** accepts individual images. **Add Folder** includes subfolders. Use **Refresh** to pick up changes. **Remove source** stops listing that source without deleting your pictures. Keep linked originals available. If the selected file goes missing, the desktop falls back to Dusk.
+Open **System Settings → Desktop & Dock → Browse**. Choose **LumenStep** in **Collection** to return to the built-in designs. They also appear first in **All backgrounds**. Choose a thumbnail to apply it immediately. The grid fills the available width and loads previews as you scroll. Eight built-in procedural wallpapers ship out of the box (**Dusk**, **Dawn**, **Aurora**, **Dunes**, **Fjord**, **Canopy**, **Prism** and **Obsidian**). **System** lists other installed backgrounds. **My backgrounds** includes your pictures and added sources. **Add Files** accepts individual images. **Add Folder** includes subfolders. Use **Refresh** to pick up changes. Personal sessions reuse small previews in `$XDG_CACHE_HOME/lumenstep/wallpapers` (normally under `~/.cache`) until the original changes or the preview is evicted. Preview sessions keep thumbnails in memory only. **Remove source** stops listing that source without deleting your pictures. Keep linked originals available. If the selected file goes missing, the desktop falls back to Dusk.
 
 The gallery looks in the system and user XDG data directories under `backgrounds` and `wallpapers`, Debian’s desktop-base images, and the Wallpapers and Backgrounds folders in Pictures. Static images use installed GdkPixbuf decoders and a centered crop. Personal sessions remember the choice and added paths in `$XDG_CONFIG_HOME/lumenstep-wallpaper.json` (normally under `~/.config`). Preview keeps them only for that session.
 

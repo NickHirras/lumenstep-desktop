@@ -654,6 +654,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (NSRect)tile:(int)i;
 - (void)configure:(NSDictionary *)gallery owner:(SettingsView *)view;
 - (void)receive:(NSDictionary *)batch;
+- (void)requestPreviews;
 - (void)fit;
 @end
 
@@ -3204,22 +3205,25 @@ static NSArray *bundledProfileAvatars(void) {
     NSMutableArray *ids=[NSMutableArray arrayWithCapacity:total];
     for (int i=0;i<total;i++) [ids addObject:[NSString stringWithFormat:@"%d/%d",generation,i]];
     [self publishRows:ids selected:index>=0 && index<total ? [ids objectAtIndex:index] : nil];
-    cursor=MAX(0,index);
+    // All backgrounds starts with LumenStep, even when a personal photo is active.
+    cursor=number(gallery,@"index") ? MAX(0,index) : 0;
     [self scrollPoint:NSZeroPoint];
-    if (cursor<total) [self scrollRectToVisible:[self tile:cursor]];
+    if (cursor && cursor<total) [self scrollRectToVisible:[self tile:cursor]];
 }
 - (void)receive:(NSDictionary *)batch {
     if (number(batch,@"generation")!=generation) return;
     waiting=NO;
     int i=number(batch,@"start");
     for (NSDictionary *item in field(batch,@"items")) {
+        if ([tiles objectForKey:[NSNumber numberWithInt:i]]) { i++; continue; }
         NSData *data=[[[NSData alloc] initWithBase64EncodedString:text(item,@"preview") options:0] autorelease];
         NSImage *image=[data length] ? [[[NSImage alloc] initWithData:data] autorelease] : nil;
+        [self setNeedsDisplayInRect:[self tile:i]];
         [tiles setObject:[NSArray arrayWithObjects:text(item,@"name"),image,nil]
                   forKey:[NSNumber numberWithInt:i++]];
     }
     LMAccessibilityCollectionDidChange(self);
-    [self setNeedsDisplay:YES];
+    [self requestPreviews];
 }
 - (BOOL)lumenAccessibilityIsGrid { return YES; }
 - (NSString *)accessibilityLabel { return @"Wallpapers"; }
@@ -3248,25 +3252,42 @@ static NSArray *bundledProfileAvatars(void) {
     NSUInteger next=LMCollectionMove((LMCollectionLayout){.columns=columns,.count=total},cursor,key);
     if (next!=cursor) [self lumenAccessibilityFocusAtIndex:next];
 }
+- (void)requestPreviews {
+    if (waiting || !total || !columns || ![self window]) return;
+    NSRect viewport=[self visibleRect];
+    if (NSIsEmptyRect(viewport)) return;
+    int start=MAX(0,(int)floor(NSMinY(viewport)/rowHeight)*columns);
+    // Fill the viewport first, then a screen on either side. Re-evaluate
+    // on each reply so a jump skips the intervening originals.
+    int end=MIN(total,(int)ceil(NSMaxY(viewport)/rowHeight)*columns);
+    // Keep the lookahead distance constant as a partial row enters or leaves.
+    int screen=((int)ceil(NSHeight(viewport)/rowHeight)+1)*columns;
+    int next=-1;
+    for (int i=start;i<MIN(total,end+screen);i++)
+        if (![tiles objectForKey:[NSNumber numberWithInt:i]]) { next=i; break; }
+    if (next<0)
+        for (int i=MAX(0,start-screen);i<start;i++)
+            if (![tiles objectForKey:[NSNumber numberWithInt:i]]) { next=i; break; }
+    if (next<0) return;
+    waiting=YES;
+    [owner send:@"gallery.previews" value:[NSArray arrayWithObjects:
+        [NSNumber numberWithInt:generation],[NSNumber numberWithInt:next],nil]];
+}
 - (void)drawRect:(NSRect)dirty {
     [LMColorWindowBg() set]; NSRectFill(dirty);
     if (!total || !columns) return;
+    [self requestPreviews];
     NSRect viewport=[self visibleRect];
     int start=MAX(0,(int)floor(NSMinY(viewport)/rowHeight)*columns);
-    int end=MIN(total,((int)ceil(NSMaxY(viewport)/rowHeight)+1)*columns);
-    // Keep one screen on either side. Request only one batch at a time,
-    // so a drag to the end of a large collection skips intervening images.
-    int span=end-start;
-    for (NSNumber *key in [tiles allKeys])
-        if ([key intValue]<start-span || [key intValue]>=end+span)
-            [tiles removeObjectForKey:key];
+    int end=MIN(total,(int)ceil(NSMaxY(viewport)/rowHeight)*columns);
+    // Retain nearby decoded images (168 × 94) across scroll reversals.
+    int span=MAX(48,end-start+columns);
+    if ([tiles count]>span)
+        for (NSNumber *key in [tiles allKeys])
+            if ([key intValue]<start-span || [key intValue]>=end+span)
+                [tiles removeObjectForKey:key];
     for (int i=start;i<end;i++) {
         NSArray *item=[tiles objectForKey:[NSNumber numberWithInt:i]];
-        if (!item && !waiting) {
-            waiting=YES;
-            [owner send:@"gallery.previews" value:[NSArray arrayWithObjects:
-                [NSNumber numberWithInt:generation],[NSNumber numberWithInt:i],nil]];
-        }
         NSRect cell=[self tile:i];
         if (!NSIntersectsRect(cell,dirty)) continue;
         NSString *name=[item firstObject];
@@ -6018,7 +6039,7 @@ static BOOL wholeState(id message) {
         [self button:@"Add Files…" key:@"addFiles"],[self button:@"Add Folder…" key:@"addFolder"],
         [self button:@"Refresh" key:@"gallery.refresh"],nil];
     int index=number(gallery,@"index");
-    if ([gallery count] && index>=3) {
+    if (number(gallery,@"removable")) {
         NSButton *remove=[self button:@"Remove source" key:@"gallery.remove"];
         [remove setToolTip:@"Original files stay on disk."];
         [topBtns addObject:remove];

@@ -51,7 +51,7 @@ podman run --rm --init -e DEBIAN_FRONTEND=noninteractive \
     for pkg in lumenstep-inference lumenstep-boot greetd lumenstep-greeter gnome-keyring libpam-gnome-keyring epiphany-browser mate-polkit pkexec wlopm cups cups-pk-helper python3-cups ipp-usb printer-driver-cups-pdf printer-driver-hpcups rtkit dbus-user-session libpam-systemd polkitd xdg-desktop-portal \
         xdg-desktop-portal-gtk xdg-user-dirs gvfs-backends gvfs-fuse udisks2 udiskie \
         snapd flatpak gir1.2-flatpak-1.0 python3-gi python3-pil \
-        desktop-base pipewire-audio wireplumber upower power-profiles-daemon avahi-daemon \
+        pipewire-audio wireplumber upower power-profiles-daemon avahi-daemon \
         libnss-mdns fonts-noto-color-emoji gstreamer1.0-plugins-good gstreamer1.0-libav \
         mesa-libgallium libfdk-aac2 gstreamer1.0-fdkaac intel-media-va-driver-non-free i965-va-driver-shaders; do
         dpkg-query -W -f="\${Status}" "$pkg" | grep -qx "install ok installed" || { echo "Missing $pkg"; exit 1; }
