@@ -854,7 +854,8 @@ class CaptureUnitTests(unittest.TestCase):
             first, second = Path(tmp, 'Screencast.mp4'), Path(tmp, '.Screencast.part001.mp4')
             first.write_bytes(b'before the pause')
             self.assertTrue(svc._start_recording_segment(spec, second))
-            writer = svc.ffmpeg_proc
+            pictures, writer = svc.screencopy_proc, svc.ffmpeg_proc
+            self.addCleanup(pictures.wait, 5)
             self.assertEqual(os.getsid(writer.pid), writer.pid)
             svc.active_record_path, svc._record_segments = first, [first, second]
             time.sleep(1)
