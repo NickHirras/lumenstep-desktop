@@ -15,6 +15,7 @@ import hmac
 import secrets
 import socket
 import struct
+import time
 
 # HAP TLV8 tag constants
 TLV_METHOD = 0x00
@@ -576,9 +577,24 @@ class HAPSRPServer:
 
 # --- HAP Encrypted Control Socket ---
 
-def _recv_exact(sock: socket.socket, count: int) -> bytes:
+# The most a device's HTTP or RTSP answer may hold before and after its blank line.
+MAX_HEAD = 64 * 1024
+MAX_BODY = 1024 * 1024
+
+
+def body_length(headers: dict[str, str]) -> int:
+    """The length an answer announces, which must be a plain number within reason."""
+    value = headers.get('content-length', '') or '0'
+    if not (value.isascii() and value.isdigit() and len(value) <= 7 and int(value) <= MAX_BODY):
+        raise ValueError('Not a length that can be read')
+    return int(value)
+
+
+def _recv_exact(sock: socket.socket, count: int, deadline: float | None = None) -> bytes:
     buf = bytearray()
     while len(buf) < count:
+        if deadline is not None and time.monotonic() > deadline:
+            raise TimeoutError('The answer took too long')
         chunk = sock.recv(count - len(buf))
         if not chunk:
             raise EOFError('Socket closed')
@@ -613,18 +629,21 @@ class HAPEncryptedSocket:
             self.sock.sendall(hdr + enc)
             pos += len(chunk)
 
-    def recv_decrypted(self) -> bytes:
-        hdr = _recv_exact(self.sock, 2)
+    def recv_decrypted(self, deadline: float | None = None) -> bytes:
+        hdr = _recv_exact(self.sock, 2, deadline)
         (length,) = struct.unpack('<H', hdr)
-        payload = _recv_exact(self.sock, length + 16)
+        payload = _recv_exact(self.sock, length + 16, deadline)
         nonce = b'\x00\x00\x00\x00' + struct.pack('<Q', self.read_counter)
         self.read_counter += 1
         return chacha20_poly1305_decrypt(self.read_key, nonce, payload, aad=hdr)
 
-    def read_http_message(self) -> tuple[str, dict[str, str], bytes]:
+    def read_http_message(self, seconds: float = 15.0) -> tuple[str, dict[str, str], bytes]:
         """Read one HTTP/RTSP request or response from the decrypted stream."""
+        deadline = time.monotonic() + seconds
         while b'\r\n\r\n' not in self._buf:
-            self._buf.extend(self.recv_decrypted())
+            self._buf.extend(self.recv_decrypted(deadline))
+            if len(self._buf) > MAX_HEAD + MAX_BODY:
+                raise ValueError('The answer is too long')
         sep = self._buf.index(b'\r\n\r\n')
         head_raw = bytes(self._buf[:sep]).decode('latin-1')
         del self._buf[:sep + 4]
@@ -635,9 +654,9 @@ class HAPEncryptedSocket:
             if ':' in line:
                 k, v = line.split(':', 1)
                 headers[k.strip().lower()] = v.strip()
-        content_len = int(headers.get('content-length', '0') or '0')
+        content_len = body_length(headers)
         while len(self._buf) < content_len:
-            self._buf.extend(self.recv_decrypted())
+            self._buf.extend(self.recv_decrypted(deadline))
         body = bytes(self._buf[:content_len])
         del self._buf[:content_len]
         return start_line, headers, body

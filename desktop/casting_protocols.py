@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -153,6 +154,14 @@ def no_code_reason(target: CastTarget, code: int) -> str:
     return f'{target.name} does not accept this computer. Allow it in that device’s AirPlay settings, then try again.'
 
 
+def _number(info: object, key: str) -> int:
+    """A whole number from what a device said about itself, or 0 where it said something else."""
+    try:
+        return int(info.get(key) or 0) if isinstance(info, dict) else 0
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 # --- Pure-stdlib mDNS / DNS-SD codec ---
 
 def _encode_dns_name(name: str) -> bytes:
@@ -173,8 +182,10 @@ def _decode_dns_name(packet: bytes, offset: int) -> tuple[str, int]:
     jumped = False
     end_pos = offset
     seen: set[int] = set()
+    size = 0
     while pos < len(packet):
-        if pos in seen:
+        # A name is 255 bytes at most. Longer ones only make decoding slow.
+        if pos in seen or size > 255:
             break
         seen.add(pos)
         length = packet[pos]
@@ -195,6 +206,7 @@ def _decode_dns_name(packet: bytes, offset: int) -> tuple[str, int]:
         if pos + length > len(packet):
             break
         labels.append(packet[pos:pos + length].decode('utf-8', 'replace'))
+        size += length + 1
         pos += length
     return '.'.join(labels) + ('.' if labels else ''), end_pos
 
@@ -426,6 +438,9 @@ def parse_mdns_records(records: list[dict]) -> list[CastTarget]:
     return list(targets.values())
 
 
+MDNS_MAX_RECORDS = 4096
+
+
 def query_mdns_services(
     timeout: float = 1.2,
     *,
@@ -450,7 +465,8 @@ def query_mdns_services(
         while time.monotonic() < deadline:
             try:
                 data, _ = sock.recvfrom(65535)
-                records.extend(decode_dns_packet(data))
+                # A flood of answers must not fill memory or the list of screens.
+                records.extend(decode_dns_packet(data)[:max(0, MDNS_MAX_RECORDS - len(records))])
             except socket.timeout:
                 continue
             except OSError:
@@ -638,7 +654,7 @@ def probe_address(raw: str, timeout: float = 1.2) -> CastTarget | None:
     if tcp_open(airplay_port) and (explicit_port is None or explicit_port == 7000):
         info = fetch_airplay_info(resolved_ip, airplay_port, timeout=timeout)
         name = _clean_label((info or {}).get('name') or host)
-        flags = int((info or {}).get('statusFlags', 0) or 0)
+        flags = _number(info, 'statusFlags')
         return CastTarget(
             id=f"airplay:{(info or {}).get('deviceID') or f'{resolved_ip}:{airplay_port}'}",
             name=name,
@@ -652,7 +668,7 @@ def probe_address(raw: str, timeout: float = 1.2) -> CastTarget | None:
             supports_audio=True,
             manual=True,
             requires_pin=bool(flags & AIRPLAY_CODE_FLAGS),
-            features=int((info or {}).get('features', 0) or 0),
+            features=_number(info, 'features'),
         )
     mice_port = explicit_port if explicit_port else 7250
     if tcp_open(mice_port):
@@ -694,6 +710,8 @@ def _pb_read_varint(data: bytes, pos: int) -> tuple[int, int]:
     while pos < len(data):
         b = data[pos]
         pos += 1
+        if shift > 63:
+            raise ValueError('Protobuf varint is too long')
         val |= (b & 0x7F) << shift
         if not (b & 0x80):
             return val, pos
@@ -767,23 +785,55 @@ def decode_cast_message(data: bytes) -> dict:
     return fields
 
 
-def _recv_all(sock: socket.socket, count: int) -> bytes:
+# How long one message may take to arrive once it has begun, and how long a
+# receiver may say nothing at all. It answers a ping every five seconds.
+CAST_FRAME_SECONDS = 5.0
+CAST_SILENCE_SECONDS = 20.0
+
+
+def _recv_all(sock: socket.socket, count: int, deadline: float | None = None,
+              stop: threading.Event | None = None) -> bytes:
     buf = bytearray()
     while len(buf) < count:
-        chunk = sock.recv(count - len(buf))
+        if deadline is not None and (time.monotonic() > deadline or (stop is not None and stop.is_set())):
+            raise EOFError('The message did not arrive')
+        try:
+            chunk = sock.recv(count - len(buf))
+        except socket.timeout:
+            if deadline is None:
+                raise
+            continue                # what has arrived is kept
         if not chunk:
             raise EOFError('Connection closed')
         buf.extend(chunk)
     return bytes(buf)
 
 
-def read_cast_frame(sock: socket.socket) -> dict:
-    hdr = _recv_all(sock, 4)
+def read_cast_frame(sock: socket.socket, stop: threading.Event | None = None) -> dict:
+    deadline = time.monotonic() + CAST_FRAME_SECONDS
+    hdr = _recv_all(sock, 4, deadline, stop)
     (size,) = struct.unpack('>I', hdr)
     if size <= 0 or size > 4 * 1024 * 1024:
         raise ValueError(f'Invalid Cast frame size: {size}')
-    body = _recv_all(sock, size)
+    body = _recv_all(sock, size, deadline, stop)
     return decode_cast_message(body)
+
+
+def _dict(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _list(value: object) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _finite(value: object) -> float | None:
+    """A number a receiver sent, or None for anything else, infinity and NaN included."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 class GoogleCastSession:
@@ -806,6 +856,7 @@ class GoogleCastSession:
         self._error = ''
         self.app_id = DEFAULT_MEDIA_RECEIVER_ID
         self._launch_refused = False
+        self.gone = False                   # the receiver ended it or stopped answering
         self._answer: dict | None = None
         self._answered = threading.Event()
 
@@ -834,6 +885,13 @@ class GoogleCastSession:
         """Open the control channel and start `app_id` on the receiver: its media
         player, or its mirroring app (cast_streaming.MIRRORING_APP_ID)."""
         self.app_id = app_id
+        try:
+            self._connect(timeout, app_id)
+        except BaseException:
+            self.stop()                     # no thread or socket stays behind a cast that never started
+            raise
+
+    def _connect(self, timeout: float, app_id: str) -> None:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
@@ -851,10 +909,9 @@ class GoogleCastSession:
         self._send('receiver-0', NS_RECEIVER, {'type': 'LAUNCH', 'appId': app_id,
                                                 'requestId': self._next_req()})
         if not self._ready.wait(timeout=timeout):
-            self.stop()
-            raise TimeoutError(self._error or f'{self.target.name} did not launch the Cast receiver.')
+            raise TimeoutError(self._error or f'{self.target.name} did not start casting. '
+                                              'Restart it, then try again.')
         if self._launch_refused:
-            self.stop()
             raise CastAppUnavailableError(f'{self.target.name} cannot start that Cast app.')
         self._send(self._transport_id, NS_CONNECTION, {'type': 'CONNECT'})
 
@@ -959,6 +1016,8 @@ class GoogleCastSession:
                 pass
         if self._reader is not None and self._reader.is_alive() and threading.current_thread() != self._reader:
             self._reader.join(timeout=1.5)
+        if self._heartbeat is not None and self._heartbeat.is_alive():
+            self._heartbeat.join(timeout=1.5)
 
     def _heartbeat_loop(self) -> None:
         while not self._stop_event.wait(5.0):
@@ -968,6 +1027,20 @@ class GoogleCastSession:
                 break
 
     def _read_loop(self) -> None:
+        try:
+            self._follow()
+        finally:
+            # However the reading ends, nobody is left believing the cast goes on.
+            self._answer = None
+            self._answered.set()                 # nobody waits for an answer that cannot come
+            if not self._stop_event.is_set():
+                self.gone = True
+                self._error = f'{self.target.name} stopped answering. Check that it is on, then cast again.'
+                if self.on_event:
+                    self.on_event({'event': 'closed'})
+
+    def _follow(self) -> None:
+        heard = time.monotonic()
         while not self._stop_event.is_set():
             sock = self._sock
             if sock is None:
@@ -975,12 +1048,15 @@ class GoogleCastSession:
             if not self._wait_readable(sock):
                 if self._stop_event.is_set() or self._sock is None:
                     break
+                if time.monotonic() - heard > CAST_SILENCE_SECONDS:
+                    break                        # switched off, or gone from the network
                 continue
             try:
                 with self._send_lock:
                     if self._sock is not sock:
                         break
-                    msg = read_cast_frame(sock)
+                    msg = read_cast_frame(sock, self._stop_event)
+                heard = time.monotonic()
             except socket.timeout:
                 continue
             except (EOFError, OSError, ValueError):
@@ -991,7 +1067,9 @@ class GoogleCastSession:
                 continue
             try:
                 data = json.loads(raw)
-            except ValueError:
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(data, dict):
                 continue
             if ns == NS_HEARTBEAT and data.get('type') == 'PING':
                 try:
@@ -1008,8 +1086,8 @@ class GoogleCastSession:
                 self._answer = data
                 self._answered.set()
             elif ns == NS_RECEIVER and data.get('type') == 'RECEIVER_STATUS':
-                status = data.get('status') or {}
-                apps = status.get('applications') or []
+                status = _dict(data.get('status'))
+                apps = [app for app in _list(status.get('applications')) if isinstance(app, dict)]
                 if self._ready.is_set():
                     # The status lists what runs now. Without our session, something
                     # else has taken the TV, or it went back to its home screen.
@@ -1023,34 +1101,40 @@ class GoogleCastSession:
                             self._session_id = str(app.get('sessionId') or '')
                             self._ready.set()
                             break
-                vol = status.get('volume') or {}
-                if self.on_event and 'level' in vol:
+                vol = _dict(status.get('volume'))
+                level = _finite(vol.get('level'))
+                if self.on_event and level is not None:
                     self.on_event({
                         'event': 'volume',
-                        'volume': int(round(float(vol['level']) * 100)),
+                        'volume': int(round(max(0.0, min(1.0, level)) * 100)),
                         'muted': bool(vol.get('muted', False)),
                     })
             elif ns == NS_MEDIA and data.get('type') == 'MEDIA_STATUS':
-                statuses = data.get('status') or []
-                if statuses:
+                statuses = _list(data.get('status'))
+                if statuses and isinstance(statuses[0], dict):
                     st = statuses[0]
-                    if 'mediaSessionId' in st:
-                        self._media_session_id = int(st['mediaSessionId'])
+                    number = _finite(st.get('mediaSessionId'))
+                    if number is not None:
+                        self._media_session_id = int(number)
                     if self.on_event:
                         self.on_event({
                             'event': 'media',
                             'playerState': str(st.get('playerState') or ''),
-                            'position': float(st.get('currentTime') or 0.0),
+                            'position': max(0.0, _finite(st.get('currentTime')) or 0.0),
                         })
-        self._answer = None
-        self._answered.set()                 # nobody waits for an answer that cannot come
-        if not self._stop_event.is_set():
-            self._error = 'Disconnected from TV.'
-            if self.on_event:
-                self.on_event({'event': 'closed'})
 
 
 # --- AirPlay 2 / HAP Session ---
+
+HTTP_SECONDS = 15.0
+
+
+def _status_code(line: str) -> int:
+    parts = line.split()
+    if len(parts) < 2 or not parts[1].isdigit():
+        raise ValueError('Not an answer')
+    return int(parts[1][:4])
+
 
 def _http_request(
     sock: socket.socket | crypto.HAPEncryptedSocket,
@@ -1074,27 +1158,38 @@ def _http_request(
     if encrypted:
         assert isinstance(sock, crypto.HAPEncryptedSocket)
         start, resp_hdrs, resp_body = sock.read_http_message()
-        code = int(start.split()[1])
+        code = _status_code(start)
         return code, resp_hdrs, resp_body
     assert isinstance(sock, socket.socket)
+    # The answer's size and the whole time it may take are limited: a device can
+    # send without end, or a byte at a time so that no single wait runs out.
+    deadline = time.monotonic() + HTTP_SECONDS
+
+    def more(limit: int) -> bytes:
+        if time.monotonic() > deadline:
+            raise TimeoutError('The answer took too long')
+        return sock.recv(limit)
+
     buf = bytearray()
     while b'\r\n\r\n' not in buf:
-        chunk = sock.recv(4096)
+        chunk = more(4096)
         if not chunk:
             raise EOFError('AirPlay socket closed')
         buf.extend(chunk)
+        if len(buf) > crypto.MAX_HEAD:
+            raise ValueError('The answer is too long')
     sep = buf.index(b'\r\n\r\n')
     head = bytes(buf[:sep]).decode('latin-1').split('\r\n')
-    code = int(head[0].split()[1])
+    code = _status_code(head[0])
     resp_hdrs = {}
     for line in head[1:]:
         if ':' in line:
             k, v = line.split(':', 1)
             resp_hdrs[k.strip().lower()] = v.strip()
     rest = bytes(buf[sep + 4:])
-    clen = int(resp_hdrs.get('content-length', '0') or '0')
+    clen = crypto.body_length(resp_hdrs)
     while len(rest) < clen:
-        chunk = sock.recv(min(65536, clen - len(rest)))
+        chunk = more(min(65536, clen - len(rest)))
         if not chunk:
             break
         rest += chunk
@@ -1111,7 +1206,7 @@ def fetch_airplay_info(host: str, port: int = 7000, timeout: float = 2.0) -> dic
                     return data if isinstance(data, dict) else None
                 except Exception:
                     return None
-    except OSError:
+    except (OSError, EOFError, ValueError):
         return None
     return None
 
@@ -1166,10 +1261,12 @@ class AirPlay2Session:
             code, _, body = self._req('GET', '/info')
             if code == 200 and body:
                 info = plistlib.loads(body)
+            if not isinstance(info, dict):
+                info = None
         except Exception:
             info = None
 
-        flags = int((info or {}).get('statusFlags', 0) or 0)
+        flags = _number(info, 'statusFlags')
         requires_pin = self.target.requires_pin or bool(flags & AIRPLAY_CODE_FLAGS)
 
         if self.pairing_creds:
@@ -1256,10 +1353,10 @@ class AirPlay2Session:
         m5 = crypto.tlv8_encode([(crypto.TLV_STATE, b'\x05'), (crypto.TLV_ENCRYPTED_DATA, enc_m5)])
         code, _, body = self._req('POST', '/pair-setup', headers={'Content-Type': 'application/octet-stream'}, body=m5)
         if code != 200:
-            raise ValueError('AirPlay key exchange failed.')
+            raise ValueError('The TV did not finish pairing. Cast again to get a new code.')
         m6 = crypto.tlv8_decode(body)
         if crypto.TLV_ERROR in m6:
-            raise ValueError('AirPlay key exchange rejected.')
+            raise ValueError('The TV did not finish pairing. Cast again to get a new code.')
         dec_m6 = crypto.chacha20_poly1305_decrypt(enc_key, b'\x00\x00\x00\x00PS-Msg06', m6[crypto.TLV_ENCRYPTED_DATA])
         sub_m6 = crypto.tlv8_decode(dec_m6)
         acc_id = sub_m6[crypto.TLV_IDENTIFIER]
@@ -1649,15 +1746,25 @@ class MiracastSession:
 
         if not self._playing.wait(timeout=timeout):
             self.stop()
-            raise TimeoutError(f'{self.target.name} did not complete Miracast RTSP setup.')
+            raise TimeoutError(f'{self.target.name} did not start showing the screen. '
+                               'Turn on screen mirroring there, then try again.')
 
     def _read_rtsp_msg(self, sock: socket.socket) -> tuple[str, dict[str, str], str]:
         buf = self._rtsp_buf
+        deadline = time.monotonic() + HTTP_SECONDS
+
+        def more(limit: int) -> bytes:
+            if time.monotonic() > deadline:
+                raise TimeoutError('The message took too long')
+            return sock.recv(limit)
+
         while b'\r\n\r\n' not in buf:
-            chunk = sock.recv(4096)
+            chunk = more(4096)
             if not chunk:
                 raise EOFError('RTSP closed')
             buf.extend(chunk)
+            if len(buf) > crypto.MAX_HEAD:
+                raise ValueError('The message is too long')
         sep = buf.index(b'\r\n\r\n')
         lines = bytes(buf[:sep]).decode('latin-1').split('\r\n')
         hdrs: dict[str, str] = {}
@@ -1665,10 +1772,9 @@ class MiracastSession:
             if ':' in ln:
                 k, v = ln.split(':', 1)
                 hdrs[k.strip().lower()] = v.strip()
-        clen = int(hdrs.get('content-length', '0') or '0')
-        end = sep + 4 + clen
+        end = sep + 4 + crypto.body_length(hdrs)
         while len(buf) < end:
-            chunk = sock.recv(min(4096, end - len(buf)))
+            chunk = more(min(4096, end - len(buf)))
             if not chunk:
                 raise EOFError('RTSP closed mid-body')
             buf.extend(chunk)

@@ -49,6 +49,7 @@ from casting_protocols import (
     MiracastSession,
     PairingRequiredError,
     discover_wifi_p2p_sinks,
+    _clean_label,
     probe_address,
     query_mdns_services,
     validate_cast_address,
@@ -244,8 +245,8 @@ def _avahi_cached_targets() -> list[CastTarget]:
                     txt[k] = v
             if stype == '_googlecast._tcp':
                 tid = f"cast:{txt.get('id') or f'{ip}:{port}'}"
-                fn = txt.get('fn') or name
-                md = txt.get('md') or ''
+                fn = _clean_label(txt.get('fn') or name)
+                md = _clean_label(txt.get('md'), fallback='')
                 ca = 0
                 try:
                     ca = int(txt.get('ca', '0'), 0)
@@ -261,25 +262,35 @@ def _avahi_cached_targets() -> list[CastTarget]:
                 dev_id = txt.get('deviceid') or f'{ip}:{port}'
                 tid = f'airplay:{dev_id}'
                 targets[tid] = CastTarget(
-                    id=tid, name=name, protocol='airplay2', host=ip, port=port,
-                    transport='lan', category='tv', model=txt.get('model') or 'AirPlay 2',
+                    id=tid, name=_clean_label(name), protocol='airplay2', host=ip, port=port,
+                    transport='lan', category='tv', model=_clean_label(txt.get('model'), fallback='AirPlay 2'),
                     supports_video=True, supports_audio=True, txt=txt,
                 )
             elif stype == '_raop._tcp':
                 dev_id = name.split('@', 1)[0] if '@' in name else f'{ip}:{port}'
                 short = name.split('@', 1)[1] if '@' in name else name
                 targets[f'raop:{dev_id}'] = CastTarget(
-                    id=f'raop:{dev_id}', name=short, protocol='airplay2', host=ip, port=port,
-                    transport='raop', category='speaker', model=txt.get('am') or 'AirPlay Audio',
+                    id=f'raop:{dev_id}', name=_clean_label(short), protocol='airplay2', host=ip, port=port,
+                    transport='raop', category='speaker', model=_clean_label(txt.get('am'), fallback='AirPlay Audio'),
                     supports_video=False, supports_audio=True, txt=txt,
                 )
             elif stype == '_display._tcp':
                 targets[f'mice:{ip}:{port}'] = CastTarget(
-                    id=f'mice:{ip}:{port}', name=txt.get('fn') or name, protocol='miracast',
+                    id=f'mice:{ip}:{port}', name=_clean_label(txt.get('fn') or name), protocol='miracast',
                     host=ip, port=port, transport='mice', category='tv', model='Miracast over LAN',
                     supports_video=True, supports_audio=True, txt=txt,
                 )
     return list(targets.values())
+
+
+def _why(err: Exception, name: str) -> str:
+    """What a person is told when something fails. Sentences written for them end
+    in a full stop. Anything else is a program's own message and stays out of sight."""
+    text = str(err)
+    if isinstance(err, (RuntimeError, ValueError, OSError, airplay_mirroring.AirPlayMirroringError,
+                        cast_streaming.CastStreamingError)) and text.endswith('.'):
+        return text
+    return f'{name} stopped answering. Check that it is on and on the same network, then try again.'
 
 
 class _CastStopped(Exception):
@@ -555,8 +566,8 @@ class CastingService:
                     found[t.id] = t
                 for t in discover_wifi_p2p_sinks(start_find=True):
                     found[t.id] = t
-            except Exception as err:
-                self.error = str(err)
+            except Exception:
+                self.error = 'The search for screens stopped early. Try again.'
             finally:
                 self.scanning = False
                 self.register_targets(list(found.values()), replace_discovered=False)
@@ -594,8 +605,8 @@ class CastingService:
                 self.note = f'Added {target.name} ({PROTOCOL_LABELS.get(target.protocol, target.protocol)}).'
                 self.error = ''
                 self._emit_change()
-            except ValueError as err:
-                self.error = str(err)
+            except Exception as err:
+                self.error = _why(err, raw_address.strip())
                 self.note = ''
                 self._emit_change()
 
@@ -770,7 +781,7 @@ class CastingService:
 
     def _fail(self, target: CastTarget, err: Exception) -> None:
         """Something asked of one device failed, so it is said where that device is."""
-        self.error = str(err)
+        self.error = _why(err, target.name)
         self.error_target = target.id
 
     def _run_start_screen(self, target: CastTarget, params: dict, existing_session=None) -> None:
@@ -842,6 +853,8 @@ class CastingService:
             else:
                 raise RuntimeError(f'Unsupported protocol: {target.protocol}')
 
+            if getattr(sess, 'gone', False) is True:
+                raise ConnectionError('The receiver left while the cast started')
             self._session_info['state'] = 'casting'
             if mode in ('screen', 'window'):
                 self._sync_privacy_lease(True)
@@ -870,8 +883,14 @@ class CastingService:
         except _CastStopped:
             pass
         except Exception as err:
-            self._fail(target, err)
-            self.stop(quiet=True)
+            self._fail_start(sess, target, err)
+
+    def _fail_start(self, sess, target: CastTarget, err: Exception) -> None:
+        # A session that never became the cast's own is not ended by stop().
+        if sess is not None and sess is not self._session_obj:
+            sess.stop()
+        self._fail(target, err)
+        self.stop(quiet=True)
 
     def _start_mirroring(self, target: CastTarget, params: dict) -> GoogleCastSession | None:
         """Mirror the screen the way Chrome and Android do: the TV's mirroring
@@ -900,6 +919,9 @@ class CastingService:
             sess.stop()
             self.note = f'{target.name} does not mirror a screen directly. It plays this one as a video, a few seconds behind.'
             return None
+        except BaseException:
+            sess.stop()
+            raise
         proc = MirroringProcess({
             'host': target.host,
             'port': port,
@@ -995,13 +1017,17 @@ class CastingService:
         url = srv.register_live_stream(lambda: pipe.start(stdout_pipe=True), route=route, content_type=ctype)
         sess = GoogleCastSession(target)
         sess.on_event = lambda ev, _s=sess: self._on_session_event(ev, session=_s)
-        sess.connect(timeout=8.0)
-        sess.load_media(
-            url, ctype,
-            title=params['window_title'] or f'LumenStep {mode.title()}',
-            subtitle='Live cast',
-            is_live=True,
-        )
+        try:
+            sess.connect(timeout=8.0)
+            sess.load_media(
+                url, ctype,
+                title=params['window_title'] or f'LumenStep {mode.title()}',
+                subtitle='Live cast',
+                is_live=True,
+            )
+        except BaseException:
+            sess.stop()                     # the caller never gets it to stop
+            raise
         return sess
 
     def _on_mirroring_event(self, ev: dict, proc: MirroringProcess, target: CastTarget | None = None) -> None:
@@ -1071,6 +1097,8 @@ class CastingService:
                 raise RuntimeError('Miracast supports screen mirroring. Use Google Cast or AirPlay 2 for direct media.')
 
             self._session_obj = sess
+            if getattr(sess, 'gone', False) is True:
+                raise ConnectionError('The receiver left while the cast started')
             self._session_info['state'] = 'casting'
             self._emit_change()
         except PairingRequiredError as err:
@@ -1093,8 +1121,7 @@ class CastingService:
                 else:
                     self.on_pairing(dict(self._pending_pair_request))
         except Exception as err:
-            self._fail(target, err)
-            self.stop(quiet=True)
+            self._fail_start(sess, target, err)
 
     def _call_on_pairing(self, req: dict | None) -> bool:
         if not self._stopped and self.on_pairing:
@@ -1222,7 +1249,7 @@ class CastingService:
             else:
                 return False
         except Exception as err:
-            self.error = str(err)
+            self.error = _why(err, self._session_info.get('targetName') or 'The TV')
             self._emit_change()
             return False
         self._emit_change()
@@ -1341,7 +1368,8 @@ class CastingService:
                     continue
                 conn.settimeout(2.0)
                 buf = bytearray()
-                while len(buf) < 65536:
+                deadline = time.monotonic() + 2.0
+                while len(buf) < 65536 and time.monotonic() < deadline:
                     chunk = conn.recv(4096)
                     if not chunk:
                         break
@@ -1353,7 +1381,7 @@ class CastingService:
                 req = json.loads(buf.decode('utf-8')) if buf else {}
                 resp = self._handle_ipc(req) if isinstance(req, dict) else {'ok': False, 'error': 'invalid'}
                 conn.sendall((json.dumps(resp) + '\n').encode('utf-8'))
-            except (OSError, ValueError):
+            except (OSError, ValueError, TypeError, OverflowError, RecursionError):
                 try:
                     conn.sendall(b'{"ok":false,"error":"bad_request"}\n')
                 except OSError:

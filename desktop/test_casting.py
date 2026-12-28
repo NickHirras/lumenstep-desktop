@@ -10,13 +10,14 @@ import plistlib
 import re
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -803,6 +804,298 @@ class MockNMWifiP2PServer:
 # ---------------------------------------------------------------------------
 # Unit Test Suite
 # ---------------------------------------------------------------------------
+
+class HostileDeviceTests(unittest.TestCase):
+    """Whatever is on the network may answer badly, too much, too slowly or not at all."""
+
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        for change in (patch.dict(os.environ, {'XDG_CONFIG_HOME': f'{home.name}/config',
+                                               'XDG_STATE_HOME': f'{home.name}/state'}),
+                       patch.object(casting, 'screencast_encoder_label', return_value='Software (H.264)')):
+            change.start()
+            self.addCleanup(change.stop)
+        self.home = Path(home.name)
+
+    def _pair(self):
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        return a, b
+
+    def _within(self, seconds, work):
+        """What `work` returned or raised. It fails the test by not ending in time."""
+        result = []
+
+        def run():
+            try:
+                result.append(work())
+            except BaseException as err:
+                result.append(err)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(seconds)
+        self.assertFalse(thread.is_alive(), 'it never ended')
+        return result[0]
+
+    def test_a_name_longer_than_dns_allows_is_cut_short(self):
+        packet = b''.join(b'\x3f' + b'a' * 63 for _ in range(200)) + b'\x00'
+        name, _ = proto._decode_dns_name(packet, 0)
+        self.assertLess(len(name), 400)
+
+    def test_a_number_that_never_ends_is_refused(self):
+        with self.assertRaisesRegex(ValueError, 'too long'):
+            proto._pb_read_varint(b'\xff' * 100 + b'\x00', 0)
+
+    def _answer(self, reply, trickle=False):
+        server = socket.socket()
+        server.bind(('127.0.0.1', 0))
+        server.listen(1)
+        self.addCleanup(server.close)
+
+        def serve():
+            conn, _ = server.accept()
+            with conn:
+                conn.recv(4096)
+                try:
+                    if trickle:
+                        for byte in reply:
+                            conn.sendall(bytes([byte]))
+                            time.sleep(0.05)
+                    else:
+                        conn.sendall(reply)
+                    time.sleep(0.2)
+                except OSError:
+                    pass
+
+        threading.Thread(target=serve, daemon=True).start()
+        return server.getsockname()[1]
+
+    def test_an_airplay_answer_that_makes_no_sense_is_no_answer(self):
+        for reply in (b'HTTP/1.1\r\n\r\n', b'HTTP/1.1 200 OK\r\nContent-Length: many\r\n\r\n',
+                      b'HTTP/1.1 200 OK\r\nContent-Length: 999999999\r\n\r\n', b'x' * 200000):
+            port = self._answer(reply)
+            found = self._within(5, lambda: proto.fetch_airplay_info('127.0.0.1', port, timeout=1.0))
+            self.assertIsNone(found, reply[:60])
+
+    def test_an_airplay_answer_sent_a_byte_at_a_time_is_given_up(self):
+        port = self._answer(b'HTTP/1.1 200 OK\r\n' + b'x' * 200, trickle=True)
+        with patch.object(proto, 'HTTP_SECONDS', 0.4, create=True):
+            self.assertIsNone(self._within(3, lambda: proto.fetch_airplay_info('127.0.0.1', port, timeout=1.0)))
+
+    def test_a_paired_receiver_cannot_announce_an_endless_answer(self):
+        here, there = self._pair()
+        ours = crypto.HAPEncryptedSocket(here, b's' * 32)
+        theirs = crypto.HAPEncryptedSocket(there, b's' * 32, is_server=True)
+        theirs.sendall(b'RTSP/1.0 200 OK\r\nContent-Length: 999999999\r\n\r\n')
+        here.settimeout(1.0)
+        self.assertIsInstance(self._within(3, ours.read_http_message), ValueError)
+
+    def test_a_receiver_that_describes_itself_with_the_wrong_kinds_of_value_is_still_added(self):
+        info = {'statusFlags': {'a': 1}, 'features': 'lots', 'name': 'Den'}
+        with patch.object(proto.socket, 'create_connection', MagicMock()), \
+                patch.object(proto, 'fetch_airplay_info', return_value=info):
+            found = proto.probe_address('192.0.2.9:7000')
+        self.assertEqual((found.name, found.features, found.requires_pin), ('Den', 0, False))
+
+    def _cast_session(self, frames=b''):
+        here, there = self._pair()
+
+        class Plain:
+            def __getattr__(self, name):
+                return getattr(here, name)
+
+            def pending(self):
+                return 0
+
+        events = []
+        target = proto.CastTarget(id='cast:x', name='Den TV', protocol='googlecast', host='192.0.2.9',
+                                  port=8009, transport='lan', category='tv')
+        session = proto.GoogleCastSession(target, on_event=events.append)
+        here.settimeout(0.5)
+        session._sock = Plain()
+        session._ready.set()
+        there.sendall(frames)
+        reader = threading.Thread(target=session._read_loop, daemon=True)
+        session._reader = reader
+        reader.start()
+        return session, there, events, reader
+
+    def test_cast_messages_of_the_wrong_shape_are_passed_over(self):
+        def frame(namespace, payload):
+            return proto.encode_cast_message('receiver-0', 'sender-lumenstep', namespace, payload)
+
+        receiver, media = proto.NS_RECEIVER, proto.NS_MEDIA
+        bad = [
+            (receiver, '[1]'), (receiver, '[' * 100000),
+            (receiver, {'type': 'RECEIVER_STATUS', 'status': [1]}),
+            (receiver, {'type': 'RECEIVER_STATUS', 'status': {'applications': [1], 'volume': {'level': 'loud'}}}),
+            (receiver, '{"type":"RECEIVER_STATUS","status":{"volume":{"level":NaN}}}'),
+            (media, {'type': 'MEDIA_STATUS', 'status': {'a': 1}}),
+            (media, {'type': 'MEDIA_STATUS', 'status': [{'mediaSessionId': 'x', 'currentTime': {}}]}),
+        ]
+        frames = b''.join(frame(*one) for one in bad)
+        frames += frame(receiver, {'type': 'RECEIVER_STATUS', 'status': {'volume': {'level': 0.5}}})
+        session, there, events, reader = self._cast_session(frames)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and not any(e.get('volume') == 50 for e in events):
+            time.sleep(0.02)
+        self.assertIn(50, [e.get('volume') for e in events])
+        self.assertTrue(reader.is_alive())
+        session.stop()
+        self.assertFalse(reader.is_alive())
+
+    def test_a_cast_receiver_that_goes_silent_ends_the_cast(self):
+        with patch.object(proto, 'CAST_SILENCE_SECONDS', 0.3, create=True):
+            session, _, events, reader = self._cast_session()
+            reader.join(3)
+        self.addCleanup(session.stop)
+        self.assertEqual(events, [{'event': 'closed'}])
+
+    def test_a_cast_can_be_stopped_while_its_receiver_sends_a_byte_at_a_time(self):
+        session, there, _, reader = self._cast_session()
+        done = threading.Event()
+
+        def trickle():
+            there.settimeout(1.0)
+            try:
+                for byte in struct.pack('>I', 1000) + b'x' * 200:
+                    if done.is_set():
+                        break
+                    there.sendall(bytes([byte]))
+                    time.sleep(0.1)
+            except OSError:
+                pass
+
+        threading.Thread(target=trickle, daemon=True).start()
+        self.addCleanup(done.set)
+        time.sleep(0.5)
+        self._within(3, session.stop)
+        self.assertFalse(reader.is_alive())
+
+    def test_a_cast_that_fails_part_way_is_taken_down_and_said_plainly(self):
+        ended = []
+
+        class Leaves:
+            def __init__(self, target, **_):
+                pass
+
+            def connect(self, **_):
+                pass
+
+            def load_media(self, *_, **__):
+                raise BrokenPipeError(32, 'Broken pipe')
+
+            def stop(self):
+                ended.append(True)
+
+        svc = casting.CastingService(enabled=True, runtime_dir=self.home / 'run', start_socket=False)
+        self.addCleanup(svc.shutdown)
+        target = proto.CastTarget(id='cast:x', name='Den TV', protocol='googlecast', host='127.0.0.1',
+                                  port=8009, transport='lan', category='tv')
+        params = dict(source='http://192.0.2.1/a.mp4', content_type='video/mp4', title='a', subtitle='',
+                      is_live=False, start_seconds=0.0)
+        with patch.object(casting, 'GoogleCastSession', Leaves):
+            svc._run_start_media(target, params)
+        self.assertEqual(ended, [True])
+        self.assertEqual(svc.error, 'Den TV stopped answering. Check that it is on and on the same network, '
+                                    'then try again.')
+        self.assertEqual(svc.snapshot()['session']['state'], 'idle')
+
+    def test_a_screen_that_fails_to_load_leaves_no_session_behind(self):
+        ended = []
+
+        class Leaves:
+            def __init__(self, target, **_):
+                pass
+
+            def connect(self, **_):
+                pass
+
+            def load_media(self, *_, **__):
+                raise BrokenPipeError(32, 'Broken pipe')
+
+            def stop(self):
+                ended.append(True)
+
+        svc = casting.CastingService(enabled=True, runtime_dir=self.home / 'run', start_socket=False)
+        self.addCleanup(svc.shutdown)
+        target = proto.CastTarget(id='cast:x', name='Den TV', protocol='googlecast', host='192.0.2.9',
+                                  port=8009, transport='lan', category='tv')
+        params = dict(source_mode='screen', output_name='', region=None, include_audio=False,
+                      test_pattern=True, window_title='')
+        with patch.object(casting, 'GoogleCastSession', Leaves), patch.object(casting, 'CastMediaServer'), \
+                patch.object(casting, 'ScreenCastPipeline'), \
+                patch.object(casting, 'route_local_ip', return_value='127.0.0.1'):
+            with self.assertRaises(BrokenPipeError):
+                svc._start_live_media(target, params)
+        self.assertEqual(ended, [True])
+
+    def test_an_address_that_hangs_up_does_not_stay_being_checked(self):
+        svc = casting.CastingService(enabled=True, runtime_dir=self.home / 'run', start_socket=False)
+        self.addCleanup(svc.shutdown)
+        with patch.object(casting, 'probe_address', side_effect=EOFError('AirPlay socket closed')):
+            svc.add_address('192.0.2.9')
+            svc._pool.shutdown(wait=True)
+        self.assertEqual(svc.note, '')
+        self.assertIn('192.0.2.9 stopped answering.', svc.error)
+
+    def test_names_from_the_system_discovery_are_cleaned_before_they_are_shown(self):
+        line = '=;eth0;IPv4;Den;_googlecast._tcp;local;den.local;192.0.2.9;8009;"fn=Den\x1b[2J' + 'x' * 500 + '"'
+        with patch.object(casting.shutil, 'which', return_value='/usr/bin/avahi-browse'), \
+                patch.object(casting.subprocess, 'check_output', return_value=line):
+            names = [t.name for t in casting._avahi_cached_targets()]
+        self.assertTrue(names)
+        for name in names:
+            self.assertTrue(name.isprintable() and len(name) <= 80, repr(name))
+
+    def test_a_request_with_the_wrong_kind_of_value_does_not_end_the_control_socket(self):
+        svc = casting.CastingService(enabled=True, runtime_dir=self.home / 'run', start_socket=True)
+        self.addCleanup(svc.shutdown)
+        for request in ({'action': 'cast_media', 'startSeconds': [1]}, {'action': 'status'}):
+            with socket.socket(socket.AF_UNIX) as client:
+                client.settimeout(3.0)
+                client.connect(str(svc.socket_path))
+                client.sendall(json.dumps(request).encode() + b'\n')
+                reply = client.recv(4096)
+        self.assertIn(b'"ok": true', reply)
+
+    def _miracast(self, host):
+        target = proto.CastTarget(id='mice:x', name='Den TV', protocol='miracast', host=host,
+                                  port=7250, transport='mice', category='tv')
+        return proto.MiracastSession(target)
+
+    def test_only_the_chosen_screen_may_fetch_a_miracast_picture(self):
+        session = self._miracast('192.0.2.9')
+        server = socket.socket()
+        server.bind(('127.0.0.1', 0))
+        server.listen(1)
+        server.settimeout(1.0)
+        self.addCleanup(server.close)
+        session._rtsp_server = server
+        thread = threading.Thread(target=session._run_rtsp_server, daemon=True)
+        thread.start()
+        with socket.create_connection(server.getsockname(), timeout=3.0) as stranger:
+            self.assertEqual(stranger.recv(4096), b'')
+        thread.join(4)
+        self.assertFalse(thread.is_alive())
+
+    def test_a_miracast_sink_cannot_send_a_message_without_end(self):
+        here, there = self._pair()
+        session = self._miracast('192.0.2.9')
+
+        def flood():
+            try:
+                there.sendall(b'x' * 300000)
+                there.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+        threading.Thread(target=flood, daemon=True).start()
+        self.assertIsInstance(self._within(5, lambda: session._read_rtsp_msg(here)), ValueError)
+
 
 class CastingUnitTests(unittest.TestCase):
     def setUp(self):
@@ -1992,7 +2285,8 @@ def _run_shell_integration(shell_ui: str):
 if __name__ == '__main__':
     mode = sys.argv[1] if len(sys.argv) > 1 else 'unit'
     if mode == 'unit':
-        suite = unittest.defaultTestLoader.loadTestsFromTestCase(CastingUnitTests)
+        suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case)
+                                   for case in (CastingUnitTests, HostileDeviceTests))
         res = unittest.TextTestRunner(verbosity=2).run(suite)
         raise SystemExit(0 if res.wasSuccessful() else 1)
     if mode == 'settings':

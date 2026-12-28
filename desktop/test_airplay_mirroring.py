@@ -34,6 +34,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import unittest.mock
 
@@ -2035,6 +2036,40 @@ def capture_check(out: Path) -> None:
     print(f'On PipeWire, {len(found)} clicks a second apart were each given the moment they were played, '
           f'{sorted(late)[len(late) // 2]:.1f} ms late (median), in pieces {gaps[len(gaps) // 2] * 1000:.1f} ms apart. '
           f'A tone was sent at its level with the sink muted and turned down.')
+
+
+class HostileReceiverTests(unittest.TestCase):
+    def test_an_answer_that_announces_an_endless_body_is_refused(self):
+        here, there = socket.socketpair()
+        self.addCleanup(here.close)
+        self.addCleanup(there.close)
+        here.settimeout(1.0)
+        control = am.Control.__new__(am.Control)
+        control.sock, control.cseq, control.sealed, control.headers = here, 0, None, []
+        there.sendall(b'RTSP/1.0 200 OK\r\nContent-Length: 999999999\r\n\r\n')
+        with self.assertRaisesRegex(am.AirPlayMirroringError, 'unexpected'):
+            control.request('GET', '/info')
+
+    def test_a_length_below_nothing_from_the_tv_is_not_answered_for_ever(self):
+        answers = []
+
+        class Events:
+            def recv(self, _):
+                return b'POST /x RTSP/1.0\r\nContent-Length: -42\r\n\r\n'
+
+            def sendall(self, data):
+                answers.append(data)
+                if len(answers) > 20:
+                    raise KeyboardInterrupt
+
+        session = types.SimpleNamespace(
+            link=types.SimpleNamespace(events=Events(), events_sealed=None), _events_buf=bytearray(),
+            selector=types.SimpleNamespace(unregister=lambda _: None))
+        try:
+            am.MirroringSession._read_events(session)
+        except KeyboardInterrupt:
+            pass
+        self.assertEqual(answers, [])
 
 
 if __name__ == '__main__':

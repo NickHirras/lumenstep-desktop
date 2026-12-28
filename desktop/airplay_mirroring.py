@@ -562,28 +562,37 @@ class Control:
     def request(self, method: str, path: str, body: bytes = b'', content_type: str = '',
                 extra: tuple[str, ...] = ()) -> tuple[int, bytes]:
         self.send(method, path, body, content_type, extra)
+        # Limited in size and in all the time it takes: a code is paired in the shell's own process.
+        deadline = time.monotonic() + SETUP_TIMEOUT * 2
         buf = b''
         while b'\r\n\r\n' not in buf:
             chunk = self.receive()
             if not chunk:
                 raise AirPlayMirroringError('The TV closed the connection.')
             buf += chunk
+            if len(buf) > crypto.MAX_HEAD + crypto.MAX_BODY or time.monotonic() > deadline:
+                raise AirPlayMirroringError('The TV answered with something unexpected.')
         head, body = buf.split(b'\r\n\r\n', 1)
         lines = head.decode('latin-1').split('\r\n')
         try:
             code = int(lines[0].split()[1])
         except (IndexError, ValueError):
             raise AirPlayMirroringError('The TV answered with something unexpected.') from None
-        length = 0
+        headers = {}
         for line in lines[1:]:
             name, _, value = line.partition(':')
-            if name.strip().lower() == 'content-length':
-                length = int(value.strip() or 0)
+            headers[name.strip().lower()] = value.strip()
+        try:
+            length = crypto.body_length(headers)
+        except ValueError:
+            raise AirPlayMirroringError('The TV answered with something unexpected.') from None
         while len(body) < length:
             chunk = self.receive()
             if not chunk:
                 raise AirPlayMirroringError('The TV closed the connection.')
             body += chunk
+            if time.monotonic() > deadline:
+                raise AirPlayMirroringError('The TV answered with something unexpected.')
         if TRACE:
             _trace(method, path, '->', code, body[:length][:200] if code != 200 else f'{length} bytes')
         return code, body[:length]
@@ -1150,7 +1159,7 @@ def _open_original(host: str, opening: _Opening, info: dict, device_id: str, nam
             sound = Sound(sound_data, sound_control, host, *sound_to, ChainedSound(key, iv))
     code, _ = control.request('RECORD', url)
     if code != 200:
-        raise AirPlayMirroringError(f'The TV refused to start mirroring (RECORD answered {code}).')
+        raise AirPlayMirroringError('The TV refused to start mirroring. Restart it, then try again.')
     opening.data = _connect_picture(host, reply)
     return Link(control, url, opening.data, opening.clock, stream_cipher(key, stream_id), opening.events,
                 sound=sound, spare=() if sound else opening.sound)
@@ -1329,7 +1338,7 @@ def _open_television(host: str, port: int, opening: _Opening, info: dict, device
         if code == 455 and early:
             return
         if code != 200:
-            raise AirPlayMirroringError(f'The TV refused to start mirroring (RECORD answered {code}).')
+            raise AirPlayMirroringError('The TV refused to start mirroring. Restart it, then try again.')
         record = False
 
     try:
@@ -1563,12 +1572,15 @@ class MirroringSession:
                     if header.strip().lower() == 'cseq':
                         cseq = value.strip()
                     elif header.strip().lower() == 'content-length':
-                        length = int(value.strip() or 0)
+                        # A length below nothing would leave the request in place and answer it for ever.
+                        length = crypto.body_length({'content-length': value.strip()})
                 if len(buf) < end + 4 + length:
                     break
                 del buf[:end + 4 + length]
                 answer = f'RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nContent-Length: 0\r\n\r\n'.encode('latin-1')
                 link.events.sendall(link.events_sealed.seal(answer) if link.events_sealed else answer)
+            if len(buf) > crypto.MAX_HEAD + crypto.MAX_BODY:
+                raise ValueError('A request without end')
         except (AirPlayMirroringError, ValueError, OSError):
             self.selector.unregister(link.events)   # the picture does not depend on it
 
