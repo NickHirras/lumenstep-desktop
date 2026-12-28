@@ -111,6 +111,12 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Attachment names** can no longer hide their real ending, and a mail server that trickles cannot hold up a mailbox for good.
 - **Editing the notes** of a three-day event cut it to one day, and importing a calendar file dropped its repeats. Repeating events can be deleted, with Undo.
 - **A contact the service refused** could never be saved again, and one with only a phone number or an email address could not be saved at all.
+- Calendar's **reminders** were seen only by someone looking at Calendar. They are desktop notifications now, with **Snooze 5 Minutes**, and answering one here or in Calendar answers both. Covered by `calendar/test-notifications`.
+- A change to an online event that was **deleted elsewhere** stayed out of sight. It opens as a new event with the reason.
+- Mail tells a message that **never left** from one that may have been sent, so nobody has to guess whether to send it again.
+- A damaged or sideways **picture in a message or a contact** shows safely and upright. A contact's photo is kept at the size it is drawn, not the tens of megabytes of the original.
+- A full Trash no longer blocks **deleting a contact**: Contacts names what would make room and asks.
+- A full Calendar draws quickly, because it remembers which days an event falls on.
 
 ### Media (2E)
 
@@ -165,8 +171,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - Welcome, First Start and the installer do not follow the large text setting.
 - Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.
 - Lists that act at once may move the selection to a neighbor when an item goes away, as Activity Monitor did (`LMCollectionSelection` in the kit).
-- Calendar gives its reminders in its own window only. They need a desktop notification.
-- Contact photos are kept at full size in memory, and a full Trash blocks deleting a contact.
+- Calendar gives its reminders only while it is open.
 - Watch does not go to full screen for a movie in its walkthrough. It is not known yet if that happens on a real display.
 - Recorder keeps the whole recording in memory and stops answering while it makes a transcript after **Stop**.
 - An AirPlay cast does not notice when its TV is switched off.
