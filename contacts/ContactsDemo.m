@@ -13,6 +13,7 @@
 #import "LMAddresses.inc"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenPeople.h"
+#import "../kit/LumenFormats.h"
 #import "../kit/LumenLayout.h"
 #import "../kit/LumenAccessibleCollection.h"
 #import "../kit/LumenSelection.inc"
@@ -31,6 +32,7 @@
 #import "../kit/AccountClient.h"
 
 // Only disposable test runs may print fixture data.
+#define ContactRecoveryLimit (32UL << 20)   // drafts and Trash together
 #define ContactLog(...) do { if (!getenv("LUMEN_INSTALLED") || getenv("LUMEN_FIXTURE_LOG")) NSLog(__VA_ARGS__); } while (0)
 
 enum {
@@ -804,6 +806,8 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     LMContactBarButton *back, *remedy, *trash;
     NSDictionary *trashTarget;
     NSInteger trashIndex;
+    NSInvocation *trashRetry;
+    enum { TrashAsk, TrashMakeRoom, TrashSkip } trashAnswer, trashOffer;
     NSTextField *feedback;
     LMProgress *progressBar;
     LMLoadingIndicator *busyLoader;
@@ -942,7 +946,8 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 - (void)undoContact:(id)sender;
 - (void)showTrash:(id)sender;
 - (BOOL)clearTrashSnapshot:(NSDictionary *)snapshot;
-- (BOOL)preserveInTrash:(NSDictionary *)snapshot name:(NSString *)name;
+- (BOOL)preserveInTrash:(NSDictionary *)snapshot name:(NSString *)name retry:(NSInvocation *)retry;
+- (NSInvocation *)retry:(SEL)selector;
 - (void)expireTrash;
 - (BOOL)workFieldsBlocked;
 - (void)deleteSelectedContact:(id)sender;
@@ -1190,7 +1195,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     [mergeCandidates release];
     [pendingDeleteRow release];
     [pendingDeleteSource release];
-    [trashTarget release]; [capabilityBook release];
+    [trashTarget release]; [trashRetry release]; [capabilityBook release];
     [recovery release]; [store release]; [localBase release]; [history release];
     [reviewRow release]; [serverValues release]; [merged release]; [conflicts release];
     [members release]; [detailLabels release]; [detailValues release]; [copyButtons release];
@@ -3427,7 +3432,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     if (!selection || [selection readOnly]) return;
     NSString *name = [[personName(selection) copy] autorelease];
     NSDictionary *prior = [self localSnapshot:selection];
-    if (![self preserveInTrash:prior name:name]) return;
+    if (![self preserveInTrash:prior name:name retry:[self retry:_cmd]]) return;
     NSUInteger index = [visible indexOfObjectIdenticalTo:selection];
     saving = YES;
     [self removeLocal:selection];

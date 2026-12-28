@@ -218,7 +218,7 @@
         [self layoutControls];
         return;
     }
-    store = [[LMCheckpoint alloc] initWithPath:path byteLimit:32*1024*1024];
+    store = [[LMCheckpoint alloc] initWithPath:path byteLimit:ContactRecoveryLimit];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(checkpointFinished:)
         name:LMCheckpointDidFinish object:store];
     recovery = [saved isKindOfClass:[NSDictionary class]] ? [saved mutableCopy] : [NSMutableDictionary new];

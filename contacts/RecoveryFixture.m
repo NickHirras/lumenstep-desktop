@@ -17,6 +17,18 @@ int main(int argc, char **argv) {
         options:NSPropertyListMutableContainers format:NULL error:NULL];
     NSMutableArray *trash = [state objectForKey:@"trash"];
     NSString *op = [NSString stringWithUTF8String:argv[1]];
+    if ([op isEqual:@"heavy"]) {
+        // A photo that no Trash can hold, for the first contact in the list.
+        path = [home stringByAppendingPathComponent:@"GNUstep/Library/LumenContacts/AddressBook.plist"];
+        state = [NSPropertyListSerialization propertyListWithData:[NSData dataWithContentsOfFile:path]
+            options:NSPropertyListMutableContainers format:NULL error:NULL];
+        NSUInteger i;
+        for (i=0;i<[[state objectForKey:@"people"] count];i++) {
+            NSMutableDictionary *person = [[state objectForKey:@"people"] objectAtIndex:i];
+            if ([[person objectForKey:@"FirstName"] isEqual:@"Daniel"])
+                [person setObject:[NSMutableData dataWithLength:33<<20] forKey:@"Image"];
+        }
+    }
     if ([op isEqual:@"age"]) {
         if ([trash count]!=1) return 2;
         NSMutableDictionary *entry = [trash lastObject];
@@ -25,6 +37,27 @@ int main(int argc, char **argv) {
         [expired setObject:@"Expired fixture" forKey:@"name"];
         [expired setObject:[NSDate dateWithTimeIntervalSinceNow:-31*86400] forKey:@"date"];
         [trash addObject:expired];
+    } else if ([op isEqual:@"full"]) {
+        // Two old photos, with less room left than one more contact takes.
+        NSDictionary *entry = [trash lastObject];
+        NSUInteger room = (32<<20) - 200;
+        int i;
+        for (i=0;i<2;i++) {
+            NSMutableDictionary *old = [NSPropertyListSerialization propertyListWithData:
+                [NSPropertyListSerialization dataWithPropertyList:entry format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL]
+                options:NSPropertyListMutableContainers format:NULL error:NULL];
+            [old setObject:i ? @"Newer photo" : @"Oldest photo" forKey:@"name"];
+            [old setObject:[NSDate dateWithTimeIntervalSinceNow:(i-10)*86400] forKey:@"date"];
+            [trash insertObject:old atIndex:i];
+            NSMutableData *photo = [NSMutableData dataWithLength:i ? 0 : 16<<20];
+            [[[old objectForKey:@"snapshot"] objectForKey:@"record"] setObject:photo forKey:@"Image"];
+            if (!i) continue;
+            [photo setLength:room - [[NSPropertyListSerialization dataWithPropertyList:state
+                format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL] length]];
+        }
+    } else if ([op isEqual:@"madeRoom"]) {
+        if ([trash count]!=3) return 7;
+        return ![[[trash objectAtIndex:0] objectForKey:@"name"] isEqual:@"Newer photo"];
     } else if ([op isEqual:@"pruned"]) {
         return [trash count]!=1 || ![[[trash lastObject] objectForKey:@"name"] isEqual:@"Adrian Morgan"];
     } else if ([op isEqual:@"empty"]) {
@@ -48,7 +81,7 @@ int main(int argc, char **argv) {
         [state setObject:[NSNumber numberWithInt:4] forKey:@"groupDraft"];
     } else if ([op isEqual:@"future"]) {
         [state setObject:[NSNumber numberWithInt:99] forKey:@"schema"];
-    } else if (![op isEqual:@"broken"]) return 3;
+    } else if (![op isEqual:@"broken"] && ![op isEqual:@"heavy"]) return 3;
     NSData *output = [op isEqual:@"broken"] ? [@"{ truncated =" dataUsingEncoding:NSUTF8StringEncoding] :
         [NSPropertyListSerialization dataWithPropertyList:state format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
     if (![output writeToFile:path atomically:YES]) return 4;

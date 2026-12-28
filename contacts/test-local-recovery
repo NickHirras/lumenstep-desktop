@@ -179,6 +179,41 @@ test "$(grep -c 'Recovery file protected' more.log)" -eq $((2 * ${#cases[@]}))
 test "$(grep -c 'Edit blocked by protected recovery' more.log)" -eq ${#cases[@]}
 test "$(grep -c 'Protected recovery remained read-only on focus loss' more.log)" -ge ${#cases[@]}
 
+# A full Trash says so and offers the way on. Cancel deletes nothing.
+cp /tmp/pristine "$path"
+/tmp/recovery full
+open_contacts
+count=$(grep 'Contacts view:' more.log | tail -1 | sed 's/.*: \([0-9]*\) visible/\1/')
+click 171 700
+shot trash-dates
+xdotool key Escape sleep .4
+click 896 114
+shot trash-full
+xdotool key Escape sleep .4
+expect_count "$count"
+click 896 114
+xdotool key Tab sleep .2 key space sleep .6
+shot trash-made-room
+expect_count $((count-1))
+/tmp/recovery madeRoom
+xdotool key ctrl+z sleep .6
+expect_count "$count"
+xdotool key ctrl+w
+timeout 5 tail --pid="$pid" -f /dev/null
+wait "$pid"
+# A contact that no Trash can hold can be deleted too, and undone until Contacts closes.
+/tmp/recovery heavy
+open_contacts
+click 896 114
+shot trash-too-large
+xdotool key Tab sleep .2 key space sleep .6
+expect_count $((count-1))
+xdotool key ctrl+z sleep .8
+expect_count "$count"
+xdotool key ctrl+w
+timeout 5 tail --pid="$pid" -f /dev/null
+wait "$pid"
+
 # An address book that cannot be read is said to be, and never written over.
 cp /tmp/pristine "$path"
 book="$HOME/GNUstep/Library/LumenContacts/AddressBook.plist"

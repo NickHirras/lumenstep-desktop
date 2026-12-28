@@ -77,7 +77,12 @@
     }
     // Undoing a restore and redoing a delete are both new removals.
     // Publish the recovery copy before mutating libAddresses in either case.
-    if (!snapshot && ![self preserveInTrash:expected name:personName(person)]) return;
+    if (!snapshot) {
+        NSInvocation *retry = [self retry:_cmd];
+        [retry setArgument:&expected atIndex:3]; [retry setArgument:&name atIndex:4];
+        [retry retainArguments];
+        if (![self preserveInTrash:expected name:personName(person) retry:retry]) return;
+    }
     saving = YES;
     ADPerson *result = [self restoreLocal:snapshot to:person];
     if ((snapshot && !result) || ![book save]) {
@@ -129,18 +134,70 @@
         [self showNotice:@"Couldn’t remove expired Trash entries. Free space and reopen." isError:YES isPositive:NO];
 }
 
-- (BOOL)preserveInTrash:(NSDictionary *)snapshot name:(NSString *)name {
+static NSUInteger storedSize(id value) {
+    return [[NSPropertyListSerialization dataWithPropertyList:value format:NSPropertyListBinaryFormat_v1_0
+        options:0 error:NULL] length];
+}
+
+// Every removal keeps a copy first. When Trash has no room, the person decides what gives way,
+// and the removal that was asked for then runs again.
+- (BOOL)preserveInTrash:(NSDictionary *)snapshot name:(NSString *)name retry:(NSInvocation *)retry {
+    if (trashAnswer == TrashSkip) return YES;
     [self expireTrash];
-    NSArray *before = [recovery objectForKey:@"trash"] ?: [NSArray array];
+    NSArray *before = [[[recovery objectForKey:@"trash"] retain] autorelease] ?: [NSArray array];
     NSDictionary *entry = [NSDictionary dictionaryWithObjectsAndKeys:snapshot,@"snapshot",name,@"name",
         [NSDate date],@"date",nil];
-    NSUInteger count = [before count];
+    NSUInteger drop = 0, count = [before count], size;
     [recovery setObject:[before arrayByAddingObject:entry] forKey:@"trash"];
-    if ([store flush:recovery]) return YES;
-    [recovery setObject:[[recovery objectForKey:@"trash"] subarrayWithRange:NSMakeRange(0,count)] forKey:@"trash"];
+    // Oldest first, until the rest fits.
+    while ((size = storedSize(recovery)) > ContactRecoveryLimit && drop < count) {
+        for (NSUInteger over = size - ContactRecoveryLimit, freed = 0; drop < count && freed < over; drop++)
+            freed += storedSize([before objectAtIndex:drop]);
+        [recovery setObject:[[before subarrayWithRange:NSMakeRange(drop, count - drop)] arrayByAddingObject:entry] forKey:@"trash"];
+    }
+    BOOL fits = size <= ContactRecoveryLimit;
+    BOOL agreed = fits && (!drop || trashAnswer == TrashMakeRoom);
+    if (agreed && [store flush:recovery]) return YES;
+    [recovery setObject:before forKey:@"trash"];
     ContactLog(@"Removal blocked by unavailable Trash");
-    [self showNotice:@"Trash unavailable. Free space before deleting." isError:YES isPositive:NO];
+    if (agreed) {
+        [self showNotice:@"Couldn’t keep a copy in Trash, so nothing was deleted. Free disk space and try again." isError:YES isPositive:NO];
+        return NO;
+    }
+    NSString *title, *message, *verb;
+    if (fits) {
+        NSMutableArray *names = [NSMutableArray array];
+        for (NSUInteger i = 0; i < MIN(drop, 3); i++) [names addObject:[[before objectAtIndex:i] objectForKey:@"name"]];
+        if (drop > 3) [names addObject:[NSString stringWithFormat:@"%lu more", (unsigned long)drop - 3]];
+        title = @"Trash is full";
+        message = [NSString stringWithFormat:@"There is no room to keep a copy of %@. To make room, delete the oldest in Trash for good:\n\n%@\n\nThis can’t be undone.",
+            name, [names componentsJoinedByString:@"\n"]];
+        verb = drop == 1 ? @"Delete Oldest" : [NSString stringWithFormat:@"Delete %lu Oldest", (unsigned long)drop];
+    } else {
+        title = [NSString stringWithFormat:@"Delete %@ without a copy?", name];
+        message = @"This contact is too large for Trash, usually because of its photo. Undo can bring it back only until you close Contacts. To keep a copy, cancel and use Export first.";
+        verb = @"Delete Without Copy";
+    }
+    [trashRetry release]; trashRetry = [retry retain];
+    trashOffer = fits ? TrashMakeRoom : TrashSkip;
+    [self styleReview:[LMReview presentIn:[self window] header:LMSizeHeader title:title explanation:message
+        confirm:verb target:self action:@selector(answerFullTrash:)]];
     return NO;
+}
+
+- (void)answerFullTrash:(LMReview *)review {
+    NSInvocation *retry = [trashRetry autorelease];
+    trashRetry = nil;
+    if (![review confirmed]) return;
+    trashAnswer = trashOffer;
+    [retry invoke];
+    trashAnswer = TrashAsk;
+}
+
+- (NSInvocation *)retry:(SEL)selector {
+    NSInvocation *call = [NSInvocation invocationWithMethodSignature:[self methodSignatureForSelector:selector]];
+    [call setTarget:self]; [call setSelector:selector];
+    return call;
 }
 
 - (BOOL)clearTrashSnapshot:(NSDictionary *)snapshot {
@@ -165,8 +222,10 @@
     }
     if (sender != self || trashIndex<0 || (NSUInteger)trashIndex>=[entries count]) trashIndex = [entries count]-1;
     [trashTarget release]; trashTarget = [[entries objectAtIndex:trashIndex] retain];
+    unsigned day = LMDateYear;
     NSString *message = [NSString stringWithFormat:@"%@\nLocal address book\nDeleted %@\nExpires %@\n%ld of %lu",
-        [trashTarget objectForKey:@"name"],[trashTarget objectForKey:@"date"],[self expiration:trashTarget],(long)trashIndex+1,(unsigned long)[entries count]];
+        [trashTarget objectForKey:@"name"],LMFormatDate([trashTarget objectForKey:@"date"],nil,day),
+        LMFormatDate([self expiration:trashTarget],nil,day),(long)trashIndex+1,(unsigned long)[entries count]];
     LMReview *sheet = [LMReview presentIn:[self window] header:LMSizeHeader title:@"Trash"
         explanation:message confirm:@"Restore" target:self action:@selector(restoreFromTrash:)];
     if ([entries count]>1) [sheet offerSafeDefault:@"Next"];
@@ -193,7 +252,7 @@
     NSDictionary *primaryPrior = [self localSnapshot:primary];
     NSDictionary *donorPrior = [self localSnapshot:donor];
     NSString *donorName = [[personName(donor) copy] autorelease];
-    if (![self preserveInTrash:donorPrior name:donorName]) return NO;
+    if (![self preserveInTrash:donorPrior name:donorName retry:[self retry:@selector(commitEdits:)]]) return NO;
 
     saving = YES;
     NSString *scalarProps[] = {ADFirstNameProperty, ADLastNameProperty, ADJobTitleProperty, ADOrganizationProperty};
