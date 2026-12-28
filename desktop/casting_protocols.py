@@ -602,30 +602,27 @@ def validate_cast_address(raw: str) -> tuple[str, int | None]:
     """Validate a manually entered TV hostname or IPv4 address (with optional :port)."""
     text = (raw or '').strip()
     if not text or any(ch.isspace() for ch in text) or '://' in text or '@' in text or '/' in text:
-        raise ValueError('Enter a TV IP address or hostname, such as 192.168.1.45.')
+        raise ValueError('Enter the TV’s address, such as 192.168.1.45. It is in the TV’s network settings.')
     host, port = text, None
     if ':' in text:
         h, p_str = text.rsplit(':', 1)
         if not p_str.isdigit():
-            raise ValueError('Port must be a number between 1 and 65535.')
+            raise ValueError('The number after the colon must be between 1 and 65535.')
         port = int(p_str)
         if not 1 <= port <= 65535:
-            raise ValueError('Port must be a number between 1 and 65535.')
+            raise ValueError('The number after the colon must be between 1 and 65535.')
         host = h
     if not host:
-        raise ValueError('Enter a TV IP address or hostname.')
+        raise ValueError('Enter the TV’s address, such as 192.168.1.45. It is in the TV’s network settings.')
     allow_local = os.getenv('LUMEN_CAST_ALLOW_LOCALHOST') == '1' or os.getenv('LUMEN_CAST_TEST') == '1'
     try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_loopback and not allow_local:
-            raise ValueError('Loopback addresses are not valid casting targets.')
-    except ValueError as err:
-        if 'Loopback' in str(err):
-            raise
+        local = ipaddress.ip_address(host).is_loopback
+    except ValueError:
         if not re.match(r'^[A-Za-z0-9.-]{1,253}$', host):
-            raise ValueError('Enter a valid IP address or hostname.')
-        if host.lower() == 'localhost' and not allow_local:
-            raise ValueError('Loopback addresses are not valid casting targets.')
+            raise ValueError('Enter the TV’s address, such as 192.168.1.45. It is in the TV’s network settings.') from None
+        local = host.lower() == 'localhost'
+    if local and not allow_local:
+        raise ValueError('That is this computer’s own address. Enter the TV’s, from its network settings.')
     return host, port
 
 
@@ -635,7 +632,7 @@ def probe_address(raw: str, timeout: float = 1.2) -> CastTarget | None:
     try:
         resolved_ip = socket.gethostbyname(host)
     except OSError:
-        raise ValueError('Could not resolve that TV address.')
+        raise ValueError('No TV was found by that name. Check it, or enter an address such as 192.168.1.45.')
 
     def tcp_open(p: int) -> bool:
         try:
@@ -1468,10 +1465,10 @@ class AirPlay2Session:
         m1 = crypto.tlv8_encode([(crypto.TLV_METHOD, b'\x00'), (crypto.TLV_STATE, b'\x01')])
         code, _, body = self._req('POST', '/pair-setup', headers={'Content-Type': 'application/octet-stream'}, body=m1)
         if code != 200:
-            raise ValueError('AirPlay pairing was rejected by the TV.')
+            raise ValueError(f'{self.target.name} did not take the code. Try again.')
         m2 = crypto.tlv8_decode(body)
         if crypto.TLV_ERROR in m2:
-            raise ValueError('Incorrect pairing code or pairing locked.')
+            raise ValueError(f'{self.target.name} did not take the code. Wait a minute, then try again.')
 
         srp = crypto.HAPSRPClient('Pair-Setup', clean_pin)
         m1_proof = srp.process_challenge(m2[crypto.TLV_SALT], m2[crypto.TLV_PUBLIC_KEY])
@@ -1484,10 +1481,10 @@ class AirPlay2Session:
         ])
         code, _, body = self._req('POST', '/pair-setup', headers={'Content-Type': 'application/octet-stream'}, body=m3)
         if code != 200:
-            raise ValueError('Incorrect AirPlay pairing code.')
+            raise ValueError(f'That is not the code on {self.target.name}.')
         m4 = crypto.tlv8_decode(body)
         if crypto.TLV_ERROR in m4 or not srp.verify_server(m4.get(crypto.TLV_PROOF, b'')):
-            raise ValueError('AirPlay pairing verification failed.')
+            raise ValueError(f'That is not the code on {self.target.name}.')
 
         # M5: Exchange long-term Ed25519 identity keys encrypted under SRP session key.
         enc_key = crypto.hkdf_sha512(srp.session_key, b'Pair-Setup-Encrypt-Salt', b'Pair-Setup-Encrypt-Info', 32)
@@ -1516,7 +1513,7 @@ class AirPlay2Session:
         acc_sig = sub_m6[crypto.TLV_SIGNATURE]
         acc_sign_key = crypto.hkdf_sha512(srp.session_key, b'Pair-Setup-Accessory-Sign-Salt', b'Pair-Setup-Accessory-Sign-Info', 32)
         if not crypto.ed25519_verify(acc_ltpk, acc_sign_key + acc_id + acc_ltpk, acc_sig):
-            raise ValueError('AirPlay accessory signature verification failed.')
+            raise ValueError('The TV did not finish pairing. Cast again to get a new code.')
 
         creds = {
             'client_id': self._client_id,

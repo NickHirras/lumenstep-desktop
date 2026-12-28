@@ -574,7 +574,7 @@ class CastingService:
 
     def add_address(self, raw_address: str) -> None:
         if not self.enabled:
-            self.error = 'Casting is unavailable in Preview mode.'
+            self.error = 'Casting is off in the preview.'
             self._emit_change()
             return
         try:
@@ -591,7 +591,7 @@ class CastingService:
             try:
                 target = probe_address(raw_address)
                 if target is None:
-                    self.error = 'No Google Cast, AirPlay 2 or Miracast receiver answered at that address.'
+                    self.error = 'No TV or speaker answered at that address. Check that it is on, then try again.'
                     self.note = ''
                     self._emit_change()
                     return
@@ -679,12 +679,12 @@ class CastingService:
         test_pattern: bool = False,
     ) -> bool:
         if not self.enabled:
-            self.error = 'Casting is unavailable in Preview mode.'
+            self.error = 'Casting is off in the preview.'
             self._emit_change()
             return False
         target = self._find_target(target_id)
         if target is None:
-            self.error = 'Selected TV is no longer available.'
+            self.error = 'That TV or speaker is no longer on the network. Check that it is on, then try again.'
             self._emit_change()
             return False
         mode = source_mode if source_mode in SOURCE_MODES else self.default_source
@@ -739,12 +739,12 @@ class CastingService:
         start_seconds: float = 0.0,
     ) -> bool:
         if not self.enabled:
-            self.error = 'Casting is unavailable in Preview mode.'
+            self.error = 'Casting is off in the preview.'
             self._emit_change()
             return False
         target = self._find_target(target_id)
         if target is None:
-            self.error = 'Selected TV is no longer available.'
+            self.error = 'That TV or speaker is no longer on the network. Check that it is on, then try again.'
             self._emit_change()
             return False
         self.cancel_pairing()
@@ -954,10 +954,10 @@ class CastingService:
         command = screencast_command(video, source_mode=mode, output_name=params['output_name'],
                                      region=params['region'])
         if command is None:
-            raise RuntimeError('Screen capture for casting is not installed.')
+            raise RuntimeError('Part of casting is missing on this computer. Install LumenStep’s updates, then try again.')
         found = probe_screencast(command)
         if found is None:
-            raise RuntimeError('Could not inspect the selected display or window.')
+            raise RuntimeError('That screen or window could not be read. Choose it again.')
         streams = cast_streaming.new_stream_offers(
             width=found[0], height=found[1], fps=video[2], bitrate=video[3],
             audio=bool(params['include_audio']) and pulse_monitor_available(),
@@ -1253,7 +1253,7 @@ class CastingService:
         url = source
         image_bytes = None
         if target.protocol == 'miracast':
-            raise RuntimeError('Miracast supports screen mirroring. Use Google Cast or AirPlay 2 for direct media.')
+            raise RuntimeError(f'{target.name} takes your screen, but not a file. Cast your screen to it instead.')
         if target.protocol == 'airplay2' and not target.supports_video:
             if ctype.startswith('image/'):
                 raise RuntimeError(f'{target.name} plays sound only and cannot show a photo.')

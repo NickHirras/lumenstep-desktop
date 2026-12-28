@@ -624,7 +624,7 @@ class ScreenCastPipeline:
                 )
                 stdin_src = self.capture_proc.stdout
             elif not self.test_pattern and self.source_mode != 'audio':
-                raise RuntimeError('Screen capture for casting is not installed.')
+                raise RuntimeError('Part of casting is missing on this computer. Install LumenStep’s updates, then try again.')
             self.ffmpeg_proc = subprocess.Popen(
                 self.build_ffmpeg_cmd(stdout_pipe=stdout_pipe),
                 stdin=stdin_src,
