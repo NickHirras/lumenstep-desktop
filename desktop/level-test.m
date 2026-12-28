@@ -52,8 +52,11 @@ int main(void) {
     CHECK([card->writes isEqual:numbers(80, -1, -1)]);
     CHECK([level shown:40] == 80);
     CHECK([level shown:80] == 80);
-    CHECK([level shown:30] == 30);          // somebody else changed it afterwards
+    CHECK([level shown:40] == 80);          // an even older reading, late
     CHECK(card->settled == -1);
+    wait(1.1);                              // or somebody else changed it: then it is shown
+    CHECK(card->settled == 40 && [level value] == 40);
+    CHECK([level shown:30] == 30);
 
     // Set back before the first change was reported.
     [level shown:40]; [card->writes removeAllObjects];
@@ -62,14 +65,20 @@ int main(void) {
     CHECK([level value] == 40);
 
     // Wheel steps count from the last one.
-    wait(.7); [level shown:40]; [card->writes removeAllObjects];
+    wait(1.1); [level shown:40]; [card->writes removeAllObjects];
     for (int i = 0; i < 3; i++) [level set:[level value] + 5];
     CHECK([card->writes isEqual:numbers(45, 50, 55)]);
 
     // A refusal ends at the true value, once.
+    card->settled = -1;
     CHECK([level shown:40] == 55);
-    wait(.7);
+    wait(1.1);
     CHECK(card->settled == 40 && [level value] == 40);
+
+    // What was reported during a press that changed nothing is shown when it ends.
+    [level hold:40]; CHECK([level shown:35] == 40); [level letGo];
+    CHECK([level value] == 35);
+    [level shown:40];
 
     // A drag that never pauses is written evenly, and where it ends.
     [card->writes removeAllObjects]; [card->times removeAllObjects];
@@ -94,6 +103,8 @@ int main(void) {
     [slider showLevel:40];
     CHECK([slider intValue] == 41 && [card->writes isEqual:numbers(41, -1, -1)]);
     [slider showLevel:41]; [slider showLevel:60];
+    CHECK([slider intValue] == 41);
+    wait(1.1);
     CHECK([slider intValue] == 60);
 
     LiveLevelSlider *row = [[[LiveLevelSlider alloc] initWithFrame:NSMakeRect(0, 0, 300, 34)] autorelease];

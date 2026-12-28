@@ -18,7 +18,7 @@ import time
 
 WRITE_EVERY_MS = 40    # A drag writes this often, and always writes where it ends.
 SETTLE_MS = 200        # A reading sooner than this after a write may predate it.
-GIVE_UP_MS = 1500      # The hardware is right after this, whatever was asked.
+GIVE_UP_MS = 1000      # valueSettle in docs/hig/tokens.json: the hardware is right after this, whatever was asked.
 SWITCH_GIVE_UP_MS = 8000   # Radios answer slowly. Their writes report a failure.
 
 

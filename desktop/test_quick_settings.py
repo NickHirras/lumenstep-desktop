@@ -586,12 +586,21 @@ def _run_shell_integration():
         pump(0.55)
         capture('quick-settings-subarea-sound-light.png')
 
+        # Power, with Stay awake on: how long it lasts is asked in the same place.
+        desktop.settings.power_controls.state.update(stayAwakeMode='awake', stayAwakeDuration='agents')
+        for name in ('light', 'dark'):
+            qs.open_subarea('power')
+            pump(0.55)
+            capture(f'quick-settings-subarea-power-{name}.png')
+            desktop.toggle_scheme()
+        desktop.settings.power_controls.state.update(stayAwakeMode='off', stayAwakeDuration='1h')
+
         # Stepped Escape unwind: sub-area -> main -> closed.
         subprocess.Popen(['wtype', '-s', '60', '-k', 'Escape'])
         pump(2.0, lambda: qs.is_open() and qs.view == 'main')
         subprocess.Popen(['wtype', '-s', '60', '-k', 'Escape'])
         pump(2.0, lambda: not qs.is_open())
-        print('3. Sub-areas (Wi-Fi/Bluetooth/Sound) & stepped Escape unwind verified')
+        print('3. Sub-areas (Wi-Fi/Bluetooth/Sound/Power) & stepped Escape unwind verified')
 
         # Wi-Fi password: pointer and keyboard, through redraws and state updates.
         def click(x, y):

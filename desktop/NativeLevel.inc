@@ -2,26 +2,25 @@
 // The native half of desktop/live_values.py. A level belongs to the hand that
 // holds it: nothing reported meanwhile moves it. Each move is written at once,
 // then at most every 40 ms, and where the hand lets go is always written.
-// After that the level waits for the service to say the same, so an answer
-// that was already on its way cannot pull it back.
+// Which reading may move the level afterwards is the kit's rule, LMChosenValue.
 #import "../kit/LumenMotion.h"
 #import "../kit/LumenTransport.h"
 
 static const NSTimeInterval kLevelWriteEvery = 0.040;
-static const NSTimeInterval kLevelEchoWait = 0.6;
 
 @protocol LiveLevelOwner <NSObject>
 - (void)writeLevel:(int)value;
-// The service never repeated the last write. Show what it did report.
+// The change came to something else. Show what the service did report.
 - (void)levelSettled:(int)value;
 @end
 
 @interface LiveLevel : NSObject {
     id<LiveLevelOwner> owner;       // not retained; it calls -stop in its dealloc
-    int value, reported, sent;
-    BOOL held, waiting, wrote, onRelease;
+    LMChosenValue chosen;
+    int value, sent;                // on show, and what the service was last told or said
+    BOOL onRelease;
     NSTimeInterval lastWrite;
-    NSTimer *writeTimer, *echoTimer;
+    NSTimer *writeTimer, *settleTimer;
 }
 - (id)initWithLevelOwner:(id<LiveLevelOwner>)object;
 - (void)setWritesOnRelease:(BOOL)flag;  // for a setting too costly to apply while dragging
@@ -41,8 +40,8 @@ static const NSTimeInterval kLevelEchoWait = 0.6;
     return self;
 }
 - (void)setWritesOnRelease:(BOOL)flag { onRelease = flag; }
-- (BOOL)isHeld { return held; }
-- (int)value { return held || waiting ? value : reported; }
+- (BOOL)isHeld { return chosen.pressed; }
+- (int)value { return value; }
 - (NSTimer *)after:(NSTimeInterval)delay call:(SEL)action {
     NSTimer *timer = [NSTimer timerWithTimeInterval:delay target:self selector:action userInfo:nil repeats:NO];
     // A slider tracks the pointer in a mode of its own.
@@ -51,16 +50,27 @@ static const NSTimeInterval kLevelEchoWait = 0.6;
     return timer;
 }
 - (void)stopWriteTimer { [writeTimer invalidate]; writeTimer = nil; }
-- (void)stopEchoTimer { [echoTimer invalidate]; echoTimer = nil; }
 - (void)write {
     [self stopWriteTimer];
-    if (wrote ? sent == value : reported == value) return;
-    wrote = YES; sent = value; lastWrite = LMMotionNow();
+    if (sent == value) return;
+    sent = value; lastWrite = LMMotionNow();
+    LMChosenSet(&chosen, value, lastWrite);
     [owner writeLevel:value];
 }
 - (void)writeDue:(NSTimer *)timer { writeTimer = nil; [self write]; }
+// Show the reading that had to wait, once it is no older than the change.
+- (void)settle {
+    double reading;
+    [settleTimer invalidate]; settleTimer = nil;
+    if (LMChosenDue(&chosen, &reading, LMMotionNow())) {
+        value = sent = (int)reading;
+        [owner levelSettled:value];
+    } else if (chosen.keeping && !chosen.pressed)
+        settleTimer = [self after:MAX(.001, chosen.until - LMMotionNow()) call:@selector(settleDue:)];
+}
+- (void)settleDue:(NSTimer *)timer { settleTimer = nil; [self settle]; }
 - (void)hold:(int)next {
-    if (!held) { held = YES; if (!waiting) wrote = NO; [self stopEchoTimer]; }
+    LMChosenPress(&chosen);
     value = next;
     if (onRelease || writeTimer) return;
     NSTimeInterval left = kLevelWriteEvery - (LMMotionNow() - lastWrite);
@@ -68,29 +78,24 @@ static const NSTimeInterval kLevelEchoWait = 0.6;
     else writeTimer = [self after:left call:@selector(writeDue:)];
 }
 - (void)letGo {
-    if (!held) return;
+    if (!chosen.pressed) return;
     [self write];
-    held = NO;
-    waiting = wrote && reported != value;
-    [self stopEchoTimer];
-    if (waiting) echoTimer = [self after:kLevelEchoWait call:@selector(echoLate:)];
+    LMChosenRelease(&chosen, LMMotionNow());
+    [self settle];
 }
 - (void)set:(int)next {
     [self hold:next];
     [self letGo];
 }
-- (void)echoLate:(NSTimer *)timer {
-    echoTimer = nil; waiting = NO;
-    [owner levelSettled:reported];
-}
 - (int)shown:(int)report {
-    reported = report;
-    if (!held && waiting && report == value) { waiting = NO; [self stopEchoTimer]; }
-    return [self value];
+    if (!LMChosenOutranks(&chosen, report, 0, LMMotionNow())) value = sent = report;
+    else if (!settleTimer) [self settle];
+    return value;
 }
 - (void)forget {
-    held = waiting = wrote = NO;
-    [self stopWriteTimer]; [self stopEchoTimer];
+    LMChosenForget(&chosen);
+    [self stopWriteTimer];
+    [settleTimer invalidate]; settleTimer = nil;
 }
 - (void)stop { owner = nil; [self forget]; }
 - (void)dealloc { [self stop]; [super dealloc]; }
@@ -167,6 +172,8 @@ static const NSTimeInterval kLevelEchoWait = 0.6;
     if (![key isEqual:route]) [live forget];
     [super displayLevel:[live shown:(int)value] muted:state identity:key];
 }
+// LiveLevel has decided what this shows.
+- (void)displayReading:(double)value { [self showReading:value]; }
 - (void)mouseDown:(NSEvent *)event {
     before = (int)[self integerValue];
     [super mouseDown:event];
@@ -187,9 +194,5 @@ static const NSTimeInterval kLevelEchoWait = 0.6;
     return YES;
 }
 - (void)writeLevel:(int)value { [super sendAction:[self action] to:[self target]]; }
-- (void)levelSettled:(int)value {
-    confirmed = value;
-    if (![self isEditingLevel]) [self setIntegerValue:value];
-    [self setNeedsDisplay:YES];
-}
+- (void)levelSettled:(int)value { [self showReading:value]; }
 @end

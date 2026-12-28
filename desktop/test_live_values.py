@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import socket
@@ -65,6 +66,10 @@ class RuleTests(unittest.TestCase):
 
     def shown(self, reading, **more):
         return self.live.shown('brightness', reading, device='panel', **more)
+
+    def test_the_shell_waits_as_long_as_the_kit(self):
+        tokens = json.loads((Path(__file__).parents[1] / 'docs/hig/tokens.json').read_text())
+        self.assertEqual(live_values.GIVE_UP_MS, tokens['time']['valueSettle'])
 
     def test_an_older_reading_never_wins_and_agreement_ends_the_choice(self):
         self.assertEqual(self.shown(40), 40)
