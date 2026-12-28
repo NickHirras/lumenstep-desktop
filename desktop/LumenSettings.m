@@ -1841,7 +1841,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     int page, tab, actionsTab, lastPage, lastTab;   // tab is Input Devices' own, actionsTab Actions & AI's
     // The power source whose rules are shown. -1 follows the one in use.
     int ruleSource;
-    BOOL browsing, lastBrowsing, waitingForMenu;
+    BOOL browsing, lastBrowsing, waitingForMenu, opened;
     NSScrollView *galleryScroll;
     WallpaperGrid *grid;
     DisplayArrangement *arrangement;
@@ -1889,6 +1889,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 - (BOOL)select:(NSUInteger)i open:(BOOL)open;
 - (void)goBack:(id)sender;
 - (void)applyUpdates;
+- (void)openWindow;
 - (DisplaySheet *)displaySheet;
 - (void)search;
 - (BOOL)handleSearchKey:(NSEvent *)event;
@@ -4580,8 +4581,15 @@ static BOOL wholeState(id message) {
         }
         if (select) [[self window] makeKeyAndOrderFront:nil];
         if (select && page==19) [self focusControl:[controls objectForKey:@"demo.history"]];
+        [self openWindow];
         [self syncPairingSheet:next];
     }
+}
+- (void)openWindow {
+    if (opened) return;
+    opened=YES;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(openWindow) object:nil];
+    [[self window] makeKeyAndOrderFront:nil];
 }
 - (void)send:(NSString *)key value:(id)value { [self send:key value:value from:acting]; }
 // The answer to a request goes under the row of the control that sent it. A request nobody on the page
@@ -8183,7 +8191,9 @@ static NSString *const DODGE_HINT=@"Move the pointer to the bottom edge to revea
     [[menu addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@""] setTarget:settings];
     // Asked to stop while it draws, Settings quits after the event, not inside the signal.
     [[LMLifetime shared] handleTerminationOnMainThread];
-    [window center]; [window makeKeyAndOrderFront:nil];
+    [window center];
+    // The window opens with its first state, not empty before it. A service that takes its time does not hide it.
+    [settings performSelector:@selector(openWindow) withObject:nil afterDelay:1];
 }
 // A photo nobody is waiting for is not left behind.
 - (void)applicationWillTerminate:(NSNotification *)note {
