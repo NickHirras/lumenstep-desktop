@@ -40,6 +40,16 @@ class Registrar:
                  if process == pid}
         return menus.pop() if len(menus) == 1 else None
 
+    def identified(self, bus, result, key):
+        try:
+            pid, = bus.call_finish(result).unpack()
+        except GLib.Error:
+            self.qt_windows.pop(key, None)
+            return
+        if key in self.qt_windows:  # The window or its program can be gone by now.
+            self.qt_windows[key] = (pid, self.qt_windows[key][1])
+            self.changed()
+
     def owner(self, bus, sender, path, interface, signal, args):
         name, previous, new = args.unpack()
         if name.startswith(':') and not new:
@@ -62,14 +72,11 @@ class Registrar:
         if method == 'RegisterWindow':
             xid, obj = values
             if obj.startswith('/MenuBar/'):
-                try:
-                    pid, = bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
-                        'org.freedesktop.DBus', 'GetConnectionUnixProcessID',
-                        GLib.Variant('(s)', (sender,)), GLib.VariantType.new('(u)'),
-                        Gio.DBusCallFlags.NONE, 500, None).unpack()
-                    self.qt_windows[sender, xid] = (pid, obj)
-                except GLib.Error:
-                    pass
+                self.qt_windows[sender, xid] = (None, obj)
+                bus.call('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                    'org.freedesktop.DBus', 'GetConnectionUnixProcessID',
+                    GLib.Variant('(s)', (sender,)), GLib.VariantType.new('(u)'),
+                    Gio.DBusCallFlags.NONE, 500, None, self.identified, (sender, xid))
             if self.entries.get(xid) != (sender, obj):
                 self.entries[xid] = (sender, obj)
                 bus.emit_signal(None, PATH, NAME, 'WindowRegistered',

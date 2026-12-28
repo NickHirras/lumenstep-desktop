@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from pathlib import Path
 import os
 import shutil
+import threading
 import subprocess
 import gi
 gi.require_version('Gtk', '3.0')
@@ -857,6 +858,12 @@ def main():
     desktop = Desktop()
     try:
         Gtk.main()
+        if not TEST:
+            # Python waits for every worker before it leaves. One that still waits for a server, a
+            # player or an unlocked keyring must not hold up signing out. What takes a moment finishes.
+            leave = threading.Timer(1, os._exit, (0,))
+            leave.daemon = True
+            leave.start()
     finally:
         if getattr(desktop, 'captions', None):
             desktop.captions.shutdown()

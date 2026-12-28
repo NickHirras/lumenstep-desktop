@@ -174,6 +174,24 @@ class ShellRestartIntegrationComponentTests(unittest.TestCase):
             broker._stopped = True
             self.assertFalse(broker._poll_tick())
 
+    def test_registrar_learns_a_windows_program_without_waiting(self) -> None:
+        bus, changed, call = Mock(), Mock(), Mock()
+        with patch.object(registrar.Gio, 'bus_own_name_on_connection', return_value=1):
+            menus = registrar.Registrar(bus, changed)
+        for sender in (':1.4', ':1.5'):     # Both number their first window 1.
+            menus.call(bus, sender, '', '', 'RegisterWindow', registrar.GLib.Variant('(uo)', (1, '/MenuBar/1')), call)
+        bus.call_sync.assert_not_called()
+        self.assertIsNone(menus.wayland_menu(40))
+        (answer, first), (_, second) = (asked.args[-2:] for asked in bus.call.call_args_list)
+        bus.call_finish.return_value = registrar.GLib.Variant('(u)', (40,))
+        answer(bus, None, first)
+        self.assertEqual(menus.wayland_menu(40), (':1.4', '/MenuBar/1'))
+        # A program that left before the answer is not remembered.
+        menus.owner(bus, '', '', '', '', registrar.GLib.Variant('(sss)', (':1.5', ':1.5', '')))
+        bus.call_finish.return_value = registrar.GLib.Variant('(u)', (50,))
+        answer(bus, None, second)
+        self.assertIsNone(menus.wayland_menu(50))
+
     def test_registrar_owns_name_with_replace_flags(self) -> None:
         bus = MagicMock()
         with patch.object(registrar.Gio, 'bus_own_name_on_connection', return_value=1) as own:
