@@ -369,11 +369,15 @@ static NSAttributedString *lrBuildPrintableArticle(LRArticle *a, LRFeed *feed, B
     (void)sender;
     LRFeed *feed = [self desktopFeed];
     if (!feed) return;
-    int result = LMWidgetPinObject(@"feed", [NSDictionary dictionaryWithObjectsAndKeys:
+    [LMSend widget:LMWidgetPinRequest(@"feed", [NSDictionary dictionaryWithObjectsAndKeys:
         [feed title] ?: @"", @"title", [feed feedId] ?: @"", @"feed_id",
         [feed feedURL] ?: @"", @"feed_url", [store storagePath] ?: @"", @"store_path",
         [NSNumber numberWithUnsignedInteger:[feed unreadCount]], @"unread_count",
-        [[[feed articles] firstObject] title] ?: @"", @"latest_title", nil]);
+        [[[feed articles] firstObject] title] ?: @"", @"latest_title", nil])
+             target:self then:@selector(keptOnDesktop:)];
+}
+- (void)keptOnDesktop:(LMSend *)sent {
+    int result = [sent widgetResult];
     [self setBanner:LMWidgetSendMessage(result) isError:result == LMWidgetSendFailed];
 }
 // --- Summary ---

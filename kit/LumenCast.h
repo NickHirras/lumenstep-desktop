@@ -4,14 +4,8 @@
 // populate native "Cast to Device" menus in Watch, Listen and Files.
 #pragma once
 #import <AppKit/AppKit.h>
-#include <errno.h>
-#include <fcntl.h>
+#import "LumenSend.h"
 #include <stdlib.h>
-#include <string.h>
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <sys/un.h>
-#include <unistd.h>
 
 static inline NSString *LMCastEnvironment(const char *name) {
     const char *value = getenv(name);
@@ -74,83 +68,32 @@ static inline NSDictionary *LMCastActiveSession(void) {
     return nil;
 }
 
-static inline NSDictionary *LMCastSendCommand(NSDictionary *payload) {
-    if (!payload || ![NSJSONSerialization isValidJSONObject:payload]) return nil;
-    NSString *sockPath = LMCastSocketPath();
-    if (!sockPath) return nil;
-    const char *path = [sockPath fileSystemRepresentation];
-    if (!path || !path[0] || strlen(path) >= sizeof(((struct sockaddr_un *)0)->sun_path)) return nil;
-
-    NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+// Sends one command and returns what the service said, nil when it said
+// nothing within `seconds`. It talks to the television before it answers, so
+// from a main thread use [LMSend cast:target:then:] in LumenSend.h.
+static inline NSDictionary *LMCastAsk(NSDictionary *command, double seconds) {
+    if (!command || ![NSJSONSerialization isValidJSONObject:command]) return nil;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:command options:0 error:NULL];
     if (!json) return nil;
-    NSMutableData *packet = [NSMutableData dataWithData:json];
-    [packet appendBytes:"\n" length:1];
-
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) return nil;
-    fcntl(fd, F_SETFD, FD_CLOEXEC);
-
-    struct timeval wait = { 1, 500000 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof wait);
-
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof addr);
-    addr.sun_family = AF_UNIX;
-    memcpy(addr.sun_path, path, strlen(path) + 1);
-
-    NSDictionary *reply = nil;
-    if (connect(fd, (struct sockaddr *)&addr, sizeof addr) == 0) {
-        const char *bytes = (const char *)[packet bytes];
-        size_t rem = [packet length];
-        ssize_t n;
-        while (rem > 0) {
-            n = send(fd, bytes, rem, MSG_NOSIGNAL);
-            if (n < 0) {
-                if (errno == EINTR) continue;
-                break;
-            }
-            if (n == 0) break;
-            bytes += n;
-            rem -= (size_t)n;
-        }
-        if (rem == 0) {
-            NSMutableData *buf = [NSMutableData data];
-            char chunk[4096];
-            while ([buf length] < 1024 * 1024) {
-                n = recv(fd, chunk, sizeof chunk, 0);
-                if (n < 0) {
-                    if (errno == EINTR) continue;
-                    break;
-                }
-                if (n == 0) break;
-                const char *nl = (const char *)memchr(chunk, '\n', (size_t)n);
-                if (nl) {
-                    [buf appendBytes:chunk length:(NSUInteger)(nl - chunk)];
-                    break;
-                }
-                [buf appendBytes:chunk length:(NSUInteger)n];
-            }
-            if ([buf length] > 0) {
-                id parsed = [NSJSONSerialization JSONObjectWithData:buf options:0 error:NULL];
-                if ([parsed isKindOfClass:[NSDictionary class]]) {
-                    reply = (NSDictionary *)parsed;
-                }
-            }
-        }
-    }
-    close(fd);
-    return reply;
+    NSMutableData *line = [NSMutableData dataWithData:json];
+    [line appendBytes:"\n" length:1];
+    NSData *said = nil;
+    LMSendLine(line, LMCastSocketPath(), NO, seconds, seconds, &said);
+    id reply = [said length] ? [NSJSONSerialization JSONObjectWithData:said options:0 error:NULL] : nil;
+    return [reply isKindOfClass:[NSDictionary class]] ? reply : nil;
 }
 
-static inline BOOL LMCastStartMedia(NSString *targetId,
-                                    NSString *pathOrURL,
-                                    NSString *contentType,
-                                    NSString *title,
-                                    NSString *subtitle,
-                                    BOOL isLive,
-                                    double startSeconds) {
-    if (![targetId length] || ![pathOrURL length]) return NO;
+// Waits for the answer, for 1.5 seconds in all.
+static inline NSDictionary *LMCastSendCommand(NSDictionary *command) { return LMCastAsk(command, 1.5); }
+
+static inline NSDictionary *LMCastMediaCommand(NSString *targetId,
+                                               NSString *pathOrURL,
+                                               NSString *contentType,
+                                               NSString *title,
+                                               NSString *subtitle,
+                                               BOOL isLive,
+                                               double startSeconds) {
+    if (![targetId length] || ![pathOrURL length]) return nil;
     NSMutableDictionary *req = [NSMutableDictionary dictionary];
     [req setObject:@"cast_media" forKey:@"action"];
     [req setObject:targetId forKey:@"targetId"];
@@ -160,25 +103,33 @@ static inline BOOL LMCastStartMedia(NSString *targetId,
     if ([subtitle length]) [req setObject:subtitle forKey:@"subtitle"];
     [req setObject:[NSNumber numberWithBool:isLive] forKey:@"isLive"];
     [req setObject:[NSNumber numberWithDouble:startSeconds > 0.0 ? startSeconds : 0.0] forKey:@"startSeconds"];
-    NSDictionary *reply = LMCastSendCommand(req);
-    return [[reply objectForKey:@"ok"] boolValue];
+    return req;
 }
 
-static inline BOOL LMCastControlPlayback(NSString *command, double value) {
-    if (![command length]) return NO;
-    NSDictionary *req = [NSDictionary dictionaryWithObjectsAndKeys:
+static inline NSDictionary *LMCastPlaybackCommand(NSString *command, double value) {
+    if (![command length]) return nil;
+    return [NSDictionary dictionaryWithObjectsAndKeys:
         @"media_control", @"action",
         command, @"command",
         [NSNumber numberWithDouble:value], @"value",
         nil];
-    NSDictionary *reply = LMCastSendCommand(req);
-    return [[reply objectForKey:@"ok"] boolValue];
 }
 
+static inline NSDictionary *LMCastStopCommand(void) {
+    return [NSDictionary dictionaryWithObject:@"stop" forKey:@"action"];
+}
+
+// These three wait for the answer, as LMCastSendCommand does.
+static inline BOOL LMCastStartMedia(NSString *targetId, NSString *pathOrURL, NSString *contentType,
+                                    NSString *title, NSString *subtitle, BOOL isLive, double startSeconds) {
+    return [[LMCastSendCommand(LMCastMediaCommand(targetId, pathOrURL, contentType, title, subtitle,
+                                                  isLive, startSeconds)) objectForKey:@"ok"] boolValue];
+}
+static inline BOOL LMCastControlPlayback(NSString *command, double value) {
+    return [[LMCastSendCommand(LMCastPlaybackCommand(command, value)) objectForKey:@"ok"] boolValue];
+}
 static inline BOOL LMCastStop(void) {
-    NSDictionary *req = [NSDictionary dictionaryWithObject:@"stop" forKey:@"action"];
-    NSDictionary *reply = LMCastSendCommand(req);
-    return [[reply objectForKey:@"ok"] boolValue];
+    return [[LMCastSendCommand(LMCastStopCommand()) objectForKey:@"ok"] boolValue];
 }
 
 static inline BOOL LMCastOpenSettings(void) {

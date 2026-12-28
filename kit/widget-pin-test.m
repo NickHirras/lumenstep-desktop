@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #import <AppKit/AppKit.h>
 #import <LumenStep/LumenKit.h>
+#import <LumenStep/LumenSend.inc>
 #include <errno.h>
 #include <pthread.h>
 
@@ -70,6 +71,32 @@ static void *serve(void *argument) {
     return NULL;
 }
 
+@interface Kept : NSObject { @public int result; BOOL told; }
+- (void)kept:(LMSend *)sent;
+@end
+@implementation Kept
+- (void)kept:(LMSend *)sent {
+    CHECK([NSThread isMainThread]);
+    result = [sent widgetResult];
+    told = YES;
+}
+@end
+
+// What an app does: hand it over, then go on until the answer comes.
+static int kept(NSDictionary *request) {
+    Kept *app = [[Kept new] autorelease];
+    double start = LMSendNow();
+    [LMSend widget:request target:app then:@selector(kept:)];
+    CHECK(LMSendNow() - start < .25);
+    while (!app->told && LMSendNow() - start < 20) {
+        double turn = LMSendNow();
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+        CHECK(LMSendNow() - turn < .25);
+    }
+    CHECK(app->told);
+    return app->result;
+}
+
 static NSDictionary *delivered(NSString *socketPath, int (*send)(void)) {
     Broker broker;
     memset(&broker, 0, sizeof broker);
@@ -90,12 +117,12 @@ static NSDictionary *delivered(NSString *socketPath, int (*send)(void)) {
 }
 
 static int pinFeed(void) {
-    return LMWidgetPinObject(@"feed", [NSDictionary dictionaryWithObjectsAndKeys:
+    return kept(LMWidgetPinRequest(@"feed", [NSDictionary dictionaryWithObjectsAndKeys:
         @"Søknad \"daily\"\nnews", @"title", [NSNumber numberWithInt:3], @"unread_count",
-        @"not-an-op", @"op", nil]);
+        @"not-an-op", @"op", nil]));
 }
-static int bindNotes(void) { return LMWidgetBindPath(@"/data/Notes.md"); }
-static int previewClock(void) { return LMWidgetImportBundlePreview(@"/data/Clock.lumenwidget"); }
+static int bindNotes(void) { return kept(LMWidgetBindRequest(@"/data/Notes.md")); }
+static int previewClock(void) { return kept(LMWidgetPreviewRequest(@"/data/Clock.lumenwidget")); }
 
 static NSString *launched(void) {
     NSString *path = inside(@"launched");
@@ -176,9 +203,41 @@ static void refused(void) {
     CHECK(access([inside(@"launched") fileSystemRepresentation], F_OK) != 0);
     unlink([queue fileSystemRepresentation]);
 
-    CHECK(LMWidgetPinObject(@"", [NSDictionary dictionary]) == LMWidgetSendFailed);
-    CHECK(LMWidgetBindPath(nil) == LMWidgetSendFailed);
+    CHECK(kept(LMWidgetPinRequest(@"", [NSDictionary dictionary])) == LMWidgetSendFailed);
+    CHECK(kept(LMWidgetBindRequest(nil)) == LMWidgetSendFailed);
     CHECK(access([queue fileSystemRepresentation], F_OK) != 0);
+}
+
+// Quitting right after Keep on Desktop loses nothing, whether Widgets runs or not.
+static void quits(void) {
+    NSString *queue = inside(@"lumen-widgets-pending.jsonl"), *path = inside(@"lumen-widgets.sock");
+    unlink([path fileSystemRepresentation]);
+    [LMSend widget:LMWidgetBindRequest(@"/data/Last.md") target:nil then:NULL];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"NSApplicationWillTerminateNotification" object:nil];
+    CHECK([contents(queue) rangeOfString:@"Last.md"].length);
+    CHECK([launched() isEqual:@"widgets --background-drain\n"]);
+    unlink([queue fileSystemRepresentation]);
+
+    Broker broker;
+    memset(&broker, 0, sizeof broker);
+    broker.listener = listenAt(path);
+    pthread_t thread;
+    CHECK(pthread_create(&thread, NULL, serve, &broker) == 0);
+    [LMSend widget:LMWidgetBindRequest(@"/data/Last.md") target:nil then:NULL];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"NSApplicationWillTerminateNotification" object:nil];
+    CHECK(strstr(broker.request, "Last.md") && access([queue fileSystemRepresentation], F_OK) != 0);
+    pthread_join(thread, NULL);
+    close(broker.listener);
+    unlink([path fileSystemRepresentation]);
+
+    // One that is stuck does not hold the quit for long.
+    int stuck = listenAt(path);
+    double start = LMSendNow();
+    [LMSend widget:LMWidgetBindRequest(@"/data/Last.md") target:nil then:NULL];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"NSApplicationWillTerminateNotification" object:nil];
+    CHECK(LMSendNow() - start < 1.5);
+    close(stuck);
+    unlink([path fileSystemRepresentation]);
 }
 
 static void runtime(void) {
@@ -205,6 +264,8 @@ int main(void) {
     offline();
     refused();
     runtime();
+    setenv("LUMEN_RUN", directory, 1);
+    quits();
     [[NSFileManager defaultManager] removeItemAtPath:[NSString stringWithUTF8String:directory] error:NULL];
     puts("LumenKit Keep on Desktop delivery, private queue and link refusal passed");
     [pool release];

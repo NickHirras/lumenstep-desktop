@@ -8,6 +8,7 @@
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenProgress.inc"
+#import "../kit/LumenSend.inc"
 #import "../kit/LumenClipboard.h"
 #import "../kit/LumenIcons.h"
 #include <errno.h>
@@ -2359,12 +2360,16 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     }
     NSString *excerpt = [spoken length] > 280
         ? [spoken substringToIndex:[spoken rangeOfComposedCharacterSequenceAtIndex:280].location] : spoken;
-    int result = LMWidgetPinObject(@"recording", [NSDictionary dictionaryWithObjectsAndKeys:
+    [LMSend widget:LMWidgetPinRequest(@"recording", [NSDictionary dictionaryWithObjectsAndKeys:
         sel ? [sel title] ?: @"" : @"Quick Voice Memo", @"title",
         [sel recordingId] ?: @"", @"recording_id",
         (sel ? [store audioPathForRecording:sel] : nil) ?: @"", @"path",
-        [sel formattedDuration] ?: @"", @"duration", excerpt, @"excerpt", nil]);
-    [self showToast:LMWidgetSendMessage(result)];
+        [sel formattedDuration] ?: @"", @"duration", excerpt, @"excerpt", nil])
+             target:self then:@selector(keptOnDesktop:)];
+}
+
+- (void)keptOnDesktop:(LMSend *)sent {
+    [self showToast:LMWidgetSendMessage([sent widgetResult])];
 }
 
 - (void)exportMarkdown:(id)sender {

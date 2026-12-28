@@ -17,6 +17,7 @@
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenHelper.inc"
 #import "../kit/LumenLoad.inc"
+#import "../kit/LumenSend.inc"
 #import "../mail/LMSummary.inc"
 
 @interface LRReaderController (Private) <LMTransitionLayout>

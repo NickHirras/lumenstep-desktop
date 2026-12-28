@@ -114,6 +114,16 @@ static void checkBrokenFeeds(void) {
 }
 @end
 
+// A pin goes out from a worker, and the main loop queues what nobody took.
+static NSData *queuedPin(NSString *queue) {
+    NSData *line = nil;
+    for (int i = 0; i < 250 && ![line length]; i++) {
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+        line = [NSData dataWithContentsOfFile:queue];
+    }
+    return line;
+}
+
 int main(int argc, const char *argv[]) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     [NSApplication sharedApplication];
@@ -407,7 +417,7 @@ int main(int argc, const char *argv[]) {
             check([(id)mcpReader validateMenuItem:keep], @"Keep on Desktop is available for a selected article");
             [mcpReader keepOnDesktop:nil];
             NSString *queue = [[NSString stringWithUTF8String:run] stringByAppendingPathComponent:@"lumen-widgets-pending.jsonl"];
-            NSData *line = [NSData dataWithContentsOfFile:queue];
+            NSData *line = queuedPin(queue);
             NSDictionary *pin = line ? [NSJSONSerialization JSONObjectWithData:line options:0 error:NULL] : nil;
             check([[pin objectForKey:@"op"] isEqual:@"pin_object"] && [[pin objectForKey:@"kind"] isEqual:@"feed"] &&
                   [[pin objectForKey:@"title"] isEqual:@"VIP Research"] &&

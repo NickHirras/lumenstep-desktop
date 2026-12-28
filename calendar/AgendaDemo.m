@@ -20,6 +20,7 @@
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
 #import "../kit/LumenPrint.inc"
 #import "../kit/LumenLoad.inc"
+#import "../kit/LumenSend.inc"
 #import "../kit/GoogleView.h"
 #import "../kit/AccountClient.h"
 #include <fcntl.h>
@@ -4827,10 +4828,15 @@ static NSString *agendaPercentDecode(NSString *raw) {
     NSString *stamp=[start descriptionWithCalendarFormat:@"%Y-%m-%dT%H:%M:%S%z"];
     if ([stamp length]==24)
         stamp=[NSString stringWithFormat:@"%@:%@",[stamp substringToIndex:22],[stamp substringFromIndex:22]];
-    int result=LMWidgetPinObject(@"event",[NSDictionary dictionaryWithObjectsAndKeys:
+    [LMSend widget:LMWidgetPinRequest(@"event",[NSDictionary dictionaryWithObjectsAndKeys:
         [selectedEvent summary]?:@"",@"title",
-        stamp?:@"",@"start_iso", [selectedEvent location]?:@"",@"location", nil]);
-    [self showToast:LMWidgetSendMessage(result) error:result==0];
+        stamp?:@"",@"start_iso", [selectedEvent location]?:@"",@"location", nil])
+             target:self then:@selector(keptOnDesktop:)];
+}
+
+- (void)keptOnDesktop:(LMSend *)sent {
+    int result=[sent widgetResult];
+    [self showToast:LMWidgetSendMessage(result) error:result==LMWidgetSendFailed];
     CalendarLog(@"Calendar keep on desktop: result %d",result);
 }
 

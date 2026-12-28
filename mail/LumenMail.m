@@ -21,6 +21,7 @@
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
 #import "../kit/LumenPrint.inc"
 #import "../kit/LumenLoad.inc"
+#import "../kit/LumenSend.inc"
 #import "../kit/LumenHelper.inc"
 #import "LMSummary.inc"
 #import "../kit/AccountClient.h"
@@ -4684,7 +4685,11 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     NSString *mailbox = [[localStore directory] stringByAppendingPathComponent:[self sourceTitle]];
     NSDictionary *fields = LMailDesktopFields(selectedRow, mailbox);
     if (!fields) return;
-    int result = LMWidgetPinObject(@"mail_thread", fields);
+    [LMSend widget:LMWidgetPinRequest(@"mail_thread", fields) target:self then:@selector(keptOnDesktop:)];
+}
+
+- (void)keptOnDesktop:(LMSend *)sent {
+    int result = [sent widgetResult];
     [self showBanner:LMWidgetSendMessage(result) kind:result == LMWidgetSendFailed ? 1
         : result == LMWidgetSendDelivered ? 2 : 0];
 }

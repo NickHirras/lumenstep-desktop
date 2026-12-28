@@ -20,6 +20,7 @@
 #import "../kit/LumenChoice.h"
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
 #import "../kit/LumenPrint.inc"
+#import "../kit/LumenSend.inc"
 #import "FilesTypes.inc"
 #import "ServerMount.inc"
 static NSString *const FilesConnect = @"Connect to Server…";
@@ -2757,24 +2758,30 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     NSString *resolved = LMFSReal([node path]);
     NSString *tid = [dev objectForKey:@"id"];
     NSString *tName = [dev objectForKey:@"name"] ?: @"Device";
-    if (LMCastStartMedia(tid, resolved, ctype, [node name], @"Files", NO, 0.0)) {
-        [self showStatus:[NSString stringWithFormat:@"Casting %@ to %@", [node name], tName]];
-    } else {
-        [self showStatus:[NSString stringWithFormat:@"Could not cast to %@", tName]];
-    }
+    [self showStatus:[NSString stringWithFormat:@"Connecting to %@\u2026", tName]];
+    [[LMSend cast:LMCastMediaCommand(tid, resolved, ctype, [node name], @"Files", NO, 0.0)
+           target:self then:@selector(castStarted:)]
+        setContext:[NSArray arrayWithObjects:[node name], tName, nil]];
+}
+
+- (void)castStarted:(LMSend *)sent
+{
+    NSString *name = [[sent context] objectAtIndex:0], *device = [[sent context] objectAtIndex:1];
+    [self showStatus:[sent ok] ? [NSString stringWithFormat:@"Casting %@ to %@", name, device]
+        : [NSString stringWithFormat:@"Could not cast to %@", device]];
 }
 
 - (void)stopCastingFromFiles:(id)sender
 {
     (void)sender;
-    LMCastStop();
+    [LMSend cast:LMCastStopCommand() target:nil then:NULL];
     [self showStatus:@"Stopped casting"];
 }
 
 - (void)openCastingSettingsFromFiles:(id)sender
 {
     (void)sender;
-    LMCastOpenSettings();
+    [LMSend openCastSettings];
 }
 
 - (void)castSelectedFromFileMenu:(id)sender
@@ -2799,7 +2806,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
             }
         }
     }
-    LMCastOpenSettings();
+    [LMSend openCastSettings];
 }
 
 - (void)openPhoneSettings:(id)sender
@@ -4206,9 +4213,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     if (sender != nil && [self opensDiskImage:node]) { [self openDiskImageAtPath:path]; return; }
     NSString *ext = [[path pathExtension] lowercaseString];
     if (sender != nil && [ext isEqual:@"lumenwidget"]) {
-        int result = LMWidgetImportBundlePreview(path);
-        if (!result) [self showStatus:@"Could not reach Widgets"];
-        if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesWidgetPreview: result=%d path=%@", result, path);
+        [[LMSend widget:LMWidgetPreviewRequest(path) target:self then:@selector(widgetPreviewed:)] setContext:path];
         return;
     }
     if (installedSession() && sender != nil && [ext isEqual:@"url"] && driveRoot(path)) {
@@ -7423,8 +7428,19 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 - (void)applyKeepOnDesktopForPath:(NSString *)path
 {
     if (!path) return;
-    int result = LMWidgetBindPath(path);
-    NSString *name = [self favoriteName:path];
+    [[LMSend widget:LMWidgetBindRequest(path) target:self then:@selector(keptOnDesktop:)] setContext:path];
+}
+
+- (void)widgetPreviewed:(LMSend *)sent
+{
+    if ([sent widgetResult] == LMWidgetSendFailed) [self showStatus:@"Could not reach Widgets"];
+    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesWidgetPreview: result=%d path=%@", [sent widgetResult], [sent context]);
+}
+
+- (void)keptOnDesktop:(LMSend *)sent
+{
+    int result = [sent widgetResult];
+    NSString *path = [sent context], *name = [self favoriteName:path];
     [self showStatus:result == 1 ? [NSString stringWithFormat:@"Sent %@ to the Desktop", name]
         : result == 2 ? [NSString stringWithFormat:@"%@ will appear when Widgets is running", name]
         : @"Could not reach Widgets"];

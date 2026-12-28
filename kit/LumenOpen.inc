@@ -82,22 +82,6 @@ static NSTask *LMOpenerStart(NSString *mode, NSString *path, NSPipe *output) {
     review = [sheet retain];
 }
 
-+ (LMOpenResult)openPath:(NSString *)file owner:(NSWindow *)window header:(CGFloat)header
-    review:(LMReview **)sheet {
-    if (sheet) *sheet = nil;
-    NSPipe *output = [NSPipe pipe];
-    NSTask *started = LMOpenerStart(@"--probe", file, output);
-    if (!started) return LMOpenUnavailable;
-    LMOpener *opener = [[self new] autorelease];
-    opener->path = [file copy];
-    opener->owner = [window retain];
-    opener->inset = header;
-    [opener take:LMOpenerAnswer(LMOpenerLine([[output fileHandleForReading] fileDescriptor]))];
-    opener->finished = YES;
-    if (sheet) *sheet = opener->review;
-    return opener->result;
-}
-
 + (LMOpener *)openPath:(NSString *)file owner:(NSWindow *)window header:(CGFloat)header
     target:(id)receiver action:(SEL)selector {
     LMOpener *opener = [[self new] autorelease];

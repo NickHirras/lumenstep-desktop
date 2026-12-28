@@ -29,6 +29,7 @@
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
 #import "../kit/LumenPrint.inc"
 #import "../kit/LumenLoad.inc"
+#import "../kit/LumenSend.inc"
 #import "../kit/GoogleView.h"
 #import "../kit/AccountClient.h"
 
@@ -4309,10 +4310,16 @@ static NSInteger queryRank(NSString *query, NSString *name, NSArray *emails) {
         NSDictionary *address = [multiEntries(selection, ADAddressProperty) firstObject];
         city = [address objectForKey:ADAddressCityKey];
     }
-    int result = LMWidgetPinObject(@"contact", [NSDictionary dictionaryWithObjectsAndKeys:
+    [LMSend widget:LMWidgetPinRequest(@"contact", [NSDictionary dictionaryWithObjectsAndKeys:
         name, @"name",
-        email ?: @"", @"email", phone ?: @"", @"phone", city ?: @"", @"city", nil]);
-    [self showNotice:LMWidgetSendMessage(result) isError:result == 0 isPositive:result == 1];
+        email ?: @"", @"email", phone ?: @"", @"phone", city ?: @"", @"city", nil])
+             target:self then:@selector(keptOnDesktop:)];
+}
+
+- (void)keptOnDesktop:(LMSend *)sent {
+    int result = [sent widgetResult];
+    [self showNotice:LMWidgetSendMessage(result) isError:result == LMWidgetSendFailed
+          isPositive:result == LMWidgetSendDelivered];
 }
 
 - (BOOL)validateMenuItem:(id<NSMenuItem>)item {

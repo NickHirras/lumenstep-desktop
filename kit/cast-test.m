@@ -2,6 +2,7 @@
 #import <AppKit/AppKit.h>
 #import <LumenStep/LumenKit.h>
 #import <LumenStep/LumenIcons.h>
+#import <LumenStep/LumenSend.inc>
 #include <pthread.h>
 #include <sys/stat.h>
 
@@ -62,6 +63,97 @@ static void *serveCast(void *arg) {
 - (void)stopCast:(id)sender { (void)sender; }
 - (void)openSettings:(id)sender { (void)sender; }
 @end
+
+// A service that is slow: it says a byte now and then, and the answer last.
+typedef struct { int listener, commands; useconds_t pause; int bytes; NSMutableArray *received; } SlowService;
+
+static void *serveSlowly(void *arg) {
+    SlowService *slow = arg;
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    for (int i = 0; i < slow->commands; i++) {
+        int fd = accept(slow->listener, NULL, NULL);
+        if (fd < 0) break;
+        char buf[1024];
+        ssize_t n = recv(fd, buf, sizeof buf - 1, 0);
+        buf[n > 0 ? n : 0] = '\0';
+        NSString *line = [NSString stringWithUTF8String:buf];
+        @synchronized(slow->received) { [slow->received addObject:line]; }
+        for (int b = 0; b < slow->bytes; b++) {
+            usleep(slow->pause);
+            if (send(fd, " ", 1, MSG_NOSIGNAL) != 1) break;
+        }
+        (void)send(fd, "{\"ok\":true}\n", 12, MSG_NOSIGNAL);
+        close(fd);
+    }
+    [pool drain];
+    return NULL;
+}
+
+@interface Answers : NSObject { @public NSMutableArray *names; int ok; }
+- (void)answered:(LMSend *)sent;
+@end
+@implementation Answers
+- (void)answered:(LMSend *)sent {
+    CHECK([NSThread isMainThread]);
+    [names addObject:[sent context]];
+    if ([sent ok]) ok++;
+}
+@end
+
+static int listenAt(NSString *path) {
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sun_family = AF_UNIX;
+    strcpy(addr.sun_path, [path fileSystemRepresentation]);
+    int listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    CHECK(listener >= 0);
+    CHECK(bind(listener, (struct sockaddr *)&addr, sizeof addr) == 0);
+    CHECK(listen(listener, 4) == 0);
+    return listener;
+}
+
+static void slowTelevision(void) {
+    NSString *path = castPath(@"control.sock");
+    // One that keeps talking holds the caller no longer than one that says nothing.
+    SlowService slow = { listenAt(path), 1, 400000, 10, [NSMutableArray array] };
+    pthread_t thread;
+    CHECK(pthread_create(&thread, NULL, serveSlowly, &slow) == 0);
+    double start = LMSendNow();
+    CHECK(!LMCastStop());
+    double took = LMSendNow() - start;
+    printf("A television that never finishes its answer held the caller %.1f s\n", took);
+    CHECK(took > 1.3 && took < 2.0);
+    pthread_join(thread, NULL);
+
+    // From the main thread nothing waits, and the commands arrive in order.
+    slow.commands = 2;
+    slow.pause = 300000;
+    slow.bytes = 3;
+    [slow.received removeAllObjects];
+    CHECK(pthread_create(&thread, NULL, serveSlowly, &slow) == 0);
+    Answers *answers = [[Answers new] autorelease];
+    answers->names = [NSMutableArray array];
+    double longest = 0, turned = LMSendNow();
+    start = turned;
+    [[LMSend cast:LMCastPlaybackCommand(@"pause", 0) target:answers then:@selector(answered:)] setContext:@"pause"];
+    [[LMSend cast:LMCastPlaybackCommand(@"play", 0) target:answers then:@selector(answered:)] setContext:@"play"];
+    while ([answers->names count] < 2 && LMSendNow() - start < 10) {
+        NSAutoreleasePool *pool = [NSAutoreleasePool new];
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+        [pool drain];
+        longest = MAX(longest, LMSendNow() - turned);
+        turned = LMSendNow();
+    }
+    printf("Two commands to a slow television: answered after %.1f s, main thread held %.0f ms\n",
+        LMSendNow() - start, longest * 1000);
+    CHECK([answers->names isEqual:([NSArray arrayWithObjects:@"pause", @"play", nil])] && answers->ok == 2);
+    CHECK(longest < .25);
+    pthread_join(thread, NULL);
+    CHECK([[slow.received objectAtIndex:0] rangeOfString:@"pause"].length);
+    CHECK([[slow.received objectAtIndex:1] rangeOfString:@"play\""].length);
+    close(slow.listener);
+    unlink([path fileSystemRepresentation]);
+}
 
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
@@ -127,14 +219,7 @@ int main(void) {
 
     // Start mock AF_UNIX control socket and test media start/control/stop commands.
     NSString *sockPath = castPath(@"control.sock");
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof addr);
-    addr.sun_family = AF_UNIX;
-    strcpy(addr.sun_path, [sockPath fileSystemRepresentation]);
-    int listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    CHECK(listener >= 0);
-    CHECK(bind(listener, (struct sockaddr *)&addr, sizeof addr) == 0);
-    CHECK(listen(listener, 4) == 0);
+    int listener = listenAt(sockPath);
 
     MockCastServer srv;
     srv.listener = listener;
@@ -165,6 +250,8 @@ int main(void) {
     CHECK([[m1 objectForKey:@"command"] isEqual:@"seek"]);
     CHECK([[m1 objectForKey:@"value"] doubleValue] == 42.0);
     CHECK([[[srv.received objectAtIndex:2] objectForKey:@"action"] isEqual:@"stop"]);
+
+    slowTelevision();
 
     // Open Settings fallback writes "casting\n" atomically to $LUMEN_OUT/show-settings.
     CHECK(LMCastOpenSettings());

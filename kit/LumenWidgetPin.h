@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Keep on Desktop: hand one request to the Widgets broker over its private
-// socket, or leave it in a private queue until Widgets starts.
+// socket, or leave it in a private queue until Widgets starts. Send what the
+// request functions below return with [LMSend widget:target:then:].
 #pragma once
 #import <Foundation/Foundation.h>
-#include <fcntl.h>
+#import "LumenSend.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/time.h>
-#include <sys/un.h>
-#include <unistd.h>
 
 typedef enum {
     LMWidgetSendFailed = 0,
@@ -30,48 +26,23 @@ static inline NSString *LMWidgetRuntimeDir(void) {
     return run ? run : LMWidgetEnvironment("XDG_RUNTIME_DIR");
 }
 
-// Sends one line to a running broker. NO means that nothing was delivered.
-static inline BOOL LMWidgetDeliverLine(NSData *line, NSString *socketPath) {
-    struct sockaddr_un address;
-    memset(&address, 0, sizeof address);
-    address.sun_family = AF_UNIX;
-    const char *path = [socketPath fileSystemRepresentation];
-    if (!path || !path[0] || strlen(path) >= sizeof address.sun_path) return NO;
-    memcpy(address.sun_path, path, strlen(path) + 1);
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) return NO;
-    fcntl(fd, F_SETFD, FD_CLOEXEC);
-    struct timeval wait = { 1, 500000 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof wait);
-    BOOL sent = NO;
-    if (connect(fd, (struct sockaddr *)&address, sizeof address) == 0) {
-        // Drain the state snapshot the broker greets each client with.
-        char reply[4096];
-        ssize_t got;
-        size_t total = 0;
-        while (total < 8 * 1024 * 1024 && (got = recv(fd, reply, sizeof reply, 0)) > 0) {
-            total += (size_t)got;
-            if (memchr(reply, '\n', (size_t)got)) break;
-        }
-        const char *bytes = (const char *)[line bytes];
-        size_t left = [line length];
-        while (left > 0 && (got = send(fd, bytes, left, MSG_NOSIGNAL)) > 0) {
-            bytes += got;
-            left -= (size_t)got;
-        }
-        sent = left == 0;
-        if (sent) {
-            // Let the broker answer before the socket closes under it.
-            wait.tv_sec = 0;
-            wait.tv_usec = 400000;
-            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
-            got = recv(fd, reply, sizeof reply, 0);
-            (void)got;
-        }
-    }
-    close(fd);
-    return sent;
+static inline NSData *LMWidgetLine(NSDictionary *request) {
+    if (!request || ![NSJSONSerialization isValidJSONObject:request]) return nil;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:request options:0 error:NULL];
+    if (!json) return nil;
+    NSMutableData *line = [NSMutableData dataWithData:json];
+    [line appendBytes:"\n" length:1];
+    return line;
+}
+
+// Hands one request to a running broker, which greets each client with a
+// snapshot of its state. NO means that nothing was delivered.
+// LUMEN_WIDGETS_SOCKET replaces the installed socket in tests.
+static inline BOOL LMWidgetDeliver(NSDictionary *request, double seconds) {
+    NSData *line = LMWidgetLine(request);
+    NSString *path = LMWidgetEnvironment("LUMEN_WIDGETS_SOCKET");
+    if (!path) path = [LMWidgetRuntimeDir() stringByAppendingPathComponent:@"lumen-widgets.sock"];
+    return line && LMSendLine(line, path, YES, seconds, 0.4, NULL);
 }
 
 // Appends one line to the queue that the broker drains when it starts.
@@ -86,20 +57,13 @@ static inline BOOL LMWidgetQueueLine(NSData *line, NSString *run) {
     return queued;
 }
 
-// Returns an LMWidgetSendResult. LUMEN_WIDGETS_SOCKET and LUMEN_WIDGETS_LAUNCHER
-// replace the installed socket and launcher in tests.
-static inline int LMWidgetSendBrokerOp(NSDictionary *payload) {
-    if (![NSJSONSerialization isValidJSONObject:payload]) return LMWidgetSendFailed;
-    NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
-    if (!json) return LMWidgetSendFailed;
-    NSMutableData *line = [NSMutableData dataWithData:json];
-    [line appendBytes:"\n" length:1];
-
+// Leaves a request that no broker took for when Widgets starts, and starts it.
+// Returns an LMWidgetSendResult. LUMEN_WIDGETS_LAUNCHER replaces the installed
+// launcher in tests.
+static inline int LMWidgetLeaveForLater(NSDictionary *payload) {
+    NSData *line = LMWidgetLine(payload);
     NSString *run = LMWidgetRuntimeDir();
-    NSString *socketPath = LMWidgetEnvironment("LUMEN_WIDGETS_SOCKET");
-    if (!socketPath) socketPath = [run stringByAppendingPathComponent:@"lumen-widgets.sock"];
-    if (LMWidgetDeliverLine(line, socketPath)) return LMWidgetSendDelivered;
-
+    if (!line) return LMWidgetSendFailed;
     NSString *launcher = LMWidgetEnvironment("LUMEN_WIDGETS_LAUNCHER");
     if (!launcher) launcher = @"/usr/lib/lumenstep/show-notifications";
     BOOL canLaunch = [[NSFileManager defaultManager] isExecutableFileAtPath:launcher];
@@ -125,28 +89,28 @@ static inline int LMWidgetSendBrokerOp(NSDictionary *payload) {
 }
 
 // Pins one structured object, such as an event, contact, note, feed or message.
-static inline int LMWidgetPinObject(NSString *kind, NSDictionary *fields) {
-    if (![kind length]) return LMWidgetSendFailed;
+static inline NSDictionary *LMWidgetPinRequest(NSString *kind, NSDictionary *fields) {
+    if (![kind length]) return nil;
     NSMutableDictionary *payload = [NSMutableDictionary dictionaryWithDictionary:fields];
     [payload setObject:@"pin_object" forKey:@"op"];
     [payload setObject:kind forKey:@"kind"];
-    return LMWidgetSendBrokerOp(payload);
+    return payload;
 }
 
 // Binds a local file or folder and places its widget.
-static inline int LMWidgetBindPath(NSString *path) {
-    if (![path length]) return LMWidgetSendFailed;
-    return LMWidgetSendBrokerOp([NSDictionary dictionaryWithObjectsAndKeys:
+static inline NSDictionary *LMWidgetBindRequest(NSString *path) {
+    if (![path length]) return nil;
+    return [NSDictionary dictionaryWithObjectsAndKeys:
         @"drop_bind", @"op", [NSArray arrayWithObject:path], @"paths",
-        [NSNumber numberWithBool:YES], @"place", nil]);
+        [NSNumber numberWithBool:YES], @"place", nil];
 }
 
 // Opens the review for a .lumenwidget bundle. Nothing installs until it is accepted.
-static inline int LMWidgetImportBundlePreview(NSString *path) {
-    if (![path length]) return LMWidgetSendFailed;
-    return LMWidgetSendBrokerOp([NSDictionary dictionaryWithObjectsAndKeys:
+static inline NSDictionary *LMWidgetPreviewRequest(NSString *path) {
+    if (![path length]) return nil;
+    return [NSDictionary dictionaryWithObjectsAndKeys:
         @"widget_import_preview", @"op", path, @"path",
-        [NSNumber numberWithBool:YES], @"raise_studio", nil]);
+        [NSNumber numberWithBool:YES], @"raise_studio", nil];
 }
 
 // One wording for the result in every app.

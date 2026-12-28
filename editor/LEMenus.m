@@ -2,6 +2,7 @@
 #import "LEEditor.h"
 #import "LESpeller.h"
 #import "../kit/LumenRecents.h"
+#import "../kit/LumenSend.inc"
 
 static NSArray *findOptions(void) {
     return List(@"Match Case", @"Whole Word", @"Regex", @"Wrap Around");
@@ -46,18 +47,19 @@ static NSArray *LERecentPaths(void) {
 - (void)keepOnDesktop {
     if (!tab) return;
     NSString *path = [self savedDesktopPath], *body = tab->doc->buffer;
-    int result;
+    NSDictionary *request;
     if (path) {
-        result = LMWidgetBindPath(path);
+        request = LMWidgetBindRequest(path);
     } else {
         if (![body length]) return;
         if ([body length] > 600)
             body = [body substringToIndex:[body rangeOfComposedCharacterSequenceAtIndex:600].location];
-        result = LMWidgetPinObject(@"note", [NSDictionary dictionaryWithObjectsAndKeys:
+        request = LMWidgetPinRequest(@"note", [NSDictionary dictionaryWithObjectsAndKeys:
             [self titleForTab:tab] ?: @"Quick Note", @"title", [NSString stringWithString:body], @"text", nil]);
     }
-    [self message:LMWidgetSendMessage(result)];
+    [LMSend widget:request target:self then:@selector(keptOnDesktop:)];
 }
+- (void)keptOnDesktop:(LMSend *)sent { [self message:LMWidgetSendMessage([sent widgetResult])]; }
 - (id)add:(NSString *)title to:(NSMenu *)menu key:(NSString *)key {
     id item = [menu addItemWithTitle:title action:@selector(action:) keyEquivalent:key ?: @""];
     [item setTarget:self];

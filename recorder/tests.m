@@ -510,6 +510,16 @@ static void checkInterruptions(NSString *baseDir) {
     setenv("LUMEN_RECORDER_TEST", "1", 1);
 }
 
+// A pin goes out from a worker, and the main loop queues what nobody took.
+static NSData *queuedPin(NSString *queue) {
+    NSData *line = nil;
+    for (int i = 0; i < 250 && ![line length]; i++) {
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+        line = [NSData dataWithContentsOfFile:queue];
+    }
+    return line;
+}
+
 int main(int argc, const char *argv[]) {
     (void)argc;
     (void)argv;
@@ -797,7 +807,7 @@ int main(int argc, const char *argv[]) {
         LRRecording *memo = [store recordingForId:@"demo-memo-release-notes"];
         [ctrl selectRecording:memo moveToDetail:NO];
         [ctrl keepOnDesktop:nil];
-        NSData *line = [NSData dataWithContentsOfFile:queue];
+        NSData *line = queuedPin(queue);
         NSDictionary *pin = line ? [NSJSONSerialization JSONObjectWithData:line options:0 error:NULL] : nil;
         CHECK([[pin objectForKey:@"kind"] isEqual:@"recording"] &&
               [[pin objectForKey:@"recording_id"] isEqual:@"demo-memo-release-notes"] &&
@@ -819,7 +829,7 @@ int main(int argc, const char *argv[]) {
         CHECK([quick selectedRecording] == nil && [quick validateMenuItem:keep],
               "Keep on Desktop stays available with an empty library");
         [quick keepOnDesktop:nil];
-        line = [NSData dataWithContentsOfFile:queue];
+        line = queuedPin(queue);
         pin = line ? [NSJSONSerialization JSONObjectWithData:line options:0 error:NULL] : nil;
         CHECK([[pin objectForKey:@"title"] isEqual:@"Quick Voice Memo"] &&
               [[pin objectForKey:@"recording_id"] isEqual:@""] && [[pin objectForKey:@"path"] isEqual:@""],
