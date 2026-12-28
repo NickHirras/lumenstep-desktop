@@ -47,7 +47,8 @@ static id unarchiveEvent(NSData *data) {
     }
     if (live) {
         for (NSUInteger i=[reminderQueue count];i>0;i--)
-            if ([[reminderQueue objectAtIndex:i-1] firstObject]==live) [reminderQueue removeObjectAtIndex:i-1];
+            if ([[reminderQueue objectAtIndex:i-1] objectForKey:@"event"]==live)
+                [self finishReminder:[reminderQueue objectAtIndex:i-1]];
         if ([activeReminderEvent event]==live) [self dismissReminderBanner];
         for (NSDictionary *request in [snoozes allValues]) if ([request objectForKey:@"event"]==live) {
             [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(retriggerReminder:) object:request];

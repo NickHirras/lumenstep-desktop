@@ -34,6 +34,7 @@ if [[ $mode == test ]]; then
         xvfb-run -a -s '-noreset -screen 0 1440x960x24' bash /demo/test
     if podman image exists "${LUMEN_DESKTOP_IMAGE:-localhost/lumen-desktop}"; then
         LUMEN_CALENDAR_LOC_OUT="$out/locations" bash "$PWD/calendar/test-locations"
+        LUMEN_CALENDAR_OUT="$out" bash "$PWD/calendar/test-notifications"
     fi
     exit 0
 fi

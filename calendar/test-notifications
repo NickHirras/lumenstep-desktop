@@ -1,0 +1,106 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# A due reminder in Calendar's window and in the shell's notification store, answered once in either.
+# Runs in a disposable container with a display and a private session bus.
+set -euo pipefail
+if [[ ${1:-} != --inner ]]; then
+    root=$(cd "$(dirname "$0")/.." && pwd)
+    app=${LUMEN_CALENDAR_OUT:-$root/build/calendar}
+    [[ -x $app/LumenCalendar.app/LumenCalendar ]] || { echo 'Run ./lumen calendar-test first.' >&2; exit 1; }
+    mkdir -p "$app/notifications"
+    exec podman run --rm --init --network=none --tz=local -e LUMEN_TEST_APPEARANCE \
+        -v "$app/LumenCalendar.app:/opt/LumenCalendar.app:ro" -v "$root/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$root/calendar:/demo:ro" -v "$root:/source:ro" -v "$app/notifications:/out" \
+        "${LUMEN_DESKTOP_IMAGE:-localhost/lumen-desktop}" dbus-run-session -- \
+        xvfb-run -a -s '-noreset -screen 0 1440x960x24' bash /demo/test-notifications --inner
+fi
+cd /out
+export LUMEN_PERSONAL=1 XDG_RUNTIME_DIR=/tmp/notify XDG_DATA_HOME=/tmp/notify/data LANG=C.UTF-8
+mkdir -p -m700 "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME/applications"
+echo "${LUMEN_TEST_APPEARANCE:-light} 4263eb 0" >"$XDG_RUNTIME_DIR/lumen-appearance"
+printf '[Desktop Entry]\nName=Calendar\nExec=true\nType=Application\n' >"$XDG_DATA_HOME/applications/org.lumenstep.calendar.desktop"
+stores="$HOME/GNUstep/Library/LumenCalendar/Stores"
+mkdir -p "$stores"
+
+coproc host { exec python3 -B /source/calendar/notify-host.py 2>/out/host.log; }
+host_pid=$!
+trap 'kill -KILL "${pid:-}" "$host_pid" 2>/dev/null || true' EXIT
+read -r state <&"${host[0]}"
+[[ $state == 'ready True' ]]
+ask() { printf '%s\n' "$1" >&"${host[1]}"; read -r state <&"${host[0]}"; }
+holds() { python3 -c 'import json,sys; s=json.loads(sys.argv[1]); assert eval(sys.argv[2]), s' "$state" "$1"; }
+logged() {
+    for _ in {1..60}; do grep -q "$1" alerts.log && return 0; sleep .1; done
+    echo "Calendar never said: $1" >&2; return 1
+}
+
+# Every reminder is fifteen minutes before its event.
+event() {
+    printf 'BEGIN:VEVENT\nUID:%s\nSUMMARY:%s\nLOCATION:%s\nDTSTART:%s\nDURATION:PT30M\n%s' "$1" "$2" "$4" \
+        "$(date -d "@$((begin + 900 + $3))" +%Y%m%dT%H%M%S)" "${5:-}"
+    printf 'BEGIN:VALARM\nACTION:DISPLAY\nTRIGGER:-PT15M\nEND:VALARM\nEND:VEVENT\n'
+}
+begin=$(date +%s)
+{
+    printf 'BEGIN:VCALENDAR\nVERSION:2.0\n'
+    event one 'Print review' 7 'Room 4'
+    event two 'Daily walk' 8 '' $'RRULE:FREQ=DAILY\n'
+    event three 'Call Maya' 9 ''
+    event four 'Quiet lunch' 17 ''
+    event five 'Tea' 21 ''
+    event six 'Late shift' 25 ''
+    echo END:VCALENDAR
+} >"$stores/Local.ics"
+bash /demo/start >alerts.log 2>&1 &
+pid=$!
+win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)
+xdotool windowfocus "$win"
+
+logged 'reminder alert: Print review'
+while (($(date +%s) < begin + 11)); do sleep .2; done
+import -window "$win" alert.png
+ask list
+holds "list(s['entries']) == ['Print review', 'Daily walk', 'Call Maya']"
+holds "s['entries']['Print review'][0] == 'Calendar' and s['entries']['Print review'][1].endswith(' · Room 4')"
+holds "s['entries']['Print review'][2] == ['default', 'snooze']"
+# Answered in the window: the shell lets go of that one only, and the next is up.
+xdotool key Escape
+logged 'reminder alert: Daily walk'
+sleep .4; ask list
+holds "list(s['entries']) == ['Daily walk', 'Call Maya']"
+# One that still waits its turn, snoozed from its notification.
+ask $'answer\tCall Maya\tsnooze'
+logged 'answered from its notification: snooze'
+logged 'reminder finished: Call Maya'
+# Open shows the event itself and leaves nothing to dismiss.
+ask $'answer\tDaily walk\tdefault'
+logged "selected $(date -d "@$((begin + 908))" +%F), Daily walk"
+logged 'reminder finished: Daily walk'
+sleep .4; import -window "$win" opened.png
+ask dnd
+holds "not s['entries']"
+
+# Do Not Disturb keeps it for later without showing it. Dismissing it there answers it here.
+logged 'reminder alert: Quiet lunch'
+sleep .4; ask list
+holds "list(s['entries']) == ['Quiet lunch'] and 'Quiet lunch' not in s['shown']"
+if grep -q 'reminder finished: Quiet lunch' alerts.log; then exit 1; fi
+ask $'dismiss\tQuiet lunch'
+logged 'reminder finished: Quiet lunch'
+
+# With Calendar's notifications off, the alert still waits in the window.
+ask off
+logged 'reminder alert: Tea'
+sleep .5
+if grep -q 'reminder finished: Tea' alerts.log; then echo 'A refused notification answered the alert' >&2; exit 1; fi
+# The first Escape lets go of the selected event.
+xdotool windowfocus "$win" key Escape sleep .2 key Escape
+logged 'reminder finished: Tea'
+
+# With no notification service at all, too.
+kill -KILL "$host_pid"
+logged 'reminder alert: Late shift'
+logged 'shown in its window only'
+kill -0 "$pid"
+if grep -Ei 'exception|unrecognized selector' alerts.log host.log; then exit 1; fi
+echo 'Verified reminders as notifications: answered here, answered there, snoozed, quiet, turned off and with no service'
