@@ -134,7 +134,7 @@ Implement the row once per window. Share measurements between [LumenHeader](../.
 
 ### The desktop background
 
-A primary or middle click on empty wallpaper opens nothing. Secondary click offers **Browse Widgets…**, a separator, **Desktop & Dock…**, **Appearance…**, **Displays…**, a separator and **System Settings…**. Open the requested page or [Widgets studio](widgets.md) directly in the current session. Escape cancels. Use the compositor's rounded menu treatment on the clicked output. Leave app surfaces, desktop widgets, Home Screen launchers and groups, Dock and panel gestures alone. Keep compositor maintenance and session exit out of this menu. Use the system menu for reviewed session actions.
+A primary or middle click on empty wallpaper opens nothing. Secondary click offers **Browse Widgets…**, **Change Wallpaper…** (which opens Desktop & Dock, under the name of what people look for there), a separator, **Desktop & Dock…**, **Appearance…**, **Displays…**, a separator and **System Settings…**. Open the requested page or [Widgets studio](widgets.md) directly in the current session. Escape cancels. Use the compositor's rounded menu treatment on the clicked output. Leave app surfaces, desktop widgets, Home Screen launchers and groups, Dock and panel gestures alone. Keep compositor maintenance and session exit out of this menu. Use the system menu for reviewed session actions.
 
 ### Bundled desktop widgets
 
