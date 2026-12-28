@@ -60,11 +60,11 @@ Python used about 1.5 MiB less anonymous memory in every pair. Total PSS varied 
 
 ## Waiting for events
 
-A second pass counted how often an idle session wakes up, from the voluntary context switches of every thread, in a headless container with PipeWire and WirePlumber. These are single runs of 10 to 20 seconds, so read them as orders of magnitude.
+A second pass counted how often an idle session wakes up, from the voluntary context switches of every thread, in a headless container with PipeWire and WirePlumber. These are single runs of 10 to 30 seconds, so read them as orders of magnitude.
 
 | Idle | Before | After |
 | --- | ---: | ---: |
-| Python service, wakeups per second | 63–88 | 16 |
+| Python service, wakeups per second | 63–88 | 9 |
 | Commands started in 20 s | 23 | 0 |
 | Editor in front, wakeups per second | 33.5 | 8.7 |
 | Editor in front, share of one CPU | 2.1% | 0.4% |
