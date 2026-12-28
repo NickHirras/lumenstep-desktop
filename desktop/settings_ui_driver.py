@@ -100,7 +100,12 @@ class Driver:
 
     def frame(self, key):
         """Where the control with this key is in the window: centre x, centre y, width and height."""
-        return json.loads(Path(OUT, 'settings-frames.json').read_text())[key]
+        for _ in range(50):         # a busy computer draws a page late
+            try:
+                return json.loads(Path(OUT, 'settings-frames.json').read_text())[key]
+            except (KeyError, ValueError):
+                time.sleep(0.1)
+        raise AssertionError(f'{key!r} is not on the page')
 
     def click(self, key, dx=0):
         """Everything a click on this control sends."""
