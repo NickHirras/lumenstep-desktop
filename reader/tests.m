@@ -22,6 +22,12 @@ static void check(BOOL cond, NSString *name) {
     }
 }
 
+// The first of these faces that is installed.
+static NSString *firstFace(NSString *first, NSString *second, NSString *last) {
+    if ([NSFont fontWithName:first size:15]) return first;
+    return second && [NSFont fontWithName:second size:15] ? second : last;
+}
+
 static LRParsedFeed *parsed(NSString *xml, NSStringEncoding encoding, NSString **error) {
     return [LRFeedParser parseData:[xml dataUsingEncoding:encoding] baseURL:@"https://example.org/" feedId:@"f" error:error];
 }
@@ -243,22 +249,33 @@ int main(int argc, const char *argv[]) {
     }
 
     // Body, emphasis and inline code follow the shared roles. Serif remains a reading choice.
+    // A computer without LumenStep's faces shows the next ones LumenKit names, so the expected
+    // face is the first of each role that is installed here, and never read back from LumenKit.
+    NSString *body = firstFace(@"GoogleSansFlex-Regular", @"Inter-Regular", [[NSFont systemFontOfSize:15] fontName]);
+    NSString *italic = firstFace(@"GoogleSansFlex-Italic", @"Inter-Italic", body);
+    NSString *code = firstFace(@"GeistMono-Regular", nil, [[NSFont userFixedPitchFontOfSize:15] fontName]);
+    printf("  interface %s, italic %s, code %s\n", [body UTF8String], [italic UTF8String], [code UTF8String]);
     for (int serif = 0; serif <= 1; serif++) {
         NSAttributedString *sample = [LRHTMLRenderer attributedStringFromHTML:
             @"body <em>emphasis</em> <code>example</code>" fontSize:15 useSerif:serif theme:LRThemeSepia];
         NSArray *words = [NSArray arrayWithObjects:@"body", @"emphasis", @"example", nil];
-        NSString *slanted = [NSFont fontWithName:@"DejaVuSerif-Italic" size:15]
-            ? @"DejaVuSerif-Italic" : @"LiberationSerif-Italic";
-        NSArray *faces = [NSArray arrayWithObjects:serif ? @"DejaVuSerif" : @"GoogleSansFlex-Regular",
-                          serif ? slanted : @"GoogleSansFlex-Italic", @"GeistMono-Regular", nil];
+        NSArray *faces = [NSArray arrayWithObjects:serif ? firstFace(@"DejaVuSerif", nil, body) : body,
+                          serif ? firstFace(@"DejaVuSerif-Italic", @"LiberationSerif-Italic", italic) : italic, code, nil];
         for (NSUInteger i = 0; i < [words count]; i++) {
             NSString *word = [words objectAtIndex:i];
             NSUInteger pos = [[sample string] rangeOfString:word].location;
             NSFont *font = pos == NSNotFound ? nil : [sample attribute:NSFontAttributeName atIndex:pos effectiveRange:NULL];
-            check([[font fontName] isEqual:[faces objectAtIndex:i]],
+            check([[font fontName] isEqual:[faces objectAtIndex:i]] && [font pointSize] > 0,
                   [NSString stringWithFormat:@"Reader %@ %@ font", serif ? @"serif" : @"sans", word]);
         }
     }
+    // The drawing backend does not mark a face as fixed-width, so its letters are measured.
+    NSDictionary *inCode = [NSDictionary dictionaryWithObject:[NSFont fontWithName:code size:15] forKey:NSFontAttributeName];
+    check(fabs([@"iiiiiiii" sizeWithAttributes:inCode].width - [@"MMMMMMMM" sizeWithAttributes:inCode].width) < 0.5 &&
+          ![body isEqual:code],
+          @"Reader code has its own fixed-width face");
+    check([NSFont fontWithName:@"DejaVuSerif" size:15] && ![body isEqual:@"DejaVuSerif"],
+          @"Reader serif is another face than the interface's");
 
     // 6. OPML import + unsafe URL drop + OPML 2.0 export round-trip
     {
