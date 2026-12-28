@@ -5418,7 +5418,7 @@ static BOOL lmIsNeutralFieldBackground(NSColor *bg, const LMPalette *p) {
         text = NSInsetRect(text, NSWidth(text) > 2*LMSizeTarget ? LMSpace1 : 0, dy);
     }
     if ([cell isBezeled] && NSHeight(r) >= LMSizeTarget-2 &&
-        NSHeight(r) <= MAX(LMSpace8, [[cell font] defaultLineHeightForFont]+LMSpace4)) {
+        NSHeight(r) <= MAX(LMSpace8, [[cell font] defaultLineHeightForFont]+LMSpace5)) {
         CGFloat inset = MAX(0, floor((NSHeight(text) - [[cell font] defaultLineHeightForFont] - 2) / 2));
         CGFloat pad = NSWidth(r) > 2*LMSizeTarget ? MAX(0, LMSpace3 - (NSMinX(text)-NSMinX(r))) : 0;
         text = NSInsetRect(text, pad, inset);
