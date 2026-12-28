@@ -26,6 +26,15 @@ click() {
 key() { wtype -s 60 -k "$1"; sleep .22; }
 ctrl() { wtype -M ctrl -s 60 -k "$1" -m ctrl; sleep .28; }
 shot() { sleep .25; grim "/out/$1.png"; }
+dump_until() { # NAME TEXT: what the window says once it says TEXT, or after ten seconds
+    for ((n=0; n<40; n++)); do dump "$1"; ! grep -q -- "$2" "/out/$1.txt" || return 0; sleep .25; done
+}
+copied() { # NAME TEXT: what was copied once it holds TEXT, or after ten seconds
+    for ((n=0; n<40; n++)); do
+        timeout 3 wl-paste -n </dev/null >"/out/$1" || true
+        ! grep -q -- "$2" "/out/$1" || return 0; sleep .25
+    done
+}
 dump() { python3 /work/dictionary/access_tree.py >"/out/$1.txt"; }
 # Print one app's org.lumenstep.MCP reply as sorted JSON.
 mcp() {
@@ -89,19 +98,18 @@ launch
 shot luminous
 dump luminous
 wtype -s 60 -d 10 algorithm -k Return
-sleep .5
+dump_until opened 'precise rule'
 ctrl d
 ctrl c
-timeout 3 wl-paste -n </dev/null >/out/clip
+copied clip 'precise rule'
 grep -q 'precise rule' /out/clip
 wtype -M ctrl -M shift -k c -m shift -m ctrl
-sleep .4
-timeout 3 wl-paste -n </dev/null >/out/headword
+copied headword '^algorithm$'
 test "$(cat /out/headword)" = algorithm
 ctrl 3
-dump favorites
+dump_until favorites 'list item algorithm  selected'
 ctrl 2
-dump history
+dump_until history 'list item algorithm  selected'
 ctrl 1
 shot algorithm
 dump algorithm
@@ -112,39 +120,39 @@ echo "dark 3467cc 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
 sleep .55
 shot dark
 python3 /work/dictionary/access_tree.py 'algorithmic rule' >/out/activated.txt
-sleep .4
-dump followed
+rule='^algorithmic rule$'
+dump_until followed "$rule"
 ctrl bracketleft
-dump back
+dump_until back '^algorithm$'
 ctrl bracketright
-dump forward
+dump_until forward "$rule"
 ctrl bracketleft
+dump_until back '^algorithm$'
 key Tab
 key Tab
 key Return
-dump keyboard
+dump_until keyboard "$rule"
 ctrl bracketleft
+dump_until back '^algorithm$'
 click 965 336
-dump pointer
+dump_until pointer "$rule"
 ctrl bracketleft
+dump_until back '^algorithm$'
 click 587 281
 shot menu
 click 402 349
 shot filter
-dump filtered
+dump_until filtered 'combo box WordNet'
 ctrl f
 wtype -s 60 -d 1 "zzzzzzxx" -k Return
-sleep .4
-dump empty
+dump_until empty 'No matches'
 ctrl l
 wtype -s 60 "recieve" -k Return
-sleep .5
-dump misspelled
+dump_until misspelled 'Did you mean one of these'
 shot misspelled
 ctrl l
 wtype -s 60 set -k Return
-sleep .55
-dump set
+dump_until set '^set$'
 exec 3> >(python3 /desktop/pointer.py)
 echo "900 500" >&3
 sleep .2

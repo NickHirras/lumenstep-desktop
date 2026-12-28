@@ -599,7 +599,7 @@ static NSString *headword(id item) {
     place(forward,LMLogicalRect(bounds,NSMakeRect(x,y,target,target),rtl)); x += target+gap;
     CGFloat action = ceil(84*scale);
     BOOL shortLabels = end-x < 2*action+gap;
-    CGFloat saveWidth = shortLabels ? target : action;
+    CGFloat saveWidth = shortLabels ? ceil(60*scale) : action;
     end -= saveWidth;
     place(star,LMLogicalRect(bounds,NSMakeRect(end,y,saveWidth,target),rtl));
     end -= gap;
@@ -691,9 +691,7 @@ static NSString *headword(id item) {
     [random configure:@"Random Word" label:@"Random" selected:NO palette:p];
     [copyButton setIcon:NSWidth([copyButton frame]) >= 84*scale ? LMIconCopy : -1];
     [copyButton configure:@"Copy Definition" label:@"Copy" selected:NO palette:p];
-    NSString *save = favorite ? @"★ Saved" : @"☆ Save";
-    if (NSWidth([star frame]) < 70*scale) save = favorite ? @"★" : @"☆";
-    [star configure:favorite ? @"Remove from Favorites" : @"Save to Favorites" label:save selected:favorite palette:p];
+    [star configure:favorite ? @"Remove from Favorites" : @"Save to Favorites" label:favorite ? @"Saved" : @"Save" selected:favorite palette:p];
     [clear configure:@"Clear Search" label:@"" selected:NO palette:p];
     [smaller configure:@"Smaller Text" label:@"−" selected:NO palette:p];
     [larger configure:@"Larger Text" label:@"" selected:NO palette:p];
@@ -718,7 +716,13 @@ static NSString *headword(id item) {
     if (!line) {
         line = [NSString stringWithFormat:@"%@ entries, all on this computer",LMFormatInteger([store totalEntryCount])];
     }
-    if (![line isEqual:[status stringValue]]) [status setMessage:line error:error];
+    if (![line isEqual:[status stringValue]]) {
+        [status setMessage:line error:error];
+        // A search ends without an event, and a screen reader is only told
+        // what is new after one.
+        [[NSNotificationCenter defaultCenter]
+            postNotificationName:LMAccessibilityCollectionChangedNotification object:status];
+    }
 }
 - (void)render {
     if (!word) return;
