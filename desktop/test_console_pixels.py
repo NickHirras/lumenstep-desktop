@@ -58,6 +58,99 @@ class Pictures(unittest.TestCase):
         shown = {call.args[2]: call.args[3] for call in screen.addstr.call_args_list}
         self.assertEqual(shown[' ? Codex '], curses.A_REVERSE)
 
+    def printed(self, canvas, **how):
+        """What a picture without color puts on the screen: its glyphs and their looks, row by row."""
+        rows = [[None]*canvas.w for _ in range(canvas.h)]
+        def put(y, x, text, look):
+            rows[y][x:x+len(text)] = [(g, look) for g in text]
+        screen = Mock()
+        screen.addstr.side_effect = put
+        pixels.plain(canvas, screen, **how)
+        return rows
+
+    def test_without_color_a_picture_is_exposed_by_what_it_holds(self):
+        # A dim room and a bright one both come out with black, full ink and a tone in between.
+        for dark, mid, lit in ((0x0A0612, 0x30203A, 0x705040), (0x404858, 0x8090A8, 0xF0F4FF)):
+            c = Canvas(30, 8, dark)
+            for y in range(2, 6):
+                c.put(4, y, ' '*8, mid, mid)
+                c.put(20, y, ' '*3, lit, lit)
+            rows = self.printed(c, faint=False, scene=(dark, 'room'))
+            glyphs = {g for row in rows for g, look in row}
+            self.assertEqual(rows[0][0], (' ', 0))
+            self.assertEqual(rows[3][21], ('█', 0))
+            self.assertIn(rows[3][6][0], '░▒▓')
+            self.assertLessEqual(glyphs, set(' ░▒▓█'))
+
+    def test_without_color_a_shape_keeps_its_edge(self):
+        p = Plate(32, 16, 0x05050A)
+        p.rect(8, 0, 10, 16, 0xFFE0A0)          # ends in the middle of a cell
+        c = encode(p)
+        for faint in (False, True):
+            row = self.printed(c, faint=faint, scene='edge')[0]
+            self.assertEqual([g for g, look in row[:5]], [' ', ' ', '█', '█', '▌'])
+        # On paper the same picture is the other way around, and nothing of the ground is left as a hole.
+        row = self.printed(c, light=True, faint=False, scene='edge')[0]
+        self.assertEqual(row[:5], [('█', 0), ('█', 0), (' ', 0), (' ', 0), ('▌', curses.A_REVERSE)])
+
+    def test_without_color_a_shade_is_not_taken_for_lettering(self):
+        # Lettering stands on an even strip, which is cut out of the ground beside it. Flat ground is not lettering.
+        for light in (False, True):
+            c = Canvas(12, 2, 0x8088A0)
+            c.put(3, 0, '  ', 0x101010, 0x101010)
+            c.put(8, 0, '  ', 0xFFFFFF, 0xFFFFFF)
+            row = self.printed(c, light=light, faint=False, scene=('shade', light))[0]
+            ground = {row[x] for x in (0, 1, 2, 5, 6, 7, 10, 11)}
+            self.assertEqual(len(ground), 1)
+            self.assertIn(ground.pop()[0], '░▒▓')
+            self.assertEqual({row[3][0], row[8][0]}, {' ', '█'})
+
+    def test_without_color_a_flicker_does_not_change_the_exposure(self):
+        def room(glow):
+            c = Canvas(40, 10, 0x0A0612)
+            for y in range(3, 7):
+                c.put(5, y, ' '*10, 0x30203A, 0x30203A)
+                c.put(22, y, ' '*4, glow, glow)
+            return c
+        first = self.printed(room(0xFFC060), faint=False, scene='fire')
+        exposure = list(pixels._exposure)
+        for glow in (0xF0B050, 0xFFD080, 0xE8A848)*20:
+            self.printed(room(glow), faint=False, scene='fire')
+        self.assertEqual(exposure, pixels._exposure)
+        self.assertEqual(first, self.printed(room(0xFFC060), faint=False, scene='fire'))
+
+    def test_256_colors_weave_a_color_that_lies_between_two_entries(self):
+        self.assertEqual(pixels.blend(0x5F87AF), (67, 67, 0, 67))
+        for color in (0x1B1040, 0x0A1428, 0x2A1808, 0x12301C):
+            p, q, share, one = pixels.blend(color)
+            self.assertNotEqual(p, q)
+            self.assertTrue(.1 < share < .9)
+            self.assertIn(one, (p, q))
+            self.assertGreaterEqual(min(p, q), 16)
+        painter = pixels.Painter(true=False)
+        c = Canvas(4, 1, 0x1B1040)
+        c.put(1, 0, '▀', 0xFFFFFF, 0x1B1040)
+        text = painter.frame(c, 0, 0)
+        # A flat cell is a shade of the two entries. A cell with a shape of its own takes one entry for each color.
+        self.assertRegex(text, r'[░▒▓]')
+        self.assertRegex(text, r'38;5;231m▀')
+        self.assertNotIn('38;2;', text)
+
+    def test_a_sprite_is_colored_again_only_when_its_own_colors_change(self):
+        p = Plate(8, 8, HOLE)
+        p.rect(0, 0, 4, 4, 1)
+        sprite = Sprite(encode(p))
+        table = {0: 0x000000, 1: 0x00FF00, 2: 0x101010}
+        first = sprite.under(table, 1)
+        table[2] = 0x202020                     # some other sprite's color
+        self.assertIs(sprite.under(table, 2), first)
+        table[1] = 0xFF0000
+        again = sprite.under(table, 3)
+        self.assertIsNot(again, first)
+        c = Canvas(2, 1, 0)
+        c.stamp(again, 0, 0)
+        self.assertEqual(c.ink[0][0], 0xFF0000)
+
 
 class GlassTests(unittest.TestCase):
     def setUp(self):

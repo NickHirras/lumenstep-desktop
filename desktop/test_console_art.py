@@ -11,6 +11,11 @@ import testenv
 testenv.isolate()
 
 from console_art import Light, Palette, SelectionTrail, SKIES, SWEEP, WIDE_COLUMNS, outcome
+import console_banner as banner
+from console_banner import LOGO_WIDTH
+import console_harbor as harbor
+from console_harbor import Harbor
+from console_pixels import Canvas
 
 
 class ArtTests(unittest.TestCase):
@@ -131,6 +136,43 @@ class ArtTests(unittest.TestCase):
             self.assertGreaterEqual(len(settled), (w-6)*rows*.9)
             # Artwork has exact colors, so it never uses up the pairs that text needs.
             self.assertLess(len(p.pairs), 20)
+
+    def test_the_wordmark_has_air_and_the_peaks_stand_beside_it(self):
+        p = Palette()
+        for cols, rows in ((LOGO_WIDTH, 6), (52, 6), (74, 6), (74, 8), (114, 10), (114, 12), (194, 14), (240, 14)):
+            for light in (False, True):
+                picture = banner.Dawn(cols, rows, p.shades, light)
+                letters = (banner._LETTERS-picture.skip)*picture.size
+                # A narrow picture leaves the star out, and the word ends inside it.
+                self.assertEqual(bool(picture.skip), cols*4 < banner._LETTERS+40)
+                self.assertLessEqual(picture.at+letters, cols*4)
+                land = Canvas(cols, rows, 0x123456)
+                land.stamp(picture.land, 0, 0)
+                top = min(y for x in range(min(cols, int((picture.at+letters)/4)+3)) for y in range(rows+1)
+                          if y == rows or land.paper[y][x] != 0x123456 or land.rows[y][x] != ' ')
+                # Behind the letters and for a few cells after them the land stays low: no peak runs into the word.
+                self.assertGreaterEqual(top*8, 20*picture.size, (cols, rows))
+
+    def test_the_harbor_is_drawn_on_the_lines_of_the_cells(self):
+        p = Palette()
+        for light in (False, True):
+            picture = Harbor(p.shades, light)
+            lit = picture.draw(1)
+            self.assertEqual((lit.w, lit.h), (harbor.COLS, harbor.ROWS))
+            self.assertIs(lit, picture.draw(1))
+            dark = picture.draw(0)
+            lamp = 0xFFB84A if light else 0xFFD27A
+            shapes = Canvas(harbor.COLS, harbor.ROWS, 0x123456)
+            shapes.stamp(picture.sprite, 0, 0)
+            row = (picture.sea-14)//8
+            for x in picture.windows:
+                # A window is a whole cell wide, so it is one clean bar of lamplight between two of wall.
+                self.assertEqual(x % 4, 0)
+                self.assertIn(lamp, (shapes.ink[row][x//4], shapes.paper[row][x//4]))
+                self.assertNotIn(lamp, (shapes.ink[row][x//4-1], shapes.paper[row][x//4-1]))
+            # The windows light as the picture arrives. The far ones are still dark when it starts.
+            far = picture.windows[-1]//4
+            self.assertNotEqual(dark.paper[row+1][far], lit.paper[row+1][far])
 
     def test_terminal_fallbacks_and_motion(self):
         os.environ['NO_COLOR'] = ''

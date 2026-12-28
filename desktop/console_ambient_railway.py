@@ -504,9 +504,11 @@ class Railway:
         if self.station:
             for i, (x, y) in enumerate(self.panes):
                 c.shine(x, y, 6*k, 7*k, 0xFFB050, .24+.07*sin(t*1.3+i*1.7))
-            c.put(*self.name, self.label, CREAM, BOARD)
         if near:
             self.passing(c, t, tracks[0], *near)
+        if self.station:
+            # The name is written last: steam drifts behind the board, never over its letters.
+            c.put(*self.name, self.label, CREAM, BOARD)
         return c
 
     def signal(self, c, x, base, busy, t):

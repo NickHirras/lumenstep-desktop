@@ -11,7 +11,7 @@ The preview shows a selection and a sample progress bar. Wider terminals also sh
 * **System** uses your desktop accent. **Ocean**, **Violet** and **Amber** shift the gradient around one hue.
 * **Aurora** blends green, cyan and purple. **Ember** runs from gold to deep pink. **Orchid** moves from blue through violet to coral. **Lagoon** runs from blue through turquoise to green. **Solstice** blends indigo, pink and gold. Every theme also colors the charts, meters and the lake and mountains on the welcome screen.
 * **Meadow** shifts from mint to lemon. **Glacier** pairs icy cyan with indigo.
-* **Mono** uses the terminal’s ink. You can still preview another palette in the gallery. Set `NO_COLOR` to suppress color even in previews. Pictures and gradients use 24-bit color where the terminal announces it with `COLORTERM`, and the nearest of 256 colors elsewhere. On terminals with a smaller palette, Lumen uses the terminal’s own colors. The selection arrow, checkboxes and diff markers work without color.
+* **Mono** uses the terminal’s ink. You can still preview another palette in the gallery. Set `NO_COLOR` to suppress color even in previews. Pictures and gradients use 24-bit color where the terminal announces it with `COLORTERM`, and a weave of the two nearest of 256 colors elsewhere. On terminals with a smaller palette, Lumen uses the terminal’s own colors. The selection arrow, checkboxes and diff markers work without color.
 
 ## Follow work in progress
 

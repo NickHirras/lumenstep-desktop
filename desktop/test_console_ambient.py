@@ -97,6 +97,57 @@ class AfterHours(unittest.TestCase):
         self.assertIn('Story', self.frame())
         self.assertEqual(panel.key(self.view, '\n')[1].line, '/agents')
 
+    def test_a_moment_is_drawn_once(self):
+        # The console wakes for reasons of its own. Time in a scene moves on the scene's clock only,
+        # and a wake between two of its frames draws nothing again.
+        panel = self.open('railway')
+        self.frame()
+        with patch.object(panel.stage, 'draw', wraps=panel.stage.draw) as draw:
+            first = self.frame()
+            self.assertEqual(first, self.frame())
+            draw.assert_not_called()
+            with patch.object(ambient.time, 'monotonic', return_value=panel.frame-.02):
+                was = panel.t
+                panel.refresh()
+                self.assertEqual(panel.t, was)
+                self.assertLessEqual(panel.next_tick, panel.frame)
+            with patch.object(ambient.time, 'monotonic', return_value=panel.frame+.01):
+                due = panel.frame
+                panel.refresh()
+                self.assertGreater(panel.t, was)
+                self.assertAlmostEqual(panel.frame, due+1/panel.stage.rate)
+            self.frame()
+            draw.assert_called_once()
+            # A key and a new size are answered at once.
+            self.view.key('i')
+            self.frame()
+            self.assertEqual(draw.call_count, 2)
+        self.frame(36, 120)
+        self.assertEqual(panel.canvas.w, 119)
+
+    def test_scenes_that_cost_more_ask_for_fewer_frames(self):
+        rates = {}
+        for name in ambient.NAMES:
+            panel = self.open(name)
+            self.frame()
+            rates[name] = panel.stage.rate
+            self.view.key('q')
+        self.assertEqual((rates['skyline'], rates['christmas'], rates['tux']), (8, 8, 8))
+        self.assertTrue(all(8 <= rate <= 14 for rate in rates.values()), rates)
+
+    def test_the_nameboard_stands_clear_of_the_trains(self):
+        self.state.update(personal_login=True, device='example0')
+        for h, w, name in ((24, 80, 'LUMEN FALLS'), (36, 120, 'LUMEN FALLS'), (55, 200, 'L U M E N     F A L L S')):
+            panel = self.open('railway')
+            for key in list(panel.samples.series)[-2:]:
+                panel.samples.series[key].append(40*1024**2)       # two long trains
+            for t in (0, 3, 6, 9, 12, 15):
+                panel.t = t
+                self.assertIn(name, self.frame(h, w), (h, w, t))
+            col, row = panel.stage.name
+            self.assertLess(row*8+8, panel.stage.rail-34*panel.stage.k)     # the tallest stack
+            self.view.key('q')
+
     def test_sampling_boundaries(self):
         with patch.object(ambient.Samples, 'system') as system, patch.object(ambient.Samples, 'network') as network:
             panel = self.open('hearth')
