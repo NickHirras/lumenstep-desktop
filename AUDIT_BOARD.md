@@ -73,6 +73,9 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Deleting a restore point** needed free space, so it failed on the full disk it was meant to help. It needs none now, and one that was cut off is finished later. Covered by `virtual-machines/test_engine.py`.
 - **Activity Monitor** read the same files several times for each process. It uses about a third less of the processor while it is open. Covered by `activity/tests.m`.
 - **Clone This Computer** stopped with an error on every Ubuntu 26.04 computer, because it did not know how its kernel modules are compressed.
+- **Store could wait forever** for a small program that had already ended, and then showed "Reading…" for good. Nine apps waited in the same way. They share one wait now that cannot hang, and a change is never repeated. Covered by `kit/task-test.m` and `store/offline-test`.
+- **Virtual Machines** chose another machine when the selected one went away by itself, so the next command could reach it. Covered by `virtual-machines/test-selection.m`.
+- **Activity Monitor's rows** traded places under the pointer. They hold still while someone points at them, and names are shown whole.
 
 ### Shell (2A)
 
@@ -93,6 +96,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **A copy to a Dock folder** that was cut off left half a file with the right name. It gets its name only when it is whole. Covered by `desktop/test_dock_stacks.py`.
 - **Another program could pose as the network menu** in the panel. Covered by `desktop/test_tray.py`.
 - **A damaged picture** closed the widgets or the wallpaper. It is shown as no picture. Covered by `desktop/test_backgrounds.py`.
+- **A small file that unpacks to an enormous picture** could end the desktop from a message, a tray icon or the media controls. It is shown as no picture. Covered by `desktop/picture-test`.
 - **A picture made to fill the memory** in a message, a tray icon, Quick Look or the media controls could take the desktop's shell with it, and a large photo was kept whole to be shown small. Each is kept at the size it is shown, and one that is too large is shown as no picture. Covered by `desktop/picture-test`.
 - **Text read from the screen** was gone after signing out. It is kept as a draft in Editor.
 - **A copy to Trash that was cut off** left items without the place they came from, so they could not be put back. That is written first now. Covered by `desktop/test_home_screen.py`.
@@ -203,6 +207,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Switches in Settings** are named for what they turn on, "Suspend" is the one word for it everywhere, and searching for the old names still finds them.
 - **Store** shows apps first, under their real names, and calls everything else a system component. Installed counted 474 "apps" where there were 3. A failure says what happened and what to do, with the raw output behind **Show Details**. The pages are now System Software, App Sources, Devices and Open a File. App Sources says first what is not working, and uses names such as "Ubuntu security updates".
 - **Virtual Machines and Activity Monitor** say what is wrong and what to do in plain words. Process numbers and technical names are behind **Show Details**.
+- **Store's search** forgives a typing mistake, takes words in any order and says what it looked for instead. App Sources says once that the computer is offline, with **Try Again**, and versions are shown as their makers write them.
 - **Continuity** is for phones and tablets now. It offered to pair two computers, but that never carried a file and did not check who was on the other end. A phone pairs through KDE Connect with a code on both screens, sends and receives files, and shows its files in Files.
 - **Assistant** starts with one step, **Install…** or **Sign In…**, in place of suggestions nothing could answer. A question is as tall as its content and says what **Allow in Thread** covers. A failed reply gives its whole reason and puts the message back in the composer.
 - **Mail** has a calmer toolbar while reading, and shows Previous and Next only when the list is hidden. **Discard** acts at once and can be undone for 30 days. Without an account, **Accounts…** stands where **Send** would be.
@@ -226,3 +231,10 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.
 - Reader can pause for about a second when a search starts moments after a library of 20,000 articles opens.
 - When a full-screen program runs in Terminal and the window is made shorter, a few wrong lines can end up in the scrollback.
+- The panel, Dock, launcher, menus and title bars keep their size when Large Text is on.
+- Enter pressed in the launcher before the names of files are found can search the web instead.
+- Files, Contacts, Mail and Store cannot be opened on a search, so the launcher does not offer it.
+- Icons view in Files shows the same icon for every photo.
+- The town search for a time zone does not forgive typing mistakes, as Store's now does.
+- Store's memory grows slowly while it stays open.
+- An app looks for its commands once a second for the menu bar, which costs Activity Monitor most of what it uses while paused.
