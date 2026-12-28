@@ -29,6 +29,8 @@ The recording is saved and listed at once, and you can play, rename, export or d
 
 A recording with no transcript, because you canceled, quit in the middle or it was **Recovered**, offers **Make Transcript** (also in the **Recording** menu). One that failed offers **Try Again**. On a computer where transcripts aren't set up, the sound is saved and Recorder says so.
 
+Recorder writes the words in the language spoken when the installed speech model knows more than one language, and finds that language by itself. With a model that knows only English, it asks for English, and a recording in another language says so instead of showing made-up words.
+
 ## When something goes wrong
 
 Sound is written to disk as it arrives, so a recording survives a full disk, a killed app or a power cut up to the last moment written. If the microphone or sound system goes away, or the disk fills, Recorder stops, keeps what it has and says so until you do something else. It saves nothing, rather than silence, when no sound arrived at all. At the next start it lists any recording left unlisted as **Recovered**. A list of recordings it cannot read is set aside as `index.json.damaged-…`, never written over. Made-up sound is only used in tests and previews.

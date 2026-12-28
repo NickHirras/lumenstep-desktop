@@ -70,7 +70,7 @@ BOOL LRMicPrivacyLeaseExists(void);
     NSString *audioFilename;
     NSString *micFilename;
     NSString *systemFilename;
-    NSString *transcriptionStatus; // @"completed", @"transcribing", @"none", @"failed", @"canceled"
+    NSString *transcriptionStatus; // @"completed", @"transcribing", @"none", @"language", @"failed", @"canceled"
     NSString *engineLabel;
     NSArray *waveformPeaks;        // NSArray of NSNumber (0.0 .. 1.0)
     NSArray *segments;             // NSArray of LRTranscriptSegment
@@ -151,6 +151,7 @@ BOOL LRMicPrivacyLeaseExists(void);
 
 // Whisper output parsing & deterministic dual-channel [You] / [System] merging.
 NSArray *LRParseWhisperTimestampedOutput(NSString *rawOutput, NSString *speaker);
+BOOL LRIsOtherLanguageMarker(NSString *text);
 NSArray *LRParseWhisperJSONOutput(NSData *jsonData, NSString *speaker);
 NSArray *LRMergeDualChannelSegments(NSArray *micSegments, NSArray *systemSegments);
 
@@ -176,6 +177,7 @@ NSArray *LRMergeDualChannelSegments(NSArray *micSegments, NSArray *systemSegment
     NSLock *lock;                         // guards child and cancelled
     pid_t child;
     BOOL cancelled, started, failed;
+    BOOL otherLanguage;                   // an English-only model heard another language
     int percent;                          // main thread
     int reported;                         // worker thread
 }
@@ -189,6 +191,7 @@ NSArray *LRMergeDualChannelSegments(NSArray *micSegments, NSArray *systemSegment
 - (NSArray *)segments;
 - (NSString *)engineLabel;
 - (BOOL)failed;
+- (BOOL)heardAnotherLanguage;
 - (void)start;
 - (void)cancel; // ends the program and returns at once
 @end

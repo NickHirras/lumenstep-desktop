@@ -243,13 +243,14 @@ static void checkTranscripts(NSString *baseDir) {
     writeScript([gStandIn stringByAppendingPathComponent:@"pactl"], @"echo stand-in\n");
     standInMicrophone(gStandIn, @"head -c 320000 /dev/zero; exec sleep 30\n");
     writeScript(cli, [NSString stringWithFormat:
-        @"cd '%@'; echo $$ >>pids\n"
+        @"cd '%@'; echo $$ >>pids; echo \"$*\" >args\n"
         @"say() { printf '[00:00:%%02d.000 --> 00:00:%%02d.000]  %%s\\n' $1 $2 \"$3\"; }\n"
         @"case $(cat mode) in\n"
         @"slow) for i in 0 1 2 3 4 5 6 7 8 9; do sleep 0.22; say $i $((i+1)) word$i; done;;\n"
         @"quick) say 1 2 hello; say 3 4 again;;\n"
         @"flood) head -c 1000000 /dev/zero | tr '\\0' x >&2; say 1 2 hello;;\n"
         @"fail) say 1 2 hello; echo broken >&2; exit 3;;\n"
+        @"foreign) say 0 4 '[speaking foreign language]'; say 4 8 '(speaking in Spanish)';;\n"
         @"esac\n", gStandIn]);
 
     NSString *dir = [baseDir stringByAppendingPathComponent:@"words"];
@@ -373,6 +374,27 @@ static void checkTranscripts(NSString *baseDir) {
     LRStore *next = [[[LRStore alloc] initWithDataDirectory:dir] autorelease];
     CHECK([[[next recordingForId:[rec recordingId]] transcriptionStatus] isEqual:@"canceled"],
           "A stale transcribing state becomes canceled at launch");
+
+    // The language spoken: English-only models are told English and say when they heard another.
+    NSString *argsPath = [gStandIn stringByAppendingPathComponent:@"args"];
+    standInTranscriber(@"foreign");
+    rec = recordTenSeconds(ctrl, LRSourceMicrophone);
+    finishTranscripts();
+    NSString *args = [NSString stringWithContentsOfFile:argsPath encoding:NSUTF8StringEncoding error:NULL];
+    CHECK([args rangeOfString:@"-l en "].location != NSNotFound &&
+          [[rec transcriptionStatus] isEqual:@"language"] && ![[rec segments] count] &&
+          says([[ctrl transcriptNotice] objectForKey:@"text"], @"only English into words"),
+          "An English-only model that hears another language says so");
+    NSString *multilingual = [gStandIn stringByAppendingPathComponent:@"ggml-large-v3-turbo-q5_0.bin"];
+    [@"model" writeToFile:multilingual atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    standInTranscriber(@"quick");
+    rec = recordTenSeconds(ctrl, LRSourceMicrophone);
+    finishTranscripts();
+    args = [NSString stringWithContentsOfFile:argsPath encoding:NSUTF8StringEncoding error:NULL];
+    CHECK([args rangeOfString:@"-l auto "].location != NSNotFound &&
+          [[rec transcriptionStatus] isEqual:@"completed"],
+          "A multilingual model finds the language spoken");
+    [[NSFileManager defaultManager] removeItemAtPath:multilingual error:NULL];
 
     unsetenv("LUMEN_WHISPER_CLI");
     unsetenv("LUMEN_WHISPER_DIR");

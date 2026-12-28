@@ -1318,6 +1318,19 @@ static BOOL lrIsNoiseHallucination(NSString *text) {
     return NO;
 }
 
+// An English-only model marks speech in another language instead of writing it,
+// as "[speaking foreign language]", "(speaking in Spanish)" and the like.
+BOOL LRIsOtherLanguageMarker(NSString *text) {
+    NSString *clean = [lrTrim(text) lowercaseString];
+    if ([clean length] < 3) return NO;
+    unichar first = [clean characterAtIndex:0], last = [clean characterAtIndex:[clean length] - 1];
+    if (!((first == '[' && last == ']') || (first == '(' && last == ')'))) return NO;
+    NSString *inside = lrTrim([clean substringWithRange:NSMakeRange(1, [clean length] - 2)]);
+    return [inside rangeOfString:@"foreign"].location != NSNotFound ||
+           [inside rangeOfString:@"language"].location != NSNotFound ||
+           [inside hasPrefix:@"speaking "] || [inside hasPrefix:@"speaks "];
+}
+
 NSArray *LRParseWhisperTimestampedOutput(NSString *rawOutput, NSString *speaker) {
     if (![rawOutput isKindOfClass:[NSString class]] || ![rawOutput length]) {
         return [NSArray array];
@@ -1340,7 +1353,7 @@ NSArray *LRParseWhisperTimestampedOutput(NSString *rawOutput, NSString *speaker)
         NSUInteger endStart = arrow.location + arrow.length;
         NSString *endPart = [line substringWithRange:NSMakeRange(endStart, closeBracket.location - endStart)];
         NSString *body = lrStripControlChars([line substringFromIndex:closeBracket.location + 1]);
-        if (lrIsNoiseHallucination(body)) continue;
+        if (lrIsNoiseHallucination(body) || LRIsOtherLanguageMarker(body)) continue;
 
         double st = LRParseTimestampString(startPart);
         double en = MAX(st + 0.2, LRParseTimestampString(endPart));
@@ -1556,6 +1569,8 @@ static NSDictionary *lrLoadTestFixtureDictionary(void) {
         BOOL hasRenderNode = [fm fileExistsAtPath:@"/dev/dri/renderD128"]
                           || [fm fileExistsAtPath:@"/dev/dri/renderD129"];
         NSString *lbl = hasRenderNode ? @"whisper.cpp (Vulkan)" : @"whisper.cpp (CPU · 6 threads)";
+        // whisper.cpp names a model that knows only English "….en…".
+        BOOL englishOnly = [[modelPath lastPathComponent] rangeOfString:@".en"].location != NSNotFound;
         return [NSDictionary dictionaryWithObjectsAndKeys:
             [NSNumber numberWithBool:YES], @"ready",
             @"whisper_cli", @"backend",
@@ -1563,6 +1578,7 @@ static NSDictionary *lrLoadTestFixtureDictionary(void) {
             cliPath, @"binary",
             modelPath, @"model_path",
             [NSNumber numberWithBool:hasRenderNode], @"use_gpu",
+            [NSNumber numberWithBool:englishOnly], @"english_only",
             nil];
     }
 
@@ -1670,6 +1686,7 @@ enum { LRStdoutLimit = 16 * 1024 * 1024, LRStderrKept = 4096 };
 - (NSArray *)segments { return segments; }
 - (NSString *)engineLabel { return [backend objectForKey:@"label"] ?: @""; }
 - (BOOL)failed { return failed; }
+- (BOOL)heardAnotherLanguage { return otherLanguage; }
 
 - (void)start {
     if (started) return;
@@ -1735,8 +1752,10 @@ enum { LRStdoutLimit = 16 * 1024 * 1024, LRStderrKept = 4096 };
     argv[k++] = [[backend objectForKey:@"model_path"] fileSystemRepresentation];
     argv[k++] = "-t"; // at most 6, so the computer stays cool and usable
     argv[k++] = "6";
+    // The language spoken: a multilingual model finds it, and one that knows only English is told so.
+    BOOL englishOnly = [[backend objectForKey:@"english_only"] boolValue];
     argv[k++] = "-l";
-    argv[k++] = "en";
+    argv[k++] = englishOnly ? "en" : "auto";
     argv[k++] = "-np";
     argv[k++] = "-pp";
     argv[k++] = "-f";
@@ -1848,7 +1867,15 @@ enum { LRStdoutLimit = 16 * 1024 * 1024, LRStderrKept = 4096 };
         }
         return nil;
     }
-    return LRParseWhisperTimestampedOutput(text, [[tracks objectAtIndex:index] objectForKey:@"speaker"]);
+    NSArray *words = LRParseWhisperTimestampedOutput(text, [[tracks objectAtIndex:index] objectForKey:@"speaker"]);
+    if (englishOnly) {
+        for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+            NSRange bracket = [line rangeOfString:@"]"];
+            if ([line hasPrefix:@"["] && bracket.location != NSNotFound &&
+                LRIsOtherLanguageMarker([line substringFromIndex:NSMaxRange(bracket)])) otherLanguage = YES;
+        }
+    }
+    return words;
 }
 
 - (void)work:(id)unused {

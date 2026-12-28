@@ -1985,7 +1985,8 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
         [rec setTranscriptionStatus:@"failed"];
     } else {
         [rec setSegments:[job segments]];
-        [rec setTranscriptionStatus:[[job segments] count] ? @"completed" : @"none"];
+        [rec setTranscriptionStatus:[[job segments] count] ? @"completed"
+                                    : [job heardAnotherLanguage] ? @"language" : @"none"];
     }
     [transcriptions removeObject:job];
     [self saveList];
@@ -2056,6 +2057,8 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     if ([status isEqualToString:@"canceled"]) {
         text = @"This recording has no transcript yet.";
         button = name = @"Make Transcript";
+    } else if ([status isEqualToString:@"language"]) {
+        text = @"Recorder can turn only English into words on this computer, and this recording is in another language. The sound is saved and you can still play it.";
     } else if ([status isEqualToString:@"failed"]) {
         text = @"Recorder couldn’t turn this recording into words. The sound is saved and you can still play it.";
     }
