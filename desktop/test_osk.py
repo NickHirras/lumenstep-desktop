@@ -276,6 +276,39 @@ def _run_shell_integration():
         vp_button(False)
         pump(0.4)
 
+        # A long wandering glide is still one word, not more than one event can carry.
+        events = []
+        receive = desktop.osk.dispatch_native
+        desktop.osk.dispatch_native = lambda message: (events.append(message), receive(message))
+        generation = desktop.layers.generation
+        vp_move(200, 761)
+        pump(0.1)
+        vp_button(True)
+        for i in range(500):
+            vp_move(200 + i * 37 % 900, 709 + i % 3 * 52)
+            if i % 10 == 0:
+                pump(0.01)
+        vp_button(False)
+        pump(1, lambda: any(e['kind'] == 'oskSwipe' for e in events) or desktop.layers.generation != generation)
+        assert desktop.layers.generation == generation, 'The shell restarted'
+        points = next(e['points'] for e in events if e['kind'] == 'oskSwipe')
+        assert 2 <= len(points) <= 96, len(points)
+
+        # Backspace is held while the keyboard goes away. The finger never comes up in that window.
+        vp_move(1250, 709)
+        pump(0.1)
+        vp_button(True)
+        pump(2, lambda: sum(e.get('key') == 'BackSpace' for e in events) > 4)
+        desktop.osk.hide(manual=False)
+        pump(0.3)
+        held = len(events)
+        pump(0.5)
+        vp_button(False)
+        assert len(events) == held, 'Backspace went on without a keyboard'
+        desktop.osk.dispatch_native = receive
+        desktop.osk.show(manual=True)
+        pump(0.6)
+
         # 3. Emoji & Symbols picker.
         # Toolbar emoji button is 2nd icon from left inside centered 1180px grid (x0=130).
         vp_move(191, 664)

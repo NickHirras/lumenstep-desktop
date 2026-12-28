@@ -716,6 +716,8 @@ class OSKService:
         kind = message.get('kind')
         if kind == 'oskHide':
             self.hide(manual=True)
+        elif kind in ('oskKey', 'oskText', 'oskSwipe', 'oskWordDelete') and not self.visible:
+            pass    # a finger that was still down when the keyboard went away
         elif kind == 'oskKey':
             self.handle_key(
                 str(message.get('key', '')),

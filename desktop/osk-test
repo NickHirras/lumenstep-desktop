@@ -32,6 +32,16 @@ python3 kit/tokens.py --check
 python3 -B desktop/test_osk.py
 python3 -B desktop/test_autorotate.py
 
+# The keyboard is drawn by LumenShell, so test the one in this checkout.
+podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/runtime -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/kit:/work/kit:ro" \
+    -v "$PWD/theme:/work/theme:ro" -v "$PWD/Makefile:/work/Makefile:ro" -v "$root_out:/out" "$image" bash -ec '
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        cd /work
+        make -s T=/out/Lumen.theme /out/Lumen.theme/Lumen & theme=$!
+        bash desktop/build-shell /out/LumenShell.app
+        wait $theme'
+
 out=$root_out/native-appkit
 mkdir -p "$out"
 rm -f "$out/passed"
@@ -49,7 +59,8 @@ podman run --rm --init --network=none --cpus=4 \
     -e GTK_A11Y=atspi \
     -v "$PWD/desktop:/desktop:ro" \
     -v "$PWD/docs/hig:/docs/hig:ro" \
-    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$root_out/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$root_out/LumenShell.app:/opt/LumenShell.app:ro" \
     -v "$out:/out" \
     -v "$root_out:/shots" \
     "$image" bash -ec '

@@ -376,6 +376,17 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
     [lastModTapName release];
     [super dealloc];
 }
+// The finger that is down never comes up in a window that has closed. Its
+// timers keep this view alive, so a held Backspace would go on deleting.
+- (void)cancelTouches {
+    for (OSKTouchState *ts in [touches allValues]) {
+        [ts cancelTimers];
+        if (ts->downKey) [self animateKey:ts->downKey pressed:NO];
+    }
+    [touches removeAllObjects];
+    draggingFloat = NO;
+    floatDragTouchId = -1;
+}
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return NO; }
 - (BOOL)lumenAcceptsMultiTouch { return YES; }
@@ -1127,7 +1138,7 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
 
     if (ts->swiping) {
         [ts->swipeSamples addObject:[NSValue valueWithPoint:[self normalizeToGrid:pt]]];
-        // The shell drops a view whose event is longer than 8 KB. Thin a long
+        // The shell drops a view whose event is too long. Thin a long
         // glide evenly: the decoder resamples the path to far fewer points.
         NSUInteger total = [ts->swipeSamples count], sent = MIN(total, (NSUInteger)OSKSwipePoints);
         NSMutableArray *pts = [NSMutableArray arrayWithCapacity:sent];
@@ -1504,6 +1515,7 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
     [super dealloc];
 }
 - (void)close {
+    [view cancelTouches];
     if (win) {
         [win close];
         [win release];
@@ -1518,6 +1530,7 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
     CGFloat h = [view preferredHeightForWidth:w];
     if (fabs(NSHeight([win frame]) - h) > 0.5 || (floating && fabs(NSWidth([win frame]) - w) > 0.5)) {
         OSKView *retainedView = [view retain];
+        [view cancelTouches];
         [win close];
         [win release];
         win = nil;
