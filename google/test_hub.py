@@ -212,6 +212,66 @@ class LibraryTests(unittest.TestCase):
         self.assertIn("error", self.command("write", **req))
         self.assertEqual(self.command("write", **req), {"status": "Sent"})
 
+    def test_a_message_that_never_left_says_nothing_was_sent(self):
+        send = dict(op="write", action="send", composerSend=True, values=["to@example.invalid", "Hi", "Body"])
+        with patch.object(hub, "MAIL_EXECUTABLE", sys.executable):
+            def refused(reply):
+                self.assertTrue(reply["error"].endswith("Nothing was sent."), reply)
+                self.assertNotIn("uncertain", reply)
+            # The service started again and has not listed its sources yet.
+            self.library.catalog["mail"] = {}
+            refused(self.socket_request(**send))
+            self.library.catalog["mail"][self.ident] = self.source
+            self.item["enabled"] = []
+            refused(self.socket_request(**send))
+            self.item["enabled"] = ["mail"]
+            # The accounts service did not answer.
+            with patch.object(hub, "accounts", side_effect=RuntimeError("private detail")), \
+                    contextlib.redirect_stderr(io.StringIO()) as log:
+                reply = self.socket_request(**send)
+                refused(reply)
+                self.assertNotIn("private", reply["error"] + log.getvalue())
+            self.backend.request.assert_not_called()
+            self.backend.request.return_value = {"error": "That mail folder no longer exists."}
+            refused(self.socket_request(**send))
+            # Only a message that may have left stays unknown, and stays unsent.
+            self.backend.request.side_effect = TimeoutError()
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertTrue(self.socket_request(**send)["uncertain"])
+            self.assertTrue(self.socket_request(**send)["uncertain"])
+            self.assertEqual(self.backend.request.call_count, 2)
+
+    @patch.object(hub, "review", return_value=True)
+    def test_a_sent_message_stays_sent_when_the_cache_cannot_be_written(self, review):
+        self.backend.request.return_value = {"status": "Message sent to to@example.invalid"}
+        def query(req):
+            with contextlib.closing(hub.sqlite3.connect(self.root / "a" / "library.sqlite")) as db, db:
+                db.execute("DROP TABLE pages")
+            return self.backend.request(req)
+        with patch.object(hub.Source, "query", side_effect=query), contextlib.redirect_stderr(io.StringIO()):
+            reply = self.command("write", action="send", values=["to@example.invalid", "Hi", "Body"])
+        self.assertIn("Message sent", reply["status"])
+
+    @patch.object(hub, "review", return_value=True)
+    def test_an_unconfirmed_star_can_be_tried_again(self, review):
+        flag = dict(action="star", id="1", version="2")
+        self.backend.request.side_effect = [{"error": "Dropped", "uncertain": True}, {"status": "Starred"}]
+        self.assertTrue(self.command("write", **flag)["uncertain"])
+        self.assertEqual(self.command("write", **flag), {"status": "Starred"})
+
+    def test_stored_pages_are_bounded_by_size(self):
+        self.backend.request.side_effect = lambda folder, req: dict(rows=[dict(title="x" * 1000)], page=req["offset"])
+        with patch.object(hub, "CACHE_BYTES", 5000):
+            for offset in range(12):
+                self.command("list", offset=offset)
+        with self.library.database("a") as db:
+            sizes = [len(reply) for reply, in db.execute("SELECT reply FROM pages ORDER BY stamp")]
+        self.assertTrue(1 < len(sizes) < 12)
+        self.assertLessEqual(sum(sizes), 5000)
+        calls = self.backend.request.call_count
+        self.command("list", offset=11)
+        self.assertEqual(self.backend.request.call_count, calls)
+
     @patch.object(hub, "mail_client")
     def test_folder_timeout_does_not_block_another_account(self, client):
         gate = threading.Event()

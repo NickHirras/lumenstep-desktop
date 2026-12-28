@@ -26,6 +26,8 @@ from sign_in import Stopped
 
 CONTACTS_EXECUTABLE = "/usr/lib/lumenstep/opt/LumenContacts.app/LumenContacts"
 CALENDAR_EXECUTABLE = "/usr/lib/lumenstep/opt/LumenCalendar.app/LumenCalendar"
+FLAGS = ("read", "unread", "star", "unstar")
+CACHE_BYTES = 64 << 20        # stored pages and messages of one account
 MAIL_EXECUTABLE = "/usr/lib/lumenstep/opt/LumenMail.app/LumenMail"
 
 
@@ -52,6 +54,10 @@ def installed_peer(connection, executable, bundle=None):
     except (OSError, AttributeError, struct.error, ValueError):
         # An unavailable peer or a replaced binary still gets host review.
         return False
+
+
+class Unconfirmed(Notice):
+    """A change that may have reached the service. It is never sent again without asking."""
 
 
 def notify(runtime):
@@ -198,6 +204,11 @@ def report(service, error):
     print("Online Accounts", service, type(error).__name__, file=sys.stderr, flush=True)
 
 
+def not_sent(reason):
+    reason = str(reason)
+    return reason if reason.endswith("Nothing was sent.") else reason + " Nothing was sent."
+
+
 class Library:
     def __init__(self, runtime):
         self.runtime = runtime
@@ -305,7 +316,7 @@ class Library:
             book = source.backend
             with book.lock, self.guard, self.database(source.account) as db, db:
                 if db.execute("SELECT 1 FROM writes WHERE id=?", (key,)).fetchone():
-                    raise Notice("A previous attempt is unconfirmed. Check Google Contacts.")
+                    raise Unconfirmed("A previous attempt is unconfirmed. Check Google Contacts.")
                 try:
                     staged = book.deletes.stage(db, req, google)
                 except Conflict:
@@ -318,12 +329,16 @@ class Library:
                 book.changed.set()
                 book.deletes.schedule()
                 return {"status": "Deletion pending sync"}
+        # Marking a message is checked against its version and does the same thing
+        # twice as once, so an attempt nobody confirmed must not stand in the way.
+        repeatable = source.service == "mail" and req["action"] in FLAGS
         with self.database(source.account) as db:
             try:
-                with db:
-                    db.execute("INSERT INTO writes VALUES (?, 'attempted', ?)", (key, req["action"]))
+                if not repeatable:
+                    with db:
+                        db.execute("INSERT INTO writes VALUES (?, 'attempted', ?)", (key, req["action"]))
             except sqlite3.IntegrityError:
-                raise Notice("A previous attempt is unconfirmed. Check the service before trying again.") from None
+                raise Unconfirmed("A previous attempt is unconfirmed. Check the service before trying again.") from None
             try:
                 result = source.query(req)
                 if result.get("error"):
@@ -337,12 +352,16 @@ class Library:
                 raise Notice("The item changed or the fields are invalid. Reopen it before saving.") from None
             except Exception as error:
                 report(source.service, error)
-                raise Notice("Could not confirm the change. Check the service before trying again.") from None
-            with self.guard, db:
-                self.generation[source.account] = self.generation.get(source.account, 0) + 1
-                db.execute("DELETE FROM writes WHERE id=?", (key,))
-                # A flag can appear in several labels. Sending also changes Sent.
-                db.execute("DELETE FROM pages")
+                raise Unconfirmed("Could not confirm the change. Check the service before trying again.") from None
+            try:
+                with self.guard, db:
+                    self.generation[source.account] = self.generation.get(source.account, 0) + 1
+                    db.execute("DELETE FROM writes WHERE id=?", (key,))
+                    # A flag can appear in several labels. Sending also changes Sent.
+                    db.execute("DELETE FROM pages")
+            except sqlite3.Error as error:
+                # The service has the change. A full disk here must not say otherwise.
+                report(source.service, error)
         notify(self.runtime)
         return result
 
@@ -398,7 +417,10 @@ class Library:
                             return result
                         db.execute("INSERT OR REPLACE INTO pages VALUES(?,?,?,?)",
                                    (key, source.info["source"], time.time(), raw))
-                        db.execute("DELETE FROM pages WHERE id IN (SELECT id FROM pages ORDER BY stamp DESC LIMIT -1 OFFSET 200)")
+                        db.execute("DELETE FROM pages WHERE id IN (SELECT id FROM (SELECT id, "
+                                   "ROW_NUMBER() OVER newest AS place, SUM(LENGTH(reply)) OVER newest AS size "
+                                   "FROM pages WINDOW newest AS (ORDER BY stamp DESC, id)) "
+                                   "WHERE place > 200 OR size > ?)", (CACHE_BYTES,))
                     if old and raw != old[1]:
                         notify(self.runtime)
             return result
@@ -422,6 +444,24 @@ class Library:
         return result
 
     def request(self, req, *, connection=None):
+        """Answer one request. A message that was not handed to the server says so,
+        because Mail keeps the draft open only when it knows nothing was sent."""
+        if (req.get("service"), req.get("op"), req.get("action")) != ("mail", "write", "send"):
+            return self.perform(req, connection=connection)
+        try:
+            result = self.perform(req, connection=connection)
+        except Unconfirmed:
+            raise
+        except Exception as error:
+            if not isinstance(error, Notice):
+                report("send", error)
+                error = "Check your connection and account settings."
+            raise Notice(not_sent(error)) from None
+        if result.get("error") and not result.get("uncertain"):
+            result["error"] = not_sent(result["error"])
+        return result
+
+    def perform(self, req, *, connection=None):
         service, op = req["service"], req["op"]
         if op == "sources":
             return self.list_sources(service)
@@ -473,6 +513,8 @@ class Handler(socketserver.StreamRequestHandler):
             if len(line) > limit or not line.endswith(b"\n"):
                 return
             reply = self.server.library.request(json.loads(line), connection=self.connection)
+        except Unconfirmed as error:
+            reply = {"error": str(error), "uncertain": True}
         except Notice as error:
             reply = {"error": str(error)}
         except Exception as error:
