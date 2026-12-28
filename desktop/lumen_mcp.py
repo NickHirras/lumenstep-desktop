@@ -5819,7 +5819,7 @@ class MCPController:
 
         # --- Settings & Notifications ---
         if name == 'settings_get_status':
-            return self._call_on_main(self._tool_settings_status)
+            return self._tool_settings_status()
         if name == 'settings_open_page':
             page = str(args.get('page') or 'actions').strip().lower()
             self._call_on_main(lambda: self.desktop and self.desktop.settings and self.desktop.settings.show(page))
@@ -7075,22 +7075,20 @@ class MCPController:
         return {'ok': True, 'app': matched}
 
     def _tool_settings_status(self) -> dict:
-        scheme = 'light'
-        try:
-            scheme = self.desktop.settings.appearance.effective_scheme()
-        except Exception:
-            pass
+        def on_main():
+            try:
+                scheme = self.desktop.settings.appearance.effective_scheme()
+            except Exception:
+                scheme = 'light'
+            return {'appearance': scheme, 'mcp': self.snapshot()}
+        # UPower answers when it likes, so it is asked on this request's own thread.
         pwr = {}
         try:
             import power
             pwr = power.read_power_state()
         except Exception:
             pass
-        return {
-            'appearance': scheme,
-            'power': pwr,
-            'mcp': self.snapshot(),
-        }
+        return {**self._call_on_main(on_main), 'power': pwr}
 
     def _tool_notifications_list(self) -> dict:
         counts = {}
@@ -7131,7 +7129,8 @@ class MCPController:
             except Exception:
                 pass
         if shutil.which('notify-send'):
-            subprocess.run(['notify-send', '-a', 'Assistant', title[:120], body[:400]], check=False)
+            subprocess.run(['notify-send', '-a', 'Assistant', title[:120], body[:400]],
+                           check=False, timeout=3)
             return {'ok': True, 'title': title}
         return {'ok': False, 'error': 'Notification service unavailable.'}
 
