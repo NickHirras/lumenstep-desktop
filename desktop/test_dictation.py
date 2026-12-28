@@ -762,6 +762,59 @@ class DictationUnitTests(unittest.TestCase):
     READY = {'backend': 'whisper_cpu', 'label': 'Small', 'ready': True, 'selected_ready': True,
              'model': 'small.en', 'config': {}}
 
+    def test_every_refusal_is_said_on_the_screen(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(dictation, 'test_mode_enabled', return_value=False), \
+                patch.object(dictation, 'discover_backend', return_value=self.READY) as backend, \
+                patch.object(dictation, 'probe_default_source', return_value=('mic', False, True)) as source:
+            desktop, ctrl = self.controller(tmp)
+
+            def refused(said, key='note'):
+                self.assertEqual(ctrl.state, 'idle')
+                state, milliseconds = desktop.layers.show_osd.call_args.args
+                self.assertEqual((state.title, state.subtitle), ('Voice Dictation', said))
+                self.assertGreaterEqual(milliseconds, 3000)
+                self.assertTrue(ctrl.snapshot()[key])
+                desktop.layers.show_osd.reset_mock()
+
+            ctrl.config.enabled = False
+            self.assertFalse(ctrl.start())
+            refused('Turn it on in System Settings')
+            ctrl.config.enabled = True
+
+            backend.return_value = dict(self.READY, backend='unavailable', ready=False)
+            self.assertFalse(ctrl.start())
+            refused('Prepare a speech model first')
+            desktop.settings.show.assert_called_with('dictation')
+            backend.return_value = self.READY
+
+            source.return_value = ('', False, False)
+            self.assertFalse(ctrl.start())
+            refused('Connect a microphone first')
+            ctrl.recorder.start.assert_not_called()
+            source.return_value = ('mic', False, True)
+
+            ctrl.recorder.start.side_effect = OSError
+            self.assertFalse(ctrl.start())
+            refused('Check your microphone in Settings', 'error')
+            ctrl.recorder.start.side_effect = None
+
+            self.assertTrue(ctrl.start())
+            ctrl.abort(reason='error')
+            refused('Recording stopped. Try again', 'error')
+
+            # What the person did on purpose is not explained to them.
+            self.assertTrue(ctrl.start())
+            ctrl.cancel()
+            (Path(tmp) / 'locked').touch()
+            self.assertFalse(ctrl.start())
+            desktop.layers.show_osd.assert_not_called()
+
+    def test_the_sound_of_the_computer_is_not_a_microphone(self):
+        with patch.object(dictation.shutil, 'which', return_value='/usr/bin/pactl'):
+            for name, answer in (('alsa_output.hdmi.monitor', ('', False, False)), ('usb_mic', ('usb_mic', False, True))):
+                self.assertEqual(dictation.probe_default_source(run_fn=lambda *_a, **_k: name + '\n'), answer)
+
     def test_words_wait_for_an_app_that_hangs(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(dictation, 'test_mode_enabled', return_value=False), \
@@ -1248,6 +1301,12 @@ def _run_shell_integration(shell_ui: str) -> None:
         (out_dir / dictation.TRIGGER_FILENAME).touch()
         pump(0.6)
         assert desktop.dictation.state == 'idle'
+        for scheme in ('light', 'dark'):
+            desktop.settings.appearance.set_mode(scheme)
+            assert not desktop.dictation.start()
+            pump(.5)
+            capture(f'{shell_ui}-dictation-off-{scheme}.png')
+        desktop.settings.appearance.set_mode('light')
         assert not desktop.dictation.is_open()
         assert list_wavs() == []
         print(f'[{shell_ui}] 1. Opt-in Off default verified (no mic stream, no pill)')

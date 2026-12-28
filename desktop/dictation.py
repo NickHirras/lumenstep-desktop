@@ -1882,6 +1882,7 @@ class ModelInstaller:
 PRIVATE_FIELD_NOTE = 'Voice Dictation is disabled in password fields.'
 FIELD_SECONDS = .5  # how often the field is looked at again while dictating
 SILENT_SECONDS = 3  # how long the words wait for an app that does not say where they would go
+SAID_MS = 3000   # a sentence takes longer to read than a volume level
 SILENT_APP = ('This app is not answering. Wait until it does, then dictate again.', 'This app is not answering')
 
 
@@ -1937,7 +1938,7 @@ def probe_default_source(run_fn=subprocess.check_output) -> tuple[str, bool, boo
     except (OSError, subprocess.SubprocessError):
         name = ''
     if name.endswith('.monitor'):
-        name = ''
+        return '', False, False     # no microphone: this is what the computer plays
     target = name or '@DEFAULT_SOURCE@'
     try:
         mute_out = run_fn(
@@ -2859,14 +2860,15 @@ class DictationController:
             self.abort(reason='private')
             self._refuse(PRIVATE_FIELD_NOTE, 'Not available in password fields')
 
-    def _refuse(self, note: str, said: str) -> None:
-        """Say on the screen why nothing is heard, and keep the longer sentence in Settings."""
-        self._last_error = ''
-        self._last_note = note
+    def _refuse(self, note: str, said: str, *, failed: bool = False,
+                icon: str = 'microphone-sensitivity-muted') -> None:
+        """Say on the screen why nothing is heard and what to do, and keep the longer sentence in Settings."""
+        self._last_error = note if failed else ''
+        self._last_note = '' if failed else note
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None:
-            layers.show_osd(OsdState(icon='microphone-sensitivity-muted', title='Voice Dictation',
-                                     subtitle=said, muted=True), OSD_TIMEOUT_MS)
+            layers.show_osd(OsdState(icon=icon, title='Voice Dictation',
+                                     subtitle=said, muted=True), SAID_MS)
         self._emit_settings_change()
 
     def _look_at_field(self) -> bool:
@@ -3052,9 +3054,10 @@ class DictationController:
     def _source_status(self) -> tuple[str, bool, bool]:
         fixture = load_test_fixture(self.runtime_dir)
         source_name, muted, available = probe_default_source()
+        if test_mode_enabled():     # a test may run without a sound system
+            available = not fixture.get('simulate_no_microphone')
         if fixture.get('simulate_muted'):
             muted = True
-            available = True
         return source_name, muted, available
 
     def toggle(self) -> None:
@@ -3073,21 +3076,23 @@ class DictationController:
         if self.state != 'idle' or self._stopped:
             return False
         if not self.config.enabled:
-            self._last_note = 'Turn on Voice Dictation in System Settings → Input Devices → Dictation.'
-            self._emit_settings_change()
+            self._refuse('Turn on Voice Dictation in System Settings → Input Devices → Dictation.',
+                         'Turn it on in System Settings')
             return False
         if self.is_locked():
             return False
         backend = self._backend_info()
         if not backend['ready']:
-            self._last_error = ''
-            self._last_note = 'Prepare an offline speech model below to start dictating.'
             self._open_dictation_settings()
-            self._emit_settings_change()
+            self._refuse('Prepare an offline speech model below to start dictating.',
+                         'Prepare a speech model first')
             return False
 
         is_replay = bool(str(replay_audio or os.environ.get('LUMEN_DICTATION_REPLAY_AUDIO') or '').strip())
-        source_name, muted, _available = ('', False, True) if is_replay else self._source_status()
+        source_name, muted, available = ('', False, True) if is_replay else self._source_status()
+        if not available:
+            self._refuse('No microphone was found. Connect one, then dictate again.', 'Connect a microphone first')
+            return False
         focused_wid, focused_pid, focused_app_id, has_window_list = self._current_focused_window_info()
         self._close_native_target()
         native_target, blocked_private = _NativeDictationTarget.connect_focused(
@@ -3142,8 +3147,8 @@ class DictationController:
             self._close_native_target()
             self._active_wav = None
             self.state = 'idle'
-            self._last_error = 'Could not open the microphone stream.'
-            self._emit_settings_change()
+            self._refuse('The microphone could not be opened. Choose another in System Settings → Sound, then try again.',
+                         'Check your microphone in Settings', failed=True)
             return False
 
         self.state = 'listening'
@@ -3473,11 +3478,13 @@ class DictationController:
                                      else self._source_watch.take() or ('', self.state == 'muted', True))
             if self.state == 'listening' and self.recorder.ended():
                 self.commit()  # keeps what was said until then
-                self._last_error = 'The microphone was disconnected, so dictation stopped.'
+                self._refuse('The microphone was disconnected, so dictation stopped.',
+                             'The microphone was disconnected', failed=True)
                 return True
             if self.state == 'listening' and self.recorder.quiet_seconds() > QUIET_SECONDS:
                 self.commit()
-                self._last_note = 'Dictation stopped after five minutes without a word.'
+                self._refuse('Dictation stopped after five minutes without a word.',
+                             'Stopped after five quiet minutes')
                 return True
             if muted and self.state == 'listening':
                 # Switch cleanly to muted warning while releasing the silent mic capture.
@@ -3553,7 +3560,7 @@ class DictationController:
                     raw_text = transcribe_wav(wav_path, backend, runtime_dir=self.runtime_dir)
                 return raw_text, ''
             except Exception:
-                return '', 'Could not transcribe audio locally.'
+                return '', 'Your words could not be written down. Dictate them again.'
             finally:
                 cleanup_wav(wav_path)
 
@@ -3561,7 +3568,7 @@ class DictationController:
             try:
                 raw_text, err = future.result()
             except Exception:
-                raw_text, err = '', 'Could not transcribe audio locally.'
+                raw_text, err = '', 'Your words could not be written down. Dictate them again.'
             cleanup_wav(wav_path)
             if self._stopped or session_seq != self._session_seq:
                 return False
@@ -3617,7 +3624,7 @@ class DictationController:
                         self._refuse(PRIVATE_FIELD_NOTE, 'Not available in password fields')
                     elif err:
                         self._close_native_target()
-                        self._last_error = err
+                        self._refuse(err, 'Not written down. Try again', failed=True)
                     elif self._native_target is not None:
                         final_target = self._format_utterance_with_sep(final_prose) if final_prose else ''
                         bs, ins = compute_stream_patch(self._active_utterance_text, final_target)
@@ -3656,11 +3663,10 @@ class DictationController:
                             self._last_note = ''
                         elif final_prose:
                             delivery = deliver_text(final_prose, on_commit=self.on_commit)
-                            self._last_note = (
-                                'Copied dictated text. Press Ctrl+V to paste.'
-                                if delivery == 'clipboard'
-                                else ''
-                            )
+                            self._last_note = ''
+                            if delivery == 'clipboard':
+                                self._refuse('Copied dictated text. Press Ctrl+V to paste.',
+                                             'Copied. Press Ctrl+V to paste', icon='edit-copy')
                     self._sealed_prefix = ''
                     self._utterance_history = []
                     self._unsealed_context_raw = ''
@@ -3739,13 +3745,15 @@ class DictationController:
         self.last_rms = 0.0
         self.bars = [0.12] * WAVEFORM_BARS
         self._focused_window_id = None
-        if reason == 'error':
-            self._last_error = 'Dictation stopped due to an audio error.'
         if reason == 'idle' or reason == 'cancelled':
             self._schedule_idle_unload(180)
         self._hide_pill()
         self._notify_privacy()
-        self._emit_settings_change()
+        if reason == 'error':
+            self._refuse('The sound could not be recorded, so dictation stopped. Try again.',
+                         'Recording stopped. Try again', failed=True)
+        else:
+            self._emit_settings_change()
 
     def _notify_privacy(self) -> None:
         privacy = getattr(self.desktop, 'privacy', None)

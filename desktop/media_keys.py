@@ -429,6 +429,16 @@ def _draw_fallback_icon(ctx, icon_name: str, x: float, y: float, size: float, rg
         ctx.line_to(cx - 5.0, y + size - 5.0)
         ctx.close_path()
         ctx.fill()
+    elif 'loading' in icon_name:
+        for dx in (-8.0, 0.0, 8.0):
+            ctx.arc(cx + dx, cy, 2.4, 0, math.tau)
+            ctx.fill()
+    elif 'copy' in icon_name:
+        _rounded_rect(ctx, cx - 3.0, cy - 5.0, 11.0, 13.0, 2.0)
+        ctx.stroke()
+        for px, py in ((cx - 6.0, cy + 4.0), (cx - 8.0, cy + 4.0), (cx - 8.0, cy - 9.0), (cx + 4.0, cy - 9.0), (cx + 4.0, cy - 8.0)):
+            ctx.line_to(px, py)
+        ctx.stroke()
     else:
         # Speaker cone
         ctx.move_to(x + 4.0, cy - 3.5)
