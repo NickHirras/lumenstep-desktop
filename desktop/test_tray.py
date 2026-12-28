@@ -4,7 +4,7 @@ import os
 import sys
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv
@@ -16,7 +16,7 @@ from gi.repository import Gio, GLib
 import tray
 
 ITEM = Gio.DBusNodeInfo.new_for_xml('''<node><interface name="org.kde.StatusNotifierItem">
-<property name="Title" type="s" access="read"/><property name="Status" type="s" access="read"/>
+<property name="Title" type="s" access="read"/><property name="Menu" type="o" access="read"/><property name="Status" type="s" access="read"/>
 <signal name="NewTitle"/></interface></node>''').interfaces[0]
 
 
@@ -46,6 +46,8 @@ class TrayTest(unittest.TestCase):
 
     def prop(self, _bus, _sender, _path, _interface, name):
         self.reads += name == 'Title'
+        if name == 'Menu':
+            return GLib.Variant('o', '/Menu')
         return GLib.Variant('s', self.title if name == 'Title' else 'Active')
 
     def register(self, path):
@@ -95,6 +97,25 @@ class TrayTest(unittest.TestCase):
         self.assertEqual(set(answers[:-1]), {''})
         self.assertIn('Too many tray items', answers[-1])
         self.assertEqual(len(self.tray.items), tray.MAX_PER_PROGRAM)
+
+    def test_only_the_network_applet_stands_in_for_the_network_menu(self):
+        offered = self.tray.settings.set_network_applet
+        offered.reset_mock()
+        self.register(tray.NETWORK_PATH)
+        item, = self.tray.items.values()
+        self.assertTrue(pump(lambda: item.indicator or offered.called))
+        self.assertFalse(offered.called)
+        self.assertEqual(item.indicator.title, 'Sample')  # An item like any other.
+
+    def test_the_network_applet_is_known_by_its_program(self):
+        offered = self.tray.settings.set_network_applet
+        offered.reset_mock()
+        with patch.object(tray, 'NETWORK_PROGRAM', os.path.realpath(sys.executable)):
+            self.register(tray.NETWORK_PATH)
+            item, = self.tray.items.values()
+            self.assertTrue(pump(lambda: offered.called))
+        self.assertIs(offered.call_args.args[0], item)
+        self.assertIsNone(item.indicator)
 
 
 if __name__ == '__main__':

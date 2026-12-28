@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """StatusNotifierWatcher and panel host for the private session bus."""
 from dataclasses import dataclass
+import os
+
 from gi.repository import Gio, GLib, Gtk, GdkPixbuf
 from notifications import clean
 
@@ -49,6 +51,10 @@ def network_symbol(icon):
 # Any program may register items and change them as often as it likes. Bound
 # what one can take of the panel and of the shell's time.
 MAX_ITEMS, MAX_PER_PROGRAM, TITLE_LENGTH, REFRESH_MS = 64, 16, 120, 100
+
+# The one item that stands in for the panel's own Network menu, and the program
+# that may offer it. Any program can choose the path, so the process decides.
+NETWORK_PATH, NETWORK_PROGRAM = '/org/ayatana/NotificationItem/nm_applet', '/usr/bin/nm-applet'
 
 OWNER_FLAGS = Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT | Gio.BusNameOwnerFlags.REPLACE
 
@@ -124,10 +130,25 @@ class Item:
         self.indicator = None
         self.menu_path = None
         self.only_menu = False
+        self.network = None if path == NETWORK_PATH and name.startswith(':') else False
         self.watch = Gio.bus_watch_name_on_connection(tray.bus, name, Gio.BusNameWatcherFlags.NONE,
                         self.refresh, lambda *_: tray.remove(self))
         self.sub = tray.bus.signal_subscribe(name, None, None, path, None,
                         Gio.DBusSignalFlags.NONE, self.refresh)
+        if self.network is None:
+            tray.bus.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                          'GetConnectionUnixProcessID', GLib.Variant('(s)', (name,)), None,
+                          Gio.DBusCallFlags.NONE, 2000, None, self.identified)
+
+    def identified(self, bus, result):
+        """Compare the files, not their names: a sandbox can give its own program any path."""
+        try:
+            pid, = bus.call_finish(result).unpack()
+            self.network = os.path.samefile(f'/proc/{pid}/exe', NETWORK_PROGRAM)
+        except (GLib.Error, OSError):
+            self.network = False
+        if self.tray.items.get(self.name + self.path) is self:
+            self.refresh()
 
     def refresh(self, *_):
         """Read it now, and then at most once in every REFRESH_MS however often it changes."""
@@ -167,7 +188,9 @@ class Item:
         prefix = 'AttentionIcon' if status == 'NeedsAttention' else 'Icon'
         icon = props.get(prefix+'Name') or props.get('IconName')
         self.indicator = None
-        if self.path == '/org/ayatana/NotificationItem/nm_applet':
+        if self.network is None:
+            return  # Read again as soon as the program is known.
+        if self.network:
             if status != 'Passive' and self.menu_path:
                 self.tray.settings.set_network_applet(self, network_symbol(icon))
                 return
