@@ -44,6 +44,8 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Commands that cannot be used now** stayed on in the menus of Activity Monitor, Store and others. Covered by `recorder/tests.m` and `desktop/test_selector_compare.py`.
 - **Open apps that nobody used** kept the computer awake. In a test session Files woke over a thousand times a second, Assistant 38 and Listen 41. Files wakes 15 times now, and the other two fewer than 10. Cursors and progress indicators rest while the keyboard is in another app. `desktop/profile-apps` measures every app and fails when one does not rest. See `docs/app-performance.md`.
 - **System Settings and Assistant** opened with an empty window or buttons without names. They open with their content.
+- **First start, the installer and Welcome ignored the large text setting**, and in a small window some words were cut off. They follow it on every page now, and a page with more than fits scrolls while its buttons stay in reach. Covered by `kit/setup-test.m` and the large-text scenarios of each app's `ui-test`.
+- **Return in a sheet with only a menu to choose from**, such as Extract Archive or a server's shared folders, canceled it. Such a sheet starts on the choice now. Covered by `kit/form-sheet-test.m` and `files/network-ui-test`.
 
 ### Settings and hardware state (1B)
 
@@ -102,6 +104,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **A copy to Trash that was cut off** left items without the place they came from, so they could not be put back. That is written first now. Covered by `desktop/test_home_screen.py`.
 - **A phone's photo** lay on its side in Clipboard History. Covered by `desktop/test_clipboard.py`.
 - **Casting a window** waited for the displays on the panel's main loop. Covered by `desktop/test_status_controls.py`.
+- **Defining a word in the launcher** read the whole dictionary for each letter typed, which a slow computer could not keep up with. It takes a sixth of the time now. Covered by `desktop/test_reference_mcp.py` and `desktop/test_native_launcher.py`.
 
 ### Assistant and automation (2B)
 
@@ -185,7 +188,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Editor's Auto Save on leaving the window** did nothing in a LumenStep session when a person went to another app. It saves now. Covered by `editor/tests/workspace.m` and `editor/tests/relaunch.sh`.
 - **Editor stayed open** when the system asked it to end while a question was on the screen. It ends, and keeps every text.
 - **Terminal closed** when it was made narrower than a very long line. Covered by `terminal/tests/test_session.m`.
-- **A large Reader library** kept the window from opening, and Mark All Read stopped it for a second and a half. Covered by `reader/tests.m`.
+- **A large Reader library** kept the window from opening, Mark All Read stopped it for a second and a half, and so did the first search. Covered by `reader/tests.m`.
 - **Dictionary** told a screen reader it was still searching after the search had ended, and Copy right after Return took the word in place of its definition. Covered by its session test.
 - **Fonts** could not change favorites again once their list was damaged, and installed the same font twice. Covered by `fonts/catalog-test.m`.
 
@@ -229,9 +232,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 
 ## Open
 
-- Welcome, First Start and the installer do not follow the large text setting.
 - Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.
-- Reader can pause for about a second when a search starts moments after a library of 20,000 articles opens.
 - When a full-screen program runs in Terminal and the window is made shorter, a few wrong lines can end up in the scrollback.
 - The panel, Dock, launcher, menus and title bars keep their size when Large Text is on.
 - Enter pressed in the launcher before the names of files are found can search the web instead.
@@ -240,3 +241,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - The town search for a time zone does not forgive typing mistakes, as Store's now does.
 - Store's memory grows slowly while it stays open.
 - An app looks for its commands once a second for the menu bar, which costs Activity Monitor most of what it uses while paused.
+- Nothing in System Settings turns Large Text on for LumenStep's own apps. They follow the setting when it is there.
+- Events of an online calendar have no reminders.
+- Deleting an online contact while Trash is full says only to free space and try again.
+- In Calendar's week, the focus ring can sit a few pixels off its event after scrolling.

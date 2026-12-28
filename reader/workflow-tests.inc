@@ -54,10 +54,16 @@
     check([restart loadOrSeedDemo] && [[restart feeds] count] == 3 && [restart totalArticleCount] == 250,@"A large library is saved whole");
     [reader searchFor:@"never matches"];
     check([[reader visibleArticles] count],@"A search of a large library waits for a pause in typing");
-    deadline = [NSDate dateWithTimeIntervalSinceNow:5];
-    while ([[reader visibleArticles] count] && [deadline timeIntervalSinceNow] > 0)
-        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.025]];
+    // Most articles were not prepared yet. Preparing them all at once held the window up for a second.
+    deadline = [NSDate dateWithTimeIntervalSinceNow:20];
+    NSTimeInterval longest = 0;
+    while ([[reader visibleArticles] count] && [deadline timeIntervalSinceNow] > 0) {
+        NSDate *began = [NSDate date];
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.025]];
+        longest = MAX(longest, -[began timeIntervalSinceNow]);
+    }
     check(![[reader visibleArticles] count],@"The search follows by itself");
+    check(longest < .25,[NSString stringWithFormat:@"The window keeps answering while a large library is searched (%.0f ms)",longest * 1000]);
     [reader clearSearch:nil];
     check([[reader visibleArticles] count],@"Clearing the search brings the articles back at once");
     [reader searchFor:@"never matches"]; [reader markAllReadAction:nil];
