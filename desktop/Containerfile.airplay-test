@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Two AirPlay receivers written by other people, for desktop/airplay-test.
+# AirPlay receivers written by other people, for desktop/airplay-test.
 #
 # UxPlay is a receiver of the original kind. It announces itself through Avahi,
 # which here has no network to announce on.
@@ -14,6 +14,10 @@
 # encodes and which the receiver decodes with the same library. Ubuntu 26.04
 # carries it in universe (libfdk-aac2) and the GStreamer plugin in multiverse.
 #
+# Shairport Sync is a speaker, which people run on small computers beside an
+# amplifier. Ubuntu's package is the classic kind. An AirPlay 2 speaker is the
+# same release built for that, with NQPTP, its companion that keeps the time.
+#
 # PipeWire is the sound server of an installed system. The test starts one of
 # its own with a sink that plays to nowhere, to listen to as a cast does.
 FROM docker.io/library/ubuntu:26.04 AS doubletake
@@ -26,11 +30,28 @@ RUN curl -fsSL "https://github.com/omarroth/doubletake/archive/${DOUBLETAKE}.tar
     && cd "/tmp/doubletake-${DOUBLETAKE}" \
     && CGO_ENABLED=1 go build -tags fdk_aac -o /doubletake-test-receiver ./cmd/doubletake-test-receiver
 
+FROM docker.io/library/ubuntu:26.04 AS shairport
+ARG SHAIRPORT=4.3.7
+ARG NQPTP=1.2.6
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       ca-certificates curl build-essential autoconf automake libtool pkg-config xxd libpopt-dev libconfig-dev \
+       libavahi-client-dev libssl-dev libplist-dev libsodium-dev uuid-dev libgcrypt20-dev \
+       libavutil-dev libavcodec-dev libavformat-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL "https://github.com/mikebrady/nqptp/archive/refs/tags/${NQPTP}.tar.gz" | tar -xz -C /tmp \
+    && cd "/tmp/nqptp-${NQPTP}" && autoreconf -fi && ./configure && make -j4 && cp nqptp /usr/local/bin/
+RUN curl -fsSL "https://github.com/mikebrady/shairport-sync/archive/refs/tags/${SHAIRPORT}.tar.gz" | tar -xz -C /tmp \
+    && cd "/tmp/shairport-sync-${SHAIRPORT}" && autoreconf -fi \
+    && ./configure --with-stdout --with-avahi --with-ssl=openssl --with-airplay-2 && make -j4 \
+    && cp shairport-sync /usr/local/bin/shairport-sync-airplay2
+
 FROM docker.io/library/ubuntu:26.04
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-       uxplay avahi-daemon dbus ffmpeg python3 libssl3t64 libfdk-aac2 gstreamer1.0-fdkaac \
+       uxplay shairport-sync libplist-2.0-4 libsodium23 uuid-runtime avahi-daemon dbus ffmpeg python3 libssl3t64 libfdk-aac2 gstreamer1.0-fdkaac \
        pipewire pipewire-pulse wireplumber pulseaudio-utils \
        gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav \
     && rm -rf /var/lib/apt/lists/*
+COPY --from=shairport /usr/local/bin/nqptp /usr/local/bin/shairport-sync-airplay2 /usr/local/bin/
 COPY --from=doubletake /doubletake-test-receiver /usr/local/bin/doubletake-test-receiver

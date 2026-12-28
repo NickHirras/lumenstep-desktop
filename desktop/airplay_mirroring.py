@@ -378,15 +378,16 @@ class AacEld:
             self._handle = ctypes.c_void_p()
 
 
-def sound_header(sequence: int, sample: int) -> bytes:
-    return struct.pack('>BBHII', 0x80, SOUND_PACKET, sequence & 0xffff, sample & 0xffffffff, 0)
+def sound_header(sequence: int, sample: int, first: bool = False) -> bytes:
+    return struct.pack('>BBHII', 0x80, SOUND_PACKET | (0x80 if first else 0), sequence & 0xffff,
+                       sample & 0xffffffff, 0)
 
 
-def sound_sync(sample: float, now: float, delay: int, first: bool) -> bytes:
+def sound_sync(sample: float, now: float, delay: int, first: bool, kind: int = 4) -> bytes:
     """Which sample was heard at `now` by the sender's clock, and the one to
     play at that moment, `delay` samples before it."""
     sample = int(sample)
-    return struct.pack('>BBHIQI', 0x90 if first else 0x80, SOUND_SYNC, 4, (sample - delay) & 0xffffffff,
+    return struct.pack('>BBHIQI', 0x90 if first else 0x80, SOUND_SYNC, kind, (sample - delay) & 0xffffffff,
                        fixed_time(now + NTP_UNIX_OFFSET), sample & 0xffffffff)
 
 
@@ -553,6 +554,7 @@ class Control:
         self.local_ip = self.sock.getsockname()[0]
         self.cseq = 0
         self.sealed: Sealed | None = None       # set once a television has been paired with
+        self.answered: dict[str, str] = {}      # the headers of the last answer
         self.headers = [
             f'User-Agent: {USER_AGENT}',
             f'X-Apple-Device-ID: 0x{device_id.replace(":", "").lower()}',
@@ -606,6 +608,7 @@ class Control:
         for line in lines[1:]:
             name, _, value = line.partition(':')
             headers[name.strip().lower()] = value.strip()
+        self.answered = headers
         try:
             length = crypto.body_length(headers)
         except ValueError:
@@ -633,6 +636,30 @@ class Control:
         return reply if isinstance(reply, dict) else {}
 
 
+def answer_requests(sock: socket.socket, sealed: Sealed | None, buf: bytearray, data: bytes) -> list[bytes]:
+    """Answer the requests a receiver sent down its own connection, of which
+    `data` has just arrived, and return what they carried. `buf` keeps what is
+    not complete yet. Raises when what it sends makes no sense."""
+    buf += sealed.open(data) if sealed else data
+    bodies = []
+    while (end := buf.find(b'\r\n\r\n')) >= 0:
+        headers = {}
+        for line in bytes(buf[:end]).decode('latin-1').split('\r\n')[1:]:
+            header, _, value = line.partition(':')
+            headers[header.strip().lower()] = value.strip()
+        # A length below nothing would leave the request in place and answer it for ever.
+        size = end + 4 + crypto.body_length(headers)
+        if len(buf) < size:
+            break
+        bodies.append(bytes(buf[end + 4:size]))
+        del buf[:size]
+        answer = f'RTSP/1.0 200 OK\r\nCSeq: {headers.get("cseq", "0")}\r\nContent-Length: 0\r\n\r\n'.encode('latin-1')
+        sock.sendall(sealed.seal(answer) if sealed else answer)
+    if len(buf) > crypto.MAX_HEAD + crypto.MAX_BODY:
+        raise ValueError('A request without end')
+    return bodies
+
+
 class SoundClock:
     """Where the sound's samples sit on the sender's clock. Samples arrive in
     pieces, each some time after its last sample was heard and never before,
@@ -641,8 +668,9 @@ class SoundClock:
     were late, which follows a sound card that runs a little fast or slow and
     steps over samples the capture lost."""
 
-    def __init__(self):
-        self.start: float | None = None     # when the first sample was heard
+    def __init__(self, first: int = SOUND_FIRST_SAMPLE):
+        self.first = first                  # the number of the first sample
+        self.start: float | None = None     # when it was heard
         self._late = math.inf
         self._window_ends = 0.0
 
@@ -661,7 +689,7 @@ class SoundClock:
             self._window_ends = now + SOUND_CLOCK_WINDOW
 
     def sample_at(self, now: float) -> float:
-        return SOUND_FIRST_SAMPLE + (now - self.start) * SOUND_RATE
+        return self.first + (now - self.start) * SOUND_RATE
 
 
 class Sound:
@@ -671,8 +699,9 @@ class Sound:
 
     def __init__(self, data: socket.socket, control: socket.socket, host: str, data_port: int,
                  control_port: int, cipher: ChainedSound | SealedSound, delay: int = SOUND_DELAY, *,
-                 encoder: AacEld | None = None, copies: int = 0):
+                 encoder: AacEld | None = None, copies: int = 0, sync_kind: int = 4):
         self.data = data
+        self.sync_kind = sync_kind
         self.delay = delay                  # samples between hearing and playing
         self.encoder = encoder              # None for ALAC, which stores the samples as they are
         self.frame = encoder.FRAME if encoder else SOUND_FRAME      # samples in a packet
@@ -685,7 +714,11 @@ class Sound:
         self.sent_again = 0
         self._kept: dict[int, bytes] = {}
 
-    def send(self, sample: int, pcm: bytes) -> None:
+    @property
+    def next_sequence(self) -> int:
+        return (SOUND_FIRST_SEQUENCE + self.sent) & 0xffff
+
+    def send(self, sample: int, pcm: bytes, first: bool = False) -> None:
         """One packet of samples, big-endian, the first of them numbered
         `sample`. The packets just before it follow it where copies are sent:
         a television is sent each three times over, as a sender sends them."""
@@ -698,8 +731,8 @@ class Sound:
             frame = self.encoder.encode(samples.tobytes())
             if not frame:
                 return
-        sequence = (SOUND_FIRST_SEQUENCE + self.sent) & 0xffff
-        header = sound_header(sequence, sample)
+        sequence = self.next_sequence
+        header = sound_header(sequence, sample, first)
         packet = header + self.cipher.crypt(frame, header)
         self._kept[sequence] = packet
         self._kept.pop((sequence - SOUND_KEPT) & 0xffff, None)
@@ -712,7 +745,8 @@ class Sound:
         """Tell the receiver which sample is heard now. An encoder's packets
         trail the samples it was given, so theirs are numbered that much on."""
         lag = self.encoder.delay if self.encoder else 0
-        self._to(self.control, sound_sync(clock.sample_at(now) + lag, now, self.delay, first), self.to_control)
+        self._to(self.control, sound_sync(clock.sample_at(now) + lag, now, self.delay, first, self.sync_kind),
+                 self.to_control)
 
     def answer(self) -> None:
         """Send again what the receiver says it missed, as it left the first
@@ -1037,6 +1071,16 @@ def is_television(features: int) -> bool:
     return bool(features & FEATURE_SCREEN and features & FEATURE_HOMEKIT_PAIRING)
 
 
+def shows_pictures(features: int) -> bool:
+    """Whether a receiver takes videos or a screen, and is no speaker."""
+    return bool(features & (1 << 0 | FEATURE_SCREEN | 1 << 49))
+
+
+def is_apples(features: int) -> bool:
+    """Whether a receiver that pairs as a HomeKit accessory is one of Apple's own."""
+    return bool(features & FEATURE_HOMEKIT_PAIRING) and not features & FEATURE_TELEVISION
+
+
 def verify_identity(control: Control, identity: dict) -> bytes:
     """Open a session with a television that has seen this identity before, in
     this session or when its code was entered. Returns the session's secret.
@@ -1145,7 +1189,7 @@ def _pair_in_passing(control: Control) -> bytes:
     they all have for that. Who may cast is asked at the receiver, not here."""
     reply = _pairing_step(control, '/pair-setup', [
         (crypto.TLV_METHOD, b'\x00'), (crypto.TLV_STATE, b'\x01'),
-        (crypto.TLV_FLAGS, struct.pack('<I', crypto.HAP_FLAG_TRANSIENT)),
+        (crypto.TLV_FLAGS, bytes([crypto.HAP_FLAG_TRANSIENT])),     # one byte: some take a longer flag for none
     ], _PAIRING_IN_PASSING)
     srp = crypto.HAPSRPClient('Pair-Setup', '3939')
     try:
@@ -1675,28 +1719,8 @@ class MirroringSession:
         if not data:
             self.selector.unregister(link.events)
             return
-        buf = self._events_buf
         try:
-            buf += link.events_sealed.open(data) if link.events_sealed else data
-            while True:
-                end = buf.find(b'\r\n\r\n')
-                if end < 0:
-                    break
-                cseq, length = '0', 0
-                for line in bytes(buf[:end]).decode('latin-1').split('\r\n')[1:]:
-                    header, _, value = line.partition(':')
-                    if header.strip().lower() == 'cseq':
-                        cseq = value.strip()
-                    elif header.strip().lower() == 'content-length':
-                        # A length below nothing would leave the request in place and answer it for ever.
-                        length = crypto.body_length({'content-length': value.strip()})
-                if len(buf) < end + 4 + length:
-                    break
-                del buf[:end + 4 + length]
-                answer = f'RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nContent-Length: 0\r\n\r\n'.encode('latin-1')
-                link.events.sendall(link.events_sealed.seal(answer) if link.events_sealed else answer)
-            if len(buf) > crypto.MAX_HEAD + crypto.MAX_BODY:
-                raise ValueError('A request without end')
+            answer_requests(link.events, link.events_sealed, self._events_buf, data)
         except (AirPlayMirroringError, ValueError, OSError):
             self.selector.unregister(link.events)   # the picture does not depend on it
 

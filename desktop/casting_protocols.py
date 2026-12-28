@@ -12,7 +12,6 @@ import plistlib
 import re
 import secrets
 import select
-import shutil
 import socket
 import ssl
 import struct
@@ -27,7 +26,7 @@ import airplay_mirroring
 import airplay_playback
 import cast_streaming
 import casting_crypto as crypto
-from casting_media import QUALITY_PRESETS, ScreenCastPipeline, route_local_ip
+from casting_media import QUALITY_PRESETS, MirroringProcess, ScreenCastPipeline, route_local_ip
 
 MDNS_GROUP = '224.0.0.251'
 MDNS_PORT = 5353
@@ -80,6 +79,10 @@ class CastAppUnavailableError(RuntimeError):
     """The receiver would not start the app it was asked for."""
 
 
+class SoundUnavailableError(RuntimeError):
+    """This AirPlay device takes no sound the way a speaker does."""
+
+
 class PairingRequiredError(RuntimeError):
     """Raised when an AirPlay 2 receiver requires a 4-digit PIN pairing flow."""
 
@@ -102,6 +105,9 @@ class CastTarget:
     requires_pin: bool = False
     features: int = 0
     txt: dict[str, str] = field(default_factory=dict)
+    # Where an AirPlay device takes sound the classic way, and what it says about that.
+    speaker_port: int = 0
+    speaker_txt: dict[str, str] = field(default_factory=dict)
     p2p_device_path: str = ''
     p2p_peer_path: str = ''
     hw_address: str = ''
@@ -136,11 +142,24 @@ def _clean_label(raw: object, fallback: str = 'TV', limit: int = 80) -> str:
 def without_twins(targets: dict[str, CastTarget]) -> dict[str, CastTarget]:
     """One entry for each AirPlay device. A device announces itself as a screen
     (_airplay._tcp) and again as a speaker (_raop._tcp), and writes its address
-    with colons in the first and without them in the second."""
+    with colons in the first and without them in the second. The first keeps
+    what the second says about the way it takes sound."""
     def device(target_id: str) -> str:
         return target_id.partition(':')[2].replace(':', '').upper()
-    whole = {device(tid) for tid in targets if tid.startswith('airplay:')}
-    return {tid: t for tid, t in targets.items() if not (tid.startswith('raop:') and device(tid) in whole)}
+    whole = {device(tid): t for tid, t in targets.items() if tid.startswith('airplay:')}
+    alone = {}
+    for tid, target in targets.items():
+        twin = whole.get(device(tid)) if tid.startswith('raop:') else None
+        if twin is None:
+            alone[tid] = target
+        else:
+            twin.speaker_port, twin.speaker_txt = target.speaker_port, target.speaker_txt
+    return alone
+
+
+def takes_pictures(features: int) -> bool:
+    """Whether an AirPlay device takes videos or a screen. One that says nothing about itself is a TV."""
+    return not features or airplay_mirroring.shows_pictures(features)
 
 
 def no_code_reason(target: CastTarget, code: int) -> str:
@@ -325,6 +344,47 @@ def _parse_airplay_features(raw: str) -> int:
         return 0
 
 
+def _flags(raw: object) -> int:
+    try:
+        return int(str(raw or '0'), 0)
+    except ValueError:
+        return 0
+
+
+def announced_target(service: str, name: str, ip: str, port: int, txt: dict[str, str]) -> CastTarget | None:
+    """The device behind one announcement on the network."""
+    common = {'host': ip, 'supports_audio': True, 'txt': txt}
+    if service.startswith('_googlecast._tcp'):
+        model = _clean_label(txt.get('md'), fallback='')
+        abilities = _flags(txt.get('ca'))
+        video = bool(abilities & 0x01) if abilities else ('audio' not in model.lower() and 'mini' not in model.lower())
+        return CastTarget(
+            id=f"cast:{txt.get('id') or f'{ip}:{port}'}", name=_clean_label(txt.get('fn') or name),
+            protocol='googlecast', port=port or 8009, category='tv' if video else 'speaker', model=model,
+            supports_video=video, **common)
+    if service.startswith('_airplay._tcp'):
+        features = _parse_airplay_features(txt.get('features', ''))
+        video = takes_pictures(features)
+        return CastTarget(
+            id=f"airplay:{txt.get('deviceid') or f'{ip}:{port}'}", name=_clean_label(name),
+            protocol='airplay2', port=port or 7000, category='tv' if video else 'speaker',
+            model=_clean_label(txt.get('model'), fallback=''), supports_video=video,
+            requires_pin=bool(_flags(txt.get('flags')) & AIRPLAY_CODE_FLAGS), features=features, **common)
+    if service.startswith('_raop._tcp'):
+        device, at, label = name.partition('@')
+        return CastTarget(
+            id=f"raop:{device if at else f'{ip}:{port}'}", name=_clean_label(label if at else name),
+            protocol='airplay2', port=port or 5000, transport='raop', category='speaker',
+            model=_clean_label(txt.get('am'), fallback=''), supports_video=False,
+            speaker_port=port or 5000, speaker_txt=txt, **common)
+    if service.startswith('_display._tcp'):
+        return CastTarget(
+            id=f'mice:{ip}:{port}', name=_clean_label(txt.get('fn') or name), protocol='miracast',
+            port=port or 7250, transport='mice', category='tv', model='Miracast over LAN',
+            supports_video=True, **common)
+    return None
+
+
 def parse_mdns_records(records: list[dict]) -> list[CastTarget]:
     """Assemble discovered CastTarget objects from decoded DNS-SD records."""
     ptrs: dict[str, set[str]] = {}
@@ -354,89 +414,10 @@ def parse_mdns_records(records: list[dict]) -> list[CastTarget]:
             ip = addrs.get(host_name, '')
             if not ip:
                 continue
-            txt = txts.get(key, {})
             short = inst.split('.' + svc_type.rstrip('.'), 1)[0].rstrip('.')
-            if svc_type.startswith('_googlecast._tcp'):
-                tid = f"cast:{txt.get('id') or f'{ip}:{port}'}"
-                name = _clean_label(txt.get('fn') or short)
-                model = _clean_label(txt.get('md') or '', fallback='')
-                ca = 0
-                try:
-                    ca = int(txt.get('ca', '0'), 0)
-                except ValueError:
-                    ca = 0
-                supports_video = bool(ca & 0x01) if ca else ('audio' not in model.lower() and 'mini' not in model.lower())
-                targets[tid] = CastTarget(
-                    id=tid,
-                    name=name,
-                    protocol='googlecast',
-                    host=ip,
-                    port=port or 8009,
-                    transport='lan',
-                    category='tv' if supports_video else 'speaker',
-                    model=model,
-                    supports_video=supports_video,
-                    supports_audio=True,
-                    txt=txt,
-                )
-            elif svc_type.startswith('_airplay._tcp'):
-                dev_id = txt.get('deviceid') or f'{ip}:{port}'
-                tid = f'airplay:{dev_id}'
-                feat = _parse_airplay_features(txt.get('features', ''))
-                flags = 0
-                try:
-                    flags = int(txt.get('flags', '0'), 0)
-                except ValueError:
-                    flags = 0
-                model = _clean_label(txt.get('model') or '', fallback='')
-                supports_video = True if not feat else bool(feat & ((1 << 0) | (1 << 7)))
-                targets[tid] = CastTarget(
-                    id=tid,
-                    name=_clean_label(short),
-                    protocol='airplay2',
-                    host=ip,
-                    port=port or 7000,
-                    transport='lan',
-                    category='tv' if supports_video else 'speaker',
-                    model=model,
-                    supports_video=supports_video,
-                    supports_audio=True,
-                    requires_pin=bool(flags & AIRPLAY_CODE_FLAGS),
-                    features=feat,
-                    txt=txt,
-                )
-            elif svc_type.startswith('_raop._tcp'):
-                dev_id = short.split('@', 1)[0] if '@' in short else f'{ip}:{port}'
-                raop_name = short.split('@', 1)[1] if '@' in short else short
-                tid = f'raop:{dev_id}'
-                targets[tid] = CastTarget(
-                    id=tid,
-                    name=_clean_label(raop_name),
-                    protocol='airplay2',
-                    host=ip,
-                    port=port or 7000,
-                    transport='raop',
-                    category='speaker',
-                    model=_clean_label(txt.get('am') or '', fallback=''),
-                    supports_video=False,
-                    supports_audio=True,
-                    txt=txt,
-                )
-            elif svc_type.startswith('_display._tcp'):
-                tid = f'mice:{ip}:{port}'
-                targets[tid] = CastTarget(
-                    id=tid,
-                    name=_clean_label(txt.get('fn') or short),
-                    protocol='miracast',
-                    host=ip,
-                    port=port or 7250,
-                    transport='mice',
-                    category='tv',
-                    model='Miracast over LAN',
-                    supports_video=True,
-                    supports_audio=True,
-                    txt=txt,
-                )
+            target = announced_target(svc_type, short, ip, port, txts.get(key, {}))
+            if target is not None:
+                targets[target.id] = target
     return list(targets.values())
 
 
@@ -657,6 +638,7 @@ def probe_address(raw: str, timeout: float = 1.2) -> CastTarget | None:
         info = fetch_airplay_info(resolved_ip, airplay_port, timeout=timeout)
         name = _clean_label((info or {}).get('name') or host)
         flags = _number(info, 'statusFlags')
+        features = _number(info, 'features')
         return CastTarget(
             id=f"airplay:{(info or {}).get('deviceID') or f'{resolved_ip}:{airplay_port}'}",
             name=name,
@@ -664,13 +646,14 @@ def probe_address(raw: str, timeout: float = 1.2) -> CastTarget | None:
             host=resolved_ip,
             port=airplay_port,
             transport='lan',
-            category='tv',
+            category='tv' if takes_pictures(features) else 'speaker',
             model=_clean_label((info or {}).get('model') or 'AirPlay 2', fallback='AirPlay 2'),
-            supports_video=True,
+            supports_video=takes_pictures(features),
             supports_audio=True,
             manual=True,
             requires_pin=bool(flags & AIRPLAY_CODE_FLAGS),
-            features=_number(info, 'features'),
+            features=features,
+            speaker_port=airplay_port,
         )
     mice_port = explicit_port if explicit_port else 7250
     if tcp_open(mice_port):
@@ -1219,8 +1202,13 @@ def fetch_airplay_info(host: str, port: int = 7000, timeout: float = 2.0) -> dic
     return None
 
 
+def decibels(level_pct: float, muted: bool | None = False) -> float:
+    """A volume as AirPlay has it."""
+    return -144.0 if muted or level_pct <= 0 else -30.0 + min(100.0, float(level_pct)) * 0.3
+
+
 class AirPlay2Session:
-    """AirPlay 2 sender supporting HAP transient/PIN pairing, /pair-verify, /play, /photo, and RAOP audio."""
+    """AirPlay 2 sender supporting HAP transient/PIN pairing, /pair-verify, /play and /photo."""
 
     def __init__(
         self,
@@ -1241,7 +1229,6 @@ class AirPlay2Session:
         self._raw_sock: socket.socket | None = None
         self._enc_sock: crypto.HAPEncryptedSocket | None = None
         self._rev_sock: socket.socket | None = None
-        self._raop_module_id: str | None = None
         self._session_id = str(uuid.uuid4())
         self._client_id = str(uuid.uuid4())
         self._active = False
@@ -1265,11 +1252,6 @@ class AirPlay2Session:
         return _http_request(sock, method, path, headers=hdrs, body=body, encrypted=enc)
 
     def connect(self, timeout: float = 6.0) -> None:
-        if self.target.transport == 'raop':
-            self._start_raop_sink()
-            self._active = True
-            return
-
         self._raw_sock = socket.create_connection((self.target.host, self.target.port), timeout=timeout)
         info = None
         try:
@@ -1518,20 +1500,8 @@ class AirPlay2Session:
         except OSError:
             self._rev_sock = None
 
-    def _start_raop_sink(self) -> None:
-        if not shutil.which('pactl'):
-            raise RuntimeError('Audio routing (pactl) is unavailable for AirPlay speaker output.')
-        out = subprocess.check_output([
-            'pactl', 'load-module', 'module-raop-sink',
-            f'server={self.target.host}:{self.target.port}',
-            f'sink_name=lumen_raop_{secrets.token_hex(4)}',
-        ], text=True, stderr=subprocess.DEVNULL, timeout=5.0).strip()
-        self._raop_module_id = out if out.isdigit() else None
-
     def load_media(self, url: str, content_type: str = 'video/mp4', *,
                    start_seconds: float = 0.0, image_bytes: bytes | None = None, **_) -> None:
-        if self.target.transport == 'raop':
-            return
         if self._player is not None:
             self._player.play(url, start_seconds)
             return
@@ -1555,25 +1525,25 @@ class AirPlay2Session:
     def play(self) -> None:
         if self._player is not None:
             self._player.set_rate(1.0)
-        elif self._active and self.target.transport != 'raop':
+        elif self._active:
             self._req('POST', '/rate?value=1.000000')
 
     def pause(self) -> None:
         if self._player is not None:
             self._player.set_rate(0.0)
-        elif self._active and self.target.transport != 'raop':
+        elif self._active:
             self._req('POST', '/rate?value=0.000000')
 
     def seek(self, seconds: float) -> None:
         if self._player is not None:
             self._player.seek(seconds)
-        elif self._active and self.target.transport != 'raop':
+        elif self._active:
             self._req('POST', f'/scrub?position={max(0.0, float(seconds)):.6f}')
 
     def poll_position(self) -> float | None:
         if self._player is not None:
             return self._player.position()
-        if not self._active or self.target.transport == 'raop':
+        if not self._active:
             return None
         try:
             code, _, body = self._req('GET', '/scrub')
@@ -1586,9 +1556,9 @@ class AirPlay2Session:
         return None
 
     def set_volume(self, level_pct: int, muted: bool | None = None) -> None:
-        if not self._active or self.target.transport == 'raop':
+        if not self._active:
             return
-        vol_db = -144.0 if (muted or level_pct <= 0) else (-30.0 + (float(level_pct) / 100.0) * 30.0)
+        vol_db = decibels(level_pct, muted)
         try:
             if self._player is not None:
                 self._player.set_volume(vol_db, bool(muted or level_pct <= 0))
@@ -1598,17 +1568,10 @@ class AirPlay2Session:
             pass
 
     def stop(self) -> None:
-        if self._raop_module_id and shutil.which('pactl'):
-            try:
-                subprocess.run(['pactl', 'unload-module', self._raop_module_id],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0)
-            except OSError:
-                pass
-            self._raop_module_id = None
         self._stopped = True
         if self._player is not None:
             self._player.stop()
-        elif self._active and self.target.transport != 'raop':
+        elif self._active:
             try:
                 self._req('POST', '/stop')
             except Exception:
@@ -1627,6 +1590,96 @@ class AirPlay2Session:
                     obj.close()
                 except OSError:
                     pass
+
+
+def plays_sound_alone(target: CastTarget) -> bool:
+    """Whether sound without a picture goes to this AirPlay device as to a
+    speaker: to speakers, and to Apple's own. A television of another maker may
+    take it and play nothing."""
+    return target.protocol == 'airplay2' and (not target.supports_video or airplay_mirroring.is_apples(target.features))
+
+
+class AirPlaySpeaker:
+    """What this computer plays, or a file, on an AirPlay speaker: a session of
+    airplay_sound.py in a program of its own."""
+
+    def __init__(self, target: CastTarget, *, source: str = '', start_seconds: float = 0.0,
+                 identity: dict | None = None, on_event: Callable[[dict], None] | None = None,
+                 on_waiting: Callable[[], None] | None = None):
+        self.target = target
+        self.on_event = on_event
+        self.on_waiting = on_waiting
+        self.ended = False
+        self.volume: dict = {}                  # what the speaker is set to, once it plays
+        self._stopped = False
+        self._settled = False
+        self._proc = MirroringProcess({
+            'host': target.host,
+            'port': 0 if target.transport == 'raop' else target.port,
+            'classicPort': target.speaker_port or target.port,
+            'txt': target.speaker_txt,
+            'name': socket.gethostname() or 'LumenStep',
+            'identity': identity,
+            'source': source,
+            'start': start_seconds,
+        }, program='airplay_sound.py', on_event=self._heard)
+
+    def connect(self, timeout: float = 25.0) -> None:
+        playing = self._proc.wait_until_playing(timeout)
+        self._settled = True
+        if playing:
+            return
+        code, name = self._proc.code, self.target.name
+        words = self._proc.error or f'{name} did not start playing. Try again.'
+        self.stop()
+        if code == 'unavailable':
+            raise SoundUnavailableError(f'{name} does not take sound from this computer.')
+        if code == 'pairing':
+            raise PairingRequiredError(f'Enter the 4-digit AirPlay code shown on {name}.')
+        if code == 'declined':
+            raise airplay_mirroring.NotAccepted(words)
+        if code == 'password':
+            raise RuntimeError(f'{name} asks for a password, which casting cannot give yet. '
+                               'Turn its AirPlay password off, then try again.')
+        if code == 'home':
+            raise RuntimeError(f'{name} plays only for people in its home. In the Home app on an iPhone, '
+                               'let anyone on the same network play on it, then try again.')
+        if code == 'busy':
+            raise RuntimeError(f'{name} is playing something else. Stop that, then try again.')
+        raise RuntimeError(words.replace('The speaker', name))
+
+    def _heard(self, event: dict) -> None:
+        kind = event.get('event')
+        if kind == 'waiting':
+            if self.on_waiting:
+                self.on_waiting()
+        elif kind == 'volume':
+            self.volume = {'volume': event['volume'], 'muted': event['muted']}
+        elif kind == 'media':
+            if self.on_event:
+                self.on_event(event)
+        elif kind in ('ended', 'closed', 'error'):
+            self.ended = True
+            if self._settled and not self._stopped and self.on_event:
+                said = str(event.get('message') or '') if kind == 'error' else ''
+                self.on_event({'event': 'closed', 'failed': kind != 'ended',
+                               'reason': said.replace('The speaker', self.target.name)})
+
+    def play(self) -> None:
+        self._proc.tell('play')
+
+    def pause(self) -> None:
+        self._proc.tell('pause')
+
+    def seek(self, seconds: float) -> None:
+        self._proc.tell('seek', max(0.0, float(seconds)))
+
+    def set_volume(self, level_pct: int, muted: bool | None = None) -> None:
+        self._proc.tell('volume', decibels(level_pct, muted))
+
+    def stop(self) -> None:
+        self._stopped = True
+        self._proc.stop()
 
 
 # --- Miracast (MICE TCP 7250 + WifiP2P + WFD RTSP 1.0 M1-M7) ---

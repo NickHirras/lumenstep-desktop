@@ -49,10 +49,13 @@ from casting_protocols import (
     CastTarget,
     GoogleCastSession,
     MiracastSession,
+    AirPlaySpeaker,
     PairingRequiredError,
+    SoundUnavailableError,
+    announced_target,
     discover_wifi_p2p_sinks,
-    _clean_label,
     no_code_reason,
+    plays_sound_alone,
     probe_address,
     query_mdns_services,
     validate_cast_address,
@@ -246,43 +249,9 @@ def _avahi_cached_targets() -> list[CastTarget]:
                 if '=' in cleaned:
                     k, v = cleaned.split('=', 1)
                     txt[k] = v
-            if stype == '_googlecast._tcp':
-                tid = f"cast:{txt.get('id') or f'{ip}:{port}'}"
-                fn = _clean_label(txt.get('fn') or name)
-                md = _clean_label(txt.get('md'), fallback='')
-                ca = 0
-                try:
-                    ca = int(txt.get('ca', '0'), 0)
-                except ValueError:
-                    ca = 0
-                has_vid = bool(ca & 0x01) if ca else ('audio' not in md.lower() and 'mini' not in md.lower())
-                targets[tid] = CastTarget(
-                    id=tid, name=fn, protocol='googlecast', host=ip, port=port,
-                    transport='lan', category='tv' if has_vid else 'speaker', model=md,
-                    supports_video=has_vid, supports_audio=True, txt=txt,
-                )
-            elif stype == '_airplay._tcp':
-                dev_id = txt.get('deviceid') or f'{ip}:{port}'
-                tid = f'airplay:{dev_id}'
-                targets[tid] = CastTarget(
-                    id=tid, name=_clean_label(name), protocol='airplay2', host=ip, port=port,
-                    transport='lan', category='tv', model=_clean_label(txt.get('model'), fallback='AirPlay 2'),
-                    supports_video=True, supports_audio=True, txt=txt,
-                )
-            elif stype == '_raop._tcp':
-                dev_id = name.split('@', 1)[0] if '@' in name else f'{ip}:{port}'
-                short = name.split('@', 1)[1] if '@' in name else name
-                targets[f'raop:{dev_id}'] = CastTarget(
-                    id=f'raop:{dev_id}', name=_clean_label(short), protocol='airplay2', host=ip, port=port,
-                    transport='raop', category='speaker', model=_clean_label(txt.get('am'), fallback='AirPlay Audio'),
-                    supports_video=False, supports_audio=True, txt=txt,
-                )
-            elif stype == '_display._tcp':
-                targets[f'mice:{ip}:{port}'] = CastTarget(
-                    id=f'mice:{ip}:{port}', name=_clean_label(txt.get('fn') or name), protocol='miracast',
-                    host=ip, port=port, transport='mice', category='tv', model='Miracast over LAN',
-                    supports_video=True, supports_audio=True, txt=txt,
-                )
+            target = announced_target(stype, name, ip, port, txt)
+            if target is not None:
+                targets[target.id] = target
     return list(targets.values())
 
 
@@ -372,7 +341,7 @@ class CastingService:
         self._session_obj = None  # GoogleCastSession | AirPlay2Session | MiracastSession
         self._media_server: CastMediaServer | None = None
         self._pipeline: ScreenCastPipeline | None = None
-        self._mirroring: MirroringProcess | None = None
+        self._mirroring: MirroringProcess | AirPlaySpeaker | None = None
         self._hls_dir: Path | None = None
         self._session_info: dict = {'state': 'idle'}
         self._muted_sink_restore: str | None = None
@@ -566,6 +535,8 @@ class CastingService:
                 if t.id in self._targets:
                     old = self._targets[t.id]
                     t.manual = t.manual or old.manual
+                    if not t.speaker_txt and old.speaker_txt:       # its other announcement was not heard this time
+                        t.speaker_port, t.speaker_txt = old.speaker_port, old.speaker_txt
                 t.online = True
                 self._targets[t.id] = t
             self._targets = without_twins(self._targets)
@@ -712,6 +683,9 @@ class CastingService:
             return False
         mode = source_mode if source_mode in SOURCE_MODES else self.default_source
         want_audio = self.include_audio if include_audio is None else bool(include_audio)
+        shows_nothing = not target.supports_video and mode != 'audio'
+        if shows_nothing:
+            mode, want_audio, window_title = 'audio', True, ''
         self.cancel_pairing()
         self.stop(quiet=True)
         params = dict(
@@ -740,6 +714,8 @@ class CastingService:
         }
         self.error = ''
         self.note = ''
+        if shows_nothing:
+            self._say(target, f'{target.name} plays sound only, so it gets what plays on this computer.')
         params['attempt'] = self._session_info
         self._emit_change()
         self._pool.submit(self._run_start, target, params)
@@ -912,8 +888,11 @@ class CastingService:
             return self._start_live_media(target, params)
         if target.protocol != 'airplay2':
             raise RuntimeError(f'Unsupported protocol: {target.protocol}')
-        if (sess is None and target.transport != 'raop' and mode in ('screen', 'window')
-                and not params['test_pattern']):
+        if mode == 'audio' and plays_sound_alone(target):
+            speaker = self._open_speaker(target, params)
+            if speaker is not None:
+                return speaker
+        if sess is None and mode in ('screen', 'window') and not params['test_pattern']:
             mirroring = self._start_airplay_mirroring(target, params)
             if mirroring is not None:
                 if params['include_audio'] and not mirroring.sound:
@@ -923,8 +902,6 @@ class CastingService:
                 return None                     # self._mirroring is what stops it
         if sess is None:
             sess = self._open_airplay(target, params)
-        if target.transport == 'raop':
-            return sess
         with _closed_on_failure(sess):
             local_ip = route_local_ip(target.host)
             srv = CastMediaServer(local_ip=local_ip, allowed_peer_ip=target.host)
@@ -1000,7 +977,48 @@ class CastingService:
             raise RuntimeError(failure)
         return sess
 
+    def _open_speaker(self, target: CastTarget, params: dict, source: str = '') -> AirPlaySpeaker | None:
+        """Play this computer's sound, or a file, on an AirPlay device as on a
+        speaker. None for one that takes no sound that way and can play a video
+        without a picture instead."""
+        speaker = AirPlaySpeaker(
+            target,
+            source=source,
+            start_seconds=params.get('start_seconds', 0.0),
+            identity=self.pairings.get(target.id),
+            on_event=lambda ev: self._on_session_event(ev, session=speaker),
+            on_waiting=lambda: self._say_accept(target),
+        )
+        self._mirroring = speaker                # what stops it while it starts
+        with _closed_on_failure(speaker):
+            try:
+                self._started_still(params)
+                speaker.connect()
+            except PairingRequiredError:
+                self._started_still(params)
+                self._forget_identity(target)
+                try:
+                    self._ask_for_code(self._new_pairing(target, params), self._code_pairing(target))
+                except airplay_mirroring.CodeNotShown as err:
+                    raise RuntimeError(no_code_reason(target, err.status)) from None
+                raise _CastStopped() from None
+            except SoundUnavailableError:
+                self._started_still(params)
+                if not target.supports_video:
+                    raise
+                return None
+            finally:
+                if self._mirroring is speaker:
+                    self._mirroring = None
+        params['attempt'].update(speaker.volume)
+        return speaker
+
     # --- Pairing with an AirPlay device ---
+
+    def _forget_identity(self, target: CastTarget) -> None:
+        """What was kept for this device, if anything, no longer opens it."""
+        self.pairings.delete(target.id)
+        target.paired = False
 
     def _code_pairing(self, target: CastTarget) -> airplay_mirroring.CodePairing:
         return airplay_mirroring.CodePairing(
@@ -1150,8 +1168,7 @@ class CastingService:
         if proc.code == 'unavailable':
             return None
         if proc.code == 'pairing':
-            self.pairings.delete(target.id)     # what was kept, if anything, no longer opens it
-            target.paired = False
+            self._forget_identity(target)
             try:
                 self._ask_for_code(self._new_pairing(target, params), self._code_pairing(target))
             except airplay_mirroring.CodeNotShown:
@@ -1228,6 +1245,12 @@ class CastingService:
         image_bytes = None
         if target.protocol == 'miracast':
             raise RuntimeError('Miracast supports screen mirroring. Use Google Cast or AirPlay 2 for direct media.')
+        if target.protocol == 'airplay2' and not target.supports_video:
+            if ctype.startswith('image/'):
+                raise RuntimeError(f'{target.name} plays sound only and cannot show a photo.')
+            if not source.startswith(('http://', 'https://')) and not Path(source).is_file():
+                raise FileNotFoundError('That media file could not be found.')
+            return self._open_speaker(target, params, source)
         if not source.startswith(('http://', 'https://')):
             src_path = Path(source)
             if not src_path.is_file():
@@ -1291,7 +1314,7 @@ class CastingService:
         self._emit_change()
 
         def worker():
-            if airplay_mirroring.is_television(target.features):
+            if target.features & airplay_mirroring.FEATURE_HOMEKIT_PAIRING:
                 sess = self._code_pairing(target)
             else:
                 sess = AirPlay2Session(
@@ -1416,7 +1439,7 @@ class CastingService:
         elif kind == 'closed':
             target = self._find_target(str(self._session_info.get('targetId') or ''))
             if ev.get('failed') and target is not None:
-                self._fail(target, RuntimeError(f'{target.name} could not play this.'))
+                self._fail(target, RuntimeError(ev.get('reason') or f'{target.name} could not play this.'))
             self.stop(quiet=True)
 
     def stop(self, *, quiet: bool = False) -> None:

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import array
 import hashlib
-import array
 import ctypes
 import json
 import math
@@ -191,13 +190,14 @@ class StandInReceiver:
             body, buf = buf[:length], buf[length:]
             self.requests.append(f'{method} {path if path.startswith("/") else "session"}')
             self.headers = headers
+            self.more_headers: list[str] = []
             code, reply, kind = self._answer(method, path, body)
             if code is None:
                 conn.close()
                 return
             text = {200: 'OK', 466: 'Key Management Error'}.get(code, 'Error')
             out = [f'RTSP/1.0 {code} {text}', f'CSeq: {headers.get("cseq", "0")}', 'Server: AirTunes/220.68',
-                   f'Content-Length: {len(reply)}']
+                   f'Content-Length: {len(reply)}', *self.more_headers]
             if kind:
                 out.append(f'Content-Type: {kind}')
             data = ('\r\n'.join(out) + '\r\n\r\n').encode() + reply
@@ -513,10 +513,14 @@ class StandInTelevision(StandInReceiver):
         state = step[crypto.TLV_STATE][0]
         refused = (crypto.TLV_ERROR, b'\x02')
         if state == 1:
-            passing = step.get(crypto.TLV_FLAGS) == struct.pack('<I', crypto.HAP_FLAG_TRANSIENT)
+            flag = step.get(crypto.TLV_FLAGS, b'')
+            passing = int.from_bytes(flag, 'little') == crypto.HAP_FLAG_TRANSIENT
             if passing and self.code:
                 return self._steps(2, refused)          # a code is not got round by asking for none
-            self._in_passing = passing and not self.features & am.FEATURE_TELEVISION
+            speaker = not am.shows_pictures(self.features)
+            self._in_passing = passing and (speaker or not self.features & am.FEATURE_TELEVISION)
+            if self._in_passing and len(flag) != 1:         # taken for no flag by some
+                return 470, b'', ''
             if self._in_passing != (self.headers.get('x-apple-hkp') == '4'):
                 return 470, b'', ''
             self._srp = crypto.HAPSRPServer('Pair-Setup', '3939' if self._in_passing else self.code or '')

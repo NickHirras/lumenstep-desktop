@@ -24,7 +24,6 @@ from typing import Callable
 import uuid
 
 import airplay_mirroring as am
-import casting_crypto as crypto
 
 PLAYBACK_STREAM = 130
 PLAYBACK_CLIENT = 'A6B27562-B43A-4F2D-B75F-82391E250194'
@@ -215,27 +214,13 @@ class Playback:
                 data = self._events.recv(65536)
                 if not data:
                     break
-                buf += self._sealed.open(data)
-                while (end := buf.find(b'\r\n\r\n')) >= 0:
-                    headers = {}
-                    for line in bytes(buf[:end]).decode('latin-1').split('\r\n')[1:]:
-                        header, _, value = line.partition(':')
-                        headers[header.strip().lower()] = value.strip()
-                    size = end + 4 + crypto.body_length(headers)
-                    if len(buf) < size:
-                        break
-                    body = bytes(buf[end + 4:size])
-                    del buf[:size]
-                    self._events.sendall(self._sealed.seal(
-                        f'RTSP/1.0 200 OK\r\nCSeq: {headers.get("cseq", "0")}\r\nContent-Length: 0\r\n\r\n'.encode('latin-1')))
+                for body in am.answer_requests(self._events, self._sealed, buf, data):
                     try:
                         said = plistlib.loads(plistlib.loads(body)['params']['data'])
                     except Exception:
                         continue                # a question of the session's own, or nothing to read
                     if isinstance(said, dict):
                         self._heard(said)
-                if len(buf) > crypto.MAX_HEAD + crypto.MAX_BODY:
-                    break                       # a message without end
         except (OSError, ValueError, am.AirPlayMirroringError):
             pass
         self._close(tell=True)

@@ -5,9 +5,11 @@
 # UxPlay, and what UxPlay decoded is compared with them. Then the sender pairs
 # with and mirrors to the doubletake project's test receiver, which stands in
 # for televisions with AirPlay built in, decodes the picture and the tone, which
-# it is sent as AAC-ELD, and is made to lose packets of sound. Last, the command that listens to the
-# computer runs against a PipeWire of the container's own, with a sink that
-# plays to nowhere. No network: no receiver is announced and the sender is
+# it is sent as AAC-ELD, and is made to lose packets of sound. A file is
+# played on the real Shairport Sync as on a speaker of the classic kind, plain
+# and through a key, and on its AirPlay 2 build, and each sample it would have
+# played is compared. Last, the command that listens to the computer runs
+# against a PipeWire of the container's own, with a sink that plays to nowhere. No network: no receiver is announced and the sender is
 # never pointed at a real one. Nothing is played aloud and the host's sound
 # server is not reached. The unit tests against this project's own stand-ins
 # run in `./lumen casting-test`.
@@ -25,6 +27,14 @@ podman run --rm --init --network=none --cpus=4 \
 podman run --rm --init --network=none --cpus=4 \
     -v "$PWD/desktop:/desktop:ro" -v "$out:/out" \
     "$image:latest" timeout 120 python3 -B /desktop/test_airplay_mirroring.py doubletake /out
+speakers=()
+for kind in plain sealed airplay2; do
+    podman run --rm --init --network=none --cpus=2 \
+        -v "$PWD/desktop:/desktop:ro" -v "$out:/out" \
+        "$image:latest" timeout 120 python3 -B /desktop/test_airplay_sound.py shairport "$kind" &
+    speakers+=($!)
+done
+for speaker in "${speakers[@]}"; do wait "$speaker"; done
 podman run --rm --init --network=none --cpus=4 \
     -v "$PWD/desktop:/desktop:ro" -v "$out:/out" \
     "$image:latest" timeout 120 dbus-run-session -- python3 -B /desktop/test_airplay_mirroring.py capture /out

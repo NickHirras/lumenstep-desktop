@@ -682,8 +682,8 @@ def still_video(photo: Path, video: Path) -> None:
 class MirroringProcess:
     """A mirroring sender in a process of its own: the media half of a Cast
     Streaming session (cast_streaming.py), which sends a burst of packets every
-    10 ms and must never wait for the shell, or a whole AirPlay mirroring
-    session (airplay_mirroring.py). Its events come back through `on_event`,
+    10 ms and must never wait for the shell, or a whole AirPlay session of a
+    screen (airplay_mirroring.py) or of sound (airplay_sound.py). Its events come back through `on_event`,
     with {'event': 'closed'} when it ends without having said why.
     """
 
@@ -746,6 +746,14 @@ class MirroringProcess:
         if self._patience:
             self._settled.wait(self._patience)
         return self._playing and not self.error
+
+    def tell(self, do: str, value: float = 0.0) -> None:
+        """Ask a session that takes orders for something."""
+        try:
+            self.proc.stdin.write(json.dumps({'do': do, 'value': value}) + '\n')
+            self.proc.stdin.flush()
+        except (OSError, ValueError):
+            pass                             # it has ended, which its events say
 
     def stop(self) -> None:
         self._stopping = True

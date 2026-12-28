@@ -457,6 +457,25 @@ def chacha20_poly1305_decrypt(key32: bytes, nonce12: bytes, data_with_tag: bytes
         lib.EVP_CIPHER_CTX_free(ctx)
 
 
+def rsa_oaep_encrypt(modulus: int, exponent: int, message: bytes) -> bytes:
+    """RSA with OAEP padding over SHA-1 and no label (RFC 8017, 7.1.1)."""
+    def mask(seed: bytes, size: int) -> bytes:
+        return b''.join(hashlib.sha1(seed + struct.pack('>I', i)).digest() for i in range(-(-size // 20)))[:size]
+
+    def mixed(a: bytes, b: bytes) -> bytes:
+        return bytes(x ^ y for x, y in zip(a, b))
+
+    size = (modulus.bit_length() + 7) // 8
+    room = size - 42 - len(message)
+    if room < 0:
+        raise ValueError('Too long for this key')
+    data = hashlib.sha1(b'').digest() + bytes(room) + b'\x01' + message
+    seed = secrets.token_bytes(20)
+    data = mixed(data, mask(seed, len(data)))
+    seed = mixed(seed, mask(data, 20))
+    return pow(int.from_bytes(seed + data, 'big'), exponent, modulus).to_bytes(size, 'big')
+
+
 # --- RFC 5054 3072-bit SRP-6a (SHA-512) for HAP / AirPlay 2 ---
 
 def _srp_h(*parts: bytes) -> bytes:
