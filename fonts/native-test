@@ -37,7 +37,9 @@ launch() {
 }
 close_app() {
     wtype -M ctrl -s 100 -k w -s 100 -m ctrl
-    if ! timeout 6 tail --pid="$pid" -s .1 -f /dev/null; then
+    # tail --pid opens /dev/null for writing in some containers, which fails there.
+    for _ in {1..60}; do kill -0 "$pid" 2>/dev/null || break; sleep .1; done
+    if kill -0 "$pid" 2>/dev/null; then
         wlrctl toplevel list
         ps -L -p "$pid" -o pid,lwp,stat,pcpu,wchan,comm
         grim /out/close-failure.png
@@ -127,7 +129,7 @@ printf 'not a font' >/tmp/bad.ttf
 launch invalid /tmp/bad.ttf
 shot invalid
 test ! -e "$HOME/.local/share/fonts/LumenFonts/bad.ttf"
-check 'regular font' 'Remove from Favorites'
+check 'font file of up to 256 MB' 'Remove from Favorites'
 close_app
 
 cp /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf /tmp/TestUserMono.ttf
@@ -137,11 +139,11 @@ launch installed -InstallFont /tmp/TestUserMono.ttf
 # the cache on retry, even if another font has the same family and style.
 click 1320 851
 shot stopped
-check 'Refresh the font cache'
+check 'Press Ctrl+R so other apps find it'
 wtype -M ctrl -k r -m ctrl
 sleep 2.5
 shot installed
-check "DejaVu Sans Mono, Monospace, 5 faces" "Style, Bold · User"
+check "DejaVu Sans Mono, Monospace, 5 styles" "Style, Bold · User"
 test ! -e "$HOME/.local/share/fonts/LumenFonts/TestUserMono-1.ttf"
 test -s "$HOME/.local/share/fonts/LumenFonts/TestUserMono.ttf"
 click 645 355

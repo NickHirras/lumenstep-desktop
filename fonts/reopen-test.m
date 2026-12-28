@@ -7,6 +7,9 @@
 @interface ReopenProbe : LFFontsController
 - (void)checkCompletion;
 @end
+@interface LFFontsController (Preview)
+- (NSString *)showFamily:(NSString *)name;
+@end
 @implementation ReopenProbe
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     [super applicationDidFinishLaunching:note];
@@ -38,6 +41,12 @@
     }
     assert([window isVisible] && [[LMLifetime shared] hasWorkOrWindows]);
     assert([progress isHidden] && !progressVisible);
+    // The family of the interface is previewed like any other: in the font itself,
+    // not in the display cut that the theme gives to large labels.
+    assert([self showFamily:[[NSFont systemFontOfSize:0] familyName]]);
+    NSFont *shown = [(NSTextField *)[lines firstObject] font];
+    assert([shown pointSize]==[slider intValue] && [shown pointSize]>=20);
+    assert([[shown fontName] isEqual:[[face appKitFontOfSize:[slider intValue]] fontName]]);
     const char *rt = getenv("XDG_RUNTIME_DIR");
     if (rt && rt[0] == '/') {
         NSString *appFile = [[NSString stringWithUTF8String:rt] stringByAppendingPathComponent:@"lumen-appearance"];

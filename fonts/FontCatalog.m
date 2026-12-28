@@ -729,11 +729,11 @@ static NSInteger compareFamilies(id a, id b, void *ctx) {
     if (outPath) *outPath = nil;
     if (![ext length] || ![[NSArray arrayWithObjects:@"ttf", @"otf", @"ttc", nil] containsObject:ext]) goto done;
 
-    problem = @"Choose a regular font file between 64 bytes and 32 MiB.";
+    problem = @"Choose a font file of up to 256 MB.";
     source = open([sourcePath fileSystemRepresentation],O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
     if (source < 0 || fstat(source,&st) || !S_ISREG(st.st_mode) ||
-        st.st_size < 64 || st.st_size > 32*1024*1024) goto done;
-    problem = @"Cannot create a private copy. Check the user fonts folder and free space.";
+        st.st_size < 64 || st.st_size > 256*1024*1024) goto done;
+    problem = @"Couldn’t copy this font. Check your free space.";
     directory = openUserDirectory(userFontsDir,YES);
     if (directory < 0) goto done;
     // The validated inode is the one we publish. No predictable .tmp name,
@@ -748,7 +748,7 @@ static NSInteger compareFamilies(id a, id b, void *ctx) {
         left -= n;
     }
     if (fsync(temporary)) goto done;
-    problem = @"Invalid font. Choose another file.";
+    problem = @"This file isn’t a font, or it is damaged.";
     if (pread(temporary,buffer,16,0) != 16 ||
         !isValidSFNTHeader([NSData dataWithBytes:buffer length:16])) goto done;
     char proc[64];
@@ -778,7 +778,7 @@ static NSInteger compareFamilies(id a, id b, void *ctx) {
     if (installed) {
         if (outFamily) *outFamily = detected;
         if (outPath) *outPath = [userFontsDir stringByAppendingPathComponent:name];
-        problem = [self refreshCache:userFontsDir] ? nil : @"Installed. Refresh the font cache with Ctrl+R.";
+        problem = [self refreshCache:userFontsDir] ? nil : @"Installed. Press Ctrl+R so other apps find it.";
     }
 done:
     if (temporary >= 0) close(temporary);
@@ -790,7 +790,7 @@ done:
 
 - (BOOL)removeUserFontFace:(LFTypefaceFace *)face error:(NSString **)outError {
     if (![self canRemoveFace:face]) {
-        if (outError) *outError = @"Read-only or changed file. Refresh Fonts and check the selection.";
+        if (outError) *outError = @"This file changed or can’t be removed. Press Ctrl+R and try again.";
         return NO;
     }
     GFile *file = g_file_new_for_path([[face filePath] fileSystemRepresentation]);
@@ -798,11 +798,11 @@ done:
     g_object_unref(file);
     if (!moved) {
         if (outError) *outError = g_cancellable_is_cancelled(cancellation) ? @"Removal canceled." :
-            @"Trash unavailable. Check folder permissions and try again.";
+            @"Couldn’t move this font to Trash.";
         return NO;
     }
     BOOL cached = [self refreshCache:[[face filePath] stringByDeletingLastPathComponent]];
-    if (outError) *outError = cached ? nil : @"Moved to Trash. Refresh the font cache with Ctrl+R.";
+    if (outError) *outError = cached ? nil : @"Moved to Trash. Press Ctrl+R so other apps notice.";
     return YES;
 }
 @end

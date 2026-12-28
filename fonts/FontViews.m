@@ -214,7 +214,7 @@ static void label(NSString *text, NSFont *font, unsigned color, NSRect box, BOOL
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i >= [items count]) return nil;
     LFTypefaceFamily *item = [items objectAtIndex:i];
-    return [NSString stringWithFormat:@"%@, %@, %lu faces%@",[item name],[item classificationLabel],
+    return [NSString stringWithFormat:@"%@, %@, %lu styles%@",[item name],[item classificationLabel],
         (unsigned long)[[item faces] count],[catalog isFavoriteFamily:[item name]] ? @", favorite" : @""];
 }
 - (NSRect)rectForRow:(NSUInteger)i {
@@ -318,7 +318,7 @@ static void label(NSString *text, NSFont *font, unsigned color, NSRect box, BOOL
         label(famName,LMFont(LMTypeLabelSize*scale,YES),p.ink,LMLogicalRect(r,text,rtl),NO,rtl);
         NSUInteger count = [[item faces] count];
         NSString *detail = [NSString stringWithFormat:@"%lu %@  ·  %@",(unsigned long)count,
-            count==1 ? @"face" : @"faces",[item classificationLabel]];
+            count==1 ? @"style" : @"styles",[item classificationLabel]];
         text.origin.y = NSMidY(r);
         label(detail,LMFont(LMTypeCaptionSize*scale,NO),p.mutedStrong,LMLogicalRect(r,text,rtl),NO,rtl);
 
@@ -540,6 +540,21 @@ static void label(NSString *text, NSFont *font, unsigned color, NSRect box, BOOL
 }
 @end
 
+// The interface font has no small triangle, so the arrow of a menu is drawn.
+@interface LFMenuButton : LMBarButton
+@end
+@implementation LFMenuButton
+- (void)drawRect:(NSRect)area {
+    [super drawRect:area];
+    NSRect b = [self bounds];
+    CGFloat side = MIN(LMSpace4,ceil(LMTypeCaptionSize*MAX(1,[[self font] pointSize]/LMTypeLabelSize)));
+    BOOL rtl = [self userInterfaceLayoutDirection]==NSUserInterfaceLayoutDirectionRightToLeft;
+    NSRect arrow = NSMakeRect(NSMaxX(b)-side-LMSpace2,floor(NSMidY(b)-side/2),side,side);
+    LMPalette p = LMPaletteCurrent();
+    LMDrawIcon(LMIconChevronDown,LMLogicalRect(b,arrow,rtl),LMRawColor([self isEnabled] ? p.mutedStrong : p.border),rtl);
+}
+@end
+
 static NSMenuItem *command(NSMenu *menu, NSString *title, id owner, SEL action, NSString *key, NSInteger tag) {
     NSMenuItem *item = [menu addItemWithTitle:title action:action keyEquivalent:key];
     [item setTarget:owner]; [item setTag:tag];
@@ -554,6 +569,25 @@ static NSTextField *caption(NSView *parent) {
     [v setEditable:NO]; [v setBezeled:NO]; [v setBordered:NO]; [v setDrawsBackground:NO];
     [[v cell] setLineBreakMode:NSLineBreakByTruncatingTail];
     [parent addSubview:v]; return v;
+}
+
+// The theme sets a large label in the interface font in its display cut, which
+// is upright. A sample must show the very font and style it is about.
+@interface LFSampleCell : NSTextFieldCell
+@end
+@implementation LFSampleCell
+- (void)setFont:(NSFont *)font {
+    IMP base = [NSCell instanceMethodForSelector:@selector(setFont:)];
+    ((void(*)(id,SEL,id))base)(self,@selector(setFont:),font);
+}
+@end
+static NSTextField *sampleCaption(NSView *parent) {
+    NSTextField *v = caption(parent);
+    LFSampleCell *cell = [[[LFSampleCell alloc] initTextCell:@""] autorelease];
+    [cell setLineBreakMode:NSLineBreakByTruncatingTail];
+    [v setCell:cell];
+    [v setEditable:NO]; [v setBezeled:NO]; [v setBordered:NO]; [v setDrawsBackground:NO];
+    return v;
 }
 
 static NSString *lfDecodeLocalPath(NSString *entry) {
@@ -641,7 +675,7 @@ static int specimenSize(id value) {
 - (void)menus {
     NSMenu *font = LMUtilityMenu(@"Fonts",@"Font",YES);
     command(font,@"Install Font…",self,@selector(openInstallPanel:),@"i",0);
-    command(font,@"Refresh Catalog",self,@selector(refresh:),@"r",0);
+    command(font,@"Refresh Fonts",self,@selector(refresh:),@"r",0);
     command(font,@"Find Font…",self,@selector(find:),@"f",0);
     [font addItem:[NSMenuItem separatorItem]];
     command(font,@"Toggle Favorite",self,@selector(favorite:),@"d",0);
@@ -676,7 +710,8 @@ static int specimenSize(id value) {
     return YES;
 }
 - (LMBarButton *)button:(NSString *)name in:(NSView *)parent action:(SEL)action {
-    LMBarButton *b = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    Class kind = sel_isEqual(action,@selector(popup:)) ? [LFMenuButton class] : [LMBarButton class];
+    LMBarButton *b = [[[kind alloc] initWithFrame:NSZeroRect] autorelease];
     [b configure:name label:name selected:NO palette:LMPaletteCurrent()];
     [b setTarget:self]; [b setAction:action]; [parent addSubview:b]; return b;
 }
@@ -775,7 +810,7 @@ static int specimenSize(id value) {
     size = [self field:@"Size in points, 12 to 68" in:stage]; [size setIntValue:[slider intValue]];
     [size setTarget:self]; [size setAction:@selector(sizeChanged:)];
     unit = caption(stage); [unit setStringValue:@"pt"];
-    inspect = caption(stage); glyph = caption(stage);
+    inspect = caption(stage); glyph = sampleCaption(stage);
     NSString *initial = [[ud stringForKey:@"View"] lowercaseString];
     if ([initial isEqual:@"waterfall"]) mode = LFViewWaterfall;
     if ([initial isEqual:@"repertoire"] || [initial isEqual:@"glyphs"]) mode = LFViewRepertoire;
@@ -885,11 +920,11 @@ static int specimenSize(id value) {
         }
     } else if (retry && ![next refreshCache:retry]) {
         [reply setObject:retry forKey:@"retry"];
-        problem = @"Cache unavailable. Check permissions and refresh.";
+        problem = @"Other apps don’t see the change yet. Press Ctrl+R to try again.";
     }
     if ([next reloadCatalog]) [reply setObject:next forKey:@"catalog"];
-    else if (!problem) problem = path ? @"Installed. Refresh to see the file." :
-        [reply objectForKey:@"removed"] ? @"Moved to Trash. Refresh the list." : @"Catalog unavailable. Try Refresh.";
+    else if (!problem) problem = path ? @"Installed. Press Ctrl+R to see it." :
+        [reply objectForKey:@"removed"] ? @"Moved to Trash. Press Ctrl+R to update the list." : @"Couldn’t read the fonts. Press Ctrl+R to try again.";
     if (problem) [reply setObject:problem forKey:@"error"];
     [self performSelectorOnMainThread:@selector(finished:) withObject:reply waitUntilDone:YES];
     [pool drain];
@@ -948,9 +983,9 @@ static int specimenSize(id value) {
     [job finish]; job = nil; worker = nil;
     [self filter];
     NSString *result = path ? [NSString stringWithFormat:@"Installed %@ for you.",[path lastPathComponent]] :
-        [reply objectForKey:@"removed"] ? @"Moved to Trash. Restore in Files." :
-        [NSString stringWithFormat:@"%lu faces",(unsigned long)[catalog totalFaceCount]];
-    if (path && ![[face filePath] isEqual:path] && !problem) problem = @"Installed. Refresh to see the new face.";
+        [reply objectForKey:@"removed"] ? @"Moved to Trash. Files can restore it." :
+        [NSString stringWithFormat:@"%lu styles",(unsigned long)[catalog totalFaceCount]];
+    if (path && ![[face filePath] isEqual:path] && !problem) problem = @"Installed. Press Ctrl+R to see it.";
     if (requestedFamily && catalog && !path) {
         NSString *wanted = [requestedFamily autorelease];
         requestedFamily = nil;
@@ -1178,7 +1213,7 @@ static int specimenSize(id value) {
 - (void)showList:(id)sender {
     page=LMList; [self layout]; [window makeFirstResponder:rows];
     if (compact && !job && !failed)
-        [status setStringValue:[NSString stringWithFormat:@"%lu faces",(unsigned long)[catalog totalFaceCount]]];
+        [status setStringValue:[NSString stringWithFormat:@"%lu styles",(unsigned long)[catalog totalFaceCount]]];
     if (family) [rows scrollRectToVisible:[rows rectForRow:[results indexOfObject:family]]];
 }
 - (void)find:(id)sender { [self showList:nil]; [search selectText:nil]; }
@@ -1189,7 +1224,7 @@ static int specimenSize(id value) {
         return;
     }
     if (mode==LFViewRepertoire && !job && !failed && !(compact && page==LMList))
-        [status setStringValue:[NSString stringWithFormat:@"%lu faces",(unsigned long)[catalog totalFaceCount]]];
+        [status setStringValue:[NSString stringWithFormat:@"%lu styles",(unsigned long)[catalog totalFaceCount]]];
     BOOL changed = mode != nextMode;
     mode = nextMode;
     page = LMDetail;
@@ -1451,7 +1486,7 @@ static int specimenSize(id value) {
     CGFloat installW = MIN(w*.46,ceil(106*scale));
     [install setIcon:installW >= 96*scale ? LMIconPlus : -1];
     put(collection,list ? LMLogicalRect(left,NSMakeRect(x,y,w-installW-LMSpace2,target),rtl) : NSZeroRect);
-    [collection configure:[NSString stringWithFormat:@"Collection, %@",collections[scope]] label:[collections[scope] stringByAppendingString:@"  ▾"] selected:NO palette:p];
+    [collection configure:[NSString stringWithFormat:@"Collection, %@",collections[scope]] label:collections[scope] selected:NO palette:p];
     put(install,list ? LMLogicalRect(left,NSMakeRect(x+w-installW,y,installW,target),rtl) : NSZeroRect);
     [install setEnabled:!job && !retryDirectory];
     put(search,list ? NSMakeRect(x,top+LMSpace2,w,target) : NSZeroRect);
@@ -1493,7 +1528,7 @@ static int specimenSize(id value) {
     if (compact) { x+=backW+LMSpace1; w=MAX(0,w-backW-LMSpace1); }
     BOOL tabs = detail && w>=368*scale;
     put(modeMenu,detail && !tabs ? NSMakeRect(x,y,w,target) : NSZeroRect);
-    [modeMenu configure:@"Choose view" label:[views[mode] stringByAppendingString:@"  ▾"] selected:NO palette:p];
+    [modeMenu configure:@"Choose view" label:views[mode] selected:NO palette:p];
     put(modeSegments,tabs ? NSMakeRect(x,y,MIN(460*scale,w),target) : NSZeroRect);
     if (tabs && [modeSegments selectedIndex] != mode) [modeSegments setSelectedIndex:mode];
     put(stageScroll,detail && face ? right : NSZeroRect);
@@ -1535,7 +1570,7 @@ static int specimenSize(id value) {
     if (idx < [lines count]) {
         v = [lines objectAtIndex:idx];
     } else {
-        v = caption(stage);
+        v = sampleCaption(stage);
         [lines addObject:v];
     }
     (*slot)++;
@@ -1615,8 +1650,8 @@ static int specimenSize(id value) {
     [favorite configure:saved ? @"Remove from Favorites" : @"Add to Favorites"
         label:tiny ? (saved ? @"★" : @"☆") : saved ? @"★ Saved" : @"☆ Favorite" selected:saved palette:p];
     [favorite setEnabled:!job]; [remove setEnabled:!job && !retryDirectory];
-    [remove setToolTip:[NSString stringWithFormat:@"Move %@ and all its faces to Trash",[[face filePath] lastPathComponent]]];
-    NSString *choice = [NSString stringWithFormat:@"%@%@  ▾",[face style],user ? @" · User" : @""];
+    [remove setToolTip:[NSString stringWithFormat:@"Move %@ and all its styles to Trash",[[face filePath] lastPathComponent]]];
+    NSString *choice = [NSString stringWithFormat:@"%@%@",[face style],user ? @" · User" : @""];
     [style configure:[NSString stringWithFormat:@"Style, %@%@",[face style],user ? @" · User" : @""] label:choice selected:NO palette:p];
     put(style,NSMakeRect(x,y,tight ? ctrlW : ctrlW-actions-gap,target));
     if (tight) y+=target+gap;
@@ -1635,7 +1670,7 @@ static int specimenSize(id value) {
     CGFloat presetW = MIN(ctrlW*.44,100*scale);
     put(sample,editable ? NSMakeRect(x,y,ctrlW-presetW-gap,target) : NSZeroRect);
     put(preset,editable ? NSMakeRect(x+ctrlW-presetW,y,presetW,target) : NSZeroRect);
-    [preset configure:@"Text presets" label:tiny ? @"Text ▾" : @"Presets ▾" selected:NO palette:p];
+    [preset configure:@"Text presets" label:tiny ? @"Text" : @"Presets" selected:NO palette:p];
     if (editable) y+=target+gap;
     CGFloat sizeW = 54*scale, unitW = 24*scale;
     put(slider,specimen ? NSMakeRect(x,y,ctrlW-sizeW-unitW-2*gap,target) : NSZeroRect);
@@ -1662,7 +1697,7 @@ static int specimenSize(id value) {
                 @"abcdefghijklmnopqrstuvwxyz",@"0123456789    ! ? @ # $ % & * ( ) — – … « »",nil])
                 y = [self line:s font:[face appKitFontOfSize:20] color:p.ink at:NSMakeRect(x+offset,y,w-offset,0) wrap:YES slot:&usedLines];
             y+=LMSpace4;
-            y = [self line:@"Optical scale" font:small color:p.accentText at:NSMakeRect(x,y,w,0) wrap:NO slot:&usedLines]+gap;
+            y = [self line:@"Sizes" font:small color:p.accentText at:NSMakeRect(x,y,w,0) wrap:NO slot:&usedLines]+gap;
         }
         int points[] = {24,16,12,11,13,16,20,26,34,44,56};
         for (int i=specimen ? 0 : 3;i<(specimen ? 3 : 11);i++) {
