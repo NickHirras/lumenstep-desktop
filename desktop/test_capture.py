@@ -1460,6 +1460,16 @@ class MultiMonitorCaptureIntegrationTests(unittest.TestCase):
 
         return sock, move, button
 
+    def _start_pick(self, start):
+        """Start a picker and wait until its overlay is on both displays, however busy the computer is."""
+        def corners():
+            return [subprocess.run(['grim', '-t', 'ppm', '-g', f'{x},4 8x8', '-'], check=True,
+                                   capture_output=True).stdout for x in (4, 1284)]
+        before = corners()
+        start()
+        self.assertTrue(self._wait_for(lambda: all(a != b for a, b in zip(before, corners())), 15),
+                        'The overlay did not appear on both displays')
+
     def test_selection_window_and_escape_on_mixed_scale_dual_displays(self):
         from PIL import Image
 
@@ -1519,8 +1529,7 @@ class MultiMonitorCaptureIntegrationTests(unittest.TestCase):
         self.addCleanup(layers.stop)
         layers.render = Mock()
         self.assertTrue(self._wait_for(lambda: layers.sizes.keys() == by_name.keys()))
-        layers.controls.start_pick('selection', [], outputs, picked.append)
-        self._pump(0.25)
+        self._start_pick(lambda: layers.controls.start_pick('selection', [], outputs, picked.append))
 
         move(1820, 976)
         self._pump(0.08)
@@ -1623,8 +1632,7 @@ class MultiMonitorCaptureIntegrationTests(unittest.TestCase):
 
             # Pick right window (on HEADLESS-2 @ 1.333x) and verify exact orange pixels.
             win_picked_r = []
-            layers.controls.start_pick('window', live_wins, outputs, win_picked_r.append)
-            self._pump(0.2)
+            self._start_pick(lambda: layers.controls.start_pick('window', live_wins, outputs, win_picked_r.append))
             move(win_right['x'] + win_right['width'] // 2, win_right['y'] + win_right['height'] // 2)
             self._pump(.15)
             button(True)
@@ -1651,8 +1659,7 @@ class MultiMonitorCaptureIntegrationTests(unittest.TestCase):
             # Pick left window (on HEADLESS-1 @ 1.5x) via cross-monitor jump (enter-notify-event)
             # and verify immediate hover highlight + exact green pixels.
             win_picked_l = []
-            layers.controls.start_pick('window', live_wins, outputs, win_picked_l.append)
-            self._pump(0.2)
+            self._start_pick(lambda: layers.controls.start_pick('window', live_wins, outputs, win_picked_l.append))
             move(win_left['x'] + win_left['width'] // 2, win_left['y'] + win_left['height'] // 2)
             self._pump(.15)
             button(True)
