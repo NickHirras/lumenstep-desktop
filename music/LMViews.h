@@ -245,6 +245,7 @@ typedef enum {
 - (void)serviceButtons:(NSString **)names commands:(SEL *)commands;
 - (void)openService:(LMTrack *)track;
 - (void)acceptServer:(NSDictionary *)result item:(LMTrack *)item;
+- (void)serverRefused;
 - (void)searchServer:(id)sender;
 - (void)disconnectServer:(id)sender;
 - (void)nextPage:(id)sender;

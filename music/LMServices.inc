@@ -123,7 +123,7 @@
     [serverWindow setDelegate:self]; [serverWindow setContentMinSize:NSMakeSize(340,270)];
     rect.size.height-=header;
     LMForm *form=[[LMForm alloc] initWithFrame:rect title:serverType action:@"Connect"
-        resultExample:@"Check the server address and try again." delegate:(id<LMFormDelegate>)self];
+        resultExample:@"Check the address, username and password." delegate:(id<LMFormDelegate>)self];
     NSTextField *address=[form addField:@"address" label:@"Server address" required:YES value:@""
         help:@"Use a trusted HTTPS server, including any base path." remedy:@"Enter the HTTPS address of your library."];
     if (!token) [form addField:@"user" label:@"Username" required:YES value:@""
@@ -150,6 +150,16 @@
         [form stringForKey:@"secret"],@"secret",newID(),@"device",nil];
     [self browseServer:nil page:0];
     [serverAccount release]; serverAccount=nil;
-    [serverWindow close]; [window makeKeyAndOrderFront:nil];
+    // The sheet stays until the server answers, so what was typed is there to correct.
+    if (worker) [[form primaryButton] setEnabled:NO];
+}
+- (void)serverRefused {
+    [[serverForm primaryButton] setEnabled:YES];
+    [serverForm showResult:[serverType isEqual:@"Audiobookshelf"]
+        ?@"Check the address and API token." :@"Check the address, username and password."];
+    NSTextField *secret=[serverForm fieldForKey:@"secret"];
+    [serverWindow makeKeyAndOrderFront:nil];
+    [serverWindow makeFirstResponder:secret];
+    [secret selectText:nil];
 }
 @end

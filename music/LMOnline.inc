@@ -517,10 +517,19 @@ static NSString *showBucketKey(NSInteger scope) {
     }
     if ([op isEqual:@"server"]) {
         [self layoutViews];
-        if (canceled) { [self showToast:@"Canceled"]; return; }
-        if (!result) { [self sourceMessage:@"Library unavailable · Check address, credentials and access, then retry"]; return; }
+        BOOL connecting=!serverAccount && [serverWindow isVisible];
+        if (canceled) {
+            if (connecting) [[serverForm primaryButton] setEnabled:YES];
+            [self showToast:@"Canceled"]; return;
+        }
+        if (!result) {
+            [self sourceMessage:@"Library unavailable · Check address, credentials and access, then retry"];
+            if (connecting) [self serverRefused];
+            return;
+        }
         if (serverAccount && (activeSection!=LMViewServices || !current)) return;
         [self acceptServer:result item:item];
+        if (connecting) { [serverWindow close]; [window makeKeyAndOrderFront:nil]; }
         return;
     }
     if ([op isEqual:@"book"] && !result) requestedSeek=-1;

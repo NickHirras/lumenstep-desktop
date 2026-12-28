@@ -35,9 +35,15 @@ connect_library() {
     sleep .7
 }
 connect_library wrong
+# A wrong password keeps the sheet and what was typed, with the password to type again.
+wlrctl toplevel list state:active | grep -q 'LumenListen: Connect to Library'
 dump denied
-grep -q 'Library unavailable' "$OUT/denied.txt"
-connect_library demo-password
+shot denied
+grep -q 'label Check the address, username and password.' "$OUT/denied.txt"
+grep -q 'password text Password.*focused' "$OUT/denied.txt"
+wtype -s 100 -d 16 demo-password
+key Return
+sleep .7
 dump library
 grep -q 'Harbor Lights' "$OUT/library.txt"
 key Home
