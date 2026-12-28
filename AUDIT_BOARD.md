@@ -11,11 +11,11 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 | 1A | Foundation | `kit`, `theme`, `wayland`, `gallery` | In progress |
 | 1B | Settings and hardware state | System Settings, Quick Settings, power, sound, network, displays, media keys | In progress |
 | 2A | Shell | Dock, launcher, panel, notifications, switcher, widgets, capture, clipboard, session, greeter | Waiting for wave 1 |
-| 2B | Assistant and automation | Assistant, actions, MCP, console, dictation, captions | Waiting for wave 1 |
+| 2B | Assistant and automation | Assistant, actions, MCP, console, dictation, captions | In progress |
 | 2C | Files and Preview | `files`, `open`, `preview`, `restore` | Waiting for wave 1 |
 | 2D | People and accounts | `mail`, `contacts`, `calendar`, `google` | Waiting for wave 1 |
 | 2E | Media | `music`, `tv`, `camera`, `recorder`, casting | Waiting for wave 1 |
-| 2F | Store and system | `store`, `virtual-machines`, `activity`, `installer`, `first-start`, `welcome`, `protection` | Waiting for wave 1 |
+| 2F | Store and system | `store`, `virtual-machines`, `activity`, `installer`, `first-start`, `welcome`, `protection` | In progress |
 | 2G | Editor, Terminal, Reader and small apps | `editor`, `terminal`, `reader`, `dictionary`, `calculator`, `chess`, `fonts`, `projectcenter`, `gorm` | Waiting for wave 1 |
 
 ## First scan
