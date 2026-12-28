@@ -704,6 +704,17 @@ def _run_settings_ui(app: str, theme: str, out: str):
                 return m
         raise AssertionError(f'{key!r} not found in {msgs!r}')
 
+    def landed(page):
+        """The search shows this page and stays on it. Halfway through the words it can show another."""
+        end, since = time.time() + 10, None
+        while time.time() < end:
+            shown = Path(out, 'settings-page').read_text().strip() == page
+            since = (since or time.time()) if shown else None
+            if since and time.time() - since > 0.8:
+                return
+            time.sleep(0.05)
+        raise AssertionError(f'the search did not settle on {page}')
+
     d = Driver()
     try:
         d.find()
@@ -728,6 +739,7 @@ def _run_settings_ui(app: str, theme: str, out: str):
         d.messages(0.1)
         d.key('ctrl+f')
         d.type('enable bluetooth')
+        landed('Bluetooth')
         d.key('Return')
         d.key('space')
         msg = expect(d.messages(), 'bluetooth.power')
@@ -738,6 +750,7 @@ def _run_settings_ui(app: str, theme: str, out: str):
         d.messages(0.2)
         d.key('ctrl+f')
         d.type('scan for bluetooth')
+        landed('Bluetooth')
         d.key('Return')
         d.key('space')
         expect(d.messages(), 'bluetooth.scan')
