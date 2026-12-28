@@ -1090,8 +1090,16 @@ class Settings:
             revision = self.revision
             chosen_webcam = self.selected_webcam
             self.pool.submit(status, chosen_webcam, self.pulse.read).add_done_callback(
-                lambda task: GLib.idle_add(self.update, task.result(), revision))
+                lambda task: GLib.idle_add(self._status_read, task, revision))
         return True
+
+    def _status_read(self, task, revision):
+        if task.exception() is not None:
+            # Keep what is on show. The next reading is seconds away, unless this one still counts as pending.
+            print('Status could not be read:', repr(task.exception()), file=sys.stderr, flush=True)
+            self.pending = self.look_again = False
+            return
+        self.update(task.result(), revision)
 
     def update(self, data, revision):
         self.pending = False

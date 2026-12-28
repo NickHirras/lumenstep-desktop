@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """A level the person sets never jumps back to an older reading, on any surface."""
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import io
 import os
@@ -345,6 +346,23 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(self.keep(self.reading())['power_profiles']['active'], 'balanced')
         self.clock.run(6000)
         self.assertIs(self.keep(self.reading())['wireless'], True)
+
+    def test_a_reading_that_fails_does_not_end_all_readings(self):
+        s = self.settings
+        s.pending, s.look_again, s.revision, s.selected_webcam = False, False, 0, None
+        s.pool, s.pulse, s.update = ThreadPoolExecutor(1), Mock(), Mock()
+        self.addCleanup(s.pool.shutdown)
+        with patch.object(settings, 'status', side_effect=[UnicodeDecodeError('utf-8', b'x', 0, 1, 'bad'), dict(manager=True)]):
+            with contextlib.redirect_stderr(io.StringIO()):
+                s.refresh(True)
+                s.pool.submit(int).result()
+                time.sleep(.05)
+            self.assertFalse(s.pending)
+            s.update.assert_not_called()
+            s.refresh(True)
+            s.pool.submit(int).result()
+            time.sleep(.05)
+        s.update.assert_called_once_with(dict(manager=True), 0)
 
     def test_an_action_during_a_reading_asks_for_another(self):
         s = self.settings
