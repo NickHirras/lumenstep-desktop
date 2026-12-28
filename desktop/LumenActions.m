@@ -1129,7 +1129,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
         }
     } else if (aiPhase == AITransformError) {
         NSString *errBody = [NSString stringWithFormat:@"%@\n\nYour selection was kept unchanged.",
-                             ([aiErrorText length] ? aiErrorText : @"The provider could not complete the request.")];
+                             ([aiErrorText length] ? aiErrorText : @"Something went wrong before the answer was finished. Try again.")];
         NSAttributedString *as = [[[NSAttributedString alloc] initWithString:errBody attributes:bodyAttrs] autorelease];
         [ts setAttributedString:as];
     } else if (aiPhase == AITransformStreaming) {
@@ -1244,7 +1244,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
             }
             [aiDiffBadgeLabel setTextColor:LMRawColor(aiIsOnline ? p.warning : p.muted)];
         } else if (aiPhase == AITransformError) {
-            [aiDiffBadgeLabel setStringValue:@"Couldn’t complete transform"];
+            [aiDiffBadgeLabel setStringValue:@"Not finished"];
             [aiDiffBadgeLabel setTextColor:LMRawColor(p.warning)];
         } else if (aiPhase == AITransformDone) {
             if (aiSourceChanged) {
@@ -1463,7 +1463,16 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
         @"ai_open_editor", @"op",
         [[aiResultText copy] autorelease], @"text", nil]);
-    readBrokerOp(@"done", 800);
+    NSDictionary *reply = readBrokerOp(@"done", 800);
+    if (reply && ![[reply objectForKey:@"ok"] boolValue]) {
+        // Not saved, so the result stays here to be copied.
+        committing = NO;
+        [[self window] makeKeyAndOrderFront:nil];
+        [aiDiffBadgeLabel setStringValue:@"Couldn’t save it. Copy the result instead."];
+        [aiDiffBadgeLabel setTextColor:LMRawColor(LMPaletteCurrent().warning)];
+        [[self window] makeFirstResponder:aiCopyBtn];
+        return;
+    }
     [self exitCleanly];
 }
 - (void)aiOpenInAssistant:(id)sender {
@@ -1547,7 +1556,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
         BOOL ok = [[msg objectForKey:@"ok"] boolValue];
         if (!ok) {
             [aiErrorText release];
-            aiErrorText = [([msg objectForKey:@"error"] ?: @"The provider could not complete the request.") copy];
+            aiErrorText = [([msg objectForKey:@"error"] ?: @"Something went wrong before the answer was finished. Try again.") copy];
             aiPhase = AITransformError;
             [self updateAITransformUI];
             [self refreshAIPreviewContent];

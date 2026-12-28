@@ -2193,7 +2193,7 @@ enum {
         status = [NSString stringWithFormat:@"%@ · %@", sel->name, sel->code];
         [statusLabel setTextColor:LMRawColor(p.muted)];
     } else if (mode == QIModeCaptures) {
-        status = @"No verified PNG captures found";
+        status = @"No screenshots yet";
         [statusLabel setTextColor:LMRawColor(p.muted)];
     } else {
         status = @"Try “em dash”, “rocket”, or 72 F to C";
@@ -2253,7 +2253,7 @@ enum {
             : @"Enter copies the result to the clipboard.\n\nShift+Enter copies the full equation.\n\nMore examples:\n• 72 F to C\n• 64 MiB to MB\n• 0xFF to dec  ·  42 to bin"];
     } else {
         [emptyLabel setStringValue:mode == QIModeCaptures
-            ? @"Take a screenshot to see verified PNG captures here."
+            ? @"Take a screenshot to see it here."
             : @"No matches. Try another word or type math like 128 * 1.0825."];
     }
     [self layoutUI];

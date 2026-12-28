@@ -18,12 +18,14 @@ import re
 import socket
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 from urllib.parse import quote
 import uuid
 
 import assistant_drivers
+import clock_format
 import recall
 import reference_mcp
 
@@ -192,6 +194,9 @@ def parse_date_selection(text: str, now: datetime | None = None) -> dict | None:
     m = _SLASH_DATE_RE.match(s)
     if m:
         mo, d, y, tail = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
+        # 03/04 is the third of April to most of the world. A number above 12 can only be the day.
+        if d <= 12 and (mo > 12 or clock_format.date_order() == 'DMY'):
+            mo, d = d, mo
         ok, minute = _parse_time_tail(tail)
         if not ok:
             return None
@@ -392,6 +397,15 @@ def _format_gfm_table(rows: list[list[str]], alignments: list[str]) -> str:
     return '\n'.join(out_lines)
 
 
+_WORD_RE = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*")
+
+
+def _capitalized(word: re.Match) -> str:
+    """“don't” is one word, so it becomes “Don't”. “o'brien” is a name and becomes “O'Brien”."""
+    first, mark, rest = re.fullmatch(r"([^'’]+)(['’]?)(.*)", word.group()).groups()
+    return first.capitalize() + mark + (rest.capitalize() if first.lower() in ('o', 'd', 'l') else rest.lower())
+
+
 def apply_deterministic_format(action_id: str, text: str) -> str:
     """Deterministic in-place text transforms applied as a single undo step."""
     if action_id == 'org.lumenstep.format:uppercase':
@@ -399,7 +413,7 @@ def apply_deterministic_format(action_id: str, text: str) -> str:
     if action_id == 'org.lumenstep.format:lowercase':
         return text.lower()
     if action_id == 'org.lumenstep.format:title-case':
-        return text.title()
+        return _WORD_RE.sub(_capitalized, text)
     if action_id == 'org.lumenstep.format:sort-lines':
         ends_nl = text.endswith('\n')
         lines = text.splitlines()
@@ -2278,12 +2292,17 @@ class ActionsBroker:
                     if not _permitted():
                         result_box['error'] = 'Cancelled.'
                         return
+                    # Half a result would replace the whole selection. So would none at all.
+                    if len(str(raw_out or '').encode('utf-8', 'replace')) > MAX_SELECTION_BYTES:
+                        raise RuntimeError('The result is too long to put back. Select less text and try again.')
                     sanitized = sanitize_provider_output({'text': raw_out})
                     final_txt = (sanitized['replacement_text'] or sanitized['draft_text'] or '').strip('\r')
                     if action_id == 'org.lumenstep.ai:table':
                         m_fence = _FENCED_BLOCK_RE.match(final_txt)
                         if m_fence and '|' in m_fence.group(1):
                             final_txt = m_fence.group(1).strip()
+                    if not final_txt.strip():
+                        raise RuntimeError('The answer was empty. Try again.')
                     result_box['ok'] = True
                     result_box['text'] = final_txt
                     if self._active_ai_req_id == req_id:
@@ -2296,7 +2315,11 @@ class ActionsBroker:
                         })
             except Exception as exc:
                 if not handle._cancel_event.is_set():
-                    msg = _strip_controls(str(exc) or 'The provider could not complete the transform.')[:240]
+                    # These two carry a sentence for the person. Anything else is a fault of ours.
+                    said = str(exc) if type(exc) in (RuntimeError, ValueError) else ''
+                    if not said:
+                        print(f'Actions: {type(exc).__name__}: {exc}', file=sys.stderr)
+                    msg = _strip_controls(said or 'Something went wrong before the answer was finished. Try again.')[:240]
                     result_box['error'] = msg
                     if self._active_ai_req_id == req_id:
                         self._deliver_ui_payload({
@@ -2437,10 +2460,12 @@ class ActionsBroker:
         if op == 'ai_open_editor':
             text = msg.get('text')
             self.committing = True
-            self._send({'op': 'done', 'ok': True})
-            if isinstance(text, str) and text:
-                self._open_note(_strip_controls(text))
-            self.dismiss()
+            saved = not (isinstance(text, str) and text) or self._open_note(_strip_controls(text))
+            self._send({'op': 'done', 'ok': saved})
+            if saved:
+                self.dismiss()
+            else:
+                self.committing = False
             return
 
         if op == 'ai_open_assistant':
@@ -2625,9 +2650,12 @@ class ActionsBroker:
             return
 
         if action_id == 'org.lumenstep.editor:new-note':
-            self._open_note(text)
-            self._send({'op': 'done', 'ok': True})
-            self.dismiss()
+            if self._open_note(text):
+                self._send({'op': 'done', 'ok': True})
+                self.dismiss()
+            else:
+                self._send({'op': 'show_preview', 'title': 'Couldn’t Make the Note',
+                            'body': 'The text could not be saved. Make sure there is free space, then try again.'})
             return
 
         if action_id == 'org.lumenstep.docs:explain-error':
@@ -2729,13 +2757,32 @@ class ActionsBroker:
             is_locked=self.lock_path.exists,
         )
 
-    def _open_note(self, text: str):
+    def _open_note(self, text: str) -> bool:
+        """Save the text as a private draft that is still there after signing out, and open it."""
+        state = os.environ.get('XDG_STATE_HOME') or ''
+        folder = (Path(state) if state.startswith('/') else Path.home() / '.local/state') / 'lumenstep/drafts'
+        if not self.personal:
+            folder = self.runtime / 'drafts'
+        stem = f'Selection {datetime.now():%Y-%m-%d %H-%M-%S}'
         try:
-            stamp = datetime.now().strftime('%Y-%m-%d %H-%M-%S')
-            target = self.runtime / f'Selection {stamp}.txt'
-            fd = os.open(target, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, 'w', encoding='utf-8') as out:
-                out.write(text)
-            self.desktop.open('Editor', args=[str(target)])
+            folder.mkdir(parents=True, exist_ok=True)
+            os.chmod(folder, 0o700)
+            for number in range(1, 100):
+                target = folder / (f'{stem}.txt' if number == 1 else f'{stem} {number}.txt')
+                try:
+                    fd = os.open(target, os.O_CREAT | os.O_WRONLY | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    break
+                except FileExistsError:
+                    continue
+            else:
+                return False
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as out:
+                    out.write(text)
+            except OSError:
+                target.unlink(missing_ok=True)
+                return False
         except OSError:
-            pass
+            return False
+        self.desktop.open('Editor', args=[str(target)])
+        return True

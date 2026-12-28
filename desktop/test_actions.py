@@ -90,6 +90,50 @@ class ActionsBrokerUnitTests(unittest.TestCase):
                 self.assertFalse(result['ok'])
                 self.assertFalse(any('must not be delivered' in str(row) for row in sent))
 
+    def test_half_an_answer_never_replaces_the_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            broker = ActionsBroker(SimpleNamespace(ambient=SimpleNamespace(allowed=lambda _key: True), assistant=None),
+                                   Path('/'), Path(tmp), '', True)
+            broker.lock_path = Path(tmp) / 'locked'
+            broker.selection_meta = {'types': ['text'], 'count': 1, 'revision': 3}
+            sent = []
+            broker._send = sent.append
+            provider = dict(provider_id='local', provider_name='On This Device', model='test', model_label='Test',
+                            effort='', location='local', badge='', destination='')
+            for answer, said in (
+                ('long ' * 9000, 'too long'), ('  \n', 'empty'),
+                (ValueError('Choose a model.'), 'Choose a model.'),
+                (KeyError('choices'), 'Something went wrong'),
+                (OSError(32, 'Broken pipe'), 'Something went wrong'),
+            ):
+                with self.subTest(said=said), patch.object(broker, '_context_provider_info', return_value=provider), \
+                        patch('sys.stderr'), patch('local_models.generate', side_effect=[answer]):
+                    del sent[:]
+                    result = broker.start_ai_transform('org.lumenstep.ai:writing-improvements', 'private', revision=3, wait=True)
+                    self.assertEqual((result['ok'], result['text']), (False, ''))
+                    done = [row for row in sent if row['op'] == 'ai_transform_done']
+                    self.assertEqual([row['ok'] for row in done], [False])
+                    self.assertIn(said, done[0]['error'])
+                    self.assertNotIn('Errno', done[0]['error'])
+
+    def test_a_note_from_a_selection_outlives_the_session(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(os.environ, {'XDG_STATE_HOME': f'{tmp}/state', 'LUMEN_RUN': f'{tmp}/run'}):
+            opened, sent = [], []
+            desktop = SimpleNamespace(open=lambda app, args: opened.append((app, Path(args[0]))))
+            broker = ActionsBroker(desktop, Path('/'), Path(tmp), '', True)
+            broker._send = sent.append
+            for text in ('first', 'second'):
+                self.assertTrue(broker._open_note(text))
+            # Two in the same second are two notes, and neither is in the folder that signing out empties.
+            self.assertEqual([path.read_text() for _app, path in opened], ['first', 'second'])
+            for _app, path in opened:
+                self.assertEqual(path.parent, Path(tmp) / 'state/lumenstep/drafts')
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            with patch('actions_broker.os.open', side_effect=OSError(28, 'No space left')):
+                broker._dispatch_selection({'id': 'org.lumenstep.editor:new-note'}, 'third', 1)
+            self.assertEqual((len(opened), sent[-1]['title']), (2, 'Couldn’t Make the Note'))
+
     def test_context_model_selection_ignores_connected_services(self):
         with tempfile.TemporaryDirectory() as tmp:
             broker = ActionsBroker(SimpleNamespace(), Path('/'), Path(tmp), '', True)
@@ -123,6 +167,11 @@ class ActionsBrokerUnitTests(unittest.TestCase):
         self.assertEqual(parse_date_selection('December 24, 2026', ref)['date'], '2026-12-24')
         self.assertEqual(parse_date_selection('24 Dec 2026', ref)['date'], '2026-12-24')
         self.assertEqual(parse_date_selection('12/24/2026', ref)['date'], '2026-12-24')
+        for order, day in (('MDY', '2026-03-04'), ('DMY', '2026-04-03')):
+            with patch('clock_format.date_order', return_value=order):
+                self.assertEqual(parse_date_selection('03/04/2026', ref)['date'], day)
+                self.assertEqual(parse_date_selection('24/12/2026', ref)['date'], '2026-12-24')
+                self.assertEqual(parse_date_selection('12/24/2026', ref)['date'], '2026-12-24')
         r_tom = parse_date_selection('Tomorrow at 3pm', ref)
         self.assertEqual((r_tom['date'], r_tom['minute']), ('2026-12-22', 15 * 60))
         self.assertIsNone(parse_date_selection('2026-02-30', ref))
@@ -136,6 +185,8 @@ class ActionsBrokerUnitTests(unittest.TestCase):
 
     def test_deterministic_formats(self):
         self.assertEqual(apply_deterministic_format('org.lumenstep.format:title-case', 'hello lumen world'), 'Hello Lumen World')
+        self.assertEqual(apply_deterministic_format('org.lumenstep.format:title-case', "don't ask o'BRIEN, it’s élan"),
+                         "Don't Ask O'Brien, It’s Élan")
         self.assertEqual(apply_deterministic_format('org.lumenstep.format:uppercase', 'Abc'), 'ABC')
         self.assertEqual(apply_deterministic_format('org.lumenstep.format:lowercase', 'AbC'), 'abc')
         self.assertEqual(
