@@ -274,6 +274,36 @@ def check_sound_and_displays(d):
     print('Sound and Displays: everyday words, still found by the old ones')
 
 
+def check_adaptive_brightness(d):
+    screen = dict(names=['Built-in Display'], selected=0, enabled=True, positions=[], modes=['1920 × 1200   60.00 Hz'],
+                  mode=0, scales=[1], scale_labels=['100%'], scale=0, transforms=['Normal'], transform=0)
+    page = Page(d, 'displays', screens=screen)
+    assert 'autoDisplayBrightness' not in json.loads(Path(OUT, 'settings-frames.json').read_text())
+    page.show(adaptiveBrightness=dict(autoDisplayBrightness=0))
+    page.shot('adaptive-display-off')
+    d.goto('automatic brightness')
+    d.focused('Automatic brightness')
+    expect(d.press('space'), 'autoDisplayBrightness', 1)
+    page.show(adaptiveBrightness=dict(autoDisplayBrightness=1))
+    d.key('Escape')
+    page.shot('adaptive-display-on')
+    d.resize(650, 825)
+    d.goto('automatic brightness')
+    d.focused('Automatic brightness')
+    expect(d.press('space'), 'autoDisplayBrightness', 0)
+    page.show(adaptiveBrightness=dict(autoDisplayBrightness=0))
+    d.key('Escape')
+    page.shot('adaptive-display-compact')
+    d.resize(900, 1240)
+    page = Page(d, 'power', power=dict(kbdBrightness=50))
+    assert 'autoKeyboardBrightness' not in json.loads(Path(OUT, 'settings-frames.json').read_text())
+    page.show(adaptiveBrightness=dict(autoKeyboardBrightness=0))
+    expect(d.click('autoKeyboardBrightness'), 'autoKeyboardBrightness', 1)
+    page.show(adaptiveBrightness=dict(autoKeyboardBrightness=1))
+    page.shot('adaptive-keyboard-on')
+    print('Adaptive brightness: unsupported controls are hidden, and both switches accept input')
+
+
 def check_input(d):
     inputs = {'layoutNames': ['System default', 'English (US)', 'German'], 'layout': 1,
               'secondNames': ['None', 'French', 'Spanish'], 'second': 0,
@@ -672,7 +702,7 @@ def check_stopping(d):
     print('Asked to stop while it draws a page, Settings stops, fifteen times of fifteen')
 
 
-CHECKS = [check_desktop, check_wallpaper, check_appearance, check_typography, check_lock, check_power, check_sound_and_displays, check_input, check_about,
+CHECKS = [check_desktop, check_wallpaper, check_appearance, check_typography, check_lock, check_power, check_sound_and_displays, check_adaptive_brightness, check_input, check_about,
           check_privacy, check_users, check_printers, check_casting, check_actions, check_actions_tabs,
           check_network, check_preview,
           check_stopping]

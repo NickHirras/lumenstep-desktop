@@ -176,6 +176,7 @@ static const Destination destinations[]={
     {3,@"display.mode",@"Resolution",@"refresh rate hz picture sharp smooth"},
     {3,@"display.scale",@"Scale",@"scaling zoom"},
     {3,@"display.transform",@"Orientation",@"rotation rotate portrait landscape"},
+    {3,@"autoDisplayBrightness",@"Automatic brightness",@"adaptive display brightness ambient light sensor dim screen"},
     {3,@"autorotate.enabled",@"Automatic screen rotation",@"auto rotate portrait landscape sensor tablet convertible orientation"},
     {10,@"input.layout",@"Primary layout",@"keyboard"},
     {10,@"input.second",@"Second layout",@"keyboard switch"},
@@ -267,6 +268,7 @@ static const Destination destinations[]={
     {6,@"autoSaverLevel",@"Battery Saver turns on",@"automatic battery saver low dim power saving 15 20 30"},
     {6,@"criticalAction",@"At 5% battery",@"critical suspend hybrid sleep hibernate 5 empty"},
     {6,@"brightness",@"Brightness",@"backlight"},
+    {6,@"autoKeyboardBrightness",@"Automatic keyboard backlight",@"adaptive keyboard brightness ambient light sensor dim keys"},
     {6,@"kbdBrightness",@"Keyboard backlight",@"keys illumination led brightness"},
     {6,@"displayOff",@"Turn display off after",@"screen blank dpms monitor power save"},
     {6,@"sleepDelay",@"Suspend after",@"put computer to sleep after automatic idle battery plugged in"},
@@ -4578,6 +4580,8 @@ static BOOL wholeState(id message) {
                 const Destination *d=destinations+j;
                 if (item->page!=d->page) continue;
                 if (item->page==10 && ![field(state,@"inputs") count] && d->tab!=4) continue;
+                if (([d->key isEqual:@"autoDisplayBrightness"] || [d->key isEqual:@"autoKeyboardBrightness"])
+                    && !field(field(state,@"adaptiveBrightness"),d->key)) continue;
                 if ([d->key isEqual:@"about.report"] && ![field(state,@"hardwareReport") count]) continue;
                 NSString *name=[NSString stringWithFormat:@"%@ %@",d->name,item->title];
                 if (!matchesSearch(terms,name,d->aliases)) continue;
@@ -5867,6 +5871,11 @@ static BOOL wholeState(id message) {
         else [self row:@"Keyboard backlight" detail:pct(number(power,@"kbdBrightness"))];
     }
 
+    NSDictionary *adaptive=field(state,@"adaptiveBrightness");
+    if (live && field(adaptive,@"autoKeyboardBrightness"))
+        [self check:@"Automatic keyboard backlight" detail:@"Lights the keys in dim rooms."
+                 key:@"autoKeyboardBrightness" on:number(adaptive,@"autoKeyboardBrightness")];
+
     [self powerRulesFor:power live:live];
 
     [self heading:@"Stay awake"];
@@ -6369,6 +6378,12 @@ static BOOL wholeState(id message) {
         LMPreferenceRow *moveRow=[form addRow:@"Move selected display" controls:directions];
         moveRow->hugControls=YES;
         moveRow->gap=LMSpace4;
+    }
+    NSDictionary *adaptive=field(state,@"adaptiveBrightness");
+    if (number(state,@"seat") && number(state,@"personal") && field(adaptive,@"autoDisplayBrightness")) {
+        if (several) [self heading:@"Built-in display"];
+        [self check:@"Automatic brightness" detail:@"Adjusts the built-in display to the light around you."
+                 key:@"autoDisplayBrightness" on:number(adaptive,@"autoDisplayBrightness")];
     }
 }
 - (void)backgrounds {

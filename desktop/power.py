@@ -885,7 +885,8 @@ def sanitize_power_config(raw, *, has_battery=True, legacy_idle_delay=None):
         'critical_action': _choice(raw.get('critical_action'), CRITICAL_ACTIONS, 'suspend'),
     }
     for key, default in (('auto_saver', True), ('manual_saver', False),
-                         ('agent_keep_awake', True), ('ssh_keep_awake_ac', True)):
+                         ('agent_keep_awake', True), ('ssh_keep_awake_ac', True),
+                         ('adaptive_display', False), ('adaptive_keyboard', False)):
         config[key] = raw[key] if isinstance(raw.get(key), bool) else default
     for source, base in defaults.items():
         rule = raw.get(source) if isinstance(raw.get(source), dict) else {}
@@ -1509,6 +1510,7 @@ class PowerManager:
         self._rule_pending = False
         self._critical_done = False
         self._baseline = None
+        self.adaptive_display = False
         self._settling = 0
         self._lid = None
         self._suspend_until = 0.0
@@ -1560,6 +1562,11 @@ class PowerManager:
             raise ValueError('Unknown power preference')
         self._edit(self.config, key, value)
         self.apply_policy()
+
+    def set_adaptive_brightness(self, key, enabled):
+        if key not in ('adaptive_display', 'adaptive_keyboard') or type(enabled) is not bool:
+            raise ValueError('Unknown automatic brightness preference')
+        self._edit(self.config, key, enabled)
 
     def set_rule(self, source, key, value):
         allowed = {'profile': PROFILE_ORDER, 'display_off': DISPLAY_OFF_DELAYS, 'lock_delay': LOCK_DELAYS,
@@ -1751,6 +1758,7 @@ class PowerManager:
                 return
         self._baseline = percent
         if (percent is not None and previous is not None and not settling and self.can_edit
+                and not self.adaptive_display
                 and abs(percent - previous) > self._tolerance(self._state['backlight'])):
             self._remember_brightness(percent)  # Brightness keys bypass the shell controls.
 
@@ -1759,7 +1767,7 @@ class PowerManager:
         if profiles.get('available') and rule['profile'] in profiles.get('profiles', ()):
             self._set_profile(rule['profile'])
         light = state.get('backlight')
-        if light and rule['brightness'] and rule['brightness'] != light.get('percent'):
+        if not self.adaptive_display and light and rule['brightness'] and rule['brightness'] != light.get('percent'):
             self._send(f"brightness {rule['brightness']}".encode('ascii'))
             self._baseline = rule['brightness']
             self._settling = 2
@@ -1799,7 +1807,12 @@ class PowerManager:
         dim_delay, dim, restore = 0, 100, 100
         if display_off >= 60 and self._baseline is not None:
             dim_delay = max(30, round(display_off * .8))
-            dim, restore = max(15, round(self._baseline * .5)), self._baseline
+            # The seat restores the actual pre-dim level. Keep the idle timer
+            # stable as room light changes, except when Battery Saver owns it.
+            if self.adaptive_display and not self.saver.saver_active:
+                dim, restore = 15, 100
+            else:
+                dim, restore = max(15, round(self._baseline * .5)), self._baseline
         suspending = self.clock() < self._suspend_until
         # Desktops report docked displays constantly. Only a lid needs an inhibitor.
         has_lid = bool((self._state.get('lid') or {}).get('present')

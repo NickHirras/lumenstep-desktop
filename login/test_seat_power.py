@@ -177,9 +177,11 @@ class SeatPowerTests(unittest.TestCase):
         level.write_text('143\n')
         self.send(b'dim-apply')
         self.assertEqual(level.read_text(), '40\n')
+        self.assertTrue((self.runtime / 'display-idle-dim').exists())
         self.send(b'dim-apply')
         self.send(b'dim-restore')
         self.assertEqual(level.read_text(), '143\n')
+        self.assertFalse((self.runtime / 'display-idle-dim').exists())
 
         # A brightness key while dimmed wins, and later restores do nothing.
         self.send(b'dim-apply')
@@ -285,8 +287,10 @@ class PowerPolicyTests(unittest.TestCase):
     def test_full_pipeline(self):
         args = self.args(self.policy(lock_delay=300, display_off=360, dim_delay=240, sleep_delay=900))
         self.assertEqual(self.timeouts(args), ['240', '360', '300', '900'])
-        self.assertEqual(args[args.index('360') + 1:][:3],
-                         ["/usr/bin/wlopm --off '*'", 'resume', "/usr/bin/wlopm --on '*'"])
+        off, resume, on = args[args.index('360') + 1:][:3]
+        self.assertEqual(resume, 'resume')
+        self.assertTrue(off.startswith("/usr/bin/wlopm --off '*'"))
+        self.assertTrue(on.startswith("/usr/bin/wlopm --on '*'"))
         self.assertEqual(args[args.index('300') + 1], LOCK)
         self.assertTrue(args[args.index('900') + 1].endswith(' suspend'))
         self.assertEqual(args[-4:], ['before-sleep', LOCK, 'lock', LOCK])
@@ -307,6 +311,20 @@ class PowerPolicyTests(unittest.TestCase):
         with patch.object(seat.shutil, 'which', return_value=None):
             self.assertEqual(self.timeouts(self.args(policy, wlopm_bin=None)), ['240', '300', '900'])
         self.assertEqual(self.timeouts(self.args(policy, runtime_dir=None)), ['360', '300'])
+
+    def test_display_off_marker_follows_successful_blanking_and_wake(self):
+        runtime = self.runtime / "room's display"
+        runtime.mkdir()
+        policy = self.policy(display_off=60)
+        args = self.args(policy, runtime_dir=runtime, wlopm_bin='/usr/bin/true')
+        off, _, on = args[args.index('60') + 1:][:3]
+        marker = runtime / 'display-off'
+        subprocess.run(['sh', '-c', off], check=True)
+        self.assertTrue(marker.exists())
+        subprocess.run(['sh', '-c', on], check=True)
+        self.assertFalse(marker.exists())
+        subprocess.run(['sh', '-c', off.replace('/usr/bin/true', '/usr/bin/false')], check=False)
+        self.assertFalse(marker.exists())
 
     def test_commands_survive_the_shell(self):
         # swayidle passes each command to sh -c, so run one the same way.

@@ -156,9 +156,13 @@ def handle(request, lock, runtime):
             if wlopm:
                 execute(wlopm, '--off' if request == b'dpms off' else '--on', '*')
         elif request == b'dim-apply':
+            (runtime / 'display-idle-dim').touch()
             dim(load_power_policy(runtime, None)['dim_percent'])
         elif request == b'dim-restore':
-            undim()
+            try:
+                undim()
+            finally:
+                (runtime / 'display-idle-dim').unlink(missing_ok=True)
         elif re.fullmatch(rb'brightness ([1-9][0-9]?|100)', request):
             percent = int(request.split()[1])
             device, maximum = backlight()

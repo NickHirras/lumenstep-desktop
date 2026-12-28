@@ -12,6 +12,7 @@ from gi.repository import Gtk, GLib, Gdk
 import displays as D
 import media
 import power
+from adaptive_brightness import AmbientBrightness, PREFERENCES as ADAPTIVE_LIGHTS
 import wifi
 import account_formats
 import clock_format
@@ -152,6 +153,8 @@ def may_send_hardware_report():
     return bool(hardware_report.stand_in() or (PERSONAL and SEAT and os.getenv('LUMEN_INSTALLED') == '1'))
 
 
+ADAPTIVE_SETTINGS = {'autoDisplayBrightness': 'brightness', 'autoKeyboardBrightness': 'kbdBrightness'}
+
 # What a network request says while it runs, and when it did not happen. Why it did not goes to the
 # session log, where the service's own name belongs.
 NETWORK_WAITING = dict(wireless='Changing Wi-Fi…', scan='Looking for networks…', saved='Reading saved networks…',
@@ -181,7 +184,7 @@ def setting_page(key):
         return PAGES[{'display': 'displays', 'user': 'users', 'computerName': 'about'}.get(prefix, prefix)]
     if prefix in ('dictation', 'osk'):
         return PAGES['input']
-    if prefix == 'autorotate':
+    if prefix in ('autorotate', 'autoDisplayBrightness'):
         return PAGES['displays']
     if prefix in ('recent', 'demo'):
         return PAGES['privacy']
@@ -193,7 +196,7 @@ def setting_page(key):
         return PAGES['typography']
     if prefix in ('gallery', 'startup', 'size', 'dodge', 'clock', 'timeZone', 'formats', 'widgets', 'place'):
         return PAGES['desktop']
-    if key in ('brightness', 'kbdBrightness', 'suspend', 'powerProfile', 'autoSaver', 'stayAwake',
+    if key in ('brightness', 'kbdBrightness', 'autoKeyboardBrightness', 'suspend', 'powerProfile', 'autoSaver', 'stayAwake',
                'stayAwakeDuration', 'chargeLimit', *POWER_CHOICES):
         return PAGES['power']
     if key in ('idle', 'lock'):
@@ -400,6 +403,9 @@ class Settings:
         self.charge_limit_pending = False
         self._lid_timer = 0
         self.power_controls = status_controls.PowerControls(self, self.can_control_power)
+        self.adaptive_brightness = (
+            AmbientBrightness(RUNTIME, self.refresh_once) if PERSONAL and SEAT and INSTALLED else None
+        )
         self.battery = Indicator('Power', 'battery-symbolic')
         self.pool = ThreadPoolExecutor(max_workers=1)
         # A level or switch must not wait behind a slow status reading.
@@ -556,6 +562,38 @@ class Settings:
                 self.live.expect(key, int(percent), device=device['device'],
                                  within=power.level_rounding(device), give_up=live_values.GIVE_UP_MS)
         self.request(action)
+
+    def _adaptive_available(self):
+        sensor = getattr(self, 'adaptive_brightness', None)
+        return bool(sensor and sensor.available and self.can_control_power())
+
+    def _adaptive_snapshot(self, state):
+        if not self._adaptive_available():
+            return {}
+        config = self.power_manager.config
+        return {setting: int(config[ADAPTIVE_LIGHTS[key]]) for setting, key in ADAPTIVE_SETTINGS.items()
+                if state[power.LIGHTS[key][0]]}
+
+    def _follow_room_light(self, state):
+        sensor = getattr(self, 'adaptive_brightness', None)
+        if sensor is None:
+            return
+        config = self.power_manager.config
+        lights = {key: state[name] for key, (name, _) in power.LIGHTS.items()}
+        enabled = {key: config[pref] for key, pref in ADAPTIVE_LIGHTS.items()}
+        paused = (not self.can_control_power() or self.battery_saver.saver_active
+                  or state['lid'].get('state') == 'Closed')
+        for key, percent in sensor.update(lights, enabled, paused=paused).items():
+            light = lights[key]
+            raw = round(light['max'] * percent / 100)
+            if percent:
+                raw = max(1, raw)
+            if raw == light['raw']:
+                continue
+            command = power.LIGHTS[key][1]
+            if self.request(f'{command} {percent}'.encode('ascii')):
+                self.live.expect(key, percent, device=light['device'], within=power.level_rounding(light),
+                                 give_up=live_values.GIVE_UP_MS)
 
     def level_shown(self):
         """A display or keyboard level moved under someone's hand. Move it on the other open surface."""
@@ -1159,6 +1197,8 @@ class Settings:
                 self._on_battery_hazard(self.battery_saver.alert_stage, battery['capacity'], (), silent=True)
         was_saver = self.battery_saver.saver_active
         prev_stage = self.battery_saver.alert_stage
+        self.power_manager.adaptive_display = bool(
+            self._adaptive_available() and state['backlight'] and self.power_manager.config['adaptive_display'])
         self.power_manager.observe(
             state, self.power_profiles, can_edit=can_power,
             agents=self._running_agents(data), ssh_sessions=data.get('ssh_sessions', 0),
@@ -1172,6 +1212,7 @@ class Settings:
             GLib.timeout_add(450, self.refresh_once)
         self.sync_power_indicator(battery)
         self._watch_lid(state['lid'])
+        self._follow_room_light(state)
         # A power rule may have just asked for another level.
         state = power.shown_power_state(self.live, upower=self.upower)
         self.power_controls.update(state, profiles=self.power_profiles,
@@ -1793,6 +1834,7 @@ class Settings:
                                    clearOnLock=history.clear_on_lock, persist=history.persist,
                                    available=history.available, error=history.error) if history else {},
                     notifications=self.notification_preferences(), canUndo=bool(self.undo), canRedo=bool(self.redo),
+                    adaptiveBrightness=self._adaptive_snapshot(state),
                     brightness=(state['backlight'] or {}).get('percent'),
                     lid=power.format_lid(state['lid']),
                     battery=(power.format_battery(state['battery']) + ' · Battery Saver active'
@@ -2258,6 +2300,8 @@ class Settings:
                     'terminalFont': list(self.monospace).index(self.terminal['face']), 'terminalSize': self.terminal['size']}
         if key == 'idle' and SEAT and PERSONAL:
             return {key: idle_index()}
+        if key in ADAPTIVE_SETTINGS and getattr(self, 'adaptive_brightness', None) is not None:
+            return {key: int(self.power_manager.config[ADAPTIVE_LIGHTS[ADAPTIVE_SETTINGS[key]]])}
         if key == 'autoSaver' and PERSONAL and getattr(self, 'battery_saver', None) is not None:
             return {key: int(self.battery_saver.auto_saver)}
         if key in POWER_CHOICES and PERSONAL:
@@ -2477,6 +2521,13 @@ class Settings:
                 manager.set_rule(manager.source or 'ac', 'lock_delay', DELAYS[value])
             if not manager or manager.policy_revision == published:
                 self.request(b'idle')
+        elif key in ADAPTIVE_SETTINGS:
+            if self.adaptive_brightness is None or type(value) not in (int, bool) or value not in (0, 1):
+                raise ValueError()
+            light = ADAPTIVE_SETTINGS[key]
+            self.power_manager.set_adaptive_brightness(ADAPTIVE_LIGHTS[light], bool(value))
+            self.adaptive_brightness.reset(light)
+            self.refresh_once()
         elif key == 'autoSaver' and PERSONAL and getattr(self, 'battery_saver', None) is not None:
             if value not in (0, 1, False, True):
                 raise ValueError()

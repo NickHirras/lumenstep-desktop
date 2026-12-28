@@ -698,6 +698,17 @@ class PowerConfigTests(unittest.TestCase):
         self.assertEqual(config['battery']['sleep_delay'], 300)
         self.assertEqual(config['battery']['lid_action'], 'suspend')
 
+    def test_automatic_brightness_preferences_are_off_by_default_and_independent(self):
+        config = power.load_power_config(self.path)
+        self.assertIs(config['adaptive_display'], False)
+        self.assertIs(config['adaptive_keyboard'], False)
+        config['adaptive_display'] = True
+        power.save_power_config(config, self.path)
+        power.save_power_preferences({'auto_saver': False}, self.path)
+        saved = power.load_power_config(self.path)
+        self.assertIs(saved['adaptive_display'], True)
+        self.assertIs(saved['adaptive_keyboard'], False)
+
     def test_saver_switch_keeps_the_other_rules(self):
         config = power.load_power_config(self.path)
         config['battery']['sleep_delay'] = 1800
@@ -789,6 +800,28 @@ class PowerManagerTests(unittest.TestCase):
         self.assertIn(b'brightness 90', self.sent)
         saved = power.load_power_config(self.root / 'power.json')
         self.assertEqual((saved['battery']['brightness'], saved['ac']['brightness']), (45, 90))
+
+    def test_automatic_display_levels_keep_manual_source_choices_and_idle_timers(self):
+        manager = self.manager
+        manager.config['ac']['brightness'] = 75
+        manager.config['battery']['brightness'] = 60
+        manager.set_adaptive_brightness('adaptive_display', True)
+        manager.adaptive_display = True
+        self.observe(ac=True)
+        self.assertEqual(self.light, 80)
+        revision = manager.policy_revision
+        self.light = 35
+        self.observe(ac=True)
+        self.assertEqual(manager.policy_revision, revision)
+        self.assertEqual(manager.config['ac']['brightness'], 75)
+        self.observe(ac=False)
+        self.assertEqual(self.light, 35)
+        self.assertEqual(manager.config['battery']['brightness'], 60)
+        manager.note_brightness(65)
+        self.assertEqual(manager.config['battery']['brightness'], 65)
+        self.light = 65
+        self.observe(ac=False, capacity=20)
+        self.assertEqual(self.light, 39)
 
     def test_brightness_keys_are_remembered_but_idle_dimming_is_not(self):
         self.observe(); self.observe()

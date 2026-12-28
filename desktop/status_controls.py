@@ -175,6 +175,9 @@ class PowerControls:
 
     def show_light(self, key, value):
         """Show a level while the person sets it, without reading the hardware."""
+        sensor = getattr(self.settings, 'adaptive_brightness', None)
+        if sensor is not None:
+            sensor.levels.note_manual(key)
         self.unsaved[key] = value
         self.state = dict(self.state, **{key: value})
         if self.output:

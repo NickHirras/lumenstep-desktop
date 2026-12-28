@@ -52,8 +52,12 @@ def build_swayidle_args(lock_cmd, policy, *, runtime_dir=None, wlopm_bin=None):
         wlopm = wlopm_bin or shutil.which('wlopm')
         if policy['display_off'] > 0 and wlopm:
             wlopm = shlex.quote(str(wlopm))
-            args += ['timeout', str(policy['display_off']), f"{wlopm} --off '*'",
-                     'resume', f"{wlopm} --on '*'"]
+            off, on = f"{wlopm} --off '*'", f"{wlopm} --on '*'"
+            if runtime_dir:
+                marker = shlex.quote(str(Path(runtime_dir) / 'display-off'))
+                off += f' && touch {marker}'
+                on += f' && rm -f {marker}'
+            args += ['timeout', str(policy['display_off']), off, 'resume', on]
         if policy['lock_delay'] > 0:
             args += ['timeout', str(policy['lock_delay']), lock]
         if runtime_dir and policy['sleep_delay'] > 0 and not policy['keep_awake']:

@@ -68,7 +68,7 @@ COPY desktop/LumenMenus.m desktop/build-menus desktop/lumen-open-dispatch.c \
      desktop/lumen-media-key.c desktop/mic-peak.c \
      desktop/art.py desktop/decorations.py desktop/desktop_trash.py desktop/launcher_search.py \
      desktop/LumenShell.m desktop/Native*.inc desktop/build-shell \
-     desktop/osk.py desktop/osk_engine.py desktop/osk_lexicon.tsv desktop/autorotate.py \
+     desktop/osk.py desktop/osk_engine.py desktop/osk_lexicon.tsv desktop/autorotate.py desktop/adaptive_brightness.py \
      desktop/LumenNowPlaying.m desktop/build-now-playing \
      desktop/LumenAccessibility.m desktop/build-accessibility \
      desktop/LumenQuickInsert.m desktop/build-quick-insert \
@@ -98,7 +98,7 @@ COPY google/LumenReview.m google/build-review google/
 RUN bash desktop/build-shell-components
 COPY --chmod=0755 desktop/lumen /usr/bin/lumen
 COPY --chmod=0644 desktop/lumen.bash /usr/share/bash-completion/completions/lumen
-COPY --chmod=0644 desktop/appearance.py desktop/clock_format.py desktop/formats-locales.tsv desktop/clock_calendar.py desktop/session_restore.py desktop/tile_pairs.py desktop/preferences.py desktop/catalog.py desktop/dock_stacks.py desktop/desktop_trash.py desktop/launcher_search.py desktop/open_claims.py desktop/recent_history.py desktop/quick_settings.py desktop/osk.py desktop/osk_engine.py desktop/osk_lexicon.tsv desktop/autorotate.py /usr/lib/lumenstep/desktop/
+COPY --chmod=0644 desktop/appearance.py desktop/clock_format.py desktop/formats-locales.tsv desktop/clock_calendar.py desktop/session_restore.py desktop/tile_pairs.py desktop/preferences.py desktop/catalog.py desktop/dock_stacks.py desktop/desktop_trash.py desktop/launcher_search.py desktop/open_claims.py desktop/recent_history.py desktop/quick_settings.py desktop/osk.py desktop/osk_engine.py desktop/osk_lexicon.tsv desktop/autorotate.py desktop/adaptive_brightness.py /usr/lib/lumenstep/desktop/
 COPY desktop/widget_bundles desktop/widget_bundles/
 COPY desktop/widget_bundles /usr/lib/lumenstep/desktop/widget_bundles/
 COPY --chmod=0755 desktop/check-widget-bundle /usr/lib/lumenstep/desktop/check-widget-bundle

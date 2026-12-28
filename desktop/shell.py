@@ -683,6 +683,8 @@ class Desktop:
             self.settings.quick_settings.hide()
         self.clipboard.dismiss_quick_insert()
         self.clipboard.actions.dismiss()
+        if self.settings.adaptive_brightness is not None:
+            self.settings.adaptive_brightness.shutdown()
         self.settings.bluetooth_service.shutdown()
         self.settings.printer_service.shutdown()
         self.clipboard.shutdown()
