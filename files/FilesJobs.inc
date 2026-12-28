@@ -676,8 +676,8 @@ static id filesMakeWork(NSString *path, id context, LMDiskAsk *ask)
     if (inside) [message appendFormat:@"%@%@ %llu %@ inside.",machines ? @" " : @"",
         count == 1 ? @"This folder has" : holding == 1 ? @"One folder has" : @"The folders have",inside,inside == 1 ? @"item" : @"items"];
     if (hidden) [message appendFormat:@"%@%@",[message length] ? @" " : @"",
-        count == 1 ? @"This is a hidden item." : hidden == count ? @"All of them are hidden." : hidden == 1 ? @"One of them is hidden."
-            : [NSString stringWithFormat:@"%lu of them are hidden.",(unsigned long)hidden]];
+        count == 1 ? @"This is a hidden item." : hidden == count ? [NSString stringWithFormat:@"All %lu items are hidden.",(unsigned long)count]
+            : [NSString stringWithFormat:@"%lu of the %lu items %@ hidden.",(unsigned long)hidden,(unsigned long)count,hidden == 1 ? @"is" : @"are"]];
     [message appendFormat:@"%@You can’t undo this.",[message length] ? @" " : @""];
     if (machines) [message appendString:machines == 1 ? @" Your original image will stay where it is."
         : @" Your original images will stay where they are."];
