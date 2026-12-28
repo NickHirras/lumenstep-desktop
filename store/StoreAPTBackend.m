@@ -1741,7 +1741,7 @@ static BOOL requiresSnapdInString(NSString *text) {
         [preview setOk:NO];
         [info setObject:names forKey:@"blocked"];
         [preview setErrorMessage:[NSString stringWithFormat:
-            @"Updating everything at once would remove %@. Update System Packages never removes software, so nothing was changed. Update apps one at a time to decide.",
+            @"Updating everything at once would remove %@. Update System Software never removes software, so nothing was changed. Update apps one at a time to decide.",
             [names componentsJoinedByString:@", "]]];
     } else if (![result status] && !updates && ![[preview toInstall] count]) {
         [preview setOk:NO];
