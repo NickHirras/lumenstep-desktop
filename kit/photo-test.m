@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// Photos upright and small: all eight ways a camera can be held, what a
+// header says, and headers made to mislead.
+#import "LumenPhoto.h"
+#include <assert.h>
+#include <stdio.h>
+
+// A JPEG or TIFF header with an orientation, in either byte order.
+static NSData *header(int turn, int wide, int high, BOOL little)
+{
+    uint8_t exif[26] = { 0 };
+    memcpy(exif, little ? "II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0" : "MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01", 18);
+    exif[little ? 18 : 19] = (uint8_t)turn;
+    NSMutableData *d = [NSMutableData dataWithBytes:"\xff\xd8\xff\xe1\0\x22" "Exif\0\0" length:12];
+    [d appendBytes:exif length:26];
+    uint8_t frame[] = { 0xff, 0xc0, 0, 11, 8, high >> 8, high, wide >> 8, wide, 1, 1, 0x11, 0 };
+    [d appendBytes:frame length:sizeof frame];
+    return d;
+}
+
+static NSBitmapImageRep *bitmap(int w, int h, int parts)
+{
+    NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h
+        bitsPerSample:8 samplesPerPixel:parts hasAlpha:parts == 4 isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace
+        bytesPerRow:w * parts bitsPerPixel:parts * 8] autorelease];
+    memset([rep bitmapData], 255, (size_t)(w * h * parts));
+    return rep;
+}
+
+int main(void)
+{
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    // Three by two, each pixel its own number. Rows of what each turn should show.
+    static const char *upright[] = { "", "012345", "210543", "543210", "345012", "031425", "304152", "524130", "251403" };
+    NSBitmapImageRep *six = bitmap(3, 2, 3);
+    for (int i = 0; i < 6; i++) memset([six bitmapData] + i * 3, i * 10, 3);
+    for (int turn = 1; turn <= 8; turn++) {
+        NSBitmapImageRep *made = LMPhotoUpright(six, turn, 100);
+        assert([made pixelsWide] == (turn < 5 ? 3 : 2) && [made pixelsHigh] == (turn < 5 ? 2 : 3));
+        for (int i = 0; i < 6; i++) assert([made bitmapData][i * 3] == (upright[turn][i] - '0') * 10);
+        for (int little = 0; little < 2; little++) {
+            LMPhotoFacts said = LMPhotoLook(header(turn, 4000, 3000, little));
+            assert(said.turn == turn && said.wide == (turn < 5 ? 4000 : 3000) && said.high == (turn < 5 ? 3000 : 4000));
+        }
+    }
+    // Cut off anywhere, or with a length that runs past the end, it says less and reads no further.
+    NSData *whole = header(6, 4000, 3000, YES);
+    for (NSUInteger cut = 0; cut < [whole length]; cut++) {
+        void *exact = malloc(cut ?: 1);
+        memcpy(exact, [whole bytes], cut);
+        LMPhotoLook([NSData dataWithBytesNoCopy:exact length:cut freeWhenDone:YES]);
+    }
+    NSMutableData *wrong = [NSMutableData dataWithData:whole];
+    memset((uint8_t *)[wrong mutableBytes] + 16, 0xff, 4);      // The directory is said to be far away.
+    assert(LMPhotoLook(wrong).turn == 1);
+    // A small file that would fill the memory is refused by its header.
+    uint8_t png[33] = "\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\xff\xff\0\0\xff\xff\x08\x06";
+    LMPhotoFacts bomb;
+    assert(!LMPhotoMake([NSData dataWithBytes:png length:33], 100, &bomb) && LMPhotoTooLarge(bomb) && bomb.wide == 65535);
+    assert(!LMPhotoTooLarge((LMPhotoFacts){ 12000, 9000, 1 }));
+    // A large photo is kept small and says how large it is. Clear stays clear.
+    NSBitmapImageRep *large = bitmap(3000, 1000, 4);
+    memset([large bitmapData], 0, 3000 * 4 * 500);
+    NSData *file = [large representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]];
+    NSImage *shown = LMPhotoMake(file, 300, NULL);
+    NSBitmapImageRep *kept = [[shown representations] objectAtIndex:0];
+    assert([shown size].width == 3000 && [shown size].height == 1000 && [kept pixelsWide] == 300 && [kept pixelsHigh] == 100);
+    assert([kept bitmapData][3] == 0 && [kept bitmapData][99 * [kept bytesPerRow] + 3] == 255);
+    assert(!LMPhotoMake([@"This is not a picture at all." dataUsingEncoding:NSUTF8StringEncoding], 100, NULL));
+    puts("Photos upright, small, and headers that mislead passed");
+    [pool drain];
+    return 0;
+}
