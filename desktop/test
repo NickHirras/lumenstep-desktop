@@ -222,17 +222,27 @@ PY
     # Enter the Lines submenu from the keyboard and invoke Duplicate Lines.
     wtype -s 100 -M shift -k F10 -m shift -k l -k Right -k Return
     sleep .35
-    wtype -M ctrl -k a -k c -m ctrl
-    sleep .4
-    test "$(timeout 3 wl-paste -n | grep -c 'The light before sunrise')" = 2
-    wtype -M ctrl -k z -k a -m ctrl
-    sleep .25
-    wtype -M ctrl -k c -m ctrl
-    sleep .4
-    test "$(timeout 3 wl-paste -n | grep -c 'The light before sunrise')" = 1
+    # Copy all until the text has that many of the line.
+    lines_are() {
+        local found
+        for _ in {1..20}; do
+            wtype -M ctrl -k a -k c -m ctrl
+            sleep .4
+            found=$(timeout 3 wl-paste -n | grep -c 'The light before sunrise' || true)
+            if [[ $found == "$1" ]]; then return; fi
+        done
+        echo "Editor has the line $found times, not $1" >&2
+        return 1
+    }
+    lines_are 2
+    wtype -M ctrl -k z -m ctrl
+    lines_are 1
     wtype -k Right ' Roundtrip'
     wtype -M ctrl -k s -m ctrl
-    sleep .8
+    for _ in {1..100}; do
+        if grep -q Roundtrip /tmp/FieldNotes.md; then break; fi
+        sleep .1
+    done
     grep -q Roundtrip /tmp/FieldNotes.md
     grep -q 'The light before sunrise' /tmp/FieldNotes.md
     wtype -M ctrl -k n -m ctrl

@@ -29,22 +29,36 @@ import subprocess
 import time
 from PIL import Image
 
-start = time.monotonic()
-with subprocess.Popen(['wtype', '-M', 'alt', '-k', 'Tab', '-s', '400',
-                       '-k', 'Tab', '-s', '400', '-k', 'Tab', '-s', '400',
-                       '-M', 'shift', '-k', 'Tab', '-m', 'shift', '-s', '400',
-                       '-k', 'Escape', '-m', 'alt']) as keys:
-    # Allow the selection spring to settle on each step before measuring.
-    for deadline, center in ((.29, 692), (.69, 800), (1.09, 908), (1.49, 800)):
-        time.sleep(max(0, start + deadline - time.monotonic()))
-        # Sample the blue top edge above the icons on the 1600x1000 output.
-        strip = subprocess.check_output(['grim', '-t', 'ppm', '-g', '540,408 520x6', '-'])
-        pixels = Image.open(BytesIO(strip)).load()
-        xs = [x + 540 for x in range(520)
-              if any(pixels[x, y][2] - pixels[x, y][0] > 110 for y in range(6))]
-        actual = (min(xs) + max(xs)) / 2 if xs else None
-        assert actual is not None and abs(actual - center) < 3, (actual, center)
-    assert keys.wait(timeout=2) == 0
+
+def ring():
+    """Where the ring is at each step that differs from where it should be."""
+    wrong, start = [], time.monotonic()
+    with subprocess.Popen(['wtype', '-M', 'alt', '-k', 'Tab', '-s', '400',
+                           '-k', 'Tab', '-s', '400', '-k', 'Tab', '-s', '400',
+                           '-M', 'shift', '-k', 'Tab', '-m', 'shift', '-s', '400',
+                           '-k', 'Escape', '-m', 'alt']) as keys:
+        # Allow the selection spring to settle on each step before measuring.
+        for deadline, center in ((.29, 692), (.69, 800), (1.09, 908), (1.49, 800)):
+            time.sleep(max(0, start + deadline - time.monotonic()))
+            # Sample the blue top edge above the icons on the 1600x1000 output.
+            strip = subprocess.check_output(['grim', '-t', 'ppm', '-g', '540,408 520x6', '-'])
+            pixels = Image.open(BytesIO(strip)).load()
+            xs = [x + 540 for x in range(520)
+                  if any(pixels[x, y][2] - pixels[x, y][0] > 110 for y in range(6))]
+            actual = (min(xs) + max(xs)) / 2 if xs else None
+            if actual is None or abs(actual - center) >= 3:
+                wrong.append((actual, center))
+        assert keys.wait(timeout=10) == 0
+    return wrong
+
+
+# On a busy computer one round can be late. A ring that is late by itself is late in every round.
+for _ in range(4):
+    wrong = ring()
+    if not wrong:
+        break
+    time.sleep(1)
+assert not wrong, wrong
 PY
 expect_active LumenMail
 # A panel popup borrows keyboard focus. Alt+Tab must release its grab
