@@ -144,9 +144,9 @@ class ServiceNames(unittest.TestCase):
         self.assertEqual(trouble('Contacting NetworkManager…'), 'names a service')
         self.assertEqual(trouble('Could not change power mode. Check power-profiles-daemon permissions.'), 'names a service')
         self.assertEqual(trouble('Install lumenstep-inference through APT to run models on this computer.'), 'names a service')
-        self.assertEqual(trouble('Install lumenstep-terminal to change your password here.'),
+        self.assertEqual(trouble('Install lumenstep-terminal to open this folder here.'),
                          'names a package without saying to install it from Store')
-        self.assertIsNone(trouble('Changing your password here needs Terminal. Install lumenstep-terminal from Store.'))
+        self.assertIsNone(trouble('Opening this folder here needs Terminal. Install lumenstep-terminal from Store.'))
         self.assertIsNone(trouble("The power mode couldn't be changed. Try again."))
         self.assertIsNone(trouble('Use the built-in sign-in for this account.'))
         self.assertIsNone(trouble('nm-connection-editor'))

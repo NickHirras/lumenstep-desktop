@@ -26,9 +26,20 @@ class Driver:
         theirs.close()
         self.mine.settimeout(0.1)
         self.buffer, self.last = b'', []
-        self.window = self.xdo('search', '--sync', '--onlyvisible', '--name', '^System Settings$').split()[0]
+        self.window = self.find()
         self.xdo('windowfocus', self.window, 'sleep', '.4')
         self.resize(900, 1240)
+
+    def find(self):
+        """The window, once it is up. The search itself fails when another window goes away under it."""
+        end = time.monotonic() + 30
+        while True:
+            try:
+                return self.xdo('search', '--sync', '--onlyvisible', '--name', '^System Settings$').split()[0]
+            except (subprocess.CalledProcessError, IndexError):
+                if self.process.poll() is not None or time.monotonic() > end:
+                    raise
+                time.sleep(0.2)
 
     def xdo(self, *args):
         return subprocess.run(['xdotool', *args], check=True, capture_output=True, text=True).stdout.strip()

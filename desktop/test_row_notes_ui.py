@@ -330,18 +330,14 @@ def check_privacy(d):
 
 
 def check_users(d):
-    profile = dict(login='alex', name='Alex Rivera', email='alex@example.com', admin=True, photo='', removable=False)
+    profile = dict(login='alex', name='Alex Rivera', email='alex@example.com', admin=True, photo='', removable=True)
     page = Page(d, 'users', profile=profile, webcam=dict(devices=[], selected=None))
-    expect(d.click('user.password'), 'user.password')
-    words = 'Follow the prompts in Terminal. Passwords stay hidden as you type.'
-    page.show(profile=dict(profile, status=words, statusFor='user.password', statusError=False))
-    page.under('user.password', words)
+    expect(d.click('user.remove'), 'user.remove')
+    words = "That couldn't be saved. Try again."
+    page.show(profile=dict(profile, status=words, statusFor='user.remove', statusError=True))
+    page.under('user.remove', words, error=True)
     page.strip()
     page.shot('users')
-    words = 'Changing your password here needs Terminal. Install lumenstep-terminal from Store.'
-    page.show(profile=dict(profile, status=words, statusFor='user.password', statusError=True))
-    page.under('user.password', words, error=True)
-    page.shot('users-no-terminal')
     # A change nobody on the page asked for is said to the page.
     page.show(profile=dict(profile, status='Loading profile…', statusFor='user.read', statusError=False))
     page.strip('Loading profile…')

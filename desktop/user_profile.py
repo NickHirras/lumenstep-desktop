@@ -58,4 +58,6 @@ def change(action, value):
     icon = info.get('IconFile') or ''
     stock = bool(icon) and Path(icon) == Path(info.get('HomeDirectory') or Path.home()) / '.face'
     return dict(login=info['UserName'], name=info.get('RealName', ''), email=info.get('Email', ''),
-                admin=info.get('AccountType') == 1, photo=picture, removable=bool(icon), stock=stock)
+                admin=info.get('AccountType') == 1, photo=picture, removable=bool(icon), stock=stock,
+                # The account signs in without a password. The sheet that changes it then says so.
+                passwordless=info.get('PasswordMode') == 2)

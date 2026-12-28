@@ -2217,17 +2217,6 @@ class Settings:
             # What became of this request, for the row of the control that asked.
             self.profile.update(status=words, statusFor='user.' + action, statusError=error)
 
-        if action == 'password':
-            try:
-                subprocess.Popen(
-                    ['/usr/bin/lumen-terminal', '--hold', '-T', 'Change Password', '-e', '/usr/bin/passwd'],
-                    env=dict(os.environ, LUMEN_CHANGE_PASSWORD='1'),
-                )
-                told('Follow the prompts in Terminal. Passwords stay hidden as you type.')
-            except OSError:
-                told('Changing your password here needs Terminal. Install lumenstep-terminal from Store.', error=True)
-            self.publish()
-            return
         self.profile_busy = True
         self.profile['busy'] = True
         told('Loading profile…' if action == 'read' else 'Saving…')

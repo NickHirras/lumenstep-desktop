@@ -18,6 +18,7 @@
 #import "../kit/LumenPlaces.inc"
 #import "../kit/LumenPlaceOptions.inc"
 #import "../kit/LumenAccount.inc"
+#import "../kit/LumenHelper.inc"
 #import "../kit/LumenPhoto.h"
 #import "../kit/LumenLoad.inc"
 #include <sys/socket.h>
@@ -306,7 +307,7 @@ static const Destination destinations[]={
     {11,@"user.camera",@"Take a photo",@"avatar profile picture camera webcam"},
     {11,@"name",@"Full name",@"profile"},
     {11,@"email",@"Email address",@"profile"},
-    {11,@"user.password",@"Change password",@"local login"},
+    {11,@"user.password",@"Change password",@"local login sign in unlock security passphrase"},
     {14,@"about.copy",@"Copy System Info",@"about specs hardware cpu gpu ram memory storage bios uefi efi firmware model motherboard kernel os"},
     {14,@"about.refresh",@"Refresh System Info",@"about uptime storage hardware"},
     {14,@"about.serial",@"Serial Number",@"serial dmi hardware identifier"},
@@ -1988,7 +1989,9 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
         [result isEqual:@"unavailable"] ? unavailable : @" Try again.";
 }
 
-@interface SettingsView : NSView <NSTextFieldDelegate, LMSplitButtonMenuProvider, LMFormSheetValidator> {
+#include "NativePassword.inc"
+
+@interface SettingsView : NSView <NSTextFieldDelegate, LMSplitButtonMenuProvider, LMFormSheetValidator, PasswordChangeOwner> {
     NSDictionary *state;
     NSArray *colors;
     SidebarRow visible[PageCount+MatchCount];
@@ -2011,6 +2014,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     NSColorPanel *accentPanel;
     BOOL syncingAccent;
     NSArray *decision;
+    PasswordChange *passwordChange;
 
     NSMutableDictionary *draft;
     NSString *formError;
@@ -2107,6 +2111,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 - (NSString *)computerNameNote;
 - (void)computerNameRow;
 - (void)changeComputerName;
+- (void)changePassword;
 - (void)zoneChosen:(LMOptionSheet *)asked;
 - (void)takePhoto;
 - (void)cropChosenPhoto:(NSString *)chosenPath;
@@ -5087,6 +5092,7 @@ static BOOL wholeState(id message) {
     if ([key isEqual:@"computerName.change"]) { [self changeComputerName]; return; }
     if ([key isEqual:@"formats.change"]) { [self changeFormats]; return; }
     if ([key isEqual:@"user.camera"]) { [self takePhoto]; return; }
+    if ([key isEqual:@"user.password"]) { [self changePassword]; return; }
     if ([key isEqual:@"recent.days"]) {
         NSInteger index=[(NSPopUpButton *)sender indexOfSelectedItem];
         NSArray *retention=field(field(state,@"recent"),@"retention");
@@ -5950,12 +5956,24 @@ static BOOL wholeState(id message) {
         LMPreferenceRow *r=[form addRow:name controls:[NSArray arrayWithObject:t]];
         r->gap=LMSpace4;
     }
-    NSButton *b=[self button:@"Change in Terminal…" key:@"user.password"];
+    NSButton *b=[self control:[SettingsObjectButton class] key:@"user.password"];
+    [b setTitle:@"Change…"]; [b setToolTip:@"Change password"];
     [b setEnabled:enabled];
     LMPreferenceRow *pwRow=[form addRow:@"Password" controls:[NSArray arrayWithObject:b]];
-    [pwRow setDetail:@"Opens Terminal to update your local sign-in password"];
+    [pwRow setDetail:@"For signing in and unlocking the screen"];
     pwRow->hugControls=YES;
     pwRow->gap=LMSpace4;
+}
+- (void)changePassword {
+    if (decision || sheet || pairingSheet) return;
+    passwordChange=[[PasswordChange changeIn:[self window] owner:self
+        withoutPassword:number(field(state,@"profile"),@"passwordless") scale:scale rightToLeft:rtl] retain];
+    if (passwordChange) decision=[[NSArray alloc] initWithObjects:@"user.password",nil];
+}
+- (void)passwordChange:(PasswordChange *)change ended:(NSString *)words error:(BOOL)error {
+    [passwordChange autorelease]; passwordChange=nil;
+    [decision release]; decision=nil;
+    if (words) [self answer:words error:error];
 }
 - (void)dictationTab {
     NSDictionary *dict=field(state,@"dictation");
