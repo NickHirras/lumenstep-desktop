@@ -184,7 +184,7 @@ class Worker(unittest.TestCase):
         first = runtime.status(resources=True)
         self.assertEqual(first['requests'], 0)
         self.assertTrue(first['instance'])
-        with self.assertRaisesRegex(RuntimeError, 'changed'):
+        with self.assertRaisesRegex(RuntimeError, 'Another model was loaded'):
             run('', True)
         with runtime._gate, self.assertRaisesRegex(RuntimeError, 'busy'):
             run(first['instance'], True)
@@ -287,7 +287,7 @@ class Worker(unittest.TestCase):
             delta('1 2 3')
             stop.set()
             return '1 2 3'
-        with patch.object(runtime._Worker, '_stream', first), self.assertRaisesRegex(RuntimeError, 'stopped'):
+        with patch.object(runtime._Worker, '_stream', first), self.assertRaisesRegex(RuntimeError, 'Stopped'):
             runtime.optimize(self.path, lambda _: None, stop.is_set)
         self.assertEqual(before, profile.read_bytes())
         self.assertFalse(runtime.status()['loaded'])
