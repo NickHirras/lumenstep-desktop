@@ -38,15 +38,20 @@ after() {
     ((status == 0)) && [[ -s $out ]]
 }
 
-# Take the variables over. Bash keeps a few names for itself (UID, PPID), and
-# these describe the shell that read the files, not the session.
+# Keep what a file ended with, to be taken over at the very end. Left out are
+# the names bash never lets go of, where trying can end the shell, and those
+# that describe the shell that read the files, not the session.
+taken=()
 adopt() {
-    local entry name
+    local entry
+    taken=()
     while IFS= read -r -d '' entry; do
-        name=${entry%%=*}
-        [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
-        case $name in _|SHLVL|PWD|OLDPWD) continue ;; esac
-        export "$entry" 2>/dev/null || :
+        [[ ${entry%%=*} =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+        case ${entry%%=*} in
+            BASHOPTS|BASH_VERSINFO|EUID|PPID|SHELLOPTS|UID) ;;
+            _|SHLVL|PWD|OLDPWD|LUMEN_PROFILE_PROBLEM) ;;
+            *) taken+=("$entry") ;;
+        esac
     done <"$1"
 }
 
@@ -81,15 +86,26 @@ if work=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/lumen-profile.XXXXXXXX" 2>/dev/nul
             fi
         fi
     fi
+    # Before anything is taken over: a profile may well set a `work` of its own.
     rm -rf -- "$work"
 else
     problem=$'No place to read the profile in, so what it sets is missing from this session.\n'
 fi
-if [[ -n $problem ]]; then
-    printf '%s' "$problem" >&2
-    # The session writes it to its log (login/lumenstep-session).
-    export LUMEN_PROFILE_PROBLEM=${problem%$'\n'}
-else
-    unset LUMEN_PROFILE_PROBLEM
-fi
+if [[ -n $problem ]]; then printf '%s' "$problem" >&2; fi
+# The session writes it to its log (login/lumenstep-session).
+problem=${problem%$'\n'}
+
+# Take the variables over. From here on any name may hold anything, PATH and
+# IFS included. So nothing below reads a variable of this script or runs a
+# program: what is left to do is in the numbered arguments, always quoted.
+# $1 counts the variables left, $2 is the next one, and the session comes last.
+set -- "$problem" "${#taken[@]}" "${taken[@]}" "$@"
+unset taken LUMEN_PROFILE_PROBLEM   # bash would not pass on an array
+if [[ -n $1 ]]; then export LUMEN_PROFILE_PROBLEM="$1"; fi
+shift
+while [[ $1 != 0 ]]; do
+    export "$2" 2>/dev/null || :
+    set -- "$(($1 - 1))" "${@:3}"
+done
+shift
 exec "$@"

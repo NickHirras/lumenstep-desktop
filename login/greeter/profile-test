@@ -34,7 +34,7 @@ sign_in() {
 has() { grep -Fqx -- "$1" <<<"$seen" || fail "expected “$1” in: $seen"; }
 says() { grep -Fq -- "$1" <<<"$seen" || fail "expected “$1” in: $seen"; }
 
-mkdir "$work"/{whole,bash,syntax,leaves,waits,none,theirs}
+mkdir "$work"/{whole,bash,syntax,leaves,waits,none,theirs,steers}
 # A profile that is whole: what it exports arrives, with spaces and line breaks, and what it prints does not.
 printf 'export MINE="two words"\nexport LINES_OF="a\nb"\necho noise\necho noise >&2\nPATH=$HOME/bin:$PATH\n' >"$work/whole/.profile"
 sign_in whole "$work/system"
@@ -56,6 +56,27 @@ for home in bash syntax leaves waits; do
 done
 sign_in bash "$work/system"; says 'Bad substitution'
 sign_in waits "$work/system"; says 'had not ended after 2 seconds'
+
+# Names this reader uses itself belong to the person: they arrive, and a folder
+# one of them points to is left alone.
+mkdir -p "$work/names/Work"; echo kept >"$work/names/Work/thesis"
+{
+    printf 'export work="$HOME/Work"\n'
+    for name in limit system personal problem late taken said both_late name entry status out file; do
+        printf 'export %s="mine %s"\n' "$name" "$name"
+    done
+} >"$work/names/.profile"
+sed -i '/^exit 7/i /usr/bin/env' "$work/started"
+sign_in names "$work/system"
+[[ $(cat "$work/names/Work/thesis" 2>/dev/null) == kept ]] || fail 'signing in removed a folder of the person'
+has "work=$work/names/Work"; has 'limit=mine limit'; has 'problem=mine problem'
+has 'taken=mine taken'; has 'name=mine name'; has 'entry=mine entry'; has 'PROBLEM='
+
+# Nor can a profile steer this reader with a name that means something to bash.
+printf 'export %s\n' POSIXLY_CORRECT=1 UID=5 EUID=0 PPID=1 SHELLOPTS=x BASHOPTS=x IFS=/1n PATH=/nowhere \
+    BASH_ENV=/nowhere TMOUT=1 LC_ALL=nowhere MINE=last >"$work/steers/.profile"
+sign_in steers "$work/system"
+has 'MINE=last'; has 'PATH=/nowhere'; has 'BASH_ENV=/nowhere'; has 'PROBLEM='
 
 # No profile of one's own is nothing to report.
 sign_in none "$work/system"
