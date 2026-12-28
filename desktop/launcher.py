@@ -502,6 +502,16 @@ class Launcher:
             self.desktop.layers.launcher.refresh_stack(folder_path)
         self._sync_windows(rebuild=False)
 
+    # A person reads what happened and what to do. The system's own words go to the log.
+    def _dock_not_saved(self, error):
+        print('Dock not saved:', error, file=sys.stderr, flush=True)
+        self.desktop.settings.error('Could not change the Dock. Check that your home folder has free space, then try again.')
+
+    def _launch_failed(self, app, error):
+        print('App not started:', error, file=sys.stderr, flush=True)
+        self.desktop.settings.error(f'{app.get_display_name()} could not open. It may have been moved or removed. '
+                                    'If it keeps happening, install it again.')
+
     def pin_folder(self, path, sort='recent'):
         norm = normalize_folder_path(path)
         if not norm or not os.path.isdir(norm):
@@ -509,7 +519,7 @@ class Launcher:
         try:
             changed = self.pins.pin_folder(norm, sort=sort)
         except OSError as error:
-            self.desktop.settings.error(str(error))
+            self._dock_not_saved(error)
             return False
         if changed:
             self._sync_folder_monitors()
@@ -526,7 +536,7 @@ class Launcher:
         try:
             changed = self.pins.unpin_folder(norm)
         except OSError as error:
-            self.desktop.settings.error(str(error))
+            self._dock_not_saved(error)
             return False
         if changed:
             self._sync_folder_monitors()
@@ -540,7 +550,7 @@ class Launcher:
         try:
             changed = self.pins.set_folder_sort(norm, sort)
         except OSError as error:
-            self.desktop.settings.error(str(error))
+            self._dock_not_saved(error)
             return False
         if changed:
             self._folder_snapshot(folder_key(norm))
@@ -759,7 +769,7 @@ class Launcher:
             context.set_timestamp(Gtk.get_current_event_time())
             app.launch([], context)
         except (OSError, GLib.Error) as error:
-            self.desktop.settings.error(str(error))
+            self._launch_failed(app, error)
 
     def activate_app(self, key):
         windows = self._windows_by_key.get(key, [])
@@ -780,7 +790,7 @@ class Launcher:
         try:
             self.pins.change(key, target)
         except OSError as error:
-            self.desktop.settings.error(str(error))
+            self._dock_not_saved(error)
             return False
         if self.programs is not None:
             self.desktop.dock_names = [self.native[k] for k in self._pinned_keys()]
@@ -895,7 +905,7 @@ class Launcher:
                 subprocess.Popen(list(action.argv), start_new_session=True)
         except (OSError, GLib.Error) as error:
             if hasattr(self.desktop, 'settings'):
-                self.desktop.settings.error(str(error))
+                self._launch_failed(app, error)
 
     def _clear_recent(self, key, app):
         self.recent.clear_for_app(key, app)

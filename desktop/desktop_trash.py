@@ -92,6 +92,11 @@ def _unique_trash_name(files_dir: Path, name: str) -> str:
     return cand
 
 
+def _reason(error: OSError) -> str:
+    """“No space left on device”, without the number and path the exception adds."""
+    return error.strerror or str(error)
+
+
 def move_paths_to_trash(paths: list[str] | tuple[str, ...]) -> tuple[list[str], list[str]]:
     """Safely move paths to Trash/files with RFC .trashinfo metadata and Keep Both naming."""
     files_dir = trash_dir()
@@ -105,7 +110,7 @@ def move_paths_to_trash(paths: list[str] | tuple[str, ...]) -> tuple[list[str], 
         files_dir.mkdir(parents=True, exist_ok=True)
         info_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        return moved, [str(exc)]
+        return moved, [f'Trash could not be used: {_reason(exc)}']
 
     stamp = datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
     for raw in paths:
@@ -126,7 +131,7 @@ def move_paths_to_trash(paths: list[str] | tuple[str, ...]) -> tuple[list[str], 
         try:
             shutil.move(str(src), str(dest))
         except OSError as exc:
-            errors.append(f'Could not move {src.name} to Trash: {exc}')
+            errors.append(f'Could not move {src.name} to Trash: {_reason(exc)}')
             continue
         try:
             info_path.write_text(
@@ -134,7 +139,7 @@ def move_paths_to_trash(paths: list[str] | tuple[str, ...]) -> tuple[list[str], 
                 encoding='utf-8',
             )
         except OSError as exc:
-            errors.append(f'Moved {src.name}, but could not write metadata: {exc}')
+            errors.append(f'Moved {src.name} to Trash, but not where it came from, so it can’t be put back: {_reason(exc)}')
         moved.append(str(dest))
     return moved, errors
 
@@ -155,7 +160,7 @@ def empty_trash_now() -> tuple[int, list[str]]:
                 if directory == trash_dir():
                     removed += 1
             except OSError as exc:
-                errors.append(f'{entry.name}: {exc}')
+                errors.append(f'{entry.name}: {_reason(exc)}')
     return removed, errors
 
 

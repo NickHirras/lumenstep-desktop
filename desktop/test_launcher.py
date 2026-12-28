@@ -291,6 +291,33 @@ assert Pins(['first.desktop']).order == ['first.desktop']
                 check=True, capture_output=True, text=True)
             self.assertEqual(fallback.stdout.strip(), 'https://example.invalid')
 
+    def test_a_failed_launch_and_a_full_disk_are_said_in_words(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        import gi
+        gi.require_version('GtkLayerShell', '0.1')
+        import desktop_trash
+        from launcher import Launcher
+        full = OSError(28, 'No space left on device', '/home/someone/.config/lumenstep/dock.json')
+        app = Launcher.__new__(Launcher)
+        app.desktop = SimpleNamespace(settings=Mock())
+        app.pins = Mock(**{'change.side_effect': full})
+        app.change('org.example.Paper.desktop')
+        gone = OSError(2, 'No such file or directory', '/usr/bin/paper')
+        app._launch_failed(Mock(**{'get_display_name.return_value': 'Paper'}), gone)
+        said = [call.args[0] for call in app.desktop.settings.error.call_args_list]
+        self.assertIn('Could not change the Dock', said[0])
+        self.assertIn('Paper could not open', said[1])
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_TRASH': f'{tmp}/Trash/files'}), \
+                patch.object(desktop_trash, '_is_refused_path', return_value=''), \
+                patch.object(desktop_trash.shutil, 'move', side_effect=full):
+            sample = Path(tmp) / 'Letter.txt'
+            sample.write_text('sample')
+            moved, errors = desktop_trash.move_paths_to_trash([str(sample)])
+            self.assertEqual((moved, errors), ([], ['Could not move Letter.txt to Trash: No space left on device']))
+        for text in said + errors:
+            self.assertNotRegex(text, r'Errno|/usr|/home')
+
     def test_window_groups_and_named_choices(self):
         sys.path.insert(0, str(HERE))
         try:

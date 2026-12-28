@@ -615,19 +615,20 @@ def _run_shell_integration(shell_ui: str):
         for keys in (['-k', 'Return'], ['-k', 'Tab', '-k', 'Return'], ['-k', 'Escape']):
             empty()
             assert asking()
-            subprocess.run(['wtype', *keys], check=True)
+            # The session has no keyboard until wtype brings one. Wait for the prompt to be given it.
+            subprocess.run(['wtype', '-s', '300', *keys, '-s', '100'], check=True)
             pump(2, lambda: not asking())
             pump(0.3)
             assert (trash / 'Only copy.txt').exists(), keys
         for scheme in ('light', 'dark'):
             empty()
             capture(f'{shell_ui}-empty-trash-{scheme}.png')
-            subprocess.run(['wtype', '-k', 'Escape'], check=True)
+            subprocess.run(['wtype', '-s', '300', '-k', 'Escape', '-s', '100'], check=True)
             pump(2, lambda: not asking())
             desktop.toggle_scheme()
             pump(0.4)
         empty()
-        subprocess.run(['wtype', '-k', 'Tab', '-k', 'space'], check=True)
+        subprocess.run(['wtype', '-s', '300', '-k', 'Tab', '-k', 'space', '-s', '100'], check=True)
         pump(3, lambda: not (trash / 'Only copy.txt').exists())
         print(f'[{shell_ui}] 6. Full folder stack and the question before Trash is emptied verified')
 
