@@ -2,6 +2,58 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
 cd "$(dirname "$0")"
+# Print every command, or all about one of them, from lumen.help.
+show_help() {
+    awk -v only="${1:-}" '
+        function wrap(text, indent,    words, n, i, line) {
+            n = split(text, words, " ")
+            for (i = 1; i <= n; i++) {
+                if (line != "" && length(line " " words[i]) > 80 - indent) {
+                    printf "%s\n%*s", line, indent, ""
+                    line = words[i]
+                } else line = line (line == "" ? "" : " ") words[i]
+            }
+            print line
+        }
+        /^#/ || /^$/ { next }
+        /^== / { note = ""; if (only == "") printf "\n%s\n", substr($0, 4); next }
+        /^-- / { note = substr($0, 4); if (only == "") { printf "  "; wrap(note, 2) } next }
+        /^ / { if (found) print; next }
+        found { exit }
+        {
+            split($0, entry, " :: ")
+            if (only == "") {
+                if (length(entry[1]) > 24) printf "  %s\n%28s", entry[1], ""
+                else printf "  %-24s  ", entry[1]
+                wrap(entry[2], 28)
+                next
+            }
+            names = entry[1]
+            sub(/ [^a-z-].*/, "", names)
+            if (index(", " names ",", ", " only ",")) {
+                found = 1
+                print "./lumen " entry[1]
+                printf "    "; wrap(entry[2], 4)
+                if (note != "") { printf "    "; wrap(note, 4) }
+            }
+        }
+        END { if (only != "" && !found) exit 1 }
+    ' lumen.help
+}
+unknown_command() {
+    echo "Unknown command: $1. Run ./lumen help for the list." >&2
+    exit 1
+}
+if [[ ${1:-} == help || ${1:-} == --help || ${1:-} == -h ]]; then
+    if [[ -n ${2:-} ]]; then
+        show_help "$2" || unknown_command "$2"
+        exit 0
+    fi
+    echo 'Usage: ./lumen [COMMAND] [PARAMETERS]'
+    echo 'Run ./lumen help COMMAND for its parameters, settings and requirements.'
+    show_help
+    exit 0
+fi
 if [[ ${1:-} == console ]]; then
     shift
     exec desktop/lumen "$@"
@@ -200,6 +252,6 @@ case $mode in
   test|kit-test) python3 kit/tokens.py --check; python3 -IB desktop/formats.py --check-header; python3 -B -m unittest -q gorm/test_headers.py; set -- make "$1" ;;
   build|clean) set -- make "$1" ;;
   shell) shift ;;
-  *) echo "Usage: ./lumen [iso|iso-due|iso-test|installer-test|welcome-test|first-start-test|console|console-test|build|test|kit-test|run|clean|compare|edenmath|agenda|editor-test|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|accounts|desktop-test|desktop-native|desktop-native-test|packages|local-packages|local-install|session-package|session-test|drag-test|apps-test|interface-builder|interface-builder-test|gorm|gorm-test|projectcenter|preview|reader|recorder|recorder-test|listen|listen-test|casting-test|osk-test|touch-test|music|watch|watch-test|tv|tv-test|camera|fonts|activity|calculator|dictionary|chess|editor|terminal|terminal-test|mcp-test|virtual-machines-test|assistant-test|capture-test|switcher-test|unresponsive-test|media-keys-test|store|store-sandbox|store-test|store-auth-test]"; exit 1 ;;
+  *) unknown_command "$mode" ;;
 esac
 exec podman run "${opts[@]}" "$image" "$@"

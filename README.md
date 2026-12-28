@@ -456,6 +456,7 @@ See [Vienna on GNUstep](vienna/README.md) for the pinned upstream build attempt,
 
 From this directory, run `./lumen` in an X11 or XWayland session. The first launch builds the development image if necessary. The initial 1080 × 716 layout narrows to a single pane. Use **All controls** to return to the list in a narrow window. Close the window to quit.
 
+- `./lumen help` lists every command. `./lumen help iso-test` explains one, with its parameters and requirements.
 - `./lumen build` builds the two bundles without opening a window.
 - `./lumen kit-test` checks the [LumenKit headers](kit/README.md), icon geometry, layout, form behavior, reader navigation, activity ownership and generated tokens.
 - `bash desktop/accessibility-test` checks the AT-SPI bridge with Orca in a disposable Wayland session. It covers Calculator, Editor, Files, progress counts, password privacy and [accessible lists, grids and tables](desktop/accessibility-collections.md).

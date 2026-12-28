@@ -52,6 +52,7 @@ For user-facing changes, run the relevant [HIG acceptance tests](docs/hig/README
 
 - LumenKit and templates — edit docs/hig/tokens.json first and run `python3 kit/tokens.py` to refresh the public header. Keep kit/install-headers in sync. Run `./lumen kit-test` for form, reader, layout, lifetime and token checks and `projectcenter/run test` for the native create, design, save and run cycle.
 - Theme and example app — `./lumen build`, `./lumen test`
+- The `./lumen` script — `./lumen help` lists its commands and `./lumen help NAME` explains one. Describe a new or changed command, its parameters and what it needs in `lumen.help`. `python3 -B -m unittest desktop/test_launcher_help.py` fails when a command has no entry, or an entry no command.
 - App tests — `./lumen files-test`, `./lumen contacts-test`, `./lumen calendar-test`, `./lumen mail-test`
 - Window layout and compatibility — after packaging, run `bash login/test-layout` for default, compact and maximized captures and `bash login/test-xwayland` for both compositor modes.
 - Native desktop — `./lumen desktop-native-test` or `./lumen apps-test`. `python3 -B -m unittest desktop/test_program_names.py` reads the sources for an app the shell is asked for under a name it does not have, such as `'files'` for `'Files'`. `python3 -B -m unittest desktop/test_packaged_modules.py` finds a module of the desktop that login/package leaves out, which previews and tests never miss and an installed desktop cannot start without.

@@ -1,0 +1,197 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# What ./lumen help prints. Every command in ./lumen has an entry here, and
+# desktop/test_launcher_help.py checks that.
+#
+#   == Section
+#   -- A note about the whole section.
+#   name, alias PARAMETERS :: What it does, in one line.
+#       Indented lines are shown only by ./lumen help NAME.
+
+== Help
+help, --help, -h [COMMAND] :: List every command, or explain one.
+
+== Build and check the theme and LumenKit
+run :: Build and open Gallery, the theme's example app. The default command.
+    Needs an X11 or XWayland display.
+build :: Build the theme and Gallery into build/.
+test :: Run kit-test, then load the theme and click through Gallery.
+    Runs on a private display. Screenshots and logs go into build/.
+kit-test :: Check LumenKit, the design tokens and the generated headers.
+clean :: Delete build/, with every package, ISO and test result in it.
+shell COMMAND [ARG...] :: Run one command in the development container.
+    The checkout is mounted read-write at /work, with no network. There is no
+    terminal, so this does not open an interactive shell.
+    Example: ./lumen shell gcc --version
+
+== Open the desktop
+desktop, desktop-native :: Open a disposable, offline desktop in a window.
+    Uses sample data, and changes disappear on exit. Needs a Wayland session.
+    LUMEN_OPEN=NAME          Open an app by its name in All Apps, such as Files.
+    LUMEN_REDUCED_MOTION=YES Turn animations off.
+personal :: Open a desktop in a window that keeps its files in ~/LumenStep.
+    Creates ~/LumenStep on first use. Has network access. Needs a Wayland
+    session and slirp4netns. Only one can be open at a time.
+console [COMMAND...] :: Run the Lumen console from this checkout.
+    Runs on this computer, not in a container. With no command it opens the
+    interactive console. ./lumen console help lists its own commands.
+    Example: ./lumen console doctor storage
+accounts [connect|run|status|inspect|discard|disconnect] :: Sync a Google account into a desktop window.
+    For developers with their own Google registration. See google/README.md for
+    the setup it needs. With no command it asks what to do in a dialog.
+    connect SERVICE...            Sign in for mail, calendar or contacts.
+    run [--offline]               Open the desktop and sync, or use cached data.
+    status                        Show the account, last refresh and queued changes.
+    inspect ID                    Print a queued change, private details included.
+    discard ID                    Drop a queued change.
+    disconnect --erase-local-data Delete the saved login, cache and queue.
+
+== Open one app in a disposable desktop
+-- Uses the same window as ./lumen desktop. Needs a Wayland session.
+preview :: Open Preview, for PDFs and images.
+reader :: Open Reader, for RSS and Atom feeds.
+recorder :: Open Recorder, for voice memos and meeting transcripts.
+listen, music :: Open Listen, for music, podcasts and internet radio.
+watch, tv :: Open Watch, for live channels, program guides and recordings.
+camera :: Open Camera, for browsing and importing photos.
+fonts :: Open Fonts, for specimens, glyphs and collections.
+activity :: Open Activity Monitor, for processes, CPU and memory.
+calculator :: Open Calculator.
+dictionary :: Open Dictionary, with offline WordNet and GCIDE.
+chess :: Open Chess.
+editor :: Open Editor, for plain text and Markdown.
+terminal :: Open Terminal.
+projectcenter :: Open ProjectCenter, for creating and building apps.
+interface-builder, gorm :: Open Interface Builder, for designing .gorm files.
+
+== Open one app by itself
+-- Needs an X11 or XWayland display.
+files :: Build and open Files with sample data.
+calendar :: Build and open Calendar.
+    Its events are kept in build/calendar/profile.
+contacts :: Build and open Contacts with sample data.
+mail :: Build and open Mail, offline, with ten made-up messages.
+store [--keyring FILE] [PACKAGE-FILE] [ARG...] :: Build and open Store as a preview that installs nothing.
+    Has network access, for screenshots.
+    --keyring FILE  Share an OpenPGP key (.asc or .gpg) with the container.
+                    Has to come first.
+    PACKAGE-FILE    Open a .deb, .flatpak, .flatpakref or .flatpakrepo file.
+    ARG...          Passed to Store, such as -Package gimp.
+store-sandbox [--keyring FILE] [PACKAGE-FILE] [ARG...] :: Open Store as root in a disposable container, where it does install.
+    Takes the same parameters as store. Changes disappear on exit. Package
+    scripts can reach the network and your X display, so use trusted sources.
+piko :: Build and open the PikoPixel pixel editor.
+    Save in /Documents inside the app to keep work in this checkout's
+    Documents folder.
+piko-demo :: Open PikoPixel with a sample landscape.
+    Creates Documents/Afterglow.png if it is missing.
+edenmath :: Open Debian's EdenMath with the LumenStep theme.
+agenda :: Open Debian's SimpleAgenda with the LumenStep theme.
+
+== Test the desktop
+-- Runs in a headless session, away from your own.
+desktop-test, desktop-native-test :: Drive the shell and the main apps. Captures go to build/desktop.
+apps-test :: Open every app in the menu, then build a sample in ProjectCenter.
+drag-test :: Drag files and text between GTK and GNUstep apps and into Store.
+capture-test :: Take screenshots and recordings with the capture app.
+    LUMEN_DEMO_MODE_TEST=1   Test Demo Mode and its consent steps instead.
+    LUMEN_VIDEO_DEVICE=PATH  Share a GPU, such as /dev/dri/renderD128.
+switcher-test :: Test the Alt+Tab window switcher.
+unresponsive-test :: Freeze an app and test Not Responding and Force Quit.
+media-keys-test :: Test the volume, brightness and playback keys.
+osk-test :: Test the On-Screen Keyboard, tablet mode and screen rotation.
+    Uses the desktop image as it is. bash desktop/run build builds it.
+touch-test :: Test touch dragging, scrolling and glide typing.
+    Uses the desktop image as it is. ./lumen desktop-test builds it.
+widgets-test :: Test desktop widgets and the Create My Widget studio.
+    Uses the desktop image as it is. bash desktop/run build builds it.
+assistant-test :: Test Assistant, its settings and its shell integration.
+    Uses the desktop image as it is. bash desktop/run build builds it.
+mcp-test :: Test the MCP server that lets an assistant use the desktop.
+    Uses the desktop image as it is. bash desktop/run build builds it.
+casting-test :: Test Google Cast, AirPlay and Miracast against stand-in receivers.
+    Uses the desktop image as it is. bash desktop/run build builds it.
+console-test :: Test the Lumen console.
+    LUMEN_TEST_IMAGE=IMAGE  Test an image that has the packages installed.
+wayland-test :: Test the GNUstep Wayland backend with Gallery under Weston.
+
+== Test the apps
+-- Runs on a private display, with disposable data.
+files-test :: Test Files. Captures go to build/files.
+calendar-test :: Test Calendar. Captures go to build/calendar.
+contacts-test :: Test Contacts. Captures go to build/contacts.
+suite-test :: Run the Files, Calendar and Contacts tests side by side.
+mail-test :: Test Mail. Captures go to build/mail/results.
+editor-test :: Test Editor.
+terminal-test :: Test Terminal in a headless desktop session.
+recorder-test :: Test Recorder. Captures go to build/recorder.
+    Uses the desktop image as it is. bash desktop/run build builds it.
+listen-test :: Test Listen. Captures go to build/music.
+    Uses the desktop image as it is. bash desktop/run build builds it.
+watch-test, tv-test :: Test Watch. Captures go to build/tv.
+    Uses the desktop image as it is. bash desktop/run build builds it.
+interface-builder-test, gorm-test :: Edit a sample in Interface Builder and build it in ProjectCenter.
+virtual-machines-test :: Test Virtual Machines from its built package.
+    Needs ./lumen packages first.
+store-test :: Test Store with real installs inside a disposable container.
+    Has network access, for screenshots. Captures go to build/store.
+store-auth-test :: Test when Store asks for a password, and recovery from cut-off installs.
+piko-test :: Test PikoPixel: draw a stroke and undo it.
+
+== Test setup and first use
+welcome-test [SCENARIO...] :: Test Welcome's rules, then drive its pages by keyboard.
+    Uses the desktop image as it is. bash desktop/run build builds it.
+    SCENARIO  Drive only these pages: skip_everything do_everything pictures
+              photo accounts internet refusals fewer_steps ways_out dark compact
+              reduced_motion
+first-start-test [SCENARIO...] :: Test first start's rules, then drive its pages by keyboard.
+    Uses the desktop image as it is. bash desktop/run build builds it.
+    SCENARIO  Drive only these pages: straight_through wifi time_zone names
+              passwords failures never_answering starts no_way_out keyboard
+              tours, or one tour: tour_light tour_dark tour_dense tour_compact
+              tour_small tour_still
+installer-test [SCENARIO...] :: Test the installer's rules, then drive its pages by keyboard.
+    No drive is touched, and no virtual machine is needed.
+    Uses the desktop image as it is. bash desktop/run build builds it.
+    SCENARIO  Drive only these pages: whole_drive wifi stops variants beside
+              time_zone language update someone_else
+
+== Packages
+packages, session-package [resolute] :: Build the Debian packages into build/packages. Installs nothing.
+    Replaces the packages already there and writes a .tar.gz bundle to build/.
+    resolute (Ubuntu 26.04 LTS) is the default and the only release accepted.
+session-test [resolute] :: Build the packages, then install them and sign in inside a virtual machine.
+    Needs an amd64 computer with QEMU. Captures go to build/login.
+    LUMEN_TEST_FRESH=1  Test only a new account with no earlier profile.
+local-packages [resolute] :: Build packages with a timestamped version and print the command to install them.
+    LUMEN_LOCAL_SUFFIX=TEXT  Use this version suffix, such as local.dockfix.1.
+    LUMEN_BUNDLE=1           Also write the .tar.gz bundle.
+local-install [OPTION...] :: Print the command that installs your local packages, or run it.
+    --apply             Run it with sudo apt. This changes this computer.
+    --extra PACKAGE     Add a package that is not installed yet. Repeatable.
+    --packages-dir DIR  Take the packages from another folder.
+    --rollback          Go back to the published version instead.
+    --version VERSION   The version --rollback goes back to.
+
+== ISO
+iso :: Build the packages and a live ISO into build/iso.
+    Needs an amd64 computer and network access.
+    LUMEN_ISO_PACKAGES=keep  Use the packages already in build/packages.
+    LUMEN_ISO_LEVEL=6        Compress with zstd at this level: faster, but larger.
+iso-test [SCENARIO...] :: Start the ISO in virtual machines and test it. Needs ./lumen iso first.
+    Needs qemu-system-x86, qemu-utils, ovmf and tesseract-ocr. Only virtual
+    drives are used. Captures go to build/iso/test.
+    With no SCENARIO: live install virtual restore protection small failure
+                      someone-else
+    Only by name:     update update-refused update-offline, or updates for all
+                      beside-linux beside-windows beside-stops, or beside for all
+    beside also needs xorriso and curl. Its first run downloads Windows (7 GB)
+    and Ubuntu.
+iso-due [published] :: Say whether the next release needs a new ISO.
+    Asks GitHub, through gh, and Ubuntu. Changes nothing.
+    published  Print only the release that carries the last ISO.
+
+== Pictures and video
+screenshots :: Run the app and desktop tests, then replace docs/screenshots with their captures.
+compare :: Capture two Debian apps with and without the theme, into build/apps.
+video :: Record the desktop tour and replace the video in docs/video.
+    LUMEN_VIDEO_DEVICE=PATH  Encode on a GPU, such as /dev/dri/renderD128.
