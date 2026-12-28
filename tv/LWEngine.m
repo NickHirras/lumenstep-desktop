@@ -4,6 +4,8 @@
 #import "LWEngine.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <glib.h>
 #include <gst/app/gstappsink.h>
 #include <gst/gst.h>
@@ -15,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -156,6 +159,8 @@ NSString *LWRedactStreamURL(NSString *input)
 {
     return lwRedactURLQueryParams(input);
 }
+
+#include "LWProblem.inc"
 
 // ---- LWTrackInfo ----
 
@@ -414,6 +419,10 @@ typedef struct {
 typedef struct {
     volatile gint refCount;
     volatile gint detached;
+    volatile gint mediaCount;  // buffers of picture and sound that have arrived
+    volatile gint videoHidden;
+    GstClockTime hiddenFrameAt; // streaming thread only
+    gint seenMediaCount;       // main thread only
     GstElement *playbin;
     GstElement *topSource;
     pthread_mutex_t sourceLock;
@@ -513,13 +522,37 @@ static void lwEngineStateClosureNotify(gpointer data, GClosure *closure)
     lwEngineStateUnref((LWEngineInternalState *)data);
 }
 
+static GstPadProbeReturn lwAudioArrivedProbe(GstPad *pad, GstPadProbeInfo *info, gpointer userData)
+{
+    (void)pad;
+    (void)info;
+    g_atomic_int_inc(&((LWEngineInternalState *)userData)->mediaCount);
+    return GST_PAD_PROBE_OK;
+}
+
 static GstPadProbeReturn lwVideoScaleCapsProbe(GstPad *pad, GstPadProbeInfo *info, gpointer userData)
 {
     (void)pad;
     LWEngineInternalState *st = (LWEngineInternalState *)userData;
     if (!st || g_atomic_int_get(&st->detached)) return GST_PAD_PROBE_OK;
     LWFrameBuffer *fb = &st->frameBuf;
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
+        g_atomic_int_inc(&st->mediaCount);
+        if (!g_atomic_int_get(&st->videoHidden)) return GST_PAD_PROBE_OK;
+        // Scaling and converting a picture nobody sees is most of the cost of playing in the background. The one
+        // that passes for each second of the video still waits for its turn, which keeps the decoder in step.
+        GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+        GstClockTime at = buffer ? GST_BUFFER_PTS(buffer) : GST_CLOCK_TIME_NONE;
+        GstClockTime last = st->hiddenFrameAt;
+        if (GST_CLOCK_TIME_IS_VALID(at) && GST_CLOCK_TIME_IS_VALID(last) && at >= last && at - last < GST_SECOND) {
+            return GST_PAD_PROBE_DROP;
+        }
+        st->hiddenFrameAt = at;
+        return GST_PAD_PROBE_OK;
+    }
     GstEvent *ev = GST_PAD_PROBE_INFO_EVENT(info);
+    // A seek needs its first picture at once, or the pipeline waits for it.
+    if (ev && (GST_EVENT_TYPE(ev) == GST_EVENT_SEGMENT || GST_EVENT_TYPE(ev) == GST_EVENT_FLUSH_STOP)) st->hiddenFrameAt = GST_CLOCK_TIME_NONE;
     if (!ev || GST_EVENT_TYPE(ev) != GST_EVENT_CAPS) return GST_PAD_PROBE_OK;
 
     GstCaps *caps = NULL;
@@ -726,7 +759,9 @@ static GstElement *lwCreateVideoBin(LWEngineInternalState *st, int maxW, int max
     if (st) {
         st->videoScaleSinkPad = GST_PAD(gst_object_ref(pad));
         st->videoScaleProbeId = gst_pad_add_probe(pad,
-                                                  GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+                                                  GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM |
+                                                  GST_PAD_PROBE_TYPE_EVENT_FLUSH |
+                                                  GST_PAD_PROBE_TYPE_BUFFER,
                                                   lwVideoScaleCapsProbe,
                                                   lwEngineStateRef(st),
                                                   lwEngineStateDestroyNotify);
@@ -1667,7 +1702,27 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
 
 // ---- LWStreamEngine ----
 
+@interface LWStreamEngine ()
+- (void)teardownPipeline;
+- (BOOL)openNormalizedURI:(NSString *)normalizedURI autoPlay:(BOOL)autoPlay;
+- (void)lostWith:(LWProblem)what detail:(NSString *)detail;
+@end
+
+// A channel that drops is opened again after 1, 2, 4 and 8 seconds. After that the person decides.
+#define LW_MAX_RECONNECTS 4
+#define LW_PLAYS_WELL_SECONDS 15.0
+static double gLWStallSeconds = 12.0;
+static double gLWConnectSeconds = 25.0;
+static double gLWRetrySeconds = 1.0;
+
 @implementation LWStreamEngine
+
++ (void)setStallSeconds:(double)stall connectSeconds:(double)connect retrySeconds:(double)retry
+{
+    gLWStallSeconds = stall;
+    gLWConnectSeconds = connect;
+    gLWRetrySeconds = retry;
+}
 
 + (BOOL)isGStreamerAvailable
 {
@@ -1786,7 +1841,60 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
     subtitleTracks = [[NSMutableArray alloc] init];
     currentAudioTrack = 0;
     currentSubtitleTrack = -1;
+    wantedAudioTrack = wantedSubtitleTrack = -1;
     return self;
+}
+
+- (void)failWith:(LWProblem)what detail:(NSString *)detail
+{
+    [self teardownPipeline];
+    NSLog(@"Watch: %@ does not play: %@", lwRedactURLQueryParams(currentURI) ?: @"<stream>",
+          detail ? lwRedactURLQueryParams(detail) : @"no detail");
+    state = LWPlayerError;
+    problem = what;
+    waiting = NO;
+    reopenOnPlay = NO;
+    reconnectAt = 0.0;
+    [currentFrame release]; currentFrame = nil;
+    [errorMessage release];
+    errorMessage = [LWProblemAdvice(what, liveStream) copy];
+}
+
+// A live channel that was playing is opened again by itself. Everything else is the person's to decide.
+- (void)lostWith:(LWProblem)what detail:(NSString *)detail
+{
+    LWEngineInternalState *st = (LWEngineInternalState *)internalState;
+    if (!liveStream || !hasPlayed || !lwIsNetworkURI(currentURI) || reconnects >= LW_MAX_RECONNECTS ||
+        what == LWProblemProtected || what == LWProblemWatch) {
+        [self failWith:what detail:detail];
+        return;
+    }
+    BOOL wanted = st ? st->targetPlaying : YES;
+    if (wantedAudioTrack < 0) wantedAudioTrack = currentAudioTrack;
+    if (wantedSubtitleTrack < 0) wantedSubtitleTrack = currentSubtitleTrack;
+    [self teardownPipeline];
+    waiting = NO;
+    [currentSubtitleText release]; currentSubtitleText = nil;
+    if (!wanted) {
+        state = LWPlayerPaused;
+        reopenOnPlay = YES;
+        return;
+    }
+    NSLog(@"Watch: opening %@ again: %@", lwRedactURLQueryParams(currentURI) ?: @"<stream>",
+          detail ? lwRedactURLQueryParams(detail) : @"it stopped");
+    reconnectAt = lwMonotonicSeconds() + gLWRetrySeconds * (double)(1 << reconnects);
+    reconnects++;
+    state = LWPlayerConnecting;
+}
+
+- (void)reopen
+{
+    reconnectAt = 0.0;
+    reopenOnPlay = NO;
+    seekable = NO;
+    durationSeconds = 0.0;
+    positionSeconds = 0.0;
+    [self openNormalizedURI:currentURI autoPlay:YES];
 }
 
 - (void)cancelDeferredOpen
@@ -1863,6 +1971,11 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
     framesRendered = 0;
     currentAudioTrack = 0;
     currentSubtitleTrack = -1;
+    problem = LWProblemNone;
+    hasPlayed = waiting = reopenOnPlay = NO;
+    reconnects = 0;
+    reconnectAt = 0.0;
+    wantedAudioTrack = wantedSubtitleTrack = -1;
 }
 
 - (void)dealloc
@@ -1881,20 +1994,17 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
     [super dealloc];
 }
 
-- (NSString *)normalizedURIStringFor:(NSString *)uriOrPath error:(NSString **)errorOut
+- (NSString *)normalizedURIStringFor:(NSString *)uriOrPath problem:(LWProblem *)problemOut
 {
     NSString *trimmed = lwTrimmedString(uriOrPath);
     if (!trimmed) {
-        if (errorOut) *errorOut = @"No stream URL or media path specified.";
+        *problemOut = LWProblemNotThere;
         return nil;
     }
-
-    NSString *lower = [trimmed lowercaseString];
-    if ([lower hasPrefix:@"http://"] || [lower hasPrefix:@"https://"] ||
-        [lower hasPrefix:@"rtsp://"] || [lower hasPrefix:@"rtsps://"] ||
-        [lower hasPrefix:@"rtp://"] || [lower hasPrefix:@"udp://"] ||
-        [lower hasPrefix:@"file://"]) {
-        return trimmed;
+    if (lwIsNetworkURI(trimmed) || [[trimmed lowercaseString] hasPrefix:@"file://"]) return trimmed;
+    if (![trimmed isAbsolutePath] && [trimmed rangeOfString:@"://"].location != NSNotFound) {
+        *problemOut = LWProblemFormat;
+        return nil;
     }
 
     NSString *absPath = trimmed;
@@ -1902,19 +2012,9 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
         absPath = [[[NSFileManager defaultManager] currentDirectoryPath] stringByAppendingPathComponent:trimmed];
     }
     const char *cpath = [absPath fileSystemRepresentation];
-    if (!cpath || !cpath[0]) {
-        if (errorOut) *errorOut = @"Invalid media path.";
-        return nil;
-    }
-
-    GError *uriErr = NULL;
-    gchar *guri = gst_filename_to_uri(cpath, &uriErr);
+    gchar *guri = (cpath && cpath[0]) ? gst_filename_to_uri(cpath, NULL) : NULL;
     if (!guri) {
-        if (errorOut) {
-            *errorOut = [NSString stringWithFormat:@"Cannot resolve media path: %s",
-                (uriErr && uriErr->message) ? uriErr->message : "invalid path"];
-        }
-        if (uriErr) g_error_free(uriErr);
+        *problemOut = LWProblemMissingFile;
         return nil;
     }
     NSString *res = [NSString stringWithUTF8String:guri];
@@ -1991,6 +2091,16 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
         changed = YES;
     }
 
+    // A reconnection goes back to the sound and the captions the person had chosen.
+    if (wantedAudioTrack >= 0 && nAudio > 0) {
+        if (wantedAudioTrack < nAudio && wantedAudioTrack != currentAudioTrack) [self selectAudioTrack:wantedAudioTrack];
+        wantedAudioTrack = -1;
+    }
+    if (wantedSubtitleTrack >= 0 && nText > 0) {
+        if (wantedSubtitleTrack < nText) [self selectSubtitleTrack:wantedSubtitleTrack];
+        wantedSubtitleTrack = -1;
+    }
+
     return changed;
 }
 
@@ -1999,18 +2109,14 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
 {
     GstElement *playbin = gst_element_factory_make("playbin", "lw-tv-playbin");
     if (!playbin) {
-        state = LWPlayerError;
-        [errorMessage release];
-        errorMessage = [@"Install gstreamer1.0-plugins-base to play streams." copy];
+        [self failWith:LWProblemWatch detail:@"no playbin: gstreamer1.0-plugins-base is missing"];
         return NO;
     }
 
     LWEngineInternalState *st = (LWEngineInternalState *)calloc(1, sizeof(LWEngineInternalState));
     if (!st) {
         gst_object_unref(playbin);
-        state = LWPlayerError;
-        [errorMessage release];
-        errorMessage = [@"Out of memory initializing stream engine." copy];
+        [self failWith:LWProblemWatch detail:@"out of memory"];
         return NO;
     }
 
@@ -2028,7 +2134,11 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
     st->durationDirty = YES;
     st->seekingDirty = YES;
     st->tracksDirty = YES;
-    st->lastPollMonotonic = lwMonotonicSeconds();
+    st->videoHidden = videoHidden;
+    st->hiddenFrameAt = GST_CLOCK_TIME_NONE;
+    st->lastPollMonotonic = lastProgress = lwMonotonicSeconds();
+    playingSince = 0.0;
+    waiting = NO;
     if (userAgent) st->userAgentCStr = strdup([userAgent UTF8String]);
     if (httpReferrer) st->referrerCStr = strdup([httpReferrer UTF8String]);
     NSString *redacted = lwRedactURLQueryParams(normalizedURI);
@@ -2037,16 +2147,19 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
     GstElement *vbin = lwCreateVideoBin(st, LW_VIDEO_MAX_WIDTH, LW_VIDEO_MAX_HEIGHT, &st->videoAppSink);
     if (!vbin) {
         internalState = st;
-        [self teardownPipeline];
-        state = LWPlayerError;
-        [errorMessage release];
-        errorMessage = [@"Could not initialize video decoder sink." copy];
+        [self failWith:LWProblemWatch detail:@"could not make the video sink"];
         return NO;
     }
     g_object_set(playbin, "video-sink", vbin, NULL);
 
     GstElement *abin = lwCreateAudioBin(&st->audioGate, &st->audioSink);
     if (abin) {
+        GstPad *pad = gst_element_get_static_pad(abin, "sink");
+        if (pad) {
+            gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, lwAudioArrivedProbe,
+                              lwEngineStateRef(st), lwEngineStateDestroyNotify);
+            gst_object_unref(pad);
+        }
         g_object_set(playbin, "audio-sink", abin, NULL);
     }
 
@@ -2077,26 +2190,21 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
     GstState targetState = autoPlay ? GST_STATE_PLAYING : GST_STATE_PAUSED;
     GstStateChangeReturn ret = gst_element_set_state(playbin, targetState);
     if (ret == GST_STATE_CHANGE_FAILURE) {
-        NSString *busErrMsg = nil;
-        if (st->bus) {
-            GstMessage *msg = NULL;
-            while ((msg = gst_bus_pop_filtered(st->bus, GST_MESSAGE_ERROR)) != NULL) {
-                GError *err = NULL;
-                gchar *dbg = NULL;
-                gst_message_parse_error(msg, &err, &dbg);
-                if (!busErrMsg && err && err->message) {
-                    busErrMsg = lwRedactURLQueryParams([NSString stringWithUTF8String:err->message]);
-                }
-                if (err) g_error_free(err);
-                g_free(dbg);
-                gst_message_unref(msg);
-            }
+        LWProblem what = lwIsNetworkURI(normalizedURI) ? LWProblemNotThere : LWProblemDamaged;
+        NSString *detail = nil;
+        GstMessage *msg = st->bus ? gst_bus_pop_filtered(st->bus, GST_MESSAGE_ERROR) : NULL;
+        if (msg) {
+            GError *err = NULL;
+            gchar *dbg = NULL;
+            gst_message_parse_error(msg, &err, &dbg);
+            what = lwProblemForMessage(msg, err, dbg, lwIsNetworkURI(normalizedURI));
+            if (err && err->message) detail = [NSString stringWithUTF8String:err->message];
+            if (err) g_error_free(err);
+            g_free(dbg);
+            gst_message_unref(msg);
         }
-        [self teardownPipeline];
-        state = LWPlayerError;
-        [errorMessage release];
-        errorMessage = [(busErrMsg ? busErrMsg : @"Unable to open stream or media file.") copy];
-        return NO;
+        [self lostWith:what detail:detail];
+        return state != LWPlayerError;
     }
 
     return YES;
@@ -2110,13 +2218,8 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
     lwQueryTeardownStats(&queued, &busy, &stuck, &active);
 
     if (stuck >= LW_MAX_TOTAL_TEARDOWN_THREADS && queued >= LW_MAX_QUEUED_TEARDOWNS) {
-        NSString *redacted = lwRedactURLQueryParams(deferredURI);
-        NSLog(@"LWStreamEngine: dropping deferred open for %@ because all %d teardown workers are wedged",
-              redacted ?: @"<stream>", stuck);
         [self cancelDeferredOpen];
-        state = LWPlayerError;
-        [errorMessage release];
-        errorMessage = [@"Stream engine teardown pool is saturated by unresponsive streams." copy];
+        [self failWith:LWProblemWatch detail:@"every teardown worker is stuck"];
         return;
     }
 
@@ -2161,28 +2264,26 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
     liveStream = isLive;
 
     if (!lwEnsureGStreamer()) {
-        state = LWPlayerError;
-        errorMessage = [@"GStreamer playback runtime is unavailable." copy];
+        [self failWith:LWProblemWatch detail:@"GStreamer did not start"];
         return NO;
     }
 
-    NSString *normErr = nil;
-    NSString *normalizedURI = [self normalizedURIStringFor:uriOrPath error:&normErr];
+    LWProblem unusable = LWProblemNone;
+    NSString *normalizedURI = [self normalizedURIStringFor:uriOrPath problem:&unusable];
     if (!normalizedURI) {
-        state = LWPlayerError;
-        errorMessage = [(normErr ? normErr : @"Invalid stream address.") copy];
+        [self failWith:unusable detail:@"not an address Watch can open"];
         return NO;
     }
+    return [self openNormalizedURI:normalizedURI autoPlay:autoPlay];
+}
 
+- (BOOL)openNormalizedURI:(NSString *)normalizedURI autoPlay:(BOOL)autoPlay
+{
     int queued = 0, busy = 0, stuck = 0, active = 0;
     lwQueryTeardownStats(&queued, &busy, &stuck, &active);
 
     if (stuck >= LW_MAX_TOTAL_TEARDOWN_THREADS) {
-        NSString *redacted = lwRedactURLQueryParams(normalizedURI);
-        NSLog(@"LWStreamEngine: refusing open for %@ because all %d teardown workers are wedged",
-              redacted ?: @"<stream>", stuck);
-        state = LWPlayerError;
-        errorMessage = [@"Stream engine teardown pool is saturated by unresponsive streams." copy];
+        [self failWith:LWProblemWatch detail:@"every teardown worker is stuck"];
         return NO;
     }
 
@@ -2193,7 +2294,7 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
         deferredURI = [normalizedURI copy];
         deferredUserAgent = [userAgent copy];
         deferredReferrer = [httpReferrer copy];
-        deferredIsLive = isLive;
+        deferredIsLive = liveStream;
         deferredAutoPlay = autoPlay;
         hasDeferredOpen = YES;
         state = autoPlay ? LWPlayerConnecting : LWPlayerPaused;
@@ -2219,9 +2320,15 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
         return;
     }
 
+    if (reopenOnPlay) {
+        [self reopen];
+        return;
+    }
+
     LWEngineInternalState *st = (LWEngineInternalState *)internalState;
     if (!st || !st->playbin || state == LWPlayerError) return;
 
+    lastProgress = lwMonotonicSeconds();
     st->targetPlaying = YES;
     st->bufferingPaused = NO;
     if (st->ended && !liveStream && seekable) {
@@ -2231,10 +2338,7 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
 
     GstStateChangeReturn ret = gst_element_set_state(st->playbin, GST_STATE_PLAYING);
     if (ret == GST_STATE_CHANGE_FAILURE) {
-        [self teardownPipeline];
-        state = LWPlayerError;
-        [errorMessage release];
-        errorMessage = [@"Unable to start stream playback." copy];
+        [self lostWith:(lwIsNetworkURI(currentURI) ? LWProblemNotThere : LWProblemDamaged) detail:@"it would not start"];
         return;
     }
     if (ret == GST_STATE_CHANGE_SUCCESS || state == LWPlayerPaused) {
@@ -2249,12 +2353,19 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
         state = LWPlayerPaused;
         return;
     }
+    if (reconnectAt > 0.0) {
+        reconnectAt = 0.0;
+        reopenOnPlay = YES;
+        state = LWPlayerPaused;
+        return;
+    }
 
     LWEngineInternalState *st = (LWEngineInternalState *)internalState;
     if (!st || !st->playbin || state == LWPlayerError) return;
 
     st->targetPlaying = NO;
     st->bufferingPaused = NO;
+    waiting = NO;
     gst_element_set_state(st->playbin, GST_STATE_PAUSED);
     state = LWPlayerPaused;
 }
@@ -2263,7 +2374,7 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
 {
     LWEngineInternalState *st = (LWEngineInternalState *)internalState;
     if (state == LWPlayerPlaying ||
-        (state == LWPlayerConnecting && ((st && st->targetPlaying) || (hasDeferredOpen && deferredAutoPlay)))) {
+        (state == LWPlayerConnecting && ((st && st->targetPlaying) || (hasDeferredOpen && deferredAutoPlay) || reconnectAt > 0.0))) {
         [self pause];
     } else {
         [self play];
@@ -2429,14 +2540,31 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
     if (hasDeferredOpen) {
         [self tryMaterializeDeferredOpen];
     }
+    double now = lwMonotonicSeconds();
+    if (reconnectAt > 0.0) {
+        if (now < reconnectAt) return LWEnginePollNone;
+        [self reopen];
+        return LWEnginePollState;
+    }
     LWEngineInternalState *st = (LWEngineInternalState *)internalState;
     if (!st || !st->playbin || !st->bus) return LWEnginePollNone;
 
     LWEnginePollFlags flags = LWEnginePollNone;
-    double now = lwMonotonicSeconds();
     double dt = (st->lastPollMonotonic > 0.0) ? (now - st->lastPollMonotonic) : 0.0;
     if (dt < 0.0) dt = 0.0;
     st->lastPollMonotonic = now;
+
+    gint arrived = g_atomic_int_get(&st->mediaCount);
+    if (arrived != st->seenMediaCount || dt > 2.0) {
+        // After a long gap, such as sleep, everything gets a fresh chance to arrive.
+        st->seenMediaCount = arrived;
+        lastProgress = now;
+        if (state == LWPlayerPlaying && arrived > 0) {
+            hasPlayed = YES;
+            if (playingSince <= 0.0) playingSince = now;
+            if (now - playingSince >= LW_PLAYS_WELL_SECONDS) reconnects = 0;
+        }
+    }
 
     GstMessage *msg = NULL;
     int msgBudget = 128;
@@ -2446,23 +2574,22 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
                 GError *err = NULL;
                 gchar *dbg = NULL;
                 gst_message_parse_error(msg, &err, &dbg);
-                NSString *raw = (err && err->message)
-                    ? [NSString stringWithUTF8String:err->message]
-                    : @"Unable to play stream.";
-                NSString *redacted = lwRedactURLQueryParams(raw);
+                NSString *detail = (err && err->message) ? [NSString stringWithUTF8String:err->message] : nil;
+                LWProblem what = lwProblemForMessage(msg, err, dbg, lwIsNetworkURI(currentURI));
+                if (what == LWProblemOffline && lwIsLoopbackURI(currentURI)) what = LWProblemNotThere;
                 if (err) g_error_free(err);
                 g_free(dbg);
                 gst_message_unref(msg);
-                msg = NULL;
-
-                [self teardownPipeline];
-                st = NULL;
-                state = LWPlayerError;
-                [errorMessage release];
-                errorMessage = [redacted copy];
+                [self lostWith:what detail:detail];
                 return LWEnginePollState;
             }
             case GST_MESSAGE_EOS: {
+                if (liveStream && durationSeconds <= 0.0 && lwIsNetworkURI(currentURI)) {
+                    // A broadcast has no end: the other side hung up.
+                    gst_message_unref(msg);
+                    [self lostWith:LWProblemNotThere detail:@"the channel ended"];
+                    return LWEnginePollState;
+                }
                 st->ended = YES;
                 st->targetPlaying = NO;
                 st->bufferingPaused = NO;
@@ -2504,6 +2631,7 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
             case GST_MESSAGE_BUFFERING: {
                 gint percent = 100;
                 gst_message_parse_buffering(msg, &percent);
+                lastProgress = now;
                 GstBufferingMode mode = GST_BUFFERING_STREAM;
                 gst_message_parse_buffering_stats(msg, &mode, NULL, NULL, NULL);
                 if (!liveStream && mode != GST_BUFFERING_LIVE) {
@@ -2559,6 +2687,19 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
                 break;
         }
         if (msg) gst_message_unref(msg);
+    }
+
+    if (st->targetPlaying && !st->ended && lwIsNetworkURI(currentURI)) {
+        double idle = now - lastProgress;
+        if (idle > (hasPlayed ? gLWStallSeconds : gLWConnectSeconds)) {
+            [self lostWith:LWProblemSlow detail:[NSString stringWithFormat:@"nothing arrived for %.0f seconds", idle]];
+            return LWEnginePollState;
+        }
+        BOOL late = (state == LWPlayerPlaying && idle > MIN(2.5, gLWStallSeconds * 0.5));
+        if (late != waiting) {
+            waiting = late;
+            flags |= LWEnginePollState;
+        }
     }
 
     if (st->seekingDirty && (state == LWPlayerPlaying || state == LWPlayerPaused)) {
@@ -2714,7 +2855,17 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
 - (unsigned long long)framesRendered { return framesRendered; }
 - (NSBitmapImageRep *)currentFrame { return currentFrame; }
 - (NSString *)currentSubtitleText { return currentSubtitleText; }
+- (LWProblem)problem { return problem; }
 - (NSString *)errorMessage { return errorMessage; }
+- (BOOL)isReconnecting { return state == LWPlayerConnecting && reconnects > 0; }
+- (BOOL)isWaiting { return waiting; }
+- (void)setVideoHidden:(BOOL)hidden
+{
+    if (hidden == videoHidden) return;
+    videoHidden = hidden;
+    LWEngineInternalState *st = (LWEngineInternalState *)internalState;
+    if (st) g_atomic_int_set(&st->videoHidden, hidden ? 1 : 0);
+}
 - (NSString *)videoCodec { return videoCodec; }
 - (NSString *)audioCodec { return audioCodec; }
 
@@ -2752,28 +2903,6 @@ static NSString *lwSanitizeFilenameComponent(NSString *raw)
     return ([out length] > 0) ? (NSString *)out : @"Channel";
 }
 
-static NSString *lwReadPipeTailRedacted(NSPipe *pipe)
-{
-    if (!pipe) return nil;
-    NSFileHandle *fh = [pipe fileHandleForReading];
-    if (!fh) return nil;
-    NSData *data = nil;
-    @try {
-        data = [fh readDataToEndOfFile];
-    } @catch (NSException *ex) {
-        (void)ex;
-        data = nil;
-    }
-    if (!data || [data length] == 0) return nil;
-    NSString *raw = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
-    if (!raw) {
-        raw = [[[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding] autorelease];
-    }
-    NSString *trimmed = lwTrimmedString(raw);
-    if (!trimmed) return nil;
-    return lwRedactURLQueryParams(trimmed);
-}
-
 static unsigned long long lwStatFileBytes(NSString *path)
 {
     if (!path) return 0;
@@ -2786,13 +2915,96 @@ static unsigned long long lwStatFileBytes(NSString *path)
     return 0;
 }
 
+#define LW_STDERR_KEPT 4096
+
 @implementation LWStreamRecorder
+
+- (id)init
+{
+    if ((self = [super init])) {
+        minimumFreeBytes = 256ULL * 1024ULL * 1024ULL;
+        stderrTail = [[NSMutableData alloc] init];
+    }
+    return self;
+}
+
+- (void)setMinimumFreeBytes:(unsigned long long)bytes { minimumFreeBytes = bytes; }
+
+- (BOOL)hasRoomIn:(NSString *)directory
+{
+    struct statvfs fs;
+    if (statvfs([directory fileSystemRepresentation], &fs) != 0) return YES;
+    return (unsigned long long)fs.f_bavail * (unsigned long long)fs.f_frsize >= minimumFreeBytes;
+}
+
+// ffmpeg writes a line for every bad packet. Left unread, the pipe fills and ffmpeg waits there for good.
+- (void)drainErrors
+{
+    int fd = stderrPipe ? [[stderrPipe fileHandleForReading] fileDescriptor] : -1;
+    if (fd < 0) return;
+    char buf[4096];
+    ssize_t got;
+    for (int i = 0; i < 64 && (got = read(fd, buf, sizeof(buf))) > 0; i++) {
+        [stderrTail appendBytes:buf length:(NSUInteger)got];
+        if ([stderrTail length] > LW_STDERR_KEPT) {
+            [stderrTail replaceBytesInRange:NSMakeRange(0, [stderrTail length] - LW_STDERR_KEPT) withBytes:NULL length:0];
+        }
+    }
+}
+
+- (void)endTask
+{
+    if (recordTask && [recordTask isRunning]) {
+        [recordTask interrupt];
+        for (int i = 0; i < 40 && [recordTask isRunning]; i++) {
+            usleep(20000);
+        }
+        if ([recordTask isRunning]) {
+            [recordTask terminate];
+            for (int i = 0; i < 25 && [recordTask isRunning]; i++) {
+                usleep(20000);
+            }
+        }
+        if ([recordTask isRunning]) {
+            kill((pid_t)[recordTask processIdentifier], SIGKILL);
+        }
+        [recordTask waitUntilExit];
+    }
+}
+
+- (void)letGoOfTask
+{
+    [recordTask release];
+    recordTask = nil;
+    [[stderrPipe fileHandleForReading] closeFile];
+    [stderrPipe release];
+    stderrPipe = nil;
+}
+
+// What is already on the disk plays, however the recording ended.
+- (void)settleWithReason:(NSString *)reason
+{
+    [self drainErrors];
+    unsigned long long sz = lwStatFileBytes([activeRecording filePath]);
+    NSString *said = [[[NSString alloc] initWithData:stderrTail encoding:NSISOLatin1StringEncoding] autorelease];
+    if (reason || !sz) {
+        if ([said length]) NSLog(@"Watch: recording ended: %@", lwRedactURLQueryParams(lwTrimmedString(said)));
+        [activeRecording setErrorMessage:[reason length] ? reason : lwRecordingProblem(said)];
+    }
+    [activeRecording setByteSize:sz];
+    [activeRecording setEndedAt:[[NSDate date] timeIntervalSince1970]];
+    double elapsed = lwMonotonicSeconds() - startMonotonic;
+    if (elapsed > [activeRecording durationSeconds]) [activeRecording setDurationSeconds:elapsed];
+    [activeRecording setStatus:sz > 0 ? LWRecordingCompleted : LWRecordingFailed];
+    [self letGoOfTask];
+}
 
 - (void)dealloc
 {
     if (activeRecording) {
         [self stopRecordingCanceled:YES];
     }
+    [stderrTail release];
     [recordTask release];
     [stderrPipe release];
     [activeRecording release];
@@ -2818,26 +3030,27 @@ static unsigned long long lwStatFileBytes(NSString *path)
                                  error:(NSString **)errorOut
 {
     if ([self isRecording]) {
-        if (errorOut) *errorOut = @"A recording is already active.";
+        if (errorOut) *errorOut = @"Watch is already recording. Stop that recording first.";
         return nil;
     }
 
     NSString *ffmpegPath = @"/usr/bin/ffmpeg";
     NSFileManager *fm = [NSFileManager defaultManager];
     if (![fm isExecutableFileAtPath:ffmpegPath]) {
-        if (errorOut) *errorOut = @"ffmpeg is required at /usr/bin/ffmpeg to record streams.";
+        NSLog(@"Watch: %@ is missing, so nothing can be recorded", ffmpegPath);
+        if (errorOut) *errorOut = @"Recording isn’t available on this computer. Reinstall Watch from the Store.";
         return nil;
     }
 
     NSString *streamTrimmed = lwTrimmedString(uriOrPath);
     if (!streamTrimmed) {
-        if (errorOut) *errorOut = @"No stream URI provided for recording.";
+        if (errorOut) *errorOut = @"This channel can’t be recorded.";
         return nil;
     }
 
     NSString *dirTrimmed = lwTrimmedString(outputDir);
     if (!dirTrimmed) {
-        if (errorOut) *errorOut = @"No recording output directory specified.";
+        if (errorOut) *errorOut = @"Watch doesn’t know where to save recordings.";
         return nil;
     }
 
@@ -2845,9 +3058,12 @@ static unsigned long long lwStatFileBytes(NSString *path)
                                                          forKey:NSFilePosixPermissions];
     NSError *dirErr = nil;
     if (![fm createDirectoryAtPath:dirTrimmed withIntermediateDirectories:YES attributes:dirAttrs error:&dirErr]) {
-        if (errorOut) {
-            *errorOut = dirErr ? [dirErr localizedDescription] : @"Could not create recordings directory.";
-        }
+        NSLog(@"Watch: could not make %@: %@", dirTrimmed, [dirErr localizedDescription]);
+        if (errorOut) *errorOut = @"Watch can’t save in the Recordings folder.";
+        return nil;
+    }
+    if (![self hasRoomIn:dirTrimmed]) {
+        if (errorOut) *errorOut = @"This computer is almost out of room. Free up some space, then record.";
         return nil;
     }
 
@@ -2873,7 +3089,12 @@ static unsigned long long lwStatFileBytes(NSString *path)
     BOOL isRemoteNonHTTP = ([lowerURI hasPrefix:@"rtsp://"] || [lowerURI hasPrefix:@"rtsps://"] ||
                             [lowerURI hasPrefix:@"rtp://"] || [lowerURI hasPrefix:@"udp://"]);
     BOOL isFileURI = [lowerURI hasPrefix:@"file://"];
-    BOOL isLocalFile = isFileURI || (!isHTTP && !isRemoteNonHTTP);
+    BOOL isLocalFile = isFileURI || [streamTrimmed isAbsolutePath];
+    if (!isHTTP && !isRemoteNonHTTP && !isLocalFile) {
+        // ffmpeg would read "concat:", "subfile:" and many more. A channel has no use for them.
+        if (errorOut) *errorOut = @"This channel can’t be recorded.";
+        return nil;
+    }
 
     NSString *inputArg = streamTrimmed;
     if (isFileURI) {
@@ -2883,6 +3104,7 @@ static unsigned long long lwStatFileBytes(NSString *path)
             g_free(localPath);
         }
     }
+    if (isLocalFile && [inputArg isAbsolutePath]) inputArg = [@"file:" stringByAppendingString:inputArg];
 
     NSMutableArray *args = [NSMutableArray arrayWithObjects:
         @"-nostdin",
@@ -2902,6 +3124,10 @@ static unsigned long long lwStatFileBytes(NSString *path)
             [args addObject:@"-headers"];
             [args addObject:[NSString stringWithFormat:@"Referer: %@\r\n", refTrim]];
         }
+        // A short break in the network leaves a short gap, not the end of the recording.
+        [args addObjectsFromArray:[NSArray arrayWithObjects:
+            @"-reconnect", @"1", @"-reconnect_streamed", @"1", @"-reconnect_on_network_error", @"1",
+            @"-reconnect_delay_max", @"8", @"-rw_timeout", @"15000000", nil]];
     }
 
     if (isLocalFile && getenv("LUMEN_TV_FAST_RECORD") == NULL) {
@@ -2944,6 +3170,15 @@ static unsigned long long lwStatFileBytes(NSString *path)
 
     NSPipe *errPipe = [[NSPipe alloc] init];
     NSTask *task = [[NSTask alloc] init];
+    // If Watch dies, the recording ends too, as if stopped, instead of filling the disk with nobody to stop it.
+    NSString *setpriv = @"/usr/bin/setpriv";
+    if ([fm isExecutableFileAtPath:setpriv]) {
+        [args insertObject:ffmpegPath atIndex:0];
+        [args insertObject:@"--" atIndex:0];
+        [args insertObject:@"INT" atIndex:0];
+        [args insertObject:@"--pdeathsig" atIndex:0];
+        ffmpegPath = setpriv;
+    }
     [task setLaunchPath:ffmpegPath];
     [task setArguments:args];
     [task setStandardInput:[NSFileHandle fileHandleWithNullDevice]];
@@ -2951,20 +3186,24 @@ static unsigned long long lwStatFileBytes(NSString *path)
     [task setStandardError:errPipe];
 
     BOOL launched = NO;
-    NSString *launchErr = nil;
     @try {
         [task launch];
         launched = YES;
     } @catch (NSException *ex) {
-        launchErr = [NSString stringWithFormat:@"Could not start ffmpeg recorder: %@", [ex reason]];
+        NSLog(@"Watch: could not start the recorder: %@", [ex reason]);
     }
 
     if (!launched) {
         [task release];
         [errPipe release];
-        if (errorOut) *errorOut = launchErr ? launchErr : @"Failed to launch ffmpeg.";
+        if (errorOut) *errorOut = @"The recording could not start. Try again.";
         return nil;
     }
+    // Reading what it says must never wait.
+    int errFd = [[errPipe fileHandleForReading] fileDescriptor];
+    fcntl(errFd, F_SETFL, fcntl(errFd, F_GETFL) | O_NONBLOCK);
+    [stderrTail setLength:0];
+    lastSpaceCheck = lwMonotonicSeconds();
 
     [recordTask release];
     recordTask = task;
@@ -2996,30 +3235,21 @@ static unsigned long long lwStatFileBytes(NSString *path)
         updated = YES;
     }
 
+    [self drainErrors];
     if (recordTask && ![recordTask isRunning]) {
         [recordTask waitUntilExit];
-        int termStatus = [recordTask terminationStatus];
-        sz = lwStatFileBytes([activeRecording filePath]);
-        [activeRecording setByteSize:sz];
-        [activeRecording setEndedAt:[[NSDate date] timeIntervalSince1970]];
-        double finalElapsed = lwMonotonicSeconds() - startMonotonic;
-        if (finalElapsed > [activeRecording durationSeconds]) {
-            [activeRecording setDurationSeconds:finalElapsed];
-        }
-
-        if (termStatus == 0 && sz > 0) {
-            [activeRecording setStatus:LWRecordingCompleted];
-        } else {
-            NSString *errText = lwReadPipeTailRedacted(stderrPipe);
-            [activeRecording setStatus:LWRecordingFailed];
-            [activeRecording setErrorMessage:(errText ? errText : @"Recording stream ended unexpectedly.")];
-        }
-
-        [recordTask release];
-        recordTask = nil;
-        [stderrPipe release];
-        stderrPipe = nil;
+        BOOL failed = ([recordTask terminationStatus] != 0);
+        [self drainErrors];
+        NSString *said = [[[NSString alloc] initWithData:stderrTail encoding:NSISOLatin1StringEncoding] autorelease];
+        [self settleWithReason:failed ? lwRecordingProblem(said) : nil];
         updated = YES;
+    } else if (lwMonotonicSeconds() - lastSpaceCheck >= 2.0) {
+        lastSpaceCheck = lwMonotonicSeconds();
+        if (![self hasRoomIn:[[activeRecording filePath] stringByDeletingLastPathComponent]]) {
+            [self endTask];
+            [self settleWithReason:@"This computer was almost out of room."];
+            updated = YES;
+        }
     }
 
     return updated;
@@ -3028,46 +3258,11 @@ static unsigned long long lwStatFileBytes(NSString *path)
 - (LWRecording *)stopRecordingCanceled:(BOOL)canceled
 {
     if (!activeRecording) return nil;
-
-    if (recordTask && [recordTask isRunning]) {
-        [recordTask interrupt];
-        for (int i = 0; i < 40 && [recordTask isRunning]; i++) {
-            usleep(20000);
-        }
-        if ([recordTask isRunning]) {
-            [recordTask terminate];
-            for (int i = 0; i < 25 && [recordTask isRunning]; i++) {
-                usleep(20000);
-            }
-        }
-        if ([recordTask isRunning]) {
-            kill((pid_t)[recordTask processIdentifier], SIGKILL);
-        }
-        [recordTask waitUntilExit];
+    if ([activeRecording status] == LWRecordingActive) {
+        [self endTask];
+        [self settleWithReason:nil];
+        if (canceled) [activeRecording setStatus:LWRecordingCanceled];
     }
-
-    unsigned long long sz = lwStatFileBytes([activeRecording filePath]);
-    [activeRecording setByteSize:sz];
-    [activeRecording setEndedAt:[[NSDate date] timeIntervalSince1970]];
-    double elapsed = lwMonotonicSeconds() - startMonotonic;
-    if (elapsed > [activeRecording durationSeconds]) {
-        [activeRecording setDurationSeconds:elapsed];
-    }
-
-    if (canceled) {
-        [activeRecording setStatus:LWRecordingCanceled];
-    } else if (sz > 0) {
-        [activeRecording setStatus:LWRecordingCompleted];
-    } else {
-        NSString *errText = lwReadPipeTailRedacted(stderrPipe);
-        [activeRecording setStatus:LWRecordingFailed];
-        [activeRecording setErrorMessage:(errText ? errText : @"Recording produced no media data.")];
-    }
-
-    [recordTask release];
-    recordTask = nil;
-    [stderrPipe release];
-    stderrPipe = nil;
 
     LWRecording *finalized = [[activeRecording retain] autorelease];
     [activeRecording release];

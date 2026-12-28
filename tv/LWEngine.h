@@ -12,6 +12,25 @@ typedef enum {
     LWPlayerError = 4
 } LWPlayerState;
 
+// Why nothing plays. The words for each are in LWProblem.inc.
+typedef enum {
+    LWProblemNone = 0,
+    LWProblemOffline,
+    LWProblemNotThere,
+    LWProblemNotAllowed,
+    LWProblemSlow,
+    LWProblemFormat,
+    LWProblemProtected,
+    LWProblemDamaged,
+    LWProblemMissingFile,
+    LWProblemNoPermission,
+    LWProblemWatch
+} LWProblem;
+
+NSString *LWProblemTitle(LWProblem problem, BOOL channel, NSString *name);
+NSString *LWProblemAdvice(LWProblem problem, BOOL channel);
+BOOL LWHasNetworkRoute(void);
+
 typedef enum {
     LWAspectFit = 0,
     LWAspectFill = 1,
@@ -76,6 +95,17 @@ NSString *LWRedactStreamURL(NSString *input);
     NSMutableArray *subtitleTracks;
     NSInteger currentAudioTrack;
     NSInteger currentSubtitleTrack; // -1 means subtitles Off
+
+    LWProblem problem;
+    BOOL hasPlayed;          // this address has shown or sounded since it was opened
+    BOOL waiting;            // playing, but nothing has arrived for a moment
+    BOOL reopenOnPlay;       // dropped while paused: Play opens it again
+    BOOL videoHidden;
+    NSUInteger reconnects;   // attempts since it last played well
+    double reconnectAt;      // monotonic, 0 when none is due
+    double lastProgress;     // monotonic, when media last arrived
+    double playingSince;
+    NSInteger wantedAudioTrack, wantedSubtitleTrack; // chosen before a reconnection
 }
 + (BOOL)isGStreamerAvailable;
 + (NSUInteger)pendingTeardownCount;
@@ -97,6 +127,8 @@ NSString *LWRedactStreamURL(NSString *input);
 - (BOOL)seekToSeconds:(double)seconds;
 - (BOOL)seekAccuratelyToSeconds:(double)seconds;
 - (BOOL)seekByDelta:(double)deltaSeconds;
+// How long a channel may send nothing before Watch opens it again, and the first pause between attempts.
++ (void)setStallSeconds:(double)stall connectSeconds:(double)connect retrySeconds:(double)retry;
 - (BOOL)simulateWedgedPipelineTeardownForTesting;
 + (void)releaseSimulatedWedgedTeardownsForTesting;
 
@@ -132,7 +164,14 @@ NSString *LWRedactStreamURL(NSString *input);
 - (unsigned long long)framesRendered;
 - (NSBitmapImageRep *)currentFrame;
 - (NSString *)currentSubtitleText;
+// Set in LWPlayerError. errorMessage is the advice for problem.
+- (LWProblem)problem;
 - (NSString *)errorMessage;
+// A live channel that dropped and is being opened again. The last picture stays in currentFrame.
+- (BOOL)isReconnecting;
+- (BOOL)isWaiting;
+// While no window shows the picture, one frame a second is enough to keep the pipeline going.
+- (void)setVideoHidden:(BOOL)hidden;
 - (NSString *)videoCodec;
 - (NSString *)audioCodec;
 @end
@@ -142,8 +181,13 @@ NSString *LWRedactStreamURL(NSString *input);
     NSPipe *stderrPipe;
     LWRecording *activeRecording;
     NSTimeInterval startMonotonic;
+    NSMutableData *stderrTail;
+    double lastSpaceCheck;
+    unsigned long long minimumFreeBytes;
 }
 - (BOOL)isRecording;
+// A recording ends by itself, kept and playable, before the disk is full.
+- (void)setMinimumFreeBytes:(unsigned long long)bytes;
 - (LWRecording *)activeRecording;
 
 // Starts lossless MPEG-TS stream-copy DVR capture (`ffmpeg -c copy -f mpegts`) to outputDirectory.
@@ -155,7 +199,8 @@ NSString *LWRedactStreamURL(NSString *input);
                        outputDirectory:(NSString *)outputDir
                                  error:(NSString **)errorOut;
 
-// Polls active recording file size, elapsed time, and unexpected ffmpeg exit.
+// Polls active recording file size, elapsed time, free space, and unexpected ffmpeg exit. A recording that
+// ended early but has something in it is Completed, with errorMessage saying why it is short.
 // Returns YES if active recording state or metrics updated.
 - (BOOL)poll;
 

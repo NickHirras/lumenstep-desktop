@@ -10,6 +10,13 @@ deterministic chaos HLS endpoints (strictly local, zero outbound network):
     playlist whose `.ts` segment sends partial MPEG-TS bytes and stalls mid-body.
   - `/chaos/hang/...`: accepts the TCP connection/request and never responds.
   - `/chaos/notfound/...`: returns HTTP 404 Not Found immediately.
+  - `/chaos/drop/live.ts`: a live stream that hangs up after a few seconds, every time.
+  - `/chaos/once/<name>.ts`: the same, and gone (404) from the second request on.
+  - `/chaos/freeze/live.ts`: a few seconds of a live stream, then silence with the line open.
+  - `/chaos/forbidden/...` and `/chaos/page/...`: HTTP 403, and a web page where a stream should be.
+  - `/chaos/list/...`: lists of channels that are empty, endless, or name what they should not.
+  - `/chaos/count/...`: counts requests, and `/chaos/counted` says how many there were.
+  - `/chaos/gaps/index.m3u8`: one real segment and two thousand that are missing.
 """
 from __future__ import annotations
 
@@ -25,6 +32,8 @@ import time
 
 
 STOP_EVENT = threading.Event()
+SEEN_ONCE: set[str] = set()
+COUNTED: list[str] = []
 
 
 class WatchFixtureServer(ThreadingHTTPServer):
@@ -92,6 +101,74 @@ class WatchFixtureHandler(SimpleHTTPRequestHandler):
         # 2. Immediate 404 Not Found.
         if path.startswith("/chaos/notfound/"):
             self._send_bytes(HTTPStatus.NOT_FOUND, "text/plain; charset=utf-8", b"Not Found")
+            return True
+
+        if path.startswith("/chaos/forbidden/"):
+            self._send_bytes(HTTPStatus.FORBIDDEN, "text/plain; charset=utf-8", b"Forbidden")
+            return True
+
+        if path.startswith("/chaos/page/"):
+            self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8",
+                             b"<!DOCTYPE html><html><head><title>Gone</title></head><body><p>This channel moved.</p></body></html>")
+            return True
+
+        if path.startswith("/chaos/count/"):
+            COUNTED.append(path)
+            self._send_bytes(HTTPStatus.NOT_FOUND, "text/plain; charset=utf-8", b"Not Found")
+            return True
+        if path == "/chaos/counted":
+            self._send_bytes(HTTPStatus.OK, "text/plain; charset=utf-8", str(len(COUNTED)).encode())
+            return True
+
+        lists = {
+            "empty": "#EXTM3U\n",
+            "hostile": '#EXTM3U url-tvg="file:///etc/hostname"\n'
+                       '#EXTINF:-1 tvg-logo="file:///etc/passwd",Local file\nfile:///etc/passwd\n'
+                       '#EXTINF:-1,Share\nsmb://10.0.0.1/secret\n'
+                       '#EXTINF:-1 tvg-logo="file:///etc/passwd",Real\n'
+                       'http://127.0.0.1:18923/chaos/valid/index.m3u8|user-agent=Set%0d%0aTop-Box:%201\n',
+            "ranges": '#EXTM3U url-tvg="http://127.0.0.1:18923/chaos/count/[1-200].xml"\n'
+                      '#EXTINF:-1,Real\nhttp://127.0.0.1:18923/chaos/valid/index.m3u8\n',
+        }
+        name = path.removeprefix("/chaos/list/").removesuffix(".m3u")
+        if name in lists:
+            self._send_bytes(HTTPStatus.OK, "audio/x-mpegurl", lists[name].encode())
+            return True
+        if name in ("endless", "redirect"):
+            self.send_response(HTTPStatus.OK if name == "endless" else HTTPStatus.FOUND)
+            if name == "redirect":
+                self.send_header("Location", "file:///etc/passwd")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            while name == "endless" and self.command != "HEAD" and not STOP_EVENT.is_set():
+                self.wfile.write(b"#EXTINF:-1,Another\nhttp://127.0.0.1/more\n" * 20000)
+            return True
+
+        if path == "/chaos/gaps/index.m3u8":
+            playlist = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:2\n#EXTINF:1.5,\n/chaos/valid/seg0.ts\n"
+            playlist += "".join(f"#EXTINF:1.5,\n/chaos/notfound/a-segment-that-never-arrived-{i}.ts\n" for i in range(2000))
+            self._send_bytes(HTTPStatus.OK, "application/vnd.apple.mpegurl", (playlist + "#EXT-X-ENDLIST\n").encode())
+            return True
+
+        if path in ("/chaos/drop/live.ts", "/chaos/freeze/live.ts") or path.startswith("/chaos/once/"):
+            if path.startswith("/chaos/once/"):
+                if path in SEEN_ONCE:
+                    self._send_bytes(HTTPStatus.NOT_FOUND, "text/plain; charset=utf-8", b"Not Found")
+                    return True
+                if self.command != "HEAD":
+                    SEEN_ONCE.add(path)
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "video/mp2t")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            if self.command != "HEAD":
+                self.wfile.write(self._load_demo_seg_bytes(0))
+                self.wfile.flush()
+                deadline = time.monotonic() + (25.0 if "freeze" in path else 0.0)
+                while not STOP_EVENT.is_set() and time.monotonic() < deadline:
+                    time.sleep(0.1)
             return True
 
         # 3. Live HLS playlist whose media segment stalls mid-transfer.

@@ -36,6 +36,10 @@ LUMEN_TV_AUDIO_SINK=null \
 LUMEN_TV_FAST_RECORD=1 \
     "$OUT/lumen-tv-tests" /tmp/lumen-tv-demo http://127.0.0.1:18923 | tee "$OUT/unit-tests.log"
 
+# Channels that drop, freeze, vanish or send rubbish, and recordings that end early
+LUMEN_TV_ALLOW_LOCALHOST=1 LUMEN_TV_AUDIO_SINK=null LUMEN_TV_FAST_RECORD=1 \
+    "$OUT/lumen-tv-resilience-tests" /tmp/lumen-tv-demo http://127.0.0.1:18923 | tee "$OUT/resilience-tests.log"
+
 # 4. Run native headless Wayland UI walkthrough
 python3 /desktop/decorations.py
 cfg=/desktop/config
