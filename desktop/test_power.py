@@ -563,6 +563,32 @@ class BatteryTelemetryTests(unittest.TestCase):
         self.assertEqual(battery['health_percent'], 80)
         self.assertIsNone(battery['full_wh'])
 
+    def test_hibernation_reads_the_choice_and_asks_logind(self):
+        with tempfile.TemporaryDirectory() as area:
+            config, bus, sysfs = Path(area) / 'hibernate.conf', mock.Mock(), Path(area) / 'sys'
+            def put(name, text):
+                (sysfs / name).parent.mkdir(parents=True, exist_ok=True)
+                (sysfs / name).write_text(text)
+            def supported():
+                return power.read_hibernation(bus=bus, config=config, sysfs=sysfs)['supported']
+            bus.call_sync.return_value.unpack.return_value = ('yes',)
+            self.assertFalse(supported())
+            for wakeup, vendor, modes, expected in (
+                    ('disabled', 'LENOVO', '[s2idle] deep', False), ('enabled', 'Google', '[s2idle]', False),
+                    ('enabled', 'Google', '[s2idle] deep', True), ('enabled', 'LENOVO', '[s2idle]', True)):
+                put('class/rtc/rtc0/device/power/wakeup', wakeup + '\n')
+                put('class/dmi/id/sys_vendor', vendor + '\n')
+                put('power/mem_sleep', modes + '\n')
+                self.assertEqual(supported(), expected, (wakeup, vendor, modes))
+            for answer, can in (('yes', True), ('challenge', True), ('no', False), ('na', False)):
+                bus.call_sync.return_value.unpack.return_value = (answer,)
+                self.assertEqual(power.read_hibernation(bus=bus, config=config, sysfs=sysfs),
+                                 dict(supported=can, delay=0))
+            config.write_text('[Sleep]\nHibernateDelaySec=120min\nHibernateOnACPower=no\n')
+            self.assertEqual(power.read_hibernation(enabled=False, config=config), dict(supported=False, delay=7200))
+            config.write_bytes(b'HibernateDelaySec=soon\n\xff')
+            self.assertEqual(power.read_hibernation(enabled=False, config=config)['delay'], 0)
+
     def test_charge_limit_threshold_is_normalized(self):
         for raw, expected in ((80, 80), (75, 80), (85, 80), (90, 90), (95, 100), (100, 100), (0, 100)):
             battery = self.supply(charge_control_end_threshold=raw)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Scoped privileged helper for the battery charge limit. Invoked via pkexec
-// (Polkit). It accepts only a fixed limit, never a path or a device name.
+// Scoped privileged helper for the battery charge limit and for how long the
+// computer stays suspended before it hibernates. Invoked via pkexec (Polkit).
+// It accepts only fixed values, never a path or a device name.
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
@@ -12,11 +13,17 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define SYSFS_ROOT "/sys/class/power_supply"
 #define UDEV_DIR "/etc/udev/rules.d"
 #define RULES_NAME "90-lumenstep-charge-limit.rules"
+#define SYSTEMD_DIR "/etc/systemd"
+#define SLEEP_NAME "60-lumenstep-hibernate.conf"
+#define SYSTEMCTL "/usr/bin/systemctl"
+#define DMI_DIR "/sys/class/dmi/id"
+#define POWER_DIR "/sys/power"
 
 enum { EXIT_FAILED = 1, EXIT_USAGE = 2, EXIT_UNSUPPORTED = 3, EXIT_DENIED = 126 };
 
@@ -35,6 +42,12 @@ static const char RULES[] =
     "ATTR{charge_start_threshold}==\"8?|9?|100\", ATTR{charge_start_threshold}=\"75\"\n"
     RULE_MATCH "TEST!=\"charge_control_end_threshold\", TEST==\"charge_stop_threshold\", "
     "ATTR{charge_stop_threshold}!=\"80\", ATTR{charge_stop_threshold}=\"80\"\n";
+
+// Only the lid needs logind's own setting. The desktop reads the sleep file and
+// asks for the matching kind of sleep itself.
+static const char LID[] =
+    "# Written by lumen-power-helper. Set Hibernate after to Never to remove it.\n"
+    "[Login]\nHandleLidSwitch=suspend-then-hibernate\n";
 
 static void ensure_standard_fds(void) {
     for (int fd = 0; fd <= 2; fd++) {
@@ -168,21 +181,22 @@ static bool sync_dir(const char *path) {
     return ok;
 }
 
-static bool persist_limit(const char *directory, int limit) {
+// Replace DIRECTORY/NAME with TEXT, or remove it when TEXT is NULL.
+static bool persist(const char *directory, const char *name, const char *text) {
     char target[PATH_MAX], temporary[PATH_MAX];
-    int a = snprintf(target, sizeof target, "%s/%s", directory, RULES_NAME);
-    int b = snprintf(temporary, sizeof temporary, "%s/.%s.XXXXXX", directory, RULES_NAME);
+    int a = snprintf(target, sizeof target, "%s/%s", directory, name);
+    int b = snprintf(temporary, sizeof temporary, "%s/.%s.XXXXXX", directory, name);
     if (a < 0 || b < 0 || (size_t)a >= sizeof target || (size_t)b >= sizeof temporary) {
         errno = ENAMETOOLONG;
         return false;
     }
-    if (limit == 100) {
+    if (!text) {
         if (unlink(target) == 0) return sync_dir(directory);
         return errno == ENOENT;
     }
     int fd = mkostemp(temporary, O_CLOEXEC);
     if (fd < 0) return false;
-    bool ok = write_all(fd, RULES) && fchmod(fd, 0644) == 0 && fsync(fd) == 0;
+    bool ok = write_all(fd, text) && fchmod(fd, 0644) == 0 && fsync(fd) == 0;
     int saved = errno;
     if (close(fd) != 0 && ok) {
         ok = false;
@@ -195,15 +209,87 @@ static bool persist_limit(const char *directory, int limit) {
     return false;
 }
 
+static bool reload_logind(const char *systemctl) {
+    pid_t child = fork();
+    if (child < 0) return false;
+    if (child == 0) {
+        char *const environment[] = {"PATH=/usr/bin:/bin", NULL};
+        execle(systemctl, systemctl, "reload", "systemd-logind.service", (char *)NULL, environment);
+        _exit(127);
+    }
+    int status;
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno != EINTR) return false;
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+// The clock does not wake a Chromebook from s2idle, so it would hibernate only
+// once someone opens it. It does from S3, where the firmware offers that.
+static bool needs_deep(const char *dmi, int power) {
+    char text[64];
+    int dir = open(dmi, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0) return false;
+    bool google = read_attr(dir, "sys_vendor", text, sizeof text) && !strcmp(text, "Google");
+    close(dir);
+    return google && read_attr(power, "mem_sleep", text, sizeof text) && strstr(text, "s2idle") &&
+           strstr(text, "deep");
+}
+
+// Zero minutes means Never: the computer then stays suspended, as systemd does by default.
+static int hibernate_after(const char *root, const char *systemctl, const char *dmi, const char *power_dir,
+                           int minutes) {
+    char sleep_dir[PATH_MAX], login_dir[PATH_MAX], text[256];
+    int a = snprintf(sleep_dir, sizeof sleep_dir, "%s/sleep.conf.d", root);
+    int b = snprintf(login_dir, sizeof login_dir, "%s/logind.conf.d", root);
+    if (a < 0 || b < 0 || (size_t)a >= sizeof sleep_dir || (size_t)b >= sizeof login_dir) return EXIT_FAILED;
+    int power = open(power_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    bool deep = power >= 0 && needs_deep(dmi, power);
+    snprintf(text, sizeof text,
+             "# Written by lumen-power-helper. Set Hibernate after to Never to remove it.\n"
+             "[Sleep]\nHibernateDelaySec=%dmin\nHibernateOnACPower=no\n%s", minutes, deep ? "MemorySleepMode=deep\n" : "");
+    if (minutes && ((mkdir(sleep_dir, 0755) != 0 && errno != EEXIST) ||
+                    (mkdir(login_dir, 0755) != 0 && errno != EEXIST))) {
+        fprintf(stderr, "Cannot create a directory in %s: %s\n", root, strerror(errno));
+        return EXIT_FAILED;
+    }
+    if (!persist(login_dir, SLEEP_NAME, minutes ? LID : NULL) ||
+        !persist(sleep_dir, SLEEP_NAME, minutes ? text : NULL)) {
+        fprintf(stderr, "Cannot update %s in %s: %s\n", SLEEP_NAME, root, strerror(errno));
+        return EXIT_FAILED;
+    }
+    // systemd leaves the last mode it used in place until a restart.
+    if (deep && !minutes) write_attr(power, "mem_sleep", "s2idle\n");
+    if (power >= 0) close(power);
+    // The files hold from the next start in any case.
+    if (!reload_logind(systemctl))
+        fprintf(stderr, "Cannot reload systemd-logind. The lid follows this after a restart.\n");
+    return 0;
+}
+
+// The minutes for one of the offered delays, or -1.
+static int parse_delay(const char *text) {
+    static const int delays[] = {0, 30, 60, 120, 240};
+    for (size_t i = 0; i < sizeof delays / sizeof *delays; i++) {
+        char name[8];
+        snprintf(name, sizeof name, "%d", delays[i]);
+        if (!strcmp(text, name)) return delays[i];
+    }
+    return -1;
+}
+
 int main(int argc, char **argv) {
     ensure_standard_fds();
-    int limit = 0;
+    umask(022);
+    int limit = 0, delay = -1;
     if (argc == 3 && !strcmp(argv[1], "charge-limit")) {
         if (!strcmp(argv[2], "80")) limit = 80;
         if (!strcmp(argv[2], "100")) limit = 100;
     }
-    if (!limit) {
-        fprintf(stderr, "Usage: lumen-power-helper charge-limit <80|100>\n");
+    if (argc == 3 && !strcmp(argv[1], "hibernate-after")) delay = parse_delay(argv[2]);
+    if (!limit && delay < 0) {
+        fprintf(stderr, "Usage: lumen-power-helper charge-limit <80|100>\n"
+                        "       lumen-power-helper hibernate-after <0|30|60|120|240>\n");
         return EXIT_USAGE;
     }
     bool test = unprivileged_test();
@@ -211,6 +297,11 @@ int main(int argc, char **argv) {
         fprintf(stderr, "lumen-power-helper requires administrator privileges via Polkit (pkexec).\n");
         return EXIT_DENIED;
     }
+    if (delay >= 0)
+        return hibernate_after(test_path(test, "LUMEN_POWER_SYSTEMD_DIR", SYSTEMD_DIR),
+                               test_path(test, "LUMEN_POWER_SYSTEMCTL", SYSTEMCTL),
+                               test_path(test, "LUMEN_POWER_DMI_DIR", DMI_DIR),
+                               test_path(test, "LUMEN_POWER_POWER_DIR", POWER_DIR), delay);
     if (!apply_limit(test_path(test, "LUMEN_POWER_SYSFS_ROOT", SYSFS_ROOT), limit)) {
         fprintf(stderr, "No system battery on this computer accepts a charge limit.\n");
         return EXIT_UNSUPPORTED;
@@ -221,7 +312,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "%s is missing. The charge limit may reset after a restart.\n", rules);
         return 0;
     }
-    if (!persist_limit(rules, limit)) {
+    if (!persist(rules, RULES_NAME, limit == 80 ? RULES : NULL)) {
         fprintf(stderr, "Cannot update %s/%s: %s\n", rules, RULES_NAME, strerror(errno));
         return EXIT_FAILED;
     }

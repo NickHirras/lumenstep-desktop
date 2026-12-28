@@ -17,6 +17,9 @@ MANAGER = '/org/freedesktop/login1'
 IDLE_DELAYS = (60, 300, 600, 900, 1800, 0)
 SLEEP_ACTIONS = ('suspend', 'hybrid-sleep')
 CHARGE_LIMITS = (80, 100)
+HIBERNATE_DELAYS = (0, 1800, 3600, 7200, 14400)
+# Written by lumen-power-helper. Without it, suspend stays plain suspend.
+HIBERNATE_CONFIG = Path('/etc/systemd/sleep.conf.d/60-lumenstep-hibernate.conf')
 REQUESTS = frozenset((b'suspend', b'hybrid-sleep', b'dpms off', b'dpms on',
                       b'dim-apply', b'dim-restore'))
 
@@ -68,6 +71,16 @@ def load_power_policy(runtime_dir, delay_file):
 
 
 def suspend():
+    """Suspend, and hibernate later where the person chose a delay for that."""
+    if HIBERNATE_CONFIG.exists():
+        try:
+            execute('busctl', '--system', 'call', LOGIN, MANAGER,
+                    LOGIN + '.Manager', 'SuspendThenHibernate', 'b', 'false')
+            return
+        except subprocess.CalledProcessError:
+            # This computer cannot hibernate, for example without enough swap.
+            # A timeout is different. The computer may already have slept.
+            pass
     execute('busctl', '--system', 'call', LOGIN, MANAGER,
             LOGIN + '.Manager', 'Suspend', 'b', 'false')
 
@@ -254,14 +267,14 @@ class InhibitorManager:
             self._set(slot, None)
 
 
-def run_charge_limit_helper(limit):
-    """Set the limit through polkit. The user may take a while to authenticate."""
+def run_power_helper(verb, value):
+    """Change a machine setting through polkit. The user may take a while to authenticate."""
     try:
         result = subprocess.run(
-            ['/usr/bin/pkexec', '/usr/libexec/lumen-power-helper', 'charge-limit', str(limit)],
+            ['/usr/bin/pkexec', '/usr/libexec/lumen-power-helper', verb, str(value)],
             timeout=120, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
     except (OSError, subprocess.SubprocessError) as error:
-        print(f'Charge limit helper failed: {error}', file=sys.stderr)
+        print(f'Power helper failed: {error}', file=sys.stderr)
         return False
     if result.stderr:
         print(result.stderr.decode(errors='replace').rstrip(), file=sys.stderr)
@@ -301,9 +314,16 @@ def machine_request(request, lock, inhibitors=None):
         limit = request.get('limit')
         if type(limit) is not int or limit not in CHARGE_LIMITS:
             return dict(error='Invalid charge limit.')
-        if not run_charge_limit_helper(limit):
+        if not run_power_helper('charge-limit', limit):
             return dict(error='Charge limit authentication canceled or unsupported on this hardware.')
         return dict(accepted=True, limit=limit)
+    if action == 'hibernate-after':
+        delay = request.get('delay')
+        if type(delay) is not int or delay not in HIBERNATE_DELAYS:
+            return dict(error='Invalid delay.')
+        if not run_power_helper('hibernate-after', delay // 60):
+            return dict(error='Could not change when this computer hibernates. Try again.')
+        return dict(accepted=True, delay=delay)
     status = check_power(action)
     if 'confirm' not in request or 'error' in status:
         return status

@@ -203,7 +203,8 @@ def check_power(d):
     rule = dict(ruleProfile=1, displayOff=1, lockDelay=1, sleepDelay=1, lidAction=0,
                 lidActions=['Suspend', 'Lock screen', 'Do nothing'])
     power = dict(battery='82% · 5 hr 10 min left', source='battery', health='94% · 212 cycles', lidPresent=1,
-                 chargeLimitSupported=1, chargeLimited=0, chargeLimitPending=0, kbdBrightness=50,
+                 chargeLimitSupported=1, chargeLimited=0, chargeLimitPending=0, hibernateSupported=1, hibernateAfter=0,
+                 hibernateChoices=['Never', '30 minutes', '1 hour', '2 hours', '4 hours'], kbdBrightness=50,
                  autoSaverLevels=['Never', 'At 15%', 'At 20%', 'At 30%'], autoSaverLevel=2, agentKeepAwake=1, sshKeepAwake=1,
                  stayAwakeDurations=['30 minutes', '1 hour'], sources=dict(battery=rule, ac=rule),
                  displayOffChoices=['2 minutes', '5 minutes'], lockDelayChoices=['5 minutes', '10 minutes'],
@@ -229,6 +230,13 @@ def check_power(d):
     failed = 'Could not change the charge limit. Try again.'
     page.answer(failed, 'chargeLimit', error=True, power=power)
     page.under('chargeLimit', failed, error=True)
+    d.click('hibernateAfter')
+    sent = d.press('Down', 'Return')
+    assert sent == [['hibernateAfter', 1]], sent
+    hibernates = 'Hibernates after 30 minutes of suspend on battery.'
+    page.answer(hibernates, 'hibernateAfter', power=dict(power, hibernateAfter=1))
+    page.under('hibernateAfter', hibernates)
+    page.shot('power-hibernate')
     print('Power: the charge limit waits, succeeds and fails under its own switch')
 
     # The brightness follows the drag, and nothing the shell reports moves it from under the pointer.

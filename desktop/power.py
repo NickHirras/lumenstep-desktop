@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import struct
@@ -54,6 +55,9 @@ LID_ACTIONS = {'battery': ('suspend', 'lock', 'ignore'), 'ac': ('docked', 'suspe
 LID_ACTION_NAMES = {'suspend': 'Suspend', 'lock': 'Lock screen', 'ignore': 'Do nothing',
                     'docked': 'Stay awake with an external display'}
 CRITICAL_ACTIONS = ('suspend', 'hybrid-sleep')
+# One choice for the whole computer, kept by systemd and written by lumen-power-helper.
+HIBERNATE_DELAYS = (0, 1800, 3600, 7200, 14400)
+HIBERNATE_CONFIG = Path('/etc/systemd/sleep.conf.d/60-lumenstep-hibernate.conf')
 AUTO_SAVER_PERCENTS = (15, 20, 30)
 SAVER_DISPLAY_OFF = 120
 SAVER_SLEEP_DELAY = 300
@@ -692,6 +696,39 @@ def detect_active_ai_agents(*, desktop=None, procfs=PROC_ROOT, uid=None):
 
 
 LOGIND = 'org.freedesktop.login1'
+
+
+def clock_wakes(sysfs=SYS_ROOT):
+    """Whether the computer's clock can end a suspend, which starts the hibernation."""
+    root = Path(sysfs)
+    try:
+        if (root / 'class/rtc/rtc0/device/power/wakeup').read_text().strip() != 'enabled':
+            return False
+        # A Chromebook sleeps through the alarm in s2idle. lumen-power-helper then picks S3.
+        return ((root / 'class/dmi/id/sys_vendor').read_text().strip() != 'Google'
+                or 'deep' in (root / 'power/mem_sleep').read_text())
+    except (OSError, ValueError):
+        return False
+
+
+def read_hibernation(*, bus=None, enabled=True, config=HIBERNATE_CONFIG, sysfs=SYS_ROOT):
+    """Whether this computer can hibernate after a suspend, and after how many seconds it will."""
+    try:
+        found = re.search(r'^HibernateDelaySec=(\d+)min$', Path(config).read_text(encoding='utf-8'), re.M)
+    except (OSError, ValueError):
+        found = None
+    answer = {'supported': False, 'delay': int(found[1]) * 60 if found else 0}
+    if enabled and clock_wakes(sysfs):
+        try:
+            conn = bus if bus is not None else Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+            can = conn.call_sync(
+                LOGIND, '/org/freedesktop/login1', LOGIND + '.Manager', 'CanSuspendThenHibernate', None,
+                GLib.VariantType.new('(s)'), Gio.DBusCallFlags.NO_AUTO_START, 500, None).unpack()[0]
+            # An app that holds off sleep for now turns yes into challenge.
+            answer['supported'] = can in ('yes', 'challenge')
+        except (GLib.Error, TypeError, ValueError, IndexError):
+            pass
+    return answer
 
 
 def detect_active_ssh_sessions(*, bus=None, procfs=PROC_ROOT, uid=None, enabled=True):

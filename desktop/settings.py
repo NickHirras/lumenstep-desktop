@@ -197,7 +197,7 @@ def setting_page(key):
     if prefix in ('gallery', 'startup', 'size', 'dodge', 'clock', 'timeZone', 'formats', 'widgets', 'place'):
         return PAGES['desktop']
     if key in ('brightness', 'kbdBrightness', 'autoKeyboardBrightness', 'suspend', 'powerProfile', 'autoSaver', 'stayAwake',
-               'stayAwakeDuration', 'chargeLimit', *POWER_CHOICES):
+               'stayAwakeDuration', 'chargeLimit', 'hibernateAfter', *POWER_CHOICES):
         return PAGES['power']
     if key in ('idle', 'lock'):
         return PAGES['lock']
@@ -274,16 +274,17 @@ def status(selected_webcam=None, audio_query=command):
     # A nested desktop can see its host's processes, which are not its own work.
     seated = PERSONAL and SEAT
     data['upower'] = power.read_upower_display_device(enabled=seated) or False
+    data['hibernation'] = power.read_hibernation(enabled=seated)
     data['agents'] = power.scan_agent_processes() if seated else []
     data['ssh_sessions'] = power.detect_active_ssh_sessions(enabled=seated)
     return data
 
 
-def request_charge_limit(exits, limit):
+def request_machine_setting(exits, action, **value):
     """Wait for the seat's answer on the session's private power channel."""
     exits.serial += 1
     serial = exits.serial
-    exits.channel.send(json.dumps(dict(action='charge-limit', limit=limit, serial=serial)).encode())
+    exits.channel.send(json.dumps(dict(action=action, serial=serial, **value)).encode())
     deadline = time.monotonic() + 150
     while True:
         exits.channel.settimeout(max(.01, deadline - time.monotonic()))
@@ -324,6 +325,7 @@ def animate_gtk(animate):
 
 class Settings:
     error_dialog = None
+    hibernation, hibernate_pending = {'supported': False, 'delay': 0}, False
 
     def __init__(self, desktop, root, theme):
         self.desktop, self.root, self.theme = desktop, root, theme
@@ -1131,6 +1133,7 @@ class Settings:
             return self.refresh_once()
         self._keep_choices(data, data.pop('taken', None))
         self.upower = data.pop('upower', False)
+        self.hibernation = data.pop('hibernation', self.hibernation)
         self.updating = True
         if self.inputs:
             self.inputs.look()
@@ -1701,7 +1704,34 @@ class Settings:
             self.publish()
             self.refresh_once()
 
-        exits.later(lambda: request_charge_limit(exits, limit), finish)
+        exits.later(lambda: request_machine_setting(exits, 'charge-limit', limit=limit), finish)
+
+    def _set_hibernate_after(self, value):
+        """Ask the seat to change how long a suspend lasts. The system may ask for a password."""
+        exits = getattr(self.desktop, 'leaving', None)
+        if self.hibernate_pending:
+            return
+        if type(value) is not int or not 0 <= value < len(power.HIBERNATE_DELAYS):
+            raise ValueError('Unknown power choice')
+        if not self.can_control_power() or getattr(exits, 'channel', None) is None:
+            raise ValueError('Seat service unavailable')
+        delay = power.HIBERNATE_DELAYS[value]
+        self.hibernate_pending = True
+        say(self, 'Waiting for permission to change when this computer hibernates…', 'hibernateAfter')
+
+        def finish(reply):
+            self.hibernate_pending = False
+            if reply and reply.get('accepted'):
+                self.hibernation = dict(self.hibernation, delay=delay)
+                say(self, f'Hibernates after {power.delay_name(delay)} of suspend on battery.' if delay
+                    else 'Stays suspended and does not hibernate.', 'hibernateAfter')
+            else:
+                say(self, (reply or {}).get('error') or 'Could not change when this computer hibernates. Try again.',
+                    'hibernateAfter', error=True)
+            self.publish()
+            self.refresh_once()
+
+        exits.later(lambda: request_machine_setting(exits, 'hibernate-after', delay=delay), finish)
 
     def power_data(self, state):
         """The Power page, resolved to labels and indexes."""
@@ -1722,6 +1752,12 @@ class Settings:
             chargeLimitSupported=bool(battery.get('charge_limit_supported')),
             chargeLimited=(battery.get('charge_limit') or 100) < 100,
             chargeLimitPending=self.charge_limit_pending,
+            # A choice made earlier stays in reach, so that it can be turned off.
+            hibernateSupported=bool(self.hibernation['supported'] or self.hibernation['delay']),
+            hibernateAfter=(power.HIBERNATE_DELAYS.index(self.hibernation['delay'])
+                            if self.hibernation['delay'] in power.HIBERNATE_DELAYS else -1),
+            hibernateChoices=[power.delay_name(value) for value in power.HIBERNATE_DELAYS],
+            hibernatePending=self.hibernate_pending,
             stayAwake=power.STAY_AWAKE_MODES.index(live['stayAwakeMode']),
             stayAwakeDuration=power.STAY_AWAKE_DURATIONS.index(live['stayAwakeDuration']),
             stayAwakeDurations=list(power.STAY_AWAKE_DURATION_NAMES),
@@ -2842,6 +2878,8 @@ class Settings:
                 self._set_stay_awake(key, value)
             elif key == 'chargeLimit':
                 self._set_charge_limit(value)
+            elif key == 'hibernateAfter':
+                self._set_hibernate_after(value)
             elif key == 'powerProfile' and SEAT and PERSONAL:
                 profiles = self.power_profiles_snapshot().get('profiles') or ()
                 if type(value) is not int or not 0 <= value < len(profiles):

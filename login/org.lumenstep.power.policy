@@ -16,5 +16,18 @@
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/lumen-power-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">charge-limit</annotate>
+  </action>
+
+  <action id="org.lumenstep.power.set-hibernate-after">
+    <description>Choose how long the computer stays suspended before it hibernates</description>
+    <message>Authentication is required to change when this computer hibernates.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/lumen-power-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">hibernate-after</annotate>
   </action>
 </policyconfig>

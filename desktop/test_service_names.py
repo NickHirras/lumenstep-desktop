@@ -116,7 +116,7 @@ class ServiceNames(unittest.TestCase):
         shown += sentences((ROOT / 'desktop/power.py').read_text(encoding='utf-8'))
         self.assertEqual([text for text in shown if spoken(text) and re.search(r'\bsleep', text, re.I)
                           and '\n' not in text and not text.startswith('LumenStep ')], [])
-        for key in ('sleepDelay', 'suspend', 'lidAction', 'criticalAction'):
+        for key in ('sleepDelay', 'suspend', 'lidAction', 'criticalAction', 'hibernateAfter'):
             name, words = searched[key]
             self.assertNotIn('sleep', name.lower())
             self.assertIn('sleep', words, key)

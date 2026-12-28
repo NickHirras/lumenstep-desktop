@@ -359,6 +359,7 @@ class PowerSettingsTests(unittest.TestCase):
         s.live, s.upower = live_values.LiveValues(later=Mock(return_value=1), cancel=Mock()), False
         s.power_profiles = dict(available=True, profiles=['balanced', 'performance'], active='balanced')
         s.charge_limit_pending, s._lid_timer = False, 0
+        s.hibernation, s.hibernate_pending = dict(supported=True, delay=0), False
         s._auto_set_power_profile = Mock()
         s.battery_saver = settings.power.BatterySaver(pref_path=self.root / 'power.json', send_seat=s.request)
         s.power_manager = settings.power.PowerManager(
@@ -475,6 +476,37 @@ class PowerSettingsTests(unittest.TestCase):
         self.assertEqual(self.settings.note, 'Charging continues to 100%.')
         done(None)
         self.assertIn('Could not change', self.settings.note)
+
+    def test_hibernate_after_waits_for_the_seat(self):
+        ours, seat = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(ours.close); self.addCleanup(seat.close)
+        exits = self.settings.desktop.leaving = Mock(channel=ours, serial=1)
+        self.settings.refresh_once = Mock()
+        data = self.settings.power_data(self.power)
+        self.assertEqual((data['hibernateSupported'], data['hibernateAfter']), (True, 0))
+        self.assertEqual(data['hibernateChoices'], ['Never', '30 minutes', '1 hour', '2 hours', '4 hours'])
+        for bad in (-1, 5, True, '1'):
+            self.edit('hibernateAfter', bad)
+        exits.later.assert_not_called()
+        self.assertTrue(self.edit('hibernateAfter', 3)['hibernatePending'])
+        self.edit('hibernateAfter', 1)
+        exits.later.assert_called_once()
+        work, done = exits.later.call_args.args
+        seat.send(json.dumps(dict(serial=2, accepted=True, delay=7200)).encode())
+        reply = work()
+        self.assertEqual(json.loads(seat.recv(1024)), dict(action='hibernate-after', delay=7200, serial=2))
+        done(reply)
+        self.assertEqual(self.settings.note, 'Hibernates after 2 hours of suspend on battery.')
+        data = self.settings.power_data(self.power)
+        self.assertEqual((data['hibernateAfter'], data['hibernatePending']), (3, False))
+        self.edit('hibernateAfter', 0)
+        exits.later.call_args.args[1](None)
+        self.assertIn('Could not change', self.settings.note)
+        self.assertEqual(self.settings.power_data(self.power)['hibernateAfter'], 3)
+        # A delay from another version, and a computer that can no longer hibernate.
+        self.settings.hibernation = dict(supported=False, delay=120)
+        data = self.settings.power_data(self.power)
+        self.assertEqual((data['hibernateSupported'], data['hibernateAfter']), (True, -1))
 
     def test_a_window_to_cast_waits_for_the_displays(self):
         desktop = self.settings.desktop = Mock()

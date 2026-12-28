@@ -45,6 +45,8 @@ class SeatPowerTests(unittest.TestCase):
         self.enterContext(patch.object(seat_power, 'LEDS', self.leds))
         self.run_command = self.enterContext(patch.object(seat_power, 'execute'))
         self.enterContext(patch.object(seat_power, '_dimmed', None))
+        self.hibernate = self.runtime / 'hibernate.conf'
+        self.enterContext(patch.object(seat_power, 'HIBERNATE_CONFIG', self.hibernate))
 
     def send(self, data):
         seat_power.handle(data, '/test/lock', self.runtime)
@@ -60,6 +62,22 @@ class SeatPowerTests(unittest.TestCase):
         lock, sleep = self.run_command.call_args_list
         self.assertEqual(lock.args, ('/test/lock',))
         self.assertEqual(sleep.args[-3:], ('Suspend', 'b', 'false'))
+
+    def test_suspend_hibernates_later_when_chosen(self):
+        self.hibernate.touch()
+        self.send(b'suspend')
+        self.assertEqual(self.run_command.call_args_list[0].args, ('/test/lock',))
+        self.assertEqual(self.sleep_methods(), ['SuspendThenHibernate'])
+
+        for error, methods in ((subprocess.CalledProcessError(1, 'busctl'), ['SuspendThenHibernate', 'Suspend']),
+                               (subprocess.TimeoutExpired('busctl', 10), ['SuspendThenHibernate'])):
+            def command(*args):
+                if 'SuspendThenHibernate' in args:
+                    raise error
+            self.run_command.reset_mock()
+            self.run_command.side_effect = command
+            self.send(b'suspend')
+            self.assertEqual(self.sleep_methods(), methods)
 
     def test_no_device_and_invalid_requests(self):
         for request in (b'brightness 50', b'brightness 0', b'brightness 101',
@@ -592,6 +610,53 @@ class ChargeLimitHelperTests(unittest.TestCase):
         self.udev.rmdir()
         self.assertIn('may reset', self.limit(80).stderr)
 
+    def test_hibernate_after(self):
+        systemd = self.area / 'systemd'
+        systemd.mkdir()
+        log, systemctl = self.area / 'log', self.area / 'systemctl'
+        systemctl.write_text(f'#!/bin/sh\necho "$@" >> {log}\n')
+        systemctl.chmod(0o755)
+        env = dict(LUMEN_POWER_HELPER_TEST='1', LUMEN_POWER_SYSTEMD_DIR=str(systemd),
+                   LUMEN_POWER_SYSTEMCTL=str(systemctl), LUMEN_POWER_DMI_DIR=str(self.area),
+                   LUMEN_POWER_POWER_DIR=str(self.area))
+        vendor, modes = self.area / 'sys_vendor', self.area / 'mem_sleep'
+        name = '60-lumenstep-hibernate.conf'
+        sleep, lid = systemd / 'sleep.conf.d' / name, systemd / 'logind.conf.d' / name
+        self.assertEqual(self.run_helper('hibernate-after', '0', env=env).returncode, 0)
+        for minutes in ('120', '30'):
+            result = self.run_helper('hibernate-after', minutes, env=env)
+            self.assertEqual((result.returncode, result.stderr), (0, ''))
+            self.assertIn(f'[Sleep]\nHibernateDelaySec={minutes}min\nHibernateOnACPower=no\n', sleep.read_text())
+            self.assertIn('[Login]\nHandleLidSwitch=suspend-then-hibernate\n', lid.read_text())
+            self.assertEqual({p.stat().st_mode & 0o777 for p in (sleep, lid)}, {0o644})
+            self.assertEqual({p.parent.stat().st_mode & 0o777 for p in (sleep, lid)}, {0o755})
+        self.assertEqual(self.run_helper('hibernate-after', '0', env=env).returncode, 0)
+        self.assertEqual([*sleep.parent.iterdir(), *lid.parent.iterdir()], [])
+        self.assertEqual(log.read_text(), 'reload systemd-logind.service\n' * 4)
+        # The clock wakes a Chromebook only from S3.
+        for name, offered, deep in (('LENOVO', '[s2idle] deep', False), ('Google', '[s2idle]', False),
+                                    ('Google', '[s2idle] deep', True), ('Google', 's2idle [deep]', True)):
+            vendor.write_text(name + '\n')
+            modes.write_text(offered + '\n')
+            self.assertEqual(self.run_helper('hibernate-after', '60', env=env).returncode, 0)
+            self.assertEqual('MemorySleepMode=deep\n' in sleep.read_text(), deep, (name, offered))
+            self.assertEqual(modes.read_text(), offered + '\n')
+            self.assertEqual(self.run_helper('hibernate-after', '0', env=env).returncode, 0)
+            self.assertEqual(modes.read_text().startswith('s2idle\n'), deep)
+
+        for args in (('hibernate-after',), ('hibernate-after', ''), ('hibernate-after', '2'),
+                     ('hibernate-after', '030'), ('hibernate-after', '-1'), ('hibernate-after', '30', '60')):
+            self.assertEqual(self.run_helper(*args, env=env).returncode, 2, args)
+        self.assertEqual(self.run_helper('hibernate-after', '30', env={}).returncode, 126)
+        self.assertFalse(sleep.exists())
+        systemctl.unlink()
+        result = self.run_helper('hibernate-after', '30', env=env)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('after a restart', result.stderr)
+        sleep.unlink()
+        sleep.mkdir()
+        self.assertEqual(self.run_helper('hibernate-after', '60', env=env).returncode, 1)
+
     def test_invalid_arguments(self):
         battery = self.supply('BAT0', charge_control_end_threshold=100)
         for args in ((), ('charge-limit',), ('charge-limit', '79'), ('charge-limit', '080'),
@@ -677,7 +742,7 @@ class MachinePowerTests(unittest.TestCase):
         self.execute.assert_called_once_with('lock')
 
     def test_charge_limit(self):
-        with patch.object(seat_power, 'run_charge_limit_helper', return_value=True) as helper:
+        with patch.object(seat_power, 'run_power_helper', return_value=True) as helper:
             for limit in (None, True, 0, 79, 100.0, '80', [80]):
                 self.assertIn('error', seat_power.machine_request(
                     dict(action='charge-limit', limit=limit), 'lock'))
@@ -686,7 +751,7 @@ class MachinePowerTests(unittest.TestCase):
             for limit in (80, 100):
                 self.assertEqual(seat_power.machine_request(dict(action='charge-limit', limit=limit), 'lock'),
                                  dict(accepted=True, limit=limit))
-                helper.assert_called_with(limit)
+                helper.assert_called_with('charge-limit', limit)
             helper.return_value = False
             self.assertEqual(
                 seat_power.machine_request(dict(action='charge-limit', limit=80), 'lock'),
@@ -694,18 +759,30 @@ class MachinePowerTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertFalse(seat_power.accepts(b'charge-limit 80'))
 
+    def test_hibernate_after(self):
+        with patch.object(seat_power, 'run_power_helper', return_value=True) as helper:
+            for delay in (None, True, 120, 60.0, '3600', -1):
+                self.assertIn('error', seat_power.machine_request(dict(action='hibernate-after', delay=delay), 'lock'))
+            helper.assert_not_called()
+            self.assertEqual(seat_power.machine_request(dict(action='hibernate-after', delay=7200), 'lock'),
+                             dict(accepted=True, delay=7200))
+            helper.assert_called_once_with('hibernate-after', 120)
+            helper.return_value = False
+            self.assertIn('error', seat_power.machine_request(dict(action='hibernate-after', delay=0), 'lock'))
+        self.assertFalse(seat_power.accepts(b'hibernate-after 0'))
+
     def test_charge_limit_helper_command(self):
         with patch.object(seat_power.subprocess, 'run') as run, patch('sys.stderr'):
             for code, stderr in ((0, b''), (3, b'No battery'), (126, b'\xff')):
                 run.return_value = subprocess.CompletedProcess([], code, stderr=stderr)
-                self.assertEqual(seat_power.run_charge_limit_helper(80), code == 0)
+                self.assertEqual(seat_power.run_power_helper('charge-limit', 80), code == 0)
             self.assertEqual(run.call_args.args, (
                 ['/usr/bin/pkexec', '/usr/libexec/lumen-power-helper', 'charge-limit', '80'],))
             self.assertEqual(run.call_args.kwargs['timeout'], 120)
             self.assertEqual(run.call_args.kwargs['stdin'], subprocess.DEVNULL)
             for error in (OSError(), subprocess.TimeoutExpired('pkexec', 120)):
                 run.side_effect = error
-                self.assertFalse(seat_power.run_charge_limit_helper(80))
+                self.assertFalse(seat_power.run_power_helper('charge-limit', 80))
 
 
 if __name__ == '__main__':

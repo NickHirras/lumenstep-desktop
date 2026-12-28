@@ -267,6 +267,7 @@ static const Destination destinations[]={
     {6,@"batterySaver",@"Battery Saver",@"low power mode energy dim"},
     {6,@"autoSaverLevel",@"Battery Saver turns on",@"automatic battery saver low dim power saving 15 20 30"},
     {6,@"criticalAction",@"At 5% battery",@"critical suspend hybrid sleep hibernate 5 empty"},
+    {6,@"hibernateAfter",@"Hibernate after",@"suspend then hibernate sleep disk lid battery drain power off"},
     {6,@"brightness",@"Brightness",@"backlight"},
     {6,@"autoKeyboardBrightness",@"Automatic keyboard backlight",@"adaptive keyboard brightness ambient light sensor dim keys"},
     {6,@"kbdBrightness",@"Keyboard backlight",@"keys illumination led brightness"},
@@ -5463,6 +5464,11 @@ static BOOL wholeState(id message) {
             index:number(power,@"autoSaverLevel")] setEnabled:live];
         [[self choice:@"At 5% battery" key:@"criticalAction" items:words(@"Suspend|Suspend and keep a copy on disk")
             index:number(power,@"criticalAction")] setEnabled:live];
+        if (number(power,@"hibernateSupported"))
+            [[self choice:@"Hibernate after"
+                   detail:@"Once suspended this long on battery, keeps your work on disk and turns off. May ask for an administrator password."
+                      key:@"hibernateAfter" items:field(power,@"hibernateChoices") index:number(power,@"hibernateAfter")]
+                setEnabled:live && !number(power,@"hibernatePending")];
         if ([text(power,@"health") length]) [self row:@"Battery health" detail:text(power,@"health")];
         if (number(power,@"chargeLimitSupported")) {
             [[self check:@"Limit charge to 80%"
