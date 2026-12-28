@@ -141,7 +141,7 @@ static NSString *displayFolderLabel(NSString *path) {
 @interface AssistantAppDelegate : NSObject {
 @public
     NSMutableArray *controllers;
-    NSTimer *pollTimer;
+    NSTimer *clock;
     NSTimeInterval voiceStarted;
     NSInteger voiceSecond;
     BOOL forceTerminate;
@@ -151,6 +151,7 @@ static NSString *displayFolderLabel(NSString *path) {
 - (void)controllerDidClose:(AssistantWindowController *)ctrl;
 - (void)brokerDidUpdateState:(NSDictionary *)newState raiseWindow:(BOOL)shouldRaise;
 - (void)brokerDidReply:(NSDictionary *)reply;
+- (void)updateClock;
 - (void)openSettingsActions:(id)sender;
 - (NSDictionary *)lumenMCPContext;
 - (NSDictionary *)lumenMCPPerform:(NSString *)action arguments:(NSDictionary *)args;
@@ -187,10 +188,15 @@ static NSString *displayFolderLabel(NSString *path) {
 }
 - (void)disconnect {
     if (sockFD >= 0) {
+        [[NSRunLoop mainRunLoop] removeEvent:(void *)(intptr_t)sockFD type:ET_RDESC forMode:NSDefaultRunLoopMode all:YES];
         close(sockFD);
         sockFD = -1;
+        [delegate updateClock];
     }
     [rxBuf setLength:0];
+}
+- (void)receivedEvent:(void *)data type:(RunLoopEventType)type extra:(void *)extra forMode:(NSString *)mode {
+    [self pollIncoming];
 }
 - (BOOL)ensureConnected {
     if (sockFD >= 0) return YES;
@@ -212,6 +218,8 @@ static NSString *displayFolderLabel(NSString *path) {
     if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
     sockFD = fd;
     [rxBuf setLength:0];
+    [[NSRunLoop mainRunLoop] addEvent:(void *)(intptr_t)fd type:ET_RDESC watcher:self forMode:NSDefaultRunLoopMode];
+    [delegate updateClock];
     // Messages that have not changed are left out of the next states. See stateWithKeptMessages:.
     [self sendOp:[NSDictionary dictionaryWithObject:@"keeps_messages" forKey:@"op"]];
     return YES;
@@ -4826,8 +4834,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     return self;
 }
 - (void)dealloc {
-    [pollTimer invalidate];
-    [pollTimer release];
+    [clock invalidate];
+    [clock release];
     [controllers release];
     [super dealloc];
 }
@@ -4891,18 +4899,31 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [client pollIncoming];
 
     [self openWindowWithThreadID:nil beside:nil];
-
-    pollTimer = [[NSTimer scheduledTimerWithTimeInterval:0.035
-                                                  target:self
-                                                selector:@selector(pollTick:)
-                                                userInfo:nil
-                                                 repeats:YES] retain];
+    [self updateClock];
 }
 
-- (void)pollTick:(NSTimer *)timer {
+- (BOOL)isRecording {
+    return [dictStr(dictSub([AssistantBrokerClient shared]->state, @"voice"), @"state") isEqualToString:@"recording"];
+}
+
+// The broker's messages wake the app. A clock is only needed to look for a broker that is not there, and to count
+// the seconds of a recording.
+- (void)updateClock {
+    BOOL needed = [AssistantBrokerClient shared]->sockFD < 0 || [self isRecording];
+    if (needed == (clock != nil)) return;
+    if (needed) {
+        clock = [[NSTimer scheduledTimerWithTimeInterval:0.2 target:self selector:@selector(clockTick:)
+                                                userInfo:nil repeats:YES] retain];
+        return;
+    }
+    [clock invalidate];
+    [clock release];
+    clock = nil;
+}
+
+- (void)clockTick:(NSTimer *)timer {
     [[AssistantBrokerClient shared] pollIncoming];
-    // Only the recording time changes between broker messages.
-    if (![dictStr(dictSub([AssistantBrokerClient shared]->state, @"voice"), @"state") isEqualToString:@"recording"]) return;
+    if (![self isRecording]) return;
     NSInteger second = (NSInteger)([NSDate timeIntervalSinceReferenceDate] - voiceStarted);
     if (second == voiceSecond) return;
     voiceSecond = second;
@@ -4945,6 +4966,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 - (void)brokerDidUpdateState:(NSDictionary *)newState raiseWindow:(BOOL)shouldRaise {
     voiceStarted = [NSDate timeIntervalSinceReferenceDate]
         - [[dictSub(newState, @"voice") objectForKey:@"elapsed"] doubleValue];
+    [self updateClock];
     if (![controllers count] && shouldRaise) {
         [self openWindowWithThreadID:dictStr(newState, @"active_thread_id") beside:nil];
     }
