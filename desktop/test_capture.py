@@ -960,7 +960,12 @@ class CaptureUnitTests(unittest.TestCase):
         shell.kill()
         shell.communicate()
         deadline = time.monotonic() + 3
-        while Path(f'/proc/{pid}').exists() and Path(f'/proc/{pid}/stat').read_text().split()[2] != 'Z':
+        def running():
+            try:
+                return Path(f'/proc/{pid}/stat').read_text().split()[2] != 'Z'
+            except (FileNotFoundError, ProcessLookupError):  # Gone, even while it is being read.
+                return False
+        while running():
             self.assertLess(time.monotonic(), deadline)
             time.sleep(.02)
 
