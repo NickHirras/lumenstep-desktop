@@ -96,7 +96,7 @@ def command_review(args):
 
 
 def _state(row):
-    return 'Shut down' if row['state'] == 'stopped' else row['state'].capitalize()
+    return {'stopped': 'Shut down', 'busy': 'Being copied'}.get(row['state'], row['state'].capitalize())
 
 
 def _summary(row, duplicate):

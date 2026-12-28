@@ -20,7 +20,8 @@ CHANGED = 'This virtual machine changed. Check its status before trying again.'
 SOURCE_CHANGED = 'This image changed. Choose it again.'
 CATALOG_CHANGED = 'This installer listing changed. Open the catalog and choose it again.'
 UPDATE = 'Update lumenstep-virtual-machines to use the installer catalog.'
-_POWER = {'stopped': ('start',), 'running': ('pause', 'shutdown'), 'paused': ('resume',), 'unavailable': ()}
+_POWER = {'stopped': ('start',), 'running': ('pause', 'shutdown'), 'paused': ('resume',), 'busy': (),
+          'unavailable': ()}
 LABELS = {'start': 'Start', 'pause': 'Pause', 'resume': 'Resume', 'shutdown': 'Shut Down',
           'save-point': 'Save Restore Point', 'duplicate': 'Duplicate', 'restore-point': 'Restore',
           'sandbox': 'Create Sandbox', 'keep': 'Keep Sandbox', 'trash': 'Discard Sandbox',

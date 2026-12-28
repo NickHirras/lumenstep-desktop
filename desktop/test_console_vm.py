@@ -195,6 +195,13 @@ class Commands(VMFixture):
                 cli.execute(['vm'])
         self.assertFalse(self.changes)
 
+    def test_machine_being_copied_does_not_hide_the_library(self):
+        self.rows.append(machine('c', state='busy'))
+        shown = cli.execute(['vm', 'show', self.rows[2]['id']])
+        self.assertIn('Being copied', shown['lines'])
+        self.assertEqual(vm.actions(shown['machine']), ())
+        self.assertEqual(len(cli.execute(['vm', 'list'])['machines']), 3)
+
     def test_shell_image_create_reviews_current_source(self):
         command = ['vm', 'create', str(self.image), '--name', 'Demo VM']
         with (patch.object(cli.sys.stdin, 'isatty', return_value=True),
