@@ -354,6 +354,12 @@ wlr-randr --output "$output" --custom-mode 1600x1000 || true
 if [[ -f /desktop/pointer.py ]]; then
     exec 3> >(python3 /desktop/pointer.py)
 fi
+# tail --pid would do, but the one of Ubuntu 26.04 may not watch /dev/null here.
+ended() {
+    for _ in {1..100}; do kill -0 "$1" 2>/dev/null || return 0; sleep .1; done
+    echo "FAIL: Preview is still running" >&2
+    return 1
+}
 point() {
     echo "$(($1+1)) $2" >&3; sleep 0.04
     echo "$1 $2" >&3; sleep 0.12
@@ -542,7 +548,7 @@ sleep .4
 # Close the dirty image window directly (no undo!) -> must close immediately with zero prompt
 # and restore the cropped image when Preview is reopened without file arguments.
 wlrctl toplevel close app_id:LumenPreview
-timeout 10 tail --pid="$APP_PID" -f /dev/null
+ended "$APP_PID"
 wait "$APP_PID"
 sleep 0.4
 
@@ -560,7 +566,7 @@ done
 wl-paste -n -t image/png </dev/null >"$OUT/restored-copy.png"
 test "$(identify -format '%w' "$OUT/restored-copy.png")" -lt "$(identify -format '%w' "$FIX/CoastalStudio.png")"
 wlrctl toplevel close app_id:LumenPreview
-timeout 10 tail --pid="$APP_PID" -f /dev/null
+ended "$APP_PID"
 wait "$APP_PID"
 rm -rf "$XDG_STATE_HOME/lumenstep/preview"
 
@@ -624,7 +630,7 @@ echo 'light 4263eb 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
 wtype -M ctrl -k r -m ctrl
 sleep 0.35
 wlrctl toplevel close app_id:LumenPreview
-timeout 10 tail --pid="$APP_PID" -f /dev/null
+ended "$APP_PID"
 wait "$APP_PID"
 sleep 0.4
 
@@ -647,7 +653,7 @@ sleep 0.35
 wtype -M ctrl -k Tab -m ctrl
 sleep 0.4
 wlrctl toplevel close app_id:LumenPreview
-timeout 10 tail --pid="$APP_PID" -f /dev/null
+ended "$APP_PID"
 wait "$APP_PID"
 
 # Test D: Scanned pages, from the notice to recognized text, in light, dark and compact windows
@@ -699,7 +705,7 @@ sleep 2.5
 grim -g '100,100 320x560' "$OUT/native-scan-compact-text.png"
 sha256sum -c /tmp/scan.sha
 wlrctl toplevel close app_id:LumenPreview
-timeout 10 tail --pid="$APP_PID" -f /dev/null
+ended "$APP_PID"
 wait "$APP_PID"
 test -z "$(ls -d "$XDG_RUNTIME_DIR"/lumen-preview-ocr-* 2>/dev/null)"
 
@@ -718,7 +724,7 @@ exec 3>&- || true
 kill $SHELL_PID "$GPBS_PID" 2>/dev/null || true
 
 # Verify zero Objective-C exceptions or unrecognized selectors
-if grep -Ei 'exception|unrecognized selector|segmentation fault|aborted' "$OUT/wayland-pdf.log" "$OUT/wayland-image.log" "$OUT/wayland-session-restore.log" "$OUT/wayland-expressive.log" "$OUT/wayland-pdf-restore.log" "$OUT/wayland-scan.log" "$OUT/workflows-motion.log" "$OUT/workflows.log"; then
+if grep -Ei 'exception|unrecognized selector|segmentation fault|aborted' "$OUT/wayland-pdf.log" "$OUT/wayland-image.log" "$OUT/wayland-session-restore.log" "$OUT/wayland-expressive.log" "$OUT/wayland-pdf-restore.log" "$OUT/wayland-scan.log" "$OUT/workflows-motion.log" "$OUT/workflows.log" "$OUT/workflows-endless.log"; then
     echo "FAIL: Runtime exception detected in Wayland logs" >&2
     exit 1
 fi

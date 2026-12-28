@@ -349,7 +349,9 @@ static NSString *textHelper(void) {
             @"/usr/lib/lumenstep/work/editor/start-installed", @"/work/editor/start", nil]) {
         if (![[NSFileManager defaultManager] isExecutableFileAtPath:editor]) continue;
         @try {
-            [NSTask launchedTaskWithLaunchPath:editor arguments:[NSArray arrayWithObject:draft]];
+            // The installed one knows how it is shown. The one of the nested desktop has to be told.
+            [NSTask launchedTaskWithLaunchPath:editor arguments:[editor hasPrefix:@"/work/"]
+                ? [NSArray arrayWithObjects:@"-GSBackend", @"libgnustep-wayland", draft, nil] : [NSArray arrayWithObject:draft]];
             [self setStatusBanner:[NSString stringWithFormat:@"Opened %@ in Editor", [draft lastPathComponent]] isError:NO];
             return;
         } @catch (NSException *exception) { (void)exception; }
