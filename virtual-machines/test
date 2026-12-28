@@ -25,7 +25,7 @@ podman build --pull=never -f virtual-machines/Containerfile.test -t "$image" "$p
 podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
     -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e WLR_RENDERER=pixman \
     -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
-    -v "$PWD/virtual-machines:/tests:ro" -v "$PWD/desktop:/desktop:ro" -v "$out:/out" \
+    -v "$PWD/virtual-machines:/tests:ro" -v "$PWD/desktop:/desktop:ro" -v "$PWD/kit:/kit:ro" -v "$out:/out" \
     "$image" nice -n 15 bash -euc '
         mkdir -pm700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library"
         cd /tmp
@@ -39,6 +39,8 @@ podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=100
         python3 -B /tests/test_engine.py -v
         gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -o test-display /tests/{test-display,VMDisplay}.m $(gnustep-config --gui-libs) -lpulse
         LUMEN_REDUCED_MOTION=YES dbus-run-session -- xvfb-run -a ./test-display
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -o test-selection /tests/{test-selection,VMDisplay}.m $(gnustep-config --gui-libs) -lpulse
+        dbus-run-session -- xvfb-run -a ./test-selection
         cp -r /desktop/config /tmp/config
         LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen timeout 175 dbus-run-session -- \
             /opt/lumen/labwc-native -C /tmp/config -S "bash /tests/test-session" 2>/out/desktop.log

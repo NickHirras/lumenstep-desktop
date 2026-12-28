@@ -65,6 +65,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 
 - **Store's pictures of apps** were kept in a folder in `/tmp` that every account shares, so another account could choose what Store showed or where it wrote. They are now in the account's own cache, and only a PNG or JPEG of a sensible size is opened. Covered by `store/offline-test`.
 - **Activity Monitor could stop the wrong app.** When the selected process ended, the one beside it became selected. Nothing is selected now until the person chooses. Covered by `activity/test.sh`.
+- **A virtual machine that went away by itself** handed its place to the first one, so the next command could start or delete another machine. Nothing is selected now until the person chooses. Covered by `virtual-machines/test-selection.m`.
 - **Suspending the window manager** froze the whole desktop with no way back. It is refused, and quitting it warns that this signs the person out.
 - **Priority** changed only one thread of an app, VPN traffic was counted twice, and Services never refreshed.
 - **A virtual machine that is slow to answer** became "Unavailable" and could not be turned off. It keeps its name and can be forced off. Copies cut short by a power cut no longer block Trash and restore points or fill the disk. A long copy no longer holds up the library.
@@ -222,7 +223,5 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 
 - Welcome, First Start and the installer do not follow the large text setting.
 - Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.
-- Mail does not use `LMLifetime` to end when the system asks it to.
-- Virtual Machines selects the first machine when the selected one goes away by itself (`receivedLibrary:` in `virtual-machines/main.m`). The other lists that act at once now select nothing.
 - Reader can pause for about a second when a search starts moments after a library of 20,000 articles opens.
 - When a full-screen program runs in Terminal and the window is made shorter, a few wrong lines can end up in the scrollback.

@@ -609,7 +609,9 @@ static NSArray *ImageTypes(void) {
     BOOL hasDisc = available && !inTrash && [[selected objectForKey:@"iso"] length];
     BOOL inserted = [[selected objectForKey:@"media"] length] > 0;
     BOOL fromProfile = [[job name] isEqual:@"download"] || [[job name] isEqual:@"clone"];
-    BOOL firstRun = empty && !inTrash && !loadingFailed && snapshot;
+    // The library has machines and none is chosen, such as after the chosen one went away.
+    BOOL unchosen = empty && snapshot && !loadingFailed && [[self items] count];
+    BOOL firstRun = empty && !unchosen && !inTrash && !loadingFailed && snapshot;
     NSString *heading, *sub, *action, *note;
     NSInteger icon = -1;
     if (copying) {
@@ -622,6 +624,11 @@ static NSArray *ImageTypes(void) {
         sub = @"";
         note = @"";
         action = @"Try Again";
+    } else if (unchosen) {
+        heading = @"No machine selected";
+        sub = @"Choose a machine in the list to see it here.";
+        action = @"";
+        note = @"";
     } else if (empty) {
         heading = inTrash ? @"No virtual machines in Trash" : @"Create a virtual machine";
         sub = inTrash ? @"Machines you move to Trash also appear in Files." :
@@ -672,7 +679,7 @@ static NSArray *ImageTypes(void) {
     [art setNeedsDisplay:YES];
     [facts setHidden:!available];
     [progress setHidden:!copying];
-    [primary setHidden:!snapshot && !loadingFailed];
+    [primary setHidden:unchosen || (!snapshot && !loadingFailed)];
     [primary setPrimary:!copying];
     [primary setEnabled:copying ? !canceling : !job && !copied];
     [downloadButton setHidden:!firstRun];
@@ -1162,7 +1169,7 @@ static NSArray *ImageTypes(void) {
     for (NSDictionary *m in all) if (Live(m)) [self trackGuest:m];
 }
 - (void)receivedLibrary:(NSDictionary *)result {
-    BOOL initial = !snapshot;
+    BOOL initial = !snapshot, nothing = ![[self items] count];
     if (![result isEqual:snapshot] || loadingFailed) {
         if (loadingFailed) Replace(&problem,nil);
         loadingFailed = NO;
@@ -1178,7 +1185,9 @@ static NSArray *ImageTypes(void) {
             detailPage = NO;
             showingPoints = NO;
         }
-        Replace(&selected,match ?: [[self items] firstObject]);
+        // A machine that went away by itself leaves nothing selected. The next
+        // command must not reach a machine the person did not choose.
+        Replace(&selected,match ?: initial || nothing ? [[self items] firstObject] : nil);
         if (showingPoints && pointID && ![self selectedPoint]) {
             Replace(&pointID,[[[self points] firstObject] objectForKey:@"id"]);
             Replace(&pointStatus,nil);
@@ -1190,6 +1199,10 @@ static NSArray *ImageTypes(void) {
             if (selected) [list scrollRectToVisible:[list rectForRow:[[self items] indexOfObject:selected]]];
         }
     }
+    // Its buttons went with it. The list has the keyboard, with no row chosen.
+    id focus = [window firstResponder];
+    if (!selected && [[self items] count] && ![LMReview activeIn:window]
+        && (![focus isKindOfClass:[NSView class]] || [focus isHiddenOrHasHiddenAncestor])) [window makeFirstResponder:list];
     if (pendingOpen && ![LMReview activeIn:window]) {
         NSString *target = [[pendingOpen retain] autorelease];
         Replace(&pendingOpen,nil);
@@ -1331,8 +1344,15 @@ static NSArray *ImageTypes(void) {
     if (imported || [verb isEqual:@"restore"]) inTrash = NO;
     if (imported) showingPoints = NO;
     if ([verb isEqual:@"trash"] || [verb isEqual:@"purge"]) {
+        // After the person's own Move to Trash, the next machine takes its place.
+        NSMutableArray *keys = [NSMutableArray array];
+        for (NSDictionary *each in [self items]) [keys addObject:[each objectForKey:@"id"]];
+        NSString *gone = [selected objectForKey:@"id"];
+        NSMutableSet *left = [NSMutableSet setWithArray:keys];
+        if (gone) [left removeObject:gone];
+        NSString *next = gone ? LMCollectionNeighborKey(keys,[keys indexOfObject:gone],left) : nil;
         detailPage = NO;
-        Replace(&selected,nil);
+        Replace(&selected,Find([self items],next));
     } else {
         Replace(&selected,result);
         detailPage = YES;
