@@ -27,7 +27,8 @@ if "$py_bin" -c "import gi, cairo" >/dev/null 2>&1; then
         desktop/test_media.py \
         desktop/test_input_devices.py
 else
-    # The label of an SELinux computer keeps GTK's sandboxed icon loader from starting, and icons are part of the test.
+    # The label of an SELinux computer keeps GTK's sandboxed icon loader from starting, and without a
+    # display there is no icon theme. Icons are part of the test.
     nice -n 15 podman run --rm --init --network=none --security-opt label=disable --cpus=2 \
         --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
         -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=1 \
@@ -35,7 +36,7 @@ else
         "$image" bash -ec '
             mkdir -p -m 700 "$XDG_RUNTIME_DIR"
             cd /desktop
-            nice -n 15 python3 -B -m unittest \
+            nice -n 15 xvfb-run -a python3 -B -m unittest \
                 test_captions.py \
                 test_native_layers.py \
                 test_native_controls.py \
