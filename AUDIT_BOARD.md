@@ -44,6 +44,9 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **One failed reading** stopped the panel's status for the rest of the session. The next reading now follows.
 - **The Auto-rotate tile** also started Dictation, and the Dictation tile did nothing.
 - The panel no longer waits for the battery service on its main loop.
+- **Changing a display, turning the screen and two clipboard buttons** stopped the panel for up to a second. They no longer do, and the previous display settings still come back by themselves if nobody chooses to keep the new ones. Covered by `desktop/test_displays.py` and `desktop/test_autorotate.py`.
+- **A damaged picture as the wallpaper** closed System Settings as soon as Desktop & Dock opened. Covered by `desktop/test_row_notes_ui.py`.
+- **Check marks were drawn as question marks** in Theme & Colors, panel menus and the Wi-Fi list, and the words on device buttons stayed small with large text. Covered by `desktop/test_service_names.py` and `desktop/test_row_notes_ui.py`.
 
 ### Store and system (2F)
 
@@ -128,6 +131,9 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 
 - **Settings → Network** was a menu of percentages and security codes beside a password field that was always there. It now looks for networks by itself, and each has its own row with **Connect**, **Join…** or **Forget…**. The password is asked for under the network it belongs to.
 - **Settings → Power** groups its settings by purpose, in plain words, and Quick Settings uses the same words. Searching for the old names still finds them.
+- **Settings → Theme & Colors** asked for two times on a 24-hour clock that did nothing most of the time. **Light from** and **Dark from** are lists now and appear with Automatic, where they matter.
+- **Settings → Casting** starts with the TVs and speakers nearby. The choices follow in plain words, and port numbers and the name of the video encoder are gone.
+- **Switches in Settings** are named for what they turn on, "Suspend" is the one word for it everywhere, and searching for the old names still finds them.
 - **Store** shows apps first, under their real names, and calls everything else a system component. Installed counted 474 "apps" where there were 3. A failure says what happened and what to do, with the raw output behind **Show Details**. The pages are now System Software, App Sources, Devices and Open a File. App Sources says first what is not working, and uses names such as "Ubuntu security updates".
 - **Virtual Machines and Activity Monitor** say what is wrong and what to do in plain words. Process numbers and technical names are behind **Show Details**.
 - **Assistant** starts with one step, **Install…** or **Sign In…**, in place of suggestions nothing could answer. A question is as tall as its content and says what **Allow in Thread** covers. A failed reply gives its whole reason and puts the message back in the composer.
@@ -147,9 +153,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - The interface font has no arrows, so a few hints in other apps are drawn with question marks.
 - The theme checks a few files four times a second in every app. It is cheap, but could wait for a change instead.
 - The print notice redraws ten times a second even when its window is behind others.
-- Applying a display layout, two clipboard buttons and switching auto-rotate still work on the panel's main loop, each with a short limit.
-- "Managed by TLP" is still shown on the Power page of a computer that uses it.
-- The Power page says both "Suspend" and "Sleep" for the same thing.
+- Changing a password in Settings → Users opens Terminal.
 - Every app goes over its whole menu five times a second for the menu bar, which costs a little power.
 - Welcome, First Start and the installer do not follow the large text setting.
 - Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.
