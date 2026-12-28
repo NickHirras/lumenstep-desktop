@@ -7,6 +7,7 @@
 #import "../LTTerminalView.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -130,6 +131,45 @@ static void testInputState(void) {
     [session stop];
 }
 
+// What Voice Dictation asks before it types into the pane.
+static BOOL waitForPassword(LTTerminalView *view, BOOL want) {
+    for (int i = 0; i < 100; i++) {
+        if ([view lumenHidesInput] == want) return YES;
+        pumpFor(0.05);
+    }
+    return NO;
+}
+
+static void testPasswords(void) {
+    LTTerminalView *view = [[[LTTerminalView alloc] initWithFrame:NSMakeRect(0, 0, 700, 400)] autorelease];
+    LTSession *session = [view valueForKey:@"session"];
+    CHECK(![view lumenHidesInput], "Nothing runs yet");
+    [view startCommand:@"/bin/bash" arguments:[NSArray arrayWithObjects:@"--norc", @"--noprofile", nil]
+             directory:@"/tmp" title:nil hold:YES];
+    CHECK(waitForState(session, LTInputPrompt), "No prompt");
+    CHECK(![view lumenHidesInput], "A prompt shows what is typed");
+    struct { const char *command, *name; BOOL hides; } cases[] = {
+        { "read -rsp 'Name: ' x", "echo off, as sudo and ssh do", YES },
+        { "stty -icanon -echo; head -c1; stty sane", "echo off and each key read, as sudo does for its asterisks", YES },
+        { "cat", "echo on", NO },
+        { "read -rp 'Password: ' x", "echo on, so the person sees it", NO },
+        { "stty raw -echo; head -c1; stty sane", "a full-screen program, such as an editor", NO },
+        { "printf '[sudo: authenticate] Password: '; stty raw -echo; head -c1; stty sane", "sudo over ssh", YES },
+        { "printf 'ana@studio'\"'\"'s password: ***'; stty raw -echo; head -c1; stty sane", "asterisks over ssh", YES },
+        { "printf 'The password: is short'; stty raw -echo; head -c1; stty sane", "a sentence in an editor", NO },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+        [session writeString:[NSString stringWithFormat:@"clear; %s\r", cases[i].command]];
+        CHECK(cases[i].hides ? waitForPassword(view, YES) : (pumpFor(0.6), ![view lumenHidesInput]),
+              "%s: %s", cases[i].name, cases[i].hides ? "typed into a password" : "refused");
+        [session writeString:@"\r"];
+        [session writeString:strcmp(cases[i].command, "cat") ? @"" : @"\x03"];
+        CHECK(waitForPassword(view, NO) && waitForState(session, LTInputPrompt), "%s: not back at the prompt", cases[i].name);
+        pumpFor(0.1);
+    }
+    [session stop];
+}
+
 static void testStaging(void) {
     NSString *marker = [NSString stringWithFormat:@"/tmp/lt-staged-%d", getpid()];
     LTTerminalView *view = [[[LTTerminalView alloc] initWithFrame:NSMakeRect(0, 0, 700, 400)] autorelease];
@@ -218,6 +258,7 @@ int main(int argc, const char *argv[]) {
     testBounds();
     testCommands();
     testInputState();
+    testPasswords();
     testStaging();
     testHandoffAndLock();
     printf("Assistant bridge tests complete: %d passed, %d failed\n", passed, failed);

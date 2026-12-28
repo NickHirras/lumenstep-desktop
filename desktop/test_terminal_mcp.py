@@ -216,6 +216,7 @@ class DispatchTests(unittest.TestCase):
 
 def run_live_bridge_test(exporter: str) -> None:
     """Drive the real Terminal over D-Bus. `exporter` picks who answers: the app itself or LumenMenus.bundle."""
+    from dictation import _NativeDictationTarget
     from lumen_mcp import MCPController
 
     run_dir, home = Path(os.environ['LUMEN_RUN']), Path.home()
@@ -237,7 +238,8 @@ def run_live_bridge_test(exporter: str) -> None:
                 handoffs.extend(json.loads(line) for line in lines)
     threading.Thread(target=assistant, daemon=True).start()
 
-    env = dict(os.environ, SHELL='/bin/bash')
+    # Dictation's questions are answered to the shell alone, and to a test that asks for it.
+    env = dict(os.environ, SHELL='/bin/bash', LUMEN_DICTATION_TEST='1')
     env.pop('LUMEN_APP_ID', None)
     if exporter == 'menus':
         env['LUMEN_APP_ID'] = 'org.lumenstep.terminal'
@@ -328,8 +330,12 @@ def run_live_bridge_test(exporter: str) -> None:
         assert len(tool('terminal_list_sessions')['sessions']) == 2
 
         # --- Hidden input ---
+        # Voice Dictation asks the pane that has the keyboard. The other pane stays at its prompt.
+        hides_text = lambda: _NativeDictationTarget.hides_text(procs[1].pid)
+        assert not hides_text(), 'Dictation is refused at a prompt'
         key('-d', '15', "stty -echo; read -r -p 'Password: ' secret; stty echo", '-k', 'Return')
         until(lambda: active().get('password_prompt_active') is True, 'echo off went unnoticed')
+        assert hides_text() is True, 'Dictation would type into a password'
         for name, args in (('read_scrollback', {}), ('stage_command', dict(command='ls'))):
             reply = perform(app, name, args)
             assert not reply['ok'] and 'secret input' in reply['error'] and 'text' not in reply, reply
@@ -341,6 +347,7 @@ def run_live_bridge_test(exporter: str) -> None:
         key('-d', '15', 'hunter2', '-k', 'Return')
         until(lambda: active().get('at_prompt'), 'no prompt')
         assert 'hunter2' not in tool('terminal_read_scrollback')['text']
+        assert not hides_text(), 'Dictation is refused after the password'
 
         # --- Folder scope ---
         key('-d', '15', 'cd ~/.ssh', '-k', 'Return')

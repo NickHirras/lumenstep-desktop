@@ -1881,6 +1881,8 @@ class ModelInstaller:
 
 PRIVATE_FIELD_NOTE = 'Voice Dictation is disabled in password fields.'
 FIELD_SECONDS = .5  # how often the field is looked at again while dictating
+SILENT_SECONDS = 3  # how long the words wait for an app that does not say where they would go
+SILENT_APP = ('This app is not answering. Wait until it does, then dictate again.', 'This app is not answering')
 
 
 class LatestProbe:
@@ -1910,6 +1912,13 @@ class LatestProbe:
             pass  # no answer this time
         with self._lock:
             self._answer, self._asking = answer, False
+
+
+def field_hides_text(pid: int) -> bool | str | None:
+    """Ask everyone who may know whether the keyboard is in a password field. 'silent' when the app does not answer."""
+    return (_NativeDictationTarget.hides_text(pid)
+            or focused_field.terminal_reads_password(pid)
+            or focused_field.hides_text(pid))
 
 
 def probe_default_source(run_fn=subprocess.check_output) -> tuple[str, bool, bool]:
@@ -2334,6 +2343,15 @@ class _NativeDictationTarget:
                 pass
             return None, False
 
+    @classmethod
+    def hides_text(cls, pid: int) -> bool | str | None:
+        """What `pid` says about its focused field: does it hide what is typed? None when it is not one of ours."""
+        target, blocked = cls.connect(pid)
+        if target is not None:
+            target.close()
+            return False
+        return blocked or None
+
     def apply(self, full_text: str, *, op: str = 'set', final: bool = False) -> bool:
         if self.sock is None:
             return False
@@ -2606,6 +2624,7 @@ class DictationController:
         )
         self._source_watch = LatestProbe(self._source_status)
         self._field_watch, self._field_known, self._field_asked_at = None, True, 0.0
+        self._field_silent_since = None
         # A recording is deleted as soon as its words are out. One is left only if the shell was cut off.
         for left in (self.runtime_dir / WAV_DIR_NAME).glob('dictation-*.wav'):
             cleanup_wav(left)
@@ -2857,12 +2876,19 @@ class DictationController:
             return self._field_known
         self._field_asked_at = now
         answer = self._field_watch.take()
-        if answer is not None:
-            self._field_known = True
+        if answer is None:
+            return self._field_known
+        self._field_known = answer[0] != 'silent'
+        if self._field_known:
+            self._field_silent_since = None
             if answer[0]:
                 self.on_private_field()
-                return False
-        return self._field_known
+        elif self._field_silent_since is None:
+            self._field_silent_since = now
+        elif now - self._field_silent_since > SILENT_SECONDS and self.state != 'idle':
+            self.abort(reason='silent')
+            self._refuse(*SILENT_APP)
+        return self._field_known and not answer[0]
 
     def on_focus_changed(self, new_window_id) -> None:
         """Immediately abort active capture if keyboard focus moves to another window."""
@@ -3072,16 +3098,16 @@ class DictationController:
         osk = getattr(self.desktop, 'osk', None)
         if blocked_private or (native_target is None and osk is not None and osk.hides_text()):
             if blocked_private == 'silent':
-                self._refuse('This app is not answering. Wait until it does, then dictate again.',
-                             'This app is not answering')
+                self._refuse(*SILENT_APP)
             else:
                 self._refuse(PRIVATE_FIELD_NOTE, 'Not available in password fields')
             return False
         # The input method does not hear about every password field, so the accessibility bus is asked
         # too, now and while dictating. Nothing is typed before its first answer.
-        self._field_watch = (LatestProbe(lambda: (focused_field.hides_text(focused_pid),))
+        self._field_watch = (LatestProbe(lambda: (field_hides_text(focused_pid),))
                              if native_target is None and focused_pid > 1 and not test_mode_enabled() else None)
         self._field_known, self._field_asked_at = self._field_watch is None, 0.0
+        self._field_silent_since = None
         self._look_at_field()
         self._cancel_idle_unload()
         self._last_error = ''

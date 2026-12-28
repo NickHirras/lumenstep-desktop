@@ -598,6 +598,11 @@ static BOOL persistentSessions;
     return [session isRunning] && [self inputState] == LTInputHidden;
 }
 
+// Voice Dictation asks for this and types nothing while a password is read.
+- (BOOL)lumenHidesInput {
+    return [session isReadingPassword];
+}
+
 - (NSDictionary *)paneState {
     BOOL alive = [session isRunning];
     LTInputState input = [self inputState];

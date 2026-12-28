@@ -118,6 +118,9 @@ typedef struct {
 + (pid_t)foregroundGroupForShell:(pid_t)pid;
 - (int)masterFd;
 - (LTInputState)inputState;
+// Unlike LTInputHidden, NO for a program that draws the text itself, such as an
+// editor, and for what cannot be established.
+- (BOOL)isReadingPassword;
 - (pid_t)foregroundGroup;
 + (NSString *)directoryOfProcess:(pid_t)pid;
 

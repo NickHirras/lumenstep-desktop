@@ -704,6 +704,93 @@ class DictationUnitTests(unittest.TestCase):
             self.assertEqual(dictation._NativeDictationTarget.connect(pid), (None, 'silent'))
             self.assertEqual(dictation._NativeDictationTarget.connect_focused(pid), (None, 'silent'))
 
+    def test_a_terminal_that_reads_a_password(self):
+        """sudo, ssh and their like turn echo off. Shells and editors do too, and are not password prompts."""
+        import pty
+        import termios
+        from focused_field import terminal_reads_password
+
+        def modes(slave, *, echo, lines, newline=True, swapped=False):
+            now = termios.tcgetattr(slave)
+            for index, flag, on in ((3, termios.ECHO, echo), (3, termios.ICANON, lines),
+                                    (0, termios.ICRNL, newline), (0, termios.INLCR, swapped)):
+                now[index] = now[index] | flag if on else now[index] & ~flag
+            termios.tcsetattr(slave, termios.TCSANOW, now)
+
+        me = os.getpid()
+        self.assertFalse(terminal_reads_password(me))
+        tabs = [pty.openpty(), pty.openpty()]
+        try:
+            for name, hides, how in (
+                    ('cat', False, dict(echo=True, lines=True)),
+                    ('sudo and ssh', True, dict(echo=False, lines=True)),
+                    ('sudo with asterisks', True, dict(echo=False, lines=False)),
+                    ('bash and vim', False, dict(echo=False, lines=False, newline=False)),
+                    ('zsh', False, dict(echo=False, lines=False, swapped=True))):
+                modes(tabs[1][1], **how)
+                self.assertIs(terminal_reads_password(me), hides, name)
+                with patch.object(dictation.focused_field, 'hides_text', return_value=None):
+                    self.assertIs(bool(dictation.field_hides_text(me)), hides, name)
+            # An editor's terminals belong to a helper that it started.
+            modes(tabs[1][1], echo=True, lines=True)
+            helper = subprocess.Popen(
+                [sys.executable, '-c', 'import pty, termios, sys\n'
+                 'master, slave = pty.openpty()\nmodes = termios.tcgetattr(slave)\nmodes[3] &= ~termios.ECHO\n'
+                 'termios.tcsetattr(slave, termios.TCSANOW, modes)\nprint(flush=True)\nsys.stdin.read()'],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            helper.stdout.readline()
+            self.assertTrue(terminal_reads_password(me))
+            helper.communicate()
+            self.assertFalse(terminal_reads_password(me))
+        finally:
+            for pair in tabs:
+                for fd in pair:
+                    os.close(fd)
+
+    def controller(self, tmp, **fixture):
+        desktop = MagicMock(privacy=None, activities=None)
+        desktop.switcher.live_windows = [{'id': 1, 'pid': os.getpid(), 'app_id': 'browser', 'focused': True}]
+        desktop.osk.hides_text.return_value = False
+        ctrl = dictation.DictationController(
+            desktop, out_dir=Path(tmp), runtime_dir=Path(tmp), pref_path=Path(tmp) / 'prefs.json',
+            whisper_dir=Path(tmp) / 'whisper', personal=False)
+        ctrl.config.enabled = True
+        ctrl.recorder.start = MagicMock(return_value=None)
+        ctrl._show_pill = ctrl._refresh_pill = MagicMock()
+        return desktop, ctrl
+
+    READY = {'backend': 'whisper_cpu', 'label': 'Small', 'ready': True, 'selected_ready': True,
+             'model': 'small.en', 'config': {}}
+
+    def test_words_wait_for_an_app_that_hangs(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(dictation, 'test_mode_enabled', return_value=False), \
+                patch.object(dictation, 'discover_backend', return_value=self.READY), \
+                patch.object(dictation, 'probe_default_source', return_value=('mic', False, True)), \
+                patch.object(dictation, 'FIELD_SECONDS', 0), \
+                patch.object(dictation, 'field_hides_text', return_value=False) as says:
+            desktop, ctrl = self.controller(tmp)
+
+            def look(until):
+                for _ in range(200):
+                    ctrl._look_at_field()
+                    if until():
+                        return
+                    time.sleep(.01)
+                self.fail('Timed out')
+
+            self.assertTrue(ctrl.start())
+            look(lambda: ctrl._field_known)
+            says.return_value = 'silent'
+            look(lambda: not ctrl._field_known)
+            self.assertEqual(ctrl.state, 'listening')
+            says.return_value = False
+            look(lambda: ctrl._field_known)
+            says.return_value = 'silent'
+            with patch.object(dictation, 'SILENT_SECONDS', .1):
+                look(lambda: ctrl.state == 'idle')
+            self.assertEqual(desktop.layers.show_osd.call_args.args[0].subtitle, 'This app is not answering')
+
     def test_password_fields_of_other_apps(self):
         with tempfile.TemporaryDirectory() as tmp:
             windows = [{'id': 1, 'pid': os.getpid(), 'app_id': 'browser', 'focused': True}]

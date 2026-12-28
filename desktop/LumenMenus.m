@@ -752,6 +752,7 @@ static NSData *receiveMessage(int fd) {
 // ============================================================================
 
 @interface NSObject (LMDictationDocumentHooks)
+- (BOOL)lumenHidesInput;
 - (id)lumenBeginDictationSession;
 - (BOOL)lumenUpdateDictationSession:(id)token text:(NSString *)text op:(NSString *)op finalize:(BOOL)done;
 - (void)lumenFinalizeDictationSession:(id)token;
@@ -935,7 +936,8 @@ static gboolean captureDictation(int listener, GIOCondition flags, gpointer unus
     }
     BOOL seatFocused = (window != nil && keyboardFocus == [window windowNumber]);
     id responder = [window firstResponder];
-    if (privateEditor(responder)) {
+    // A terminal has no password field. It knows when a program reads a password.
+    if (privateEditor(responder) || ([responder respondsToSelector:@selector(lumenHidesInput)] && [responder lumenHidesInput])) {
         sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:
             [NSNumber numberWithBool:NO], @"ok",
             [NSNumber numberWithBool:YES], @"private", nil]);

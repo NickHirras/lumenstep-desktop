@@ -1168,36 +1168,61 @@ static BOOL lt_pid_terminal(pid_t pid, int *tty, pid_t *group) {
     return [path isAbsolutePath] ? path : nil;
 }
 
+// The modes of the PTY that the person's keys end up in, and who reads there.
+- (BOOL)getModes:(struct termios *)tio group:(pid_t *)group {
+    if (!running || masterFd < 0) return NO;
+    if (!paneShellPid) {
+        if (tcgetattr(masterFd, tio)) return NO;
+        *group = tcgetpgrp(masterFd);
+        return YES;
+    }
+    // The attached client keeps its own PTY raw at all times. Only the
+    // shell's PTY, on the session server, shows whether input is hidden.
+    int tty = 0;
+    if (!lt_pid_terminal(paneShellPid, &tty, group)) return NO;
+    int major = (tty >> 8) & 0xfff;
+    int minor = (tty & 0xff) | ((tty >> 12) & 0xfff00);
+    if (major < 136 || major > 143) return NO;
+    char path[64];
+    snprintf(path, sizeof(path), "/dev/pts/%d", minor + (major - 136) * 256);
+    int fd = open(path, O_RDONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return NO;
+    int failed = tcgetattr(fd, tio);
+    close(fd);
+    return !failed;
+}
+
+// Readline, ZLE, fish and full-screen programs turn echo off too, because they
+// draw the text themselves. They also stop the kernel from turning Return into a
+// newline (ZLE swaps the two), which programs that read a password do not.
+static BOOL lt_draws_its_input(const struct termios *tio) {
+    return !(tio->c_lflag & ICANON) && (!(tio->c_iflag & ICRNL) || (tio->c_iflag & INLCR));
+}
+
 - (LTInputState)inputState {
-    if (!running || masterFd < 0) return LTInputHidden;
     struct termios tio;
     pid_t group = -1;
-    if (paneShellPid) {
-        // The attached client keeps its own PTY raw at all times. Only the
-        // shell's PTY, on the session server, shows whether input is hidden.
-        int tty = 0;
-        if (!lt_pid_terminal(paneShellPid, &tty, &group)) return LTInputHidden;
-        int major = (tty >> 8) & 0xfff;
-        int minor = (tty & 0xff) | ((tty >> 12) & 0xfff00);
-        if (major < 136 || major > 143) return LTInputHidden;
-        char path[64];
-        snprintf(path, sizeof(path), "/dev/pts/%d", minor + (major - 136) * 256);
-        int fd = open(path, O_RDONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
-        if (fd < 0) return LTInputHidden;
-        int failed = tcgetattr(fd, &tio);
-        close(fd);
-        if (failed) return LTInputHidden;
-    } else {
-        if (tcgetattr(masterFd, &tio)) return LTInputHidden;
-        group = tcgetpgrp(masterFd);
-    }
+    if (![self getModes:&tio group:&group]) return LTInputHidden;
     BOOL shell = lt_pid_is_interactive_shell(group);
     if (tio.c_lflag & ECHO) return shell && (tio.c_lflag & ICANON) ? LTInputPrompt : LTInputBusy;
-    // Readline, ZLE and fish turn echo off too, because they draw the line
-    // themselves. They also stop the kernel from turning Return into a newline
-    // (ZLE swaps the two), which programs that read a password do not.
-    BOOL editor = !(tio.c_lflag & ICANON) && (!(tio.c_iflag & ICRNL) || (tio.c_iflag & INLCR));
-    return shell && editor ? LTInputPrompt : LTInputHidden;
+    return shell && lt_draws_its_input(&tio) ? LTInputPrompt : LTInputHidden;
+}
+
+- (BOOL)isReadingPassword {
+    if (!running) return NO;
+    struct termios tio;
+    pid_t group = -1;
+    if ([self getModes:&tio group:&group]) {
+        if (tio.c_lflag & ECHO) return NO;
+        if (!lt_draws_its_input(&tio)) return YES;
+        if (lt_pid_is_interactive_shell(group)) return NO;
+    }
+    // ssh and tmux pass every key on, and the other side alone knows whether it
+    // shows them. What it asks for is on the line, before the cursor.
+    NSString *line = [self textInVirtualRow:[self scrollbackCount] + cursorPos.row startCol:0
+                                     endCol:cursorPos.col - 1 trimTrailing:YES];
+    return [line rangeOfString:@"\\b(password|passphrase|passcode|verification code|pin)\\b[^:]{0,80}:[\\s*•]*$"
+                       options:NSRegularExpressionSearch | NSCaseInsensitiveSearch].location != NSNotFound;
 }
 
 - (void)setPaneShellPid:(pid_t)pid {

@@ -104,6 +104,7 @@ extern NSString *const LTConfirmMultilinePasteKey;
 - (NSString *)paneIdentifier;
 - (NSDictionary *)paneState;
 - (BOOL)isInputHidden;
+- (BOOL)lumenHidesInput;
 - (NSString *)recentTextWithLineLimit:(NSUInteger)limit;
 // Types one validated line at an idle shell prompt and never presses Return.
 - (BOOL)stageLine:(NSString *)line error:(NSString **)error;
