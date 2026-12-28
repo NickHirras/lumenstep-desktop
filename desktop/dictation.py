@@ -28,6 +28,7 @@ import urllib.request
 import wave
 
 import focused_field
+from media_keys import OSD_TIMEOUT_MS, OsdState
 
 try:
     import gi
@@ -2837,8 +2838,17 @@ class DictationController:
         """The keyboard went to a field that hides what is typed: stop, and type nothing there."""
         if self.state != 'idle' and self._native_target is None:
             self.abort(reason='private')
-            self._last_note = PRIVATE_FIELD_NOTE
-            self._emit_settings_change()
+            self._refuse(PRIVATE_FIELD_NOTE, 'Not available in password fields')
+
+    def _refuse(self, note: str, said: str) -> None:
+        """Say on the screen why nothing is heard, and keep the longer sentence in Settings."""
+        self._last_error = ''
+        self._last_note = note
+        layers = getattr(self.desktop, 'layers', None)
+        if layers is not None:
+            layers.show_osd(OsdState(icon='microphone-sensitivity-muted', title='Voice Dictation',
+                                     subtitle=said, muted=True), OSD_TIMEOUT_MS)
+        self._emit_settings_change()
 
     def _look_at_field(self) -> bool:
         """Take the newest answer about the field. True when it is safe to type."""
@@ -3061,10 +3071,11 @@ class DictationController:
         )
         osk = getattr(self.desktop, 'osk', None)
         if blocked_private or (native_target is None and osk is not None and osk.hides_text()):
-            self._last_error = ''
-            self._last_note = ('This app is not answering. Wait until it does, then dictate again.'
-                               if blocked_private == 'silent' else PRIVATE_FIELD_NOTE)
-            self._emit_settings_change()
+            if blocked_private == 'silent':
+                self._refuse('This app is not answering. Wait until it does, then dictate again.',
+                             'This app is not answering')
+            else:
+                self._refuse(PRIVATE_FIELD_NOTE, 'Not available in password fields')
             return False
         # The input method does not hear about every password field, so the accessibility bus is asked
         # too, now and while dictating. Nothing is typed before its first answer.
@@ -3577,7 +3588,7 @@ class DictationController:
                     osk = getattr(self.desktop, 'osk', None)
                     private = self._native_target is None and osk is not None and osk.hides_text()
                     if private:
-                        self._last_note = PRIVATE_FIELD_NOTE
+                        self._refuse(PRIVATE_FIELD_NOTE, 'Not available in password fields')
                     elif err:
                         self._close_native_target()
                         self._last_error = err

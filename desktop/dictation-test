@@ -32,6 +32,7 @@ if [[ ${1:-} == session ]]; then
     pactl set-default-source virtual_mic
     /opt/lumen/gpbs --no-fork >"$out/pasteboard.log" 2>&1 &
     wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
+    python3 -Bu /desktop/test_dictation.py fields
     python3 -Bu /desktop/test_dictation.py shell "$shell_ui" | tee "$out/dictation.log"
     touch "$out/passed"
     exit 0

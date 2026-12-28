@@ -707,7 +707,7 @@ class DictationUnitTests(unittest.TestCase):
     def test_password_fields_of_other_apps(self):
         with tempfile.TemporaryDirectory() as tmp:
             windows = [{'id': 1, 'pid': os.getpid(), 'app_id': 'browser', 'focused': True}]
-            desktop = MagicMock(layers=None, privacy=None, activities=None)
+            desktop = MagicMock(privacy=None, activities=None)
             desktop.switcher.live_windows = windows
             desktop.osk.hides_text.return_value = True
             ready = {'backend': 'whisper_cpu', 'label': 'Small', 'ready': True, 'selected_ready': True,
@@ -721,10 +721,12 @@ class DictationUnitTests(unittest.TestCase):
                     whisper_dir=Path(tmp) / 'whisper', personal=False)
                 ctrl.config.enabled = True
                 ctrl.recorder.start = MagicMock(return_value=None)
+                ctrl._show_pill = ctrl._refresh_pill = MagicMock()  # drawn for real in the shell test
 
                 # The input method says so: the microphone is never opened.
                 self.assertFalse(ctrl.start())
                 ctrl.recorder.start.assert_not_called()
+                self.assertEqual(desktop.layers.show_osd.call_args.args[0].subtitle, 'Not available in password fields')
                 self.assertIn('password', ctrl.snapshot()['note'])
 
                 # Only the accessibility bus knows: nothing is typed before its answer, and then it stops.
@@ -1267,6 +1269,21 @@ def _run_shell_integration(shell_ui: str) -> None:
         assert not capture_file.exists()
         print(f'[{shell_ui}] 7. Focus-loss abort verified')
 
+        # The keyboard moves to a password field: as the input method reports one in a web page
+        for scheme in ('light', 'dark'):
+            desktop.settings.appearance.set_mode(scheme)
+            send_sock('start')
+            pump(2.0, lambda: desktop.dictation.state == 'listening')
+            desktop.osk._handle_helper_event({'type': 'ime', 'active': True, 'purpose': 0, 'hint': 0xc0})
+            assert desktop.dictation.state == 'idle' and list_wavs() == []
+            assert not desktop.dictation.start()
+            pump(.5)
+            capture(f'{shell_ui}-dictation-password-{scheme}.png')
+            desktop.osk._handle_helper_event({'type': 'ime', 'active': False, 'purpose': 0, 'hint': 0})
+        desktop.settings.appearance.set_mode('light')
+        assert not capture_file.exists()
+        print(f'[{shell_ui}] Password field: refused, and stopped while listening')
+
         # 8. Reduce Motion (0 ms stationary waveform bars)
         os.environ['LUMEN_REDUCED_MOTION'] = 'YES'
         try:
@@ -1342,6 +1359,45 @@ def _run_shell_integration(shell_ui: str) -> None:
             desktop.layers.stop()
 
 
+_FIELDS = '''
+import sys, gi
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk
+window, box = Gtk.Window(title='Fields'), Gtk.VBox()
+fields = dict(text=Gtk.Entry(), hidden=Gtk.Entry(visibility=False), lines=Gtk.TextView(),
+              password=Gtk.Entry(visibility=False, input_purpose=Gtk.InputPurpose.PASSWORD))
+for field in fields.values():
+    box.pack_start(field, True, True, 0)
+window.add(box)
+fields[sys.argv[1]].grab_focus()
+window.show_all()
+Gtk.main()
+'''
+
+
+def _run_fields_check():
+    """What dictation is told about the fields of an app that is not LumenStep's, over the real buses."""
+    import osk
+    # The shell's keyboard helper gives the seat a keyboard. Without one nothing has the focus.
+    keyboard = subprocess.Popen([osk.find_vkbd_binary()], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    try:
+        for name, hides in dict(text=False, hidden=True, password=True, lines=False).items():
+            app = subprocess.Popen([sys.executable, '-c', _FIELDS, name], stderr=subprocess.DEVNULL)
+            try:
+                end = time.monotonic() + 10
+                while (said := dictation.focused_field.hides_text(app.pid)) is None and time.monotonic() < end:
+                    time.sleep(.1)
+                assert said is hides, (name, said)
+            finally:
+                app.kill()
+                app.wait()
+        assert dictation.focused_field.hides_text(os.getpid()) is None  # says nothing, and quickly
+    finally:
+        keyboard.kill()
+        keyboard.wait()
+    print('Verified password fields of another toolkit')
+
+
 if __name__ == '__main__':
     mode = sys.argv[1] if len(sys.argv) > 1 else 'unit'
     if mode == 'unit':
@@ -1350,6 +1406,8 @@ if __name__ == '__main__':
         raise SystemExit(0 if res.wasSuccessful() else 1)
     if mode == 'settings':
         _run_settings_ui(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif mode == 'fields':
+        _run_fields_check()
     elif mode == 'shell':
         _run_shell_integration(sys.argv[2])
     else:
