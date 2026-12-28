@@ -61,7 +61,7 @@ RUN bash desktop/build-apps
 COPY wayland/wlr-data-control-unstable-v1.xml wayland/
 COPY desktop/LumenMenus.m desktop/build-menus desktop/lumen-open-dispatch.c \
      desktop/LumenHeader.m desktop/app-icons.h \
-     desktop/LumenSettings.m desktop/build-settings \
+     desktop/LumenSettings.m desktop/change-password.c desktop/build-settings \
      desktop/LumenCapture.m desktop/build-capture \
      desktop/clipboard.py desktop/LumenClipboard.m desktop/build-clipboard \
      desktop/clipboard-seat.c desktop/clipboard-preview.c \

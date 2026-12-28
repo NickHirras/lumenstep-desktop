@@ -6,7 +6,7 @@
 # to the keyring's unit. A disposable account then signs in with its password, which starts
 # its systemd user session, and saves a widget key: the Login keyring must be there and open
 # in the account's very first session, and again in its second. The account then changes its
-# own password the way System Settings → Users offers, with passwd on a terminal: the keyring
+# own password the way System Settings → Users does, with desktop/change-password.c: the keyring
 # must take the new password with it, so that the next sign-in opens it and nothing asks for
 # the old one. A password that someone else set from outside does not do that, which shows
 # the check can fail. An account that signs in without a password has no Login keyring, and
@@ -30,7 +30,7 @@ if [[ ${1:-} != inside ]]; then
         -v "$PWD/desktop:/desktop:ro" -v "$PWD/login:/login:ro" "docker.io/library/ubuntu:26.04" bash -ec '
         apt-get -o APT::Update::Error-Mode=any update -qq
         apt-get install -y -qq --no-install-recommends systemd-sysv dbus dbus-user-session libpam-systemd greetd \
-            python3 python3-pam $KEYRING >/dev/null
+            python3 python3-pam gcc libc6-dev $KEYRING >/dev/null
         exec /sbin/init' >/dev/null
     for (( waited = 0; ; waited += 2 )); do
         state=$(podman exec "$machine" systemctl is-system-running 2>/dev/null || :)
@@ -114,38 +114,12 @@ with closing(secretstorage.dbus_init()) as bus:
     elif [item.get_secret() for item in keyring.search_items({'lumenstep-test': 'kept'})] != [b'made-up-secret']:
         sys.exit(4)
 KEPT
-# What System Settings → Users starts in Terminal: passwd, on a terminal of its own, in the
-# account's session. Each thing it asks is answered in turn, and the last answer again
-# if it asks once more.
+# What System Settings → Users runs once its sheet has the answers, given them the same way.
+gcc -O2 -std=gnu11 -o /usr/local/bin/lumen-change-password /desktop/change-password.c
 cat >/usr/local/bin/change-password <<'CHANGE'
-#!/usr/bin/python3
-import os
-import pty
-import select
-import sys
-import time
-
-answers, asked, seen = sys.argv[1:], 0, b''
-child, terminal = pty.fork()
-if not child:
-    os.execvpe('/usr/bin/passwd', ['passwd'], dict(os.environ, LUMEN_CHANGE_PASSWORD='1'))
-deadline = time.monotonic() + 40
-while time.monotonic() < deadline:
-    if not select.select([terminal], [], [], 1)[0]:
-        continue
-    try:
-        chunk = os.read(terminal, 1024)
-    except OSError:
-        chunk = b''
-    if not chunk:
-        break
-    seen += chunk
-    if seen.rstrip().endswith(b':') and asked < 9:
-        os.write(terminal, answers[min(asked, len(answers) - 1)].encode() + b'\n')
-        asked, seen = asked + 1, b''
-else:
-    os.kill(child, 9)
-sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
+#!/bin/bash
+said=$(printf '%s\0%s\0' "$1" "$2" | lumen-change-password | tail -n 1)
+[[ $said == "$3" ]] || { echo "Changing the password said: $said"; exit 1; }
 CHANGE
 chmod 755 /usr/local/bin/sign-in /usr/local/bin/signed-in /usr/local/bin/kept /usr/local/bin/change-password
 # session ACCOUNT PASSWORD COMMAND...: sign in, run it as the account, sign out and wait for systemd to end
@@ -173,13 +147,17 @@ echo "First session: the Login keyring was there and open."
 checked alex "$secret" signed-in
 echo "Second session: the same."
 
-# Changing one's own password, as System Settings → Users offers it.
+# Changing one's own password, as System Settings → Users does it.
 session alex "$secret" kept keep || { echo 'Could not keep an item in the Login keyring'; exit 1; }
 was=$(shadow alex)
-session alex "$secret" change-password "$secret" '' && { echo 'passwd took an empty password'; exit 1; }
+session alex "$secret" change-password "$secret" abc \
+    '{"result":"refused","field":"new","why":"short","said":"You must choose a longer password."}' ||
+    { echo 'passwd took a password of three letters'; exit 1; }
+session alex "$secret" change-password "not$secret" "$(random)" '{"result":"refused","field":"current"}' ||
+    { echo 'passwd took a wrong current password'; exit 1; }
 [[ $(shadow alex) == "$was" ]] || { echo 'A refused password change left the account changed'; exit 1; }
 changed=$(random)
-session alex "$secret" change-password "$secret" "$changed" || { echo 'passwd did not change the password'; exit 1; }
+session alex "$secret" change-password "$secret" "$changed" '{"result":"changed"}' || { echo 'passwd did not change the password'; exit 1; }
 session alex "$changed" kept read || {
     echo 'After alex changed their password, the next sign-in did not open the Login keyring with what was in it'
     journalctl -b --no-pager -o cat | grep gkr-pam | tail -n 4; exit 1; }
