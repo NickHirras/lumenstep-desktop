@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <pty.h>
 #include <pwd.h>
 #include <signal.h>
@@ -23,6 +24,8 @@
 #include <unistd.h>
 
 extern char **environ;
+
+static const size_t LTMaxTitleBytes = 4096;
 
 static NSString *const LTEventTrackingMode = @"NSEventTrackingRunLoopMode";
 static NSString *const LTModalPanelMode = @"NSModalPanelRunLoopMode";
@@ -1015,6 +1018,11 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
     statusReadFd = -1;
 }
 
+static void *lt_reap(void *child) {
+    while (waitpid((pid_t)(intptr_t)child, NULL, 0) < 0 && errno == EINTR) {}
+    return NULL;
+}
+
 - (BOOL)_reapChildWithTimeoutMs:(int)timeoutMs {
     if (childPid <= 0) {
         [self _readCapturedExitStatus];
@@ -1043,6 +1051,17 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
     return NO;
 }
 
+// A program that waits for a dead network folder does not die at once, even
+// when killed. The window must not wait with it.
+- (void)_killChild {
+    kill(-childPid, SIGKILL);
+    kill(childPid, SIGKILL);
+    if ([self _reapChildWithTimeoutMs:200]) return;
+    pthread_t thread;
+    if (!pthread_create(&thread, NULL, lt_reap, (void *)(intptr_t)childPid)) pthread_detach(thread);
+    childPid = -1;
+}
+
 - (void)stop {
     [self stopAndNotify:NO];
 }
@@ -1067,18 +1086,7 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
             kill(-childPid, SIGTERM);
             kill(childPid, SIGTERM);
             if (![self _reapChildWithTimeoutMs:120]) {
-                kill(-childPid, SIGKILL);
-                kill(childPid, SIGKILL);
-                int status = 0;
-                pid_t r;
-                do {
-                    r = waitpid(childPid, &status, 0);
-                } while (r < 0 && errno == EINTR);
-                if (r == childPid) {
-                    exitStatus = status;
-                    exitStatusKnown = YES;
-                }
-                childPid = -1;
+                [self _killChild];
             }
         }
     }
@@ -1473,17 +1481,7 @@ static BOOL lt_pid_terminal(pid_t pid, int *tty, pid_t *group) {
         if (![self _reapChildWithTimeoutMs:50]) {
             kill(-childPid, SIGHUP);
             if (![self _reapChildWithTimeoutMs:50]) {
-                kill(-childPid, SIGKILL);
-                int status = 0;
-                pid_t r;
-                do {
-                    r = waitpid(childPid, &status, 0);
-                } while (r < 0 && errno == EINTR);
-                if (r == childPid) {
-                    exitStatus = status;
-                    exitStatusKnown = YES;
-                }
-                childPid = -1;
+                [self _killChild];
             }
         }
     }
@@ -1611,8 +1609,10 @@ static BOOL lt_pid_terminal(pid_t pid, int *tty, pid_t *group) {
             if (val->string.initial) {
                 [pendingTitleBytes setLength:0];
             }
-            if (val->string.str && val->string.len > 0) {
-                [pendingTitleBytes appendBytes:val->string.str length:val->string.len];
+            // A title that never ends, from a binary file for one, must not fill the memory.
+            if (val->string.str && [pendingTitleBytes length] < LTMaxTitleBytes) {
+                [pendingTitleBytes appendBytes:val->string.str
+                                        length:MIN(val->string.len, LTMaxTitleBytes - [pendingTitleBytes length])];
             }
             if (val->string.final) {
                 NSString *newTitle = nil;
@@ -1674,16 +1674,31 @@ static BOOL lt_pid_terminal(pid_t pid, int *tty, pid_t *group) {
     return 1;
 }
 
+static BOOL lt_blank_cell(const VTermScreenCell *cell) {
+    static const VTermScreenCellAttrs plain;
+    return !cell->chars[0] && cell->width == 1 && VTERM_COLOR_IS_DEFAULT_BG(&cell->bg) &&
+        !memcmp(&cell->attrs, &plain, sizeof(plain));
+}
+
+- (NSUInteger)scrollbackCellCount {
+    NSUInteger total = 0;
+    for (NSUInteger i = 0; i < sbCount; i++) total += (NSUInteger)sbLines[(sbHead + i) % sbCapacity].kept;
+    return total;
+}
+
 - (int)_handlePushLineCols:(int)lineCols cells:(const VTermScreenCell *)cells {
     if (!sbLines || sbCapacity == 0 || lineCols <= 0 || !cells) {
         return 0;
     }
 
-    VTermScreenCell *copy = (VTermScreenCell *)malloc((size_t)lineCols * sizeof(VTermScreenCell));
+    // Most lines are mostly empty, and a cell takes 40 bytes. Keep what was written.
+    int kept = lineCols;
+    while (kept > 0 && lt_blank_cell(&cells[kept - 1])) kept--;
+    VTermScreenCell *copy = (VTermScreenCell *)malloc((size_t)MAX(kept, 1) * sizeof(VTermScreenCell));
     if (!copy) {
         return 0;
     }
-    memcpy(copy, cells, (size_t)lineCols * sizeof(VTermScreenCell));
+    memcpy(copy, cells, (size_t)kept * sizeof(VTermScreenCell));
 
     // libvterm has already shifted line info when it pushes the old top
     // row. Row zero tells us whether the *next* row continues this one.
@@ -1709,6 +1724,7 @@ static BOOL lt_pid_terminal(pid_t pid, int *tty, pid_t *group) {
     }
 
     sbLines[slot].cols = lineCols;
+    sbLines[slot].kept = kept;
     sbLines[slot].continuesToNext = cont;
     sbLines[slot].cells = copy;
     pushedLinesBatch++;
@@ -1723,7 +1739,7 @@ static BOOL lt_pid_terminal(pid_t pid, int *tty, pid_t *group) {
 
     NSUInteger slot = (sbHead + sbCount - 1) % sbCapacity;
     LTScrollbackLine *line = &sbLines[slot];
-    int copyCols = (line->cols < lineCols) ? line->cols : lineCols;
+    int copyCols = (line->kept < lineCols) ? line->kept : lineCols;
 
     if (line->cells && copyCols > 0) {
         memcpy(cells, line->cells, (size_t)copyCols * sizeof(VTermScreenCell));
@@ -1856,7 +1872,7 @@ static BOOL lt_pid_terminal(pid_t pid, int *tty, pid_t *group) {
     if (!altScreen && vrow < sbCount) {
         NSUInteger slot = (sbHead + vrow) % sbCapacity;
         LTScrollbackLine *line = &sbLines[slot];
-        if (line->cells && col < line->cols) {
+        if (line->cells && col < line->kept) {
             *cell = line->cells[col];
         }
         return;

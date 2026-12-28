@@ -220,6 +220,14 @@ static void testTitleScrollbackAndSearch(void) {
               "Expected OSC title update, got '%s'", [[s terminalTitle] UTF8String]);
     LT_ASSERT(del->titleChangeCount == 1, "Expected 1 title change callback");
 
+    // A file that is no text can open a title and never close it.
+    char junk[4096];
+    memset(junk, 'x', sizeof(junk));
+    [s feedOutputBytes:"\x1b]0;" length:4];
+    for (int n = 0; n < 500; n++) [s feedOutputBytes:junk length:sizeof(junk)];
+    [s feedOutputBytes:"\x07" length:1];
+    LT_ASSERT([[s terminalTitle] length] == 4096, "Title of %lu characters", (unsigned long)[[s terminalTitle] length]);
+
     // Emit 80 lines into 10-row screen with maxScrollback=50 -> ring wraps cleanly
     int i;
     for (i = 1; i <= 80; i++) {
@@ -254,6 +262,10 @@ static void testTitleScrollbackAndSearch(void) {
     NSString *line2 = [s textInVirtualRow:r2 startCol:0 endCol:39 trimTrailing:YES];
     LT_ASSERT([line2 rangeOfString:@"HIST_LINE_035"].location != NSNotFound,
               "Expected match 2 on HIST_LINE_035, got '%s'", [line2 UTF8String]);
+
+    // The empty part of a line takes no memory.
+    LT_ASSERT([s scrollbackCellCount] < 50 * 32,
+              "Blank cells are kept in the scrollback: %lu", (unsigned long)[s scrollbackCellCount]);
 
     [s clearScrollback];
     LT_ASSERT([s scrollbackCount] == 0, "Expected scrollbackCount == 0 after clearScrollback");

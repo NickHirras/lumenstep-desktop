@@ -31,6 +31,7 @@ typedef enum {
 
 typedef struct {
     int cols;
+    int kept; // cells held. The rest of the line is blank.
     BOOL continuesToNext;
     VTermScreenCell *cells;
 } LTScrollbackLine;
@@ -156,6 +157,7 @@ typedef struct {
 
 // Screen & scrollback inspection (virtual row 0 = oldest scrollback line)
 - (NSUInteger)scrollbackCount;
+- (NSUInteger)scrollbackCellCount; // held in memory, for tests
 // Running total of lines dropped from the top of a full scrollback.
 - (NSUInteger)evictedLines;
 - (NSUInteger)totalVirtualRows;
