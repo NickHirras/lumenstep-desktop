@@ -42,6 +42,15 @@ static void pump(double seconds) {
     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
 }
 
+// Runs the main loop until every transcript job has delivered its words.
+static void finishTranscripts(void) {
+    NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:8.0];
+    while ([[[LMLifetime shared] activities] count] && [limit timeIntervalSinceNow] > 0) {
+        pump(0.02);
+        usleep(5000); // the run loop returns at once when it has nothing to wait for
+    }
+}
+
 // A stand-in for parec, so no test ever opens a microphone.
 static void standInMicrophone(NSString *dir, NSString *script) {
     NSString *path = [dir stringByAppendingPathComponent:@"parec"];
@@ -61,6 +70,316 @@ static BOOL wholeWAV(NSString *path, NSUInteger minimumBytes) {
 
 static BOOL says(NSString *text, NSString *part) {
     return text && [text rangeOfString:part].location != NSNotFound;
+}
+
+@interface LRCaptureSession (Tests)
+- (void)notePeak:(double)value;
+@end
+
+@interface LRRecorderController (Tests)
+- (void)cancelRunningTranscription:(id)sender;
+@end
+
+static void writeScript(NSString *path, NSString *script) {
+    [[@"#!/bin/sh\n" stringByAppendingString:script] writeToFile:path atomically:YES
+                                                        encoding:NSUTF8StringEncoding error:NULL];
+    chmod([path fileSystemRepresentation], 0700);
+}
+
+static double now(void) { return [[NSDate date] timeIntervalSince1970]; }
+
+static off_t fileSize(NSString *path) {
+    struct stat st;
+    return stat([path fileSystemRepresentation], &st) == 0 ? st.st_size : -1;
+}
+
+// Waits for a file to grow to `bytes`, noting the most the session held.
+static BOOL recordUntil(LRCaptureSession *cap, NSString *path, off_t bytes, NSUInteger *most) {
+    for (double start = now(); now() - start < 30.0;) {
+        pump(0.01);
+        *most = MAX(*most, [cap bufferedBytes]);
+        if (fileSize(path) >= bytes) return YES;
+    }
+    return NO;
+}
+
+static NSData *soundOf(NSString *path) {
+    NSData *d = [NSData dataWithContentsOfFile:path];
+    return [d length] > 44 ? [d subdataWithRange:NSMakeRange(44, [d length] - 44)] : nil;
+}
+
+// A long recording stays on disk, not in memory, and is exact.
+static void checkLongRecording(NSString *baseDir) {
+    NSString *bin = [baseDir stringByAppendingPathComponent:@"longbin"];
+    LREnsureDirectory0700(bin, NULL);
+    NSString *oldPath = [NSString stringWithUTF8String:getenv("PATH")];
+    setenv("PATH", [[NSString stringWithFormat:@"%@:%@", bin, oldPath] UTF8String], 1);
+    unsetenv("LUMEN_RECORDER_TEST");
+    setenv("PULSE_SERVER", "unix:/nonexistent", 1);
+    // The sound system is never asked, not even for the name of its output.
+    writeScript([bin stringByAppendingPathComponent:@"pactl"], @"echo stand-in\n");
+
+    NSUInteger length = 60 * 1000 * 1000;
+    NSMutableData *sound = [NSMutableData dataWithLength:length];
+    uint32_t *words = (uint32_t *)[sound mutableBytes], x = 2463534242u;
+    for (NSUInteger i = 0; i < length / 4; i++) {
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        words[i] = x;
+    }
+    NSString *source = [bin stringByAppendingPathComponent:@"sound.raw"];
+    [sound writeToFile:source atomically:NO];
+    NSData *mark = [[@"" stringByPaddingToLength:32000 withString:@"m" startingAtIndex:0]
+        dataUsingEncoding:NSASCIIStringEncoding];
+    NSString *markPath = [bin stringByAppendingPathComponent:@"mark.raw"];
+    NSString *flag = [bin stringByAppendingPathComponent:@"speak"];
+    [mark writeToFile:markPath atomically:NO];
+    LRStore *store = [[[LRStore alloc] initWithDataDirectory:[baseDir stringByAppendingPathComponent:@"long"]] autorelease];
+
+    {
+        standInMicrophone(bin, [NSString stringWithFormat:@"cat '%@'; exec sleep 30\n", source]);
+        LRCaptureSession *cap = [[[LRCaptureSession alloc] init] autorelease];
+        [cap startWithSource:LRSourceMicrophone inStore:store recordingId:@"rec-long-mic" error:NULL];
+        NSString *wav = [[store recordingsDirectory] stringByAppendingPathComponent:@"rec-long-mic.wav"];
+        NSUInteger most = 0;
+        BOOL arrived = recordUntil(cap, wav, 44 + length, &most);
+        CHECK(arrived && most < 8 * 1000 * 1000, "A long recording is not kept in memory");
+        [cap stopWithTitle:nil inStore:store error:NULL];
+        CHECK([soundOf(wav) isEqualToData:sound] && wholeWAV(wav, length), "The long recording is exact");
+    }
+
+    // A meeting whose system side says nothing for a long time, then speaks.
+    {
+        standInMicrophone(bin, [NSString stringWithFormat:
+            @"case \"$*\" in *' -d '*) while [ ! -e '%@' ]; do sleep 0.05; done; cat '%@'; exec sleep 30;; esac\n"
+            @"cat '%@'; exec sleep 30\n", flag, markPath, source]);
+        LRCaptureSession *cap = [[[LRCaptureSession alloc] init] autorelease];
+        [cap startWithSource:LRSourceMeetingDual inStore:store recordingId:@"rec-long-meet" error:NULL];
+        NSString *dir = [store recordingsDirectory];
+        NSString *wav = [dir stringByAppendingPathComponent:@"rec-long-meet.wav"];
+        NSString *mic = [dir stringByAppendingPathComponent:@"rec-long-meet_mic.wav"];
+        NSString *sys = [dir stringByAppendingPathComponent:@"rec-long-meet_sys.wav"];
+        NSUInteger most = 0;
+        BOOL arrived = recordUntil(cap, mic, 44 + length, &most);
+        CHECK(arrived && most < 8 * 1000 * 1000, "A meeting with a silent side is not kept in memory");
+        [@"" writeToFile:flag atomically:NO encoding:NSUTF8StringEncoding error:NULL];
+        recordUntil(cap, sys, 44 + length + [mark length], &most);
+        [cap stopWithTitle:nil inStore:store error:NULL];
+        NSMutableData *quietThenMark = [NSMutableData dataWithLength:length];
+        [quietThenMark appendData:mark];
+        NSMutableData *mixed = [NSMutableData dataWithData:sound];
+        [mixed appendData:mark];
+        CHECK([soundOf(mic) isEqualToData:sound], "The meeting's microphone track is exact");
+        CHECK([soundOf(sys) isEqualToData:quietThenMark], "The silent side is silence, then in step");
+        CHECK([soundOf(wav) isEqualToData:mixed], "The mix holds both");
+    }
+
+    // The live waveform of a very long recording stays small too.
+    {
+        standInMicrophone(bin, @"exec sleep 30\n");
+        LRCaptureSession *cap = [[[LRCaptureSession alloc] init] autorelease];
+        [cap startWithSource:LRSourceMicrophone inStore:store recordingId:@"rec-long-peaks" error:NULL];
+        for (int i = 0; i < 100000; i++) [cap notePeak:(i == 5000 ? 0.9 : 0.1)];
+        CHECK([[cap valueForKey:@"peakHistory"] count] <= 2048, "Peaks are merged, not piled up");
+        double loudest = 0.0;
+        for (NSNumber *peak in [cap waveformPeaksSnapshot]) loudest = MAX(loudest, [peak doubleValue]);
+        CHECK([[cap waveformPeaksSnapshot] count] == 64 && loudest > 0.89, "A merged peak keeps the loudest");
+        [cap cancelAndCleanup];
+    }
+
+    setenv("PATH", [oldPath UTF8String], 1);
+    unsetenv("PULSE_SERVER");
+    setenv("LUMEN_RECORDER_TEST", "1", 1);
+}
+
+static NSString *gStandIn; // folder of the made-up whisper-cli
+
+static void standInTranscriber(NSString *mode) {
+    [mode writeToFile:[gStandIn stringByAppendingPathComponent:@"mode"] atomically:YES
+             encoding:NSUTF8StringEncoding error:NULL];
+}
+
+static NSArray *startedPrograms(void) {
+    NSString *all = [NSString stringWithContentsOfFile:[gStandIn stringByAppendingPathComponent:@"pids"]
+                                              encoding:NSUTF8StringEncoding error:NULL];
+    NSMutableArray *pids = [NSMutableArray arrayWithArray:[all componentsSeparatedByString:@"\n"]];
+    [pids removeObject:@""];
+    return pids;
+}
+
+static BOOL programGone(NSString *pid) {
+    for (int i = 0; i < 100; i++) {
+        if ([pid intValue] > 0 && kill([pid intValue], 0) != 0) return YES;
+        pump(0.02);
+    }
+    return NO;
+}
+
+static int noticePercent(LRRecorderController *ctrl) {
+    return [[[ctrl transcriptNotice] objectForKey:@"percent"] intValue];
+}
+
+// Ten seconds of sound, recorded and stopped.
+static LRRecording *recordTenSeconds(LRRecorderController *ctrl, LRCaptureSource source) {
+    [ctrl setCaptureSource:source];
+    [ctrl startNewRecording:nil];
+    pump(0.3);
+    [ctrl stopRecording:nil];
+    return [ctrl selectedRecording];
+}
+
+static void checkTranscripts(NSString *baseDir) {
+    gStandIn = [baseDir stringByAppendingPathComponent:@"whisper"];
+    LREnsureDirectory0700(gStandIn, NULL);
+    NSString *oldPath = [NSString stringWithUTF8String:getenv("PATH")];
+    setenv("PATH", [[NSString stringWithFormat:@"%@:%@", gStandIn, oldPath] UTF8String], 1);
+    unsetenv("LUMEN_RECORDER_TEST");
+    setenv("LUMEN_PERSONAL", "1", 1);
+    setenv("PULSE_SERVER", "unix:/nonexistent", 1);
+    NSString *cli = [gStandIn stringByAppendingPathComponent:@"whisper-cli"];
+    setenv("LUMEN_WHISPER_CLI", [cli UTF8String], 1);
+    setenv("LUMEN_WHISPER_DIR", [gStandIn UTF8String], 1);
+    [@"model" writeToFile:[gStandIn stringByAppendingPathComponent:@"ggml-small.en-q8_0.bin"]
+               atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    writeScript([gStandIn stringByAppendingPathComponent:@"pactl"], @"echo stand-in\n");
+    standInMicrophone(gStandIn, @"head -c 320000 /dev/zero; exec sleep 30\n");
+    writeScript(cli, [NSString stringWithFormat:
+        @"cd '%@'; echo $$ >>pids\n"
+        @"say() { printf '[00:00:%%02d.000 --> 00:00:%%02d.000]  %%s\\n' $1 $2 \"$3\"; }\n"
+        @"case $(cat mode) in\n"
+        @"slow) for i in 0 1 2 3 4 5 6 7 8 9; do sleep 0.22; say $i $((i+1)) word$i; done;;\n"
+        @"quick) say 1 2 hello; say 3 4 again;;\n"
+        @"flood) head -c 1000000 /dev/zero | tr '\\0' x >&2; say 1 2 hello;;\n"
+        @"fail) say 1 2 hello; echo broken >&2; exit 3;;\n"
+        @"esac\n", gStandIn]);
+
+    NSString *dir = [baseDir stringByAppendingPathComponent:@"words"];
+    LRStore *store = [[[LRStore alloc] initWithDataDirectory:dir] autorelease];
+    LRRecorderController *ctrl = [[[LRRecorderController alloc] initWithStore:store headless:YES] autorelease];
+    NSMenuItem *make = [[[NSMenuItem alloc] initWithTitle:@"Make Transcript"
+        action:@selector(makeTranscript:) keyEquivalent:@""] autorelease];
+
+    // Stop returns at once; the sound is there while the words are made.
+    standInTranscriber(@"slow");
+    [ctrl setCaptureSource:LRSourceMicrophone];
+    [ctrl startNewRecording:nil];
+    pump(0.3);
+    double before = now();
+    [ctrl stopRecording:nil];
+    CHECK(now() - before < 1.0, "Stop does not wait for the transcript");
+    LRRecording *rec = [ctrl selectedRecording];
+    NSString *rid = [[[rec recordingId] copy] autorelease];
+    CHECK([[store allRecordings] count] == 1 && [[rec transcriptionStatus] isEqual:@"transcribing"] &&
+          [[[ctrl player] loadedRecordingId] isEqual:rid], "The recording is listed and loaded at once");
+    [ctrl togglePlayPause:nil];
+    CHECK([[ctrl player] isPlaying], "It plays while the words are made");
+    [ctrl stopPlayback:nil];
+    NSArray *activities = [[LMLifetime shared] activities];
+    CHECK([activities count] == 1 && [[[activities objectAtIndex:0] label] isEqual:@"Making a transcript"],
+          "The job is a live activity");
+    CHECK(![ctrl validateMenuItem:make], "No second job for the same recording");
+
+    for (int i = 0; i < 100 && noticePercent(ctrl) == 0; i++) pump(0.05);
+    int first = noticePercent(ctrl);
+    for (int i = 0; i < 100 && noticePercent(ctrl) == first; i++) pump(0.05);
+    int second = noticePercent(ctrl);
+    CHECK(first > 0 && second > first && second < 100, "Progress arrives and grows");
+    CHECK(says([[ctrl transcriptNotice] objectForKey:@"text"], @"Turning speech into words…") &&
+          [[[ctrl transcriptNotice] objectForKey:@"button"] isEqual:@"Cancel"] &&
+          [[[[[LMLifetime shared] activities] lastObject] statusText] hasSuffix:@"%"],
+          "Progress is said, with Cancel");
+
+    NSString *pid = [startedPrograms() lastObject];
+    before = now();
+    [ctrl transcriptNoticeAction:nil];
+    CHECK(now() - before < 0.5 && programGone(pid), "Cancel ends the program");
+    CHECK([[[store recordingForId:rid] transcriptionStatus] isEqual:@"canceled"] &&
+          [[[ctrl transcriptNotice] objectForKey:@"button"] isEqual:@"Make Transcript"] &&
+          [[[LMLifetime shared] activities] count] == 0 && [ctrl validateMenuItem:make],
+          "A canceled recording offers Make Transcript");
+
+    // Renaming meanwhile survives, and playback stays put.
+    [ctrl makeTranscript:nil];
+    pump(0.3);
+    [store renameRecordingWithId:rid title:@"Named meanwhile"];
+    [[ctrl player] seekToSeconds:3.0];
+    finishTranscripts();
+    rec = [store recordingForId:rid];
+    CHECK([[rec transcriptionStatus] isEqual:@"completed"] && [[rec segments] count] == 10,
+          "Make Transcript makes the words");
+    CHECK([[rec title] isEqual:@"Named meanwhile"] && fabs([[ctrl player] positionSeconds] - 3.0) < 0.01,
+          "A rename and the playback position survive");
+
+    // One at a time, a meeting's two tracks included.
+    LRRecording *one = recordTenSeconds(ctrl, LRSourceMicrophone);
+    NSString *oneId = [[[one recordingId] copy] autorelease];
+    NSUInteger programs = [startedPrograms() count];
+    pump(0.2);
+    NSString *twoId = [[[recordTenSeconds(ctrl, LRSourceMeetingDual) recordingId] copy] autorelease];
+    CHECK(says([[ctrl transcriptNotice] objectForKey:@"text"], @"Waiting to turn speech") &&
+          [startedPrograms() count] <= programs + 1, "A second job waits for the first");
+    standInTranscriber(@"quick");
+    for (int i = 0; i < 200 && [[[store recordingForId:twoId] transcriptionStatus] isEqual:@"transcribing"]; i++) {
+        pump(0.05);
+    }
+    finishTranscripts();
+    CHECK([[[store recordingForId:oneId] segments] count] == 10 &&
+          [[[store recordingForId:twoId] segments] count] == 4, "Both get their words");
+
+    // Deleting ends the job and leaves nothing.
+    standInTranscriber(@"slow");
+    recordTenSeconds(ctrl, LRSourceMicrophone);
+    NSString *gone = [[[[ctrl selectedRecording] recordingId] copy] autorelease];
+    pump(0.3);
+    pid = [startedPrograms() lastObject];
+    [ctrl deleteSelectedRecording:nil];
+    BOOL left = [store recordingForId:gone] != nil;
+    for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:[store recordingsDirectory] error:NULL]) {
+        if ([name hasPrefix:gone]) left = YES;
+    }
+    CHECK(!left && programGone(pid) && [[[LMLifetime shared] activities] count] == 0,
+          "Deleting during the job leaves nothing behind");
+
+    standInTranscriber(@"flood");
+    rec = recordTenSeconds(ctrl, LRSourceMicrophone);
+    finishTranscripts();
+    CHECK([[rec transcriptionStatus] isEqual:@"completed"], "A talkative program still finishes");
+
+    standInTranscriber(@"fail");
+    rec = recordTenSeconds(ctrl, LRSourceMicrophone);
+    finishTranscripts();
+    CHECK([[rec transcriptionStatus] isEqual:@"failed"] && ![[rec segments] count] &&
+          [[[ctrl transcriptNotice] objectForKey:@"button"] isEqual:@"Try Again"],
+          "A program that fails says so and offers to try again");
+
+    // Stop in Live Activities, then quit in the middle.
+    standInTranscriber(@"slow");
+    rec = recordTenSeconds(ctrl, LRSourceMicrophone);
+    [ctrl cancelRunningTranscription:nil];
+    CHECK([[rec transcriptionStatus] isEqual:@"canceled"], "Stop in Activities cancels");
+    [ctrl makeTranscript:nil];
+    pump(0.3);
+    pid = [startedPrograms() lastObject];
+    before = now();
+    [ctrl prepareForSessionExit];
+    CHECK(now() - before < 1.0 && programGone(pid), "Quitting does not wait");
+    LRStore *after = [[[LRStore alloc] initWithDataDirectory:dir] autorelease];
+    CHECK([[[after recordingForId:[rec recordingId]] transcriptionStatus] isEqual:@"canceled"],
+          "Quitting in the middle is saved as canceled");
+
+    // A Recorder that died in the middle left "transcribing" behind.
+    [[after recordingForId:[rec recordingId]] setTranscriptionStatus:@"transcribing"];
+    [after save:NULL];
+    (void)[[[LRRecorderController alloc] initWithStore:after headless:YES] autorelease];
+    LRStore *next = [[[LRStore alloc] initWithDataDirectory:dir] autorelease];
+    CHECK([[[next recordingForId:[rec recordingId]] transcriptionStatus] isEqual:@"canceled"],
+          "A stale transcribing state becomes canceled at launch");
+
+    unsetenv("LUMEN_WHISPER_CLI");
+    unsetenv("LUMEN_WHISPER_DIR");
+    unsetenv("PULSE_SERVER");
+    unsetenv("LUMEN_PERSONAL");
+    setenv("PATH", [oldPath UTF8String], 1);
+    setenv("LUMEN_RECORDER_TEST", "1", 1);
 }
 
 static void checkInterruptions(NSString *baseDir) {
@@ -358,6 +677,9 @@ int main(int argc, const char *argv[]) {
         NSDictionary *sysStop = [ctrl lumenMCPPerform:@"stop_recording"
                                             arguments:[NSDictionary dictionaryWithObject:@"System Lecture Take" forKey:@"title"]];
         CHECK([[sysStop objectForKey:@"ok"] boolValue] == YES, "MCP stop_recording (system) succeeds");
+        CHECK([[sysStop objectForKey:@"transcription_status"] isEqual:@"transcribing"],
+              "MCP stop_recording returns before the words are made");
+        finishTranscripts();
         CHECK([[[LMLifetime shared] activities] count] == 0, "Stopping recording finishes LMLifetime activity");
 
         // Meeting · Mic + System capture MUST publish 0600 microphone privacy lease & produce [You] + [System] segments
@@ -380,6 +702,8 @@ int main(int argc, const char *argv[]) {
                                              arguments:[NSDictionary dictionaryWithObject:@"Dual Track Sync" forKey:@"title"]];
         CHECK([[meetStop objectForKey:@"ok"] boolValue] == YES, "MCP stop_recording (meeting) succeeds");
         CHECK(LRMicPrivacyLeaseExists() == NO, "Stopping recording unlinks mic privacy lease");
+
+        finishTranscripts();
 
         NSString *newId = [meetStop objectForKey:@"recording_id"];
         LRRecording *savedMeet = [store recordingForId:newId];
@@ -505,6 +829,8 @@ int main(int argc, const char *argv[]) {
     }
 
     checkInterruptions(baseDir);
+    checkTranscripts(baseDir);
+    checkLongRecording(baseDir);
 
     // Clean up temporary directory
     [[NSFileManager defaultManager] removeItemAtPath:baseDir error:NULL];

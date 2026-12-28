@@ -23,6 +23,12 @@
 - **Desktop MCP (`lumen-mcp`)**:
   - Exports live `org.lumenstep.MCP` on `org.lumenstep.recorder` (`open_recording`, `seek`, `play_pause`, `start_recording`, `stop_recording`, `search_recordings`, `read_transcript`) and supports offline `index.json` store queries via `recorder_get_status`, `recorder_list_recordings`, `recorder_read_transcript`, `recorder_open_recording`, `recorder_start_recording` (`TIER_WRITE`), and `recorder_stop_recording`.
 
+## After you press Stop
+
+The recording is saved and listed at once, and you can play, rename, export or delete it while Recorder turns the speech into words. The transcript area shows how far it has got, with **Cancel**. Recordings are transcribed one at a time, and you can start a new recording meanwhile. The job shows in **Live Activities**, so you can close the window: Recorder leaves when the words are done.
+
+A recording with no transcript, because you canceled, quit in the middle or it was **Recovered**, offers **Make Transcript** (also in the **Recording** menu). One that failed offers **Try Again**. On a computer where transcripts aren't set up, the sound is saved and Recorder says so.
+
 ## When something goes wrong
 
 Sound is written to disk as it arrives, so a recording survives a full disk, a killed app or a power cut up to the last moment written. If the microphone or sound system goes away, or the disk fills, Recorder stops, keeps what it has and says so until you do something else. It saves nothing, rather than silence, when no sound arrived at all. At the next start it lists any recording left unlisted as **Recovered**. A list of recordings it cannot read is set aside as `index.json.damaged-…`, never written over. Made-up sound is only used in tests and previews.

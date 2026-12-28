@@ -13,6 +13,7 @@
 #import "../kit/LumenScroll.h"
 #import "../kit/LumenLayout.h"
 #import "../kit/LumenLifetime.h"
+#import "../kit/LumenProgress.h"
 
 @class LRRecorderController;
 
@@ -37,6 +38,11 @@
     NSString *activeSegmentId;
     NSString *highlightQuery;
     CGFloat cachedLayoutWidth;
+
+    // Said in place of the words when there are none.
+    LMBarButton *noticeButton;
+    LMProgress *noticeProgress;
+    NSRect noticeTextRect, noticeDetailRect;
 }
 - (void)setController:(LRRecorderController *)ctrl;
 - (void)reloadWithSegments:(NSArray *)segs
@@ -44,6 +50,7 @@
                      query:(NSString *)query
                   forWidth:(CGFloat)width;
 - (void)setActiveSegmentId:(NSString *)activeId scrollVisible:(BOOL)scroll;
+- (void)reloadNotice;
 @end
 
 @interface LRWaveformView : NSView {
@@ -69,11 +76,15 @@
 @end
 
 @interface LRRecorderController : NSObject <NSWindowDelegate, NSTextFieldDelegate,
-                                            LRCaptureSessionDelegate, LRPlayerDelegate> {
+                                            LRCaptureSessionDelegate, LRPlayerDelegate,
+                                            LRTranscriptionDelegate> {
     LRStore *store;
     LRCaptureSession *capture;
     LRPlayer *player;
     LMActivity *recordingActivity;
+    NSMutableArray *transcriptions; // LRTranscription; the first one runs
+    LMActivity *transcriptActivity;
+    NSDictionary *backend;          // looked up now and then, not on every draw
 
     LRCaptureSource selectedSource;
     NSString *selectedRecordingId;
@@ -166,6 +177,14 @@
 - (void)startNewRecording:(id)sender;
 - (void)pauseOrResumeRecording:(id)sender;
 - (void)stopRecording:(id)sender;
+
+// Transcripts
+- (void)makeTranscript:(id)sender;
+- (void)cancelTranscript:(id)sender;
+// What the transcript area says when there are no words: "text", and maybe
+// "detail", "button" and, while words are being made, "percent" and "running".
+- (NSDictionary *)transcriptNotice;
+- (void)transcriptNoticeAction:(id)sender;
 
 - (void)togglePlayPause:(id)sender;
 - (void)stopPlayback:(id)sender;

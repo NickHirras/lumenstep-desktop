@@ -70,7 +70,7 @@ BOOL LRMicPrivacyLeaseExists(void);
     NSString *audioFilename;
     NSString *micFilename;
     NSString *systemFilename;
-    NSString *transcriptionStatus; // @"completed", @"transcribing", @"recording", @"none", @"failed"
+    NSString *transcriptionStatus; // @"completed", @"transcribing", @"none", @"failed", @"canceled"
     NSString *engineLabel;
     NSArray *waveformPeaks;        // NSArray of NSNumber (0.0 .. 1.0)
     NSArray *segments;             // NSArray of LRTranscriptSegment
@@ -156,10 +156,41 @@ NSArray *LRMergeDualChannelSegments(NSArray *micSegments, NSArray *systemSegment
 
 @interface LRTranscriber : NSObject
 + (NSDictionary *)discoverBackend;
-+ (NSArray *)transcribeRecording:(LRRecording *)recording
-                         inStore:(LRStore *)store
-                     engineLabel:(NSString **)outEngineLabel
-                           error:(NSError **)outError;
+@end
+
+@class LRTranscription;
+// Both arrive on the main thread.
+@protocol LRTranscriptionDelegate <NSObject>
+- (void)transcriptionDidProgress:(LRTranscription *)job;
+- (void)transcriptionDidFinish:(LRTranscription *)job;
+@end
+
+// Turns one recording into words on its own thread. Everything it needs is
+// taken from the store when it is made, so the thread never touches it.
+@interface LRTranscription : NSObject {
+    id<LRTranscriptionDelegate> delegate; // non-owning
+    LRRecording *recording;               // a private copy
+    NSArray *tracks;                      // { path, speaker }
+    NSDictionary *backend;
+    NSArray *segments;
+    NSLock *lock;                         // guards child and cancelled
+    pid_t child;
+    BOOL cancelled, started, failed;
+    int percent;                          // main thread
+    int reported;                         // worker thread
+}
+- (instancetype)initWithRecording:(LRRecording *)rec
+                            store:(LRStore *)store
+                          backend:(NSDictionary *)transcriber;
+- (void)setDelegate:(id<LRTranscriptionDelegate>)del;
+- (NSString *)recordingId;
+- (BOOL)isStarted;
+- (int)percent;
+- (NSArray *)segments;
+- (NSString *)engineLabel;
+- (BOOL)failed;
+- (void)start;
+- (void)cancel; // ends the program and returns at once
 @end
 
 // Build a valid 0600 16 kHz mono s16le WAV file from PCM samples (or synthesize a gentle tone).

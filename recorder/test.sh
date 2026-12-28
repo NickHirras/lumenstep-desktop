@@ -119,6 +119,54 @@ wtype -k F8 -s 300
 echo 'light 4263EB 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
 sleep 0.4
 
+# A slow made-up transcript job: see it running, quit in the middle, see it canceled.
+mcp() {
+    gdbus call --session --dest org.lumenstep.recorder --object-path /org/lumenstep/recorder \
+        --method org.lumenstep.MCP.Perform "$@"
+}
+shots() {
+    wtype -k F8 -s 350
+    grim -g '320,190 960x620' "$1.png"
+    echo 'dark 4263EB 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+    sleep 0.5
+    grim -g '320,190 960x620' "$1-dark.png"
+    wtype -k F10 -s 500
+    grim -g '100,100 320x560' "$1-compact.png"
+    wtype -k F8 -s 300
+    echo 'light 4263EB 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+    sleep 0.4
+}
+echo '{"seconds": 60}' >"$XDG_RUNTIME_DIR/lumen-recorder-test.json"
+mcp "start_recording" '{"source":"microphone"}' >/dev/null
+sleep 0.5
+mcp "stop_recording" '{"title":"Slow Take"}' >/tmp/mcp-slow.txt
+grep -q 'transcribing' /tmp/mcp-slow.txt
+sleep 1
+shots recorder-transcribing
+wtype -M ctrl -k q -m ctrl
+# Quitting does not wait for the transcript.
+for _ in {1..100}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+! kill -0 "$pid" 2>/dev/null
+bash /work/recorder/start -SelectRecording "Slow Take" >>recorder.log 2>&1 &
+pid=$!
+for _ in {1..50}; do
+    if mcp "search_recordings" '{"query":"Slow Take"}' >/tmp/mcp-canceled.txt 2>/dev/null; then break; fi
+    sleep 0.1
+done
+grep -q 'canceled' /tmp/mcp-canceled.txt
+sleep 0.5
+shots recorder-canceled
+# By keyboard: from the transcript, Tab to Make Transcript and press it; then cancel it.
+wtype -M ctrl -k f -m ctrl -s 150 -k Escape -s 200 -k Tab -s 200 -k Return -s 600
+mcp "search_recordings" '{"query":"Slow Take"}' >/tmp/mcp-again.txt
+grep -q 'transcribing' /tmp/mcp-again.txt
+grim -g '320,190 960x620' recorder-keyboard.png
+wtype -k Return -s 600
+mcp "search_recordings" '{"query":"Slow Take"}' >/tmp/mcp-again.txt
+grep -q 'canceled' /tmp/mcp-again.txt
+# The next job outlives the closed window.
+echo '{"seconds": 3}' >"$XDG_RUNTIME_DIR/lumen-recorder-test.json"
+
 # Start a dual-channel Meeting recording, capture visual state, then test Purposeful Lifetime:
 # closing the window mid-recording keeps Recorder alive; stopping via MCP finishes & exits cleanly!
 gdbus call --session --dest org.lumenstep.recorder --object-path /org/lumenstep/recorder \
@@ -132,13 +180,16 @@ grim -g '320,190 960x620' recorder-recording.png
 wtype -M ctrl -k w -m ctrl -s 350
 kill -0 "$pid"
 
-# Stop recording via D-Bus MCP -> transcribes, unlinks mic lease, finishes LMActivity, and exits cleanly!
+# Stop recording via D-Bus MCP -> unlinks mic lease, transcribes with the window closed, then exits by itself.
 gdbus call --session --dest org.lumenstep.recorder --object-path /org/lumenstep/recorder \
     --method org.lumenstep.MCP.Perform "stop_recording" '{"title":"Headless Background Take"}' >/tmp/mcp-rec-stop.txt
 grep -Eq 'ok[^a-z]*true' /tmp/mcp-rec-stop.txt
 test ! -e "$XDG_RUNTIME_DIR/lumen-recorder-mic.json"
+sleep 1
+kill -0 "$pid" # still making the words
 
 wait "$pid"
+rm "$XDG_RUNTIME_DIR/lumen-recorder-test.json"
 
 # Relaunch idle with -SelectRecording & -SeekSeconds, then verify closing an idle window exits immediately!
 bash /work/recorder/start -SelectRecording "Headless Background Take" -SeekSeconds 2.0 >>recorder.log 2>&1 &

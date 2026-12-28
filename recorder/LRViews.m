@@ -7,6 +7,7 @@
 #import "../kit/LumenTransport.inc"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
+#import "../kit/LumenProgress.inc"
 #import "../kit/LumenClipboard.h"
 #import "../kit/LumenIcons.h"
 #include <errno.h>
@@ -381,6 +382,13 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
     if ((self = [super initWithFrame:frame])) {
         rowRects = [[NSMutableArray alloc] init];
         [self setTracksHoveredRow:YES];
+
+        noticeProgress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
+        [noticeProgress setActive:NO];
+        [self addSubview:noticeProgress];
+        noticeButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [noticeButton setHidden:YES];
+        [self addSubview:noticeButton];
     }
     return self;
 }
@@ -397,13 +405,83 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
 - (void)setController:(LRRecorderController *)ctrl { controller = ctrl; }
 
 - (NSString *)accessibilityLabel {
-    return @"Transcript Segments";
+    if ([segments count]) return @"Transcript Segments";
+    NSDictionary *notice = [controller transcriptNotice];
+    NSString *detail = [notice objectForKey:@"detail"];
+    NSString *text = [notice objectForKey:@"text"] ?: @"Transcript";
+    return detail ? [NSString stringWithFormat:@"%@ %@", text, detail] : text;
+}
+
+static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) {
+    if (!text) return 0.0;
+    return ceil(NSHeight([text boundingRectWithSize:NSMakeSize(width, 2000.0)
+                                            options:NSStringDrawingUsesLineFragmentOrigin
+                                         attributes:attrs])) + 4.0;
+}
+
+- (void)layoutNotice {
+    NSDictionary *notice = [controller transcriptNotice];
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(LMTypeBodySize, NO)
+                                                      forKey:NSFontAttributeName];
+    CGFloat pad = cachedLayoutWidth < 420.0 ? LMSpace2 : LMSpace5;
+    CGFloat width = MAX(100.0, cachedLayoutWidth - pad * 2);
+    CGFloat y = pad;
+    CGFloat h = lrTextHeight([notice objectForKey:@"text"], width, attrs);
+    noticeTextRect = NSMakeRect(pad, y, width, h);
+    y += h;
+    h = lrTextHeight([notice objectForKey:@"detail"], width, attrs);
+    noticeDetailRect = NSMakeRect(pad, y + LMSpace1, width, h);
+    if (h > 0.0) y += h + LMSpace1;
+
+    NSNumber *percent = [notice objectForKey:@"percent"];
+    if (percent) {
+        y += LMSpace2;
+        [noticeProgress setFrame:NSMakeRect(pad, y, MIN(width, 320.0), LMSizeProgressHeight)];
+        [noticeProgress setCompleted:[percent unsignedIntegerValue] total:100
+                               label:@"Turning speech into words"];
+        if ([[notice objectForKey:@"running"] boolValue]) {
+            [noticeProgress setWorkingDelayed:YES];
+        } else {
+            [noticeProgress setWorking:NO];
+            [noticeProgress setActive:YES];
+        }
+        y += LMSizeProgressHeight;
+    } else {
+        [noticeProgress setWorkingDelayed:NO];
+    }
+
+    NSString *label = [notice objectForKey:@"button"];
+    if (label) {
+        y += LMSpace2;
+        [noticeButton configure:@"transcript_job" label:label selected:NO palette:LMPaletteCurrent()];
+        [noticeButton setOutlined:YES];
+        [noticeButton setTarget:controller];
+        [noticeButton setAction:@selector(transcriptNoticeAction:)];
+        [noticeButton setToolTip:[notice objectForKey:@"name"]];
+        CGFloat buttonW = MIN(width, ceil([noticeButton fittingSize].width) + 4.0);
+        [noticeButton setFrame:NSMakeRect(pad, y, MAX(96.0, buttonW), LMSizeTarget)];
+        y += LMSizeTarget;
+    }
+    [noticeButton setHidden:label == nil];
+    [self setFrameSize:NSMakeSize(cachedLayoutWidth, MAX(y + pad, NSHeight([[self superview] bounds])))];
+}
+
+- (void)reloadNotice {
+    if ([segments count]) return;
+    [self layoutNotice];
+    [self setNeedsDisplay:YES];
 }
 
 - (void)recomputeLayoutForWidth:(CGFloat)width {
     if (width < 180.0) width = 180.0;
     cachedLayoutWidth = width;
     [rowRects removeAllObjects];
+    if (![segments count]) {
+        [self layoutNotice];
+        return;
+    }
+    [noticeProgress setWorkingDelayed:NO];
+    [noticeButton setHidden:YES];
 
     NSFont *bodyFont = LMFont(LMTypeBodySize, NO);
     NSDictionary *bodyAttrs = [NSDictionary dictionaryWithObject:bodyFont forKey:NSFontAttributeName];
@@ -520,22 +598,18 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
     }
 
     if (![segments count]) {
-        NSString *status = [[controller selectedRecording] transcriptionStatus];
-        NSString *msg = @"No words were heard in this recording.";
-        if ([[controller capture] isActive]) {
-            msg = @"Recording… The words appear here after you stop.";
-        } else if (![controller selectedRecording]) {
-            msg = @"Press Record to start. The words appear here after you stop.";
-        } else if ([status isEqualToString:@"failed"] || [status isEqualToString:@"transcribing"]) {
-            msg = @"Recorder couldn’t turn this recording into text. The sound is saved and you can still play it.";
-        } else if (![[[LRTranscriber discoverBackend] objectForKey:@"ready"] boolValue]) {
-            msg = @"Transcripts aren’t set up on this computer. The sound is saved and you can still play it.";
-        }
+        NSDictionary *notice = [controller transcriptNotice];
         NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(LMTypeBodySize, NO), NSFontAttributeName,
+            LMRawColor(p.ink), NSForegroundColorAttributeName,
+            nil];
+        NSDictionary *quiet = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(LMTypeBodySize, NO), NSFontAttributeName,
             LMRawColor(p.muted), NSForegroundColorAttributeName,
             nil];
-        [msg drawInRect:NSInsetRect([self bounds], LMSpace5, LMSpace5) withAttributes:attrs];
+        [[notice objectForKey:@"text"] drawInRect:noticeTextRect
+            withAttributes:([notice objectForKey:@"button"] ? attrs : quiet)];
+        [[notice objectForKey:@"detail"] drawInRect:noticeDetailRect withAttributes:quiet];
         return;
     }
 
@@ -774,6 +848,8 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
 - (void)refreshControlsState;
 - (NSString *)activeSegmentIdForCurrentPosition;
 - (void)commitRenameRecording:(id)sender;
+- (NSDictionary *)backend;
+- (BOOL)canMakeTranscriptOf:(LRRecording *)rec;
 @end
 
 @implementation LRRecorderController
@@ -790,6 +866,15 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
         [player setDelegate:self];
 
         [store recoverUnsavedRecordings];
+        transcriptions = [[NSMutableArray alloc] init];
+        // Nothing is being turned into words yet, whatever an earlier run left.
+        BOOL interrupted = NO;
+        for (LRRecording *rec in [store allRecordings]) {
+            if (![[rec transcriptionStatus] isEqualToString:@"transcribing"]) continue;
+            [rec setTranscriptionStatus:@"canceled"];
+            interrupted = YES;
+        }
+        if (interrupted) [store save:NULL];
 
         selectedSource = LRSourceMeetingDual;
         searchQuery = [@"" retain];
@@ -809,6 +894,10 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
                                                  selector:@selector(appearanceDidChange:)
                                                      name:LMAppearanceDidChangeNotification
                                                    object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(applicationDidBecomeActive:)
+                                                     name:NSApplicationDidBecomeActiveNotification
+                                                   object:nil];
     }
     return self;
 }
@@ -821,6 +910,11 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
         [recordingActivity release];
         recordingActivity = nil;
     }
+    for (LRTranscription *job in transcriptions) [job cancel];
+    [transcriptions release];
+    [transcriptActivity finish];
+    [transcriptActivity release];
+    [backend release];
     [capture setDelegate:nil];
     [capture cancelAndCleanup];
     [capture release];
@@ -1086,6 +1180,7 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
 
     [self reloadRecordingsAndPreserveSelection];
     [self layoutInterface];
+    [mainWindow recalculateKeyViewLoop];
 }
 
 - (void)showWindow {
@@ -1381,10 +1476,9 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
 
     if (recActive) {
         [titleLabel setStringValue:(recPaused ? @"Recording Paused" : @"Recording in Progress…")];
-        NSDictionary *backend = [LRTranscriber discoverBackend];
         [metaLabel setStringValue:[NSString stringWithFormat:@"%@ · %@",
             LRCaptureSourceDisplayLabel([capture source]),
-            ([backend objectForKey:@"label"] ?: @"Local Whisper")]];
+            ([[self backend] objectForKey:@"label"] ?: @"Local Whisper")]];
         [waveformView updateWithPeaks:[capture waveformPeaksSnapshot]
                             liveLevel:[capture currentLevel]
                               elapsed:[capture elapsedSeconds]
@@ -1409,10 +1503,9 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
                                 badge:nil];
     } else {
         [titleLabel setStringValue:@"Ready to Record"];
-        NSDictionary *backend = [LRTranscriber discoverBackend];
         [metaLabel setStringValue:[NSString stringWithFormat:@"%@ · %@",
             LRCaptureSourceDisplayLabel(selectedSource),
-            ([backend objectForKey:@"label"] ?: @"Local Whisper")]];
+            ([[self backend] objectForKey:@"label"] ?: @"Local Whisper")]];
         [waveformView updateWithPeaks:[NSArray array]
                             liveLevel:0.0
                               elapsed:0.0
@@ -1421,6 +1514,8 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
                                paused:NO
                                 badge:nil];
     }
+
+    [transcriptListView reloadNotice];
 
     if (mainWindow) {
         NSString *winTitle = recActive
@@ -1612,7 +1707,8 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
 
     NSResponder *first = [mainWindow firstResponder];
     BOOL editingText = [first isKindOfClass:[NSText class]] || [first isKindOfClass:[NSTextField class]];
-    if (!editingText && flags == 0 && [chars isEqualToString:@" "]) {
+    if (!editingText && ![first isKindOfClass:[LMBarButton class]] &&
+        flags == 0 && [chars isEqualToString:@" "]) {
         if ([capture isActive]) {
             [self pauseOrResumeRecording:nil];
         } else {
@@ -1625,45 +1721,47 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     SEL act = [item action];
+    // sel_isEqual: == does not match a selector made in another file.
     BOOL recActive = [capture isActive];
     LRRecording *sel = [self selectedRecording];
 
-    if (act == @selector(selectSourceMicrophone:)) {
+    if (sel_isEqual(act, @selector(selectSourceMicrophone:))) {
         [item setState:(selectedSource == LRSourceMicrophone ? NSOnState : NSOffState)];
         return !recActive;
     }
-    if (act == @selector(selectSourceSystemAudio:)) {
+    if (sel_isEqual(act, @selector(selectSourceSystemAudio:))) {
         [item setState:(selectedSource == LRSourceSystemAudio ? NSOnState : NSOffState)];
         return !recActive;
     }
-    if (act == @selector(selectSourceMeeting:)) {
+    if (sel_isEqual(act, @selector(selectSourceMeeting:))) {
         [item setState:(selectedSource == LRSourceMeetingDual ? NSOnState : NSOffState)];
         return !recActive;
     }
-    if (act == @selector(startNewRecording:)) return !recActive;
-    if (act == @selector(pauseOrResumeRecording:)) {
+    if (sel_isEqual(act, @selector(startNewRecording:))) return !recActive;
+    if (sel_isEqual(act, @selector(makeTranscript:))) return [self canMakeTranscriptOf:sel];
+    if (sel_isEqual(act, @selector(pauseOrResumeRecording:))) {
         [item setTitle:([capture isPaused] ? @"Resume Recording" : @"Pause Recording")];
         return recActive;
     }
-    if (act == @selector(stopRecording:)) return recActive;
-    if (act == @selector(togglePlayPause:)) {
+    if (sel_isEqual(act, @selector(stopRecording:))) return recActive;
+    if (sel_isEqual(act, @selector(togglePlayPause:))) {
         [item setTitle:([player isPlaying] ? @"Pause" : @"Play")];
         return !recActive && sel != nil && [sel durationSeconds] > 0.0;
     }
-    if (act == @selector(stopPlayback:) ||
-        act == @selector(skipBackward15:) ||
-        act == @selector(skipForward15:) ||
-        act == @selector(jumpToBeginning:)) {
+    if (sel_isEqual(act, @selector(stopPlayback:)) ||
+        sel_isEqual(act, @selector(skipBackward15:)) ||
+        sel_isEqual(act, @selector(skipForward15:)) ||
+        sel_isEqual(act, @selector(jumpToBeginning:))) {
         return !recActive && sel != nil && [sel durationSeconds] > 0.0;
     }
-    if (act == @selector(copyTranscript:) || act == @selector(copySelectedSegment:)) {
+    if (sel_isEqual(act, @selector(copyTranscript:)) || sel_isEqual(act, @selector(copySelectedSegment:))) {
         return sel != nil && [[sel segments] count] > 0;
     }
-    if (act == @selector(openTranscriptInEditor:) ||
-        act == @selector(exportMarkdown:) ||
-        act == @selector(summarizeInAssistant:) ||
-        act == @selector(beginRenameRecording:) ||
-        act == @selector(deleteSelectedRecording:)) {
+    if (sel_isEqual(act, @selector(openTranscriptInEditor:)) ||
+        sel_isEqual(act, @selector(exportMarkdown:)) ||
+        sel_isEqual(act, @selector(summarizeInAssistant:)) ||
+        sel_isEqual(act, @selector(beginRenameRecording:)) ||
+        sel_isEqual(act, @selector(deleteSelectedRecording:))) {
         return !recActive && sel != nil;
     }
     return YES;
@@ -1765,9 +1863,210 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
     }
 }
 
+// ---------------------------------------------------------------------------
+// Turning speech into words, one recording at a time
+// ---------------------------------------------------------------------------
+
+- (NSDictionary *)backend {
+    if (!backend) backend = [[LRTranscriber discoverBackend] retain];
+    return backend;
+}
+
+- (void)forgetBackend {
+    [backend release];
+    backend = nil;
+}
+
+- (void)applicationDidBecomeActive:(NSNotification *)note {
+    (void)note;
+    [self forgetBackend];
+    [transcriptListView reloadNotice];
+}
+
+- (LRTranscription *)transcriptionForId:(NSString *)recId {
+    for (LRTranscription *job in transcriptions) {
+        if ([[job recordingId] isEqualToString:recId]) return job;
+    }
+    return nil;
+}
+
+- (void)showTranscriptionPercent:(int)percent {
+    [transcriptActivity setProgressCompleted:percent total:100];
+    [transcriptActivity setStatusText:[NSString stringWithFormat:@"%d%%", percent]];
+}
+
+// Starts the first waiting job. Its activity begins before the last one ends,
+// so a closed Recorder stays until all of them are done.
+- (void)startNextTranscription {
+    LRTranscription *job = [transcriptions count] ? [transcriptions objectAtIndex:0] : nil;
+    if ([job isStarted]) return;
+    LMActivity *old = transcriptActivity;
+    transcriptActivity = nil;
+    if (job) {
+        transcriptActivity = [[LMActivity begin:@"Making a transcript"
+                                          owner:self
+                                           show:@selector(showRecorderFromActivity:)
+                                           stop:@selector(cancelRunningTranscription:)] retain];
+        [transcriptActivity setAppIdentifier:@"org.lumenstep.recorder"];
+        [self showTranscriptionPercent:0];
+        [job start];
+    }
+    [old finish];
+    [old release];
+}
+
+- (void)transcribe:(LRRecording *)rec {
+    LRTranscription *job = [[[LRTranscription alloc] initWithRecording:rec store:store
+                                                               backend:[self backend]] autorelease];
+    [job setDelegate:self];
+    [transcriptions addObject:job];
+    [self startNextTranscription];
+}
+
+// Ends a job without saying anything about its recording.
+- (void)dropTranscriptionForId:(NSString *)recId {
+    LRTranscription *job = [self transcriptionForId:recId];
+    if (!job) return;
+    [job cancel];
+    [transcriptions removeObject:job];
+    if (![transcriptions count] || ![[transcriptions objectAtIndex:0] isStarted]) {
+        [self startNextTranscription];
+    }
+}
+
+- (void)saveList {
+    NSError *err = nil;
+    if (![store save:&err]) NSLog(@"Recorder: could not save the list of recordings: %@", err);
+}
+
+// New words or a new state, without moving the selection or the playback.
+- (void)transcriptChanged {
+    [self saveList];
+    [self reloadRecordingsAndPreserveSelection];
+}
+
+- (void)cancelTranscriptionForId:(NSString *)recId {
+    if (![self transcriptionForId:recId]) return;
+    [[store recordingForId:recId] setTranscriptionStatus:@"canceled"];
+    [self dropTranscriptionForId:recId];
+    [self transcriptChanged];
+}
+
+// Stop, in Live Activities.
+- (void)cancelRunningTranscription:(id)sender {
+    (void)sender;
+    if ([transcriptions count]) {
+        [self cancelTranscriptionForId:[[transcriptions objectAtIndex:0] recordingId]];
+    }
+}
+
+- (void)cancelAllTranscriptions {
+    if (![transcriptions count]) return;
+    for (LRTranscription *job in transcriptions) {
+        [job cancel];
+        [[store recordingForId:[job recordingId]] setTranscriptionStatus:@"canceled"];
+    }
+    [transcriptions removeAllObjects];
+    [self startNextTranscription]; // none left: ends the activity
+    [self transcriptChanged];
+}
+
+- (void)transcriptionDidProgress:(LRTranscription *)job {
+    [self showTranscriptionPercent:[job percent]];
+    if ([[job recordingId] isEqualToString:selectedRecordingId]) [transcriptListView reloadNotice];
+}
+
+- (void)transcriptionDidFinish:(LRTranscription *)job {
+    [[job retain] autorelease];
+    // It may have been renamed since, so fetch it again.
+    LRRecording *rec = [store recordingForId:[job recordingId]];
+    [rec setEngineLabel:[job engineLabel]];
+    if ([job failed]) {
+        [rec setTranscriptionStatus:@"failed"];
+    } else {
+        [rec setSegments:[job segments]];
+        [rec setTranscriptionStatus:[[job segments] count] ? @"completed" : @"none"];
+    }
+    [transcriptions removeObject:job];
+    [self saveList];
+    [self reloadRecordingsAndPreserveSelection];
+    // Last: a closed, idle Recorder exits once no activity is left.
+    [self startNextTranscription];
+}
+
+- (BOOL)canMakeTranscriptOf:(LRRecording *)rec {
+    if (!rec || [capture isActive] || [[rec segments] count] ||
+        [self transcriptionForId:[rec recordingId]]) return NO;
+    NSDictionary *attrs = [[NSFileManager defaultManager]
+        attributesOfItemAtPath:([store audioPathForRecording:rec] ?: @"") error:NULL];
+    return [attrs fileSize] > 44 && [[[self backend] objectForKey:@"ready"] boolValue];
+}
+
+- (void)makeTranscript:(id)sender {
+    (void)sender;
+    [self forgetBackend];
+    LRRecording *rec = [self selectedRecording];
+    if (![self canMakeTranscriptOf:rec]) return;
+    [rec setTranscriptionStatus:@"transcribing"];
+    [self transcribe:rec];
+    [self transcriptChanged];
+}
+
+- (void)cancelTranscript:(id)sender {
+    (void)sender;
+    [self cancelTranscriptionForId:selectedRecordingId];
+}
+
+- (void)transcriptNoticeAction:(id)sender {
+    if ([self transcriptionForId:selectedRecordingId]) [self cancelTranscript:sender];
+    else [self makeTranscript:sender];
+}
+
+- (NSDictionary *)transcriptNotice {
+    LRRecording *rec = [self selectedRecording];
+    if ([capture isActive]) {
+        return [NSDictionary dictionaryWithObject:@"Recording… The words appear here after you stop."
+                                           forKey:@"text"];
+    }
+    if (!rec) {
+        return [NSDictionary dictionaryWithObject:@"Press Record to start. The words appear here after you stop."
+                                           forKey:@"text"];
+    }
+    LRTranscription *job = [self transcriptionForId:[rec recordingId]];
+    if (job) {
+        BOOL running = [job isStarted];
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            (running ? [NSString stringWithFormat:@"Turning speech into words… %d%%", [job percent]]
+                     : @"Waiting to turn speech into words…"), @"text",
+            @"You can keep using Recorder and play the sound meanwhile.", @"detail",
+            @"Cancel", @"button",
+            @"Cancel the transcript", @"name",
+            [NSNumber numberWithInt:[job percent]], @"percent",
+            [NSNumber numberWithBool:running], @"running",
+            nil];
+    }
+    if (![[[self backend] objectForKey:@"ready"] boolValue]) {
+        return [NSDictionary dictionaryWithObject:
+            @"Transcripts aren’t set up on this computer. The sound is saved and you can still play it."
+                                           forKey:@"text"];
+    }
+    NSString *status = [rec transcriptionStatus];
+    NSString *text = @"No words were heard in this recording.";
+    NSString *button = @"Try Again", *name = @"Try making the transcript again";
+    if ([status isEqualToString:@"canceled"]) {
+        text = @"This recording has no transcript yet.";
+        button = name = @"Make Transcript";
+    } else if ([status isEqualToString:@"failed"]) {
+        text = @"Recorder couldn’t turn this recording into words. The sound is saved and you can still play it.";
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        text, @"text", button, @"button", name, @"name", nil];
+}
+
 - (void)startNewRecording:(id)sender {
     (void)sender;
     if ([capture isActive]) return;
+    [self forgetBackend];
     [player stop];
     NSError *err = nil;
     if (![capture startWithSource:selectedSource inStore:store recordingId:nil error:&err]) {
@@ -1810,9 +2109,6 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
 - (void)stopRecording:(id)sender {
     (void)sender;
     if (![capture isActive]) return;
-    if (recordingActivity) {
-        [recordingActivity setStatusText:@"Transcribing locally…"];
-    }
     NSError *err = nil;
     LRRecording *rec = [capture stopWithTitle:nil inStore:store error:&err];
     if (!rec) {
@@ -1823,23 +2119,13 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
         return;
     }
 
-    NSString *engLabel = @"";
-    NSError *txErr = nil;
-    NSArray *segs = [LRTranscriber transcribeRecording:rec
-                                               inStore:store
-                                           engineLabel:&engLabel
-                                                 error:&txErr];
-    [rec setEngineLabel:engLabel];
-    if ([segs count] > 0) {
-        [rec setSegments:segs];
-        [rec setTranscriptionStatus:@"completed"];
-    } else if (txErr) {
-        [rec setTranscriptionStatus:@"failed"];
-    } else {
-        [rec setTranscriptionStatus:@"none"];
-    }
-    [store addOrUpdateRecording:rec];
-    [store save:NULL];
+    // The recording is listed and playable at once; the words come later.
+    [self forgetBackend];
+    BOOL ready = [[[self backend] objectForKey:@"ready"] boolValue];
+    [rec setEngineLabel:([[self backend] objectForKey:@"label"] ?: @"")];
+    if (!ready) [rec setTranscriptionStatus:@"canceled"];
+    [self saveList];
+    if (ready) [self transcribe:rec];
 
     [selectedRecordingId release];
     selectedRecordingId = [[rec recordingId] copy];
@@ -1986,6 +2272,7 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
     if (!sel || [capture isActive]) return;
     [player stop];
     NSString *removedTitle = [[[sel title] copy] autorelease];
+    [self dropTranscriptionForId:[sel recordingId]];
     [store deleteRecordingWithId:[sel recordingId]];
     [selectedRecordingId release];
     selectedRecordingId = nil;
@@ -2205,6 +2492,7 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
     if (![capture isActive]) {
         [player stop];
     }
+    [self cancelAllTranscriptions];
     [self saveWindowGeometry];
     [store save:NULL];
     return YES;
@@ -2286,7 +2574,7 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
         [NSNumber numberWithDouble:round([player durationSeconds] * 100.0) / 100.0], @"duration_seconds",
         (searchQuery ?: @""), @"search_query",
         [NSNumber numberWithUnsignedInteger:[[store allRecordings] count]], @"recording_count",
-        [LRTranscriber discoverBackend], @"whisper_backend",
+        [self backend], @"whisper_backend",
         nil];
     LRRecording *sel = [self selectedRecording];
     if (sel) {
@@ -2503,6 +2791,7 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
             [res setObject:[saved recordingId] forKey:@"recording_id"];
             [res setObject:[saved title] forKey:@"title"];
             [res setObject:[saved mcpSummaryDictionary] forKey:@"recording"];
+            [res setObject:[saved transcriptionStatus] forKey:@"transcription_status"];
         }
         return res;
     }

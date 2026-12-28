@@ -112,6 +112,8 @@
                 key:@"" mask:0];
     [self addItemTo:recMenu title:@"Stop Recording" action:@selector(stopRecording:) target:controller
                 key:@"." mask:NSCommandKeyMask];
+    [self addItemTo:recMenu title:@"Make Transcript" action:@selector(makeTranscript:) target:controller
+                key:@"" mask:0];
     [recMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:recMenu title:@"Microphone" action:@selector(selectSourceMicrophone:) target:controller
                 key:@"1" mask:NSCommandKeyMask];

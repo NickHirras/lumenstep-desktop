@@ -1054,7 +1054,7 @@ static BOOL lrRepairWAV(int fd, NSUInteger *outBytes) {
         if (hasMic) [rec setMicFilename:mic];
         if (hasSys) [rec setSystemFilename:sys];
         [rec setSource:(hasMic || hasSys) ? LRSourceMeetingDual : LRSourceMicrophone];
-        [rec setTranscriptionStatus:@"none"];
+        [rec setTranscriptionStatus:@"canceled"];
         [self addOrUpdateRecording:rec];
         count++;
     }
@@ -1573,75 +1573,9 @@ static NSDictionary *lrLoadTestFixtureDictionary(void) {
         nil];
 }
 
-+ (NSArray *)runWhisperCLI:(NSString *)binary
-                 modelPath:(NSString *)modelPath
-                    useGPU:(BOOL)useGPU
-                   wavPath:(NSString *)wavPath
-                   speaker:(NSString *)speaker
-                     error:(NSError **)outError {
-    NSFileManager *fm = [NSFileManager defaultManager];
-    if (![wavPath length] || ![fm fileExistsAtPath:wavPath]) {
-        return [NSArray array];
-    }
+@end
 
-    NSTask *task = [[[NSTask alloc] init] autorelease];
-    NSString *niceBin = [fm isExecutableFileAtPath:@"/usr/bin/nice"] ? @"/usr/bin/nice" : binary;
-    NSMutableArray *args = [NSMutableArray array];
-    if ([niceBin isEqualToString:@"/usr/bin/nice"]) {
-        [args addObjectsFromArray:[NSArray arrayWithObjects:@"-n", @"15", binary, nil]];
-    }
-    // Cap CPU threads strictly to 6 per z16 thermal hygiene guidelines
-    [args addObjectsFromArray:[NSArray arrayWithObjects:
-        @"-m", modelPath,
-        @"-t", @"6",
-        @"-l", @"en",
-        @"-np",
-        @"-f", wavPath,
-        nil]];
-    if (!useGPU) {
-        [args addObject:@"-ng"];
-    }
-
-    [task setLaunchPath:niceBin];
-    [task setArguments:args];
-    NSPipe *outPipe = [NSPipe pipe];
-    NSPipe *errPipe = [NSPipe pipe];
-    [task setStandardOutput:outPipe];
-    [task setStandardError:errPipe];
-
-    @try {
-        [task launch];
-    } @catch (NSException *ex) {
-        NSLog(@"Recorder: could not start %@: %@", binary, ex);
-        if (outError) {
-            *outError = [NSError errorWithDomain:@"LumenRecorder"
-                                            code:50
-                                        userInfo:[NSDictionary dictionaryWithObject:@"Recorder couldn’t turn this recording into text."
-                                                                             forKey:NSLocalizedDescriptionKey]];
-        }
-        return [NSArray array];
-    }
-
-    NSData *stdoutData = [[outPipe fileHandleForReading] readDataToEndOfFile];
-    [task waitUntilExit];
-    if ([task terminationStatus] != 0 && ![stdoutData length]) {
-        NSData *stderrData = [[errPipe fileHandleForReading] readDataToEndOfFile];
-        NSString *errText = [[[NSString alloc] initWithData:stderrData encoding:NSUTF8StringEncoding] autorelease];
-        NSLog(@"Recorder: %@ ended with %d: %@", binary, [task terminationStatus], lrTrim(errText));
-        if (outError) {
-            *outError = [NSError errorWithDomain:@"LumenRecorder"
-                                            code:[task terminationStatus]
-                                        userInfo:[NSDictionary dictionaryWithObject:@"Recorder couldn’t turn this recording into text."
-                                                                             forKey:NSLocalizedDescriptionKey]];
-        }
-        return [NSArray array];
-    }
-
-    NSString *rawOut = [[[NSString alloc] initWithData:stdoutData encoding:NSUTF8StringEncoding] autorelease];
-    return LRParseWhisperTimestampedOutput(rawOut, speaker);
-}
-
-+ (NSArray *)fixtureSegmentsForRecording:(LRRecording *)recording {
+static NSArray *lrFixtureSegments(LRRecording *recording) {
     NSDictionary *fixture = lrLoadTestFixtureDictionary();
     if ([fixture isKindOfClass:[NSDictionary class]]) {
         id customSegs = [fixture objectForKey:@"segments"];
@@ -1687,45 +1621,270 @@ static NSDictionary *lrLoadTestFixtureDictionary(void) {
         nil];
 }
 
-+ (NSArray *)transcribeRecording:(LRRecording *)recording
-                         inStore:(LRStore *)store
-                     engineLabel:(NSString **)outEngineLabel
-                           error:(NSError **)outError {
-    if (!recording || !store) return [NSArray array];
-    NSDictionary *backend = [self discoverBackend];
-    NSString *label = [backend objectForKey:@"label"] ?: @"";
-    if (outEngineLabel) *outEngineLabel = label;
+// ---------------------------------------------------------------------------
+// LRTranscription
+// ---------------------------------------------------------------------------
 
-    if (![[backend objectForKey:@"ready"] boolValue]) {
-        return [NSArray array];
-    }
-    NSString *kind = [backend objectForKey:@"backend"];
-    if ([kind isEqualToString:@"test"]) {
-        return [self fixtureSegmentsForRecording:recording];
-    }
+enum { LRStdoutLimit = 16 * 1024 * 1024, LRStderrKept = 4096 };
 
-    NSString *binary = [backend objectForKey:@"binary"];
-    NSString *modelPath = [backend objectForKey:@"model_path"];
-    BOOL useGPU = [[backend objectForKey:@"use_gpu"] boolValue];
+@implementation LRTranscription
 
-    if ([recording source] == LRSourceMeetingDual) {
-        NSString *micPath = [store micTrackPathForRecording:recording];
-        NSString *sysPath = [store systemTrackPathForRecording:recording];
+- (instancetype)initWithRecording:(LRRecording *)rec
+                            store:(LRStore *)store
+                          backend:(NSDictionary *)transcriber {
+    if ((self = [super init])) {
+        recording = [rec copy];
+        backend = [transcriber copy];
+        lock = [[NSLock alloc] init];
         NSFileManager *fm = [NSFileManager defaultManager];
-        if ([micPath length] && [fm fileExistsAtPath:micPath] &&
-            [sysPath length] && [fm fileExistsAtPath:sysPath]) {
-            NSArray *micSegs = [self runWhisperCLI:binary modelPath:modelPath useGPU:useGPU
-                                           wavPath:micPath speaker:@"You" error:outError];
-            NSArray *sysSegs = [self runWhisperCLI:binary modelPath:modelPath useGPU:useGPU
-                                           wavPath:sysPath speaker:@"System" error:NULL];
-            return LRMergeDualChannelSegments(micSegs, sysSegs);
+        NSString *mic = [store micTrackPathForRecording:rec];
+        NSString *sys = [store systemTrackPathForRecording:rec];
+        NSString *main = [store audioPathForRecording:rec] ?: @"";
+        if ([rec source] == LRSourceMeetingDual && [mic length] && [fm fileExistsAtPath:mic] &&
+            [sys length] && [fm fileExistsAtPath:sys]) {
+            tracks = [[NSArray alloc] initWithObjects:
+                [NSDictionary dictionaryWithObjectsAndKeys:mic, @"path", @"You", @"speaker", nil],
+                [NSDictionary dictionaryWithObjectsAndKeys:sys, @"path", @"System", @"speaker", nil], nil];
+        } else {
+            NSString *speaker = [rec source] == LRSourceSystemAudio ? @"System" : @"You";
+            tracks = [[NSArray alloc] initWithObjects:
+                [NSDictionary dictionaryWithObjectsAndKeys:main, @"path", speaker, @"speaker", nil], nil];
         }
     }
+    return self;
+}
 
-    NSString *speaker = ([recording source] == LRSourceSystemAudio) ? @"System" : @"You";
-    NSString *wavPath = [store audioPathForRecording:recording];
-    return [self runWhisperCLI:binary modelPath:modelPath useGPU:useGPU
-                       wavPath:wavPath speaker:speaker error:outError];
+- (void)dealloc {
+    [recording release];
+    [tracks release];
+    [backend release];
+    [segments release];
+    [lock release];
+    [super dealloc];
+}
+
+- (void)setDelegate:(id<LRTranscriptionDelegate>)del { delegate = del; }
+- (NSString *)recordingId { return [recording recordingId]; }
+- (BOOL)isStarted { return started; }
+- (int)percent { return percent; }
+- (NSArray *)segments { return segments; }
+- (NSString *)engineLabel { return [backend objectForKey:@"label"] ?: @""; }
+- (BOOL)failed { return failed; }
+
+- (void)start {
+    if (started) return;
+    started = YES;
+    [NSThread detachNewThreadSelector:@selector(work:) toTarget:self withObject:nil];
+}
+
+- (BOOL)isCancelled {
+    [lock lock];
+    BOOL result = cancelled;
+    [lock unlock];
+    return result;
+}
+
+- (void)cancel {
+    delegate = nil;
+    [lock lock];
+    cancelled = YES;
+    if (child > 0) kill(child, SIGKILL);
+    [lock unlock];
+}
+
+- (void)toMain:(SEL)selector with:(id)value {
+    [self performSelectorOnMainThread:selector withObject:value waitUntilDone:NO
+                                modes:[NSArray arrayWithObjects:NSDefaultRunLoopMode,
+                                       @"NSEventTrackingRunLoopMode", @"NSModalPanelRunLoopMode", nil]];
+}
+
+- (void)deliverProgress:(NSNumber *)value {
+    percent = [value intValue];
+    [delegate transcriptionDidProgress:self];
+}
+
+- (void)deliverEnd:(id)unused {
+    (void)unused;
+    [delegate transcriptionDidFinish:self];
+}
+
+// How far through all tracks, from how far through this one.
+- (void)reachedFraction:(double)fraction ofTrack:(NSUInteger)track {
+    int value = (int)(100.0 * ((double)track + MIN(1.0, MAX(0.0, fraction))) / (double)[tracks count]);
+    value = MIN(99, value);
+    if (value <= reported) return;
+    reported = value;
+    [self toMain:@selector(deliverProgress:) with:[NSNumber numberWithInt:value]];
+}
+
+// The words of one track, or nil when the program could not make them.
+- (NSArray *)wordsOfTrack:(NSUInteger)index {
+    NSString *path = [[tracks objectAtIndex:index] objectForKey:@"path"];
+    NSString *binary = [backend objectForKey:@"binary"];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return nil;
+
+    const char *argv[20];
+    int k = 0;
+    if (access("/usr/bin/nice", X_OK) == 0) {
+        argv[k++] = "/usr/bin/nice";
+        argv[k++] = "-n";
+        argv[k++] = "15";
+    }
+    argv[k++] = [binary fileSystemRepresentation];
+    argv[k++] = "-m";
+    argv[k++] = [[backend objectForKey:@"model_path"] fileSystemRepresentation];
+    argv[k++] = "-t"; // at most 6, so the computer stays cool and usable
+    argv[k++] = "6";
+    argv[k++] = "-l";
+    argv[k++] = "en";
+    argv[k++] = "-np";
+    argv[k++] = "-pp";
+    argv[k++] = "-f";
+    argv[k++] = [path fileSystemRepresentation];
+    if (![[backend objectForKey:@"use_gpu"] boolValue]) argv[k++] = "-ng";
+    argv[k] = NULL;
+
+    int out[2], err[2];
+    if (pipe2(out, O_CLOEXEC) != 0) return nil;
+    if (pipe2(err, O_CLOEXEC) != 0) {
+        close(out[0]);
+        close(out[1]);
+        return nil;
+    }
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_adddup2(&actions, out[1], STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, err[1], STDERR_FILENO);
+
+    int problem = ECANCELED;
+    pid_t pid = -1;
+    [lock lock];
+    if (!cancelled) {
+        problem = posix_spawn(&pid, argv[0], &actions, NULL, (char * const *)argv, environ);
+        if (!problem) child = pid;
+    }
+    [lock unlock];
+    posix_spawn_file_actions_destroy(&actions);
+    close(out[1]);
+    close(err[1]);
+    if (problem) {
+        NSLog(@"Recorder: could not start %@: %s", binary, strerror(problem));
+        close(out[0]);
+        close(err[0]);
+        return nil;
+    }
+
+    // Both at once, so a talkative program never waits on a full pipe.
+    NSMutableData *output = [NSMutableData data];
+    NSMutableData *errors = [NSMutableData data];
+    double length = MAX(1.0, [recording durationSeconds]);
+    NSUInteger lineStart = 0;
+    struct pollfd fds[2] = {{out[0], POLLIN, 0}, {err[0], POLLIN, 0}};
+    while ((fds[0].fd >= 0 || fds[1].fd >= 0) && ![self isCancelled]) {
+        if (poll(fds, 2, 200) <= 0) continue;
+        NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+        for (int i = 0; i < 2; i++) {
+            if (fds[i].fd < 0 || !fds[i].revents) continue;
+            char chunk[8192];
+            ssize_t n = read(fds[i].fd, chunk, sizeof(chunk));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) {
+                fds[i].fd = -1;
+                continue;
+            }
+            if (i == 0) {
+                if ([output length] >= LRStdoutLimit) continue;
+                [output appendBytes:chunk length:(NSUInteger)n];
+                // Each finished segment is a line: "[00:00:01.200 --> 00:00:05.400]  text"
+                const char *bytes = (const char *)[output bytes];
+                for (NSUInteger at = [output length] - (NSUInteger)n; at < [output length]; at++) {
+                    if (bytes[at] != '\n') continue;
+                    NSString *line = [[[NSString alloc] initWithBytes:bytes + lineStart
+                        length:at - lineStart encoding:NSUTF8StringEncoding] autorelease];
+                    lineStart = at + 1;
+                    NSRange arrow = [line rangeOfString:@"-->"];
+                    NSRange bracket = [line rangeOfString:@"]"];
+                    if (![line hasPrefix:@"["] || arrow.location == NSNotFound ||
+                        bracket.location == NSNotFound || bracket.location < NSMaxRange(arrow)) continue;
+                    NSString *end = [line substringWithRange:
+                        NSMakeRange(NSMaxRange(arrow), bracket.location - NSMaxRange(arrow))];
+                    [self reachedFraction:LRParseTimestampString(end) / length ofTrack:index];
+                }
+            } else {
+                [errors appendBytes:chunk length:(NSUInteger)n];
+                if ([errors length] > LRStderrKept) {
+                    [errors replaceBytesInRange:NSMakeRange(0, [errors length] - LRStderrKept)
+                                      withBytes:NULL length:0];
+                }
+                NSString *tail = [[[NSString alloc] initWithData:errors
+                                                        encoding:NSISOLatin1StringEncoding] autorelease];
+                NSRange mark = [tail rangeOfString:@"progress =" options:NSBackwardsSearch];
+                if (mark.location != NSNotFound) {
+                    [self reachedFraction:[[tail substringFromIndex:NSMaxRange(mark)] intValue] / 100.0
+                                  ofTrack:index];
+                }
+            }
+        }
+        [pool drain];
+    }
+    close(out[0]);
+    close(err[0]);
+
+    int status = 0;
+    pid_t ended = 0;
+    while (!ended) {
+        [lock lock];
+        ended = waitpid(pid, &status, WNOHANG);
+        if (ended) child = 0;
+        [lock unlock];
+        if (!ended) usleep(20000);
+    }
+    NSString *text = [[[NSString alloc] initWithData:output encoding:NSUTF8StringEncoding] autorelease];
+    if ((ended == pid && !(WIFEXITED(status) && WEXITSTATUS(status) == 0)) || !text) {
+        if (![self isCancelled]) {
+            NSLog(@"Recorder: %@ failed (status %d): %@", binary, status,
+                  [[[NSString alloc] initWithData:errors encoding:NSISOLatin1StringEncoding] autorelease]);
+        }
+        return nil;
+    }
+    return LRParseWhisperTimestampedOutput(text, [[tracks objectAtIndex:index] objectForKey:@"speaker"]);
+}
+
+- (void)work:(id)unused {
+    (void)unused;
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSArray *words = nil;
+    if ([[backend objectForKey:@"backend"] isEqualToString:@"test"]) {
+        // "seconds" in the fixture makes the made-up job take that long.
+        // A message to nil need not return 0.0, so ask only a value that is there.
+        NSNumber *slow = [lrLoadTestFixtureDictionary() objectForKey:@"seconds"];
+        double seconds = slow ? [slow doubleValue] : 0.0;
+        for (double spent = 0.0; spent < seconds && ![self isCancelled]; spent += 0.05) {
+            [self reachedFraction:spent / seconds * (double)[tracks count] ofTrack:0];
+            usleep(50000);
+        }
+        words = lrFixtureSegments(recording);
+    } else {
+        NSMutableArray *each = [NSMutableArray array];
+        for (NSUInteger i = 0; i < [tracks count] && ![self isCancelled]; i++) {
+            NSArray *one = [self wordsOfTrack:i];
+            if (!one) break;
+            [each addObject:one];
+            [self reachedFraction:1.0 ofTrack:i];
+        }
+        if ([each count] == [tracks count]) {
+            words = [each count] == 2
+                ? LRMergeDualChannelSegments([each objectAtIndex:0], [each objectAtIndex:1])
+                : [each objectAtIndex:0];
+        }
+    }
+    if (![self isCancelled]) {
+        failed = words == nil;
+        segments = [words retain];
+        [self toMain:@selector(deliverEnd:) with:nil];
+    }
+    [pool drain];
 }
 
 @end
