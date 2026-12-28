@@ -3469,7 +3469,7 @@ static NSArray *bundledProfileAvatars(void) {
     [positions release]; positions=[field(screens,@"positions") retain];
     [names release]; names=[field(screens,@"names") retain];
     selected=number(screens,@"selected");
-    editable=!number(screens,@"seconds");
+    editable=!number(screens,@"seconds") && !number(screens,@"busy");
     dragging=-1;
     [self setNeedsDisplay:YES];
 }
@@ -4242,12 +4242,14 @@ static BOOL wholeState(id message) {
             (page==9 && (number(field(state,@"online"),@"busy") || !number(field(state,@"online"),@"loaded"))) ||
             (page==11 && number(field(state,@"profile"),@"busy")) ||
             (page==7 && number(field(state,@"timeZone"),@"busy")) ||
+            (page==3 && number(field(state,@"screens"),@"busy")) ||
             (page==14 && (number(field(state,@"about"),@"busy") || number(field(state,@"computerName"),@"busy")));
         if (pageBusy) {
             [busyIndicator setLabel:page==0 ? @"Updating Wi-Fi" : page==15 ? @"Scanning for Bluetooth devices" :
                 page==16 ? @"Scanning for nearby devices" :
                 page==18 ? (number(field(state,@"printers"),@"searching") ? @"Searching for printers" : @"Updating printers") :
                 page==9 ? @"Updating accounts" :
+                page==3 ? @"Changing the display" :
                 page==14 ? (number(field(state,@"computerName"),@"busy") ?
                     @"Waiting for permission to change the computer name" : @"Loading system information") :
                 page==7 ? @"Waiting for permission to change the time zone" : @"Saving profile"];
@@ -6287,7 +6289,8 @@ static BOOL wholeState(id message) {
 - (void)displays {
     NSDictionary *d=field(state,@"screens");
     if (!field(d,@"names")) { [self row:@"Displays" detail:@"No outputs available"]; return; }
-    BOOL several=[field(d,@"names") count]>1;
+    // While the hardware follows, the page keeps what was asked for and takes no other change.
+    BOOL several=[field(d,@"names") count]>1, live=!number(d,@"busy");
     if ([field(d,@"positions") count]>1) {
         [arrangement configure:d owner:self]; [order addObject:arrangement];
         LMPreferenceRow *arrRow=[form addRow:nil controls:[NSArray arrayWithObject:arrangement]];
@@ -6298,25 +6301,25 @@ static BOOL wholeState(id message) {
     NSMutableArray *buttons=[NSMutableArray array];
     if (several) [buttons addObject:[self button:@"Identify" key:@"display.identify"]];
     NSButton *reset=[self button:@"Reset" key:@"display.reset"], *apply=[self button:@"Apply Changes" key:@"display.apply"];
-    [reset setEnabled:number(d,@"dirty")]; [apply setEnabled:number(d,@"dirty")];
+    [reset setEnabled:live && number(d,@"dirty")]; [apply setEnabled:live && number(d,@"dirty")];
     [buttons addObject:reset]; [buttons addObject:apply]; [self buttons:buttons];
 
     [self heading:several ? @"Selected Display" : @"Display"];
     NSMutableArray *monitors=[NSMutableArray array];
     for (NSString *name in field(d,@"names"))
         [monitors addObject:several ? [NSString stringWithFormat:@"%d · %@",(int)[monitors count]+1,name] : name];
-    [self choice:@"Monitor" key:@"display.select" items:monitors index:number(d,@"selected")];
-    [self check:@"Enable display" key:@"display.enable" on:number(d,@"enabled")];
+    [[self choice:@"Monitor" key:@"display.select" items:monitors index:number(d,@"selected")] setEnabled:live];
+    [[self check:@"Enable display" key:@"display.enable" on:number(d,@"enabled")] setEnabled:live];
     if (number(d,@"enabled")) {
-        [self choice:@"Resolution and rate" key:@"display.mode" items:field(d,@"modes") index:number(d,@"mode")];
+        [[self choice:@"Resolution and rate" key:@"display.mode" items:field(d,@"modes") index:number(d,@"mode")] setEnabled:live];
         NSArray *scales=field(d,@"scale_labels");
         if (!scales) {
             NSMutableArray *fallback=[NSMutableArray array];
             for (NSNumber *v in field(d,@"scales")) [fallback addObject:pct(round([v doubleValue]*100))];
             scales=fallback;
         }
-        [self choice:@"Scale" key:@"display.scale" items:scales index:number(d,@"scale")];
-        [self choice:@"Orientation" key:@"display.transform" items:field(d,@"transforms") index:number(d,@"transform")];
+        [[self choice:@"Scale" key:@"display.scale" items:scales index:number(d,@"scale")] setEnabled:live];
+        [[self choice:@"Orientation" key:@"display.transform" items:field(d,@"transforms") index:number(d,@"transform")] setEnabled:live];
     }
     NSDictionary *ar=field(state,@"autorotate");
     if ([ar count]) {
@@ -6331,7 +6334,7 @@ static BOOL wholeState(id message) {
         NSMutableArray *directions=[NSMutableArray array];
         for (NSString *side in words(@"left|right|above|below")) {
             NSButton *b=[self button:[side capitalizedString] key:[@"display.move." stringByAppendingString:side]];
-            [b setEnabled:number(d,@"enabled") && !number(d,@"seconds")];
+            [b setEnabled:live && number(d,@"enabled") && !number(d,@"seconds")];
             [b setToolTip:[@"Move selected display " stringByAppendingString:side]];
             [directions addObject:b];
         }

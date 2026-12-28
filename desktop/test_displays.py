@@ -1684,6 +1684,139 @@ class TestDisplaysPaneGTK(unittest.TestCase):
         self.assertEqual(Watchdog.armed, [], 'every display was off, so there is no state to restore')
 
 
+class SlowBackend(FakeBackend):
+    """A compositor that takes its time to answer."""
+    delay = .3
+
+    def query(self):
+        time.sleep(self.delay)
+        return super().query()
+
+    def apply(self, *args, **kwargs):
+        time.sleep(self.delay)
+        return super().apply(*args, **kwargs)
+
+
+@unittest.skipUnless(_has_gtk_display(), 'needs a display')
+class TestThePanelNeverWaitsForADisplay(unittest.TestCase):
+    """The desktop and System Settings share one main loop. Changing a display must not stop it."""
+    def setUp(self):
+        import settings as S
+        self.cfg = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'displays.json'
+        self.backend = SlowBackend(_outputs(_sample_output(**DENSE_LAPTOP)))
+        self.shown = []
+        b = self.bridge = S.Outputs(None, None, True, backend=self.backend, config_path=self.cfg,
+                                    confirm_seconds=2, poll_interval_ms=0, use_watchdog=False)
+        b.background = True
+        b.changed = lambda: self.shown.append(b.snapshot())
+        b.live_outputs = [o.clone() for o in self.backend.outputs]
+        b.draft_outputs = [o.clone() for o in self.backend.outputs]
+        b._last_topology = D.topology_signature(self.backend.outputs)
+        self.addCleanup(b._on_destroy)
+        self.before = self.backend.outputs[0].scale_num
+        self.longest, self.last = 0, time.monotonic()
+        timer = D.GLib.timeout_add(5, self.turn)
+        self.addCleanup(D.GLib.source_remove, timer)
+
+    def turn(self):
+        now = time.monotonic()
+        self.longest, self.last = max(self.longest, now - self.last), now
+        return True
+
+    def until(self, condition, seconds=8):
+        end = time.monotonic() + seconds
+        while not condition():
+            self.assertLess(time.monotonic(), end, self.bridge.snapshot())
+            _pump_gtk(.01)
+        self.assertLess(self.longest, .2, 'the main loop stopped while the display changed')
+
+    def choose(self, scale=180):
+        self.last = time.monotonic()
+        self.bridge.edit('scale', self.bridge.snapshot()['scale_nums'].index(scale))
+        self.bridge.edit('apply', None)
+
+    def seconds(self):
+        return self.bridge.snapshot()['seconds']
+
+    def test_apply_then_keep(self):
+        self.choose()
+        self.assertTrue(self.bridge.snapshot().get('busy'))
+        self.bridge.edit('scale', 0)
+        self.assertEqual(self.bridge.draft_outputs[0].scale_num, 180, 'nothing else changes meanwhile')
+        self.until(self.seconds)
+        self.assertEqual((self.backend.outputs[0].scale_num, self.bridge.snapshot().get('busy')), (180, False))
+        self.assertFalse(self.cfg.exists(), 'nothing is saved before it is kept')
+        self.bridge.edit('keep', None)
+        self.until(lambda: self.cfg.exists() and not self.seconds())
+        self.assertEqual(self.backend.outputs[0].scale_num, 180)
+        self.assertEqual(self.shown[-1]['message'], 'Display settings saved.')
+
+    def test_the_old_layout_comes_back_by_itself(self):
+        self.choose()
+        self.until(self.seconds)
+        self.until(lambda: self.backend.outputs[0].scale_num == self.before)
+        self.until(lambda: not self.bridge.snapshot().get('busy'))
+        self.assertFalse(self.cfg.exists())
+        self.assertEqual(self.bridge.draft_outputs[0].scale_num, self.before)
+
+    def test_revert(self):
+        self.choose()
+        self.until(self.seconds)
+        self.bridge.edit('revert', None)
+        self.until(lambda: self.backend.outputs[0].scale_num == self.before)
+
+    def test_keep_at_the_last_moment_never_leaves_an_unsaved_layout(self):
+        self.choose()
+        self.until(self.seconds)
+        self.bridge._confirm_deadline = time.monotonic() + .1
+        self.bridge.edit('keep', None)
+        self.until(lambda: not self.seconds() and not self.bridge.snapshot().get('busy'))
+        self.assertEqual(self.backend.outputs[0].scale_num, self.before)
+        self.assertFalse(self.cfg.exists())
+
+    def test_settings_closed_while_the_display_changes(self):
+        self.choose()
+        self.bridge._on_window_closing()
+        self.until(lambda: self.backend.apply_calls)
+        self.until(lambda: not self.bridge.snapshot().get('busy'))
+        self.assertEqual((self.backend.outputs[0].scale_num, self.seconds()), (self.before, 0))
+
+    def test_a_refusal_puts_the_old_layout_back_and_says_so(self):
+        self.backend.fail_next_apply = 'compositor rejected configuration'
+        self.choose()
+        self.until(lambda: not self.bridge.snapshot().get('busy'))
+        self.assertEqual((self.backend.outputs[0].scale_num, self.seconds()), (self.before, 0))
+        self.assertIn('Could not apply display settings', self.shown[-1]['message'])
+
+    def test_a_display_plugged_in_meanwhile_is_looked_at_afterwards(self):
+        self.choose()
+        self.until(self.seconds)
+        self.bridge.edit('keep', None)
+        self.bridge.connection_changed(hotplug=True)
+        # Keep finishes before the new display is read, and the page shows both.
+        self.until(lambda: self.cfg.exists())
+        laptop = self.backend.outputs[0]
+        self.backend.outputs = [laptop, *_outputs(_sample_output(**DENSE_MONITOR, x=1920))]
+        self.bridge.connection_changed(hotplug=True)
+        self.until(lambda: len(self.bridge.snapshot().get('names', ())) == 2 and not self.bridge.snapshot().get('busy'))
+
+    def test_a_display_that_changed_since_it_was_arranged_is_shown_not_applied(self):
+        self.bridge.edit('scale', self.bridge.snapshot()['scale_nums'].index(180))
+        self.backend.outputs[0].transform = '90'
+        self.last = time.monotonic()
+        self.bridge.edit('apply', None)
+        self.until(lambda: not self.bridge.snapshot().get('busy'))
+        self.assertEqual((self.backend.apply_calls, self.seconds()), ([], 0))
+        self.assertEqual(self.bridge.live_outputs[0].transform, '90')
+
+    def test_turning_the_device(self):
+        turned = []
+        self.last = time.monotonic()
+        self.assertTrue(self.bridge.apply_auto_rotation(None, '90', turned.append))
+        self.until(lambda: turned)
+        self.assertEqual((turned, self.backend.outputs[0].transform), ([True], '90'))
+
+
 # ---------------------------------------------------------------------------
 # Real Headless labwc + wlr-randr Integration Tests (inside Podman only)
 # ---------------------------------------------------------------------------

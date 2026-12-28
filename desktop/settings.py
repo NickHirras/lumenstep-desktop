@@ -368,6 +368,8 @@ class Settings:
         self.displays.changed = self.publish
         if SEAT and PERSONAL and not (getattr(desktop, 'restart', False) or os.getenv('LUMEN_SHELL_RESTART')):
             self.displays.restore()
+        # The surfaces of a new session are made for the layout just restored. From here on the shell never waits.
+        self.displays.background = True
         # What the person just set, on any surface, until the hardware has followed.
         self.live = live_values.LiveValues(self._look_again)
         # UPower's estimate from the last status. The main loop never waits for UPower.
@@ -3043,6 +3045,28 @@ class ShellAppearance(A.AppearancePane):
 
 class Outputs(D.DisplaysPane):
     """Use the validated display transaction and watchdog without GTK controls."""
+    background = False      # hardware requests run on the pane's worker, one after another
+    _missed = False         # displays came or went while a change was on its way
+
+    def _off_loop(self, work, done):
+        if not self.background:
+            return super()._off_loop(work, done)
+        def finish(result, error):
+            done(result, error)
+            if self._missed and not (self._applying or self._checking):
+                self._missed = False
+                self.connection_changed()
+            self.changed()
+            return False
+        def run():
+            try:
+                result, error = work(), None
+            except Exception as exc:
+                result, error = None, exc
+            GLib.idle_add(finish, result, error)
+        self._pool.submit(run)
+        return True
+
     def _build_ui(self): self.message = ''
     def _connect_lifecycle_signals(self): pass
     def _sync_ui_from_draft(self): pass
@@ -3082,30 +3106,26 @@ class Outputs(D.DisplaysPane):
 
     def check_connection(self):
         self._debounce_id = 0
-        if self._applying:
-            return False
-        if self._confirming:
-            try:
-                live = self.backend.query()
-            except D.DisplayError:
-                live = []
-            if not self._matches_preview(self._applied_outputs, live):
+        if self._applying or self._checking:
+            self._missed = True
+        elif self._confirming or self.personal and self.backend.is_available():
+            self._off_loop(self._query_or_none, self._connection_looked_at)
+        else:
+            self.refresh()
+        return False
+
+    def _connection_looked_at(self, live, _error):
+        if self._applying or self._checking:
+            self._missed = True
+        elif self._confirming:
+            if not self._matches_preview(self._applied_outputs, live or []):
                 self._revert_changes(reason='Display connection changed. Review the new arrangement.')
                 self.changed()
-            return False
-        if self.personal and self.backend.is_available():
-            try:
-                live = self.backend.query()
-            except D.DisplayError:
-                live = None
-            if live:
-                if self._last_topology is not None and D.topology_signature(live) != self._last_topology:
-                    if self.restore(live=live, quiet=True):
-                        return False
-                self._apply_queried_outputs(live, self._revision)
-                return False
-        self.refresh()
-        return False
+        elif not live:
+            self.refresh()
+        elif (self._last_topology is None or D.topology_signature(live) == self._last_topology
+              or not self.restore(live=live, quiet=True)):
+            self._apply_queried_outputs(live, self._revision)
 
     def _begin_confirmation(self):
         self._confirming = True
@@ -3123,7 +3143,7 @@ class Outputs(D.DisplaysPane):
     def snapshot(self):
         outputs = self.draft_outputs
         item = self.get_draft_output(self.selected_name)
-        data = dict(message=self.message, seconds=self._confirm_remaining if self._confirming else 0)
+        data = dict(message=self.message, busy=self._applying, seconds=self._confirm_remaining if self._confirming else 0)
         if not item and outputs:
             item = next((o for o in outputs if o.enabled), outputs[0])
             self.selected_name = item.name
@@ -3153,6 +3173,8 @@ class Outputs(D.DisplaysPane):
             elif key == 'revert':
                 self._revert_changes()
             return
+        if self._applying:
+            return
         outputs = self.draft_outputs
         item = self.get_draft_output(self.selected_name)
         if key == 'select':
@@ -3161,7 +3183,6 @@ class Outputs(D.DisplaysPane):
             self.draft_outputs = [o.clone() for o in self.live_outputs]
             self.message = ''
         elif key == 'apply':
-            self.refresh(sync=True)
             if self.has_unsaved_changes():
                 self.apply_changes()
         elif item:

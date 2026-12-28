@@ -2294,7 +2294,9 @@ class DisplaysPane:
         self._refresh_pending = False
         self._updating_ui = False
         self._destroyed = False
-        self._applying = False
+        self._applying = False     # the hardware is being changed
+        self._checking = False     # Keep was chosen, and the preview is being looked at once more
+        self._closed = False       # Settings went away while a change was on its way
 
         self.live_outputs: list[DisplayOutput] = []
         self.draft_outputs: list[DisplayOutput] = []
@@ -2514,7 +2516,8 @@ class DisplaysPane:
         self._pool.shutdown(wait=False)
 
     def _on_window_closing(self, *_args):
-        if self._confirming:
+        self._closed = self._applying and not self._confirming
+        if self._confirming and not self._checking:
             self._revert_changes(reason='Settings closed before confirmation; previous display settings restored.')
         return False
 
@@ -2549,6 +2552,17 @@ class DisplaysPane:
         if not self._applying and not self._confirming and self.box.get_mapped():
             self.refresh()
         return True
+
+    def _off_loop(self, work, done):
+        """Run work(), which waits for the compositor, then done(result, error).
+
+        This pane does both at once. The shell's Outputs keeps work() off its main loop.
+        """
+        try:
+            result, error = work(), None
+        except Exception as exc:
+            result, error = None, exc
+        return done(result, error)
 
     # ------------------------------------------------------------------
     # Public API: refresh() and restore()
@@ -2642,51 +2656,55 @@ class DisplaysPane:
                 self._apply_queried_outputs(live, self._revision, user_initiated=False)
             return True
 
-        self._applying = True
-        try:
+        def work():
+            """The outputs as they are now or None, whether they are what was saved, and what went wrong."""
             try:
                 self.backend.dryrun(desired, live)
                 self._arm_rollback(live, 5 * getattr(self.backend, 'timeout', 5) + 2)
             except (DisplayError, OSError) as exc:
-                try:
-                    if topology_signature(self.backend.query()) == topo:
-                        self._last_topology = topo
-                except DisplayError:
-                    pass
-                if not quiet:
-                    self._show_banner(f'Could not start display restore: {exc}', error=True)
-                return False
+                return self._query_or_none(), False, f'Could not start display restore: {exc}'
             try:
                 self.backend.apply(desired, live)
                 refreshed = self.backend.query()
                 if not self._matches_preview(desired, refreshed):
                     raise DisplayError('Connected displays changed during restore.')
             except DisplayError as exc:
-                restored = self._execute_rollback_backend(live)
-                if self._watchdog:
-                    if restored:
-                        self._watchdog.disarm()
-                    else:
-                        self._watchdog.trigger_rollback()
-                try:
-                    cur = self.backend.query()
-                    if topology_signature(cur) == topo:
-                        self._last_topology = topo
-                    if not self._destroyed:
-                        self._apply_queried_outputs(cur, self._revision, user_initiated=False)
-                except DisplayError:
-                    pass
-                if not quiet:
-                    self._show_banner(f'Could not restore saved display settings: {exc}', error=True)
-                return False
+                self._roll_back(live)
+                return self._query_or_none(), False, f'Could not restore saved display settings: {exc}'
             if self._watchdog:
                 self._watchdog.disarm()
-            self._last_topology = topology_signature(refreshed)
-        finally:
+            return refreshed, True, ''
+
+        def done(result, error):
             self._applying = False
-        if not self._destroyed:
-            self._apply_queried_outputs(refreshed, self._revision, user_initiated=False)
-        return True
+            now, restored, problem = result or (None, False, f'Could not restore saved display settings: {error}')
+            # A failure is not tried again until other displays are connected.
+            if now is not None and (restored or topology_signature(now) == topo):
+                self._last_topology = topology_signature(now)
+            if not self._destroyed:
+                self._apply_queried_outputs(now or live, self._revision, user_initiated=False)
+            if problem and not quiet:
+                self._show_banner(problem, error=True)
+            return restored
+
+        self._applying = True
+        return self._off_loop(work, done)
+
+    def _query_or_none(self):
+        try:
+            return self.backend.query()
+        except DisplayError:
+            return None
+
+    def _roll_back(self, snapshot) -> bool:
+        """Put snapshot back, through the watchdog when this process cannot."""
+        restored = self._execute_rollback_backend(snapshot)
+        if self._watchdog is not None:
+            if restored:
+                self._watchdog.disarm()
+            else:
+                self._watchdog.trigger_rollback()
+        return restored
 
     @staticmethod
     def _matches_preview(desired, live):
@@ -3088,88 +3106,106 @@ class DisplaysPane:
                 for b in enabled[:i]:
                     if _rects_overlap(a.x, a.y, *a.logical_size(), b.x, b.y, *b.logical_size()):
                         raise DisplayError('Arrange displays so they do not overlap.')
-            self.backend.dryrun(desired, self.live_outputs)
         except DisplayError as exc:
             self._show_banner(str(exc), error=True)
             return False
 
-        rollback_snapshot = [o.clone() for o in self.live_outputs]
-        self._applying = True
-        self._update_action_buttons()
+        before = [o.clone() for o in self.live_outputs]
 
-        try:
-            self._arm_rollback(rollback_snapshot, 5 * getattr(self.backend, 'timeout', 5) + 2)
-            self.backend.apply(desired, self.live_outputs)
-            # A disabled head can advertise no modes until the compositor
-            # enables it. Pin its automatic choice for the Keep verification.
-            automatic = [o for o in desired if o.enabled and o.active_mode() is None]
-            if automatic:
-                actual = {o.name: o for o in self.backend.query()}
-                for output in automatic:
-                    output.current_mode = actual[output.name].active_mode()
-        except Exception as exc:
+        def work():
+            """The outputs if they are no longer the ones that were arranged, and what went wrong."""
+            now = self.backend.query()
+            if hardware_signature(now) != hardware_signature(before) or not outputs_equivalent(now, before):
+                return now, ''
+            try:
+                self.backend.dryrun(desired, before)
+            except DisplayError as exc:
+                return None, str(exc)
+            try:
+                # From here on the previous layout comes back by itself, even if this process hangs.
+                self._arm_rollback(before, 5 * getattr(self.backend, 'timeout', 5) + 2)
+                self.backend.apply(desired, before)
+                # A disabled head can advertise no modes until the compositor
+                # enables it. Pin its automatic choice for the Keep verification.
+                automatic = [o for o in desired if o.enabled and o.active_mode() is None]
+                if automatic:
+                    actual = {o.name: o for o in self.backend.query()}
+                    for output in automatic:
+                        output.current_mode = actual[output.name].active_mode()
+            except Exception as exc:
+                self._roll_back(before)
+                return None, f'Could not apply display settings: {exc}'
+            return None, ''
+
+        def done(result, error):
             self._applying = False
-            # Ensure immediate rollback if apply failed or partially mutated outputs.
-            restored = self._execute_rollback_backend(rollback_snapshot)
-            if self._watchdog is not None:
-                if restored:
-                    self._watchdog.disarm()
-                else:
-                    self._watchdog.trigger_rollback()
-            self._show_banner(f'Could not apply display settings: {exc}', error=True)
-            self._update_action_buttons()
-            return False
+            if error is not None:
+                self._show_banner(str(error), error=True)
+                self._set_unavailable_state()
+                return False
+            now, problem = result
+            if now is not None:
+                self._apply_queried_outputs(now, self._revision)
+                return False
+            if problem:
+                self._show_banner(problem, error=True)
+                self._update_action_buttons()
+                return False
+            self._rollback_outputs = before
+            self._applied_outputs = [o.clone() for o in desired]
+            self._begin_confirmation()
+            if self._watchdog:
+                self._watchdog.set_deadline(self._confirm_deadline + self.watchdog_grace_seconds)
+            if self._closed:
+                self._on_window_closing()
+            return True
 
-        self._applying = False
-        self._rollback_outputs = rollback_snapshot
-        self._applied_outputs = [o.clone() for o in desired]
-        self._begin_confirmation()
-        if self._watchdog:
-            self._watchdog.set_deadline(self._confirm_deadline + self.watchdog_grace_seconds)
-        return True
+        self._applying, self._closed = True, False
+        self._update_action_buttons()
+        return self._off_loop(work, done)
 
-    def apply_auto_rotation(self, output_name: str | None, transform: str) -> bool:
-        """Apply an orientation sensor transform immediately with no confirmation sheet."""
+    def apply_auto_rotation(self, output_name: str | None, transform: str, finished=None) -> bool:
+        """Turn a display the way its sensor says, with no confirmation sheet.
+
+        finished(turned) follows, unless this returns False without trying.
+        """
         if transform not in ('normal', '90', '180', '270'):
             return False
         if self._applying or self._confirming:
             return False
-        try:
+
+        def work():
             live = self.backend.query()
-        except Exception:
-            return False
-        enabled = [o for o in live if o.enabled]
-        if not enabled:
-            return False
-        target = None
-        if output_name:
-            target = next((o for o in enabled if o.name == output_name), None)
-        if target is None:
-            target = next((o for o in enabled if is_internal_connector(o.name)), None)
-        if target is None and len(enabled) == 1:
-            target = enabled[0]
-        if target is None:
-            return False
-        if target.transform == transform:
-            return True
-        desired = [o.clone() for o in live]
-        for o in desired:
-            if o.name == target.name:
-                o.transform = transform
-                break
-        try:
+            enabled = [o for o in live if o.enabled]
+            target = next((o for o in enabled if o.name == output_name), None) if output_name else None
+            if target is None:
+                target = next((o for o in enabled if is_internal_connector(o.name)), None)
+            if target is None and len(enabled) == 1:
+                target = enabled[0]
+            if target is None:
+                return False, None
+            if target.transform == transform:
+                return True, None
+            desired = [o.clone() for o in live]
+            next(o for o in desired if o.name == target.name).transform = transform
             self.backend.apply(desired, live, include_modes=False, require_supported_modes=False)
-        except Exception:
-            return False
-        self.live_outputs = [o.clone() for o in desired]
-        self.draft_outputs = [o.clone() for o in desired]
-        self._sync_ui_from_draft()
-        if callable(getattr(self, 'changed', None)):
-            try:
-                self.changed()
-            except Exception:
-                pass
-        return True
+            return True, desired
+
+        def done(result, _error):
+            self._applying = False
+            turned, desired = result or (False, None)
+            if desired is not None:
+                self.live_outputs = [o.clone() for o in desired]
+                self.draft_outputs = [o.clone() for o in desired]
+                self._sync_ui_from_draft()
+                if callable(getattr(self, 'changed', None)):
+                    self.changed()
+            if finished is not None:
+                finished(turned)
+            return turned
+
+        self._applying = True
+        return self._off_loop(work, done)
 
     def _begin_confirmation(self) -> None:
         self._confirming = True
@@ -3220,6 +3256,8 @@ class DisplaysPane:
         if not self._confirming:
             self._confirm_timer_id = 0
             return False
+        if self._checking:
+            return True
         remaining = self._confirm_deadline - time.monotonic()
         if remaining <= 0.0:
             self._confirm_timer_id = 0
@@ -3255,39 +3293,48 @@ class DisplaysPane:
 
     def confirm_changes(self) -> bool:
         """Confirm the applied display settings, disarm rollback, and persist if personal."""
-        if not self._confirming:
+        if not self._confirming or self._checking:
             return False
-        try:
-            current_live = self.backend.query()
-        except DisplayError:
-            current_live = []
-        if (time.monotonic() >= self._confirm_deadline
-                or not self._matches_preview(self._applied_outputs or [], current_live)
-                or (self._watchdog and not self._watchdog.active)):
-            self._revert_changes(reason='Display preview could not be verified. Previous settings restored.')
-            return False
-        self._confirming = False
-        self._close_confirm_dialog()
-        if self._watchdog:
-            self._watchdog.disarm()
-        self._rollback_outputs = None
-        self._applied_outputs = None
+        preview, deadline = self._applied_outputs or [], self._confirm_deadline
 
-        self.live_outputs = [o.clone() for o in current_live]
-        self.draft_outputs = [o.clone() for o in current_live]
-        self._last_topology = topology_signature(current_live)
+        def work():
+            """The outputs if they are still the ones that were previewed."""
+            live = self._query_or_none() or []
+            if (time.monotonic() >= deadline or not self._matches_preview(preview, live)
+                    or (self._watchdog and not self._watchdog.active)):
+                return None
+            if self._watchdog:
+                self._watchdog.disarm()
+            return live
 
-        if self.personal:
-            try:
-                self.store.save_confirmed(current_live, current_live)
-                self._show_banner('Display settings saved.', error=False)
-            except (DisplayError, OSError) as exc:
-                self._show_banner(f'Display settings applied, but could not be saved: {exc}', error=True)
-        else:
-            self._show_banner('Display settings applied for this session.', error=False)
+        def done(current_live, _error):
+            self._checking = False
+            if not current_live:
+                self._revert_changes(reason='Display preview could not be verified. Previous settings restored.')
+                return False
+            self._confirming = False
+            self._close_confirm_dialog()
+            self._rollback_outputs = None
+            self._applied_outputs = None
 
-        self._sync_ui_from_draft()
-        return True
+            self.live_outputs = [o.clone() for o in current_live]
+            self.draft_outputs = [o.clone() for o in current_live]
+            self._last_topology = topology_signature(current_live)
+
+            if self.personal:
+                try:
+                    self.store.save_confirmed(current_live, current_live)
+                    self._show_banner('Display settings saved.', error=False)
+                except (DisplayError, OSError) as exc:
+                    self._show_banner(f'Display settings applied, but could not be saved: {exc}', error=True)
+            else:
+                self._show_banner('Display settings applied for this session.', error=False)
+
+            self._sync_ui_from_draft()
+            return True
+
+        self._checking = True
+        return self._off_loop(work, done)
 
     def _execute_rollback_backend(self, snapshot: list[DisplayOutput]) -> bool:
         """Restore `snapshot` through the backend, with a safe mode-less fallback."""
@@ -3324,34 +3371,24 @@ class DisplaysPane:
         self._rollback_outputs = None
         self._applied_outputs = None
 
-        restored = False
-        if snapshot:
-            self._applying = True
-            try:
-                restored = self._execute_rollback_backend(snapshot)
-            finally:
-                self._applying = False
+        def work():
+            restored = self._roll_back(snapshot) if snapshot else False
+            return restored, self._query_or_none() or snapshot
 
-        if self._watchdog is not None:
-            if restored:
-                self._watchdog.disarm()
-            else:
-                # Let the independent watchdog attempt its own rollback before exiting.
-                self._watchdog.trigger_rollback()
-
-        if not self._destroyed:
-            try:
-                live_now = self.backend.query()
-                self.live_outputs = [o.clone() for o in live_now]
-                self.draft_outputs = [o.clone() for o in live_now]
-            except DisplayError:
-                if snapshot:
-                    self.live_outputs = [o.clone() for o in snapshot]
-                    self.draft_outputs = [o.clone() for o in snapshot]
-
+        def done(result, _error):
+            self._applying = False
+            restored, now = result or (False, snapshot)
+            if self._destroyed:
+                return restored
+            if now:
+                self.live_outputs = [o.clone() for o in now]
+                self.draft_outputs = [o.clone() for o in now]
             if restored:
                 self._show_banner(reason, error=False)
             else:
                 self._show_banner('Could not verify display rollback; please check connections.', error=True)
             self._sync_ui_from_draft()
-        return restored
+            return restored
+
+        self._applying = True
+        return self._off_loop(work, done)
