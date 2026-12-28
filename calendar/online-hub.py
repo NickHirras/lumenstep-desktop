@@ -5,7 +5,8 @@
 Speaks the library.sock protocol (one JSON request and one JSON reply per line) for the
 calendar service. Everything is invented; no account, token or network is involved.
 `hub-control.json` in the run directory injects failures while a test is running:
-  {"sources": "normal" | "error" | "empty", "fail": {"<source>": "message"}, "delay": 0.0}
+  {"sources": "normal" | "error" | "empty", "fail": {"<source>": "message"}, "delay": 0.0,
+   "removed": ["<calendar name>"], "gone": ["<event title>"]}
 Every request is appended to hub.log so a test can check what the app sent.
 """
 import json
@@ -129,6 +130,8 @@ def sources():
     if state != "empty":
         for account, calendars in ACCOUNTS.items():
             for key, name, readonly in calendars:
+                if name in control().get("removed", []):
+                    continue
                 out.append({"source": source_id(account, key), "name": name, "account": account,
                             "readonly": readonly, "status": "Up to date", "kind": "calendar"})
     return {"sources": out}
@@ -167,7 +170,7 @@ def listing(request):
     with lock:
         for event in events.get(source, []):
             first, last = row(source, event)["start"], row(source, event)["end"]
-            if first < end and (last > start or first >= start):
+            if first < end and (last > start or first >= start) and event["title"] not in control().get("gone", []):
                 found.append(row(source, event))
     found.sort(key=lambda r: (r["start"], r["title"]))
     offset, limit = request.get("offset", 0), min(request.get("limit", 100), 2000)

@@ -352,6 +352,54 @@ xdotool windowfocus "$win" key alt+q
 timeout 5 tail --pid="$app" -f /dev/null
 wait "$app"
 
+# An edit whose event is gone, then whose calendar is gone, is still shown. Nothing is saved
+# anywhere until a calendar is chosen, and Cancel discards it.
+launch run-lost.log
+waitlog run-lost.log 'Calendar loaded Side project'
+click 600 486
+waitlog run-lost.log 'selected 2026-12-15, Hack night'
+key Return
+ed=$(editor 'Edit event')
+type_text 'Hack night, moved to Room 4'
+leave() { xdotool windowfocus "$ed" key alt+w sleep .4 windowfocus "$win" key alt+q; wait "$app"; }
+leave
+control '{"gone": ["Hack night"]}'
+launch run-gone.log
+waitlog run-gone.log 'has lost its event: This event was deleted or moved'
+ed=$(editor 'New event')
+import -window "$ed" 20c-event-gone.png
+leave
+control '{"removed": ["Side project"]}'
+launch run-removed.log
+waitlog run-removed.log 'Calendar draft restored:'
+ed=$(editor 'New event')
+key Return
+waitlog run-removed.log 'Calendar editor error: Choose a calendar to save this event in.'
+write_count 5
+key Escape
+waitlog run-removed.log 'Calendar draft discarded:'
+xdotool windowfocus "$win" key alt+q
+wait "$app"
+control '{}'
+launch run-lost2.log
+waitlog run-lost2.log 'Calendar loaded Side project'
+click 600 486
+waitlog run-lost2.log 'selected 2026-12-15, Hack night'
+key Return
+ed=$(editor 'Edit event')
+type_text 'Hack night, moved to Room 4'
+leave
+control '{"removed": ["Side project"]}'
+launch run-removed2.log
+waitlog run-removed2.log 'has lost its event: This event’s calendar was removed'
+ed=$(editor 'New event')
+import -window "$ed" 20d-calendar-removed.png
+key Escape
+waitlog run-removed2.log 'Calendar draft discarded:'
+write_count 5
+xdotool windowfocus "$win" key alt+q
+wait "$app"
+
 # Account service trouble: reported with a way out, never a blank calendar.
 control '{"sources": "error"}'
 launch run2.log

@@ -619,6 +619,15 @@ static NSComparisonResult compareDraftRecords(NSDictionary *a, NSDictionary *b, 
     return editor;
 }
 
+// An edit whose event cannot take it any more is shown as a new event, never kept out of sight.
+- (BOOL)openLostDraft:(NSDictionary *)entry because:(NSString *)reason {
+    NSMutableDictionary *draft=[NSMutableDictionary dictionaryWithDictionary:entry];
+    [draft setObject:reason forKey:@"notice"];
+    [self openEditorForDraft:draft item:nil day:parseDay([entry objectForKey:@"startDay"])?:today minute:-1];
+    CalendarLog(@"Calendar draft has lost its event: %@",reason);
+    return YES;
+}
+
 - (BOOL)restoreDraftEntry:(NSDictionary *)entry allowOnlineDefer:(BOOL)deferOnline {
     NSString *kind=[entry objectForKey:@"kind"];
     NSString *key=[entry objectForKey:@"draftKey"];
@@ -675,6 +684,8 @@ static NSComparisonResult compareDraftRecords(NSDictionary *a, NSDictionary *b, 
         for (AgendaCalendar *cal in [accounts calendars]) {
             if ([cal->key isEqual:calKey]) { targetCal=cal; break; }
         }
+        if (!targetCal && [accounts loadedSources])
+            return [self openLostDraft:entry because:@"This event’s calendar was removed. Choose another to save a new event, or Cancel to discard this draft."];
         if (!targetCal || !targetCal->loaded) return NO;
         for (NSArray *dayList in [targetCal->byDay allValues]) {
             for (AgendaItem *candidate in dayList) {
@@ -684,19 +695,21 @@ static NSComparisonResult compareDraftRecords(NSDictionary *a, NSDictionary *b, 
                         [self openEditorForDraft:entry item:candidate day:midnight([candidate start]) minute:-1];
                         return YES;
                     }
-                    return NO;
+                    return [self openLostDraft:entry because:@"This event can no longer be changed. Choose a calendar to save a new event, or Cancel to discard this draft."];
                 }
             }
         }
         NSCalendarDate *eventDay=parseDay([entry objectForKey:@"eventDay"]);
-        if (eventDay && !restoredOnlineRangeFetch) {
-            NSTimeInterval ts=[eventDay timeIntervalSince1970];
-            if (ts<targetCal->loadedStart || ts>=targetCal->loadedEnd) {
+        NSTimeInterval ts=[eventDay timeIntervalSince1970];
+        if (eventDay && (ts<targetCal->loadedStart || ts>=targetCal->loadedEnd)) {
+            // One month at a time: the next draft asks for its own once this one is shown.
+            if (!restoredOnlineRangeFetch) {
                 restoredOnlineRangeFetch=YES;
                 [self selectDay:eventDay event:nil];
             }
+            return NO;
         }
-        return NO;
+        return [self openLostDraft:entry because:@"This event was deleted or moved elsewhere. Save it as a new event, or Cancel to discard this draft."];
     }
     return NO;
 }
@@ -709,6 +722,7 @@ static NSComparisonResult compareDraftRecords(NSDictionary *a, NSDictionary *b, 
         if ([kind isEqual:@"new"] && ![accounts loadedSources]) continue;
         if ([self restoreDraftEntry:entry allowOnlineDefer:NO]) {
             [pendingOnlineDrafts removeObjectIdenticalTo:entry];
+            restoredOnlineRangeFetch=NO;
             restoredAny=YES;
         }
     }

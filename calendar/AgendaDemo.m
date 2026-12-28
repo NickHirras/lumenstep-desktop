@@ -6942,18 +6942,20 @@ static NSString *liveFieldString(NSTextField *field) {
     syncing=YES;
     if (!item) {
         NSString *calKey=[draft objectForKey:@"calendarKey"];
-        if ([calKey length]) {
-            BOOL matched=NO;
-            for (NSUInteger i=0;i<[targets count];i++) {
-                if ([((AgendaCalendar *)[targets objectAtIndex:i])->key isEqual:calKey]) {
-                    [calendarPop selectItemAtIndex:i];
-                    matched=YES;
-                    break;
-                }
-            }
-            if (!matched && [targets count])
-                [messageLabel setStringValue:@"Original calendar unavailable. Choose a calendar before saving."];
+        BOOL matched=NO;
+        for (NSUInteger i=0;i<[targets count] && !matched;i++) {
+            if (![((AgendaCalendar *)[targets objectAtIndex:i])->key isEqual:calKey]) continue;
+            [calendarPop selectItemAtIndex:i];
+            matched=YES;
         }
+        NSString *notice=[draft objectForKey:@"notice"];
+        if (!matched && [targets count]) {
+            // Never pick another calendar for the person.
+            [calendarPop addItemWithTitle:@"Choose a calendar"];
+            [calendarPop selectItemAtIndex:[targets count]];
+            if (!notice) notice=@"Original calendar unavailable. Choose a calendar before saving.";
+        }
+        if (notice) [messageLabel setStringValue:notice];
     }
     [titleField setStringValue:[draft objectForKey:@"title"]?:@""];
     [locationField setStringValue:[draft objectForKey:@"location"]?:@""];
@@ -7382,7 +7384,7 @@ static NSString *liveFieldString(NSTextField *field) {
     NSString *problem=[self gather:&title start:&start end:&end allDay:&allDay];
     if (problem) { CalendarLog(@"Calendar validation: %@",problem); [self setBusy:NO message:problem failed:YES]; return; }
     NSString *location=[[locationField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (!item && [calendarPop indexOfSelectedItem]<0) { [self setBusy:NO message:@"Choose a writable calendar." failed:YES]; return; }
+    if (!item && ![[self selectedCalendarKey] length]) { [self setBusy:NO message:@"Choose a calendar to save this event in." failed:YES]; return; }
     AgendaCalendar *target=item?source:[targets objectAtIndex:[calendarPop indexOfSelectedItem]];
     if (![target writable] || (target->online && (![[[surface accounts] calendars] containsObject:target] ||
         (item && ![baseAccount isEqual:target->account])))) {
