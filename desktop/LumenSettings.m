@@ -230,7 +230,7 @@ static const Destination destinations[]={
     {8,@"Archives",@"Archives",@"zip tar gz 7z xz"},
     {8,@"Packages",@"Packages",@"deb store software"},
     {8,@"defaults.filter",@"File Types",@"mime extension protocol scheme open with"},
-    {6,@"powerProfile",@"Power mode",@"performance balanced power saver profile energy"},
+    {6,@"powerProfile",@"Power mode",@"tlp performance balanced power saver profile energy"},
     {6,@"stayAwake",@"Stay awake",@"keep awake unlocked caffeine prevent sleep presentation agent"},
     {6,@"agentKeepAwake",@"Keep awake while AI agents work",@"assistant jobs mcp claude codex copilot t3 live activity background"},
     {6,@"sshKeepAwake",@"Keep awake for remote sign-ins",@"remote ssh ac power terminal server plugged in"},
@@ -5836,7 +5836,8 @@ static BOOL wholeState(id message) {
     if (number(power,@"tlpActive") || [modes count]>=2 || field(state,@"brightness") || field(power,@"kbdBrightness"))
         [self heading:@"Brightness and power mode"];
     NSInteger mode=number(state,@"powerProfileIndex");
-    if (number(power,@"tlpActive")) [self row:@"Power mode" detail:@"Managed by TLP"];
+    if (number(power,@"tlpActive")) [self row:@"Power mode"
+        detail:@"TLP, a battery program installed on this computer, sets this for you. Change it in TLP’s own settings."];
     else if ([modes count]>=2) {
         if (live) [self choice:@"Power mode" key:@"powerProfile" items:modes index:(int)mode];
         else [self row:@"Power mode" detail:text(state,@"powerProfileLabel")];
