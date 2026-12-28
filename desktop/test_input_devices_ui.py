@@ -120,7 +120,7 @@ def is_selected(d: Driver, name: str) -> bool:
 
 def focus_tab(d: Driver, name: str):
     """Reach the selected tab by keyboard, starting from the text above the tabs."""
-    box = d.node('Set keyboard, pointer and on-device voice dictation preferences').get_extents(Atspi.CoordType.SCREEN)
+    box = d.node('Keyboard, mouse, touchpad and typing by voice').get_extents(Atspi.CoordType.SCREEN)
     d.xdo('mousemove', str(box.x + 12), str(box.y + 8), 'sleep', '.2', 'click', '1')
     for _ in range(5):
         if d.focus() == [name]:

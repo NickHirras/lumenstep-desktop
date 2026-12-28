@@ -241,7 +241,7 @@ class Diagnose(unittest.TestCase):
         self.assertIn('Still kept awake', ' '.join(diagnostics.verify(report, self.fetch)['lines']))
         self.assertIn('Claude Code, SSH session', ' '.join(self.ask(question)['lines']))
         self.state.update(autoAwakeReasons=[], effectiveKeepAwake=False, sleepDelaySeconds=0)
-        self.assertIn('Automatic sleep is off', ' '.join(self.ask(question)['lines']))
+        self.assertIn('Automatic suspend is off', ' '.join(self.ask(question)['lines']))
         with patch('settings.PERSONAL', False):
             self.assertIn('personal login', ' '.join(self.ask(question)['lines']))
 

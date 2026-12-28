@@ -979,7 +979,7 @@ def _run_settings_ui(app: str, theme: str, out: str) -> None:
         assert Path(out, 'settings-page').read_text().strip() == 'Input Devices'
         d.shot('settings-dictation-light')
 
-        # 2. Toggle Enable Voice Dictation with Space
+        # 2. Turn Voice Dictation on with Space
         d.key('space')
         msg = expect(d.messages(), 'dictation.enabled')
         assert msg[1] == 1, msg

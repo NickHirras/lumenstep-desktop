@@ -78,11 +78,11 @@ static const SettingsPage settingsPages[] = {
      @"continuity phone quick share nearby send device pair hotspot handoff storage pixel android files visibility everyone drop ocr transcribe"},
     {20, Hardware, @"Casting", @"Show your screen or play sound on a TV or speaker nearby",
      @"cast casting chromecast google tv sony bravia airplay airplay 2 apple tv miracast wireless display screen mirroring wifi direct mice raop speaker tv"},
-    {1, Hardware, @"Sound", @"Choose default audio and webcam devices and adjust levels",
+    {1, Hardware, @"Sound", @"Speakers, microphone and camera",
      @"audio media volume mute unmute speakers input output device level microphone mic headphones webcam camera video"},
     {3, Hardware, @"Displays", @"Arrange your monitors and apply changes to preview them",
      @"monitors resolution and refresh rate scale scaling rotation rotate orientation arrangement layout identify screen portrait landscape move selected enable apply changes reset"},
-    {10, Hardware, @"Input Devices", @"Set keyboard, pointer and on-device voice dictation preferences",
+    {10, Hardware, @"Input Devices", @"Keyboard, mouse, touchpad and typing by voice",
      @"keyboard mouse touchpad pointing stick trackpoint dictation voice speech whisper microphone rambler typing"},
     {18, Hardware, @"Printers", @"Add printers and manage print queues",
      @"printer printing print queue jobs documents ink toner supplies paper default test page add remove pause resume cancel airprint ipp usb network driverless cups"},
@@ -93,7 +93,7 @@ static const SettingsPage settingsPages[] = {
      @"typography typeface family desktop system terminal monospace nerd larger smaller bigger restore defaults"},
     {7, Personalization, @"Desktop & Dock", @"Choose a wallpaper and customize your dock",
      @"wallpaper backgrounds pictures browse collection gallery add folder icons size small medium large visibility hide auto-hide autohide dodge windows always visible fullscreen startup open at login restore previous session reopen windows crash recovery clock time format 12-hour 24-hour 12h 24h am/pm am pm military time zone timezone date travel"},
-    {8, Personalization, @"Default Apps", @"Choose which applications open files, links and console apps",
+    {8, Personalization, @"Default Apps", @"Choose which app opens your files and links",
      @"applications associations open with terminal console emulator xdg-terminal-exec folders directories file manager plain text markdown pdf jpeg jpg png webp svg images video streams iptv watch audio music listen feeds rss opml reader fonts archives zip web links protocols uri schemes email mailto browser files calendar ics contacts vcard packages deb store"},
 
     {17, System, @"Actions & AI", @"Press Super+A anywhere, click Assistant in the Dock, or press Shift+Enter in Actions (Super+/)",
@@ -1230,8 +1230,10 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     BOOL connecting=number(device,@"connecting");
     CGFloat pad=LMSpace3;
     CGFloat btnH=MAX(LMSizeControl,round(30.0*textScale));
-    CGFloat pW=primaryBtn ? MAX(78.0,ceil([LMFont(LMTypeLabelSize*textScale,NO) widthOfString:[primaryBtn title]])+LMSpace6) : 0;
-    CGFloat sW=secondaryBtn ? MAX(72.0,ceil([LMFont(LMTypeLabelSize*textScale,NO) widthOfString:[secondaryBtn title]])+LMSpace6) : 0;
+    NSFont *btnFont=LMFont(LMTypeLabelSize*textScale,NO);
+    [primaryBtn setFont:btnFont]; [secondaryBtn setFont:btnFont];
+    CGFloat pW=primaryBtn ? MAX(78.0,ceil([btnFont widthOfString:[primaryBtn title]])+LMSpace6) : 0;
+    CGFloat sW=secondaryBtn ? MAX(72.0,ceil([btnFont widthOfString:[secondaryBtn title]])+LMSpace6) : 0;
     if (compact) {
         CGFloat by=h-pad-btnH;
         CGFloat bx=pad;
@@ -1402,6 +1404,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     CGFloat pad=LMSpace3;
     CGFloat btnH=MAX(LMSizeControl,round(30.0*textScale));
     NSFont *btnFont=LMFont(LMTypeLabelSize*textScale,NO);
+    [primaryBtn setFont:btnFont]; [secondaryBtn setFont:btnFont];
     CGFloat pW=primaryBtn ? MAX(88.0,ceil([btnFont widthOfString:[primaryBtn title]])+LMSpace6) : 0;
     CGFloat sW=secondaryBtn ? MAX(76.0,ceil([btnFont widthOfString:[secondaryBtn title]])+LMSpace6) : 0;
     if (compact) {
@@ -1566,6 +1569,7 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     CGFloat pad=LMSpace3;
     CGFloat btnH=MAX(LMSizeControl,round(30.0*textScale));
     NSFont *btnFont=LMFont(LMTypeLabelSize*textScale,NO);
+    [removeBtn setFont:btnFont];
     CGFloat rW=removeBtn ? MAX(76.0,ceil([btnFont widthOfString:[removeBtn title]])+LMSpace6) : 0;
     CGFloat swW=LMSizeSwitchWidth, swH=LMSizeSwitchHeight;
     if (compact) {
@@ -5965,9 +5969,9 @@ static BOOL wholeState(id message) {
     if (downloading) {
         [self buttons:[NSArray arrayWithObject:[self button:@"Cancel Model Download" key:@"dictation.cancelPrepare"]]];
     } else {
-        NSButton *prep=[self button:@"Prepare Offline Model…" key:@"dictation.prepare"];
+        NSButton *prep=[self button:@"Download Speech Model…" key:@"dictation.prepare"];
         [prep setEnabled:!selectedReady && canPrepare];
-        [prep setToolTip:selectedReady ? @"This speech model is already installed and ready offline" : (canPrepare ? @"Download and verify a local offline Whisper speech model" : @"Available only in online personal sessions")];
+        [prep setToolTip:selectedReady ? @"This speech model is already on this computer" : (canPrepare ? @"Download what this computer needs to understand speech. Nothing you say leaves it." : @"Available only in online personal sessions")];
         [self buttons:[NSArray arrayWithObject:prep]];
     }
     NSString *modelStatus=text(dict,@"modelStatus");
@@ -6008,12 +6012,12 @@ static BOOL wholeState(id message) {
             key:@"input.touch.longPress" on:number(d,@"touch.longPress")];
     if ([ar count] && (number(ar,@"available") || number(ar,@"enabled"))) {
         NSSwitch *rot=[self check:@"Automatic screen rotation"
-                           detail:@"Rotate the built-in display between landscape and portrait as you turn the device"
+                           detail:@"The picture stays upright as you turn the device."
                               key:@"autorotate.enabled" on:number(ar,@"enabled")];
         [rot setEnabled:number(ar,@"available")];
     }
     if ([osk count]) {
-        [self heading:@"Convertible & Touch Keyboard"];
+        [self heading:@"On-Screen Keyboard"];
         NSArray *actNames=field(osk,@"activationNames");
         if ([actNames count])
             [self choice:@"Show on-screen keyboard" key:@"osk.activation" items:actNames index:number(osk,@"activation")];
@@ -6102,7 +6106,7 @@ static BOOL wholeState(id message) {
     [self slider:@"Pointer speed" key:[@"input." stringByAppendingString:speed] min:0 max:100 value:number(d,speed)];
     if (tab==1) {
         [self check:@"Pointer acceleration"
-             detail:@"Adjust cursor distance with movement speed for faster travel across displays."
+             detail:@"The pointer goes farther when you move the mouse quickly."
                 key:[@"input." stringByAppendingString:accel] on:number(d,accel)];
     } else if (tab==2) {
         [self check:@"Tap to click" detail:@"Lightly tap the touchpad with one finger to click"
@@ -6340,8 +6344,8 @@ static BOOL wholeState(id message) {
     if ([ar count]) {
         BOOL avail=number(ar,@"available");
         NSSwitch *rot=[self check:@"Automatic screen rotation"
-                           detail:avail ? @"Rotate the built-in display between landscape and portrait as you turn the device."
-                                        : @"Requires a built-in orientation sensor on a tablet or convertible laptop."
+                           detail:avail ? @"The picture stays upright as you turn the device."
+                                        : @"This computer has no sensor that tells which way it is held."
                               key:@"autorotate.enabled" on:avail && number(ar,@"enabled")];
         [rot setEnabled:avail];
     }
@@ -7364,7 +7368,7 @@ static BOOL wholeState(id message) {
     [set setToolTip:[place length] ? @"Change My place" : @"Set My place"];
     [set setEnabled:!busy];
     LMPreferenceRow *row=[form addRow:[place length] ? @"Change to" : @"Town or city" controls:[NSArray arrayWithObjects:town,set,nil]];
-    [row setDetail:@"Kept locally to ~1 km for weather and regional widgets (looked up via Open-Meteo)"];
+    [row setDetail:@"For local weather. Open-Meteo looks it up, and only the rough area is kept."];
     row->gap=LMSpace4;
     if ([place length]) [self buttons:[NSArray arrayWithObject:[self button:@"Remove My Place" key:@"place.clear"]]];
 }
@@ -7530,7 +7534,7 @@ static BOOL wholeState(id message) {
     NSString *vis=text(cont,@"visibility");
     NSInteger visIdx=number(cont,@"visibilityIndex");
     if (visIdx<0 || visIdx>2) visIdx=0;
-    NSString *visDetail=[vis isEqual:@"hidden"] ? @"Outbound only — other devices cannot send files to this computer."
+    NSString *visDetail=[vis isEqual:@"hidden"] ? @"Other devices cannot send files to this computer. You can still send to them."
         : ([vis isEqual:@"everyone"] ? @"Nearby devices can offer files for 10 minutes before reverting to Paired Devices."
         : @"Only your paired devices can send files or hand off work to this computer.");
     [self choice:@"Visible to" detail:visDetail key:@"continuity.visibility"
@@ -8334,7 +8338,7 @@ static BOOL wholeState(id message) {
             if (![order count]) {
                 [self row:@"File associations" detail:@"No registered applications"];
             } else {
-                NSButton *reset=[self button:@"Restore default associations" key:@"defaults.reset"];
+                NSButton *reset=[self button:@"Restore Default Apps" key:@"defaults.reset"];
                 [reset setEnabled:sections ? (BOOL)number(sections,@"hasCustom") : YES];
                 [self buttons:[NSArray arrayWithObject:reset]];
             }

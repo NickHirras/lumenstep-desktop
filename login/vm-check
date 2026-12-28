@@ -239,7 +239,7 @@ if grep -q lumen.profile=session /proc/cmdline; then
     click 100 56
     sleep 1
     guest wlrctl toplevel list state:active | grep "System Settings"
-    guest wtype -M ctrl -k f -m ctrl -s 120 -d 22 "Scan for Wi-Fi" -s 160 -k Return
+    guest wtype -M ctrl -k f -m ctrl -s 120 -d 22 "Search for networks" -s 160 -k Return
     sleep 4
     guest grim - >/dev/virtio-ports/org.lumenstep.wifi
     guest wlrctl toplevel close state:active
