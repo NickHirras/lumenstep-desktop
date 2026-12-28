@@ -91,6 +91,9 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Another program could pose as the network menu** in the panel. Covered by `desktop/test_tray.py`.
 - **A damaged picture** closed the widgets or the wallpaper. It is shown as no picture. Covered by `desktop/test_backgrounds.py`.
 - **Text read from the screen** was gone after signing out. It is kept as a draft in Editor.
+- **A copy to Trash that was cut off** left items without the place they came from, so they could not be put back. That is written first now. Covered by `desktop/test_home_screen.py`.
+- **A phone's photo** lay on its side in Clipboard History. Covered by `desktop/test_clipboard.py`.
+- **Casting a window** waited for the displays on the panel's main loop. Covered by `desktop/test_status_controls.py`.
 
 ### Assistant and automation (2B)
 
@@ -122,6 +125,12 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **A long log or a file of short lines** stopped Quick Look for seconds. It shows the beginning and says how long the file is. Text from an older Windows can be read.
 - **A heavy PDF page froze Preview** for as long as it took. Pages are drawn away from the window now, and only the ones that are looked at. Covered by `preview/LPTests.m`.
 - **A damaged GIF or TIFF** could crash Files or Preview, and a small file could take all the memory. Covered by `kit/photo-test.m`.
+- **A copy that was cut off** by a drive that was pulled out left a hidden folder as large as the copy. The next copy to that place clears it away, and never one that is still being written. Covered by `files/tree-test.m`.
+- **Hidden items stayed in Trash** after Empty Trash, and an item whose name is in an old encoding was missing without a word. Files says how many there are, and offers to give them readable names.
+- **A name can no longer pass a program off as a photo** in Files. Hidden marks in it are left out, and a warning says what kind of file it is.
+- **Searching a PDF or copying its text** froze Preview on a page made to never end. Both have a thread of their own and can be canceled. Covered by `preview/LPTests.m`.
+- **A new folder on a busy disk** was not selected, so the letters typed for its name were taken as commands.
+- **The cover picture inside a song or film** was decoded at any size it claimed, and a moving GIF was read whole to show its first picture.
 
 ### People and accounts (2D)
 
@@ -139,6 +148,8 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - A damaged or sideways **picture in a message or a contact** shows safely and upright. A contact's photo is kept at the size it is drawn, not the tens of megabytes of the original.
 - A full Trash no longer blocks **deleting a contact**: Contacts names what would make room and asks.
 - A full Calendar draws quickly, because it remembers which days an event falls on.
+- **Reminders came only while Calendar was open.** A small program without a window gives them now, once each, also after a sleep, a change of the clock or time zone, or a crash. Covered by `calendar/test-reminders`.
+- **An edited contact** could not be saved while Trash was full. Covered by `contacts/test-local-recovery`.
 
 ### Media (2E)
 
@@ -153,6 +164,10 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Recorder** kept a whole recording in memory and stopped answering after **Stop** while it made the transcript. A recording is playable at once now, and the words follow in the background, with progress, **Cancel** and **Try Again**. Covered by `recorder/tests.m`.
 - **A podcast feed, playlist or song tag made to be hostile** could freeze Listen for minutes. Covered by `music/tests_engine.m` and `music/test_sources.py`.
 - **Listen's icons** could not be seen in dark, and several buttons in Listen and Watch showed a question mark where a symbol was missing from the typeface.
+- **A Google Cast device was trusted by its name.** It now has to prove that it is the one that was cast to before, and gets nothing if it cannot. Covered by `desktop/test_casting.py`.
+- **Listen and Watch stopped** for up to a second and a half at each cast command. They go on playing until the television has answered. Covered by `tv/tests_tv.m` and `music/services-test`.
+- **Recorder wrote down every language as English.** It finds the language spoken now, and says so when its model knows only English. Covered by `recorder/tests.m`.
+- **A wrong password in Connect to Library** closed the sheet in Listen and lost what was typed.
 
 ### Editor, Terminal, Reader and small apps (2G)
 - **ProjectCenter and Interface Builder** emptied a project when the disk was full, and ProjectCenter emptied source text in an older encoding. Files are now written whole before they take the place of the old ones, and another app's change is kept beside yours. Covered by `projectcenter/test-safe.sh` and `gorm/tests/safe`.
@@ -186,25 +201,24 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Assistant** starts with one step, **Install…** or **Sign In…**, in place of suggestions nothing could answer. A question is as tall as its content and says what **Allow in Thread** covers. A failed reply gives its whole reason and puts the message back in the composer.
 - **Mail** has a calmer toolbar while reading, and shows Previous and Next only when the list is hidden. **Discard** acts at once and can be undone for 30 days. Without an account, **Accounts…** stands where **Send** would be.
 - **Files** says what a job did in one sentence, such as "3 items copied to “Notes”", where it counted "3 complete, 0 failed, 0 skipped, 0 pending". A name that is already in use shows both items with their size and date, and says which is newer.
+- **Places in Files** go by the names in the sidebar. Trash no longer reads "Home, .local, share, Trash".
 - **Preview** says in the middle of the window why a file did not open and what to do, where it used to show an empty window with small print.
+- **Preview's tools** are called Box, Pen and Marks, and the size of a page is in inches or centimeters.
 - **Listen** says what is missing on an empty page and what to do, finds radio by a kind of music or a place, such as jazz or Vermont, and tells no internet from no match.
 - **Watch** opens on "What would you like to watch?" with free TV, a video or a link, where it used to ask for playlists and guides. A channel that fails says so where the picture would be, with **Try Again** and **Next Channel**.
 - **Notifications** look like the calendar beside them. With nothing to read there is no search field and no footer, only "All caught up".
 - **Widgets, search, the overview and the Dock's menus** say things once and in everyday words. A widget has one sentence about what it is for, where it listed grid sizes and refresh modes.
+- **A widget's menu** had up to 25 commands in one list. It has a few now, and Size, Show On, Workspace and When to Show each open a short list. **Workspace** is the one word for what was also called a desk or a desktop.
+- **A screenshot** says where it was saved, with **Show in Files**. **Change Wallpaper…** is where the desktop is right-clicked, and Applications shows a scroller when there is more.
 - **Clipboard History** says what it keeps, for how long, and that passwords can end up in it, before it is turned on.
 - **Editor, Terminal, Reader, Chess and Fonts** say what happened and what to do, in place of system errors, "faces", "lingering" and HTTP numbers.
 - **Calculator** starts with the plain keypad, an empty **Reader** offers Subscribe, and **Dictionary** suggests the words a person may have meant.
 
 ## Open
 
-- Files does not show items whose names are in an old encoding, and Empty Trash leaves hidden items.
-- A drive that is pulled out during a copy keeps a hidden, unfinished folder.
-- Searching a PDF, copying its text and reading text from a scan still work on Preview's main loop.
-- Listen and Watch wait for a television on their main loop, now for 1.5 seconds at most. `LMSend` in the kit is ready for them.
 - Welcome, First Start and the installer do not follow the large text setting.
 - Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.
 - Editor and Mail do not use `LMLifetime` to end when the system asks them to. In the tests' X session Editor once hung there. A LumenStep session does not have that handler.
 - Virtual Machines selects the first machine when the selected one goes away by itself (`receivedLibrary:` in `virtual-machines/main.m`). The other lists that act at once now select nothing.
-- Calendar gives its reminders only while it is open.
 - Reader can pause for about a second when a search starts moments after a library of 20,000 articles opens.
 - When a full-screen program runs in Terminal and the window is made shorter, a few wrong lines can end up in the scrollback.
