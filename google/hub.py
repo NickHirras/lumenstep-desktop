@@ -543,6 +543,7 @@ def mount_loop(runtime, stop):
     try:
         while not stop.is_set() and runtime.is_dir():
             try:
+                mounts.sweep()
                 config = settings()
                 desired = config.get("drives", {})
                 if desired:
@@ -551,46 +552,55 @@ def mount_loop(runtime, stop):
                 mounts.update(desired)
             except Exception as error:
                 report("mount", error)
-            stop.wait(4)
+            # The session's folder goes when it ends. See that within a second, whatever the main loop is doing.
+            for _ in range(4):
+                if stop.wait(1) or not runtime.is_dir():
+                    break
     finally:
-        mounts.update({})
+        mounts.finish()
 
 
 def serve(runtime):
     stop = threading.Event()
-    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    # A session that ends hangs up on its programs. Without an answer to that this one would be gone at
+    # once, and leave its Drives open for the next login to run into.
+    for ending in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(ending, lambda *_: stop.set())
     mounts = threading.Thread(target=mount_loop, args=(runtime, stop), daemon=True)
     mounts.start()
-    path = runtime / "library.sock"
-    path.unlink(missing_ok=True)
-    with Server(str(path), Handler) as server:
-        library = server.library = Library(runtime)
-        server.timeout = 1
-        changed = None
-        context = GLib.MainContext.default()
-        next_refresh = time.monotonic() + 120
-        notify(runtime)
-        while not stop.is_set() and runtime.is_dir():
-            server.handle_request()
-            # EDS queues backend-property-changed on the default context.
-            for _ in range(64):
-                if not context.iteration(False):
-                    break
-            library.source_changes("contacts")
-            library.source_changes("calendar")
-            config = ROOT / "accounts.json"
-            control_revision = runtime / "accounts.updated"
-            stamp = tuple(f.stat().st_mtime_ns if f.exists() else 0 for f in (config, control_revision))
-            if any(library.issues.get(s) and time.monotonic() - when > 30
-                   for s, when in list(library.updated.items())):
-                next_refresh = 0
-            if stamp != changed or time.monotonic() >= next_refresh:
-                changed = stamp
-                library.updated.clear()
-                next_refresh = time.monotonic() + 120
-                notify(runtime)
-    stop.set()
-    mounts.join(12)
+    try:
+        path = runtime / "library.sock"
+        path.unlink(missing_ok=True)
+        with Server(str(path), Handler) as server:
+            library = server.library = Library(runtime)
+            server.timeout = 1
+            changed = None
+            context = GLib.MainContext.default()
+            next_refresh = time.monotonic() + 120
+            notify(runtime)
+            while not stop.is_set() and runtime.is_dir():
+                server.handle_request()
+                # EDS queues backend-property-changed on the default context.
+                for _ in range(64):
+                    if not context.iteration(False):
+                        break
+                library.source_changes("contacts")
+                library.source_changes("calendar")
+                config = ROOT / "accounts.json"
+                control_revision = runtime / "accounts.updated"
+                stamp = tuple(f.stat().st_mtime_ns if f.exists() else 0 for f in (config, control_revision))
+                if any(library.issues.get(s) and time.monotonic() - when > 30
+                       for s, when in list(library.updated.items())):
+                    next_refresh = 0
+                if stamp != changed or time.monotonic() >= next_refresh:
+                    changed = stamp
+                    library.updated.clear()
+                    next_refresh = time.monotonic() + 120
+                    notify(runtime)
+    finally:
+        # Also when the session's folder went in the middle of something above. Longer than Mounts.close() takes.
+        stop.set()
+        mounts.join(30)
 
 
 def respond(req):

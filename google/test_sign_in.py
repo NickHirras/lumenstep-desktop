@@ -10,6 +10,7 @@ else every test here is skipped.
 import base64
 import configparser
 import contextlib
+import fcntl
 import hashlib
 import html
 import http.client
@@ -18,6 +19,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import ssl
@@ -1070,7 +1072,8 @@ class Rclone(Fixture):
                 mounts.update(dict(key=EMAIL))
             finally:
                 os.umask(old)
-            given = Path(launch.call_args.args[0][2])
+            words = launch.call_args.args[0]
+            given = Path(words[words.index("--config") + 1])
             self.assertEqual(given.read_bytes(), config)
             self.assertEqual(given.stat().st_mode & 0o777, 0o600)
             self.assertEqual(mounts.errors, {})
@@ -1181,6 +1184,197 @@ class Mounted(Fixture):
         time.sleep(35)
         self.assertEqual(self.names("Letters"), ["New.txt", "Sent.txt"])
         self.assertEqual((self.files / "Letters/New.txt").read_bytes(), b"Written here")
+
+
+# The account service of a session, with two Drives on. Everything about them is real: the service's own loop
+# and signals, rclone, FUSE and the lock. Only the list of accounts and the mail library are stand-ins.
+SERVICE = f'''
+import os, sys
+from pathlib import Path
+sys.path[:0] = [{str(HERE)!r}, {str(WORK)!r}]
+import hub, drive_mount
+from ring import Ring
+drive_mount.keyring = Ring
+os.umask(0o077)
+drives = dict(home={EMAIL!r}, work={OTHER!r})
+hub.settings = lambda: dict(servers=dict(), disabled=dict(), drives=drives)
+hub.accounts = lambda config: dict((key, (dict(email=email, enabled=["files"]), None)) for key, email in drives.items())
+class Library:
+    def __init__(self, runtime): self.issues, self.updated = dict(), dict()
+    def source_changes(self, service): pass
+hub.Library = Library
+if os.environ.get("TEST_OLD_SERVICE"):   # As it was: nothing ends rclone when the service is gone.
+    start = drive_mount.subprocess.Popen
+    drive_mount.subprocess.Popen = lambda words, **more: start(
+        words[words.index("/usr/bin/rclone"):] if "/usr/bin/rclone" in words else words, **more)
+hub.serve(Path(os.environ["LUMEN_RUN"]))
+'''
+
+
+class Login:
+    """One login of the account on this computer: its folder, and its account service in a session of its own."""
+    def __init__(self, base, old=False):
+        self.runtime = Path(tempfile.mkdtemp(prefix="lumenstep.", dir=base))
+        self.drives = base / ("lumen-drive-" + self.runtime.name)
+        self.service = subprocess.Popen(
+            [sys.executable, "-B", str(WORK / "service" / "hub.py")], start_new_session=True,
+            env=dict(os.environ, XDG_RUNTIME_DIR=str(base), LUMEN_RUN=str(self.runtime),
+                     **(dict(TEST_OLD_SERVICE="1") if old else {})))
+
+    def published(self):
+        try:
+            return json.loads((self.runtime / "drive-mounts.json").read_bytes())
+        except FileNotFoundError:
+            return {}
+
+    def errors(self):
+        try:
+            return set(json.loads((self.runtime / "drive-errors.json").read_bytes()).values())
+        except FileNotFoundError:
+            return set()
+
+    def rclones(self):
+        return [pid for pid, _, _ in drive_mount.running(self.drives)]
+
+    def mounted(self):
+        return [point for point in drive_mount.mount_points() if point.startswith(str(self.drives))]
+
+    def gone(self):
+        return not (self.rclones() or self.mounted() or self.drives.exists())
+
+
+class Logout(Fixture):
+    """What becomes of a session's Drives when it ends, and what the next login finds."""
+    def setUp(self):
+        super().setUp()
+        person = Person(approves)
+        self.authorize("home")
+        person.seen()
+        Ring().create_item("LumenStep Drive", drive_mount.attributes("work"), saved("home"))
+        (WORK / "service").mkdir(exist_ok=True)
+        (WORK / "service/hub.py").write_text(SERVICE)
+        self.base = Path(tempfile.mkdtemp(dir=WORK))
+        self.logins = []
+        self.addCleanup(self.end)
+
+    def end(self):
+        for login in self.logins:
+            for pid in [*login.rclones(), *([login.service.pid] if login.service.poll() is None else [])]:
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+            login.service.wait(10)
+            for point in login.mounted():
+                subprocess.run(["fusermount3", "-u", "-z", point], check=False)
+
+    def until(self, true, seconds, what):
+        began = time.monotonic()
+        while not true():
+            self.assertLess(time.monotonic() - began, seconds, what)
+            time.sleep(0.1)
+        return time.monotonic() - began
+
+    def login(self, old=False, opens=True):
+        login = Login(self.base, old)
+        self.logins.append(login)
+        if opens:
+            self.until(lambda: len(login.published()) == 2, 40, "both Drives never opened")
+            self.assertEqual(login.errors(), set())
+        return login
+
+    def files(self, login, email=EMAIL):
+        return Path(login.published()["Google Drive · " + email]["path"])
+
+    def there(self, name):
+        with GOOGLE.lock:
+            return any(file["name"] == name and not file["trashed"] for file in GOOGLE.drive.values())
+
+    def free(self):
+        """Whether the next login can have both Drives."""
+        for key in ("home", "work"):
+            with (drive_mount.ROOT / key / "transfers/owner.lock").open("a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+        return True
+
+    def test_every_way_a_session_ends_closes_its_drives(self):
+        for ending in ("hangup", "folder removed", signal.SIGTERM, signal.SIGINT):
+            with self.subTest(ending):
+                login = self.login()
+                self.assertFalse(self.free())
+                # Someone looks into a Drive, and something saved a moment ago has not gone up yet.
+                looking = subprocess.Popen(["sleep", "60"], cwd=self.files(login))
+                self.addCleanup(looking.wait)
+                self.addCleanup(looking.kill)
+                name = f"Saved before {ending}.txt"
+                (self.files(login) / name).write_bytes(b"Not lost")
+                if ending == "hangup":
+                    os.killpg(login.service.pid, signal.SIGHUP)   # The whole session hears it, rclone too.
+                elif ending == "folder removed":
+                    shutil.rmtree(login.runtime)
+                else:
+                    login.service.send_signal(ending)
+                took = self.until(lambda: login.service.poll() is not None and login.gone(), 16, "the Drives stayed")
+                self.assertEqual(login.service.returncode, 0)
+                self.assertTrue(self.free())
+                print(f"{ending}: both Drives closed after {took:.1f} s", file=sys.stderr)
+                shutil.rmtree(login.runtime, ignore_errors=True)
+        # What had not gone up is kept, and goes up at the next login.
+        self.login()
+        self.until(lambda: all(self.there(f"Saved before {ending}.txt")
+                               for ending in ("hangup", "folder removed", signal.SIGTERM, signal.SIGINT)),
+                   60, "something saved was lost")
+
+    def test_drives_that_do_not_end_are_ended_together(self):
+        login = self.login()
+        for pid in login.rclones():
+            os.kill(pid, signal.SIGSTOP)
+        login.service.send_signal(signal.SIGHUP)
+        took = self.until(lambda: login.service.poll() is not None, 22, "the service never ended")
+        # One after the other would take twice as long.
+        self.assertGreaterEqual(took, drive_mount.FINISH - 1)
+        self.assertLess(took, 2 * drive_mount.FINISH - 1)
+        self.assertTrue(login.gone())
+        self.assertTrue(self.free())
+
+    def test_a_service_that_is_killed_takes_its_drives_with_it(self):
+        login = self.login()
+        login.service.kill()
+        login.service.wait()
+        self.until(lambda: not login.rclones() and self.free(), 10, "rclone outlived its service")
+        # Its folders stay, with what signs in to the Drives in them, until the next login clears them.
+        self.assertTrue(login.drives.exists())
+        shutil.rmtree(login.runtime)
+        self.login()
+        self.until(login.gone, 10, "what the ended login left was not cleared")
+
+    def test_drives_an_earlier_version_left_running_do_not_keep_the_next_login_out(self):
+        old = self.login(old=True)
+        old.service.kill()
+        old.service.wait()
+        shutil.rmtree(old.runtime)
+        time.sleep(1)
+        self.assertEqual((len(old.rclones()), len(old.mounted()), self.free()), (2, 2, False))
+        # And one from before that, already empty.
+        (self.base / "lumen-drive-lumenstep.earlier0/home").mkdir(parents=True)
+        began = time.monotonic()
+        self.login()
+        print(f"the next login had both Drives after {time.monotonic() - began:.1f} s", file=sys.stderr)
+        self.until(old.gone, 10, "what the ended login left was not cleared")
+        self.assertEqual(len(list(self.base.glob("lumen-drive-*"))), 1)
+
+    def test_a_login_that_is_still_open_keeps_its_drives(self):
+        first = self.login()
+        second = self.login(opens=False)
+        self.until(lambda: second.errors() == {drive_mount.ELSEWHERE}, 15, "it did not say who has the Drives")
+        time.sleep(9)
+        self.assertEqual((len(first.rclones()), len(first.mounted()), second.published()), (2, 2, {}))
+        self.assertIsNone(first.service.poll())
+        # Logged out there, the Drives open here without anybody asking again.
+        shutil.rmtree(first.runtime)
+        self.until(lambda: len(second.published()) == 2, 45, "the Drives never came over")
+        self.assertEqual(second.errors(), set())
 
 
 class Settings(Fixture):

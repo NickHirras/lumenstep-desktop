@@ -318,12 +318,64 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(config.read_text(), "config " + key)
             self.assertEqual(config.stat().st_mode & 0o777, 0o600)
         a, b = mounts.active["a"], mounts.active["b"]
-        mounts.update(dict(b="alex@home.example"))
+        with patch.object(drive_mount, "mount_points", return_value={str(a[1]), str(b[1])}):
+            mounts.update(dict(b="alex@home.example"))
         a[0].terminate.assert_called_once()
         b[0].terminate.assert_not_called()
         self.assertFalse(a[2].exists())
         mounts.update({})
         self.assertFalse(b[2].exists())
+
+    @patch.object(drive_mount, "keyring")
+    @patch.object(drive_mount.subprocess, "Popen")
+    def test_drives_are_asked_to_end_before_any_is_waited_for(self, launch, keyring):
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.root)):
+            mounts = drive_mount.Mounts(self.root / "login")
+        mounts.manifest.parent.mkdir()
+        keyring.return_value.search_items.return_value = [Mock(get_secret=lambda: b"config")]
+        steps, limits = [], []
+
+        def rclone(*_, **__):
+            process = Mock(poll=lambda: None)
+            process.terminate.side_effect = lambda: steps.append("asked")
+
+            def wait(timeout):
+                steps.append("waited")
+                limits.append(timeout)
+                if len(limits) <= 3:
+                    raise subprocess.TimeoutExpired("rclone", timeout)
+            process.wait.side_effect = wait
+            process.kill.side_effect = lambda: steps.append("stopped")
+            return process
+        launch.side_effect = rclone
+        mounts.update(dict(a="a@example.invalid", b="b@example.invalid", c="c@example.invalid"))
+        # Ended by the kernel, too, should this process go without a word.
+        self.assertEqual(launch.call_args.args[0][:5], ["/usr/bin/setpriv", "--pdeathsig", "TERM", "--", "/usr/bin/rclone"])
+        with patch.object(drive_mount.time, "monotonic", side_effect=[0, 0, 9, 11, 11]):
+            mounts.close(list(mounts.active))
+        self.assertEqual(steps[:9], ["asked"] * 3 + ["waited", "stopped"] * 3)
+        self.assertEqual(limits[:3], [10, 1, 0])
+        self.assertEqual(mounts.active, {})
+        mounts.finish()
+        self.assertFalse(mounts.root.exists())
+
+    def test_only_what_an_ended_login_left_is_cleared(self):
+        for name in ("lumen-drive-lumenstep.ended", "lumen-drive-lumenstep.open", "lumen-drive-other"):
+            (self.root / name / "key/files").mkdir(parents=True)
+            (self.root / name / "key/rclone.conf").write_text("made up")
+        kept = self.root / "lumen-drive-lumenstep.ended2/key/files/A file.txt"
+        kept.parent.mkdir(parents=True)
+        kept.write_text("never removed")
+        (self.root / "lumenstep.open").mkdir()
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.root)):
+            mounts = drive_mount.Mounts(self.root / "lumenstep.login")
+        with contextlib.redirect_stderr(io.StringIO()):
+            mounts.sweep()
+        self.assertFalse((self.root / "lumen-drive-lumenstep.ended").exists())
+        self.assertTrue((self.root / "lumen-drive-lumenstep.open/key/rclone.conf").exists())
+        self.assertTrue((self.root / "lumen-drive-other/key/rclone.conf").exists())
+        self.assertTrue(mounts.root.exists() and kept.exists())
+        self.assertFalse((self.root / "lumen-drive-lumenstep.ended2/key/rclone.conf").exists())
 
     @patch.object(hub.subprocess, "run")
     def test_explicit_review(self, run):
@@ -755,7 +807,7 @@ class LibraryTests(unittest.TestCase):
 
     def test_what_a_person_reads_about_drive_names_no_machinery(self):
         said = [getattr(drive_mount, name) for name in (
-            "DIFFERENT", "UNCONFIRMED", "UNFINISHED", "UNSAVED", "NOT_SET_UP", "SIGN_IN_AGAIN", "ELSEWHERE",
+            "DIFFERENT", "UNCONFIRMED", "UNFINISHED", "UNSAVED", "NOT_SET_UP", "SIGN_IN_AGAIN", "ELSEWHERE", "FINISHING",
             "STOPPED", "NOT_OPENED", "READY")]
         for sentence in said:
             for word in ("rclone", "mount", "remote", "oauth", "token", "consent", "daemon", "config", "fuse",

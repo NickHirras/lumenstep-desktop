@@ -74,7 +74,6 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Activity Monitor** read the same files several times for each process. It uses about a third less of the processor while it is open. Covered by `activity/tests.m`.
 - **Clone This Computer** stopped with an error on every Ubuntu 26.04 computer, because it did not know how its kernel modules are compressed.
 - **Store could wait forever** for a small program that had already ended, and then showed "Reading…" for good. Nine apps waited in the same way. They share one wait now that cannot hang, and a change is never repeated. Covered by `kit/task-test.m` and `store/offline-test`.
-- **Writing a USB drive or disc** could be reported as finished when nobody had seen how the writer ended. Files says that it could not confirm it. Covered by `files/disk-test.m`.
 - **Virtual Machines** chose another machine when the selected one went away by itself, so the next command could reach it. Covered by `virtual-machines/test-selection.m`.
 - **Activity Monitor's rows** traded places under the pointer. They hold still while someone points at them, and names are shown whole.
 
@@ -127,6 +126,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 
 ### Files and Preview (2C)
 
+- **Writing a USB drive or disc** could be reported as finished when nobody had seen how the writer ended. Files says that it could not confirm it. Covered by `files/disk-test.m`.
 - **Copying a folder changed the permissions of files outside it** when a link in the folder led to them. Files never follows a link now while it copies, moves or deletes. Covered by `files/tree-test.m`.
 - **A folder could not be moved to another drive**, or deleted from Trash unless it was empty. Both work now and can be stopped half way. An original goes only when its copy is on the disk and the same, and anything that changed meanwhile stays. Covered by `files/tree-test.m`.
 - **A copy that will not fit** says so at once, with how much room is missing, and not after an hour.
@@ -143,6 +143,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 
 ### People and accounts (2D)
 
+- **Google Drive could stay open after logging out** and keep the next login out of it until the computer restarted. A session ends all its Drives together now, also when it is cut off, a login clears what an earlier one left, and what was not uploaded goes up then. Covered by `google/sign-in-test Logout`.
 - **Reminders never fired.** Nothing had turned them on. They now come when they are due, for each date of a repeating event too, and Today moves on at midnight. Covered by `calendar/test-dates`.
 - **A damaged calendar or address book** opened empty, and the next save wrote over it. The file is now set aside and named in the window. Covered by `calendar/test-dates` and `contacts/test-local-recovery`.
 - **One event that repeats every second**, in an invitation from a stranger, kept a whole online calendar from loading. Covered by `google/test_eds.py`.

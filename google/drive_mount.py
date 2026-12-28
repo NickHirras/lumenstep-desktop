@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -27,6 +28,7 @@ UNSAVED = "Drive couldn't be turned on. Check that you're online, then turn on D
 NOT_SET_UP = "Drive isn't set up correctly on this computer. Mail, calendar and contacts still work."
 SIGN_IN_AGAIN = "Drive needs you to sign in again. Turn Drive off, then on."
 ELSEWHERE = "Drive is open in another session of this account on this computer. Log out there to use it here."
+FINISHING = "Drive is still finishing from your last login. It opens here in a moment."
 STOPPED = "Drive stopped and is trying again. If this stays, check that you're online, or turn Drive off, then on."
 NOT_OPENED = "Drive couldn't open and is trying again. If this stays, turn Drive off, then on."
 READY = "Drive is in Files · Changes upload on their own"
@@ -188,11 +190,71 @@ def forget(key):
         item.delete()
 
 
+# How long the Drives of a session have to finish when it ends, all together, in seconds. What was not
+# uploaded by then is kept and goes up the next time.
+FINISH = 10
+# How long an ended session's own account service is left to do that before the next login does it.
+LEFT_ALONE = 20
+PREFIX = "lumen-drive-"
+
+
+def mount_points():
+    """Every folder something is mounted on, from the kernel. A folder whose rclone is gone cannot be asked:
+    the question itself fails, which Path.is_mount() calls no mount."""
+    with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as table:
+        return {re.sub(r"\\([0-7]{3})", lambda code: chr(int(code[1], 8)), line.split(" ")[4]) for line in table}
+
+
+def detach(folders):
+    """Let go of folders whose rclone is gone, all at once and also while a program still looks into one."""
+    points, asked = mount_points(), []
+    for folder in folders:
+        if os.path.realpath(folder.parent) + "/" + folder.name in points:
+            with contextlib.suppress(OSError):
+                asked.append(subprocess.Popen(["/usr/bin/fusermount3", "-u", "-z", str(folder)],
+                                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                              stderr=subprocess.DEVNULL))
+    until = time.monotonic() + 5
+    for process in asked:
+        try:
+            process.wait(max(0, until - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            process.kill()
+
+
+def clear(directory):
+    """Remove one Drive's private folder, by name and never recursively: a FUSE mount could be below it."""
+    with contextlib.suppress(OSError):
+        (directory / "rclone.conf").unlink(missing_ok=True)
+    for folder in (directory / "files", directory):
+        with contextlib.suppress(OSError):
+            folder.rmdir()
+
+
+def running(root):
+    """This account's rclones with a folder below root: pid, that folder, and whether an account service has it."""
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:
+            if entry.stat().st_uid != os.getuid():
+                continue
+            words = (entry / "cmdline").read_bytes().split(b"\0")
+            if os.path.basename(words[0]) != b"rclone" or b"mount" not in words:
+                continue
+            folder = Path(os.fsdecode(words[words.index(b"lumen:") + 1]))
+            if not folder.is_relative_to(root):
+                continue
+            parent = re.search(r"^PPid:\s*(\d+)$", (entry / "status").read_text(), re.M)[1]
+            tended = b"hub.py" in (Path("/proc") / parent / "cmdline").read_bytes()
+        except (OSError, ValueError, IndexError, TypeError):
+            continue
+        yield int(entry.name), folder, tended
+
+
 class Mounts:
     def __init__(self, runtime):
         # Session teardown recursively cleans LUMEN_RUN. A FUSE filesystem
         # must never be reachable below that tree, even during a crash.
-        self.root = Path(os.environ["XDG_RUNTIME_DIR"]) / ("lumen-drive-" + runtime.name)
+        self.root = Path(os.environ["XDG_RUNTIME_DIR"]) / (PREFIX + runtime.name)
         private(self.root)
         self.manifest = runtime / "drive-mounts.json"
         self.active = {}
@@ -201,12 +263,47 @@ class Mounts:
         self.errors = {}
         self.error_file = runtime / "drive-errors.json"
         self.last_errors = None
+        self.opened = set()
+        # Whether an earlier login may have left something, since when, and which rclones were asked to end.
+        self.leftovers, self.since, self.asked = True, {}, set()
+
+    def sweep(self):
+        """Clear what logins that have ended left behind, so their Drives can open here.
+
+        A session's account service ends its own Drives. This is for one that was killed, or that comes from
+        a version that could leave them running. A login that is still open keeps its runtime folder, and
+        nothing of it is touched.
+        """
+        if not self.leftovers:
+            return
+        self.leftovers = False
+        for root in self.root.parent.glob(PREFIX + "lumenstep.*"):
+            if (root == self.root or root.is_symlink()
+                    or os.path.lexists(self.root.parent / root.name.removeprefix(PREFIX))):
+                continue
+            waited = time.monotonic() - self.since.setdefault(root.name, time.monotonic())
+            left = list(running(root))
+            points = mount_points() if left else ()
+            for pid, folder, tended in left:
+                with contextlib.suppress(OSError):
+                    if waited > LEFT_ALONE:
+                        os.kill(pid, signal.SIGKILL)
+                    # One that has left its folder is finishing already. A second signal would cut it short.
+                    elif not tended and pid not in self.asked and str(folder) in points:
+                        self.asked.add(pid)
+                        os.kill(pid, signal.SIGTERM)
+            if left:
+                self.leftovers = True
+                continue
+            with contextlib.suppress(OSError):
+                drives = [entry for entry in root.iterdir() if not entry.is_symlink()]
+                detach([drive / "files" for drive in drives])
+                for drive in drives:
+                    clear(drive)
+                root.rmdir()
+                log("cleared what an ended session left")
 
     def start(self, key):
-        secret = next(iter(keyring().search_items(attributes(key))), None)
-        if not secret:
-            log("no rclone configuration in the keyring")
-            raise Notice(SIGN_IN_AGAIN)
         directory = self.root / key
         private(directory)
         mount = directory / "files"
@@ -220,16 +317,29 @@ class Mounts:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             lock.close()
+            if self.leftovers:
+                # An ended session still has it. Look again the next time round.
+                self.retry[key] = 0
+                raise Notice(FINISHING) from None
             log("transfer cache locked by another login")
+            # The person was told to log out there. Notice soon that they did.
+            self.leftovers, self.retry[key] = True, time.monotonic() + 12
             raise Notice(ELSEWHERE) from None
         config = directory / "rclone.conf"
         try:
+            secret = next(iter(keyring().search_items(attributes(key))), None)
+            if not secret:
+                log("no rclone configuration in the keyring")
+                raise Notice(SIGN_IN_AGAIN)
             # Owner-only from the moment it exists, whatever the umask and whatever was left there.
             with os.fdopen(os.open(config, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "wb") as out:
                 os.fchmod(out.fileno(), 0o600)
                 out.write(secret.get_secret())
             process = subprocess.Popen(
-                ["/usr/bin/rclone", "--config", str(config), "mount", "lumen:", str(mount),
+                # The kernel ends rclone when this account service is gone, however it went. rclone itself
+                # lives through the hangup that ends a session's programs.
+                ["/usr/bin/setpriv", "--pdeathsig", "TERM", "--",
+                 "/usr/bin/rclone", "--config", str(config), "mount", "lumen:", str(mount),
                  "--cache-dir", str(cache), "--vfs-cache-mode", "writes", "--vfs-write-back", "3s",
                  # Listings are kept for an hour, and Drive is asked every half minute what changed. The
                  # hour is how long what that question misses can stay on show: see "What shows when" in
@@ -245,29 +355,47 @@ class Mounts:
             raise
         self.active[key] = (process, mount, config, lock)
 
-    def update(self, desired):
-        for key, (process, mount, config, lock) in list(self.active.items()):
-            if key in desired and process.poll() is None:
-                continue
-            if process.poll() is None:
+    def close(self, keys):
+        """End these Drives together, so that several take no longer than the slowest of them."""
+        ending = {key: self.active.pop(key) for key in keys}
+        points = mount_points()
+        for key, (process, mount, _, _) in ending.items():
+            # At shutdown rclone hears it from the system too. See sweep().
+            finishing = key in self.opened and str(mount) not in points
+            if process.poll() is None and not finishing:
                 process.terminate()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
-            elif key in desired:
+        until = time.monotonic() + FINISH
+        for process, *_ in ending.values():
+            try:
+                process.wait(timeout=max(0, until - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                process.kill()
+        for process, *_ in ending.values():
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=2)
+        detach([mount for _, mount, _, _ in ending.values()])
+        for key, (_, mount, _, lock) in ending.items():
+            clear(mount.parent)
+            lock.close()
+            self.opened.discard(key)
+
+    def finish(self):
+        """The session is over: nothing of its Drives stays running, mounted or in the runtime folder."""
+        self.update({})
+        with contextlib.suppress(OSError):
+            self.root.rmdir()
+
+    def update(self, desired):
+        ending = []
+        for key, (process, *_) in self.active.items():
+            if process.poll() is not None and key in desired:
                 log("rclone mount exited with status %s" % process.returncode)
                 self.errors[key] = STOPPED
-            if mount.is_mount():
-                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                    subprocess.run(["/usr/bin/fusermount3", "-u", str(mount)], timeout=5,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            with contextlib.suppress(OSError):
-                mount.rmdir()
-            config.unlink(missing_ok=True)
-            lock.close()
-            del self.active[key]
+            elif key in desired:
+                continue
+            ending.append(key)
+        if ending:
+            self.close(ending)
         for key in self.retry.keys() - desired.keys():
             del self.retry[key]
             self.errors.pop(key, None)
@@ -285,6 +413,7 @@ class Mounts:
         entries = {}
         for key, (_, mount, _, _) in self.active.items():
             if mount.is_mount():
+                self.opened.add(key)
                 label = "Google Drive · " + desired[key]
                 entries[label] = dict(path=str(mount), uri=mount.as_uri(), provider="rclone",
                                       status=READY)
