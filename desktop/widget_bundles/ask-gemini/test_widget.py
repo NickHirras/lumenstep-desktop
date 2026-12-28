@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 BUNDLE_DIR = Path(__file__).resolve().parent
 DESKTOP_DIR = BUNDLE_DIR.parents[1]
@@ -261,8 +262,14 @@ class AskGeminiBundleTest(unittest.TestCase):
             launches: list[tuple[str, list[str]]] = []
             broker._launch_desktop_target = lambda cmd, argv: launches.append((cmd, list(argv)))  # type: ignore[method-assign]
             try:
-                broker.perform_widget_action('__preview__:ask-gemini', 'gemini.submit', {'text': 'Preview prompt'})
-                prev = broker.perform_widget_action('__preview__:ask-gemini', 'gemini.open_assistant', {})
+                # The gallery leaves the card out until it can answer, so there is nothing to preview.
+                self.assertFalse(self.plugin.available)
+                self.assertFalse(broker.perform_widget_action('__preview__:ask-gemini', 'gemini.submit', {})['ok'])
+
+                # Once it is offered, its preview opens nothing.
+                with patch.object(widgets, 'builtin_catalog', return_value=[self.plugin.to_catalog_item()]):
+                    broker.perform_widget_action('__preview__:ask-gemini', 'gemini.submit', {'text': 'Preview prompt'})
+                    prev = broker.perform_widget_action('__preview__:ask-gemini', 'gemini.open_assistant', {})
                 self.assertTrue(prev['ok'], prev)
                 self.assertTrue(prev['preview'])
                 self.assertFalse(prev['launched'])
