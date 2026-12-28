@@ -98,6 +98,81 @@ static NSString *folder(NSString *root, NSString *name) {
     return path;
 }
 
+// Types into the name field of a running panel, and presses Open when it may.
+@interface Typist : NSObject {
+@public
+    NSOpenPanel *panel;
+    NSString *text;
+    BOOL enabled, stayed;
+}
+@end
+static id field(NSOpenPanel *panel, const char *name) {
+    id value = nil;
+    object_getInstanceVariable(panel, name, (void **)&value);
+    return value;
+}
+@implementation Typist
+- (void)after:(SEL)next {
+    [self performSelector:next withObject:nil afterDelay:.4
+        inModes:[NSArray arrayWithObjects:NSModalPanelRunLoopMode, NSDefaultRunLoopMode, nil]];
+}
+- (void)type {
+    NSForm *form = field(panel, "_form");
+    [form selectTextAtIndex:0];
+    NSText *editor = [panel fieldEditor:NO forObject:form];
+    [editor setSelectedRange:NSMakeRange(0, [[editor string] length])];
+    [editor insertText:text];
+    [self after:@selector(open)];
+}
+- (void)open {
+    enabled = [field(panel, "_okButton") isEnabled];
+    if (getenv("LUMEN_TEST_SHOT_TYPED") && enabled && access(getenv("LUMEN_TEST_SHOT_TYPED"), F_OK))
+        Require(!system([[NSString stringWithFormat:@"import -window root '%s'", getenv("LUMEN_TEST_SHOT_TYPED")] UTF8String]), "picture");
+    [field(panel, "_okButton") performClick:nil];
+    [self after:@selector(leave)];
+}
+- (void)leave {
+    stayed = YES;
+    [panel cancel:nil];
+}
+@end
+static Typist *typing(NSOpenPanel *panel, NSString *start, NSString *text, NSArray *types, NSInteger *result) {
+    Typist *typist = [[Typist new] autorelease];
+    typist->panel = panel;
+    typist->text = text;
+    [typist after:@selector(type)];
+    *result = [panel runModalForDirectory:start file:nil types:types];
+    [NSObject cancelPreviousPerformRequestsWithTarget:typist];
+    return typist;
+}
+static void typed(NSOpenPanel *panel, NSString *root) {
+    NSString *away = folder(root, @"Away/Deep"), *file = [away stringByAppendingPathComponent:@"letter.txt"];
+    [@"Dear" writeToFile:file atomically:NO encoding:NSUTF8StringEncoding error:NULL];
+    NSArray *txt = [NSArray arrayWithObject:@"txt"], *png = [NSArray arrayWithObject:@"png"];
+    NSInteger result;
+    Typist *typist = typing(panel, root, file, txt, &result);
+    Require(typist->enabled, "a whole path leaves Open disabled");
+    Require(!typist->stayed && result == NSOKButton && [[panel filename] isEqual:file] &&
+        [[panel filenames] isEqual:[NSArray arrayWithObject:file]] && [[panel directory] isEqual:away],
+        "a whole path is not what the panel opens");
+    typist = typing(panel, root, file, png, &result);
+    Require(!typist->enabled && result != NSOKButton, "a typed file of the wrong kind can be opened");
+    typist = typing(panel, root, [away stringByAppendingPathComponent:@"none.txt"], txt, &result);
+    Require(!typist->enabled && result != NSOKButton, "a typed file that is not there can be opened");
+    // A folder is gone into, unless folders are what is asked for.
+    [panel setCanChooseDirectories:NO];
+    typist = typing(panel, root, away, txt, &result);
+    Require(typist->enabled && typist->stayed && [[panel directory] isEqual:away], "Open does not go to a typed folder");
+    [panel setCanChooseDirectories:YES];
+    [panel setCanChooseFiles:NO];
+    typist = typing(panel, root, away, nil, &result);
+    Require(typist->enabled && result == NSOKButton && [[panel filename] isEqual:away], "a typed folder is not chosen");
+    typist = typing(panel, root, file, nil, &result);
+    Require(!typist->enabled, "a typed file can be chosen as a folder");
+    [panel setCanChooseFiles:YES];
+    puts("Open panel: typed paths passed");
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
@@ -129,6 +204,7 @@ int main(void) {
     [NSTimer scheduledTimerWithTimeInterval:.005 target:[Beat class] selector:@selector(beat:) userInfo:nil repeats:YES];
 
     NSOpenPanel *panel = [NSOpenPanel openPanel];
+    typed(panel, root);
     [panel setDirectory:root];
     [panel makeKeyAndOrderFront:nil];
     spin(1);

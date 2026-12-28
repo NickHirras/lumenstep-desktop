@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: LGPL-2.1-or-later
-# The Open panel with ten thousand files and with photos of 24 megapixels.
+# The Open panel: paths typed as the name, ten thousand files, and photos of 24 megapixels.
 set -eu
 cd "$(dirname "$0")/../.."
 mkdir -p build/panel

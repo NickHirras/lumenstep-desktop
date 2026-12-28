@@ -2268,10 +2268,13 @@ static NSComparisonResult lmPanelCompareNames(id a, id b, void *panel) {
     LMDiskAsk *check;              // Save: the question about the name, while it is out
     SEL checked;                   // what the answer to it is sent to
     NSUInteger checks;             // counts them, so an answer to an earlier one is not acted on
+    NSString *typed;               // Open: a whole path typed as the name
+    LMDiskAsk *kind;               // what that is, while and after it is asked
     NSTimer *timer;
     CGFloat width;                 // of the panel when the pane was last placed
     BOOL checking, following, loading, walked;
 }
+- (void)forgetTyped;
 - (void)tick:(NSTimer *)sender;
 - (void)stop;
 @end
@@ -2286,6 +2289,8 @@ static NSComparisonResult lmPanelCompareNames(id a, id b, void *panel) {
 - (void)lmGoToDirectory:(NSString *)path;
 - (void)lmPersonActed:(BOOL)moved;
 - (void)lmStartOver;
+- (void)lmTyped:(NSString *)text;
+- (BOOL)lmTypedWaits;
 - (void)lmKeysFromHiddenColumn;
 - (void)lmSaveOk:(id)sender;
 - (void)lmSaveFinish;
@@ -2311,8 +2316,13 @@ static NSComparisonResult lmPanelCompareNames(id a, id b, void *panel) {
     [timer invalidate];
     [timer release]; timer = nil;
 }
+- (void)forgetTyped {
+    DESTROY(typed);
+    DESTROY(kind);
+}
 - (void)dealloc {
     [self stop];
+    [self forgetTyped];
     [view removeFromSuperview];
     [view release]; [shown release]; [wanted release]; [wantedFile release]; [check release];
     [super dealloc];
@@ -2499,6 +2509,7 @@ static NSComparisonResult lmPanelCompareNames(id a, id b, void *panel) {
     if (moved) {
         DESTROY(w->wanted);
         DESTROY(w->wantedFile);
+        [w forgetTyped];
     }
     if (w->checking) {
         w->checking = NO;
@@ -2515,10 +2526,15 @@ static NSComparisonResult lmPanelCompareNames(id a, id b, void *panel) {
     DESTROY(w->wanted);
     DESTROY(w->wantedFile);
     DESTROY(w->check);
+    [w forgetTyped];
     w->checking = NO;
     [w->view setHidden:YES];
     [w stop];
 }
+
+// Only an Open panel has to know what a typed path is. Saving asks when it is time to save.
+- (void)lmTyped:(NSString *)text { (void)text; }
+- (BOOL)lmTypedWaits { return NO; }
 
 - (void)lmWaitAgain:(id)sender {
     (void)sender;
@@ -2566,6 +2582,7 @@ static NSComparisonResult lmPanelCompareNames(id a, id b, void *panel) {
     for (NSString *folder in [w->shown allKeys])
         if (![onScreen containsObject:folder]) [w->shown removeObjectForKey:folder];
     [self lmFollowWanted];
+    if ([self lmTypedWaits]) pending = YES;
 
     NSInteger column = [_browser lastColumn];
     NSString *folder = w->checking && w->check ? [w->check path] : lmPanelColumnFolder(_browser, column);
@@ -2787,6 +2804,7 @@ static NSComparisonResult lmPanelCompareNames(id a, id b, void *panel) {
     if (![[pb types] containsObject:NSFilenamesPboardType]) return NO;
     NSString *file = lmPanelTidyPath([[pb propertyListForType:NSFilenamesPboardType] lastObject]);
     if (!file) return NO;
+    [self lmPersonActed:YES];
     LMDiskAsk *ask = [[LMDisk shared] ask:LMPanelKind path:file context:nil work:lmPanelKindWork];
     BOOL folder = [ask isFinished] && [[ask answer] isEqual:@"folder"];
     [self lmWant:folder ? file : [file stringByDeletingLastPathComponent] file:folder ? nil : [file lastPathComponent]];
@@ -2819,6 +2837,7 @@ static NSComparisonResult lmPanelCompareNames(id a, id b, void *panel) {
 - (void)controlTextDidChange:(NSNotification *)note { \
     [self lmPersonActed:NO]; \
     [super controlTextDidChange:note]; \
+    [self lmTyped:[[[note userInfo] objectForKey:@"NSFieldEditor"] string]]; \
 } \
 - (void)cancel:(id)sender { \
     [self lmStartOver]; \
@@ -2966,8 +2985,57 @@ LM_PANEL_NEVER_WAITS
     [_previewView setNeedsDisplay:YES];
 }
 
+// GNUstep looks for what is typed among the rows, where a whole path never is,
+// and so leaves Open disabled. The disk says what the path is, off the main thread.
+- (void)lmTyped:(NSString *)text {
+    LMPanelWait *w = [self lmWait];
+    [w forgetTyped];
+    text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![text hasPrefix:@"/"] && ![text hasPrefix:@"~"]) return;
+    ASSIGN(w->typed, lmPanelTidyPath(text));
+    if (w->typed) ASSIGN(w->kind, [[LMDisk shared] ask:LMPanelKind path:w->typed context:nil work:lmPanelKindWork]);
+    [self lmTypedWaits];
+}
+
+- (BOOL)lmTypedWaits {
+    LMPanelWait *w = [self lmWait];
+    if (!w->typed) return NO;
+    BOOL may = [[w->kind answer] isEqual:@"folder"];
+    if ([[w->kind answer] isEqual:@"file"])
+        may = [self _shouldShowExtension:[w->typed pathExtension]] &&
+            (!_delegateHasShowFilenameFilter || [_delegate panel:self shouldShowFilename:w->typed]);
+    [_okButton setEnabled:may];
+    return ![w->kind isFinished];
+}
+
+- (NSArray *)filenames {
+    LMPanelWait *w = [self lmWait];
+    return [w->kind answer] ? [NSArray arrayWithObject:w->typed] : [super filenames];
+}
+
+- (void)ok:(id)sender {
+    LMPanelWait *w = [self lmWait];
+    if (!w->typed) { [super ok:sender]; return; }
+    BOOL folder = [[w->kind answer] isEqual:@"folder"];
+    if (folder && ![self canChooseDirectories]) {
+        // As with a folder's row, Open goes into it.
+        NSString *path = [[w->typed retain] autorelease];
+        [self lmPersonActed:YES];
+        [[_form cellAtIndex:0] setStringValue:@""];
+        [self lmWant:path file:nil];
+        [_form selectTextAtIndex:0];
+        [_okButton setEnabled:NO];
+        return;
+    }
+    ASSIGN(_directory, folder ? w->typed : [w->typed stringByDeletingLastPathComponent]);
+    ASSIGN(_fullFileName, w->typed);
+    [self lmSaveFinish];
+}
+
 - (NSString *)lmResolvedPreviewPath {
     if (!_browser) return nil;
+    LMPanelWait *w = [self lmWait];
+    if ([w->kind answer]) return w->typed;
     NSString *dirPath = lmNormalizeFilePanelPath([self directory]);
     NSString *formText = [[[_form cellAtIndex:0] stringValue]
         stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
