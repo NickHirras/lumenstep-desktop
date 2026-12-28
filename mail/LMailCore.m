@@ -2,6 +2,7 @@
 #import "LMailCore.h"
 #import <GNUstepBase/GSMime.h>
 #import "../kit/LumenFormats.h"
+#import "../kit/LumenNames.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -248,9 +249,7 @@ NSString *LMailSafeFilename(NSString *name) {
     NSMutableString *out = [NSMutableString string];
     for (NSUInteger i = 0; i < [base length]; i++) {
         unichar c = [base characterAtIndex:i];
-        // Marks that turn text around let "invoice\u202efdp.exe" read as a PDF.
-        if (c == 0x061c || c == 0x200b || c == 0x200e || c == 0x200f || (c >= 0x2028 && c <= 0x202e) ||
-            (c >= 0x2060 && c <= 0x2069) || c == 0xfeff) continue;
+        if (LMNameMarkHides(c)) continue;
         if (c < 32 || (c >= 127 && c < 160) || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
         [out appendFormat:@"%C", c];
     }
