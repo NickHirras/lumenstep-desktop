@@ -23,6 +23,7 @@ import console_diagnose
 import console_requests
 import console_activity
 from console_ambient import Ambient
+from console_pixels import Glass
 import console_desk
 import console_navigation
 import console_sidebar
@@ -765,13 +766,12 @@ class Console:
                 self.focus.start = None
         focus = self.focus.sample(time.monotonic())
         if not self.chat and not self.rows:
-            banner = top >= 14
-            if banner:
-                palette.banner(put, 4, w, age, landscape=top >= 18)
             columns = w >= WIDE_COLUMNS and top >= 18
             start = 3
-            if banner:
-                start = 12 if columns else 10 if w >= 58 else 6
+            if top >= 14:
+                art = palette.banner_rows(w, top)
+                palette.banner(put, 4, w, age, art)
+                start = art+4
             shortcuts = ('windows', 'doctor', 'scene', 'chat', 'jobs', 'dev',
                          'compare', 'team', 'preferences', 'diagnose')
             if (not self.record and not self.pending and self.session != 'Offline'
@@ -2529,6 +2529,7 @@ def run(thread=None, *, request=None, sample=None, ambient=None, worktrees=None)
         curses.set_escdelay(45)
         curses.mousemask(curses.ALL_MOUSE_EVENTS)
         paste(True)
+        screen = Glass(screen)
         try:
             view = Console(screen, sample=sample) if sample else Console(screen)
             if ambient is not None:

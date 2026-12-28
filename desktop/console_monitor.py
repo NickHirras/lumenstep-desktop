@@ -7,12 +7,12 @@ import os
 from pathlib import Path
 import time
 
+from console_charts import area, share
 from console_rich import clip, resize_split, width
 import console_storage as storage
 
 
 METRICS = ('CPU', 'Memory', 'Disk', 'Battery', '↓ Down', '↑ Up')
-BLOCKS = '▁▂▃▄▅▆▇█'
 ENTER = ('\n', '\r', curses.KEY_ENTER)
 
 
@@ -131,23 +131,22 @@ def chart(put, palette, samples, metric, x, y, cols, rows):
     if not values:
         put(y+2, x, 'No readings yet', 'muted')
         return
-    height = rows - 3
     limit = reading(metric, scale)
     axis = '0 – ' + limit + (' · auto' if metric in METRICS[-2:] else '')
     put(y+1, x, axis if width(axis) <= cols else 'Auto ' + limit, 'muted')
+    area(put, palette, y+2, x, cols, rows-3, history, scale, span, grid=rows >= 7)
     base = y+rows-2
-    put(base, x, '─' * cols, 'rule')
-    for i, value in enumerate(history, cols-len(history)):
-        if value is None:
-            put(base, x+i, ' ', 'rule')
-            continue
-        units = max(1, min(height*8, round(value/scale * height*8)))
-        for level in range((units+7)//8):
-            put(base-level, x+i, BLOCKS[min(units-level*8, 8)-1], palette.ink(i/(cols-1)))
     peak = reading(metric, max(values))
     avg = reading(metric, sum(values)/len(values))
     stats = f'Peak {peak}    Avg {avg}'
-    put(base+1, x, stats if width(stats) <= cols else f'Peak {peak}', 'muted')
+    if width(stats) > cols:
+        stats = f'Peak {peak}'
+    put(base+1, x, stats, 'muted')
+    # Say when on the right, where the readings have stopped moving.
+    for part, label in ((1, 'now'), (2/3, f'−{round(span/3)}s'), (1/3, f'−{round(span*2/3)}s')):
+        at = round(cols*part)-len(label)
+        if at > width(stats)+3:
+            put(base+1, x+at, label, 'muted')
 
 
 class Monitor:
@@ -372,9 +371,8 @@ class Monitor:
             put(y, 1, '▌' if selected else ' ', palette.ink(i/len(METRICS)))
             put(y, 2, f'{metric:<8} {value:>10}', style)
             if span:
-                for j, v in enumerate(history, span-len(history)):
-                    if v is not None:
-                        put(y, 2+cols-span+j, BLOCKS[round(min(v/scale, 1)*7)], palette.ink(j/span))
+                f = i/max(1, len(self.visible)-1)
+                area(put, palette, y, 2+cols-span, span, stride, history, scale, hues=(f*.75, f*.75+.25))
         if split:
             for y in range(3, h-4):
                 put(y, cols+3, '│', 'rule')
@@ -389,16 +387,15 @@ class Monitor:
         reserved = max(0, total-used-free)
         put(3, 2, 'Capacity   ' + size(total), 'title')
         stride = 2 if h >= 16 else 1
+        start = 0
         for i, (name, value) in enumerate((('Used', used), ('Available', free), ('Reserved', reserved))):
             y = 4 + stride*i
             put(y, 2, f'{name:<10}{size(value):>10}', 'text')
             if w >= 32 and total:
                 put(y, 23, f'{100*value/total:5.1f}%', 'accent')
-                span = max(0, min(60, w-33))
-                filled = round(value/total * span)
-                if span:
-                    put(y, 31, '━' * filled, palette.ink(i/2))
-                    put(y, 31+filled, '─' * (span-filled), 'rule')
+                # Each part keeps its place, so the three bars read as one volume cut in three.
+                share(put, palette, y, 31, max(0, min(100, w-33)), start/total, value/total, i/2)
+                start += value
         if h >= 22:
             chart(put, palette, samples, 'Disk', 2, 10, w-4, min(14, h-16))
         if w >= 45:
@@ -417,6 +414,18 @@ class Monitor:
         right = w-2-len(columns)
         put(3, 2, 'Process', 'muted')
         put(3, right, columns, 'muted')
+        # A bar for the column in charge: a share of one core, or of the largest process.
+        meter = min(30, right-34) if right >= 46 else 0
+        bar = right-meter-1
+        if self.by_cpu:
+            def part(row):
+                return None if row.cpu is None else row.cpu/100
+        else:
+            most = max(row.memory for row in rows) or 1
+            def part(row):
+                return row.memory/most
+        if meter:
+            put(3, bar, clip('Share of one core' if self.by_cpu else 'Next to the largest', meter), 'muted')
         for i, row in enumerate(rows[self.offset:self.offset+self.page], self.offset):
             y = 4+i-self.offset
             self.cells[y] = (w, row.identity)
@@ -427,8 +436,10 @@ class Monitor:
             if i == self.index:
                 put(y, 1, '▌', 'accent')
                 put(y, 2, ' '*(w-4), style)
-            put(y, 2, clip(row.name, right-3), style)
+            put(y, 2, clip(row.name, (bar if meter else right)-3), style)
             put(y, w-2-len(stats), stats, style)
+            if meter and part(row) is not None:
+                palette.meter(put, y, bar, meter, part(row), style)
         selected = rows[self.index]
         states = {'R': 'Running', 'S': 'Sleeping', 'D': 'Waiting', 'T': 'Stopped', 'Z': 'Zombie'}
         state = states.get(selected.state, 'Other')

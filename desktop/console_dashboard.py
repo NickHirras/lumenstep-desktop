@@ -12,7 +12,8 @@ import time
 import console_services as services
 from demo_mode import private_window
 from terminal_mcp import redact_terminal_scrollback
-from console_monitor import BLOCKS, METRICS, Monitor, rate as _rate
+from console_charts import area, miniature, overview, place
+from console_monitor import METRICS, Monitor, rate as _rate
 
 
 ENTER = ('\n', '\r', curses.KEY_ENTER)
@@ -48,6 +49,22 @@ def _placement(name):
     else:
         line = '██████'
     return ('      ' if 'bottom' in name else line, '      ' if 'top' in name else line)
+
+
+class Bar(str):
+    """The words of a meter. draw() adds the bar in front of them."""
+    def __new__(cls, level, limit, w):
+        self = super().__new__(cls, f' {level:>3}%')
+        self.cells, self.fraction = max(0, min(40, w//2-6)), level/limit
+        return self
+
+
+class Trace(str):
+    """A place for a history. draw() fills the row, and the one below it when that is free."""
+    def __new__(cls, history, roomy):
+        self = super().__new__(cls)
+        self.history, self.rows = history, 1+roomy
+        return self
 
 
 def _power_items(data):
@@ -509,15 +526,11 @@ class Dashboard:
         lines = self.data['lines']
         summary = lines[0]
         rows = []
-        span = min(60, max(0, w-28))
         for key in METRICS[-2:]:
             history = self.samples.series[key]
             value = history[-1] if history else None
             label = '—' if value is None else _rate(value)
-            visible = list(history)[-span:] if span else []
-            scale = max([1] + [x for x in visible if x is not None])
-            spark = ''.join('·' if v is None else BLOCKS[round(min(v/scale, 1)*7)] for v in visible)
-            rows.append((f'{key:<8} {label:>10}', None, spark.rjust(span, '·')))
+            rows.append((f'{key:<8} {label:>10}', None, Trace(list(history), roomy)))
             if roomy:
                 rows.append(('', None, ''))
         if self.data.get('deviceType') == 'wifi':
@@ -534,12 +547,12 @@ class Dashboard:
         summary = services.power_source(data)
         rows = []
         if data['hasBattery'] and data.get('capacity') is not None:
-            rows.append(('Battery', None, self._bar(data['capacity'], 100, w)))
+            rows.append(('Battery', None, Bar(data['capacity'], 100, w)))
         for line in (services.power_health(data), services.power_rule(data)):
             rows.extend((part, None, '') for part in textwrap.wrap(line, w-6))
         rows.append(('', None, ''))
         for i, row in enumerate(self.items):
-            meter = self._bar(row['level'], 100, w) if 'level' in row else ''
+            meter = Bar(row['level'], 100, w) if 'level' in row else ''
             if w >= 54:
                 rows.append((f"{row['label']:<22}{row['value']}", i, meter))
             else:
@@ -576,13 +589,13 @@ class Dashboard:
                 label = f"{row['app']}  ·  {row['label']}"
                 detail = 'Canceling' if row['stopping'] else row['status']
                 percent = row['percent']
-                meter = '' if percent is None else self._bar(percent, 100, w)
+                meter = '' if percent is None else Bar(percent, 100, w)
             else:
                 mark = '●' if row['selected'] else '○'
                 kind = 'Out' if row['kind'] == 'outputs' else 'In '
                 label = f"{mark}  {kind}  {row['label']}"
                 detail = 'Muted' if row['mute'] else 'Volume'
-                meter = self._bar(row['volume'], row['max_volume'], w)
+                meter = Bar(row['volume'], row['max_volume'], w)
                 if not row['available']:
                     detail, meter = 'Unavailable', ''
                 if row['selected'] and self.data.get(row['kind'] + '_error'):
@@ -656,14 +669,29 @@ class Dashboard:
                     tone = palette.selection(0)
                     put(y, 2, ' ' * (w-4), tone)
             if self.topic == 'windows' and i is not None and w >= 48:
-                shape = _placement(self.items[i]['placement'])[int(bool(detail))]
-                put(y, 3, '│' + shape + '│', palette.ink(i/max(1, len(self.items))))
+                where = self.items[i]['placement']
+                if not palette.rich:
+                    put(y, 3, '│' + _placement(where)[int(bool(detail))] + '│', palette.ink(i/max(1, len(self.items))))
+                elif not detail:
+                    palette.paint(lambda row, *cell: row < space+3 and put(row, *cell), y, 3, miniature(palette, (place(where),)))
+                elif j == self.scroll:
+                    # The first row of the pair has scrolled away.
+                    palette.paint(lambda row, *cell: row == y and put(row, *cell), y-1, 3, miniature(palette, (place(where),)))
                 x += 11
-            put(y, x, clip(text, w-x-2-width(meter)), tone)
-            for n, char in enumerate(meter):
-                ink = 'rule' if char in '·─' else palette.ink(n/len(meter))
-                put(y, w-2-len(meter)+n, char, ink)
+            cells = getattr(meter, 'cells', 0)
+            put(y, x, clip(text, w-x-2-width(meter)-cells), tone)
+            if isinstance(meter, Bar):
+                palette.progress(put, y, w-2-len(meter)-cells, cells, meter.fraction)
+                put(y, w-2-len(meter), meter, 'title' if i == self.index else 'accent')
+            elif isinstance(meter, Trace):
+                span = min(60, max(0, w-28))
+                history = meter.history[-span:] if span else []
+                scale = max([1] + [v for v in history if v is not None])
+                area(put, palette, y, w-2-span, span, min(meter.rows, self.scroll+space-j), history, scale,
+                     hues=(0, .4) if text[0] == '↓' else (.6, 1))
 
+        if self.topic == 'windows' and self.items and len(rows) <= space-2 and w >= 48:
+            overview(put, palette, len(rows)+5, 3, w-6, space-len(rows)-2, data.get('workspaces', []), self.items)
         palette.rail(put, h-3, w, None)
         put(h-2, 1, self.note or self._controls(w), 'warning' if self.note else 'accent')
         actions = self.topic in ('status', 'network', 'audio') or self.items
@@ -680,9 +708,3 @@ class Dashboard:
         put(h-1, 1, hint, 'muted')
         view.screen.move(h-2, 0)
         view.screen.refresh()
-
-    @staticmethod
-    def _bar(level, limit, w):
-        span = min(40, w // 2 - 6)
-        filled = round(span * level / limit)
-        return '━' * filled + '─' * (span-filled) + f' {level:>3}%'

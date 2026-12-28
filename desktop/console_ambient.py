@@ -8,13 +8,27 @@ import time
 import console_art
 from console_lists import Command
 import console_home as home
-import console_ambient_art as scenes
-from console_ambient_art import Track
+from console_ambient_camp import Camp, Camper, SPARE, accent
+from console_ambient_city import City
+from console_ambient_hearth import Hearth
+from console_ambient_lava import Lava
+from console_ambient_railway import Railway, Track
+from console_ambient_skyline import Skyline
+from console_ambient_tux import Tux
 from console_dashboard import Samples
 from console_monitor import METRICS, reading
+from console_pixels import Canvas, GRADES, GRADE_NAMES, mix, plain
+from console_rich import width
 
-NAMES = ('hearth', 'campfire', 'railway', 'christmas')
-TITLES = ('Hearth', 'Night Shift', 'Midnight Freight', 'Night Shift  /  Christmas')
+NAMES = ('hearth', 'campfire', 'railway', 'christmas', 'city', 'skyline', 'tux', 'lava')
+TITLES = ('Hearth', 'Night Shift', 'Midnight Freight', 'Night Shift  /  Christmas', 'After the Rain', 'Vesper Quay',
+          'Tux  /  after Larry Ewing', 'Slow Wax')
+ICONS = '\uf06d\uf1bb\uf238\uf06b\uf0f4\uf21a\uf17c\uf0eb'
+CAMPS, RAILWAY = (1, 3), 2
+STAGES = (Hearth, lambda w, h: Camp(w, h, False), Railway, lambda w, h: Camp(w, h, True), City, Skyline, Tux, Lava)
+# Where each picture starts, so its first frame and its still are composed ones.
+START = (0, 0, 0, 0, 14, 4, 0, 0)
+SETTLE = .12
 # What goes on a name tag. An agent the owner added keeps the start of its own name.
 TAGS = {'claude': 'Claude', 'codex': 'Codex', 'antigravity': 'Antigravity', 'grok': 'Grok', 'copilot': 'Copilot',
         'local': 'Local', 'ollama': 'Ollama'}
@@ -33,9 +47,22 @@ NORTH = ('Workshop  *  Checking the list again.', 'Sleigh Ops  *  Clearing the r
          '{a}  *  Wrapping the last present. {b} is holding the ribbon.',
          'Frosty  *  Asks that the fire stay over there.')
 
+QUIET = {
+    0: ('The cat has claimed the warm half of the rug.', 'The third shelf is alphabetical. The others are honest.',
+        'The kettle is thinking.', 'Snow until morning, says the window.'),
+    2: ('Lumen Falls. Change here for the uplink.', 'The 23:59 carries mail, timber and one very large archive.',
+        'The stationmaster has set the clock by the packets again.'),
+    4: ('The diner never closes. It has never found the switch.', 'Tonight: the Off-by-One Trio, until one.',
+        'Two umbrellas, one direction.', 'The hotel has one room left. It is the lift.'),
+    5: ('Vesper Quay. Mind the gap between sky and water.', 'The whale runs every evening, weather permitting.',
+        'The library is returning itself, one volume at a time.', 'The Night Cat building has seen you.'),
+    6: ('Tux was created by Larry Ewing in 1996. This is a new drawing of him.', 'fish=plenty. All is well.',
+        'Uptime of the iceberg: about ten thousand years.'),
+    7: ('Nothing here is urgent.', 'Warm wax rises. So can you, eventually.', 'The green one is thinking it over.')}
+
 
 def _tag(ident, name):
-    name = ''.join(ch for ch in name if ch.isprintable()).strip()
+    name = ''.join(ch for ch in name if ch.isprintable() and width(ch) == 1).strip()
     return TAGS.get(ident) or name[:12].rstrip() or 'Agent'
 
 
@@ -56,8 +83,8 @@ def campers(data, active, waiting):
                 seat[2] += row.get('state') in WAITING
     if not seats:
         states = ['wait']*waiting + ['work']*active
-        return [scenes.Camper('', scenes.SPARE[i % 4], state) for i, state in enumerate((states + ['idle']*4)[:max(4, len(states))])]
-    return [scenes.Camper(_tag(ident, name), scenes.accent(ident, i), 'wait' if wait else 'work' if work else 'idle', wait or work)
+        return [Camper('', SPARE[i % 4], state) for i, state in enumerate((states + ['idle']*4)[:max(4, len(states))])]
+    return [Camper(_tag(ident, name), accent(ident, i), 'wait' if wait else 'work' if work else 'idle', wait or work)
             for i, (ident, (name, work, wait)) in enumerate(seats.items())]
 
 
@@ -66,7 +93,7 @@ class Ambient:
 
     def __init__(self, view, args):
         if len(args) > 1 or args and args[0] not in NAMES:
-            raise ValueError('Use /ambient hearth, campfire, railway or christmas.')
+            raise ValueError('Use /ambient ' + ', '.join(NAMES[:-1]) + f' or {NAMES[-1]}.')
         today = datetime.date.today()
         self.index = NAMES.index(args[0]) if args else (3 if (today.month, today.day) == (12, 25) else 0)
         self.theme = self.mode = 0
@@ -77,7 +104,8 @@ class Ambient:
         self.t = self.due = 0
         self.personal = None
         self.tracks = [Track(0), Track(1)]
-        self.stage = self.staged = None
+        self.stages, self.size, self.canvas, self.resized = {}, None, None, 0
+        self.stage = None
         self.last = time.monotonic()
         self.samples = Samples()
         self.refresh()
@@ -107,7 +135,7 @@ class Ambient:
         else:
             self.label = 'Sample'
             self.samples.preview()
-        if self.index in (1, 3):
+        if self.index in CAMPS:
             data = home._fetch('agents')
             counts = data.get('counts')
             if isinstance(counts, dict) and not home._private(data):
@@ -124,7 +152,7 @@ class Ambient:
         if not self.paused and not self.still:
             self.t += min(.3, now-self.last)
         self.last = now
-        interval = .25 if self.economy else .083
+        interval = .25 if self.economy else 1/(self.stage.rate if self.stage else 12)
         self.next_tick = self.due if self.paused or self.still else min(self.due, now+interval)
 
     def close(self):
@@ -147,72 +175,112 @@ class Ambient:
         elif key == 'e':
             self.economy = not self.economy
         elif key == 't':
-            self.theme = (self.theme+1) % len(scenes.GRADES)
+            self.theme = (self.theme+1) % len(GRADES)
         elif key in ('\r', '\n', curses.KEY_ENTER):
-            return 'run', Command(('agents' if self.index in (1, 3) else 'status',))
+            return 'run', Command(('agents' if self.index in CAMPS else 'status',))
         self.refresh()
 
     def draw(self, view, put, h, w, age=None):
         if time.monotonic() >= self.due:
             self.refresh()
-        w -= 1
-        if h < 12 or w < 32:
+        rich = view.palette.rich and hasattr(view.screen, 'picture')
+        if h < 12 or w < 33:
             put(0, 0, 'Enlarge · Esc Back')
             view.screen.refresh()
             return
-        key = self.index, w, h
-        if self.staged != key:
-            # A picture keeps its fire and its landscape until the scene or the size changes.
-            self.staged = key
-            self.stage = (scenes.Hearth(w, h) if self.index == 0 else scenes.Railway(w, h) if self.index == 2
-                          else scenes.Camp(w, h, self.index == 3))
-        self.stage.calm = self.economy
-        c = scenes.Canvas(w, h)
-        t = self.t
-        values = [s[-1] if s else None for s in self.samples.series.values()]
-        cpu, memory, disk, battery, down, up = [reading(k, v) for k, v in zip(METRICS, values)]
-        if self.index == 0:
-            self.stage.draw(c, t, (values[0] or 0)/100)
-            info = f'CPU {cpu}   RAM {memory}   Disk {disk}   Battery {battery}'
-        elif self.index == 2:
-            self.stage.draw(c, t, [v or 0 for v in values[-2:]], self.tracks)
-            info = f'IN > {down}     OUT < {up}'
+        if not rich:
+            w -= 1                      # curses cannot fill the last cell of a screen
+        c = self.picture(w, h)
+        if not self.full or self.help:
+            self.captions(c, w, h)
+        if self.help:
+            self.keys(c, w, h)
+        if rich:
+            view.screen.picture(0, 0, c, self.theme)
         else:
-            self.stage.draw(c, t, self.campers)
-            info = self.tasks
+            plain(c, view.screen, getattr(view.palette, 'light', False))
+        view.screen.refresh()
+
+    def picture(self, w, h):
+        """This moment's picture. The caller may write on it."""
+        now = time.monotonic()
+        if self.size != (w, h):
+            self.size, self.resized = (w, h), now
+            self.stages.clear()
+        stage = self.stages.get(self.index)
+        if stage is None:
+            if self.canvas and (self.canvas.w, self.canvas.h) != (w, h) and now-self.resized < SETTLE:
+                # Setting a scene takes a moment. While a window is dragged, the last picture is cut to fit.
+                self.next_tick = min(self.next_tick or now+SETTLE, now+SETTLE)
+                return self.cut(w, h)
+            stage = self.stages[self.index] = STAGES[self.index](w, h)
+        self.stage = stage
+        t = self.t+START[self.index]
+        if self.index == 0:
+            c = stage.draw(t, (self.values()[0] or 0)/100)
+        elif self.index == RAILWAY:
+            if self.still:
+                # A still shows the trains of this reading, not of the one it started with.
+                self.tracks = [Track(0), Track(1)]
+            c = stage.draw(t, [v or 0 for v in self.values()[-2:]], self.tracks)
+        elif self.index in CAMPS:
+            c = stage.draw(t, self.campers)
+        else:
+            c = stage.draw(t)
+        self.canvas = c
+        return c.copy()
+
+    def cut(self, w, h):
+        old, c = self.canvas, Canvas(w, h)
+        dx, dy = (w-old.w)//2, h-old.h
+        for y in range(max(0, dy), h):
+            for mine, theirs in ((c.rows, old.rows), (c.ink, old.ink), (c.paper, old.paper)):
+                part = theirs[y-dy][max(0, -dx):max(0, -dx)+w]
+                mine[y][max(0, dx):max(0, dx)+len(part)] = part
+        return c
+
+    def values(self):
+        return [s[-1] if s else None for s in self.samples.series.values()]
+
+    def captions(self, c, w, h):
+        cpu, memory, disk, battery, down, up = [reading(k, v) for k, v in zip(METRICS, self.values())]
+        stats = f'CPU {cpu}   RAM {memory}   Disk {disk}   Battery {battery}'
+        info = f'IN > {down}     OUT < {up}' if self.index == RAILWAY else self.tasks if self.index in CAMPS else stats
         if self.label and self.label != 'Sample':
             info = self.label
-        if not self.full or self.help:
-            icon = ('\uf06d', '\uf1bb', '\uf238', '\uf06b')[self.index]+'  ' if self.icons else ''
-            title = icon+TITLES[self.index]
-            if self.economy:
-                title += '  Eco'
-            if self.paused:
-                title += '  [motion paused]'
-            c.put(0, 0, ('  '+title).ljust(w), 229, scenes.BLACK)
-            if w >= len(title)+23:
-                c.put(w-19, 0, '← →   ?   Esc Back', 245)
-            if self.mode == 1 and self.label in ('', 'Sample'):
-                info = (
-                    f'CPU {cpu}   RAM {memory}   Disk {disk}   Battery {battery}   IN {down}   OUT {up}')
-                tape = (info+'       ')*(2+w//len(info))
-                start = int(t*5) % (len(info)+7)
-                info = tape[start:start+w-4]
-            elif self.mode == 2:
-                info = 'Story  /  '+self.story(t)
-            if self.label == 'Sample' and self.mode != 2:
-                info = 'Sample   '+info
-            c.put(0, h-1, ('  '+info).ljust(w), 252, scenes.BLACK)
-        if self.help:
-            lines = ['After Hours', '< >    Change scene', 'Space  Pause motion', 'i      Stats / ticker / story',
-                     't      Palette: '+scenes.GRADE_NAMES[self.theme], 'e      Economy', 'f      Hide controls',
-                     'Enter  Agents or status', 'Esc    Back']
-            for i, line in enumerate(lines):
-                c.put((w-31)//2, (h-len(lines))//2+i, (' '+line).ljust(31), 229 if not i else 252, 236)
-        c.paint(view.screen, view.palette, scenes.GRADES[self.theme])
+        for y in (0, h-1):
+            # A dark pane over the picture keeps text readable on any scene.
+            for x in range(w):
+                c.paper[y][x] = mix(c.mean(x, y), 0x04060C, .78)
+                c.rows[y][x] = ' '
+        title = (ICONS[self.index]+'  ' if self.icons else '')+TITLES[self.index]
+        if self.economy:
+            title += '  Eco'
+        if self.paused:
+            title += '  [motion paused]'
+        c.put(2, 0, title, 0xFFE9B8)
+        if w >= len(title)+23:
+            c.put(w-19, 0, '← →   ?   Esc Back', 0xAEB6C4)
+        if self.mode == 1 and self.label in ('', 'Sample'):
+            info = f'{stats}   IN {down}   OUT {up}'
+            tape = (info+'       ')*(2+w//len(info))
+            start = int(self.t*5) % (len(info)+7)
+            info = tape[start:start+w-4]
+        elif self.mode == 2:
+            info = 'Story  /  '+self.story(self.t)
+        if self.label == 'Sample' and self.mode != 2:
+            info = 'Sample   '+info
+        c.put(2, h-1, info[:w-3], 0xE4E6EA)
+
+    def keys(self, c, w, h):
+        lines = ['After Hours', '< >    Change scene', 'Space  Pause motion', 'i      Stats / ticker / story',
+                 't      Palette: '+GRADE_NAMES[self.theme], 'e      Economy', 'f      Hide controls',
+                 'Enter  Agents or status', 'Esc    Back']
+        for i, line in enumerate(lines):
+            c.put((w-31)//2, (h-len(lines))//2+i, (' '+line).ljust(31), 0xE4E6EA if i else 0xFFE9B8, 0x141824)
 
     def story(self, t):
-        lines = NORTH if self.index == 3 else STORIES
+        lines = NORTH if self.index == 3 else QUIET.get(self.index, STORIES)
         names = [who.tag for who in self.campers if who.tag]
         if len(names) < 2:
             lines = [line for line in lines if '{' not in line]

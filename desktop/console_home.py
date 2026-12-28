@@ -12,7 +12,6 @@ import time
 
 import console_automation as automation
 import console_cli
-from console_art import WIDE_COLUMNS
 from console_dashboard import Samples
 from console_monitor import directory, reading
 import console_remote
@@ -516,8 +515,9 @@ class Home:
         position = f'{idx+1}/{len(self.rows)}'
         first = 2
         if w >= 80 and h >= 27 and not self.custom and not self.hidden:
-            palette.banner(put, 4, w, age, landscape=True)
-            first = 12 if w >= WIDE_COLUMNS else 10
+            art = min(10, palette.banner_rows(w, h-6))
+            palette.banner(put, 4, w, age, art)
+            first = art+4
         heading = 'Home sections' if self.custom else 'Activity & shortcuts'
         if current is None:
             heading = 'Choose with ↑↓'

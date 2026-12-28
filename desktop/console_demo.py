@@ -2,13 +2,14 @@
 """A guided tour and a free-roaming desk sharing one disposable set of samples."""
 import curses
 
-from console_art import glow
+from console_art import OMEGA, SWEEP, glow
 from console_demo_data import ALERTS, MAIL, SAMPLES, SEARCH, TASKS, TOUR
+from console_harbor import harbor
 from console_lists import BACK, ENTER, Browser, Collection, Item
 from console_rich import clip, resize_split, width, wrap
 
 
-# Dusk over the pier. Keep the lettering independent of the illustration.
+# Dusk over the pier, for a terminal without the colors for the picture in console_harbor.
 _HARBOR = (
     '    ·                 ✦      ▄           ',
     '           ▄██▄       ·     ▄█▄     ·    ',
@@ -21,11 +22,14 @@ _HARBOR = (
 
 
 def _harbor(put, palette, w, age):
+    if palette.rich:
+        picture = harbor(palette.shades, palette.light)
+        palette.paint(put, 2, w-44, picture.draw(1 if age is None else age/(SWEEP+5/OMEGA)))
+        return
     for y, line in enumerate(_HARBOR):
         for x, ch in enumerate(line):
             if ch != ' ':
-                f = (x + y) / 47
-                put(2+y, w-44+x, ch, palette.ink(f, glow(age, f)))
+                put(2+y, w-44+x, ch, palette.ink((x+y)/47))
 
 
 def _counts(section, changed):

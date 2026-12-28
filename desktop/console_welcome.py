@@ -13,10 +13,9 @@ import socket
 import subprocess
 import sys
 
-from console_art import LOGO, MINI, PICTURE_WIDTH, WIDE_COLUMNS, Palette
+from console_art import LOGO_WIDTH, WIDE_COLUMNS, Palette
+from console_pixels import Tint, sgr, true_color
 
-LOGO_WIDTH = max(map(len, LOGO))
-ART_WIDTH = 4 + LOGO_WIDTH + 2 + PICTURE_WIDTH
 COLUMN = 46
 METER = 12
 
@@ -25,7 +24,7 @@ class Ink(Palette):
     """The console palette as SGR sequences, without starting curses."""
     def __init__(self, rich):
         self.variant = 'system'
-        self.rich = rich
+        self.rich, self.true = rich, true_color()
         self.pairs = {}
         self.styles = dict.fromkeys(('text', 'muted', 'rule'), 0)
         self.styles.update(dict.fromkeys(('accent', 'title', 'error', 'good', 'warning'), curses.A_BOLD))
@@ -36,6 +35,8 @@ class Ink(Palette):
         return fg+1 | bg+1 << 9
 
     def sgr(self, style):
+        if isinstance(style, Tint):
+            return sgr(style.fg, style.bg, style.bold, style.turned, self.true) if self.rich else '\033[0m'
         codes = ['1'] if style & curses.A_BOLD else []
         fg, bg = style & 511, style >> 9 & 511
         if self.rich and fg:
@@ -214,11 +215,10 @@ def compose(ink, columns, rows, alerts, name, base, console=True):
     width = min(columns-1, WIDE_COLUMNS)
     canvas = Canvas(ink, width)
     put, y = canvas.put, 1
-    if width >= LOGO_WIDTH + 4:
-        landscape = ink.rich and width >= ART_WIDTH
-        # The picture fits a few columns before the console, which keeps a margin.
-        ink.banner(put, 2, WIDE_COLUMNS if landscape else width, None, landscape)
-        y = 9 if landscape else 8
+    if width >= LOGO_WIDTH + 6:
+        rows_of_art = 8 if width >= 90 else 6
+        ink.banner(put, 2, width+2, None, rows_of_art)
+        y = rows_of_art+2
     put(y, 2, '✦', 'accent')
     put(y, 4, name, 'title')
     put(y, 5+len(name), f'on {base}', 'muted')

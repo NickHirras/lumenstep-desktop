@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Terminal palette, half-cell artwork and short, input-independent light effects."""
+"""Terminal palette, its gradients and meters, and short, input-independent light effects."""
 import colorsys
 from copy import copy
 import curses
@@ -8,6 +8,9 @@ import math
 import os
 from pathlib import Path
 import time
+
+from console_banner import LOGO, LOGO_WIDTH, dawn
+from console_pixels import HOLE, Tint, gradient, mix, scale
 
 # Use the same token sources as the shell without importing Gtk on a Linux TTY.
 _here = Path(__file__).resolve().parent
@@ -53,45 +56,17 @@ def ramp(theme, light, hue=15):
     return [wheel[i % len(wheel)] for i in SKIES.get(theme, range(hue-5, hue+7))]
 
 
-LOGO = (
-    '    ▄      ██',
-    '   ▄█▄     ██  ▄▄   ▄▄  ▄▄▄▄▄▄▄▄▄   ▄▄▄▄▄   ▄▄▄▄▄▄',
-    ' ▄█████▄   ██  ██   ██  ██  ██  ██ ██▄▄▄██  ██   ██',
-    '   ▀█▀     ██  ██   ██  ██  ██  ██ ██       ██   ██',
-    '    ▀      ▀█▄  ▀███▀   ██  ██  ██  ▀████▀  ██   ██',
-)
+PICTURE_WIDTH = 54               # the second column of the start screen
+WIDE_COLUMNS = LOGO_WIDTH + PICTURE_WIDTH + 10
+_LEVELS = (0, 95, 135, 175, 215, 255)
 
-# The sky is transparent. Draw the sun behind the peaks, then the lake
-# reflection in front. Two scanlines share each terminal cell.
-RIDGES = (
-    '', '', '',
-    '            n                                   n',
-    '           nns                                 nns',
-    '     n    ssnsv       s                      ssnsvv',
-    '    ssv  ssssvvv    ssvv  s              s  sssvvvvv',
-    '  ssssvvsssvvvvvv sssvvvvssvv          sssvsssvvvvvvv',
-    'sssvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv',
-    'vvvbbvvvvvvvvvvvvvvvbbbbvvvvvvvvvvvvvvvvvvvvvbbbbbbvv',
-    'bbbbbbaaavvvvbbbbbbbbbbbbaaaaavvvvvvvvabbbbbbbbbbbbbb',
-    'bbbbbbbbbaabbbbbbbbbbbbbbbbaaaaaavaaabbbbbbbbbbbbbbbb',
-    '   bbbbbbbbbbbbbbbbbbbbbbbbbbbaaoooabbbbbbbbbbb',
-    '        abbbbbaaaaa         pppppppppp     bb',
-    '                              oooyoo    a',
-    '                     a     a    pp aa',
-)
-MINI = (
-    '', '',
-    '    n',
-    '   ssv          s',
-    '  sssvv  s    ssvv',
-    'sssvvvvvssvvvvvvvvv',
-    'vvvbbvvvvaaaaavvvvv',
-    ' bbbbbbaaaaoooaabb',
-    '    aaa   ppppp',
-    '           oo',
-)
-PICTURE_WIDTH = max(map(len, RIDGES))
-WIDE_COLUMNS = max(map(len, LOGO)) + PICTURE_WIDTH + 10
+
+def exact(index):
+    """The 24-bit color of an entry in the xterm cube or its grays."""
+    if index >= 232:
+        return (8+10*(index-232)) * 0x10101
+    n = index-16
+    return _LEVELS[n//36] << 16 | _LEVELS[n//6 % 6] << 8 | _LEVELS[n % 6]
 
 
 def _hue(accent):
@@ -215,7 +190,7 @@ class Palette:
                            title=curses.A_BOLD, error=curses.A_BOLD, chosen=curses.A_REVERSE,
                            good=curses.A_BOLD, warning=curses.A_BOLD, rule=curses.A_DIM)
         self.pairs = {}
-        self.rich = False
+        self.rich = self.light = False
         if theme == 'mono' or 'NO_COLOR' in os.environ or not curses.has_colors():
             return
         try:
@@ -246,6 +221,7 @@ class Palette:
         self.theme = light, hue
         self.light = light
         self.ramp = ramp(self.variant, light, hue)
+        self.shades = [exact(c) for c in self.ramp]
         # Reuse pair IDs after a theme change. Curses may expose only 255.
         self.pairs.clear()
         inks = (124, 22, 94, 240, 250) if light else (210, 115, 222, 146, 60)
@@ -279,26 +255,62 @@ class Palette:
         sample = copy(self)
         sample.variant = theme
         sample.ramp = ramp(theme, self.light, self.theme[1])
+        sample.shades = [exact(c) for c in sample.ramp]
         sample.styles = dict(self.styles, accent=self.pair(sample.ramp[5]),
                              title=self.pair(sample.ramp[8]) | curses.A_BOLD)
         return sample
+
+    def hue(self, fraction):
+        """The theme's gradient as a 24-bit color."""
+        at = max(0, min(1, fraction)) * (len(self.shades)-1)
+        i = min(int(at), len(self.shades)-2)
+        return mix(self.shades[i], self.shades[i+1], at-i)
+
+    def lift(self, color, k):
+        """Toward the terminal's text: lighter on a dark canvas, darker on a light one."""
+        return mix(color, 0x000000 if self.light else 0xFFFFFF, k)
+
+    def sink(self, color, k):
+        """Toward the terminal's background, which the console never paints."""
+        return mix(color, 0xFFFFFF if self.light else 0x0A0C14, k)
 
     def ink(self, fraction, shine=0):
         if not self.rich:
             return self.styles['accent' if fraction < .4 else 'title']
         color = self.ramp[round(fraction * (len(self.ramp)-1))]
+        tint = self.hue(fraction)
         if shine:
             color = ((25, 18, 16) if self.light else (153, 195, 231))[shine-1]
-        return self.pair(color)
+            tint = mix(tint, exact(color), .4+.2*shine)
+        return Tint(self.pair(color), tint)
+
+    @staticmethod
+    def tint(fg, bg=None):
+        """An exact color for artwork. It has no pair of its own, so use it only on a rich palette."""
+        if fg == HOLE:
+            return Tint(0, bg, turned=True)
+        return Tint(0, fg, None if bg == HOLE else bg)
+
+    def paint(self, put, y, x, canvas):
+        """Lay a picture from console_pixels into a view, leaving its holes alone."""
+        for j in range(canvas.h):
+            row, inks, papers = canvas.rows[j], canvas.ink[j], canvas.paper[j]
+            start = 0
+            for i in range(1, canvas.w+1):
+                if i < canvas.w and papers[i] == papers[start] and inks[i] == inks[start] and bool(row[i]) == bool(row[start]):
+                    continue
+                if row[start]:
+                    put(y+j, x+start, ''.join(row[start:i]), self.tint(inks[start], papers[start]))
+                start = i
 
     def selection(self, shine):
         if not self.rich:
             return self.styles['chosen']
+        # One quiet step of the theme's own color, with room for text at full contrast.
         if self.light:
-            return self.pair(17, (153, 153, 117, 117)[shine])
-        if self.variant in _SELECTIONS:
-            return self.pair(231, _SELECTIONS[self.variant])
-        return self.pair(231, (24, 24, 25, 25)[shine])
+            return Tint(self.pair(17, (153, 153, 117, 117)[shine]), 0x101830, mix(self.hue(.6), 0xFFFFFF, .72-.05*shine))
+        pair = self.pair(231, _SELECTIONS.get(self.variant) or (24, 24, 25, 25)[shine])
+        return Tint(pair, 0xFFFFFF, mix(0x10131F, self.hue(.6), .3+.04*shine))
 
     def activity(self, tick, moving):
         """Use the job's own refresh clock. No animation timer while idle."""
@@ -323,10 +335,26 @@ class Palette:
         units = int(max(0, min(1, fraction)) * cells * 8)
         for i in range(cells):
             fill = min(8, max(0, units - 8*i))
-            if fill:
-                put(y, x+i, '▏▎▍▌▋▊▉█'[fill-1], self.ink(i/max(1, cells-1)))
+            glyph = '▏▎▍▌▋▊▉█'[fill-1] if fill else ' ' if self.rich else '·' if i == cells-1 else '─'
+            if self.rich:
+                # A bar on its track. The color grows toward the end that says how much.
+                color = self.hue(i/max(1, cells-1))
+                near = max(0, 1-(units/8-i)/4) if fill else 0
+                style = Tint(self.pair(self.ramp[round(i/max(1, cells-1)*11)]) if fill else 0,
+                             self.lift(color, .45*near), self.sink(self.hue(.6), .8))
             else:
-                put(y, x+i, '·' if i == cells-1 else '─', self.styles['rule'])
+                style = self.ink(i/max(1, cells-1)) if fill else self.styles['rule']
+            put(y, x+i, glyph, style)
+
+    def meter(self, put, y, x, cells, fraction, over=None):
+        """A thinner bar for a table, where whole rows of progress() would run together. over is the row's own style."""
+        halves = int(max(0, min(1, fraction))*cells*2)
+        for i in range(cells):
+            full = halves-2*i
+            style = self.ink(i/max(1, cells-1)) if full > 0 else self.styles['rule']
+            if isinstance(over, Tint):
+                style = Tint(over, style.fg if full > 0 else mix(over.fg, over.bg, .7), over.bg)
+            put(y, x+i, '━' if full > 1 else '╸' if full == 1 else '─', style)
 
     def stream(self, put, w, tick, moving):
         self.progress(put, 1, 2, min(24, (w-5)//2), None, tick=tick, moving=moving)
@@ -349,81 +377,25 @@ class Palette:
             ch = '◆' if x == crest else '━' if shine == 3 else '─'
             put(y, x, ch, self.ink(f, shine))
 
-    def banner(self, put, y, w, age, landscape):
-        if w < max(map(len, LOGO)) + 6:
+    def banner_rows(self, w, room):
+        """How tall a banner fits above a list on a screen of this width and height."""
+        if w < LOGO_WIDTH + 6:
+            return 2
+        return next((rows for least, rows in ((40, 14), (32, 12), (26, 10), (20, 8)) if room >= least), 6) if self.rich else 6
+
+    def banner(self, put, y, w, age, rows=6):
+        """The wordmark in its picture, from the row above y. Without the colors for one, the letters alone, from y."""
+        if w < LOGO_WIDTH + 6:
             # A short lockup leaves room for the prompt in a narrow split.
             for i, ch in enumerate('✦  L U M E N'):
                 fraction = i/11
                 put(y, 3+i, ch, self.ink(fraction, glow(age, fraction)))
             return
-        wide = landscape and w >= WIDE_COLUMNS
-        picture = self.rich and w >= max(map(len, LOGO)) + max(map(len, MINI)) + 10
+        if self.rich:
+            picture = dawn(min(w-6, 240), rows, self.shades, self.light)
+            self.paint(put, y-1, 4, picture.draw(1 if age is None else age/(SWEEP+5/OMEGA)))
+            return
         for row, line in enumerate(LOGO):
             for x, ch in enumerate(line):
                 if ch != ' ':
-                    f = (x + row) / 55
-                    shine = glow(age, f * (.58 if picture else 1))
-                    # The leading edge catches the light before the solid fill.
-                    if shine == 3 and ch == '█':
-                        ch = '▓'
-                    put(y+row, 4+x, ch, self.ink(f, shine))
-        if not picture:
-            return
-        ridges = RIDGES if wide else MINI
-        size = max(map(len, ridges))
-        left = w-size-4
-        top = y-1 if wide else y
-        center, radius = (34, 5) if wide else (11, 3)
-        # Ease the disk up from behind the mountains. A settled or reduced
-        # motion frame goes straight to the final position.
-        progress = 1 if age is None else min(1, max(0, age / SWEEP - .28) / .72)
-        sun_y = radius - 1 + round(radius * (1-progress)**2)
-        colors = dict(n=153, s=self.ramp[6], v=99, b=61, a=105, y=229, o=222, p=216)
-        if self.variant in SKIES:
-            colors.update(s=self.ramp[2], v=self.ramp[7], b=self.ramp[9], a=self.ramp[4])
-        if self.light:
-            colors.update(n=117, y=214, o=208, p=203)
-
-        def pixel(x, row):
-            key = ridges[row][x] if x < len(ridges[row]) else ' '
-            if key == ' ' and (x-center)**2 + (row-sun_y)**2 < (radius-.25)**2:
-                key = 'y' if row < sun_y else 'o' if row <= sun_y+1 else 'p'
-            if key in 'po' and row > radius*2 and glow(age, .65 + .3*x/size) > 1:
-                key = 'y'
-            return colors.get(key, -1)
-
-        # Thin bands of light sweep across the sky before the sun settles.
-        # Draw behind the terrain so no part of a ridge or the sun is erased.
-        if wide:
-            for x in range(size):
-                phase = x * .19 + .9 * (1-progress)
-                ridge = 1.35 + .8*math.sin(phase) + .48*math.cos(phase*1.6)
-                row = round(ridge)
-                if pixel(x, 2*row) == pixel(x, 2*row+1) == -1:
-                    f = x/(size-1)
-                    glyph = '⠉⠒⠤⣀'[min(3, int((ridge-row+.5)*4))]
-                    put(top+row, left+x, glyph, self.ink(f, glow(age, .42+.5*f)))
-        for row in range(0, len(ridges), 2):
-            for x in range(size):
-                fg, bg = pixel(x, row), pixel(x, row+1)
-                if fg == bg == -1:
-                    continue
-                if fg == -1:
-                    ch, fg, bg = '▄', bg, -1
-                elif fg == bg:
-                    ch, bg = '█', -1
-                else:
-                    ch = '▀'
-                put(top+row//2, left+x, ch, self.pair(fg, bg))
-        if wide:
-            # A few far pines and reflected glints on the near shore.
-            for x, row, glyph in ((2, 4, '▲'), (3, 4, '▴'), (17, 4, '▴'), (48, 4, '▲'),
-                                  (49, 4, '▴'), (6, 7, '╴'), (10, 7, '─'), (15, 7, '╶'),
-                                  (25, 6, '╴'), (43, 7, '╶'), (46, 6, '─')):
-                tone = .82 if row == 4 else .45
-                put(top+row, left+x, glyph, self.ink(tone, glow(age, .58+.42*x/size)))
-        stars = ((1, 2), (6, 1), (16, 0), (21, 2), (25, 1), (41, 2), (45, 0), (51, 1))
-        for x, row in (stars if wide else ((1, 0), (7, 1), (16, 0))):
-            f = x/size
-            shine = glow(age, .58 + .42*f)
-            put(top+row, left+x, '✦' if shine > 1 else '+' if x % 3 == 0 else '·', self.ink(f, shine))
+                    put(y+row, 4+x, ch, self.ink((x+row)/55))

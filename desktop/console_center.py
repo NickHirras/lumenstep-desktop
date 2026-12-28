@@ -10,7 +10,8 @@ from console_art import outcome
 from console_dashboard import Samples
 from console_home import _count, _fetch, _fit, _hidden, _plural, _private, _threads
 import console_lists as lists
-from console_monitor import BLOCKS, directory, reading, trace
+from console_charts import area
+from console_monitor import directory, reading, trace
 from console_queue import summary as jobs_summary
 from console_rich import clip, width
 import console_start as start
@@ -361,15 +362,8 @@ class Center:
             low = key == 'Battery' and series[-1] <= 15
             put(top, limit-width(value), value, 'warning' if low else 'title')
             history, values, scale = trace(self.samples, key, span)
-            for row in range(levels):
-                floor = 8*(levels-row-1)
-                line = ''
-                for v in history:
-                    units = 0 if v is None else max(1, round(v/scale * 8*levels))
-                    line += BLOCKS[min(8, units-floor)-1] if units > floor else ' '
-                pad = '·' if row == levels-1 else ' '
-                put(chart_y+row, chart_x, pad*(span-len(line)), 'rule')
-                put(chart_y+row, chart_x+span-len(line), line, ink)
+            f = i/(len(keys)-1)
+            area(put, palette, chart_y, chart_x, span, levels, history, scale, hues=(f*.75, f*.75+.25))
             if not inline and height >= 4:
                 if key == '↓ Down':
                     up = self.samples.series['↑ Up']

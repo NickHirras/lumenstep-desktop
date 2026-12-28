@@ -377,6 +377,8 @@ class Health:
             value = data[field]
             put(y, 2, label, 'text')
             put(y, mid-13, _value(value, unit), 'title' if value is not None else 'muted')
+            if unit == '%' and value is not None and mid >= 48:
+                palette.meter(put, y, 25, mid-41, value/100)
         x = mid+3
         cols = w-x-2
         put(4, x, 'YOUR BUSIEST PROCESSES', 'accent')
@@ -384,9 +386,7 @@ class Health:
             y = 6+i*2
             put(y, x, clip(proc.name, cols-11), 'text')
             put(y, x+cols-10, f'{proc.cpu:9.1f}%', 'title')
-            used = min(cols, round(cols*proc.cpu/100))
-            for j in range(cols):
-                put(y+1, x+j, '━' if j < used else '─', palette.ink(j/cols) if j < used else 'rule')
+            palette.progress(put, y+1, x, cols, proc.cpu/100)
         if not self.data['processes']:
             put(6, x, 'No activity measured', 'muted')
         put(13, x, '100% = one CPU core', 'muted')

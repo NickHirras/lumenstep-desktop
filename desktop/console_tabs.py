@@ -121,6 +121,9 @@ class Surface:
     def addstr(self, y, x, text, attr):
         self.root.addstr(y+1, x+self.left, text, attr)
 
+    def picture(self, y, x, canvas, grade=0):
+        self.root.picture(y+1, x+self.left, canvas, grade)
+
     def move(self, y, x):
         self.root.move(y+1, x+self.left)
 

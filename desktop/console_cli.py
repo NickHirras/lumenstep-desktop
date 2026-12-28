@@ -96,7 +96,8 @@ def _optional_commands():
 
 _optional_commands()
 INTERACTIVE = {
-    'ambient': ('[hearth|campfire|railway|christmas]', 'Watch After Hours with live readings'),
+    'ambient': ('[hearth|campfire|railway|christmas|city|skyline|tux|lava]',
+                'Watch After Hours, with live readings in four scenes'),
     'selection': ('', 'Review what the app behind Lumen can share'),
     'models': ('', 'Inspect local AI models, hardware and performance'),
     'ai': ('', 'Choose how Lumen uses AI and manage local models'),
@@ -134,7 +135,7 @@ INTERACTIVE = {
     'exit': ('', 'Return to your shell (alias for /quit)'),
 }
 CHOICES = {
-    'ambient': ('hearth', 'campfire', 'railway', 'christmas'),
+    'ambient': ('hearth', 'campfire', 'railway', 'christmas', 'city', 'skyline', 'tux', 'lava'),
     'desk': ('list', 'save', 'remove'),
     'tabs': ('new', 'next', 'prev', 'zoom', 'close', 'save', 'open', 'list', 'remove'),
     'bg': ('doctor', 'packages'),

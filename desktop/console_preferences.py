@@ -291,12 +291,11 @@ class Preferences:
         put(2, left, 'Preview  ·  ' + self.preview.capitalize(), sample.styles['title'])
         y = 3 if h == 12 else 4
         if w >= 96 and h >= 20:
-            sample.banner(lambda row, x, ch, style: put(row, left+x-4, ch, style),
-                          y, 58, age, landscape=False)
-            y += 6
+            rows = sample.banner_rows(58, min(26, h-10))
+            sample.banner(lambda row, x, ch, style: put(row, left+x-4, ch, style), y, 58, age, rows)
+            y += rows
         elif h >= 16:
-            sample.banner(lambda row, x, ch, style: put(row, left+x-3, ch, style),
-                          y, 24, age, landscape=False)
+            sample.banner(lambda row, x, ch, style: put(row, left+x-3, ch, style), y, 24, age)
             y += 2
         put(y, left, '❯ /jobs   Live Activities'.ljust(span), sample.selection(0))
         put(y+1, left, '  /status System activity', sample.styles['muted'])
@@ -363,8 +362,8 @@ class Preferences:
                 theme = self.items[i][0]
                 swatch = palette.preview(theme)
                 if swatch.rich:
-                    for k, ink in enumerate(swatch.ramp):
-                        put(y, 23+k, '━', swatch.pair(ink))
+                    for k in range(12):
+                        put(y, 23+k, '▆', swatch.ink(k/11))
                 else:
                     put(y, 23, _TONES[theme], 'muted')
             y += 1
