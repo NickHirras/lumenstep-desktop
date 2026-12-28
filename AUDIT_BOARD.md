@@ -155,6 +155,12 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Listen's icons** could not be seen in dark, and several buttons in Listen and Watch showed a question mark where a symbol was missing from the typeface.
 
 ### Editor, Terminal, Reader and small apps (2G)
+- **ProjectCenter and Interface Builder** emptied a project when the disk was full, and ProjectCenter emptied source text in an older encoding. Files are now written whole before they take the place of the old ones, and another app's change is kept beside yours. Covered by `projectcenter/test-safe.sh` and `gorm/tests/safe`.
+- **Editor** wrote over a file that another app had changed since. It asks which text to keep, and the other stays in Version History. Covered by `editor/tests/workspace.m`.
+- **Terminal closed** when it was made narrower than a very long line. Covered by `terminal/tests/test_session.m`.
+- **A large Reader library** kept the window from opening, and Mark All Read stopped it for a second and a half. Covered by `reader/tests.m`.
+- **Dictionary** told a screen reader it was still searching after the search had ended, and Copy right after Return took the word in place of its definition. Covered by its session test.
+- **Fonts** could not change favorites again once their list was damaged, and installed the same font twice. Covered by `fonts/catalog-test.m`.
 
 - **Editor kept showing an old text** after another app changed the file. It now follows the file, and never replaces text with unsaved changes. A file that was removed is kept as unsaved text. Covered by `editor/tests`.
 - **Saving to a network drive or an online account** failed because such drives rename a file after each upload. Covered by `editor/tests/buffer.m`.
@@ -185,6 +191,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Widgets, search, the overview and the Dock's menus** say things once and in everyday words. A widget has one sentence about what it is for, where it listed grid sizes and refresh modes.
 - **Clipboard History** says what it keeps, for how long, and that passwords can end up in it, before it is turned on.
 - **Editor, Terminal, Reader, Chess and Fonts** say what happened and what to do, in place of system errors, "faces", "lingering" and HTTP numbers.
+- **Calculator** starts with the plain keypad, an empty **Reader** offers Subscribe, and **Dictionary** suggests the words a person may have meant.
 
 ## Open
 
@@ -197,4 +204,5 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - Editor and Mail do not use `LMLifetime` to end when the system asks them to. In the tests' X session Editor once hung there. A LumenStep session does not have that handler.
 - Virtual Machines selects the first machine when the selected one goes away by itself (`receivedLibrary:` in `virtual-machines/main.m`). The other lists that act at once now select nothing.
 - Calendar gives its reminders only while it is open.
-- Fonts cannot change favorites again once the list of them is damaged.
+- Reader can pause for about a second when a search starts moments after a library of 20,000 articles opens.
+- When a full-screen program runs in Terminal and the window is made shorter, a few wrong lines can end up in the scrollback.
