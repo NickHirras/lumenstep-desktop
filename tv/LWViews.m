@@ -1829,9 +1829,13 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     BOOL showPip = (!compactMini && w >= 440.0);
     BOOL showCast = (!compactMini && w >= 480.0);
     BOOL showTheatre = (!compactMini && w >= 556.0);
-    BOOL showRecord = (w >= 510.0);
     BOOL showTracks = (!compactMini && w >= 600.0);
-    BOOL showVol = (w >= 650.0);
+    // Live TV often has no place to seek to, and its volume takes that room.
+    BOOL seekable = controller && [controller->engine isSeekable];
+    laidOutSeekable = seekable;
+    BOOL showVol = seekable ? w >= 720.0 : showTracks;
+    // The toolbar has Record too, so in a narrow pane its room goes to those.
+    BOOL showRecord = w >= 510.0 && (!showTracks || w >= 760.0);
     BOOL showMute = (w >= 390.0);
 
     [pipBtn setHidden:!showPip];
@@ -1876,7 +1880,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
 
     [volSlider setHidden:!showVol];
     if (showVol) {
-        CGFloat vw = 96.0;
+        CGFloat vw = 128.0;
         rx -= vw;
         [volSlider setFrame:NSMakeRect(rx, y, vw, 32.0)];
         rx -= LMSpace1;
@@ -1899,7 +1903,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     }
 
     CGFloat sliderW = rx - x;
-    if (sliderW >= 44.0) {
+    if (sliderW >= 44.0 && (seekable || !showVol)) {
         [timeSlider setHidden:NO];
         [timeSlider setFrame:NSMakeRect(x, y, sliderW, 32.0)];
     } else {
