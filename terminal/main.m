@@ -726,7 +726,7 @@
     [self installMainMenu];
     BOOL directCommand = ([cliProgram length] > 0);
     BOOL summoned = directCommand && getenv("LUMEN_SUMMON_TERMINAL");
-    if (!getenv("LUMEN_CHANGE_PASSWORD") && !directCommand) {
+    if (!directCommand) {
         workspace = [[LTWorkspace alloc] initWithDelegate:self];
         NSArray *live = [LTSessionStore sessionsForHost:nil error:NULL];
         [self restoreLayouts:[workspace recoverableWindows:live] reconnect:YES];

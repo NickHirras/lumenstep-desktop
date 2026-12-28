@@ -710,12 +710,6 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
 }
 
 - (BOOL)startDefaultShell {
-    // Let passwd own the PTY directly. Never send passwords through Settings.
-    const char *change = getenv("LUMEN_CHANGE_PASSWORD");
-    if (change && !strcmp(change, "1")) {
-        unsetenv("LUMEN_CHANGE_PASSWORD");
-        return [self startWithShell:@"/usr/bin/passwd" arguments:nil workingDirectory:nil];
-    }
     NSString *shell = lt_resolve_default_shell();
     return [self startWithShell:shell arguments:nil workingDirectory:nil];
 }

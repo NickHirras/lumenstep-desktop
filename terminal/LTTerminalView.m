@@ -688,8 +688,7 @@ static BOOL persistentSessions;
     scrollOffset = 0;
     keyboardSelection = hasSelection = NO;
     hasFindMatch = NO;
-    // Password changes always get a dedicated, non-resumable, direct PTY.
-    if (!persistentSessions || getenv("LUMEN_CHANGE_PASSWORD")) {
+    if (!persistentSessions) {
         [session startDefaultShell];
     } else {
         sessionID = [(sid ?: [[NSUUID UUID] UUIDString]) copy];
