@@ -92,6 +92,10 @@ static NSDictionary *LFTimeZoneWords(BOOL kept) {
         LFText(@"action.continue"), @"continue", LFText(@"action.back"), @"back", nil];
 }
 
+static CGFloat LFPowerHeight(void) { return MAX(LMSizeControl, LMSetupLine(LMTypeActionHeight) + LMSpace3); }
+// The strip along the top of a small screen.
+static CGFloat LFStripHeight(void) { return MAX(LMSizeHeader, LFPowerHeight() + 2 * LMSpace1); }
+
 // The way to turn the computer off, which is all there is beside the
 // questions: one quiet button, and a line for what pressing it once says.
 @interface LFPower : LMSetupPane {
@@ -109,9 +113,9 @@ static NSDictionary *LFTimeZoneWords(BOOL kept) {
 @implementation LFPower
 - (id)initWithFrame:(NSRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
-    hint = [self label:@"" font:LMFont(LMTypeCaptionSize, NO) role:LMSetupRoleMuted];
+    hint = [self label:@"" font:LMSetupFont(LMTypeCaptionSize, NO) role:LMSetupRoleMuted];
     button = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-    [button setFont:LMFont(LMTypeActionSize, YES)];
+    [button setFont:LMSetupFont(LMTypeActionSize, YES)];
     [button configure:LFText(@"power.shutDown") label:LFText(@"power.shutDown") selected:NO palette:LMPaletteCurrent()];
     [self addSubview:button];
     return self;
@@ -143,7 +147,7 @@ static NSDictionary *LFTimeZoneWords(BOOL kept) {
 - (void)arrange {
     NSRect b = [self bounds];
     CGFloat width = [self buttonWidth], edge = floating ? LMSpace1 : LMLayoutCompactInset;
-    NSRect face = NSMakeRect(NSWidth(b) - edge - width, round((NSHeight(b) - LMSizeControl) / 2.0), width, LMSizeControl);
+    NSRect face = NSMakeRect(NSWidth(b) - edge - width, round((NSHeight(b) - LFPowerHeight()) / 2.0), width, LFPowerHeight());
     [button setFrame:LMLogicalRect(b, face, LMViewIsRTL(self))];
     CGFloat lead = floating ? LMSpace3 : LMLayoutCompactInset, room = MAX(1, NSMinX(face) - LMSpace3 - lead);
     CGFloat height = MIN(NSHeight(b), LMSetupTextHeight([hint stringValue], [hint font], room));
@@ -196,14 +200,17 @@ static NSDictionary *LFTimeZoneWords(BOOL kept) {
 // Room for the page at its smallest in two panes, with the button under it.
 - (BOOL)floats {
     NSRect b = [self bounds];
-    return NSWidth(b) >= LMLayoutSetupTwoPaneMin + 2 * LMSpace8
-        && NSHeight(b) >= LMLayoutSetupMinHeight + 2 * (LMSizeHeader + LMSpace4);
+    CGFloat text = LMSetupTextScale();
+    return NSWidth(b) >= LMLayoutSetupTwoPaneMin * text + 2 * LMSpace8
+        && NSHeight(b) >= LMLayoutSetupMinHeight * text + 2 * (LFStripHeight() + LMSpace4);
 }
 - (NSRect)page {
     NSRect b = [self bounds];
-    if (![self floats]) return NSMakeRect(0, LMSizeHeader, NSWidth(b), MAX(1, NSHeight(b) - LMSizeHeader));
-    CGFloat width = MIN(LMLayoutSetupWidth, NSWidth(b) - 2 * LMSpace8);
-    CGFloat height = MIN(LMLayoutSetupHeight, NSHeight(b) - 2 * (LMSizeHeader + LMSpace4));
+    if (![self floats]) return NSMakeRect(0, LFStripHeight(), NSWidth(b), MAX(1, NSHeight(b) - LFStripHeight()));
+    // Large text gets a larger card, as far as the screen has room for one.
+    CGFloat text = LMSetupTextScale();
+    CGFloat width = MIN(ceil(LMLayoutSetupWidth * text), NSWidth(b) - 2 * LMSpace8);
+    CGFloat height = MIN(ceil(LMLayoutSetupHeight * text), NSHeight(b) - 2 * (LFStripHeight() + LMSpace4));
     return NSMakeRect(floor((NSWidth(b) - width) / 2.0), floor((NSHeight(b) - height) / 2.0), width, height);
 }
 // The page is square, so the card's round corners need this much around it.
@@ -215,11 +222,11 @@ static NSDictionary *LFTimeZoneWords(BOOL kept) {
     [power setFloating:floats];
     if (floats) {
         NSRect card = [self card];
-        CGFloat width = [power widthWithin:NSWidth(card)], height = LMSizeControl + 2 * LMSpace1;
+        CGFloat width = [power widthWithin:NSWidth(card)], height = LFPowerHeight() + 2 * LMSpace1;
         NSRect under = NSMakeRect(NSMaxX(card) - width, NSMaxY(card) + LMSpace3, width, height);
         [power setFrame:LMLogicalRect(b, under, LMViewIsRTL(self))];
     } else {
-        [power setFrame:NSMakeRect(0, 0, NSWidth(b), LMSizeHeader)];
+        [power setFrame:NSMakeRect(0, 0, NSWidth(b), LFStripHeight())];
     }
     [power arrange];
     [self setNeedsDisplay:YES];

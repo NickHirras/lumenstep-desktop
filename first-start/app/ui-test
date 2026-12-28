@@ -21,6 +21,6 @@ podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=100
     nice -n 15 bash first-start/app/build.sh >/dev/null
     build/first-start/LumenFirstStart.app/LumenFirstStart --check-words
     export GNUSTEP_USER_ROOT=/tmp/gs
-    MAGICK_THREAD_LIMIT=2 timeout 1500 xvfb-run -a -s "-screen 0 1440x1000x24" python3 -B first-start/app/ui-test.py \
+    MAGICK_THREAD_LIMIT=2 timeout 1500 xvfb-run -a -s "-screen 0 1440x1000x24 -noreset" python3 -B first-start/app/ui-test.py \
         "$PWD/build/first-start/LumenFirstStart.app" /work/build/Lumen.theme /out "$PWD/first-start/app/test" "$@"' ui-test "$@"
 ls "$out" | wc -l

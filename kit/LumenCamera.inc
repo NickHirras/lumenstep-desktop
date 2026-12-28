@@ -1021,6 +1021,13 @@ static int LMCameraLockFD = -1;
 }
 @end
 
+@interface LMCameraView (LMWords)
+- (BOOL)lmHasWords;
+@end
+@interface LMSetupPhoto (LMWords)
+- (void)lmCameraChanged;
+@end
+
 @implementation LMCameraView
 - (id)initWithFrame:(NSRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
@@ -1173,9 +1180,12 @@ static int LMCameraLockFD = -1;
         : state == LMCameraSilent ? silent : state == LMCameraStill ? still
         : state == LMCameraPaused ? paused : nil;
 }
+// What a person has to read, where the picture would be.
+- (BOOL)lmHasWords { return (state == LMCameraSilent || state == LMCameraPaused) && [[self lmSentence] length]; }
 - (void)lmEnter:(LMCameraState)next {
     if (state == next) return;
     state = next;
+    if ([[self superview] respondsToSelector:@selector(lmCameraChanged)]) [(LMSetupPhoto *)[self superview] lmCameraChanged];
     LMSetupAnnounce(self, [self lmSentence]);
     [self setNeedsDisplay:YES];
     // A camera's picture is not an input event. Tell assistive technology the words changed.
@@ -1536,15 +1546,21 @@ static int LMCameraLockFD = -1;
         if ([sentence length]) {
             NSMutableParagraphStyle *centered = [[NSMutableParagraphStyle new] autorelease];
             [centered setAlignment:NSCenterTextAlignment];
-            NSDictionary *attributes = [NSDictionary dictionaryWithObjectsAndKeys:
-                LMFont(side < 240 ? LMTypeLabelSize : LMTypeBodySize, NO), NSFontAttributeName,
+            NSMutableDictionary *attributes = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+                LMSetupFont(side < 240 ? LMTypeLabelSize : LMTypeBodySize, NO), NSFontAttributeName,
                 // What is waited for is quiet. What needs the person is not.
                 LMRawColor(state == LMCameraStarting ? p.muted : p.ink), NSForegroundColorAttributeName,
                 centered, NSParagraphStyleAttributeName, nil];
             // Inside the corners, where a square of words still fits.
             NSRect room = NSInsetRect(face, round(side * 0.14), round(side * 0.14));
-            CGFloat height = ceil(NSHeight([sentence boundingRectWithSize:NSMakeSize(NSWidth(room), CGFLOAT_MAX)
-                options:NSStringDrawingUsesLineFragmentOrigin attributes:attributes]));
+            CGFloat height;
+            // Large text gives way before a word is cut off.
+            for (CGFloat size = [[attributes objectForKey:NSFontAttributeName] pointSize]; ; size--) {
+                [attributes setObject:LMFont(size, NO) forKey:NSFontAttributeName];
+                height = ceil(NSHeight([sentence boundingRectWithSize:NSMakeSize(NSWidth(room), CGFLOAT_MAX)
+                    options:NSStringDrawingUsesLineFragmentOrigin attributes:attributes]));
+                if (height <= NSHeight(room) || size <= LMTypeCaptionSize) break;
+            }
             room = NSMakeRect(NSMinX(room), round(NSMidY(room) - MIN(height, NSHeight(room)) / 2.0),
                 NSWidth(room), MIN(height, NSHeight(room)));
             [sentence drawWithRect:room options:NSStringDrawingUsesLineFragmentOrigin attributes:attributes];
@@ -1618,7 +1634,7 @@ NSString *LMCameraSavePhoto(NSImage *photo) {
     if (!(self = [super initWithFrame:frame])) return nil;
     camera = [[[LMCameraView alloc] initWithFrame:NSZeroRect] autorelease];
     [self addSubview:camera];
-    caption = [self label:@"" font:LMFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
+    caption = [self label:@"" font:LMSetupFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
     [caption setAlignment:NSCenterTextAlignment];
     return self;
 }
@@ -1628,16 +1644,31 @@ NSString *LMCameraSavePhoto(NSImage *photo) {
     BOOL changed = ![[caption stringValue] isEqual:text ?: @""];
     [caption setStringValue:text ?: @""];
     [self setRole:attention ? LMSetupRoleAttention : LMSetupRoleMuted forLabel:caption];
-    if (changed) LMSetupAnnounce(caption, text);
+    if (changed) {
+        [self arrange];
+        [self fitPage];
+        LMSetupAnnounce(caption, text);
+    }
+}
+- (void)lmCameraChanged {
+    [self arrange];
+    [self fitPage];
+}
+- (CGFloat)lmCaptionHeightForWidth:(CGFloat)width {
+    return MAX(2 * LMSetupLine(LMTypeLabelHeight), LMSetupTextHeight([caption stringValue], [caption font], width));
+}
+- (CGFloat)lumenSetupLeastHeightForWidth:(CGFloat)width {
+    // Words where the picture would be need the whole frame.
+    return MIN(width, [camera lmHasWords] ? LMSizeCameraPreview : LMSizeCameraPreview / 2.0) + LMSpace2 + [self lmCaptionHeightForWidth:width];
 }
 // The picture at its full size and the line under it. Asked of the page, so
 // that in one column the symbol gives way before the picture gets smaller.
 - (CGFloat)lumenSetupNeededHeightForWidth:(CGFloat)width {
-    return MIN(width, LMSizeCameraPreview) + LMSpace2 + 2 * LMTypeLabelHeight;
+    return MIN(width, LMSizeCameraPreview) + LMSpace2 + [self lmCaptionHeightForWidth:width];
 }
 - (void)arrange {
     NSRect b = [self bounds];
-    CGFloat captionHeight = 2 * LMTypeLabelHeight;
+    CGFloat captionHeight = [self lmCaptionHeightForWidth:NSWidth(b)];
     // The picture is as large as the page allows. The line's room is always kept.
     CGFloat side = floor(MAX(1, MIN(MIN(NSWidth(b), LMSizeCameraPreview), NSHeight(b) - LMSpace2 - captionHeight)));
     [camera setFrame:NSMakeRect(floor((NSWidth(b) - side) / 2.0), 0, side, side)];

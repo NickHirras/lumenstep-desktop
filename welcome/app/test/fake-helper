@@ -18,7 +18,7 @@ at that moment.
                online with no Wi-Fi here, a cable plugged in with Wi-Fi in reach, offline with
                Wi-Fi in reach, offline with no Wi-Fi, and what a join leaves behind
     reach      none when no Wi-Fi network is in reach
-    scan-delay seconds `network scan` takes
+    scan-delay seconds `network scan` takes. `scanned` is there once it has answered
     join       ok | refused | failed. "Harbor House" takes the password "correct horse",
                and the open network takes anyone. What was asked is kept in join.json
     accounts   the addresses connected now, one per line
@@ -98,6 +98,7 @@ def network(request):
         found = NETWORKS if now in ('cable', 'wifi', 'joined') and setting('reach') != 'none' else []
         say(event='networks', networks=[dict(entry, mode='connected') if now == 'joined'
                                         and entry['ssid'] == setting('joined-network') else entry for entry in found])
+        open(f'{STATE}/scanned', 'w').close()
     elif request == 'join':
         asked = json.load(sys.stdin)
         with open(f'{STATE}/join.json', 'w') as file:

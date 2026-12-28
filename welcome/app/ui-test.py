@@ -32,7 +32,7 @@ subprocess.run(['convert', '-size', '640x480', 'gradient:#dbe7f5-#9db7d8',
 
 class Welcome:
     def __init__(self, first='welcome', size=(960, 640), helper=None, motion=True, pick=None, state=None, source=None,
-                 unused=None, **settings):
+                 unused=None, text=None, **settings):
         # `state` is an earlier run's folder, for the same account opening Welcome again.
         self.state = state or tempfile.mkdtemp(prefix='welcome-state-')
         self.set(**settings)
@@ -53,7 +53,8 @@ class Welcome:
         self.log = open(f'{self.state}/app.log', 'w')
         self.process = subprocess.Popen(
             [f'{APP}/LumenWelcome', '-GSTheme', THEME, '-GSSuppressAppIcon', 'YES',
-             '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle'], env=env, stderr=self.log, stdout=self.log)
+             '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
+             *(['-LumenTextScale', str(text)] if text else [])], env=env, stderr=self.log, stdout=self.log)
         self.window = self.xdo('search', '--sync', '--onlyvisible', '--name', '^Welcome$').split()[0]
         self.xdo('windowmove', self.window, '40', '40', 'windowsize', self.window, str(size[0]), str(size[1]))
         self.xdo('windowfocus', self.window, 'sleep', '.5')
@@ -85,6 +86,14 @@ class Welcome:
                 raise AssertionError(f'The app exited while waiting for {page}:\n' + open(self.log.name).read())
             time.sleep(.05)
         raise AssertionError(f'Expected page {page}, still on {self.page()}')
+
+    def networks(self, seconds=15):
+        """Wait until the page has the networks in reach."""
+        end = time.time() + seconds
+        while not os.path.exists(f'{self.state}/scanned'):
+            assert time.time() < end, 'The networks were not asked for'
+            time.sleep(.05)
+        time.sleep(.6)
 
     def key(self, *names, pause=.2):
         for name in names:
@@ -799,13 +808,13 @@ def ways_out():
     app.close()
 
 
-def looks(name, mode, size, motion=True):
+def looks(name, mode, size, motion=True, text=None):
     appearance(mode)
     # A laptop that has not been online yet: the network is the first step.
-    app = Welcome(size=size, motion=motion, add_delay=.6, source=CAMERA, network='wifi')
+    app = Welcome(size=size, motion=motion, add_delay=.6, source=CAMERA, network='wifi', text=text)
     app.shot(f'{name}-1-welcome')
     app.go('internet')
-    time.sleep(.6)
+    app.networks()
     app.key('Down')
     app.shot(f'{name}-1a-internet')
     app.go('internet.password')
@@ -873,6 +882,14 @@ def compact():
     app.close()
 
 
+def large_text():
+    """The large text setting: every page is still walked by the same keys, and nothing is cut off."""
+    looks('90-large', 'light', (960, 640), text=2)
+    looks('93-large-dark', 'dark', (1200, 800), text=1.5)
+    looks('96-large-compact', 'dark', (360, 640), text=2)
+    appearance('light')
+
+
 def reduced_motion():
     """With Reduce Motion on, every page arrives without travelling and the flow still works."""
     looks('80-reduced', 'light', (960, 640), motion=False)
@@ -880,7 +897,7 @@ def reduced_motion():
 
 
 SCENARIOS = [skip_everything, do_everything, pictures, photo, accounts, internet, refusals, fewer_steps, ways_out,
-             dark, compact, reduced_motion]
+             dark, compact, large_text, reduced_motion]
 
 for scenario in SCENARIOS:
     if ONLY and scenario.__name__ not in ONLY:

@@ -273,7 +273,8 @@ static BOOL LIClaimInstance(void) {
     NSMenu *own = LMUtilityMenu(LIText(@"app.name"), @"", YES);
     [[NSApp mainMenu] removeItemAtIndex:[[NSApp mainMenu] indexOfItemWithSubmenu:own]];
     CGFloat header = LMHeaderClass() ? LMSizeHeader : 0;
-    NSRect content = NSMakeRect(0, 0, LMLayoutSetupWidth, LMLayoutSetupHeight + header);
+    NSRect content = (NSRect){ NSZeroPoint, LMSetupWindowSize(header) };
+    content.size.height += header;
     window = [[LMUtilityWindow alloc] initWithContentRect:content
         styleMask:NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask
         backing:NSBackingStoreBuffered defer:NO];
@@ -412,6 +413,7 @@ static BOOL LIClaimInstance(void) {
 - (LMForm *)newForm {
     LMForm *form = [[LMForm alloc] initWithFrame:NSZeroRect title:@"" action:@"" resultExample:nil delegate:self];
     [form setHosted:YES];
+    [form setTextScale:LMSetupTextScale() touch:NO];
     return form;
 }
 
@@ -570,6 +572,7 @@ static BOOL LIClaimInstance(void) {
     [changeLogin setHidden:YES];
     [nameForm setHelp:LIText(@"name.helpEmpty") forKey:@"name"];
     [nameForm setHosted:YES];
+    [flow refreshActions];   // A longer page.
     [window makeFirstResponder:field];
     [window recalculateKeyViewLoop];
 }

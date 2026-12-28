@@ -20,7 +20,7 @@ GB = 1000 ** 3
 
 
 class Installer:
-    def __init__(self, drives='windows', network='none', install='ok', size=(960, 640), app=APP, **settings):
+    def __init__(self, drives='windows', network='none', install='ok', size=(960, 640), app=APP, text=None, **settings):
         self.state = tempfile.mkdtemp(prefix='installer-state-')
         self.saved = f'{self.state}/details.txt'
         self.set(drives=drives, network=network, install=install, **settings)
@@ -44,12 +44,13 @@ class Installer:
         self.log = open(f'{self.state}/app.log', 'w')
         self.process = subprocess.Popen(
             [f'{app}/LumenInstaller', '-GSTheme', THEME, '-GSSuppressAppIcon', 'YES',
-             '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle'], env=env, stderr=self.log, stdout=self.log)
+             '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
+             *(['-LumenTextScale', str(text)] if text else [])], env=env, stderr=self.log, stdout=self.log)
         self.size = size
         self.find_window()
         self.wait('welcome')
 
-    def find_window(self, seconds=15):
+    def find_window(self, seconds=60):
         """The app's window: its first, or the one it opens after an update,
         which may carry the number the first one had."""
         end = time.time() + seconds
@@ -504,6 +505,43 @@ def variants():
     app.shot('90-reduced-keyboard', settle=0)
     app.close()
     del os.environ['LUMEN_REDUCED_MOTION']
+
+
+def large_text():
+    """The large text setting, in the window as it opens and in the least room."""
+    for prefix, mode, size, text in (('300-large', 'light', (960, 640), 2), ('320-large-dark', 'dark', (1200, 800), 1.5),
+                                     ('340-large-compact', 'light', (360, 640), 2)):
+        appearance(mode)
+        app = Installer(size=size, drives='two', text=text)
+        app.shot(f'{prefix}-1-welcome')
+        app.go('keyboard')
+        app.shot(f'{prefix}-2-keyboard')
+        app.go('internet.none')
+        app.shot(f'{prefix}-3-offline')
+        app.go('name')
+        app.type('Maya Lin')
+        app.shot(f'{prefix}-4-name')
+        app.go('password')
+        app.type(PASSWORD)
+        app.key('Tab')
+        app.type(PASSWORD)
+        app.shot(f'{prefix}-5-password')
+        app.go('place')
+        app.type('chic')
+        app.key('Return')
+        app.shot(f'{prefix}-6-place')
+        app.go('drive')
+        app.key('Down', 'Down')
+        app.shot(f'{prefix}-7-drive')
+        app.replace()
+        app.shot(f'{prefix}-8-confirm')
+        app.reach_erase()
+        app.go('installing', 'space')
+        app.shot(f'{prefix}-9-installing')
+        app.wait('done', 30)
+        app.shot(f'{prefix}-10-done')
+        app.close()
+    appearance('light')
 
 
 def beside():
@@ -1316,7 +1354,8 @@ def someone_else():
 
 def main():
     scenarios = dict(whole_drive=whole_drive, wifi=wifi, stops=stops, variants=variants, beside=beside,
-                     time_zone=time_zone, language=language, update=update, someone_else=someone_else)
+                     time_zone=time_zone, language=language, update=update, someone_else=someone_else,
+                     large_text=large_text)
     for name, scenario in scenarios.items():
         if ONLY and name not in ONLY:
             continue

@@ -30,6 +30,7 @@ class FirstStart:
 
     def __init__(self, first='hello', size=None, kept='America/Chicago', synced=False, layout='us',
                  shutdown='ok', limit=None, status_limit=None, details=None, places=None, expect_exit=False,
+                 text=None,
                  **settings):
         self.state = tempfile.mkdtemp(prefix='first-start-state-')
         self.set(**settings)
@@ -64,7 +65,8 @@ class FirstStart:
         self.log = open(f'{self.state}/app.log', 'w')
         self.process = subprocess.Popen(
             [f'{APP}/LumenFirstStart', '-GSTheme', THEME, '-GSSuppressAppIcon', 'YES',
-             '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle'], env=env, stderr=self.log, stdout=self.log)
+             '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
+             *(['-LumenTextScale', str(text)] if text else [])], env=env, stderr=self.log, stdout=self.log)
         FirstStart.started.append(self)
         if expect_exit:
             return
@@ -74,7 +76,7 @@ class FirstStart:
         self.xdo('windowfocus', self.window, 'sleep', '.5')
         self.wait(first)
 
-    def find_window(self, seconds=15):
+    def find_window(self, seconds=60):
         end = time.time() + seconds
         while time.time() < end:
             found = subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', '^LumenStep$'],
@@ -220,11 +222,11 @@ def appearance(mode):
     time.sleep(.3)
 
 
-def tour(prefix, size=None, motion=True):
+def tour(prefix, size=None, motion=True, text=None):
     """Every page once, with sample answers, for the screenshots."""
     if not motion:
         os.environ['LUMEN_REDUCED_MOTION'] = '1'
-    app = FirstStart(network='wifi', size=size, scan_delay=1.5)
+    app = FirstStart(network='wifi', size=size, scan_delay=1.5, text=text)
     app.shot(f'{prefix}-01-hello')
     app.go('internet')
     app.shot(f'{prefix}-02-internet-looking', settle=0)
@@ -278,14 +280,14 @@ def tour(prefix, size=None, motion=True):
     app.close()
 
     # Online from the start: no network page, and an estimate with the time to check.
-    app = FirstStart(network='online', zone='America/Chicago', synced=True, size=size)
+    app = FirstStart(network='online', zone='America/Chicago', synced=True, size=size, text=text)
     time.sleep(1)
     app.go('place.guess')
     app.shot(f'{prefix}-15-zone-estimate')
     app.close()
 
     # No Wi-Fi and no cable.
-    app = FirstStart(network='none', size=size)
+    app = FirstStart(network='none', size=size, text=text)
     app.go('internet.none')
     app.shot(f'{prefix}-16-internet-none')
     app.close()
@@ -294,11 +296,14 @@ def tour(prefix, size=None, motion=True):
 
 # Dense is a 1920 × 1080 laptop screen at 2×: too short for the card, so the pages fill it.
 TOURS = dict(light={}, dark={}, dense=dict(size=(960, 540)), compact=dict(size=(360, 640)),
-             small=dict(size=(320, 520)), still=dict(motion=False))
+             small=dict(size=(320, 520)), still=dict(motion=False),
+             # The large text setting, at its largest and in between.
+             large=dict(text=2), large_dark=dict(text=1.5, size=(1280, 720)),
+             large_compact=dict(text=2, size=(360, 640)))
 
 
 def tours(name):
-    appearance('dark' if name == 'dark' else 'light')
+    appearance('dark' if 'dark' in name else 'light')
     tour(name, **TOURS[name])
 
 

@@ -11,6 +11,24 @@
 // the page is about, the one decision, and the way forward and back. See
 // "Setup flows" in docs/hig/workflows.md. Import LumenSetup.inc once per app.
 
+// A flow follows the large text setting, 1 to 2, in its words, its rows and its
+// buttons. A body of the app's own asks these for its fonts and line heights.
+static inline CGFloat LMSetupTextScale(void) {
+    return MAX(1.0, MIN(2.0, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
+}
+static inline NSFont *LMSetupFont(CGFloat size, BOOL bold) { return LMFont(size * LMSetupTextScale(), bold); }
+static inline CGFloat LMSetupLine(CGFloat height) { return ceil(height * LMSetupTextScale()); }
+// The height of a button or a field.
+static inline CGFloat LMSetupControl(void) { return MAX(LMSpace8, LMSetupLine(LMTypeActionHeight) + LMSpace3); }
+// The size a flow's window opens at, without its header: larger for large text, and never larger than the screen.
+static inline NSSize LMSetupWindowSize(CGFloat header) {
+    NSRect screen = [[NSScreen mainScreen] visibleFrame];
+    CGFloat scale = LMSetupTextScale(), wide = LMLayoutSetupWidth, high = LMLayoutSetupHeight;
+    if (scale > 1 && NSWidth(screen) > wide) wide = MIN(NSWidth(screen), ceil(wide * scale));
+    if (scale > 1 && NSHeight(screen) > high + header) high = MIN(NSHeight(screen) - header, ceil(high * scale));
+    return NSMakeSize(wide, high);
+}
+
 typedef enum {
     LMSetupTonePlain,        // A question or a statement.
     LMSetupToneConsequence,  // The last page before something is lost for good.
@@ -135,6 +153,8 @@ typedef enum { LMSetupActionPrimary, LMSetupActionLeading, LMSetupActionSecondar
 // under a short list. A searchable picker fills the room it is given, because
 // its list changes while typing.
 - (CGFloat)restingHeightForWidth:(CGFloat)width;
+// The search field and enough rows to choose from. The rest scrolls.
+- (CGFloat)leastHeightForWidth:(CGFloat)width;
 // YES when Return chose the highlighted match instead of leaving the page.
 - (BOOL)lumenSetupConsumeReturn;
 // Move the highlight a row from the search field, as its arrows do. A host
@@ -195,6 +215,7 @@ typedef enum { LMSetupActionPrimary, LMSetupActionLeading, LMSetupActionSecondar
 
 @class LMSetupSheet, LMSetupVeil;
 @interface LMSetupFlow : NSView {
+@public
     id<LMSetupFlowDelegate> delegate;
     LMSetupEmblem *emblem;
     NSView *stage;
@@ -205,10 +226,10 @@ typedef enum { LMSetupActionPrimary, LMSetupActionLeading, LMSetupActionSecondar
     LMSpring fade, travel, carry;
     NSTimer *clock;
     NSView *carried;
-    NSRect carryFrom, carryTo;
+    NSRect carryFrom, carryTo, followed;
     int phase, direction;
     NSTimer *armTimer;
-    BOOL busy, layingOut, armed;
+    BOOL busy, layingOut, armed, arriving;
 }
 - (id)initWithFrame:(NSRect)frame delegate:(id<LMSetupFlowDelegate>)owner;
 - (void)present:(LMSetupPage *)next forward:(BOOL)forward animated:(BOOL)animated;
@@ -230,6 +251,12 @@ typedef enum { LMSetupActionPrimary, LMSetupActionLeading, LMSetupActionSecondar
 
 // Page bodies. A page shows one of these, or a view of the app's own.
 //
+// A body says how low it can be and still do its job through
+// - (CGFloat)lumenSetupLeastHeightForWidth:(CGFloat)width. Large text or a
+// small window can leave less. The whole page then scrolls above the actions,
+// which stay where they are, and follows the keyboard. A body that does not
+// answer is given three rows of a list.
+//
 // In one column the page's symbol stays while the body has three rows of a
 // list. A body that needs more to do its job, such as a text to read, says so
 // through - (CGFloat)lumenSetupNeededHeightForWidth:(CGFloat)width, and the
@@ -244,9 +271,13 @@ typedef enum { LMSetupRoleInk, LMSetupRoleMuted, LMSetupRoleAttention } LMSetupR
 - (NSTextField *)label:(NSString *)text font:(NSFont *)font role:(LMSetupRole)role;
 - (void)setRole:(LMSetupRole)role forLabel:(NSTextField *)label;
 - (CGFloat)place:(NSTextField *)label x:(CGFloat)x y:(CGFloat)y width:(CGFloat)width minimum:(CGFloat)line;
-// The height a pane of fixed content needs at a width.
+// The height a pane of fixed content needs at a width. A page scrolls before
+// a pane gets less than this.
 - (CGFloat)heightForWidth:(CGFloat)width;
+- (CGFloat)lumenSetupLeastHeightForWidth:(CGFloat)width;
 - (void)arrange;
+// Call after changing words that can need more room than the pane has.
+- (void)fitPage;
 @end
 
 // A short wait with its reason beside it.

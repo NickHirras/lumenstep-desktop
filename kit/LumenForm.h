@@ -58,6 +58,8 @@
 - (void)setHelp:(NSString *)help forKey:(NSString *)key;
 // The height the fields and actions take at the form's present width.
 - (CGFloat)contentHeight;
+// The same at another width, for a host that decides how much room to give.
+- (CGFloat)contentHeightForWidth:(CGFloat)width;
 @end
 
 // One decision per owner. Return cancels unless a safe default is explicitly offered. The target receives one

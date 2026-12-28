@@ -27,6 +27,11 @@ static void runHelper(Listener *listener, NSString *script, NSData *input) {
     NSCAssert(listener->finished, @"the helper's end is reported");
 }
 
+// What a flow is made of, to measure it.
+@interface LMSetupFlow (Checks)
+- (void)lmFollowFocus:(NSNotification *)note;
+@end
+
 @interface Owner : NSObject <LMSetupFlowDelegate> {
 @public
     NSMutableArray *actions;
@@ -53,6 +58,44 @@ static NSEvent *key(unichar c) {
     NSString *s = [NSString stringWithCharacters:&c length:1];
     return [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
         windowNumber:0 context:nil characters:s charactersIgnoringModifiers:s isARepeat:NO keyCode:0];
+}
+
+// Everything a page shows is whole and in reach at one window size: the actions
+// inside the window with their whole labels, and the words and the body inside
+// what the page shows or scrolls to, above the actions.
+static void checkWhole(LMSetupFlow *flow, NSString *where) {
+    CGFloat top = NSHeight([flow bounds]);
+    for (int i = 0; i < 3; i++) {
+        LMBarButton *button = [flow buttonFor:i];
+        if ([button isHidden]) continue;
+        NSRect frame = [button frame];
+        NSCAssert(NSContainsRect([flow bounds], frame), @"%@: action %d is in the window: %@", where, i, NSStringFromRect(frame));
+        NSCAssert(NSWidth(frame) >= [button fittingSize].width, @"%@: “%@” shows its whole label", where, [button title]);
+        NSCAssert(NSHeight(frame) >= [[button font] boundingRectForFont].size.height * 0.8, @"%@: and is tall enough for it", where);
+        top = MIN(top, NSMinY(frame));
+    }
+    LMSetupSheet *sheet = flow->current;
+    NSView *content = sheet->content;
+    NSRect seen = [flow convertRect:[sheet->scroll bounds] fromView:sheet->scroll];
+    NSCAssert(NSMaxY(seen) <= top, @"%@: the page ends above the actions", where);
+    NSCAssert([sheet->scroll hasVerticalScroller] == [sheet scrolls], @"%@: what goes on below has a scroller", where);
+    NSCAssert(!(!NSIsEmptyRect([flow->emblem frame]) && ![flow->emblem isHidden] && [sheet scrolls]),
+        @"%@: the symbol does not lie over a page that scrolls", where);
+    NSMutableArray *parts = [NSMutableArray arrayWithObjects:sheet->heading, sheet->explanation, nil];
+    if (sheet->page->body) {
+        [parts addObject:sheet->page->body];
+        for (NSView *view in [sheet->page->body subviews]) if (![view isHidden]) [parts addObject:view];
+    }
+    for (NSView *view in parts) {
+        if ([view isHidden]) continue;
+        NSRect frame = [content convertRect:[view bounds] fromView:view];
+        NSCAssert(NSContainsRect([content bounds], frame), @"%@: %@ %@ is on the page %@", where, [view class],
+            NSStringFromRect(frame), NSStringFromRect([content bounds]));
+        if (![view isKindOfClass:[NSTextField class]] || [(NSTextField *)view isEditable]) continue;
+        NSTextField *label = (NSTextField *)view;
+        CGFloat words = LMSetupTextHeight([label stringValue], [label font], NSWidth(frame));
+        NSCAssert(NSHeight(frame) >= words, @"%@: “%@” is whole", where, [label stringValue]);
+    }
 }
 
 int main(void) {
@@ -521,6 +564,83 @@ int main(void) {
     NSCAssert(![symbol isHidden] && NSHeight([[document list] frame]) >= 2 * LMSizeOptionRow,
         @"with room for both, the symbol and the full rows are back");
 
+    // Large text and small windows: nothing is cut off and every action is in reach.
+    LMSetupNote *said = [[[LMSetupNote alloc] initWithHeading:@"What to do next"
+        text:@"Start Windows, choose Restart, and start from the USB drive again. Your files stay as they are."] autorelease];
+    [said setAction:@"Save Details…" target:owner selector:@selector(changed:)];
+    [said setStatus:@"The details could not be saved there. Choose another place, such as the USB drive." attention:YES];
+    LMSetupChooser *places = [[[LMSetupChooser alloc] initWithName:@"Town" searchable:YES compact:YES] autorelease];
+    NSMutableArray *many = [NSMutableArray array];
+    for (int i = 0; i < 30; i++) {
+        LMOption *town = [LMOption optionWithKey:[NSString stringWithFormat:@"%d", i]
+            title:[NSString stringWithFormat:@"Saint Bartholomew upon the River %d, Territory", i] detail:nil];
+        town->note = @"2:05 PM";
+        [many addObject:town];
+    }
+    [places setOptions:many selected:@"0"];
+    [places setCaption:@"Choose the nearest town. The clock follows it." attention:NO];
+    LMSetupGallery *portraits = [[[LMSetupGallery alloc] initWithName:@"Your picture"] autorelease];
+    NSMutableArray *tiles = [NSMutableArray array];
+    for (int i = 0; i < 12; i++) [tiles addObject:[LMOption optionWithKey:[NSString stringWithFormat:@"%d", i] title:@"Picture" detail:nil]];
+    [portraits setOptions:tiles selected:@"0"];
+    [portraits setAction:@"Choose a File…" target:owner selector:@selector(changed:)];
+    [portraits setSecondAction:@"Take a Photo…" target:owner selector:@selector(changed:)];
+    [portraits setCaption:@"This picture is shown when you sign in." attention:NO];
+    NSArray *bodies = [NSArray arrayWithObjects:said, places, portraits, document, chooser, [NSNull null], nil];
+    NSSize sizes[] = { { LMLayoutCompactMin, LMLayoutSetupMinHeight }, { 480, LMLayoutSetupMinHeight },
+        { 800, LMLayoutSetupMinHeight }, { LMLayoutSetupWidth, LMLayoutSetupHeight }, { 1600, 1000 } };
+    double scales[] = { 1, 1.25, 1.5, 2 };
+    int scrolled = 0;
+    for (size_t n = 0; n < sizeof scales / sizeof *scales; n++) {
+        double scale = scales[n];
+        [[NSUserDefaults standardUserDefaults] setDouble:scale forKey:@"LumenTextScale"];
+        for (id body in bodies) for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) {
+            LMSetupPage *each = [LMSetupPage pageWithIdentifier:@"each" title:@"Make room for LumenStep beside Windows 11?"
+                message:asking];
+            if (body != [NSNull null]) each->body = [body retain];
+            each->icon = LMIconDrive;
+            each->primary = @"Make Room and Install"; each->leading = @"Go Back"; each->secondary = @"Set Up for Someone Else";
+            [window setContentSize:sizes[i]];
+            [flow setFrame:NSMakeRect(0, 0, sizes[i].width, sizes[i].height)];
+            [flow present:each forward:YES animated:NO];
+            checkWhole(flow, [NSString stringWithFormat:@"%@ at %g × %g by %g", [body class], scale, sizes[i].width, sizes[i].height]);
+            if ([flow->current scrolls]) scrolled++;
+            else NSCAssert(scale < 2 || i, @"twice the size cannot all fit the smallest window");
+        }
+    }
+    NSCAssert(scrolled, @"some pages scrolled");
+
+    // Large text is larger, and a page's words, rows and buttons grow together.
+    [[NSUserDefaults standardUserDefaults] setDouble:2 forKey:@"LumenTextScale"];
+    LMSetupPage *big_ = [LMSetupPage pageWithIdentifier:@"big" title:@"Choose a drive" message:@"Nothing is erased yet."];
+    said = [[[LMSetupNote alloc] initWithHeading:@"What to do next" text:asking] autorelease];
+    LMBarButton *details = [said setAction:@"Save Details…" target:owner selector:@selector(changed:)];
+    big_->body = [said retain];
+    big_->primary = @"Continue"; big_->leading = @"Back";
+    [window setContentSize:NSMakeSize(480, LMLayoutSetupMinHeight)];
+    [flow setFrame:NSMakeRect(0, 0, 480, LMLayoutSetupMinHeight)];
+    [flow present:big_ forward:YES animated:NO];
+    NSCAssert([[flow->current->heading font] pointSize] == 2 * LMTypeTitleSize
+        && [[flow->current->explanation font] pointSize] == 2 * LMTypeBodySize
+        && [[[flow buttonFor:LMSetupActionPrimary] font] pointSize] == 2 * LMTypeActionSize, @"twice the size");
+    // The page starts at its start. The keyboard is never out of sight, and Tab brings the page along.
+    NSScrollView *paper = flow->current->scroll;
+    [flow lmFollowFocus:[NSNotification notificationWithName:NSWindowDidUpdateNotification object:window]];
+    NSCAssert([flow->current scrolls] && NSMinY([paper documentVisibleRect]) == 0, @"a page starts at its start");
+    NSRect at = [flow->current->content convertRect:[details bounds] fromView:details];
+    NSCAssert(NSMaxY(at) > NSMaxY([paper documentVisibleRect]), @"the button starts out of sight");
+    [window makeFirstResponder:details];
+    [flow lmFollowFocus:[NSNotification notificationWithName:NSWindowDidUpdateNotification object:window]];
+    NSCAssert([window firstResponder] == details && NSContainsRect([paper documentVisibleRect], at), @"the page follows the keyboard");
+    // With nothing on the page to focus, its keys read it.
+    [flow keyDown:key(NSHomeFunctionKey)];
+    NSCAssert(NSMinY([paper documentVisibleRect]) == 0, @"Home goes to the start");
+    [flow keyDown:key(NSPageDownFunctionKey)];
+    CGFloat paged = NSMinY([paper documentVisibleRect]);
+    [flow keyDown:key(NSEndFunctionKey)];
+    NSCAssert(paged > 0 && NSMaxY([paper documentVisibleRect]) == NSHeight([flow->current->content frame]), @"and End to its end");
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LumenTextScale"];
+
     // A helper's reports arrive whole and in order. Anything that is not a report is ignored.
     Listener *listener = [[Listener new] autorelease];
     runHelper(listener, @"printf '{\"event\":\"one\"}\\nnot a report\\n[1]\\n{\"event\":'; sleep 0.2; "
@@ -546,6 +666,6 @@ int main(void) {
 
     [flow release]; [window release]; [picker release]; [list release]; [owner release];
     [pool drain];
-    printf("LumenKit setup options, picker, picture grid, wrapping, pages, bodies, actions, helpers and compact layout passed\n");
+    printf("LumenKit setup options, picker, picture grid, wrapping, pages, bodies, actions, helpers, compact layout and large text passed\n");
     return 0;
 }

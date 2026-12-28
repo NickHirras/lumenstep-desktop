@@ -25,6 +25,8 @@
 - (void)setTracksHoveredRow:(BOOL)flag;
 - (BOOL)tracksHoveredRow;
 - (void)drawSelectionForRow:(NSUInteger)i inRect:(NSRect)rect;
+// The row the keyboard is on, or NSNotFound.
+- (NSUInteger)focusedRow;
 // Override these five hooks. NSNotFound requests deselection.
 - (NSString *)accessibilityLabel;
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i;

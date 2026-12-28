@@ -13,28 +13,38 @@
     if (!(self = [super initWithFrame:frame])) return nil;
     titles = [NSMutableArray new];
     details = [NSMutableArray new];
-    heading = [self label:LIText(@"welcome.steps") font:LMFont(LMTypeLabelSize, YES) role:LMSetupRoleMuted];
+    heading = [self label:LIText(@"welcome.steps") font:LMSetupFont(LMTypeLabelSize, YES) role:LMSetupRoleMuted];
     for (int i = 1; i <= 3; i++) {
         [titles addObject:[self label:LIText([NSString stringWithFormat:@"welcome.step%d.title", i])
-                                 font:LMFont(LMTypeBodySize, YES) role:LMSetupRoleInk]];
+                                 font:LMSetupFont(LMTypeBodySize, YES) role:LMSetupRoleInk]];
         [details addObject:[self label:LIText([NSString stringWithFormat:@"welcome.step%d.detail", i])
-                                  font:LMFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted]];
+                                  font:LMSetupFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted]];
     }
     return self;
 }
 - (void)dealloc { [titles release]; [details release]; [super dealloc]; }
+- (CGFloat)heightForWidth:(CGFloat)width {
+    CGFloat x = LMSpace8 + LMSpace4, room = width - x;
+    CGFloat y = MAX(LMSetupLine(LMTypeLabelHeight), LMSetupTextHeight([heading stringValue], [heading font], width)) + LMSpace4;
+    for (NSUInteger i = 0; i < [titles count]; i++) {
+        NSTextField *title = [titles objectAtIndex:i], *detail = [details objectAtIndex:i];
+        y += LMSpace2 + MAX(LMSetupLine(LMTypeBodyHeight), LMSetupTextHeight([title stringValue], [title font], room))
+            + MAX(LMSetupLine(LMTypeLabelHeight), LMSetupTextHeight([detail stringValue], [detail font], room)) + LMSpace5;
+    }
+    return y;
+}
 - (void)arrange {
     CGFloat width = NSWidth([self bounds]), x = LMSpace8 + LMSpace4;
-    CGFloat y = [self place:heading x:0 y:0 width:width minimum:LMTypeLabelHeight] + LMSpace4;
+    CGFloat y = [self place:heading x:0 y:0 width:width minimum:LMSetupLine(LMTypeLabelHeight)] + LMSpace4;
     for (NSUInteger i = 0; i < [titles count]; i++) {
-        y = [self place:[titles objectAtIndex:i] x:x y:y + LMSpace2 width:width - x minimum:LMTypeBodyHeight];
-        y = [self place:[details objectAtIndex:i] x:x y:y width:width - x minimum:LMTypeLabelHeight] + LMSpace5;
+        y = [self place:[titles objectAtIndex:i] x:x y:y + LMSpace2 width:width - x minimum:LMSetupLine(LMTypeBodyHeight)];
+        y = [self place:[details objectAtIndex:i] x:x y:y width:width - x minimum:LMSetupLine(LMTypeLabelHeight)] + LMSpace5;
     }
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
     NSDictionary *numeral = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(LMTypeBodySize, YES), NSFontAttributeName,
+        LMSetupFont(LMTypeBodySize, YES), NSFontAttributeName,
         LMRawColor(p.dark ? p.accentText : p.accentFill), NSForegroundColorAttributeName, nil];
     unsigned plate = p.dark ? LMMixHex(p.controlBg, p.accentFill, 0.26) : p.accentSoft;
     for (NSUInteger i = 0; i < [titles count]; i++) {
@@ -97,12 +107,12 @@
 + (CGFloat)textStart:(CGFloat)pad { return pad + LMSpace8 + LMSpace3; }
 // The name and size are never cut short here. A long one wraps.
 + (CGFloat)titleHeight:(LIDrive *)drive room:(CGFloat)room {
-    return MAX(LMTypeBodyHeight, LMSetupTextHeight(drive->title, LMFont(LMTypeBodySize, YES), room));
+    return MAX(LMSetupLine(LMTypeBodyHeight), LMSetupTextHeight(drive->title, LMSetupFont(LMTypeBodySize, YES), room));
 }
 + (CGFloat)heightFor:(LIDrive *)drive width:(CGFloat)width {
     CGFloat pad = LMSpace5, room = width - [self textStart:pad] - pad;
     return MAX(LMSizeOptionRow + LMSpace4, pad + [self titleHeight:drive room:room]
-        + LMSetupTextHeight(drive->contents, LMFont(LMTypeLabelSize, NO), room) + pad);
+        + LMSetupTextHeight(drive->contents, LMSetupFont(LMTypeLabelSize, NO), room) + pad);
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
@@ -128,11 +138,11 @@
     CGFloat titleHeight = [LIDriveCard titleHeight:drive room:room];
     [drive->title drawInRect:LMLogicalRect(b, NSMakeRect(start, inset, room, titleHeight), rtl)
         withAttributes:[NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(LMTypeBodySize, YES), NSFontAttributeName, LMRawColor(p.ink), NSForegroundColorAttributeName, nil]];
+            LMSetupFont(LMTypeBodySize, YES), NSFontAttributeName, LMRawColor(p.ink), NSForegroundColorAttributeName, nil]];
     NSDictionary *detail = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(LMTypeLabelSize, NO), NSFontAttributeName, LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
+        LMSetupFont(LMTypeLabelSize, NO), NSFontAttributeName, LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
     [drive->contents drawInRect:LMLogicalRect(b, NSMakeRect(start, inset + titleHeight, room,
-        MAX(LMTypeLabelHeight, NSHeight(b) - inset - titleHeight - LMSpace2)), rtl) withAttributes:detail];
+        MAX(LMSetupLine(LMTypeLabelHeight), NSHeight(b) - inset - titleHeight - LMSpace2)), rtl) withAttributes:detail];
 }
 @end
 
@@ -160,11 +170,11 @@
     NSString *change = share ? LIFormat(@"confirm.beside.change", share->system, LISize(share->size),
         LISize(share->keep), LISize([share room])) : [drive eraseStatement];
     NSString *weight = share ? LIFormat(@"confirm.beside.kept", share->system) : LIText(@"confirm.undo");
-    erase = [self label:change font:LMFont(LMTypeBodySize, NO) role:LMSetupRoleInk];
-    undo = [self label:weight font:LMFont(LMTypeBodySize, YES) role:LMSetupRoleInk];
+    erase = [self label:change font:LMSetupFont(LMTypeBodySize, NO) role:LMSetupRoleInk];
+    undo = [self label:weight font:LMSetupFont(LMTypeBodySize, YES) role:LMSetupRoleInk];
     others = [self label:LIText(share ? @"confirm.beside.care" : @"confirm.others")
-                    font:LMFont(LMTypeBodySize, NO) role:LMSetupRoleMuted];
-    if ([answer length]) repeated = [self label:answer font:LMFont(LMTypeBodySize, NO) role:LMSetupRoleMuted];
+                    font:LMSetupFont(LMTypeBodySize, NO) role:LMSetupRoleMuted];
+    if ([answer length]) repeated = [self label:answer font:LMSetupFont(LMTypeBodySize, NO) role:LMSetupRoleMuted];
     return self;
 }
 - (void)dealloc { [drive release]; [super dealloc]; }
@@ -178,10 +188,10 @@
     [card setFrame:frame];
     CGFloat gap = tight ? LMSpace2 : LMSpace4;
     CGFloat y = [self place:erase x:0 y:NSMaxY(frame) + (tight ? LMSpace3 : LMSpace5) width:width
-                    minimum:LMTypeBodyHeight];
-    y = [self place:undo x:0 y:y + LMSpace2 width:width minimum:LMTypeBodyHeight];
-    y = [self place:others x:0 y:y + gap width:width minimum:LMTypeBodyHeight];
-    if (repeated) y = [self place:repeated x:0 y:y + gap width:width minimum:LMTypeBodyHeight];
+                    minimum:LMSetupLine(LMTypeBodyHeight)];
+    y = [self place:undo x:0 y:y + LMSpace2 width:width minimum:LMSetupLine(LMTypeBodyHeight)];
+    y = [self place:others x:0 y:y + gap width:width minimum:LMSetupLine(LMTypeBodyHeight)];
+    if (repeated) y = [self place:repeated x:0 y:y + gap width:width minimum:LMSetupLine(LMTypeBodyHeight)];
     return y;
 }
 - (void)arrange {
@@ -195,6 +205,11 @@
     CGFloat needed = [self layOut:width tight:NO];
     [self arrange];
     return needed;
+}
+- (CGFloat)lumenSetupLeastHeightForWidth:(CGFloat)width {
+    CGFloat least = [self layOut:width tight:YES];
+    [self arrange];
+    return least;
 }
 @end
 
@@ -238,10 +253,10 @@ static const CGFloat LISplitBar = LMSpace5, LISplitGap = LMSpace1, LISplitSwatch
 - (id)initWithShare:(LIShare *)value {
     if (!(self = [super initWithFrame:NSZeroRect])) return nil;
     share = [value retain];
-    theirs = [self label:share->system font:LMFont(LMTypeLabelSize, YES) role:LMSetupRoleInk];
-    ours = [self label:LIText(@"app.product") font:LMFont(LMTypeLabelSize, YES) role:LMSetupRoleInk];
+    theirs = [self label:share->system font:LMSetupFont(LMTypeLabelSize, YES) role:LMSetupRoleInk];
+    ours = [self label:LIText(@"app.product") font:LMSetupFont(LMTypeLabelSize, YES) role:LMSetupRoleInk];
     usage = [self label:LISentence(LIFormat(@"share.inUse", share->system, LISize(share->used)))
-                   font:LMFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
+                   font:LMSetupFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
     double part = share->size ? (double)share->keep / (double)share->size : 1;
     divide = (LMSpring){.value = part, .destination = part};
     return self;
@@ -256,16 +271,16 @@ static const CGFloat LISplitBar = LMSpace5, LISplitGap = LMSpace1, LISplitSwatch
     return LIFormat(@"share.bar", share->system, LISize(share->keep), LISize([share room]));
 }
 - (CGFloat)heightForWidth:(CGFloat)width {
-    return LISplitBar + LMSpace2 + LMTypeLabelHeight + LMSpace1
-        + MAX(LMTypeLabelHeight, LMSetupTextHeight([usage stringValue], [usage font], width));
+    return LISplitBar + LMSpace2 + LMSetupLine(LMTypeLabelHeight) + LMSpace1
+        + MAX(LMSetupLine(LMTypeLabelHeight), LMSetupTextHeight([usage stringValue], [usage font], width));
 }
 - (void)arrange {
     CGFloat width = NSWidth([self bounds]), y = LISplitBar + LMSpace2, inset = LISplitSwatch + LMSpace2;
     CGFloat half = floor(width / 2.0);
     BOOL rtl = LMViewIsRTL(self);
-    [theirs setFrame:LMLogicalRect([self bounds], NSMakeRect(inset, y, half - inset, LMTypeLabelHeight), rtl)];
-    [ours setFrame:LMLogicalRect([self bounds], NSMakeRect(half + inset, y, width - half - inset, LMTypeLabelHeight), rtl)];
-    [self place:usage x:0 y:y + LMTypeLabelHeight + LMSpace1 width:width minimum:LMTypeLabelHeight];
+    [theirs setFrame:LMLogicalRect([self bounds], NSMakeRect(inset, y, half - inset, LMSetupLine(LMTypeLabelHeight)), rtl)];
+    [ours setFrame:LMLogicalRect([self bounds], NSMakeRect(half + inset, y, width - half - inset, LMSetupLine(LMTypeLabelHeight)), rtl)];
+    [self place:usage x:0 y:y + LMSetupLine(LMTypeLabelHeight) + LMSpace1 width:width minimum:LMSetupLine(LMTypeLabelHeight)];
 }
 - (void)drawRect:(NSRect)dirty {
     if (LMSpringAdvance(&divide, LMMotionNow())) LMRequestFrame(self, &requested);
@@ -295,7 +310,7 @@ static const CGFloat LISplitBar = LMSpace5, LISplitGap = LMSpace1, LISplitSwatch
     [LISplitShape(right, inner, cap, rtl) fill];
 
     // A swatch beside each name, so the picture reads without its colors too.
-    CGFloat y = LISplitBar + LMSpace2 + (LMTypeLabelHeight - LISplitSwatch) / 2.0, half = floor(width / 2.0);
+    CGFloat y = LISplitBar + LMSpace2 + (LMSetupLine(LMTypeLabelHeight) - LISplitSwatch) / 2.0, half = floor(width / 2.0);
     NSRect first = LMLogicalRect(b, NSMakeRect(0, y, LISplitSwatch, LISplitSwatch), rtl);
     NSRect second = LMLogicalRect(b, NSMakeRect(half, y, LISplitSwatch, LISplitSwatch), rtl);
     [LMRawColor(filled) setFill];
@@ -315,8 +330,8 @@ static const CGFloat LISplitBar = LMSpace5, LISplitGap = LMSpace1, LISplitSwatch
 @implementation LIProgress
 - (id)initWithFrame:(NSRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
-    stage = [self label:@"" font:LMFont(LMTypeHeadingSize, YES) role:LMSetupRoleInk];
-    amount = [self label:@"" font:LMFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
+    stage = [self label:@"" font:LMSetupFont(LMTypeHeadingSize, YES) role:LMSetupRoleInk];
+    amount = [self label:@"" font:LMSetupFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
     bar = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
     [bar setWavy:YES];
     [self addSubview:bar];
@@ -326,6 +341,7 @@ static const CGFloat LISplitBar = LMSpace5, LISplitGap = LMSpace1, LISplitSwatch
     NSUInteger percent = (NSUInteger)MIN(100, MAX(0, floor(fraction * 100 + 0.0001)));
     BOOL milestone = ![[stage stringValue] isEqual:text];
     [stage setStringValue:text];
+    if (milestone) { [self arrange]; [self fitPage]; }
     [amount setStringValue:[NSString stringWithFormat:@"%lu%%", (unsigned long)percent]];
     [bar setCompleted:percent total:100 label:text];
     [bar setActive:YES];
@@ -333,10 +349,14 @@ static const CGFloat LISplitBar = LMSpace5, LISplitGap = LMSpace1, LISplitSwatch
     // Speak each stage once. The percentage stays quiet.
     if (milestone) LMSetupAnnounce(stage, text);
 }
+- (CGFloat)heightForWidth:(CGFloat)width {
+    return MAX(LMSetupLine(LMTypeHeadingHeight), LMSetupTextHeight([stage stringValue], [stage font], width))
+        + LMSpace4 + LMSizeProgressHeight + LMSpace2 + LMSetupLine(LMTypeLabelHeight);
+}
 - (void)arrange {
     CGFloat width = NSWidth([self bounds]);
-    [stage setFrame:NSMakeRect(0, 0, width, LMTypeHeadingHeight)];
-    [bar setFrame:NSMakeRect(0, LMTypeHeadingHeight + LMSpace4, width, LMSizeProgressHeight)];
-    [amount setFrame:NSMakeRect(0, NSMaxY([bar frame]) + LMSpace2, width, LMTypeLabelHeight)];
+    CGFloat y = [self place:stage x:0 y:0 width:width minimum:LMSetupLine(LMTypeHeadingHeight)];
+    [bar setFrame:NSMakeRect(0, y + LMSpace4, width, LMSizeProgressHeight)];
+    [amount setFrame:NSMakeRect(0, NSMaxY([bar frame]) + LMSpace2, width, LMSetupLine(LMTypeLabelHeight))];
 }
 @end

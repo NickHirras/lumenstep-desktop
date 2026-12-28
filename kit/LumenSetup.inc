@@ -35,6 +35,17 @@ static CGFloat LMSetupTextHeight(NSString *text, NSFont *font, CGFloat width) {
     return ceil(NSHeight(rect));
 }
 
+// The largest font, up to the text size chosen, in which no word is wider than
+// the line. Large text in a small window would otherwise break words in two.
+static NSFont *LMSetupFittingFont(NSString *text, CGFloat size, BOOL bold, CGFloat width) {
+    CGFloat scale = LMSetupTextScale(), widest = 0;
+    NSFont *font = LMFont(size * scale, bold);
+    if (scale <= 1) return font;
+    for (NSString *word in [text componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]])
+        widest = MAX(widest, ceil([font widthOfString:word]));
+    return widest <= width ? font : LMFont(MAX(size, floor(size * scale * width / widest)), bold);
+}
+
 // A title that wraps keeps its last two words together wherever both fit,
 // so the last line never holds one stray word.
 static NSString *LMSetupTitle(NSString *title, NSFont *font, CGFloat width) {
@@ -142,30 +153,45 @@ static NSView *LMSetupKeyViewBefore(NSView *list, NSView *found) {
 }
 // A long title wraps, so the words that tell two options apart are never cut.
 - (CGFloat)lmTitleHeight:(LMOption *)option room:(CGFloat)room {
-    return MAX(LMTypeBodyHeight, LMSetupTextHeight(option->title, LMFont(LMTypeBodySize, YES), room));
+    return MAX(LMSetupLine(LMTypeBodyHeight), LMSetupTextHeight(option->title, LMSetupFont(LMTypeBodySize, YES), room));
 }
 // A compact row holds its title and note side by side. Where both do not fit,
 // the note goes under the title, so neither is cut.
 - (BOOL)lmStacks:(LMOption *)option width:(CGFloat)width {
     if (!compact || ![option->note length]) return NO;
-    return ceil([LMFont(LMTypeBodySize, NO) widthOfString:option->title ?: @""]) + LMSpace3
-        + ceil([LMFont(LMTypeLabelSize, NO) widthOfString:option->note]) + LMSpace1
+    return ceil([LMSetupFont(LMTypeBodySize, NO) widthOfString:option->title ?: @""]) + LMSpace3
+        + ceil([LMSetupFont(LMTypeLabelSize, NO) widthOfString:option->note]) + LMSpace1
         > [self lmTextRoom:option width:width];
+}
+// A compact title with the row to itself wraps, like any other.
+- (CGFloat)lmCompactTitleHeight:(LMOption *)option width:(CGFloat)width {
+    if ([option->note length] && ![self lmStacks:option width:width]) return LMSetupLine(LMTypeBodyHeight);
+    return MAX(LMSetupLine(LMTypeBodyHeight), LMSetupTextHeight(option->title, LMSetupFont(LMTypeBodySize, NO),
+        [self lmTextRoom:option width:width]));
 }
 - (CGFloat)lmRowHeight:(LMOption *)option width:(CGFloat)width {
     if (compact) {
-        return [self lmStacks:option width:width]
-            ? LMSpace2 + LMTypeBodyHeight + LMTypeLabelHeight + LMSpace2 : LMSizeOptionRowCompact;
+        CGFloat title = LMSpace2 + [self lmCompactTitleHeight:option width:width] + LMSpace2;
+        return [self lmStacks:option width:width] ? title + LMSetupLine(LMTypeLabelHeight) : MAX(LMSizeOptionRowCompact, title);
     }
     CGFloat room = [self lmTextRoom:option width:width];
     CGFloat text = [self lmTitleHeight:option room:room];
-    if ([option->detail length]) text += LMSetupTextHeight(option->detail, LMFont(LMTypeLabelSize, NO), room);
+    if ([option->detail length]) text += LMSetupTextHeight(option->detail, LMSetupFont(LMTypeLabelSize, NO), room);
     return MAX(LMSizeOptionRow, LMSpace3 + text + LMSpace3);
 }
 - (CGFloat)heightForWidth:(CGFloat)width {
     CGFloat y = 0, gap = compact ? 0 : LMSpace2;
     for (LMOption *option in options) y += [self lmRowHeight:option width:width] + gap;
     return y > 0 ? y - gap : 0;
+}
+// Measures three rows, never a list of every time zone.
+- (CGFloat)lmLeastHeightForWidth:(CGFloat)width {
+    CGFloat y = 0, gap = compact ? 0 : LMSpace2;
+    for (NSUInteger i = 0; i < MIN(3, [options count]); i++) {
+        CGFloat h = [self lmRowHeight:[options objectAtIndex:i] width:width];
+        y += (i ? gap : 0) + (i == 2 && [options count] > 3 ? ceil(h / 2) : h);
+    }
+    return MAX(y, LMSizeOptionRow);
 }
 // The same for the other kind of row, for a body that takes compact rows only when it is short of room.
 - (CGFloat)lmHeightForWidth:(CGFloat)width compact:(BOOL)rows {
@@ -262,7 +288,7 @@ static NSView *LMSetupKeyViewBefore(NSView *list, NSView *found) {
     if (LMSpringAdvance(&bloom, now)) LMRequestFrame(self, &bloomRequested);
     if (lmTracksHover && LMSpringAdvance(&lmHoverWash, now)) LMRequestFrame(self, &lmHoverRequested);
     NSDictionary *detailText = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
+        LMSetupFont(LMTypeLabelSize, NO), NSFontAttributeName,
         LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
     for (NSUInteger i = 0; i < [options count]; i++) {
         NSRect row = [self rectForRow:i];
@@ -298,25 +324,29 @@ static NSView *LMSetupKeyViewBefore(NSView *list, NSView *found) {
         if (compact) {
             if (selected) LMDrawIcon(LMIconCheck, mark, LMRawColor(p.accentText), rtl);
             CGFloat room = NSWidth(row) - start - trail - LMSpace3;
-            NSFont *noteFont = LMFont(LMTypeLabelSize, NO);
-            if ([self lmStacks:option width:NSWidth(row)]) {
-                LMDrawLabel(option->title, LMLogicalRect(row, NSMakeRect(start, NSMinY(row) + LMSpace2,
-                    room, LMTypeBodyHeight), rtl), LMFont(LMTypeBodySize, NO), LMRawColor(ink));
-                LMDrawLabel(option->note, LMLogicalRect(row, NSMakeRect(start, NSMinY(row) + LMSpace2 + LMTypeBodyHeight,
-                    room, LMTypeLabelHeight), rtl), noteFont, LMRawColor(p.muted));
+            NSFont *noteFont = LMSetupFont(LMTypeLabelSize, NO);
+            BOOL stacks = [self lmStacks:option width:NSWidth(row)];
+            CGFloat titleHeight = [self lmCompactTitleHeight:option width:NSWidth(row)];
+            if (stacks || titleHeight > LMSetupLine(LMTypeBodyHeight)) {
+                CGFloat top = stacks ? NSMinY(row) + LMSpace2 : round(NSMidY(row) - titleHeight / 2.0);
+                [option->title drawInRect:LMLogicalRect(row, NSMakeRect(start, top, room, titleHeight), rtl)
+                    withAttributes:[NSDictionary dictionaryWithObjectsAndKeys:LMSetupFont(LMTypeBodySize, NO),
+                        NSFontAttributeName, LMRawColor(ink), NSForegroundColorAttributeName, nil]];
+                if (stacks) LMDrawLabel(option->note, LMLogicalRect(row, NSMakeRect(start, top + titleHeight,
+                    room, LMSetupLine(LMTypeLabelHeight)), rtl), noteFont, LMRawColor(p.muted));
                 continue;
             }
             CGFloat noteWidth = 0;
             if ([option->note length]) {
                 noteWidth = ceil([noteFont widthOfString:option->note]) + LMSpace1;
                 NSRect noteRect = LMLogicalRect(row, NSMakeRect(NSMaxX(row) - trail - LMSpace3 - noteWidth,
-                    NSMidY(row) - LMTypeLabelHeight / 2.0, noteWidth, LMTypeLabelHeight), rtl);
+                    NSMidY(row) - LMSetupLine(LMTypeLabelHeight) / 2.0, noteWidth, LMSetupLine(LMTypeLabelHeight)), rtl);
                 LMDrawLabel(option->note, noteRect, noteFont, LMRawColor(p.muted));
                 noteWidth += LMSpace3;
             }
-            NSRect titleRect = LMLogicalRect(row, NSMakeRect(start, NSMidY(row) - LMTypeBodyHeight / 2.0,
-                room - noteWidth, LMTypeBodyHeight), rtl);
-            LMDrawLabel(option->title, titleRect, LMFont(LMTypeBodySize, NO), LMRawColor(ink));
+            NSRect titleRect = LMLogicalRect(row, NSMakeRect(start, NSMidY(row) - LMSetupLine(LMTypeBodyHeight) / 2.0,
+                room - noteWidth, LMSetupLine(LMTypeBodyHeight)), rtl);
+            LMDrawLabel(option->title, titleRect, LMSetupFont(LMTypeBodySize, NO), LMRawColor(ink));
             continue;
         }
         if ((option->image || option->icon >= 0) && [self lmShowsIconsAt:NSWidth(row)]) {
@@ -354,7 +384,7 @@ static NSView *LMSetupKeyViewBefore(NSView *list, NSView *found) {
         NSRect titleRect = LMLogicalRect(row, NSMakeRect(start,
             single ? round(NSMidY(row) - titleHeight / 2.0) : NSMinY(row) + LMSpace3, room, titleHeight), rtl);
         [option->title drawInRect:titleRect withAttributes:[NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(LMTypeBodySize, YES), NSFontAttributeName, LMRawColor(ink), NSForegroundColorAttributeName, nil]];
+            LMSetupFont(LMTypeBodySize, YES), NSFontAttributeName, LMRawColor(ink), NSForegroundColorAttributeName, nil]];
         if (!single) {
             NSRect detailRect = LMLogicalRect(row, NSMakeRect(start, NSMinY(row) + LMSpace3 + titleHeight,
                 room, NSHeight(row) - 2 * LMSpace3 - titleHeight), rtl);
@@ -621,7 +651,7 @@ static void LMOptionGridMeasure(CGFloat width, NSUInteger *across, CGFloat *side
     searchable = flag;
     if (searchable) {
         search = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
-        [search setFont:LMFont(LMTypeBodySize, NO)];
+        [search setFont:LMSetupFont(LMTypeBodySize, NO)];
         [search setDelegate:self];
         [self addSubview:search];
         // AppKit hides a placeholder while its field has focus, which is when
@@ -632,7 +662,7 @@ static void LMOptionGridMeasure(CGFloat width, NSUInteger *across, CGFloat *side
         [prompt setBordered:NO];
         [prompt setBezeled:NO];
         [prompt setDrawsBackground:NO];
-        [prompt setFont:LMFont(LMTypeBodySize, NO)];
+        [prompt setFont:LMSetupFont(LMTypeBodySize, NO)];
         [self addSubview:prompt];
     }
     scroll = [[[LMScrollView alloc] initWithFrame:NSZeroRect] autorelease];
@@ -645,7 +675,7 @@ static void LMOptionGridMeasure(CGFloat width, NSUInteger *across, CGFloat *side
     [scroll setVerticalLineScroll:compact ? LMSizeOptionRowCompact : LMSizeOptionRow];
     [scroll setDocumentView:list];
     [self addSubview:scroll];
-    empty = LMSetupLabel(@"", LMFont(LMTypeBodySize, NO));
+    empty = LMSetupLabel(@"", LMSetupFont(LMTypeBodySize, NO));
     [empty setHidden:YES];
     [self addSubview:empty];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(lmRecolor:)
@@ -669,6 +699,10 @@ static void LMOptionGridMeasure(CGFloat width, NSUInteger *across, CGFloat *side
 }
 - (CGFloat)restingHeightForWidth:(CGFloat)width {
     return searchable ? CGFLOAT_MAX : [list heightForWidth:width];
+}
+- (CGFloat)leastHeightForWidth:(CGFloat)width {
+    // Two rows and part of the next, which shows that there are more.
+    return (searchable ? LMSetupControl() + LMSpace3 : 0) + [list lmLeastHeightForWidth:width];
 }
 - (void)setTarget:(id)receiver changed:(SEL)change { target = receiver; changed = change; }
 - (void)lmRecolor:(NSNotification *)note {
@@ -695,10 +729,11 @@ static void LMOptionGridMeasure(CGFloat width, NSUInteger *across, CGFloat *side
     NSRect b = [self bounds];
     CGFloat y = 0;
     if (search) {
-        [search setFrame:NSMakeRect(0, 0, NSWidth(b), LMSpace8)];
-        [prompt setFrame:LMLogicalRect(b, NSMakeRect(LMSpace3, round((LMSpace8 - LMTypeBodyHeight) / 2.0),
-            MAX(1, NSWidth(b) - 2 * LMSpace3), LMTypeBodyHeight), LMViewIsRTL(self))];
-        y = LMSpace8 + LMSpace3;
+        CGFloat field = LMSetupControl();
+        [search setFrame:NSMakeRect(0, 0, NSWidth(b), field)];
+        [prompt setFrame:LMLogicalRect(b, NSMakeRect(LMSpace3, round((field - LMSetupLine(LMTypeBodyHeight)) / 2.0),
+            MAX(1, NSWidth(b) - 2 * LMSpace3), LMSetupLine(LMTypeBodyHeight)), LMViewIsRTL(self))];
+        y = field + LMSpace3;
     }
     NSRect area = NSMakeRect(0, y, NSWidth(b), MAX(0, NSHeight(b) - y));
     [scroll setFrame:area];
@@ -707,7 +742,7 @@ static void LMOptionGridMeasure(CGFloat width, NSUInteger *across, CGFloat *side
     BOOL fits = [list heightForWidth:NSWidth(area)] <= NSHeight(area);
     if ([scroll hasVerticalScroller] == fits) [scroll setHasVerticalScroller:!fits];
     [list fitWidth:[scroll contentSize].width];
-    [empty setFrame:NSMakeRect(LMSpace4, y + LMSpace4, MAX(1, NSWidth(b) - 2 * LMSpace4), LMTypeBodyHeight * 3)];
+    [empty setFrame:NSMakeRect(LMSpace4, y + LMSpace4, MAX(1, NSWidth(b) - 2 * LMSpace4), LMSetupLine(LMTypeBodyHeight) * 3)];
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     [super resizeSubviewsWithOldSize:old];
@@ -930,6 +965,10 @@ static void LMOptionGridMeasure(CGFloat width, NSUInteger *across, CGFloat *side
 }
 @end
 
+@interface NSView (LMSetupFormBody)   // LMForm, which a flow does not have to import.
+- (CGFloat)contentHeightForWidth:(CGFloat)width;
+@end
+
 @interface LMSetupStage : NSView
 @end
 @implementation LMSetupStage
@@ -940,11 +979,15 @@ static void LMOptionGridMeasure(CGFloat width, NSUInteger *across, CGFloat *side
 @interface LMSetupSheet : NSView {
 @public
     LMSetupPage *page;
+    LMScrollView *scroll;
+    NSView *content;   // Holds the words and the body, and is taller than the page when they do not fit.
     NSTextField *heading, *explanation;
 }
 - (id)initWithPage:(LMSetupPage *)source;
 - (CGFloat)leadHeightForWidth:(CGFloat)width;
-- (void)placeLead:(NSRect)lead body:(NSRect)area;
+- (CGFloat)leastBodyHeightForWidth:(CGFloat)width;
+- (void)placeLead:(NSRect)lead body:(NSRect)area height:(CGFloat)height;
+- (BOOL)scrolls;
 @end
 @implementation LMSetupSheet
 - (BOOL)isFlipped { return YES; }
@@ -957,11 +1000,20 @@ static void LMOptionGridMeasure(CGFloat width, NSUInteger *across, CGFloat *side
     if (!(self = [super initWithFrame:NSZeroRect])) return nil;
     [self setAutoresizesSubviews:NO];
     page = [source retain];
-    heading = LMSetupLabel(page->title, LMFont(LMTypeTitleSize, YES));
-    explanation = LMSetupLabel(page->message, LMFont(LMTypeBodySize, NO));
-    [self addSubview:heading];
-    [self addSubview:explanation];
-    if (page->body) [self addSubview:page->body];
+    heading = LMSetupLabel(page->title, LMSetupFont(LMTypeTitleSize, YES));
+    explanation = LMSetupLabel(page->message, LMSetupFont(LMTypeBodySize, NO));
+    scroll = [[[LMScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+    [scroll setBorderType:NSNoBorder];
+    [scroll setDrawsBackground:NO];
+    [scroll setScrollTextScale:LMSetupTextScale()];
+    [scroll setVerticalLineScroll:LMSetupLine(LMTypeBodyHeight)];
+    content = [[[LMSetupStage alloc] initWithFrame:NSZeroRect] autorelease];
+    [content setAutoresizesSubviews:NO];
+    [scroll setDocumentView:content];
+    [self addSubview:scroll];
+    [content addSubview:heading];
+    [content addSubview:explanation];
+    if (page->body) [content addSubview:page->body];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(lmRecolor:)
         name:LMAppearanceDidChangeNotification object:nil];
     [self lmRecolor:nil];
@@ -969,25 +1021,42 @@ static void LMOptionGridMeasure(CGFloat width, NSUInteger *across, CGFloat *side
 }
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    if ([page->body superview] == self) [page->body removeFromSuperview];
+    if ([page->body superview] == content) [page->body removeFromSuperview];
     [page release];
     [super dealloc];
 }
+- (BOOL)scrolls { return NSHeight([content frame]) > NSHeight([scroll bounds]); }
+- (CGFloat)leastBodyHeightForWidth:(CGFloat)width {
+    if (!page->body) return 0;
+    CGFloat least = [page->body respondsToSelector:@selector(lumenSetupLeastHeightForWidth:)]
+        ? [(id)page->body lumenSetupLeastHeightForWidth:width]
+        // A form as the whole body.
+        : [page->body respondsToSelector:@selector(contentHeightForWidth:)] ? [(id)page->body contentHeightForWidth:width] : 0;
+    return least > 0 ? ceil(least) : 3 * LMSizeOptionRow;
+}
 - (CGFloat)leadHeightForWidth:(CGFloat)width {
-    CGFloat h = MAX(LMTypeTitleHeight,
+    [heading setFont:LMSetupFittingFont(page->title, LMTypeTitleSize, YES, width)];
+    [explanation setFont:LMSetupFittingFont(page->message, LMTypeBodySize, NO, width)];
+    CGFloat h = MAX(LMSetupLine(LMTypeTitleHeight),
         LMSetupTextHeight(LMSetupTitle(page->title, [heading font], width), [heading font], width));
     if ([page->message length])
-        h += LMSpace2 + MAX(LMTypeBodyHeight, LMSetupTextHeight(page->message, [explanation font], width));
+        h += LMSpace2 + MAX(LMSetupLine(LMTypeBodyHeight), LMSetupTextHeight(page->message, [explanation font], width));
     return h;
 }
-- (void)placeLead:(NSRect)lead body:(NSRect)area {
+- (void)placeLead:(NSRect)lead body:(NSRect)area height:(CGFloat)height {
+    [scroll setFrame:[self bounds]];
+    BOOL tall = height > NSHeight([self bounds]);
+    if ([scroll hasVerticalScroller] != tall) [scroll setHasVerticalScroller:tall];
+    NSRect whole = NSMakeRect(0, 0, [scroll contentSize].width, MAX(height, NSHeight([self bounds])));
+    if (!NSEqualRects([content frame], whole)) [content setFrame:whole];
+    if (!tall) [[scroll contentView] scrollToPoint:NSZeroPoint];
     NSString *title = LMSetupTitle(page->title, [heading font], NSWidth(lead));
     if (![[heading stringValue] isEqualToString:title]) [heading setStringValue:title];
-    CGFloat titleHeight = MAX(LMTypeTitleHeight, LMSetupTextHeight(title, [heading font], NSWidth(lead)));
+    CGFloat titleHeight = MAX(LMSetupLine(LMTypeTitleHeight), LMSetupTextHeight(title, [heading font], NSWidth(lead)));
     [heading setFrame:NSMakeRect(NSMinX(lead), NSMinY(lead), NSWidth(lead), titleHeight)];
     CGFloat y = NSMinY(lead) + titleHeight + LMSpace2;
     [explanation setFrame:NSMakeRect(NSMinX(lead), y, NSWidth(lead),
-        MAX(LMTypeBodyHeight, LMSetupTextHeight(page->message, [explanation font], NSWidth(lead))))];
+        MAX(LMSetupLine(LMTypeBodyHeight), LMSetupTextHeight(page->message, [explanation font], NSWidth(lead))))];
     [explanation setHidden:![page->message length]];
     if (page->body && !NSEqualRects([page->body frame], area)) [page->body setFrame:area];
 }
@@ -995,12 +1064,14 @@ static void LMOptionGridMeasure(CGFloat width, NSUInteger *across, CGFloat *side
 
 typedef struct {
     NSRect stage, emblem, lead, body, actions;
+    CGFloat height;   // Of the page's words and body. More than the stage's when they scroll.
     BOOL twoPane;
 } LMSetupGeometry;
 
 @interface LMSetupFlow ()
 - (void)lmArrange;
 - (void)lmFocus;
+- (void)lmFollowFocus:(NSNotification *)note;
 @end
 
 @implementation LMSetupFlow
@@ -1008,7 +1079,7 @@ typedef struct {
 - (BOOL)isOpaque { return YES; }
 - (LMBarButton *)lmButton:(SEL)action {
     LMBarButton *button = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-    [button setFont:LMFont(LMTypeActionSize, YES)];
+    [button setFont:LMSetupFont(LMTypeActionSize, YES)];
     [button setTarget:self];
     [button setAction:action];
     [button setHidden:YES];
@@ -1034,6 +1105,7 @@ typedef struct {
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     [center addObserver:self selector:@selector(lmRecolor:) name:LMAppearanceDidChangeNotification object:nil];
     [center addObserver:self selector:@selector(lmRecolor:) name:GSThemeDidActivateNotification object:nil];
+    [center addObserver:self selector:@selector(lmFollowFocus:) name:NSWindowDidUpdateNotification object:nil];
     return self;
 }
 - (void)dealloc {
@@ -1053,8 +1125,13 @@ typedef struct {
         : action == LMSetupActionLeading ? leadingButton : secondaryButton;
 }
 - (void)drawRect:(NSRect)dirty {
-    [LMRawColor(LMPaletteCurrent().canvas) setFill];
+    LMPalette p = LMPaletteCurrent();
+    [LMRawColor(p.canvas) setFill];
     NSRectFill(dirty);
+    if (![current scrolls]) return;
+    // A page that goes on below is divided from the actions, which do not move.
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(0, NSMaxY([stage frame]), NSWidth([self bounds]), LMStrokeRule));
 }
 
 - (void)lmStyle:(LMBarButton *)button title:(NSString *)title {
@@ -1118,20 +1195,29 @@ typedef struct {
     NSRect b = [self bounds];
     BOOL rtl = LMViewIsRTL(self);
     CGFloat inset = LMPageInset(NSWidth(b));
-    CGFloat content = MAX(1, MIN(NSWidth(b) - 2 * inset, LMLayoutSetupMax));
-    g.twoPane = content >= LMLayoutSetupTwoPaneMin;
+    // Larger words need wider columns to keep as many of them on a line.
+    CGFloat text = LMSetupTextScale(), leadWidth = ceil(LMLayoutSetupLead * text), bodyMost = ceil(LMLayoutSetupBodyMax * text);
+    CGFloat content = MAX(1, MIN(NSWidth(b) - 2 * inset, ceil(LMLayoutSetupMax * text)));
+    g.twoPane = content >= LMLayoutSetupTwoPaneMin * text;
     CGFloat gap = LMSpace9, bodyWidth, groupWidth;
     if (g.twoPane) {
-        bodyWidth = MIN(content - LMLayoutSetupLead - gap, LMLayoutSetupBodyMax);
-        groupWidth = LMLayoutSetupLead + gap + bodyWidth;
+        bodyWidth = MIN(content - leadWidth - gap, bodyMost);
+        groupWidth = leadWidth + gap + bodyWidth;
     } else {
-        bodyWidth = groupWidth = MIN(content, LMLayoutSetupBodyMax);
+        bodyWidth = groupWidth = MIN(content, bodyMost);
     }
     CGFloat x = floor((NSWidth(b) - groupWidth) / 2.0);
     // Actions keep their places from page to page. Stack them when they cannot share a row.
-    CGFloat control = LMSpace8, widths[3], total = 0;
+    CGFloat control = LMSetupControl(), widths[3], total = 0, widest = 0;
     LMBarButton *buttons[3] = { leadingButton, secondaryButton, primaryButton };
     int shown = 0;
+    // An action shows its whole label. The size gives way only where one is wider than the page.
+    for (int i = 0; i < 3; i++) {
+        [buttons[i] setFont:LMSetupFont(LMTypeActionSize, YES)];
+        widest = MAX(widest, [self lmButtonWidth:buttons[i]]);
+    }
+    if (widest > groupWidth) for (int i = 0; i < 3; i++)
+        [buttons[i] setFont:LMFont(MAX(LMTypeActionSize, floor(LMTypeActionSize * text * groupWidth / widest)), YES)];
     for (int i = 0; i < 3; i++) {
         widths[i] = [self lmButtonWidth:buttons[i]];
         if (widths[i] > 0) { total += widths[i] + (shown ? LMSpace2 : 0); shown++; }
@@ -1163,27 +1249,44 @@ typedef struct {
     CGFloat stageBottom = NSMinY(g.actions) - (shown ? LMSpace6 : 0);
     g.stage = NSMakeRect(0, 0, NSWidth(b), MAX(1, stageBottom));
     CGFloat available = stageBottom - top;
+    CGFloat least = [sheet leastBodyHeightForWidth:bodyWidth];
     if (g.twoPane) {
-        g.emblem = NSMakeRect(x, top, LMSizeSetupEmblem, LMSizeSetupEmblem);
-        g.lead = NSMakeRect(x, NSMaxY(g.emblem) + LMSpace6, LMLayoutSetupLead,
-            MAX(1, available - LMSizeSetupEmblem - LMSpace6));
-        g.body = NSMakeRect(x + LMLayoutSetupLead + gap, top, bodyWidth, MAX(1, available));
+        CGFloat leadHeight = [sheet leadHeightForWidth:leadWidth], emblemHeight = LMSizeSetupEmblem + LMSpace6;
+        // The symbol stays put, so a page that scrolls goes without it.
+        BOOL showEmblem = MAX(emblemHeight + leadHeight, least) <= available;
+        if (!showEmblem) emblemHeight = 0;
+        g.emblem = showEmblem ? NSMakeRect(x, top, LMSizeSetupEmblem, LMSizeSetupEmblem) : NSZeroRect;
+        g.lead = NSMakeRect(x, top + emblemHeight, leadWidth, MAX(1, available - emblemHeight));
+        g.body = NSMakeRect(x + leadWidth + gap, top, bodyWidth, MAX(1, MAX(available, least)));
+        g.height = MAX(top + leadHeight, NSMaxY(g.body));
     } else {
-        CGFloat leadHeight = [sheet leadHeightForWidth:groupWidth];
-        // A short window gives its height to the decision before the ornament:
-        // three rows of a list, or more where the body says what it needs.
-        CGFloat needed = 3 * LMSizeOptionRow;
-        NSView *body = sheet->page->body;
-        if ([body respondsToSelector:@selector(lumenSetupNeededHeightForWidth:)])
-            needed = MAX(needed, [(id)body lumenSetupNeededHeightForWidth:groupWidth]);
-        BOOL showEmblem = available - leadHeight - LMSizeSetupEmblemCompact - LMSpace4 - LMSpace6 >= needed;
-        g.emblem = showEmblem ? NSMakeRect(x, top, LMSizeSetupEmblemCompact, LMSizeSetupEmblemCompact) : NSZeroRect;
-        CGFloat y = showEmblem ? NSMaxY(g.emblem) + LMSpace4 : top;
-        g.lead = NSMakeRect(x, y, groupWidth, leadHeight);
-        // When space is tight, give the document the extra half-gap too.
-        y += leadHeight + (showEmblem ? LMSpace6 : LMSpace3);
-        g.body = NSMakeRect(x, y, groupWidth, MAX(1, stageBottom - y));
+        // A page that scrolls leaves the scroller a place of its own beside the column.
+        CGFloat left = x, column = groupWidth;
+        CGFloat room = [NSScroller scrollerWidth] + LMSpace1 - (NSWidth(b) - x - groupWidth);
+        for (int pass = 0; pass < 2; pass++) {
+            CGFloat leadHeight = [sheet leadHeightForWidth:column];
+            // A short window gives its height to the decision before the ornament:
+            // three rows of a list, or more where the body says what it needs.
+            CGFloat needed = MAX(3 * LMSizeOptionRow, least);
+            NSView *body = sheet->page->body;
+            if ([body respondsToSelector:@selector(lumenSetupNeededHeightForWidth:)])
+                needed = MAX(needed, [(id)body lumenSetupNeededHeightForWidth:column]);
+            BOOL showEmblem = available - leadHeight - LMSizeSetupEmblemCompact - LMSpace4 - LMSpace6 >= needed;
+            g.emblem = showEmblem ? NSMakeRect(x, top, LMSizeSetupEmblemCompact, LMSizeSetupEmblemCompact) : NSZeroRect;
+            CGFloat y = showEmblem ? NSMaxY(g.emblem) + LMSpace4 : top;
+            g.lead = NSMakeRect(left, y, column, leadHeight);
+            // When space is tight, give the document the extra half-gap too.
+            y += leadHeight + (showEmblem ? LMSpace6 : LMSpace3);
+            g.body = NSMakeRect(left, y, column, MAX(1, MAX(stageBottom - y, least)));
+            g.height = NSMaxY(g.body);
+            if (pass || room <= 0 || g.height <= NSHeight(g.stage)) break;
+            column -= room;
+            if (rtl) left += room;
+            least = [sheet leastBodyHeightForWidth:column];
+        }
     }
+    // What scrolls ends with some air, so its end looks like one.
+    if (g.height > NSHeight(g.stage)) g.height += LMSpace4;
     g.emblem = LMLogicalRect(b, g.emblem, rtl);
     g.lead = LMLogicalRect(b, g.lead, rtl);
     g.body = LMLogicalRect(b, g.body, rtl);
@@ -1193,7 +1296,49 @@ typedef struct {
     if (!sheet) return;
     NSRect frame = NSMakeRect(round(offset), 0, NSWidth(g.stage), NSHeight(g.stage));
     if (!NSEqualRects([sheet frame], frame)) [sheet setFrame:frame];
-    [sheet placeLead:g.lead body:g.body];
+    [sheet placeLead:g.lead body:g.body height:g.height];
+}
+// The keyboard never works out of sight: when it moves within a page that
+// scrolls, the page follows. The start of a page is shown first.
+- (void)lmFollowFocus:(NSNotification *)note {
+    if (![self window] || [note object] != [self window] || clock || !current) return;
+    id focus = [[self window] firstResponder];
+    if ([focus isKindOfClass:[NSTextView class]] && [focus isFieldEditor]) focus = [focus delegate];
+    NSView *content = current->content;
+    if (![current scrolls] || ![focus isKindOfClass:[NSView class]] || ![focus isDescendantOf:content]) {
+        followed = NSZeroRect;
+        arriving = NO;
+        return;
+    }
+    NSRect part = [focus bounds];
+    LMRowList *rows = [focus isKindOfClass:[LMRowList class]] ? focus : nil;
+    if (rows && [rows focusedRow] != NSNotFound) part = [rows rectForRow:[rows focusedRow]];
+    part = [content convertRect:part fromView:focus];
+    // A list that scrolls in the page shows its row itself. The page shows the list.
+    NSScrollView *inner = [focus enclosingScrollView];
+    if (inner && inner != current->scroll) part = NSIntersectionRect(part, [content convertRect:[inner bounds] fromView:inner]);
+    if (NSIsEmptyRect(part) || NSEqualRects(part, followed)) return;
+    followed = part;
+    if (arriving) { arriving = NO; return; }
+    // With the label above a field and the line below it.
+    CGFloat around = LMSetupLine(LMTypeLabelHeight) + LMSpace3;
+    [content scrollRectToVisible:NSIntersectionRect(NSInsetRect(part, 0, -around), [content bounds])];
+}
+// Text with nothing to choose in it is read with the same keys as any page.
+- (void)keyDown:(NSEvent *)event {
+    NSString *keys = [event charactersIgnoringModifiers];
+    unichar c = [keys length] == 1 ? [keys characterAtIndex:0] : 0;
+    NSRect seen = [current->scroll documentVisibleRect];
+    CGFloat line = 2 * LMSetupLine(LMTypeBodyHeight), page_ = MAX(line, NSHeight(seen) - line), by = 0;
+    if (c == NSDownArrowFunctionKey) by = line;
+    else if (c == NSUpArrowFunctionKey) by = -line;
+    else if (c == NSPageDownFunctionKey) by = page_;
+    else if (c == NSPageUpFunctionKey) by = -page_;
+    else if (c == NSHomeFunctionKey) by = -NSMinY(seen);
+    else if (c == NSEndFunctionKey) by = NSHeight([current->content frame]);
+    if (!by || ![current scrolls]) { [super keyDown:event]; return; }
+    CGFloat y = MIN(NSHeight([current->content frame]) - NSHeight(seen), MAX(0, NSMinY(seen) + by));
+    [current->content scrollPoint:NSMakePoint(NSMinX(seen), y)];
 }
 - (void)lmArrange {
     if (layingOut || !current) return;
@@ -1219,14 +1364,14 @@ typedef struct {
 - (NSRect)bodyFrameForPage:(LMSetupPage *)target {
     LMSetupSheet *probe = [[[LMSetupSheet alloc] initWithPage:target] autorelease];
     // A probe must not take the body away from the sheet that shows it.
-    NSView *keeper = [target->body superview] == probe ? nil : [target->body superview];
+    NSView *keeper = [target->body superview] == probe->content ? nil : [target->body superview];
     LMBarButton *buttons[3] = { leadingButton, secondaryButton, primaryButton };
     NSString *titles[3] = { target->leading, target->secondary, target->primary };
     BOOL hidden[3];
     for (int i = 0; i < 3; i++) { hidden[i] = [buttons[i] isHidden]; [buttons[i] setHidden:![titles[i] length]]; }
     LMSetupGeometry g = [self lmGeometryFor:probe placeButtons:NO];
     for (int i = 0; i < 3; i++) [buttons[i] setHidden:hidden[i]];
-    if (target->body && [target->body superview] == probe) {
+    if (target->body && [target->body superview] == probe->content) {
         [target->body removeFromSuperview];
         if (keeper) [keeper addSubview:target->body];
     }
@@ -1236,6 +1381,8 @@ typedef struct {
 - (void)lmFocus {
     NSWindow *window = [self window];
     if (!window) return;
+    followed = NSZeroRect;
+    arriving = YES;
     NSView *first = page->focus;
     if (!first && !LMSetupGuards(page->tone) && [page->body acceptsFirstResponder]) first = page->body;
     if (!first || [first isHiddenOrHasHiddenAncestor]) {
@@ -1454,7 +1601,13 @@ typedef struct {
     return y + h;
 }
 - (CGFloat)heightForWidth:(CGFloat)width { return 0; }
+- (CGFloat)lumenSetupLeastHeightForWidth:(CGFloat)width { return [self heightForWidth:width]; }
 - (void)arrange {}
+- (void)fitPage {
+    NSView *view = [self superview];
+    while (view && ![view isKindOfClass:[LMSetupFlow class]]) view = [view superview];
+    [(LMSetupFlow *)view lmArrange];
+}
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     [super resizeSubviewsWithOldSize:old];
     [self arrange];
@@ -1467,7 +1620,7 @@ typedef struct {
     indicator = [[[LMLoadingIndicator alloc] initWithFrame:NSZeroRect] autorelease];
     [indicator setContained:YES];
     [self addSubview:indicator];
-    reason = [self label:@"" font:LMFont(LMTypeBodySize, NO) role:LMSetupRoleInk];
+    reason = [self label:@"" font:LMSetupFont(LMTypeBodySize, NO) role:LMSetupRoleInk];
     return self;
 }
 - (void)setReason:(NSString *)text working:(BOOL)working {
@@ -1478,6 +1631,10 @@ typedef struct {
     [indicator setHidden:!working];
     [self arrange];
 }
+- (CGFloat)heightForWidth:(CGFloat)width {
+    CGFloat x = [indicator isHidden] ? 0 : LMSizeLoadingContainer + LMSpace3;
+    return MAX(LMSizeLoadingContainer, LMSetupTextHeight([reason stringValue], [reason font], width - x));
+}
 - (void)arrange {
     CGFloat width = NSWidth([self bounds]);
     BOOL shown = ![indicator isHidden];
@@ -1485,7 +1642,7 @@ typedef struct {
     CGFloat x = shown ? LMSizeLoadingContainer + LMSpace3 : 0;
     CGFloat h = LMSetupTextHeight([reason stringValue], [reason font], width - x);
     [reason setFrame:NSMakeRect(x, shown ? MAX(0, round((LMSizeLoadingContainer - h) / 2.0)) : 0,
-        MAX(1, width - x), MAX(LMTypeBodyHeight, h))];
+        MAX(1, width - x), MAX(LMSetupLine(LMTypeBodyHeight), h))];
 }
 @end
 
@@ -1497,7 +1654,7 @@ typedef struct {
     waiting = [[[LMSetupWaiting alloc] initWithFrame:NSZeroRect] autorelease];
     [waiting setHidden:YES];
     [self addSubview:waiting];
-    caption = [self label:@"" font:LMFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
+    caption = [self label:@"" font:LMSetupFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
     return self;
 }
 - (LMOptionPicker *)picker { return picker; }
@@ -1509,12 +1666,16 @@ typedef struct {
     [caption setStringValue:text ?: @""];
     [self setRole:attention ? LMSetupRoleAttention : LMSetupRoleMuted forLabel:caption];
     // A longer line than the room kept for it takes that from the list.
-    if (changed) [self arrange];
-    if (changed && attention) LMSetupAnnounce(caption, text);
+    if (changed) { [self arrange]; [self fitPage]; }
+    if (changed && attention) {
+        [caption scrollRectToVisible:[caption bounds]];
+        LMSetupAnnounce(caption, text);
+    }
 }
 - (void)setOptions:(NSArray *)options selected:(NSString *)key {
     [picker setOptions:options selected:key];
     [self arrange];
+    [self fitPage];
 }
 - (void)setExtra:(LMSetupPane *)view {
     extra = view;
@@ -1526,20 +1687,28 @@ typedef struct {
     [waiting setHidden:reason == nil];
     [picker setHidden:reason != nil];
     [self arrange];
+    [self fitPage];
+}
+// Room for two lines is always kept, so a line that comes and goes moves nothing.
+// A sentence that needs more in a narrow window is shown whole.
+- (CGFloat)lmCaptionHeightForWidth:(CGFloat)width {
+    return MAX(2 * LMSetupLine(LMTypeLabelHeight),
+        LMSpace1 + LMSetupTextHeight([caption stringValue], [caption font], MAX(1, width)));
+}
+- (CGFloat)lumenSetupLeastHeightForWidth:(CGFloat)width {
+    return ([waiting isHidden] ? [picker leastHeightForWidth:width] : [waiting heightForWidth:width]) + LMSpace2
+        + (extra ? [extra heightForWidth:width] + LMSpace3 : 0) + [self lmCaptionHeightForWidth:width];
 }
 - (void)arrange {
     NSRect b = [self bounds];
-    // Room for two lines is always kept, so a line that comes and goes moves nothing.
-    // A sentence that needs more in a narrow window is shown whole.
-    CGFloat width = NSWidth(b), captionHeight = MAX(2 * LMTypeLabelHeight,
-        LMSpace1 + LMSetupTextHeight([caption stringValue], [caption font], MAX(1, width)));
+    CGFloat width = NSWidth(b), captionHeight = [self lmCaptionHeightForWidth:width];
     CGFloat extraHeight = extra ? [extra heightForWidth:width] + LMSpace3 : 0;
     // The list takes what the lines under it leave. A short list keeps them close.
     CGFloat room = MAX(1, NSHeight(b) - captionHeight - extraHeight - LMSpace2);
     CGFloat height = MIN(room, [picker restingHeightForWidth:width]);
-    if (![waiting isHidden]) height = MIN(room, LMSizeLoadingContainer);
+    if (![waiting isHidden]) height = MIN(room, [waiting heightForWidth:width]);
     [picker setFrame:NSMakeRect(0, 0, width, MAX(1, height))];
-    [waiting setFrame:NSMakeRect(0, 0, width, LMSizeLoadingContainer)];
+    [waiting setFrame:NSMakeRect(0, 0, width, [waiting heightForWidth:width])];
     CGFloat y = height + LMSpace2;
     if (extra) [extra setFrame:NSMakeRect(0, y + LMSpace3, width, extraHeight - LMSpace3)];
     [caption setFrame:NSMakeRect(0, y + extraHeight + LMSpace1, width, captionHeight - LMSpace1)];
@@ -1557,7 +1726,7 @@ typedef struct {
     [grid setName:name];
     [scroll setDocumentView:grid];
     [self addSubview:scroll];
-    caption = [self label:@"" font:LMFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
+    caption = [self label:@"" font:LMSetupFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
     return self;
 }
 - (LMOptionGrid *)grid { return grid; }
@@ -1565,11 +1734,12 @@ typedef struct {
 - (void)setOptions:(NSArray *)options selected:(NSString *)key {
     [grid setOptions:options selected:key];
     [self arrange];
+    [self fitPage];
 }
 - (LMBarButton *)lmAction:(LMBarButton *)button title:(NSString *)title target:(id)target selector:(SEL)selector {
     if (!button) {
         button = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-        [button setFont:LMFont(LMTypeActionSize, YES)];
+        [button setFont:LMSetupFont(LMTypeActionSize, YES)];
         [button setOutlined:YES];
         // Tab reaches the actions in the order they read, after the pictures.
         [self addSubview:button];
@@ -1609,18 +1779,37 @@ typedef struct {
     BOOL changed = ![[caption stringValue] isEqual:text ?: @""];
     [caption setStringValue:text ?: @""];
     [self setRole:attention ? LMSetupRoleAttention : LMSetupRoleMuted forLabel:caption];
-    if (changed) LMSetupAnnounce(caption, text);
+    if (!changed) return;
+    // A longer line takes the room it needs.
+    [self arrange];
+    [self fitPage];
+    if (attention) [caption scrollRectToVisible:[caption bounds]];
+    LMSetupAnnounce(caption, text);
 }
 - (CGFloat)lmActionWidth:(LMBarButton *)button within:(CGFloat)width {
     return button ? MIN(width, MAX(LMSpace10 + LMSpace8, ceil([button fittingSize].width) + 2 * LMSpace2)) : 0;
 }
+// Two actions share a row while both fit. Otherwise each takes the full width, one under the other.
+- (BOOL)lmStacksAt:(CGFloat)width {
+    return action && second && [self lmActionWidth:action within:width] + LMSpace2 + [self lmActionWidth:second within:width] > width;
+}
+- (CGFloat)lmActionsHeightAt:(CGFloat)width {
+    return !(action || second) ? 0 : LMSpace4 + LMSetupControl() + ([self lmStacksAt:width] ? LMSpace2 + LMSetupControl() : 0);
+}
+- (CGFloat)lmCaptionHeightAt:(CGFloat)width {
+    return MAX(2 * LMSetupLine(LMTypeLabelHeight), LMSetupTextHeight([caption stringValue], [caption font], width));
+}
+// The actions, the line, and a row and a half of pictures, which shows that there are more.
+- (CGFloat)lumenSetupLeastHeightForWidth:(CGFloat)width {
+    return MIN([grid heightForWidth:width], ceil(1.5 * LMSizeOptionTile)) + [self lmActionsHeightAt:width] + LMSpace2
+        + [self lmCaptionHeightAt:width];
+}
 - (void)arrange {
     NSRect b = [self bounds];
-    CGFloat width = NSWidth(b), captionHeight = 2 * LMTypeLabelHeight;
+    CGFloat width = NSWidth(b), captionHeight = [self lmCaptionHeightAt:width], control = LMSetupControl();
     CGFloat first = [self lmActionWidth:action within:width], other = [self lmActionWidth:second within:width];
-    // Two actions share a row while both fit. Otherwise each takes the full width, one under the other.
-    BOOL stacked = action && second && first + LMSpace2 + other > width;
-    CGFloat actionHeight = !(action || second) ? 0 : LMSpace4 + LMSpace8 + (stacked ? LMSpace2 + LMSpace8 : 0);
+    BOOL stacked = [self lmStacksAt:width];
+    CGFloat actionHeight = [self lmActionsHeightAt:width];
     // The pictures take what the lines under them leave, and scroll only when they must.
     CGFloat room = MAX(1, NSHeight(b) - actionHeight - LMSpace2 - captionHeight);
     BOOL fits = [grid heightForWidth:width] <= room;
@@ -1631,11 +1820,11 @@ typedef struct {
     CGFloat y = height;
     BOOL rtl = LMViewIsRTL(self);
     if (stacked) {
-        [action setFrame:NSMakeRect(0, y + LMSpace4, width, LMSpace8)];
-        [second setFrame:NSMakeRect(0, y + LMSpace4 + LMSpace8 + LMSpace2, width, LMSpace8)];
+        [action setFrame:NSMakeRect(0, y + LMSpace4, width, control)];
+        [second setFrame:NSMakeRect(0, y + LMSpace4 + control + LMSpace2, width, control)];
     } else {
-        if (action) [action setFrame:LMLogicalRect(b, NSMakeRect(0, y + LMSpace4, first, LMSpace8), rtl)];
-        if (second) [second setFrame:LMLogicalRect(b, NSMakeRect(action ? first + LMSpace2 : 0, y + LMSpace4, other, LMSpace8), rtl)];
+        if (action) [action setFrame:LMLogicalRect(b, NSMakeRect(0, y + LMSpace4, first, control), rtl)];
+        if (second) [second setFrame:LMLogicalRect(b, NSMakeRect(action ? first + LMSpace2 : 0, y + LMSpace4, other, control), rtl)];
     }
     y += actionHeight;
     [caption setFrame:NSMakeRect(0, y + LMSpace2, width, captionHeight)];
@@ -1654,7 +1843,7 @@ typedef struct {
     [reader setEditable:NO];
     [reader setSelectable:YES];
     [reader setDrawsBackground:NO];
-    [reader setFont:LMFont(LMTypeLabelSize, NO)];
+    [reader setFont:LMSetupFont(LMTypeLabelSize, NO)];
     [reader setTextContainerInset:NSMakeSize(LMSpace3, LMSpace3)];
     [reader setVerticallyResizable:YES];
     [reader setHorizontallyResizable:NO];
@@ -1665,7 +1854,7 @@ typedef struct {
     list = [[[LMOptionList alloc] initWithFrame:NSZeroRect] autorelease];
     [list setName:name];
     [self addSubview:list];
-    caption = [self label:@"" font:LMFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
+    caption = [self label:@"" font:LMSetupFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
     [self setText:body];
     return self;
 }
@@ -1680,12 +1869,18 @@ typedef struct {
 - (void)setOptions:(NSArray *)options selected:(NSString *)key {
     [list setOptions:options selected:key];
     [self arrange];
+    [self fitPage];
 }
 - (void)setCaption:(NSString *)text attention:(BOOL)attention {
     BOOL changed = ![[caption stringValue] isEqual:text ?: @""];
     [caption setStringValue:text ?: @""];
     [self setRole:attention ? LMSetupRoleAttention : LMSetupRoleMuted forLabel:caption];
-    if (changed) LMSetupAnnounce(caption, text);
+    if (!changed) return;
+    // A longer line takes the room it needs.
+    [self arrange];
+    [self fitPage];
+    if (attention) [caption scrollRectToVisible:[caption bounds]];
+    LMSetupAnnounce(caption, text);
 }
 - (void)recolor:(NSNotification *)note {
     [super recolor:note];
@@ -1700,13 +1895,19 @@ typedef struct {
     [LMRawColor(p.border) setStroke]; [shape setLineWidth:LMStrokeRule]; [shape stroke];
 }
 // The plate's height for a number of the text's lines.
-static CGFloat LMSetupDocumentRoom(int lines) { return 2 * LMSpace3 + lines * LMTypeLabelHeight; }
-// What sits under the text besides the choice: the gaps and the one-line caption.
-static const CGFloat LMSetupDocumentRest = LMSpace4 + LMSpace2 + LMTypeLabelHeight;
+static CGFloat LMSetupDocumentRoom(int lines) { return 2 * LMSpace3 + lines * LMSetupLine(LMTypeLabelHeight); }
+// What sits under the text besides the choice: the gaps and the caption.
+- (CGFloat)lmCaptionHeightForWidth:(CGFloat)width {
+    return MAX(LMSetupLine(LMTypeLabelHeight), LMSetupTextHeight([caption stringValue], [caption font], width));
+}
+- (CGFloat)lmRestForWidth:(CGFloat)width { return LMSpace4 + LMSpace2 + [self lmCaptionHeightForWidth:width]; }
 // Eight lines of the text above the whole choice. Asked of the page, so the
 // symbol gives way in one column before the text is left with a line or two.
 - (CGFloat)lumenSetupNeededHeightForWidth:(CGFloat)width {
-    return LMSetupDocumentRoom(8) + [list lmHeightForWidth:width compact:NO] + LMSetupDocumentRest;
+    return LMSetupDocumentRoom(8) + [list lmHeightForWidth:width compact:NO] + [self lmRestForWidth:width];
+}
+- (CGFloat)lumenSetupLeastHeightForWidth:(CGFloat)width {
+    return LMSetupDocumentRoom(2) + [list lmHeightForWidth:width compact:YES] + [self lmRestForWidth:width];
 }
 - (void)arrange {
     NSRect b = [self bounds];
@@ -1715,10 +1916,10 @@ static const CGFloat LMSetupDocumentRest = LMSpace4 + LMSpace2 + LMTypeLabelHeig
     // page too short for both, the choice takes compact rows. The text never
     // has fewer than two lines, and scrolls in what it is given.
     CGFloat choice = [list lmHeightForWidth:width compact:NO];
-    BOOL compact = NSHeight(b) - choice - LMSetupDocumentRest < LMSetupDocumentRoom(4);
+    BOOL compact = NSHeight(b) - choice - [self lmRestForWidth:width] < LMSetupDocumentRoom(4);
     if (compact) choice = [list lmHeightForWidth:width compact:YES];
     [list setCompact:compact];
-    CGFloat room = MAX(LMSetupDocumentRoom(2), NSHeight(b) - choice - LMSetupDocumentRest);
+    CGFloat room = MAX(LMSetupDocumentRoom(2), NSHeight(b) - choice - [self lmRestForWidth:width]);
     [scroll setFrame:NSMakeRect(0, 0, width, room)];
     NSSize content = [scroll contentSize];
     [reader setMinSize:NSMakeSize(content.width, content.height)];
@@ -1727,7 +1928,7 @@ static const CGFloat LMSetupDocumentRest = LMSpace4 + LMSpace2 + LMTypeLabelHeig
     [reader sizeToFit];
     [list setFrameOrigin:NSMakePoint(0, room + LMSpace4)];
     [list fitWidth:width];
-    [caption setFrame:NSMakeRect(0, room + LMSpace4 + choice + LMSpace2, width, LMTypeLabelHeight)];
+    [caption setFrame:NSMakeRect(0, room + LMSpace4 + choice + LMSpace2, width, [self lmCaptionHeightForWidth:width])];
     [self setNeedsDisplay:YES];
 }
 @end
@@ -1735,9 +1936,9 @@ static const CGFloat LMSetupDocumentRest = LMSpace4 + LMSpace2 + LMTypeLabelHeig
 @implementation LMSetupNote
 - (id)initWithHeading:(NSString *)title text:(NSString *)body {
     if (!(self = [super initWithFrame:NSZeroRect])) return nil;
-    heading = [self label:title font:LMFont(LMTypeLabelSize, YES) role:LMSetupRoleMuted];
-    text = [self label:body font:LMFont(LMTypeBodySize, NO) role:LMSetupRoleInk];
-    status = [self label:@"" font:LMFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
+    heading = [self label:title font:LMSetupFont(LMTypeLabelSize, YES) role:LMSetupRoleMuted];
+    text = [self label:body font:LMSetupFont(LMTypeBodySize, NO) role:LMSetupRoleInk];
+    status = [self label:@"" font:LMSetupFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
     waiting = [[[LMSetupWaiting alloc] initWithFrame:NSZeroRect] autorelease];
     [waiting setHidden:YES];
     [self addSubview:waiting];
@@ -1747,11 +1948,12 @@ static const CGFloat LMSetupDocumentRest = LMSpace4 + LMSpace2 + LMTypeLabelHeig
     [heading setStringValue:title ?: @""];
     [text setStringValue:body ?: @""];
     [self arrange];
+    [self fitPage];
 }
 - (LMBarButton *)setAction:(NSString *)title target:(id)target selector:(SEL)selector {
     if (!action) {
         action = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-        [action setFont:LMFont(LMTypeActionSize, YES)];
+        [action setFont:LMSetupFont(LMTypeActionSize, YES)];
         [action setOutlined:YES];
         [self addSubview:action];
     }
@@ -1759,6 +1961,7 @@ static const CGFloat LMSetupDocumentRest = LMSpace4 + LMSpace2 + LMTypeLabelHeig
     [action setAction:selector];
     [action configure:title label:title selected:NO palette:LMPaletteCurrent()];
     [self arrange];
+    [self fitPage];
     return action;
 }
 - (void)recolor:(NSNotification *)note {
@@ -1770,6 +1973,8 @@ static const CGFloat LMSetupDocumentRest = LMSpace4 + LMSpace2 + LMTypeLabelHeig
     [status setStringValue:message ?: @""];
     [self setRole:attention ? LMSetupRoleAttention : LMSetupRoleMuted forLabel:status];
     [self arrange];
+    [self fitPage];
+    if ([message length]) [status scrollRectToVisible:[status bounds]];
     LMSetupAnnounce(status, message);
 }
 - (void)setWaiting:(NSString *)reason {
@@ -1777,19 +1982,31 @@ static const CGFloat LMSetupDocumentRest = LMSpace4 + LMSpace2 + LMTypeLabelHeig
     [waiting setReason:reason working:reason != nil];
     [waiting setHidden:reason == nil];
 }
+// Room for the status is kept, so showing it moves nothing.
+- (CGFloat)lmStatusHeightForWidth:(CGFloat)width {
+    return MAX(3 * LMSetupLine(LMTypeLabelHeight), LMSetupTextHeight([status stringValue], [status font], width));
+}
 - (void)arrange {
     CGFloat width = NSWidth([self bounds]), y = 0;
     [heading setHidden:![[heading stringValue] length]];
     [text setHidden:![[text stringValue] length]];
-    if (![heading isHidden]) y = [self place:heading x:0 y:y width:width minimum:LMTypeLabelHeight] + LMSpace2;
-    if (![text isHidden]) y = [self place:text x:0 y:y width:width minimum:LMTypeBodyHeight] + LMSpace5;
+    if (![heading isHidden]) y = [self place:heading x:0 y:y width:width minimum:LMSetupLine(LMTypeLabelHeight)] + LMSpace2;
+    if (![text isHidden]) y = [self place:text x:0 y:y width:width minimum:LMSetupLine(LMTypeBodyHeight)] + LMSpace5;
     if (action) {
         CGFloat extent = MIN(width, MAX(LMSpace10 + LMSpace8, ceil([action fittingSize].width) + 2 * LMSpace2));
-        [action setFrame:LMLogicalRect([self bounds], NSMakeRect(0, y, extent, LMSpace8), LMViewIsRTL(self))];
-        y += LMSpace8 + LMSpace4;
+        [action setFrame:LMLogicalRect([self bounds], NSMakeRect(0, y, extent, LMSetupControl()), LMViewIsRTL(self))];
+        y += LMSetupControl() + LMSpace4;
     }
-    // Room for the status is kept, so showing it moves nothing.
-    [status setFrame:NSMakeRect(0, y, width, 3 * LMTypeLabelHeight)];
-    [waiting setFrame:NSMakeRect(0, y, width, LMSizeLoadingContainer)];
+    [status setFrame:NSMakeRect(0, y, width, [self lmStatusHeightForWidth:width])];
+    [waiting setFrame:NSMakeRect(0, y, width, [waiting heightForWidth:width])];
+}
+- (CGFloat)heightForWidth:(CGFloat)width {
+    CGFloat y = 0;
+    if ([[heading stringValue] length])
+        y += MAX(LMSetupLine(LMTypeLabelHeight), LMSetupTextHeight([heading stringValue], [heading font], width)) + LMSpace2;
+    if ([[text stringValue] length])
+        y += MAX(LMSetupLine(LMTypeBodyHeight), LMSetupTextHeight([text stringValue], [text font], width)) + LMSpace5;
+    if (action) y += LMSetupControl() + LMSpace4;
+    return y + MAX([self lmStatusHeightForWidth:width], [waiting isHidden] ? 0 : [waiting heightForWidth:width]);
 }
 @end

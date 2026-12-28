@@ -111,16 +111,20 @@ static NSString *LWSentence(LWLine *line) {
 @implementation LWSummary
 - (id)initWithDid:(NSString *)first later:(NSString *)second {
     if (!(self = [super initWithFrame:NSZeroRect])) return nil;
-    did = [self label:first font:LMFont(LMTypeBodySize, NO) role:LMSetupRoleInk];
-    later = [self label:second font:LMFont(LMTypeBodySize, NO) role:LMSetupRoleMuted];
+    did = [self label:first font:LMSetupFont(LMTypeBodySize, NO) role:LMSetupRoleInk];
+    later = [self label:second font:LMSetupFont(LMTypeBodySize, NO) role:LMSetupRoleMuted];
     [did setHidden:![first length]];
     [later setHidden:![second length]];
     return self;
 }
+- (CGFloat)heightForWidth:(CGFloat)width {
+    CGFloat first = [did isHidden] ? 0 : LMSetupTextHeight([did stringValue], [did font], width) + LMSpace5;
+    return MAX(1, first + ([later isHidden] ? 0 : LMSetupTextHeight([later stringValue], [later font], width)));
+}
 - (void)arrange {
     CGFloat width = NSWidth([self bounds]), y = 0;
-    if (![did isHidden]) y = [self place:did x:0 y:y width:width minimum:LMTypeBodyHeight] + LMSpace5;
-    if (![later isHidden]) [self place:later x:0 y:y width:width minimum:LMTypeBodyHeight];
+    if (![did isHidden]) y = [self place:did x:0 y:y width:width minimum:LMSetupLine(LMTypeBodyHeight)] + LMSpace5;
+    if (![later isHidden]) [self place:later x:0 y:y width:width minimum:LMSetupLine(LMTypeBodyHeight)];
 }
 @end
 
@@ -210,8 +214,8 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
 - (void)dealloc { [symbols release]; [titles release]; [sentences release]; [super dealloc]; }
 - (void)addSymbol:(LWSymbol)symbol title:(NSString *)title sentence:(NSString *)sentence {
     [symbols addObject:[NSNumber numberWithInt:symbol]];
-    [titles addObject:[self label:title font:LMFont(LMTypeBodySize, YES) role:LMSetupRoleInk]];
-    [sentences addObject:[self label:sentence font:LMFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted]];
+    [titles addObject:[self label:title font:LMSetupFont(LMTypeBodySize, YES) role:LMSetupRoleInk]];
+    [sentences addObject:[self label:sentence font:LMSetupFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted]];
 }
 // Rows down the pane, the symbol's tile before the words. With place set the
 // labels move. Returns the height the rows take with that much between them.
@@ -221,8 +225,8 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
     for (NSUInteger i = 0; i < [titles count]; i++) {
         NSTextField *title = [titles objectAtIndex:i], *sentence = [sentences objectAtIndex:i];
         CGFloat top = y;
-        CGFloat middle = y + MAX(LMTypeBodyHeight, LMSetupTextHeight([title stringValue], [title font], room));
-        y = middle + MAX(LMTypeLabelHeight, LMSetupTextHeight([sentence stringValue], [sentence font], room));
+        CGFloat middle = y + MAX(LMSetupLine(LMTypeBodyHeight), LMSetupTextHeight([title stringValue], [title font], room));
+        y = middle + MAX(LMSetupLine(LMTypeLabelHeight), LMSetupTextHeight([sentence stringValue], [sentence font], room));
         if (place) {
             NSRect b = NSMakeRect(0, 0, width, y);
             [title setFrame:LMLogicalRect(b, NSMakeRect(start, top, room, middle - top), rtl)];
@@ -233,7 +237,7 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
     return y;
 }
 // In one column the page's symbol gives way before the rows are cut short.
-- (CGFloat)lumenSetupNeededHeightForWidth:(CGFloat)width { return [self rowsAtWidth:width gap:LMSpace2 place:NO]; }
+- (CGFloat)heightForWidth:(CGFloat)width { return [self rowsAtWidth:width gap:LMSpace2 place:NO]; }
 - (void)arrange {
     NSRect b = [self bounds];
     // As much air between the rows as the window has to give.
@@ -358,7 +362,8 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
     pictureNow = [(showCurrent ? LWCurrentTile : LWInitialTile) copy];
 
     CGFloat header = LMHeaderClass() ? LMSizeHeader : 0;
-    NSRect content = NSMakeRect(0, 0, LMLayoutSetupWidth, LMLayoutSetupHeight + header);
+    NSRect content = (NSRect){ NSZeroPoint, LMSetupWindowSize(header) };
+    content.size.height += header;
     NSMenu *own = LMUtilityMenu(LWText(@"app.name"), @"", NO);
     [[NSApp mainMenu] removeItemAtIndex:[[NSApp mainMenu] indexOfItemWithSubmenu:own]];
     window = [[LMUtilityWindow alloc] initWithContentRect:content

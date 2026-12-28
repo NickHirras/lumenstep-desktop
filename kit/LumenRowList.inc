@@ -7,6 +7,7 @@
 @end
 
 @implementation LMRowList
+- (NSUInteger)focusedRow { return [rowSelection focusIndex]; }
 - (id)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         rowSelection = [LMSelection new];
