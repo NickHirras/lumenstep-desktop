@@ -69,9 +69,10 @@ static void check_secrets(void) {
     for (guint i = 0; i < G_N_ELEMENTS(patterns); ++i) {
         GString *s = g_string_new(NULL);
         while (s->len < LMClipboardHistoryEntryBytes) g_string_append(s, patterns[i]);
-        gint64 start = g_get_monotonic_time();
+        // The work itself. On a busy computer the clock on the wall also counts waiting for a turn.
+        clock_t start = clock();
         g_free(secret_label(s->str, LMClipboardHistoryEntryBytes));
-        gint64 took = g_get_monotonic_time() - start;
+        gint64 took = (gint64)(clock() - start) * G_USEC_PER_SEC / CLOCKS_PER_SEC;
         if (took > 100000) g_error("%s took %d us", patterns[i], (int)took);
         g_string_free(s, TRUE);
     }

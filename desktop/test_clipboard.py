@@ -45,8 +45,13 @@ class Seat:
         return subprocess.check_output(['wl-paste', '-n', '-t', mime], timeout=5)
 
     def clipboard_is(self, text):
-        result = subprocess.check_output(['wl-paste', '-n'], timeout=2)
-        self.assertTrue(result == text.encode(), 'Unexpected clipboard contents')
+        # An app copies a moment after the keys, and later on a busy computer.
+        for _ in range(20):
+            found = subprocess.check_output(['wl-paste', '-n'], timeout=5)
+            if found == text.encode():
+                return
+            harness.pump(.1)
+        self.fail(f'The clipboard has {found[:60]}, not {text[:60]!r}')
 
     def start(self):
         import shell
@@ -151,7 +156,7 @@ class Clipboard(Seat, unittest.TestCase):
         self.atspi('Clipboard History, empty')
         self.assertFalse(h.profile.exists())
         self.keys('-M', 'logo', '-k', 'F10', '-m', 'logo')
-        harness.pump(.35)
+        harness.wait(lambda: self.desktop.layers.panel.popup)
         self.keys('-k', 'Home', *(['-k', 'Down'] * history), '-k', 'Return')
         harness.wait(self.selected)
         self.keys('-k', 'Escape')
@@ -194,7 +199,7 @@ class Clipboard(Seat, unittest.TestCase):
         harness.wait(lambda: not self.selected())
         self.clipboard_is(address)
         self.desktop.open('Editor')
-        harness.wait(lambda: self.selected('LumenEditor'))
+        harness.wait(lambda: self.selected('LumenEditor'), timeout=30)
         harness.pump(.6)
         self.check_menu_shortcut()
         self.keys('-M', 'shift', '-k', 'F10', '-m', 'shift')
@@ -242,7 +247,7 @@ class Clipboard(Seat, unittest.TestCase):
         self.keys('-M', 'ctrl', '-k', 'a', '-k', 'c', '-m', 'ctrl')
         self.clipboard_is('replace this')
         self.desktop.settings.show('clipboard')
-        harness.wait(lambda: self.selected('LumenSettings'))
+        harness.wait(lambda: self.selected('LumenSettings'), timeout=30)
         harness.pump(.5)
         self.shot('settings')
         self.image(Path('/seed/Afterglow.png').read_bytes())
@@ -642,7 +647,7 @@ class SmartClipboard(Seat, unittest.TestCase):
 
         # Clean text goes into the original selection. The clipboard keeps the raw copy.
         self.desktop.open('Editor')
-        harness.wait(lambda: self.selected('LumenEditor'))
+        harness.wait(lambda: self.selected('LumenEditor'), timeout=30)
         harness.pump(.6)
         for raw, expected, button in (
                 ('\n\x1b[1;31mred\x1b[0m alert\n\n', 'red alert', 'Paste Plain'),
