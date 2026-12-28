@@ -7,6 +7,9 @@ if [ "$1" = configure ]; then
         /etc/systemd/system/multi-user.target.wants/lumenstep-snap-themes.path
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload >/dev/null 2>&1 || :
+        if [ -x /usr/lib/systemd/systemd-sysctl ]; then
+            /usr/lib/systemd/systemd-sysctl /usr/lib/sysctl.d/60-lumenstep-memory.conf >/dev/null 2>&1 || :
+        fi
         systemctl start lumenstep-snap-themes.path >/dev/null 2>&1 || :
         if [ -S /run/snapd.socket ]; then
             systemctl start --no-block lumenstep-snap-themes.service >/dev/null 2>&1 || :

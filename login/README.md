@@ -162,6 +162,13 @@ System Settings → Power adapts automatically for laptops and AC-only desktops.
 
 With a supported ambient light sensor, **System Settings → Displays → Automatic brightness** adjusts the built-in display to room light. **System Settings → Power → Automatic keyboard backlight** lights the keys in dim rooms when the keyboard exposes a controllable backlight. Each switch is off by default. Manual changes hold until the room light changes substantially. Battery Saver, a locked or sleeping display and a closed lid pause automatic adjustment. These settings use the recommended `iio-sensor-proxy` package and are available when it detects an ambient light sensor.
 
+## Memory and swap defaults
+
+With default recommendations, `lumenstep-desktop` installs `systemd-zram-generator` (unless `zram-config` is already installed) and `systemd-oomd` (unless `earlyoom` is already installed), so constrained laptops and eMMC systems stay responsive under memory spikes instead of stalling on disk swap.
+
+- **Compressed RAM swap (`zram`):** `/usr/lib/systemd/zram-generator.conf.d/60-lumenstep.conf` configures `/dev/zram0` up to `min(ram, 8192)` MiB with `zstd` compression and swap priority `100`, so anonymous pages compress in RAM before touching slower disk or eMMC swap while leaving disk swap intact for hibernation. `/usr/lib/sysctl.d/60-lumenstep-memory.conf` sets `vm.page-cluster = 0` to avoid 8-page swap readahead on zram and flash storage. Inspect live usage with `zramctl` and `swapon --show`. Administrators can override values in `/etc/systemd/zram-generator.conf.d/` or disable zram for a boot with `systemd.zram=0` on the kernel command line.
+- **Userspace OOM protection (`systemd-oomd`):** Ubuntu's default `systemd-oomd` rules monitor `user@.service` on PSI memory pressure (`50%` over `20s`) while leaving the compositor's `session-*.scope` outside that cgroup. `/usr/lib/systemd/user/session.slice.d/60-lumenstep-oom.conf` sets `ManagedOOMPreference=avoid` on the user `session.slice` (D-Bus, PipeWire, portals, GVfs) so runaway apps (`app.slice`) and containers (`user.slice`) are terminated before core session services. Inspect live monitoring with `oomctl --no-pager`.
+
 ## Time zone
 
 The installer sets the time zone once. Afterwards **System Settings → Desktop & Dock → Time zone** shows it by its everyday name with the time there, and **Change…** lists the country's time zones and finds any town, as the installer does. Search Settings for "time zone", "clock" or "travel" to reach it.

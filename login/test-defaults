@@ -19,12 +19,15 @@ podman run --rm --init -e DEBIAN_FRONTEND=noninteractive \
     for pkg in gnome-keyring libpam-gnome-keyring; do
         grep -q "^Inst $pkg " /tmp/bare || { echo "Minimal session is missing $pkg"; exit 1; }
     done
+    if grep -E "^Inst (systemd-oomd|systemd-zram-generator) " /tmp/bare; then
+        echo "Minimal session without recommendations pulled optional memory services"; exit 1
+    fi
     # Setting up a source later should need just the advertised package.
     apt-get -s --no-remove --no-install-recommends install ./lumenstep-{store,runtime,theme}_*.deb >/tmp/store
     if grep -E "^Inst (snapd|flatpak|fwupd) " /tmp/store; then
         echo "Store requires an optional service"; exit 1
     fi
-    # Firmware updates come with APT's defaults, and with them Ubuntu's Secure Boot updates.
+    # Firmware updates come with APT defaults, and with them Ubuntu Secure Boot updates.
     apt-get -s --no-remove --install-recommends install ./lumenstep-{store,runtime,theme}_*.deb >/tmp/store-defaults
     grep -q "^Inst fwupd " /tmp/store-defaults || { echo "Store with recommendations leaves fwupd out"; exit 1; }
     for pkg in gir1.2-flatpak-1.0 libglib2.0-bin python3-gi python3-pil; do
@@ -57,10 +60,13 @@ EOF
     test -x /usr/lib/lumenstep/opt/LumenWatch.app/LumenWatch
     test -x /usr/libexec/lumen-power-helper
     test -f /usr/share/polkit-1/actions/org.lumenstep.power.policy
+    test -f /usr/lib/systemd/zram-generator.conf.d/60-lumenstep.conf
+    test -f /usr/lib/sysctl.d/60-lumenstep-memory.conf
+    test -f /usr/lib/systemd/user/session.slice.d/60-lumenstep-oom.conf
     for pkg in lumenstep-inference lumenstep-boot greetd lumenstep-greeter gnome-keyring libpam-gnome-keyring epiphany-browser mate-polkit pkexec wlopm cups cups-pk-helper python3-cups ipp-usb printer-driver-cups-pdf printer-driver-hpcups rtkit dbus-user-session libpam-systemd polkitd xdg-desktop-portal \
         xdg-desktop-portal-gtk xdg-user-dirs gvfs-backends gvfs-fuse udisks2 udiskie \
         snapd flatpak gir1.2-flatpak-1.0 python3-gi python3-pil \
-        pipewire-audio wireplumber upower power-profiles-daemon avahi-daemon \
+        pipewire-audio wireplumber upower power-profiles-daemon systemd-oomd systemd-zram-generator avahi-daemon \
         libnss-mdns fonts-noto-color-emoji gstreamer1.0-plugins-good gstreamer1.0-libav \
         mesa-libgallium libfdk-aac2 gstreamer1.0-fdkaac intel-media-va-driver-non-free i965-va-driver-shaders; do
         dpkg-query -W -f="\${Status}" "$pkg" | grep -qx "install ok installed" || { echo "Missing $pkg"; exit 1; }

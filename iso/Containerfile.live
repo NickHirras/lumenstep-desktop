@@ -96,6 +96,7 @@ RUN apt-get -y install --no-install-recommends \
 RUN apt-get -y install \
         network-manager wpasupplicant polkitd pipewire-audio pipewire-pulse wireplumber rtkit \
         alsa-utils upower power-profiles-daemon bluez iw udisks2 udiskie gvfs gvfs-backends \
+        systemd-oomd systemd-zram-generator \
         gvfs-fuse fonts-noto-core fonts-noto-color-emoji epiphany-browser \
         mesa-va-drivers libfdk-aac2 gstreamer1.0-fdkaac \
         intel-media-va-driver-non-free i965-va-driver-shaders \

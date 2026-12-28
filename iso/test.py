@@ -73,7 +73,9 @@ mokutil --sb-state | grep -qx 'SecureBoot enabled'
 [ "$(findmnt -n -o FSROOT /home)" = /@home ]
 [ "$(findmnt -n -o FSROOT /.snapshots)" = /@snapshots ]
 findmnt -n -o OPTIONS / | grep -q 'compress=zstd:1' && findmnt -n -o OPTIONS / | grep -q noatime
-swapon --noheadings | grep -q .
+swapon --noheadings --show=NAME | grep -q '^/dev/zram'
+swapon --noheadings --show=NAME | grep -vq '^/dev/zram'
+systemctl is-active -q systemd-oomd.service
 [ -z "$(dpkg -l lumenstep-installer calamares live-boot 2>/dev/null | grep '^ii')" ]
 id -nG maya | tr ' ' '\n' | grep -qx sudo
 [ "$(passwd -S root | cut -d' ' -f2)" = L ]
@@ -302,7 +304,7 @@ def live(run):
     run.guest(KEEP_INSTALLER)
     state = run.guest('''
         mokutil --sb-state; grep -ow boot=live /proc/cmdline
-        echo "swap in use: $(swapon --noheadings | wc -l)"
+        echo "disk swap in use: $(swapon --noheadings --show=NAME | awk '!/^\/dev\/zram/ {n++} END {print n+0}')"
         echo "failed units: $(systemctl --failed --no-legend | wc -l)"
         echo "updates on their own: $(systemctl is-active apt-daily.timer apt-daily-upgrade.timer | paste -sd' ')"
         pgrep -u live -x labwc-native >/dev/null && echo compositor running
@@ -313,7 +315,7 @@ def live(run):
     for line in state.splitlines():
         run.note(line)
     assert 'SecureBoot enabled' in state and 'boot=live' in state, state
-    assert 'swap in use: 0' in state and 'compositor running' in state and 'shell running' in state, state
+    assert 'disk swap in use: 0' in state and 'compositor running' in state and 'shell running' in state, state
     assert 'failed units: 0' in state, run.guest('systemctl --failed --no-legend')
     # Nothing fetches or installs updates while the computer runs from the USB drive.
     assert 'updates on their own: inactive inactive' in state, state
