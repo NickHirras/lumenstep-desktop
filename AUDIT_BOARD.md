@@ -52,6 +52,9 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Suspending the window manager** froze the whole desktop with no way back. It is refused, and quitting it warns that this signs the person out.
 - **Priority** changed only one thread of an app, VPN traffic was counted twice, and Services never refreshed.
 - **A virtual machine that is slow to answer** became "Unavailable" and could not be turned off. It keeps its name and can be forced off. Copies cut short by a power cut no longer block Trash and restore points or fill the disk. A long copy no longer holds up the library.
+- **A new app source was thrown away** when a different one was broken. It is judged by itself now, and the broken one is named with what to do. Covered by `store/test.sh`.
+- **Deleting a restore point** needed free space, so it failed on the full disk it was meant to help. It needs none now, and one that was cut off is finished later. Covered by `virtual-machines/test_engine.py`.
+- **Activity Monitor** read the same files several times for each process. It uses about a third less of the processor while it is open. Covered by `activity/tests.m`.
 - **Clone This Computer** stopped with an error on every Ubuntu 26.04 computer, because it did not know how its kernel modules are compressed.
 
 ### Shell (2A)
@@ -125,7 +128,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 
 - **Settings → Network** was a menu of percentages and security codes beside a password field that was always there. It now looks for networks by itself, and each has its own row with **Connect**, **Join…** or **Forget…**. The password is asked for under the network it belongs to.
 - **Settings → Power** groups its settings by purpose, in plain words, and Quick Settings uses the same words. Searching for the old names still finds them.
-- **Store** shows apps first, under their real names, and calls everything else a system component. Installed counted 474 "apps" where there were 3. A failure says what happened and what to do, with the raw output behind **Show Details**. The pages are now System Software, App Sources, Devices and Open a File.
+- **Store** shows apps first, under their real names, and calls everything else a system component. Installed counted 474 "apps" where there were 3. A failure says what happened and what to do, with the raw output behind **Show Details**. The pages are now System Software, App Sources, Devices and Open a File. App Sources says first what is not working, and uses names such as "Ubuntu security updates".
 - **Virtual Machines and Activity Monitor** say what is wrong and what to do in plain words. Process numbers and technical names are behind **Show Details**.
 - **Assistant** starts with one step, **Install…** or **Sign In…**, in place of suggestions nothing could answer. A question is as tall as its content and says what **Allow in Thread** covers. A failed reply gives its whole reason and puts the message back in the composer.
 - **Mail** has a calmer toolbar while reading, and shows Previous and Next only when the list is hidden. **Discard** acts at once and can be undone for 30 days. Without an account, **Accounts…** stands where **Send** would be.
@@ -147,9 +150,9 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - Applying a display layout, two clipboard buttons and switching auto-rotate still work on the panel's main loop, each with a short limit.
 - "Managed by TLP" is still shown on the Power page of a computer that uses it.
 - The Power page says both "Suspend" and "Sleep" for the same thing.
-- Deleting a restore point of a virtual machine needs free space, so it fails on a full disk.
-- App Sources still shows Ubuntu's own names for its parts, such as "resolute-updates".
-- Adding a source to Store is undone when another source is broken.
+- Every app goes over its whole menu five times a second for the menu bar, which costs a little power.
+- Welcome, First Start and the installer do not follow the large text setting.
+- Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.
 - Lists that act at once may move the selection to a neighbor when an item goes away, as Activity Monitor did (`LMCollectionSelection` in the kit).
 - Sending a file to another LumenStep computer only offers it. The transfer is not built yet, and the message says "Offered".
 - Paired computers are not remembered after a restart.

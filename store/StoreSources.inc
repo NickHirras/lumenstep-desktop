@@ -413,6 +413,16 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
     }
 }
 
+// What a source still needs before it works, beside what is said about it.
+- (void)offerSetupOf:(NSString *)provider {
+    BOOL flat = [provider isEqual:@"flatpak"];
+    if (![appProviders() containsObject:provider] || ![sourceErrors objectForKey:provider] ||
+        [[packagesByName objectForKey:flat ? @"flatpak" : @"snapd"] isInstalled]) return;
+    LMBarButton *button = [page action:flat ? @"Set Up Flatpak…" : @"Set Up Snap Store…"
+        selector:@selector(installSupport:) key:F(@"setup.%@", provider) icon:LMIconDown primary:NO];
+    [button setEnabled:[self canPlan]]; [button setTag:flat];
+}
+
 - (void)showSourceSettings {
     BOOL enabled = [self canNavigate] && !needsReload;
     [page section:@"Preferred source"];
@@ -423,6 +433,7 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
     [page section:@"Snap Store"];
     [page line:@"snap-status" text:[sourceErrors objectForKey:@"snap"] ?:
         @"Apps from here usually update by themselves."];
+    [self offerSetupOf:@"snap"];
     [page section:@"Flatpak"];
     BOOL flathub = NO;
     for (NSDictionary *source in remotes) {
@@ -443,15 +454,7 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
     [[page action:@"Open a File…" selector:@selector(openLocal:) key:@"file-source" icon:LMIconFolder primary:NO]
         setEnabled:enabled];
     [page endActions];
-    for (NSString *provider in appProviders()) {
-        BOOL flat = [provider isEqual:@"flatpak"];
-        NSString *name = flat ? @"flatpak" : @"snapd";
-        if ([sourceErrors objectForKey:provider] && ![[packagesByName objectForKey:name] isInstalled]) {
-            LMBarButton *button = [page action:flat ? @"Set Up Flatpak…" : @"Set Up Snap Store…"
-                selector:@selector(installSupport:) key:F(@"setup.%@", provider) icon:LMIconDown primary:NO];
-            [button setEnabled:[self canPlan]]; [button setTag:flat];
-        }
-    }
+    [self offerSetupOf:@"flatpak"];
 }
 - (void)reviewSource:(NSMutableDictionary *)request {
     if (![self canNavigate] || needsReload) return;
