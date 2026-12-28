@@ -13,6 +13,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -34,6 +36,159 @@ static mode_t fileModeAt(NSString *path) {
     struct stat st;
     if (stat([path fileSystemRepresentation], &st) != 0) return 0;
     return st.st_mode & 0777;
+}
+
+static void pump(double seconds) {
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+}
+
+// A stand-in for parec, so no test ever opens a microphone.
+static void standInMicrophone(NSString *dir, NSString *script) {
+    NSString *path = [dir stringByAppendingPathComponent:@"parec"];
+    [[@"#!/bin/sh\n" stringByAppendingString:script] writeToFile:path atomically:YES
+                                                        encoding:NSUTF8StringEncoding error:NULL];
+    chmod([path fileSystemRepresentation], 0700);
+}
+
+// YES when the header's length is the file's, which is what players read.
+static BOOL wholeWAV(NSString *path, NSUInteger minimumBytes) {
+    NSData *d = [NSData dataWithContentsOfFile:path];
+    if ([d length] < 44 + minimumBytes || memcmp([d bytes], "RIFF", 4) != 0) return NO;
+    const uint8_t *b = (const uint8_t *)[d bytes] + 40;
+    uint32_t n = b[0] | (b[1] << 8) | (b[2] << 16) | ((uint32_t)b[3] << 24);
+    return n == [d length] - 44;
+}
+
+static BOOL says(NSString *text, NSString *part) {
+    return text && [text rangeOfString:part].location != NSNotFound;
+}
+
+static void checkInterruptions(NSString *baseDir) {
+    NSString *bin = [baseDir stringByAppendingPathComponent:@"bin"];
+    LREnsureDirectory0700(bin, NULL);
+    NSString *oldPath = [NSString stringWithUTF8String:getenv("PATH")];
+    setenv("PATH", [[NSString stringWithFormat:@"%@:%@", bin, oldPath] UTF8String], 1);
+    unsetenv("LUMEN_RECORDER_TEST");
+    unsetenv("LUMEN_RECORDER_DEMO");
+    setenv("LUMEN_PERSONAL", "1", 1);
+    NSString *stream = @"while :; do head -c 6400 /dev/zero || exit; sleep 0.1; done\n";
+
+    // No sound system: say so, and record nothing made up.
+    {
+        unsetenv("PULSE_SERVER");
+        LRStore *store = [[[LRStore alloc] initWithDataDirectory:[baseDir stringByAppendingPathComponent:@"nosound"]] autorelease];
+        LRCaptureSession *cap = [[[LRCaptureSession alloc] init] autorelease];
+        NSError *err = nil;
+        BOOL started = [cap startWithSource:LRSourceMicrophone inStore:store recordingId:nil error:&err];
+        CHECK(!started && says([err localizedDescription], @"can’t reach"), "No sound system refuses to record");
+        [cap cancelAndCleanup];
+    }
+    setenv("PULSE_SERVER", "unix:/nonexistent", 1);
+
+    // Unplugged in the middle: stop, keep what was heard and say so.
+    {
+        standInMicrophone(bin, @"head -c 64000 /dev/zero; sleep 0.3\n");
+        LRStore *store = [[[LRStore alloc] initWithDataDirectory:[baseDir stringByAppendingPathComponent:@"unplug"]] autorelease];
+        LRRecorderController *ctrl = [[[LRRecorderController alloc] initWithStore:store headless:YES] autorelease];
+        [ctrl setCaptureSource:LRSourceMicrophone];
+        [ctrl startNewRecording:nil];
+        pump(1.5);
+        CHECK(![[ctrl capture] isActive], "A microphone that goes away ends the recording");
+        CHECK(says([ctrl noticeText], @"microphone stopped"), "The person is told the microphone stopped");
+        LRRecording *rec = [[store allRecordings] count] ? [[store allRecordings] objectAtIndex:0] : nil;
+        CHECK(rec && fabs([rec durationSeconds] - 2.0) < 0.05 && wholeWAV([store audioPathForRecording:rec], 64000),
+              "What was heard before unplugging is saved, at its true length");
+        [ctrl stopRecording:nil];
+    }
+
+    // No microphone at all: nothing is saved, least of all silence.
+    {
+        standInMicrophone(bin, @"exit 1\n");
+        LRStore *store = [[[LRStore alloc] initWithDataDirectory:[baseDir stringByAppendingPathComponent:@"nomic"]] autorelease];
+        LRRecorderController *ctrl = [[[LRRecorderController alloc] initWithStore:store headless:YES] autorelease];
+        [ctrl setCaptureSource:LRSourceMicrophone];
+        [ctrl startNewRecording:nil];
+        pump(0.6);
+        [ctrl stopRecording:nil];
+        CHECK([[store allRecordings] count] == 0 &&
+              [[[NSFileManager defaultManager] contentsOfDirectoryAtPath:[store recordingsDirectory] error:NULL] count] == 0,
+              "No microphone saves no silent recording");
+        CHECK(says([ctrl noticeText], @"Plug in a microphone"), "No microphone says what to do");
+    }
+
+    // A full disk (stood in for by a file size limit).
+    {
+        standInMicrophone(bin, stream);
+        LRStore *store = [[[LRStore alloc] initWithDataDirectory:[baseDir stringByAppendingPathComponent:@"full"]] autorelease];
+        LRRecorderController *ctrl = [[[LRRecorderController alloc] initWithStore:store headless:YES] autorelease];
+        [ctrl setCaptureSource:LRSourceMicrophone];
+        signal(SIGXFSZ, SIG_IGN);
+        struct rlimit old, tight;
+        getrlimit(RLIMIT_FSIZE, &old);
+        tight = old;
+        tight.rlim_cur = 40000;
+        setrlimit(RLIMIT_FSIZE, &tight);
+        [ctrl startNewRecording:nil];
+        pump(2.0);
+        BOOL stopped = ![[ctrl capture] isActive];
+        [ctrl stopRecording:nil];
+        setrlimit(RLIMIT_FSIZE, &old);
+        CHECK(stopped && says([ctrl noticeText], @"disk is full"), "A full disk ends the recording and says so");
+        LRRecording *rec = [[store allRecordings] count] ? [[store allRecordings] objectAtIndex:0] : nil;
+        CHECK(rec && wholeWAV([store audioPathForRecording:rec], 30000), "A full disk keeps a playable recording");
+    }
+
+    // Killed outright, then opened again.
+    {
+        standInMicrophone(bin, stream);
+        NSString *dir = [baseDir stringByAppendingPathComponent:@"killed"];
+        LRStore *store = [[[LRStore alloc] initWithDataDirectory:dir] autorelease];
+        fflush(NULL);
+        pid_t child = fork();
+        if (child == 0) {
+            LRCaptureSession *cap = [[LRCaptureSession alloc] init];
+            [cap startWithSource:LRSourceMicrophone inStore:store recordingId:@"rec-killed" error:NULL];
+            pump(1.0);
+            raise(SIGKILL);
+            _exit(1);
+        }
+        int status = 0;
+        waitpid(child, &status, 0);
+        NSString *wav = [[store recordingsDirectory] stringByAppendingPathComponent:@"rec-killed.wav"];
+        CHECK(WIFSIGNALED(status) && wholeWAV(wav, 6400), "A recording cut off by kill -9 is a whole WAV file");
+        LRRecorderController *ctrl = [[[LRRecorderController alloc] initWithStore:store headless:YES] autorelease];
+        LRRecording *rec = [store recordingForId:@"rec-killed"];
+        CHECK(rec && [rec durationSeconds] > 0.1 && [[rec title] hasPrefix:@"Recovered"] &&
+              [[ctrl selectedRecording] recordingId] != nil, "The next launch lists it");
+
+        LRCaptureSession *live = [[[LRCaptureSession alloc] init] autorelease];
+        [live startWithSource:LRSourceMicrophone inStore:store recordingId:@"rec-live" error:NULL];
+        pump(0.4);
+        LRStore *other = [[[LRStore alloc] initWithDataDirectory:dir] autorelease];
+        CHECK([other recoverUnsavedRecordings] == 0, "A recording still being written is left alone");
+        [live cancelAndCleanup];
+
+        // A list that cannot be read is kept, not written over.
+        [@"{half" writeToFile:[store indexPath] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        (void)[[[LRStore alloc] initWithDataDirectory:dir] autorelease];
+        BOOL kept = NO;
+        for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:NULL]) {
+            if ([name hasPrefix:@"index.json.damaged"]) kept = YES;
+        }
+        CHECK(kept, "A damaged list is set aside");
+
+        // Sound that has gone missing is said, not mimed.
+        [ctrl selectRecording:rec moveToDetail:YES];
+        unlink([wav fileSystemRepresentation]);
+        [ctrl togglePlayPause:nil];
+        CHECK(![[ctrl player] isPlaying] && says([ctrl noticeText], @"missing or damaged"),
+              "Missing sound does not pretend to play");
+    }
+
+    setenv("PATH", [oldPath UTF8String], 1);
+    unsetenv("PULSE_SERVER");
+    unsetenv("LUMEN_PERSONAL");
+    setenv("LUMEN_RECORDER_TEST", "1", 1);
 }
 
 int main(int argc, const char *argv[]) {
@@ -348,6 +503,8 @@ int main(int argc, const char *argv[]) {
         unlink([queue fileSystemRepresentation]);
         unsetenv("LUMEN_WIDGETS_LAUNCHER");
     }
+
+    checkInterruptions(baseDir);
 
     // Clean up temporary directory
     [[NSFileManager defaultManager] removeItemAtPath:baseDir error:NULL];

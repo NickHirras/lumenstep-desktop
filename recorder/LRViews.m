@@ -135,10 +135,11 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
         LMRawColor(p.ink), NSForegroundColorAttributeName,
         nil];
     CGFloat maxW = MIN(360.0, MAX(120.0, NSWidth(b) - 32.0));
-    NSString *fitted = LMFit(toastText, maxW - 28.0, attrs);
-    NSSize sz = [fitted sizeWithAttributes:attrs];
-    CGFloat pillW = MIN(maxW, ceil(sz.width) + 28.0);
-    CGFloat pillH = 34.0;
+    NSSize sz = [toastText boundingRectWithSize:NSMakeSize(maxW - 28.0, 1000.0)
+                                        options:NSStringDrawingUsesLineFragmentOrigin
+                                     attributes:attrs].size;
+    CGFloat pillW = MIN(maxW, ceil(sz.width) + 30.0);
+    CGFloat pillH = MAX(34.0, ceil(sz.height) + 18.0);
     NSRect pill = NSMakeRect(round((NSWidth(b) - pillW) * 0.5),
                              MAX(8.0, NSHeight(b) - pillH - 16.0),
                              pillW, pillH);
@@ -148,9 +149,8 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
     [LMRawColor(p.borderStrong) setStroke];
     [bp setLineWidth:1.0];
     [bp stroke];
-    [fitted drawAtPoint:NSMakePoint(NSMinX(pill) + round((pillW - sz.width) * 0.5),
-                                    NSMinY(pill) + round((pillH - sz.height) * 0.5))
-         withAttributes:attrs];
+    [toastText drawInRect:NSInsetRect(pill, 14.0, floor((pillH - ceil(sz.height)) * 0.5))
+           withAttributes:attrs];
 }
 @end
 
@@ -520,9 +520,17 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
     }
 
     if (![segments count]) {
-        NSString *msg = [[controller capture] isActive]
-            ? @"Recording in progress… Timestamped [You] and [System] transcript segments appear here when stopped."
-            : @"No transcript segments for this recording.";
+        NSString *status = [[controller selectedRecording] transcriptionStatus];
+        NSString *msg = @"No words were heard in this recording.";
+        if ([[controller capture] isActive]) {
+            msg = @"Recording… The words appear here after you stop.";
+        } else if (![controller selectedRecording]) {
+            msg = @"Press Record to start. The words appear here after you stop.";
+        } else if ([status isEqualToString:@"failed"] || [status isEqualToString:@"transcribing"]) {
+            msg = @"Recorder couldn’t turn this recording into text. The sound is saved and you can still play it.";
+        } else if (![[[LRTranscriber discoverBackend] objectForKey:@"ready"] boolValue]) {
+            msg = @"Transcripts aren’t set up on this computer. The sound is saved and you can still play it.";
+        }
         NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(LMTypeBodySize, NO), NSFontAttributeName,
             LMRawColor(p.muted), NSForegroundColorAttributeName,
@@ -780,6 +788,8 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
         [capture setDelegate:self];
         player = [[LRPlayer alloc] init];
         [player setDelegate:self];
+
+        [store recoverUnsavedRecordings];
 
         selectedSource = LRSourceMeetingDual;
         searchQuery = [@"" retain];
@@ -1280,6 +1290,16 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
     }
 }
 
+// A problem stays until the next thing the person does in Recorder.
+- (void)showProblem:(NSString *)message {
+    [self showToast:message];
+    [toastTimer invalidate];
+    [toastTimer release];
+    toastTimer = nil;
+}
+
+- (NSString *)noticeText { return toastMessage; }
+
 - (void)dismissToast:(NSTimer *)timer {
     (void)timer;
     if (toastTimer) { [toastTimer invalidate]; [toastTimer release]; toastTimer = nil; }
@@ -1751,9 +1771,10 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
     [player stop];
     NSError *err = nil;
     if (![capture startWithSource:selectedSource inStore:store recordingId:nil error:&err]) {
-        [self showToast:([err localizedDescription] ?: @"Could not start audio capture.")];
+        [self showProblem:([err localizedDescription] ?: @"Recording didn’t start. Press Record to try again.")];
         return;
     }
+    [self showToast:nil];
     [self beginLiveRecordingActivity];
     if (compactLayout) compactPage = LMDetail;
     [self layoutInterface];
@@ -1796,7 +1817,7 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
     LRRecording *rec = [capture stopWithTitle:nil inStore:store error:&err];
     if (!rec) {
         [self endLiveRecordingActivity];
-        [self showToast:([err localizedDescription] ?: @"Failed to save recording.")];
+        [self showProblem:([err localizedDescription] ?: @"The recording wasn’t saved. Press Record to try again.")];
         [self layoutInterface];
         [self refreshControlsState];
         return;
@@ -1826,11 +1847,21 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
 
     [self layoutInterface];
     [self reloadRecordingsAndPreserveSelection];
-    [self showToast:[NSString stringWithFormat:@"Saved %@ (%lu segments)",
-                     [rec formattedDuration], (unsigned long)[[rec segments] count]]];
+    if ([capture interruption]) {
+        [self showProblem:[capture interruption]];
+    } else {
+        [self showToast:[NSString stringWithFormat:@"Saved %@", [rec formattedDuration]]];
+    }
 
     // Finishing the activity last lets LMLifetime exit cleanly if the window was closed mid-recording!
     [self endLiveRecordingActivity];
+}
+
+- (void)captureSessionWasInterrupted:(LRCaptureSession *)session {
+    (void)session;
+    [self stopRecording:nil];
+    // A closed window would leave nobody told.
+    if (!headlessTestMode) [self showWindow];
 }
 
 - (void)captureSession:(LRCaptureSession *)session
@@ -1856,8 +1887,15 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
     if ([capture isActive]) return;
     LRRecording *sel = [self selectedRecording];
     if (!sel) return;
+    NSString *path = [store audioPathForRecording:sel];
+    NSFileHandle *file = path ? [NSFileHandle fileHandleForReadingAtPath:path] : nil;
+    NSData *head = [file readDataOfLength:45];
+    if (![player isPlaying] && ([head length] < 45 || memcmp([head bytes], "RIFF", 4) != 0)) {
+        [self showProblem:@"This recording’s sound is missing or damaged. Choose another, or delete this one."];
+        return;
+    }
     if (![[player loadedRecordingId] isEqualToString:[sel recordingId]]) {
-        [player loadRecording:sel audioPath:[store audioPathForRecording:sel]];
+        [player loadRecording:sel audioPath:path];
     }
     [player togglePlayPause];
     [self refreshControlsState];

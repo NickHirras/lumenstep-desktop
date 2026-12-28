@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -322,6 +323,50 @@ NSData *LRBuildWAVDataFromPCM(const int16_t *samples, NSUInteger sampleCount, ui
         lrWriteLE16(body + i * 2, (uint16_t)s);
     }
     return wav;
+}
+
+// The header names the length, so it is rewritten as the file grows.
+static BOOL lrPatchWAVHeader(int fd, NSUInteger dataBytes) {
+    uint8_t riff[4], data[4];
+    lrWriteLE32(riff, (uint32_t)(36 + dataBytes));
+    lrWriteLE32(data, (uint32_t)dataBytes);
+    return pwrite(fd, riff, 4, 4) == 4 && pwrite(fd, data, 4, 40) == 4;
+}
+
+// Locked while it is being written, so recovery leaves a live recording alone.
+static int lrOpenLiveWAV(NSString *path) {
+    int fd = open([path fileSystemRepresentation], O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    NSData *header = LRBuildWAVDataFromPCM(NULL, 0, LRSampleRate);
+    ssize_t n = -1;
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) n = write(fd, [header bytes], [header length]);
+    if (n != (ssize_t)[header length]) {
+        int err = n < 0 ? errno : ENOSPC;
+        unlink([path fileSystemRepresentation]);
+        close(fd);
+        errno = err;
+        return -1;
+    }
+    return fd;
+}
+
+// Returns 0, or the errno of the write that failed. What was written stays whole.
+static int lrAppendPCM(int fd, NSData *pcm, NSUInteger *written) {
+    NSUInteger length = ([pcm length] / 2) * 2;
+    if (fd < 0 || length <= *written) return 0;
+    const uint8_t *bytes = (const uint8_t *)[pcm bytes];
+    NSUInteger at = *written;
+    int err = 0;
+    while (at < length) {
+        ssize_t n = pwrite(fd, bytes + at, length - at, (off_t)(44 + at));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { err = n < 0 ? errno : ENOSPC; break; }
+        at += (NSUInteger)n;
+    }
+    *written = (at / 2) * 2;
+    if (err) (void)ftruncate(fd, (off_t)(44 + *written));
+    if (!lrPatchWAVHeader(fd, *written) && !err) err = errno;
+    return err;
 }
 
 static NSArray *lrDownsamplePeaksFromPCM(const int16_t *samples, NSUInteger sampleCount, NSUInteger bins) {
@@ -915,6 +960,12 @@ static NSInteger lrCompareRecordingsNewestFirst(id a, id b, void *ctx) {
                 rootDict = [NSDictionary dictionaryWithObject:obj forKey:@"recordings"];
             }
         }
+        if (!rootDict && [raw length]) {
+            // The next save would write over it, so set it aside first.
+            NSString *aside = [indexPath stringByAppendingFormat:@".damaged-%ld", (long)time(NULL)];
+            NSLog(@"Recorder: %@ cannot be read, kept as %@", indexPath, aside);
+            (void)rename([indexPath fileSystemRepresentation], [aside fileSystemRepresentation]);
+        }
     } else {
         NSString *plistFallback = [dataDirectory stringByAppendingPathComponent:@"Library.plist"];
         if ([fm fileExistsAtPath:plistFallback]) {
@@ -932,6 +983,77 @@ static NSInteger lrCompareRecordingsNewestFirst(id a, id b, void *ctx) {
     }
     [self sortRecordingsLocked];
     return rootDict != nil;
+}
+
+// Makes the header match what reached the disk. NO for a file with no sound.
+static BOOL lrRepairWAV(int fd, NSUInteger *outBytes) {
+    struct stat st;
+    uint8_t magic[4];
+    if (fstat(fd, &st) != 0 || st.st_size <= 45 || st.st_size > (off_t)0x7fffffff) return NO;
+    if (pread(fd, magic, 4, 0) != 4 || memcmp(magic, "RIFF", 4) != 0) return NO;
+    *outBytes = ((NSUInteger)(st.st_size - 44) / 2) * 2;
+    return lrPatchWAVHeader(fd, *outBytes);
+}
+
+- (NSUInteger)recoverUnsavedRecordings {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableSet *known = [NSMutableSet set];
+    for (LRRecording *rec in recordings) {
+        [known addObject:[rec recordingId]];
+    }
+    NSMutableSet *found = [NSMutableSet set];
+    for (NSString *name in [fm contentsOfDirectoryAtPath:recordingsDirectory error:NULL]) {
+        if (![name hasPrefix:@"rec-"] || ![name hasSuffix:@".wav"]) continue;
+        NSString *rid = [name stringByDeletingPathExtension];
+        if ([rid hasSuffix:@"_mic"] || [rid hasSuffix:@"_sys"]) rid = [rid substringToIndex:[rid length] - 4];
+        if (![known containsObject:rid]) [found addObject:rid];
+    }
+
+    NSUInteger count = 0;
+    for (NSString *rid in found) {
+        NSArray *names = [NSArray arrayWithObjects:
+            [rid stringByAppendingString:@".wav"],
+            [rid stringByAppendingString:@"_mic.wav"],
+            [rid stringByAppendingString:@"_sys.wav"], nil];
+        NSString *longest = nil;
+        NSUInteger longestBytes = 0;
+        BOOL busy = NO;
+        time_t when = 0;
+        for (NSString *name in names) {
+            NSString *path = [recordingsDirectory stringByAppendingPathComponent:name];
+            int fd = open([path fileSystemRepresentation], O_RDWR | O_CLOEXEC);
+            if (fd < 0) continue;
+            NSUInteger bytes = 0;
+            struct stat st;
+            if (flock(fd, LOCK_EX | LOCK_NB) != 0) busy = YES;
+            else if (lrRepairWAV(fd, &bytes) && bytes > longestBytes) {
+                longest = name;
+                longestBytes = bytes;
+                if (fstat(fd, &st) == 0) when = st.st_mtime;
+            }
+            close(fd);
+        }
+        if (busy || !longest) continue;
+
+        LRRecording *rec = [[[LRRecording alloc] init] autorelease];
+        [rec setRecordingId:rid];
+        [rec setCreatedAt:(NSTimeInterval)when];
+        [rec setCreatedISO:lrISO8601FromEpoch(when)];
+        [rec setTitle:[NSString stringWithFormat:@"Recovered · %@", lrShortLocalDateFromEpoch(when)]];
+        [rec setDurationSeconds:(double)longestBytes / (2.0 * LRSampleRate)];
+        [rec setAudioFilename:longest];
+        NSString *mic = [names objectAtIndex:1], *sys = [names objectAtIndex:2];
+        BOOL hasMic = [fm fileExistsAtPath:[recordingsDirectory stringByAppendingPathComponent:mic]];
+        BOOL hasSys = [fm fileExistsAtPath:[recordingsDirectory stringByAppendingPathComponent:sys]];
+        if (hasMic) [rec setMicFilename:mic];
+        if (hasSys) [rec setSystemFilename:sys];
+        [rec setSource:(hasMic || hasSys) ? LRSourceMeetingDual : LRSourceMicrophone];
+        [rec setTranscriptionStatus:@"none"];
+        [self addOrUpdateRecording:rec];
+        count++;
+    }
+    if (count) [self save:NULL];
+    return count;
 }
 
 - (BOOL)save:(NSError **)outError {
@@ -1441,7 +1563,7 @@ static NSDictionary *lrLoadTestFixtureDictionary(void) {
     return [NSDictionary dictionaryWithObjectsAndKeys:
         [NSNumber numberWithBool:NO], @"ready",
         @"unavailable", @"backend",
-        @"Whisper model not installed", @"label",
+        @"Transcripts not set up", @"label",
         nil];
 }
 
@@ -1484,10 +1606,11 @@ static NSDictionary *lrLoadTestFixtureDictionary(void) {
     @try {
         [task launch];
     } @catch (NSException *ex) {
+        NSLog(@"Recorder: could not start %@: %@", binary, ex);
         if (outError) {
             *outError = [NSError errorWithDomain:@"LumenRecorder"
                                             code:50
-                                        userInfo:[NSDictionary dictionaryWithObject:([ex reason] ?: @"Failed to launch whisper-cli")
+                                        userInfo:[NSDictionary dictionaryWithObject:@"Recorder couldn’t turn this recording into text."
                                                                              forKey:NSLocalizedDescriptionKey]];
         }
         return [NSArray array];
@@ -1498,10 +1621,11 @@ static NSDictionary *lrLoadTestFixtureDictionary(void) {
     if ([task terminationStatus] != 0 && ![stdoutData length]) {
         NSData *stderrData = [[errPipe fileHandleForReading] readDataToEndOfFile];
         NSString *errText = [[[NSString alloc] initWithData:stderrData encoding:NSUTF8StringEncoding] autorelease];
+        NSLog(@"Recorder: %@ ended with %d: %@", binary, [task terminationStatus], lrTrim(errText));
         if (outError) {
             *outError = [NSError errorWithDomain:@"LumenRecorder"
                                             code:[task terminationStatus]
-                                        userInfo:[NSDictionary dictionaryWithObject:(lrTrim(errText) ?: @"whisper-cli failed")
+                                        userInfo:[NSDictionary dictionaryWithObject:@"Recorder couldn’t turn this recording into text."
                                                                              forKey:NSLocalizedDescriptionKey]];
         }
         return [NSArray array];
@@ -1630,6 +1754,16 @@ static NSString *lrResolveDefaultMonitorSource(void) {
     return @"@DEFAULT_MONITOR@";
 }
 
+// Made-up sound stands in for the sound system in tests and previews only.
+static BOOL lrSyntheticAudioAllowed(void) {
+    const char *names[] = {"LUMEN_RECORDER_TEST", "LUMEN_RECORDER_SYNTHETIC_AUDIO", "LUMEN_RECORDER_DEMO"};
+    for (int i = 0; i < 3; i++) {
+        const char *v = getenv(names[i]);
+        if (v && strcmp(v, "1") == 0) return YES;
+    }
+    return NO;
+}
+
 static BOOL lrPulseServerLikelyAvailable(void) {
     const char *testEnv = getenv("LUMEN_RECORDER_TEST");
     if (testEnv && strcmp(testEnv, "1") == 0) return NO;
@@ -1753,13 +1887,29 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
         micPid = -1;
         sysPipeFD = -1;
         sysPid = -1;
+        mainFD = micFD = sysFD = -1;
     }
     return self;
 }
 
 - (void)dealloc {
     [self cancelAndCleanup];
+    [interruption release];
     [super dealloc];
+}
+
+- (NSString *)interruption { return interruption; }
+- (void)setInterruption:(NSString *)message {
+    [interruption autorelease];
+    interruption = [message copy];
+}
+
+- (void)closeLiveFiles {
+    int *fds[3] = {&mainFD, &micFD, &sysFD};
+    for (int i = 0; i < 3; i++) {
+        if (*fds[i] >= 0) close(*fds[i]);
+        *fds[i] = -1;
+    }
 }
 
 - (void)setDelegate:(id<LRCaptureSessionDelegate>)del { delegate = del; }
@@ -1856,14 +2006,44 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
     currentLevel = 0.0;
     paused = NO;
 
+    [self setInterruption:nil];
+    mainWritten = micWritten = sysWritten = 0;
+    lastSynced = 0.0;
+    stopping = NO;
+
     syntheticMode = !lrPulseServerLikelyAvailable();
-    if (!syntheticMode) {
-        if (![self openCaptureStreamsIfNeeded]) {
-            syntheticMode = YES;
+    if (!syntheticMode && ![self openCaptureStreamsIfNeeded]) syntheticMode = YES;
+    NSString *problem = nil;
+    if (syntheticMode && !lrSyntheticAudioAllowed()) {
+        NSLog(@"Recorder: no PulseAudio server, or parec could not start");
+        problem = @"Recorder can’t reach the computer’s sound. Sign out and back in, then press Record.";
+    } else {
+        mainFD = lrOpenLiveWAV(mainWavPath);
+        BOOL opened = mainFD >= 0;
+        if (opened && source == LRSourceMeetingDual) {
+            micFD = lrOpenLiveWAV(micWavPath);
+            sysFD = micFD >= 0 ? lrOpenLiveWAV(sysWavPath) : -1;
+            opened = sysFD >= 0;
         }
+        if (!opened) {
+            int err = errno;
+            NSLog(@"Recorder: cannot create %@: %s", mainWavPath, strerror(err));
+            problem = (err == ENOSPC || err == EDQUOT || err == EFBIG)
+                ? @"The disk is full. Free some space, then press Record again."
+                : @"Recorder can’t save in its folder. Restart the computer, then press Record again.";
+        }
+    }
+    if (problem) {
+        [self cancelAndCleanup];
+        if (outError) {
+            *outError = [NSError errorWithDomain:@"LumenRecorder" code:40
+                userInfo:[NSDictionary dictionaryWithObject:problem forKey:NSLocalizedDescriptionKey]];
+        }
+        return NO;
     }
 
     active = YES;
+    lastHeardMono = lrMonotonicSeconds();
     segmentStartedMono = lrMonotonicSeconds();
     LRPublishMicPrivacyLease(source);
 
@@ -1877,13 +2057,16 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
     return YES;
 }
 
-- (void)drainPipe:(int)fd into:(NSMutableData *)buffer outPeak:(double *)outPeak {
-    if (fd < 0 || !buffer) return;
+// NO once the capture program has ended, which is what unplugging looks like.
+- (BOOL)drainPipe:(int)fd into:(NSMutableData *)buffer outPeak:(double *)outPeak {
+    if (fd < 0 || !buffer) return YES;
+    BOOL open = YES;
     uint8_t chunk[8192];
     double maxP = 0.0;
     for (;;) {
         ssize_t n = read(fd, chunk, sizeof(chunk));
         if (n > 0) {
+            if (fd == micPipeFD || source == LRSourceSystemAudio) lastHeardMono = lrMonotonicSeconds();
             if (!paused) {
                 [buffer appendBytes:chunk length:(NSUInteger)n];
                 double p = lrPeakFromPCMBytes(chunk, (NSUInteger)n);
@@ -1892,9 +2075,50 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
             continue;
         }
         if (n < 0 && errno == EINTR) continue;
+        if (n == 0) open = NO;
         break;
     }
     if (outPeak) *outPeak = maxP;
+    return open;
+}
+
+- (void)interruptedBecause:(NSString *)message {
+    if (interruption) return;
+    [self setInterruption:message];
+    if (!stopping && [delegate respondsToSelector:@selector(captureSessionWasInterrupted:)]) {
+        [delegate captureSessionWasInterrupted:self];
+    }
+}
+
+// A meeting's main file is the mix; otherwise it is the one stream.
+- (NSData *)mainPCM {
+    if (source == LRSourceMicrophone) return micPCM;
+    return source == LRSourceSystemAudio ? sysPCM : mixedPCM;
+}
+
+- (NSString *)keptSentenceForError:(int)err {
+    NSString *kept = LRFormatTimestamp((double)MAX(mainWritten, micWritten) / (2.0 * LRSampleRate));
+    if (err == ENOSPC || err == EDQUOT || err == EFBIG) {
+        return [NSString stringWithFormat:@"The disk is full. Recorder kept the first %@. Free some space, then record again.", kept];
+    }
+    return [NSString stringWithFormat:@"Recorder couldn’t keep writing. The first %@ is saved. Restart the computer, then record again.", kept];
+}
+
+// Returns 0, or why the sound could not reach the disk.
+- (int)writeLiveFiles {
+    int err = lrAppendPCM(mainFD, [self mainPCM], &mainWritten);
+    int micErr = lrAppendPCM(micFD, micPCM, &micWritten);
+    int sysErr = lrAppendPCM(sysFD, sysPCM, &sysWritten);
+    if (!err) err = micErr ? micErr : sysErr;
+    double now = lrMonotonicSeconds();
+    if (now - lastSynced >= 2.0) {
+        int fds[3] = {mainFD, micFD, sysFD};
+        for (int i = 0; i < 3; i++) {
+            if (fds[i] >= 0 && fdatasync(fds[i]) != 0 && !err) err = errno;
+        }
+        lastSynced = now;
+    }
+    return err;
 }
 
 - (void)mixDualBuffers {
@@ -1957,10 +2181,11 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
 - (void)pollTick:(NSTimer *)timer {
     (void)timer;
     if (!active) return;
+    BOOL micOpen = YES, sysOpen = YES;
     if (paused) {
         currentLevel = 0.0;
-        if (micPipeFD >= 0) [self drainPipe:micPipeFD into:micPCM outPeak:NULL];
-        if (sysPipeFD >= 0) [self drainPipe:sysPipeFD into:sysPCM outPeak:NULL];
+        if (micPipeFD >= 0) micOpen = [self drainPipe:micPipeFD into:micPCM outPeak:NULL];
+        if (sysPipeFD >= 0) sysOpen = [self drainPipe:sysPipeFD into:sysPCM outPeak:NULL];
         if ([delegate respondsToSelector:@selector(captureSession:didUpdateLevel:elapsedSeconds:)]) {
             [delegate captureSession:self didUpdateLevel:0.0 elapsedSeconds:[self elapsedSeconds]];
         }
@@ -1971,8 +2196,8 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
         [self appendSyntheticTick];
     } else {
         double pMic = 0.0, pSys = 0.0;
-        if (micPipeFD >= 0) [self drainPipe:micPipeFD into:micPCM outPeak:&pMic];
-        if (sysPipeFD >= 0) [self drainPipe:sysPipeFD into:sysPCM outPeak:&pSys];
+        if (micPipeFD >= 0) micOpen = [self drainPipe:micPipeFD into:micPCM outPeak:&pMic];
+        if (sysPipeFD >= 0) sysOpen = [self drainPipe:sysPipeFD into:sysPCM outPeak:&pSys];
         if (source == LRSourceMeetingDual) {
             [self mixDualBuffers];
         }
@@ -1984,11 +2209,25 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
     if ([delegate respondsToSelector:@selector(captureSession:didUpdateLevel:elapsedSeconds:)]) {
         [delegate captureSession:self didUpdateLevel:currentLevel elapsedSeconds:[self elapsedSeconds]];
     }
+
+    int err = [self writeLiveFiles];
+    // A silent monitor is normal; a microphone always sends something.
+    BOOL micSilent = !paused && !syntheticMode && micPipeFD >= 0 && lrMonotonicSeconds() - lastHeardMono > 8.0;
+    if (err) {
+        NSLog(@"Recorder: writing %@ failed: %s", mainWavPath, strerror(err));
+        [self interruptedBecause:[self keptSentenceForError:err]];
+    } else if (!micOpen || !sysOpen || micSilent) {
+        NSLog(@"Recorder: capture ended (microphone %d, system %d, quiet %d)", micOpen, sysOpen, micSilent);
+        [self interruptedBecause:(!micOpen || micSilent)
+            ? @"The microphone stopped. What was recorded is saved. Plug it in, then press Record."
+            : @"The computer’s sound stopped. What was recorded is saved. Press Record to go on."];
+    }
 }
 
 - (void)pause {
     if (!active || paused) return;
     [self pollTick:nil];
+    if (!active) return; // the poll found the microphone gone and stopped
     accumulatedSeconds += MAX(0.0, lrMonotonicSeconds() - segmentStartedMono);
     paused = YES;
     currentLevel = 0.0;
@@ -2000,23 +2239,23 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
     if (!active || !paused) return;
     paused = NO;
     segmentStartedMono = lrMonotonicSeconds();
+    lastHeardMono = segmentStartedMono;
     LRPublishMicPrivacyLease(source);
 }
 
-static NSData *lrAlignedPCMData(NSData *raw, double fallbackDurationSec) {
-    NSUInteger alignedLen = ([raw length] / 2) * 2;
-    if (alignedLen >= 640) {
-        return [raw subdataWithRange:NSMakeRange(0, alignedLen)];
-    }
-    NSUInteger count = MAX((NSUInteger)800, (NSUInteger)llround(MAX(0.5, fallbackDurationSec) * LRSampleRate));
-    NSMutableData *zeros = [NSMutableData dataWithLength:count * 2];
-    return zeros;
+// A meeting side that fell behind, or never spoke, counts as silence.
+- (void)mixRemainder {
+    [self mixDualBuffers];
+    NSData *longer = [micPCM length] >= [sysPCM length] ? micPCM : sysPCM;
+    NSUInteger done = [mixedPCM length], total = ([longer length] / 2) * 2;
+    if (total > done) [mixedPCM appendData:[longer subdataWithRange:NSMakeRange(done, total - done)]];
 }
 
 - (LRRecording *)stopWithTitle:(NSString *)customTitle
                        inStore:(LRStore *)store
                          error:(NSError **)outError {
     if (!active) return nil;
+    stopping = YES;
     if (!paused) {
         [self pollTick:nil];
         accumulatedSeconds += MAX(0.0, lrMonotonicSeconds() - segmentStartedMono);
@@ -2032,41 +2271,33 @@ static NSData *lrAlignedPCMData(NSData *raw, double fallbackDurationSec) {
     paused = NO;
     currentLevel = 0.0;
 
-    double dur = MAX(0.5, accumulatedSeconds);
-    NSData *finalMainPCM = nil;
-    if (source == LRSourceMicrophone) {
-        finalMainPCM = lrAlignedPCMData(micPCM, dur);
-    } else if (source == LRSourceSystemAudio) {
-        finalMainPCM = lrAlignedPCMData(sysPCM, dur);
-    } else {
-        [self mixDualBuffers];
-        if ([mixedPCM length] >= 640) {
-            finalMainPCM = lrAlignedPCMData(mixedPCM, dur);
-        } else if ([micPCM length] >= [sysPCM length]) {
-            finalMainPCM = lrAlignedPCMData(micPCM, dur);
-        } else {
-            finalMainPCM = lrAlignedPCMData(sysPCM, dur);
-        }
+    if (source == LRSourceMeetingDual) [self mixRemainder];
+    int err = [self writeLiveFiles];
+    lastSynced = 0.0;
+    if (!err) err = [self writeLiveFiles]; // and this time to the disk itself
+    if (err) {
+        NSLog(@"Recorder: finishing %@ failed: %s", mainWavPath, strerror(err));
+        [self setInterruption:[self keptSentenceForError:err]];
     }
 
-    NSUInteger mainSamples = [finalMainPCM length] / 2;
-    double pcmDuration = (double)mainSamples / (double)LRSampleRate;
-    if (pcmDuration > 0.25) dur = MAX(dur, pcmDuration);
-
-    NSData *mainWav = LRBuildWAVDataFromPCM((const int16_t *)[finalMainPCM bytes], mainSamples, LRSampleRate);
-    if (!LRWriteDataAtomically0600(mainWavPath, mainWav, outError)) {
+    NSData *finalMainPCM = [[self mainPCM] subdataWithRange:NSMakeRange(0, mainWritten)];
+    NSUInteger mainSamples = mainWritten / 2;
+    if (mainSamples == 0) {
+        NSString *why = err ? @"The disk is full, so nothing was recorded. Free some space, then press Record."
+            : (source == LRSourceSystemAudio
+               ? @"Nothing was recorded. Check your speakers in Settings → Sound, then press Record."
+               : @"Recorder heard nothing. Plug in a microphone, then press Record.");
+        [self setInterruption:why];
         [self cancelAndCleanup];
+        if (outError) {
+            *outError = [NSError errorWithDomain:@"LumenRecorder" code:41
+                userInfo:[NSDictionary dictionaryWithObject:why forKey:NSLocalizedDescriptionKey]];
+        }
         return nil;
     }
-
-    if (source == LRSourceMeetingDual) {
-        NSData *mData = lrAlignedPCMData(micPCM, dur);
-        NSData *sData = lrAlignedPCMData(sysPCM, dur);
-        NSData *mWav = LRBuildWAVDataFromPCM((const int16_t *)[mData bytes], [mData length] / 2, LRSampleRate);
-        NSData *sWav = LRBuildWAVDataFromPCM((const int16_t *)[sData bytes], [sData length] / 2, LRSampleRate);
-        LRWriteDataAtomically0600(micWavPath, mWav, NULL);
-        LRWriteDataAtomically0600(sysWavPath, sWav, NULL);
-    }
+    double dur = (double)mainSamples / (double)LRSampleRate;
+    if (syntheticMode) dur = MAX(MAX(0.5, accumulatedSeconds), dur); // made-up sound runs on the clock
+    [self closeLiveFiles];
 
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     NSString *defaultPrefix = (source == LRSourceMeetingDual) ? @"Meeting"
@@ -2095,7 +2326,13 @@ static NSData *lrAlignedPCMData(NSData *raw, double fallbackDurationSec) {
     [rec setWaveformPeaks:peaks];
 
     [store addOrUpdateRecording:rec];
-    [store save:NULL];
+    NSError *saveErr = nil;
+    if (![store save:&saveErr]) {
+        NSLog(@"Recorder: could not save the list of recordings: %@", saveErr);
+        if (!interruption) {
+            [self setInterruption:@"The sound is saved, but not yet listed. Free some disk space, then open Recorder again."];
+        }
+    }
 
     [recordingId release]; recordingId = nil;
     [mainWavPath release]; mainWavPath = nil;
@@ -2120,6 +2357,7 @@ static NSData *lrAlignedPCMData(NSData *raw, double fallbackDurationSec) {
     paused = NO;
     currentLevel = 0.0;
 
+    [self closeLiveFiles];
     if ([mainWavPath length]) unlink([mainWavPath fileSystemRepresentation]);
     if ([micWavPath length]) unlink([micWavPath fileSystemRepresentation]);
     if ([sysWavPath length]) unlink([sysWavPath fileSystemRepresentation]);

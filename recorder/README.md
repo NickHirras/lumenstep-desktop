@@ -23,6 +23,10 @@
 - **Desktop MCP (`lumen-mcp`)**:
   - Exports live `org.lumenstep.MCP` on `org.lumenstep.recorder` (`open_recording`, `seek`, `play_pause`, `start_recording`, `stop_recording`, `search_recordings`, `read_transcript`) and supports offline `index.json` store queries via `recorder_get_status`, `recorder_list_recordings`, `recorder_read_transcript`, `recorder_open_recording`, `recorder_start_recording` (`TIER_WRITE`), and `recorder_stop_recording`.
 
+## When something goes wrong
+
+Sound is written to disk as it arrives, so a recording survives a full disk, a killed app or a power cut up to the last moment written. If the microphone or sound system goes away, or the disk fills, Recorder stops, keeps what it has and says so until you do something else. It saves nothing, rather than silence, when no sound arrived at all. At the next start it lists any recording left unlisted as **Recovered**. A list of recordings it cannot read is set aside as `index.json.damaged-…`, never written over. Made-up sound is only used in tests and previews.
+
 ## Try & Test
 
 ```bash

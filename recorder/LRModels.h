@@ -129,6 +129,8 @@ BOOL LRMicPrivacyLeaseExists(void);
 - (NSString *)indexPath;
 
 - (BOOL)reload;
+// Lists recordings left on disk by a Recorder that ended without saving them.
+- (NSUInteger)recoverUnsavedRecordings;
 - (BOOL)save:(NSError **)outError;
 - (void)seedDemoRecordingsIfNeeded:(BOOL)forceDemo;
 
@@ -170,6 +172,8 @@ BOOL LRWriteSyntheticWAV0600(NSString *path, double durationSeconds, double base
 - (void)captureSession:(LRCaptureSession *)session
         didUpdateLevel:(double)peakLevel
         elapsedSeconds:(double)elapsed;
+// The microphone went away or the disk filled. Stop to keep what there is.
+- (void)captureSessionWasInterrupted:(LRCaptureSession *)session;
 @end
 
 @interface LRCaptureSession : NSObject {
@@ -197,6 +201,13 @@ BOOL LRWriteSyntheticWAV0600(NSString *path, double durationSeconds, double base
     double currentLevel;
     double accumulatedSeconds;
     NSTimeInterval segmentStartedMono;
+
+    // The files are written while recording, so what was heard survives.
+    int mainFD, micFD, sysFD;
+    NSUInteger mainWritten, micWritten, sysWritten;
+    NSTimeInterval lastSynced, lastHeardMono;
+    BOOL stopping;
+    NSString *interruption; // why recording cannot go on, in plain words
 }
 - (void)setDelegate:(id<LRCaptureSessionDelegate>)del;
 - (id<LRCaptureSessionDelegate>)delegate;
@@ -207,6 +218,8 @@ BOOL LRWriteSyntheticWAV0600(NSString *path, double durationSeconds, double base
 - (double)elapsedSeconds;
 - (double)currentLevel;
 - (NSArray *)waveformPeaksSnapshot;
+// Set when the recording stopped on its own or was not all kept.
+- (NSString *)interruption;
 
 - (BOOL)startWithSource:(LRCaptureSource)captureSource
                 inStore:(LRStore *)store

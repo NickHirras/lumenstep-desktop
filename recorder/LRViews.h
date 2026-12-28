@@ -137,6 +137,7 @@
 - (LRPlayer *)player;
 - (NSWindow *)mainWindow;
 - (LRRecording *)selectedRecording;
+- (NSString *)noticeText;
 - (LRCaptureSource)selectedSource;
 - (NSString *)searchQuery;
 - (NSDictionary *)lastAssistantStagePayload;
@@ -161,6 +162,7 @@
 - (void)selectSourceMeeting:(id)sender;
 
 - (void)startOrToggleRecord:(id)sender;
+- (void)setCaptureSource:(LRCaptureSource)source;
 - (void)startNewRecording:(id)sender;
 - (void)pauseOrResumeRecording:(id)sender;
 - (void)stopRecording:(id)sender;
