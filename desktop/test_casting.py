@@ -2748,7 +2748,7 @@ def _sample_casting_state(**overrides) -> dict:
             {
                 'id': 'atv-1', 'name': 'Living Room Apple TV', 'protocol': 'airplay2',
                 'protocolLabel': 'AirPlay 2', 'host': '192.168.1.52', 'port': 7000,
-                'transport': 'lan', 'category': 'tv', 'model': 'AppleTV14,1',
+                'transport': 'lan', 'category': 'tv', 'model': proto.model_name('AppleTV14,1', 'Living Room Apple TV'),
                 'supportsVideo': True, 'supportsAudio': True,
                 'online': True, 'paired': False, 'manual': False, 'requiresPin': True, 'active': False,
             },
@@ -2920,7 +2920,8 @@ def _run_settings_ui(app: str, theme: str, out: str):
         # A device that would not be paired with says why under its own row.
         refusal = proto.no_code_reason(proto.CastTarget(
             id='mac-1', name='Sample’s MacBook Pro', protocol='airplay2', host='', port=0, model='MacBookPro18,1'), 403)
-        mac = dict(_sample_casting_state()['devices'][1], id='mac-1', name='Sample’s MacBook Pro', model='MacBookPro18,1')
+        mac = dict(_sample_casting_state()['devices'][1], id='mac-1', name='Sample’s MacBook Pro',
+                   model=proto.model_name('MacBookPro18,1', 'Sample’s MacBook Pro'))
         for mode in ('dark', 'light'):
             d.appearance(mode)
             d.send(base(_sample_casting_state(devices=[mac, *_sample_casting_state()['devices']],
