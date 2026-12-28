@@ -56,7 +56,7 @@ The figures compare the work of that evening with the version before it, in a Po
 | Install LumenStep | 4.9 / 0.4 s | 328 ms | 7.4 → 7.0 | 4.3 → 4.3 | 55 → 66 MiB |
 | Welcome | 1.6 / 0.4 s | 308 ms | 7.5 → 7.5 | 4.3 → 4.3 | 51 → 61 MiB |
 
-Each wakeup figure is over 10 or 20 seconds, once per app. Opening times come from one cold and four warm starts of the version before, with other tests running, so a difference of a second between two apps says little. Memory counts a shared page by how many programs hold it, so it moves with whatever else was open. Four of the wakeups of every app are the theme's look for a new appearance, which has its own change. Controls shows its indicators at work in front.
+Each wakeup figure is over 10 or 20 seconds, once per app. Files, Listen, Watch and the apps that did not change were measured on earlier builds of the same evening. Opening times come from one cold and four warm starts of the version before, with other tests running, so a difference of a second between two apps says little. Memory counts a shared page by how many programs hold it, so it moves with whatever else was open. Four of the wakeups of every app are the theme's look for a new appearance, which has its own change. Controls shows its indicators at work in front.
 
 ## What the numbers led to
 
