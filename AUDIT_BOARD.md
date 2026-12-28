@@ -73,6 +73,13 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **A widget's name could point at another folder**, which Remove then deleted. Such names are refused. Covered by `desktop/test_widgets.py`.
 - **Widgets** that read a slow folder or a slow server no longer hold up the desktop, and the cards come back after a crash.
 - **Copied passwords** stayed in the clipboard helper's memory after they were forgotten.
+- **An idle desktop woke all the time.** The shell service woke 63 to 88 times a second and wakes 9 times now, and an idle app went from 33 to about 8. Menus follow a change in a tenth of a second, sooner than before. See `docs/shell-performance.md`.
+- **Signing out during a recording** took six seconds and takes a tenth of one. The recording is still saved. Covered by `desktop/test_capture.py`.
+- **Copied pictures** stopped being kept once the shell had restarted. Covered by `desktop/clipboard-test`.
+- **A copy to a Dock folder** that was cut off left half a file with the right name. It gets its name only when it is whole. Covered by `desktop/test_dock_stacks.py`.
+- **Another program could pose as the network menu** in the panel. Covered by `desktop/test_tray.py`.
+- **A damaged picture** closed the widgets or the wallpaper. It is shown as no picture. Covered by `desktop/test_backgrounds.py`.
+- **Text read from the screen** was gone after signing out. It is kept as a draft in Editor.
 
 ### Assistant and automation (2B)
 
@@ -127,6 +134,9 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Recording a channel** stops before the disk is full.
 - **Listen** read every song again at each start, and forgot the library when its drive was not plugged in. Covered by `music/tests_engine.m`.
 - **An unplugged webcam** stayed "on" in Camera. Covered by `camera/tests_camera.m`.
+- **Recorder** kept a whole recording in memory and stopped answering after **Stop** while it made the transcript. A recording is playable at once now, and the words follow in the background, with progress, **Cancel** and **Try Again**. Covered by `recorder/tests.m`.
+- **A podcast feed, playlist or song tag made to be hostile** could freeze Listen for minutes. Covered by `music/tests_engine.m` and `music/test_sources.py`.
+- **Listen's icons** could not be seen in dark, and several buttons in Listen and Watch showed a question mark where a symbol was missing from the typeface.
 
 ### Editor, Terminal, Reader and small apps (2G)
 
@@ -152,8 +162,10 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Mail** has a calmer toolbar while reading, and shows Previous and Next only when the list is hidden. **Discard** acts at once and can be undone for 30 days. Without an account, **Accounts…** stands where **Send** would be.
 - **Files** says what a job did in one sentence, such as "3 items copied to “Notes”", where it counted "3 complete, 0 failed, 0 skipped, 0 pending". A name that is already in use shows both items with their size and date, and says which is newer.
 - **Preview** says in the middle of the window why a file did not open and what to do, where it used to show an empty window with small print.
+- **Listen** says what is missing on an empty page and what to do, finds radio by a kind of music or a place, such as jazz or Vermont, and tells no internet from no match.
 - **Watch** opens on "What would you like to watch?" with free TV, a video or a link, where it used to ask for playlists and guides. A channel that fails says so where the picture would be, with **Try Again** and **Next Channel**.
 - **Notifications** look like the calendar beside them. With nothing to read there is no search field and no footer, only "All caught up".
+- **Widgets, search, the overview and the Dock's menus** say things once and in everyday words. A widget has one sentence about what it is for, where it listed grid sizes and refresh modes.
 - **Clipboard History** says what it keeps, for how long, and that passwords can end up in it, before it is turned on.
 - **Editor, Terminal, Reader, Chess and Fonts** say what happened and what to do, in place of system errors, "faces", "lingering" and HTTP numbers.
 
@@ -167,14 +179,10 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - The print notice redraws ten times a second even when its window is behind others.
 - Changing a password in Settings → Users opens Terminal.
 - An app that hangs can hold the panel for up to three seconds when an Assistant chip for it is opened.
-- Every app goes over its whole menu five times a second for the menu bar, which costs a little power.
 - Welcome, First Start and the installer do not follow the large text setting.
 - Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.
 - Lists that act at once may move the selection to a neighbor when an item goes away, as Activity Monitor did (`LMCollectionSelection` in the kit).
 - Calendar gives its reminders only while it is open.
-- Watch does not go to full screen for a movie in its walkthrough. It is not known yet if that happens on a real display.
-- Recorder keeps the whole recording in memory and stops answering while it makes a transcript after **Stop**.
 - An AirPlay cast does not notice when its TV is switched off.
-- Copying files to a folder in the Dock leaves a partial file behind when the session ends meanwhile.
 - GNUstep ignores Shift in menu shortcuts, so Ctrl+Shift with a letter can run the plain Ctrl command. Listen and Watch work around it.
 - Fonts cannot change favorites again once the list of them is damaged.
