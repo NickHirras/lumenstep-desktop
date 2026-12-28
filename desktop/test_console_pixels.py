@@ -102,7 +102,9 @@ class GlassTests(unittest.TestCase):
     def test_a_palette_of_256_keeps_its_pairs_and_colors_artwork(self):
         self.glass.true = False
         self.assertEqual(self.frame((0, 0, 'a', Tint(9, 0x1020FF))), '')
-        self.assertRegex(self.frame((0, 0, '▀', Tint(0, 0x1020FF, 0xFFFFFF))), r'38;5;\d+;48;5;231m')
+        self.assertRegex(self.frame((0, 0, '▀', Tint(0, 0x1020FF, 0xFFFFFF))), r'48;5;231m\x1b\[38;5;\d+m▀')
+        # Artwork laid as text is woven like a picture: a flat cell between two entries becomes a shade of both.
+        self.assertRegex(self.frame((0, 0, ' ', Tint(0, 0x1B1040, 0x1B1040))), r'48;5;\d+m\x1b\[38;5;\d+m[░▒▓]')
 
     def test_a_picture_is_written_once_and_cleared_when_it_leaves(self):
         c = Canvas(80, 24, 0x203040)

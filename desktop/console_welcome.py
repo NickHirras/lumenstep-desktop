@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 from console_art import LOGO_WIDTH, WIDE_COLUMNS, Palette
-from console_pixels import Tint, sgr, true_color
+from console_pixels import WEAVE, Painter, Tint, sgr, true_color, woven
 
 COLUMN = 46
 METER = 12
@@ -63,6 +63,16 @@ class Canvas:
             row, line, last = self.rows.get(y, {}), '', self.ink.sgr(0)
             for x in range(max(row, default=-1) + 1):
                 ch, style = row.get(x, (' ', 0))
+                if self.ink.rich and not self.ink.true and isinstance(style, Tint) and woven(
+                        (style.fg, style.bg, style.bold, style.turned)):
+                    # The picture in 256 colors, woven as the console weaves it.
+                    if last != 'woven':
+                        part = ['\033[0m']
+                        cell, last = Painter.woven(part, WEAVE), 'woven'
+                    cell(x, y, ch, style.fg, style.bg)
+                    line += ''.join(part)
+                    part.clear()
+                    continue
                 code = self.ink.sgr(style)
                 if code != last:
                     line += code

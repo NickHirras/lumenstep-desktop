@@ -718,6 +718,14 @@ class _Weave(dict):
         return found
 
 
+WEAVE = _Weave(None)
+
+
+def woven(look):
+    """Whether a cell with this ink, paper, weight and turn is a picture's: two colors and nothing else."""
+    return look[0] is not None and look[1] is not None and not look[2] and not look[3]
+
+
 class Painter:
     """Writes the cells of a Canvas that changed since the last frame."""
     def __init__(self, true=None):
@@ -1117,6 +1125,14 @@ class Glass:
             ch, look = row[x]
             if x != at:
                 out.append(f'\x1b[{y+1};{x+1}H')
+            if not self.true and woven(look):
+                # A picture laid as text, such as the wordmark: its colors are woven like any picture's.
+                if style != 'woven':
+                    out.append('\x1b[0m')
+                    cell, style = Painter.woven(out, WEAVE), 'woven'
+                cell(x, y, ch, look[0], look[1])
+                at = x+1
+                continue
             if look != style:
                 out.append(self.looks.get(look) or self.looks.setdefault(look, sgr(*look, self.true)))
                 style = look
