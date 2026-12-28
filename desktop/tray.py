@@ -2,6 +2,7 @@
 """StatusNotifierWatcher and panel host for the private session bus."""
 from dataclasses import dataclass
 from gi.repository import Gio, GLib, Gtk, GdkPixbuf
+from notifications import clean
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,10 @@ def network_symbol(icon):
             'nm-device-wwan':'network-cellular-connected', 'nm-no-connection':'network-offline',
             'nm-vpn-active-lock':'network-vpn'}.get(name)
 
+
+# Any program may register items and change them as often as it likes. Bound
+# what one can take of the panel and of the shell's time.
+MAX_ITEMS, MAX_PER_PROGRAM, TITLE_LENGTH, REFRESH_MS = 64, 16, 120, 100
 
 OWNER_FLAGS = Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT | Gio.BusNameOwnerFlags.REPLACE
 
@@ -91,7 +96,11 @@ class Tray:
             return
         key = name + obj
         if key not in self.items:
-            self.items[key] = Item(self, name, obj)
+            if (len(self.items) >= MAX_ITEMS or
+                    sum(item.sender == sender for item in self.items.values()) >= MAX_PER_PROGRAM):
+                reply.return_dbus_error('org.freedesktop.DBus.Error.LimitsExceeded', 'Too many tray items')
+                return
+            self.items[key] = Item(self, name, obj, sender)
             self.change(key, 'Registered')
             print('Registered StatusNotifierItem', key)
         reply.return_value(None)
@@ -102,14 +111,16 @@ class Tray:
             del self.items[key]
             Gio.bus_unwatch_name(item.watch)
             self.bus.signal_unsubscribe(item.sub)
+            item.stop()
             if self.settings.network_applet is item:
                 self.settings.set_network_applet(None)
             self.change(key, 'Unregistered')
 
 
 class Item:
-    def __init__(self, tray, name, path):
-        self.tray, self.name, self.path = tray, name, path
+    def __init__(self, tray, name, path, sender=None):
+        self.tray, self.name, self.path, self.sender = tray, name, path, sender
+        self.timer, self.again = 0, False
         self.indicator = None
         self.menu_path = None
         self.only_menu = False
@@ -119,6 +130,26 @@ class Item:
                         Gio.DBusSignalFlags.NONE, self.refresh)
 
     def refresh(self, *_):
+        """Read it now, and then at most once in every REFRESH_MS however often it changes."""
+        if self.timer:
+            self.again = True
+            return
+        self.timer = GLib.timeout_add(REFRESH_MS, self.settled)
+        self.read()
+
+    def settled(self):
+        self.timer = 0
+        if self.again:
+            self.again = False
+            self.refresh()
+        return False
+
+    def stop(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
+
+    def read(self):
         self.tray.bus.call(self.name, self.path, 'org.freedesktop.DBus.Properties', 'GetAll',
             GLib.Variant('(s)', (ITEM,)), None, Gio.DBusCallFlags.NO_AUTO_START, 2000, None, self.update)
 
@@ -158,7 +189,8 @@ class Item:
                 pix = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(rgba)),
                     GdkPixbuf.Colorspace.RGB, True, 8, w, h, w*4)
                 pixbuf = pix.scale_simple(18, 18, GdkPixbuf.InterpType.BILINEAR)
-        self.indicator = Indicator(props.get('Title') or props.get('Id') or self.name, icon, pixbuf)
+        title = clean(str(props.get('Title') or props.get('Id') or self.name), TITLE_LENGTH)
+        self.indicator = Indicator(title, icon, pixbuf)
 
     def send(self, method, args):
         self.tray.bus.call(self.name, self.path, ITEM, method, args, None,
