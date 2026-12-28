@@ -39,6 +39,16 @@ static NSString *cameraPath(NSDictionary *state) {
 // A photo on its way to the account: 1 once sent, 2 while the service is busy with it.
 static int photoSent;
 static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",value]; }
+// Every half hour of the day, and the saved time when it is another one, as the shell stores them.
+static NSArray *startTimes(NSString *saved) {
+    NSMutableArray *times=[NSMutableArray array];
+    for (int minute=0;minute<24*60;minute+=30)
+        [times addObject:[NSString stringWithFormat:@"%02d:%02d",minute/60,minute%60]];
+    if ([saved length]==5 && ![times containsObject:saved]) {
+        [times addObject:saved]; [times sortUsingSelector:@selector(compare:)];
+    }
+    return times;
+}
 static NSArray *powerRules(void) { return words(@"ruleProfile|displayOff|lockDelay|sleepDelay|lidAction"); }
 static NSString *wallpaperName(NSString *value) {
     return [value hasPrefix:@"/"] ? [value lastPathComponent] : (value ?: @"");
@@ -77,7 +87,7 @@ static const SettingsPage settingsPages[] = {
     {18, Hardware, @"Printers", @"Add printers and manage print queues",
      @"printer printing print queue jobs documents ink toner supplies paper default test page add remove pause resume cancel airprint ipp usb network driverless cups"},
 
-    {4, Personalization, @"Theme & Colors", @"Choose your colors and schedule light and dark modes",
+    {4, Personalization, @"Theme & Colors", @"Light or dark, your accent color and how things move",
      @"appearance light dark mode automatic schedule set start times accent custom hex colours apply tint window surfaces restore defaults"},
     {5, Personalization, @"Fonts & Text Size", @"Fonts and sizes for the desktop and Terminal",
      @"typography typeface family desktop system terminal monospace nerd larger smaller bigger restore defaults"},
@@ -197,9 +207,9 @@ static const Destination destinations[]={
     {19,@"recent.add",@"Add Excluded Folder…",@"recent files history private folders exclusion ignore"},
     {19,@"recent.clear",@"Clear Recent Files…",@"recent files history erase forget delete"},
     {4,@"mode.1",@"Dark mode",@"light automatic appearance"},
-    {4,@"light",@"Start times",@"automatic schedule light dark"},
+    {4,@"light",@"Light and dark start times",@"automatic schedule sunrise sunset night 24-hour"},
     {4,@"custom",@"Accent color",@"custom hex colour wheel picker eyedropper sample"},
-    {4,@"tint",@"Tint window surfaces",@"tinted"},
+    {4,@"tint",@"Tint window surfaces",@"tinted accent"},
     {4,@"motion",@"Reduce motion",@"reduced animation animations accessibility movement"},
     {5,@"family",@"Font family",@"typeface typography"},
     {5,@"fontSize",@"Text size",@"font larger smaller bigger system desktop"},
@@ -1984,7 +1994,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     int formProtocol, lastAdded;
     BOOL adding;
     NSMutableData *pending;
-    NSTextField *profileName, *profileEmail, *search, *light, *dark, *password, *defaultsFilter;
+    NSTextField *profileName, *profileEmail, *search, *password, *defaultsFilter;
     NSTextField *acpNameField, *acpCmdField, *acpArgsField, *assistantCustomFolderField;
     NSTextField *mcpSrvNameField, *mcpSrvCmdField, *mcpSrvArgsField;
     BOOL showAllFileTypes, addingCustomAgent;
@@ -4500,6 +4510,8 @@ static BOOL wholeState(id message) {
         NSDictionary *first=[field(field(state,@"printers"),@"printers") firstObject];
         v=[controls objectForKey:first ? [@"printers.primary." stringByAppendingString:text(first,@"id")] : @"printers.search"];
     }
+    // The start times show with Automatic, which is where they are turned on.
+    if (!v && d && [d->key isEqual:@"light"]) v=[controls objectForKey:@"mode.2"];
     if (!v && d && [d->key isEqual:@"dictation.engine"]) {
         v=[controls objectForKey:@"dictation.model"]
             ?: ([controls objectForKey:@"dictation.prepare"] ?: [controls objectForKey:@"dictation.enabled"]);
@@ -5111,7 +5123,16 @@ static BOOL wholeState(id message) {
         [self send:@"notifications" value:[NSArray arrayWithObjects:key,[NSNumber numberWithBool:[(NSSwitch *)sender state]],nil]]; return;
     }
     if ([key isEqual:@"custom"]) key=@"accent";
-    if ([key isEqual:@"light"] || [key isEqual:@"dark"]) key=@"schedule";
+    if ([key isEqual:@"light"] || [key isEqual:@"dark"]) {
+        NSString *from=text(state,@"light_time"), *until=text(state,@"dark_time");
+        NSInteger index=[(NSPopUpButton *)sender indexOfSelectedItem];
+        BOOL day=[key isEqual:@"light"];
+        NSArray *times=startTimes(day ? from : until);
+        if (index<0 || index>=(NSInteger)[times count]) return;
+        NSString *time=[times objectAtIndex:index];
+        [self send:@"schedule" value:[NSArray arrayWithObjects:day ? time : from,day ? until : time,nil]];
+        return;
+    }
     if ([key isEqual:@"name"] || [key isEqual:@"email"]) key=[@"user." stringByAppendingString:key];
     if ([key hasPrefix:@"exact."]) {
         key=[key substringFromIndex:6];
@@ -5506,7 +5527,6 @@ static BOOL wholeState(id message) {
         [custom setStringValue:hex]; [custom setTag:0];
         [self send:key value:hex]; return;
     }
-    if ([key isEqual:@"schedule"]) { [light setTag:0]; [dark setTag:0]; }
     if ([key isEqual:@"join"]) {
         NSString *typed=[[controls objectForKey:@"password"] stringValue];
         if (!joining || number(state,@"networkBusy")) return;
@@ -5519,8 +5539,7 @@ static BOOL wholeState(id message) {
     } else if ([key isEqual:@"suspend"]) {
         [self review:@"Suspend this computer?" reason:@"Save your work before suspending." confirm:@"Suspend" request:[NSArray arrayWithObject:key]];
         return;
-    } else if ([key isEqual:@"schedule"]) value=[NSArray arrayWithObjects:[light stringValue],[dark stringValue],nil];
-    else if ([sender isKindOfClass:[NSPopUpButton class]]) {
+    } else if ([sender isKindOfClass:[NSPopUpButton class]]) {
         NSInteger i=[(NSPopUpButton *)sender indexOfSelectedItem];
         if (i<0) return;
         if (page==8) {
@@ -5673,13 +5692,13 @@ static BOOL wholeState(id message) {
 - (LMPreferenceRow *)heading:(NSString *)title {
     LMPreferenceRow *r=[form addRow:title controls:nil];
     r->size=LMTypeHeadingSize; r->bold=YES;
-    if (page!=4) { r->topGap=LMSpace3; r->gap=LMSpace2; }
+    r->topGap=LMSpace3; r->gap=LMSpace2;
     return r;
 }
 - (void)help:(NSString *)message {
     if (![message length]) return;
     LMPreferenceRow *r=[form addRow:message controls:nil];
-    r->muted=YES; r->gap=(page==4) ? LMSpace4 : LMSpace3;
+    r->muted=YES; r->gap=LMSpace3;
 }
 - (void)row:(NSString *)name detail:(NSString *)info {
     LMPreferenceLabel *value=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
@@ -5693,11 +5712,7 @@ static BOOL wholeState(id message) {
 }
 - (void)buttons:(NSArray *)buttons {
     LMPreferenceRow *r=[form addRow:nil controls:buttons];
-    if (page==4) {
-        r->gap=LMSpace6; r->separated=YES;
-    } else {
-        r->hugControls=YES; r->ungrouped=YES; r->gap=LMSpace4;
-    }
+    r->hugControls=YES; r->ungrouped=YES; r->gap=LMSpace4;
 }
 - (NSSwitch *)check:(NSString *)name detail:(NSString *)sub key:(NSString *)key on:(BOOL)on {
     NSSwitch *b=[self control:[NSSwitch class] key:key];
@@ -6507,6 +6522,18 @@ static BOOL wholeState(id message) {
         [self render];
     } else if ([op isEqual:@"submit"]) [self submitAccount];
 }
+- (void)startTime:(NSString *)name key:(NSString *)key saved:(NSString *)saved {
+    NSMutableArray *names=[NSMutableArray array];
+    NSArray *times=startTimes(saved);
+    for (NSString *time in times)
+        [names addObject:LMFormatClock([time intValue],[[time substringFromIndex:3] intValue])];
+    [self choice:name key:key items:names index:(int)[times indexOfObject:saved]];
+}
+- (LMPreferenceRow *)tiles:(NSArray *)options height:(CGFloat)height {
+    LMPreferenceRow *row=[form addRow:nil controls:options];
+    row->height=height; row->ungrouped=YES; row->gap=LMSpace4;
+    return row;
+}
 - (void)appearance {
     NSMutableArray *options=[NSMutableArray array];
     int i=0;
@@ -6516,13 +6543,14 @@ static BOOL wholeState(id message) {
         [b setState:[text(state,@"mode") isEqual:[words(@"light|dark|auto") objectAtIndex:i++]]];
         [b setNeedsDisplay:YES]; [options addObject:b];
     }
-    [form addRow:nil controls:options]->height=LMSizeMessageRow+ceil(LMTypeLabelHeight*scale);
-    light=[self input:text(state,@"light_time") key:@"light"];
-    dark=[self input:text(state,@"dark_time") key:@"dark"];
-    [light setToolTip:@"Light mode starts at (HH:MM)"]; [dark setToolTip:@"Dark mode starts at (HH:MM)"];
-    LMPreferenceRow *schedule=[form addRow:@"Light and dark start times (24-hour)" controls:
-        [NSArray arrayWithObjects:light,dark,[self button:@"Set times" key:@"schedule"],nil]];
-    schedule->stacked=YES; schedule->gap=LMSpace4;
+    [self tiles:options height:LMSizeMessageRow+ceil(LMTypeLabelHeight*scale)];
+    // The times matter only to Automatic.
+    if ([text(state,@"mode") isEqual:@"auto"]) {
+        NSString *light=text(state,@"light_time"), *dark=text(state,@"dark_time");
+        [self startTime:@"Light from" key:@"light" saved:light];
+        [self startTime:@"Dark from" key:@"dark" saved:dark];
+        if ([light isEqual:dark]) [self help:@"Both start at the same time, so the screen stays light."];
+    }
     [self heading:@"Accent color"];
     [options removeAllObjects]; i=0;
     for (NSString *hex in colors) {
@@ -6530,7 +6558,7 @@ static BOOL wholeState(id message) {
         b->swatch=hex; [b setTitle:@""]; [b setToolTip:[words(@"Blue|Indigo|Teal|Green|Orange|Rose|Purple|Slate") objectAtIndex:i++]];
         [b setState:[hex isEqual:text(state,@"accent")]]; [b setNeedsDisplay:YES]; [options addObject:b];
     }
-    [form addRow:nil controls:options]->height=LMSpace8;
+    [self tiles:options height:LMSpace8];
     NSButton *picker=[self button:@"Choose…" key:@"picker"];
     custom=(LMLabeledField *)[self input:[@"#" stringByAppendingString:text(state,@"accent")] key:@"custom"];
     [custom setToolTip:@"Enter a hex color such as #1766D8"];
@@ -6539,13 +6567,16 @@ static BOOL wholeState(id message) {
         picker,custom,[self button:@"Apply color" key:@"accent"],nil]];
     [custom setFieldLabel:row->label];
     row->gap=LMSpace4;
-    [self check:@"Tint window surfaces" key:@"tint" on:number(state,@"tinted")];
+    [self check:@"Tint window surfaces" detail:@"Gives windows and panels a hint of the accent color."
+            key:@"tint" on:number(state,@"tinted")];
     [self buttons:[NSArray arrayWithObject:[self button:@"Restore theme defaults" key:@"resetTheme"]]];
 
-    NSSwitch *motion=[self check:@"Reduce motion" key:@"motion" on:LMReducedMotion()];
+    [self heading:@"Motion"];
     BOOL forced=[[[[NSProcessInfo processInfo] environment] objectForKey:@"LUMEN_REDUCED_MOTION"] boolValue];
+    NSSwitch *motion=[self check:@"Reduce motion"
+        detail:forced ? @"This session requires reduced motion." : @"Windows, menus and pages change without sliding or bouncing."
+           key:@"motion" on:LMReducedMotion()];
     [motion setEnabled:!forced];
-    [self help:forced ? @"This session requires reduced motion." : @"Skip transitions and scrolling momentum in native apps."];
 }
 - (void)notifications {
     NSDictionary *delivery=field(state,@"notifications");
@@ -8044,7 +8075,7 @@ static BOOL wholeState(id message) {
     deviceTabsRow=nil; stickHeroRow=nil; userHeroRow=nil; userGalleryRow=nil; wallpaperHeroRow=nil;
     // A field belongs to one tab of Actions & AI and is gone while another tab shows.
     acpNameField=acpCmdField=acpArgsField=mcpSrvNameField=mcpSrvCmdField=mcpSrvArgsField=assistantCustomFolderField=nil;
-    [form setGrouped:(page!=4)];
+    [form setGrouped:YES];
     [cardRows removeAllObjects];
     BOOL changed=page!=lastPage || *[self tabRef]!=lastTab || browsing!=lastBrowsing;
     NSPoint priorScroll=[form visibleRect].origin;

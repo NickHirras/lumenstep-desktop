@@ -124,7 +124,24 @@ def check_appearance(d):
     page.show(accent='2F9E44')
     assert 'custom' not in d.said()['rows'], d.said()
     assert d.frame('tint') == row, (row, d.frame('tint'))
-    print('Theme & Colors: a color that cannot be read is refused under the color field')
+    # The start times are choices, written the way the person writes times, and only Automatic has them.
+    assert 'Light from' not in d.names(), d.names()
+    d.goto('start times')
+    assert d.press('space') == [['mode', 2]], d.last
+    page.show(mode='auto', light_time='07:15', dark_time='19:00')
+    d.click('light')
+    times = d.menu()
+    assert len(times) == 49 and times[14:17] == ['7:00 AM', '7:15 AM', '7:30 AM'], times
+    assert d.press('Down', 'Return') == [['schedule', ['07:30', '19:00']]], d.last
+    page.show(light_time='07:30')
+    d.click('dark')
+    assert d.press('Up', 'Return') == [['schedule', ['07:30', '18:30']]], d.last
+    page.show(light_time='19:00')
+    assert 'Both start at the same time, so the screen stays light.' in d.names(), d.names()
+    page.shot('theme-automatic')
+    page.show(mode='light')
+    assert 'Dark from' not in d.names(), d.names()
+    print('Theme & Colors: a color that cannot be read is refused, and Automatic has its start times')
 
 
 def check_typography(d):

@@ -5,6 +5,12 @@ click 32 18
 click 95 56
 sleep .5
 expect_active LumenSettings
+settings_x=360 settings_y=180    # the corner of the window, which opens in the middle
+# Where a control is comes from Settings itself, so a page can change its layout.
+setting() {
+    sleep .4
+    click $(python3 -c 'import json,sys; x,y,*_ = json.load(open("/out/settings-frames.json"))[sys.argv[1]]; print(x+int(sys.argv[2]), y+int(sys.argv[3]))' "$1" "$settings_x" "$settings_y")
+}
 search_settings() {
     wtype -M ctrl -k f -m ctrl -s 200 -d 45 "$1"
     sleep .45
@@ -49,7 +55,7 @@ point 1599 999
 grim /out/settings-light.png
 # Custom colors stay local through typing, the wheel and screen sampling.
 wtype -k Return -s 150 -d 40 '13ab6f'
-click 853 561
+setting picker
 sleep .4
 grim /out/settings-picker.png
 click 725 483
@@ -59,19 +65,19 @@ wtype -k Escape -s 450
 test "$(lumen-capture status)" = idle
 click 669 331
 test "$(lumen-capture status)" = picking
-click 1087 517  # center of the purple preset, outside the panel
+setting swatch.7C3AED  # outside the panel
 sleep .65
 test "$(lumen-capture status)" = idle
 grep -Fx 'light 1766D8 0' "$XDG_RUNTIME_DIR/lumen-appearance"
 click 956 282
-click 1131 561
+setting accent
 sleep .7
 grep -Fx 'light 7C3AED 0' "$XDG_RUNTIME_DIR/lumen-appearance"
 wtype -M ctrl -k z -m ctrl -s 350
 grep -Fx 'light 1766D8 0' "$XDG_RUNTIME_DIR/lumen-appearance"
-click 900 325
-click 1000 509
-click 645 610
+setting mode.1
+setting swatch.E11D48
+setting tint
 point 1599 999
 grep -Fx 'dark E11D48 1' "$XDG_RUNTIME_DIR/lumen-appearance"
 grim /out/settings-dark.png
@@ -79,7 +85,7 @@ wtype -M ctrl -k z -m ctrl -s 350
 grep -Fx 'dark E11D48 0' "$XDG_RUNTIME_DIR/lumen-appearance"
 wtype -M ctrl -M shift -k z -m shift -m ctrl -s 350
 grep -Fx 'dark E11D48 1' "$XDG_RUNTIME_DIR/lumen-appearance"
-click 1080 325
+setting mode.2
 point 1599 999
 grim /out/settings-auto.png
 search_settings 'reduce motion' 'Theme & Colors'
