@@ -834,7 +834,9 @@ static void update(LMNode *node, AtkRole role) {
     NSString *help = nil;
     if (secret) {
         // Never export the value, length, selection, help or editor of a password.
-        name = @"Password";
+        // Which password it is comes from the words beside the field.
+        if ([v respondsToSelector:@selector(accessibilityLabel)]) name = [v accessibilityLabel];
+        if (![name length]) name = @"Password";
     } else {
         if ([v respondsToSelector:@selector(accessibilityLabel)]) name = [v accessibilityLabel];
         if (![name length] && [v isKindOfClass:[NSButton class]]) name = [v title];
