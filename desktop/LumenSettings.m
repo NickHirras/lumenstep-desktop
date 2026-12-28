@@ -5198,7 +5198,7 @@ static BOOL wholeState(id message) {
     }
     if ([key hasPrefix:@"printers."]) { [self printerAction:key sender:sender]; return; }
     if ([key isEqual:@"casting.scan"]) { [self send:@"casting.scan" value:[NSNumber numberWithBool:YES]]; return; }
-    if ([key isEqual:@"casting.stop"]) { [self send:@"casting.stop" value:nil]; return; }
+    if ([key hasPrefix:@"casting.stop"]) { [self send:@"casting.stop" value:nil]; return; }
     if ([key isEqual:@"casting.playPause"]) { [self send:@"casting.playPause" value:nil]; return; }
     if ([key isEqual:@"casting.address"] || [key isEqual:@"casting.addAddress"]) {
         NSString *typed=text(draft,@"castAddress");
@@ -7439,7 +7439,7 @@ static BOOL wholeState(id message) {
     NSDictionary *sess=field(info,@"session");
     NSString *sState=text(sess,@"state");
     if ([sState isEqual:@"connecting"] || [sState isEqual:@"pairing"] || [sState isEqual:@"casting"]) {
-        [self heading:@"Active Session"];
+        [self heading:[sState isEqual:@"casting"] ? @"Now Casting" : @"Connecting"];
         NSString *sLabel=[NSString stringWithFormat:@"%@ · %@ · %@",
             text(sess,@"targetName"),text(sess,@"protocolLabel"),
             [text(sess,@"status") length] ? text(sess,@"status") : @"Casting"];
@@ -7479,7 +7479,7 @@ static BOOL wholeState(id message) {
             [rowDict setObject:sub forKey:@"subtitle"];
             [rowDict setObject:[text(dev,@"category") isEqual:@"speaker"] ? @"speaker" : @"computer" forKey:@"category"];
             NSButton *pBtn=active
-                ? [self button:[sState isEqual:@"casting"] ? @"Stop" : @"Cancel" key:@"casting.stop"]
+                ? [self button:[sState isEqual:@"casting"] ? @"Stop" : @"Cancel" key:@"casting.stop.device"]
                 : [self button:@"Cast" key:[@"casting.cast." stringByAppendingString:tid]];
             [pBtn setEnabled:enabled && (active || online)];
             NSButton *sBtn=nil;

@@ -368,6 +368,14 @@ def check_casting(d):
     page.strip()
     page.shot('casting-pairing')
     expect(d.click('casting.pairCancel'), 'casting.pairCancel')
+    # A cast can be stopped at the top of the page and on the device.
+    page.show(casting=dict(casting, devices=[dict(devices[0], active=True), devices[1]], note='',
+                           session=dict(state='casting', status='Casting', targetName=devices[0]['name'], protocolLabel='AirPlay 2')))
+    assert 'Now Casting' in d.names(), d.names()
+    for key in ('casting.stop', 'casting.stop.device'):
+        expect(d.click(key), 'casting.stop')
+    assert d.frame('casting.stop')[1] < d.frame('casting.scan')[1] < d.frame('casting.stop.device')[1]
+    page.show(casting=dict(casting, devices=devices))
     page.show(casting=dict(casting, devices=devices, error=refused, errorTarget='airplay:0'))
     page.under('cast.row.airplay:0', refused, error=True)
     page.strip()
