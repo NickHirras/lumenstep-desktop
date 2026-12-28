@@ -51,6 +51,33 @@ click 256 46
 grep -F 'items, query <>' run.log | tail -1 | grep -Fq 'Files: Fieldwork,'
 click 292 46
 grep -F 'items, query <>' run.log | tail -1 | grep -Fq 'Files: Projects,'
+
+# A chosen file that another program removes leaves nothing selected, so Delete
+# cannot reach the file that moved up. A person's own Delete goes on to the next one.
+within() { for _ in {1..40}; do if "$@"; then return; fi; sleep .1; done; echo "Never true: $*" >&2; return 1; }
+shows() { [[ $(grep -F 'items, query <>' run.log | tail -1) == *"Files: Projects, $1 items"* ]]; }
+gone() { [[ ! -e $1 ]]; }
+projects=/tmp/Studio/Projects
+touch "$projects"/{a,b,c,d}.txt
+within shows 5
+click 292 171
+rm "$projects/a.txt"
+within shows 4
+sleep .3
+import -window "$win" removed-elsewhere.png
+xdotool windowfocus "$win" key Delete sleep .6
+test -e "$projects/b.txt"
+xdotool key Down sleep .2 key Delete
+within gone "$projects/c.txt"
+within shows 3
+sleep .3
+import -window "$win" removed-here.png
+xdotool key Delete
+within gone "$projects/d.txt"
+within shows 2
+test -e "$projects/b.txt"
+rm "$projects/b.txt"
+within shows 1
 click 67 74
 click 561 46
 click 768 144

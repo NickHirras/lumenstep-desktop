@@ -93,7 +93,8 @@
     [rowSelection publish:keys];
     NSUInteger i = key ? [keys indexOfObject:key] : NSNotFound;
     if ([[rowSelection indexes] firstIndex] != i) {
-        [rowSelection setIndexes:i == NSNotFound ? [NSIndexSet indexSet] : [NSIndexSet indexSetWithIndex:i]];
+        if (key && i == NSNotFound) [rowSelection replaceSelection:[NSIndexSet indexSet]];
+        else [rowSelection setIndexes:i == NSNotFound ? [NSIndexSet indexSet] : [NSIndexSet indexSetWithIndex:i]];
         changed = YES;
     }
     if (i == NSNotFound) markReady = NO;

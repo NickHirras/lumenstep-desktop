@@ -18,6 +18,9 @@
     NSTimeInterval lmHoverRequested;
     NSTrackingRectTag lmHoverTracking;
 }
+// A selected key that is no longer among the rows selects nothing, and the
+// arrow keys go on from its neighbor. After the person's own delete pass the
+// neighbor, from LMCollectionNeighborKey.
 - (void)publishRows:(NSArray *)keys selected:(NSString *)key;
 - (void)setTracksHoveredRow:(BOOL)flag;
 - (BOOL)tracksHoveredRow;

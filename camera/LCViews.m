@@ -786,13 +786,7 @@ static const CGFloat LCInspectorTextTop = 652;
         selection = [[[LMSelection alloc] init] autorelease];
         [visits setObject:selection forKey:key];
     }
-    NSSet *prior = [selection selectedKeys];
-    [prior retain];
     [selection publish:[items valueForKey:@"itemId"]];
-    // A neighbor can inherit focus, never authorization to import.
-    if ([[selection selectedKeys] count] && ![prior intersectsSet:[selection selectedKeys]])
-        [selection replaceSelection:[NSIndexSet indexSet]];
-    [prior release];
     if ([selection focusIndex]==NSNotFound && [items count]) [selection focusIndex:0];
     [photos useSelection:selection];
     locations->additions = newCopies;

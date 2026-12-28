@@ -14,7 +14,7 @@
 - (void)dealloc
 {
     [selectionSnapshot release]; [indexSnapshot release];
-    [keys release]; [selected release]; [focus release]; [anchor release];
+    [keys release]; [selected release]; [focus release]; [anchor release]; [leaving release];
     [super dealloc];
 }
 - (id)copyWithZone:(NSZone *)zone
@@ -24,9 +24,15 @@
     [snapshot->selected setSet:selected];
     snapshot->focus = [focus copy];
     snapshot->anchor = [anchor copy];
+    snapshot->leaving = [leaving copy];
     return snapshot;
 }
 - (NSArray *)keys { return keys; }
+- (void)expectRemoval:(NSArray *)gone
+{
+    [leaving release];
+    leaving = [gone count] ? [[NSSet alloc] initWithArray:gone] : nil;
+}
 - (void)invalidateSelectionCache
 {
     [selectionSnapshot release]; selectionSnapshot = nil;
@@ -59,12 +65,15 @@
     NSSet *present = [NSSet setWithArray:orderedKeys];
     NSParameterAssert([present count] == [orderedKeys count]);
     [self invalidateSelectionCache];
-    BOOL lostSelection = [selected count] > 0;
+    BOOL asked = [selected count] && [selected isSubsetOfSet:leaving ?: [NSSet set]];
     [selected intersectSet:present];
     if (focus && ![present containsObject:focus]) {
         NSString *neighbor = LMCollectionNeighborKey(keys, [self focusIndex], present);
         [focus release]; focus = [neighbor copy];
-        if (focus && lostSelection && ![selected count]) [selected addObject:focus];
+    }
+    if (asked && ![selected count]) {
+        if (focus) [selected addObject:focus];
+        [self expectRemoval:nil];
     }
     if (anchor && ![present containsObject:anchor]) {
         [anchor release]; anchor = [focus copy];
@@ -81,6 +90,7 @@
 - (BOOL)replaceSelection:(NSIndexSet *)indexes
 {
     if (!indexes || ([indexes count] && [indexes lastIndex] >= [keys count])) return NO;
+    [self expectRemoval:nil];
     // The caller may be passing our own cached indexes.
     [selected removeAllObjects];
     for (NSUInteger i = [indexes firstIndex]; i != NSNotFound; i = [indexes indexGreaterThanIndex:i])
@@ -101,6 +111,7 @@
 {
     if (index >= [keys count]) return NO;
     [self invalidateSelectionCache];
+    [self expectRemoval:nil];
     if (extend && !anchor) anchor = [focus copy];
     [self focusIndex:index];
     if (!extend || !anchor) { [anchor release]; anchor = [focus copy]; }

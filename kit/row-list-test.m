@@ -20,6 +20,10 @@ int main(void) {
     NSCAssert([list lumenAccessibilityFocusIndex] == 1, @"initial focus");
     [list publishRows:[NSArray arrayWithObjects:@"b",@"a",nil] selected:@"b"];
     NSCAssert([list lumenAccessibilityFocusIndex] == 0, @"stable identity");
+    [list publishRows:[NSArray arrayWithObjects:@"a",@"c",nil] selected:@"b"];
+    NSCAssert(![[list lumenAccessibilitySelection] count] && [list lumenAccessibilityFocusIndex] == 0,
+        @"a row that is gone selects nothing, and the keyboard goes on beside it");
+    [list publishRows:[NSArray arrayWithObjects:@"b",@"a",nil] selected:@"b"];
     NSCAssert(![list lumenAccessibilitySetSelection:[NSIndexSet indexSetWithIndex:2]], @"stale");
     NSCAssert(![list lumenAccessibilitySetSelection:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0,2)]], @"multiple");
     NSCAssert([list lumenAccessibilitySetSelection:[NSIndexSet indexSet]], @"clear");

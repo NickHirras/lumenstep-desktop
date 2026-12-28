@@ -412,8 +412,11 @@ static id filesCollisionsWork(NSString *path, id context, LMDiskAsk *ask)
         if (!direction) [redoBatches removeAllObjects];
     }
     [job->pending release]; job->pending = [NSMutableArray new];
+    NSMutableArray *leaving = [NSMutableArray array];
     for (FilesTransfer *item in job->batch) {
         if (retry && ![item canRetry]) continue;
+        if (item->operation == FilesTrash || item->operation == FilesDelete || item->operation == FilesMove ||
+            item->operation == FilesRestore) [leaving addObject:item->source];
         [item->reason release]; item->reason = nil;
         [item->undo release]; item->undo = nil;
         item->expected = NO;
@@ -425,6 +428,7 @@ static id filesCollisionsWork(NSString *path, id context, LMDiskAsk *ask)
         [job->pending addObject:item];
     }
     if (![job->pending count]) return;
+    [collection expectRemoval:leaving];
     [job->inverses release]; job->inverses = [NSMutableArray new];
     [job->created release]; job->created = [NSMutableArray new];
     job->stopping = NO;

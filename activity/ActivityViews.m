@@ -331,13 +331,7 @@ enum { ColumnCount = 8 };
         y = 0;
         [rowSelection setIndexes:[NSIndexSet indexSet]];
     }
-    NSString *chosen = [[rowSelection indexes] count] ? [[rowSelection focusedKey] copy] : nil;
     [rowSelection publish:keys];
-    // A process that ended leaves nothing selected. Moving the selection to the
-    // one beside it would point Suspend, Priority or Quit at a process nobody
-    // chose. The keyboard still continues from there.
-    if (chosen && ![keys containsObject:chosen]) [rowSelection replaceSelection:[NSIndexSet indexSet]];
-    [chosen release];
     if ([keys count] && ![[rowSelection indexes] count] && (reset || ![rowSelection focusedKey]))
         [rowSelection setIndexes:[NSIndexSet indexSetWithIndex:0]];
     [self fitRows];

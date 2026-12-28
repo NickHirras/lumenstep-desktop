@@ -10,6 +10,7 @@
     NSSet *selectionSnapshot;
     NSIndexSet *indexSnapshot;
     NSString *focus, *anchor;
+    NSSet *leaving;
 }
 - (NSArray *)keys;
 - (NSSet *)selectedKeys;
@@ -17,7 +18,14 @@
 - (NSString *)anchorKey;
 - (NSUInteger)focusIndex;
 - (NSIndexSet *)indexes;
+// An item that goes away by itself leaves nothing selected in its place, so a
+// command never lands on one nobody chose. Focus moves to its neighbor, and
+// the arrow keys go on from there.
 - (void)publish:(NSArray *)orderedKeys;
+// The person asked for these to be deleted or moved away. Say so when the work
+// starts: once they are gone, the neighbor is selected, for the next Delete.
+// Choosing anything else meanwhile takes this back.
+- (void)expectRemoval:(NSArray *)gone;
 // For selection-only requests from assistive clients. Preserve focus and anchor.
 - (BOOL)replaceSelection:(NSIndexSet *)indexes;
 // For restoring a whole view. Focus and anchor follow the first selected item.

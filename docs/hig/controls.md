@@ -242,7 +242,16 @@ Lists, trees, tables and grids have one Tab stop per collection. Track focused I
 
 **Acceptance.** In Files, enable permissions and time, sort by permissions, move and resize a column, narrow the window, then reopen. Verify the same fields, order, width and sort, the same keyboard access and a working reset. A field visibility change leaves the selection intact.
 
-Use 36-unit compact rows at default scale, expanding for text and touch. Double-click to open an item in a library. A single click in a list with a reader updates its preview without moving focus. Keep stable identities through sorting, paging, changes from another client and grid reflow. Retain the focused item's viewport offset when possible. On removal choose the next surviving sibling, then previous. Keep other selected siblings. Never retarget an operation already in progress. Enter on a focused cell containing several appointments opens its agenda. Expose the date and count. When the grid cannot fit accessible targets, show the agenda for that date with the same occurrence focused.
+Use 36-unit compact rows at default scale, expanding for text and touch. Double-click to open an item in a library. A single click in a list with a reader updates its preview without moving focus. Keep stable identities through sorting, paging, changes from another client and grid reflow. Retain the focused item's viewport offset when possible. Never retarget an operation already in progress. Enter on a focused cell containing several appointments opens its agenda. Expose the date and count. When the grid cannot fit accessible targets, show the agenda for that date with the same occurrence focused.
+
+**When an item goes away.** Keyboard focus moves to the next surviving sibling, then the previous, and the arrow keys go on from there. Other selected items stay selected. What is selected depends on who removed the item:
+
+- The person deleted it or moved it away: select that sibling, so Delete can be pressed again.
+- It went by itself (a process ended, another program deleted the file, a secret expired): select nothing. A command that acts at once must never reach an item that only took the place of the chosen one. Disable the commands that need a selection, and say what happened when the person was about to act.
+
+A list whose selection only shows something, such as articles in a reader, may show the next one in both cases.
+
+**Acceptance.** In Files, select a file and delete it from a terminal. Nothing is selected and Delete does nothing. Press Down, then Delete twice: the chosen file and the one after it go to the Trash. In Activity Monitor, select a process that ends. Nothing is selected and the stop command is disabled. Leave Clipboard History open on a secret until it expires, then press Return: nothing is copied or pasted. Run `kit/selection-test.m` in `./lumen kit-test`, `./lumen files-test` and `bash desktop/clipboard-test SmartClipboard`.
 
 **Image collections.** Keep a contact sheet and its loupe on one selection. Enter or double-click opens the focused image. In the filmstrip, plain clicks and arrows browse without changing the batch. Keep Space available to mark a photo. Show the selected count on the batch command and provide a separately named single-photo action. Preserve the full image aspect ratio during inspection.
 
