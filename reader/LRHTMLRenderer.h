@@ -29,6 +29,9 @@ typedef struct {
                                         useSerif:(BOOL)useSerif
                                            theme:(LRReaderTheme)theme;
 
+// The value of an attribute in the inside of a tag, decoded, or nil.
++ (NSString *)attribute:(NSString *)name in:(NSString *)tag;
+
 // Returns YES only for safe clickable schemes (http, https, mailto).
 + (BOOL)isSafeLinkURL:(NSString *)href;
 

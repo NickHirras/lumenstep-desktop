@@ -4,7 +4,9 @@
 // Grr's non-executing tolerant HTML parser into a hardened editorial renderer.
 #import "LRHTMLRenderer.h"
 #import "../kit/LumenKit.h"
-#include <ctype.h>
+#include <stdlib.h>
+
+static inline BOOL lrSpace(unichar c) { return c == ' ' || (c >= 9 && c <= 13); }
 
 static NSDictionary *gEntityMap = nil;
 static NSString *gOverrideEntityPath = nil;
@@ -50,8 +52,8 @@ static BOOL lrIsSuppressedContainerTag(NSString *tag) {
     static NSSet *blocked = nil;
     if (!blocked) {
         blocked = [[NSSet alloc] initWithObjects:
-            @"script", @"style", @"iframe", @"object", @"embed", @"applet",
-            @"svg", @"math", @"form", @"input", @"button", @"select",
+            @"script", @"style", @"iframe", @"object", @"applet",
+            @"svg", @"math", @"form", @"button", @"select",
             @"textarea", @"noscript", @"template", @"head", @"title",
             @"canvas", @"audio", @"video", nil];
     }
@@ -80,22 +82,22 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
     NSString *lowerTarget = [targetName lowercaseString];
 
     while (i < len) {
-        while (i < len && isspace((unsigned char)[attrText characterAtIndex:i])) i++;
+        while (i < len && lrSpace([attrText characterAtIndex:i])) i++;
         if (i >= len) break;
         NSUInteger nameStart = i;
         while (i < len) {
             unichar c = [attrText characterAtIndex:i];
-            if (isspace((unsigned char)c) || c == '=' || c == '/' || c == '>') break;
+            if (lrSpace(c) || c == '=' || c == '/' || c == '>') break;
             i++;
         }
         if (i == nameStart) { i++; continue; }
         NSString *name = [[[attrText substringWithRange:NSMakeRange(nameStart, i - nameStart)] lowercaseString]
                           stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        while (i < len && isspace((unsigned char)[attrText characterAtIndex:i])) i++;
+        while (i < len && lrSpace([attrText characterAtIndex:i])) i++;
         NSString *val = @"";
         if (i < len && [attrText characterAtIndex:i] == '=') {
             i++;
-            while (i < len && isspace((unsigned char)[attrText characterAtIndex:i])) i++;
+            while (i < len && lrSpace([attrText characterAtIndex:i])) i++;
             if (i < len) {
                 unichar q = [attrText characterAtIndex:i];
                 if (q == '"' || q == '\'') {
@@ -106,7 +108,7 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
                     if (i < len && [attrText characterAtIndex:i] == q) i++;
                 } else {
                     NSUInteger valStart = i;
-                    while (i < len && !isspace((unsigned char)[attrText characterAtIndex:i]) && [attrText characterAtIndex:i] != '>') i++;
+                    while (i < len && !lrSpace([attrText characterAtIndex:i]) && [attrText characterAtIndex:i] != '>') i++;
                     val = [attrText substringWithRange:NSMakeRange(valStart, i - valStart)];
                 }
             }
@@ -118,6 +120,126 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
     return nil;
 }
 
+// Walks the markup of an article. Feeds are written by people and by programs
+// that make mistakes: a "<" may be a less-than sign, a quote or a comment may
+// never end, and a hidden element may never close. None of them may take the
+// rest of the article away.
+typedef struct {
+    NSString *html;      // unretained
+    NSUInteger at, length;
+    NSString *hidden;    // the element whose contents are left out, unretained
+    int hiddenDepth;
+    NSMutableSet *open;  // hidden elements that never close
+    BOOL quotesFail, noTagEnd, noCommentEnd; // known for the rest, so nothing is searched twice
+} LRMarkup;
+
+typedef struct {
+    NSString *name, *attributes;
+    BOOL closing;
+} LRTag;
+
+static LRMarkup lrMarkup(NSString *html) {
+    return (LRMarkup){ .html = html, .length = [html length], .open = [NSMutableSet set] };
+}
+
+static BOOL lrKnownTag(NSString *name) {
+    static NSSet *known;
+    if (!known) known = [[NSSet alloc] initWithArray:[@"a abbr article b blockquote br code dd div dl dt em embed figcaption "
+        "figure font footer h1 h2 h3 h4 h5 h6 header hr i iframe img input kbd li object ol p picture pre s script section "
+        "small source span strong style sub sup svg table tbody td th thead time tr u ul video" componentsSeparatedByString:@" "]];
+    return [known containsObject:name];
+}
+
+// At a "<". YES with `tag` when one starts here and is to be looked at, and NO
+// when `at` moved past something that is not shown. `text` is set when the
+// character is only a less-than sign.
+static BOOL lrNextTag(LRMarkup *m, LRTag *tag, BOOL *text) {
+    NSString *html = m->html;
+    NSUInteger len = m->length, i = m->at;
+    *text = NO;
+    unichar next = i + 1 < len ? [html characterAtIndex:i + 1] : 0;
+    if (next == '!' || next == '?') {
+        BOOL comment = i + 3 < len && [html characterAtIndex:i + 2] == '-' && [html characterAtIndex:i + 3] == '-';
+        if (comment && !m->noCommentEnd) {
+            NSRange end = [html rangeOfString:@"-->" options:NSLiteralSearch range:NSMakeRange(i + 2, len - i - 2)];
+            if (end.location != NSNotFound) { m->at = NSMaxRange(end); return NO; }
+            m->noCommentEnd = YES;
+        }
+        NSRange end = m->noTagEnd ? NSMakeRange(NSNotFound, 0)
+            : [html rangeOfString:@">" options:NSLiteralSearch range:NSMakeRange(i, len - i)];
+        if (end.location == NSNotFound) { m->noTagEnd = YES; m->at = MIN(len, i + (comment ? 4 : 2)); }
+        else m->at = NSMaxRange(end);
+        return NO;
+    }
+    tag->closing = next == '/';
+    NSUInteger from = i + (tag->closing ? 2 : 1), stop = from;
+    unichar first = from < len ? [html characterAtIndex:from] : 0;
+    if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z'))) { *text = YES; return NO; }
+    while (stop < len) {
+        unichar c = [html characterAtIndex:stop];
+        if (lrSpace(c) || c == '>' || c == '/') break;
+        stop++;
+    }
+    tag->name = [[html substringWithRange:NSMakeRange(from, stop - from)] lowercaseString];
+    NSUInteger end = NSNotFound;
+    if (!m->noTagEnd && !m->quotesFail) {
+        unichar quote = 0;
+        for (NSUInteger j = stop; j < len; j++) {
+            unichar c = [html characterAtIndex:j];
+            if (quote) { if (c == quote) quote = 0; }
+            else if (c == '"' || c == '\'') quote = c;
+            else if (c == '>') { end = j; break; }
+        }
+        if (end == NSNotFound) m->quotesFail = YES;
+    }
+    if (end == NSNotFound && !m->noTagEnd) {
+        end = [html rangeOfString:@">" options:NSLiteralSearch range:NSMakeRange(stop, len - stop)].location;
+        if (end == NSNotFound) m->noTagEnd = YES;
+    }
+    if (end == NSNotFound) {
+        // Cut off in the middle of a tag, or "x <y" in a sentence.
+        if (lrKnownTag(tag->name)) m->at = len;
+        else *text = YES;
+        return NO;
+    }
+    tag->attributes = [html substringWithRange:NSMakeRange(stop, end - stop)];
+    BOOL selfClosing = end > i && [html characterAtIndex:end - 1] == '/';
+    m->at = end + 1;
+    if (m->hidden) {
+        if ([tag->name isEqualToString:m->hidden]) {
+            if (tag->closing) { if (!--m->hiddenDepth) m->hidden = nil; }
+            else if (!selfClosing) m->hiddenDepth++;
+        }
+        return NO;
+    }
+    if (!tag->closing && lrIsSuppressedContainerTag(tag->name)) {
+        if (selfClosing || [m->open containsObject:tag->name]) return NO;
+        NSRange close = [html rangeOfString:[@"</" stringByAppendingString:tag->name]
+            options:NSLiteralSearch | NSCaseInsensitiveSearch range:NSMakeRange(m->at, len - m->at)];
+        BOOL code = [tag->name isEqualToString:@"script"] || [tag->name isEqualToString:@"style"];
+        if (close.location == NSNotFound) {
+            // Nothing after an unfinished script is meant to be read.
+            if (code) m->at = len;
+            else [m->open addObject:tag->name];
+            return NO;
+        }
+        // Quotes and signs in a script are not markup.
+        if (code) m->at = close.location;
+        m->hidden = tag->name;
+        m->hiddenDepth = 1;
+        return NO;
+    }
+    return YES;
+}
+
+// The text up to the next "<", or nil when it is left out.
+static NSString *lrNextText(LRMarkup *m, BOOL sign) {
+    NSUInteger start = m->at, from = start + (sign ? 1 : 0);
+    NSRange next = [m->html rangeOfString:@"<" options:NSLiteralSearch range:NSMakeRange(from, m->length - from)];
+    m->at = next.location == NSNotFound ? m->length : next.location;
+    return m->hidden ? nil : [LRHTMLRenderer decodeEntities:[m->html substringWithRange:NSMakeRange(start, m->at - start)]];
+}
+
 @implementation LRHTMLRenderer
 
 + (void)setEntityPlistPath:(NSString *)path {
@@ -126,6 +248,8 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
     [gEntityMap release];
     gEntityMap = nil;
 }
+
++ (NSString *)attribute:(NSString *)name in:(NSString *)tag { return lrParseAttributeValue(tag, name); }
 
 + (BOOL)isSafeLinkURL:(NSString *)href {
     if (![href length] || [href length] > 2048) return NO;
@@ -157,15 +281,17 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
     while (i < len) {
         unichar c = [input characterAtIndex:i];
         if (c != '&') {
-            [out appendFormat:@"%C", c];
-            i++;
+            NSRange next = [input rangeOfString:@"&" options:NSLiteralSearch range:NSMakeRange(i, len - i)];
+            NSUInteger end = next.location == NSNotFound ? len : next.location;
+            [out appendString:[input substringWithRange:NSMakeRange(i, end - i)]];
+            i = end;
             continue;
         }
         NSUInteger semi = i + 1;
         while (semi < len && semi < i + 12) {
             unichar sc = [input characterAtIndex:semi];
             if (sc == ';') break;
-            if (sc == '&' || sc == '<' || isspace((unsigned char)sc)) {
+            if (sc == '&' || sc == '<' || lrSpace(sc)) {
                 semi = len;
                 break;
             }
@@ -267,9 +393,6 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
     LRReaderPalette pal = [self paletteForTheme:theme];
 
     NSMutableAttributedString *result = [[[NSMutableAttributedString alloc] init] autorelease];
-    NSUInteger len = [html length];
-    NSUInteger i = 0;
-
     int boldDepth = 0;
     int italicDepth = 0;
     int underlineDepth = 0;
@@ -278,76 +401,23 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
     int preDepth = 0;
     int quoteDepth = 0;
     int headingLevel = 0;
-    int suppressedDepth = 0;
-    NSString *suppressedTag = nil;
     NSString *activeLink = nil;
     NSMutableArray *listStack = [NSMutableArray array]; // strings: @"ul" or @"ol:N"
     BOOL atLineStart = YES;
     BOOL lastWasSpace = NO;
 
-    while (i < len) {
-        unichar c = [html characterAtIndex:i];
-        if (c == '<') {
-            // HTML comment <!-- ... -->
-            if (i + 3 < len && [[html substringWithRange:NSMakeRange(i, 4)] isEqualToString:@"<!--"]) {
-                NSRange endComment = [html rangeOfString:@"-->" options:0 range:NSMakeRange(i + 4, len - (i + 4))];
-                if (endComment.location == NSNotFound) break;
-                i = NSMaxRange(endComment);
-                continue;
+    LRMarkup markup = lrMarkup(html);
+    while (markup.at < markup.length) {
+        BOOL sign = NO;
+        LRTag tag;
+        if ([html characterAtIndex:markup.at] == '<') {
+            if (!lrNextTag(&markup, &tag, &sign)) {
+                if (!sign) continue;
             }
-            // Find tag closing '>' (respecting quoted attribute strings)
-            NSUInteger j = i + 1;
-            unichar quoteChar = 0;
-            while (j < len) {
-                unichar tc = [html characterAtIndex:j];
-                if (quoteChar) {
-                    if (tc == quoteChar) quoteChar = 0;
-                } else {
-                    if (tc == '"' || tc == '\'') quoteChar = tc;
-                    else if (tc == '>') break;
-                }
-                j++;
-            }
-            if (j >= len) break;
-            NSString *rawTag = [[html substringWithRange:NSMakeRange(i + 1, j - (i + 1))]
-                                stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            i = j + 1;
-            if (![rawTag length]) continue;
-
-            BOOL isClosing = [rawTag hasPrefix:@"/"];
-            if (isClosing) {
-                rawTag = [[rawTag substringFromIndex:1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            }
-            BOOL selfClosing = [rawTag hasSuffix:@"/"];
-            if (selfClosing) {
-                rawTag = [[rawTag substringToIndex:[rawTag length] - 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            }
-
-            // Split tag name and attribute substring
-            NSUInteger nameEnd = 0;
-            while (nameEnd < [rawTag length] && !isspace((unsigned char)[rawTag characterAtIndex:nameEnd])) {
-                nameEnd++;
-            }
-            NSString *tagName = [[rawTag substringToIndex:nameEnd] lowercaseString];
-            NSString *attrsStr = (nameEnd < [rawTag length]) ? [rawTag substringFromIndex:nameEnd] : @"";
-
-            if (suppressedDepth > 0) {
-                if (!isClosing && !selfClosing && [tagName isEqualToString:suppressedTag]) {
-                    suppressedDepth++;
-                } else if (isClosing && [tagName isEqualToString:suppressedTag]) {
-                    suppressedDepth--;
-                    if (suppressedDepth == 0) suppressedTag = nil;
-                }
-                continue;
-            }
-
-            if (!isClosing && lrIsSuppressedContainerTag(tagName)) {
-                if (!selfClosing) {
-                    suppressedDepth = 1;
-                    suppressedTag = tagName;
-                }
-                continue;
-            }
+        } else tag.name = nil;
+        if (!sign && tag.name) {
+            NSString *tagName = tag.name, *attrsStr = tag.attributes;
+            BOOL isClosing = tag.closing;
 
             // Helper to append paragraph separator cleanly
             #define APPEND_NL(doubleBreak) do { \
@@ -365,7 +435,20 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
             } while (0)
 
             if ([tagName isEqualToString:@"br"]) {
+                // Two of them make a paragraph.
+                BOOL again = [[result string] hasSuffix:@"\n"];
+                APPEND_NL(again);
+            } else if ([tagName isEqualToString:@"tr"] || [tagName isEqualToString:@"dt"] ||
+                       [tagName isEqualToString:@"dd"] || [tagName isEqualToString:@"figcaption"]) {
                 APPEND_NL(NO);
+            } else if ([tagName isEqualToString:@"table"] || [tagName isEqualToString:@"figure"] ||
+                       [tagName isEqualToString:@"dl"]) {
+                APPEND_NL(YES);
+            } else if ([tagName isEqualToString:@"td"] || [tagName isEqualToString:@"th"]) {
+                if (!isClosing && !atLineStart) {
+                    [result appendAttributedString:[[[NSAttributedString alloc] initWithString:@"   "] autorelease]];
+                    lastWasSpace = YES;
+                }
             } else if ([tagName isEqualToString:@"hr"]) {
                 APPEND_NL(YES);
                 NSMutableParagraphStyle *ps = [[[NSMutableParagraphStyle alloc] init] autorelease];
@@ -383,7 +466,8 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
                 } else if (!atLineStart) {
                     APPEND_NL(YES);
                 }
-            } else if ([tagName isEqualToString:@"h1"] || [tagName isEqualToString:@"h2"] || [tagName isEqualToString:@"h3"] || [tagName isEqualToString:@"h4"]) {
+            } else if ([tagName isEqualToString:@"h1"] || [tagName isEqualToString:@"h2"] || [tagName isEqualToString:@"h3"] || [tagName isEqualToString:@"h4"] ||
+                       [tagName isEqualToString:@"h5"] || [tagName isEqualToString:@"h6"]) {
                 int lvl = [tagName characterAtIndex:1] - '0';
                 if (!isClosing) {
                     APPEND_NL(YES);
@@ -495,33 +579,30 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
             continue;
         }
 
-        // Collect text segment until next '<'
-        NSUInteger start = i;
-        while (i < len && [html characterAtIndex:i] != '<') i++;
-        if (suppressedDepth > 0) continue;
-
-        NSString *rawText = [html substringWithRange:NSMakeRange(start, i - start)];
-        NSString *decoded = [LRHTMLRenderer decodeEntities:rawText];
+        NSString *decoded = lrNextText(&markup, sign);
         if (![decoded length]) continue;
 
         NSMutableString *clean = [NSMutableString stringWithCapacity:[decoded length]];
         if (preDepth > 0) {
             [clean appendString:decoded];
         } else {
-            NSUInteger dlen = [decoded length];
+            NSUInteger dlen = [decoded length], kept = 0;
+            NSMutableData *letters = [NSMutableData dataWithLength:dlen * sizeof(unichar)];
+            unichar *kr = [letters mutableBytes];
             for (NSUInteger k = 0; k < dlen; k++) {
                 unichar dc = [decoded characterAtIndex:k];
                 if (dc == '\r' || dc == '\n' || dc == '\t' || dc == ' ') {
                     if (!atLineStart && !lastWasSpace) {
-                        [clean appendString:@" "];
+                        kr[kept++] = ' ';
                         lastWasSpace = YES;
                     }
                 } else {
-                    [clean appendFormat:@"%C", dc];
+                    kr[kept++] = dc;
                     atLineStart = NO;
                     lastWasSpace = NO;
                 }
             }
+            [clean appendString:[NSString stringWithCharacters:kr length:kept]];
         }
         if (![clean length]) continue;
 
@@ -619,76 +700,36 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
 
 + (NSString *)plainTextFromHTML:(NSString *)html {
     if (![html length]) return @"";
+    static NSSet *breaks;
+    if (!breaks) breaks = [[NSSet alloc] initWithArray:[@"p br div li tr td th dt dd hr ul ol table section article "
+        "blockquote pre figure figcaption h1 h2 h3 h4 h5 h6" componentsSeparatedByString:@" "]];
     NSMutableString *out = [NSMutableString stringWithCapacity:[html length]];
-    NSUInteger len = [html length];
-    NSUInteger i = 0;
-    int suppressedDepth = 0;
-    NSString *suppressedTag = nil;
     BOOL lastSpace = YES;
-
-    while (i < len) {
-        unichar c = [html characterAtIndex:i];
-        if (c == '<') {
-            if (i + 3 < len && [[html substringWithRange:NSMakeRange(i, 4)] isEqualToString:@"<!--"]) {
-                NSRange endC = [html rangeOfString:@"-->" options:0 range:NSMakeRange(i + 4, len - (i + 4))];
-                if (endC.location == NSNotFound) break;
-                i = NSMaxRange(endC);
-                continue;
-            }
-            NSUInteger j = i + 1;
-            unichar q = 0;
-            while (j < len) {
-                unichar tc = [html characterAtIndex:j];
-                if (q) { if (tc == q) q = 0; }
-                else { if (tc == '"' || tc == '\'') q = tc; else if (tc == '>') break; }
-                j++;
-            }
-            if (j >= len) break;
-            NSString *rawTag = [[html substringWithRange:NSMakeRange(i + 1, j - (i + 1))]
-                                stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            i = j + 1;
-            BOOL isClosing = [rawTag hasPrefix:@"/"];
-            if (isClosing) rawTag = [[rawTag substringFromIndex:1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            BOOL selfClosing = [rawTag hasSuffix:@"/"];
-            if (selfClosing) rawTag = [[rawTag substringToIndex:[rawTag length] - 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            NSUInteger ne = 0;
-            while (ne < [rawTag length] && !isspace((unsigned char)[rawTag characterAtIndex:ne])) ne++;
-            NSString *tagName = [[rawTag substringToIndex:ne] lowercaseString];
-
-            if (suppressedDepth > 0) {
-                if (!isClosing && !selfClosing && [tagName isEqualToString:suppressedTag]) suppressedDepth++;
-                else if (isClosing && [tagName isEqualToString:suppressedTag]) {
-                    suppressedDepth--;
-                    if (suppressedDepth == 0) suppressedTag = nil;
-                }
-                continue;
-            }
-            if (!isClosing && lrIsSuppressedContainerTag(tagName)) {
-                if (!selfClosing) { suppressedDepth = 1; suppressedTag = tagName; }
-                continue;
-            }
-            if (!lastSpace && ([tagName isEqualToString:@"p"] || [tagName isEqualToString:@"br"] ||
-                               [tagName isEqualToString:@"div"] || [tagName isEqualToString:@"li"] ||
-                               [tagName hasPrefix:@"h"])) {
+    LRMarkup markup = lrMarkup(html);
+    while (markup.at < markup.length) {
+        BOOL sign = NO;
+        if ([html characterAtIndex:markup.at] == '<') {
+            LRTag tag;
+            if (lrNextTag(&markup, &tag, &sign) && !lastSpace && [breaks containsObject:tag.name]) {
                 [out appendString:@" "];
                 lastSpace = YES;
             }
-            continue;
+            if (!sign) continue;
         }
-        NSUInteger start = i;
-        while (i < len && [html characterAtIndex:i] != '<') i++;
-        if (suppressedDepth > 0) continue;
-        NSString *seg = [LRHTMLRenderer decodeEntities:[html substringWithRange:NSMakeRange(start, i - start)]];
-        NSUInteger slen = [seg length];
-        for (NSUInteger k = 0; k < slen; k++) {
-            unichar sc = [seg characterAtIndex:k];
-            if (sc == ' ' || sc == '\n' || sc == '\r' || sc == '\t') {
-                if (!lastSpace) { [out appendString:@" "]; lastSpace = YES; }
-            } else {
-                [out appendFormat:@"%C", sc];
-                lastSpace = NO;
-            }
+        NSString *seg = lrNextText(&markup, sign);
+        NSUInteger length = [seg length], kept = 0;
+        if (!length) continue;
+        NSMutableData *letters = [NSMutableData dataWithLength:length * sizeof(unichar)];
+        unichar *text = [letters mutableBytes];
+        [seg getCharacters:text range:NSMakeRange(0, length)];
+        for (NSUInteger k = 0; k < length; k++) {
+            unichar c = text[k];
+            BOOL space = c == ' ' || c == '\n' || c == '\r' || c == '\t';
+            if (space && lastSpace) continue;
+            text[kept++] = space ? ' ' : c;
+            lastSpace = space;
         }
+        [out appendString:[NSString stringWithCharacters:text length:kept]];
     }
     return [out stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
