@@ -1358,6 +1358,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (NSString *)imageFormErrorForKey:(NSString *)key value:(NSString *)value;
 - (void)clearImageSheet;
 - (void)checkDrives:(NSTimer *)timer;
+- (BOOL)isItemAvailable:(NSMenuItem *)item;
 @end
 
 @implementation FilesLocationButton
@@ -8060,7 +8061,15 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
     }
 }
 
+// The menus are checked whole, once a second. Ask the disk once for all of their items.
 - (BOOL)validateMenuItem:(NSMenuItem *)item
+{
+    [[LMDisk shared] rememberFor:0.25];
+    @try { return [self isItemAvailable:item]; }
+    @finally { [[LMDisk shared] rememberFor:0]; }
+}
+
+- (BOOL)isItemAvailable:(NSMenuItem *)item
 {
     SEL action = [item action];
     if (LMWindowHasActiveSheet([self window])) return NO;

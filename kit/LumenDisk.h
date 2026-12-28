@@ -102,6 +102,7 @@ extern const NSTimeInterval LMDiskSilence;   // 10 s without an answer: say the 
     double mountsRead;
     NSUInteger readers, idle, unanswered, forgetAt;
     double allowance;              // what is left of -waitAtMost:, while rationed
+    NSTimeInterval remembers;      // how old an answer of a prompt place may be
     BOOL rationed;
 }
 + (LMDisk *)shared;
@@ -112,6 +113,10 @@ extern const NSTimeInterval LMDiskSilence;   // 10 s without an answer: say the 
 // The same, but never satisfied by a remembered answer: for Refresh, and
 // after the app itself changed something there.
 - (LMDiskAsk *)askAgain:(NSString *)kind path:(NSString *)path context:(id)context work:(LMDiskWork)work;
+// Until this is 0 again, a prompt place's answer stands in for this long too.
+// For one pass that asks the same for each of many things, such as a menu that
+// checks its items. Never for a change to the disk.
+- (void)rememberFor:(NSTimeInterval)seconds;
 // Change something on the disk, or ask what must be known before going on:
 // make a folder, rename, look for a free name. The work runs once and is
 // never shared, remembered or dropped. `then` is sent to `target` on the main

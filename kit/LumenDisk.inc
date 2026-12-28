@@ -346,6 +346,8 @@ static NSInteger lmDiskLongerMount(id a, id b, void *unused)
     return reading;
 }
 
+- (void)rememberFor:(NSTimeInterval)seconds { remembers = seconds; }
+
 - (LMDiskAsk *)known:(NSString *)kind path:(NSString *)path
 {
     pthread_mutex_lock(&lmDiskLock);
@@ -448,7 +450,8 @@ static NSInteger lmDiskLongerMount(id a, id b, void *unused)
     LMDiskAsk *last = [asks objectForKey:key];
     if (last && !last->finished && !last->cancelled) {
         ask = last;   // The same question is already on its way.
-    } else if (last && last->finished && !last->outdated && !again && slow && now - last->ended < LMDiskReuse) {
+    } else if (last && last->finished && !last->outdated && !again &&
+               now - last->ended < (slow ? LMDiskReuse : remembers)) {
         pthread_mutex_unlock(&lmDiskLock);
         return [[last retain] autorelease];
     }
