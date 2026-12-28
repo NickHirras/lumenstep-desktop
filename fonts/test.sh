@@ -34,6 +34,7 @@ podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 
     mkdir -m700 -p "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.local/share/fonts"
     python3 /desktop/decorations.py
     cp -r /desktop/config /tmp/config
+    sed -i "/<keyboard>/a <keybind key=\"F7\"><action name=\"MoveTo\" x=\"230\" y=\"136\"/></keybind>" /tmp/config/rc.xml
     LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen timeout 140 dbus-run-session -- \
         /opt/lumen/labwc-native -C /tmp/config -S "bash -x /work/fonts/native-test" 2>/out/labwc.log'
 test -s "$out/passed"

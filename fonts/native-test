@@ -33,7 +33,8 @@ launch() {
     wlrctl toplevel list state:active | grep -q "^LumenFonts:" || { wlrctl toplevel list; ps -L -p "$pid" -o pid,lwp,stat,pcpu,wchan,comm; grim /out/failure.png; exit 1; }
     grep -q libgnustep-wayland "/proc/$pid/maps"
     grep -q Lumen.theme/Lumen "/proc/$pid/maps"
-    grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+    for _ in {1..60}; do ! grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active" || return 0; sleep .1; done
+    echo "The panel never had the menu of Fonts" >&2; exit 1
 }
 close_app() {
     wtype -M ctrl -s 100 -k w -s 100 -m ctrl
@@ -74,12 +75,13 @@ expect() {
     done
 }
 launch fonts
+wtype -k F7 # the same place whether or not the dock was there first
 shot specimen
 check 'Google Sans Flex, Sans-Serif' slider
 wtype -k Right
 shot slider
 click 1271 392
-wtype -M ctrl -k a -m ctrl -s 100 "40" -k Return
+wtype -M ctrl -s 60 -k a -s 60 -m ctrl -s 100 "40" -k Return
 shot exact
 click 1180 313
 shot favorite
