@@ -14,7 +14,6 @@ import json
 import math
 import os
 from pathlib import Path
-import plistlib
 import re
 import shutil
 import signal
@@ -5250,94 +5249,39 @@ class Capture:
             self.status_note = 'Select a word or recognize text first.'
             self.publish()
             return
-        binary = self.root / 'opt/LumenDictionary.app/LumenDictionary'
-        if not binary.is_file():
-            binary = Path('/opt/LumenDictionary.app/LumenDictionary')
-        if not binary.is_file():
-            self.error = True
-            self.status_note = 'Dictionary is not installed.'
-            self.publish()
-            return
-        try:
-            xdg_cfg = os.getenv('XDG_CONFIG_HOME')
-            cfg_base = Path(xdg_cfg) if xdg_cfg else Path.home() / '.config'
-            src_plist = cfg_base / 'lumenstep/dictionary.plist'
-            state_data: dict = {}
-            if src_plist.is_file():
-                try:
-                    loaded = plistlib.loads(src_plist.read_bytes())
-                    if isinstance(loaded, dict):
-                        for k in ('history', 'favorites'):
-                            if isinstance(loaded.get(k), list):
-                                state_data[k] = loaded[k]
-                except (OSError, ValueError, plistlib.InvalidFileException):
-                    pass
-            state_data['reading'] = {'word': term, 'query': term, 'source': 'all', 'tab': 0}
-            lookup_path = self.runtime / 'lumen-dict-lookup.plist'
-            fd = os.open(lookup_path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, 'wb') as out:
-                plistlib.dump(state_data, out, fmt=plistlib.FMT_XML)
-            env = dict(os.environ, LUMEN_DICT_STATE=str(lookup_path))
-            if self.installed:
-                env['GNUSTEP_CONFIG_FILE'] = str(self.root / 'runtime.conf')
-            subprocess.Popen(
-                [str(binary), '-GSBackend', 'libgnustep-wayland', '-GSTheme', self.theme,
-                 '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
-                 '-NSMenuInterfaceStyle', 'NSWindows95InterfaceStyle'],
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            self.close_dialog()
-        except OSError:
-            self.error = True
-            self.status_note = 'Could not launch Dictionary.'
-            self.publish()
+        # Dictionary takes the word itself. A word starred there is kept with the others.
+        import reference_mcp
+
+        reference_mcp.activate_reference_outcome(
+            reference_mcp.dictionary_outcome(term), is_locked=self.locked,
+            perform=getattr(getattr(self.desktop, 'mcp', None), '_dbus_app_mcp_perform', lambda *_args: None),
+            launch=lambda _app, args: self._launch_desktop_app(
+                'Dictionary', 'opt/LumenDictionary.app/LumenDictionary', args, 'Dictionary is not installed.'))
 
     def _open_inspect_in_editor(self, raw_text: str):
         if not raw_text:
             self.status_note = 'No recognized text to open.'
             self.publish()
             return
+        self._open_draft(raw_text, f'Inspect {datetime.now():%Y-%m-%d %H-%M-%S}', '.txt')
+
+    def _open_draft(self, text: str, stem: str, suffix: str):
+        """Open the text in Editor as a private draft, which is still there after signing out."""
+        folder = default_drafts_dir()
+        target = folder / f'{stem} {os.urandom(2).hex()}{suffix}'
         try:
-            stamp = datetime.now().strftime('%Y-%m-%d %H-%M-%S')
-            target = self.runtime / f'Inspect {stamp}.txt'
-            fd = os.open(target, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+            folder.mkdir(parents=True, exist_ok=True)
+            os.chmod(folder, 0o700)
+            fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, 'w', encoding='utf-8') as out:
-                out.write(raw_text)
-            if hasattr(self.desktop, 'open'):
-                try:
-                    self.desktop.open('Editor', args=[str(target)])
-                    self.close_dialog()
-                    return
-                except Exception:
-                    pass
-            binary = self.root / 'opt/LumenEditor.app/LumenEditor'
-            if not binary.is_file():
-                binary = Path('/opt/LumenEditor.app/LumenEditor')
-            if not binary.is_file():
-                self.error = True
-                self.status_note = 'Editor is not installed.'
-                self.publish()
-                return
-            env = dict(os.environ)
-            if self.installed:
-                env['GNUSTEP_CONFIG_FILE'] = str(self.root / 'runtime.conf')
-            subprocess.Popen(
-                [str(binary), str(target), '-GSBackend', 'libgnustep-wayland', '-GSTheme', self.theme,
-                 '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
-                 '-NSMenuInterfaceStyle', 'NSWindows95InterfaceStyle'],
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            self.close_dialog()
-        except OSError:
+                out.write(text)
+        except OSError as error:
+            print('Draft not saved:', error, file=sys.stderr, flush=True)
             self.error = True
-            self.status_note = 'Could not open text in Editor.'
+            self.status_note = 'The text could not be saved for Editor. Check that there is free space.'
             self.publish()
+            return
+        self._launch_desktop_app('Editor', 'opt/LumenEditor.app/LumenEditor', [str(target)], 'Editor is not installed.')
 
     def _open_inspect_in_assistant(self, raw_text: str):
         if self.locked():
@@ -5470,30 +5414,7 @@ class Capture:
                 self.status_note = 'No table found to open.'
                 self.publish()
                 return
-            try:
-                drafts_dir = default_drafts_dir()
-                drafts_dir.mkdir(parents=True, exist_ok=True)
-                try:
-                    os.chmod(drafts_dir, 0o700)
-                except OSError:
-                    pass
-                stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
-                target = drafts_dir / f'inspect-table-{stamp}-{os.urandom(4).hex()}.md'
-                fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                with os.fdopen(fd, 'w', encoding='utf-8') as out:
-                    out.write(md_text)
-                os.chmod(target, 0o600)
-            except OSError:
-                self.error = True
-                self.status_note = 'Could not write table draft file.'
-                self.publish()
-                return
-            self._launch_desktop_app(
-                'Editor',
-                'opt/LumenEditor.app/LumenEditor',
-                [str(target)],
-                'Editor is not installed.',
-            )
+            self._open_draft(md_text, f'Table {datetime.now():%Y-%m-%d %H-%M-%S}', '.md')
             return
 
         if kind == 'open_url':

@@ -576,6 +576,19 @@ class CaptureInspectUnitTests(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(draft_file.lstat().st_mode), 0o600)
                 self.assertIn('| Metric | Value |', draft_file.read_text(encoding='utf-8'))
 
+                # 3. Recognized text is a draft that is still there after signing out, not a file of this session
+                ctrl._open_inspect_in_editor('Gate B12, 14:30')
+                app_name, ed_args = ctrl.desktop.opened[-1]
+                draft_file = Path(ed_args[0])
+                self.assertEqual((app_name, draft_file.parent), ('Editor', state_home / 'lumenstep/drafts'))
+                self.assertEqual(draft_file.read_text(encoding='utf-8'), 'Gate B12, 14:30')
+                self.assertEqual(stat.S_IMODE(draft_file.lstat().st_mode), 0o600)
+
+                # 4. Look Up gives Dictionary the word, so what is starred there is kept
+                ctrl._lookup_inspect_term('luminous')
+                self.assertEqual(ctrl.desktop.opened[-1], ('Dictionary', ['-Define', 'luminous']))
+                self.assertEqual(list(run_dir.iterdir()), [])
+
     @unittest.skipUnless(_HAS_PIL and shutil.which('tesseract') and shutil.which('zbarimg'), 'Pillow/tesseract/zbarimg required')
     def test_offline_inspect_image_ocr_qr_and_color(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -880,11 +893,11 @@ def _run_session():
         pump(0.5)
         print('[inspect-test] 6-7. Session memory & Dark screenshots PASSED', flush=True)
 
-        # 8. Exercise Look Up -> writes 0600 lookup plist & opens LumenDictionary
+        # 8. Look Up opens Dictionary at the word and leaves no file with it behind
         desktop.capture._lookup_inspect_term('luminous')
         pump(2.0, lambda: any(w['app_id'] == 'LumenDictionary' for w in snap_windows()))
-        lookup_plist = runtime / 'lumen-dict-lookup.plist'
-        assert lookup_plist.is_file() and stat.S_IMODE(lookup_plist.stat().st_mode) == 0o600
+        assert any(w['app_id'] == 'LumenDictionary' for w in snap_windows())
+        assert not (runtime / 'lumen-dict-lookup.plist').exists()
         subprocess.run(['wlrctl', 'toplevel', 'close', 'app_id:LumenDictionary'], check=False)
         pump(0.8)
         print('[inspect-test] 8. Dictionary Look Up PASSED', flush=True)
