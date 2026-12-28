@@ -1353,11 +1353,17 @@ def _session_uuid() -> str:
     return '-'.join(secrets.token_hex(n).upper() for n in (4, 2, 2, 2, 6))
 
 
-def _port(value: object) -> int:
-    """A port the TV named, or 0 where it named none."""
-    port = int(value or 0)
+TV_REFUSED = 'The TV refused to start mirroring. Restart it, then try again.'
+
+
+def _port(value: object, refused: str = TV_REFUSED) -> int:
+    """A port the receiver named, or 0 where it named none."""
+    try:
+        port = int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        port = -1
     if not 0 <= port <= 65535:
-        raise AirPlayMirroringError('The TV refused to start mirroring. Restart it, then try again.')
+        raise AirPlayMirroringError(refused)
     return port
 
 
@@ -1546,7 +1552,7 @@ def _over_wireless(local_ip: str) -> bool:
     return False
 
 
-def _sound_ports(reply: dict) -> tuple[int, int]:
+def _sound_ports(reply: dict, refused: str = TV_REFUSED) -> tuple[int, int]:
     """Where the receiver takes the sound's packets and where it is told the
     time, in either shape of its answer."""
     for stream in reply.get('streams') or ():
@@ -1557,7 +1563,7 @@ def _sound_ports(reply: dict) -> tuple[int, int]:
         for plain, kind in (('dataPort', 'streamConnectionTypeRTP'), ('controlPort', 'streamConnectionTypeRTCP')):
             named = connections.get(kind) if isinstance(connections, dict) else None
             ports.append(_port((named.get('streamConnectionKeyPort') if isinstance(named, dict) else 0)
-                               or stream.get(plain)))
+                               or stream.get(plain), refused))
         return ports[0], ports[1]
     return 0, 0
 

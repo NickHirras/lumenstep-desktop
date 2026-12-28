@@ -80,6 +80,10 @@ CLASSIC_KEY = int(
     '5e0fc875343ec782117625cdbf98447b', 16)
 
 
+# What is said of a speaker that names a port that cannot be.
+SPEAKER_REFUSED = 'The speaker answered with something unexpected. Restart it, then try again.'
+
+
 class SoundUnavailable(am.MirroringUnavailable):
     """This speaker takes sound in neither of the ways it is offered here."""
 
@@ -181,7 +185,7 @@ def _open_airplay2(host: str, port: int, opening: am._Opening, name: str, identi
             'sourceVersion': am.TV_SOURCE_VERSION, 'timingProtocol': 'NTP', 'timingPort': opening.clock.port,
             'osBuildVersion': '13F69', 'model': 'Linux', 'name': name,
         }, info, waiting)
-        event_port = int(reply.get('eventPort') or 0)
+        event_port = am._port(reply.get('eventPort'), SPEAKER_REFUSED)
         if event_port:
             opening.events = socket.create_connection((host, event_port), timeout=am.SETUP_TIMEOUT)
         code, _ = control.request('RECORD', url)
@@ -200,7 +204,7 @@ def _open_airplay2(host: str, port: int, opening: am._Opening, name: str, identi
                     raise
     except am.Refused as err:
         raise (NotShared if err.code in (403, 470) else SoundUnavailable)(str(err)) from None
-    ports = am._sound_ports(reply)
+    ports = am._sound_ports(reply, SPEAKER_REFUSED)
     if not all(ports):
         raise SoundUnavailable('The speaker named no ports for the sound.')
     sound = am.Sound(sound_data, sound_control, host, *ports, am.SealedSound(key), DELAY, sync_kind=SPEAKER_SYNC)

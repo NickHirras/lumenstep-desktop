@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import socket
 import subprocess
@@ -74,6 +75,27 @@ class StandInClassic(StandInReceiver):
 
     def named(self, name: str) -> list[tuple[dict, bytes]]:
         return [(headers, body) for asked, headers, body in self.asked if asked == name]
+
+
+class WrongPorts(StandInTelevision):
+    """An AirPlay 2 speaker that names a port no computer has, for `named`:
+    its events or the sound's own."""
+
+    def __init__(self, named: str, **options):
+        self.named = named
+        super().__init__(**options)
+
+    def _answer(self, method, path, body):
+        code, reply, kind = super()._answer(method, path, body)
+        if method == 'SETUP' and code == 200 and reply:
+            said = plistlib.loads(reply)
+            if self.named == 'events' and 'eventPort' in said:
+                said['eventPort'] = 70000
+            for stream in said.get('streams') or ():
+                if self.named == 'sound' and 'controlPort' in stream:
+                    stream['controlPort'] = 70000
+            reply = plistlib.dumps(said, fmt=plistlib.FMT_BINARY)
+        return code, reply, kind
 
 
 class Player:
@@ -395,6 +417,14 @@ class SpeakerTests(unittest.TestCase):
         subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=red:size=64x64:duration=1', str(silent)], check=True)
         self.assertEqual(self.player(self.speaker(), source=str(silent)).finish()['message'],
                          'This has no sound that can be played.')
+
+    def test_a_speaker_that_names_a_port_that_cannot_be(self):
+        path = self.folder / 'tone.wav'
+        tone(path, 0.5)
+        for named in ('events', 'sound'):
+            said = self.player(self.speaker(WrongPorts, named=named, features=HOMEPOD_FEATURES),
+                               source=str(path)).finish()
+            self.assertEqual((said['event'], said['message']), ('error', sound.SPEAKER_REFUSED), named)
 
     def test_a_speaker_that_goes_away(self):
         path = self.folder / 'tone.wav'
