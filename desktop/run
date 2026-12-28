@@ -43,7 +43,8 @@ if [[ $mode == native-capture-test ]]; then
         opts+=(--device="$LUMEN_VIDEO_DEVICE" --group-add keep-groups -e LUMEN_VIDEO_DEVICE)
     fi
 fi
-if [[ $mode == native-switcher-test ]]; then opts+=(-e LUMEN_SWITCHER_TEST=1); fi
+# GTK reads its icons in a sandbox of its own, which SELinux refuses inside a labeled container.
+if [[ $mode == native-switcher-test ]]; then opts+=(--security-opt label=disable -e LUMEN_SWITCHER_TEST=1); fi
 if [[ $mode == native-unresponsive-test ]]; then opts+=(-e LUMEN_UNRESPONSIVE_TEST=1 -e LUMEN_PING_TIMEOUT_MS=700); fi
 if [[ $mode == native-media-keys-test ]]; then opts+=(-e LUMEN_MEDIA_KEYS_TEST=1 -e LUMEN_MEDIA_KEYS_POWER=1 -e LUMEN_POWER_SYSFS=/tmp/fake-sysfs -e LUMEN_MEDIA_KEYS_STATE=/out/media-keys-state.json); fi
 if [[ $mode == native-gorm-test || $mode == native-interface-builder-test ]]; then opts+=(-e LUMEN_FAMILY_TEST=1 -e LUMEN_GORM_TEST=1); fi
