@@ -503,6 +503,65 @@ static void testWebURLs(void) {
     [s release];
 }
 
+static NSString *wholeText(LTSession *s) {
+    NSMutableString *text = [NSMutableString string];
+    for (NSUInteger row = 0; row < [s totalVirtualRows]; row++) {
+        if (row && ![s isVirtualRowContinuation:row]) [text appendString:@"\n"];
+        [text appendString:[s textInVirtualRow:row startCol:0 endCol:200 trimTrailing:YES]];
+    }
+    while ([text hasSuffix:@"\n"]) [text deleteCharactersInRange:NSMakeRange([text length] - 1, 1)];
+    return text;
+}
+
+static NSString *lettersOf(LTSession *s) {
+    return [[wholeText(s) componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] componentsJoinedByString:@""];
+}
+
+// libvterm ended the whole app when a wrapped line no longer fitted a smaller screen, as
+// when Find opened over a program that prints without end, and lost lines when it did not.
+static void testResizeKeepsWrappedLines(void) {
+    printf("[Test] Resizing keeps wrapped lines...\n");
+    LTSession *endless = [[LTSession alloc] initWithRows:10 cols:40 maxScrollback:500];
+    for (int i = 0; i < 100; i++) [endless feedOutputBytes:"0123456789abcdefghijklmnopq" length:27];
+    [endless resizeToRows:8 cols:40 pixelWidth:0 pixelHeight:0];
+    [endless resizeToRows:8 cols:33 pixelWidth:0 pixelHeight:0];
+    [endless feedOutputBytes:"\r\nafter" length:7];
+    LT_ASSERT([wholeText(endless) hasSuffix:@"opq\nafter"] || [wholeText(endless) hasSuffix:@"\nafter"], "Output goes on after an endless line");
+    LT_ASSERT([wholeText(endless) length] == 2706, "An endless line is kept whole, got %lu", (unsigned long)[wholeText(endless) length]);
+    [endless release];
+
+    LTSession *full = [[LTSession alloc] initWithRows:6 cols:20 maxScrollback:50];
+    [full feedOutputBytes:"--------------------\r\n$ make" length:28];
+    [full resizeToRows:4 cols:30 pixelWidth:0 pixelHeight:0];
+    [full feedOutputBytes:"\r$ made" length:7];
+    LT_ASSERT([wholeText(full) isEqual:@"--------------------\n$ made"], "The cursor stays below a full row: %s", [wholeText(full) UTF8String]);
+    [full release];
+
+    srand(7);
+    int lost = 0;
+    for (int round = 0; round < 300; round++) {
+        NSAutoreleasePool *pool = [NSAutoreleasePool new];
+        LTSession *s = [[[LTSession alloc] initWithRows:3 + rand() % 8 cols:6 + rand() % 20 maxScrollback:5000] autorelease];
+        for (int step = 0; step < 25; step++) {
+            for (int n = rand() % 60; n > 0; n--) {
+                char letter = (char)('a' + rand() % 26);
+                [s feedOutputBytes:&letter length:1];
+            }
+            if (rand() % 3) [s feedOutputBytes:"\r\n" length:2];
+            if (rand() % 3) continue;
+            // While another screen covers the shell's, libvterm hands over the wrong rows. It only has to survive.
+            BOOL covered = round % 4 == 0;
+            if (covered) [s feedOutputBytes:"\x1b[?1049h" length:8];
+            NSString *before = lettersOf(s);
+            [s resizeToRows:2 + rand() % 12 cols:4 + rand() % 30 pixelWidth:0 pixelHeight:0];
+            if (covered) [s feedOutputBytes:"\x1b[?1049l" length:8];
+            else if (![before isEqual:lettersOf(s)]) lost++;
+        }
+        [pool release];
+    }
+    LT_ASSERT(!lost, "Text was lost by %d resizes", lost);
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
 
@@ -515,6 +574,7 @@ int main(void) {
     testColorsAndAttributes();
     testUnicodeAndWideChars();
     testTitleScrollbackAndSearch();
+    testResizeKeepsWrappedLines();
     testInteractiveShellResizeCtrlAndExit();
     testStubbornChildCleanup();
     testElevatedPrivilegeDetection();

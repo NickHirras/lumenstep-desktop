@@ -89,6 +89,11 @@ typedef struct {
     BOOL dirtyPending;
     NSUInteger pushedLinesBatch;
     NSUInteger evictedLines;
+
+    // While the screen is resized
+    BOOL resizing;
+    BOOL keepsScrollback;
+    int rowsMoved; // to or from the scrollback
 }
 
 - (id)initWithRows:(int)initialRows cols:(int)initialCols maxScrollback:(NSUInteger)maxLines;

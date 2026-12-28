@@ -1257,6 +1257,56 @@ static BOOL lt_draws_its_input(const struct termios *tio) {
     return cols;
 }
 
+// libvterm 0.3.3 reads in front of its cells when the top row continues a line that has
+// scrolled off. The scrollback knows that such a line goes on.
+- (void)_forgetLineAboveScreen {
+    ((VTermLineInfo *)vterm_state_get_lineinfo(vstate, 0))->continuation = 0;
+}
+
+// Another number of rows, each kept as it is: reflow would lose what is left of a wrapped
+// line that no longer fits, end the whole app if the cursor was in it, and otherwise move
+// the cursor up when the row above it is full.
+- (void)_setRowCount:(int)count {
+    int before = rows;
+    if (count == before) return;
+    BOOL *joined = calloc((size_t)before, sizeof(BOOL));
+    for (int row = 0; joined && row < before; row++) joined[row] = vterm_state_get_lineinfo(vstate, row)->continuation;
+    rowsMoved = 0;
+    resizing = YES;
+    // The shell's screen under another one keeps its line breaks this way.
+    vterm_screen_enable_reflow(vscreen, altScreen && count > before);
+    vterm_set_size(vt, count, cols);
+    vterm_screen_enable_reflow(vscreen, true);
+    resizing = NO;
+    // Without reflow libvterm forgets which rows continue the one before.
+    int shift = count < before ? -rowsMoved : rowsMoved;
+    for (int row = 1; joined && !altScreen && row < before; row++)
+        if (row + shift > 0 && row + shift < count)
+            ((VTermLineInfo *)vterm_state_get_lineinfo(vstate, row + shift))->continuation = joined[row];
+    free(joined);
+}
+
+// Lines wrap anew on a screen with room for them all.
+- (void)_resizeScreenToRows:(int)newRows cols:(int)newCols {
+    int oldRows = rows;
+    [self _forgetLineAboveScreen];
+    if (newCols != cols) {
+        keepsScrollback = YES;
+        BOOL wrapped = altScreen;
+        for (int row = 1; row < oldRows; row++) wrapped |= vterm_state_get_lineinfo(vstate, row)->continuation;
+        [self _setRowCount:oldRows * ((cols + newCols - 1) / newCols + 1)];
+        if (!wrapped) { // no row is full then, see above
+            vterm_screen_enable_reflow(vscreen, false);
+            vterm_set_size(vt, rows, cols + 1);
+            vterm_screen_enable_reflow(vscreen, true);
+        }
+        vterm_set_size(vt, rows, newCols);
+        keepsScrollback = NO;
+        [self _setRowCount:MIN(oldRows, newRows)];
+    }
+    [self _setRowCount:newRows];
+}
+
 - (void)resizeToRows:(int)newRows
                 cols:(int)newCols
           pixelWidth:(int)pxWidth
@@ -1267,14 +1317,13 @@ static BOOL lt_draws_its_input(const struct termios *tio) {
         return;
     }
 
-    rows = newRows;
-    cols = newCols;
-
     if (vt) {
-        vterm_set_size(vt, rows, cols);
+        [self _resizeScreenToRows:newRows cols:newCols];
         vterm_screen_flush_damage(vscreen);
         vterm_state_get_cursorpos(vstate, &cursorPos);
     }
+    rows = newRows;
+    cols = newCols;
 
     if (masterFd >= 0) {
         struct winsize ws;
@@ -1614,6 +1663,8 @@ static BOOL lt_draws_its_input(const struct termios *tio) {
         case VTERM_PROP_ALTSCREEN: {
             BOOL nextAlt = (val->boolean != 0);
             if (nextAlt != altScreen) {
+                // The shell's screen is resized too while another one covers it.
+                if (nextAlt) [self _forgetLineAboveScreen];
                 altScreen = nextAlt;
                 dirtyPending = YES;
                 if (delegate &&
@@ -1721,9 +1772,11 @@ static BOOL lt_blank_cell(const VTermScreenCell *cell) {
 
     // libvterm has already shifted line info when it pushes the old top
     // row. Row zero tells us whether the *next* row continues this one.
+    // Resizing pushes several rows before it moves any.
     BOOL cont = NO;
-    if (vstate) {
-        const VTermLineInfo *info = vterm_state_get_lineinfo(vstate, 0);
+    int next = resizing ? ++rowsMoved : 0;
+    if (vstate && !(resizing && altScreen)) {
+        const VTermLineInfo *info = vterm_state_get_lineinfo(vstate, next);
         if (info && info->continuation) {
             cont = YES;
         }
@@ -1758,7 +1811,8 @@ static BOOL lt_blank_cell(const VTermScreenCell *cell) {
 
     NSUInteger slot = (sbHead + sbCount - 1) % sbCapacity;
     LTScrollbackLine *line = &sbLines[slot];
-    int copyCols = (line->kept < lineCols) ? line->kept : lineCols;
+    if (keepsScrollback || line->kept > lineCols) return 0; // the screen would cut it off
+    int copyCols = line->kept;
 
     if (line->cells && copyCols > 0) {
         memcpy(cells, line->cells, (size_t)copyCols * sizeof(VTermScreenCell));
@@ -1778,6 +1832,7 @@ static BOOL lt_blank_cell(const VTermScreenCell *cell) {
     line->cols = 0;
     line->continuesToNext = NO;
     sbCount--;
+    rowsMoved++;
     dirtyPending = YES;
     return 1;
 }
