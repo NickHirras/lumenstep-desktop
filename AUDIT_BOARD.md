@@ -134,6 +134,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **A recording was lost** when Recorder crashed, and deleted when the disk was full. It is now written as it is made, and found again at the next start. Without a microphone Recorder says so, where it used to save silence. Covered by `recorder/tests.m`.
 - **Miracast showed the screen to whoever connected first.** Only the TV that was chosen gets it. Covered by `desktop/test_casting.py`.
 - **A cast to a TV that was switched off** was still called casting, and one malformed answer stopped it from ever noticing. Answers without end no longer hang. Covered by `desktop/test_casting.py`.
+- **An AirPlay cast** ends when its device is switched off, and what belongs to a stopped cast never touches the next one. Only devices on this network are listed, a Wi-Fi Direct screen is offered on that link alone, and a device that merely goes by a paired TV's name gets nothing. Covered by `desktop/test_casting.py`.
 - **A channel that dropped or froze** stayed dead. It opens again by itself. Channel lists from the internet can no longer name files on the computer. Covered by `tv/tests_resilience.m`.
 - **Recording a channel** stops before the disk is full.
 - **Listen** read every song again at each start, and forgot the library when its drive was not plugged in. Covered by `music/tests_engine.m`.
@@ -186,6 +187,5 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.
 - Lists that act at once may move the selection to a neighbor when an item goes away, as Activity Monitor did (`LMCollectionSelection` in the kit).
 - Calendar gives its reminders only while it is open.
-- An AirPlay cast does not notice when its TV is switched off.
 - GNUstep ignores Shift in menu shortcuts, so Ctrl+Shift with a letter can run the plain Ctrl command. Listen and Watch work around it.
 - Fonts cannot change favorites again once the list of them is damaged.
