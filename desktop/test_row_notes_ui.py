@@ -537,9 +537,8 @@ def check_pairing(d):
     # A speaker's password is asked for in the same sheet, hidden, and once more when it was not right.
     for wrong in (False, True):
         ask('casting', 'password', 'Kitchen Speaker', wrong=wrong)
-        d.node('“Kitchen Speaker” asks for a password')
+        said = d.node('“Kitchen Speaker” asks for a password').get_description()
         d.focused('Password')
-        said = focused().get_description()
         assert ('That is not its password.' in said) == wrong, said
         page.shot('password-wrong' if wrong else 'password')
         assert d.press('Return') == [] and not gone()       # nothing typed yet

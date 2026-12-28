@@ -119,7 +119,9 @@ static void secretsAndWork(NSWindow *win) {
     assert(!labelIn(sheet, @"Changing it…") && labelIn(sheet, @"That isn’t it."));
     assert(![[sheet stringForKey:@"old"] length] && [[sheet stringForKey:@"new"] isEqual:@"river stone"]);
     assert(shows(new, @"river stone"));
+    assert([[sheet accessibilityHelp] hasPrefix:@"That isn’t it. "]);  // a hidden field says nothing itself
     [[old currentEditor] insertText:@"brook"];
+    assert([[sheet accessibilityHelp] rangeOfString:@"That isn’t it."].location == NSNotFound);
     assert(!labelIn(sheet, @"That isn’t it.") && [[sheet stringForKey:@"old"] isEqual:@"brook"]);
 
     // Not the fault of an answer: the reason is under them all, and Return tries again.

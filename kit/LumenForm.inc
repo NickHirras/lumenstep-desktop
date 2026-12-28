@@ -1799,6 +1799,14 @@ static void LMAnnounce(NSView *view, NSString *text) {
     return disclosure;
 }
 
+// Nothing about a hidden field is exported but its name, so the sheet says what was wrong with it.
+- (NSString *)accessibilityHelp {
+    NSString *words = [super accessibilityHelp];
+    for (LMFormSheetRow *row in entries)
+        if (row->textInput && row->textInput->secret && row->textInput->invalid)
+            words = [NSString stringWithFormat:@"%@ %@", [row->textInput->hint stringValue], words];
+    return words;
+}
 - (void)focusFieldForKey:(NSString *)key selectingRange:(NSRange)range {
     NSTextField *field = [self fieldForKey:key];
     if (!field || ![self window]) return;
