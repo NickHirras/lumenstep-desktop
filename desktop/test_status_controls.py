@@ -59,18 +59,46 @@ class NetworkTests(unittest.TestCase):
         s.data = self.read(permission='no')
         with self.assertRaises(ValueError):
             s.wireless_task('wireless', 0)
-        s.networks = [(('Sample', 'WPA2'), (True, 42, 'sample'))]
-        for index in (-1, 0):
+        home = dict(ssid='Home', bssid='home', uuid='1', connected=True, saved=True, joinMode='connected', bars=4)
+        cafe = dict(ssid='Cafe', bssid='cafe', uuid='', connected=False, saved=False, joinMode='open', bars=2)
+        s.data = self.read()
+        s.networks, s.saved = [home, cafe], [('Cabin', '2')]
+        # A request names one of the networks this page listed, and nothing else.
+        for key, value in (('join', ['home', '']), ('join', ['elsewhere', '']), ('join', ['cafe', 1]), ('join', [0, '']),
+                           ('connect', 'cafe'), ('forget', '--help'), ('forget', 0)):
             with self.assertRaises(ValueError):
-                s.wireless_task('join', [index, ''])
+                s.wireless_task(key, value)
         s.pool.submit.assert_not_called()
-        s.networks = [(('Sample', '--'), (False, 42, 'sample'))]
-        with patch.object(wifi, 'join') as join:
-            s.wireless_task('join', [0, 'ignored'])
-            s.pool.submit.call_args.args[0]()
-            join.assert_called_once_with('sample', None)
-            with self.assertRaises(ValueError):
-                s.wireless_task('saved', '')
+        for key, value, command in (('join', ['cafe', 'ignored'], None), ('connect', '1', 'up'), ('forget', '2', 'delete')):
+            s.network_busy = False
+            with patch.object(wifi, 'join') as join, patch.object(wifi, 'nm') as nm:
+                s.wireless_task(key, value)
+                s.pool.submit.call_args.args[0]()
+                if command:
+                    nm.assert_called_once_with('connection', command, 'uuid', value)
+                else:
+                    join.assert_called_once_with('cafe', None)
+        with self.assertRaises(ValueError):
+            s.wireless_task('saved', '')
+
+    def test_the_list_stays_while_joining_and_is_read_again_after(self):
+        s = settings.Settings.__new__(settings.Settings)
+        s.live, s.channel, s.pool, s.network_busy = Mock(), object(), Mock(), False
+        s.data, s.refresh, s.publish = self.read(), Mock(), Mock()
+        cafe = dict(ssid='Cafe', bssid='cafe', uuid='', connected=False, saved=False, joinMode='open', bars=2)
+        s.networks, s.saved = [cafe], []
+        with patch.object(settings.GLib, 'idle_add', side_effect=lambda job, *args: job(*args)), \
+                patch.object(wifi, 'join'), patch.object(wifi, 'nearby_entries', return_value=[]) as look:
+            s.wireless_task('join', ['cafe', ''])
+            self.assertEqual((s.note, s.networks), ('Connecting…', [cafe]))
+            def finish():
+                job, done = s.pool.submit.call_args.args[0], s.pool.submit.return_value.add_done_callback.call_args.args[0]
+                done(Mock(result=Mock(return_value=job()), exception=Mock(return_value=None)))
+            finish()
+            self.assertEqual((s.note, s.network_busy), ('Connected to Cafe.', True))
+            finish()
+            look.assert_called_once_with(rescan=False)
+            self.assertEqual((s.note, s.network_busy, s.networks), ('Connected to Cafe.', False, []))
 
 
 class PowerTests(unittest.TestCase):

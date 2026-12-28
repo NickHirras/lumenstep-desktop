@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-import time
 import unittest
 from unittest.mock import patch
 import os
@@ -9,9 +8,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv
 testenv.isolate()
 
-import gi
-gi.require_version('Gtk', '3.0')
-from gi.repository import Gtk, GLib
 import wifi
 
 AP = r':00\:01\:02\:03\:04\:05:95:WPA2:Office\: North'
@@ -38,21 +34,19 @@ class WifiTests(unittest.TestCase):
                 wifi.join('00:01:02:03:04:05', 'a\nb')
             run.assert_called_once()
 
-    def test_picker(self):
-        parent = Gtk.Window()
-        self.addCleanup(parent.destroy)
-        with patch.object(wifi, 'nm', return_value=AP):
-            picker = wifi.Picker(parent, lambda: None)
-            deadline = time.monotonic() + 2
-            while not picker.rows.get_children() and time.monotonic() < deadline:
-                GLib.MainContext.default().iteration(False)
-            line, = picker.rows.get_children()
-            line.get_children()[-1].clicked()
-            prompt, = [w for w in Gtk.Window.list_toplevels() if w.get_transient_for() == picker.window]
-            field, = [w for w in prompt.get_content_area().get_children() if isinstance(w, Gtk.Entry)]
-            self.assertFalse(field.get_visibility())
-            prompt.response(Gtk.ResponseType.CANCEL)
-            picker.window.destroy()
+    def test_rows_for_settings(self):
+        rows = '\n'.join([AP, r':00\:01\:02\:03\:04\:07:20::Cafe', r':00\:01\:02\:03\:04\:08:90:WPA2 802.1X:Office',
+                          r'*:00\:01\:02\:03\:04\:09:70:WPA2:Home', r':00\:01\:02\:03\:04\:0A:10:WPA2:Cabin'])
+        saved = '1:wifi:Home\n2:802-11-wireless:Cabin'
+        with patch.object(wifi, 'nm', side_effect=[rows, saved]) as nm:
+            entries = wifi.nearby_entries(rescan=False)
+        self.assertEqual(nm.call_args_list[0].args[-2:], ('--rescan', 'no'))
+        self.assertEqual([wifi.network_row(entry) for entry in entries], [
+            dict(id='1', name='Home', bars=3, state='connected'),
+            dict(id='2', name='Cabin', bars=1, state='saved'),
+            dict(id='00:01:02:03:04:05', name='Office: North', bars=4, state='password'),
+            dict(id='00:01:02:03:04:08', name='Office', bars=4, state='editor'),
+            dict(id='00:01:02:03:04:07', name='Cafe', bars=1, state='open')])
 
 
 if __name__ == '__main__':

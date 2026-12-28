@@ -1989,7 +1989,8 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     NSTextField *mcpSrvNameField, *mcpSrvCmdField, *mcpSrvArgsField;
     BOOL showAllFileTypes, addingCustomAgent;
     LMLabeledField *custom;
-    NSPopUpButton *networks, *saved;
+    NSString *joining;      // the network whose password is being asked for
+    BOOL sawNetworks;       // this visit to Network has looked for them
     LMScrollView *sidebar, *content, *feedback;
     LMLoadingIndicator *busyIndicator;
     int page, tab, actionsTab, lastPage, lastTab;   // tab is Input Devices' own, actionsTab Actions & AI's
@@ -2065,6 +2066,8 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 - (NSArray *)formatOptionsFor:(NSString *)typed;
 - (void)formatsChosen:(LMOptionSheet *)asked;
 - (void)turnMinute;
+- (void)connectionDetails;
+- (void)wifiAction:(NSString *)action;
 - (void)changeTimeZone;
 - (void)hardwareReportRows;
 - (void)reviewHardwareReport;
@@ -4979,7 +4982,7 @@ static BOOL wholeState(id message) {
             for (NSDictionary *account in field(field(state,@"online"),@"accounts"))
                 if ([field(account,@"id") isEqual:value]) { [self send:key value:value]; break; }
         } else if ([key isEqual:@"forget"]) {
-            if ([value isEqual:field(state,@"saved")]) [self send:key value:[decision objectAtIndex:1]];
+            [self send:key value:value];
         } else if ([key isEqual:@"bluetooth.forget"] || [key isEqual:@"printers.remove"]) {
             [self send:key value:value];
         } else if ([key isEqual:@"continuity.unpair"] || [key isEqual:@"casting.forget"]) {
@@ -5023,7 +5026,7 @@ static BOOL wholeState(id message) {
     [self render];
 }
 - (void)act:(NSControl *)sender key:(NSString *)key {
-    if (!key || [key isEqual:@"profiles"] || [key isEqual:@"typing"]) return;
+    if (!key || [key isEqual:@"typing"]) return;
     if ([key isEqual:@"password"]) key=@"join";
     if ([key isEqual:@"place.name"] || [key isEqual:@"place.set"]) {
         NSString *typed=[[controls objectForKey:@"place.name"] stringValue];
@@ -5073,11 +5076,7 @@ static BOOL wholeState(id message) {
             confirm:@"Clear Recent Files" request:[NSArray arrayWithObject:key]];
         return;
     }
-    if ([key isEqual:@"nearby"]) {
-        [[controls objectForKey:@"password"] setStringValue:@""];
-        [self render];
-        return;
-    }
+    if ([key hasPrefix:@"wifi."]) { [self wifiAction:[key substringFromIndex:5]]; return; }
     if ([key isEqual:@"motion"]) {
         BOOL on=[(NSSwitch *)sender state]==NSOnState;
         NSUserDefaults *defaults=[NSUserDefaults standardUserDefaults];
@@ -5507,18 +5506,14 @@ static BOOL wholeState(id message) {
     }
     if ([key isEqual:@"schedule"]) { [light setTag:0]; [dark setTag:0]; }
     if ([key isEqual:@"join"]) {
-        if ([networks indexOfSelectedItem]<0) return;
-        value=[NSArray arrayWithObjects:[NSNumber numberWithInteger:[networks indexOfSelectedItem]],
-            [[controls objectForKey:@"password"] stringValue] ?: @"",nil];
-        [[controls objectForKey:@"password"] setStringValue:@""];
-    } else if ([key isEqual:@"connect"] || [key isEqual:@"forget"]) {
-        if ([saved indexOfSelectedItem]<0) return;
-        value=[NSNumber numberWithInteger:[saved indexOfSelectedItem]];
-        if ([key isEqual:@"forget"]) {
-            [self review:@"Forget network?" reason:[NSString stringWithFormat:@"Remove the saved connection %@?",[saved titleOfSelectedItem]]
-                confirm:@"Forget" request:[NSArray arrayWithObjects:key,value,field(state,@"saved"),nil]];
-            return;
+        NSString *typed=[[controls objectForKey:@"password"] stringValue];
+        if (!joining || number(state,@"networkBusy")) return;
+        if (![typed length]) {
+            [self answer:@"Type the password of this network first." error:YES];
+            [self focusControl:[controls objectForKey:@"password"]]; return;
         }
+        value=[NSArray arrayWithObjects:joining,typed,nil];
+        [[controls objectForKey:@"password"] setStringValue:@""];
     } else if ([key isEqual:@"suspend"]) {
         [self review:@"Suspend this computer?" reason:@"Save your work before suspending." confirm:@"Suspend" request:[NSArray arrayWithObject:key]];
         return;
@@ -5544,6 +5539,42 @@ static BOOL wholeState(id message) {
     else if ([sender isKindOfClass:[NSSwitch class]]) value=[NSNumber numberWithInteger:[(NSSwitch *)sender state]];
     else if ([sender isKindOfClass:[NSButton class]]) value=[NSNumber numberWithInteger:[(NSButton *)sender state]];
     [self send:key value:value];
+}
+- (NSString *)networkNamed:(NSString *)networkID {
+    for (NSString *known in words(@"networks|saved"))
+        for (NSDictionary *network in field(state,known))
+            if ([text(network,@"id") isEqual:networkID]) return text(network,@"name");
+    return nil;
+}
+- (void)wifiAction:(NSString *)action {
+    NSRange dot=[action rangeOfString:@"."];
+    NSString *verb=dot.length ? [action substringToIndex:dot.location] : action;
+    NSString *networkID=dot.length ? [action substringFromIndex:dot.location+1] : @"";
+    if ([verb isEqual:@"cancel"]) {
+        NSString *from=[[joining retain] autorelease];
+        [joining release]; joining=nil;
+        [[controls objectForKey:@"password"] setStringValue:@""];
+        [self render];
+        [self focusControl:[controls objectForKey:[@"wifi.join." stringByAppendingString:from ?: @""]]];
+        return;
+    }
+    NSString *name=[self networkNamed:networkID];
+    if (!name || number(state,@"networkBusy")) return;
+    if ([verb isEqual:@"connect"]) [self send:@"connect" value:networkID];
+    else if ([verb hasPrefix:@"forget"])
+        [self review:[NSString stringWithFormat:@"Forget %@?",name]
+            reason:@"This computer will no longer join it on its own. You need its password to join again."
+            confirm:@"Forget" request:[NSArray arrayWithObjects:@"forget",networkID,nil]];
+    else if ([verb isEqual:@"join"]) {
+        for (NSDictionary *network in field(state,@"networks"))
+            if ([text(network,@"id") isEqual:networkID] && [text(network,@"state") isEqual:@"open"]) {
+                [self send:@"join" value:[NSArray arrayWithObjects:networkID,@"",nil]]; return;
+            }
+        [[controls objectForKey:@"password"] setStringValue:@""];
+        [joining release]; joining=[networkID copy];
+        [self render];
+        [self focusControl:[controls objectForKey:@"password"]];
+    }
 }
 - (NSDictionary *)printer:(NSString *)printerID {
     for (NSDictionary *printer in field(field(state,@"printers"),@"printers"))
@@ -6086,56 +6117,100 @@ static BOOL wholeState(id message) {
                  kind0:isPad ? InputVisualPadLeft : InputVisualMouseLeft title0:@"Left" caption0:@"Standard primary click"
                  kind1:isPad ? InputVisualPadRight : InputVisualMouseRight title1:@"Right" caption1:@"Swapped for left-handed use"];
 }
+// The networks in reach, each with what a person can do about it. Only its signal and its state are told apart.
+// A button beside others that say the same: a screen reader and the tooltip hear what it is about.
+- (NSButton *)button:(NSString *)name about:(NSString *)whole key:(NSString *)key {
+    NSButton *b=[self control:[SettingsObjectButton class] key:key];
+    [b setTitle:name]; [b setToolTip:whole]; return b;
+}
+- (void)wifiRow:(NSDictionary *)network ready:(BOOL)ready {
+    NSString *name=text(network,@"name"), *kind=text(network,@"state"), *networkID=text(network,@"id");
+    NSString *strength=[words(@"Very weak signal|Weak signal|Fair signal|Good signal|Strong signal")
+        objectAtIndex:MAX(0,MIN(4,number(network,@"bars")))];
+    BOOL connected=[kind isEqual:@"connected"], known=connected || [kind isEqual:@"saved"], open=[kind isEqual:@"open"];
+    BOOL other=!known && !open && ![kind isEqual:@"password"], editor=number(state,@"editor");
+    NSString *about=connected ? @"Connected" : known ? @"Saved" : open ? @"No password. Others nearby may see what you do" :
+        other ? (editor ? @"Needs a work or school sign-in" : @"Needs a work or school sign-in. To join, install Advanced Network Configuration from Store") : nil;
+    NSMutableArray *buttons=[NSMutableArray array];
+    if (known && [networkID length]) {
+        NSButton *forget=[self button:@"Forget…" about:[NSString stringWithFormat:@"Forget %@",name]
+            key:[@"wifi.forget." stringByAppendingString:networkID]];
+        [forget setEnabled:ready];
+        [buttons addObject:forget];
+    }
+    if (!connected) {
+        NSString *verb=other && !editor ? @"wifi.other" : other ? @"editor" : known ? [@"wifi.connect." stringByAppendingString:networkID] :
+            [@"wifi.join." stringByAppendingString:networkID];
+        NSButton *join=[self button:other && editor ? @"Set Up…" : known ? @"Connect" : open ? @"Join" : @"Join…"
+            about:[NSString stringWithFormat:@"%@ %@",known ? @"Connect to" : other && editor ? @"Set up" : @"Join",name] key:verb];
+        [join setEnabled:ready && (!other || editor)];
+        [buttons addObject:join];
+    }
+    LMPreferenceRow *row=[form addRow:name controls:buttons];
+    [row setDetail:!about ? strength : other && !editor ? about : [NSString stringWithFormat:@"%@ · %@",about,strength]];
+    row->hugControls=YES; row->gap=LMSpace4;
+    if (![joining isEqual:networkID] || ![kind isEqual:@"password"]) return;
+    password=[self control:[NSSecureTextField class] key:@"password"];
+    [password setToolTip:[NSString stringWithFormat:@"Password for %@",name]];
+    NSButton *go=[self button:@"Join" key:@"join"], *cancel=[self button:@"Cancel" key:@"wifi.cancel"];
+    [go setEnabled:ready];
+    [form addRow:[password toolTip] controls:[NSArray arrayWithObjects:password,cancel,go,nil]]->gap=LMSpace4;
+}
 - (void)network {
-    [self row:@"Connection" detail:[text(state,@"connection") length] ? text(state,@"connection") :
-        ([text(state,@"device") length] ? text(state,@"device") : @"Offline")];
     NSString *internet=text(state,@"internet");
-    [self row:@"Internet" detail:[internet isEqual:@"Portal"] ? @"Sign-in required" :
-        [internet isEqual:@"Full"] ? @"Connected" : [internet isEqual:@"None"] ? @"No access" : internet];
-    [self row:@"IPv4 address" detail:[text(state,@"ip") length] ? text(state,@"ip") : @"—"];
-    [self row:@"Gateway" detail:[text(state,@"gateway") length] ? text(state,@"gateway") : @"—"];
+    NSString *through=[text(state,@"connection") length] ? text(state,@"connection") : text(state,@"device");
+    NSString *summary=[internet isEqual:@"Portal"] ? @"Sign-in required" : [internet isEqual:@"Full"] ? @"Connected" :
+        [internet isEqual:@"None"] || ![through length] ? @"Not connected" :
+        [internet isEqual:@"Limited"] ? @"Connected to the network, but the internet can’t be reached" : internet;
+    [self row:@"Internet" detail:[through length] ? [NSString stringWithFormat:@"%@ · %@",summary,through] : summary];
     if (!number(state,@"manager")) {
         [self help:number(state,@"seat") ? @"Networks can’t be set up here right now. Restart the computer and try again." : @"Use the host computer to manage connections."];
+        [self connectionDetails];
         return;
     }
     BOOL busy=number(state,@"networkBusy"), ready=number(state,@"canScan") && !busy;
+    [self heading:@"Wi-Fi"];
     if (field(state,@"wireless")) {
-        [self heading:@"Wi-Fi"];
         NSString *wifiSub=!number(state,@"wifiHardware") ? @"Wi-Fi is blocked. Check the hardware switch or airplane mode." :
             (!number(state,@"wifiAllowed") ? @"Your account isn’t allowed to turn Wi-Fi on or off. Ask an administrator of this computer." :
-            (!number(state,@"wireless") ? @"Turn on Wi-Fi to scan or connect to nearby networks." : nil));
+            (!number(state,@"wireless") ? @"Turn on Wi-Fi to see the networks around you." : nil));
         NSSwitch *radio=[self check:@"Enable Wi-Fi" detail:wifiSub key:@"wireless" on:number(state,@"wireless")];
         [radio setEnabled:!busy && number(state,@"wifiHardware") && number(state,@"wifiAllowed")];
-    } else [self help:@"No Wi-Fi adapter available."];
+    } else [self help:@"This computer has no Wi-Fi adapter."];
 
-    if ([field(state,@"networks") count] && ready) {
-        NSInteger index=[controls objectForKey:@"nearby"] ? [networks indexOfSelectedItem] : 0;
-        if (index<0 || index>=[field(state,@"networks") count]) index=0;
-        NSString *mode=[field(state,@"joinModes") objectAtIndex:index];
-        NSString *modeNote=[mode isEqual:@"connected"] ? @"Currently connected" :
-            ([mode isEqual:@"editor"] ? (number(state,@"editor") ? @"Use Manage connections for this security type" : @"This kind of network can’t be joined here. Install nm-connection-editor from Store.") :
-            ([mode isEqual:@"open"] ? @"Open network — traffic may be visible to others" : nil));
-        networks=[self choice:@"Nearby networks" detail:modeNote key:@"nearby" items:field(state,@"networks") index:index];
-        if ([mode isEqual:@"open"]) {
-            [self buttons:[NSArray arrayWithObject:[self button:@"Join open network" key:@"join"]]];
-        } else if (![mode isEqual:@"connected"] && ![mode isEqual:@"editor"]) {
-            password=[self control:[NSSecureTextField class] key:@"password"];
-            [password setToolTip:@"Wi-Fi password"];
-            [form addRow:@"Wi-Fi password" controls:[NSArray arrayWithObjects:password,[self button:@"Join" key:@"join"],nil]];
-        }
-    } else if ([field(state,@"saved") count]) {
-        int index=[controls objectForKey:@"profiles"] ? [saved indexOfSelectedItem] : 0;
-        saved=[self choice:@"Saved networks" key:@"profiles" items:field(state,@"saved") index:index];
-        NSButton *connect=[self button:@"Connect" key:@"connect"];
-        [connect setEnabled:ready];
-        [self buttons:[NSArray arrayWithObjects:connect,[self button:@"Forget…" key:@"forget"],nil]];
+    NSMutableArray *actions=[NSMutableArray array];
+    if (field(state,@"wireless")) {
+        NSButton *scan=[self button:@"Scan for Wi-Fi" key:@"scan"], *profiles=[self button:@"Saved networks" key:@"saved"];
+        [scan setEnabled:ready]; [profiles setEnabled:!busy];
+        [actions addObject:scan]; [actions addObject:profiles];
     }
+    if (number(state,@"editor")) [actions addObject:[self button:@"Manage connections…" key:@"editor"]];
+    if ([actions count]) [self buttons:actions];
 
-    NSButton *scan=[self button:@"Scan for Wi-Fi" key:@"scan"];
-    NSButton *profiles=[self button:@"Saved networks" key:@"saved"];
-    NSButton *editor=[self button:@"Manage connections…" key:@"editor"];
-    [scan setEnabled:ready]; [profiles setEnabled:!busy]; [editor setEnabled:number(state,@"editor")];
-    [self buttons:[NSArray arrayWithObjects:scan,profiles,editor,nil]];
+    NSArray *nearby=field(state,@"networks"), *profiles=field(state,@"saved");
+    if ([nearby count] && number(state,@"wireless")) {
+        [self heading:@"Networks"];
+        for (NSDictionary *network in nearby) [self wifiRow:network ready:ready];
+    }
+    if ([profiles count]) {
+        [self heading:@"Saved networks"];
+        for (NSDictionary *profile in profiles) {
+            NSString *profileID=text(profile,@"id"), *name=text(profile,@"name");
+            NSButton *forget=[self button:@"Forget…" about:[NSString stringWithFormat:@"Forget the saved network %@",name]
+                key:[@"wifi.forgetSaved." stringByAppendingString:profileID]];
+            [forget setEnabled:!busy];
+            LMPreferenceRow *row=[form addRow:name controls:[NSArray arrayWithObject:forget]];
+            row->hugControls=YES; row->gap=LMSpace4;
+        }
+    }
+    [self connectionDetails];
+}
+// For whoever has been asked for them. Everyone else can stop reading above.
+- (void)connectionDetails {
+    if (![text(state,@"ip") length] && ![text(state,@"gateway") length]) return;
+    [self heading:@"Connection details"];
+    if ([text(state,@"ip") length]) [self row:@"IP address" detail:text(state,@"ip")];
+    if ([text(state,@"gateway") length]) [self row:@"Router address" detail:text(state,@"gateway")];
 }
 - (void)audio:(NSString *)kind {
     BOOL input=[kind isEqual:@"source"];
@@ -8030,6 +8105,12 @@ static BOOL wholeState(id message) {
     if (visibleCount && page==15 && lastPage!=15) [self send:@"bluetooth.pageActive" value:[NSNumber numberWithBool:YES]];
     else if (lastPage==15 && page!=15) [self send:@"bluetooth.pageActive" value:[NSNumber numberWithBool:NO]];
     if (visibleCount && page==17 && lastPage!=17) [self send:@"assistant.refresh" value:nil];
+    // Look around as soon as somebody comes to choose a network, and again when Wi-Fi was turned on.
+    if (!visibleCount || page!=0 || !number(state,@"canScan")) sawNetworks=NO;
+    else if (!sawNetworks && !number(state,@"networkBusy")) {
+        sawNetworks=YES;
+        [self send:@"scan" value:nil from:@"scan"];
+    }
     BOOL printing=visibleCount && page==18;
     if (printing!=(lastPage==18)) [self send:@"printers.pageActive" value:[NSNumber numberWithBool:printing]];
     BOOL castingPageOn=visibleCount && page==20;

@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""NetworkManager Wi-Fi picker for personal login sessions."""
+"""Wi-Fi through NetworkManager's command, for the panel, System Settings and the setup flows."""
 import os
 import re
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
-
-from gi.repository import GLib, Gtk
 
 
 def nm(*args, password=None):
@@ -96,6 +93,17 @@ def nearby():
     return sorted(aps.items(), key=lambda row: row[1], reverse=True)
 
 
+def nearby_entries(rescan=True):
+    """Every network in reach for System Settings: the one in use, those saved, then the strongest."""
+    return quick_wifi_networks(rescan=rescan, limit=None)
+
+
+def network_row(entry):
+    """What System Settings shows for one of nearby_entries(). It is named by its profile or its address."""
+    return dict(id=entry['uuid'] or entry['bssid'], name=entry['ssid'], bars=entry['bars'],
+                state='connected' if entry['connected'] else 'saved' if entry['saved'] else entry['joinMode'])
+
+
 def saved():
     output = nm('-f', 'UUID,TYPE,NAME', 'connection', 'show')
     profiles = []
@@ -165,8 +173,8 @@ def toggle_vpn(uuid, active):
     return nm('connection', 'up' if active else 'down', 'uuid', uuid)
 
 
-def quick_wifi_networks(*, rescan=False, nearby_rows=None, saved_rows=None):
-    """Return a deduplicated, ranked list of Wi-Fi networks for quick popovers."""
+def quick_wifi_networks(*, rescan=False, nearby_rows=None, saved_rows=None, limit=10):
+    """Return a deduplicated, ranked list of Wi-Fi networks for the popovers and System Settings."""
     if nearby_rows is None:
         args = ('-f', 'IN-USE,BSSID,SIGNAL,SECURITY,SSID', 'device', 'wifi', 'list')
         if rescan:
@@ -213,7 +221,7 @@ def quick_wifi_networks(*, rescan=False, nearby_rows=None, saved_rows=None):
             joinMode=join_mode(sec_clean, connected),
         ))
     items.sort(key=lambda item: (not item['connected'], not item['saved'], -item['signal'], item['ssid'].casefold()))
-    return items[:10]
+    return items[:limit]
 
 
 def connect_quick(entry, password=None):
@@ -246,141 +254,3 @@ def redact_error(error, secret=None):
             return 'Invalid credentials.'
         return text
     return "That didn't work. Check that Wi-Fi is on and the password is right, then try again."
-
-
-class Picker:
-    def __init__(self, parent, refresh):
-        self.refresh = refresh
-        self.pool = ThreadPoolExecutor(max_workers=1)
-        self.window = Gtk.Dialog(title='Wi-Fi', transient_for=parent, modal=True,
-                                 destroy_with_parent=True)
-        self.window.set_default_size(490, 440)
-        self.window.connect('response', lambda dialog, *_: dialog.destroy())
-        self.window.connect('destroy', self.close)
-        body = self.window.get_content_area()
-        body.set_spacing(12)
-        body.set_border_width(16)
-        self.tabs = Gtk.Box(spacing=8)
-        body.pack_start(self.tabs, False, False, 0)
-        for title, action in [('Nearby', self.scan), ('Saved', self.profiles), ('Rescan', self.scan)]:
-            self.button(self.tabs, title, action)
-        self.status = Gtk.Label(xalign=0)
-        self.status.set_line_wrap(True)
-        body.pack_start(self.status, False, False, 0)
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        scroll.add(self.rows)
-        body.pack_start(scroll, True, True, 0)
-        self.window.add_button('Close', Gtk.ResponseType.CLOSE)
-        self.window.show_all()
-        self.scan()
-
-    def close(self, *_):
-        self.window = None
-        self.pool.shutdown(wait=False, cancel_futures=True)
-
-    def button(self, box, text, action):
-        button = Gtk.Button(label=text)
-        button.connect('clicked', lambda *_: action())
-        box.pack_start(button, False, False, 0)
-        return button
-
-    def run(self, message, operation, success):
-        self.tabs.set_sensitive(False)
-        self.rows.set_sensitive(False)
-        self.status.set_text(message)
-        self.pool.submit(operation).add_done_callback(
-            lambda task: GLib.idle_add(self.finish, task, success))
-
-    def finish(self, task, success):
-        if not self.window:
-            return
-        self.tabs.set_sensitive(True)
-        self.rows.set_sensitive(True)
-        try:
-            result = task.result()
-        except (OSError, subprocess.SubprocessError, ValueError):
-            self.status.set_text("That didn't work. Check that Wi-Fi is on and the password is right, then try again.")
-            return
-        success(result)
-
-    def row(self, name, detail=''):
-        box = Gtk.Box(spacing=6)
-        box.set_name('setting-row')
-        label = Gtk.Label(label=name, xalign=0)
-        label.set_ellipsize(3)
-        label.set_tooltip_text(name)
-        box.pack_start(label, True, True, 0)
-        if detail:
-            box.pack_start(Gtk.Label(label=detail), False, False, 0)
-        self.rows.pack_start(box, False, False, 0)
-        return box
-
-    def clear(self):
-        for child in self.rows.get_children():
-            child.destroy()
-
-    def scan(self):
-        self.clear()
-        self.run('Scanning for networks…', nearby, self.networks)
-
-    def networks(self, items):
-        self.status.set_text('Use Saved to reconnect with stored credentials.' if items else 'No networks found.')
-        for (name, security), (active, strength, address) in items:
-            box = self.row(name, f'{strength}% · {security or "Open"}')
-            if active:
-                box.pack_start(Gtk.Label(label='Connected'), False, False, 0)
-            elif any(tag in security for tag in ('802.1X', 'WEP', 'OWE')):
-                box.pack_start(Gtk.Label(label='Use editor'), False, False, 0)
-            else:
-                self.button(box, 'Join…', lambda n=name, a=address, s=security:
-                            self.confirm(n, 'Join', lambda password: join(a, password), s not in ('', '--')))
-        self.rows.show_all()
-
-    def profiles(self):
-        self.clear()
-        self.run('Loading saved networks…', saved, self.connections)
-
-    def connections(self, items):
-        self.status.set_text('Saved Wi-Fi connections' if items else 'No saved networks.')
-        for name, uuid in items:
-            box = self.row(name)
-            self.button(box, 'Connect', lambda u=uuid: self.run('Connecting…',
-                        lambda: nm('connection', 'up', 'uuid', u), self.changed))
-            self.button(box, 'Forget…', lambda n=name, u=uuid:
-                        self.confirm(n, 'Forget', lambda _: nm('connection', 'delete', 'uuid', u)))
-        self.rows.show_all()
-
-    def changed(self, _):
-        self.refresh()
-        self.scan()
-
-    def confirm(self, name, verb, operation, secret=False):
-        dialog = Gtk.Dialog(title=verb + ' network', transient_for=self.window,
-                            modal=True, destroy_with_parent=True)
-        dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
-        dialog.add_button(verb, Gtk.ResponseType.OK)
-        body = dialog.get_content_area()
-        body.set_border_width(18)
-        body.set_spacing(10)
-        body.add(Gtk.Label(label=f'{verb} “{name}”?'))
-        entry = Gtk.Entry(visibility=False, placeholder_text='Wi-Fi password', activates_default=True)
-        if secret:
-            body.add(entry)
-            dialog.set_default_response(Gtk.ResponseType.OK)
-        elif verb == 'Forget':
-            body.add(Gtk.Label(label='This removes the saved connection and its credentials.'))
-        else:
-            body.add(Gtk.Label(label='This is an open network.'))
-        def respond(widget, response):
-            password = entry.get_text() if secret else None
-            entry.set_text('')
-            widget.destroy()
-            if response == Gtk.ResponseType.OK and self.window:
-                self.run('Connecting…' if verb == 'Join' else 'Forgetting network…',
-                         lambda: operation(password), self.changed)
-        dialog.connect('response', respond)
-        dialog.show_all()
-        if secret:
-            entry.grab_focus()

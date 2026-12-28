@@ -1835,10 +1835,8 @@ class Settings:
                     checkpointSeconds=CHECKPOINT_SECONDS if prefs.startup in RESTORE_MODES else 0,
                     startup=prefs.startups.index(prefs.startup), screens=self.displays.snapshot(),
                     networkBusy=self.network_busy, canScan=wifi.can_scan(self.data),
-                    networks=[f'{name}   {level}%   {sec if sec not in ("", "--") else "Open"}'
-                              for (name, sec), (_, level, _) in self.networks],
-                    joinModes=[wifi.join_mode(sec, active) for (_, sec), (active, _, _) in self.networks],
-                    saved=[name for name, _ in self.saved],
+                    networks=[wifi.network_row(entry) for entry in self.networks],
+                    saved=[dict(id=uuid, name=name) for name, uuid in self.saved],
                     bluetooth=self.bluetooth_service.snapshot() if getattr(self, 'bluetooth_service', None) is not None else {},
                     printers=self.printer_service.snapshot() if getattr(self, 'printer_service', None) is not None else {},
                     recent=recent_settings,
@@ -2121,6 +2119,7 @@ class Settings:
 
     def wireless_task(self, key, value):
         channel = self.channel
+        quiet = False
         if self.network_busy or not self.data.get('manager'):
             raise ValueError()
         if key in ('join', 'scan', 'connect') and not wifi.can_scan(self.data):
@@ -2131,22 +2130,28 @@ class Settings:
                 raise ValueError()
             task = lambda: wifi.nm('radio', 'wifi', 'on' if value else 'off')
         elif key == 'scan':
-            task = wifi.nearby
+            # After joining, the list is read again without a new search.
+            quiet = value == 'again'
+            task = lambda: wifi.nearby_entries(rescan=not quiet)
         elif key == 'saved':
             task = wifi.saved
         elif key == 'join':
-            index, password = value
-            if type(index) is not int or index < 0 or not isinstance(password, str):
+            address, password = value
+            if not isinstance(password, str):
                 raise ValueError()
-            (_, sec), (active, _, address) = self.networks[index]
-            mode = wifi.join_mode(sec, active)
+            entry = next((entry for entry in self.networks if entry['bssid'] == address), {})
+            mode = entry.get('joinMode')
             if mode not in ('open', 'password'):
                 raise ValueError()
+            name = entry['ssid']
             task = lambda: wifi.join(address, password if mode == 'password' else None)
         else:
-            if type(value) is not int or value < 0:
+            # Only a profile this page has listed, whatever the request says.
+            known = {entry['uuid']: entry['ssid'] for entry in self.networks if entry['uuid']}
+            known.update((uuid, name) for name, uuid in self.saved)
+            if not isinstance(value, str) or value not in known:
                 raise ValueError()
-            uuid = self.saved[value][1]
+            uuid, name = value, known[value]
             task = lambda: wifi.nm('connection', 'up' if key == 'connect' else 'delete', 'uuid', uuid)
         def finish(result):
             self.network_busy = False
@@ -2162,17 +2167,25 @@ class Settings:
                 say(self, NETWORK_FAILED[key], key, error=True)
             elif key in ('scan', 'saved'):
                 setattr(self, 'networks' if key == 'scan' else 'saved', result.result())
-                say(self, 'Select a network.' if result.result() else (
-                    'No saved Wi-Fi networks.' if key == 'saved' else 'No networks found. Try scanning again.'), key)
+                if not quiet:
+                    say(self, '' if result.result() else
+                        'No saved Wi-Fi networks.' if key == 'saved' else 'No networks found. Try scanning again.', key)
             else:
-                say(self, 'Network updated.', key)
-                self.saved = self.networks = []
+                self.saved = []
+                if key == 'wireless':
+                    self.networks = []
+                    say(self, '', key)
+                else:
+                    say(self, f'Forgot {name}.' if key == 'forget' else f'Connected to {name}.', key)
+                    if wifi.can_scan(self.data):
+                        self.wireless_task('scan', 'again')
+                        return
             self.publish()
         self.network_busy = True
         if key == 'wireless':
             self.expect_wireless(bool(value))
-        self.saved = self.networks = []
-        say(self, NETWORK_WAITING[key], key)
+        if not quiet:
+            say(self, NETWORK_WAITING[key], key)
         self.pool.submit(task).add_done_callback(lambda result: GLib.idle_add(finish, result))
 
     def gallery_previews(self, channel, value):

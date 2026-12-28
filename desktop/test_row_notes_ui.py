@@ -453,21 +453,59 @@ def check_actions_tabs(d):
 
 
 def check_network(d):
-    page = Page(d, 'network', manager=1, canScan=1, wireless=1, wifiHardware=1, wifiAllowed=1, connection='Wired',
-                internet='Full', ip='192.0.2.10', gateway='192.0.2.1', networks=[], joinModes=[], saved=[])
-    expect(d.click('scan'), 'scan')
+    around = [dict(id='u-home', name='Studio Wi-Fi', bars=4, state='connected'),
+              dict(id='u-cabin', name='Cabin', bars=2, state='saved'),
+              dict(id='00:11:22:33:44:55', name='Neighbor Net', bars=3, state='password'),
+              dict(id='00:11:22:33:44:66', name='Corner Cafe', bars=1, state='open'),
+              dict(id='00:11:22:33:44:77', name='Campus', bars=3, state='editor')]
+    page = Page(d, 'network', manager=1, canScan=0, wireless=0, wifiHardware=1, wifiAllowed=1, connection='Wired',
+                internet='Full', ip='192.0.2.10', gateway='192.0.2.1', networks=[], saved=[])
+    assert 'Scan for Wi-Fi' in d.names()
+    # The page looks around by itself, once, as soon as Wi-Fi is on.
+    expect(page.show(canScan=1, wireless=1), 'scan')
     page.answer('Looking for networks…', 'scan', networkBusy=1)
-    said = d.said()
-    assert said['strip'] == '' and any(row['words'] == 'Looking for networks…' for row in said['rows'].values()), said
-    page.answer('No networks found. Try scanning again.', 'scan', networkBusy=0)
+    page.under('scan', 'Looking for networks…')
+    assert not page.answer('No networks found. Try scanning again.', 'scan', networkBusy=0)
     page.under('scan', 'No networks found. Try scanning again.')
     page.strip()
-    page.shot('network')
     failed = "Couldn't look for networks. Try again."
     page.answer(failed, 'scan', error=True)
     page.under('scan', failed, error=True)
     page.shot('network-failed')
-    print('Network: what a scan found is under the scan button')
+    page.answer('', 'scan', networks=around, connection='Studio Wi-Fi')
+    page.shot('network')
+    shown = d.names()
+    for name in ('Join Neighbor Net', 'Join Corner Cafe', 'Connect to Cabin', 'Forget Studio Wi-Fi'):
+        assert name in shown, (name, shown)
+    assert expect(d.click('wifi.connect.u-cabin'), 'connect')[1] == 'u-cabin'
+    assert expect(d.click('wifi.join.00:11:22:33:44:66'), 'join')[1] == ['00:11:22:33:44:66', '']
+
+    # A password is asked for under its own network, survives news, and leaves with the request.
+    join = 'wifi.join.00:11:22:33:44:55'
+    assert not d.click(join)
+    # The bridge calls every secret field Password. The row's label says which network.
+    d.focused('Password')
+    assert 'Password for Neighbor Net' in d.names()
+    d.type('open')
+    page.show(ip='192.0.2.11')
+    d.type('sesame')
+    page.shot('network-password')
+    assert expect(d.press('Return'), 'join')[1] == ['00:11:22:33:44:55', 'opensesame']
+    page.answer('Connecting…', 'join', networkBusy=1)
+    wrong = "Couldn't connect to this network. If it has a password, check it and try again."
+    page.answer(wrong, 'join', error=True, networkBusy=0)
+    page.under('password', wrong, error=True)
+    page.shot('network-wrong-password')
+    d.click('wifi.cancel')
+    assert 'Password for Neighbor Net' not in d.names()
+    d.focused('Join Neighbor Net')
+
+    # Forgetting asks first, and names the network it is about.
+    assert not d.click('wifi.forget.u-cabin')
+    assert 'Forget Cabin?' in ' '.join(d.names()), d.names()
+    page.shot('network-forget')
+    assert not d.press('Escape')
+    print('Network: it looks by itself, each network has its own row, and answers are under what asked')
 
 
 def check_preview(d):
