@@ -17,7 +17,7 @@
 
 static NSString *const collections[] = {@"All Fonts", @"Favorites", @"User Installed",
     @"Sans-Serif", @"Serif", @"Monospace", @"Display"};
-static NSString *const views[] = {@"Specimen", @"Waterfall", @"Glyphs", @"Info"};
+static NSString *const views[] = {@"Sample", @"Sizes", @"Characters", @"Info"};
 static NSString *const presets[] = {@"Pangram", @"Alphabet", @"Editorial", @"Code"};
 static NSString *const samples[] = {
     @"The quick brown fox jumps over the lazy dog. 0123456789",
@@ -433,7 +433,7 @@ static void label(NSString *text, NSFont *font, unsigned color, NSRect box, BOOL
     [self publishRows:keys selected:@"A"];
 }
 - (BOOL)lumenAccessibilityIsGrid { return YES; }
-- (NSString *)accessibilityLabel { return @"Glyphs"; }
+- (NSString *)accessibilityLabel { return @"Characters"; }
 - (NSRect)rectForRow:(NSUInteger)i { return LMCollectionRect(layout,i); }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i>=layout.count) return nil;
@@ -680,10 +680,10 @@ static int specimenSize(id value) {
     [font addItem:[NSMenuItem separatorItem]];
     command(font,@"Toggle Favorite",self,@selector(favorite:),@"d",0);
     command(font,@"Copy Font Name",self,@selector(copy:),@"",0);
-    command(font,@"Copy Specimen Text",self,@selector(copy:),@"",1);
+    command(font,@"Copy Sample Text",self,@selector(copy:),@"",1);
     command(font,@"Copy Character",self,@selector(copy:),@"",2);
     [font addItem:[NSMenuItem separatorItem]];
-    command(font,@"Print Specimen…",self,@selector(printSpecimen:),@"p",0);
+    command(font,@"Print Sample…",self,@selector(printSpecimen:),@"p",0);
     [font addItem:[NSMenuItem separatorItem]];
     command(font,@"Move Font File to Trash",self,@selector(trash:),@"",0);
     NSMenu *view = LMSubmenu([NSApp mainMenu],@"View");
@@ -761,7 +761,7 @@ static int specimenSize(id value) {
     metadata = [NSOperationQueue new]; [metadata setMaxConcurrentOperationCount:1];
     lines = [NSMutableArray new];
 
-    // Add toolbar controls AFTER stageScroll so AT-SPI walks LFGrid ("Glyphs")
+    // Add toolbar controls AFTER stageScroll so AT-SPI walks LFGrid ("Characters")
     // directly after LFFamilies ("Font families") before modeSegments.
     collection = [self button:@"Collections" in:surface action:@selector(popup:)];
     [collection setOutlined:YES];
@@ -800,13 +800,13 @@ static int specimenSize(id value) {
     [copyGlyph setOutlined:YES];
     preset = [self button:@"Presets" in:stage action:@selector(popup:)];
     [preset setOutlined:YES];
-    sample = [self field:@"Specimen text" in:stage];
+    sample = [self field:@"Sample text" in:stage];
     [sample setStringValue:cleanLine(launchArgument(@"-SampleText"),160) ?: samples[0]];
     slider = [[[LMValueSlider alloc] initWithFrame:NSMakeRect(0,0,200,32)] autorelease];
     [slider setMinValue:12]; [slider setMaxValue:68]; [slider setContinuous:YES];
     [slider setIntValue:specimenSize(launchArgument(@"-SpecimenSize")) ?: 32];
     [slider setTarget:self]; [slider setAction:@selector(sizeChanged:)];
-    [slider setToolTip:@"Specimen size in points"]; [stage addSubview:slider];
+    [slider setToolTip:@"Sample size in points"]; [stage addSubview:slider];
     size = [self field:@"Size in points, 12 to 68" in:stage]; [size setIntValue:[slider intValue]];
     [size setTarget:self]; [size setAction:@selector(sizeChanged:)];
     unit = caption(stage); [unit setStringValue:@"pt"];
@@ -1367,9 +1367,9 @@ static int specimenSize(id value) {
                                                  attributedText:waterfallDoc
                                                        subtitle:[family classificationLabel]];
     [src setAlternateAttributedText:infoDoc
-                        optionLabel:@"Specimen"
-                       primaryTitle:@"Waterfall & Character Set"
-                     alternateTitle:@"Include Font Metadata"
+                        optionLabel:@"Sample"
+                       primaryTitle:@"Sizes and Characters"
+                     alternateTitle:@"Include Font Details"
                        defaultIndex:(mode == LFViewMetadata ? 1 : 0)];
     LMPrintSheet *ps = [LMPrintSheet presentIn:window
                                         header:(LMHeaderClass() ? LMSizeHeader : 0)
@@ -1500,7 +1500,7 @@ static int specimenSize(id value) {
     [rows setNeedsDisplay:YES];
     put(empty,list && !family ? NSMakeRect(x+LMSpace2,top+bar+LMSpace4,w-LMSpace4,target) : NSZeroRect);
     [empty setStringValue:job ? @"Reading fonts…" : [search stringValue].length ? @"No matches. Esc clears search." :
-        scope==LFCollectionFavorites ? @"Use ☆ to save a family." : @"No fonts in this collection."];
+        scope==LFCollectionFavorites ? @"Choose Favorite on a font to keep it here." : @"No fonts in this collection."];
     CGFloat footer = NSHeight(b)-bar+LMSpace2;
     put(summary,compact ? NSZeroRect : NSMakeRect(x+LMSpace2,footer+LMSpace2,w-LMSpace4,target));
     [summary setStringValue:[NSString stringWithFormat:@"%lu %@",(unsigned long)[results count],
@@ -1649,8 +1649,9 @@ static int specimenSize(id value) {
     [copyName setIcon:NSWidth(copySlot) >= 98*scale ? LMIconCopy : -1];
     [copyName configure:@"Copy font name" label:tiny ? @"Copy" : @"Copy name" selected:NO palette:p];
     BOOL saved = [catalog isFavoriteFamily:[family name]];
+    [favorite setIcon:NSWidth(LMGridCell(group,2,1,0,gap)) >= 98*scale ? LMIconStar : -1];
     [favorite configure:saved ? @"Remove from Favorites" : @"Add to Favorites"
-        label:tiny ? (saved ? @"★" : @"☆") : saved ? @"★ Saved" : @"☆ Favorite" selected:saved palette:p];
+        label:saved ? @"Saved" : tiny ? @"Save" : @"Favorite" selected:saved palette:p];
     [favorite setEnabled:!job]; [remove setEnabled:!job && !retryDirectory];
     [remove setToolTip:[NSString stringWithFormat:@"Move %@ and all its styles to Trash",[[face filePath] lastPathComponent]]];
     NSString *choice = [NSString stringWithFormat:@"%@%@",[face style],user ? @" · User" : @""];

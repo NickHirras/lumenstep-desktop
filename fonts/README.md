@@ -4,7 +4,7 @@ Fonts (`LumenFonts`) is the GNUstep AppKit font browser for LumenStep. Launch it
 
 ![Fonts showing typeface collections and specimen preview](../docs/screenshots/tour/fonts.webp)
 
-Fonts features the unified 48-unit header, an `LMRowList` family browser with hover washes and spring favorite stars, an asymmetric `LMSegments` view switcher (`Specimen · Waterfall · Glyphs · Info`), pooled smooth specimen scaling, outlined/primary `LMBarButton` actions, and delayed shape-morphing `LMLoadingIndicator` indexing feedback.
+Fonts features the unified 48-unit header, an `LMRowList` family browser with hover washes and spring favorite stars, an asymmetric `LMSegments` view switcher (`Sample · Sizes · Characters · Info`), pooled smooth specimen scaling, outlined/primary `LMBarButton` actions, and delayed shape-morphing `LMLoadingIndicator` indexing feedback.
 
 ## Browse and compare
 
@@ -14,12 +14,12 @@ Click a star, press Space on a family row or use **Ctrl+D** to toggle a favorite
 
 | Shortcut | View |
 | --- | --- |
-| Ctrl+1 | **Specimen** shows editable text, a character sample and a comparison at 24, 16 and 12 pt. Choose a preset or type your own sample. Drag the slider, use its arrows or enter 12–68 pt and press Return. Ctrl+plus and Ctrl+minus step by four points. Ctrl+0 returns to 32 pt. |
-| Ctrl+2 | **Waterfall** compares the same text at eight sizes from 11 to 56 pt. |
-| Ctrl+3 | **Glyphs** shows a Latin and punctuation sample. Click a cell or use arrows, Home and End. The inspector gives the character and Unicode value. A cross marks missing coverage. Ctrl+C copies a supported character. |
+| Ctrl+1 | **Sample** shows editable text, a character sample and a comparison at 24, 16 and 12 pt. Choose a preset or type your own sample. Drag the slider, use its arrows or enter 12–68 pt and press Return. Ctrl+plus and Ctrl+minus step by four points. Ctrl+0 returns to 32 pt. |
+| Ctrl+2 | **Sizes** compares the same text at eight sizes from 11 to 56 pt. |
+| Ctrl+3 | **Characters** shows a Latin and punctuation sample. Click a cell or use arrows, Home and End. The inspector gives the character and Unicode value. A cross marks missing coverage. Ctrl+C copies a supported character. |
 | Ctrl+4 | **Info** shows the face, source file, version, Unicode coverage, language tags and available designer, manufacturer, copyright and license records. Coverage counts encoded Unicode characters. |
 
-Fontconfig supplies the catalog, face indexes and coverage. AppKit renders the samples, each in the font itself even for the family of the interface, and may substitute a fallback when a face or script is unavailable. The Font menu also copies the full name or the sample text, or opens **Print Specimen…** (`Ctrl+P`) to print a vector character set, optical waterfall and optional font metadata sheet. The view controls use LumenKit's selection mark and respect reduced motion. Feedback stays in the footer.
+Fontconfig supplies the catalog, face indexes and coverage. AppKit renders the samples, each in the font itself even for the family of the interface, and may substitute a fallback when a face or script is unavailable. The Font menu also copies the full name or the sample text, or opens **Print Sample…** (`Ctrl+P`) to print a vector character set, optical waterfall and optional font metadata sheet. The view controls use LumenKit's selection mark and respect reduced motion. Feedback stays in the footer.
 
 ## Install and recover
 

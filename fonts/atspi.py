@@ -26,7 +26,7 @@ for node, name in zip(nodes, names):
     print(node.get_role_name(), name[:120])
 for expected in sys.argv[1:]:
     if expected == "grid":
-        grid = nodes[names.index("Glyphs", names.index("Font families"))]
+        grid = nodes[names.index("Characters", names.index("Font families"))]
         assert grid.get_child_count() == 200
         selected = next(n for n in nodes if n.get_name().endswith("U+0054"))
         assert selected.get_state_set().contains(Atspi.StateType.SELECTED)
