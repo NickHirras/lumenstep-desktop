@@ -852,7 +852,10 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
     NSString *position = F(@"Ln %lu, Col %lu",(unsigned long)line+1,
         (unsigned long)(t->selection.location-[t->doc->buffer startOfLine:line])+1);
     BOOL compact = w < 650;
-    CGFloat x = w-LMSpace2-56-68-(compact ? 36 : 92+54+108);
+    // How the text is stored is shown when it is out of the ordinary. The View menu always has it.
+    BOOL ordinary = [t->doc->buffer.encoding isEqual:@"UTF-8"] && [t->doc->buffer.eol isEqual:@"LF"];
+    CGFloat stored = ordinary ? 0 : 92+54;
+    CGFloat x = w-LMSpace2-56-68-(compact ? 36 : stored+108);
     BOOL searchInFlight = c->showFind && !c->jumping && (c->searchPending || c->busy);
     if (w < LMLayoutDetailMin && c->showFind && (c->notice || c->showSearchProgress)) {
         caption = LMLogicalRect(bounds, NSMakeRect(12, y, x-16, LMSizeTarget), rtl);
@@ -869,10 +872,13 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
                 info = [F(@"%lu selected",(unsigned long)t->selection.length) copy];
             if (!info && c->detached) {
                 NSUInteger viewLine = [t->doc->buffer lineAt:t->base] + 1;
-                info = [F(@"Viewing Ln %lu · %lu characters",
-                    (unsigned long)viewLine, (unsigned long)[t->doc->buffer length]) copy];
+                info = [F(@"Viewing Ln %lu · %@ characters",
+                    (unsigned long)viewLine, LMFormatInteger([t->doc->buffer length])) copy];
             }
-            if (!info) info = [F(@"%lu characters",(unsigned long)[t->doc->buffer length]) copy];
+            if (!info) {
+                NSUInteger length = [t->doc->buffer length];
+                info = [F(@"%@ character%@",LMFormatInteger(length),length == 1 ? @"" : @"s") copy];
+            }
         }
     }
     [self add:@"Find…" label:@"Find" x:x y:y width:56 on:c->showFind && !c->jumping];
@@ -884,9 +890,11 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
         docBtn->icon = LEIconEllipsis;
         [docBtn setToolTip:@"Document options"];
     } else {
-        [self add:@"Encoding" label:t->doc->buffer.encoding x:x y:y width:92 on:NO];
-        [self add:@"Line Endings" label:t->doc->buffer.eol x:x+92 y:y width:54 on:NO];
-        [self add:@"Language" label:(c->mode ?: @"Plain Text") x:x+146 y:y width:108 on:NO];
+        if (!ordinary) {
+            [self add:@"Encoding" label:t->doc->buffer.encoding x:x y:y width:92 on:NO];
+            [self add:@"Line Endings" label:t->doc->buffer.eol x:x+92 y:y width:54 on:NO];
+        }
+        [self add:@"Language" label:(c->mode ?: @"Plain Text") x:x+stored y:y width:108 on:NO];
     }
 }
 - (void)arrange {

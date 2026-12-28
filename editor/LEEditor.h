@@ -7,6 +7,7 @@
 #import "../kit/LumenUtility.h"
 #import "../kit/LumenBar.h"
 #import "../kit/LumenForm.h"
+#import "../kit/LumenFormats.h"
 #define F(...) [NSString stringWithFormat:__VA_ARGS__]
 #define List(...) [NSArray arrayWithObjects:__VA_ARGS__, nil]
 #import "../kit/LumenVersions.h"
