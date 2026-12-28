@@ -123,7 +123,9 @@ def check(tool, binary, work):
         provider_roundtrip.check(tool, work, req.image)
         return 'sign-in check, loopback image, resume and authorization rejection passed'
     req.image = b''
-    result = run(drivers.build_grok_command(binary, req))
+    prompt = work/'prompt'
+    prompt.write_text(req.prompt)
+    result = run(drivers.build_grok_command(binary, req, prompt))
     assert result.returncode and 'not signed in' in result.stderr.lower(), 'Expected a sign-in error'
     return 'headless text request reached the sign-in check'
 

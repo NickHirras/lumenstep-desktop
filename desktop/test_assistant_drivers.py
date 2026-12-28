@@ -250,7 +250,7 @@ class AssistantDriversUnitTests(unittest.TestCase):
         self.assertEqual(cx_cmd[:2], ['/bin/codex', 'app-server'])
         self.assertTrue(any('mcp_servers.lumenstep.command=' in x for x in cx_cmd))
 
-        g_safe = build_grok_command('/bin/grok', req_safe)
+        g_safe = build_grok_command('/bin/grok', req_safe, '/run/prompt')
         self.assertIn('--permission-mode', g_safe)
         self.assertNotIn('--always-approve', g_safe)
 
@@ -272,8 +272,16 @@ class AssistantDriversUnitTests(unittest.TestCase):
         cp_full = build_acp_command('/bin/copilot', req_full, is_agy=False, is_copilot=True)
         self.assertIn('--allow-all', cp_full)
 
-        g_full = build_grok_command('/bin/grok', req_full)
+        g_full = build_grok_command('/bin/grok', req_full, '/run/prompt')
         self.assertIn('--always-approve', g_full)
+
+        # Grok will not start with folders for a conversation it already has.
+        self.assertIn('--add-dir', g_full)
+        resumed = build_grok_command('/bin/grok', TurnRequest(
+            prompt='And now?', cwd=str(self.home), attached_folders=[str(self.home)],
+            remote_session_id='g-1'), '/run/prompt')
+        self.assertIn('g-1', resumed)
+        self.assertNotIn('--add-dir', resumed)
 
     def test_claude_stream_and_acp_jsonrpc_runners(self):
         fake_claude = self._make_fake_cli(
@@ -510,7 +518,23 @@ print('{"text":"Partial"}')
 sys.exit(1)
 ''')
         with self.assertRaisesRegex(RuntimeError, 'Grok stopped before it finished'):
-            assistant_drivers.run_grok_turn(str(grok), req, TurnCallbacks(), BaseTurnHandle())
+            assistant_drivers.run_grok_turn(str(grok), req, TurnCallbacks(), BaseTurnHandle(), self.runtime)
+
+    def test_grok_reads_the_prompt_from_a_private_file(self):
+        secret = 'My salary is 41,000. ' + 'x' * 200_000    # longer than one argument may be
+        grok = self._make_fake_cli('grok', '''import json, os, sys
+path = sys.argv[sys.argv.index("--prompt-file") + 1]
+print(json.dumps({"text": json.dumps(dict(argv=sys.argv, prompt=open(path).read(),
+                                          mode=oct(os.stat(path).st_mode & 0o777), path=path))}))
+''')
+        req = TurnRequest(prompt=secret, cwd=str(self.home))
+        seen = json.loads(assistant_drivers.run_grok_turn(str(grok), req, TurnCallbacks(), BaseTurnHandle(), self.runtime))
+        self.assertEqual((seen['prompt'], seen['mode']), (secret, '0o600'))
+        self.assertNotIn('salary', ' '.join(seen['argv']))
+        # It goes when the turn ends, however it ends.
+        with self.assertRaises(OSError):
+            assistant_drivers.run_grok_turn(str(self.home / 'missing'), req, TurnCallbacks(), BaseTurnHandle(), self.runtime)
+        self.assertEqual(list(self.runtime.rglob('grok-prompt-*')), [])
 
     def _runners(self, body):
         """The same made-up agent behind each kind of connection."""
@@ -520,7 +544,7 @@ sys.exit(1)
             'claude': lambda cb, handle: run_claude_turn(agent, req, cb, handle, self.runtime),
             'acp': lambda cb, handle: run_acp_turn(agent, req, cb, handle, is_agy=False, name='Example'),
             'codex': lambda cb, handle: assistant_drivers.run_codex_turn(agent, req, cb, handle),
-            'grok': lambda cb, handle: assistant_drivers.run_grok_turn(agent, req, cb, handle),
+            'grok': lambda cb, handle: assistant_drivers.run_grok_turn(agent, req, cb, handle, self.runtime),
         }
 
     def _turn(self, run, cb=None, handle=None, seconds=8):
@@ -1175,9 +1199,8 @@ for line in sys.stdin:
             image_paths=[str(img_path)],
         )
 
-        # 1. Grok command builder embeds <attached_image ...>
-        grok_cmd = build_grok_command('/bin/grok', req)
-        grok_prompt = grok_cmd[grok_cmd.index('-p') + 1]
+        # 1. Grok is told of the picture in its prompt
+        grok_prompt = assistant_drivers.prompt_with_attached_images(req)
         self.assertIn(f'<attached_image path="{img_path}" width="640" height="360">', grok_prompt)
         self.assertIn('Turn this chart into a Markdown table', grok_prompt)
 
@@ -1981,18 +2004,28 @@ for line in sys.stdin:
         with self.assertRaisesRegex(ValueError, 'up to 8'):
             broker.stage_file_attachment(note, thread_id=tid)
 
-        # Grok's prompt is a single argument. Refuse before anything changes, and keep the draft.
-        thread = broker._find_thread_locked(tid)
-        thread.update(provider='grok', draft_text='Compare')
-        broker._dispatch_ui_op({'op': 'send', 'thread_id': tid, 'text': 'Compare'})
-        self.assertIn('KB per message', thread['status'])
-        self.assertEqual((len(thread['attachments']), thread['messages'], thread['draft_text']), (8, [], 'Compare'))
-
         # Removing a chip or closing the thread deletes the private copies.
         broker._dispatch_ui_op({'op': 'removeAttachment', 'thread_id': tid, 'attachment_id': att['id']})
         self.assertFalse(staged.exists())
         broker._dispatch_ui_op({'op': 'close_thread', 'thread_id': tid})
         self.assertEqual(list(self.runtime.rglob('attach-*')), [])
+
+    def test_grok_takes_a_message_as_long_as_the_others(self):
+        broker = self._broker(personal=False)
+        tid = broker.active_thread_id
+        note = self._file('n.txt', 'x' * 120_000)
+        for _ in range(8):
+            broker.stage_file_attachment(note, thread_id=tid)
+        thread = broker._find_thread_locked(tid)
+        thread['provider'] = 'grok'
+        with patch('assistant_broker.execute_provider_turn', return_value='Done'):
+            broker._dispatch_ui_op({'op': 'send', 'thread_id': tid, 'text': 'Compare'})
+            self.assertNotIn('per message', thread['status'])
+            deadline = time.monotonic() + 5
+            while thread['running'] and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.assertFalse(thread['running'])
+        self.assertEqual((thread['messages'][0]['role'], thread['draft_text']), ('user', ''))
 
     def test_missing_staged_file_stops_the_send(self):
         broker = self._broker()

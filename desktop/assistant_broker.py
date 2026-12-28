@@ -54,7 +54,6 @@ from assistant_drivers import (
     execute_provider_turn,
     format_effort_label,
     probe_provider_status,
-    prompt_byte_limit,
     read_image_info,
     read_png_dimensions,
     resolve_lumen_mcp_command,
@@ -2812,10 +2811,6 @@ class AssistantBroker(CheckpointActions):
                 full_prompt_parts.append('Review the attached context and help with what it contains.')
             full_prompt = '\n\n'.join(full_prompt_parts)
             prov_name = prov_spec.get('name', 'Assistant')
-            limit = prompt_byte_limit(str(prov_spec.get('protocol') or ''))
-            if limit and len(full_prompt.encode('utf-8')) > limit:
-                raise ValueError(f'{prov_name} accepts up to {limit // 1024} KB per message. '
-                                 'Remove an attachment or choose another agent.')
 
             # A request in Assistant turns desktop tools on, until the person has turned them off.
             # Then they stay off and the reply says so. A model on this computer is offered none;

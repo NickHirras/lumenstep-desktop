@@ -1455,19 +1455,24 @@ def build_codex_command(binary: str, req: TurnRequest) -> list[str]:
     return cmd
 
 
-def prompt_byte_limit(protocol: str) -> int:
-    """Largest prompt a transport can carry, or 0 when it has no practical limit.
+def _private_file(folder: Path, prefix: str, text: str) -> Path:
+    """A file only this account can read, for what must not be among a program's arguments."""
+    folder.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=prefix, dir=folder)   # 0600, and a name nobody can plant
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', errors='replace') as out:
+            out.write(text)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
+    return Path(name)
 
-    Grok takes the prompt as one argument, and Linux caps each argument at 128 KiB.
-    """
-    return 128 * 1024 - 1024 if protocol == 'grok_stream' else 0
 
-
-def build_grok_command(binary: str, req: TurnRequest) -> list[str]:
+def build_grok_command(binary: str, req: TurnRequest, prompt_file: Path | str) -> list[str]:
+    """The prompt goes in a file. Anybody signed in to the computer can read a program's arguments."""
     cmd = [
         binary,
-        '-p',
-        prompt_with_attached_images(req),
+        '--prompt-file', str(prompt_file),
         '--output-format', 'stream-json',
         '--include-partial-messages',
         '--cwd', req.cwd,
@@ -1477,9 +1482,11 @@ def build_grok_command(binary: str, req: TurnRequest) -> list[str]:
     if req.effort:
         cmd.extend(['--reasoning-effort', req.effort])
     if req.remote_session_id:
+        # Grok refuses to start when it is given folders for a conversation it already has.
         cmd.extend(['-r', req.remote_session_id])
-    for folder in req.attached_folders:
-        cmd.extend(['--add-dir', str(folder)])
+    else:
+        for folder in req.attached_folders:
+            cmd.extend(['--add-dir', str(folder)])
     if req.full_access:
         cmd.append('--always-approve')
     else:
@@ -2165,13 +2172,16 @@ def run_grok_turn(
     req: TurnRequest,
     cb: TurnCallbacks,
     handle: BaseTurnHandle,
+    runtime_dir: Path,
 ) -> str:
-    """Execute one streaming turn over `grok -p --output-format stream-json`."""
-    cmd = build_grok_command(binary, req)
-    # Its errors can repeat the prompt, which is among its arguments.
-    agent = _Agent('Grok', cmd, req, handle, env=_child_env(req), stdin=subprocess.DEVNULL, quiet=True)
-    proc = agent.proc
+    """Execute one streaming turn over `grok --prompt-file --output-format stream-json`."""
+    prompt_file = _private_file(runtime_dir, 'grok-prompt-', prompt_with_attached_images(req))
+    agent = None
     try:
+        cmd = build_grok_command(binary, req, prompt_file)
+        # Its errors can repeat the prompt.
+        agent = _Agent('Grok', cmd, req, handle, env=_child_env(req), stdin=subprocess.DEVNULL, quiet=True)
+        proc = agent.proc
         collected: list[str] = []
         assert proc.stdout is not None
         for line in proc.stdout:
@@ -2209,7 +2219,11 @@ def run_grok_turn(
             raise agent.stopped_early()
         return ''.join(collected)
     finally:
-        agent.finish()
+        try:
+            if agent is not None:
+                agent.finish()
+        finally:
+            prompt_file.unlink(missing_ok=True)
 
 
 def run_fixture_turn(
@@ -2481,7 +2495,7 @@ def execute_provider_turn(
     if protocol == 'grok_stream':
         if req.image:
             raise ValueError('Grok accepts text only.')
-        return run_grok_turn(binary, req, cb, handle)
+        return run_grok_turn(binary, req, cb, handle, runtime_dir)
     extra_args = shlex.split(str(provider_spec.get('args') or '')) if provider_spec.get('args') else None
     is_agy = (provider_spec.get('id') == 'antigravity')
     is_copilot = (provider_spec.get('id') == 'copilot')
