@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-set -euo pipefail
+set -Eeuo pipefail
 trap 'echo "Listen walkthrough failed at line $LINENO" >&2' ERR
 export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland
 export LUMEN_MUSIC_LIBRARY=/tmp/lumen-music-library
@@ -58,6 +58,7 @@ launch() {
     sleep .6
     grep -q 'libgnustep-wayland' "/proc/$pid/maps"
     grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
+    for _ in {1..50}; do grep -aqs DBusMenu "$XDG_RUNTIME_DIR/lumen-active" && break; sleep .1; done
     grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
     kill -0 "$shell"
 }
@@ -117,9 +118,9 @@ ctrl i
 shot inspector
 ctrl i
 click 326 507
-shot albums
-dump albums
+for _ in {1..10}; do dump albums; grep -q 'list box Albums' "$OUT/albums.txt" && break; sleep .2; done
 grep -q 'list box Albums' "$OUT/albums.txt"
+shot albums
 key Right
 key Return
 shot drill
