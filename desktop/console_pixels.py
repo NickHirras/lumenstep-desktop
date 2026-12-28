@@ -850,14 +850,41 @@ def _cover(g):
     return found
 
 
+_exposure = [.2, .82]
+_metered = [None, .2, .82]
+
+
 def tone(c):
-    """How much ink a color gets on a dark screen, 0–1. Night scenes live in the lowest tenth of the
-    scale, so that is opened up, and the last of the dark is left black."""
+    """How much ink a color gets on a dark screen, 0–1, at the exposure the picture was given. The curve
+    is steep: a few clear tones and firm shapes read better in one ink than a faithful gray."""
     found = _tones.get(c)
     if found is None:
-        v = (luma(c)**.5-.2)/.62
-        found = _tones[c] = 0 if v < .03 else v
+        v = (luma(c)**.5-_exposure[0])/(_exposure[1]-_exposure[0])
+        found = _tones[c] = 0 if v < .03 else min(1, v)**1.45
     return found
+
+
+def expose(canvas, scene=None):
+    """Set black and white by what the picture holds, as a camera does: its darkest third goes black and
+    its lightest twentieth white. A warm room and a night sky then both use the whole of the scale.
+    A new scene is metered at once. After that the reading is averaged over a few seconds and the
+    setting stays until it is clearly off, so a flame does not pump it."""
+    seen = sorted(luma(c)**.5 for y in range(0, canvas.h, 2)
+                  for row in (canvas.ink[y], canvas.paper[y]) for c in row[y & 2::3])
+    if not seen:
+        return
+    lo, hi = seen[int(len(seen)*.35)], seen[int(len(seen)*.95)]
+    lo = min(lo, .42)
+    hi = max(hi, lo+.3, .5)
+    scene = scene, canvas.w, canvas.h
+    fresh, _metered[0] = _metered[0] != scene, scene
+    for i, now in enumerate((lo, hi)):
+        _metered[i+1] = now if fresh else _metered[i+1]+(now-_metered[i+1])*.06
+        want = round(_metered[i+1]*40)/40
+        if want != _exposure[i] and (fresh or abs(_metered[i+1]-_exposure[i]) > .06):
+            _exposure[i] = want
+            _tones.clear()
+            _prints.clear()
 
 
 def _print(g, a, b, place, light, faint):
@@ -881,20 +908,30 @@ def _print(g, a, b, place, light, faint):
         return g, 2 if b > a else 0
     quarters = [b+(a-b)*f for f in _cover(g)]
     low, high = min(quarters), max(quarters)
-    if high-low > .28 and low < .17:
-        # An outline against the dark, cut to the quarter.
-        middle = (low+high)/2
-        bits = sum(1 << n for n, v in enumerate(quarters) if v > middle)
-        return _QUADS[bits], 3 if faint and high < .6 else 0
     v = sum(quarters)/4
-    return next((g, look) for top, g, look in _SCALES[faint] if v < top)
+    flat = next((g, look) for top, g, look in _SCALES[faint] if v < top)
+    if high-low > .16:
+        # A shape is worth more than a tone. Its lit side keeps its place to the quarter, in full ink or
+        # faint, and its dark side goes black, unless one even tone is much nearer the truth.
+        middle = (low+high)/2
+        bits = sum(1 << n for n, q in enumerate(quarters) if q > middle)
+        even = sum((q-v)**2 for q in quarters)
+        best = None
+        for ink, look in ((.5, 3), (1, 0)) if faint else ((1, 0),):
+            miss = sum((q-(ink if bits >> n & 1 else 0))**2 for n, q in enumerate(quarters))
+            if best is None or miss < best[0]:
+                best = miss, look
+        if best[0] < even*1.6:
+            return _QUADS[bits], best[1]
+    return flat
 
 
-def plain(canvas, screen, light=False, faint=None):
+def plain(canvas, screen, light=False, faint=None, scene=None):
     """A picture without color: shades of the terminal's ink, faint ink, bold and reverse video only."""
     looks = (0, curses.A_BOLD, curses.A_REVERSE, curses.A_DIM)
     if faint is None:
         faint = _dims()
+    expose(canvas, scene)
     if len(_prints) > 200000:
         _prints.clear()
     for y in range(canvas.h):
@@ -908,11 +945,12 @@ def plain(canvas, screen, light=False, faint=None):
                 found = _prints[key] = _print(g, a, b, key[3] & 3, light, faint)
             line.append(found[0])
             look.append(found[1])
+        text = [out == g and _letter(g) for g, out in zip(row, line)]
         for x, g in enumerate(row):
             # Lettering stands on one even strip: the blanks of a sign or a tag look like its letters.
             if g == ' ':
-                near = (x-1 if x and _letter(line[x-1]) and papers[x-1] == papers[x]
-                        else x+1 if x+1 < canvas.w and _letter(line[x+1]) and papers[x+1] == papers[x] else None)
+                near = (x-1 if x and text[x-1] and papers[x-1] == papers[x]
+                        else x+1 if x+1 < canvas.w and text[x+1] and papers[x+1] == papers[x] else None)
                 if near is not None:
                     line[x], look[x] = ' ', 2 if look[near] == 2 else 0
         start = 0

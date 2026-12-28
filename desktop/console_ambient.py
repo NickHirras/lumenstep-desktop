@@ -218,7 +218,7 @@ class Ambient:
         if rich:
             view.screen.picture(0, 0, c, self.theme)
         else:
-            plain(c, view.screen, getattr(view.palette, 'light', False))
+            plain(c, view.screen, getattr(view.palette, 'light', False), scene=self.index)
         view.screen.refresh()
 
     def picture(self, w, h):
