@@ -8,7 +8,12 @@ and test, and then keeps the installed desktop from starting. This reads the sou
 import ast
 from pathlib import Path
 import re
+import sys
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import testenv
+testenv.isolate()
 
 ROOT = Path(__file__).resolve().parent.parent
 
