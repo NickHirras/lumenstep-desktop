@@ -17,6 +17,7 @@
 #import "../kit/LumenLoad.inc"
 #import "../kit/LumenLayout.h"
 #import "../kit/LumenRecents.h"
+#import "../kit/LumenTask.h"
 #import <GNUstepGUI/GSTheme.h>
 #include <math.h>
 #include <stdlib.h>

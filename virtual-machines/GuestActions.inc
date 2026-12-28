@@ -48,8 +48,8 @@
             @try { [[data fileHandleForWriting] writeData:png]; }
             @finally { [[data fileHandleForWriting] closeFile]; }
             NSData *response = [[result fileHandleForReading] readDataToEndOfFile];
-            [task waitUntilExit];
-            if (![task terminationStatus] && [response length])
+            // The helper names the file once it is saved.
+            if ((!LMTaskEnded(task) || ![task terminationStatus]) && [response length])
                 path = [[NSJSONSerialization JSONObjectWithData:response options:0 error:NULL] objectForKey:@"path"];
         }
     } @catch (NSException *error) { path = nil; }

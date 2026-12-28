@@ -2,6 +2,7 @@
 #define _GNU_SOURCE // pipe2, environ
 #import "LRModels.h"
 #import "../kit/LumenFormats.h"
+#import "../kit/LumenTask.h"
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -1932,7 +1933,7 @@ static NSString *lrResolveDefaultMonitorSource(void) {
         @try {
             [task launch];
             NSData *data = [[pipe fileHandleForReading] readDataToEndOfFile];
-            [task waitUntilExit];
+            if (!LMTaskEnded(task)) return lrResolveDefaultMonitorSource();
             if ([task terminationStatus] == 0 && [data length]) {
                 NSString *sink = lrTrim([[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease]);
                 if ([sink length] && ![sink hasPrefix:@"@"]) {

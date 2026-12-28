@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LMLayoutJob.h"
+#import "../kit/LumenTask.h"
 
 #include <errno.h>
 #include <unistd.h>
@@ -101,8 +102,8 @@ static NSDictionary *readLayout(int fd) {
                 if (!frame || [[frame objectForKey:@"partial"] boolValue]) {
                     if ([task isRunning]) [task terminate];
                 } else {
-                    [task waitUntilExit];
-                    if ([task terminationStatus] == 0) result = [frame retain];
+                    // A whole answer counts, even when nobody saw how it ended.
+                    if (!LMTaskEnded(task) || [task terminationStatus] == 0) result = [frame retain];
                 }
             }
         }

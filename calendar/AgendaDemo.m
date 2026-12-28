@@ -21,6 +21,7 @@
 #import "../kit/LumenPrint.inc"
 #import "../kit/LumenLoad.inc"
 #import "../kit/LumenSend.inc"
+#import "../kit/LumenTask.h"
 #import "../kit/GoogleView.h"
 #import "../kit/AccountClient.h"
 #include <fcntl.h>

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #import "LTSessionStore.h"
+#import "../kit/LumenTask.h"
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -57,9 +58,13 @@ static NSString *query(NSArray *args, NSString *host, NSString **error) {
         [task launch];
         NSData *bytes = [[pipe fileHandleForReading] readDataOfLength:8 * 1024 * 1024];
         [[pipe fileHandleForReading] closeFile];
-        [task waitUntilExit];
+        BOOL ended = LMTaskEnded(task);
+        if (!ended && ([[NSArray arrayWithObjects:@"list-sessions", @"capture-pane", nil] containsObject:[args objectAtIndex:0]] ||
+            [[args lastObject] hasPrefix:@"capture-pane"])) return query(args, host, error);
+        // A change is not repeated. tmux says what went wrong, and nothing when it is done.
+        BOOL done = ended ? ![task terminationStatus] : ![bytes length];
         NSString *output = [[[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding] autorelease];
-        if (![task terminationStatus] && [bytes length] < 8 * 1024 * 1024 && output) return output;
+        if (done && [bytes length] < 8 * 1024 * 1024 && output) return output;
         if (error) {
             *error = [output length] ? [output stringByTrimmingCharactersInSet:
                 [NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"The session server did not respond.";

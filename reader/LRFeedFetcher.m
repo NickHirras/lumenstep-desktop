@@ -2,6 +2,7 @@
 // Lumen Reader — Safe Asynchronous HTTP/HTTPS Feed Fetcher
 #import "LRFeedFetcher.h"
 #import "LRHTMLRenderer.h"
+#import "../kit/LumenTask.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -332,13 +333,14 @@ static NSString *LRFeedInPage(NSData *body, NSString *address) {
 
     NSString *stdOutStr = @"";
     int exitCode = -1;
+    volatile BOOL lost = NO;
 
     NS_DURING
         if ([res launch:task]) {
             NSData *outData = [[outPipe fileHandleForReading] readDataToEndOfFile];
             [[errPipe fileHandleForReading] readDataToEndOfFile];
-            [task waitUntilExit];
-            exitCode = [task terminationStatus];
+            lost = !LMTaskEnded(task);
+            exitCode = lost ? -1 : [task terminationStatus];
             if ([outData length]) {
                 stdOutStr = [[[NSString alloc] initWithData:outData encoding:NSUTF8StringEncoding] autorelease] ?: @"";
             }
@@ -355,6 +357,7 @@ static NSString *LRFeedInPage(NSData *body, NSString *address) {
     NSData *bodyData = size < LRMaxDownload ? [NSData dataWithContentsOfFile:bodyPath] : nil;
     [fm removeItemAtPath:directory error:NULL];
     if ([res isCanceled]) return res;
+    if (lost) return [self performFetch:res url:url etag:etag lastModified:lastModified offlineMode:offline];
 
     if ([res errorMessage]) {
         return res;

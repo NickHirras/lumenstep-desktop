@@ -481,6 +481,7 @@ static NSArray *agendaParsePhotonFeatures(NSData *jsonData, NSString *zoneCountr
 - (void)workerMain:(id)unused {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     NSString *curl = [AgendaPhotonJob curlPath];
+    BOOL lost = NO;
     if (curl && [requestURL length] && ![self isCanceled]) {
         NSString *proto = allowLoopbackHTTP ? @"=http,https" : @"=https";
         NSString *pattern = [NSTemporaryDirectory() stringByAppendingPathComponent:@"lumen-cal-loc.XXXXXX"];
@@ -523,8 +524,8 @@ static NSArray *agendaParsePhotonFeatures(NSData *jsonData, NSString *zoneCountr
             if (launched) {
                 NSData *codeData = [[outPipe fileHandleForReading] readDataToEndOfFile];
                 [[errPipe fileHandleForReading] readDataToEndOfFile];
-                [t waitUntilExit];
-                int exitCode = [t terminationStatus];
+                lost = !LMTaskEnded(t);
+                int exitCode = lost ? -1 : [t terminationStatus];
                 @synchronized(self) { task = nil; }
                 if (![self isCanceled] && exitCode == 0) {
                     NSString *codeStr = [[[NSString alloc] initWithData:codeData encoding:NSUTF8StringEncoding] autorelease];
@@ -541,6 +542,12 @@ static NSArray *agendaParsePhotonFeatures(NSData *jsonData, NSString *zoneCountr
             [[NSFileManager defaultManager] removeItemAtPath:dirPath error:NULL];
         }
         free(rawDir);
+    }
+    if (lost) {
+        // It only looked something up, so ask again.
+        [self workerMain:nil];
+        [pool drain];
+        return;
     }
     [self performSelectorOnMainThread:@selector(deliverOnMainThread) withObject:nil waitUntilDone:NO];
     [pool drain];

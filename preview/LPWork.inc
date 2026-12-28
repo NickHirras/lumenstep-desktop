@@ -416,7 +416,7 @@ static void LPExportProgressTrampoline(NSUInteger completed, NSUInteger total, v
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     NSString *dest = [job objectForKey:@"path"];
     NSError *error = nil;
-    BOOL ok = NO;
+    BOOL ok = NO, unsure = NO;
     BOOL copy = [[job objectForKey:@"clipboard"] boolValue];
     char folder[] = "/tmp/lumen-preview-XXXXXX";
     BOOL temporary = copy && mkdtemp(folder);
@@ -441,8 +441,8 @@ static void LPExportProgressTrampoline(NSUInteger completed, NSUInteger total, v
                 [task setStandardOutput:[NSFileHandle fileHandleWithNullDevice]];
                 [task setStandardError:[NSFileHandle fileHandleWithNullDevice]];
                 [task launch];
-                [task waitUntilExit];
-                ok = [task terminationStatus] == 0;
+                unsure = !LMTaskEnded(task);
+                ok = !unsure && [task terminationStatus] == 0;
             }
         }
     } @catch (NSException *exception) { ok = NO; }
@@ -452,7 +452,8 @@ static void LPExportProgressTrampoline(NSUInteger completed, NSUInteger total, v
     }
     NSString *message = ok ? [NSString stringWithFormat:@"Saved %@",[dest lastPathComponent]] :
         ([error localizedDescription] ?: @"The copy could not be saved. Choose another folder.");
-    if (copy) message = ok ? @"Image copied with edits." : @"Could not copy the image. Save a PNG copy instead.";
+    if (copy) message = ok ? @"Image copied with edits." :
+        unsure ? @"Couldn’t confirm that the image was copied. Paste it to check." : @"Could not copy the image. Save a PNG copy instead.";
     NSDictionary *result = [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:ok],@"ok",
         message,@"message",[job objectForKey:@"revision"],@"revision",!copy && ok ? dest : nil,@"path",nil];
     [self performSelectorOnMainThread:@selector(exportFinished:) withObject:result waitUntilDone:NO];

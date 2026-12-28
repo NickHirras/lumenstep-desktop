@@ -3,6 +3,7 @@
 #import "LWModels.h"
 #import "LWEngine.h"
 #import "../kit/LumenFormats.h"
+#import "../kit/LumenTask.h"
 #import <gio/gio.h>
 #include <ctype.h>
 #include <math.h>
@@ -2354,6 +2355,7 @@ static NSString *LWDownloadProblem(int status, NSString *said) {
 
     NSMutableData *received = [NSMutableData data];
     BOOL tooBig = NO, media = NO;
+    volatile BOOL lost = NO;
     int status = -1;
     NSString *said = @"";
     NS_DURING
@@ -2379,8 +2381,8 @@ static NSString *LWDownloadProblem(int status, NSString *said) {
             if (tooBig || media) [task terminate];
             NSData *err = [[errPipe fileHandleForReading] readDataToEndOfFile];
             said = [[[NSString alloc] initWithData:err encoding:NSISOLatin1StringEncoding] autorelease] ?: @"";
-            [task waitUntilExit];
-            status = (tooBig || media) ? 0 : [task terminationStatus];
+            lost = !LMTaskEnded(task);
+            status = (tooBig || media) ? 0 : lost ? -1 : [task terminationStatus];
         }
     NS_HANDLER
         NSLog(@"Watch: could not run curl: %@", [localException reason]);
@@ -2391,6 +2393,7 @@ static NSString *LWDownloadProblem(int status, NSString *said) {
         if (errorOut) *errorOut = @"Canceled";
         return nil;
     }
+    if (lost && status) return [self download:address error:errorOut jobHook:job];
     if (status != 0 || tooBig) {
         if (!tooBig) NSLog(@"Watch: %@ did not download (curl %d)", LWRedactQueryString(address), status);
         if (errorOut) *errorOut = LWDownloadProblem(tooBig ? 63 : status, said);

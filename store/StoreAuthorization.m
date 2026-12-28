@@ -3,6 +3,7 @@
 // downloading the package lists. Nothing here decides what the helper may do.
 // The helper repeats every check itself on every route.
 #import "StoreAPTBackend.h"
+#import "../kit/LumenTask.h"
 #include <errno.h>
 #include <grp.h>
 #include <math.h>
@@ -150,7 +151,7 @@ static int runLines(NSArray *command, NSTimeInterval limit, StoreLineHandler eac
             [task terminate];
             status = -1;
         } else {
-            status = !StoreTaskEnded(task) ? -1
+            status = !LMTaskEnded(task) ? -1
                 : [task terminationReason] == NSTaskTerminationReasonUncaughtSignal
                 ? 128 + [task terminationStatus] : [task terminationStatus];
         }

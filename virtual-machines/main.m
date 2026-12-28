@@ -10,6 +10,7 @@
 #import "../kit/LumenChoice.h"
 #import "../kit/LumenSetup.inc"
 #import "../kit/LumenSegments.inc"
+#import "../kit/LumenTask.h"
 #import "Library.inc"
 #import "VMDisplay.h"
 

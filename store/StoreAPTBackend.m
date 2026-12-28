@@ -2,6 +2,7 @@
 #import "StoreAPTBackend.h"
 #import "StorePlan.h"
 #import "../kit/LumenFormats.h"
+#import "../kit/LumenTask.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -10,7 +11,6 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/time.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 // Guarantee standard file descriptors 0..2 are occupied before GNUstep
@@ -44,20 +44,6 @@ static void storeEnsureStandardDescriptors(void) {
 + (StoreTaskResult *)runExecutable:(NSString *)path arguments:(NSArray *)args;
 + (StoreTaskResult *)runOnce:(NSString *)path arguments:(NSArray *)args;
 @end
-
-// GNUstep collects every program that ended, on any thread, and forgets one
-// that NSTask has not written down yet. A quick program can end that early.
-// Its task then says "running" forever, and waitUntilExit never returns.
-BOOL StoreTaskEnded(NSTask *task) {
-    for (int gone = 0; [task isRunning]; usleep(5000)) {
-        siginfo_t info = { 0 };
-        // Another thread may be about to note the end, so allow it a second.
-        if (waitid(P_PID, [task processIdentifier], &info, WEXITED | WNOHANG | WNOWAIT) < 0 &&
-            errno == ECHILD && ++gone > 200) return NO;
-    }
-    [task waitUntilExit];
-    return YES;
-}
 
 @implementation StoreTaskResult
 - (void)dealloc {
@@ -151,7 +137,7 @@ BOOL StoreTaskEnded(NSTask *task) {
                 else errOpen = NO;
             }
         }
-        res->status = StoreTaskEnded(task) ? [task terminationStatus] : -1;
+        res->status = LMTaskEnded(task) ? [task terminationStatus] : -1;
         res->stdoutData = [outBuf retain];
         res->stderrData = [errBuf retain];
     NS_HANDLER
@@ -2556,7 +2542,7 @@ static void consumeStreamLines(NSMutableData *pendingBytes,
                                     waitUntilDone:NO];
             }
 
-            if (StoreTaskEnded(task)) {
+            if (LMTaskEnded(task)) {
                 exitCode = ([task terminationReason] == NSTaskTerminationReasonUncaughtSignal)
                     ? (128 + [task terminationStatus])
                     : [task terminationStatus];
