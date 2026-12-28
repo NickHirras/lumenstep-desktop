@@ -137,6 +137,11 @@ static BOOL predSubtitleNonEmpty(LWStreamEngine *eng, void *ctx) {
     return [[eng currentSubtitleText] length] > 0;
 }
 
+static BOOL predAudioTrack1(LWStreamEngine *eng, void *ctx) {
+    (void)ctx;
+    return [eng currentAudioTrack] == 1;
+}
+
 int main(int argc, const char *argv[]) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     if (argc < 2) {
@@ -589,7 +594,7 @@ int main(int argc, const char *argv[]) {
            (unsigned long)[[eng audioTracks] count], (unsigned long)[[eng subtitleTracks] count]);
 
     [eng selectAudioTrack:1];
-    for (int i = 0; i < 10; i++) { [eng poll]; usleep(20000); }
+    pumpEngineUntil(eng, 6.0, predAudioTrack1, NULL);       // a busy computer switches later
     EXPECT([eng currentAudioTrack] == 1, "Selected audio track 1 (current=%ld)", (long)[eng currentAudioTrack]);
 
     [eng selectSubtitleTrack:0];
