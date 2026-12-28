@@ -1,0 +1,88 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# What the lock script promises when things go wrong, against the real locker
+# and compositor on a private headless seat. No account, password or real
+# session is involved: a locker that crashes must come back over a screen that
+# stayed locked, and a computer that is already locked must still go to sleep.
+set -euo pipefail
+if [[ -z ${1:-} ]]; then
+    cd "$(dirname "$0")/../.."
+    exec podman run --timeout 120 --rm --init --network=none --user 0 -v "$PWD:/src:ro" \
+        "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash /src/login/locker/recovery-test container
+fi
+test -e /run/.containerenv
+if [[ $1 = container ]]; then
+    install -Dm755 /src/login/lock /usr/lib/lumenstep/lock
+    install -Dm755 /opt/lumen/swaylock-lumen /usr/lib/lumenstep/locker/swaylock-lumen
+    install -Dm644 /opt/LumenGreeter.app/Resources/Dusk.png /usr/lib/lumenstep/locker/Dusk.png
+    printf 'auth requisite pam_deny.so\n' >/etc/pam.d/swaylock
+    # The locker can crash before it has locked anything, too.
+    printf '#!/bin/bash\nexit 3\n' >/tmp/broken-locker
+    chmod 755 /tmp/broken-locker
+    install -m 700 -d -o lumen /tmp/seat
+    runuser -u lumen -- env XDG_RUNTIME_DIR=/tmp/seat LUMEN_SEAT_RUNTIME=/tmp/seat LUMEN_RUN=/tmp/seat \
+        WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH=/opt/lumen \
+        dbus-run-session -- /opt/lumen/labwc-native -S "bash /src/login/locker/recovery-test session" \
+        >/tmp/seat.log 2>&1 || { tail -40 /tmp/seat.log; exit 1; }
+    test -f /tmp/seat/passed || { tail -40 /tmp/seat.log; exit 1; }
+    cat /tmp/seat/passed
+    exit
+fi
+trap '/opt/lumen/labwc-native --exit' EXIT
+cd /tmp/seat
+set -x
+lock=/usr/lib/lumenstep/lock
+locker() { pgrep -x swaylock-lumen | head -1; }
+# swaylock's password check is a child of the locker with the same name.
+settled() {
+    for _ in {1..80}; do
+        [[ -n $(locker) ]] && return
+        sleep .1
+    done
+    return 1
+}
+
+"$lock"
+test -f locked
+first=$(locker)
+
+# Sleep asks for the lock again, some time after the idle lock.
+"$lock" || { echo 'A locked screen reported that it could not lock'; exit 1; }
+[[ $(locker) = "$first" ]]
+
+# The compositor keeps the screen locked when the locker dies. Nobody could
+# type a password unless another one takes its place.
+sleep 1
+grim before.png
+pkill -KILL -x swaylock-lumen
+sleep .1
+test -f locked || { echo 'A crash of the locker ended the privacy marker'; exit 1; }
+settled || { echo 'Nothing replaced the locker'; exit 1; }
+[[ $(locker) != "$first" ]]
+sleep 1
+grim after.png
+python3 - <<'PY'
+from PIL import Image, ImageChops
+a, b = (Image.open(f'{n}.png').convert('RGB') for n in ('before', 'after'))
+assert a.getcolors(1 << 20) is None or len(a.getcolors(1 << 20)) > 50, 'the lock screen was blank'
+assert ImageChops.difference(a, b).convert('L').point(lambda v: 255 * (v > 24)).getbbox() is None, 'the new locker shows something else'
+PY
+"$lock"
+
+# Unlocking ends it: nothing comes back, and the marker goes.
+pkill -USR1 -o -x swaylock-lumen
+for _ in {1..40}; do [[ -e locked ]] || break; sleep .1; done
+test ! -e locked
+sleep 1.5
+[[ -z $(locker) ]]
+
+# A locker that never locked is a failure, once, and says so.
+cp "$lock" broken-lock
+sed -i 's,^locker=.*,locker=/tmp/broken,; s,"\$locker/swaylock-lumen",/tmp/broken-locker,; s,-x \$locker/swaylock-lumen,-x /tmp/broken-locker,' broken-lock
+if timeout 20 bash broken-lock; then echo 'A locker that never locked was reported as a lock'; exit 1; fi
+test ! -e locked
+sleep 1
+"$lock"
+test -f locked
+pkill -USR1 -o -x swaylock-lumen
+echo 'Verified a second lock, a crashed locker, unlocking and a locker that never starts' >passed

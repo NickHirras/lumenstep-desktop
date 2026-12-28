@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Only the lock protocol acknowledgement can authorize suspend. Keep a
-# separate privacy marker until the foreground locker exits on unlock.
+# Succeeds only while the compositor has the screen locked, and suspend relies
+# on that. A separate marker keeps the desktop private until the unlock.
 set -eu
 [[ -n ${LUMEN_SEAT_RUNTIME:-} ]] || exit 1
 ulimit -c 0
@@ -11,17 +11,40 @@ if [[ -x $locker/swaylock-lumen ]]; then
     command=("$locker/swaylock-lumen" --config /dev/null -c 132343 -i "$locker/Dusk.png" -s fill)
 fi
 marker=${LUMEN_RUN:-$XDG_RUNTIME_DIR}/locked
-# Concurrent requests must not erase the first lock's marker or report a
-# successful lock on the strength of a stale marker.
+# Two kernel locks tell concurrent requests how far the first one has come. They
+# go with its processes, where a file could be left behind by a crash.
+#   guard (9): a request is locking the screen, or has locked it
+#   shown (8): the compositor confirmed the lock
+exec 9>>"$marker.guard" 8>>"$marker.shown"
+
 watch_lock() {
-    exec 9>"$marker.guard"
-    flock -n 9 || exit 1
+    trap '' PIPE
     touch "$marker"
     trap 'rm -f "$marker"' EXIT
-    # Keep the watcher alive. Bash can exec the final external command of
-    # a process substitution, which would skip the EXIT trap on unlock.
-    local status=0
-    "${command[@]}" --ready-fd 3 3>&1 1>&2 || status=$?
-    return "$status"
+    local status began crashes=0
+    while :; do
+        status=0 began=$SECONDS
+        # The locker writes one line once the screen is locked. The reader takes
+        # the kernel lock on the descriptor it shares with this watcher.
+        "${command[@]}" --ready-fd 3 3> >(read -r && flock 8 && echo 2>/dev/null) >&2 || status=$?
+        # Zero is the right password. After anything else the compositor keeps a
+        # locked screen locked, with nothing on it to type into. Put a locker
+        # back for as long as there is a compositor to show it.
+        if ((!status)); then flock -u 8; return; fi
+        grep -q FLOCK "/proc/$BASHPID/fdinfo/8" && kill -0 "${LABWC_PID:-none}" 2>/dev/null || return "$status"
+        ((SECONDS - began < 30)) || crashes=0
+        sleep "$((crashes < 5 ? crashes++ : 5)).2"
+    done
 }
-read -r -t 8 < <(watch_lock)
+
+for ((tries = 0; tries < 40; tries++)); do
+    if flock -n 9; then
+        read -r -t 8 < <(watch_lock)
+        exit
+    fi
+    # Someone else holds the screen. Only their confirmed lock counts.
+    flock -n -s 8 || exit 0
+    flock -u 8
+    sleep .2
+done
+exit 1

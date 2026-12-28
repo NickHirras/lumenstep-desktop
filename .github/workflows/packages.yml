@@ -229,7 +229,7 @@ jobs:
           trap 'rm -rf "$logs"' EXIT
           bash login/greeter/test >"$logs/greeter.log" 2>&1 &
           pid_greeter=$!
-          bash login/locker/test >"$logs/locker.log" 2>&1 &
+          { bash login/locker/test && bash login/locker/recovery-test; } >"$logs/locker.log" 2>&1 &
           pid_locker=$!
           bash login/boot/test >"$logs/boot.log" 2>&1 &
           pid_boot=$!
