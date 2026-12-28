@@ -3501,7 +3501,13 @@ class WidgetHttpFetcher:
         opener = build_opener(_WidgetRedirectHandler(follow, self._add_validators))
         try:
             with opener.open(request, timeout=4.0) as response:
-                body = response.read(262145)
+                # The timeout is for each read. A server that sends a byte at a time
+                # must not hold up every other widget.
+                body, deadline = b'', time.monotonic() + 10
+                while len(body) <= 262144 and (part := response.read1(65536)):
+                    body += part
+                    if time.monotonic() > deadline:
+                        raise TimeoutError('The server took too long to answer.')
                 if len(body) > 262144:
                     raise ValueError('Response exceeded 256 KiB cap.')
                 final_url = response.geturl()
@@ -3663,6 +3669,10 @@ def run_scripted_source(
     return data, state
 
 
+# Names a folder in the widgets folder, so it can never be `..`, hidden or a path.
+WIDGET_ID = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9_-]{0,63}')
+
+
 def _sandbox_preexec() -> None:
     try:
         resource.setrlimit(resource.RLIMIT_CPU, (2, 2))
@@ -3738,25 +3748,22 @@ def run_python_provider(
     if http_cache is not None:
         payload = {**payload, 'http_cache': http_cache}
     stdin_bytes = json.dumps(payload, ensure_ascii=False).encode('utf-8')
-    try:
-        proc = subprocess.run(
-            args,
-            input=stdin_bytes,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=timeout_s,
-            preexec_fn=_sandbox_preexec,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise TimeoutError(f'Widget provider timed out after {timeout_s:.1f}s.') from exc
+    # Into files, where the sandbox's limit on file size holds. A pipe would take a
+    # script that prints without end into this process's memory.
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            proc = subprocess.run(args, input=stdin_bytes, stdout=out, stderr=err, timeout=timeout_s,
+                                  preexec_fn=_sandbox_preexec, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError(f'Widget provider timed out after {timeout_s:.1f}s.') from exc
+        out.seek(0)
+        err.seek(max(0, err.seek(0, os.SEEK_END) - 4096))
+        out_bytes, stderr_txt = out.read(131073), err.read().decode('utf-8', errors='replace').strip()
 
-    stderr_txt = proc.stderr.decode('utf-8', errors='replace').strip()
     if proc.returncode != 0:
         short_err = (stderr_txt.splitlines()[-1] if stderr_txt else f'Exit code {proc.returncode}')[:220]
         raise RuntimeError(f'Provider error: {short_err}')
 
-    out_bytes = proc.stdout
     if len(out_bytes) > 131072:
         raise ValueError('Provider output exceeded 128 KiB limit.')
     parsed = json.loads(out_bytes.decode('utf-8'))
@@ -5282,6 +5289,10 @@ class PlacedWidget:
     notice: str = ''              # shown on the face in place of `empty` when the owner can fix the problem
     http_fetcher: WidgetHttpFetcher = field(default_factory=WidgetHttpFetcher)
     crash_count: int = 0
+    saved_files: tuple[str, str | None] | None = field(default=None, repr=False)  # widget.json and source.py as last on disk
+    refresh_queued: bool = False
+    queued_read: Any = field(default=None, repr=False)
+    refresh_again: bool = False     # it changed once more while it was being read
     occluded: bool = False
     completed: bool = False
     retired: bool = False
@@ -5375,6 +5386,7 @@ class ActiveWindowTracker:
         self._active_app: str | None = None
         self._active_since: float | None = None
         self._last_flush_ts: float = 0.0
+        self._saved_at: float = 0.0
         self._has_live_events: bool = False
         self._load()
 
@@ -5449,6 +5461,7 @@ class ActiveWindowTracker:
         return max(0, total_min), apps[:8]
 
     def _save(self, now_ts: float) -> None:
+        self._saved_at = now_ts
         if self._store_path is None:
             return
         self._days = self._prune_days(self._days)
@@ -5552,7 +5565,8 @@ class ActiveWindowTracker:
             self._active_app = new_app
             self._active_since = now if new_app is not None else None
             self._last_flush_ts = now
-            if credited > 0:
+            # Going back and forth between windows is counted at once and written now and then.
+            if credited > 0 and (not self._saved_at or now - self._saved_at >= SCREEN_TIME_ROLLUP_SEC / 4):
                 self._save(now)
             return True
         if (
@@ -5742,7 +5756,7 @@ class WidgetBroker:
         self._draft_undo: list[tuple[dict[str, Any], str | None, str, str, bool]] = []
         self._draft_redo: list[tuple[dict[str, Any], str | None, str, str, bool]] = []
 
-        self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='lumen-widget')
+        self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix='lumen-widget')
         self._online_events: list[dict[str, Any]] = []
         self._online_reading = False
         self._online_read_again = False
@@ -5751,6 +5765,7 @@ class WidgetBroker:
         self._presentation_hidden = False
         self._send_lock = threading.Lock()
         self._host_proc: subprocess.Popen[bytes] | None = None
+        self._host_crashes: list[float] = []
         self._stopping = False
         self._stop_event = threading.Event()
         self._accept_thread: threading.Thread | None = None
@@ -6231,6 +6246,23 @@ class WidgetBroker:
             self._host_proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, env=env)
         except OSError:
             self._host_proc = None
+            return
+        if self.desktop is not None and GLib is not None:
+            proc = self._host_proc
+            threading.Thread(target=lambda: (proc.wait(), GLib.idle_add(self._host_exited, proc)),
+                             name='lumen-widgets-host', daemon=True).start()
+
+    def _host_exited(self, proc: subprocess.Popen[bytes]) -> bool:
+        """Bring the cards back after a crash, more slowly each time it happens again."""
+        if self._host_proc is not proc or self._stopping:
+            return False    # it was told to quit
+        self._host_proc = None
+        now = time.monotonic()
+        self._host_crashes = [t for t in self._host_crashes if now - t < 300] + [now]
+        delay = min(60, 2 ** (len(self._host_crashes) - 1))
+        print(f'LumenWidgets stopped ({proc.returncode}); starting it again in {delay} s', file=sys.stderr, flush=True)
+        GLib.timeout_add_seconds(delay, lambda: (None if self._stopping else self._ensure_host_process(), False)[1])
+        return False
 
     def _retire_host_if_idle(self) -> None:
         """Purposeful Lifetime: exit LumenWidgets completely when 0 widgets & Studio closed."""
@@ -6254,8 +6286,9 @@ class WidgetBroker:
         return self.widgets_dir / 'registry.json'
 
     def _bundle_dir(self, widget_id: str) -> Path:
-        safe = re.sub(r'[^A-Za-z0-9_.-]', '_', widget_id)[:64]
-        return self.widgets_dir / safe
+        if not WIDGET_ID.fullmatch(widget_id):
+            raise ValueError(f'Not a widget ID: {widget_id!r}')
+        return self.widgets_dir / widget_id
 
     def _load_persisted(self) -> None:
         if self.personal:
@@ -6285,6 +6318,8 @@ class WidgetBroker:
                 pw = PlacedWidget.from_record(entry, self._launcher_item_bundle(raw_kind, entry.get('desktop_id', ''), entry.get('group_name', '')))
                 self._placed[wid] = pw
                 continue
+            if not WIDGET_ID.fullmatch(wid):
+                continue
             bdir = self._bundle_dir(wid)
             mpath = bdir / 'widget.json'
             if not mpath.is_file():
@@ -6299,6 +6334,7 @@ class WidgetBroker:
             if not val['valid']:
                 continue
             pw = PlacedWidget.from_record(entry, bundle, src_code)
+            pw.saved_files = (json.dumps(bundle, indent=2, ensure_ascii=False), src_code)
             self._placed[wid] = pw
             self._watch_bundle_dir(wid, bdir)
 
@@ -6315,12 +6351,15 @@ class WidgetBroker:
                     os.chmod(bdir, 0o700)
                 except OSError:
                     pass
-                _atomic_write_private(
-                    bdir / 'widget.json',
-                    json.dumps(w.bundle, indent=2, ensure_ascii=False).encode('utf-8'),
-                )
+                # Only what changed here. Writing the same files again would wake their own
+                # monitor, and would undo an edit that somebody is halfway through.
+                manifest = json.dumps(w.bundle, indent=2, ensure_ascii=False)
+                if w.saved_files == (manifest, w.source_py) and (bdir / 'widget.json').is_file():
+                    continue
+                _atomic_write_private(bdir / 'widget.json', manifest.encode('utf-8'))
                 if w.source_py is not None:
                     _atomic_write_private(bdir / 'source.py', w.source_py.encode('utf-8'))
+                w.saved_files = (manifest, w.source_py)
             self._save_registry()
 
     def _save_registry(self) -> None:
@@ -6439,6 +6478,9 @@ class WidgetBroker:
                 self.publish_state()
                 return {'ok': False, 'error': w.last_error, 'validation': val, 'kept_last_good': True}
 
+            w.saved_files = (json.dumps(cand_bundle, indent=2, ensure_ascii=False), cand_src)
+            if cand_bundle == w.bundle and cand_src == w.source_py and not w.last_error and not w.crash_count:
+                return {'ok': True, 'elapsed_ms': round((time.monotonic() - t0) * 1000.0, 2)}
             src_unchanged = (cand_src == w.source_py and cand_bundle.get('source') == w.bundle.get('source'))
             is_python = (cand_bundle.get('source') or {}).get('type') == 'python'
             w.bundle = cand_bundle
@@ -7281,8 +7323,12 @@ class WidgetBroker:
                 w.last_good_data = self._resolve_calendar_month()
                 w.last_updated_ts = time.time()
                 w.last_error = ''
-            elif src_type == 'files.photos':
-                w.last_good_data = self._resolve_files_photos(eff_settings)
+            elif reader := self._store_reader(src_type, eff_settings, w.bundle):
+                if (self.desktop is not None and GLib is not None
+                        and os.environ.get('LUMEN_WIDGETS_SYNC_PROVIDERS') != '1'):
+                    self._read_in_background(w, reader)
+                    return
+                w.last_good_data = reader()
                 w.last_updated_ts = time.time()
                 w.last_error = ''
             elif src_type == 'power.devices':
@@ -7305,14 +7351,8 @@ class WidgetBroker:
                     self._request_online_calendar()
                 w.last_updated_ts = time.time()
                 w.last_error = ''
-            elif src_type == 'files.folder':
-                w.last_good_data = self._resolve_files_folder(eff_settings, w.bundle)
-                w.last_updated_ts = time.time()
-                w.last_error = ''
             elif src_type == 'contact.card':
-                w.last_good_data = (
-                    dict(w.bundle['sample']) if src_cfg.get('pinned') else self._resolve_contact_card(eff_settings)
-                )
+                w.last_good_data = dict(w.bundle['sample'])     # pinned
                 w.last_updated_ts = time.time()
                 w.last_error = ''
             elif src_type == 'activities.live':
@@ -7339,14 +7379,6 @@ class WidgetBroker:
                 w.last_good_data = self._resolve_continuity_peer()
                 w.last_updated_ts = time.time()
                 w.last_error = ''
-            elif src_type == 'media.mpris':
-                w.last_good_data = self._resolve_media_mpris(eff_settings)
-                w.last_updated_ts = time.time()
-                w.last_error = ''
-            elif src_type in widget_producers.SOURCES:
-                w.last_good_data = widget_producers.resolve(src_type, eff_settings, self.home_dir)
-                w.last_updated_ts = time.time()
-                w.last_error = ''
             elif (plugin_res := self._plugin_registry.resolve_source(src_type, self, eff_settings, w.state))[0]:
                 w.last_good_data = plugin_res[1]
                 w.last_updated_ts = time.time()
@@ -7359,17 +7391,72 @@ class WidgetBroker:
                 if reason in ('minute_tick', 'revealed', 'startup', 'quick_peek', 'scene_switch', 'unlocked',
                               'desktop_enabled') and not self._refresh_due(w):
                     return
-                # A fetch can take seconds, so under the shell it never runs on the main loop.
-                threaded = self.desktop is not None and GLib is not None and self._reaches_network(w.bundle)
+                # A fetch or a script can take seconds, so under the shell it never runs on the main loop.
+                threaded = self.desktop is not None and GLib is not None
                 if os.environ.get('LUMEN_WIDGETS_SYNC_PROVIDERS') == '1' or (sync_python and not threaded):
                     self._run_live_source_sync(w, eff_settings, action=action, action_args=action_args)
-                else:
+                elif action is not None or not w.refresh_queued:
+                    # While slow servers keep the workers busy, one refresh waits per widget, not one per tick.
+                    w.refresh_queued = True
                     self._executor.submit(self._run_live_source_async, w, eff_settings, reason, action, action_args)
+                    return
+                else:
                     return
         except Exception as exc:
             w.last_error = str(exc)[:200]
 
         self._evaluate_until_predicate(w)
+
+    def _store_reader(self, src_type: str, settings: dict[str, Any],
+                      bundle: dict[str, Any]) -> Callable[[], dict[str, Any] | None] | None:
+        """How to read a source that is somebody's folder, an app's files or another program."""
+        if src_type == 'files.folder':
+            return lambda: self._resolve_files_folder(settings, bundle)
+        if src_type == 'files.photos':
+            return lambda: self._resolve_files_photos(settings)
+        if src_type == 'contact.card' and not (bundle.get('source') or {}).get('pinned'):
+            return lambda: self._resolve_contact_card(settings)
+        if src_type == 'media.mpris':
+            return lambda: self._resolve_media_mpris(settings)
+        if src_type in widget_producers.SOURCES:
+            return lambda: widget_producers.resolve(src_type, settings, self.home_dir)
+        return None
+
+    def _read_in_background(self, w: PlacedWidget, read: Callable[[], dict[str, Any] | None]) -> None:
+        """A folder on a share that is gone, or a player that hangs, never holds up the shell."""
+        w.queued_read = read
+        if w.refresh_queued:
+            w.refresh_again = True
+            return
+        w.refresh_queued = True
+
+        def run() -> None:
+            while True:
+                w.refresh_again = False
+                data, error = None, ''
+                try:
+                    data = w.queued_read()
+                except Exception as exc:
+                    error = str(exc)[:200]
+                with self._lock:
+                    if w.refresh_again and not self._stopping:
+                        continue
+                    w.refresh_queued = False
+                    if self._placed.get(w.widget_id) is not w or w.retired:
+                        return
+                    changed = error != w.last_error or (not error and data != w.last_good_data)
+                    if not error:
+                        w.last_good_data, w.last_updated_ts = data, time.time()
+                    w.last_error = error
+                    self._evaluate_until_predicate(w)
+                if changed:
+                    self._publish_soon()
+                return
+
+        try:
+            self._executor.submit(run)
+        except RuntimeError:    # shutting down
+            w.refresh_queued = False
 
     @staticmethod
     def _source_type(bundle: dict[str, Any]) -> str:
@@ -7544,6 +7631,7 @@ class WidgetBroker:
         action_args: dict[str, Any] | None,
     ) -> None:
         with self._lock:
+            w.refresh_queued = False
             if self._placed.get(w.widget_id) is not w or w.retired or self.is_locked():
                 return
             if not self._widgets_shown() and reason != 'action':
@@ -8839,6 +8927,9 @@ class WidgetBroker:
         """
         if self.is_locked():
             return {'ok': False, 'error': 'Session is locked.'}
+        # The ID names the folder that Remove deletes.
+        if (widget_id or '').strip() and not WIDGET_ID.fullmatch(widget_id.strip()):
+            return {'ok': False, 'error': 'A widget ID has up to 64 letters, digits, hyphens and underscores.'}
         val = validate_widget_bundle(bundle, source_code=source_py)
         if not val['valid']:
             return {'ok': False, 'error': 'Widget failed 16-cell validation.', 'validation': val}
@@ -9788,7 +9879,10 @@ class WidgetBroker:
         if act == 'files.drop_copy':
             dest_raw = str((args or {}).get('path') or target_settings.get('folder') or '').strip()
             dest_dir = Path(os.path.expanduser(dest_raw))
-            if not dest_raw or is_protected_path(dest_dir) or not dest_dir.is_dir():
+            # A widget may name the folder, so never one that holds settings or programs to start.
+            hidden = any(part.startswith('.') for part in dest_dir.resolve().relative_to(self.home_dir.resolve()).parts) \
+                if dest_dir.resolve().is_relative_to(self.home_dir.resolve()) else False
+            if not dest_raw or hidden or is_protected_path(dest_dir) or not dest_dir.is_dir():
                 return {'ok': False, 'error': 'Invalid destination folder.'}
             copied: list[str] = []
             for src_raw in (dropped_paths or []):
@@ -11002,7 +11096,6 @@ class WidgetBroker:
                     'settings_values': {**_effective_settings(w.bundle, w.settings),
                                         **self._secret_flags(w.bundle, w.widget_id)},
                     'settings_hints': self._setting_hints(w.bundle),
-                    'wakeup_count': w.wakeup_count,
                     'is_merge_target': False,
                 })
 
@@ -11093,10 +11186,15 @@ class WidgetBroker:
             if not self._verify_same_uid(conn):
                 conn.close()
                 continue
+            # Snapshots go out from the shell's main loop. A card process that hangs is let
+            # go of after a second, and connects again when it recovers.
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack('ll', 1, 0))
             with self._lock:
                 self._clients.append(conn)
                 want_cat = self._studio_open and not self.is_locked() and self._studio_mode == 'browse'
                 init_snap = self.snapshot_for_ui(include_catalog=want_cat)
+                # Said once, on connecting: in the widgets themselves it would make every refresh look like a change.
+                init_snap['wakeups'] = sum(w.wakeup_count for w in self._placed.values())
             self._send_to_client(conn, init_snap)
             threading.Thread(target=self._client_reader, args=(conn,), daemon=True).start()
 

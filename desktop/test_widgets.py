@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import plistlib
+import resource
 import signal
 import socket
 import stat
@@ -2657,6 +2658,179 @@ def load(ctx):
         self.assertEqual((report['role'], report['detail']), ('error', 'Claude Code CLI (`claude`) is not installed.'))
         self.assertEqual(self._draft(broker)['name'], 'Dollar in Euros')
 
+    def _shell_broker(self, root, **kwargs):
+        """A broker as under the shell, whose main loop this test runs itself."""
+        desktop = SimpleNamespace()
+        with patch.dict(os.environ, {'LUMEN_WIDGETS_NO_SPAWN': '1'}):
+            broker = widgets.WidgetBroker(desktop, personal=True, widgets_dir=root / 'widgets',
+                                          runtime_dir=root / 'run', **kwargs)
+        self.addCleanup(broker.shutdown)
+        return broker
+
+    def _loop_until(self, done, seconds=5):
+        deadline = time.monotonic() + seconds
+        while not done():
+            self.assertLess(time.monotonic(), deadline)
+            widgets.GLib.MainContext.default().iteration(False)
+            time.sleep(.002)
+
+    def test_80_a_widget_id_cannot_name_another_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            keep = root / 'keep.txt'
+            keep.write_text('mine')
+            broker = widgets.WidgetBroker(None, personal=True, widgets_dir=root / 'widgets', runtime_dir=root / 'run')
+            self.addCleanup(broker.shutdown)
+            bundle = next(t['bundle'] for t in widgets.builtin_catalog() if not t.get('source_py'))
+            for bad in ('..', '.', '.hidden', 'a/b', '../keep', 'x' * 65, 'registry.json'):
+                self.assertFalse(broker.install_widget(bundle, widget_id=bad)['ok'], bad)
+            placed = broker.install_widget(bundle, widget_id='mine-1')
+            self.assertTrue(broker.remove_widget('mine-1')['ok'], placed)
+            # Nor can one written into the registry by hand.
+            (root / 'widgets/registry.json').write_text(json.dumps(
+                {'version': 1, 'widgets': [{'widget_id': '..', 'size': 'small'}]}))
+            again = widgets.WidgetBroker(None, personal=True, widgets_dir=root / 'widgets', runtime_dir=root / 'run2')
+            self.addCleanup(again.shutdown)
+            self.assertNotIn('..', again._placed)
+            self.assertEqual(keep.read_text(), 'mine')
+
+    def test_81_saving_never_wakes_the_widget_it_saved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            broker = widgets.WidgetBroker(None, personal=True, widgets_dir=root / 'widgets', runtime_dir=root / 'run')
+            self.addCleanup(broker.shutdown)
+            bundle = next(t['bundle'] for t in widgets.builtin_catalog() if not t.get('source_py'))
+            wid = broker.install_widget(bundle)['widget_id']
+            manifest = root / 'widgets' / wid / 'widget.json'
+            before = manifest.stat()
+            broker._save_persisted()
+            self.assertEqual((manifest.stat().st_ino, manifest.stat().st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+            w = broker._placed[wid]
+            with patch.object(broker, '_refresh_widget') as refresh:
+                self.assertTrue(broker.reload_widget_from_disk(wid)['ok'])
+                refresh.assert_not_called()
+                # An edit that is not finished survives whatever else is saved meanwhile.
+                manifest.write_text('{"name": "Half')
+                self.assertFalse(broker.reload_widget_from_disk(wid)['ok'])
+                broker._save_persisted()
+                self.assertEqual(manifest.read_text(), '{"name": "Half')
+                manifest.write_text(json.dumps({**w.bundle, 'name': 'Renamed'}))
+                self.assertTrue(broker.reload_widget_from_disk(wid)['ok'])
+                refresh.assert_called_once()
+            self.assertEqual((w.bundle['name'], w.last_error), ('Renamed', ''))
+
+    def test_82_a_folder_that_answers_late_never_holds_up_the_shell(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            broker = self._shell_broker(root)
+            shared = root / 'Shared'
+            shared.mkdir()
+            (shared / 'Plan.txt').write_text('sample')
+            asked, answer = [], threading.Event()
+            real = broker._resolve_files_folder
+
+            def late(*args):
+                asked.append(1)
+                answer.wait(5)
+                return real(*args)
+
+            with patch.object(broker, '_resolve_files_folder', side_effect=late), \
+                    patch.dict(os.environ, {'LUMEN_WIDGETS_SYNC_PROVIDERS': '0'}):
+                started = time.monotonic()
+                wid = broker.bind_dropped_object(str(shared))['widget_id']
+                w = broker._placed[wid]
+                for _ in range(5):
+                    broker._refresh_widget(w, reason='action')
+                self.assertLess(time.monotonic() - started, 1)
+                self._loop_until(lambda: asked)
+                self.assertEqual(len(asked), 1)
+                answer.set()
+                self._loop_until(lambda: not w.refresh_queued)
+            # Everything asked meanwhile needed one more reading, not five.
+            self.assertEqual(len(asked), 2)
+            self.assertEqual(w.last_good_data['count'], '1')
+
+    def test_83_a_card_process_that_hangs_is_let_go(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            broker = self._shell_broker(Path(tmp))
+            hung = socket.socket(socket.AF_UNIX)
+            self.addCleanup(hung.close)
+            hung.connect(str(broker.socket_path))
+            self._loop_until(lambda: broker._clients)
+            started = time.monotonic()
+            for _ in range(200):
+                broker._broadcast({'op': 'state', 'filler': 'x' * 100_000})
+            self.assertLess(time.monotonic() - started, 4)
+            self.assertEqual(broker._clients, [])
+
+    def test_84_cards_come_back_after_a_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            broker = self._shell_broker(Path(tmp))
+            proc = SimpleNamespace(returncode=-11)
+            with patch.object(widgets.GLib, 'timeout_add_seconds') as later, \
+                    patch.object(broker, '_ensure_host_process') as spawn:
+                for expected in (1, 2, 4):
+                    broker._host_proc = proc
+                    broker._host_exited(proc)
+                    self.assertEqual(later.call_args.args[0], expected)
+                    later.call_args.args[1]()
+                self.assertEqual(spawn.call_count, 3)
+                # One that was told to quit stays away.
+                later.reset_mock()
+                broker._host_exited(proc)
+                later.assert_not_called()
+
+    def test_85_a_server_that_drips_is_given_up_on(self):
+        class Drip:
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read1(self, _size):
+                clock[0] += 3
+                return b'x'
+
+            def geturl(self):
+                return 'https://example.org/a'
+
+        clock = [0.0]
+        with patch.object(widgets, 'build_opener', return_value=SimpleNamespace(open=lambda *a, **k: Drip())), \
+                patch.object(widgets.time, 'monotonic', side_effect=lambda: clock[0]), \
+                self.assertRaises(TimeoutError):
+            widgets.WidgetHttpFetcher().fetch('https://example.org/a', ['example.org'])
+        self.assertLess(clock[0], 20)
+
+    def test_86_a_script_that_prints_without_end_is_stopped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, 'source.py')
+            script.write_text('import sys\nwhile True:\n    sys.stdout.write("x" * 65536)\n')
+            with self.assertRaises((RuntimeError, ValueError, TimeoutError)):
+                widgets.run_python_provider(script, {})
+        self.assertLess(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss, 1024 * 1024)
+
+    def test_87_files_are_never_dropped_into_settings_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            autostart = home / '.config/autostart'
+            autostart.mkdir(parents=True)
+            dropped = home / 'Tool.desktop'
+            dropped.write_text('sample')
+            (home / 'Documents').mkdir()
+            broker = widgets.WidgetBroker(None, personal=True, widgets_dir=home / 'widgets', runtime_dir=home / 'run')
+            self.addCleanup(broker.shutdown)
+            broker.home_dir = home
+            wid = broker.bind_dropped_object(str(home / 'Documents'))['widget_id']
+            refused = broker.perform_widget_action(wid, 'files.drop_copy', args={'path': str(autostart)},
+                                                   dropped_paths=[str(dropped)])
+            self.assertFalse(refused['ok'])
+            self.assertEqual(list(autostart.iterdir()), [])
+            self.assertTrue(broker.perform_widget_action(wid, 'files.drop_copy', dropped_paths=[str(dropped)])['ok'])
+            self.assertTrue((home / 'Documents/Tool.desktop').exists())
+
     def test_58_a_script_can_use_what_it_saved_to_choose_the_next_address(self) -> None:
         source = (
             'FIND = "https://tides.example/stations?near={settings.town}"\n'
@@ -4844,14 +5018,14 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
             )
 
             before_snap = _widget_rpc(sock_path)
-            before_wakeups = sum(w['wakeup_count'] for w in before_snap['widgets'])
+            before_wakeups = before_snap['wakeups']
             before_commits = before_snap['commit_serial']
 
             # Measure exact wakeups and commits over a full 10-second occluded window!
             time.sleep(10.2)
 
             after_snap = _widget_rpc(sock_path)
-            after_wakeups = sum(w['wakeup_count'] for w in after_snap['widgets'])
+            after_wakeups = after_snap['wakeups']
             after_commits = after_snap['commit_serial']
             assert after_wakeups == before_wakeups, (
                 f'Expected 0 wakeups while occluded over 10s, got {after_wakeups - before_wakeups}'

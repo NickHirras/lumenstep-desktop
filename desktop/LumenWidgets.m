@@ -566,7 +566,7 @@ static NSString *wSafeFileStem(NSString *name) {
     return [clean length] ? clean : @"Widget";
 }
 
-@interface WidgetBrokerClient : NSObject {
+@interface WidgetBrokerClient : NSObject <RunLoopEvents> {
 @public
     int sockFD;
     NSMutableData *rxBuf;
@@ -661,6 +661,8 @@ static NSString *wSafeFileStem(NSString *name) {
 }
 - (void)disconnect {
     if (sockFD >= 0) {
+        [[NSRunLoop currentRunLoop] removeEvent:(void *)(intptr_t)sockFD type:ET_RDESC
+                                        forMode:NSDefaultRunLoopMode all:YES];
         close(sockFD);
         sockFD = -1;
     }
@@ -686,7 +688,13 @@ static NSString *wSafeFileStem(NSString *name) {
     if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
     sockFD = fd;
     [rxBuf setLength:0];
+    // The socket says when there is something to read, so cards at rest wake nothing.
+    [[NSRunLoop currentRunLoop] addEvent:(void *)(intptr_t)fd type:ET_RDESC watcher:self
+                                 forMode:NSDefaultRunLoopMode];
     return YES;
+}
+- (void)receivedEvent:(void *)data type:(RunLoopEventType)type extra:(void *)extra forMode:(NSString *)mode {
+    [self pollIncoming];
 }
 - (void)sendOp:(NSDictionary *)payload {
     if (![self ensureConnected]) return;
@@ -5550,7 +5558,8 @@ static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
     reportedOutputs = [wLiveOutputs() copy];
     [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
         @"hello", @"op", reportedOutputs, @"outputs", nil]];
-    socketTimer = [[NSTimer scheduledTimerWithTimeInterval:0.06
+    // For displays that come and go, and for a service that restarts.
+    socketTimer = [[NSTimer scheduledTimerWithTimeInterval:0.5
                                                     target:self
                                                   selector:@selector(tickSocket:)
                                                   userInfo:nil
