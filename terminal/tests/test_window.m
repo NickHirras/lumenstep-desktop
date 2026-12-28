@@ -662,6 +662,24 @@ int main(void) {
         [NSNumber numberWithDouble:[[NSDate date] timeIntervalSince1970] - 125.0], @"created",
         @"/tmp/work", @"cwd", nil];
     [mgr applyLoadedSessions:[NSArray arrayWithObject:fakeDetached] error:nil];
+    NSRect wide = [[mgr window] frame];
+    CGFloat widths[] = {LMLayoutCompactMin, 420, 560, 760};
+    for (int i = 0; i < 4; i++) {
+        [[mgr window] setContentSize:NSMakeSize(widths[i], 548)];
+        [mgr layoutControls];
+        NSView *root = [[mgr window] contentView];
+        NSMutableArray *shown = [NSMutableArray array];
+        for (NSView *view in [root subviews])
+            if (![view isHidden] && !NSIsEmptyRect([view frame])) [shown addObject:view];
+        BOOL apart = YES;
+        for (NSView *one in shown) {
+            if (!NSContainsRect([root bounds], [one frame])) apart = NO;
+            for (NSView *other in shown)
+                if (one != other && NSIntersectsRect([one frame], [other frame])) apart = NO;
+        }
+        LT_ASSERT(apart && [shown count] >= 12, "Running Sessions keeps its controls apart at %.0f units", widths[i]);
+    }
+    [[mgr window] setFrame:wide display:NO];
     [(id)mgr end:nil];
     LT_ASSERT([LMReview activeIn:[mgr window]] != nil,
               "Ending a detached session presents owner-local LMReview sheet");

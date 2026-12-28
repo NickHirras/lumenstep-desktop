@@ -199,8 +199,8 @@
     [label setEditable:NO]; [label setSelectable:NO]; [label setBordered:NO]; [label setDrawsBackground:NO];
     [label setFont:LMFont(LMTypeLabelSize, NO)];
     [label setTextColor:LMRawColor(p.ink)];
-    [label setStringValue:saving ? @"Save the current windows, tabs, panes and local folders. Opening a workspace starts fresh shells." :
-        @"Open a saved layout in new windows. Remote panes start locally. Commands are never replayed."];
+    [label setStringValue:saving ? @"Save the current windows, tabs, panes and local folders. Opening a workspace does not start the programs again." :
+        @"Open a saved layout in new windows. Its programs are not started again, and panes from another computer open on this one."];
     [content addSubview:label];
     NSRect field = NSMakeRect(18,65,426,30);
     if (saving) {

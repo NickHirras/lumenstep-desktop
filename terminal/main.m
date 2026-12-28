@@ -154,7 +154,7 @@
     [self addItemTo:editMenu title:@"Find Previous" action:@selector(findPrevious:) target:self
       keyEquivalent:@"G" modifierMask:ctrlShift];
     [editMenu addItem:[NSMenuItem separatorItem]];
-    [self addItemTo:editMenu title:@"Clear Scrollback" action:@selector(clearScrollback:) target:self
+    [self addItemTo:editMenu title:@"Clear Earlier Output" action:@selector(clearScrollback:) target:self
       keyEquivalent:@"K" modifierMask:ctrlShift];
 
     // View menu

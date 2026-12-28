@@ -7,6 +7,7 @@
 #import "LTSessionStore.h"
 #import "../kit/LumenClipboard.h"
 #import "../kit/LumenForm.h"
+#import "../kit/LumenIcons.h"
 #import "../kit/LumenScroll.h"
 #import <GNUstepGUI/GSTheme.h>
 #import <GNUstepGUI/GSDisplayServer.h>
@@ -307,7 +308,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     [LMRawColor(p.border) setFill];
     NSRectFill(NSMakeRect(box.origin.x + 10.0, box.origin.y + 63.5, box.size.width - 20.0, 1.0));
 
-    NSString *titles[3] = { @"Copy", @"Paste", @"Clear Scrollback" };
+    NSString *titles[3] = { @"Copy", @"Paste", @"Clear Earlier Output" };
     NSString *hints[3]  = { @"Ctrl+Shift+C", @"Ctrl+Shift+V", @"Ctrl+Shift+K" };
     NSFont *labelFont = LMFont(13.0, NO);
     NSFont *hintFont = LMFont(11.5, NO);
@@ -1016,7 +1017,7 @@ static BOOL persistentSessions;
         } else if (c == '\t') {
             continue;
         } else if (c < 32 || (c >= 127 && c <= 159)) {
-            [self showProblem:@"Paste blocked. Remove terminal control characters and copy the text again."];
+            [self showProblem:@"Not pasted. The text has hidden characters that could run commands."];
             return;
         }
     }
@@ -1037,7 +1038,7 @@ static BOOL persistentSessions;
         : [NSString stringWithFormat:@"Paste %@?", countLabel];
     BOOL trailing = [text hasSuffix:@"\n"] || [text hasSuffix:@"\r"];
     NSString *message = [NSString stringWithFormat:
-        @"This text contains %lu line break%@%@. Pasted line breaks can run commands immediately in programs without bracketed paste. Change this anytime in Edit → Confirm Multiline Paste.",
+        @"This text contains %lu line break%@%@. A line break can run the line before it as a command. Change this anytime in Edit → Confirm Multiline Paste.",
         (unsigned long)breaks, breaks == 1 ? @"" : @"s",
         trailing ? @" (including a final Return)" : @""];
     pendingPaste = [text copy];
@@ -1550,7 +1551,7 @@ static BOOL persistentSessions;
 
     [menu addItem:[NSMenuItem separatorItem]];
 
-    NSMenuItem *clearItem = [[[NSMenuItem alloc] initWithTitle:@"Clear Scrollback"
+    NSMenuItem *clearItem = [[[NSMenuItem alloc] initWithTitle:@"Clear Earlier Output"
                                                         action:@selector(clearScrollback:)
                                                  keyEquivalent:@""] autorelease];
     [clearItem setTarget:self];
@@ -3049,9 +3050,7 @@ static BOOL lt_draw_box(uint32_t cp, NSRect cell, NSColor *ink) {
         CGFloat x = MIN(NSWidth(bounds)-LMSizeIcon, NSMaxX(anchor));
         [LMRawColor(LMPaletteDarkRaised) set];
         NSRectFill(NSMakeRect(x, NSMinY(anchor), LMSizeIcon, LMSizeIcon));
-        [@"✓" drawAtPoint:NSMakePoint(x+LMSpace1, NSMinY(anchor)) withAttributes:
-            [NSDictionary dictionaryWithObjectsAndKeys:LMRawColor(LMPaletteDarkSuccess), NSForegroundColorAttributeName,
-                LMFont(LMTypeActionSize,YES), NSFontAttributeName, nil]];
+        LMDrawIcon(LMIconCheck, NSMakeRect(x, NSMinY(anchor), LMSizeIcon, LMSizeIcon), LMRawColor(LMPaletteDarkSuccess), NO);
     }
     // Subtle visual bell feedback
     if (visualBellActive) {

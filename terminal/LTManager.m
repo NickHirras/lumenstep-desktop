@@ -128,7 +128,7 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
           backing:NSBackingStoreBuffered
             defer:NO];
     [window setReleasedWhenClosed:NO];
-    [window setContentMinSize:NSMakeSize(560, 440)];
+    [window setContentMinSize:NSMakeSize(LMLayoutCompactMin, 480)];
     [window setTitle:@"Running Sessions"];
     [window setAcceptsMouseMovedEvents:YES];
     [window setDelegate:(id)self];
@@ -323,19 +323,23 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
     CGFloat sshW = 36.0;
     CGFloat connectW = 96.0;
     CGFloat refreshW = 96.0;
-    CGFloat hostX = inset + localW + LMSpace3 + sshW + gap;
-    CGFloat availHostW = MAX(100.0, w - inset - refreshW - gap - connectW - gap - hostX);
+    // Side by side the controls need this much. Below it they stack.
+    BOOL compact = w < 560.0;
+    CGFloat hostY = compact ? barY + ctrlH + gap : barY;
+    CGFloat hostX = compact ? inset : inset + localW + LMSpace3 + sshW + gap;
+    CGFloat availHostW = MAX(100.0, w - inset - (compact ? 0 : refreshW + gap) - connectW - gap - hostX);
     CGFloat hostW = MIN(availHostW, ceil(360.0 * ltManagerScale()));
 
     [localButton setFrame:LMLogicalRect(b, NSMakeRect(inset, barY, localW, ctrlH), rtl)];
+    [sshLabel setHidden:compact];
     [sshLabel setAlignment:rtl ? NSLeftTextAlignment : NSRightTextAlignment];
     [sshLabel setFrame:LMLogicalRect(b, NSMakeRect(inset + localW + LMSpace2, barY + round((ctrlH - 20.0) * 0.5), sshW, 20.0), rtl)];
-    [hostField setFrame:LMLogicalRect(b, NSMakeRect(hostX, barY + 1.0, hostW, ctrlH - 2.0), rtl)];
-    [connectButton setFrame:LMLogicalRect(b, NSMakeRect(hostX + hostW + gap, barY, connectW, ctrlH), rtl)];
+    [hostField setFrame:LMLogicalRect(b, NSMakeRect(hostX, hostY + 1.0, hostW, ctrlH - 2.0), rtl)];
+    [connectButton setFrame:LMLogicalRect(b, NSMakeRect(hostX + hostW + gap, hostY, connectW, ctrlH), rtl)];
     [refreshButton setFrame:LMLogicalRect(b, NSMakeRect(w - inset - refreshW, barY, refreshW, ctrlH), rtl)];
 
     LTSessionsSurface *surf = (LTSessionsSurface *)surface;
-    surf->barDividerY = barY + ctrlH + gap;
+    surf->barDividerY = hostY + ctrlH + gap;
 
     // Status heading + reserved LMLoadingIndicator slot (zero layout jump)
     CGFloat statusY = surf->barDividerY + LMSpace3;
@@ -349,20 +353,29 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
     CGFloat footerY = h - inset - footerH;
     CGFloat openW = 128.0;
     CGFloat newW = 152.0;
+    CGFloat keepY = footerY + 2.0, keepW = MAX(180.0, w - 2 * inset - openW - newW - 3 * gap);
+    if (compact) {
+        openW = newW = floor((w - 2 * inset - gap) / 2);
+        keepY = footerY - gap - ctrlH;
+        keepW = w - 2 * inset;
+    }
     [openButton setFrame:LMLogicalRect(b, NSMakeRect(w - inset - openW, footerY, openW, footerH), rtl)];
     [newButton setFrame:LMLogicalRect(b, NSMakeRect(w - inset - openW - gap - newW, footerY, newW, footerH), rtl)];
-    [keepButton setFrame:LMLogicalRect(b, NSMakeRect(inset, footerY + 2.0, MAX(180.0, w - 2 * inset - openW - newW - 3 * gap), ctrlH), rtl)];
+    [keepButton setFrame:LMLogicalRect(b, NSMakeRect(inset, keepY, keepW, ctrlH), rtl)];
 
-    CGFloat renameY = footerY - LMSpace3 - ctrlH;
-    CGFloat nameLabelW = 48.0;
+    CGFloat endY = MIN(footerY, keepY) - LMSpace3 - ctrlH;
+    CGFloat renameY = compact ? endY - gap - ctrlH : endY;
+    CGFloat nameLabelW = compact ? -gap : 48.0; // the field's own hint says it when there is no room
+    [nameLabel setHidden:compact];
     CGFloat renameW = 98.0;
     CGFloat endW = 132.0;
-    CGFloat nameFieldW = MIN(256.0, MAX(120.0, w - 2 * inset - nameLabelW - renameW - endW - 4 * gap));
+    CGFloat nameFieldW = compact ? w - 2 * inset - renameW - gap :
+        MIN(256.0, MAX(120.0, w - 2 * inset - nameLabelW - renameW - endW - 4 * gap));
     [nameLabel setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
-    [nameLabel setFrame:LMLogicalRect(b, NSMakeRect(inset, renameY + round((ctrlH - 20.0) * 0.5), nameLabelW, 20.0), rtl)];
+    [nameLabel setFrame:LMLogicalRect(b, NSMakeRect(inset, renameY + round((ctrlH - 20.0) * 0.5), MAX(0, nameLabelW), 20.0), rtl)];
     [nameField setFrame:LMLogicalRect(b, NSMakeRect(inset + nameLabelW + gap, renameY + 1.0, nameFieldW, ctrlH - 2.0), rtl)];
     [renameButton setFrame:LMLogicalRect(b, NSMakeRect(inset + nameLabelW + gap + nameFieldW + gap, renameY, renameW, ctrlH), rtl)];
-    [endButton setFrame:LMLogicalRect(b, NSMakeRect(w - inset - endW, renameY, endW, ctrlH), rtl)];
+    [endButton setFrame:LMLogicalRect(b, NSMakeRect(w - inset - endW, endY, endW, ctrlH), rtl)];
 
     // Split remaining vertical space between session table and terminal preview
     CGFloat listTop = statusY + 22.0 + gap;
@@ -378,11 +391,11 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
 
     NSArray *cols = [table tableColumns];
     if ([cols count] == 4) {
-        CGFloat tableW = MAX(320.0, [listScroll contentSize].width);
-        CGFloat ageW = 84.0;
-        CGFloat cmdW = round(tableW * 0.24);
-        CGFloat stateW = round(tableW * 0.33);
-        CGFloat nameColW = MAX(120.0, tableW - ageW - cmdW - stateW - 8.0);
+        CGFloat tableW = [listScroll contentSize].width;
+        CGFloat ageW = compact ? 56.0 : 84.0;
+        CGFloat cmdW = round(tableW * (compact ? 0.2 : 0.24));
+        CGFloat stateW = round(tableW * (compact ? 0.28 : 0.33));
+        CGFloat nameColW = MAX(72.0, tableW - ageW - cmdW - stateW - 8.0);
         [[cols objectAtIndex:0] setWidth:nameColW];
         [[cols objectAtIndex:1] setWidth:cmdW];
         [[cols objectAtIndex:2] setWidth:stateW];
@@ -538,7 +551,7 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
     if (error) {
         [status setTextColor:LMRawColor(p.critical)];
         [status setStringValue:error];
-        [detail setStringValue:host ? @"Session lookup requires a trusted SSH host and key-based login." : @"Try refreshing the list."];
+        [detail setStringValue:host ? @"Sign in with ssh in a terminal once first. Listing sessions needs a key, not a password." : @"Try refreshing the list."];
         return;
     }
     [sessions release];
@@ -570,7 +583,7 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
     if (error) {
         [status setTextColor:LMRawColor(p.critical)];
         [status setStringValue:error];
-        [detail setStringValue:host ? @"Session lookup requires a trusted SSH host and key-based login." : @"Try refreshing the list."];
+        [detail setStringValue:host ? @"Sign in with ssh in a terminal once first. Listing sessions needs a key, not a password." : @"Try refreshing the list."];
         return;
     }
     NSString *sid = [request objectForKey:@"id"];
