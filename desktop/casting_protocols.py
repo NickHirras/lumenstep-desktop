@@ -176,6 +176,11 @@ def no_code_reason(target: CastTarget, code: int) -> str:
     return f'{target.name} does not accept this computer. Allow it in that device’s AirPlay settings, then try again.'
 
 
+def forgotten_reason(target: CastTarget) -> str:
+    return (f'{target.name} no longer knows this computer. In Settings → Casting, choose Forget… for it, '
+            'then cast again.')
+
+
 def _number(info: object, key: str) -> int:
     """A whole number from what a device said about itself, or 0 where it said something else."""
     try:
@@ -1271,6 +1276,7 @@ class AirPlay2Session:
         self._session_id = str(uuid.uuid4())
         self._client_id = str(uuid.uuid4())
         self._active = False
+        self._forgotten = False
         self.gone = False
         self._lost = ''
         self._io_lock = threading.Lock()    # one request and its answer at a time
@@ -1376,7 +1382,10 @@ class AirPlay2Session:
                 self._activate()
                 return
             except Exception:
+                # Anyone can go by this device's name. One that was paired and cannot
+                # prove it is that one plays nothing until a new code is typed.
                 self.pairing_creds = None
+                self._forgotten = requires_pin = True
 
         if requires_pin:
             raise PairingRequiredError(f'Enter the 4-digit AirPlay code shown on {self.target.name}.')
@@ -1406,6 +1415,7 @@ class AirPlay2Session:
             return False
         except airplay_mirroring.PairingNeeded:
             self._player = None
+            self._forgotten = bool(self.pairing_creds)
             raise PairingRequiredError(f'Enter the 4-digit AirPlay code shown on {self.target.name}.') from None
         self._active = True
         return True
@@ -1441,6 +1451,8 @@ class AirPlay2Session:
             raise RuntimeError(f'There was no answer from {self.target.name}. Try again.') from None
         if code not in AIRPLAY_CODE_SHOWN:
             self.stop()
+            if self._forgotten:
+                raise RuntimeError(forgotten_reason(self.target))
             if time.monotonic() - asked_at > airplay_mirroring.PERMISSION_AFTER:
                 raise RuntimeError(refused)             # as long as a person takes to say no
             raise RuntimeError(no_code_reason(self.target, code))

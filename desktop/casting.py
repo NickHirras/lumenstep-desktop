@@ -53,6 +53,7 @@ from casting_protocols import (
     SoundUnavailableError,
     announced_target,
     discover_wifi_p2p_sinks,
+    forgotten_reason,
     no_code_reason,
     plays_sound_alone,
     probe_address,
@@ -1013,10 +1014,11 @@ class CastingService:
         except PairingRequiredError:
             self._opening = None                # it has ended, and canceling the code ends the cast
             self._started_still(params)
-            self._forget_identity(target)
             try:
                 self._ask_for_code(self._new_pairing(target, params), self._code_pairing(target))
             except airplay_mirroring.CodeNotShown as err:
+                if self.pairings.get(target.id):        # it may be another that goes by its name
+                    raise RuntimeError(forgotten_reason(target)) from None
                 raise RuntimeError(no_code_reason(target, err.status)) from None
             raise _CastStopped() from None
         except SoundUnavailableError:
@@ -1029,11 +1031,6 @@ class CastingService:
         return speaker
 
     # --- Pairing with an AirPlay device ---
-
-    def _forget_identity(self, target: CastTarget) -> None:
-        """What was kept for this device, if anything, no longer opens it."""
-        self.pairings.delete(target.id)
-        target.paired = False
 
     def _code_pairing(self, target: CastTarget) -> airplay_mirroring.CodePairing:
         return airplay_mirroring.CodePairing(
@@ -1183,10 +1180,11 @@ class CastingService:
         if proc.code == 'unavailable':
             return None
         if proc.code == 'pairing':
-            self._forget_identity(target)
             try:
                 self._ask_for_code(self._new_pairing(target, params), self._code_pairing(target))
             except airplay_mirroring.CodeNotShown:
+                if self.pairings.get(target.id):
+                    raise RuntimeError(forgotten_reason(target)) from None  # it may be another that goes by its name
                 return None                      # it may play a video without one, and says why where it does not
             raise _CastStopped()
         raise RuntimeError(proc.error or 'The TV did not start showing the screen.')

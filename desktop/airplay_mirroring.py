@@ -187,6 +187,10 @@ class MirroringUnavailable(AirPlayMirroringError):
     """This receiver does not take the stream sent here."""
 
 
+NOT_THE_PAIRED_TV = ('This is not the TV that was paired with this computer. If you reset the TV, '
+                     'choose Forget… for it in Settings → Casting, then cast again.')
+
+
 class PairingNeeded(AirPlayMirroringError):
     """The television wants its code entered once before it takes a screen, or
     no longer knows the identity it was shown."""
@@ -1109,7 +1113,7 @@ def verify_identity(control: Control, identity: dict) -> bytes:
         except (KeyError, ValueError):
             proved = False
         if not proved:
-            raise AirPlayMirroringError('The TV did not prove which device it is.')
+            raise AirPlayMirroringError(NOT_THE_PAIRED_TV)
     ours = crypto.tlv8_encode([
         (crypto.TLV_IDENTIFIER, name),
         (crypto.TLV_SIGNATURE, crypto.ed25519_sign(private, x_public + name + their_x)),

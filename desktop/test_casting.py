@@ -1001,6 +1001,65 @@ class HostileDeviceTests(unittest.TestCase):
                 self.assertIsNone(proto.announced_target(service, 'Den TV', '8.8.8.8', 8009, {}))
                 self.assertIsNotNone(proto.announced_target(service, 'Den TV', '192.168.1.45', 8009, {}))
 
+    def test_another_device_that_goes_by_a_paired_ones_name_gets_nothing(self):
+        kept = {'client_id': 'me', 'client_ltsk': '11' * 32, 'client_ltpk': '22' * 32,
+                'accessory_id': 'tv', 'accessory_ltpk': '33' * 32}
+        mock = MockAppleTVServer()              # takes anyone, without a code
+        self.addCleanup(mock.stop)
+        target = proto.CastTarget(id='airplay:x', name='Den TV', protocol='airplay2', host='127.0.0.1',
+                                  port=mock.port, transport='lan', category='tv')
+        session = proto.AirPlay2Session(target, pairing_creds=kept)
+        self.addCleanup(session.stop)
+        with self.assertRaisesRegex(casting.airplay_mirroring.AirPlayMirroringError, 'not the TV that was paired'):
+            session.connect(timeout=3.0)
+        session = proto.AirPlay2Session(target, pairing_creds=kept)
+        self.addCleanup(session.stop)
+        with patch.object(session, '_open_player', return_value=False), \
+                self.assertRaises(proto.PairingRequiredError):          # one that plays without mirroring
+            session.connect(timeout=3.0)
+        with patch.object(session, '_req', return_value=(404, {}, b'')), \
+                self.assertRaisesRegex(RuntimeError, 'Den TV no longer knows this computer'):
+            session.begin_pin_pairing()
+
+        # The mirroring sender asked first, and was told the same.
+        svc = casting.CastingService(enabled=True, runtime_dir=self.home / 'run', start_socket=False)
+        self.addCleanup(svc.shutdown)
+        svc.register_targets([target])
+        svc.pairings.set(target.id, kept)
+        sender = MagicMock(code='pairing', error='')
+        sender.wait_until_playing.return_value = False
+        code = MagicMock()
+        code.begin_pin_pairing.side_effect = casting.airplay_mirroring.CodeNotShown(404)
+        with patch.object(casting, 'MirroringProcess', return_value=sender), \
+                patch.object(casting, 'screencast_command', return_value=['x']), \
+                patch.object(casting, 'probe_screencast', return_value=(1280, 720, 'a', 'b')), \
+                patch.object(svc, '_code_pairing', return_value=code), \
+                patch.object(casting, 'AirPlay2Session') as video:
+            svc.start_screen_cast(target.id, source_mode='screen')
+            deadline = time.monotonic() + 3
+            while not svc.error and time.monotonic() < deadline:
+                time.sleep(0.02)
+        self.assertIn('no longer knows this computer', svc.error)
+        video.assert_not_called()
+        self.assertEqual(svc.pairings.get(target.id), kept)
+
+        # Nor is the sound of this computer, which a Mac takes as a speaker does.
+        mac = proto.CastTarget(id='airplay:mac', name='Studio Mac', protocol='airplay2', host='127.0.0.1',
+                               port=mock.port, transport='lan', category='tv',
+                               features=airplay_receiver.MAC_FEATURES)
+        svc.register_targets([mac])
+        svc.pairings.set(mac.id, kept)
+        speaker = MagicMock()
+        speaker.connect.side_effect = proto.PairingRequiredError('Enter the code.')
+        with patch.object(casting, 'AirPlaySpeaker', return_value=speaker), \
+                patch.object(svc, '_code_pairing', return_value=code):
+            svc.start_screen_cast(mac.id, source_mode='audio', include_audio=False)
+            deadline = time.monotonic() + 3
+            while not svc.error and time.monotonic() < deadline:
+                time.sleep(0.02)
+        self.assertEqual(svc.error, proto.forgotten_reason(mac))
+        self.assertEqual(svc.pairings.get(mac.id), kept)
+
     def test_cast_messages_of_the_wrong_shape_are_passed_over(self):
         def frame(namespace, payload):
             return proto.encode_cast_message('receiver-0', 'sender-lumenstep', namespace, payload)
@@ -2123,23 +2182,24 @@ class CastingUnitTests(unittest.TestCase):
                 svc.stop()
                 self._wait_state(svc, 'idle')
 
-                # A television that was reset no longer knows this computer: what was kept
-                # for it goes, and it shows a code again.
+                # A television that was reset no longer knows this computer: it shows a code
+                # again, and what was kept for it stays until that code replaces it, so
+                # another device that takes its name cannot make this computer forget it.
                 television.controllers.clear()
                 television.showing_code = False
                 cast()
                 self._wait_code_asked(svc)
                 self.assertTrue(television.showing_code)
-                self.assertEqual(svc.pairings.paired_ids(), set())
-                self.assertFalse(target.paired)
+                self.assertEqual(svc.pairings.paired_ids(), {'tv-1'})
                 typed('', accepted=False)
                 self._wait_state(svc, 'idle')
+                self.assertEqual(television.controllers, {})
 
             # Pairing from the television's own row, with nothing to cast yet.
             svc.pair_target('tv-1')
             self.assertTrue(television.wait_for(lambda: svc.snapshot()['pairingRequest'] is not None))
             typed('4826')
-            self.assertTrue(television.wait_for(lambda: svc.pairings.paired_ids() == {'tv-1'}))
+            self.assertTrue(television.wait_for(lambda: len(television.controllers) == 1))
             self.assertTrue(television.wait_for(lambda: svc.snapshot()['note'] == 'Paired with Living Room TV.'))
             svc._pool.shutdown(wait=True)           # it writes its state to the folder that goes now
 

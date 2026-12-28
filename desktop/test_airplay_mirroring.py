@@ -1610,7 +1610,7 @@ class TelevisionTests(unittest.TestCase):
         television.knows(identity)
         sender = self.sender(television, identity)
         error = sender.wait_for('error')
-        self.assertEqual((error or {}).get('message'), 'The TV did not prove which device it is.', sender.events)
+        self.assertEqual((error or {}).get('message'), am.NOT_THE_PAIRED_TV, sender.events)
         self.assertNotIn('code', error)                                 # neither a fallback nor a new code
         self.assertEqual(television.requests, ['GET /info', 'POST /pair-verify'])
 
