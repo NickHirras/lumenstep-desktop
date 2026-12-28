@@ -148,6 +148,11 @@ static void checkBoxRules(LTTerminalView *view) {
 
 int main(void) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    // The shell's own prompt must not set the title these tests read. Ubuntu's does, for any account with its .bashrc.
+    char home[] = "/tmp/lumen-terminal-XXXXXX";
+    if (!mkdtemp(home)) return 1;
+    setenv("HOME", home, 1);
+    setenv("SHELL", "/bin/bash", 1);
     [NSApplication sharedApplication];
 
     NSRect winFrame = NSMakeRect(40, 40, 760, 480);
@@ -739,6 +744,7 @@ int main(void) {
     [win release];
 
     printf("LTTerminalView tests complete: %d passed, %d failed\n", gPassed, gFailed);
+    [[NSFileManager defaultManager] removeItemAtPath:@(home) error:NULL];
     [pool release];
     return (gFailed == 0) ? 0 : 1;
 }
