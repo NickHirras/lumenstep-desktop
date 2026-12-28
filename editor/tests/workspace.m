@@ -27,6 +27,62 @@ static NSDictionary *recentApps(NSString *path) {
     return nil;
 }
 
+static BOOL until(BOOL (*done)(LEEditor *), LEEditor *app) {
+    for (int i = 0; i < 200 && !done(app); i++)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+    return done(app);
+}
+static BOOL followed(LEEditor *app) { return [app->tab->doc->buffer isEqual:@"From elsewhere\n"]; }
+static BOOL noticed(LEEditor *app) { return app->tab->doc->saveError != nil; }
+static BOOL recovered(LEEditor *app) { return !app->root->recoveryError && !app->tab->doc->changed; }
+
+// The file changes, goes away or cannot be recorded while the person is elsewhere.
+static void checkOthers(LEEditor *app, NSString *dir) {
+    NSString *path = [dir stringByAppendingPathComponent:@"Shared.txt"];
+    assert([@"Mine\n" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    [app open:path];
+    LEDocument *doc = app->tab->doc;
+    assert([doc->path isEqual:path]);
+    [doc->history setGroupsByEvent:NO];
+    [doc->history beginUndoGrouping];
+    assert([@"From elsewhere\n" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    [app checkDisk];
+    assert(until(followed, app) && !doc->dirty && [[app->text string] isEqual:@"From elsewhere\n"]);
+    [doc->history endUndoGrouping];
+    replace(app, NSMakeRange(0,0), @"Now ");
+    assert([app save:app->tab as:NO]);
+
+    // What this window changed is never replaced by what is on the disk.
+    replace(app, NSMakeRange(0,0), @"And ");
+    assert([@"Again\n" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    [app checkDisk];
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.2]];
+    assert([doc->buffer isEqual:@"And Now From elsewhere\n"]);
+    NSString *error = nil;
+    assert(![app prepareSave:app->tab file:path chosen:NO automatic:NO error:&error] && [error isEqual:LEChangedOnDisk]);
+    // Choosing the same file in the panel, and Replace there, does replace it. The other text is kept as a version.
+    NSString *key = [app prepareSave:app->tab file:path chosen:YES automatic:NO error:&error];
+    assert(key && [doc->buffer savePath:path error:&error]);
+    assert([[LEBuffer openPath:path error:NULL] isEqual:doc->buffer]);
+    assert([[[[app->root->versions versionsFor:key error:NULL] firstObject] objectForKey:@"reason"] isEqual:@"Before Save"]);
+    doc->dirty = doc->changed = NO;
+
+    // Removed: this window has the only copy left, so closing it asks.
+    assert(!unlink([path fileSystemRepresentation]));
+    [app checkDisk];
+    assert(until(noticed, app) && doc->dirty && [doc->saveError isEqual:LEMissingOnDisk]);
+
+    // Drafts could not be kept for a while. They are again without being asked.
+    app->root->recoveryError = [@"full" copy];
+    doc->changed = YES;
+    app->pending = YES;
+    app->root->recoveryTried = [NSDate timeIntervalSinceReferenceDate] - 60;
+    [app->root performSelector:@selector(tick:) withObject:nil];
+    assert(until(recovered, app));
+    doc->dirty = NO;
+    [app closeTab];
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
@@ -34,6 +90,8 @@ int main(void) {
     NSString *dir = [home stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
     LEEditor *app = [LEEditor new];
     app->session = [[LESession alloc] initAt:dir];
+    app->writer = [NSOperationQueue new];
+    [app->writer setMaxConcurrentOperationCount:1];
     app->versions = [[LMVersions alloc] initAt:[dir stringByAppendingPathComponent:@"Versions"]];
     NSString *path = [dir stringByAppendingPathComponent:@"Lakes.txt"];
     NSString *original = @"Lake Erie\nLake Superior\n";
@@ -158,6 +216,9 @@ int main(void) {
     replace(peer, NSMakeRange(0,0), @"Automatically saved. ");
     assert([peer autoSave:peer->tab] && !recentApps(autoPath));
     [peer closeTab];
+    assert(peer->tab == second);
+    app->front = peer;
+    checkOthers(peer, dir);
     assert(peer->tab == second);
     // A changed file must never get a previous object's history or its draft.
     assert([@"other" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);

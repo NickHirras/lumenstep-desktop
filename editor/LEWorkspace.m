@@ -17,6 +17,7 @@
     if (!closing && tab) {
         root->front = self;
         pending = YES;
+        [self checkDisk];
     }
 }
 - (void)windowDidResize:(NSNotification *)note { pending = YES; }

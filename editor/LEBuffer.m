@@ -8,9 +8,12 @@
 #include <sys/file.h>
 #include <sys/xattr.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 
 enum { PieceSize = 16384 };
+NSString *const LEChangedOnDisk = @"Another app changed this file. Save a copy to keep both.";
+NSString *const LEMissingOnDisk = @"This file was moved or deleted. Save a copy to keep your text.";
 typedef struct { NSUInteger chars, breaks; } Prefix;
 
 @interface LEPiece : NSObject
@@ -78,8 +81,28 @@ static NSUInteger Locate(const Prefix *index, NSUInteger count, NSUInteger offse
     return low;
 }
 
-static NSString *Fingerprint(struct stat st)
+// A share or an online account names a file anew after each upload: its number
+// and the fraction of its second change without anyone touching the text.
+// There, the size and the second are what can be relied on.
+static BOOL IsRemote(int fd)
 {
+    struct statfs fs;
+    if (fstatfs(fd, &fs)) return NO;
+    switch ((unsigned)fs.f_type) {
+    case 0x65735546: // FUSE: rclone, sshfs, GVfs
+    case 0x6969:     // NFS
+    case 0xFF534D42: // CIFS
+    case 0xFE534D42: // SMB 2 and 3
+        return YES;
+    }
+    return NO;
+}
+
+// `fd` is the file, or the folder it is in.
+static NSString *Fingerprint(int fd, struct stat st)
+{
+    if (IsRemote(fd))
+        return [NSString stringWithFormat:@"remote-%lld-%lld", (long long)st.st_size, (long long)st.st_mtim.tv_sec];
     return [NSString stringWithFormat:@"%llu-%llu-%lld-%lld.%ld-%lld.%ld",
         (unsigned long long)st.st_dev, (unsigned long long)st.st_ino,
         (long long)st.st_size, (long long)st.st_mtim.tv_sec, st.st_mtim.tv_nsec,
@@ -95,6 +118,28 @@ static BOOL Fail(NSString **error, NSString *message)
 static NSString *SystemError(void)
 {
     return [NSString stringWithUTF8String:strerror(errno)];
+}
+
+// Why the text could not be written, and what to do about it.
+static NSString *SaveError(int code)
+{
+    switch (code) {
+    case ENOSPC: case EDQUOT:
+        return @"There is no space left here. Free some space, then try again.";
+    case EACCES: case EPERM: case EROFS:
+        return @"This file or folder can’t be changed. Save a copy somewhere else.";
+    case ENOENT: case ENOTDIR:
+        return @"The folder is no longer there. Save a copy somewhere else.";
+    case EEXIST:
+        return @"A file with this name appeared meanwhile. Choose another name.";
+    case ENAMETOOLONG:
+        return @"This name is too long. Choose a shorter one.";
+    case EFBIG:
+        return @"The document is too large for this drive. Save a copy somewhere else.";
+    case EIO: case ENODEV: case ENXIO: case ENOTCONN: case ETIMEDOUT: case EHOSTDOWN: case ESTALE:
+        return @"The drive is not answering. Check that it is connected, then try again.";
+    }
+    return [NSString stringWithFormat:@"The file could not be saved (%s). Save a copy somewhere else.", strerror(code)];
 }
 
 static const char *Codec(NSString *name)
@@ -366,17 +411,17 @@ static const char *BOM(NSString *name)
 + (instancetype)openPath:(NSString *)path encoding:(NSString *)name error:(NSString **)error
 {
     if (name && ![[self encodings] containsObject:name]) {
-        Fail(error, @"Unsupported text encoding.");
+        Fail(error, @"Editor can’t read this kind of text.");
         return nil;
     }
     int fd = open([path fileSystemRepresentation], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     struct stat st;
     if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode)) {
-        Fail(error, fd < 0 ? SystemError() : @"Open a regular text file.");
+        Fail(error, fd < 0 ? SystemError() : @"This is not a text file.");
         if (fd >= 0) close(fd);
         return nil;
     }
-    NSString *before = Fingerprint(st);
+    NSString *before = Fingerprint(fd, st);
     char prefix[3];
     ssize_t n;
     do n = pread(fd, prefix, sizeof(prefix), 0); while (n < 0 && errno == EINTR);
@@ -398,13 +443,18 @@ static const char *BOM(NSString *name)
     // can legitimately contain NUL. Autodetection rejects likely binaries.
     BOOL success = [buffer readFD:fd encoding:codec skip:skip allowNUL:name != nil];
     if (!success && !name && !detected && errno == EILSEQ) {
-        [buffer->_pieces removeAllObjects];
-        success = [buffer readFD:fd encoding:@"ISO-8859-1" skip:0 allowNUL:NO];
+        // Older text is nearly always from Windows, with curly quotes and dashes
+        // where Latin-1 has nothing to show. Latin-1 takes the bytes Windows left out.
+        for (NSString *older in [NSArray arrayWithObjects:@"Windows-1252", @"ISO-8859-1", nil]) {
+            [buffer->_pieces removeAllObjects];
+            success = [buffer readFD:fd encoding:older skip:0 allowNUL:NO];
+            if (success || errno != EILSEQ) break;
+        }
     }
     if (!success) {
-        Fail(error, errno == EBADMSG ? @"This file contains null characters. It may be binary."
+        Fail(error, errno == EBADMSG ? @"This file is not text, so Editor can’t show it."
                                     : SystemError());
-    } else if (fstat(fd, &st) || ![before isEqual:Fingerprint(st)]) {
+    } else if (fstat(fd, &st) || ![before isEqual:Fingerprint(fd, st)]) {
         success = Fail(error, @"The file changed while being read. Try opening it again.");
     }
     close(fd);
@@ -414,6 +464,17 @@ static const char *BOM(NSString *name)
     }
     buffer.fingerprint = before;
     return [buffer autorelease];
+}
+
++ (NSString *)fingerprintOfPath:(NSString *)path
+{
+    int fd = open([path fileSystemRepresentation], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    struct stat st;
+    NSString *stamp = fd >= 0 && !fstat(fd, &st) ? Fingerprint(fd, st) : nil;
+    int reason = errno;
+    if (fd >= 0) close(fd);
+    errno = reason;
+    return stamp;
 }
 
 static BOOL WriteBytes(int fd, const char *bytes, size_t n)
@@ -431,9 +492,9 @@ static BOOL WriteBytes(int fd, const char *bytes, size_t n)
 
 - (BOOL)writeFD:(int)fd encoding:(NSString *)name ending:(NSString *)ending error:(NSString **)error
 {
-    if (![[LEBuffer encodings] containsObject:name]) return Fail(error, @"Unsupported encoding.");
+    if (![[LEBuffer encodings] containsObject:name]) return Fail(error, @"Editor can’t write this kind of text.");
     iconv_t converter = iconv_open(Codec(name), "UTF-16LE");
-    if (converter == (iconv_t)-1) return Fail(error, SystemError());
+    if (converter == (iconv_t)-1) return Fail(error, SaveError(errno));
     BOOL crlf = [ending isEqual:@"CRLF"], cr = [ending isEqual:@"CR"];
     BOOL ok = WriteBytes(fd, BOM(name), strlen(BOM(name)));
     unichar text[PieceSize * 2];
@@ -458,11 +519,11 @@ static BOOL WriteBytes(int fd, const char *bytes, size_t n)
         if (iconv(converter, &input, &left, &output, &room) != 0 || left) {
             iconv_close(converter);
             return Fail(error, [NSString stringWithFormat:
-                @"Some characters cannot be saved in %@. Choose a different encoding.", name]);
+                @"%@ has no place for some of these characters. Choose UTF-8 below.", name]);
         }
         ok = WriteBytes(fd, bytes, sizeof(bytes) - room);
     }
-    if (!ok) Fail(error, SystemError());
+    if (!ok) Fail(error, SaveError(errno));
     iconv_close(converter);
     return ok;
 }
@@ -491,13 +552,25 @@ static BOOL PreserveAttributes(int source, int stage)
     return YES;
 }
 
+// Put a new file in place without replacing one that appeared meanwhile. NFS,
+// rclone and sshfs cannot do that in one step and answer EINVAL.
+static int RenameNew(int dir, const char *stage, const char *dest)
+{
+    if (!renameat2(dir, stage, dir, dest, RENAME_NOREPLACE)) return 0;
+    if (errno != EINVAL && errno != ENOSYS && errno != ENOTSUP) return -1;
+    struct stat st;
+    if (!fstatat(dir, dest, &st, AT_SYMLINK_NOFOLLOW)) { errno = EEXIST; return -1; }
+    if (errno != ENOENT) return -1;
+    return renameat(dir, stage, dir, dest);
+}
+
 // Compare the destination again after the potentially long encoding pass.
 - (BOOL)publish:(NSString *)path draft:(BOOL)draft error:(NSString **)error
 {
     NSString *folder = [path stringByDeletingLastPathComponent];
     if (![folder length]) folder = @".";
     int dir = open([folder fileSystemRepresentation], O_DIRECTORY | O_RDONLY | O_CLOEXEC);
-    if (dir < 0) return Fail(error, SystemError());
+    if (dir < 0) return Fail(error, SaveError(errno));
     const char *dest = [[path lastPathComponent] fileSystemRepresentation];
     NSString *temp = [@".lumen-" stringByAppendingString:[[NSUUID UUID] UUIDString]];
     const char *stage = [temp fileSystemRepresentation];
@@ -506,11 +579,11 @@ static BOOL PreserveAttributes(int source, int stage)
     BOOL published = NO, ok = NO;
     BOOL exists = fstatat(dir, dest, &st, AT_SYMLINK_NOFOLLOW) == 0;
     if (!exists && errno != ENOENT) goto ioError;
-    NSString *before = exists ? Fingerprint(st) : nil;
+    NSString *before = exists ? Fingerprint(dir, st) : nil;
     if (!draft && _fingerprint && ![_fingerprint isEqual:(before ?: @"")]) goto changed;
     if (exists) {
         if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_uid != geteuid()) {
-            Fail(error, @"Cannot safely replace a link, special file or another user's file. Use Save As.");
+            Fail(error, @"This file is shared with another name or person. Save a copy somewhere else.");
             goto done;
         }
         if (faccessat(dir, dest, W_OK, 0)) goto ioError;
@@ -527,19 +600,19 @@ static BOOL PreserveAttributes(int source, int stage)
     if (fsync(fd)) goto ioError;
     if (exists) {
         if (fstatat(dir, dest, &st, AT_SYMLINK_NOFOLLOW) ||
-            ![before isEqual:Fingerprint(st)]) goto changed;
+            ![before isEqual:Fingerprint(dir, st)]) goto changed;
         if (renameat(dir, stage, dir, dest)) goto ioError;
-    } else if (renameat2(dir, stage, dir, dest, RENAME_NOREPLACE)) goto ioError;
+    } else if (RenameNew(dir, stage, dest)) goto ioError;
     published = YES;
     if (fstat(fd, &st) || fsync(dir)) goto ioError;
-    if (!draft) self.fingerprint = Fingerprint(st);
+    if (!draft) self.fingerprint = Fingerprint(fd, st);
     ok = YES;
     goto done;
 changed:
-    Fail(error, exists ? @"File changed on disk" : @"Original file missing");
+    Fail(error, exists ? LEChangedOnDisk : LEMissingOnDisk);
     goto done;
 ioError:
-    Fail(error, SystemError());
+    Fail(error, SaveError(errno));
 done:
     if (original >= 0) close(original);
     if (fd >= 0) {

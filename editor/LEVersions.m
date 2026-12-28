@@ -105,22 +105,25 @@ static NSDictionary *Payload(LEBuffer *buffer) {
 }
 // Capture the durable predecessor, including the destination of Save As.
 // Keep the exact fingerprint on the buffer until the guarded replacement.
-- (NSString *)prepareSave:(LETab *)item file:(NSString *)file automatic:(BOOL)automatic error:(NSString **)error {
+// `chosen` when the person picked the file in a panel, which asked about replacing it.
+- (NSString *)prepareSave:(LETab *)item file:(NSString *)file chosen:(BOOL)chosen
+                automatic:(BOOL)automatic error:(NSString **)error {
     LEDocument *document = item->doc;
     BOOL same = [file isEqual:document->path];
     BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath:file];
     if (!exists) {
-        if (same) { *error = @"Original file missing"; return nil; }
+        if (same && !chosen) { *error = LEMissingOnDisk; return nil; }
         document->buffer.fingerprint = @""; // require a new file
+        if (same) return [self historyKey:document error:error];
         return document->path ? [[NSUUID UUID] UUIDString] : document->identity;
     }
     LEBuffer *prior = [LEBuffer openPath:file encoding:same ? document->diskEncoding : nil error:error];
     if (!prior) return nil;
-    if (same && ![prior.fingerprint isEqual:document->buffer.fingerprint]) {
-        *error = @"File changed on disk";
+    if (same && !chosen && ![prior.fingerprint isEqual:document->buffer.fingerprint]) {
+        *error = LEChangedOnDisk;
         return nil;
     }
-    if (!same) document->buffer.fingerprint = prior.fingerprint;
+    if (!same || chosen) document->buffer.fingerprint = prior.fingerprint;
     LMVersions *store = root->versions;
     if (!store && !session) return document->identity;
     NSString *key = same ? [self historyKey:document error:error] :

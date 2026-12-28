@@ -772,7 +772,7 @@ static NSString *lePathSuffix(NSString *dir, NSUInteger depth) {
         [self scrolled:nil];
 }
 - (void)focusLost {
-    if (pending && tab && session && !closingTabs && !saving && !loading && !quitting) [self checkpoint];
+    if (pending && tab && session && !closingTabs && !saving && !loading && !quitting) [root enqueueCheckpoint];
     if (!closingTabs && tab && tab->doc->dirty && !tab->doc->saveError && tab->doc->path &&
         [[Preferences stringForKey:@"Auto Save"] isEqual:@"On Focus Change"] && !saving)
         [self autoSave:tab];

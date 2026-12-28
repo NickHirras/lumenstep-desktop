@@ -1,8 +1,53 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LEBuffer.h"
 #include <assert.h>
+#include <errno.h>
+#include <stdio.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/xattr.h>
+
+// rclone, sshfs and NFS cannot rename without replacing, and say EINVAL.
+static BOOL plainRenameOnly;
+int renameat2(int from, const char *old, int to, const char *new, unsigned flags)
+{
+    if (plainRenameOnly && flags) { errno = EINVAL; return -1; }
+    if (flags && !faccessat(to, new, F_OK, AT_SYMLINK_NOFOLLOW)) { errno = EEXIST; return -1; }
+    return renameat(from, old, to, new);
+}
+
+// A new document saved to an online account, and a name taken meanwhile.
+static void CheckOnlineFolder(NSString *path)
+{
+    NSString *error = nil;
+    LEBuffer *b = [[[LEBuffer alloc] initWithString:@"Bread\n"] autorelease];
+    plainRenameOnly = YES;
+    assert([b savePath:path error:&error]);
+    assert([[LEBuffer openPath:path error:NULL] isEqual:@"Bread\n"]);
+    LEBuffer *other = [[[LEBuffer alloc] initWithString:@"Milk\n"] autorelease];
+    other.fingerprint = @"";
+    assert(![other savePath:path error:&error]);
+    assert([[LEBuffer openPath:path error:NULL] isEqual:@"Bread\n"]);
+    plainRenameOnly = NO;
+    assert(!unlink([path fileSystemRepresentation]));
+}
+
+// Letters written on Windows years ago have curly quotes and dashes.
+static void CheckOlderText(NSString *path)
+{
+    const char windows[] = "\x93" "Caf\xe9\x94 \x96 5 \x80\r\n", rest[] = {'\x81', '\xe9'};
+    NSData *bytes = [NSData dataWithBytes:windows length:sizeof(windows) - 1];
+    assert([bytes writeToFile:path atomically:YES]);
+    LEBuffer *b = [LEBuffer openPath:path error:NULL];
+    assert([b isEqual:@"“Café” – 5 €\n"] && [b.encoding isEqual:@"Windows-1252"]);
+    assert([b savePath:path error:NULL] && [[NSData dataWithContentsOfFile:path] isEqual:bytes]);
+    bytes = [NSData dataWithBytes:rest length:sizeof(rest)];
+    assert([bytes writeToFile:path atomically:YES]);
+    b = [LEBuffer openPath:path error:NULL];
+    assert([b length] == 2 && [b.encoding isEqual:@"ISO-8859-1"]);
+    assert([b savePath:path error:NULL] && [[NSData dataWithContentsOfFile:path] isEqual:bytes]);
+    assert(!unlink([path fileSystemRepresentation]));
+}
 
 static void CheckIndex(LEBuffer *b, NSString *reference)
 {
@@ -68,7 +113,8 @@ static void CheckFiles(NSString *path)
             LEBuffer *read = [LEBuffer openPath:path error:&error];
             assert([read isEqualToString:b]);
             assert([read.eol isEqual:ending]);
-            if (![encoding isEqual:@"Windows-1252"]) assert([read.encoding isEqual:encoding]);
+            // Bytes that are not UTF-8 are read as Windows wrote them, a superset of Latin-1's letters.
+            assert([read.encoding isEqual:[encoding isEqual:@"ISO-8859-1"] ? @"Windows-1252" : encoding]);
             assert([read.fingerprint isEqual:b.fingerprint]);
         }
     }
@@ -79,7 +125,7 @@ static void CheckFiles(NSString *path)
     b.encoding = @"UTF-8";
     assert([@"other" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     assert(![b savePath:path error:&error]);
-    assert([error isEqual:@"File changed on disk"]);
+    assert([error isEqual:LEChangedOnDisk]);
     assert([[LEBuffer openPath:path error:&error] isEqual:@"other"]);
     const char *file = [path fileSystemRepresentation];
     BOOL supportsAttributes = setxattr(file, "user.editor", "ok", 2, 0) == 0;
@@ -131,6 +177,8 @@ int main(void)
     CheckEdits();
     CheckFiles(path);
     CheckBoundaries(path);
+    CheckOnlineFolder(path);
+    CheckOlderText(path);
     [pool drain];
     return 0;
 }

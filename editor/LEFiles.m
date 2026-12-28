@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LEEditor.h"
 
+static NSString *const LEDraftsUnavailable = @"Editor can’t keep drafts right now. Save your work yourself.";
+
 @interface LEEditor (FileOpening)
 - (void)open:(NSString *)path encoding:(NSString *)name recordRecent:(BOOL)recordRecent;
 - (void)open:(NSString *)path encoding:(NSString *)name recordRecent:(BOOL)recordRecent line:(NSInteger)line;
 - (void)openWaiting:(NSString *)path recordRecent:(BOOL)recordRecent;
 - (void)removeTabs:(NSArray *)targets;
+- (void)checkDisk;
 @end
 
 // Everything that touches the file, on a reader thread. A document may be on
@@ -14,7 +17,7 @@
 static id LEReadDocument(NSString *path, id context, LMDiskAsk *ask) {
     NSString *resolved = [path stringByResolvingSymlinksInPath], *error = nil;
     if ([[[resolved pathExtension] lowercaseString] isEqual:@"rtf"]) {
-        [ask fail:EINVAL reason:@"This is a rich text document. Preview it in Files or use a rich-text editor."];
+        [ask fail:EINVAL reason:@"This document has fonts and styles that Editor would lose. Look at it in Files, or open it in a word processor."];
         return nil;
     }
     errno = 0;
@@ -28,6 +31,15 @@ static id LEReadDocument(NSString *path, id context, LMDiskAsk *ask) {
         return nil;
     }
     return [NSDictionary dictionaryWithObjectsAndKeys:buffer, @"buffer", resolved, @"path", nil];
+}
+
+// What is on the disk under this name now: its fingerprint, "" when it is
+// gone, or nil when nobody can say.
+static id LEReadStamp(NSString *path, id context, LMDiskAsk *ask) {
+    NSString *stamp = [LEBuffer fingerprintOfPath:path];
+    if (stamp || errno == ENOENT || errno == ENOTDIR) return stamp ?: @"";
+    [ask fail:errno reason:nil];
+    return nil;
 }
 
 static NSString *LEDecodeLocalPath(NSString *entry) {
@@ -99,13 +111,15 @@ static BOOL LEHasSessionContent(NSArray *items) {
 - (void)finishWrite:(NSArray *)result {
     if ([[result firstObject] unsignedIntegerValue] != writeGeneration) return;
     writing = NO;
-    if ([result count] == 3) {
-        [recoveryError release];
-        recoveryError = [[result lastObject] copy];
+    BOOL failed = [result count] == 3;
+    BOOL news = failed ? ![recoveryError isEqual:[result lastObject]] : recoveryError != nil;
+    [recoveryError release];
+    recoveryError = failed ? [[result lastObject] copy] : nil;
+    if (news) for (LEEditor *peer in windows) [peer->status arrange];
+    if (failed) {
         if (!front) return;
         front->pending = YES;
-        [front->status arrange];
-        NSAccessibilityPostNotificationWithUserInfo(front->text,NSAccessibilityAnnouncementRequestedNotification,
+        if (news) NSAccessibilityPostNotificationWithUserInfo(front->text,NSAccessibilityAnnouncementRequestedNotification,
             [NSDictionary dictionaryWithObject:recoveryError forKey:NSAccessibilityAnnouncementKey]);
         return;
     }
@@ -124,7 +138,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
     NSMutableDictionary *snapshots = [NSMutableDictionary dictionary];
     for (LETab *copy in copies) [snapshots setObject:copy forKey:copy->doc->identity];
     NSArray *result = [NSArray arrayWithObjects:[request firstObject],snapshots,
-        ok ? nil : (error ?: @"Draft storage unavailable"),nil];
+        ok ? nil : (error ?: LEDraftsUnavailable),nil];
     [self performSelectorOnMainThread:@selector(finishWrite:) withObject:result waitUntilDone:NO];
     [pool drain];
 }
@@ -147,6 +161,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
     NSInvocationOperation *work = [[NSInvocationOperation alloc] initWithTarget:self
         selector:@selector(writeSnapshot:) object:request];
     writing = YES;
+    recoveryTried = [NSDate timeIntervalSinceReferenceDate];
     for (LEEditor *peer in windows) peer->pending = NO;
     [writer addOperation:work];
     [work release];
@@ -167,7 +182,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
     BOOL keep = LEHasSessionContent(items);
     if (session && ![session checkpoint:keep ? items : [NSArray array]
                                  active:keep ? front->tab : nil error:&error]) {
-        recoveryError = [error ?: @"Draft storage unavailable" copy];
+        recoveryError = [error ?: LEDraftsUnavailable copy];
         [front message:error];
         return NO;
     }
@@ -177,7 +192,11 @@ static BOOL LEHasSessionContent(NSArray *items) {
 - (void)tick:(NSTimer *)sender {
     if (quitting || !front || [NSApp modalWindow]) return;
     for (LEEditor *peer in windows)
-        if (peer->pending && !recoveryError) { [self enqueueCheckpoint]; break; }
+        // A full disk may have room again. Until it does, ask now and then.
+        if (peer->pending && (!recoveryError || [NSDate timeIntervalSinceReferenceDate] - recoveryTried > 15)) {
+            [self enqueueCheckpoint];
+            break;
+        }
     if (front->comparison || [LMReview activeIn:front->window] || [LMPrintSheet activeIn:front->window]) return;
     for (NSDictionary *request in [session requests]) {
         BOOL recordRecent = [[request objectForKey:@"recent"] boolValue];
@@ -192,7 +211,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
                                                           YES) firstObject];
     session = [[LESession alloc] initAt:[support stringByAppendingPathComponent:@"LumenEditor"]];
     if (!session)
-        [NSException raise:@"Editor" format:@"Cannot create private recovery folder under %@", support];
+        [NSException raise:@"Editor" format:@"Editor keeps your drafts in “%@”, and that folder could not be used. Check that there is space left and that it can be changed.", support];
     BOOL recordRecent = YES;
     NSArray *paths = arguments(&recordRecent);
     if ([session forward:paths recordRecent:recordRecent]) {
@@ -227,7 +246,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
     [front->window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     if ([errors count])
-        NSRunAlertPanel(@"Some tabs could not reopen", @"%@", @"OK", nil, nil,
+        NSRunAlertPanel(@"Some documents could not be opened again", @"%@", @"OK", nil, nil,
                         [errors componentsJoinedByString:@"\n"]);
     [NSTimer scheduledTimerWithTimeInterval:LMTimeCheckpoint/1000.
                                      target:self
@@ -239,7 +258,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
     @try {
         [self start];
     } @catch (NSException *ex) {
-        NSRunAlertPanel(@"Cannot start Editor", @"%@", @"Close", nil, nil, [ex reason]);
+        NSRunAlertPanel(@"Editor could not start", @"%@", @"Close", nil, nil, [ex reason]);
         exit(1);
     }
 }
@@ -530,7 +549,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
 }
 - (void)open:(NSString *)path encoding:(NSString *)name recordRecent:(BOOL)recordRecent line:(NSInteger)line {
     if ([[[path pathExtension] lowercaseString] isEqual:@"rtf"]) {
-        NSRunAlertPanel(@"Rich text document", @"Preview this file in Files or use a rich-text editor.", @"OK", nil, nil);
+        NSRunAlertPanel(@"Editor can’t change this kind of document", @"It has fonts and styles that Editor would lose. Look at it in Files, or open it in a word processor.", @"OK", nil, nil);
         return;
     }
     // By the name it was asked for, which needs no disk. A link to an open
@@ -552,7 +571,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
     }
     NSDictionary *read = [load result], *asked = [load context];
     if (!read) {
-        NSRunAlertPanel(@"Cannot open file", @"%@", @"OK", nil, nil, [load failureMessage]);
+        NSRunAlertPanel(@"This file could not be opened", @"%@", @"OK", nil, nil, [load failureMessage]);
         return;
     }
     NSString *path = [read objectForKey:@"path"];
@@ -573,6 +592,61 @@ static BOOL LEHasSessionContent(NSArray *items) {
     if (blank && blank != tab && [tabs containsObject:blank] && !blank->doc->path && !blank->doc->dirty &&
         ![blank->doc->buffer length])
         [self removeTabs:List(blank)];
+}
+// The person is back in this window. Another app may have changed or removed
+// the document meanwhile. Text without changes of its own follows the file, so
+// nobody goes on writing in yesterday's version. Text that has some is kept.
+- (void)checkDisk {
+    LEDocument *doc = tab ? tab->doc : nil;
+    if (!doc->path || doc->dirty || doc->pendingBinding || saving || quitting) return;
+    [[LMDisk shared] carryOut:LEReadStamp path:doc->path context:doc->identity target:self then:@selector(diskChecked:)];
+}
+- (LEDocument *)documentAt:(NSString *)path identity:(NSString *)identity {
+    for (LETab *item in [self allTabs])
+        if ([item->doc->identity isEqual:identity] && [item->doc->path isEqual:path]) return item->doc;
+    return nil;
+}
+- (void)diskChecked:(LMDiskAsk *)ask {
+    NSString *stamp = [ask answer];
+    LEDocument *doc = [self documentAt:[ask path] identity:ask->context];
+    if (!stamp || !doc || doc->dirty || doc->saveError || [stamp isEqual:doc->buffer.fingerprint]) return;
+    if (![stamp length]) {
+        // The window now holds the only copy. Closing asks, and a draft is kept.
+        doc->dirty = doc->changed = YES;
+        doc->saveError = [LEMissingOnDisk copy];
+        pending = YES;
+        for (LEEditor *peer in root->windows) [peer updateChrome];
+        return;
+    }
+    NSMutableDictionary *asked = [NSMutableDictionary dictionaryWithObject:doc->identity forKey:@"identity"];
+    [asked setValue:doc->diskEncoding forKey:@"encoding"];
+    [LMLoad open:doc->path work:LEReadDocument context:asked in:window target:self action:@selector(documentReread:)];
+}
+- (void)documentReread:(LMLoad *)load {
+    LEBuffer *fresh = [[load result] objectForKey:@"buffer"];
+    LEDocument *doc = [self documentAt:[load path] identity:[[load context] objectForKey:@"identity"]];
+    if (!fresh || !doc || doc->dirty || [fresh.fingerprint isEqual:doc->buffer.fingerprint]) return;
+    for (LEEditor *peer in root->windows)
+        if (peer->tab->doc == doc && (peer->comparison || LMWindowHasActiveSheet(peer->window) || peer->busy)) return;
+    BOOL same = [fresh isEqualToString:doc->buffer];
+    if (!same) {
+        // Undo leads back to the text as it was before the other app.
+        NSString *encoding = fresh.encoding, *eol = fresh.eol;
+        [doc replaceText:[fresh substringWithRange:NSMakeRange(0,[fresh length])] encoding:encoding eol:eol];
+        doc->dirty = doc->requiresSave = NO;
+        for (LETab *item in [self allTabs]) if (item->doc == doc) {
+            NSUInteger length = [doc->buffer length];
+            item->selection = NSMakeRange(MIN(item->selection.location, length), 0);
+        }
+    }
+    doc->buffer.fingerprint = fresh.fingerprint;
+    [doc->versionKey release];
+    doc->versionKey = nil;
+    pending = YES;
+    if (same) return;
+    revision++;
+    if (tab->doc == doc) { [self refresh]; [self message:@"Another app changed this file. This is the new text."]; }
+    [self refreshPeers:doc];
 }
 - (BOOL)save:(LETab *)target as:(BOOL)saveAs automatic:(BOOL)automatic {
     if (saving) return NO;
@@ -606,26 +680,26 @@ static BOOL LEHasSessionContent(NSArray *items) {
             requestedPath = [panel filename];
             file = [requestedPath stringByStandardizingPath];
             if ([[[file pathExtension] lowercaseString] isEqual:@"rtf"]) {
-                NSRunAlertPanel(@"Cannot save rich text", @"Choose a plain text or Markdown filename.", @"OK", nil, nil);
+                NSRunAlertPanel(@"Choose a name that ends in .txt or .md", @"Editor keeps text without fonts and styles, so it can’t make an .rtf document.", @"OK", nil, nil);
                 return NO;
             }
             file = [[[file stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath]
                 stringByAppendingPathComponent:[file lastPathComponent]];
             for (LETab *other in [self allTabs])
                 if (other->doc != target->doc && [other->doc->path isEqual:file]) {
-                    NSRunAlertPanel(@"File already open", @"Choose another name to protect the other tab.",
+                    NSRunAlertPanel(@"That document is open in another tab", @"Choose another name, so that neither of them is lost.",
                                     @"OK", nil, nil);
                     return NO;
                 }
         }
         LEBuffer *b = target->doc->buffer;
         NSString *stamp = [[b.fingerprint retain] autorelease];
-        NSString *key = [self prepareSave:target file:file automatic:automatic error:&error];
+        NSString *key = [self prepareSave:target file:file chosen:saveAs automatic:automatic error:&error];
         if (!key || ![b savePath:file error:&error]) {
             b.fingerprint = stamp;
             [target->doc->saveError release];
-            target->doc->saveError = [(error ?: @"Could not save file") copy];
-            if (![tabs containsObject:target]) [self message:F(@"Copy failed. %@",target->doc->saveError)];
+            target->doc->saveError = [(error ?: @"The file could not be saved. Save a copy somewhere else.") copy];
+            if (![tabs containsObject:target]) [self message:F(@"The copy was not saved. %@",target->doc->saveError)];
             else { [self updateChrome]; [self refreshPeers:target->doc]; }
             NSAccessibilityPostNotificationWithUserInfo(text,NSAccessibilityAnnouncementRequestedNotification,
                 [NSDictionary dictionaryWithObject:F(@"Could not save %@. %@",[target title],target->doc->saveError)
@@ -643,7 +717,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
         [target->doc->path release];
         target->doc->path = file;
         [target->doc->saveError release];
-        target->doc->saveError = bound ? nil : [F(@"Saved. History unavailable. %@",error) copy];
+        target->doc->saveError = bound ? nil : [F(@"Saved, but earlier versions could not be kept. %@",error) copy];
         target->doc->pendingBinding = !bound;
         target->doc->requiresSave = !bound;
         target->doc->dirty = NO;
@@ -697,7 +771,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
     [root drainWriter];
     if (session && ![session checkpoint:remaining active:active error:&error]) {
         [root->recoveryError release];
-        root->recoveryError = [error ?: @"Could not update recovery storage" copy];
+        root->recoveryError = [error ?: LEDraftsUnavailable copy];
         [status arrange];
         return;
     }
@@ -787,8 +861,8 @@ static BOOL LEHasSessionContent(NSArray *items) {
     LMReview *sheet = [LMReview presentIn:window header:LMHeaderClass() ? LMSizeHeader : 0
         title:many ? F(@"Save changes to %lu documents?",(unsigned long)[dirty count]) :
             F(@"Save changes to “%@”?",[dirty firstObject])
-        explanation:many ? F(@"Discarding removes the unsaved changes in %@.",[dirty componentsJoinedByString:@", "]) :
-            @"Discarding removes your unsaved changes and the recovery draft."
+        explanation:many ? F(@"If you don’t save, you lose what you changed in %@.",[dirty componentsJoinedByString:@", "]) :
+            @"If you don’t save, you lose what you changed since the last time you saved."
         confirm:@"Discard Changes" target:self action:@selector(closeDecision:)];
     if (sheet) [sheet offerSave:many ? @"Save All" : @"Save"];
     else { [closingTabs release]; closingTabs = nil; }
@@ -809,8 +883,8 @@ static BOOL LEHasSessionContent(NSArray *items) {
     discardTerminates = terminate;
     LMReview *sheet = [LMReview presentCheckpointFailureIn:window
         header:LMHeaderClass() ? LMSizeHeader : 0
-        explanation:F(@"%@ Cancel to keep working, or close without saving your recovery drafts.",
-                      root->recoveryError ?: @"Editor could not save your recovery drafts.")
+        explanation:F(@"%@ Cancel to keep working and save your documents yourself. If you close now, unsaved text is lost.",
+                      root->recoveryError ?: LEDraftsUnavailable)
         target:self action:@selector(discardFailedCheckpoint:)];
     if (!sheet) discardTerminates = NO;
     return sheet != nil;
@@ -850,7 +924,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
     if (!tab || saving || quitting || closingTabs) return;
     [self focusLost];
     [self saveOnBlur];
-    [self checkpoint];
+    [root enqueueCheckpoint];
 }
 - (BOOL)windowShouldClose:(id)sender {
     [self closeWindow];

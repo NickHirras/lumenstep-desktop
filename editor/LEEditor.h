@@ -123,6 +123,7 @@ typedef enum {
     NSTimeInterval recentReloadTime;
     NSOperationQueue *queue, *writer;
     NSUInteger writeGeneration;
+    NSTimeInterval recoveryTried; // when a draft was last written or refused
     BOOL writing;
     NSString *zeroQuery;
     NSUInteger zeroRevision, zeroLocation, zeroFlags;
@@ -168,7 +169,8 @@ typedef enum {
 - (void)endHistory;
 - (void)comparisonCommand:(NSString *)command version:(NSString *)identifier;
 - (BOOL)preserveWorkingCopy:(NSString *)reason;
-- (NSString *)prepareSave:(LETab *)item file:(NSString *)file automatic:(BOOL)automatic error:(NSString **)error;
+- (NSString *)prepareSave:(LETab *)item file:(NSString *)file chosen:(BOOL)chosen
+                automatic:(BOOL)automatic error:(NSString **)error;
 @end
 @interface LEEditor (Commands)
 - (BOOL)autoSave:(LETab *)item;
@@ -190,6 +192,8 @@ typedef enum {
 - (void)printDocument;
 - (BOOL)save:(LETab *)target as:(BOOL)saveAs;
 - (BOOL)checkpoint;
+- (void)enqueueCheckpoint;
+- (void)checkDisk;
 @end
 NSArray *LEZooms(void);
 NSInteger LEStep(NSInteger zoom, NSInteger direction);
