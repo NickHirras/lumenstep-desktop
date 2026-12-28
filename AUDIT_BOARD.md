@@ -42,6 +42,8 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Keep on Desktop and casting from Files** stopped the app while Widgets or the television took its time. Covered by `kit/widget-pin-test.m` and `kit/cast-test.m`.
 - **Icons in dark appearance** nearly vanished where an app had already picked a color for it, as five in Listen's sidebar did, and secondary text was as strong as the rest. Covered by `theme/tests/appearance_unit.m`.
 - **Commands that cannot be used now** stayed on in the menus of Activity Monitor, Store and others. Covered by `recorder/tests.m` and `desktop/test_selector_compare.py`.
+- **Open apps that nobody used** kept the computer awake. In a test session Files woke over a thousand times a second, Assistant 38 and Listen 41. Files wakes 15 times now, and the other two fewer than 10. Cursors and progress indicators rest while the keyboard is in another app. `desktop/profile-apps` measures every app and fails when one does not rest. See `docs/app-performance.md`.
+- **System Settings and Assistant** opened with an empty window or buttons without names. They open with their content.
 
 ### Settings and hardware state (1B)
 
