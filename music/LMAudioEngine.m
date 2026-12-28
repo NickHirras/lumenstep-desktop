@@ -313,8 +313,8 @@ notify: {
     } else {
         if ([delegate respondsToSelector:@selector(audioEngine:didEncounterError:)])
             [delegate audioEngine:self didEncounterError:st->streamError?
-                ([[currentTrack source] objectForKey:@"server"]?@"Stream unavailable · Reconnect in Services or check server access":[currentTrack isBook]?@"Book unavailable · Restore the files or add the book again":@"Stream unavailable · Check connection or source, then retry"):[NSString stringWithFormat:
-                @"%@ unavailable · Check output, then Resume",activeDriverName]];
+                ([[currentTrack source] objectForKey:@"server"]?@"Stream unavailable · Reconnect in Services or check server access":[currentTrack isBook]?@"Book unavailable · Restore the files or add the book again":@"Stream unavailable · Check your internet connection, then press Play"):[NSString stringWithFormat:
+                @"%@ unavailable · Connect it or choose another output, then press Play",activeDriverName]];
         [self _notifyStateChanged];
     }
 }

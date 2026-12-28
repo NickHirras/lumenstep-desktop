@@ -164,7 +164,7 @@
     [self addItemTo:online title:@"Delete Bookmark" action:@selector(deleteBookmark:) target:controller keyEquivalent:@"" modifierMask:0];
     [self addItemTo:online title:@"Find Shows or Stations" action:@selector(findSources:) target:controller keyEquivalent:@"g" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Subscribe, Favorite or Follow" action:@selector(toggleSaved:) target:controller keyEquivalent:@"b" modifierMask:NSCommandKeyMask];
-    [self addItemTo:online title:@"Import OPML…" action:@selector(importShows:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Import Podcasts…" action:@selector(importShows:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Refresh Show" action:@selector(refreshShow:) target:controller keyEquivalent:@"u" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Download or Remove Episode" action:@selector(saveEpisode:) target:controller keyEquivalent:@"e" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Show Notes" action:@selector(episodeNotes:) target:controller keyEquivalent:@"y" modifierMask:NSCommandKeyMask];

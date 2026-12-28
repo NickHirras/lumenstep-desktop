@@ -364,7 +364,12 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
     return r;
 }
 - (BOOL)lumenAccessibilityIsGrid { return albums || home; }
-- (NSString *)accessibilityLabel { return side ? @"Library" : c->sectionName; }
+- (NSString *)accessibilityLabel {
+    if (side) return @"Library";
+    if ([items count] || c->worker) return c->sectionName;
+    NSString *detail=nil, *title=[c emptyTitle:&detail];
+    return [NSString stringWithFormat:@"%@, %@. %@",c->sectionName,title,detail];
+}
 - (BOOL)current:(NSUInteger)i {
     if (side || welcome || albums || artists || ![c->engine isPlaying]) return NO;
     if (c->openBook) return !c->viewingMarks && [[c->openBook path] isEqual:[[c->engine currentTrack] path]] &&
@@ -532,40 +537,15 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
                 NSMakeRect(NSMinX(vr)+LMSpace4, round(NSMidY(vr)+LMSizeLoadingContainer/2+6), MAX(0,NSWidth(vr)-2*LMSpace4), 26*s),
                 body, NO, p.mutedStrong);
         } else {
-            BOOL radioTyping = c->activeSection==LMViewRadio && !c->guideOpen && getenv("LUMEN_PERSONAL") &&
-                [c->searchQuery length] && ![c->searchQuery isEqualToString:c->radioSearchTerm?:@""];
-            BOOL showTyping = c->activeSection==LMViewShows && !c->listen->show && getenv("LUMEN_PERSONAL") &&
-                [c->searchQuery length] && ![c->searchQuery isEqualToString:c->showSearchTerm?:@""];
-            NSString *empty = radioTyping ? ([c->searchQuery hasPrefix:@"http"] ?
-                    @"Press Return or click Search to open this radio stream URL" :
-                    [NSString stringWithFormat:@"Press Return or click Search to find “%@” in Radio Browser", c->searchQuery]) :
-                showTyping ? ([c->searchQuery hasPrefix:@"http"] ?
-                    @"Press Return or click Search to open this podcast RSS feed" :
-                    [NSString stringWithFormat:@"Press Return or click Search to find “%@” in Apple Podcasts", c->searchQuery]) :
-                c->viewingMarks?@"Choose Add Bookmark while listening to save a passage":
-                c->activeSection==LMViewBooks?@"Add a book to start listening":
-                c->activeSection==LMViewServices?@"No results · Try a different search":
-                c->guideOpen?(c->guideScope==2?([c->listen->following count]?
-                    @"No upcoming broadcasts found for your followed shows · Switch to All to browse":
-                    @"No followed shows yet · Click ★ on any program in All or On Now to track its airings"):
-                    c->guideScope==1?@"No live programs match right now · Switch to All to see upcoming schedules":
-                    @"Click Refresh to load program listings"):
-                c->activeSection==LMViewRadio?([c->radioSearchTerm length]?
-                    [NSString stringWithFormat:@"No stations matched “%@” · Try a call sign, city, state:Illinois or tag:jazz", c->radioSearchTerm]:
-                    c->radioScope==0?@"No saved stations yet · Choose Popular, AM or FM above to discover live radio":
-                    @"Click Refresh to load stations"):
-                c->activeSection==LMViewShows?(c->listen->show?@"Click Refresh to load episodes":
-                    [c->showSearchTerm length]?[NSString stringWithFormat:@"No podcasts matched “%@” · Try another title or paste an RSS URL", c->showSearchTerm]:
-                    c->showScope==0?@"No subscribed podcasts yet · Choose Science, History or Comedy above, or search by name":
-                    @"Click Refresh to load podcasts"):
-                c->activeSection==LMViewDownloads?@"Downloaded episodes appear here":
-                home?@"Choose Podcasts or Radio to start listening":@"No songs here";
-            BOOL localFilter = [c->searchQuery length] && !radioTyping && !showTyping &&
-                c->activeSection!=LMViewServices &&
-                !(c->activeSection==LMViewRadio && !c->guideOpen && [c->searchQuery isEqualToString:c->radioSearchTerm?:@""]) &&
-                !(c->activeSection==LMViewShows && !c->listen->show && [c->searchQuery isEqualToString:c->showSearchTerm?:@""]);
-            label(localFilter?@"No matches · Press Esc to clear search":empty,
-                NSInsetRect([self visibleRect],LMSpace4,LMSpace4),body,NO,p.mutedStrong);
+            NSString *detail=nil, *title=[c emptyTitle:&detail];
+            NSRect vr=NSInsetRect([self visibleRect],LMSpace4,0);
+            NSMutableParagraphStyle *middle=[[[NSMutableParagraphStyle alloc] init] autorelease];
+            [middle setAlignment:NSCenterTextAlignment];
+            NSDictionary *words=[NSDictionary dictionaryWithObjectsAndKeys:LMFont(body,NO),NSFontAttributeName,
+                LMRawColor(p.mutedStrong),NSForegroundColorAttributeName,middle,NSParagraphStyleAttributeName,nil];
+            CGFloat wide=MIN(NSWidth(vr),420*s), y=round(NSMinY(vr)+MAX(LMSpace4,NSHeight(vr)*.36));
+            drawCenteredText(title,NSMakeRect(NSMinX(vr),y,NSWidth(vr),28*s),LMTypeHeadingSize*s,YES,p.ink);
+            [detail drawInRect:NSMakeRect(round(NSMidX(vr)-wide/2),y+32*s,wide,66*s) withAttributes:words];
         }
     }
     if (side && [c->engine currentTrack]) {
@@ -607,7 +587,7 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
             NSRect art=NSMakeRect(x-4,top,right-x+8,h);
             if (welcome) {
                 drawAlbumArtwork(art,i==0?@"Northern Lights":i==1?@"Analog Transit":@"Field Recordings",LMRadiusControl);
-                NSString *hint[]={@"Find a show or add a feed",@"Browse live stations",@"Choose a music folder"};
+                NSString *hint[]={@"Find a show to follow",@"Listen to live stations",@"Add music from this computer"};
                 label(item,NSMakeRect(x,top+h+8,right-x,22*s),body,YES,ink);
                 label(hint[i],NSMakeRect(x,top+h+8+23*s,right-x,22*s),small,NO,p.mutedStrong);
                 continue;
@@ -1115,7 +1095,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [serverWindow setDelegate:nil]; [serverWindow release]; [serverType release]; [serverAccount removeAllObjects];
     [serverAccount release]; [serverRows release]; [serverShelf release]; [serverKey release]; [serverTerm release];
     [openBook release]; [bookmarkTarget release]; [lastChapter release];
-    [programs release]; [notesID release]; [listen release]; [transferWindow release]; [notesWindow release]; [sleepUntil release]; [sourceError release];
+    [programs release]; [notesID release]; [listen release]; [transferWindow release]; [notesWindow release]; [sleepUntil release]; [sourceError release]; [taskPlace release]; [unreached release];
     [radioBuckets release]; [showBuckets release]; [radioSearchTerm release]; [showSearchTerm release]; [taskBucket release];
     [radioModeSegments release]; [radioScopeSegments release]; [guideScopeSegments release]; [showScopeSegments release];
     [library release]; [engine release]; [playbackQueue release]; [queueIDs release];
@@ -1738,9 +1718,9 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     if (openBook) [[searchField cell] setPlaceholderString:viewingMarks?@"Search bookmarks":@"Search chapters"];
     if (activeSection==LMViewServices && serverAccount &&
         (serverShelf || ![[serverAccount objectForKey:@"service"] isEqual:@"Audiobookshelf"]))
-        [[searchField cell] setPlaceholderString:@"Search server and press Return"];
-    if (activeSection==LMViewRadio) [[searchField cell] setPlaceholderString:guideOpen?@"Search shows, stations or cities":@"Find stations or paste stream URL"];
-    if (activeSection==LMViewShows && !listen->show) [[searchField cell] setPlaceholderString:@"Find shows or paste feed URL"];
+        [[searchField cell] setPlaceholderString:@"Search this library, then press Return"];
+    if (activeSection==LMViewRadio) [[searchField cell] setPlaceholderString:guideOpen?@"Search shows, stations or cities":@"Find stations or paste an address"];
+    if (activeSection==LMViewShows && !listen->show) [[searchField cell] setPlaceholderString:@"Find podcasts or paste an address"];
     [searchField setToolTip:[[searchField cell] placeholderString]];
     [bar refresh];
     LMAccessibilityCollectionDidChange(stageView);
@@ -2144,7 +2124,7 @@ static NSString *LMAudioCastContentType(NSString *pathOrURL) {
     LMTrack *track = [engine currentTrack] ?: selectedTrack;
     if (!track) { [self showToast:@"Select a song, podcast, audiobook or station to cast"]; return; }
     NSString *source = ([track downloaded] && [[track downloadPath] length]) ? [track downloadPath] : [track path];
-    if (![source length]) { [self showToast:@"That track has no playable source"]; return; }
+    if (![source length]) { [self showToast:@"This cannot be cast"]; return; }
     NSString *tid = [dev objectForKey:@"id"];
     NSString *tName = [dev objectForKey:@"name"] ?: @"Device";
     double startSec = [track isStation] ? 0.0 : [engine positionSeconds];

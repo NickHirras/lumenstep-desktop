@@ -62,7 +62,7 @@ Press **Ctrl+8** and choose **Add Book** for a single file or **Add Folder** for
 
 ### Podcasts
 
-Press **Ctrl+5** to browse **Subscribed**, **Science**, **History** or **Comedy** shows, or press **Ctrl+F**, enter a show name and press Return to search [Apple Podcasts](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/iTuneSearchAPI/Searching.html). A complete HTTP(S) feed URL goes directly to its publisher. Click **Episodes** (or select a show and press Return) for episodes, or click the row’s star (**★** / **Ctrl+B**) to subscribe. Escape clears a directory search or returns to shows. **Browse → Import OPML** adds subscriptions without contacting the publishers. Opening a subscribed show refreshes its cached episodes. **Ctrl+U** refreshes it.
+Press **Ctrl+5** to browse **Subscribed**, **Science**, **History** or **Comedy** shows, or press **Ctrl+F**, enter a show name and press Return to search [Apple Podcasts](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/iTuneSearchAPI/Searching.html). A complete HTTP(S) feed URL goes directly to its publisher. Click **Episodes** (or select a show and press Return) for episodes, or click the row’s star (**★** / **Ctrl+B**) to subscribe. Escape clears a directory search or returns to shows. **Browse → Import Podcasts…** adds the subscriptions another podcast app exported (an OPML file) without contacting the publishers. Opening a subscribed show refreshes its cached episodes. **Ctrl+U** refreshes it.
 
 * Return plays the selected episode. Listen remembers each position separately. The two transport buttons skip back 15 seconds and forward 30 seconds. **Ctrl+Shift+T** cycles podcast speed in quarter steps from 0.5× to 3×. **Playback → Sleep Timer** pauses after 30 minutes. Choose it again to cancel.
 * **Ctrl+Y** opens show notes. Listen requests linked Podcasting 2.0 JSON chapters and text transcripts when present. Their availability and format depend on the publisher.
@@ -71,9 +71,9 @@ Press **Ctrl+5** to browse **Subscribed**, **Science**, **History** or **Comedy*
 
 ### Radio
 
-Press **Ctrl+6**. Use the leading **Stations | Program Guide** switcher to move between live station streams and broadcast schedules, and use **Saved | Popular | AM | FM** to browse saved favorites, top [Radio Browser](https://docs.radio-browser.info/) streams, or AM and FM broadcasts (combining verified US public radio streams with matching Radio Browser stations). Press **Ctrl+F** and Return to search Radio Browser by station name, call sign, `state:Illinois`, `country:Canada`, `countrycode:US`, `tag:jazz` or `language:Spanish`; Escape or **Clear Search** returns to your selected band tab.
+Press **Ctrl+6**. Use the leading **Stations | Program Guide** switcher to move between live station streams and broadcast schedules, and use **Saved | Popular | AM | FM** to browse saved favorites, top [Radio Browser](https://docs.radio-browser.info/) streams, or AM and FM broadcasts (combining verified US public radio streams with matching Radio Browser stations). Press **Ctrl+F** and Return to search Radio Browser. A word looks for the name of a station or its call sign, then for a kind of music, then for a state. To choose which, write `state:Illinois`, `country:Canada`, `countrycode:US`, `tag:jazz` or `language:Spanish`. Escape or **Clear Search** returns to your selected band tab.
 
-You can also enter a direct HTTP(S) audio URL or a static M3U or PLS URL containing an absolute stream address. Listen uses the first eligible address. Click **▶ Play** on a row (or press Return) to tune in, and click a row’s star (**★** / **Ctrl+B**) to save or remove a station in **Saved**. Live streams display ICY titles when supplied. Pause disconnects. Play reconnects at the live position.
+You can also enter a direct HTTP(S) audio URL or a static M3U or PLS URL containing an absolute stream address. Listen uses the first eligible address. Click **Play** on a row (or press Return) to tune in, and click a row’s star (**★** / **Ctrl+B**) to save or remove a station in **Saved**. Live streams display ICY titles when supplied. Pause disconnects. Play reconnects at the live position.
 
 #### Program Guide
 
@@ -90,7 +90,7 @@ Search for a call sign, frequency or city such as `WKAR`, `670 AM` or `Austin`. 
 | South | KUT, KUTX, WFAE, WHRV, WLRN, WQCS, WUNC, WUSF |
 
 * Press **Ctrl+F** and type a program, station, episode or topic. Listen searches the published titles and descriptions locally. Return moves focus to the results. Escape clears the search.
-* Times are local. Use the **All | On Now | Following** switcher to view the full schedule, narrow to live broadcasts, or see upcoming airings of followed shows. Click **▶ Listen** (or press Return) on a live program to tune in, or click **Details** on a future airing to read its description and start time. Future listings never start playback automatically.
+* Times are local. Use the **All | On Now | Following** switcher to view the full schedule, narrow to live broadcasts, or see upcoming airings of followed shows. Click **Listen** (or press Return) on a live program to tune in, or click **Details** on a future airing to read its description and start time. Future listings never start playback automatically.
 * Click a row’s star (**★**) or **Follow** (**Ctrl+B**) to save a show by title across all 37 stations. Switch to **Stations** (or press Escape with the search cleared) to return to station browsing.
 * Opening the guide reuses schedules less than 15 minutes old. **Refresh** requests new schedules from New York Public Radio and NPR Cadence immediately. Listen keeps the last usable schedule per station in its private data directory for connection failures. Expired listings disappear. Cached times may change. **Ctrl+.** cancels a lookup. The offline preview uses sample listings only.
 

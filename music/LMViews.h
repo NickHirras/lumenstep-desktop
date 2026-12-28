@@ -78,7 +78,7 @@ typedef enum {
     NSInteger displayedSecond;
     void *worker;
     NSMutableData *reply;
-    NSString *task, *taskTitle, *subject, *sourceError;
+    NSString *task, *taskTitle, *subject, *sourceError, *taskPlace, *unreached;
     NSDate *sleepUntil;
     NSTimeInterval lastProgress, jobStarted;
     LMBarButton *cancelJob;

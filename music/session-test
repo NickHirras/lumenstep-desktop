@@ -31,6 +31,11 @@ headphones
 LUMEN_SHELL_RESTART=1 python3 -u "$DESKTOP/shell.py" >"$OUT/shell.log" 2>&1 &
 shell=$!
 for _ in {1..40}; do [[ -e "$OUT/ready" ]] && break; sleep .1; done
+# A window opened before the Dock is centered lower, and the clicks below miss.
+for _ in {1..80}; do
+    [[ $(grim -g '465,960 1x1' -t ppm - | tail -c 1 | od -An -tu1) -gt 200 ]] && break
+    sleep .1
+done
 # Orca comes with the image from music/Containerfile. Without it, the
 # accessibility tree is still checked but what Orca follows is not.
 if command -v orca >/dev/null; then
@@ -257,6 +262,16 @@ key Return
 shot pods
 dump pods
 grep -q 'list box Podcasts' "$OUT/pods.txt"
+# A page with nothing on it says what is missing and what to do.
+ctrl 6
+shot empty-radio
+dump empty-radio
+grep -q 'No saved stations yet.*Choose Popular' "$OUT/empty-radio.txt"
+ctrl 7
+shot empty-downloads
+ctrl 1
+shot empty-songs
+ctrl 5
 ctrl f
 wtype "$LUMEN_LISTEN_FIXTURES/slow"
 key Return
@@ -387,6 +402,18 @@ state Paused
 ctrl 6
 dump saved-station
 grep -q 'Midnight Jazz.*Favorite radio' "$OUT/saved-station.txt"
+# Without a connection a search says so, not that there is no such station.
+ctrl f
+wtype 'Harbor'
+key Return
+sleep 1
+shot unreached
+dump unreached
+grep -q 'Could not load stations.*internet connection' "$OUT/unreached.txt"
+grep -q 'button Try Again' "$OUT/unreached.txt"
+if grep -q 'No stations found' "$OUT/unreached.txt"; then exit 1; fi
+key Escape
+sleep .3
 ctrl backslash
 sleep .8
 dump cached-guide

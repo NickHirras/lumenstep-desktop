@@ -182,6 +182,90 @@ static NSString *showBucketKey(NSInteger scope) {
     [files sortUsingDescriptors:[NSArray arrayWithObject:[NSSortDescriptor sortDescriptorWithKey:@"title" ascending:YES]]];
     return files;
 }
+// The page the person is on, so that a failure stays with the page it left empty.
+- (NSString *)sourcePlace {
+    if (guideOpen) return @"guide";
+    BOOL radio=activeSection==LMViewRadio;
+    if (!radio && activeSection!=LMViewShows) return nil;
+    if (!radio && listen->show) return listen->show;
+    NSString *term=radio?radioSearchTerm:showSearchTerm;
+    if ([term length]) return [NSString stringWithFormat:@"%d/search/%@",radio,term];
+    return [NSString stringWithFormat:@"%d/%@",radio,(radio?radioBucketKey(radioScope):showBucketKey(showScope))?:@""];
+}
+- (BOOL)sourceUnreached { return !worker && unreached && [unreached isEqual:[self sourcePlace]]; }
+// What an empty page says: what happened or is missing, then what to do.
+- (NSString *)emptyTitle:(NSString **)detail {
+    BOOL online=getenv("LUMEN_PERSONAL")!=NULL;
+    BOOL radio=activeSection==LMViewRadio && !guideOpen, shows=activeSection==LMViewShows && !listen->show;
+    NSString *term=radio?radioSearchTerm:shows?showSearchTerm:nil;
+    if ([self sourceUnreached]) {
+        if ([term hasPrefix:@"http"]) {
+            *detail=@"Check the address and your internet connection, then choose Try Again.";
+            return @"Could not open this address";
+        }
+        *detail=@"Check your internet connection, then choose Try Again.";
+        return guideOpen?@"Could not load the program guide":radio?@"Could not load stations":
+            shows?@"Could not load podcasts":@"Could not load episodes";
+    }
+    if ([searchQuery length] && ![searchQuery isEqual:term?:@""] && activeSection!=LMViewServices) {
+        if (online && (radio || shows)) {
+            BOOL address=[searchQuery hasPrefix:@"http"];
+            *detail=address?(radio?@"Press Return to listen to the station at this address.":@"Press Return to open the podcast at this address."):
+                radio?@"Press Return to look for stations.":@"Press Return to look for podcasts.";
+            return address?@"Open this address":[NSString stringWithFormat:@"Search for “%@”",searchQuery];
+        }
+        *detail=@"Press Esc to clear the search.";
+        return [NSString stringWithFormat:@"Nothing found for “%@”",searchQuery];
+    }
+    if (viewingMarks) {
+        *detail=@"Choose Add Bookmark while you listen to keep your place in a passage.";
+        return @"No bookmarks yet";
+    }
+    if (guideOpen) {
+        if (guideScope==2) {
+            BOOL any=[listen->following count]>0;
+            *detail=any?@"Choose All to see what else is coming up.":@"Choose All, then click the star beside a show to follow it.";
+            return any?@"None of the shows you follow is on soon":@"You do not follow any shows yet";
+        }
+        *detail=guideScope==1?@"Choose All to see what is coming up.":@"Choose Refresh to look again.";
+        return guideScope==1?@"Nothing is on right now":@"No programs to show";
+    }
+    switch (activeSection) {
+    case LMViewRadio:
+        if ([term length]) {
+            *detail=@"Check the spelling, or try the name of a station, a state or a kind of music.";
+            return [NSString stringWithFormat:@"No stations found for “%@”",term];
+        }
+        *detail=radioScope?@"Choose Refresh to look again.":@"Choose Popular or search for a station, then click the star beside it to keep it here.";
+        return radioScope?@"No stations to show":@"No saved stations yet";
+    case LMViewShows:
+        if (listen->show) { *detail=@"Choose Refresh to look again."; return @"No episodes to show"; }
+        if ([term length]) {
+            *detail=@"Check the spelling, or paste the address of the podcast.";
+            return [NSString stringWithFormat:@"No podcasts found for “%@”",term];
+        }
+        *detail=showScope?@"Choose Refresh to look again.":@"Choose a topic above or search for a podcast by name, then subscribe to keep it here.";
+        return showScope?@"No podcasts to show":@"No podcasts yet";
+    case LMViewDownloads:
+        *detail=@"Episodes you download appear here and play without the internet.";
+        return @"No downloads yet";
+    case LMViewBooks:
+        *detail=@"Choose Add Book for one file, or Add Folder for a book in several files.";
+        return @"No audiobooks yet";
+    case LMViewServices:
+        *detail=@"Try another word, then press Return.";
+        return @"Nothing found";
+    case LMViewQueue:
+        *detail=@"Choose Play Next or Queue on a song to add it.";
+        return @"Nothing is waiting to play";
+    case LMViewPlaylist:
+        *detail=@"Select a song in your music and choose Add to Playlist.";
+        return @"This playlist is empty";
+    default:
+        *detail=@"Choose Add Folder to add the music on this computer.";
+        return @"No music yet";
+    }
+}
 - (NSString *)sourceSummary {
     if (activeSection==LMViewServices) {
         if (!serverAccount) {
@@ -194,12 +278,12 @@ static NSString *showBucketKey(NSInteger scope) {
     }
     if (openBook) return [NSString stringWithFormat:@"%@  ·  %@  ·  %@",viewingMarks?@"Bookmarks":@"Chapters",
         [listen detail:openBook],[openBook byline]];
-    if (activeSection==LMViewBooks) return @"Choose a DRM-free book or a folder of chapters";
+    if (activeSection==LMViewBooks) return @"Add a book you own as an audio file, or a folder with its chapters";
     if (guideOpen) {
         if (!getenv("LUMEN_PERSONAL")) return @"Offline preview · Sample broadcast schedule";
         if (!guideStationCount) return worker?@"Loading schedules from 37 US public radio stations…":@"US radio · Local times";
         NSString *scopeText=guideScope==1?[NSString stringWithFormat:@"%lu airing live now",(unsigned long)[tracks count]]:
-            guideScope==2?([listen->following count]?[NSString stringWithFormat:@"%lu followed show%@",(unsigned long)[listen->following count],[listen->following count]==1?@"":@"s"]:@"Follow any show with ★ to track its airings"):
+            guideScope==2?([listen->following count]?[NSString stringWithFormat:@"%lu followed show%@",(unsigned long)[listen->following count],[listen->following count]==1?@"":@"s"]:@"Click the star beside a show to follow it"):
             @"Live & upcoming in local time";
         return [NSString stringWithFormat:@"%lu US station%@ · %@%@%@",
             (unsigned long)guideStationCount,guideStationCount==1?@"":@"s",scopeText,
@@ -211,24 +295,26 @@ static NSString *showBucketKey(NSInteger scope) {
     if (activeSection==LMViewRadio) {
         NSUInteger n=[tracks count];
         if ([radioSearchTerm length])
-            return worker?[NSString stringWithFormat:@"Searching Radio Browser for “%@”…",radioSearchTerm]:
+            return worker?[NSString stringWithFormat:@"Searching stations for “%@”…",radioSearchTerm]:
+                [self sourceUnreached]?[NSString stringWithFormat:@"Search for “%@”",radioSearchTerm]:
                 [NSString stringWithFormat:@"Results for “%@” · %lu station%@",radioSearchTerm,(unsigned long)n,n==1?@"":@"s"];
         if (radioScope==0)
-            return n?[NSString stringWithFormat:@"%lu saved station%@ · Click ★ on any station to add or remove",(unsigned long)n,n==1?@"":@"s"]:
-                @"Saved stations · Choose Popular, AM or FM below, or search Radio Browser";
+            return n?[NSString stringWithFormat:@"%lu saved station%@ · Click the star beside one to add or remove it",(unsigned long)n,n==1?@"":@"s"]:
+                @"Stations you save appear here";
         if (worker && !n) return taskTitle?:@"Finding stations…";
         NSString *bandName=radioScope==2?@"AM radio":radioScope==3?@"FM radio":@"Popular live stations";
-        return [NSString stringWithFormat:@"%@ · %lu stream%@",bandName,(unsigned long)n,n==1?@"":@"s"];
+        return [NSString stringWithFormat:@"%@ · %lu station%@",bandName,(unsigned long)n,n==1?@"":@"s"];
     }
     if (activeSection==LMViewDownloads) return @"Saved episodes · Available offline";
     if (listen->show) return [NSString stringWithFormat:@"%lu episodes  ·  %@",
         (unsigned long)[tracks count],[listen->subscriptions containsObject:listen->show]?@"Subscribed":@"Preview"];
     if ([showSearchTerm length])
-        return worker?[NSString stringWithFormat:@"Searching Apple Podcasts for “%@”…",showSearchTerm]:
+        return worker?[NSString stringWithFormat:@"Searching podcasts for “%@”…",showSearchTerm]:
+            [self sourceUnreached]?[NSString stringWithFormat:@"Search for “%@”",showSearchTerm]:
             [NSString stringWithFormat:@"Results for “%@” · %lu show%@",showSearchTerm,(unsigned long)[tracks count],[tracks count]==1?@"":@"s"];
     if (showScope==0)
         return [tracks count]?[NSString stringWithFormat:@"%lu subscribed show%@ · Open a show for episodes",(unsigned long)[tracks count],[tracks count]==1?@"":@"s"]:
-            @"Subscribed podcasts · Choose a topic below, search Apple Podcasts or paste an RSS URL";
+            @"Podcasts you subscribe to appear here";
     if (worker && ![tracks count]) return taskTitle?:@"Finding podcasts…";
     NSString *topicName=showScope==2?@"History":showScope==3?@"Comedy":@"Science";
     return [NSString stringWithFormat:@"%@ podcasts · %lu show%@",topicName,(unsigned long)[tracks count],[tracks count]==1?@"":@"s"];
@@ -238,7 +324,7 @@ static NSString *showBucketKey(NSInteger scope) {
     if (activeSection==LMViewBooks) { [self bookButtons:names commands:commands]; return; }
     LMTrack *t=selectedTrack;
     if (guideOpen) {
-        names[0]=@"Refresh"; commands[0]=@selector(refreshGuide:);
+        names[0]=[self sourceUnreached]?@"Try Again":@"Refresh"; commands[0]=@selector(refreshGuide:);
         if (t) {
             names[1]=[t isLiveProgram]?@"Listen Live":@"Details"; commands[1]=@selector(openSelection:);
             names[2]=[listen->following containsObject:[[t source] objectForKey:@"series"]?:@""]?@"Unfollow":@"Follow";
@@ -257,9 +343,10 @@ static NSString *showBucketKey(NSInteger scope) {
         BOOL dirtyQuery=getenv("LUMEN_PERSONAL") && [searchQuery length] && ![searchQuery isEqualToString:showSearchTerm?:@""];
         NSInteger slot=0;
         if (dirtyQuery) { names[slot]=@"Search"; commands[slot++]=@selector(findSources:); }
+        else if ([self sourceUnreached]) { names[slot]=@"Try Again"; commands[slot++]=@selector(refreshDirectory:); }
         else if ([showSearchTerm length]) { names[slot]=@"Clear Search"; commands[slot++]=@selector(clearDirectorySearch:); }
         else if (getenv("LUMEN_PERSONAL") && showScope>0) { names[slot]=@"Refresh"; commands[slot++]=@selector(refreshDirectory:); }
-        names[slot]=@"Import OPML…"; commands[slot++]=@selector(importShows:);
+        names[slot]=@"Import Podcasts…"; commands[slot++]=@selector(importShows:);
         if (t) {
             names[slot]=@"Episodes"; commands[slot++]=@selector(openSelection:);
             names[slot]=sub?@"Unsubscribe":@"Subscribe"; commands[slot++]=@selector(toggleSaved:);
@@ -268,6 +355,7 @@ static NSString *showBucketKey(NSInteger scope) {
         BOOL dirtyQuery=getenv("LUMEN_PERSONAL") && [searchQuery length] && ![searchQuery isEqualToString:radioSearchTerm?:@""];
         NSInteger slot=0;
         if (dirtyQuery) { names[slot]=@"Search"; commands[slot++]=@selector(findSources:); }
+        else if ([self sourceUnreached]) { names[slot]=@"Try Again"; commands[slot++]=@selector(refreshDirectory:); }
         else if ([radioSearchTerm length]) { names[slot]=@"Clear Search"; commands[slot++]=@selector(clearDirectorySearch:); }
         else if (getenv("LUMEN_PERSONAL") && radioScope>0) { names[slot]=@"Refresh"; commands[slot++]=@selector(refreshDirectory:); }
         if (t) {
@@ -281,8 +369,8 @@ static NSString *showBucketKey(NSInteger scope) {
         names[2]=@"Notes"; commands[2]=@selector(episodeNotes:);
         if (listen->show) {
             names[3]=sub?@"Unsubscribe":@"Subscribe"; commands[3]=@selector(toggleSaved:);
-            names[4]=@"Refresh"; commands[4]=@selector(refreshShow:);
-            names[5]=[listen->automatic containsObject:listen->show]?@"Auto On":@"Auto Off";
+            names[4]=[self sourceUnreached]?@"Try Again":@"Refresh"; commands[4]=@selector(refreshShow:);
+            names[5]=[listen->automatic containsObject:listen->show]?@"Stop Auto-Download":@"Auto-Download";
             commands[5]=@selector(toggleAutomatic:);
         } else if (t) {
             names[3]=[self transcriptCommandFor:actions[3]]; commands[3]=@selector(transcribe:);
@@ -329,7 +417,7 @@ static NSString *showBucketKey(NSInteger scope) {
         request=query;
     }
     worker=sourceWorker(request);
-    if (!worker) { [self sourceMessage:@"Could not start Listen helper"]; return; }
+    if (!worker) { [self sourceMessage:@"Could not start loading · Try again"]; return; }
     lookupText=[searchQuery copy];
     if ([action isEqual:@"download"]) {
         transfer=[LMActivity begin:title owner:self show:@selector(showTransfer:) stop:@selector(cancelSource:)];
@@ -338,6 +426,9 @@ static NSString *showBucketKey(NSInteger scope) {
     [self updateTransfer:title failed:NO];
     reply=[NSMutableData new]; task=[action copy]; taskTitle=[title copy]; subject=[[item path] copy];
     jobStarted=[NSDate timeIntervalSinceReferenceDate];
+    BOOL lookup=[action isEqual:@"radio"] || [action isEqual:@"shows"] || [action isEqual:@"guide"] || [action isEqual:@"feed"];
+    if (lookup) { [unreached release]; unreached=nil; }
+    [taskPlace release]; taskPlace=lookup?[[self sourcePlace] copy]:nil;
     [self sourceMessage:nil]; [self layoutViews];
 }
 - (void)startSources {
@@ -356,7 +447,7 @@ static NSString *showBucketKey(NSInteger scope) {
     [lookupText release]; lookupText=nil;
     [reply release]; reply=nil;
     [task release]; task=nil; [taskTitle release]; taskTitle=nil; [subject release]; subject=nil;
-    [taskBucket release]; taskBucket=nil;
+    [taskBucket release]; taskBucket=nil; [taskPlace release]; taskPlace=nil;
 }
 - (void)cancelSource:(id)sender {
     if (!worker || stopping) return;
@@ -414,7 +505,7 @@ static NSString *showBucketKey(NSInteger scope) {
     }
     id result=failed || ![reply length]?nil:[[NSJSONSerialization JSONObjectWithData:reply options:0 error:NULL] objectForKey:@"result"];
     NSString *op=[[task retain] autorelease];
-    NSString *bucket=[[taskBucket retain] autorelease];
+    NSString *bucket=[[taskBucket retain] autorelease], *place=[[taskPlace retain] autorelease];
     // Accepting the reply may replace the catalog entry before the selection check.
     LMTrack *item=[[[listen->catalog objectForKey:subject?:@""] retain] autorelease];
     BOOL current=[lookupText isEqual:searchQuery];
@@ -445,11 +536,12 @@ static NSString *showBucketKey(NSInteger scope) {
     if ([op isEqual:@"download"] && [item downloaded]) result=[NSArray array];
     [self updateTransfer:result?@"Completed":@"Failed · Check the source and try again" failed:!result];
     if (!result) {
-        [self sourceMessage:[op isEqual:@"download"]?@"Download failed · Check storage or connection and retry":
-            [op isEqual:@"guide"]?@"Guide unavailable · Check the connection and refresh":
-            [op isEqual:@"book"]?@"Could not read book · Choose a playable file or folder without DRM":
-            [op isEqual:@"opml"]?@"Import failed · Choose an OPML file with 1–500 valid feeds":
-            @"Source unavailable · Check the address or connection and retry"];
+        if (place) { [unreached release]; unreached=[place copy]; }
+        [self sourceMessage:[op isEqual:@"download"]?@"Could not download the episode · Check your internet connection and free space, then try again":
+            [op isEqual:@"guide"]?@"Could not load the program guide · Check your internet connection, then try again":
+            [op isEqual:@"book"]?@"Could not open this book · It may be copy-protected or damaged":
+            [op isEqual:@"opml"]?@"Could not import podcasts · Choose the subscriptions file (OPML) another podcast app exported":
+            @"Could not connect · Check your internet connection, then try again"];
         [self layoutViews]; return;
     }
     if ([op isEqual:@"guide"]) {
@@ -519,7 +611,6 @@ static NSString *showBucketKey(NSInteger scope) {
         [*target release]; *target=[ids copy];
         NSMutableDictionary *store=radio?radioBuckets:showBuckets;
         [store setObject:ids forKey:bucket?:@"search"];
-        if (![ids count]) [self showToast:@"No directory matches · Try another search"];
     }
     [self reloadUI];
     if (first && !newFeed && ![op isEqual:@"samples"]) [self revealKey:[first path]];
