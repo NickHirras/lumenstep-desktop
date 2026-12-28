@@ -6,6 +6,7 @@
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenDisk.inc"
 #import "../kit/LumenWaiting.h"
+#import "../kit/LumenPhoto.h"
 #include <dirent.h>
 #include <errno.h>
 #include <grp.h>
@@ -744,16 +745,6 @@ static id lmFSDataWork(NSString *path, id context, LMDiskAsk *ask)
     return data;
 }
 
-// The picture is decoded here too: a large photograph takes longer to
-// decode than a person should wait for a window.
-static id lmFSPictureWork(NSString *path, id context, LMDiskAsk *ask)
-{
-    NSData *data = lmFSDataWork(path, context, ask);
-    NSImage *picture = data ? [[[NSImage alloc] initWithData:data] autorelease] : nil;
-    if (data && !picture) [ask fail:EILSEQ reason:nil];
-    return picture;
-}
-
 static id lmFSArchiveWork(NSString *path, id context, LMDiskAsk *ask)
 {
     (void)context;
@@ -846,24 +837,223 @@ BOOL LMFSUnknown(NSString *path)
     return [path length] && [[LMFSNode nodeWithPath:path] isPending];
 }
 
+// ---- What a preview was made of ------------------------------------------------
+
+// The last few previews, so that going back to one shows it at once. Pictures
+// are kept as small as they are shown (LumenPhoto.h) and texts are short. The
+// oldest go first, and one whose file has changed is made again.
+static const long LMFSPictureEdge = 2048;
+static const NSUInteger LMFSKeptBytes = 64 << 20;
+
+@interface LMFSKept : NSObject {
+@public
+    NSString *path, *stamp;
+    NSData *bytes;       // still to be decoded, or the preview itself
+    NSImage *picture;    // nil when it is no picture
+    NSUInteger cost;
+    NSConditionLock *made;
+}
+@end
+@implementation LMFSKept
+- (void)dealloc
+{
+    [path release]; [stamp release]; [bytes release]; [picture release]; [made release];
+    [super dealloc];
+}
+@end
+
+// Main thread only, but for -decode:. A photo takes longer to decode than a
+// disk should take to answer, so it is not work for LMDisk, which would take
+// the disk for a slow one. One is decoded at a time, since each needs a
+// hundred megabytes while it lasts, and of those asked for meanwhile only the
+// last is still wanted.
+@interface LMFSPreviews : NSObject {
+@public
+    NSMutableArray *kept;      // LMFSKept, the most recent last
+    LMFSKept *decoding, *next;
+    LMDiskAsk *awaited;        // bytes a late disk has still to hand over
+    NSUInteger bytes;
+}
+@end
+
+@implementation LMFSPreviews
++ (LMFSPreviews *)shared
+{
+    static LMFSPreviews *shared;
+    if (!shared) {
+        shared = [self new];
+        shared->kept = [NSMutableArray new];
+    }
+    return shared;
+}
+
+// What the file is now, as its folder says. A preview made of another is not of use.
+static NSString *lmFSPreviewStamp(NSString *path)
+{
+    LMFSNode *node = [LMFSNode nodeWithPath:path];
+    NSString *archive = [node isVirtualArchiveEntry] ? [node virtualArchiveFilePath] : nil;
+    return [NSString stringWithFormat:@"%llu %.6f %@", [node fileSize],
+        [[node modificationDate] timeIntervalSinceReferenceDate], archive ? lmFSPreviewStamp(archive) : @""];
+}
+
+- (LMFSKept *)keptAt:(NSString *)path stamp:(NSString *)stamp
+{
+    for (LMFSKept *each in [kept reverseObjectEnumerator]) {
+        if (![each->path isEqual:path]) continue;
+        [[each retain] autorelease];
+        [kept removeObjectIdenticalTo:each];
+        if (![each->stamp isEqual:stamp]) { bytes -= each->cost; return nil; }
+        [kept addObject:each];
+        return each;
+    }
+    return nil;
+}
+
+- (void)keep:(LMFSKept *)one
+{
+    [self keptAt:one->path stamp:nil];
+    [kept addObject:one];
+    bytes += one->cost;
+    // Hundreds of files that are no picture cost little and need an end too.
+    while ([kept count] > 1 && (bytes > LMFSKeptBytes || [kept count] > 256)) {
+        bytes -= ((LMFSKept *)[kept objectAtIndex:0])->cost;
+        [kept removeObjectAtIndex:0];
+    }
+}
+
+- (void)decode:(LMFSKept *)one
+{
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    @try {
+        one->picture = [LMPhotoMake(one->bytes, LMFSPictureEdge, NULL) retain];
+        for (NSImageRep *rep in [one->picture representations])
+            one->cost += (NSUInteger)([rep pixelsWide] * [rep pixelsHigh] * ([rep hasAlpha] ? 4 : 3));
+    }
+    @catch (NSException *problem) { NSLog(@"Files: no preview: %@", problem); }
+    [one->bytes release]; one->bytes = nil;
+    [pool drain];
+    [one->made lock];
+    [one->made unlockWithCondition:1];
+    [self performSelectorOnMainThread:@selector(decoded:) withObject:one waitUntilDone:NO];
+}
+
+- (void)start:(LMFSKept *)one
+{
+    decoding = [one retain];
+    [NSThread detachNewThreadSelector:@selector(decode:) toTarget:self withObject:one];
+}
+
+- (void)take:(LMFSKept *)one
+{
+    if (decoding != one) return;
+    LMFSKept *after = [next autorelease];
+    next = nil;
+    [self keep:one];
+    [decoding release];
+    decoding = nil;
+    if (after) [self start:after];
+}
+
+- (void)decoded:(LMFSKept *)one
+{
+    if (decoding != one) return;       // It was waited for.
+    [self take:one];
+    [[NSNotificationCenter defaultCenter] postNotificationName:LMDiskDidAnswerNotification object:nil];
+}
+@end
+
+// The bytes of a file for a preview, once its disk has handed them over. The
+// disk remembers nothing of them: they are large, and each is asked for once.
+static NSData *lmFSTakeBytes(NSString *path, unsigned long long limit, BOOL *pending)
+{
+    LMDisk *disk = [LMDisk shared];
+    LMFSPreviews *previews = [LMFSPreviews shared];
+    LMDiskAsk *ask = [disk ask:@"data" path:path context:[NSNumber numberWithUnsignedLongLong:limit] work:lmFSDataWork];
+    // Nobody looks at the one before any more.
+    if (previews->awaited != ask) [disk letGo:previews->awaited];
+    [previews->awaited autorelease];
+    previews->awaited = nil;
+    *pending = ![ask isFinished];
+    if (*pending) { previews->awaited = [ask retain]; return nil; }
+    NSData *data = [ask answer];
+    [disk letGo:ask];
+    return data;
+}
+
 NSData *LMFSData(NSString *path, unsigned long long limit, BOOL *pending)
 {
+    BOOL late = NO;
     if (pending) *pending = NO;
     if (![path length]) return nil;
-    LMDiskAsk *ask = [[LMDisk shared] ask:@"data" path:[path stringByStandardizingPath]
-        context:[NSNumber numberWithUnsignedLongLong:limit] work:lmFSDataWork];
-    if (pending) *pending = ![ask isFinished];
-    return [ask answer];
+    path = [path stringByStandardizingPath];
+    LMFSPreviews *previews = [LMFSPreviews shared];
+    NSString *stamp = lmFSPreviewStamp(path);
+    LMFSKept *one = [previews keptAt:path stamp:stamp];
+    if (one && !one->made) return one->bytes;
+    NSData *data = lmFSTakeBytes(path, limit, &late);
+    if (pending) *pending = late;
+    if (!data) return nil;
+    one = [[LMFSKept new] autorelease];
+    one->path = [path copy];
+    one->stamp = [stamp copy];
+    one->bytes = [data retain];
+    one->cost = [data length];
+    [previews keep:one];
+    return data;
 }
 
 NSImage *LMFSPicture(NSString *path, unsigned long long limit, BOOL *pending)
 {
     if (pending) *pending = NO;
     if (![path length]) return nil;
-    LMDiskAsk *ask = [[LMDisk shared] ask:@"picture" path:[path stringByStandardizingPath]
-        context:[NSNumber numberWithUnsignedLongLong:limit] work:lmFSPictureWork];
-    if (pending) *pending = ![ask isFinished];
-    return [ask answer];
+    path = [path stringByStandardizingPath];
+    LMFSPreviews *previews = [LMFSPreviews shared];
+    NSString *stamp = lmFSPreviewStamp(path);
+    LMFSKept *one = [previews keptAt:path stamp:stamp];
+    if (one && one->made) return one->picture;
+    for (LMFSKept *coming in [NSArray arrayWithObjects:previews->decoding ?: previews->next, previews->next, nil])
+        if ([coming->path isEqual:path] && [coming->stamp isEqual:stamp]) one = coming;
+    if (!one || !one->made) {
+        BOOL late = NO;
+        NSData *data = lmFSTakeBytes(path, limit, &late);
+        if (pending) *pending = late;
+        if (![data length]) return nil;
+        one = [[LMFSKept new] autorelease];
+        one->path = [path copy];
+        one->stamp = [stamp copy];
+        one->bytes = [data retain];
+        one->made = [[NSConditionLock alloc] initWithCondition:0];
+        if (previews->decoding) { [previews->next release]; previews->next = [one retain]; }
+        else [previews start:one];
+    }
+    // A small one is worth a moment's wait, so that nothing flickers. Behind another it is not.
+    if (one == previews->decoding && [one->made lockWhenCondition:1 beforeDate:[NSDate dateWithTimeIntervalSinceNow:LMDiskGrace]]) {
+        [one->made unlock];
+        [[one retain] autorelease];
+        [previews take:one];
+        return one->picture;
+    }
+    if (pending) *pending = YES;
+    return nil;
+}
+
+void LMFSPreparePicture(NSString *path, unsigned long long limit)
+{
+    path = [path stringByStandardizingPath];
+    LMDisk *disk = [LMDisk shared];
+    LMFSPreviews *previews = [LMFSPreviews shared];
+    if (previews->decoding || previews->awaited || [disk mayAnswerLate:path] || [disk stateOfPath:path] != LMPlacePrompt) return;
+    NSString *stamp = lmFSPreviewStamp(path);
+    if ([previews keptAt:path stamp:stamp]) return;
+    BOOL late = NO;
+    NSData *data = lmFSTakeBytes(path, limit, &late);
+    if (![data length]) return;
+    LMFSKept *one = [[LMFSKept new] autorelease];
+    one->path = [path copy];
+    one->stamp = [stamp copy];
+    one->bytes = [data retain];
+    one->made = [[NSConditionLock alloc] initWithCondition:0];
+    [previews start:one];
 }
 
 LMArchiveIndex *LMFSArchive(NSString *path, NSString **error, BOOL *pending)

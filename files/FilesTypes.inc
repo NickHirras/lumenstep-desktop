@@ -375,6 +375,9 @@ static NSData *readBoundedNodeData(FSNode *node, unsigned long long maxBytes)
     return data;
 }
 
+// A photo from a phone can take more than 16 MB.
+static const unsigned long long FilesPictureLimit = 64ULL << 20;
+
 static NSImage *readNodePicture(FSNode *node, unsigned long long maxBytes)
 {
     if (!node || [node isDirectory] || [node isLink]) return nil;

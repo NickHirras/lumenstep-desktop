@@ -1010,6 +1010,8 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     NSTimer *driveTimer;
     NSTimer *continuityTimer;
     NSImage *thumbnail;
+    NSUInteger pictureIndex;        // where the last selection was, and which way it went
+    BOOL picturesBackward;
     NSString *textSnippet;
     NSUInteger textLineCount;
     NSUInteger mediaProbeGeneration;
@@ -3486,7 +3488,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     if (![target isDirectory] && isImageExtension(extension(target))) {
         img = (selection && [target isEqual:selection]) ? thumbnail : nil;
         if (!img) {
-            img = readNodePicture(target, 16ULL * 1024ULL * 1024ULL);
+            img = readNodePicture(target, FilesPictureLimit);
         }
     }
     [previewWindow displayNode:target image:img folderChildren:children];
@@ -3557,7 +3559,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
             // Selecting a cloud item should never download its contents.
             // Space or Open explicitly requests the file.
         } else if (![node isDirectory] && isImageExtension(ext)) {
-            thumbnail = [readNodePicture(node, 16ULL * 1024ULL * 1024ULL) retain];
+            thumbnail = [readNodePicture(node, FilesPictureLimit) retain];
         } else if (![node isDirectory] && isMediaExtension(ext) && ![node isVirtualArchiveEntry]) {
             if (!(previewWindow && [previewWindow isVisible])) {
                 lumenStartMediaProbeAsync([node path], isVideoExtension(ext), mediaProbeGeneration, self);
@@ -3568,11 +3570,27 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     }
     [self updateQuickLookIfVisible];
     selectionPending = filesPreviewPending;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(prepareNextPicture) object:nil];
+    if (thumbnail && !selectionPending && isImageExtension(extension(node)))
+        [self performSelector:@selector(prepareNextPicture) withObject:nil afterDelay:0.12];
+    picturesBackward = i < pictureIndex;
+    pictureIndex = i;
     if ([self activeTab] && [self activeTab]->viewMode == ViewColumns) {
         [self syncDirectoryWatches];
     }
     [self layoutControls];
     [self collectionChanged];
+}
+
+// Someone who looks at one photo after another finds the next one ready.
+- (void)prepareNextPicture
+{
+    if (picturesBackward && !pictureIndex) return;
+    NSUInteger i = picturesBackward ? pictureIndex - 1 : pictureIndex + 1;
+    FSNode *node = i < [items count] ? [items objectAtIndex:i] : nil;
+    if (!node || [node isDirectory] || [node isLink] || remoteRoot([node path]) || !isImageExtension(extension(node)) ||
+        [node fileSize] > FilesPictureLimit) return;
+    LMFSPreparePicture([node path], FilesPictureLimit);
 }
 
 - (void)select:(FSNode *)node
@@ -3993,7 +4011,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     if (![target isDirectory] && isImageExtension(extension(target))) {
         img = (selection && [[target path] isEqual:[selection path]]) ? thumbnail : nil;
         if (!img) {
-            img = readNodePicture(target, 16ULL * 1024ULL * 1024ULL);
+            img = readNodePicture(target, FilesPictureLimit);
         }
     }
 
@@ -7890,7 +7908,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
     if ([sel count] != 1) return;
     FSNode *node = [sel objectAtIndex:0];
     if (!filesIsPrintableNode(node) || !isInsideRoot([node path])) return;
-    if ([node fileSize] > 16ULL * 1024ULL * 1024ULL) {
+    if ([node fileSize] > FilesPictureLimit) {
         [self showStatus:@"File is too large to print directly from Files. Open it in its application."];
         return;
     }

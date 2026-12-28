@@ -153,8 +153,11 @@ BOOL LMFSUnknown(NSString *path);
 // The file's bytes when it is no larger than `limit`. nil while it is being
 // read, when it is larger, and when it cannot be read: `pending` tells which.
 NSData *LMFSData(NSString *path, unsigned long long limit, BOOL *pending);
-// The same as a decoded picture, for a preview.
+// The same as a decoded picture, for a preview: upright, as small as it is
+// shown, with the size in pixels of the whole. The last few are kept.
 NSImage *LMFSPicture(NSString *path, unsigned long long limit, BOOL *pending);
+// The picture a person is likely to look at next, made while nothing else is.
+void LMFSPreparePicture(NSString *path, unsigned long long limit);
 LMArchiveIndex *LMFSArchive(NSString *path, NSString **error, BOOL *pending);
 
 @compatibility_alias FSNode LMFSNode;
