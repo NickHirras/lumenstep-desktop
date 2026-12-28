@@ -2036,6 +2036,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSMutableDictionary *checkpointCards;  // by message ID
     NSString *revertMessageID;
     CGFloat feedContentHeight;
+    BOOL buildingFeed, feedOutdated;  // asked again during a build
 }
 - (id)initWithThreadID:(NSString *)tid;
 - (CGFloat)headerInset;
@@ -2045,6 +2046,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 - (void)scrollToFeedBottom;
 - (void)updateSendButtonForThread:(NSDictionary *)t;
 - (void)rebuildFeedFromThread:(NSDictionary *)t;
+- (void)buildFeedFromThread:(NSDictionary *)t;
 - (void)applyBrokerState:(NSDictionary *)state;
 - (void)requestEnableFullAccess:(id)sender;
 - (void)toggleSafetyMode:(id)sender;
@@ -2106,6 +2108,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSString *title = dictStr(t, @"title");
     return [title length] ? title : @"Assistant";
 }
+- (BOOL)lumenDocumentTitleIsProse { return YES; }
 - (NSMenu *)lumenDocumentMenu {
     if ([LMReview activeIn:self]) return nil;
     AssistantWindowController *ctrl = (AssistantWindowController *)[self delegate];
@@ -3698,7 +3701,24 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     return 20.0;
 }
 
+// Removing a button hides GNUstep's shared tooltip window, and ordering a window out delivers any
+// resize that is waiting. That resize asks for the feed again while it is half built, so it waits
+// its turn: a build inside a build leaves its buttons behind.
 - (void)rebuildFeedFromThread:(NSDictionary *)t {
+    if (buildingFeed) { feedOutdated = YES; return; }
+    buildingFeed = YES;
+    @try {
+        [self buildFeedFromThread:t];
+        while (feedOutdated) {
+            feedOutdated = NO;
+            [self buildFeedFromThread:[self currentThread]];
+        }
+    } @finally {
+        buildingFeed = feedOutdated = NO;
+    }
+}
+
+- (void)buildFeedFromThread:(NSDictionary *)t {
     LMPalette p = LMPaletteCurrent();
     NSRange prevSelection = feedDoc->selRange;
     NSString *curThreadID = dictStr(t, @"id");

@@ -34,7 +34,7 @@ from assistant_drivers import (
     run_codex_turn,
     run_fixture_turn,
 )
-from assistant_broker import AssistantBroker, starter_prompts_for_thread
+from assistant_broker import AssistantBroker, _short_title, starter_prompts_for_thread
 from lumen_mcp import MCPController
 
 
@@ -60,6 +60,13 @@ class AssistantDriversUnitTests(unittest.TestCase):
         p.write_text(f'#!{sys.executable}\n' + script_body, encoding='utf-8')
         p.chmod(0o755)
         return p
+
+    def test_titles_keep_what_a_wide_window_can_show(self):
+        prompt = 'Build updated packages, install them here, and then make a disc image from the same packages'
+        self.assertEqual(_short_title(prompt), prompt)
+        long = _short_title('word ' * 80)
+        self.assertLessEqual(len(long), 200)
+        self.assertTrue(long.endswith('word…'))
 
     def test_probe_provider_status_zero_api_keys(self):
         env = {'HOME': str(self.home), 'PATH': f'{self.bin_dir}:/usr/bin:/bin'}

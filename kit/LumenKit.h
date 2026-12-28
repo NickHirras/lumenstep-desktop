@@ -1143,6 +1143,8 @@ static inline Class LMHeaderClass(void) {
 // The window owns its identity and optional, non-destructive document actions.
 @interface NSWindow (LMHeaderDocument)
 - (NSString *)lumenDocumentTitle;
+// YES for a title in someone's own words, which shortens at its end. A filename shortens in the middle.
+- (BOOL)lumenDocumentTitleIsProse;
 - (NSMenu *)lumenDocumentMenu;
 @end
 

@@ -444,7 +444,9 @@ static NSBezierPath *LMHeaderRoundedPath(NSRect r, CGFloat tl, CGFloat tr, CGFlo
     CGFloat dot = modified ? LMSpace3 : 0;
     CGFloat available = MAX(0, minX - start - dot - LMSizeDragMin);
     NSDictionary *style = titleStyle(LMColorInk());
-    NSString *label = fitTitle(title,MAX(0,available-LMSpace2),style);
+    BOOL prose = !separateStrip && [win respondsToSelector:@selector(lumenDocumentTitleIsProse)] && [win lumenDocumentTitleIsProse];
+    CGFloat room = MAX(0,available-LMSpace2);
+    NSString *label = prose ? LMFit(title,room,style) : fitTitle(title,room,style);
     CGFloat length = MIN(available,ceil([label sizeWithAttributes:style].width)+LMSpace2);
     if (![[caption stringValue] isEqual:label]) [caption setStringValue:label];
     [caption setTextColor:activeHeader(win) ? LMColorInk() : LMRawColor(LMPaletteCurrent().mutedStrong)];

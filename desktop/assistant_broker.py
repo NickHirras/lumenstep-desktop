@@ -281,6 +281,11 @@ def _plain_mentions(prompt: str, attachments: list, quote: str = '"') -> str:
     return prompt
 
 
+def _short_title(text: str, limit: int = 200) -> str:
+    """One line for a title. The window shortens it again to the room it has."""
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
+
+
 def _only_mentions(prompt: str, attachments: list) -> bool:
     """Whether the prompt is nothing but the names of its own attachments."""
     marked = _plain_mentions(prompt, attachments, '\0')
@@ -785,7 +790,7 @@ class _AssistantActivitiesBridge:
             'app_id': 'org.lumenstep.assistant.desktop',
             'app_name': 'Assistant',
             'kind': 'job',
-            'title': title[:120],
+            'title': _short_title(title, 60),
             'status': status[:120],
             'completed': 0,
             'total': 0,
@@ -2723,10 +2728,10 @@ class AssistantBroker(CheckpointActions):
             if thread['title'] == 'New Thread':
                 if clean_prompt:
                     first_line = _plain_mentions(clean_prompt, attachments, '').splitlines()[0].strip()
-                    thread['title'] = (first_line[:38] + '…') if len(first_line) > 39 else first_line
+                    thread['title'] = _short_title(first_line)
                 elif attachments and isinstance(attachments[0], dict) and attachments[0].get('title'):
                     att_t = str(attachments[0]['title']).strip()
-                    thread['title'] = (att_t[:38] + '…') if len(att_t) > 39 else att_t
+                    thread['title'] = _short_title(att_t)
 
             fallback_user_label = '(Attached context)'
             if not clean_prompt and attachments and isinstance(attachments[0], dict):

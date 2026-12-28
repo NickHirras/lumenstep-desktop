@@ -2,6 +2,7 @@
 // Build together with the implementation for private geometry assertions.
 #import "LumenHeader.m"
 #include <assert.h>
+#include <objc/runtime.h>
 
 @interface Fixture : NSView {
 @public
@@ -15,6 +16,13 @@
 - (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection {
     return mirror ? NSUserInterfaceLayoutDirectionRightToLeft : NSUserInterfaceLayoutDirectionLeftToRight;
 }
+@end
+
+// A title in someone's own words may end in a filename, and still shortens at its end.
+@interface ConversationWindow : NSWindow @end
+@implementation ConversationWindow
+- (NSString *)lumenDocumentTitle { return @"Look in the project folder and fix main.py"; }
+- (BOOL)lumenDocumentTitleIsProse { return YES; }
 @end
 
 static void check(BOOL rtl) {
@@ -49,6 +57,12 @@ static void check(BOOL rtl) {
     assert(NSEqualRects([appMenu frame], NSMakeRect(rtl ? 280 : 8, 8, 32, 32)));
     assert(NSEqualRects([close frame], NSMakeRect(rtl ? 8 : 280, 8, 32, 32)));
     assert([fitTitle(name, 120, titleStyle(LMColorInk())) hasSuffix:@".rtf"]);
+    Class plain = object_getClass(win);
+    object_setClass(win, [ConversationWindow class]);
+    [win update];
+    assert([[title stringValue] hasPrefix:@"Look in"] && [[title stringValue] hasSuffix:@"…"]);
+    assert([[title toolTip] isEqual:[win lumenDocumentTitle]]);
+    object_setClass(win, plain);
     [win setRepresentedFilename:@"/sample/Letter.rtf"];
     [win setDocumentEdited:YES];
     [win update];
