@@ -39,15 +39,22 @@
     return (env && env[0] && strcmp(env, "0") != 0);
 }
 
+static BOOL unopened = NO;
+
++ (NSString *)problem {
+    return unopened ? @"Can’t open the camera. Close other photo apps, unlock it and rescan." : nil;
+}
+
 + (NSArray *)autodetectCamerasStatus:(NSString **)statusOut {
     if ([self hardwareAccessDisabled]) {
         if (statusOut) {
-            *statusOut = @"USB camera probing disabled (sandbox / no-hardware mode)";
+            *statusOut = @"USB cameras are off in this session.";
         }
         return [NSArray array];
     }
 
     NSMutableArray *cameras = [NSMutableArray array];
+    unopened = NO;
     GPContext *ctx = gp_context_new();
     CameraList *list = NULL;
     CameraAbilitiesList *abilities = NULL;
@@ -55,15 +62,14 @@
 
     if (gp_list_new(&list) < GP_OK) {
         if (ctx) gp_context_unref(ctx);
-        if (statusOut) *statusOut = @"libgphoto2 list initialization failed";
+        NSLog(@"LumenCamera: libgphoto2 could not make a camera list");
+        if (statusOut) *statusOut = @"Can’t look for cameras. Close some apps and rescan.";
         return cameras;
     }
 
     int count = gp_camera_autodetect(list, ctx);
     if (count <= 0) {
-        if (statusOut) {
-            *statusOut = @"No USB/PTP digital camera connected";
-        }
+        if (statusOut) *statusOut = @"No camera found. Plug one in and rescan.";
         gp_list_free(list);
         if (ctx) gp_context_unref(ctx);
         return cameras;
@@ -111,13 +117,10 @@
     gp_list_free(list);
     if (ctx) gp_context_unref(ctx);
 
-    if (statusOut) {
-        if ([cameras count] > 0) {
-            *statusOut = [NSString stringWithFormat:@"%lu USB/PTP camera(s) ready",
-                (unsigned long)[cameras count]];
-        } else {
-            *statusOut = @"No accessible USB/PTP digital camera found";
-        }
+    // Seen but not opened is usually another app holding it, or a locked screen.
+    if ((int)[cameras count] < count) {
+        NSLog(@"LumenCamera: opened %lu of %d USB cameras", (unsigned long)[cameras count], count);
+        unopened = YES;
     }
     return cameras;
 }

@@ -592,6 +592,7 @@ static const CGFloat LCInspectorTextTop = 652;
     [activeSource release];
     [importEngine release];
     [webcam release];
+    [cameraProblem release];
     [lastWebcamFrame release];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [buttons release]; [visits release]; [stops release]; [visibleButtons release]; [labels release];
@@ -1207,8 +1208,8 @@ static const CGFloat LCInspectorTextTop = 652;
     if (show && !video && !busy && end>500) {
         unsigned long long bytes = 0;
         for (LCPhotoItem *it in [visible objectsAtIndexes:[selection indexes]]) bytes += [it fileSize];
-        NSString *scope = [NSString stringWithFormat:@"%lu photos   ·   %lu selected   ·   %.1f MB",
-            (unsigned long)[visible count],(unsigned long)count,bytes/1048576.];
+        NSString *scope = [NSString stringWithFormat:@"%lu photos   ·   %lu selected   ·   %@ MB",
+            (unsigned long)[visible count],(unsigned long)count,LMFormatNumber(bytes/1048576.,1)];
         [self text:scope key:@"scope" in:surface rect:NSMakeRect(16,height-34,286,24) size:14 bold:YES color:p.ink];
         start=312;
     } else [[labels objectForKey:@"scope"] setHidden:YES];
@@ -1231,6 +1232,7 @@ static const CGFloat LCInspectorTextTop = 652;
     [self rescanGPhotoOnly];
     [importedSource reloadItems]; newCopies=0;
     if (!activeSource) [self selectSource:[gphotoSources firstObject] ?: importedSource];
+    if (cameraProblem) [self setBanner:cameraProblem isError:YES];
     NSString *mode = [defs stringForKey:@"StartMode"];
     if ([mode isEqual:@"webcam"]) viewMode=LCModeWebcam;
     if ([mode isEqual:@"loupe"] && [visible count]) viewMode=LCModeLoupe;
@@ -1310,11 +1312,14 @@ static const CGFloat LCInspectorTextTop = 652;
         [self selectSource:importedSource];
         [self setBanner:@"Camera disconnected. Reconnect and rescan." isError:YES];
     } else [self selectSource:activeSource];
+    if (cameraProblem) [self setBanner:cameraProblem isError:YES];
 }
 - (void)rescanGPhotoOnly {
     [gphotoSources removeAllObjects];
     NSString *st = nil;
     NSArray *cams = [LCDigitalCamera autodetectCamerasStatus:&st];
+    [cameraProblem release];
+    cameraProblem = [[LCDigitalCamera problem] copy];
     for (LCDigitalCamera *cam in cams) {
         LCPhotoSource *s = [[[LCPhotoSource alloc] initGPhotoSourceWithCamera:cam] autorelease];
         [s reloadItems];
@@ -1547,7 +1552,7 @@ static const CGFloat LCInspectorTextTop = 652;
         [self publish];
         [self setBanner:[NSString stringWithFormat:@"Saved capture %@", fname] isError:NO];
     } else {
-        [self setBanner:err ?: @"Capture failed" isError:YES];
+        [self setBanner:err ?: @"The photo wasn’t saved. Press Take Photo to try again." isError:YES];
     }
     [self layoutViews];
 }

@@ -5,6 +5,7 @@
 #import "LCModels.h"
 #import "LCDigitalCamera.h"
 #import "LCWebcam.h"
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -46,6 +47,19 @@ static int gFailures = 0;
         printf("PASS: " fmt "\n", ##__VA_ARGS__); \
     } \
 } while (0)
+
+// A webcam whose device has gone: reading it gives nothing.
+@interface UnpluggedWebcam : LCWebcamController
+@end
+@implementation UnpluggedWebcam
+- (id)init {
+    if ((self = [super init])) {
+        deviceFd = open("/dev/null", O_RDWR);
+        frameWidth = 4; frameHeight = 4; active = YES;
+    }
+    return self;
+}
+@end
 
 int main(int argc, const char *argv[]) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
@@ -232,6 +246,13 @@ int main(int argc, const char *argv[]) {
     BOOL wcActivated = [wc activateWithUserConsentError:&wcErr];
     EXPECT(!wcActivated && ![wc isActive] && [wcErr length] > 0,
            "Webcam opt-in refused cleanly under no-hardware guard (%s)", [wcErr UTF8String]);
+
+    // 7. An unplugged webcam is let go and says what to do, with no real device.
+    UnpluggedWebcam *gone = [[[UnpluggedWebcam alloc] init] autorelease];
+    NSString *goneErr = nil;
+    NSImage *none = [gone captureFrameImageAndSaveJPEGTo:nil error:&goneErr];
+    EXPECT(!none && ![gone isActive] && [goneErr rangeOfString:@"Plug it in"].location != NSNotFound,
+           "An unplugged webcam turns off and says what to do (%s)", [goneErr UTF8String]);
 
     [pool drain];
     if (gFailures > 0) {

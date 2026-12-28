@@ -54,6 +54,7 @@ typedef enum {
     LMSelection *selection;
     LCImportEngine *importEngine;
     LCWebcamController *webcam;
+    NSString *cameraProblem;
     NSImage *lastWebcamFrame;
     LCViewMode viewMode;
     LCFilterMode filterMode;

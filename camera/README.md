@@ -69,6 +69,8 @@ Copies default to `~/Pictures/Imports`. Choose the destination in Sources and se
 
 **Window → Activity** shows the current or most recent batch. Closing Camera during a transfer opens Activity. Choose **Show Camera** to return. Cancel stops pending copies and waits for the current read to return. Completed files stay in place. Reconnect a missing source, restore any changed destination settings and choose **Retry Failed**. **Resume Canceled** handles canceled items separately. Quit cancels outstanding work and waits for cleanup.
 
+If a camera is seen but cannot be opened, Camera says to close other photo apps, unlock it and rescan. A webcam that stops answering is turned off and can be enabled again.
+
 The webcam starts only with **Enable Webcam**. Take Photo writes a JPEG to the destination. Stop, switching away, closing Camera and quitting release the device. Demo sessions disable hardware.
 
 ## Text and codes

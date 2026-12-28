@@ -4,6 +4,7 @@
 
 #define _GNU_SOURCE
 #import "LCModels.h"
+#import "../kit/LumenFormats.h"
 #include <errno.h>
 #include <libexif/exif-data.h>
 #include <fcntl.h>
@@ -386,12 +387,12 @@ static NSString *formatFromPath(NSString *path) {
 
 - (NSString *)formattedFileSize {
     if (fileSize >= 1024ULL * 1024ULL) {
-        return [NSString stringWithFormat:@"%.2f MB", (double)fileSize / (1024.0 * 1024.0)];
+        return [NSString stringWithFormat:@"%@ MB", LMFormatNumber((double)fileSize / (1024.0 * 1024.0), 2)];
     }
     if (fileSize >= 1024ULL) {
-        return [NSString stringWithFormat:@"%.0f KB", (double)fileSize / 1024.0];
+        return [NSString stringWithFormat:@"%@ KB", LMFormatNumber((double)fileSize / 1024.0, 0)];
     }
-    return [NSString stringWithFormat:@"%llu B", fileSize];
+    return [NSString stringWithFormat:@"%@ B", LMFormatInteger((long long)fileSize)];
 }
 
 - (NSString *)shortHash {

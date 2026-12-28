@@ -20,7 +20,7 @@
     if (!self) return nil;
     active = NO;
     deviceFd = -1;
-    statusMessage = [@"Webcam is off (explicit user activation required)" copy];
+    statusMessage = [@"Webcam off" copy];
     return self;
 }
 
@@ -119,12 +119,16 @@ static BOOL isEligibleWebcamDevice(NSString *devPath) {
         }
     }
 
+    BOOL busy = NO;
     for (NSString *candidate in candidates) {
         const char *pathBuf = [candidate fileSystemRepresentation];
         if (!pathBuf || access(pathBuf, R_OK | W_OK) != 0) continue;
 
         int fd = v4l2_open(pathBuf, O_RDWR | O_NONBLOCK, 0);
-        if (fd < 0) continue;
+        if (fd < 0) {
+            if (errno == EBUSY) busy = YES;
+            continue;
+        }
 
         struct v4l2_capability cap;
         memset(&cap, 0, sizeof(cap));
@@ -142,6 +146,7 @@ static BOOL isEligibleWebcamDevice(NSString *devPath) {
         fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_RGB24;
         fmt.fmt.pix.field = V4L2_FIELD_INTERLACED;
         if (v4l2_ioctl(fd, VIDIOC_S_FMT, &fmt) != 0) {
+            if (errno == EBUSY) busy = YES;
             v4l2_close(fd);
             continue;
         }
@@ -154,12 +159,13 @@ static BOOL isEligibleWebcamDevice(NSString *devPath) {
         [deviceName release];
         deviceName = [[NSString stringWithUTF8String:(const char *)cap.card] copy];
         active = YES;
-        [self setStatus:[NSString stringWithFormat:@"Active: %@ (%@, %ldx%ld)",
-            deviceName, devicePath, (long)frameWidth, (long)frameHeight]];
+        NSLog(@"LumenCamera: webcam %@ at %@, %ldx%ld", deviceName, devicePath, (long)frameWidth, (long)frameHeight);
+        [self setStatus:@"Webcam on"];
         return YES;
     }
 
-    NSString *msg = @"No V4L2 webcam (/dev/video*) detected. Connect a camera or run with device access to enable capture.";
+    NSString *msg = busy ? @"Another app is using the webcam. Close it, then try again."
+                         : @"No webcam found. Plug one in, then try again.";
     [self setStatus:msg];
     if (errorOut) *errorOut = msg;
     return NO;
@@ -171,18 +177,18 @@ static BOOL isEligibleWebcamDevice(NSString *devPath) {
         deviceFd = -1;
     }
     active = NO;
-    [self setStatus:@"Webcam is off (explicit user activation required)"];
+    [self setStatus:@"Webcam off"];
 }
 
 - (NSImage *)captureFrameImageAndSaveJPEGTo:(NSString *)jpegPath error:(NSString **)errorOut {
     if (!active || deviceFd < 0 || frameWidth <= 0 || frameHeight <= 0) {
-        if (errorOut) *errorOut = @"Webcam is not active";
+        if (errorOut) *errorOut = @"The webcam is off. Press Enable Webcam first.";
         return nil;
     }
     size_t expected = (size_t)(frameWidth * frameHeight * 3);
     unsigned char *rgb = (unsigned char *)malloc(expected);
     if (!rgb) {
-        if (errorOut) *errorOut = @"Out of memory allocating frame buffer";
+        if (errorOut) *errorOut = @"Not enough memory. Close some apps, then try again.";
         return nil;
     }
     ssize_t got = -1;
@@ -193,8 +199,11 @@ static BOOL isEligibleWebcamDevice(NSString *devPath) {
         usleep(30000);
     }
     if (got != (ssize_t)expected) {
+        NSLog(@"LumenCamera: webcam read returned %ld: %s", (long)got, got < 0 ? strerror(errno) : "short frame");
         free(rgb);
-        if (errorOut) *errorOut = @"Could not read a frame from V4L2 device";
+        // Unplugged or stuck: let go, so Enable Webcam can open it afresh.
+        [self deactivate];
+        if (errorOut) *errorOut = @"The webcam stopped. Plug it in, then press Enable Webcam.";
         return nil;
     }
 
@@ -213,7 +222,7 @@ static BOOL isEligibleWebcamDevice(NSString *devPath) {
     NSData *tiffData = [rep TIFFRepresentation];
     free(rgb);
     if (!tiffData) {
-        if (errorOut) *errorOut = @"Failed to encode captured frame";
+        if (errorOut) *errorOut = @"The photo wasn’t saved. Press Take Photo to try again.";
         return nil;
     }
     NSBitmapImageRep *ownedRep = [NSBitmapImageRep imageRepWithData:tiffData];
@@ -222,7 +231,8 @@ static BOOL isEligibleWebcamDevice(NSString *devPath) {
                                                           forKey:NSImageCompressionFactor];
         NSData *jpg = [ownedRep representationUsingType:NSJPEGFileType properties:props];
         if (![jpg writeToFile:jpegPath atomically:YES]) {
-            if (errorOut) *errorOut = @"Could not save photo. Check the destination.";
+            NSLog(@"LumenCamera: cannot write %@", jpegPath);
+            if (errorOut) *errorOut = @"Not saved. Free some space or choose another folder.";
             return nil;
         }
     }

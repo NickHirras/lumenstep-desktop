@@ -16,6 +16,8 @@
 }
 
 + (BOOL)hardwareAccessDisabled;
+// Why a camera that was seen at the last look is not listed, or nil.
++ (NSString *)problem;
 + (NSArray *)autodetectCamerasStatus:(NSString **)statusOut;
 
 - (id)initWithName:(NSString *)aName
