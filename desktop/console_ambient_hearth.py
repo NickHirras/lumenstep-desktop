@@ -493,4 +493,3 @@ class Hearth:
         cat = self.cats[key]
         left, top = round(self.X(34)/4), round((self.floor+15*k)/8)-cat.h
         c.stamp(cat, left, min(top, c.h-cat.h))
-
