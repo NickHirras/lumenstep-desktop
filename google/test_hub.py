@@ -234,12 +234,18 @@ class LibraryTests(unittest.TestCase):
             self.backend.request.assert_not_called()
             self.backend.request.return_value = {"error": "That mail folder no longer exists."}
             refused(self.socket_request(**send))
+            # Mail keeps the message and sends it when the server answers.
+            self.backend.request.return_value = {"error": "Could not connect. Nothing was sent.", "offline": True}
+            for _ in range(2):
+                reply = self.socket_request(**send)
+                refused(reply)
+                self.assertTrue(reply["offline"])
             # Only a message that may have left stays unknown, and stays unsent.
             self.backend.request.side_effect = TimeoutError()
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertTrue(self.socket_request(**send)["uncertain"])
             self.assertTrue(self.socket_request(**send)["uncertain"])
-            self.assertEqual(self.backend.request.call_count, 2)
+            self.assertEqual(self.backend.request.call_count, 4)
 
     @patch.object(hub, "review", return_value=True)
     def test_a_sent_message_stays_sent_when_the_cache_cannot_be_written(self, review):

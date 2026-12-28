@@ -681,14 +681,112 @@ outgoing_files_session() {
     shot attached "$CW"
     echo "Different text" >"/tmp/mail-proof/hanging-plan.txt"
     fake '{"op":"test-smtp","ready":false}' >/dev/null
-    mark; click 578 159 "$CW"
-    sleep 2
-    expect_writes send "$before"
+    # One Send. Without a server it waits, and closing the message leaves it waiting.
+    mark; click 585 568 "$CW"; expect 'Mail send: waiting$'
+    grep -q '"paused"' "$LUMEN_MAIL_DATA_DIR"/drafts/draft-*.json
     shot waiting "$CW"
+    mark; xdotool key ctrl+w; expect 'Mail send: waiting away'
+    if xdotool search --onlyvisible --name '^New message' >/dev/null; then exit 1; fi
+    xdotool windowfocus "$WIN"; sleep .3
+    mark; click 100 581; expect 'Mail view: Outbox rows=1'
+    shot waiting-outbox
+    # Review brings the same waiting message back, with Cancel.
+    click 440 194; xdotool key Return
+    composer
+    shot waiting-review "$CW"
+    mark; xdotool key ctrl+w; expect 'Mail send: waiting away'
+    # With every window closed Mail stays for the message, sends it and leaves.
+    xdotool windowfocus "$WIN"; sleep .3
+    xdotool key ctrl+w; sleep 1
+    kill -0 "$app_pid"
+    if xdotool search --onlyvisible --name '^Mail$' >/dev/null; then exit 1; fi
+    expect_writes send "$before"
     fake '{"op":"test-smtp","ready":true}' >/dev/null
     expect 'Mail send: accepted' 400
+    timeout 5 tail --pid="$app_pid" -s .1 -f /dev/null
+    wait "$app_pid"
+    app_pid=
     grep -q 'V2VzdCBHYWxsZXJ5Cg==' "$OUT/writes.jsonl"
     expect_writes send "$((before+1))"
+    [[ $(drafts_count) = 0 ]]
+}
+
+waiting_choices_session() {
+    # Cancel returns a waiting message to drafts, quitting pauses it, and a
+    # refusal after the wait brings the closed message back.
+    local before
+    before=$(writes send)
+    fake '{"op":"test-smtp","ready":false}' >/dev/null
+    launch
+    mark; xdotool key c; expect 'Mail compose: open new'
+    composer
+    type_text 'ada@example.invalid'
+    xdotool key Tab; type_text 'BOUNCE later'
+    xdotool key Tab; type_text 'Synthetic delivery'
+    mark; xdotool key ctrl+Return; expect 'Mail send: waiting$'
+    click 330 568 "$CW"; sleep .5
+    grep -q '"delivery" *: *""' "$LUMEN_MAIL_DATA_DIR"/drafts/draft-*.json
+    xdotool windowfocus "$WIN"; sleep .3
+    mark; click 105 545; expect 'Mail view: Unsent Drafts rows=1'
+    click 440 194; mark; xdotool key Return; expect 'Mail compose: open draft'
+    composer
+    mark; click 585 568 "$CW"; expect 'Mail send: waiting$'
+    mark; xdotool key ctrl+w; expect 'Mail send: waiting away'
+    quit_app
+    fake '{"op":"test-smtp","ready":true}' >/dev/null
+    launch
+    mark; changed; expect 'Mail sources:'; sleep 1
+    expect_writes send "$before"            # a new start never sends by itself
+    fake '{"op":"test-smtp","ready":false}' >/dev/null
+    mark; click 100 581; expect 'Mail view: Outbox rows=1'
+    click 440 194; mark; xdotool key Return; expect 'Mail compose: open draft'
+    composer
+    mark; click 585 568 "$CW"; expect 'Mail send: waiting$'
+    mark; xdotool key ctrl+w; expect 'Mail send: waiting away'
+    fake '{"op":"test-smtp","ready":true}' >/dev/null
+    expect 'Mail send: failed' 400
+    composer
+    shot waiting-refused "$CW"
+    discard_composer; sleep .5
+    [[ $(drafts_count) = 0 ]]
+    quit_app
+}
+
+# Stands in for Activities: presses one button of the first job Mail reports.
+activity() {
+    timeout 10 python3 -I -c 'import json, os, socket, sys
+path = os.environ["XDG_RUNTIME_DIR"] + "/lumen-activities.sock"
+s = socket.socket(socket.AF_UNIX); s.bind(path); s.listen()
+c, _ = s.accept()
+job = json.loads(c.makefile().readline())
+assert job["label"] == "Waiting to send mail" and job["can_stop"], job
+c.sendall((json.dumps({"type": sys.argv[1], "id": job["id"]}) + "\n").encode())
+c.settimeout(5); c.recv(65536)
+os.unlink(path)' "$1"
+}
+
+activities_session() {
+    # Show and Cancel in Activities reach a message whose window is closed.
+    local before
+    before=$(writes send)
+    fake '{"op":"test-smtp","ready":false}' >/dev/null
+    launch
+    mark; xdotool key c; expect 'Mail compose: open new'
+    composer
+    type_text 'ada@example.invalid'
+    xdotool key Tab; type_text 'Not yet'; xdotool key Tab; type_text 'Synthetic delivery'
+    mark; xdotool key ctrl+Return; expect 'Mail send: waiting$'
+    mark; xdotool key ctrl+w; expect 'Mail send: waiting away'
+    activity show
+    composer
+    mark; xdotool key ctrl+w; expect 'Mail send: waiting away'
+    activity stop
+    sleep .5
+    grep -q '"delivery" *: *""' "$LUMEN_MAIL_DATA_DIR"/drafts/draft-*.json
+    shot waiting-canceled
+    fake '{"op":"test-smtp","ready":true}' >/dev/null
+    expect_writes send "$before"
+    rm -f "$LUMEN_MAIL_DATA_DIR"/drafts/draft-*.json
     quit_app
 }
 
@@ -709,8 +807,10 @@ cancel_online_session() {
     xdotool key Tab; type_text 'Proofs'
     xdotool key Tab; type_text 'Please review'
     shot rtl-compose "$CW"
-    # Edit while the fake server is still checking connectivity.
-    click 90 159 "$CW"
+    # Edit while the message waits for the server.
+    fake '{"op":"test-smtp","ready":false}' >/dev/null
+    mark; click 90 488 "$CW"; expect 'Mail send: waiting$'
+    shot rtl-waiting "$CW"
     grep -q '"paused"' "$LUMEN_MAIL_DATA_DIR"/drafts/draft-*.json
     xdotool mousemove --window "$CW" 150 211 click 1
     type_text ' more'
@@ -750,6 +850,9 @@ echo "Message that never left passed"
 attachment_close_session
 echo "Attachment completion after last window closed passed"
 outgoing_files_session
-echo "Attachment snapshot and one-shot online send passed"
+echo "Attachment snapshot and one Send that waits for the server passed"
+waiting_choices_session
+activities_session
+echo "Canceling, quitting and a refusal after the wait passed"
 cancel_online_session
 echo "Compact RTL compose, 200% text and revoking a queued send passed"

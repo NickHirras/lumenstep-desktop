@@ -1451,7 +1451,9 @@ class SmtpTests(Base):
         down = self.mailbox(self.imap)                                  # nothing listening on the SMTP port
         self.assertTrue(down.request("INBOX", {"op": "smtpReady"})["offline"])
         self.assertNotIn("offline", bad.request("INBOX", {"op": "smtpReady"}))
-        self.assertIn("Nothing was sent", self.send(down, ["bob@example.invalid", "s", "b"])["error"])
+        reply = self.send(down, ["bob@example.invalid", "s", "b"])
+        self.assertIn("Nothing was sent", reply["error"])
+        self.assertTrue(reply["offline"])                               # Mail may wait for the server
 
     def test_copies_and_blind_copies(self):
         smtp = self.serve(SmtpServer())

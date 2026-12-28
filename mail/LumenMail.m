@@ -1520,7 +1520,7 @@ static void LMSetDirectLinks(BOOL direct) {
     NSTextView *bodyView;
     LMChoice *fromChoice;
     NSArray *senders;
-    LMPill *sendBtn, *discardBtn, *queueBtn, *attachBtn, *removeBtn, *onlineBtn;
+    LMPill *sendBtn, *discardBtn, *queueBtn, *attachBtn, *removeBtn;
     LMLoadingIndicator *sendProgress;
     LMChoice *fileChoice;
     NSMutableArray *files, *fetching;
@@ -1530,6 +1530,7 @@ static void LMSetDirectLinks(BOOL direct) {
     NSArray *authorizedRevision;
     BOOL probing;
     NSDate *nextProbe;
+    LMActivity *away;       // Keeps Mail running while a closed message waits.
     NSString *delivery, *reason, *originalSender;
     NSUInteger caret;
     BOOL missingSender;
@@ -1552,12 +1553,14 @@ static void LMSetDirectLinks(BOOL direct) {
 - (BOOL)showsFromChoice;
 - (NSArray *)headerLabels;
 - (void)show;
+- (void)reveal:(id)sender;
+- (BOOL)isAway;
+- (void)waitForServer;
 - (BOOL)saveDraftNow;
 - (void)sendAccepted:(NSString *)message note:(NSString *)note;
 - (void)sendFailed:(NSString *)message unknown:(BOOL)unknown;
 - (void)send:(id)sender;
 - (void)attach:(id)sender;
-- (void)sendOnline:(id)sender;
 - (void)queue:(id)sender;
 - (void)importPaths:(NSArray *)paths;
 - (NSArray *)files;
@@ -1588,6 +1591,11 @@ static void LMSetDirectLinks(BOOL direct) {
 - (BOOL)filesReady;
 - (void)stopWaiting;
 - (void)probe;
+- (void)probeLater;
+- (void)comeBack;
+- (void)returnIfStopped;
+- (void)finish;
+- (void)retire;
 @end
 
 @interface LMComposeSurface : NSView {
@@ -1697,7 +1705,6 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
     [super sendEvent:event];
 }
 - (void)attach:(id)sender { [composer attach:sender]; }
-- (void)sendOnline:(id)sender { [composer sendOnline:sender]; }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     LMPrintSheet *ps = [LMPrintSheet activeIn:self];
     if (ps) {
@@ -1721,8 +1728,7 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
         [self performClose:nil]; return YES;
     }
     if (([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask)) && [chars length] == 1 && [chars characterAtIndex:0] == '\r') {
-        if ([event modifierFlags] & NSShiftKeyMask) [composer sendOnline:nil];
-        else [composer send:nil];
+        [composer send:nil];
         return YES;
     }
     return [super performKeyEquivalent:event];
@@ -1826,10 +1832,9 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
     [attachBtn setToolTip:@"Attach Files"];
     removeBtn = [[[LMPill alloc] initWithTitle:@"Remove" style:LMPillSecondary glyph:LMGNone target:self action:@selector(removeFile:)] autorelease];
     [removeBtn setToolTip:@"Remove Selected Attachment"];
-    onlineBtn = [[[LMPill alloc] initWithTitle:@"Send When Online" style:LMPillSecondary glyph:LMGNone target:self action:@selector(sendOnline:)] autorelease];
     fileChoice = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
     [fileChoice setToolTip:@"Attachments"];
-    for (NSView *v in [NSArray arrayWithObjects:attachBtn,fileChoice,removeBtn,onlineBtn,nil]) [surface addSubview:v];
+    for (NSView *v in [NSArray arrayWithObjects:attachBtn,fileChoice,removeBtn,nil]) [surface addSubview:v];
     discardBtn = [[[LMPill alloc] initWithTitle:@"Discard" style:LMPillDanger glyph:LMGTrash target:self action:@selector(discard:)] autorelease];
     sendBtn = [[[LMPill alloc] initWithTitle:@"Send" style:LMPillPrimary glyph:LMGSent target:self action:@selector(send:)] autorelease];
     queueBtn = [[[LMPill alloc] initWithTitle:@"Outbox" style:LMPillSecondary glyph:LMGNone target:self action:@selector(queue:)] autorelease];
@@ -1842,8 +1847,7 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
     [bodyView setNextKeyView:attachBtn];
     [attachBtn setNextKeyView:fileChoice];
     [fileChoice setNextKeyView:removeBtn];
-    [removeBtn setNextKeyView:onlineBtn];
-    [onlineBtn setNextKeyView:queueBtn];
+    [removeBtn setNextKeyView:queueBtn];
     [queueBtn setNextKeyView:discardBtn];
     [discardBtn setNextKeyView:sendBtn];
     [sendBtn setNextKeyView:copiesBtn];
@@ -1943,7 +1947,6 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
         [sendBtn setGlyph:LMGGear];
         [sendBtn setToolTip:@"Open Online Accounts"];
         [sendBtn setEnabled:YES];
-        [onlineBtn setEnabled:NO];
         [self setStatus:@"Add a mail account to send this. Drafts save automatically." error:NO];
     } else {
         [sendBtn setEnabled:NO];
@@ -2055,19 +2058,14 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
     }
     BOOL narrow = colW < 580;
     CGFloat top = 6 + row * 44 + 1, aw = narrow ? 36 : 100;
-    BOOL showOnline = ![delivery length] || authorization;
     [attachBtn setTitle:narrow ? @"" : @"Attach"];
     [attachBtn setFrame:NSMakeRect(colX + 14, top + 4, aw, LMSizeControl)];
-    [onlineBtn setHidden:!showOnline];
-    [onlineBtn setFrame:NSMakeRect(colX + colW - 186, top + 4, 172, LMSizeControl)];
-    BOOL wrap = narrow && [files count] && showOnline;
-    CGFloat start = colX + (wrap ? 14 : 22 + aw), end = colX + colW - 14 - (showOnline && !wrap ? 180 : 0);
-    CGFloat y = top + 4 + (wrap ? 36 : 0);
+    CGFloat start = colX + 22 + aw, end = colX + colW - 14;
     [fileChoice setHidden:![files count]];
-    [fileChoice setFrame:NSMakeRect(start, y, MAX(50, end - start - 88), LMSizeControl)];
+    [fileChoice setFrame:NSMakeRect(start, top + 4, MAX(50, end - start - 88), LMSizeControl)];
     [removeBtn setHidden:![files count] || [delivery isEqual:@"unknown"]];
-    [removeBtn setFrame:NSMakeRect(end - 80, y, 80, LMSizeControl)];
-    top += wrap ? 76 : 40;
+    [removeBtn setFrame:NSMakeRect(end - 80, top + 4, 80, LMSizeControl)];
+    top += 40;
     CGFloat footerH = [surface footerHeight];
     [bodyScroll setFrame:NSMakeRect(0, top, w, MAX(40, h - footerH - top))];
     CGFloat insetX = MAX(14.0, colX + 14.0);
@@ -2150,7 +2148,6 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
     if ([self canEdit]) {
         BOOL ready = [self filesReady];
         if ([senders count]) [sendBtn setEnabled:ready && !missingSender && [sourceId length]];
-        [onlineBtn setEnabled:ready && !missingSender && [sourceId length]];
         [queueBtn setEnabled:ready || [delivery isEqual:@"paused"]];
     }
 }
@@ -2322,8 +2319,6 @@ static id MailReadFiles(NSString *first, id context, LMDiskAsk *ask) {
     probing = NO;
     [sendProgress setActive:NO];
     [queueBtn setToolTip:@"Save in Outbox for manual sending later"];
-    [onlineBtn setTitle:@"Send When Online"];
-    [onlineBtn setEnabled:YES];
     [sendBtn setEnabled:!missingSender && [sourceId length]];
 }
 - (void)probe {
@@ -2344,19 +2339,62 @@ static id MailReadFiles(NSString *first, id context, LMDiskAsk *ask) {
         [self stopWaiting];
         [self send:nil];
     } else if (LMailBool([reply objectForKey:@"offline"])) {
-        [nextProbe release]; nextProbe = [[NSDate dateWithTimeIntervalSinceNow:30] retain];
+        [sendProgress setActive:NO];
+        [self probeLater];
     } else {
         [self stopWaiting];
         NSString *error = LMailString([reply objectForKey:@"error"]);
         [self sendFailed:[error length] ? error : @"Could not check the sending account. Nothing was sent." unknown:NO];
     }
+    [self returnIfStopped];
 }
-- (void)sendOnline:(id)sender {
-    if (!sender) [onlineBtn acknowledgePress];
-    if (![self canEdit]) return;
-    if (authorization) return;
-    if ([delivery length]) return;
-    [self queue:onlineBtn];
+- (void)probeLater {
+    [nextProbe release]; nextProbe = [[NSDate dateWithTimeIntervalSinceNow:30] retain];
+}
+// Send could not reach the server and nothing left this computer. The same
+// Send still stands for this exact message, so it goes when the server answers.
+- (void)waitForServer {
+    sending = NO;
+    [sendProgress setActive:NO];
+    [delivery release]; delivery = [@"paused" copy];
+    [reason release]; reason = nil;
+    [self setEditable:YES];
+    if (![self saveDraftNow]) { [self sendFailed:status unknown:NO]; return; }
+    authorization = [[LMailDraftStore newIdentifier] copy];
+    authorizedRevision = [[self submissionRevision] retain];
+    [self probeLater];
+    [sendBtn setTitle:@"Send"]; [sendBtn setEnabled:NO];
+    [queueBtn setTitle:@"Cancel"]; [queueBtn setToolTip:@"Don’t send. Keep it in Unsent Drafts"];
+    [self setStatus:@"Can’t reach the mail server. This will be sent when you’re back online. Editing or Cancel stops it." error:NO];
+    [self armTimer];
+    [controller draftsChanged];
+}
+- (BOOL)isAway { return away != nil; }
+- (void)comeBack {
+    LMActivity *activity = away; away = nil;
+    [[LMLifetime shared] openWindow:window];
+    [activity finish]; [activity release];
+}
+- (void)reveal:(id)sender {
+    [self comeBack];
+    [window makeKeyAndOrderFront:nil];
+}
+// A closed message that is no longer on its way must not stay out of sight.
+- (void)returnIfStopped {
+    if (!away || finished || sending || authorization) return;
+    [self comeBack];
+    [window orderFront:nil];
+}
+- (void)cancelWaiting:(id)sender {
+    if (sending) { [away stopFailed]; return; }
+    [self queue:nil];
+    [self returnIfStopped];
+}
+// Closing can synchronously retire the composer and its controls.
+- (void)finish {
+    finished = YES;
+    if (away) [self retire];
+    else [window close];
 }
 - (void)queue:(id)sender {
     if (sending || finished || [delivery isEqual:@"unknown"]) return;
@@ -2375,23 +2413,8 @@ static id MailReadFiles(NSString *first, id context, LMDiskAsk *ask) {
         [delivery release]; delivery = cancel ? [@"paused" copy] : nil;
         return;
     }
-    if (sender == onlineBtn) {
-        authorization = [[LMailDraftStore newIdentifier] copy];
-        authorizedRevision = [[self submissionRevision] retain];
-        [controller draftsChanged];
-        [queueBtn setToolTip:@"Cancel Send When Online"];
-        [sendBtn setEnabled:NO]; [queueBtn setTitle:@"Cancel"];
-        [onlineBtn setTitle:@"Waiting for server"];
-        [onlineBtn setEnabled:NO];
-        [self setStatus:@"Waiting to send once. Editing cancels. Closing pauses delivery." error:NO];
-        [self probe];
-        [self armTimer];
-        return;
-    }
-    finished = YES;
     [controller showBanner:cancel ? @"Moved to Unsent Drafts." : @"Paused in Outbox. Open it to resume sending." kind:0];
-    // Closing can synchronously retire the composer and its controls.
-    [window close];
+    [self finish];
 }
 
 - (void)show {
@@ -2410,7 +2433,7 @@ static id MailReadFiles(NSString *first, id context, LMDiskAsk *ask) {
     [bodyView setEditable:e];
     [fromChoice setEnabled:e];
     [discardBtn setEnabled:e]; [queueBtn setEnabled:e];
-    [attachBtn setEnabled:e]; [removeBtn setEnabled:e]; [onlineBtn setEnabled:e];
+    [attachBtn setEnabled:e]; [removeBtn setEnabled:e];
 }
 
 - (NSString *)problemWithMessage:(NSDictionary **)message {
@@ -2470,7 +2493,7 @@ static id MailReadFiles(NSString *first, id context, LMDiskAsk *ask) {
         [controller showBanner:@"Sent, but the local Outbox copy couldn’t be removed." kind:1];
     else if ([note length]) [controller showBanner:[NSString stringWithFormat:@"%@. %@", message, note] kind:1];
     else [controller showBanner:message kind:2];
-    [window close];
+    [self finish];
 }
 
 - (void)sendFailed:(NSString *)message unknown:(BOOL)unknown {
@@ -2486,6 +2509,7 @@ static id MailReadFiles(NSString *first, id context, LMDiskAsk *ask) {
     [self setStatus:message error:YES];
     [self layoutAll];
     [self saveDraftNow];
+    [self returnIfStopped];
 }
 
 - (void)discard:(id)sender {
@@ -2499,8 +2523,7 @@ static id MailReadFiles(NSString *first, id context, LMDiskAsk *ask) {
         return;
     }
     if (empty && ![controller forgetDraft:identifier]) return;
-    finished = YES;
-    [window close];
+    [self finish];
 }
 
 static NSAttributedString *LMMailBuildPrintableAttributedMessage(NSString *subject,
@@ -2613,6 +2636,16 @@ static NSAttributedString *LMMailBuildPrintableAttributedMessage(NSString *subje
 }
 
 - (void)windowWillClose:(NSNotification *)n {
+    if (!authorization || finished) { [self retire]; return; }
+    // The person already chose Send, so closing the window leaves it waiting.
+    if (away) return;
+    away = [[LMActivity begin:@"Waiting to send mail" owner:self show:@selector(reveal:) stop:@selector(cancelWaiting:)] retain];
+    LMTrace(@"Mail send: waiting away");
+    [controller draftsChanged];
+    [controller showBanner:@"In Outbox. It will be sent when you’re back online." kind:0];
+}
+
+- (void)retire {
     finished = YES;
     [self stopWaiting];
     [timer invalidate];
@@ -2621,6 +2654,8 @@ static NSAttributedString *LMMailBuildPrintableAttributedMessage(NSString *subje
     [[NSRunLoop currentRunLoop] cancelPerformSelectorsWithTarget:self];
     [self retain];
     [controller composerClosed:self];
+    LMActivity *activity = away; away = nil;
+    [activity finish]; [activity release];
     [self autorelease];
 }
 @end
@@ -3029,7 +3064,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     if (!source || loadingList) return @"";
     if ([listError length]) return listError;
     if ([query length]) return [NSString stringWithFormat:@"Nothing in %@ matches “%@”.", [self sourceTitle], query];
-    if ([[self selectedSourceId] isEqual:LMOutboxSource]) return @"Paused messages and delivery problems appear here.";
+    if ([[self selectedSourceId] isEqual:LMOutboxSource]) return @"Messages waiting to be sent and delivery problems appear here.";
     if ([self isDraftView]) return @"Messages you start writing and don’t send are kept here.";
     return [NSString stringWithFormat:@"%@ is empty.", [self sourceTitle]];
 }
@@ -4148,7 +4183,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
             [state isEqual:@"failed"] ? @"Send failed · Review" : @"Delivery unknown · Check Sent";
         for (LMComposer *c in composers) if ([[c identifier] isEqual:[d objectForKey:@"id"]]) {
             if ([c isSending]) label = @"Sending…";
-            if ([c isWaiting]) label = @"Waiting for server · Review to cancel";
+            if ([c isWaiting]) label = @"Will be sent when online · Review to cancel";
         }
         NSString *to = LMailString([d objectForKey:@"to"]), *subject = LMailString([d objectForKey:@"subject"]), *body = LMailString([d objectForKey:@"body"]);
         if ([q length] && [[[to stringByAppendingFormat:@" %@ %@", subject, body] lowercaseString] rangeOfString:q].location == NSNotFound) continue;
@@ -4677,6 +4712,11 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
                 refused = YES;
                 err = @"Couldn’t reach Online Accounts. Nothing was sent. Try again in a moment.";
             }
+            if (refused && LMailBool([reply objectForKey:@"offline"])) {
+                LMTrace(@"Mail send: waiting");
+                [composer waitForServer];
+                return;
+            }
             NSString *msg = refused ? (err ?: @"The server rejected this message.") :
                 @"Delivery unknown. Check Sent before writing another message.";
             LMTrace(@"Mail send: failed");
@@ -4874,7 +4914,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     if (!identifier) return NO;
     [self draftsChanged];
     for (LMComposer *c in composers)
-        if ([[c identifier] isEqual:identifier]) { [[c window] makeKeyAndOrderFront:nil]; return YES; }
+        if ([[c identifier] isEqual:identifier]) { [c reveal:nil]; return YES; }
     for (NSDictionary *d in localDrafts) {
         if (![[d objectForKey:@"id"] isEqual:identifier]) continue;
         NSMutableDictionary *draft = [NSMutableDictionary dictionaryWithDictionary:d];
@@ -5268,7 +5308,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 - (void)editDraft:(id)sender {
     if (sender != editDraftBtn) [editDraftBtn acknowledgePress];
     if (![self isDraftView] || !selectedId || [self selectedDraftIsSending]) return;
-    for (LMComposer *c in composers) if ([[c identifier] isEqual:selectedId]) { [[c window] makeKeyAndOrderFront:nil]; return; }
+    for (LMComposer *c in composers) if ([[c identifier] isEqual:selectedId]) { [c reveal:nil]; return; }
     for (NSDictionary *d in localDrafts)
         if ([LMailString([d objectForKey:@"id"]) isEqual:selectedId]) { [self openComposerWithDraft:d focusBody:YES how:@"draft"]; return; }
 }
@@ -5304,7 +5344,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 - (void)discardDraft:(id)sender {
     if (![self isDraftView] || !selectedId || [self selectedDraftIsSending]) return;
     for (LMComposer *c in composers) if ([[c identifier] isEqual:selectedId]) {
-        [[c window] makeKeyAndOrderFront:nil]; [c discard:nil]; return;
+        [c reveal:nil]; [c discard:nil]; return;
     }
     for (NSDictionary *d in [[localDrafts retain] autorelease])
         if ([[d objectForKey:@"id"] isEqual:selectedId]) { [self discardLocal:d]; return; }
@@ -5391,13 +5431,16 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         [self showMail:nil];
         return NO;
     }
-    if ([[[LMLifetime shared] activities] count]) {
+    // A message that waits for the server is saved, and stays in Outbox.
+    NSUInteger jobs = [[[LMLifetime shared] activities] count];
+    for (LMComposer *c in composers) if ([c isAway]) jobs--;
+    if (jobs) {
         [self showMail:nil];
         [self showBanner:@"Wait for attachments to finish saving before quitting." kind:0];
         return NO;
     }
     for (LMComposer *c in composers) {
-        if (![c windowShouldClose:[c window]]) { [[c window] makeKeyAndOrderFront:nil]; return NO; }
+        if (![c windowShouldClose:[c window]]) { [c reveal:nil]; return NO; }
     }
     return YES;
 }
@@ -5726,7 +5769,6 @@ static void LMQuitSignal(int sig) {
     [self item:@"Outbox" in:file action:@selector(showOutbox:) target:controller key:@"" mask:0];
     [self item:@"New Message" in:file action:@selector(composeMessage:) target:controller key:@"n" mask:cmd];
     [self item:@"Attach Files…" in:file action:@selector(attach:) target:nil key:@"u" mask:cmd];
-    [self item:@"Send When Online" in:file action:@selector(sendOnline:) target:nil key:@"\r" mask:cmdShift];
     [self item:@"Get New Mail" in:file action:@selector(refreshMail:) target:controller key:@"N" mask:cmdShift];
     [file addItem:[NSMenuItem separatorItem]];
     [self item:@"Keep on Desktop" in:file action:@selector(keepOnDesktop:) target:controller key:@"" mask:0];

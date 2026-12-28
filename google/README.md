@@ -87,7 +87,7 @@ This is online filesystem access. Saves upload in the background and can change 
 
 ## Confirmation, storage and recovery
 
-In the installed Mail composer, check **From**, **To** and the message, then click **Send** once. While the button reads **Sending…**, the draft stays on this computer. Mail removes it when the outgoing server accepts the message. If sending fails, the draft stays available.
+In the installed Mail composer, check **From**, **To** and the message, then click **Send** once. While the button reads **Sending…**, the draft stays on this computer. Mail removes it when the outgoing server accepts the message. If the server cannot be reached, the message waits in Outbox and is sent when you’re back online. If sending fails, the draft stays available.
 
 **Confirm Change** still appears for Mail flag changes, contact and event deletions, and saves or sends outside the recognized Contacts, Calendar and Mail editors. Closing that window cancels the request. EDS may accept a change locally before the server confirms it. Check uncertain results against the provider, especially Sent. The library records attempted changes before submission and blocks duplicate unconfirmed requests. It does not automatically replay them.
 

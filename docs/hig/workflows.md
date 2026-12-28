@@ -232,8 +232,8 @@ Use the system’s keeping (polkit `auth_admin_keep`). Never store a password, a
 
 | State | What may happen next |
 | --- | --- |
-| Draft | Local recovery only. Send applies to the visible revision, sending identity, attachments and recipients |
-| Queued | Offline **Send When Online** authorizes one attempt for that frozen revision on reconnect during this session. Show Cancel in Outbox. Editing revokes the queued authorization |
+| Draft | Local recovery only. Offer one **Send**, online or not. It applies to the visible revision, sending identity, attachments and recipients |
+| Queued | **Send** that could not reach the server, with nothing submitted, authorizes one attempt for that frozen revision on reconnect during this session. Say that it will be sent when the person is back online. Closing its window leaves it queued as live work. Show Cancel. Editing revokes the queued authorization |
 | Sending | Prevent duplicate submission. Record which recipients have confirmed results. If interrupted after dispatch, treat unconfirmed results as unknown |
 | Sent | Show success only for confirmed acceptance. Do not imply that a recipient read it |
 | Failed | Keep the reason, Review and Retry Failed at the source. Leave successful recipients untouched |
@@ -241,7 +241,9 @@ Use the system’s keeping (polkit `auth_admin_keep`). Never store a password, a
 
 After relaunch, keep unsent authorized work visibly paused in Outbox until **Resume Sending**. Never promote recovered drafts to the queue. Never resume an in-flight submission with an unknown outcome. If the provider cannot distinguish per-recipient results, report uncertainty for the unresolved set. Apply the same rules to invitation updates and chat posts.
 
-**Rejected** — Treating reconnect as blanket permission to submit drafts makes a network change capable of sending work the user was still editing.
+**Acceptance.** Send a message with a file while the server is away: it says it will be sent when you’re back online, and appears in Outbox. Close it and every Mail window, then bring the server back: it is sent once and Mail exits. Repeat with Cancel, an edit, Quit and a refusal: the first three send nothing, and the refusal brings the message back with its reason.
+
+**Rejected** — A second **Send When Online** button. It asks the person to know the state of the network, and beside the attachments it reads as a way to send those first. Treating reconnect as blanket permission to submit drafts makes a network change capable of sending work the user was still editing.
 
 ## Project inputs
 

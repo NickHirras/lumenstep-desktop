@@ -255,6 +255,8 @@ def handle(req):
         return {"ready": True} if STATE.get("ready") else {"offline": True}
     if op == "write":
         action = req.get("action")
+        if action == "send" and STATE.get("ready") is False:
+            return {"error": "Could not connect to smtp.example.invalid. Nothing was sent.", "offline": True}
         log({"action": action, "source": source, "id": req.get("id"), "values": req.get("values"), "files": req.get("files", []),
              **{k: req[k] for k in ("cc", "bcc", "inReplyTo") if k in req}})
         if action == "send":
