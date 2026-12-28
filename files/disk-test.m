@@ -8,6 +8,7 @@
 #import "FilesTypes.inc"
 #import "FilesTransfer.inc"
 #include <assert.h>
+#include <signal.h>
 
 static NSString *dir;
 static NSString *at(NSString *name) { return [dir stringByAppendingPathComponent:name]; }
@@ -239,6 +240,13 @@ int main(int argc, char **argv)
     if (burnt) NSLog(@"%@",burnt);
     assert(!burnt && [front(at(@"disc"),[disc length]) isEqual:disc]);
     assert(truncate([at(@"disc") fileSystemRepresentation],0) == 0);
+    // Collected before Files could see how the writer ended: never called done.
+    struct sigaction lose = { .sa_handler = SIG_DFL, .sa_flags = SA_NOCLDWAIT }, keep;
+    sigaction(SIGCHLD,&lose,&keep);
+    burn = [FilesTransfer writeImage:image toDrive:named(@"Burner") installer:nil];
+    assert(has([burn execute],@"couldn’t confirm that the disc"));
+    sigaction(SIGCHLD,&keep,NULL);
+    assert(truncate([at(@"disc") fileSystemRepresentation],0) == 0);
     setenv("LUMEN_DISC_SLOW","1",1);
     burn = [FilesTransfer writeImage:image toDrive:named(@"Burner") installer:nil];
     assert(has(runWith(burn,FilesDiskCopying,nil),@"Canceled. The disc"));
@@ -290,6 +298,12 @@ int main(int argc, char **argv)
     assert(!system([[NSString stringWithFormat:@"cd '%@' && test -f sources/install2.swm && ! test -e sources/install.wim && "
         "diff -r -x 'install*' . ../Windows && wimlib-imagex apply sources/install.swm 1 ../out --ref='sources/install*.swm' >/dev/null 2>&1 && "
         "diff -r ../out ../wim",made] UTF8String]));
+    CLEAR();
+    setState(plugged);
+    sigaction(SIGCHLD,&lose,NULL);
+    write = [FilesTransfer writeImage:image toDrive:named(@"Ultra") installer:installer];
+    assert(has([write execute],@"couldn’t confirm that the image on “Ultra”"));
+    sigaction(SIGCHLD,&keep,NULL);
     // Stopped, denied, swapped, and a drive that forgets.
     CLEAR();
     setState(plugged);

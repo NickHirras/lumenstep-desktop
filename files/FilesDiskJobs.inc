@@ -39,7 +39,7 @@
 }
 
 // What became of a run of bytes.
-typedef enum { FilesPoured, FilesPourStopped, FilesPourUnread, FilesPourUnwritten, FilesPourDiffers } FilesPour;
+typedef enum { FilesPoured, FilesPourStopped, FilesPourUnread, FilesPourUnwritten, FilesPourDiffers, FilesPourUnseen } FilesPour;
 
 - (NSString *)sentenceFor:(FilesPour)result
 {
@@ -49,6 +49,8 @@ typedef enum { FilesPoured, FilesPourStopped, FilesPourUnread, FilesPourUnwritte
         case FilesPourDiffers: return [NSString stringWithFormat:@"“%@” did not keep what was written. The drive may be failing.",drive->title];
         case FilesPourUnread: return [NSString stringWithFormat:
             @"The image changed or could not be read. The copy on “%@” is incomplete.",drive->title];
+        case FilesPourUnseen: return [NSString stringWithFormat:
+            @"Files couldn’t confirm that the image on “%@” is complete. Write it again.",drive->title];
         default: return nil;
     }
 }
@@ -136,6 +138,16 @@ enum { FilesPourChunk = 4 << 20 };
     return [self sentenceFor:result];
 }
 
+// Wait for a writer to end. No when nobody saw how: the main run loop can
+// collect it first while Files runs another program, and that is not a success.
+static BOOL sawEnd(GPid child, int *status)
+{
+    pid_t ended;
+    while ((ended = waitpid(child,status,0)) < 0 && errno == EINTR) {}
+    g_spawn_close_pid(child);
+    return ended == child;
+}
+
 typedef struct { int folder; } FilesChildPlace;
 static void enterPlace(gpointer data)
 {
@@ -199,9 +211,9 @@ static void enterPlace(gpointer data)
     }
     close(output);
     int status = 0;
-    while (waitpid(child,&status,0) < 0 && errno == EINTR) {}
-    g_spawn_close_pid(child);
+    BOOL seen = sawEnd(child,&status);
     if (g_cancellable_is_cancelled(cancel)) return FilesPourStopped;
+    if (!lost && !seen) return FilesPourUnseen;
     if (!lost && WIFEXITED(status) && !WEXITSTATUS(status)) return FilesPoured;
     NSLog(@"Files: wimlib failed: %@",log);
     return writing ? FilesPourUnwritten : FilesPourDiffers;
@@ -468,14 +480,14 @@ static void enterPlace(gpointer data)
     }
     close(err);
     int status = 0;
-    while (waitpid(child,&status,0) < 0 && errno == EINTR) {}
-    g_spawn_close_pid(child);
-    if (WIFEXITED(status) && !WEXITSTATUS(status)) return nil;
+    BOOL seen = sawEnd(child,&status);
+    if (seen && WIFEXITED(status) && !WEXITSTATUS(status)) return nil;
     if (asked) return diskStage == FilesDiskPreparing ? @"Canceled" :
         [NSString stringWithFormat:@"Canceled. The disc in “%@” is incomplete.",drive->title];
     NSLog(@"Files: disc writer failed: %@",log);
     if ([log rangeOfString:@"exceeds free space"].location != NSNotFound) return @"The image is larger than the disc.";
     if ([log rangeOfString:@"Cannot acquire drive"].location != NSNotFound)
         return [NSString stringWithFormat:@"“%@” is in use or can’t write discs.",drive->title];
+    if (!seen && ![log length]) return @"Files couldn’t confirm that the disc is complete. Check it before you use it.";
     return writing ? @"The disc could not be finished. Try another one." : @"The disc could not be written.";
 }

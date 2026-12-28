@@ -74,6 +74,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Activity Monitor** read the same files several times for each process. It uses about a third less of the processor while it is open. Covered by `activity/tests.m`.
 - **Clone This Computer** stopped with an error on every Ubuntu 26.04 computer, because it did not know how its kernel modules are compressed.
 - **Store could wait forever** for a small program that had already ended, and then showed "Reading…" for good. Nine apps waited in the same way. They share one wait now that cannot hang, and a change is never repeated. Covered by `kit/task-test.m` and `store/offline-test`.
+- **Writing a USB drive or disc** could be reported as finished when nobody had seen how the writer ended. Files says that it could not confirm it. Covered by `files/disk-test.m`.
 - **Virtual Machines** chose another machine when the selected one went away by itself, so the next command could reach it. Covered by `virtual-machines/test-selection.m`.
 - **Activity Monitor's rows** traded places under the pointer. They hold still while someone points at them, and names are shown whole.
 
