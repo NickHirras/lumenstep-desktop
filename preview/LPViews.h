@@ -217,6 +217,9 @@ NSString *LPTroubleHeading(NSString *trouble, CGFloat width, NSDictionary *look,
 - (NSTextView *)recognizedTextView;
 @end
 
+// How long one page may be read before it counts as damaged, in seconds.
+extern NSTimeInterval LPPagePatience;
+
 @interface LPWindowController : NSObject <NSWindowDelegate, LMSplitButtonMenuProvider, LMPrintSheetDelegate> {
 @private
     GSTheme *lumenTheme;
@@ -330,6 +333,18 @@ NSString *LPTroubleHeading(NSString *trouble, CGFloat width, NSDictionary *look,
     NSTimeInterval searchStartedAt;
     BOOL searchingPDF;
     NSTimer *searchTimer;
+    LPReading *searchReading;
+    NSTimeInterval searchStuckAt;
+    NSUInteger searchUnread;        // pages that took too long
+    NSInteger searchPreferredPage;  // whose first match to show, or -1 for the first one
+
+    // The page whose text is being copied
+    LPReading *copyReading;
+    NSTimer *copyTimer;
+    NSTimeInterval copyStartedAt;
+    NSInteger copyBoard;            // the clipboard as it was
+    NSUInteger copyPage;
+    NSString *copyWaiting;          // what the banner says meanwhile
 
     // Status banner
     NSString *bannerText;
@@ -490,6 +505,8 @@ NSString *LPTroubleHeading(NSString *trouble, CGFloat width, NSDictionary *look,
 - (void)lastPage:(id)sender;
 - (void)focusSearch:(id)sender;
 - (void)searchSubmitted:(id)sender;
+- (void)searchTimerTick:(NSTimer *)sender;
+- (void)dismissBanner:(id)sender;
 - (void)computeFitZoomForCurrentViewport:(BOOL)widthOnly;
 - (void)findNextMatch:(id)sender;
 - (void)findPrevMatch:(id)sender;

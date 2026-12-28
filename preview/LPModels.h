@@ -107,6 +107,27 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
 
 @class LPDrawer;
 
+// Pages of a PDF being searched or read on a thread of their own. Everything
+// here is for the main thread.
+@class LPDocument;
+@interface LPReading : NSObject {
+    NSCondition *lock;
+    LPDocument *copy;
+    NSString *query;        // nil for the text itself
+    NSUInteger at, end;     // the page being read, and the one after the last
+    NSMutableArray *read;   // for each page since the last look: its matches, or its text
+    double since;
+    BOOL done, stopped;
+    NSUInteger taken;
+}
+- (BOOL)waitFor:(NSTimeInterval)time;   // Whether it has read everything
+- (NSArray *)take:(NSUInteger)most;     // What is new, page by page: matches, or text. 0 for all of it
+- (NSUInteger)pagesTaken;               // The page after the last one taken
+- (BOOL)isDone;                         // Everything has been read and taken
+- (NSTimeInterval)timeOnPage;           // How long it has been at the page it is reading
+- (void)stop;
+@end
+
 // A page has been drawn (`page`), or looked at for text (`looked`).
 extern NSString * const LPDocumentDidDrawNotification;
 
@@ -169,6 +190,9 @@ extern NSString * const LPDocumentDidDrawNotification;
 
     // Text recognized on scanned pages, kept only while the document is open
     NSMutableDictionary *pagesWithText, *scannedPages, *recognizedText;
+    LPReading *lastReading, *promptReading;
+    NSString *promptText;
+    NSUInteger promptPage;
 
     LPDocument *imageOwner;
     NSOperation *exportOperation;
@@ -272,6 +296,7 @@ extern NSString * const LPDocumentDidDrawNotification;
 // PDF Text & Search
 - (NSArray *)searchText:(NSString *)query; // NSArray of LPSearchMatch
 - (NSArray *)searchText:(NSString *)query onPage:(NSUInteger)pageIndex;
+- (NSArray *)recognizedMatchesFor:(NSString *)query onPage:(NSUInteger)pageIndex;
 - (NSString *)textForPage:(NSUInteger)pageIndex;
 
 // Scanned pages. The answers are cached and always NO for images and locked PDFs.
@@ -321,6 +346,14 @@ extern NSString * const LPDocumentDidDrawNotification;
 - (void)setDrawsLater:(BOOL)later;
 - (NSTimeInterval)waitForPage:(NSUInteger)pageIndex;   // How long it has been drawn, or 0
 - (BOOL)pageCannotBeDrawn:(NSUInteger)pageIndex;
+@end
+
+@interface LPDocument (Reading)
+// Searches the pages for `query`, or reads their text without one. nil when
+// this cannot be done now.
+- (LPReading *)readPages:(NSRange)pages find:(NSString *)query;
+- (NSString *)promptTextForPage:(NSUInteger)page;
+- (void)stopReading;
 @end
 
 // Safe atomic file helper exposed for unit testing as well

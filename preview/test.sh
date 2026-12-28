@@ -712,6 +712,8 @@ XDG_STATE_HOME="$XDG_RUNTIME_DIR/probe-motion" \
     "$OUT/lp-workflows" -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme >"$OUT/workflows-motion.log" 2>&1
 LUMEN_REDUCED_MOTION=1 XDG_STATE_HOME="$XDG_RUNTIME_DIR/probe" \
     "$OUT/lp-workflows" -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme >"$OUT/workflows.log" 2>&1
+LUMEN_PREVIEW_ENDLESS=1 XDG_STATE_HOME="$XDG_RUNTIME_DIR/probe-endless" \
+    "$OUT/lp-workflows" -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme >"$OUT/workflows-endless.log" 2>&1
 exec 3>&- || true
 kill $SHELL_PID "$GPBS_PID" 2>/dev/null || true
 

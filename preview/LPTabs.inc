@@ -213,6 +213,7 @@
 - (void)activateTab:(LPPreviewTab *)tab {
     if (!tab || tab==activeTab || operation) return;
     [self cancelPDFSearch];
+    [self cancelCopy];
     [self refreshProgressIndicator];
     [self storeTab];
     activeTab = tab;
@@ -309,6 +310,7 @@
         [self flushSession];
     } else {
         [self cancelPDFSearch];
+        [self cancelCopy];
         [self refreshProgressIndicator];
         [document release];
         document = nil;

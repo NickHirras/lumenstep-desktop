@@ -31,7 +31,14 @@ static void LPLeaveWhileDrawing(int status, void *unused) {
     _exit(status);
 }
 
+// Before the first thread that may be busy when Preview quits.
+static void LPWatchLeaving(void) {
+    static BOOL told;
+    if (!told) told = !on_exit(LPLeaveWhileDrawing, NULL);
+}
+
 @interface LPDocument ()
+- (BOOL)ensurePopplerLoaded;
 - (PopplerDocument *)newPopplerWithPassword:(NSString *)password error:(GError **)gerr;
 - (NSImage *)drawPage:(NSUInteger)pageIndex scale:(CGFloat)scale;
 - (void)keep:(NSImage *)image forKey:(NSString *)key page:(NSUInteger)pageIndex scale:(CGFloat)scale;
@@ -59,8 +66,7 @@ static void LPLeaveWhileDrawing(int status, void *unused) {
 
 @implementation LPDrawer
 - (id)initWithDocument:(LPDocument *)owner {
-    static BOOL told;
-    if (!told) told = !on_exit(LPLeaveWhileDrawing, NULL);
+    LPWatchLeaving();
     if ((self = [super init])) {
         document = owner;
         copy = [[owner drawingCopy] retain];
@@ -145,7 +151,7 @@ NSString * const LPDocumentDidDrawNotification = @"LPDocumentDidDraw";
 
 // On the worker, in the copy.
 - (void)draw:(LPDrawing *)job {
-    if (kind == LPDocumentKindPDF && !popplerDoc) popplerDoc = [self newPopplerWithPassword:pdfPassword error:NULL];
+    [self ensurePopplerLoaded];
     if (!job->key) {
         job->hasText = [self hasEmbeddedTextOnPage:job->page];
         job->showsInk = !job->hasText && [self isScannedPage:job->page];

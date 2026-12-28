@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Headless unit & integration tests for Lumen Preview's PDF/Image/Export engine.
 #import "LPModels.h"
+#import "LPTestFiles.h"
 #import "LPViews.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,16 +23,6 @@ static int gFailed = 0;
 } while (0)
 
 // Files made to crash, fill the memory or never end, and a photo taken with the camera on its side.
-static NSData *pdfOf(NSArray *objects) {
-    NSMutableString *body = [NSMutableString stringWithString:@"%PDF-1.7\n"], *table = [NSMutableString string];
-    for (NSUInteger i = 0; i < [objects count]; i++) {
-        [table appendFormat:@"%010lu 00000 n \n", (unsigned long)[body length]];
-        [body appendFormat:@"%lu 0 obj\n%@\nendobj\n", (unsigned long)i + 1, [objects objectAtIndex:i]];
-    }
-    [body appendFormat:@"xref\n0 %lu\n0000000000 65535 f \n%@trailer<</Size %lu/Root 1 0 R>>\nstartxref\n%lu\n%%%%EOF\n",
-        (unsigned long)[objects count] + 1, table, (unsigned long)[objects count] + 1, (unsigned long)[body length]];
-    return [body dataUsingEncoding:NSASCIIStringEncoding];
-}
 static LPDocument *opened(NSData *data, NSString *name, NSString *outDir, NSError **error) {
     NSString *path = [outDir stringByAppendingPathComponent:name];
     [data writeToFile:path atomically:NO];
@@ -77,19 +68,26 @@ static void testHostileFiles(NSString *outDir) {
     double start = seconds();
     LPDocument *chapters = opened(pdfOf(deep), @"deep.pdf", outDir, &error);
     CHECK(chapters && [[chapters outlineItems] count] <= 33 && seconds() - start < 2, "Endless chapters end");
-    NSMutableArray *bomb = [NSMutableArray arrayWithObjects:@"<</Type/Catalog/Pages 2 0 R>>",
-        @"<</Type/Pages/Kids[3 0 R 3 0 R]/Count 2>>",
-        @"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R/Resources<</XObject<</F 5 0 R>>>>>>",
-        @"<</Length 12>>stream\n/F Do /F Do \nendstream", nil];
-    for (int i = 5; i < 17; i++)
-        [bomb addObject:[NSString stringWithFormat:@"<</Type/XObject/Subtype/Form/BBox[0 0 200 200]/Resources<</XObject<</F %d 0 R>>>>"
-            "/Length 48>>stream\n/F Do /F Do /F Do /F Do /F Do /F Do /F Do /F Do \nendstream", i + 1]];
-    [bomb addObject:@"<</Type/XObject/Subtype/Form/BBox[0 0 200 200]/Length 12>>stream\n0 0 9 9 re f\nendstream"];
-    LPDocument *endless = opened(pdfOf(bomb), @"endless.pdf", outDir, &error);
+    LPDocument *endless = opened(endlessPDF(), @"endless.pdf", outDir, &error);
     [endless setDrawsLater:YES];
     start = seconds();
     CHECK(endless && ![endless renderedPage:0 scale:1] && ![endless thumbnailForPage:0 maxDimension:134] &&
           ![endless isScannedPage:0] && [endless waitForPage:0] > 0 && seconds() - start < .5, "A page that never ends holds nothing up");
+
+    // Its second page can be searched, and is, once the first one is given up.
+    start = seconds();
+    LPReading *stuck = [endless readPages:NSMakeRange(0, 2) find:@"harbor"];
+    CHECK(stuck && ![stuck waitFor:.05] && ![[stuck take:0] count] && [stuck timeOnPage] > 0 &&
+          ![[endless textForPage:0] length] && ![[endless textForPage:0] length] && seconds() - start < .5,
+          "Searching and reading a page that never ends holds nothing up");
+    [stuck stop];
+    LPReading *next = [endless readPages:NSMakeRange(1, 1) find:@"harbor"];
+    CHECK([next waitFor:10] && [[[next take:0] lastObject] count] == 1 && [next isDone], "and the page behind it is still searched");
+    CHECK([[endless textForPage:1] rangeOfString:@"Harbor"].length, "and read");
+    LPReading *third = [endless readPages:NSMakeRange(0, 1) find:nil], *fourth = [endless readPages:NSMakeRange(0, 1) find:nil];
+    [third stop];
+    [fourth stop];
+    CHECK(third && fourth && ![endless readPages:NSMakeRange(0, 1) find:nil], "No more than four threads can be stuck");
 }
 
 // With a window, a page is drawn on a thread of its own and shown when it is there.

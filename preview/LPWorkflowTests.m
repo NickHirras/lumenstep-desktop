@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Native integration probe. The caller gives us a disposable state directory.
 #import "LPViews.h"
+#import "LPTestFiles.h"
 #import "../kit/LumenForm.h"
 #import "../kit/LumenRecents.h"
 #include <assert.h>
@@ -55,6 +56,10 @@ static void waitForText(LPWindowController *owner) {
 }
 static void settle(double seconds) {
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+}
+static void waitForSearch(LPWindowController *owner) {
+    for (NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:10]; [owner isSearchingPDF] && [limit timeIntervalSinceNow] > 0;)
+        settle(.01);
 }
 static NSUInteger pageBitmaps(void) {
     NSUInteger count = 0;
@@ -130,6 +135,7 @@ static void checkRecognition(LPWindowController *owner, NSString *fixtures) {
 
     // Find outlines the page. Return never leaves the text pane for the search field.
     [owner applySearchQuery:@"harbor survey" preferringPage:-1];
+    waitForSearch(owner);
     assert([[owner searchMatches] count] == 1 && ((LPSearchMatch *)[[owner searchMatches] lastObject])->wholePage);
 
     // The Editor draft is private and keeps an earlier one.
@@ -186,11 +192,67 @@ static void checkRecognition(LPWindowController *owner, NSString *fixtures) {
     assert(pageBitmaps() == 0);
 }
 
+static NSString *copied(void) { return [[NSPasteboard generalPasteboard] stringForType:NSStringPboardType]; }
+
+// A PDF with a page that never ends: the window goes on answering, and nothing
+// late lands on another document or another search. It has a run of its own,
+// since the page keeps threads busy until the end.
+static void checkEndlessPages(LPWindowController *owner) {
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"endless.pdf"];
+    assert([endlessPDF() writeToFile:path atomically:YES] && [owner openDocumentAtPath:path]);
+    NSWindow *win = [[owner canvasView] window];
+    NSSearchField *field = findSearchField([win contentView]);
+    LPPagePatience = .8;
+    [owner focusSearch:nil];
+    [field setStringValue:@"harbor"];
+    double start = [NSDate timeIntervalSinceReferenceDate];
+    [owner searchSubmitted:field];
+    assert([owner isSearchingPDF] && ![[owner searchMatches] count]);
+    [field setStringValue:@"nowhere"];
+    [owner searchSubmitted:field];      // instead of the first one
+    [owner searchTimerTick:nil];
+    assert([NSDate timeIntervalSinceReferenceDate] - start < .5);
+    waitForSearch(owner);
+    assert(![owner isSearchingPDF] && ![[owner searchMatches] count]);
+    assert([[owner bannerText] hasPrefix:@"No matches in the pages that could be read"]);
+    [field setStringValue:@"harbor"];
+    [owner searchSubmitted:field];
+    waitForSearch(owner);
+    assert([[owner searchMatches] count] == 1 && ((LPSearchMatch *)[[owner searchMatches] lastObject])->pageIndex == 1);
+    assert([[owner bannerText] hasPrefix:@"Some pages could not be searched"]);
+
+    [owner scrollToPage:1];
+    [owner copyPageTextAction:nil];
+    settle(.3);
+    assert([copied() hasPrefix:@"Harbor"]);
+    press(win, @"\033", 0);
+    assert(![[owner searchMatches] count]);
+
+    // Another tab, or Cancel, ends the copy.
+    LPPagePatience = 30;
+    [owner scrollToPage:0];
+    start = [NSDate timeIntervalSinceReferenceDate];
+    [owner copyPageTextAction:nil];
+    assert([NSDate timeIntervalSinceReferenceDate] - start < .5);
+    settle(LMTimeActivityDelay / 1000. + .3);
+    assert([[owner bannerText] isEqual:@"Reading page 1\u2026"] && findButtonNamed([win contentView], @"Cancel"));
+    [owner dismissBanner:nil];
+    settle(.2);
+    assert(![owner bannerText] && [copied() hasPrefix:@"Harbor"]);
+    [owner closeTab:nil];
+    unlink([path fileSystemRepresentation]);
+    fprintf(stderr, "Preview went on through a page that never ends\n");
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
     LPWindowController *owner = [LPWindowController new];
     [owner startApplication];
+    if (getenv("LUMEN_PREVIEW_ENDLESS")) {
+        checkEndlessPages(owner);
+        return 0;
+    }
     NSString *home = [[[NSProcessInfo processInfo] environment] objectForKey:@"HOME"];
     NSString *fixtures = [home stringByAppendingPathComponent:@"preview-fixtures"];
     NSString *file = [fixtures stringByAppendingPathComponent:@"Large.png"];

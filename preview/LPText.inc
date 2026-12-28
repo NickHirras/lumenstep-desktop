@@ -265,19 +265,8 @@ static NSString *textHelper(void) {
 
 // Adds a page found by the current search without moving the reader.
 - (void)addSearchMatchesOnPage:(NSUInteger)page {
-    if (searchingPDF || ![searchQuery length]) return;
-    NSUInteger at = 0;
-    for (LPSearchMatch *match in mutableSearchMatches) {
-        if (match->pageIndex == page) return;
-        if (match->pageIndex < page) at++;
-    }
-    NSArray *found = [document searchText:searchQuery onPage:page];
-    if (![found count]) return;
-    [mutableSearchMatches replaceObjectsInRange:NSMakeRange(at, 0) withObjectsFromArray:found];
-    [searchMatches release];
-    searchMatches = [[NSArray alloc] initWithArray:mutableSearchMatches];
-    if (currentMatchIndex >= (NSInteger)at) currentMatchIndex += [found count];
-    else if (currentMatchIndex < 0) currentMatchIndex = 0;
+    [self addMatches:[document recognizedMatchesFor:searchQuery onPage:page] onPage:page];
+    if (currentMatchIndex < 0 && [searchMatches count]) currentMatchIndex = 0;
 }
 
 - (void)textTaskFinished:(NSNotification *)note {

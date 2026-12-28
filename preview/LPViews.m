@@ -2296,6 +2296,9 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
 - (void)syncSubbarDisclosuresAnimated:(BOOL)animated;
 - (void)stopDisclosureTimer;
 - (void)cancelPDFSearch;
+- (void)addMatches:(NSArray *)found onPage:(NSUInteger)page;
+- (void)cancelCopy;
+- (void)copyTimerTick:(NSTimer *)sender;
 - (void)stopTextJobFor:(LPDocument *)doc;
 - (void)refreshProgressIndicator;
 - (BOOL)openDocumentAtPath:(NSString *)path allowPasswordPrompt:(BOOL)allowPrompt recordRecent:(BOOL)recordRecent;
@@ -2542,6 +2545,8 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
 }
 @end
 
+NSTimeInterval LPPagePatience = 10;
+
 @interface LPPrintSource : NSObject <LMPrintSource> {
 @public
     LPDocument *snapshot;
@@ -2683,6 +2688,7 @@ static void lpResolvePrintScale(LMPrintSettings *settings, CGFloat *outFactor, B
     [self stopTextJob];
     [self stopDisclosureTimer];
     [self cancelPDFSearch];
+    [self cancelCopy];
     [self detachAllDrafts];
 }
 
@@ -4077,6 +4083,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
 
 - (void)dismissBanner:(id)sender {
     if (operation) { [activity stop:self]; return; }
+    if (copyWaiting && bannerText == copyWaiting) { [self cancelCopy]; return; }
     [self setStatusBanner:nil isError:NO];
 }
 
@@ -4369,19 +4376,60 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         [self copyRecognizedText:nil];
         return;
     }
-    NSString *txt = [document textForPage:currentPage];
+    [self cancelCopy];
+    copyPage = currentPage;
+    copyStartedAt = LMMotionNow();
+    copyBoard = [[NSPasteboard generalPasteboard] changeCount];
+    copyReading = [[document readPages:NSMakeRange(copyPage, 1) find:nil] retain];
+    [copyReading waitFor:.05];
+    copyTimer = [NSTimer scheduledTimerWithTimeInterval:.05 target:self selector:@selector(copyTimerTick:) userInfo:nil repeats:YES];
+    [self copyTimerTick:nil];
+}
+
+- (void)cancelCopy {
+    [copyReading stop];
+    [copyReading release];
+    copyReading = nil;
+    [copyTimer invalidate];
+    copyTimer = nil;
+    BOOL shown = copyWaiting && bannerText == copyWaiting;
+    [copyWaiting release];
+    copyWaiting = nil;
+    if (shown) [self setStatusBanner:nil isError:NO];
+}
+
+- (void)copyTimerTick:(NSTimer *)sender {
+    NSTimeInterval waited = LMMotionNow() - copyStartedAt;
+    if (!copyReading || (waited > LPPagePatience && ![copyReading waitFor:0])) {
+        [self cancelCopy];
+        [self setStatusBanner:[NSString stringWithFormat:@"The text of page %lu could not be read. This PDF may be damaged.",
+            (unsigned long)(copyPage + 1)] isError:YES];
+        return;
+    }
+    if (![copyReading waitFor:0]) {
+        if (waited * 1000 < LMTimeActivityDelay || copyWaiting || operation) return;
+        copyWaiting = [[NSString alloc] initWithFormat:@"Reading page %lu\u2026", (unsigned long)(copyPage + 1)];
+        [self setStatusBanner:copyWaiting isError:NO];
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(dismissBanner:) object:nil];
+        [bannerDismissBtn setTitle:@"Cancel"];
+        [bannerDismissBtn setToolTip:@"Stop copying the text of this page"];
+        return;
+    }
+    NSString *txt = [[[[copyReading take:0] lastObject] retain] autorelease];
+    BOOL late = [[NSPasteboard generalPasteboard] changeCount] != copyBoard;
+    [self cancelCopy];
+    if (late) return;   // Something else has been copied since
     if (![txt length]) {
-        [self setStatusBanner:[document isScannedPage:currentPage] ?
+        [self setStatusBanner:[document isScannedPage:copyPage] ?
             @"This page is scanned. Press Ctrl+Shift+T to recognize its text." :
-            @"Current page has no extractable text." isError:NO];
+            @"This page has no text to copy." isError:NO];
         return;
     }
     if (!LMCopyPlainText(txt,canvasView,[canvasView visibleRect])) {
         [self setStatusBanner:@"Could not copy page text. Try again." isError:YES];
         return;
     }
-    [self setStatusBanner:[NSString stringWithFormat:@"Copied %lu characters from page %lu.",
-        (unsigned long)[txt length], (unsigned long)(currentPage + 1)] isError:NO];
+    [self setStatusBanner:[NSString stringWithFormat:@"Copied the text of page %lu", (unsigned long)(copyPage + 1)] isError:NO];
 }
 
 - (void)clearPageAnnotationsAction:(id)sender {
@@ -4459,9 +4507,16 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
 
 // --- Search ---
 
+- (void)endSearchReading {
+    [searchReading stop];
+    [searchReading release];
+    searchReading = nil;
+}
+
 - (void)cancelPDFSearch {
     searchGeneration++;
     searchingPDF = NO;
+    [self endSearchReading];
     searchScannedPage = 0;
     [searchTimer invalidate];
     searchTimer = nil;
@@ -4481,69 +4536,88 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     [searchField selectText:nil];
 }
 
-- (void)advancePDFSearchWithBudget:(NSTimeInterval)budgetSeconds {
-    if (!searchingPDF || !document || [document kind] != LPDocumentKindPDF) {
-        [self cancelPDFSearch];
-        return;
+// Pages are added in order, whether they were searched or recognized later.
+- (void)addMatches:(NSArray *)found onPage:(NSUInteger)page {
+    NSUInteger at = 0;
+    for (LPSearchMatch *match in mutableSearchMatches) {
+        if (match->pageIndex == page) return;
+        if (match->pageIndex < page) at++;
     }
-    NSUInteger gen = searchGeneration;
-    NSUInteger total = [document pageCount];
-    NSTimeInterval start = LMMotionNow();
-    NSUInteger pagesThisSlice = 0;
+    if (![found count]) return;
+    [mutableSearchMatches replaceObjectsInRange:NSMakeRange(at, 0) withObjectsFromArray:found];
+    [searchMatches release];
+    searchMatches = [[NSArray alloc] initWithArray:mutableSearchMatches];
+    if (currentMatchIndex >= (NSInteger)at) currentMatchIndex += [found count];
+}
 
-    while (searchScannedPage < total) {
-        if (searchPagesPerSlice > 0 && pagesThisSlice >= searchPagesPerSlice) break;
-        if (pagesThisSlice > 0 && (LMMotionNow() - start) >= budgetSeconds) break;
-        NSArray *pageMatches = [document searchText:searchQuery onPage:searchScannedPage];
-        if (gen != searchGeneration) return;
-        if ([pageMatches count] > 0) {
-            [mutableSearchMatches addObjectsFromArray:pageMatches];
-            [searchMatches release];
-            searchMatches = [[NSArray alloc] initWithArray:mutableSearchMatches];
-            if (currentMatchIndex < 0) {
-                currentMatchIndex = 0;
-                [self revealMatch:[searchMatches objectAtIndex:0]];
-            }
-        }
-        searchScannedPage++;
-        pagesThisSlice++;
-    }
-
-    if (searchScannedPage >= total) {
-        searchingPDF = NO;
-        [searchTimer invalidate];
-        searchTimer = nil;
-        [searchMatches release];
-        searchMatches = [[NSArray alloc] initWithArray:mutableSearchMatches];
-        if ([searchMatches count] > 0 && currentMatchIndex < 0) {
-            currentMatchIndex = 0;
-            [self revealMatch:[searchMatches objectAtIndex:0]];
-        } else if ([searchMatches count] == 0 && [searchQuery length] > 0) {
-            [self setStatusBanner:@"No matches in this PDF" isError:NO];
-        }
-        [self refreshProgressIndicator];
-        [canvasView setNeedsDisplay:YES];
-        [self updateToolbarStates];
-        [surface setNeedsDisplay:YES];
-        return;
-    }
-
-    // Still indexing remaining pages: never flash "No matches" early!
+- (void)showSearchState {
     [self refreshProgressIndicator];
     [canvasView setNeedsDisplay:YES];
     [self updateToolbarStates];
     [surface setNeedsDisplay:YES];
-    if (!searchTimer) {
-        searchTimer = [NSTimer scheduledTimerWithTimeInterval:0.005
-                                                       target:self
-                                                     selector:@selector(searchTimerTick:)
-                                                     userInfo:nil
-                                                      repeats:YES];
-    }
 }
 
+- (void)startSearchPreferringPage:(NSInteger)page {
+    searchingPDF = YES;
+    searchScannedPage = searchUnread = 0;
+    searchPreferredPage = page;
+    searchStartedAt = LMMotionNow();
+    searchReading = [[document readPages:NSMakeRange(0, [document pageCount]) find:searchQuery] retain];
+    searchTimer = [NSTimer scheduledTimerWithTimeInterval:.03 target:self selector:@selector(searchTimerTick:)
+                                                 userInfo:nil repeats:YES];
+    [searchReading waitFor:.05];    // Most PDFs need no more
+    [self searchTimerTick:nil];
+}
+
+// Takes the pages searched since the last look. A page that never ends is
+// given up, and its thread with it, and the search goes on behind it.
 - (void)searchTimerTick:(NSTimer *)sender {
-    [self advancePDFSearchWithBudget:0.008];
+    if (!searchingPDF || !document || [document kind] != LPDocumentKindPDF) {
+        [self cancelPDFSearch];
+        return;
+    }
+    NSUInteger total = [document pageCount], before = searchScannedPage;
+    for (NSArray *found in [searchReading take:searchPagesPerSlice]) {
+        [self addMatches:found onPage:searchScannedPage];
+        if ([found count] && (NSInteger)searchScannedPage == searchPreferredPage) {
+            currentMatchIndex = -1;
+            for (LPSearchMatch *match in searchMatches) {
+                currentMatchIndex++;
+                if (match->pageIndex == searchScannedPage) break;
+            }
+            [self revealMatch:[searchMatches objectAtIndex:(NSUInteger)currentMatchIndex]];
+        }
+        searchScannedPage++;
+    }
+    if (currentMatchIndex < 0 && [searchMatches count]) {
+        currentMatchIndex = 0;
+        if (searchPreferredPage < 0) [self revealMatch:[searchMatches objectAtIndex:0]];
+    }
+    BOOL givenUp = NO;
+    if (searchReading && [searchReading timeOnPage] > LPPagePatience && [searchReading pagesTaken] == searchScannedPage) {
+        [self endSearchReading];
+        searchUnread++;
+        searchScannedPage++;
+        searchStuckAt = LMMotionNow();
+    }
+    if (!searchReading && searchScannedPage < total) {
+        searchReading = [[document readPages:NSMakeRange(searchScannedPage, total - searchScannedPage) find:searchQuery] retain];
+        givenUp = !searchReading && LMMotionNow() - MAX(searchStartedAt, searchStuckAt) > LPPagePatience;
+    }
+    if (searchScannedPage < total && !givenUp) {
+        if (!sender || searchScannedPage != before) [self showSearchState];
+        else [self refreshProgressIndicator];
+        return;
+    }
+    searchingPDF = NO;
+    [searchTimer invalidate];
+    searchTimer = nil;
+    [self endSearchReading];
+    if (givenUp || searchUnread) [self setStatusBanner:[searchMatches count]
+        ? @"Some pages could not be searched. This PDF may be damaged."
+        : @"No matches in the pages that could be read. This PDF may be damaged." isError:YES];
+    else if (![searchMatches count]) [self setStatusBanner:@"No matches in this PDF" isError:NO];
+    [self showSearchState];
 }
 
 - (void)searchSubmitted:(id)sender {
@@ -4577,10 +4651,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         return;
     }
 
-    searchingPDF = YES;
-    searchScannedPage = 0;
-    searchStartedAt = LMMotionNow();
-    [self advancePDFSearchWithBudget:0.012];
+    [self startSearchPreferringPage:-1];
 }
 - (void)revealMatch:(LPSearchMatch *)m {
     [self scrollToPage:m->pageIndex];
@@ -4596,6 +4667,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
 
 - (void)findNextMatch:(id)sender {
     if ([searchMatches count] == 0) return;
+    searchPreferredPage = -1;
     currentMatchIndex = (currentMatchIndex + 1) % (NSInteger)[searchMatches count];
     LPSearchMatch *m = [searchMatches objectAtIndex:(NSUInteger)currentMatchIndex];
     [self revealMatch:m];
@@ -4605,6 +4677,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
 
 - (void)findPrevMatch:(id)sender {
     if ([searchMatches count] == 0) return;
+    searchPreferredPage = -1;
     currentMatchIndex = (currentMatchIndex - 1 + (NSInteger)[searchMatches count]) % (NSInteger)[searchMatches count];
     LPSearchMatch *m = [searchMatches objectAtIndex:(NSUInteger)currentMatchIndex];
     [self revealMatch:m];
@@ -5031,40 +5104,26 @@ static NSString *lpZoomModeString(BOOL fit, BOOL widthOnly) {
     [searchQuery release];
     searchQuery = q;
     [mutableSearchMatches removeAllObjects];
-    if ([q length]) {
-        NSArray *all = [document searchText:q];
-        if ([all count]) [mutableSearchMatches addObjectsFromArray:all];
+    [searchMatches release];
+    searchMatches = [NSArray new];
+    currentMatchIndex = -1;
+    if ([q length] && window) {
+        [self startSearchPreferringPage:preferredPageIndex];
+        return;
     }
+    if ([q length]) [mutableSearchMatches addObjectsFromArray:[document searchText:q]];
     [searchMatches release];
     searchMatches = [[NSArray alloc] initWithArray:mutableSearchMatches];
-    currentMatchIndex = -1;
-    if ([searchMatches count] > 0) {
-        NSInteger chosen = -1;
-        if (preferredPageIndex >= 0) {
-            for (NSUInteger idx = 0; idx < [searchMatches count]; idx++) {
-                LPSearchMatch *m = [searchMatches objectAtIndex:idx];
-                if ((NSInteger)m->pageIndex == preferredPageIndex) {
-                    chosen = (NSInteger)idx;
-                    break;
-                }
+    if ([searchMatches count]) {
+        currentMatchIndex = 0;
+        if (preferredPageIndex < 0) currentPage = ((LPSearchMatch *)[searchMatches objectAtIndex:0])->pageIndex;
+        for (NSUInteger idx = 0; idx < [searchMatches count]; idx++)
+            if ((NSInteger)((LPSearchMatch *)[searchMatches objectAtIndex:idx])->pageIndex == preferredPageIndex) {
+                currentMatchIndex = (NSInteger)idx;
+                break;
             }
-        }
-        if (chosen >= 0) {
-            currentMatchIndex = chosen;
-            if (window) [self revealMatch:[searchMatches objectAtIndex:(NSUInteger)chosen]];
-        } else if (preferredPageIndex < 0) {
-            currentMatchIndex = 0;
-            if (window) [self revealMatch:[searchMatches objectAtIndex:0]];
-            else currentPage = ((LPSearchMatch *)[searchMatches objectAtIndex:0])->pageIndex;
-        } else {
-            currentMatchIndex = 0;
-        }
     }
-    if (window) {
-        [canvasView setNeedsDisplay:YES];
-        [self updateToolbarStates];
-        [surface setNeedsDisplay:YES];
-    }
+    if (window) [self showSearchState];
 }
 
 - (NSDictionary *)lumenConsoleSelection {
@@ -5165,6 +5224,16 @@ static NSString *lpZoomModeString(BOOL fit, BOOL widthOnly) {
     return ctx;
 }
 
+// One turn of the run loop, while there is time. Assistant gives up after three seconds.
+static BOOL lpWaitUntil(NSDate *limit) {
+    if ([limit timeIntervalSinceNow] <= 0) return NO;
+    [[LMLifetime shared] beginCommand];
+    [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:
+        [limit earlierDate:[NSDate dateWithTimeIntervalSinceNow:.02]]];
+    [[LMLifetime shared] endCommand];
+    return YES;
+}
+
 - (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
     NSDictionary *safeArgs = [args isKindOfClass:[NSDictionary class]] ? args : [NSDictionary dictionary];
 
@@ -5232,6 +5301,8 @@ static NSString *lpZoomModeString(BOOL fit, BOOL widthOnly) {
             : @"";
         if ([findStr length] && [document kind] == LPDocumentKindPDF) {
             [self applySearchQuery:findStr preferringPage:targetZeroPage];
+            NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:1.5];
+            while (searchingPDF && lpWaitUntil(limit)) { }
         }
 
         if (window) [self activateWindow];
@@ -5278,9 +5349,15 @@ static NSString *lpZoomModeString(BOOL fit, BOOL widthOnly) {
         NSMutableArray *hits = [NSMutableArray array];
         NSUInteger totalHits = 0;
         NSUInteger nPages = [document pageCount];
-        for (NSUInteger p = 0; p < nPages; p++) {
-            NSString *ptxt = [document readableTextForPage:p];
-            if (![ptxt length]) continue;
+        LPDocument *source = [[document retain] autorelease];
+        LPReading *reading = [source readPages:NSMakeRange(0, nPages) find:nil];
+        NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:2];
+        while (reading && ![reading waitFor:0] && lpWaitUntil(limit)) { }
+        [reading stop];
+        BOOL complete = [reading waitFor:0];
+        NSArray *texts = [reading take:0];
+        for (NSUInteger p = 0; p < [texts count]; p++) {
+            NSString *ptxt = [texts objectAtIndex:p];
             NSRange searchRange = NSMakeRange(0, [ptxt length]);
             while (searchRange.location < [ptxt length] && searchRange.length > 0) {
                 NSRange found = [ptxt rangeOfString:q options:NSCaseInsensitiveSearch range:searchRange];
@@ -5301,9 +5378,11 @@ static NSString *lpZoomModeString(BOOL fit, BOOL widthOnly) {
         }
         return [NSDictionary dictionaryWithObjectsAndKeys:
             [NSNumber numberWithBool:YES], @"ok",
-            ([document filePath] ?: @""), @"path",
-            ([document fileName] ?: @""), @"filename",
+            ([source filePath] ?: @""), @"path",
+            ([source fileName] ?: @""), @"filename",
             [NSNumber numberWithUnsignedInteger:nPages], @"page_count",
+            [NSNumber numberWithUnsignedInteger:[texts count]], @"pages_searched",
+            [NSNumber numberWithBool:complete], @"complete",
             q, @"query",
             [NSNumber numberWithUnsignedInteger:totalHits], @"total_matches",
             hits, @"matches",

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LPModels.h"
 #import "../kit/LumenFormats.h"
+#import "../kit/LumenMotion.h"
 #import "../kit/LumenPhoto.h"
 #import "../kit/LumenWaiting.h"
 #include <poppler.h>
@@ -677,6 +678,7 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
 }
 
 #import "LPDrawing.inc"
+#import "LPReading.inc"
 
 // --- LPDocument ---
 
@@ -1144,6 +1146,7 @@ static BOOL LPPictureTooLarge(LMPhotoFacts facts, NSError **outError) {
 
 - (void)dealloc {
     if (drawer) [self stopDrawing];
+    [self stopReading];
     if (popplerDoc) {
         g_object_unref((PopplerDocument *)popplerDoc);
         popplerDoc = NULL;
@@ -1738,15 +1741,18 @@ static BOOL LPPictureTooLarge(LMPhotoFacts facts, NSError **outError) {
     }
     g_list_free_full(matches, (GDestroyNotify)poppler_rectangle_free);
     g_object_unref(page);
-    NSString *recognized = [results count] ? nil : [self recognizedTextForPage:pageIndex];
-    if (recognized && [recognized rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound) {
-        LPSearchMatch *m = [[[LPSearchMatch alloc] init] autorelease];
-        m->pageIndex = pageIndex;
-        m->rect = NSMakeRect(0, 0, pw, ph);
-        m->wholePage = YES;
-        [results addObject:m];
-    }
-    return results;
+    return [results count] ? results : [self recognizedMatchesFor:query onPage:pageIndex];
+}
+
+- (NSArray *)recognizedMatchesFor:(NSString *)query onPage:(NSUInteger)pageIndex {
+    NSString *recognized = [self recognizedTextForPage:pageIndex];
+    if (![query length] || !recognized ||
+        [recognized rangeOfString:query options:NSCaseInsensitiveSearch].location == NSNotFound) return [NSArray array];
+    LPSearchMatch *m = [[[LPSearchMatch alloc] init] autorelease];
+    m->pageIndex = pageIndex;
+    m->rect.size = [self sourceSizeForPage:pageIndex];
+    m->wholePage = YES;
+    return [NSArray arrayWithObject:m];
 }
 
 - (NSArray *)searchText:(NSString *)query {
@@ -1761,6 +1767,7 @@ static BOOL LPPictureTooLarge(LMPhotoFacts facts, NSError **outError) {
 
 - (NSString *)textForPage:(NSUInteger)pageIndex {
     if (kind != LPDocumentKindPDF || !popplerDoc || pageIndex >= pageCount) return @"";
+    if (drawer) return [self promptTextForPage:pageIndex];
     PopplerPage *page = poppler_document_get_page((PopplerDocument *)popplerDoc, (int)pageIndex);
     if (!page) return @"";
     char *txt = poppler_page_get_text(page);
