@@ -10,7 +10,7 @@ if [[ ${1:-} != inside ]]; then
     for kind in ${LUMEN_TEST_SOURCES:-snap flatpak setup reference preview bridge candidate install conflict}; do
         user=()
         if [[ $kind != snap && $kind != candidate ]]; then user=(--userns=keep-id:uid=1000,gid=1000 --user 1000); fi
-        nice -n 15 podman run --init --rm --network=none "${user[@]}" \
+        nice -n 15 podman run --init --rm --network=none ${user[@]+"${user[@]}"} \
             -v "$PWD/store:/work/store:ro" -v "$PWD/build/store/LumenStore.app:/opt/LumenStore.app:ro" \
             -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/build/store/sources:/out" \
             "$image" dbus-run-session -- xvfb-run -a -s '-screen 0 1440x960x24' bash store/sources-ui-test inside "$kind"
