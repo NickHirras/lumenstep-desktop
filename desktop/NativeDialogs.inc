@@ -2,8 +2,8 @@
 // Transient shell views. labwc owns Alt+Tab and window identity. Only
 // selection indices and presentation serials travel back to the service.
 static NSImage *dialogImage(NSDictionary *item) {
-    NSData *bytes = [[NSData alloc] initWithBase64EncodedString:[item objectForKey:@"image"] options:0];
-    NSImage *image = [[NSImage alloc] initWithData:bytes] ?: [[NSImage alloc] initWithSize:NSMakeSize(1, 1)];
+    NSData *bytes = [[NSData alloc] initWithBase64EncodedString:[item objectForKey:@"image"] ?: @"" options:0];
+    NSImage *image = [LMPhotoMake(bytes, 1024, NULL) retain] ?: [[NSImage alloc] initWithSize:NSMakeSize(1, 1)];
     [bytes release];
     return [image autorelease];
 }

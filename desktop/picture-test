@@ -1,0 +1,9 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Pictures the shell is sent, in a disposable container with no network.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+podman run --rm --init --network=none --security-opt label=disable -v "$PWD:/work:ro" -w /work \
+    "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -MF /dev/null -o /tmp/picture-test desktop/picture-test.m $(gnustep-config --gui-libs)
+    timeout -k 2 300 xvfb-run -a /tmp/picture-test'

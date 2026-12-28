@@ -93,6 +93,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **A copy to a Dock folder** that was cut off left half a file with the right name. It gets its name only when it is whole. Covered by `desktop/test_dock_stacks.py`.
 - **Another program could pose as the network menu** in the panel. Covered by `desktop/test_tray.py`.
 - **A damaged picture** closed the widgets or the wallpaper. It is shown as no picture. Covered by `desktop/test_backgrounds.py`.
+- **A picture made to fill the memory** in a message, a tray icon, Quick Look or the media controls could take the desktop's shell with it, and a large photo was kept whole to be shown small. Each is kept at the size it is shown, and one that is too large is shown as no picture. Covered by `desktop/picture-test`.
 - **Text read from the screen** was gone after signing out. It is kept as a draft in Editor.
 - **A copy to Trash that was cut off** left items without the place they came from, so they could not be put back. That is written first now. Covered by `desktop/test_home_screen.py`.
 - **A phone's photo** lay on its side in Clipboard History. Covered by `desktop/test_clipboard.py`.

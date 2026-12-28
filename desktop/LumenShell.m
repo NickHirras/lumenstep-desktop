@@ -3,6 +3,7 @@
 #import "../kit/LumenMotion.h"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenArchive.h"
+#import "../kit/LumenPhoto.h"
 #import <GNUstepGUI/GSDisplayServer.h>
 #include <errno.h>
 #include <poll.h>
@@ -37,14 +38,15 @@ static void sendEvent(NSDictionary *event) {
 
 // The service sends the whole Dock and every result again when one thing in
 // them changes, and the panel draws its cue on each frame of its motion.
-// Decode a picture once. One that cannot be read is drawn as nothing.
+// Decode a picture once, no larger than it is shown on a dense display. One
+// that cannot be read, or that would fill the memory, is drawn as nothing.
 static NSImage *shellImage(NSString *encoded) {
     static NSMutableDictionary *cache;
     if (![encoded isKindOfClass:[NSString class]]) encoded = @"";
     NSImage *image = [cache objectForKey:encoded];
     if (image) return image;
     NSData *data = [[NSData alloc] initWithBase64EncodedString:encoded options:0];
-    image = [data length] ? [[NSImage alloc] initWithData:data] : nil;
+    image = [LMPhotoMake(data, 512, NULL) retain];
     if (!image) image = [[NSImage alloc] initWithSize:NSMakeSize(1, 1)];
     [data release];
     if (!cache) cache = [NSMutableDictionary new];
@@ -306,7 +308,7 @@ static void shellRound(NSRect r, NSColor *fill) {
 - (id)initWithState:(NSDictionary *)message {
     self = [super initWithFrame:NSMakeRect(0,0,284,74)];
     state = [message retain];
-    icon = [[NSImage alloc] initWithData:[message objectForKey:@"data"]];
+    icon = [LMPhotoMake([message objectForKey:@"data"], 128, NULL) retain];
     return self;
 }
 - (void)drawRect:(NSRect)rect {

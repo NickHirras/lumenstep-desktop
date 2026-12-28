@@ -1324,7 +1324,7 @@ static LMIcon dockIconForPath(NSString *path) {
     NSString *b64 = ql ? [ql objectForKey:@"image_png_b64"] : nil;
     if ([b64 isKindOfClass:[NSString class]] && [b64 length]) {
         NSData *data = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
-        if (data) qlImage = [[NSImage alloc] initWithData:data];
+        qlImage = [LMPhotoMake(data, 1024, NULL) retain];
         [data release];
     }
     if (first) [self startEntrance];

@@ -823,7 +823,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         NSImage *icon = [icons objectForKey:data];
         if (!icon) {
             NSData *png = [[NSData alloc] initWithBase64EncodedString:data options:0];
-            icon = [[[NSImage alloc] initWithData:png] autorelease];
+            icon = LMPhotoMake(png, 128, NULL);
             [png release];
             if (icon) [icons setObject:icon forKey:data];
         }
