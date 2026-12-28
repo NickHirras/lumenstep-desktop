@@ -64,6 +64,8 @@ def _plain(word: str) -> str:
 
 
 _ACCENTED_KEY = re.compile(rb'(?<=\n)(?!00-)([^\t\n]*[\x80-\xff][^\t\n]*)(?=\t)')
+# Lines in a row that start with the same two bytes. An index is sorted, so there are few such runs.
+_RUN = re.compile(rb'\n([^\n]{2})[^\n]*+(?:\n\1[^\n]*+)*+')
 
 
 class _Database:
@@ -78,6 +80,10 @@ class _Database:
                 raise ValueError(f'{index} is not a dictionary index.')
             # bytes.lower() changes ASCII only, so offsets still match the file.
             self.keys = b'\n' + handle.read().lower()
+        # Where each run is, so a lookup reads a page or two of the index and not megabytes.
+        self.runs: dict[bytes, list[tuple[int, int]]] = {}
+        for found in _RUN.finditer(self.keys):
+            self.runs.setdefault(found[1], []).append(found.span())
         # Entries filed under accented letters, by the same word without them.
         self.accented: dict[str, list[bytes]] = {}
         for found in _ACCENTED_KEY.finditer(self.keys):
@@ -159,11 +165,13 @@ class _Database:
         lines = []
         with open(self.index, 'rb') as handle:
             for key in dict.fromkeys([key, *self.accented.get(_plain(word), [])]):
-                at = self.keys.find(b'\n' + key + b'\t')
-                while at >= 0 and len(lines) < limit:
-                    handle.seek(at)
-                    lines.append(handle.readline(4096))
-                    at = self.keys.find(b'\n' + key + b'\t', at + 1)
+                line = b'\n' + key + b'\t'
+                for start, end in self.runs.get(line[1:3], []):
+                    at = self.keys.find(line, start, end)
+                    while at >= 0 and len(lines) < limit:
+                        handle.seek(at)
+                        lines.append(handle.readline(4096))
+                        at = self.keys.find(line, at + 1, end)
         rows, seen = [], set()
         for line in lines:
             try:

@@ -123,6 +123,24 @@ class DictionaryTests(Fixture):
         self.assertEqual([entry['headword'] for entry in ref.lookup_offline_dictionary('resume')['entries']],
                          ['resume', 'résumé'])
 
+    def test_an_index_in_any_order_gives_every_entry(self):
+        write_dictionary(self.dir, 'wn', {
+            'a': 'a\n    n 1: the first letter\n', 'harbor': 'harbor\n    n 1: a port\n',
+            'hat': 'hat\n    n 1: worn on the head\n', 'zebra': 'zebra\n    n 1: a striped animal\n'})
+        index = self.dir / 'wn.index'
+        a, harbor, hat, zebra = index.read_text().splitlines()
+        # Words that start alike are apart, a line is empty, and the last one has no end.
+        again = harbor.replace('harbor', 'Harbor', 1).rpartition('\t')[0] + '\tH'
+        index.write_text('\n'.join((harbor, zebra, '', 'x', a, hat, again)))
+        for word in ('a', 'harbor', 'hat', 'zebra'):
+            with self.subTest(word=word):
+                self.assertEqual(ref.lookup_offline_dictionary(word)['headword'], word)
+        [database] = ref._databases()
+        self.assertEqual(len(database.lookup('harbor', 8)), 2)
+        self.assertEqual(len(database.lookup('harbor', 1)), 1)
+        for word in ('x', 'ha', 'harb', 'b'):
+            self.assertEqual(database.lookup(word, 8), [], word)
+
     def test_missing_words_and_no_dictionaries(self):
         write_dictionary(self.dir, 'wn', ENTRIES)
         found = ref.lookup_offline_dictionary('zzyzx')
@@ -172,6 +190,14 @@ class InstalledDictionaryTests(unittest.TestCase):
             self.assertTrue(found['found'] and found['summary_one_line'], word)
             self.assertLessEqual(len(found['summary_one_line']), ref.MAX_SUMMARY_CHARS)
         self.assertLess(sorted(times)[len(times) // 2], .025)
+
+    def test_every_word_is_found_where_the_whole_index_has_it(self):
+        for database in ref._databases():
+            lines = database.keys[1:].split(b'\n')
+            for line in lines[::4001]:
+                key = line.partition(b'\t')[0]
+                found = database.keys.find(b'\n' + key + b'\t')
+                self.assertTrue(any(start <= found < end for start, end in database.runs[(key + b'\t')[:2]]), key)
 
 
 def record(family, style='Regular', weight='80', spacing='', lang='en|el', file='/usr/share/fonts/a.ttf'):
