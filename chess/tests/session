@@ -17,11 +17,30 @@ wlr-randr --output "$output" --custom-mode 1600x1000 || true
 
 python3 -u /desktop/shell.py >/out/shell.log 2>&1 &
 shell_pid=$!
-for _ in {1..60}; do
-    if test -e /out/ready; then break; fi
-    sleep 0.1
-done
-test -e /out/ready
+# A busy computer answers late, so each step waits for what it should have caused and
+# says what never came. Only pictures wait a set time, for the movement to end.
+tree() { python3 /work/chess/tests/access.py >"/out/$1.txt" || true; }
+until_true() { # what is waited for, command...
+    local what=$1 deadline=$((SECONDS + 20)); shift
+    until "$@"; do
+        if ((SECONDS >= deadline)); then echo "Never came: $what" >&2; return 1; fi
+        sleep .1
+    done
+}
+read_all() { # name, pattern...
+    local name=$1 pattern; shift
+    tree "$name"
+    for pattern; do grep -q -- "$pattern" "/out/$name.txt" || return 1; done
+}
+read_none() { tree "$1"; grep -q Chessboard "/out/$1.txt" && ! grep -q -- "$2" "/out/$1.txt"; }
+shows() { until_true "$*" read_all "$@"; }     # a screen reader finds every pattern
+hides() { until_true "$* gone" read_none "$@"; } # and no longer finds this one
+has_lines() { [ "$(grep -c -- "$2" "$1")" -ge "$3" ]; }
+logged() { until_true "$2 in $1" has_lines "$1" "$2" "${3:-1}"; }
+ended() { ! kill -0 "$1" 2>/dev/null; }
+closed() { ! pgrep -x LumenChess >/dev/null; }
+ctrl() { wtype -M ctrl -s 60 -k "$1" -s 60 -m ctrl; }
+until_true "the desktop" test -e /out/ready
 
 exec 3> >(python3 /desktop/pointer.py)
 point() {
@@ -35,18 +54,11 @@ click() {
     echo down >&3; sleep .06; echo up >&3
     sleep .35
 }
-wait_active() {
-    for _ in {1..60}; do
-        if wlrctl toplevel list | grep -q "^LumenChess:"; then
-            wlrctl toplevel focus app_id:LumenChess 2>/dev/null || true
-            if wlrctl toplevel list state:active | grep -q "^LumenChess:"; then return 0; fi
-        fi
-        sleep 0.1
-    done
-    echo "Timed out waiting for active LumenChess window" >&2
-    wlrctl toplevel list >&2 || true
-    return 1
+active() {
+    wlrctl toplevel focus app_id:LumenChess 2>/dev/null || true
+    wlrctl toplevel list state:active | grep -q "^LumenChess:"
 }
+wait_active() { until_true "the Chess window" active; }
 
 # Launch Chess on native Wayland.
 # Close demo-auto-started LumenEditor window so Chess has a clean desktop stage
@@ -67,7 +79,6 @@ if command -v orca && command -v Xvfb; then
     DISPLAY=:72 GDK_BACKEND=x11 orca --debug-file=/tmp/orca-debug --disable=speech,braille --no-setup >/out/orca.log 2>&1 &
     sleep 1
 fi
-tree() { python3 /work/chess/tests/access.py >"/out/$1.txt"; }
 bash /work/chess/start >/out/chess.log 2>&1 &
 wait_active
 sleep 0.8
@@ -75,44 +86,26 @@ sleep 0.8
 pid=$(pgrep -x LumenChess | head -1)
 grep -q "libgnustep-wayland" "/proc/$pid/maps"
 grep -q "Lumen.theme/Lumen" "/proc/$pid/maps"
-for _ in {1..30}; do
-    if grep -aq "DBusMenu" "$XDG_RUNTIME_DIR/lumen-active" 2>/dev/null; then break; fi
-    sleep 0.15
-done
-grep -aq "DBusMenu" "$XDG_RUNTIME_DIR/lumen-active"
-for _ in {1..30}; do
-    if grep -q "UCI engine ready: Stockfish" /out/chess.log; then break; fi
-    sleep 0.1
-done
-grep -q "UCI engine ready: Stockfish" /out/chess.log
+until_true "the window's menus" grep -aqs DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+logged /out/chess.log "UCI engine ready: Stockfish"
 
 # Move pointer out of the way and capture clean start screenshot
 point 1580 980
 sleep 0.3
 grim /shots/01-start-slate.png
-tree start
+shows start 'Chessboard, White at bottom' 'e2, White pawn'
 wtype -k space
-sleep .25
-tree source
+shows source 'e2, White pawn, selected'
 wtype -k Up -k Up
-sleep .35
-tree selected
-wtype -M ctrl -k f -m ctrl
-sleep .25
-tree rotated
-grep -q 'Black at bottom' /out/rotated.txt
-grep -q 'e4, empty, legal move .*focused' /out/rotated.txt
-grep -q 'e2, White pawn, selected' /out/rotated.txt
+shows selected 'e4, empty, legal move .*focused' 'e2, White pawn, selected'
+ctrl f
+shows rotated 'Black at bottom' 'e4, empty, legal move .*focused' 'e2, White pawn, selected'
 wtype -k Up
-sleep .25
-tree moved
-grep -q 'e3, empty, legal move .*focused' /out/moved.txt
-wtype -M ctrl -k f -m ctrl
-sleep .25
-grep -q 'e4, empty, legal move .*focused' /out/selected.txt
-grep -q 'e2, White pawn, selected' /out/selected.txt
+shows moved 'e3, empty, legal move .*focused'
+ctrl f
+shows returned 'White at bottom' 'e2, White pawn, selected'
 wtype -k Escape
-sleep .2
+hides cleared 'e2, White pawn, selected'
 
 read -r bx by bs < <(python3 - <<'PY'
 import cairo
@@ -152,13 +145,8 @@ read -r x2 y2 < <(sq_xy 4 3)
 click "$x1" "$y1"
 click "$x2" "$y2"
 
-# Wait for Stockfish reply
-for _ in {1..40}; do
-    if grep -q "Engine played:" /out/chess.log; then break; fi
-    sleep 0.15
-done
-grep -q "Move committed: e4" /out/chess.log
-grep -q "Engine played:" /out/chess.log
+logged /out/chess.log "Move committed: e4"
+logged /out/chess.log "Engine played:"
 
 # Drag the knight g1 to f3.
 read -r x1 y1 < <(sq_xy 6 0)
@@ -168,13 +156,8 @@ echo down >&3
 sleep .1
 point "$x2" "$y2"
 echo up >&3
-sleep .3
-for _ in {1..40}; do
-    if [ "$(grep -c "Engine played:" /out/chess.log)" -ge 2 ]; then break; fi
-    sleep 0.15
-done
-grep -q "Move committed: Nf3" /out/chess.log
-test "$(grep -c "Engine played:" /out/chess.log)" -ge 2
+logged /out/chess.log "Move committed: Nf3"
+logged /out/chess.log "Engine played:" 2
 
 # Select White bishop on f1 to show legal move dots cleanly in midgame screenshot!
 read -r x1 y1 < <(sq_xy 5 0)
@@ -183,9 +166,7 @@ point 1580 980
 sleep 0.3
 grim /shots/02-computer-midgame.png
 wtype -k Escape -k Page_Up
-sleep .4
-tree review
-grep -q 'White knight from g1 to f3 selected' /out/review.txt
+shows review 'White knight from g1 to f3 selected'
 echo "dark 3467cc 0" >"$XDG_RUNTIME_DIR/lumen-appearance"
 sleep .8
 grim /shots/06-dark-review.png
@@ -195,12 +176,8 @@ echo "light 3467cc 0" >"$XDG_RUNTIME_DIR/lumen-appearance"
 sleep .6
 
 # Test Hint via Ctrl+H keyboard shortcut!
-wtype -M ctrl -k h -m ctrl
-for _ in {1..40}; do
-    if grep -q "Hint suggested:" /out/chess.log; then break; fi
-    sleep 0.15
-done
-grep -q "Hint suggested:" /out/chess.log
+ctrl h
+logged /out/chess.log "Hint suggested:"
 
 # Inspect the global Game menu with a hint on the board.
 click 162 17
@@ -211,18 +188,15 @@ wtype -k Escape
 sleep 0.35
 
 # Test Copy FEN via Ctrl+Shift+C and verify Wayland clipboard!
-wtype -M ctrl -M shift -k c -m shift -m ctrl
-sleep 0.4
-grep -q "Copied FEN:" /out/chess.log
+wtype -M ctrl -M shift -s 60 -k c -s 60 -m shift -m ctrl
+logged /out/chess.log "Copied FEN:"
 
 # Test Undo via Ctrl+Z
-wtype -M ctrl -k z -m ctrl
-sleep 0.5
-grep -q "Undo performed" /out/chess.log
-wtype -M ctrl -M shift -k z -m shift -m ctrl
-sleep .4
-tree redo
-grep -q 'White knight from g1 to f3' /out/redo.txt
+ctrl z
+logged /out/chess.log "Undo performed"
+hides undone 'White knight from g1 to f3'
+wtype -M ctrl -M shift -s 60 -k z -s 60 -m shift -m ctrl
+shows redo 'White knight from g1 to f3'
 
 # Test Maximize (uncluttered!)
 wlrctl toplevel maximize app_id:LumenChess
@@ -232,9 +206,8 @@ sleep 0.25
 grim /shots/04-maximized.png
 
 # Close first instance cleanly
-wtype -M ctrl -k w -m ctrl
-sleep .7
-if kill -0 "$pid" 2>/dev/null; then echo "Still running after close"; exit 1; fi
+ctrl w
+until_true "Chess closing" ended "$pid"
 state="$HOME/.local/state/lumenstep/chess/session.plist"
 test -s "$state"
 mv "$state" /tmp/computer.plist
@@ -246,8 +219,9 @@ FEN
 
 bash /work/chess/start -LCMode 2p -LCTheme walnut -LCFile /tmp/promo.fen >/out/chess-promo.log 2>&1 &
 wait_active
-sleep 0.8
-grep -q "Loaded game from /tmp/promo.fen" /out/chess-promo.log
+logged /out/chess-promo.log "Loaded game from /tmp/promo.fen"
+shows loaded 'e7, White pawn'
+sleep .5
 
 # Detect Warm Walnut board coordinates (dark square #9b6e4a)
 point 1580 980
@@ -279,24 +253,22 @@ read -r x1 y1 < <(sq_xy 4 6)
 read -r x2 y2 < <(sq_xy 3 7)
 click "$x1" "$y1"
 click "$x2" "$y2"
-sleep 0.35
+shows promotion 'Promote to White queen .*focused'
+sleep .35
 grim /shots/05-promotion-walnut.png
-tree promotion
-grep -q 'Promote to White queen .*focused' /out/promotion.txt
 wtype -k Escape
-sleep .25
+hides unpromoted 'Promote to White queen'
 click "$x1" "$y1"
 click "$x2" "$y2"
+shows promoting 'Promote to White queen .*focused'
 
 # Press q to promote to Queen -> exd8=Q+ (or checkmate!)
 wtype -k q
-sleep 0.45
-tree mate
-grep -q "Checkmate" /out/mate.txt
-grep -q "Move committed: exd8=Q" /out/chess-promo.log
+shows mate Checkmate
+logged /out/chess-promo.log "Move committed: exd8=Q"
 
 wlrctl toplevel close app_id:LumenChess
-sleep 0.5
+until_true "Chess closing" closed
 
 # --- Test 3: Verify build/chess fallback binary + built-in AI fallback + PGN load ---
 cat > /tmp/sample.pgn <<'PGN'
@@ -315,19 +287,16 @@ LUMEN_CHESS_APP=/work/build/chess/LumenChess.app/LumenChess \
 LUMEN_CHESS_ENGINE=builtin \
 bash /work/chess/start -LCMode computer -LCTheme sage -LCFile /tmp/sample.pgn >/out/chess-fallback.log 2>&1 &
 wait_active
-sleep 0.7
-grep -q "engine=Computer" /out/chess-fallback.log
-grep -q "Loaded game from /tmp/sample.pgn (plies=10)" /out/chess-fallback.log
-wtype -M ctrl -k h -m ctrl
-sleep .6
-grep -q "Hint suggested" /out/chess-fallback.log
-wtype -M ctrl -k n -m ctrl
-sleep .35
+logged /out/chess-fallback.log "engine=Computer"
+logged /out/chess-fallback.log "Loaded game from /tmp/sample.pgn (plies=10)"
+ctrl h
+logged /out/chess-fallback.log "Hint suggested"
+ctrl n
+shows fresh 'e2, White pawn'
 wtype -k space -k Up -k Up -k Return
-sleep .7
-grep -q "Fallback AI played" /out/chess-fallback.log
+logged /out/chess-fallback.log "Fallback AI played"
 wlrctl toplevel close app_id:LumenChess
-sleep 0.5
+until_true "Chess closing" closed
 
 # Resume the computer game in a compact viewport using a disposable checkpoint.
 python3 - "$state" <<'PYTHON'
@@ -341,27 +310,22 @@ PYTHON
 LUMEN_REDUCED_MOTION=YES LUMEN_CHESS_ENGINE=builtin bash /work/chess/start -LCMode 2p >/out/chess-resume.log 2>&1 &
 pid=$!
 wait_active
-sleep .6
-tree resume
-grep -q 'f3, White knight' /out/resume.txt
+shows resume 'f3, White knight'
+sleep .5
 grim /shots/07-compact.png
 wtype -k F6
 sleep .4
 grim /shots/08-moves.png
 wtype -k Escape
 sleep .3
-wtype -M ctrl -k n -m ctrl
-sleep .3
+ctrl n
+shows again 'e2, White pawn'
 wtype -k space -k Up -k Up -k Return
-sleep .45
-wtype -M ctrl -k f -m ctrl
-sleep .4
-tree flipped
+shows opened 'e4, White pawn, last move to'
+ctrl f
+shows flipped 'Black at bottom'
 wtype -k Down -k Down -k Down -k space -k Up -k Up -k Return
-sleep .4
-tree black
-grep -q 'Black at bottom. White to move' /out/black.txt
-grep -q 'e5, Black pawn, last move to .*focused' /out/black.txt
+shows black 'Black at bottom. White to move' 'e5, Black pawn, last move to .*focused'
 # Keep enough logical height for the minimum window plus panel and dock at 2x.
 point 40 40
 wlr-randr --output "$output" --custom-mode 2048x1440
@@ -369,14 +333,11 @@ for scale in 1.25 1.5 2; do
     wlr-randr --output "$output" --scale "$scale"
     sleep .6
     wtype -k Left -k Right
-    sleep .2
-    tree "scale-$scale"
-    grep -q 'e5, Black pawn, last move to .*focused' "/out/scale-$scale.txt"
+    shows "scale-$scale" 'e5, Black pawn, last move to .*focused'
     grim "/shots/scale-$scale.png"
 done
-wtype -M ctrl -k q -m ctrl
-sleep .5
-if kill -0 "$pid" 2>/dev/null; then exit 1; fi
+ctrl q
+until_true "Chess quitting" ended "$pid"
 if test -f /tmp/orca-debug; then
     grep -i "Changing locus of focus" /tmp/orca-debug > /out/focus.log
     grep -q "White pawn" /out/focus.log
