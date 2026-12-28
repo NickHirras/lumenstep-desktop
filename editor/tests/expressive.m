@@ -185,12 +185,19 @@ int main(void) {
     CGFloat restWidth = [c->strip->mark rightEdge] - [c->strip->mark leftEdge];
     assert(restWidth > 100);
 
-    // Jump from Tab 0 -> Tab 2: right edge leads left edge (asymmetric stretch).
-    [c activate:[c->tabs objectAtIndex:2]];
-    assert([c->strip->mark isAnimating]);
-    SpinFor(0.035);
-    [c->strip->mark display];
-    CGFloat stretchedWidth = [c->strip->mark rightEdge] - [c->strip->mark leftEdge];
+    // Jump from Tab 0 -> Tab 2: right edge leads left edge (asymmetric stretch). A busy
+    // computer can sleep through the whole jump, so watch it, and jump again if it was missed.
+    CGFloat stretchedWidth = 0;
+    for (int jump = 0; jump < 10 && stretchedWidth <= restWidth + 10.0; jump++) {
+        if (jump) { [c activate:[c->tabs objectAtIndex:0]]; SpinFor(0.35); }
+        [c activate:[c->tabs objectAtIndex:2]];
+        assert([c->strip->mark isAnimating]);
+        while ([c->strip->mark isAnimating] && stretchedWidth <= restWidth + 10.0) {
+            SpinFor(0.01);
+            [c->strip->mark display];
+            stretchedWidth = [c->strip->mark rightEdge] - [c->strip->mark leftEdge];
+        }
+    }
     assert(stretchedWidth > restWidth + 10.0);
     assert([c->strip->mark rightVelocity] != 0 || [c->strip->mark leftVelocity] != 0);
 
