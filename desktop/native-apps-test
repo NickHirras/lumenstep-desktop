@@ -72,10 +72,19 @@ native_app LumenMail Mail 'Demo: 10 rows'
 point 1599 999
 grim /out/native-mail.png
 click 544 348
-click 1302 163
-click 1302 163
-grep -q 'Flagged: 1' /out/Mail.log
-grep -q 'Flagged: 0' /out/Mail.log
+# The star is the last button of the reading toolbar. Its key does the same.
+# wtype makes up a keymap in which Shift changes no letter, so it can't press
+# the menu's Ctrl+Shift+L, which a real keyboard can.
+click 1405 169
+test "$(grep -c 'Flagged: 1' /out/Mail.log)" = 1
+click 1405 169
+test "$(grep -c 'Flagged: 0' /out/Mail.log)" = 1
+wtype -s 250 -k s
+sleep .4
+test "$(grep -c 'Flagged: 1' /out/Mail.log)" = 2
+wtype -s 250 -k s
+sleep .4
+test "$(grep -c 'Flagged: 0' /out/Mail.log)" = 2
 click 543 214
 wtype -s 250 -d 70 'palette' -k Return
 sleep .6
