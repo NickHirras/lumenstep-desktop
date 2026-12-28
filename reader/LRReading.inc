@@ -63,7 +63,7 @@
         byline = @"Press Escape to clear search or try another scope.";
     } else if (![store totalArticleCount] && ![[store feeds] count]) {
         headline = @"Welcome to Reader";
-        byline = @"Choose Subscribe and enter the address of a site you like to read. Import, under Folders, brings in the list of another reader (an OPML file).";
+        byline = @"Choose Subscribe and enter the address of a site you like to read. Import Feed List, in the Reader menu, brings in the list of another one (an OPML file).";
     } else if (activeFilter == LRFilterUnread) {
         headline = @"All caught up";
         byline = @"No unread articles in this view.";
@@ -207,7 +207,7 @@
     if (![before count]) return;
     [[history prepareWithInvocationTarget:self] applyFlags:before favorite:star];
     [history setActionName:star ? @"Favorite" : @"Read Status"];
-    [self saveLibrary]; [self reload];
+    [self saveLibrarySoon]; [self reload];
 }
 - (void)toggleFavoriteForArticle:(LRArticle *)a {
     if (!a) return;
