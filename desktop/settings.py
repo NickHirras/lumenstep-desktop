@@ -1700,7 +1700,7 @@ class Settings:
             kbdBrightness=keyboard['percent'] if keyboard else None,
             batterySaver=self._power_value('batterySaver'),
             autoSaverLevel=self._power_value('autoSaverLevel'),
-            autoSaverLevels=['Off', *(f'At {percent}%' for percent in power.AUTO_SAVER_PERCENTS)],
+            autoSaverLevels=['Never', *(f'At {percent}%' for percent in power.AUTO_SAVER_PERCENTS)],
             criticalAction=self._power_value('criticalAction'),
             lidPresent=bool(state['lid'].get('present')),
             source=manager.source or ('ac' if power.on_external_power(battery) else 'battery'),

@@ -1019,7 +1019,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         BOOL sEdit = number(sub, @"sessionEditable");
         CGFloat sw = floor((inner - 4.0) / 3.0);
         NSString *smKeys[3] = { @"off", @"awake", @"unlocked" };
-        NSString *smLabels[3] = { @"Normal", @"Awake", @"Unlocked" };
+        NSString *smLabels[3] = { @"Off", @"Awake", @"Unlocked" };
         for (int i = 0; i < 3; ++i) {
             [self addHitId:[NSString stringWithFormat:@"pwrStay:%d", i] label:smLabels[i]
                       rect:NSMakeRect(left + i * (sw + 2.0), by, sw, 30.0)
@@ -1033,10 +1033,9 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         if (sEdit && ![sMode isEqual:@"off"]) {
             NSString *dur = [sub objectForKey:@"stayAwakeDuration"] ?: @"1h";
             NSString *dKeys[5] = { @"30m", @"1h", @"2h", @"agents", @"indefinite" };
-            NSString *dLabels[5] = { @"30m", @"1h", @"2h", @"Agents", @"\u221e" };
             CGFloat dw = floor((inner - 8.0) / 5.0);
             for (int i = 0; i < 5; ++i) {
-                [self addHitId:[NSString stringWithFormat:@"pwrDur:%d", i] label:dLabels[i]
+                [self addHitId:[NSString stringWithFormat:@"pwrDur:%d", i] label:[stayAwakeDurationNames() objectAtIndex:i]
                           rect:NSMakeRect(left + i * (dw + 2.0), by, dw, 28.0)
                         action:@"powerAction" kind:@"segment"
                        payload:[NSDictionary dictionaryWithObjectsAndKeys:
@@ -2504,7 +2503,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
             NSString *sMode = [sub objectForKey:@"stayAwakeMode"] ?: @"off";
             CGFloat sw = floor((inner - 4.0) / 3.0);
             NSString *smKeys[3] = { @"off", @"awake", @"unlocked" };
-            NSString *smLabels[3] = { @"Normal", @"Awake", @"Unlocked" };
+            NSString *smLabels[3] = { @"Off", @"Awake", @"Unlocked" };
             [[LMRawColor(pal.segmentedBg) colorWithAlphaComponent:vAlpha] setFill];
             [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(left, by, inner, 30.0) xRadius:8 yRadius:8] fill];
             for (int i = 0; i < 3; ++i) {
@@ -2522,7 +2521,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
             if (number(sub, @"sessionEditable") && ![sMode isEqual:@"off"]) {
                 NSString *dur = [sub objectForKey:@"stayAwakeDuration"] ?: @"1h";
                 NSString *dKeys[5] = { @"30m", @"1h", @"2h", @"agents", @"indefinite" };
-                NSString *dLabels[5] = { @"30m", @"1h", @"2h", @"Agents", @"\u221e" };
+                NSArray *dLabels = stayAwakeDurationTitles();
                 CGFloat dw = floor((inner - 8.0) / 5.0);
                 for (int i = 0; i < 5; ++i) {
                     NSRect sr = NSMakeRect(left + i * (dw + 2.0), by, dw, 28.0);
@@ -2530,8 +2529,8 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                     [(sel ? accentSoft : btnBg) setFill];
                     [[NSBezierPath bezierPathWithRoundedRect:sr xRadius:8 yRadius:8] fill];
                     NSDictionary *sf = shellFont(11, sel, sel ? accentText : ink);
-                    NSSize ss = [dLabels[i] sizeWithAttributes:sf];
-                    [dLabels[i] drawAtPoint:NSMakePoint(round(NSMidX(sr) - ss.width * 0.5), round(NSMidY(sr) - ss.height * 0.5)) withAttributes:sf];
+                    NSSize ss = [[dLabels objectAtIndex:i] sizeWithAttributes:sf];
+                    [[dLabels objectAtIndex:i] drawAtPoint:NSMakePoint(round(NSMidX(sr) - ss.width * 0.5), round(NSMidY(sr) - ss.height * 0.5)) withAttributes:sf];
                 }
                 by += 38.0;
             }

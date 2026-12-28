@@ -65,6 +65,14 @@ static NSArray *stayAwakeDurations(void) {
     return [NSArray arrayWithObjects:@"30m",@"1h",@"2h",@"agents",@"indefinite",nil];
 }
 
+// The short words on the segments, and the whole ones for tooltips and assistive tools.
+static NSArray *stayAwakeDurationTitles(void) {
+    return [NSArray arrayWithObjects:@"30 min",@"1 hr",@"2 hr",@"AI work",@"Always",nil];
+}
+static NSArray *stayAwakeDurationNames(void) {
+    return [NSArray arrayWithObjects:@"30 minutes",@"1 hour",@"2 hours",@"While AI agents work",@"Until you turn it off",nil];
+}
+
 static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCharging) {
     NSString *summary = [state objectForKey:@"summary"] ?: @"";
     NSString *source = [state objectForKey:@"source"] ?: @"";
@@ -171,11 +179,10 @@ static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCha
     stayDetail = [self caption:LMTypeCaptionSize bold:NO];
     [[stayDetail cell] setLineBreakMode:NSLineBreakByTruncatingTail];
     staySegments = [[[PowerSegments alloc] initWithGroup:@"Stay awake"
-        labels:[NSArray arrayWithObjects:@"Normal",@"Awake",@"Unlocked",nil] names:stayAwakeNames()
+        labels:[NSArray arrayWithObjects:@"Off",@"Awake",@"Unlocked",nil] names:stayAwakeNames()
         target:self action:@selector(chooseStayAwake:)] autorelease];
     durationSegments = [[[PowerSegments alloc] initWithGroup:@"Stay awake duration"
-        labels:[NSArray arrayWithObjects:@"30m",@"1h",@"2h",@"Agents",@"\u221e",nil]
-        names:[NSArray arrayWithObjects:@"30 minutes",@"1 hour",@"2 hours",@"While AI agents run",@"Until turned off",nil]
+        labels:stayAwakeDurationTitles() names:stayAwakeDurationNames()
         target:self action:@selector(chooseStayAwake:)] autorelease];
     [self addSubview:staySegments]; [self addSubview:durationSegments];
     label = [self caption:LMTypeLabelSize bold:NO];

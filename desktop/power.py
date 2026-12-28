@@ -62,8 +62,7 @@ STAY_AWAKE_SECONDS = {'30m': 1800, '1h': 3600, '2h': 7200}
 STAY_AWAKE_DURATIONS = (*STAY_AWAKE_SECONDS, 'agents', 'indefinite')
 STAY_AWAKE_TITLES = ('Normal', 'Awake', 'Unlocked')
 STAY_AWAKE_NAMES = ('Normal sleep and lock', 'Keep Awake', 'Keep Unlocked')
-STAY_AWAKE_DURATION_TITLES = ('30m', '1h', '2h', 'Agents', '∞')
-STAY_AWAKE_DURATION_NAMES = ('30 minutes', '1 hour', '2 hours', 'While AI agents run', 'Until turned off')
+STAY_AWAKE_DURATION_NAMES = ('30 minutes', '1 hour', '2 hours', 'While AI agents work', 'Until you turn it off')
 AGENT_GRACE_SECONDS = 30
 # Long enough for logind to act on an explicit Suspend once our own inhibitor
 # is released. CLOCK_MONOTONIC stops during sleep, so the rest runs on resume.

@@ -165,8 +165,21 @@ def check_lock(d):
 
 
 def check_power(d):
-    power = dict(battery='82% · On battery', source='battery', chargeLimitSupported=1, chargeLimited=0, chargeLimitPending=0)
-    page = Page(d, 'power', batteryPresent=1, power=power)
+    rule = dict(ruleProfile=1, displayOff=1, lockDelay=1, sleepDelay=1, lidAction=0,
+                lidActions=['Sleep', 'Lock screen', 'Do nothing'])
+    power = dict(battery='82% · 5 hr 10 min left', source='battery', health='94% · 212 cycles', lidPresent=1,
+                 chargeLimitSupported=1, chargeLimited=0, chargeLimitPending=0, kbdBrightness=50,
+                 autoSaverLevels=['Never', 'At 15%', 'At 20%', 'At 30%'], autoSaverLevel=2, agentKeepAwake=1, sshKeepAwake=1,
+                 stayAwakeDurations=['30 minutes', '1 hour'], sources=dict(battery=rule, ac=rule),
+                 displayOffChoices=['2 minutes', '5 minutes'], lockDelayChoices=['5 minutes', '10 minutes'],
+                 sleepDelayChoices=['15 minutes', '30 minutes'])
+    modes = dict(powerProfiles=['Power Saver', 'Balanced', 'Performance'], powerProfileIndex=1, powerProfileLabel='Balanced')
+    # A desktop computer is not shown a heading with nothing under it.
+    page = Page(d, 'power', power=dict(source='ac', sources=dict(ac=rule), sshKeepAwake=1))
+    assert 'Brightness and power mode' not in d.names() and 'Battery' not in d.names(), d.names()
+    page.show(batteryPresent=1, power=power, brightness=64, **modes)
+    assert 'Brightness and power mode' in d.names()
+    page.shot('power-laptop')
     sent = d.click('chargeLimit')
     assert sent and sent[0][0] == 'chargeLimit' and sent[0][1] in (1, True), sent
     waiting = 'Waiting for permission to change the charge limit…'

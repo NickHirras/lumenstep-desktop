@@ -232,12 +232,12 @@ static const Destination destinations[]={
     {8,@"defaults.filter",@"File Types",@"mime extension protocol scheme open with"},
     {6,@"powerProfile",@"Power mode",@"performance balanced power saver profile energy"},
     {6,@"stayAwake",@"Stay awake",@"keep awake unlocked caffeine prevent sleep presentation agent"},
-    {6,@"agentKeepAwake",@"Keep awake for AI agents",@"assistant mcp claude codex copilot t3 live activity background"},
-    {6,@"sshKeepAwake",@"Keep awake for SSH on AC power",@"remote ssh terminal server plugged in"},
+    {6,@"agentKeepAwake",@"Keep awake while AI agents work",@"assistant jobs mcp claude codex copilot t3 live activity background"},
+    {6,@"sshKeepAwake",@"Keep awake for remote sign-ins",@"remote ssh ac power terminal server plugged in"},
     {6,@"chargeLimit",@"Limit battery charge to 80%",@"battery health lifespan threshold 80 optimize charging"},
     {6,@"batterySaver",@"Battery Saver",@"low power mode energy dim"},
-    {6,@"autoSaverLevel",@"Automatic Battery Saver",@"low battery dim power saving 15 20 30"},
-    {6,@"criticalAction",@"Critical battery",@"suspend hybrid sleep hibernate 5 empty"},
+    {6,@"autoSaverLevel",@"Battery Saver turns on",@"automatic battery saver low dim power saving 15 20 30"},
+    {6,@"criticalAction",@"At 5% battery",@"critical suspend hybrid sleep hibernate 5 empty"},
     {6,@"brightness",@"Brightness",@"backlight"},
     {6,@"kbdBrightness",@"Keyboard backlight",@"keys illumination led brightness"},
     {6,@"displayOff",@"Turn display off after",@"screen blank dpms monitor power save"},
@@ -5753,18 +5753,18 @@ static BOOL wholeState(id message) {
 }
 - (void)powerRulesFor:(NSDictionary *)power live:(BOOL)live {
     BOOL laptop=number(state,@"batteryPresent");
-    [self heading:laptop ? @"Sleep and display rules" : @"Sleep and display"];
+    [self heading:@"When you step away"];
     NSString *source=[self ruleSourceKey];
     if (laptop) {
         BOOL onBattery=[text(power,@"source") isEqual:@"battery"];
-        [self choice:@"Configure rules for" key:@"ruleSource" items:[NSArray arrayWithObjects:
-            onBattery ? @"On Battery (in use)" : @"On Battery",
-            onBattery ? @"Plugged In" : @"Plugged In (in use)",nil] index:[source isEqual:@"battery"] ? 0 : 1];
+        [self choice:@"Settings for" key:@"ruleSource" items:[NSArray arrayWithObjects:
+            onBattery ? @"On battery (now)" : @"On battery",
+            onBattery ? @"Plugged in" : @"Plugged in (now)",nil] index:[source isEqual:@"battery"] ? 0 : 1];
     }
     NSDictionary *rule=field(field(power,@"sources"),source);
     NSArray *modes=field(state,@"powerProfiles");
     if (laptop && [modes count]>=2)
-        [[self choice:@"Default power mode" key:@"ruleProfile" items:modes index:number(rule,@"ruleProfile")] setEnabled:live];
+        [[self choice:@"Start in power mode" key:@"ruleProfile" items:modes index:number(rule,@"ruleProfile")] setEnabled:live];
     [[self choice:@"Turn display off after" key:@"displayOff" items:field(power,@"displayOffChoices")
         index:number(rule,@"displayOff")] setEnabled:live];
     [[self choice:@"Lock screen after" key:@"lockDelay" items:field(power,@"lockDelayChoices")
@@ -5774,7 +5774,7 @@ static BOOL wholeState(id message) {
     if (laptop && number(power,@"lidPresent"))
         [[self choice:@"When laptop lid closes" key:@"lidAction" items:field(rule,@"lidActions")
             index:number(rule,@"lidAction")] setEnabled:live];
-    if (laptop) [self help:@"Each power source keeps its own power mode, brightness and timers. Battery Saver can shorten them."];
+    if (laptop) [self help:@"On battery and plugged in each keep their own choices. Battery Saver can shorten these times."];
 }
 - (void)powerPage:(BOOL)live {
     NSDictionary *power=field(state,@"power");
@@ -5782,6 +5782,13 @@ static BOOL wholeState(id message) {
     if (laptop) {
         [self heading:@"Battery"];
         [self row:@"Status" detail:text(power,@"battery")];
+        [[self check:@"Battery Saver"
+              detail:@"Makes a charge last longer. Dims the display and turns it off sooner."
+                 key:@"batterySaver" on:number(power,@"batterySaver")] setEnabled:live];
+        [[self choice:@"Battery Saver turns on" key:@"autoSaverLevel" items:field(power,@"autoSaverLevels")
+            index:number(power,@"autoSaverLevel")] setEnabled:live];
+        [[self choice:@"At 5% battery" key:@"criticalAction" items:words(@"Suspend|Suspend and keep a copy on disk")
+            index:number(power,@"criticalAction")] setEnabled:live];
         if ([text(power,@"health") length]) [self row:@"Battery health" detail:text(power,@"health")];
         if (number(power,@"chargeLimitSupported")) {
             [[self check:@"Limit charge to 80%"
@@ -5789,10 +5796,12 @@ static BOOL wholeState(id message) {
                      key:@"chargeLimit" on:number(power,@"chargeLimited")]
                 setEnabled:live && !number(power,@"chargeLimitPending")];
         }
-    } else [self row:@"Power source" detail:@"AC power"];
+    } else [self row:@"Power source" detail:@"Plugged in"];
 
-    [self heading:@"Power & Brightness"];
     NSArray *modes=field(state,@"powerProfiles");
+    // A desktop computer with one power mode and an outside monitor has none of these.
+    if (number(power,@"tlpActive") || [modes count]>=2 || field(state,@"brightness") || field(power,@"kbdBrightness"))
+        [self heading:@"Brightness and power mode"];
     NSInteger mode=number(state,@"powerProfileIndex");
     if (number(power,@"tlpActive")) [self row:@"Power mode" detail:@"Managed by TLP"];
     else if ([modes count]>=2) {
@@ -5807,32 +5816,23 @@ static BOOL wholeState(id message) {
         if (live) [self slider:@"Keyboard backlight" key:@"kbdBrightness" min:0 max:100 value:number(power,@"kbdBrightness")];
         else [self row:@"Keyboard backlight" detail:pct(number(power,@"kbdBrightness"))];
     }
-    if (laptop) {
-        [[self check:@"Battery Saver"
-              detail:@"Dims the display, uses Power Saver when available and shortens sleep timers on battery."
-                 key:@"batterySaver" on:number(power,@"batterySaver")] setEnabled:live];
-        [[self choice:@"Automatic Battery Saver" key:@"autoSaverLevel" items:field(power,@"autoSaverLevels")
-            index:number(power,@"autoSaverLevel")] setEnabled:live];
-        [[self choice:@"Critical battery (5%)" key:@"criticalAction" items:words(@"Suspend|Hybrid sleep")
-            index:number(power,@"criticalAction")] setEnabled:live];
-    }
 
     [self powerRulesFor:power live:live];
 
-    [self heading:@"Stay Awake & Background Work"];
+    [self heading:@"Stay awake"];
     BOOL awake=number(power,@"stayAwake")>0;
     [[self choice:@"Stay awake" key:@"stayAwake"
-        items:words(@"Normal|Keep Awake (prevent sleep)|Keep Unlocked (prevent lock & sleep)")
+        items:words(@"Off|Keep awake|Keep awake and unlocked")
         index:number(power,@"stayAwake")] setEnabled:live];
-    if (awake) [[self choice:@"Stay awake duration" key:@"stayAwakeDuration" items:field(power,@"stayAwakeDurations")
+    if (awake) [[self choice:@"For how long" key:@"stayAwakeDuration" items:field(power,@"stayAwakeDurations")
         index:number(power,@"stayAwakeDuration")] setEnabled:live];
     if ([text(power,@"inhibitors") length]) [self row:@"Keeping this computer awake" detail:text(power,@"inhibitors")];
-    [[self check:@"Keep awake for AI agents & jobs"
-          detail:laptop ? @"Stays awake while Assistant and coding agents run. The screen still locks; sleep resumes at 10% battery."
-                        : @"Stays awake while Assistant and coding agents run. The screen still locks."
+    [[self check:@"Keep awake while AI agents work"
+          detail:laptop ? @"The screen still locks. Stops at 10% battery."
+                        : @"The screen still locks."
              key:@"agentKeepAwake" on:number(power,@"agentKeepAwake")] setEnabled:live];
-    [[self check:@"Keep awake for SSH on AC power"
-          detail:@"Prevents automatic sleep while someone is signed in over SSH."
+    [[self check:@"Keep awake for remote sign-ins"
+          detail:@"While plugged in and someone is signed in over SSH."
              key:@"sshKeepAwake" on:number(power,@"sshKeepAwake")] setEnabled:live];
 
     if (live) [self buttons:[NSArray arrayWithObject:[self button:@"Suspend…" key:@"suspend"]]];
