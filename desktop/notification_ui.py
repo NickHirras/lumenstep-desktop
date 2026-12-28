@@ -112,7 +112,8 @@ def cue_image(desktop, entry, hints, width):
         action = entry.summary
     else:
         action = 'Needs attention' if entry.attention else (
-            'New message' if hints.get('category') in ('email.arrived', 'im.received') else 'New notification')
+            'New message' if hints.get('category') in ('email.arrived', 'im.received') else
+            'Saved' if entry.source == CAPTURE else 'New notification')
     text = f'{source} · {action}'
     layout = PangoCairo.create_layout(ctx)
     family = appearance.sanitize_font_family(desktop.settings.appearance.state['font_family'])
@@ -134,8 +135,9 @@ def cue_image(desktop, entry, hints, width):
         icon = _load_symbolic_surface(sym, side, 2, (*rgb(palette, 'panel_fg'), 1.0))
     if icon is None:
         icon = desktop.switcher.resolver.icon_surface(app, source, side, 2)
-    ctx.set_source_rgb(*rgb(palette, 'panel_fg'))
-    ctx.mask_surface(icon, GAP, (SIZE['control']-side)/2)
+    # An app's icon is a full tile, so it keeps its own colors.
+    ctx.set_source_surface(icon, GAP, (SIZE['control']-side)/2)
+    ctx.paint()
     ctx.set_source_rgb(*rgb(palette, 'panel_fg'))
     ctx.move_to(side+2*GAP, (SIZE['control']-layout.get_pixel_size()[1])/2)
     PangoCairo.show_layout(ctx, layout)
@@ -1397,7 +1399,7 @@ class History:
 
         self.filters = filters = Gtk.Box(spacing=GAP)
         self.search = Gtk.SearchEntry()
-        self.search.set_placeholder_text('Search notifications')
+        self.search.set_placeholder_text('Search')
         self.search.get_accessible().set_name('Search notifications')
         self.search.set_width_chars(6)
         self.search.connect('changed', self.populate)
