@@ -61,7 +61,7 @@ for mode in native xwayland; do
     echo "=== Running workspaces-test ($mode / $shell_ui) ==="
     podman run --rm --init --network=none \
         --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
-        "${flags[@]}" \
+        ${flags[@]+"${flags[@]}"} \
         -e HOME=/home/lumen \
         -e XDG_RUNTIME_DIR=/tmp/runtime \
         -e WLR_RENDERER=pixman \
