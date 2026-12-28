@@ -591,6 +591,55 @@ def _run_integration(shell_ui: str) -> None:
         assert desktop.settings.quick_settings._modes_state()['sharingPrivacy'] is True
         print(f'[{shell_ui}] 3. Simultaneous Mic+Camera+Screen and automatic sharing DND verified')
 
+        # 2b. The panel shows private content and hides it again without ending the share.
+        def indicator():
+            return [i['key'] for i in desktop.layers.controls.indicators() if i['key'] in ('showPrivate', 'demoMode')]
+
+        def press(key, output):
+            desktop.layers.controls.dispatch(dict(kind='control', key=key, button=1, output=output, x=900))
+
+        view = next(iter(desktop.layers.sizes))
+        assert indicator() == ['showPrivate'] and 'Show Private Content' in dict(desktop.build_system_menu())
+        assert desktop.assistant._presentation_hidden
+        capture('appkit-private-hidden.png')
+        press('showPrivate', view)
+        assert indicator() == ['demoMode'] and not desktop.assistant._presentation_hidden
+        assert desktop.notifications.private() is True and 'Hide Private Content' in dict(desktop.build_system_menu())
+        desktop.notifications.next_cue = 0
+        send_dbus_notification('Now it may be seen')
+        pump(3.0, lambda: desktop.notifications.cue)
+        assert desktop.notifications.cue is not None, 'A shown banner must appear on the shared screen'
+        pump(0.4)
+        capture('appkit-private-shown.png')
+        pump(6.0, lambda: desktop.notifications.cue is None)
+        desktop.notifications.toggle()
+        pump(0.6)
+        assert desktop.notifications.history and not desktop.notifications.history.redacted
+        capture('appkit-private-shown-history.png')
+        desktop.notifications.hide()
+        hook_streams = json.loads(hook_file.read_text())['streams']
+        write_hook([*hook_streams, {'capability': 'screen', 'app_id': 'sample.mail', 'app_name': 'Mail',
+                                    'stream_id': 'second'}])
+        pump(3.0, lambda: indicator() == ['showPrivate'])
+        assert indicator() == ['showPrivate'], 'One more app that sees the screen must hide private content'
+        assert desktop.assistant._presentation_hidden
+        write_hook(hook_streams)
+        pump(3.0, lambda: len(desktop.privacy.snapshot()['active_streams']) == len(hook_streams) + 1)
+        for scheme in ('light', 'dark'):
+            if desktop.settings.appearance.effective_scheme() != scheme:
+                desktop.toggle_scheme()
+                pump(0.5)
+            desktop.capture.show_private()
+            desktop.privacy.toggle_native(desktop.layers, view, desktop.layers.sizes[view][0] - 280)
+            assert desktop.privacy.popover_state()['privateContent'] == 'shown'
+            pump(0.6)
+            capture(f'appkit-private-popover-{scheme}.png')
+            with unittest.mock.patch.object(desktop.layers, 'send', wraps=desktop.layers.send) as sent:
+                desktop.privacy.dispatch_native(dict(serial=desktop.privacy.serial, action='togglePrivate'))
+            assert 'hidden' in [call.kwargs.get('privateContent') for call in sent.call_args_list]
+            desktop.privacy.hide()
+        print(f'[{shell_ui}] 3b. Private content shown, hidden and hidden by a second viewer')
+
         # 3. Capture Light & Dark screenshots of Privacy Pill + open Privacy Popover
         if desktop.settings.appearance.effective_scheme() == 'dark':
             desktop.toggle_scheme()

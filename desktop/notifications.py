@@ -570,9 +570,12 @@ class Store:
     def on_sharing_privacy_changed(self, active):
         pass
 
+    def cues_hidden(self):
+        return self.sharing_privacy
+
     def offer_hazard(self, entry):
         now = time.monotonic()
-        if self.dnd or self.sharing_privacy or now < self.next_priority_cue:
+        if self.dnd or self.cues_hidden() or now < self.next_priority_cue:
             return False
         shown = self.present_hazard(entry)
         played = self.chime_hazard(entry) if self.chime else False
@@ -630,7 +633,7 @@ class Store:
         if now < self.silence.get(key, 0):
             self.silence[key] = until
         elif (now >= self.next_cue and mode == 'panel' and not self.dnd
-              and not self.sharing_privacy
+              and not self.cues_hidden()
               and self.present(entry, hints)):
             self.silence[key] = until
             self.next_cue = now + POLICY['cooldown'] / 1000

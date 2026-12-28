@@ -797,7 +797,7 @@ class NativeLauncher:
                 f"{found['entries'][0]['database']} · Open in Dictionary", 'document', 'Enter  Open',
                 lambda: self.opening.word(head))
         notices = getattr(self.desktop, 'notifications', None)
-        private = bool(notices and notices.private())
+        private = bool(notices and notices.hidden('search'))
         universal = getattr(getattr(self.desktop, 'preferences', None), '_is_preferences', False) is True
         if universal:
             for item in search_settings(query, limit=3):

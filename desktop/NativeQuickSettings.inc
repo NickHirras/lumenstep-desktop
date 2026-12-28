@@ -2649,7 +2649,9 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
             if (number(sub, @"screenSharing")) {
                 NSRect bn = NSMakeRect(left, by, inner, 38.0);
                 [accentSoft setFill]; [[NSBezierPath bezierPathWithRoundedRect:bn xRadius:8 yRadius:8] fill];
-                shellText(@"Do Not Disturb active while sharing.", NSMakeRect(left + 10.0, by, inner - 20.0, 38.0), shellFont(11.5, YES, ink));
+                shellText([[sub objectForKey:@"privateContent"] isEqual:@"shown"]
+                          ? @"Private content is shown while sharing." : @"Do Not Disturb active while sharing.",
+                          NSMakeRect(left + 10.0, by, inner - 20.0, 38.0), shellFont(11.5, YES, ink));
                 by += 44.0;
             }
             NSArray *aApps = [sub objectForKey:@"activeApps"];

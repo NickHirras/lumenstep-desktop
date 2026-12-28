@@ -425,7 +425,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 
 @interface PanelView : NSView {
     PanelStatus *status;
-    PanelButton *bell, *star, *camera, *demoMode, *captureMic, *captureCam, *capturePause, *clipboardButton, *castButton, *bluetooth, *network, *sound, *battery, *quickButton, *clockButton, *workspaceButton, *privacyButton, *activityButton, *oskButton;
+    PanelButton *bell, *star, *camera, *demoMode, *showPrivate, *captureMic, *captureCam, *capturePause, *clipboardButton, *castButton, *bluetooth, *network, *sound, *battery, *quickButton, *clockButton, *workspaceButton, *privacyButton, *activityButton, *oskButton;
     int lastGap;
     NativePanel *owner;
     NSDictionary *state;
@@ -468,6 +468,8 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         camera = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         demoMode = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         [self addSubview:demoMode];
+        showPrivate = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [self addSubview:showPrivate];
         captureMic = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         captureCam = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         capturePause = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
@@ -759,7 +761,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             end -= 2.0;
         }
     }
-    BOOL hasDemo = NO, hasCamera = NO, hasCaptureMic = NO, hasCaptureCam = NO, hasCapturePause = NO, hasClipboard = NO;
+    BOOL hasDemo = NO, hasShowPrivate = NO, hasCamera = NO, hasCaptureMic = NO, hasCaptureCam = NO, hasCapturePause = NO, hasClipboard = NO;
     BOOL hasCast = NO, hasBluetooth = NO, hasNetwork = NO, hasSound = NO, hasBell = NO, hasBattery = NO, hasOsk = NO;
     NSDictionary *oskInfo = [state objectForKey:@"oskButton"];
     if (!popup && oskInfo && number(oskInfo, @"visible")) {
@@ -780,8 +782,13 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         }
     }
     for (NSDictionary *item in [[state objectForKey:@"indicators"] reverseObjectEnumerator]) {
-        if ([[item objectForKey:@"key"] isEqual:@"demoMode"]) {
-            NSString *label = compact ? @"Demo Mode" : [item objectForKey:@"title"];
+        BOOL shown = [[item objectForKey:@"key"] isEqual:@"demoMode"];
+        // Tray icons are optional. Leave room for the hardware privacy pill.
+        if ((shown || [[item objectForKey:@"key"] isEqual:@"showPrivate"]) && !popup &&
+            number([state objectForKey:@"privacy"], @"visible"))
+            reserved = 60 + (compact ? 68 : 168) + 6;
+        if (shown) {
+            NSString *label = [item objectForKey:compact ? @"short" : @"title"];
             NSDictionary *font = shellFont(LMTypeCaptionSize, YES, LMRawColor(LMPaletteLightWarning));
             CGFloat total = ceil([label sizeWithAttributes:font].width) + 2 * LMSpace3;
             end -= total;
@@ -789,9 +796,6 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             [self addHit:item rect:rect depth:0];
             if (popup) continue;
             hasDemo = YES;
-            // Tray icons are optional. Leave room for the hardware privacy pill.
-            if (number([state objectForKey:@"privacy"], @"visible"))
-                reserved = 60 + (compact ? 68 : 168) + 6;
             [demoMode setFrame:rect];
             [demoMode setLabel:[item objectForKey:@"title"]];
             NSRect pill = NSInsetRect(rect, LMSpace1, LMSpace1);
@@ -833,12 +837,14 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             [key isEqual:@"network"] ? network : [key isEqual:@"sound"] ? sound :
             [key isEqual:@"battery"] ? battery :
             [key isEqual:@"capture"] ? camera :
+            [key isEqual:@"showPrivate"] ? showPrivate :
             [key isEqual:@"captureMic"] ? captureMic :
             [key isEqual:@"captureCam"] ? captureCam :
             [key isEqual:@"capturePause"] ? capturePause :
             [key isEqual:@"clipboard"] ? clipboardButton : nil;
         if (button) {
             hasCamera |= button == camera;
+            hasShowPrivate |= button == showPrivate;
             hasCaptureMic |= button == captureMic;
             hasCaptureCam |= button == captureCam;
             hasCapturePause |= button == capturePause;
@@ -1132,7 +1138,8 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             end -= 4.0;
         }
     }
-    BOOL visibilityChanged = ([demoMode isHidden] == hasDemo) || ([camera isHidden] == hasCamera) ||
+    BOOL visibilityChanged = ([demoMode isHidden] == hasDemo) || ([showPrivate isHidden] == hasShowPrivate) ||
+        ([camera isHidden] == hasCamera) ||
         ([captureMic isHidden] == hasCaptureMic) ||
         ([captureCam isHidden] == hasCaptureCam) ||
         ([capturePause isHidden] == hasCapturePause) ||
@@ -1148,6 +1155,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     [sound setHidden:!hasSound];
     [bell setHidden:!hasBell];
     [demoMode setHidden:!hasDemo];
+    [showPrivate setHidden:!hasShowPrivate];
     [camera setHidden:!hasCamera];
     [captureMic setHidden:!hasCaptureMic];
     [captureCam setHidden:!hasCaptureCam];
@@ -2053,9 +2061,9 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     PrivacyControls *owner;
     NSDictionary *state;
     NSRect card, bannerRect;
-    NSRect actionRects[3];
-    NSString *actionNames[3];
-    NSString *actionLabels[3];
+    NSRect actionRects[4];
+    NSString *actionNames[4];
+    NSString *actionLabels[4];
     int actionCount;
     int focusedAction, hoveredAction;
     LMSpring revealSpring;
@@ -2133,6 +2141,12 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     if (number(state, @"canStopSharing")) {
         actionNames[actionCount] = @"stopSharing";
         actionLabels[actionCount] = @"Stop Sharing";
+        actionCount++;
+    }
+    NSString *content = [state objectForKey:@"privateContent"];
+    if ([content length]) {
+        actionNames[actionCount] = @"togglePrivate";
+        actionLabels[actionCount] = [content isEqual:@"shown"] ? @"Hide Private Content" : @"Show Private Content";
         actionCount++;
     }
     actionNames[actionCount] = @"openSettings";
@@ -2329,10 +2343,11 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [succ setStroke];
         [bnp setLineWidth:1.0];
         [bnp stroke];
-        shellText(@"Do Not Disturb active while sharing.",
+        BOOL shown = [[state objectForKey:@"privateContent"] isEqual:@"shown"];
+        shellText(shown ? @"Private content is shown." : @"Do Not Disturb active while sharing.",
                   NSMakeRect(NSMinX(bannerRect) + 8, NSMinY(bannerRect) + 4, NSWidth(bannerRect) - 16, 16),
                   shellFont(11, YES, ink));
-        shellText(@"Notification cues and previews are suppressed.",
+        shellText(shown ? @"Anyone who sees this screen can read it." : @"Notification cues and previews are suppressed.",
                   NSMakeRect(NSMinX(bannerRect) + 8, NSMinY(bannerRect) + 20, NSWidth(bannerRect) - 16, 16),
                   shellFont(11, NO, muted));
         top += 48;

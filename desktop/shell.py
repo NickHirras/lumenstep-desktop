@@ -741,8 +741,11 @@ class Desktop:
         if self.leaving.installed:
             choices.extend([(None, None), self.leaving.choice('restart', 'Restart…'),
                             self.leaving.choice('shutdown', 'Shut Down…')])
-        if self.capture.demo.visible():
-            choices.append(('Restore Privacy', self.capture.restore_privacy))
+        demo = self.capture.demo
+        if demo.visible():
+            choices.append(('Hide Private Content' if demo.shown_to else 'Restore Privacy', self.capture.restore_privacy))
+        elif demo.can_show():
+            choices.append(('Show Private Content', self.capture.show_private))
         return choices
 
     def resize_dock(self, size):

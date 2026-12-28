@@ -90,9 +90,10 @@ out=$root_out/native-${shell_ui}
 mkdir -p "$out"
 rm -f "$out/passed" "$out/ready"
 echo "=== Running privacy-pill-test ($shell_ui) ==="
+# GTK reads the notification list's icons in a sandbox of its own, which SELinux refuses inside a labeled container.
 podman run --rm --init --network=none \
     --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
-    --security-opt mask=/usr/bin/Xwayland \
+    --security-opt mask=/usr/bin/Xwayland --security-opt label=disable \
     -e HOME=/home/lumen \
     -e XDG_RUNTIME_DIR=/tmp/runtime \
     -e WLR_RENDERER=pixman \

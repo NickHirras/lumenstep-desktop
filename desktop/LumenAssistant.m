@@ -27,6 +27,9 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+static NSString *const AssistantHiddenText =
+    @"Conversations are hidden while your screen is shared or recorded.\nTo show them, click Private in the panel.";
+
 static NSString *dictStr(NSDictionary *d, NSString *key) {
     if (![d isKindOfClass:[NSDictionary class]]) return @"";
     id v = [d objectForKey:key];
@@ -2474,7 +2477,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         [privacyLabel setDrawsBackground:NO];
         [privacyLabel setFont:LMFont(LMTypeLabelSize, NO)];
         [privacyLabel setAlignment:NSCenterTextAlignment];
-        [privacyLabel setStringValue:@"Conversations hidden during capture"];
+        [[privacyLabel cell] setWraps:YES];
+        [privacyLabel setStringValue:AssistantHiddenText];
         [privacyLabel setHidden:YES];
         [root addSubview:privacyLabel];
 
@@ -3884,7 +3888,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     CGFloat headerH = [self headerInset];
     NSRect bodyArea = NSMakeRect(0, headerH, NSWidth(bounds), MAX(0.0, NSHeight(bounds) - headerH));
     BOOL hidden = ![privacyLabel isHidden];
-    [privacyLabel setFrame:NSMakeRect(0, NSMidY(bodyArea), NSWidth(bounds), LMTypeLabelHeight)];
+    [privacyLabel setFrame:NSMakeRect(LMSpace4, NSMidY(bodyArea) - LMTypeLabelHeight,
+                                      MAX(0, NSWidth(bounds) - 2 * LMSpace4), 2 * LMTypeLabelHeight)];
     NSRect pageRect = hidden ? bodyArea : [sidebar layoutIn:bodyArea minimumPage:300.0];
     [pageView setFrame:pageRect];
 
@@ -4812,7 +4817,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 
 // Before the first state there is no conversation to show and nothing to press.
 - (void)showWaiting:(BOOL)waiting {
-    [privacyLabel setStringValue:waiting ? @"Waiting for Assistant to start…" : @"Conversations hidden during capture"];
+    [privacyLabel setStringValue:waiting ? @"Waiting for Assistant to start…" : AssistantHiddenText];
     [mcpStatusBtn setHidden:waiting];
     [modeBtn setHidden:waiting];
     awaitingState = waiting;

@@ -2886,6 +2886,28 @@ def draw_recording_cam_icon(ctx, width: int, height: int, hidden: bool = False):
         ctx.fill()
 
 
+def draw_private_icon(ctx, width: int, height: int):
+    """Draw a crossed-out eye: private content is hidden from the shared screen."""
+    if cairo is None:
+        return
+    cx, cy = width / 2.0, height / 2.0
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+    ctx.set_source_rgba(1.0, 1.0, 1.0, 0.96)
+    ctx.set_line_width(1.55)
+    ctx.move_to(cx - 8.5, cy)
+    ctx.curve_to(cx - 4.5, cy - 6.5, cx + 4.5, cy - 6.5, cx + 8.5, cy)
+    ctx.curve_to(cx + 4.5, cy + 6.5, cx - 4.5, cy + 6.5, cx - 8.5, cy)
+    ctx.close_path()
+    ctx.stroke()
+    ctx.arc(cx, cy, 2.4, 0, math.tau)
+    ctx.stroke()
+    ctx.set_line_width(1.8)
+    ctx.move_to(cx - 7.0, cy - 7.0)
+    ctx.line_to(cx + 7.0, cy + 7.0)
+    ctx.stroke()
+
+
 def draw_recording_pause_icon(ctx, width: int, height: int, paused: bool = False):
     """Draw the recording pause/resume control icon. Never uses red (g < 90)."""
     if cairo is None:
@@ -3598,13 +3620,20 @@ class Capture:
         self.demo.revoke()
         self.desktop.notifications.poll()
 
+    def show_private(self):
+        if self.demo.show():
+            self.desktop.notifications.poll()
+
+    def toggle_private(self):
+        (self.restore_privacy if self.demo.visible() else self.show_private)()
+
     def _set_state(self, state: str, countdown: int = 0):
         self.state = state
         if state == 'recording':
             self.demo.started()
         elif state not in ('pending', 'picking', 'countdown'):
             # Pausing ends the exception too. Resume starts a new segment.
-            self.demo.revoke()
+            self.demo.end_recording()
         if self.cli:
             self.cli.changed(state)
         if state == "idle" and self.reopen:

@@ -1108,7 +1108,7 @@ def build_panel_model(snapshot: dict, *, reduced_motion: bool = False) -> dict:
     }
 
 
-def build_popover_state(snapshot: dict, *, reduced_motion: bool = False) -> dict:
+def build_popover_state(snapshot: dict, *, reduced_motion: bool = False, private_content: str = '') -> dict:
     now = float(snapshot.get('updated_at') or 0.0)
     mode = snapshot.get('mode', 'hidden')
     active_apps = [
@@ -1144,6 +1144,7 @@ def build_popover_state(snapshot: dict, *, reduced_motion: bool = False) -> dict
         'showMicMute': bool(snapshot.get('show_mic_mute', False)),
         'screenSharing': bool(snapshot.get('screen_sharing', False)),
         'canStopSharing': bool(snapshot.get('can_stop_sharing', False)),
+        'privateContent': private_content,
         'accessibleLabel': snapshot.get('accessible_label') or format_accessible_label(snapshot),
         'reducedMotion': bool(reduced_motion),
     }
@@ -1546,6 +1547,8 @@ class PrivacyController:
             if isinstance(result, dict):
                 self._in_use = bool(result.get('accesses'))
                 self._apply_probe_result(result)
+            if demo and demo.shown_to and not (isinstance(result, dict) and result.get('screen_probe_ok', True)):
+                self.desktop.capture.restore_privacy()  # Nobody can say who sees the screen now.
             if owner and owner is demo.owner:
                 # Ignore a probe begun before this segment. A failed probe,
                 # unrecognized owner or overlapping stream ends the exception.
@@ -1673,10 +1676,13 @@ class PrivacyController:
         return False
 
     def _sync_sharing_dnd(self, sharing: bool) -> None:
+        notifications = getattr(self.desktop, 'notifications', None)
         if sharing == self._last_sharing:
+            demo = getattr(getattr(self.desktop, 'capture', None), 'demo', None)
+            if demo and demo.shown_to:
+                notifications.poll()  # Another app may have joined.
             return
         self._last_sharing = sharing
-        notifications = getattr(self.desktop, 'notifications', None)
         if notifications is not None and hasattr(notifications, 'set_sharing_privacy'):
             notifications.set_sharing_privacy(sharing)
 
@@ -1700,6 +1706,15 @@ class PrivacyController:
 
     def snapshot(self) -> dict:
         return self.tracker.snapshot
+
+    def private_content(self) -> str:
+        """Is private content 'shown' or 'hidden' on a shared screen? Empty when there is nothing to switch."""
+        demo = self.desktop.capture.demo
+        return 'shown' if demo.visible() else 'hidden' if demo.can_show() else ''
+
+    def popover_state(self) -> dict:
+        return build_popover_state(self.tracker.snapshot, reduced_motion=self.is_reduced_motion(),
+                                   private_content=self.private_content())
 
     def toggle_mic_mute(self) -> None:
         target_muted = not bool(self.tracker.snapshot.get('mic_muted', False))
@@ -1804,7 +1819,7 @@ class PrivacyController:
         if not present:
             layers.send('privacyControls', present=False, serial=self.serial)
             return
-        payload = build_popover_state(self.tracker.snapshot, reduced_motion=self.is_reduced_motion())
+        payload = self.popover_state()
         layers.send(
             'privacyControls',
             present=True,
@@ -1844,5 +1859,8 @@ class PrivacyController:
             self.toggle_mic_mute()
         elif action == 'stopSharing':
             self.stop_sharing()
+        elif action == 'togglePrivate':
+            self.desktop.capture.toggle_private()
+            self.sync_appearance()
         elif action == 'openSettings':
             self.open_sound_settings()

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Preferences and the one-use presentation exception owned by local Capture."""
+"""What a shared or recorded screen may show: Demo Mode, reviewed before a recording, and the switch in the panel."""
 import json
 import os
 from pathlib import Path
@@ -19,6 +19,8 @@ CHOICES = {
     'assistant': 'Assistant conversations, drafts and attachments',
     'widgets': 'Personal desktop widgets and their live contents',
 }
+# The switch in the panel shows what Demo Mode can, and what a reader finds in the same places.
+EVERYTHING = frozenset(CHOICES) | {'activities', 'digest', 'search'}
 
 
 _ASSISTANT_APPS = frozenset({'lumenassistant', 'org.lumenstep.assistant'})
@@ -32,6 +34,14 @@ def private_window(app_id, title):
             or _PRIVATE_APP_RE.search(app_id) or _PRIVATE_TITLE_RE.search(title))
 
 
+def _our_child(pid):
+    """Capture and Casting run their own recorders, which are already counted by name."""
+    try:
+        return int(Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[1]) == os.getpid()
+    except (OSError, ValueError, IndexError):
+        return False
+
+
 class DemoMode:
     def __init__(self, capture, path=None):
         self.capture = capture
@@ -41,6 +51,7 @@ class DemoMode:
         self.confirmed = frozenset()
         self.owner = None
         self.verified_until = 0
+        self.shown_to = frozenset()  # Who saw the screen when private content was shown.
         if path:
             try:
                 data = json.loads(path.read_text())
@@ -65,14 +76,42 @@ class DemoMode:
         self.selected = selected
         self.review = None
 
-    def blocked(self):
+    def _no_way_back(self):
+        """Nothing private is shown without a panel that says so and can hide it again."""
         c = self.capture
         d = c.desktop
-        alerts = d.notifications
-        return (c.stopped or c.locked() or getattr(c.cli, 'owner', None) is not None
-                or not d.layers or d.layers.recovering or not d.layers.sizes
+        privacy = getattr(d, 'privacy', None)
+        return (c.stopped or c.locked() or not d.layers or d.layers.recovering or not d.layers.sizes
                 or any(width < 800 for width, _ in d.layers.sizes.values())
-                or not d.privacy or d.privacy._stopped or alerts.external_sharing())
+                or not privacy or privacy._stopped)
+
+    def blocked(self):
+        c = self.capture
+        return (self._no_way_back() or getattr(c.cli, 'owner', None) is not None
+                or c.desktop.notifications.external_sharing())
+
+    def viewers(self):
+        """Name everything that shares, presents or records the screen now."""
+        c = self.capture
+        d = c.desktop
+        found = {name for name in ('sharing', 'presenting') if (d.notifications.runtime / name).exists()}
+        if c.state in ('recording', 'paused'):
+            found.add(c.state)
+        for stream in d.privacy.snapshot()['active_streams'] if d.privacy else ():
+            if stream.capability == 'screen' and not stream.is_lumen_capture and not _our_child(stream.pid):
+                found.add(stream.app_id)
+        return frozenset(found)
+
+    def can_show(self):
+        return not self.visible() and not self._no_way_back() and bool(self.viewers())
+
+    def show(self):
+        """Show private content to whoever sees the screen now. Only the shell's own controls call this."""
+        if not self.can_show():
+            return False
+        self.revoke()
+        self.shown_to = self.viewers()
+        return True
 
     def request(self):
         if not self.selected:
@@ -93,6 +132,10 @@ class DemoMode:
         return True
 
     def revoke(self):
+        self.shown_to = frozenset()
+        self.end_recording()
+
+    def end_recording(self):
         self.review = self.owner = None
         self.confirmed = frozenset()
         self.verified_until = 0
@@ -130,6 +173,12 @@ class DemoMode:
             self.revoke()
 
     def visible(self):
+        if self.shown_to:
+            # One more viewer, a pause or the end of sharing hides everything again.
+            viewers = self.viewers()
+            if viewers and viewers <= self.shown_to and not self._no_way_back():
+                return EVERYTHING
+            self.revoke()
         if self.owner and not self.valid():
             self.revoke()
         elif not self.owner and (self.review or self.confirmed) and self.blocked():

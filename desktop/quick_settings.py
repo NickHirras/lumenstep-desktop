@@ -923,8 +923,7 @@ class QuickSettingsControls:
             priv = self._privacy_controller()
             if priv is not None:
                 try:
-                    from privacy import build_popover_state
-                    subarea = build_popover_state(priv.snapshot(), reduced_motion=_is_reduced())
+                    subarea = priv.popover_state()
                 except Exception:
                     subarea = {'mode': 'hidden', 'activeApps': [], 'recentApps': [], 'screenSharing': False, 'micMuted': False}
             else:

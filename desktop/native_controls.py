@@ -13,6 +13,7 @@ from gi.repository import Gdk, GLib, Gtk
 import media
 from capture import (
     clamp_region_to_outputs,
+    draw_private_icon,
     draw_recording_cam_icon,
     draw_recording_mic_icon,
     draw_recording_pause_icon,
@@ -47,6 +48,14 @@ def recording_cam_icon(hidden):
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 44, 44)
     surface.set_device_scale(2, 2)
     draw_recording_cam_icon(cairo.Context(surface), 22, 22, hidden)
+    return artwork(surface)
+
+
+@lru_cache(maxsize=1)
+def private_icon():
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 44, 44)
+    surface.set_device_scale(2, 2)
+    draw_private_icon(cairo.Context(surface), 22, 22)
     return artwork(surface)
 
 
@@ -219,10 +228,18 @@ class NativeControls:
                               image=artwork(clipboard.image)))
         capture = d.capture
         cap_state = getattr(capture, 'state', None)
+        demo = getattr(capture, 'demo', None)
+        if demo and demo.visible():
+            icons.append(dict(key='demoMode', title='Private Content Shown · Hide', short='Private Shown',
+                              hint='Hide notifications, Assistant and other private content from the shared screen')
+                         if demo.shown_to else
+                         dict(key='demoMode', title='Demo Mode · Restore Privacy', short='Demo Mode',
+                              hint='Restore Privacy without stopping the recording'))
+        elif demo and demo.can_show():
+            icons.append(dict(key='showPrivate', title='Private content is hidden · Show', text='Private', size=22,
+                              hint='Show notifications, Assistant and other private content on the shared screen',
+                              image=private_icon()))
         if cap_state == 'recording':
-            if getattr(capture, 'demo', None) and capture.demo.visible():
-                icons.append(dict(key='demoMode', title='Demo Mode · Restore Privacy',
-                                  hint='Restore Privacy without stopping the recording'))
             inputs = getattr(capture, 'inputs', None) or {}
             if 'micAudio' in inputs:
                 step, muted, m_cap, m_title = capture.mic_indicator()
@@ -290,6 +307,9 @@ class NativeControls:
         elif key == 'demoMode':
             if button == 1:
                 self.desktop.capture.restore_privacy()
+        elif key == 'showPrivate':
+            if button == 1:
+                self.desktop.capture.show_private()
         elif key == 'captureMic':
             if button == 1:
                 self.desktop.capture.toggle_recording_mic_mute()

@@ -121,4 +121,31 @@ grep -q '^recording ' "$XDG_RUNTIME_DIR/lumen-capture-state"
 demo_status
 demo_widget hide
 wtype -k Print -s 1800
-echo 'Verified Demo Mode configuration, consent, notification presentation, widgets, Restore Privacy, overlap and pause revocation' >/out/passed
+# A plain recording hides everything until the system menu, or the panel, shows it.
+wtype -M logo -k a -m logo
+expect_active LumenAssistant
+demo_options
+click 955 777
+sleep 2
+grep -q '^recording ' "$XDG_RUNTIME_DIR/lumen-capture-state"
+demo_status
+demo_widget hide
+grim /out/private-hidden.png
+wtype -M logo -k F10 -m logo -s 480 -k End -s 250
+grim /out/private-menu.png
+wtype -k Return -s 750
+demo_recording
+demo_widget show
+grim /out/private-shown.png
+wtype -M logo -k F10 -m logo -s 480 -k End -s 250 -k Return -s 750
+demo_status
+demo_widget hide
+click 1160 18
+sleep .7
+demo_recording
+lumen-capture pause
+sleep 1
+demo_status
+demo_widget hide
+wtype -k Print -s 1800
+echo 'Verified Demo Mode configuration, consent, notification presentation, widgets, Restore Privacy, overlap and pause revocation, and showing private content in a plain recording' >/out/passed

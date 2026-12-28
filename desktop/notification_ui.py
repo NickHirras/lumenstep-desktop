@@ -311,6 +311,9 @@ class Notifications(Store):
         demo = getattr(self.desktop.capture, 'demo', None)
         return self.private() and (not demo or surface not in demo.visible())
 
+    def cues_hidden(self):
+        return self.sharing_privacy and self.hidden('banners')
+
     def sync_presentation(self):
         continuity = getattr(self.desktop, 'continuity', None)
         if continuity is not None:
@@ -335,10 +338,8 @@ class Notifications(Store):
                 broker.set_presentation_hidden(state[0] and name not in visible)
 
     def visible_digest(self):
-        """The digest names senders and subjects, so it follows the same rules as the list."""
-        if self.private() or (self.runtime/'locked').exists():
-            return None
-        return self.quiet_digest
+        """The digest names senders and subjects. Demo Mode has no choice for it."""
+        return None if self.hidden('digest') else self.quiet_digest
 
     def ambient_preferences_changed(self):
         """Invalidate the open drawer after ambient notification consent changes."""
@@ -1811,7 +1812,7 @@ class History:
             )
 
     def _filtered_activities(self):
-        if self.store.private():
+        if self.store.hidden('activities'):
             return []
         act = _activities_controller(self.store.desktop)
         if act is None:

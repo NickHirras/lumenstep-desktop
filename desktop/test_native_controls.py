@@ -101,6 +101,27 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(keys, ['capturePause', 'capture'])
         self.assertEqual([i['text'] for i in icons if i['key'].startswith('capture')], ['Resume', '00:05 · Paused'])
 
+    def test_private_content_switch_in_the_panel(self):
+        cap = self.desktop.capture
+        cap.state, cap.inputs = 'idle', {}
+        self.desktop.tray.items = {}
+        self.desktop.clipboard = None
+        cap.demo.visible.return_value = frozenset()
+        for can_show in (True, False):
+            cap.demo.can_show.return_value = can_show
+            self.assertEqual([i['key'] for i in self.controls.indicators()], ['showPrivate'] * can_show)
+        self.indicator('showPrivate')
+        cap.show_private.assert_called_once_with()
+        cap.demo.visible.return_value = frozenset({'history'})
+        cap.demo.shown_to = frozenset({'cast'})
+        shown, = self.controls.indicators()
+        self.assertEqual((shown['key'], shown['title']), ('demoMode', 'Private Content Shown · Hide'))
+        cap.demo.shown_to = frozenset()
+        reviewed, = self.controls.indicators()
+        self.assertEqual(reviewed['title'], 'Demo Mode · Restore Privacy')
+        self.indicator('demoMode')
+        cap.restore_privacy.assert_called_once_with()
+
     def test_idle_indicators_omit_unified_quick_settings_items(self):
         self.desktop.tray.items = {}
         self.desktop.clipboard = None

@@ -15,7 +15,7 @@ testenv.isolate()
 
 from capture import Capture
 from console_automation import Scheduler
-from demo_mode import CHOICES, DemoMode
+from demo_mode import CHOICES, EVERYTHING, DemoMode
 from notification_ui import Notifications
 from privacy import PrivacyAccess, PrivacyController
 
@@ -23,6 +23,7 @@ from privacy import PrivacyAccess, PrivacyController
 class RecordingConsent(unittest.TestCase):
     def setUp(self):
         self.runtime = Path(self.enterContext(TemporaryDirectory()))
+        self.streams = []
         self.alerts = n = Notifications.__new__(Notifications)
         n.runtime = self.runtime
         n._presentation = n.cue = n.history = None
@@ -34,7 +35,8 @@ class RecordingConsent(unittest.TestCase):
             notifications=n, capture=c, assistant=Mock(), widgets=Mock(),
             layers=NS(sizes={'display': (1280, 800)}, recovering=False, panel=NS(popup=None),
                       controls=NS(output=None)), settings=NS(power_controls=NS(output=None)),
-            privacy=NS(_stopped=False, refresh_now=Mock(), is_open=lambda: False),
+            privacy=NS(_stopped=False, refresh_now=Mock(), is_open=lambda: False,
+                       snapshot=lambda: dict(active_streams=self.streams)),
             file_manager=NS(_session_modal_blocking=lambda: False))
         c.cli = None
         c.locked = lambda: (self.runtime / 'locked').exists()
@@ -203,6 +205,98 @@ class RecordingConsent(unittest.TestCase):
         self.capture.cli = NS(owner=object())
         with self.assertRaises(ValueError):
             self.demo.request()
+
+    def screen(self, app, **more):
+        return PrivacyAccess('screen', app, app, stream_id=app, **more)
+
+    def share(self, *apps):
+        self.streams = [self.screen(app) for app in apps]
+        self.alerts.sharing_privacy = bool(apps)
+
+    def test_switch_shows_everything_only_to_the_apps_that_already_see_the_screen(self):
+        self.assertFalse(self.demo.can_show() or self.demo.show())  # Nothing is shared.
+        self.share('cast')
+        self.assertTrue(self.demo.can_show())
+        self.assertTrue(self.alerts.hidden('history') and self.alerts.cues_hidden())
+        self.capture.show_private = Capture.show_private.__get__(self.capture)
+        self.alerts.poll = self.alerts.sync_presentation
+        self.capture.toggle_private()
+        self.assertEqual(self.demo.visible(), EVERYTHING)
+        self.assertTrue(EVERYTHING > frozenset(CHOICES))
+        self.assertFalse(self.demo.selected)  # Demo Mode's choices are for its own recordings.
+        self.assertFalse(any(map(self.alerts.hidden, EVERYTHING)) or self.alerts.cues_hidden() or self.alerts.quiet())
+        self.desktop.assistant.set_presentation_hidden.assert_called_with(False)
+        self.desktop.widgets.set_presentation_hidden.assert_called_with(False)
+        # Agents, automation and chimes go on as on any shared screen.
+        self.assertTrue(self.alerts.private() and Scheduler(self.desktop)._blocked())
+        self.capture.toggle_private()
+        self.assertFalse(self.demo.visible())
+        self.desktop.assistant.set_presentation_hidden.assert_called_with(True)
+        self.assertTrue(self.demo.show())
+        self.share('cast', 'call')
+        self.assertFalse(self.demo.visible())
+        self.share('cast')
+        self.assertFalse(self.demo.visible())  # It never comes back on its own.
+
+    def test_switch_ends_with_sharing_lock_pause_or_the_panel(self):
+        def lock():
+            (self.runtime / 'locked').touch()
+
+        def lose_panel():
+            self.desktop.layers.recovering = True
+
+        def pause():
+            self.capture.state = 'paused'
+
+        def record():
+            self.capture.state = 'recording'
+
+        for start, end in ((lambda: self.share('cast'), self.share), (lambda: self.share('cast'), lock),
+                           (lambda: self.share('cast'), lose_panel), (lambda: self.share('cast'), record),
+                           (record, pause), (record, lambda: self.share('cast')),
+                           ((self.runtime / 'presenting').touch, (self.runtime / 'presenting').unlink)):
+            start()
+            self.assertTrue(self.demo.show())
+            end()
+            self.assertFalse(self.demo.visible())
+            self.share()
+            self.capture.state = 'idle'
+            self.desktop.layers.recovering = False
+            for name in ('locked', 'presenting'):
+                (self.runtime / name).unlink(missing_ok=True)
+
+    def test_switch_survives_a_screenshot_and_the_shells_own_recorder(self):
+        self.share('cast')
+        self.assertTrue(self.demo.show())
+        with patch('demo_mode._our_child', side_effect=lambda pid: pid == 72):
+            self.streams += [self.screen('lumen-screencopy', pid=72), self.screen('Capture', is_lumen_capture=True)]
+            self.assertTrue(self.demo.visible())
+            self.capture.state = 'capturing'
+            self.demo.end_recording()
+            self.assertTrue(self.demo.visible())
+            self.streams.append(self.screen('lumen-screencopy', pid=99))
+            self.assertFalse(self.demo.visible())
+
+    def test_failed_probe_or_a_marker_that_came_and_went_hides_again(self):
+        self.share('cast')
+        self.alerts.poll = self.alerts.sync_presentation
+        p = PrivacyController.__new__(PrivacyController)
+        p.desktop = self.desktop
+        p._stopped = p._polling = False
+        p._pool, p._apply_probe_result = Mock(), Mock()
+        with patch('privacy.GLib.idle_add', side_effect=lambda callback, arg: callback(arg)):
+            for result, shown in ((dict(accesses=[], screen_probe_ok=True), True),
+                                  (dict(accesses=[], screen_probe_ok=False), False), (None, False)):
+                self.assertTrue(self.demo.show())
+                p.refresh_now()
+                future = p._pool.submit.return_value
+                future.result.return_value = result
+                future.add_done_callback.call_args.args[0](future)
+                self.assertEqual(bool(self.demo.visible()), shown)
+                self.demo.revoke()
+        self.assertTrue(self.demo.show())
+        self.alerts.request(None, NS(get_basename=lambda: 'sharing'))
+        self.assertFalse(self.demo.visible())
 
 
 if __name__ == '__main__':
