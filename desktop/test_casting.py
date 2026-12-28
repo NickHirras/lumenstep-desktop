@@ -1747,6 +1747,18 @@ class CastingUnitTests(unittest.TestCase):
         svc._sync_activities()
         self.assertEqual((shown['label'], shown['status']), ('Screen Cast', 'Casting to Den TV'))
 
+    def test_a_device_shows_its_model_as_a_person_says_it(self):
+        def shown(model, name='Den'):
+            return proto.CastTarget(id='x', name=name, protocol='airplay2', host='192.0.2.9', port=7000,
+                                    model=model).to_dict()['model']
+        self.assertEqual(shown('AppleTV14,1'), 'Apple TV')
+        self.assertEqual(shown('MacBookPro18,1', "Sam's Laptop"), 'MacBook Pro')
+        self.assertEqual(shown('AudioAccessory5,1'), 'HomePod')
+        self.assertEqual(shown('Gizmo9,9'), '')
+        self.assertEqual(shown('AppleTV14,1', 'Living Room Apple TV'), '')
+        self.assertEqual(shown('BRAVIA 4K UR3', 'Sony BRAVIA Google TV'), 'BRAVIA 4K UR3')
+        self.assertEqual(shown(''), '')
+
     def test_crypto_primitives_and_hap_socket(self):
         # TLV8 fragmentation > 255 bytes
         big = os.urandom(600)

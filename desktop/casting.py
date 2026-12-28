@@ -400,7 +400,8 @@ class CastingService:
     def _save_config(self) -> None:
         if self.isolated or os.getenv('LUMEN_CAST_TEST') == '1':
             return
-        saved = [t.to_dict() for t in self.manual_targets.values()]
+        # What a device announced is kept as it was, not as it is shown.
+        saved = [dict(t.to_dict(), model=t.model) for t in self.manual_targets.values()]
         _write_private_json(self.config_path, {
             'defaultSource': self.default_source,
             'includeAudio': self.include_audio,

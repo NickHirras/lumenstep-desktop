@@ -96,6 +96,21 @@ class PairingRequiredError(RuntimeError):
     """Raised when an AirPlay 2 receiver requires a 4-digit PIN pairing flow."""
 
 
+# Apple devices announce a hardware code such as "AppleTV14,1", which means nothing to a person.
+APPLE_MODELS = {
+    'AppleTV': 'Apple TV', 'AudioAccessory': 'HomePod', 'AirPort': 'AirPort Express',
+    'Mac': 'Mac', 'MacBook': 'MacBook', 'MacBookAir': 'MacBook Air', 'MacBookPro': 'MacBook Pro',
+    'Macmini': 'Mac mini', 'MacPro': 'Mac Pro', 'iMac': 'iMac', 'iMacPro': 'iMac Pro',
+}
+
+
+def model_name(model: str, name: str = '') -> str:
+    """The model as a person says it, or nothing when it is a code or the name says it already."""
+    code = re.fullmatch(r'([A-Za-z]+)\d+,\d+', model.strip())
+    shown = APPLE_MODELS.get(code.group(1), '') if code else model.strip()
+    return '' if shown.lower() in name.lower() else shown
+
+
 @dataclass
 class CastTarget:
     id: str
@@ -142,7 +157,7 @@ class CastTarget:
             'port': int(self.port),
             'transport': self.transport,
             'category': self.category,
-            'model': self.model,
+            'model': model_name(self.model, self.name),
             'supportsVideo': bool(self.supports_video),
             'supportsAudio': bool(self.supports_audio),
             'online': bool(self.online),
