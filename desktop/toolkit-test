@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 podman build -q -f desktop/interop/Containerfile -t localhost/lumen-toolkit-test .
-podman run --rm --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 --init -v "$PWD/desktop:/desktop:ro" \
+# GTK decodes icons in a sandbox of its own, which SELinux refuses to a labeled container.
+podman run --rm --network=none --security-opt label=disable --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 --init -v "$PWD/desktop:/desktop:ro" \
     -v "$PWD/docs/hig/tokens.json:/hig/tokens.json:ro" \
     -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e WLR_BACKENDS=headless \
     -e WLR_RENDERER=pixman -e WLR_HEADLESS_OUTPUTS=1 -e NO_AT_BRIDGE=1 \
