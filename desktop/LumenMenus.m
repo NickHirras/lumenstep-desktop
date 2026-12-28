@@ -1948,6 +1948,7 @@ static void raiseApplicationWindow(GDBusConnection *bus, const char *appID, NSSt
     NSArray *modes;
     NSTimer *timer;
     BOOL menuPending;
+    NSTimeInterval lastPublished;
     char *appID;
     guint appNameOwner;
     guint appObjectId;
@@ -2309,10 +2310,12 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
     if (tracking) invalidateTrackedSelections(NO, nil);
     // Dispatch GDBus callbacks on the AppKit thread without starving user input.
     for (int n=0;n<32 && g_main_context_iteration(NULL,FALSE);n++) {}
-    // A change that comes with no event, such as a job that ends, reaches the menus with the timer.
-    if (menuPending || sender) [self publishMenu];
-    gint timeout = [self watch];
     NSTimeInterval wait = tracking ? .1 : keyboardFocus ? 1 : 5;
+    // A change that comes with no event, such as a job that ends, reaches the menus with the timer. The timer also
+    // turns for GLib, which sends what this found. Looking again then would never end with a menu that refills itself.
+    if (menuPending || (sender && fabs([NSDate timeIntervalSinceReferenceDate] - lastPublished) > wait * .9))
+        [self publishMenu];
+    gint timeout = [self watch];
     [self wakeEvery:timeout < 0 ? wait : MAX(.04, MIN(wait, timeout / 1000.))];
 }
 // Follow what GLib waits for, and return the milliseconds to its next timer, or -1.
@@ -2361,5 +2364,6 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
     // Validating the menus changes them, which is not news.
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(pump:) object:nil];
     menuPending=NO;
+    lastPublished=[NSDate timeIntervalSinceReferenceDate];
 }
 @end
