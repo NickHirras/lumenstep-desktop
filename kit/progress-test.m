@@ -2,6 +2,10 @@
 #import <LumenStep/LumenProgress.inc>
 #include <assert.h>
 
+@interface LMProgress (Moving)
+- (BOOL)canMove;
+@end
+
 static void present(NSWindow *window, NSTimeInterval seconds)
 {
     double until = LMMotionNow()+seconds;
@@ -69,6 +73,17 @@ int main(void)
     [NSApp activateIgnoringOtherApps:YES];
     [window makeKeyWindow];
     present(window,.06);
+
+    // Another app has the keyboard, or this window is minimized: AppKit still calls it key, and nothing moves.
+    if (!LMReducedMotion()) {
+        assert([window isKeyWindow] && [p canMove] && [ring canMove]);
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        [center postNotificationName:@"LumenKeyboardFocus" object:[NSNumber numberWithInteger:0]];
+        assert(![p canMove] && ![ring canMove]);
+        assert(![[[[LMProgress alloc] initWithFrame:[p frame]] autorelease] canMove]);
+        [center postNotificationName:@"LumenKeyboardFocus" object:[NSNumber numberWithInteger:[window windowNumber]]];
+        assert([p canMove] && [ring canMove]);
+    }
 
     // Advance circular progress through determinate & indeterminate states
     [ring setCompleted:2 total:4 label:@"Compile files"];

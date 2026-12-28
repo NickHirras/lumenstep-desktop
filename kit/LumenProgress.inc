@@ -2,7 +2,23 @@
 #pragma once
 #import "LumenProgress.h"
 
+// AppKit keeps a key window after the keyboard has left the app, for another app or as its window is minimized.
+// The theme says where the keyboard goes: a window number, or 0 away from this app.
+static NSString * const LMProgressFocusMoved = @"LumenKeyboardFocus";
+static BOOL lmProgressAway;
+static void lmProgressFollow(NSNotification *note)
+{
+    if ([[note name] isEqual:LMProgressFocusMoved]) lmProgressAway = ![[note object] integerValue];
+}
+
 @implementation LMLoadingIndicator
++ (void)initialize
+{
+    if (self == [LMLoadingIndicator class])
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(lmFocusMoved:)
+                                                     name:LMProgressFocusMoved object:nil];
+}
++ (void)lmFocusMoved:(NSNotification *)note { lmProgressFollow(note); }
 - (id)initWithFrame:(NSRect)frame
 {
     if (NSIsEmptyRect(frame))
@@ -15,6 +31,7 @@
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
         [center addObserver:self selector:@selector(refreshIndicator:)
                        name:LMAppearanceDidChangeNotification object:nil];
+        [center addObserver:self selector:@selector(refreshIndicator:) name:LMProgressFocusMoved object:nil];
         [center addObserver:self selector:@selector(refreshIndicator:)
                        name:NSUserDefaultsDidChangeNotification object:[NSUserDefaults standardUserDefaults]];
     }
@@ -43,12 +60,12 @@
 - (BOOL)canMove
 {
     NSWindow *window = [self window];
-    return working && [window isKeyWindow] && [window isVisible] && ![window isMiniaturized] &&
+    return working && !lmProgressAway && [window isKeyWindow] && [window isVisible] && ![window isMiniaturized] &&
         ![self isHiddenOrHasHiddenAncestor] && !LMReducedMotion();
 }
 - (void)refreshIndicator:(NSNotification *)note
 {
-    (void)note;
+    lmProgressFollow(note);
     if (![self canMove])
         LMSpringTargetSpec(&presence, 1.0, LMMotionNow(), LMSpringEffectsDefault, YES);
     [self setNeedsDisplay:YES];
@@ -235,6 +252,10 @@ static void lmDrawCircularArc(NSPoint center, CGFloat radius, CGFloat stroke,
 }
 
 @implementation LMProgress
++ (void)initialize
+{
+    if (self == [LMProgress class]) [LMLoadingIndicator class];   // It follows the keyboard for both.
+}
 - (id)initWithFrame:(NSRect)frame
 {
     if ((self = [super initWithFrame:frame])) {
@@ -245,6 +266,7 @@ static void lmDrawCircularArc(NSPoint center, CGFloat radius, CGFloat stroke,
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
         [center addObserver:self selector:@selector(refreshTrack:)
                        name:LMAppearanceDidChangeNotification object:nil];
+        [center addObserver:self selector:@selector(refreshTrack:) name:LMProgressFocusMoved object:nil];
         [center addObserver:self selector:@selector(refreshTrack:)
                        name:NSUserDefaultsDidChangeNotification object:[NSUserDefaults standardUserDefaults]];
     }
@@ -273,12 +295,12 @@ static void lmDrawCircularArc(NSPoint center, CGFloat radius, CGFloat stroke,
 - (BOOL)canMove
 {
     NSWindow *window = [self window];
-    return [window isKeyWindow] && [window isVisible] && ![window isMiniaturized] &&
+    return !lmProgressAway && [window isKeyWindow] && [window isVisible] && ![window isMiniaturized] &&
         ![self isHiddenOrHasHiddenAncestor] && !LMReducedMotion();
 }
 - (void)refreshTrack:(NSNotification *)note
 {
-    (void)note;
+    lmProgressFollow(note);
     if (![self canMove]) {
         NSTimeInterval now = LMMotionNow();
         LMSpringTargetSpec(&edge,edge.destination,now,LMSpringEffectsFast,YES);
