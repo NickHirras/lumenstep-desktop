@@ -176,11 +176,18 @@ static NSParagraphStyle *lineSpacing(void) {
 
 static id openEditorFile(id self, SEL cmd, NSString *path, id manager, BOOL editable) {
     LPCSet(self,"highlightColor",[LMColor(0xffe39a) retain]);
-    id result=((id(*)(id,SEL,id,id,BOOL))openFile)(self,cmd,path,manager,editable);
+    NSString *older=LPCOlderText(path);
+    id result=((id(*)(id,SEL,id,id,BOOL))openFile)(self,cmd,path,manager,editable && !older);
     // Upstream keeps this color without retaining it, and paints it behind
     // every character. A clear color lets the line highlight show through.
     LPCSet(self,"textBackgroundColor",[[NSColor clearColor] retain]);
     NSTextStorage *storage=LPCGet(self,"_storage");
+    if (older) {
+        [storage replaceCharactersInRange:NSMakeRange(0,[storage length]) withString:older];
+        [storage setAttributes:[NSDictionary dictionaryWithObjectsAndKeys:[NSFont userFixedPitchFontOfSize:0],NSFontAttributeName,
+            LPCGet(self,"textColor"),NSForegroundColorAttributeName,nil] range:NSMakeRange(0,[storage length])];
+        [path performSelector:@selector(LPCExplainOlderText) withObject:nil afterDelay:0];
+    }
     [storage removeAttribute:NSBackgroundColorAttributeName range:NSMakeRange(0,[storage length])];
     [storage addAttribute:NSParagraphStyleAttributeName value:lineSpacing() range:NSMakeRange(0,[storage length])];
     return result;
@@ -455,6 +462,7 @@ void LPCInstallEditorHooks(void) {
     if (done || !editor || !view || !syntax) return;
     done=YES;
     openFile=LPCHook(editor,@selector(openFileAtPath:editorManager:editable:),(IMP)openEditorFile);
+    LPCInstallSafeEditor();
     createView=LPCHook(editor,NSSelectorFromString(@"_createEditorViewWithFrame:"),(IMP)createEditorView);
     createInternal=LPCHook(editor,@selector(_createInternalView),(IMP)createInternalView);
     drawBackground=LPCHook(view,@selector(drawViewBackgroundInRect:),(IMP)drawEditorBackground);

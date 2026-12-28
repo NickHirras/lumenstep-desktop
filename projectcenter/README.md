@@ -137,7 +137,7 @@ The scripts need the `localhost/lumen-desktop` image (`bash desktop/run native-t
 ```sh
 projectcenter/run build         # build localhost/lumen-projectcenter
 projectcenter/run live          # open it in a window of your Wayland session
-projectcenter/run test          # headless session test
+projectcenter/run test          # headless session and safe saving tests
 projectcenter/run screenshots   # the same test, then update screenshots/
 projectcenter/run shell         # a shell in the test container
 ```
@@ -146,7 +146,10 @@ The test uses a virtual pointer and keyboard on a headless native Wayland
 session. It edits the sample, breaks it, follows the compiler error back to its
 line, fixes it, and runs the edited application. It also creates a project with
 a new class, builds and runs it, and checks that Escape in the save panel keeps
-unsaved work. It edits the label and value in Interface Builder, checks that the controller source is unchanged, then verifies the accessible name and a single Greet dispatch in the built resource. It also creates the collection starter, closes all three starters by keyboard and checks ProjectCenter exit status. A delayed sample build exercises Cancel, reopening, automatic exit and Stop and Quit. Logs and images go to `build/projectcenter/`.
+unsaved work. It edits the label and value in Interface Builder, checks that the controller source is unchanged, then verifies the accessible name and a single Greet dispatch in the built resource. It also creates the collection starter, closes all three starters by keyboard and checks ProjectCenter exit status. A delayed sample build exercises Cancel, reopening, automatic exit and Stop and Quit. A second session
+beside it opens a source file with older text, saves on a full disk and saves
+over a file that another app changed or deleted. Logs and images go to
+`build/projectcenter/`, with those of the second session in `safe/`.
 
 ## Install
 
@@ -175,6 +178,13 @@ The plug-in depends on the private layout of ProjectCenter 0.7.0, so
 ## Upstream behavior that changes
 
 - Escape or the close button in the save panel means Cancel. Upstream discards the edits.
+- A project or source file is written whole before it takes the place of the one
+  that is there, so a full disk costs nothing. Upstream emptied the project first.
+- If another app changed a file that has unsaved changes here, **Save** keeps the
+  other version beside it as “Name (2).m”. **Use the Other Version** drops the
+  changes made here. A file that was moved or deleted is only put back if you save it.
+- A source file that is not UTF-8 opens for reading only. Upstream showed it empty,
+  and saving then emptied it.
 - Removing a file keeps it on disk unless you choose **Delete from Disk**.
 - ProjectCenter no longer creates `~/PCExample` at launch or deletes it on quit.
 - Building saves modified files first. Cleaning does not ask for confirmation.
@@ -197,12 +207,13 @@ The plug-in depends on the private layout of ProjectCenter 0.7.0, so
 | --- | --- |
 | `src/Plugin.m` | Hooks into the upstream classes |
 | `src/Workspace.m`, `Navigator.m`, `Editor.m`, `Panel.m` | The project window |
+| `src/Safe.m` | Writing project and source files safely, older text, changes made by other apps |
 | `src/Welcome.m`, `NewFile.m`, `Commands.m`, `Menu.m` | Other windows, main menu, menu drawing |
 | `src/Core.m`, `Core.h` | Icons, compiler message and symbol parsing, colors |
 | `gorm_compose.m`, `build-gorm-compose` | Writes a `.gorm` interface from a JSON description |
 | `src/MCP.m` | Session D-Bus `org.lumenstep.MCP` (`org.lumenstep.projectcenter`) live workspace and build bridge |
 | `sample/`, `template/`, `src/Visual.m` | Tidewatch, starter sources and the Gorm archive writer |
-| `run`, `session`, `test.sh`, `window_rules.py` | Container scripts |
+| `run`, `session`, `test.sh`, `test-safe.sh`, `test-session.sh`, `window_rules.py` | Container scripts |
 
 ## License
 

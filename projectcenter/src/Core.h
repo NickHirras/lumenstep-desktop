@@ -324,6 +324,10 @@ PCProjectManager *LPCManager(void);
 id LPCMenuController(void);
 void LPCInstallEditorHooks(void);
 void LPCInstallMenus(void);
+void LPCInstallSafeProject(void);
+void LPCInstallSafeEditor(void);
+// The text of a file that upstream would show empty, or nil when upstream can read it.
+NSString *LPCOlderText(NSString *path);
 void LPCStartMCP(void);
 void LPCStopMCP(void);
 NSDictionary *LPCMCPGetContext(void);

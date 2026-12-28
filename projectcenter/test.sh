@@ -4,33 +4,7 @@
 set -euo pipefail
 projects=$HOME/Documents/Projects
 sample=$projects/Tidewatch
-done_steps=()
-
-fail() { echo "FAIL: $*"; grim /out/failure.png || true; exit 1; }
-pass() { echo "ok: $*"; done_steps+=("$*"); }
-wait_for() { # seconds, description, command…
-    local tries=$(( $1 * 5 )) what=$2; shift 2
-    for ((; tries; tries--)); do "$@" >/dev/null 2>&1 && return; sleep .2; done
-    fail "timed out waiting for $what"
-}
-gone() { ! pgrep -x "$1" >/dev/null; }
-window() { wlrctl toplevel list | grep -qF "$1"; }
-key() { # ctrl r, ctrl+shift F, Return
-    case $1 in
-        ctrl) wtype -M ctrl -k "$2" -m ctrl ;;
-        ctrl+shift) wtype -M ctrl -M shift -k "$2" -m shift -m ctrl ;;
-        *) wtype -k "$1" ;;
-    esac
-    sleep .25
-}
-click() { for step in "$1 $2" down up; do echo "$step" >&3; sleep .08; done; sleep .35; }
-shot() { sleep "${2:-.4}"; grim -g "${3:-160,108 1280x820}" "/out/$1.png"; } # name, delay, area
-start() { bash /src/projectcenter/start "$@" >>/out/projectcenter.log 2>&1 & pc_pid=$!; }
-
-mkfifo /tmp/pointer
-python3 /desktop/pointer.py </tmp/pointer &
-exec 3>/tmp/pointer
-: >/out/projectcenter.log
+source /desktop/test-session.sh
 
 # The sample also builds without ProjectCenter.
 cp -r /src/projectcenter/sample/Tidewatch /tmp/plain
@@ -164,9 +138,7 @@ sleep .5
 pgrep -x ProjectCenter >/dev/null || fail "Escape in the save panel ended the application"
 key ctrl s
 wait_for 5 "the kept edit" grep -qF '"Tidewatch Live"; // kept' "$sample/AppController.m"
-key ctrl q
-wait_for 10 "ProjectCenter to quit" gone ProjectCenter
-wait "$pc_pid" || fail "ProjectCenter did not exit cleanly"
+quit_app
 [[ ! -e $HOME/PCExample ]] || fail "upstream's scratch project was created"
 pass "quitting asks about unsaved files, and Escape keeps them"
 
@@ -175,9 +147,7 @@ wait_for 20 "the reopened project" window "Tidewatch — ProjectCenter"
 sleep 1.5
 click 1260 132
 shot inspector 1
-key ctrl q
-wait_for 10 "ProjectCenter to quit" gone ProjectCenter
-wait "$pc_pid" || fail "ProjectCenter did not exit cleanly"
+quit_app
 printf 'dark 4263eb 0\n' >"$XDG_RUNTIME_DIR/lumen-appearance"
 start "$sample"
 wait_for 20 "the dark window" window "Tidewatch — ProjectCenter"
@@ -187,9 +157,7 @@ sleep 1
 printf 'dark 4263eb 0\n' >"$XDG_RUNTIME_DIR/lumen-appearance"
 sleep 1
 pgrep -x ProjectCenter >/dev/null || fail "ProjectCenter closed during live appearance switch"
-key ctrl q
-wait_for 10 "ProjectCenter to quit" gone ProjectCenter
-wait "$pc_pid" || fail "ProjectCenter did not exit cleanly"
+quit_app
 pass "a project opens from the command line, in light and dark"
 
 # Create a visual app, edit the real object archive and run the saved result.
@@ -250,9 +218,7 @@ pass "Interface Builder preserves source and connections and the new label becom
 key ctrl+shift W
 pkill -f '/InterfaceBuilder\.app/InterfaceBuilder'
 wait_for 10 "the visual application to stop" gone Sunshine
-key ctrl q
-wait_for 10 "ProjectCenter to quit" gone ProjectCenter
-wait "$pc_pid" || fail "ProjectCenter did not exit cleanly"
+quit_app
 
 # Create the collection starter using the same template picker as the form.
 printf 'light 4263eb 0\n' >"$XDG_RUNTIME_DIR/lumen-appearance"
@@ -341,6 +307,4 @@ wait_for 15 "stop confirmation and quit" gone ProjectCenter
 wait "$pc_pid" || fail "ProjectCenter did not exit cleanly"
 pass "Stop and Quit waits for the active worker to finish"
 
-if grep -aE "Uncaught|exception|has no " /out/projectcenter.log; then fail "ProjectCenter logged an error"; fi
-printf 'ProjectCenter session test passed:\n' >/out/passed
-printf '  - %s\n' "${done_steps[@]}" >>/out/passed
+finish "ProjectCenter session test"

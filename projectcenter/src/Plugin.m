@@ -331,6 +331,7 @@ static void ended(id self, SEL cmd, NSNotification *note) {
         if ([given objectForKey:key]) [pass setObject:[[given objectForKey:key] description] forKey:key];
     childArguments=[pass copy];
     LPCInstallMenus();
+    LPCInstallSafeProject();
 
     Class app=[[NSApp delegate] class] ?: NSClassFromString(@"PCAppController");
     LPCHook(app,@selector(applicationDidFinishLaunching:),(IMP)finishLaunching);
