@@ -665,8 +665,10 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     NSRect landing;
     NSPoint dragOrigin;
     BOOL editable;
+    CGFloat textScale;
 }
-- (void)configure:(NSDictionary *)screens owner:(SettingsView *)view;
+- (void)configure:(NSDictionary *)screens owner:(SettingsView *)view scale:(CGFloat)scale;
+- (CGFloat)preferredHeightForWidth:(CGFloat)width;
 @end
 
 // Brand-aware hero banner and visual storage gauge for System Settings -> About.
@@ -1011,14 +1013,14 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     CGFloat tw=MAX(60,w-tx-pad);
     CGFloat y=pad;
     if ([badge length]) {
-        CGFloat bw=MIN(tw,ceil([badgeFont widthOfString:badge])+LMSpace4);
+        CGFloat bw=MIN(tw,ceil([badgeFont widthOfString:badge])+LMSpace4+2);
         CGFloat bh=ceil(LMTypeCaptionHeight*textScale)+4;
         CGFloat textH=ceil([badgeFont defaultLineHeightForFont]);
         NSRect pill=LMLogicalRect(b,NSMakeRect(tx,y,bw,bh),rtl);
         [LMRawColor(badgeBg) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:bh/2 yRadius:bh/2] fill];
-        aboutDrawWrapped(badge,NSMakeRect(NSMinX(pill)+LMSpace2,NSMinY(pill)+floor((bh-textH)/2),
-            MAX(1,NSWidth(pill)-LMSpace4),textH+1),
+        aboutDrawWrapped(badge,NSMakeRect(NSMinX(pill)+LMSpace1,NSMinY(pill)+floor((bh-textH)/2),
+            MAX(1,NSWidth(pill)-2*LMSpace1),textH+2),
             badgeFont,LMRawColor(badgeInk),NSCenterTextAlignment);
         y+=bh+LMSpace1;
     }
@@ -1134,6 +1136,84 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
 }
 @end
 
+// A card for a device or an account: a small picture, a name, what is said about it and perhaps a badge.
+// The controls stand beside the words while those have room, and below them otherwise, so words wrap at a
+// large text size and are never cut. Frames are logical (leading = left).
+typedef struct {
+    CGFloat height, controlsY, controlHeight; // the card, and where its controls start or are centered
+    BOOL below;
+    NSRect name, detail, badge;
+    CGFloat pictureY; // the middle of the words
+} CardRow;
+static CardRow arrangeCard(CGFloat w, CGFloat lead, CGFloat controlsWidth, NSString *name, NSString *detail, NSSize badge, CGFloat scale) {
+    CardRow c;
+    CGFloat pad=LMSpace3, badgeW=badge.width>0 ? badge.width+LMSpace2 : 0;
+    NSFont *bold=LMFont(LMTypeLabelSize*scale,YES), *caption=LMFont(LMTypeCaptionSize*scale,NO);
+    c.controlHeight=MAX(LMSizeControl,round(30.0*scale));
+    CGFloat beside=w-lead-pad-badgeW-(controlsWidth>0 ? controlsWidth+LMSpace2 : 0);
+    c.below=controlsWidth>0 && beside<170*scale;
+    CGFloat tw=MAX(40,c.below ? w-lead-pad-badgeW : beside);
+    CGFloat nameH=MAX(ceil([bold defaultLineHeightForFont]),aboutTextHeight(name,bold,tw-LMSpace1));
+    CGFloat detailH=aboutTextHeight(detail,caption,tw-LMSpace1);
+    CGFloat words=nameH+(detailH ? detailH+2 : 0);
+    CGFloat inner=MAX(words,MAX(LMSizeRow,badge.height));
+    if (!c.below) inner=MAX(inner,controlsWidth>0 ? c.controlHeight : 0);
+    CGFloat y=pad+floor((inner-words)/2);
+    c.name=NSMakeRect(lead,y,tw,nameH+2);
+    c.detail=NSMakeRect(lead,y+nameH+2,tw,detailH+2);
+    c.pictureY=pad+inner/2;
+    c.badge=NSMakeRect(lead+tw+LMSpace2,floor(c.pictureY-badge.height/2),badge.width,badge.height);
+    c.controlsY=c.below ? pad+inner+LMSpace2 : floor(c.pictureY-c.controlHeight/2);
+    c.height=c.below ? c.controlsY+c.controlHeight+pad : inner+2*pad;
+    return c;
+}
+static CGFloat cardButtonWidth(NSButton *button, CGFloat minimum, CGFloat scale) {
+    if (!button) return 0;
+    NSFont *font=LMFont(LMTypeLabelSize*scale,NO);
+    if (![[button font] isEqual:font]) [button setFont:font]; // asked while drawing too
+    return MAX(minimum,ceil([font widthOfString:[button title]])+LMSpace6);
+}
+static BOOL cardButtonsStack(CGFloat first, CGFloat second, CGFloat room) { return second>0 && MAX(first,second)>floor((room-LMSpace2)/2); }
+static CGFloat cardButtonsExtra(CardRow c, CGFloat w, CGFloat first, CGFloat second) {
+    return c.below && cardButtonsStack(first,second,w-2*LMSpace3) ? c.controlHeight+LMSpace2 : 0;
+}
+static void placeCardButtons(CardRow c, NSRect b, NSButton *first, CGFloat firstW, NSButton *second, CGFloat secondW, BOOL rtl) {
+    CGFloat w=NSWidth(b), pad=LMSpace3, h=c.controlHeight, y=c.controlsY, room=w-2*pad;
+    if (!c.below) {
+        [second setFrame:LMLogicalRect(b,NSMakeRect(w-pad-secondW,y,secondW,h),rtl)];
+        [first setFrame:LMLogicalRect(b,NSMakeRect(w-pad-firstW-(second ? secondW+LMSpace2 : 0),y,firstW,h),rtl)];
+    } else if (cardButtonsStack(firstW,secondW,room)) {
+        [first setFrame:LMLogicalRect(b,NSMakeRect(pad,y,room,h),rtl)];
+        [second setFrame:LMLogicalRect(b,NSMakeRect(pad,y+h+LMSpace2,room,h),rtl)];
+    } else {
+        CGFloat half=second ? floor((room-LMSpace2)/2) : room;
+        [first setFrame:LMLogicalRect(b,NSMakeRect(pad,y,half,h),rtl)];
+        [second setFrame:LMLogicalRect(b,NSMakeRect(pad+half+LMSpace2,y,room-half-LMSpace2,h),rtl)];
+    }
+}
+static void drawCardWords(CardRow c, NSRect b, NSString *name, NSString *detail, unsigned ink, CGFloat scale, BOOL rtl) {
+    NSTextAlignment align=rtl ? NSRightTextAlignment : NSLeftTextAlignment;
+    aboutDrawWrapped(name,LMLogicalRect(b,c.name,rtl),LMFont(LMTypeLabelSize*scale,YES),LMRawColor(LMPaletteCurrent().ink),align);
+    aboutDrawWrapped(detail,LMLogicalRect(b,c.detail,rtl),LMFont(LMTypeCaptionSize*scale,NO),LMRawColor(ink),align);
+}
+
+static NSSize cardBadgeSize(NSString *badge, CGFloat scale) {
+    if (![badge length]) return NSZeroSize;
+    NSFont *font=LMFont(LMTypeCaptionSize*scale,YES);
+    return NSMakeSize(ceil([font widthOfString:badge])+4,ceil([font defaultLineHeightForFont])+2);
+}
+static void drawCardWithDot(CardRow c, NSRect b, unsigned dot, NSString *badge, unsigned badgeInk, CGFloat scale, BOOL rtl) {
+    LMPalette p=LMPaletteCurrent();
+    NSBezierPath *card=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,0.5,0.5) xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(p.controlBg) setFill]; [card fill];
+    [LMRawColor(p.border) setStroke]; [card setLineWidth:LMStrokeRule]; [card stroke];
+    CGFloat line=ceil([LMFont(LMTypeLabelSize*scale,YES) defaultLineHeightForFont]);
+    [LMRawColor(dot) setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:LMLogicalRect(b,NSMakeRect(LMSpace3+2,NSMinY(c.name)+floor((line-9)/2)+1,9,9),rtl)] fill];
+    aboutDrawWrapped(badge,LMLogicalRect(b,c.badge,rtl),LMFont(LMTypeCaptionSize*scale,YES),LMRawColor(badgeInk),
+        rtl ? NSLeftTextAlignment : NSRightTextAlignment);
+}
+
 @interface BluetoothDeviceRow : NSView {
     NSDictionary *device;
     NSButton *primaryBtn, *secondaryBtn;
@@ -1182,57 +1262,53 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     [self layoutControls];
     [self setNeedsDisplay:YES];
 }
-- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
-    CGFloat sc=MAX(1.0,s);
-    if (width<440) return ceil(96.0*sc);
-    return ceil(60.0*sc);
+- (NSString *)detail {
+    NSString *own=text(device,@"subtitle"), *kind=text(device,@"categoryLabel"), *op=text(device,@"operation");
+    if ([own length]) return own;
+    if (number(device,@"connecting"))
+        return [op isEqual:@"disconnect"] ? @"Disconnecting…" : [op isEqual:@"pair"] ? @"Pairing…" : @"Connecting…";
+    if (number(device,@"connected")) return @"Connected";
+    if (!isNearby) return @"Not connected";
+    return [kind length] ? [kind stringByAppendingString:@" · Ready to pair"] : @"Ready to pair";
 }
-- (void)layoutControls {
-    NSRect b=[self bounds];
-    CGFloat w=NSWidth(b), h=NSHeight(b);
-    if (w<10) return;
-    BOOL compact=(w<440);
-    BOOL connecting=number(device,@"connecting");
-    CGFloat pad=LMSpace3;
-    CGFloat btnH=MAX(LMSizeControl,round(30.0*textScale));
-    NSFont *btnFont=LMFont(LMTypeLabelSize*textScale,NO);
-    [primaryBtn setFont:btnFont]; [secondaryBtn setFont:btnFont];
-    CGFloat pW=primaryBtn ? MAX(78.0,ceil([btnFont widthOfString:[primaryBtn title]])+LMSpace6) : 0;
-    CGFloat sW=secondaryBtn ? MAX(72.0,ceil([btnFont widthOfString:[secondaryBtn title]])+LMSpace6) : 0;
-    if (compact) {
-        CGFloat by=h-pad-btnH;
-        CGFloat bx=pad;
-        if (connecting) {
-            [spinner setFrame:LMLogicalRect(b,NSMakeRect(bx,by+floor((btnH-LMSizeLoading)/2),LMSizeLoading,LMSizeLoading),rtl)];
-            bx+=LMSizeLoading+LMSpace2;
-        }
-        CGFloat rem=MAX(60,w-bx-pad);
-        if (primaryBtn && secondaryBtn) {
-            CGFloat half=floor((rem-LMSpace2)/2);
-            [primaryBtn setFrame:LMLogicalRect(b,NSMakeRect(bx,by,half,btnH),rtl)];
-            [secondaryBtn setFrame:LMLogicalRect(b,NSMakeRect(bx+half+LMSpace2,by,rem-half-LMSpace2,btnH),rtl)];
-        } else if (primaryBtn) {
-            [primaryBtn setFrame:LMLogicalRect(b,NSMakeRect(bx,by,rem,btnH),rtl)];
-        }
-    } else {
-        CGFloat by=floor((h-btnH)/2);
-        CGFloat right=w-pad;
-        if (secondaryBtn) {
-            right-=sW;
-            [secondaryBtn setFrame:LMLogicalRect(b,NSMakeRect(right,by,sW,btnH),rtl)];
-            right-=LMSpace2;
-        }
-        if (primaryBtn) {
-            right-=pW;
-            [primaryBtn setFrame:LMLogicalRect(b,NSMakeRect(right,by,pW,btnH),rtl)];
-            right-=LMSpace2;
-        }
-        if (connecting) {
-            right-=LMSizeLoading;
-            [spinner setFrame:LMLogicalRect(b,NSMakeRect(right,floor((h-LMSizeLoading)/2),LMSizeLoading,LMSizeLoading),rtl)];
-        }
+- (NSString *)battery {
+    id level=field(device,@"battery");
+    return level ? [NSString stringWithFormat:@"%d%%",MAX(0,MIN(100,[level intValue]))] : nil;
+}
+- (NSString *)accessibilityLabel {
+    NSString *said=[NSString stringWithFormat:@"%@, %@",text(device,@"name"),[self detail]];
+    return [self battery] ? [said stringByAppendingFormat:@", battery %@",[self battery]] : said;
+}
+- (NSDictionary *)batteryAttributes {
+    LMPalette p=LMPaletteCurrent();
+    return [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeCaptionSize*textScale,YES),NSFontAttributeName,
+        LMRawColor(number(device,@"battery")<=20 ? p.warning : p.muted),NSForegroundColorAttributeName,nil];
+}
+- (CardRow)arrangeForWidth:(CGFloat)w {
+    CGFloat first=cardButtonWidth(primaryBtn,78,textScale), second=cardButtonWidth(secondaryBtn,72,textScale);
+    CGFloat side=first+(second ? second+LMSpace2 : 0)+(number(device,@"connecting") ? LMSizeLoading+LMSpace2 : 0);
+    NSSize pill=NSZeroSize;
+    if ([self battery]) {
+        pill=LMMeasureTabularString([self battery],[self batteryAttributes]);
+        pill=NSMakeSize(ceil(pill.width)+14,ceil(pill.height)+4);
     }
-    [primaryBtn setHidden:connecting];
+    CardRow c=arrangeCard(w,LMSpace3+LMSizeRow+LMSpace3,side,text(device,@"name"),[self detail],pill,textScale);
+    c.height+=cardButtonsExtra(c,w,first,second);
+    return c;
+}
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s { return [self arrangeForWidth:width].height; }
+- (void)layoutControls {
+    // The frame may be taller: a message about this device is written inside the card, under all this.
+    NSRect b=[self bounds];
+    CGFloat w=NSWidth(b);
+    if (w<10) return;
+    CardRow c=[self arrangeForWidth:w];
+    CGFloat first=cardButtonWidth(primaryBtn,78,textScale), second=cardButtonWidth(secondaryBtn,72,textScale);
+    placeCardButtons(c,b,primaryBtn,first,secondaryBtn,second,rtl);
+    // The button that started this gives its place to the indicator.
+    CGFloat x=c.below ? LMSpace3 : w-LMSpace3-(second ? second+LMSpace2 : 0)-LMSizeLoading;
+    [spinner setFrame:LMLogicalRect(b,NSMakeRect(x,c.controlsY+floor((c.controlHeight-LMSizeLoading)/2),LMSizeLoading,LMSizeLoading),rtl)];
+    [primaryBtn setHidden:number(device,@"connecting")];
 }
 - (void)setFrame:(NSRect)frame {
     [super setFrame:frame];
@@ -1245,76 +1321,27 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
     NSRect b=[self bounds];
-    CGFloat w=NSWidth(b), h=NSHeight(b);
-    BOOL compact=(w<440);
-    BOOL connected=number(device,@"connected");
-    BOOL connecting=number(device,@"connecting");
-    NSRect card=NSInsetRect(b,0.5,0.5);
-    NSBezierPath *bg=[NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    CardRow c=[self arrangeForWidth:NSWidth(b)];
+    BOOL connected=number(device,@"connected"), connecting=number(device,@"connecting");
+    NSBezierPath *bg=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,0.5,0.5) xRadius:LMRadiusControl yRadius:LMRadiusControl];
     [LMRawColor(connected ? LMMixHex(p.controlBg,p.accentFill,p.dark ? 0.12 : 0.05) : p.controlBg) setFill];
     [bg fill];
     [LMRawColor(connected ? p.accentBorder : p.border) setStroke];
     [bg setLineWidth:LMStrokeRule];
     [bg stroke];
 
-    CGFloat pad=LMSpace3;
-    CGFloat chipSize=34.0;
-    CGFloat headerH=compact ? 50.0*textScale : h;
-    NSRect chip=LMLogicalRect(b,NSMakeRect(pad,floor((headerH-chipSize)/2),chipSize,chipSize),rtl);
-    NSBezierPath *chipPath=[NSBezierPath bezierPathWithRoundedRect:chip xRadius:9 yRadius:9];
+    NSRect chip=LMLogicalRect(b,NSMakeRect(LMSpace3,floor(c.pictureY-LMSizeRow/2),LMSizeRow,LMSizeRow),rtl);
     [LMRawColor(connected ? p.accentSoft : p.surfaceAltBg) setFill];
-    [chipPath fill];
-    drawDeviceIcon(text(device,@"category"),NSMidX(chip),NSMidY(chip),chipSize-14,
-        LMRawColor(connected ? p.accentText : p.muted));
+    [[NSBezierPath bezierPathWithRoundedRect:chip xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+    drawDeviceIcon(text(device,@"category"),NSMidX(chip),NSMidY(chip),20,LMRawColor(connected ? p.accentText : p.muted));
 
-    CGFloat reserveRight=pad;
-    if (!compact) {
-        if (secondaryBtn) reserveRight+=MAX(72.0,ceil([LMFont(LMTypeLabelSize*textScale,NO) widthOfString:[secondaryBtn title]])+LMSpace6)+LMSpace2;
-        if (primaryBtn) reserveRight+=MAX(78.0,ceil([LMFont(LMTypeLabelSize*textScale,NO) widthOfString:[primaryBtn title]])+LMSpace6)+LMSpace2;
-        if (connecting) reserveRight+=LMSizeLoading+LMSpace2;
+    if ([self battery]) {
+        NSRect pill=LMLogicalRect(b,c.badge,rtl);
+        [LMRawColor(number(device,@"battery")<=20 ? LMMixHex(p.controlBg,p.warning,p.dark ? 0.22 : 0.14) : p.surfaceAltBg) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:NSHeight(pill)/2 yRadius:NSHeight(pill)/2] fill];
+        LMDrawTabularString([self battery],NSMakePoint(NSMinX(pill)+7,NSMinY(pill)+2),[self batteryAttributes]);
     }
-
-    // Optional tabular battery percentage pill (e.g. "85%")
-    id batVal=field(device,@"battery");
-    CGFloat pillW=0;
-    if (batVal!=nil) {
-        int bat=MAX(0,MIN(100,[batVal intValue]));
-        NSString *batStr=[NSString stringWithFormat:@"%d%%",bat];
-        NSDictionary *batAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(LMTypeCaptionSize*textScale,YES), NSFontAttributeName,
-            LMRawColor(bat<=20 ? p.warning : p.muted), NSForegroundColorAttributeName, nil];
-        NSSize bsz=LMMeasureTabularString(batStr,batAttrs);
-        pillW=ceil(bsz.width)+14.0;
-        CGFloat pillH=ceil(bsz.height)+4.0;
-        CGFloat px=w-reserveRight-pillW;
-        NSRect pr=LMLogicalRect(b,NSMakeRect(px,floor((headerH-pillH)/2),pillW,pillH),rtl);
-        [LMRawColor(bat<=20 ? LMMixHex(p.controlBg,p.warning,p.dark ? 0.22 : 0.14) : p.surfaceAltBg) setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:pr xRadius:pillH/2 yRadius:pillH/2] fill];
-        LMDrawTabularString(batStr,NSMakePoint(NSMinX(pr)+7.0,NSMinY(pr)+2.0),batAttrs);
-        reserveRight+=pillW+LMSpace2;
-    }
-
-    CGFloat tx=pad+chipSize+LMSpace3;
-    CGFloat tw=MAX(40,w-tx-reserveRight);
-    NSFont *nameFont=LMFont(LMTypeLabelSize*textScale,YES);
-    NSFont *subFont=LMFont(LMTypeCaptionSize*textScale,NO);
-    CGFloat nameH=ceil([nameFont defaultLineHeightForFont]);
-    CGFloat subH=ceil([subFont defaultLineHeightForFont]);
-    CGFloat ty=floor((headerH-(nameH+subH+2))/2);
-    NSDictionary *nameAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
-        nameFont, NSFontAttributeName, LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
-    NSString *devName=LMFit(text(device,@"name"),tw,nameAttrs);
-    [devName drawInRect:LMLogicalRect(b,NSMakeRect(tx,ty,tw,nameH+2),rtl) withAttributes:nameAttrs];
-
-    NSString *op=text(device,@"operation");
-    NSString *customSub=text(device,@"subtitle");
-    NSString *subText=[customSub length] ? customSub : (connecting ?
-        ([op isEqual:@"disconnect"] ? @"Disconnecting…" : ([op isEqual:@"pair"] ? @"Pairing…" : @"Connecting…")) :
-        connected ? @"Connected" : (isNearby ? ([text(device,@"categoryLabel") length] ? [text(device,@"categoryLabel") stringByAppendingString:@" · Ready to pair"] : @"Ready to pair") : @"Not connected"));
-    NSColor *subColor=(connected || connecting) ? LMRawColor(p.accentText) : LMRawColor(p.muted);
-    NSDictionary *subAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
-        subFont, NSFontAttributeName, subColor, NSForegroundColorAttributeName, nil];
-    [LMFit(subText,tw,subAttrs) drawInRect:LMLogicalRect(b,NSMakeRect(tx,ty+nameH+2,tw,subH+2),rtl) withAttributes:subAttrs];
+    drawCardWords(c,b,text(device,@"name"),[self detail],connected || connecting ? p.accentText : p.muted,textScale,rtl);
 }
 @end
 
@@ -1356,45 +1383,29 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     return [statusLbl length] ? [NSString stringWithFormat:@"%@, %@, %@",name,statusLbl,sub]
         : [NSString stringWithFormat:@"%@, %@",name,sub];
 }
-- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
-    CGFloat sc=MAX(1.0,s);
-    if (width<430*sc) return ceil(92.0*sc);
-    return ceil(58.0*sc);
+- (BOOL)isConnected {
+    return number(provider,@"ready") || (number(provider,@"installed") && [text(provider,@"authState") isEqual:@"signed_in"]);
 }
+- (NSString *)detail {
+    NSString *own=text(provider,@"summarySubtitle");
+    if ([own length]) return own;
+    return [self isConnected] ? @"Connected" : number(provider,@"installed") ? @"Installed · sign in once with your browser"
+        : @"Not installed on this computer";
+}
+- (NSString *)badge { return field(provider,@"badge") ?: [self isConnected] ? @"Connected" : @""; }
+- (CardRow)arrangeForWidth:(CGFloat)w {
+    CGFloat first=cardButtonWidth(primaryBtn,88,textScale), second=cardButtonWidth(secondaryBtn,76,textScale);
+    CardRow c=arrangeCard(w,LMSpace3+9+LMSpace3,first+(second ? second+LMSpace2 : 0),text(provider,@"name"),[self detail],
+        cardBadgeSize([self badge],textScale),textScale);
+    c.height+=cardButtonsExtra(c,w,first,second);
+    return c;
+}
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s { return [self arrangeForWidth:width].height; }
 - (void)layoutControls {
     NSRect b=[self bounds];
-    CGFloat w=NSWidth(b), h=NSHeight(b);
-    if (w<10) return;
-    BOOL compact=(w<430*textScale);
-    CGFloat pad=LMSpace3;
-    CGFloat btnH=MAX(LMSizeControl,round(30.0*textScale));
-    NSFont *btnFont=LMFont(LMTypeLabelSize*textScale,NO);
-    [primaryBtn setFont:btnFont]; [secondaryBtn setFont:btnFont];
-    CGFloat pW=primaryBtn ? MAX(88.0,ceil([btnFont widthOfString:[primaryBtn title]])+LMSpace6) : 0;
-    CGFloat sW=secondaryBtn ? MAX(76.0,ceil([btnFont widthOfString:[secondaryBtn title]])+LMSpace6) : 0;
-    if (compact) {
-        CGFloat by=h-pad-btnH;
-        CGFloat rem=MAX(60,w-pad*2);
-        if (primaryBtn && secondaryBtn) {
-            CGFloat half=floor((rem-LMSpace2)/2);
-            [primaryBtn setFrame:LMLogicalRect(b,NSMakeRect(pad,by,half,btnH),rtl)];
-            [secondaryBtn setFrame:LMLogicalRect(b,NSMakeRect(pad+half+LMSpace2,by,rem-half-LMSpace2,btnH),rtl)];
-        } else if (primaryBtn) {
-            [primaryBtn setFrame:LMLogicalRect(b,NSMakeRect(pad,by,rem,btnH),rtl)];
-        }
-    } else {
-        CGFloat by=floor((h-btnH)/2);
-        CGFloat right=w-pad;
-        if (secondaryBtn) {
-            right-=sW;
-            [secondaryBtn setFrame:LMLogicalRect(b,NSMakeRect(right,by,sW,btnH),rtl)];
-            right-=LMSpace2;
-        }
-        if (primaryBtn) {
-            right-=pW;
-            [primaryBtn setFrame:LMLogicalRect(b,NSMakeRect(right,by,pW,btnH),rtl)];
-        }
-    }
+    if (NSWidth(b)<10) return;
+    placeCardButtons([self arrangeForWidth:NSWidth(b)],b,primaryBtn,cardButtonWidth(primaryBtn,88,textScale),
+        secondaryBtn,cardButtonWidth(secondaryBtn,76,textScale),rtl);
 }
 - (void)setFrame:(NSRect)frame {
     [super setFrame:frame];
@@ -1406,78 +1417,11 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
-    NSRect b=[self bounds];
-    CGFloat w=NSWidth(b), h=NSHeight(b);
-    BOOL compact=(w<430*textScale);
-    BOOL installed=number(provider,@"installed");
-    NSString *auth=text(provider,@"authState");
-    BOOL connected=number(provider,@"ready") || (installed && [auth isEqual:@"signed_in"]);
-    BOOL needsLogin=(installed && !connected);
-
-    NSRect card=NSInsetRect(b,0.5,0.5);
-    NSBezierPath *bg=[NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusControl yRadius:LMRadiusControl];
-    [LMRawColor(p.controlBg) setFill];
-    [bg fill];
-    [LMRawColor(p.border) setStroke];
-    [bg setLineWidth:LMStrokeRule];
-    [bg stroke];
-
-    CGFloat pad=LMSpace3;
-    CGFloat headerH=compact ? 48.0*textScale : h;
-    NSFont *nameFont=LMFont(LMTypeLabelSize*textScale,YES);
-    NSFont *subFont=LMFont(LMTypeCaptionSize*textScale,NO);
-    CGFloat nameH=ceil([nameFont defaultLineHeightForFont]);
-    CGFloat subH=ceil([subFont defaultLineHeightForFont]);
-    CGFloat ty=floor((headerH-(nameH+subH+2))/2);
-
-    // Status indicator dot aligned with the provider title line
-    CGFloat dotSize=9.0;
-    unsigned int dotHex=connected ? p.success : (needsLogin ? p.warning : p.outline);
-    NSRect dotRect=LMLogicalRect(b,NSMakeRect(pad+2,ty+floor((nameH-dotSize)/2)+1,dotSize,dotSize),rtl);
-    [LMRawColor(dotHex) setFill];
-    [[NSBezierPath bezierPathWithOvalInRect:dotRect] fill];
-
-    NSFont *btnFont=LMFont(LMTypeLabelSize*textScale,NO);
-    CGFloat reserveRight=pad;
-    if (!compact) {
-        if (secondaryBtn) reserveRight+=MAX(76.0,ceil([btnFont widthOfString:[secondaryBtn title]])+LMSpace6)+LMSpace2;
-        if (primaryBtn) reserveRight+=MAX(88.0,ceil([btnFont widthOfString:[primaryBtn title]])+LMSpace6)+LMSpace2;
-    }
-
-    NSString *badgeStr=field(provider,@"badge") ?: (connected ? @"Connected" : @"");
-    if ([badgeStr length] && !compact) {
-        NSFont *badgeFont=LMFont(LMTypeCaptionSize*textScale,YES);
-        NSDictionary *badgeAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
-            badgeFont, NSFontAttributeName,
-            LMRawColor(connected ? p.success : p.accentText), NSForegroundColorAttributeName, nil];
-        CGFloat bw=ceil([badgeStr sizeWithAttributes:badgeAttrs].width)+4.0;
-        CGFloat bh=ceil([badgeFont defaultLineHeightForFont]);
-        CGFloat bx=w-reserveRight-bw-LMSpace2;
-        NSRect br=LMLogicalRect(b,NSMakeRect(bx,floor((headerH-bh)/2)+1,bw,bh+2),rtl);
-        [badgeStr drawInRect:br withAttributes:badgeAttrs];
-        reserveRight+=bw+LMSpace3;
-    }
-
-    CGFloat tx=pad+dotSize+LMSpace3;
-    CGFloat tw=MAX(40,w-tx-reserveRight);
-    NSDictionary *nameAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
-        nameFont, NSFontAttributeName, LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
-    NSString *name=text(provider,@"name");
-    if (compact && [text(provider,@"badge") length])
-        name=[NSString stringWithFormat:@"%@ · %@",name,badgeStr];
-    [LMFit(name,tw,nameAttrs)
-        drawInRect:LMLogicalRect(b,NSMakeRect(tx,ty,tw,nameH+2),rtl)
-        withAttributes:nameAttrs];
-
-    NSString *subText=text(provider,@"summarySubtitle");
-    if (![subText length]) {
-        subText=connected ? @"Connected" : (needsLogin ? @"Installed · sign in once with your browser" : @"Not installed on this computer");
-    }
-    NSDictionary *subAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
-        subFont, NSFontAttributeName, LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
-    [LMFit(subText,tw,subAttrs)
-        drawInRect:LMLogicalRect(b,NSMakeRect(tx,ty+nameH+2,tw,subH+2),rtl)
-        withAttributes:subAttrs];
+    BOOL connected=[self isConnected];
+    CardRow c=[self arrangeForWidth:NSWidth([self bounds])];
+    drawCardWithDot(c,[self bounds],connected ? p.success : number(provider,@"installed") ? p.warning : p.outline,
+        [self badge],connected ? p.success : p.accentText,textScale,rtl);
+    drawCardWords(c,[self bounds],text(provider,@"name"),[self detail],p.muted,textScale,rtl);
 }
 @end
 
@@ -1521,44 +1465,23 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     NSString *cmd=text(server,@"commandSummary");
     return [NSString stringWithFormat:@"%@, %@, %@, %@",name ?: @"",st,enabled ? @"On" : @"Off",cmd ?: @""];
 }
-- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
-    CGFloat sc=MAX(1.0,s);
-    if (width<430) return ceil(92.0*sc);
-    return ceil(58.0*sc);
+- (NSString *)detail { return [text(server,@"commandSummary") length] ? text(server,@"commandSummary") : text(server,@"command"); }
+- (NSString *)badge { return number(server,@"available") ? @"Ready" : @"Not found"; }
+- (CardRow)arrangeForWidth:(CGFloat)w {
+    CGFloat remove=cardButtonWidth(removeBtn,76,textScale);
+    return arrangeCard(w,LMSpace3+9+LMSpace3,LMSizeSwitchWidth+(remove ? remove+LMSpace3 : 0),text(server,@"name"),[self detail],
+        cardBadgeSize([self badge],textScale),textScale);
 }
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s { return [self arrangeForWidth:width].height; }
 - (void)layoutControls {
     NSRect b=[self bounds];
-    CGFloat w=NSWidth(b), h=NSHeight(b);
+    CGFloat w=NSWidth(b), remove=cardButtonWidth(removeBtn,76,textScale);
     if (w<10) return;
-    BOOL compact=(w<430);
-    CGFloat pad=LMSpace3;
-    CGFloat btnH=MAX(LMSizeControl,round(30.0*textScale));
-    NSFont *btnFont=LMFont(LMTypeLabelSize*textScale,NO);
-    [removeBtn setFont:btnFont];
-    CGFloat rW=removeBtn ? MAX(76.0,ceil([btnFont widthOfString:[removeBtn title]])+LMSpace6) : 0;
-    CGFloat swW=LMSizeSwitchWidth, swH=LMSizeSwitchHeight;
-    if (compact) {
-        CGFloat by=h-pad-btnH;
-        if (toggleSwitch) {
-            CGFloat sy=by+floor((btnH-swH)/2);
-            [toggleSwitch setFrame:LMLogicalRect(b,NSMakeRect(pad,sy,swW,swH),rtl)];
-        }
-        if (removeBtn) {
-            CGFloat rx=MAX(pad+swW+LMSpace2,w-pad-rW);
-            [removeBtn setFrame:LMLogicalRect(b,NSMakeRect(rx,by,MIN(rW,MAX(60,w-pad-rx)),btnH),rtl)];
-        }
-    } else {
-        CGFloat right=w-pad;
-        if (removeBtn) {
-            right-=rW;
-            [removeBtn setFrame:LMLogicalRect(b,NSMakeRect(right,floor((h-btnH)/2),rW,btnH),rtl)];
-            right-=LMSpace3;
-        }
-        if (toggleSwitch) {
-            right-=swW;
-            [toggleSwitch setFrame:LMLogicalRect(b,NSMakeRect(right,floor((h-swH)/2),swW,swH),rtl)];
-        }
-    }
+    CardRow c=[self arrangeForWidth:w];
+    [removeBtn setFrame:LMLogicalRect(b,NSMakeRect(w-LMSpace3-remove,c.controlsY,remove,c.controlHeight),rtl)];
+    CGFloat x=c.below ? LMSpace3 : w-LMSpace3-(remove ? remove+LMSpace3 : 0)-LMSizeSwitchWidth;
+    [toggleSwitch setFrame:LMLogicalRect(b,NSMakeRect(x,c.controlsY+floor((c.controlHeight-LMSizeSwitchHeight)/2),
+        LMSizeSwitchWidth,LMSizeSwitchHeight),rtl)];
 }
 - (void)setFrame:(NSRect)frame {
     [super setFrame:frame];
@@ -1570,71 +1493,10 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
-    NSRect b=[self bounds];
-    CGFloat w=NSWidth(b), h=NSHeight(b);
-    BOOL compact=(w<430);
-    BOOL enabled=number(server,@"enabled");
-    BOOL avail=number(server,@"available");
-
-    NSRect card=NSInsetRect(b,0.5,0.5);
-    NSBezierPath *bg=[NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusControl yRadius:LMRadiusControl];
-    [LMRawColor(p.controlBg) setFill];
-    [bg fill];
-    [LMRawColor(p.border) setStroke];
-    [bg setLineWidth:LMStrokeRule];
-    [bg stroke];
-
-    CGFloat pad=LMSpace3;
-    CGFloat headerH=compact ? 48.0*textScale : h;
-    NSFont *nameFont=LMFont(LMTypeLabelSize*textScale,YES);
-    NSFont *subFont=LMFont(LMTypeCaptionSize*textScale,NO);
-    CGFloat nameH=ceil([nameFont defaultLineHeightForFont]);
-    CGFloat subH=ceil([subFont defaultLineHeightForFont]);
-    CGFloat ty=floor((headerH-(nameH+subH+2))/2);
-
-    CGFloat dotSize=9.0;
-    unsigned int dotHex=!enabled ? p.outline : (avail ? p.success : p.warning);
-    NSRect dotRect=LMLogicalRect(b,NSMakeRect(pad+2,ty+floor((nameH-dotSize)/2)+1,dotSize,dotSize),rtl);
-    [LMRawColor(dotHex) setFill];
-    [[NSBezierPath bezierPathWithOvalInRect:dotRect] fill];
-
-    NSFont *btnFont=LMFont(LMTypeLabelSize*textScale,NO);
-    CGFloat reserveRight=pad;
-    if (!compact) {
-        if (removeBtn) reserveRight+=MAX(76.0,ceil([btnFont widthOfString:[removeBtn title]])+LMSpace6)+LMSpace3;
-        if (toggleSwitch) reserveRight+=LMSizeSwitchWidth+LMSpace3;
-        NSFont *badgeFont=LMFont(LMTypeCaptionSize*textScale,YES);
-        NSString *badgeStr=avail ? @"Ready" : @"Not found";
-        unsigned int badgeHex=!enabled ? p.muted : (avail ? p.success : p.warning);
-        NSDictionary *badgeAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
-            badgeFont, NSFontAttributeName,
-            LMRawColor(badgeHex), NSForegroundColorAttributeName, nil];
-        CGFloat bw=ceil([badgeStr sizeWithAttributes:badgeAttrs].width)+4.0;
-        CGFloat bh=ceil([badgeFont defaultLineHeightForFont]);
-        CGFloat bx=w-reserveRight-bw-LMSpace2;
-        NSRect br=LMLogicalRect(b,NSMakeRect(bx,floor((headerH-bh)/2)+1,bw,bh+2),rtl);
-        [badgeStr drawInRect:br withAttributes:badgeAttrs];
-        reserveRight+=bw+LMSpace3;
-    }
-
-    CGFloat tx=pad+dotSize+LMSpace3;
-    CGFloat tw=MAX(40,w-tx-reserveRight);
-    NSString *titleStr=compact
-        ? [NSString stringWithFormat:@"%@ · %@",text(server,@"name"),avail ? @"Ready" : @"Not found"]
-        : text(server,@"name");
-    NSDictionary *nameAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
-        nameFont, NSFontAttributeName, LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
-    [LMFit(titleStr,tw,nameAttrs)
-        drawInRect:LMLogicalRect(b,NSMakeRect(tx,ty,tw,nameH+2),rtl)
-        withAttributes:nameAttrs];
-
-    NSString *subText=text(server,@"commandSummary");
-    if (![subText length]) subText=text(server,@"command");
-    NSDictionary *subAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
-        subFont, NSFontAttributeName, LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
-    [LMFit(subText,tw,subAttrs)
-        drawInRect:LMLogicalRect(b,NSMakeRect(tx,ty+nameH+2,tw,subH+2),rtl)
-        withAttributes:subAttrs];
+    unsigned state=!number(server,@"enabled") ? p.outline : number(server,@"available") ? p.success : p.warning;
+    CardRow c=[self arrangeForWidth:NSWidth([self bounds])];
+    drawCardWithDot(c,[self bounds],state,[self badge],number(server,@"enabled") ? state : p.muted,textScale,rtl);
+    drawCardWords(c,[self bounds],text(server,@"name"),[self detail],p.muted,textScale,rtl);
 }
 @end
 
@@ -1994,7 +1856,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     WallpaperHeroRow *wallpaperHero;
     LMPeakMeter *sourceMeter;
     LMPreferenceRow *aboutHeroRow, *aboutStorageRow;
-    LMPreferenceRow *deviceTabsRow, *stickHeroRow, *userHeroRow, *userGalleryRow, *wallpaperHeroRow;
+    LMPreferenceRow *deviceTabsRow, *stickHeroRow, *userHeroRow, *userGalleryRow, *wallpaperHeroRow, *arrangementRow;
     NSMutableArray *cardRows;
     NSSet *addressKnown;
     BOOL addressBusy;
@@ -2587,7 +2449,7 @@ static void drawFingerPill(CGFloat cx, CGFloat topY, CGFloat height, NSColor *fi
     }
 
     CGFloat sc=MAX(1.0,textScale);
-    CGFloat footerH=round(46.0*sc);
+    CGFloat footerH=round(52.0*sc);
     NSRect stage=NSMakeRect(NSMinX(card)+LMSpace2,NSMinY(card)+LMSpace2,
         MAX(40,NSWidth(card)-2*LMSpace2),MAX(48,NSHeight(card)-footerH-LMSpace2));
     NSBezierPath *well=[NSBezierPath bezierPathWithRoundedRect:stage xRadius:LMRadiusControl yRadius:LMRadiusControl];
@@ -3190,9 +3052,20 @@ static NSArray *bundledProfileAvatars(void) {
     return self;
 }
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
+// Where the picture's name and what it is for go, wrapped, beside the picture.
+- (NSRect)wordsForWidth:(CGFloat)width scale:(CGFloat)sc {
+    BOOL narrow=width<360;
+    CGFloat x=(narrow ? LMSpace3+92 : LMSpace4+112)+LMSpace3;
+    CGFloat reserve=narrow || !browseBtn ? 0 : lmPrefButtonWidth(browseBtn,LMFont(LMTypeLabelSize*sc,NO),sc)+LMSpace3;
+    CGFloat w=MAX(50,width-x-(narrow ? LMSpace3 : LMSpace4)-reserve);
+    return NSMakeRect(x,0,w,aboutTextHeight(wallpaperDisplayTitle(wallpaperPath),LMFontWeight(LMTypeLabelSize*sc,LMTypeSemiBoldWeight),w)+2
+        +aboutTextHeight(@"Desktop & sign-in background",LMFont(LMTypeCaptionSize*sc,NO),w)+2);
+}
     CGFloat sc=MAX(1.0,s);
-    if (width<360) return round(136*sc);
-    return round(96*sc);
+    CGFloat words=[self wordsForWidth:width scale:sc].size.height;
+    if (width<360) return LMSpace3+MAX(58,words)+LMSpace3+
+        MAX(LMSizeControl,ceil([LMFont(LMTypeLabelSize*sc,NO) defaultLineHeightForFont])+LMSpace3)+LMSpace3;
+    return MAX(96,words+2*LMSpace3);
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
@@ -3242,19 +3115,15 @@ static NSArray *bundledProfileAvatars(void) {
     [tClip setLineWidth:1.0];
     [tClip stroke];
 
-    CGFloat btnReserve=narrow ? 0 : (NSWidth([browseBtn frame])+LMSpace4);
-    CGFloat tx=(narrow ? LMSpace3 : LMSpace4)+thumbW+LMSpace3;
-    CGFloat tw=MAX(50,NSWidth(b)-tx-LMSpace4-btnReserve);
+    NSRect words=[self wordsForWidth:NSWidth(b) scale:textScale];
+    CGFloat ty=narrow ? LMSpace3+MAX(0,floor((thumbH-NSHeight(words))/2)) : floor((NSHeight(b)-NSHeight(words))/2);
     NSFont *titleFont=LMFontWeight(LMTypeLabelSize*textScale,LMTypeSemiBoldWeight);
-    NSFont *subFont=LMFont(LMTypeCaptionSize*textScale,NO);
-    CGFloat th=ceil([titleFont defaultLineHeightForFont]);
-    CGFloat sh=ceil([subFont defaultLineHeightForFont]);
-    CGFloat ty=narrow ? (LMSpace3+floor((thumbH-(th+2+sh))/2)) : floor((NSHeight(b)-(th+2+sh))/2);
-
     NSString *friendly=wallpaperDisplayTitle(wallpaperPath);
-    LMDrawLabel(friendly,LMLogicalRect(b,NSMakeRect(tx,ty,tw,th+2),rtl),titleFont,LMRawColor(p.ink));
-    LMDrawLabel(@"Desktop & sign-in background",LMLogicalRect(b,NSMakeRect(tx,ty+th+2,tw,sh+2),rtl),
-        subFont,LMRawColor(p.muted));
+    CGFloat th=aboutTextHeight(friendly,titleFont,NSWidth(words))+2;
+    NSTextAlignment side=rtl ? NSRightTextAlignment : NSLeftTextAlignment;
+    aboutDrawWrapped(friendly,LMLogicalRect(b,NSMakeRect(NSMinX(words),ty,NSWidth(words),th),rtl),titleFont,LMRawColor(p.ink),side);
+    aboutDrawWrapped(@"Desktop & sign-in background",LMLogicalRect(b,NSMakeRect(NSMinX(words),ty+th,NSWidth(words),NSHeight(words)-th),rtl),
+        LMFont(LMTypeCaptionSize*textScale,NO),LMRawColor(p.muted),side);
 }
 @end
 
@@ -3457,8 +3326,20 @@ static NSArray *bundledProfileAvatars(void) {
 - (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
 - (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return YES; }
 - (void)dealloc { [positions release]; [names release]; [super dealloc]; }
-- (void)configure:(NSDictionary *)screens owner:(SettingsView *)view {
-    owner=view;
+// What to do with the displays, on as many lines as it takes, under them.
+- (NSString *)caption {
+    return dragging>=0 ? @"Release to place the display. Press Esc to cancel." :
+        @"Drag a display to arrange it, or select one and use the arrow keys.";
+}
+- (CGFloat)captionHeightForWidth:(CGFloat)width {
+    return aboutTextHeight(@"Drag a display to arrange it, or select one and use the arrow keys.",
+        LMFont(LMTypeCaptionSize*MAX(1,textScale),NO),MAX(80,width-2*LMSpace4))+2;
+}
+- (CGFloat)preferredHeightForWidth:(CGFloat)width {
+    return LMSizeMessageRow*2+[self captionHeightForWidth:width]+LMSpace2;
+}
+- (void)configure:(NSDictionary *)screens owner:(SettingsView *)view scale:(CGFloat)scale {
+    owner=view; textScale=scale;
     [positions release]; positions=[field(screens,@"positions") retain];
     [names release]; names=[field(screens,@"names") retain];
     selected=number(screens,@"selected");
@@ -3482,9 +3363,10 @@ static NSArray *bundledProfileAvatars(void) {
     return all;
 }
 - (NSRect)place:(NSRect)r in:(NSRect)all {
-    CGFloat scale=MIN((NSWidth([self bounds])-36)/MAX(1,NSWidth(all)),(NSHeight([self bounds])-46)/MAX(1,NSHeight(all)));
+    CGFloat room=NSHeight([self bounds])-[self captionHeightForWidth:NSWidth([self bounds])]-LMSpace2;
+    CGFloat scale=MIN((NSWidth([self bounds])-36)/MAX(1,NSWidth(all)),(room-2*LMSpace3)/MAX(1,NSHeight(all)));
     return NSMakeRect(NSMidX([self bounds])+(NSMinX(r)-NSMidX(all))*scale,
-                      (NSHeight([self bounds])-24)/2+(NSMinY(r)-NSMidY(all))*scale,
+                      room/2+(NSMinY(r)-NSMidY(all))*scale,
                       NSWidth(r)*scale,NSHeight(r)*scale);
 }
 // Snap to the closest exposed edge, preserving offsets along that edge.
@@ -3538,13 +3420,19 @@ static NSArray *bundledProfileAvatars(void) {
     if ([title hasSuffix:suffix]) title=[title substringToIndex:[title length]-[suffix length]];
     NSString *label=output<0 ? @"–" : [NSString stringWithFormat:@"%d",output+1];
     BOOL roomy=NSHeight(r)>=64 && NSWidth(r)>=70;
-    CGFloat size=roomy ? 25 : MAX(9,MIN(18,NSHeight(r)-10));
-    BOOL connector=roomy && NSHeight(r)>=80 && ![title isEqual:name];
-    CGFloat height=size+6+(roomy ? 17 : 0)+(connector ? 16 : 0);
+    // The number says which one it is. The name grows with the text until the display is full.
+    CGFloat size=roomy ? 25 : MAX(9,MIN(18,NSHeight(r)-10)), words=LMTypeCaptionSize*MAX(1,textScale);
+    if (roomy) {
+        CGFloat wide=[title sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(words,YES) forKey:NSFontAttributeName]].width;
+        words=MAX(11,MIN(words,floor(words*(NSWidth(r)-12)/MAX(1,wide))));
+    }
+    CGFloat line=ceil(words*1.45);
+    BOOL connector=roomy && NSHeight(r)>=size+6+2*line+LMSpace2 && ![title isEqual:name];
+    CGFloat height=size+6+(roomy ? line : 0)+(connector ? line : 0);
     CGFloat top=NSMidY(r)-height/2;
     [self center:label in:r top:top size:size bold:YES color:color];
-    if (roomy) [self center:title in:r top:top+size+7 size:11 bold:YES color:color];
-    if (connector) [self center:name in:r top:top+size+23 size:10 bold:NO color:color];
+    if (roomy) [self center:title in:r top:top+size+7 size:words bold:YES color:color];
+    if (connector) [self center:name in:r top:top+size+7+line size:MAX(10,words-1) bold:NO color:color];
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
@@ -3570,9 +3458,9 @@ static NSArray *bundledProfileAvatars(void) {
         [self drawMonitor:dragging in:moving];
     }
     [NSGraphicsContext restoreGraphicsState];
-    [self center:dragging>=0 ? @"Release to place the display. Press Esc to cancel." :
-        @"Drag a display to arrange it, or select one and use the arrow keys."
-        in:[self bounds] top:NSHeight([self bounds])-25 size:11 bold:NO color:p.muted];
+    CGFloat caption=[self captionHeightForWidth:NSWidth([self bounds])];
+    aboutDrawWrapped([self caption],NSMakeRect(LMSpace4,NSHeight([self bounds])-caption-LMSpace2,NSWidth([self bounds])-2*LMSpace4,caption),
+        LMFont(LMTypeCaptionSize*MAX(1,textScale),NO),LMRawColor(p.muted),NSCenterTextAlignment);
 }
 - (void)mouseDown:(NSEvent *)event {
     if (!editable) return;
@@ -4060,6 +3948,7 @@ static NSArray *bundledProfileAvatars(void) {
     LMPalette p=LMPaletteCurrent();
     CGFloat alpha=(p.dark ? LMOpacityScrimDark : LMOpacityScrimLight)*MAX(0.0,MIN(1.0,scrim.value));
     [[NSColor colorWithCalibratedWhite:0 alpha:alpha] setFill];
+            }
     NSRectFillUsingOperation([self bounds],NSCompositeSourceOver);
 
     NSRect box=[self cardRect];
@@ -4081,6 +3970,8 @@ static NSArray *bundledProfileAvatars(void) {
     CGFloat x=NSMinX(box)+pad, inner=NSWidth(box)-pad*2, y=NSMinY(box)+pad;
     int catIcon=[text(request,@"source") isEqual:@"casting"] ? 20 : ([text(request,@"source") isEqual:@"continuity"] ? 16 : 15);
     drawCategory(catIcon,x,y+2,p.accentText);
+                BOOL card=[v isKindOfClass:[BluetoothDeviceRow class]] || [v isKindOfClass:[PrinterRow class]]
+                    || [v isKindOfClass:[AssistantAccountRow class]] || [v isKindOfClass:[ExternalMCPRow class]];
     LMLabel([self question],x+30,y,inner-30,16,YES,p.ink);
     aboutDrawWrapped([self explanation],NSMakeRect(x+30,y+26,inner-30,36),LMFont(12,NO),
         LMRawColor(number(request,@"wrong") ? p.critical : p.muted),NSLeftTextAlignment);
@@ -4322,7 +4213,9 @@ static BOOL wholeState(id message) {
             if (userHeroRow) userHeroRow->height=[userHero preferredHeightForWidth:fw scale:scale];
             if (userGalleryRow) userGalleryRow->height=[userGallery preferredHeightForWidth:fw scale:scale];
             if (wallpaperHeroRow) wallpaperHeroRow->height=[wallpaperHero preferredHeightForWidth:fw scale:scale];
-            for (LMPreferenceRow *row in cardRows)
+            if (arrangementRow) arrangementRow->height=[arrangement preferredHeightForWidth:fw];
+            for (LMPreferenceRow *row in cardRows) {
+                row->noteInside=YES;
                 row->height=[(BluetoothDeviceRow *)[row->controls firstObject] preferredHeightForWidth:fw scale:scale];
             [form fitWidth:cw minimumHeight:[content contentSize].height scale:scale rtl:rtl];
             [content tile];
@@ -4346,7 +4239,7 @@ static BOOL wholeState(id message) {
             if (says) {
                 NSRect nr=[says convertRect:[says bounds] toView:nil];
                 [rows setObject:[NSDictionary dictionaryWithObjectsAndKeys:[says stringValue],@"words",
-                    [NSNumber numberWithBool:wrong],@"error",
+                    [NSNumber numberWithBool:wrong],@"error",[NSNumber numberWithBool:card],@"card",
                     [NSNumber numberWithInt:(int)llround(winH-NSMaxY(nr))],@"top",
                     [NSNumber numberWithInt:(int)llround(NSHeight(nr))],@"height",nil] forKey:k];
             }
@@ -5777,7 +5670,7 @@ static BOOL wholeState(id message) {
     row->stacked=YES;
     row->ungrouped=YES;
     row->minimum=round(168*scale);
-    row->height=round(134*scale);
+    row->height=round(140*scale);
     row->gap=LMSpace4;
 }
 - (NSTextField *)input:(NSString *)value key:(NSString *)key {
@@ -6329,9 +6222,8 @@ static BOOL wholeState(id message) {
     // While the hardware follows, the page keeps what was asked for and takes no other change.
     BOOL several=[field(d,@"names") count]>1, live=!number(d,@"busy");
     if ([field(d,@"positions") count]>1) {
-        [arrangement configure:d owner:self]; [order addObject:arrangement];
-        LMPreferenceRow *arrRow=[form addRow:nil controls:[NSArray arrayWithObject:arrangement]];
-        arrRow->height=LMSizeMessageRow*2+24;
+        [arrangement configure:d owner:self scale:scale]; [order addObject:arrangement];
+        LMPreferenceRow *arrRow=arrangementRow=[form addRow:nil controls:[NSArray arrayWithObject:arrangement]];
         arrRow->ungrouped=YES;
         arrRow->gap=LMSpace3;
     }
@@ -7035,7 +6927,7 @@ static BOOL wholeState(id message) {
     if ([nearby count]) ((LMPreferenceRow *)[cardRows lastObject])->gap=LMSpace6;
     NSTextField *address=[self input:text(draft,@"printerAddress") key:@"printers.address"];
     [(LMLabeledField *)address setLeadingIcon:LMIconPrinter];
-    [[address cell] setPlaceholderString:@"Host name, IP address or ipp:// address"];
+    [[address cell] setPlaceholderString:@"Such as 192.168.1.20"];
     LMPreferenceRow *row=[form addRow:@"Add by address" controls:[NSArray arrayWithObjects:address,
         [self printerButton:@"Add" key:@"printers.addAddress" object:@"printer by address" enabled:!busy],nil]];
     row->gap=LMSpace4;
@@ -7392,7 +7284,7 @@ static BOOL wholeState(id message) {
     [self row:@"My place" detail:[place length] ? place : @"Not set"];
     NSTextField *town=[self input:text(draft,@"placeName") key:@"place.name"];
     [(LMLabeledField *)town setLeadingIcon:LMIconGlobe];
-    [[town cell] setPlaceholderString:@"Town or city, such as Springfield, IL"];
+    [[town cell] setPlaceholderString:@"Such as Springfield, IL"];
     [town setToolTip:@"Town or city for My place"];
     NSButton *set=[self button:busy ? @"Looking Up…" : [place length] ? @"Change" : @"Set" key:@"place.set"];
     [set setToolTip:[place length] ? @"Change My place" : @"Set My place"];
@@ -7945,7 +7837,7 @@ static BOOL wholeState(id message) {
 
     NSArray *folderModes=[field(asst,@"folderModeNames") count]
         ? field(asst,@"folderModeNames")
-        : words(@"Private Scratch Folder (Recommended)|Home Folder (~/)|Custom Folder…");
+        : words(@"Private Folder (Recommended)|Home Folder (~/)|Custom Folder…");
     int folderIdx=number(asst,@"defaultFolderModeIndex");
     if (folderIdx<0 || folderIdx>=(int)[folderModes count]) folderIdx=0;
     [self choice:@"New conversations can access"
@@ -8009,7 +7901,7 @@ static BOOL wholeState(id message) {
     [form addRow:@"Name" controls:[NSArray arrayWithObject:mcpSrvNameField]];
 
     mcpSrvCmdField=[self input:[draft objectForKey:@"mcpSrvCmd"] ?: @"" key:@"assistant.mcpSrvCmd"];
-    [[mcpSrvCmdField cell] setPlaceholderString:@"Executable or path (for example, npx or uvx)"];
+    [[mcpSrvCmdField cell] setPlaceholderString:@"Such as npx or uvx"];
     [form addRow:@"Command" controls:[NSArray arrayWithObject:mcpSrvCmdField]];
 
     mcpSrvArgsField=[self input:[draft objectForKey:@"mcpSrvArgs"] ?: @"" key:@"assistant.mcpSrvArgs"];
@@ -8079,7 +7971,7 @@ static BOOL wholeState(id message) {
     if (page!=7 || !visibleCount) browsing=NO;
     if (page!=4 || !visibleCount) { [accentPanel close]; custom=nil; }
     aboutHeroRow=nil; aboutStorageRow=nil; zoneValue=nil; formatsValue=nil; reportValue=nil; computerValue=nil;
-    deviceTabsRow=nil; stickHeroRow=nil; userHeroRow=nil; userGalleryRow=nil; wallpaperHeroRow=nil;
+    deviceTabsRow=nil; stickHeroRow=nil; userHeroRow=nil; userGalleryRow=nil; wallpaperHeroRow=nil; arrangementRow=nil;
     // A field belongs to one tab of Actions & AI and is gone while another tab shows.
     acpNameField=acpCmdField=acpArgsField=mcpSrvNameField=mcpSrvCmdField=mcpSrvArgsField=assistantCustomFolderField=nil;
     [form setGrouped:YES];

@@ -73,7 +73,7 @@ TRIGGER_FILENAME = 'show-assistant'
 
 FOLDER_MODES: tuple[str, ...] = ('scratch', 'home', 'custom')
 FOLDER_MODE_LABELS: tuple[str, ...] = (
-    'Private Scratch Folder (Recommended)',
+    'Private Folder (Recommended)',
     'Home Folder (~/)',
     'Custom Folder…',
 )

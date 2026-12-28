@@ -1,0 +1,45 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Walk every page of System Settings with text at 200%, in the smallest window
+# and by Tab alone, with sample content. Fails when a control is cut off by the
+# window, lies on another one or cannot be reached with the keyboard in view.
+# LUMEN_TEST_APPEARANCE=dark draws it dark. WALK_ONLY="casting users" walks some pages, LOOKS="large" one look.
+# Pictures of whole pages go to build/settings-walk[-dark]/.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+mode=${LUMEN_TEST_APPEARANCE:-light}
+case $mode in light) out=$PWD/build/settings-walk ;; dark) out=$PWD/build/settings-walk-dark ;; *) exit 2 ;; esac
+rm -rf "$out" && mkdir -p "$out/LumenAccessibility.bundle"
+[[ -x build/Lumen.theme/Lumen ]] || ./lumen build
+result=0
+podman run --rm --init --network=none --cpus=5 \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e NO_AT_BRIDGE=0 -e WALK_ONLY -e LOOKS -e MODE="$mode" \
+    -v "$PWD:/source:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" -v "$out:/out" \
+    "$image" bash -ec '
+        mkdir -m700 /tmp/build && cd /tmp/build
+        cp -r /source/desktop /source/kit /source/welcome .
+        export HOME=/tmp/build XDG_RUNTIME_DIR=/tmp/build
+        bash desktop/build-settings /tmp/build/LumenSettings.app >/out/build.log 2>&1 || { cat /out/build.log; exit 1; }
+        OUT=/tmp/build bash desktop/build-accessibility
+        cp -r LumenAccessibility.bundle/. /out/LumenAccessibility.bundle/
+        display=100 jobs=()
+        for part in ${LOOKS:-large small keys0 keys1 keys2}; do
+            display=$((display + 1))
+            export HOME=/tmp/$part XDG_RUNTIME_DIR=/tmp/$part/runtime GNUSTEP_USER_ROOT=/tmp/$part/gs
+            mkdir -p "$HOME" /out/$part && mkdir -m700 "$XDG_RUNTIME_DIR"
+            defaults write NSGlobalDomain NSInterfaceStyleDefault NSWindows95InterfaceStyle
+            echo "$MODE 1766D8 0" >"$XDG_RUNTIME_DIR/lumen-appearance"
+            MAGICK_THREAD_LIMIT=1 timeout 400 xvfb-run -n $display -s "-screen 0 1440x3500x24" dbus-run-session -- \
+                python3 -Bu /source/desktop/test_settings_walk.py /tmp/build/LumenSettings.app /work/build/Lumen.theme /out/$part $part \
+                >/out/$part.log 2>&1 & jobs+=($!)
+        done
+        result=0
+        for job in "${jobs[@]}"; do wait $job || result=1; done
+        exit $result
+    ' || result=1
+for log in "$out"/{large,small,keys?}.log; do grep -vE "Failed to determine|SpiRegistry|dbus-daemon" "$log" || true; done
+if grep -Eiq 'NSException|unrecognized selector' "$out"/*.log; then echo 'System Settings reported an error' >&2; result=1; fi
+exit $result

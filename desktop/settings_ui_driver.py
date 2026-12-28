@@ -124,7 +124,10 @@ class Driver:
         assert row and (row['words'], row['error']) == (words, error), (key, words, error, said)
         assert said['strip'] != words, said
         _, y, _, height = self.frame(key)
-        assert row['top'] >= y + height / 2 - 1, (key, row, self.frame(key))
+        if row['card']:         # a device's card holds what is said about it, under the rest
+            assert y - height / 2 + 36 < row['top'] < row['top'] + row['height'] <= y + height / 2 - 4, (key, row, self.frame(key))
+        else:
+            assert row['top'] >= y + height / 2 - 1, (key, row, self.frame(key))
         assert words in self.names(), (words, self.names())
         return row
 
