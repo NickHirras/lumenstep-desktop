@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Run each Applications entry through the shell's normal launcher.
+# Listen's sample music takes longer to make than a window may take to open.
+/usr/bin/python3 -B -E -s /work/music/seed_fixtures.py /tmp/lumen-music-library >/dev/null
 while read -r title; do
     id=Lumen${title%% *}
     echo "$title" >/out/.launch

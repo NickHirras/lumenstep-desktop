@@ -198,10 +198,8 @@ wtype -k XF86AudioMicMute
 wait_state mic-mute
 
 # 9. Switch to Dark mode and capture Dark OSD screenshot.
-click 32 18
-sleep 0.25
-click 100 304
-sleep 0.5
+wtype -M logo -k F10 -m logo -s 480 -k End -s 120 -k Up -s 120 -k Return -s 650
+grep -q "^dark " "$XDG_RUNTIME_DIR/lumen-appearance"
 wtype -k XF86MonBrightnessUp
 wait_state brightness-up
 sleep 0.15
