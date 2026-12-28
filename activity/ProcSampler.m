@@ -5,6 +5,7 @@
 #import "ProcSampler.h"
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <sys/pidfd.h>
 #include <signal.h>
 #include <dirent.h>
@@ -697,8 +698,6 @@ static NSString *gpuModel(NSString *device) {
     if (pageSizeBytes <= 0) pageSizeBytes = 4096;
     currentUid = (unsigned int)getuid();
 
-    prevProcTicks = [[NSMutableDictionary alloc] init];
-    prevProcIO = [[NSMutableDictionary alloc] init];
     uidCache = [[NSMutableDictionary alloc] init];
     processes = [[NSArray alloc] init];
     cpuIdlePercent = 100.0;
@@ -717,8 +716,6 @@ static NSString *gpuModel(NSString *device) {
                 memcpy(coreHistory, previous->coreHistory, coreCount * LA_HISTORY_MAX * sizeof(double));
             }
         }
-        [prevProcTicks setDictionary:previous->prevProcTicks];
-        [prevProcIO setDictionary:previous->prevProcIO];
         sampleTimestamp = previous->sampleTimestamp;
         [uidCache setDictionary:previous->uidCache];
         sampleCount = previous->sampleCount;
@@ -740,8 +737,7 @@ static NSString *gpuModel(NSString *device) {
     free(prevCoreTicks);
     free(corePercents);
     free(coreHistory);
-    [prevProcTicks release];
-    [prevProcIO release];
+    [knownProcesses release];
     [uidCache release];
     [cpuModel release];
     [kernelRelease release];
@@ -926,21 +922,36 @@ static NSString *gpuModel(NSString *device) {
     }
 }
 
+// One small file of a process, in one read. Hundreds are read for each sample,
+// and a stream costs a buffer and two more system calls for every one.
+static ssize_t readProcess(int pid, const char *file, char *buffer, size_t size) {
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/%s", pid, file);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    ssize_t length = read(fd, buffer, size - 1);
+    close(fd);
+    buffer[MAX(0, length)] = 0;
+    return length;
+}
+// The number after a line's name in such a file.
+static BOOL numberIn(const char *text, const char *name, unsigned long long *value) {
+    const char *line = strstr(text, name);
+    if (!line) return NO;
+    char *end = NULL;
+    const char *start = line + strlen(name);
+    *value = strtoull(start, &end, 10);
+    return end != start;
+}
+
 static NSString *unescapeSystemdUnit(NSString *s) {
     if ([s rangeOfString:@"\\x2d"].location == NSNotFound) return s;
     return [s stringByReplacingOccurrencesOfString:@"\\x2d" withString:@"-"];
 }
 
 static NSString *extractCgroupUnit(int pid) {
-    char path[64];
-    snprintf(path, sizeof(path), "/proc/%d/cgroup", pid);
-    FILE *f = fopen(path, "r");
-    if (!f) return nil;
     char buf[512];
-    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-    fclose(f);
-    if (n == 0) return nil;
-    buf[n] = '\0';
+    if (readProcess(pid, "cgroup", buf, sizeof(buf)) <= 0) return nil;
 
     NSString *best = nil;
     char *line = buf;
@@ -1063,14 +1074,13 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
     return name;
 }
 
-- (void)sampleProcessesWithTotalCpuDelta:(unsigned long long)deltaTotalTicks
-                               deltaTime:(double)dt {
+- (void)sampleProcesses:(NSDictionary *)before cpuDelta:(unsigned long long)deltaTotalTicks
+              deltaTime:(double)dt {
     DIR *dir = opendir("/proc");
     if (!dir) return;
 
     NSMutableArray *list = [NSMutableArray arrayWithCapacity:256];
-    NSMutableDictionary *nextProcTicks = [NSMutableDictionary dictionaryWithCapacity:256];
-    NSMutableDictionary *nextProcIO = [NSMutableDictionary dictionaryWithCapacity:128];
+    NSMutableDictionary *next = [NSMutableDictionary dictionaryWithCapacity:MAX([before count], 256)];
 
     NSUInteger nRun = 0, nSleep = 0, nThreads = 0;
 
@@ -1087,15 +1097,8 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
         int pid = atoi(dn);
         if (pid <= 0) continue;
 
-        char path[128];
-        snprintf(path, sizeof(path), "/proc/%d/stat", pid);
-        FILE *sf = fopen(path, "r");
-        if (!sf) continue;
         char statBuf[2048];
-        size_t nRead = fread(statBuf, 1, sizeof(statBuf) - 1, sf);
-        fclose(sf);
-        if (nRead == 0) continue;
-        statBuf[nRead] = '\0';
+        if (readProcess(pid, "stat", statBuf, sizeof(statBuf)) <= 0) continue;
 
         // Handle comm names containing spaces or parentheses by matching the LAST ')'
         char *openP = strchr(statBuf, '(');
@@ -1125,93 +1128,60 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
         unsigned long long swapBytes = 0;
         unsigned long long rssBytes = (rssPages > 0) ? ((unsigned long long)rssPages * (unsigned long long)pageSizeBytes) : 0;
 
-        // Read Uid & VmSwap from /proc/[pid]/status
-        snprintf(path, sizeof(path), "/proc/%d/status", pid);
-        FILE *stf = fopen(path, "r");
-        if (stf) {
-            char sline[256];
-            while (fgets(sline, sizeof(sline), stf)) {
-                if (strncmp(sline, "Uid:", 4) == 0) {
-                    sscanf(sline + 4, " %u", &uid);
-                } else if (strncmp(sline, "VmSwap:", 7) == 0) {
-                    unsigned long long skb = 0;
-                    if (sscanf(sline + 7, " %llu", &skb) == 1) swapBytes = skb * 1024ULL;
-                }
-            }
-            fclose(stf);
-        }
-
-        // Read /proc/[pid]/cmdline (NUL-separated)
-        NSString *cmdLine = nil;
-        snprintf(path, sizeof(path), "/proc/%d/cmdline", pid);
-        FILE *cf = fopen(path, "r");
-        if (cf) {
-            char cbuf[1024];
-            size_t cn = fread(cbuf, 1, sizeof(cbuf) - 1, cf);
-            fclose(cf);
-            if (cn > 0) {
-                while (cn > 0 && cbuf[cn - 1] == '\0') cn--;
-                for (size_t i = 0; i < cn; i++) {
-                    if (cbuf[i] == '\0') cbuf[i] = ' ';
-                }
-                cbuf[cn] = '\0';
-                cmdLine = [NSString stringWithUTF8String:cbuf];
-            }
+        // The owner, and what of it is swapped out. The first bytes of the
+        // file are the name, which may say anything but a line of its own.
+        char status[4096];
+        if (readProcess(pid, "status", status, sizeof(status)) > 0) {
+            unsigned long long number = 0;
+            if (numberIn(status, "\nUid:", &number)) uid = (unsigned int)number;
+            if (numberIn(status, "\nVmSwap:", &number)) swapBytes = number * 1024ULL;
         }
 
         unsigned long long procTotal = utime + stime;
         NSString *procKey = [NSString stringWithFormat:@"%d:%llu", pid, startTime];
-        [nextProcTicks setObject:[NSNumber numberWithUnsignedLongLong:procTotal] forKey:procKey];
+        // What a process was started as stays the same, unless it becomes another
+        // program or moves to another unit. It is read again every eighth time.
+        LAProcessEntry *known = [before objectForKey:procKey];
+        BOOL again = !known || (sampleCount + (NSUInteger)pid) % 8 == 0 || ![[known name] isEqual:comm];
+
+        // NUL-separated
+        NSString *cmdLine = again ? nil : [known commandLine];
+        if (!again) comm = [known name];  // The history keeps one copy, not sixty.
+        char cbuf[1024];
+        ssize_t cn = again ? readProcess(pid, "cmdline", cbuf, sizeof(cbuf)) : 0;
+        if (cn > 0) {
+            while (cn > 0 && cbuf[cn - 1] == '\0') cn--;
+            for (ssize_t i = 0; i < cn; i++) if (cbuf[i] == '\0') cbuf[i] = ' ';
+            cbuf[cn] = '\0';
+            cmdLine = [NSString stringWithUTF8String:cbuf];
+        }
 
         double cpuPct = 0.0;
-        NSNumber *prevNum = [prevProcTicks objectForKey:procKey];
-        if (prevNum && deltaTotalTicks > 0) {
-            unsigned long long prevVal = [prevNum unsignedLongLongValue];
-            if (procTotal >= prevVal) {
-                unsigned long long dp = procTotal - prevVal;
-                // Normalized 0..100% of total machine CPU capacity so process sum matches CPU gauge
-                cpuPct = MIN(100.0, (double)dp * 100.0 / (double)deltaTotalTicks);
-            }
-        }
+        // Normalized 0..100% of total machine CPU capacity so process sum matches CPU gauge
+        if (known && deltaTotalTicks > 0 && procTotal >= known->cpuTicks)
+            cpuPct = MIN(100.0, (double)(procTotal - known->cpuTicks) * 100.0 / (double)deltaTotalTicks);
 
         double cpuSecs = (double)procTotal / (double)clockTicksPerSec;
         double memPct = (memTotalBytes > 0) ? ((double)rssBytes * 100.0 / (double)memTotalBytes) : 0.0;
 
-        BOOL hasIORate = NO;
+        BOOL hasIORate = NO, hasIO = NO;
+        unsigned long long rBytes = 0, wBytes = 0;
         double ioReadBps = 0.0, ioWriteBps = 0.0;
         if (uid == currentUid) {
-            snprintf(path, sizeof(path), "/proc/%d/io", pid);
-            FILE *iof = fopen(path, "r");
-            if (iof) {
-                unsigned long long rBytes = 0, wBytes = 0;
-                BOOL gotR = NO, gotW = NO;
-                char ioline[256];
-                while (fgets(ioline, sizeof(ioline), iof)) {
-                    if (sscanf(ioline, "read_bytes: %llu", &rBytes) == 1) gotR = YES;
-                    else if (sscanf(ioline, "write_bytes: %llu", &wBytes) == 1) gotW = YES;
-                }
-                fclose(iof);
-                if (gotR || gotW) {
-                    NSArray *curIO = [NSArray arrayWithObjects:
-                        [NSNumber numberWithUnsignedLongLong:rBytes],
-                        [NSNumber numberWithUnsignedLongLong:wBytes], nil];
-                    [nextProcIO setObject:curIO forKey:procKey];
-                    NSArray *prevIOArr = [prevProcIO objectForKey:procKey];
-                    if (prevIOArr && [prevIOArr count] == 2 && dt > 0.01) {
-                        unsigned long long prevR = [[prevIOArr objectAtIndex:0] unsignedLongLongValue];
-                        unsigned long long prevW = [[prevIOArr objectAtIndex:1] unsignedLongLongValue];
-                        unsigned long long dr = (rBytes >= prevR) ? (rBytes - prevR) : 0;
-                        unsigned long long dw = (wBytes >= prevW) ? (wBytes - prevW) : 0;
-                        hasIORate = YES;
-                        ioReadBps = (double)dr / dt;
-                        ioWriteBps = (double)dw / dt;
-                    }
+            char io[512];
+            if (readProcess(pid, "io", io, sizeof(io)) > 0) {
+                BOOL gotR = numberIn(io, "\nread_bytes:", &rBytes), gotW = numberIn(io, "\nwrite_bytes:", &wBytes);
+                hasIO = gotR || gotW;
+                if (hasIO && known && known->hasIOBytes && dt > 0.01) {
+                    hasIORate = YES;
+                    ioReadBps = rBytes >= known->readBytes ? (double)(rBytes - known->readBytes) / dt : 0;
+                    ioWriteBps = wBytes >= known->writtenBytes ? (double)(wBytes - known->writtenBytes) / dt : 0;
                 }
             }
         }
 
-        NSString *cgUnit = extractCgroupUnit(pid);
-        NSString *appGrp = deriveAppGroup(cgUnit, comm);
+        NSString *cgUnit = again ? extractCgroupUnit(pid) : [known cgroupUnit];
+        NSString *appGrp = again ? deriveAppGroup(cgUnit, comm) : [known appGroup];
 
         if (state == 'R') nRun++;
         else if (state == 'S' || state == 'I') nSleep++;
@@ -1243,12 +1213,17 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
           treeLastChild:NO
        groupMemberCount:0
         groupMemberPIDs:nil] autorelease];
+        entry->cpuTicks = procTotal;
+        entry->hasIOBytes = hasIO;
+        entry->readBytes = rBytes;
+        entry->writtenBytes = wBytes;
         [list addObject:entry];
+        [next setObject:entry forKey:procKey];
     }
     closedir(dir);
 
-    [prevProcTicks setDictionary:nextProcTicks];
-    [prevProcIO setDictionary:nextProcIO];
+    [knownProcesses release];
+    knownProcesses = [next copy];
     [processes release];
     processes = [list copy];
     totalProcesses = [processes count];
@@ -1266,7 +1241,7 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
     unsigned long long deltaTotal = [self sampleCPU];
     [self sampleMemory];
     [self sampleLoadAndUptime];
-    [self sampleProcessesWithTotalCpuDelta:deltaTotal deltaTime:dt];
+    [self sampleProcesses:previous ? previous->knownProcesses : nil cpuDelta:deltaTotal deltaTime:dt];
 
     available = available && memTotalBytes && totalProcesses;
     BOOL append = hasPreviousSample && deltaTotal;

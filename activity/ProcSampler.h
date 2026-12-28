@@ -52,6 +52,10 @@ typedef enum {
     BOOL treeLastChild;
     NSUInteger groupMemberCount;
     NSArray *groupMemberPIDs;
+@public
+    // What the next sample subtracts to tell what happened in between.
+    unsigned long long cpuTicks, readBytes, writtenBytes;
+    BOOL hasIOBytes;
 }
 
 - (NSString *)identity;
@@ -172,8 +176,7 @@ typedef struct {
     LACpuTicks *prevCoreTicks;
     NSUInteger coreCapacity;
     NSUInteger coreCount;
-    NSMutableDictionary *prevProcTicks; // key "pid:starttime" -> NSNumber(ull)
-    NSMutableDictionary *prevProcIO;    // key "pid:starttime" -> NSArray(@(read), @(write))
+    NSDictionary *knownProcesses; // key "pid:starttime" -> LAProcessEntry, for the next sample to start from
     double sampleTimestamp;
     double sampleWallTime;
     NSMutableDictionary *uidCache;

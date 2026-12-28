@@ -39,6 +39,38 @@ static LAProcSampler *advance(LAProcSampler *sample) {
     return next;
 }
 
+// What does not change is taken over from the sample before. A process that
+// becomes another program must not go on under its old name and command.
+static void testBecomesAnotherProgram(void) {
+    int go[2];
+    assert(!pipe(go));
+    pid_t child = fork();
+    if (!child) {
+        char byte;
+        if (read(go[0],&byte,1) == 1) execl("/bin/sleep","sleep","31",(char *)NULL);
+        _exit(1);
+    }
+    LAProcSampler *sample = advance([[[LAProcSampler alloc] init] autorelease]);
+    LAProcessEntry *before = find(sample,child);
+    NSString *name = [before name], *command = [before commandLine];
+    assert([command rangeOfString:@"activity-tests"].location != NSNotFound);
+    sample = advance(sample);
+    assert([[find(sample,child) name] isEqual:name] && [[find(sample,child) commandLine] isEqual:command]);
+    assert([find(sample,child) hasIORate] && [[find(sample,child) user] isEqual:[before user]]);
+    assert(write(go[1],"x",1) == 1);
+    for (int i=0; i<50 && ![[find(sample,child) name] isEqual:@"sleep"]; i++) sample = advance(sample);
+    assert([[find(sample,child) commandLine] isEqual:@"sleep 31"]);
+    // Work done between two samples shows as such.
+    volatile double busy = 0;
+    double until = [NSDate timeIntervalSinceReferenceDate] + .3;
+    while ([NSDate timeIntervalSinceReferenceDate] < until) busy += 1;
+    sample = advance(sample);
+    assert([find(sample,getpid()) cpuPercent] > 0);
+    kill(child,SIGKILL);
+    waitpid(child,NULL,0);
+    close(go[0]); close(go[1]);
+}
+
 static void testGPUs(void) {
     unsetenv("LUMEN_ACTIVITY_SYS_ROOT");
     unsetenv("LUMEN_ACTIVITY_PROC_ROOT");
@@ -472,6 +504,7 @@ int main(void) {
     assert(NSEqualPoints(LMChartPoint(plot,0,3,-1,100),NSMakePoint(10,80)));
     assert(NSEqualPoints(LMChartPoint(plot,1,3,200,100),NSMakePoint(70,20)));
 
+    testBecomesAnotherProgram();
     testGPUs();
     testTelemetryAndSensors();
     testTreeGroupServicesAndControls();

@@ -1071,7 +1071,7 @@ enum { ColumnCount = 8 };
     rtl = [defaults boolForKey:@"LumenRightToLeft"] ||
         [super userInterfaceLayoutDirection]==NSUserInterfaceLayoutDirectionRightToLeft;
     interval = [defaults doubleForKey:@"Interval"];
-    if (!(interval>=.25 && interval<=10)) interval = 1;
+    if (!(interval>=.25 && interval<=10)) interval = 2;
     if ([defaults boolForKey:@"GroupByApp"]) displayMode = LAProcessListGrouped;
     else if ([defaults boolForKey:@"TreeView"]) displayMode = LAProcessListTree;
     else displayMode = LAProcessListFlat;
