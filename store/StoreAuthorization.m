@@ -290,7 +290,10 @@ static void refreshLine(NSString *line, void *context) {
     };
     NSUInteger reached = 0, network = 0, other = 0;
     for (NSString *line in [output componentsSeparatedByString:@"\n"]) {
-        if ([line hasPrefix:@"Hit:"] || [line hasPrefix:@"Get:"]) reached++;
+        // A folder or disc on this computer answers without any network.
+        if (([line hasPrefix:@"Hit:"] || [line hasPrefix:@"Get:"]) &&
+            [line rangeOfString:@" file:"].location == NSNotFound && [line rangeOfString:@" cdrom:"].location == NSNotFound &&
+            [line rangeOfString:@" copy:"].location == NSNotFound) reached++;
         if (![line hasPrefix:@"E: "]) continue;
         BOOL about = NO;
         for (NSUInteger i = 0; !about && i < sizeof(unreachable) / sizeof(*unreachable); i++)

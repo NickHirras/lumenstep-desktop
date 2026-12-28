@@ -829,13 +829,18 @@ static NSString *closestWord(NSArray *packages, NSString *typed, NSOperation *op
         // APT names a source several times, and says why only once.
         if ([seen containsObject:place]) {
             if (unproven) for (NSMutableDictionary *known in problems)
-                if ([[known objectForKey:@"place"] isEqual:place]) [known setObject:reason forKey:@"reason"];
+                if ([[known objectForKey:@"place"] isEqual:place]) {
+                    [known setObject:reason forKey:@"reason"];
+                    [known removeObjectForKey:@"unreachable"];
+                }
             continue;
         }
         [seen addObject:place];
         NSString *name = [place hasPrefix:@"/"] ? [place lastPathComponent] : [[place componentsSeparatedByString:@"/"] objectAtIndex:0];
-        [problems addObject:[NSMutableDictionary dictionaryWithObjectsAndKeys:
-            place, @"place", name, @"name", reason, @"reason", nil]];
+        NSMutableDictionary *problem = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+            place, @"place", name, @"name", reason, @"reason", nil];
+        if (!unreadable && !unproven) [problem setObject:@"yes" forKey:@"unreachable"];
+        [problems addObject:problem];
     }
     return problems;
 }

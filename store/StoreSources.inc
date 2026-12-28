@@ -119,7 +119,7 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
         activeCategory == StoreCategoryFlatpak ? @"flatpak" : nil;
     if (provider) {
         NSString *note = [sourceErrors objectForKey:F(@"find.%@", provider)] ?: [sourceErrors objectForKey:provider];
-        if (note) return note;
+        if (note) return [self lacksSupport:provider] ? [self supportNote:provider] : note;
         if ([requests objectForKey:provider]) return @"Reading apps…";
         if (activeCategory == StoreCategoryFlatpak && ![remotes count]) return @"Add a source to find more apps";
     } else if ([searchQuery length] || activeCategory == StoreCategoryUpdates) {
@@ -336,11 +336,10 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
 }
 - (void)showSourceSetup {
     BOOL flat = activeCategory == StoreCategoryFlatpak;
-    NSString *package = flat ? @"flatpak" : @"snapd";
     NSString *provider = flat ? @"flatpak" : @"snap";
-    BOOL missing = [sourceErrors objectForKey:provider] && ![[packagesByName objectForKey:package] isInstalled];
+    BOOL missing = [self lacksSupport:provider];
     [page line:@"title" text:flat ? @"Flatpak apps" : @"Snap Store"];
-    [page line:@"meta" text:[sourceErrors objectForKey:provider] ?: [sourceErrors objectForKey:F(@"find.%@", provider)] ?:
+    [page line:@"meta" text:missing ? [self supportNote:provider] : [sourceErrors objectForKey:provider] ?: [sourceErrors objectForKey:F(@"find.%@", provider)] ?:
         @"Flathub is a collection of apps for Linux. Add it for your account to see its apps here and in search."];
     [page beginActions];
     if (missing) {
@@ -401,23 +400,59 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
     return F(@"Not working: %@. App Sources says what to do.", [names componentsJoinedByString:@", "]);
 }
 
+// One message for everything that did not answer, however many sources that is,
+// and one each for what is wrong with a source itself. The text and the button
+// stay where they are while Store tries again.
 - (void)showSourceProblems {
+    NSMutableArray *silent = [NSMutableArray array];
+    BOOL removable = NO;
     NSUInteger shown = 0;
     for (NSDictionary *problem in sourceProblems) {
         StoreRepository *repo = [self sourceWithProblem:problem];
-        NSString *next = !repo ? @"Ask whoever set up this computer." : [repo isManagedByStore]
-            ? @"Choose Check for Updates to try again. If it keeps happening, remove it below."
-            : @"Choose Check for Updates to try again. If it keeps happening, ask whoever set up this computer.";
+        if ([problem objectForKey:@"unreachable"]) {
+            NSString *name = [self nameOfSourceProblem:problem];
+            if (![silent containsObject:name]) [silent addObject:name];
+            removable |= [repo isManagedByStore];
+            continue;
+        }
         [page line:F(@"problem.%lu", (unsigned long)shown++) text:F(@"Not working: %@. %@ %@",
-            [self nameOfSourceProblem:problem], [problem objectForKey:@"reason"], next)];
+            [self nameOfSourceProblem:problem], [problem objectForKey:@"reason"],
+            [repo isManagedByStore] ? @"If trying again doesn’t help, remove it below."
+                                    : @"If trying again doesn’t help, ask whoever set up this computer.")];
     }
+    NSString *message = nil;
+    // Being offline is no fault, and does not look like one.
+    if (webSilent) message = @"Store can’t reach the internet. Your apps still work. Check your connection, then try again.";
+    else if ([silent count]) message = F(@"Store couldn’t reach %@. If trying again doesn’t help, %@", namesInWords(silent, 4, @"more"),
+        removable && [silent count] == 1 ? @"remove it below." : @"wait a while. The fault may be at their end.");
+    if (message) [page line:webSilent ? @"offline" : @"problem.network" text:message];
+    if (!message && !shown) return;
+    [[page action:@"Try Again" selector:@selector(checkForUpdates:) key:@"retry-sources" icon:LMIconRefresh primary:NO]
+        setEnabled:[self canCheckForUpdates]];
+    static NSUInteger said;
+    NSUInteger messages = shown + (message != nil);
+    if (getenv("LUMEN_STORE_TEST") && messages != said) NSLog(@"Store: source-messages=%lu", (unsigned long)messages);
+    said = messages;
 }
 
+- (BOOL)lacksSupport:(NSString *)provider {
+    return [appProviders() containsObject:provider] && [sourceErrors objectForKey:provider] &&
+        ![[packagesByName objectForKey:[provider isEqual:@"flatpak"] ? @"flatpak" : @"snapd"] isInstalled];
+}
+- (NSString *)supportNote:(NSString *)provider {
+    return F(@"%@ isn’t set up on this computer yet. It is one more place to get apps from.",
+        [provider isEqual:@"flatpak"] ? @"Flatpak" : @"The Snap Store");
+}
+// What is said under a source's name in App Sources.
+- (NSString *)stateOf:(NSString *)provider otherwise:(NSString *)about {
+    if ([self lacksSupport:provider]) return [self supportNote:provider];
+    // The page says once that nothing can be reached.
+    return (webSilent ? nil : [sourceErrors objectForKey:provider]) ?: about;
+}
 // What a source still needs before it works, beside what is said about it.
 - (void)offerSetupOf:(NSString *)provider {
     BOOL flat = [provider isEqual:@"flatpak"];
-    if (![appProviders() containsObject:provider] || ![sourceErrors objectForKey:provider] ||
-        [[packagesByName objectForKey:flat ? @"flatpak" : @"snapd"] isInstalled]) return;
+    if (![self lacksSupport:provider]) return;
     LMBarButton *button = [page action:flat ? @"Set Up Flatpak…" : @"Set Up Snap Store…"
         selector:@selector(installSupport:) key:F(@"setup.%@", provider) icon:LMIconDown primary:NO];
     [button setEnabled:[self canPlan]]; [button setTag:flat];
@@ -431,8 +466,7 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
         selector:@selector(choosePreference:) enabled:enabled];
     [page line:@"preference-note" text:@"When more than one source has an app, Store shows this one first, unless you already have the app. Changing it never replaces your apps."];
     [page section:@"Snap Store"];
-    [page line:@"snap-status" text:[sourceErrors objectForKey:@"snap"] ?:
-        @"Apps from here usually update by themselves."];
+    [page line:@"snap-status" text:[self stateOf:@"snap" otherwise:@"Apps from here usually update by themselves."]];
     [self offerSetupOf:@"snap"];
     [page section:@"Flatpak"];
     BOOL flathub = NO;
@@ -446,8 +480,8 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
             key:F(@"forget.%@", [source objectForKey:@"id"]) icon:LMIconTrash primary:NO];
         [button setTag:[remotes indexOfObjectIdenticalTo:source]]; [button setEnabled:enabled];
     }
-    [page line:@"flatpak-status" text:[sourceErrors objectForKey:@"flatpak"] ?:
-        @"Flathub has thousands of apps for Linux. You can also open a .flatpakrepo file from a source you trust."];
+    [page line:@"flatpak-status" text:[self stateOf:@"flatpak" otherwise:
+        @"Flathub has thousands of apps for Linux. You can also open a .flatpakrepo file from a source you trust."]];
     [page beginActions];
     if (!flathub) [[page action:@"Add Flathub…" selector:@selector(addFlathub:) key:@"add-flathub"
         icon:LMIconPlus primary:NO] setEnabled:enabled];

@@ -82,11 +82,12 @@
     // StoreCatalogRefresh.inc: the package lists and their download.
     LMBarButton *checkButton;
     BOOL refreshing, refreshConsidered, refreshProgressVisible;
+    BOOL webSilent;                // No web source answered the last time. Kept while Store tries again.
     NSInteger refreshPercent;
     NSUInteger listCount;
     NSDate *listsRefreshed;
-    NSString *refreshOutcome;
     NSString *meantQuery;          // The word that was looked for in place of a mistyped one.
+    NSString *refreshOutcome;
     NSArray *sourceProblems;        // +[StoreValidators sourceProblems:] of the last time the sources were read.
 
     // StoreUpdateAll.inc: every update under one review.

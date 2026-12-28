@@ -4595,7 +4595,7 @@ static NSDictionary *bridgeError(NSString *text) {
 }
 @end
 
+#include "StoreUpdateAll.inc"
 #include "StoreSources.inc"
 #include "StoreCatalogRefresh.inc"
-#include "StoreUpdateAll.inc"
 #include "StoreUnfinished.inc"

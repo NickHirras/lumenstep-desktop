@@ -20,7 +20,7 @@ _RISKS = ('stable', 'candidate', 'beta', 'edge')
 _CHANGED = 'The app has changed. Reload Store and review it again.'
 _BUSY = 'This app is already being changed. Wait a moment, then reload Store.'
 _UNCERTAIN = 'Unable to confirm the change. Reload Store to check the app before trying again.'
-_UNAVAILABLE = 'The Snap Store isn’t working on this computer. If Set Up Snap Store is offered, choose it. If not, restart the computer and try again.'
+_UNAVAILABLE = 'The Snap Store isn’t answering on this computer. Restart the computer, then try again.'
 _NETWORK = 'Couldn’t reach the Snap Store. Check your connection and try again.'
 _INVALID = 'The Snap Store sent an incomplete reply. Please try again.'
 # Only offer ordinary, well understood system interfaces. Never expose

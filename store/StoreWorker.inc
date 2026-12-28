@@ -39,13 +39,15 @@
 - (void)mergeApps:(NSMutableArray *)rows;
 - (void)loadIcons;
 - (NSString *)sourceHint;
+- (BOOL)lacksSupport:(NSString *)provider;
+- (NSString *)supportNote:(NSString *)provider;
 @end
 
-static NSImage *storeImage(NSString *data) {
-    if (![data length]) return nil;
 // The app sources beside APT. In StoreSources.inc.
 static NSArray *appProviders(void);
 
+static NSImage *storeImage(NSString *data) {
+    if (![data length]) return nil;
     NSData *bytes = [[[NSData alloc] initWithBase64EncodedString:data options:0] autorelease];
     return bytes ? [[[NSImage alloc] initWithData:bytes] autorelease] : nil;
 }

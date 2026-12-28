@@ -112,6 +112,14 @@ source_unreachable() {
     printf 'Types: deb\nURIs: https://archive.lumenstep.invalid/debian\nSuites: trixie\nComponents: main\nSigned-By: /etc/apt/keyrings/auth-test.gpg\n' \
         >/etc/apt/sources.list.d/auth-unreachable.sources
 }
+source_served() {  # the same archive from a web server of this container
+    if ! pgrep -f 'http.server 8071' >/dev/null; then
+        python3 -m http.server 8071 --bind 127.0.0.1 --directory "$work/repo" >/dev/null 2>&1 &
+        for _ in $(seq 1 40); do (: </dev/tcp/127.0.0.1/8071) 2>/dev/null && break; sleep .1; done
+    fi
+    printf 'Types: deb\nURIs: http://127.0.0.1:8071\nSuites: trixie\nComponents: main\nSigned-By: /etc/apt/keyrings/auth-test.gpg\n' \
+        >/etc/apt/sources.list.d/auth-served.sources
+}
 source_unsigned() {
     printf 'Types: deb\nURIs: file:%s/bad\nSuites: trixie\nComponents: main\nSigned-By: /etc/apt/keyrings/auth-test.gpg\n' \
         "$work" >/etc/apt/sources.list.d/auth-unsigned.sources
@@ -544,8 +552,26 @@ xdotool key alt+shift+r
 wait_count "$log" 'Store: list-refresh outcome=offline automatic=0 status=0' 1
 test "$(count "$work/syslog" ': catalog refresh')" = "$before" || fail "Store went online after being told it is offline"
 
-# 5d. A refresh that fails part way: one source answers, one does not.
+# 5d. Offline with several web sources, and a folder of this computer that is
+# read all the same. App Sources says it once, with one way to try again.
 no_sources; source_good; source_unreachable; no_lists
+for name in two three; do
+    sed "s/archive\.lumenstep/$name.lumenstep/" /etc/apt/sources.list.d/auth-unreachable.sources >"/etc/apt/sources.list.d/auth-$name.sources"
+done
+start_store offline-folder root
+wait_count "$log" 'Store: list-refresh outcome=offline automatic=1' 1 240
+wait_count "$log" 'Store: catalog-loaded' 2
+test "$(lists)" -ge 1
+grep -E 'catalog-loaded' "$log" | tail -1 | grep -Eq 'lists=[1-9]' || fail "the folder was not used"
+if grep -q 'broken-sources' "$log"; then fail "being offline was blamed on the sources"; fi
+xdotool key alt+k
+wait_count "$log" 'Store: view=Repositories' 1
+sleep .5
+grep -F 'Store: source-messages=' "$log" | tail -1 | grep -q '=1$' || fail "App Sources does not say once that it is offline"
+shot sources-offline
+
+# 5e. A refresh that fails part way: one web source answers, one does not.
+no_sources; source_served; source_unreachable; no_lists
 start_store partial root
 wait_count "$log" 'Store: list-refresh outcome=partial automatic=1' 1 240
 wait_count "$log" 'Store: catalog-loaded' 2

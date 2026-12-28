@@ -200,9 +200,17 @@ static NSString *ageText(NSDate *date) {
     NSString *kind = [result objectForKey:@"outcome"];
     BOOL automatic = [[result objectForKey:@"automatic"] boolValue];
     replace(&refreshOutcome, kind);
-    // Offline says nothing about any one source.
+    NSString *output = [result objectForKey:@"output"];
     if ([kind isEqual:StoreRefreshOK] || [kind isEqual:StoreRefreshPartial] || [kind isEqual:StoreRefreshFailed])
-        replace(&sourceProblems, [StoreValidators sourceProblems:[result objectForKey:@"output"]]);
+        replace(&sourceProblems, [StoreValidators sourceProblems:output]);
+    if ([kind isEqual:StoreRefreshOffline]) {
+        // Offline says nothing about any one source, and takes back what was
+        // said about those that did not answer before.
+        webSilent = YES;
+        replace(&sourceProblems, [sourceProblems filteredArrayUsingPredicate:
+            [NSPredicate predicateWithFormat:@"unreachable == nil"]]);
+    } else if ([kind isEqual:StoreRefreshOK] || [kind isEqual:StoreRefreshPartial] || [kind isEqual:StoreRefreshFailed])
+        webSilent = NO;
     if (getenv("LUMEN_STORE_TEST") && [sourceProblems count]) NSLog(@"Store: broken-sources %@", [self sourceProblemNote]);
 
     NSString *message = nil;
@@ -237,7 +245,9 @@ static NSString *ageText(NSDate *date) {
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: list-refresh outcome=%@ automatic=%d status=%d",
         kind, automatic, [[result objectForKey:@"status"] intValue]);
     BOOL changed = [kind isEqual:StoreRefreshOK] || [kind isEqual:StoreRefreshPartial] ||
-        [kind isEqual:StoreRefreshFailed];
+        [kind isEqual:StoreRefreshFailed] ||
+        // A source on this computer may have had news.
+        ([kind isEqual:StoreRefreshOffline] && [output rangeOfString:@"Get:"].location != NSNotFound);
     if (changed) [self reloadAfterRefresh];
     [results setNeedsDisplay:YES];
     [self layoutMainWindow];

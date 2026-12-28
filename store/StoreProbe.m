@@ -257,6 +257,10 @@
     NSString *oneReached = [@"Hit:2 https://security.debian.org trixie-security InRelease\n" stringByAppendingString:unresolved];
     NSString *unsignedSource = @"Get:1 file:/srv/archive trixie InRelease\nIgn:1 file:/srv/archive trixie InRelease\n"
         @"E: The repository 'file:/srv/archive trixie Release' is not signed.\n";
+    // A folder on this computer answers without a network, and says nothing about one.
+    NSString *folderReached = [@"Get:2 file:/srv/archive trixie InRelease\n" stringByAppendingString:unresolved];
+    NSCAssert([[StoreAPTBackend refreshOutcomeForStatus:100 helperStarted:YES output:folderReached] isEqual:StoreRefreshOffline],
+              @"A folder is not the internet");
     NSCAssert([[StoreAPTBackend refreshOutcomeForStatus:0 helperStarted:YES output:unresolved] isEqual:StoreRefreshOK] &&
               [[StoreAPTBackend refreshOutcomeForStatus:126 helperStarted:NO output:@""] isEqual:StoreRefreshDenied] &&
               [[StoreAPTBackend refreshOutcomeForStatus:100 helperStarted:YES output:unresolved] isEqual:StoreRefreshOffline] &&
@@ -601,15 +605,11 @@ static void checkWords(void) {
     NSArray *names = [NSArray arrayWithObjects:@"gone.example.org", @"archive", @"odd.list", nil];
     NSCAssert([[problems valueForKey:@"place"] isEqual:places] && [[problems valueForKey:@"name"] isEqual:names] &&
               [[[problems objectAtIndex:0] objectForKey:@"reason"] isEqual:@"It couldn’t be reached."] &&
+              [[problems objectAtIndex:0] objectForKey:@"unreachable"] && ![[problems objectAtIndex:1] objectForKey:@"unreachable"] &&
+              ![[problems objectAtIndex:2] objectForKey:@"unreachable"] &&
               [[[problems objectAtIndex:1] objectForKey:@"reason"] hasPrefix:@"It couldn’t prove who it is"] &&
               [[[problems objectAtIndex:2] objectForKey:@"reason"] hasPrefix:@"Its settings make no sense"],
               @"Broken sources: %@", problems);
-    StoreRepository *flat = [[[StoreRepository alloc] init] autorelease];
-    [flat setUris:@"https://gone.example.org/apt/"];
-    NSCAssert([flat isAtPlace:@"gone.example.org/apt"] && ![flat isAtPlace:@"gone.example.org"] && ![flat isAtPlace:@"/srv/archive"],
-              @"A problem belongs to one source, not to all of its host");
-    NSCAssert(![StoreValidators plainReason:@"E: Something new"] && ![StoreValidators plainReason:nil], @"No guess about what is not known");
-    StorePackage *pkg = [[[StorePackage alloc] init] autorelease];
     // A person who has never seen these names types them as they sound.
     NSMutableArray *shelf = [NSMutableArray array];
     struct { NSString *name, *summary; BOOL part; } things[] = {
@@ -635,6 +635,12 @@ static void checkWords(void) {
         NSCAssert((first == tries[i].first || [first isEqual:tries[i].first]) && (meant == tries[i].meant || [meant isEqual:tries[i].meant]),
                   @"Searching for %@ found %@ as %@", tries[i].typed, first, meant);
     }
+    StoreRepository *flat = [[[StoreRepository alloc] init] autorelease];
+    [flat setUris:@"https://gone.example.org/apt/"];
+    NSCAssert([flat isAtPlace:@"gone.example.org/apt"] && ![flat isAtPlace:@"gone.example.org"] && ![flat isAtPlace:@"/srv/archive"],
+              @"A problem belongs to one source, not to all of its host");
+    NSCAssert(![StoreValidators plainReason:@"E: Something new"] && ![StoreValidators plainReason:nil], @"No guess about what is not known");
+    StorePackage *pkg = [[[StorePackage alloc] init] autorelease];
     [pkg setName:@"libpaint1"];
     [pkg setComponent:YES];
     NSCAssert([[pkg cardState] isEqual:@"System component"], @"A part says that it is one");
