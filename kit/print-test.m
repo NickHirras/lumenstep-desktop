@@ -85,6 +85,58 @@ static void canceledDuringDiscovery(NSWindow *window, id<LMPrintSource> source) 
     assert(sheetsGone == Rounds && !goneOnWorker);
 }
 
+// A window whose place in front the test decides.
+@interface FrontWindow : NSWindow { @public BOOL front; }
+@end
+@implementation FrontWindow
+- (BOOL)isKeyWindow { return front; }
+- (void)setFront:(BOOL)value {
+    front = value;
+    [[NSNotificationCenter defaultCenter] postNotificationName:
+        value ? NSWindowDidBecomeKeyNotification : NSWindowDidResignKeyNotification object:self];
+}
+@end
+
+// Seconds until the notice wakes the app again, a very long time when it does not.
+static NSTimeInterval idleFor(LMPrintToast *notice) {
+    NSTimer *timer = [notice valueForKey:@"holdTimer"];
+    return timer ? [[timer fireDate] timeIntervalSinceNow] : 1e9;
+}
+
+// The notice after printing waits for the person: its time stands still while
+// its window is behind another one or the pointer rests on it, and it wakes
+// the app only when its time is up.
+static void noticeStandsStill(void) {
+    FrontWindow *window = [[FrontWindow alloc] initWithContentRect:NSMakeRect(40, 40, 480, 320)
+        styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [window setReleasedWhenClosed:NO];
+    [window orderFront:nil];
+    LMPrintToast *notice = [[LMPrintToast showInWindow:window message:@"Sent to Office Laser" actionTitle:nil
+        target:nil action:NULL] retain];
+    assert([notice superview]);
+    [notice setValue:[NSNumber numberWithDouble:0.6] forKey:@"remainingSeconds"];
+    for (int spin = 0; spin < 200; spin++) pumpRunLoopStep(0.01);
+    assert([notice superview]);
+    assert(![notice valueForKey:@"animTimer"] && idleFor(notice) > 60);
+
+    [window setFront:YES];
+    assert(idleFor(notice) > 0.3 && idleFor(notice) < 0.7);
+    pumpRunLoopStep(0.2);
+    [notice mouseEntered:nil];
+    assert(idleFor(notice) > 60);
+    [NSThread sleepForTimeInterval:0.7];
+    pumpRunLoopStep(0.05);
+    assert([notice superview]);
+
+    NSDate *start = [NSDate date];
+    [notice mouseExited:nil];
+    while ([notice superview] && -[start timeIntervalSinceNow] < 5) pumpRunLoopStep(0.01);
+    assert(![notice superview] && -[start timeIntervalSinceNow] < 2);
+    [notice release];
+    [window close];
+    [window release];
+}
+
 int main(int argc, const char **argv) {
     (void)argc; (void)argv;
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
@@ -317,6 +369,7 @@ int main(int argc, const char **argv) {
     assert([[NSFileManager defaultManager] fileExistsAtPath:[spoolDir stringByAppendingPathComponent:@"job-42.pdf"]]);
 
     canceledDuringDiscovery(win, textSrc);
+    noticeStandsStill();
 
     [[NSFileManager defaultManager] removeItemAtPath:workDir error:NULL];
     [pool drain];

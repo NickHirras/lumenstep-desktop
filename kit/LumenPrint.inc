@@ -1727,7 +1727,9 @@ static void lmDrawMarkdownDecorationsForPage(NSTextStorage *storage,
 @interface LMPrintToast (LMPrivate)
 - (void)layoutInRoot;
 - (void)tickAnim:(NSTimer *)t;
-- (void)tickHold:(NSTimer *)t;
+- (void)hold;
+- (void)timeUp:(NSTimer *)t;
+- (void)windowChanged:(NSNotification *)note;
 - (void)invokeToastAction:(id)sender;
 - (void)rootResized:(NSNotification *)note;
 @end
@@ -1780,11 +1782,11 @@ static void lmDrawMarkdownDecorationsForPage(NSTextStorage *storage,
                                                           userInfo:nil
                                                            repeats:YES];
     }
-    toast->holdTimer = [NSTimer scheduledTimerWithTimeInterval:0.1
-                                                        target:toast
-                                                      selector:@selector(tickHold:)
-                                                      userInfo:nil
-                                                       repeats:YES];
+    for (NSString *change in [NSArray arrayWithObjects:NSWindowDidBecomeKeyNotification,
+             NSWindowDidResignKeyNotification, NSWindowDidUpdateNotification, nil])
+        [[NSNotificationCenter defaultCenter] addObserver:toast selector:@selector(windowChanged:)
+            name:change object:window];
+    [toast hold];
     [[NSNotificationCenter defaultCenter] addObserver:toast
                                              selector:@selector(rootResized:)
                                                  name:NSViewFrameDidChangeNotification
@@ -1849,8 +1851,8 @@ static void lmDrawMarkdownDecorationsForPage(NSTextStorage *storage,
     [self setNeedsDisplay:YES];
 }
 
-- (void)mouseEntered:(NSEvent *)event { (void)event; hovered = YES; }
-- (void)mouseExited:(NSEvent *)event { (void)event; hovered = NO; }
+- (void)mouseEntered:(NSEvent *)event { (void)event; hovered = YES; [self hold]; }
+- (void)mouseExited:(NSEvent *)event { (void)event; hovered = NO; [self hold]; }
 - (void)mouseDown:(NSEvent *)event { (void)event; }
 - (void)rightMouseDown:(NSEvent *)event { (void)event; }
 - (void)otherMouseDown:(NSEvent *)event { (void)event; }
@@ -1868,18 +1870,37 @@ static void lmDrawMarkdownDecorationsForPage(NSTextStorage *storage,
     }
 }
 
-- (void)tickHold:(NSTimer *)t {
-    (void)t;
-    NSTimeInterval now = LMMotionNow();
-    NSTimeInterval dt = MAX(0.0, now - lastTick);
-    lastTick = now;
+- (void)windowChanged:(NSNotification *)note {
+    (void)note;
+    [self hold];
+}
+
+// The time runs only while the person can see the notice and is not using it.
+// One timer waits for what is left of it, and none while it stands still.
+- (void)hold {
+    if (closing) return;
     NSWindow *w = [self window];
-    BOOL focusedInside = (actionButton && [w firstResponder] == actionButton);
-    if (hovered || focusedInside || (w && ![w isKeyWindow])) return;
-    remainingSeconds -= dt;
-    if (remainingSeconds <= 0.0) {
-        [self dismissAnimated:YES];
+    BOOL runs = !hovered && !(actionButton && [w firstResponder] == actionButton) && [w isVisible] && [w isKeyWindow];
+    if (runs == (holdTimer != nil)) return;
+    NSTimeInterval now = LMMotionNow();
+    if (runs) {
+        lastTick = now;
+        holdTimer = [NSTimer scheduledTimerWithTimeInterval:MAX(0.0, remainingSeconds)
+                                                     target:self
+                                                   selector:@selector(timeUp:)
+                                                   userInfo:nil
+                                                    repeats:NO];
+    } else {
+        remainingSeconds -= now - lastTick;
+        [holdTimer invalidate];
+        holdTimer = nil;
     }
+}
+
+- (void)timeUp:(NSTimer *)t {
+    (void)t;
+    holdTimer = nil;
+    [self dismissAnimated:YES];
 }
 
 - (void)invokeToastAction:(id)sender {
