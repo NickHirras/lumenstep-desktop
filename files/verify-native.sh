@@ -12,7 +12,7 @@ differing() {
     said=$(compare -metric AE "$1" "$2" null: 2>&1 || test "$?" = 1)
     printf '%.0f\n' "${said%% *}"
 }
-trap 'echo "Files native verification failed on line $LINENO" >&2' ERR
+trap 'echo "Files native verification failed on line $LINENO" >&2; grim /out/failure.png' ERR
 exec </dev/null
 exec 3> >(python3 /desktop/pointer.py)
 # Events written while the pointer is still starting arrive in one burst,
@@ -67,15 +67,24 @@ expect_active() {
     exit 1
 }
 launch() {
-    click "$1" 945
+    click "$1" 960
+    # On a busy computer the Dock can come after the first press.
+    for _ in {1..60}; do wlrctl toplevel list | grep -q "^$2:" && break; sleep .1; done
+    wlrctl toplevel list | grep -q "^$2:" || click "$1" 960
     expect_active "$2"
     sleep .65
 }
+# What a step leads to can take a moment longer on a busy computer.
+wait_for() {
+    for _ in {1..60}; do "$@" && return; sleep .1; done
+    "$@"
+}
 native_launch() {
-    local x=608 app
-    for app in LumenFiles LumenCalendar LumenContacts LumenMail LumenEditor Gallery LumenStore; do
+    # The Dock as desktop/test finds it.
+    local x=576 app
+    for app in LumenFiles LumenCalendar LumenContacts LumenMail LumenEditor LumenAssistant Gallery LumenStore; do
         if [[ $app == "$1" ]]; then launch "$x" "$app"; return; fi
-        x=$((x+64))
+        x=$((x+56))
     done
     return 1
 }
@@ -109,28 +118,28 @@ point 1599 999
 grim /out/verify-inspector-rtf.png
 click 1127 255  # Toolbar Inspector toggle -> hide
 sleep .3
-grep -Fq 'FilesInspector: hidden' /out/Files.log
+wait_for grep -Fq 'FilesInspector: hidden' /out/Files.log
 point 1599 999
 grim /out/verify-inspector-hidden.png
 wtype -M ctrl -k i -m ctrl  # Restore Inspector via Ctrl+I
 sleep .3
-grep -Fq 'FilesInspector: shown' /out/Files.log
+wait_for grep -Fq 'FilesInspector: shown' /out/Files.log
 
 # 2b. Tabs (new tab via toolbar +, navigate, Ctrl+T 3rd tab, deep folder, switch, close)
 click 1055 255  # Toolbar + (New Tab)
 sleep .3
-grep -Fq 'FilesTab: opened tab 2/2' /out/Files.log
+wait_for grep -Fq 'FilesTab: opened tab 2/2' /out/Files.log
 click 320 351   # Sidebar: Assets
 sleep .3
-grep -Fq 'Files: Assets, 2 items' /out/Files.log
+wait_for grep -Fq 'Files: Assets, 2 items' /out/Files.log
 wtype -M ctrl -k t -m ctrl  # 3rd tab via Ctrl+T
 sleep .3
-grep -Fq 'FilesTab: opened tab 3/3' /out/Files.log
+wait_for grep -Fq 'FilesTab: opened tab 3/3' /out/Files.log
 click 320 317   # Sidebar: Projects
 sleep .3
 dblclick 530 336  # Double-click Fieldwork (row 0; integrated header tabs keep content stationary)
 sleep .3
-grep -Fq 'Files: Fieldwork, 1 items' /out/Files.log
+wait_for grep -Fq 'Files: Fieldwork, 1 items' /out/Files.log
 point 1599 999
 grim /out/verify-tabs-breadcrumbs.png
 
@@ -145,19 +154,19 @@ grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Studio, 8 
 # Switch tabs & close back to 1 tab
 click 389 207   # Tab 1 (Studio) in integrated 48px header
 sleep .3
-grep -Fq 'FilesTab: switched to tab 1/3' /out/Files.log
+wait_for grep -Fq 'FilesTab: switched to tab 1/3' /out/Files.log
 wtype -M ctrl -k w -m ctrl
 sleep .25
-grep -Fq 'FilesTab: closed tab, remaining 2' /out/Files.log
+wait_for grep -Fq 'FilesTab: closed tab, remaining 2' /out/Files.log
 wtype -M ctrl -k w -m ctrl
 sleep .25
-grep -Fq 'FilesTab: closed tab, remaining 1' /out/Files.log
+wait_for grep -Fq 'FilesTab: closed tab, remaining 1' /out/Files.log
 click 320 283   # Ensure Studio root
 
 # 2c. Column view (Miller columns) + Icon/Grid view + List view
 click 986 255   # Toolbar Columns segment
 sleep .3
-grep -Fq 'FilesView: columns' /out/Files.log
+wait_for grep -Fq 'FilesView: columns' /out/Files.log
 click 545 429   # Col 0 row 3 = Projects
 sleep .3
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Projects, 1 items'
@@ -178,7 +187,7 @@ grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Projects, 
 click 320 283   # Studio
 wtype -M ctrl -k 2 -m ctrl
 sleep .3
-grep -Fq 'FilesView: grid' /out/Files.log
+wait_for grep -Fq 'FilesView: grid' /out/Files.log
 point 1599 999
 grim /out/verify-icons.png
 # In the five-column grid, Down moves from Archive to Field Notes, even
@@ -197,7 +206,7 @@ wtype -k Escape
 sleep .4
 wtype -M ctrl -k 1 -m ctrl
 sleep .3
-grep -Fq 'FilesView: list' /out/Files.log
+wait_for grep -Fq 'FilesView: list' /out/Files.log
 
 # 2d. Quick Look via Space: Image -> Right arrow -> RTF -> Space closes -> Folder -> Esc -> .deb -> Esc
 click 530 508   # Row 4: Afterglow.png
@@ -214,7 +223,7 @@ point 1599 999
 grim /out/verify-quicklook-rtf.png
 wtype -k space
 sleep .45
-grep -Fq 'FilesQuickLook: close' /out/Files.log
+wait_for grep -Fq 'FilesQuickLook: close' /out/Files.log
 expect_active LumenFiles
 
 click 530 465   # Row 3: Projects folder
@@ -264,7 +273,7 @@ click 530 336   # Select Fieldwork folder (row 0)
 sleep .25
 wtype -M ctrl -k d -m ctrl  # Pin to Favorites
 sleep .35
-grep -Fq 'FilesPin: pinned Fieldwork (count=5)' /out/Files.log
+wait_for grep -Fq 'FilesPin: pinned Fieldwork (count=5)' /out/Files.log
 click 320 283   # Studio
 sleep .25
 point 1599 999
@@ -274,16 +283,16 @@ sleep .3
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 1 items'
 wtype -M ctrl -M shift -k Up -m shift -m ctrl
 sleep .35
-grep -Fq 'FilesFavorite: moved Fieldwork to 4' /out/Files.log
+wait_for grep -Fq 'FilesFavorite: moved Fieldwork to 4' /out/Files.log
 drag 320 385 320 434 verify-favorite-drag
-grep -Fq 'FilesFavorite: moved Fieldwork to 5' /out/Files.log
+wait_for grep -Fq 'FilesFavorite: moved Fieldwork to 5' /out/Files.log
 rclick 320 419
 grim /out/verify-favorite-menu.png
 wtype -k Escape
 sleep .25
 wtype -M ctrl -k d -m ctrl  # Remove the current folder from Favorites
 sleep .3
-grep -Fq 'FilesPin: unpinned Fieldwork (count=4)' /out/Files.log
+wait_for grep -Fq 'FilesPin: unpinned Fieldwork (count=4)' /out/Files.log
 
 # 2g. Functional Drag & Drop:
 #   (i) Reject file on a Favorite, then transfer via the Notes folder in the list
@@ -293,27 +302,27 @@ grep -Fq 'FilesPin: unpinned Fieldwork (count=4)' /out/Files.log
 click 320 283   # Studio (8 items)
 sleep .3
 drag 530 637 320 385 verify-drag-sidebar-hover
-test -f '/tmp/Studio/Project Brief.md'
+wait_for test -f '/tmp/Studio/Project Brief.md'
 test ! -e '/tmp/Studio/Notes/Project Brief.md'
 drag 530 637 530 422 verify-drag-notes-hover  # Project Brief.md -> Notes in the list
 sleep .35
-grep -Fq 'FilesDrop: move Project Brief.md -> Notes' /out/Files.log
-test -f '/tmp/Studio/Notes/Project Brief.md'
-test ! -f '/tmp/Studio/Project Brief.md'
+wait_for grep -Fq 'FilesDrop: move Project Brief.md -> Notes' /out/Files.log
+wait_for test -f '/tmp/Studio/Notes/Project Brief.md'
+wait_for test ! -f '/tmp/Studio/Project Brief.md'
 point 1599 999
 grim /out/verify-drag-moved.png
 
 drag 530 594 530 336  # Row 6 Launch Checklist.txt -> Row 0 Archive folder
 sleep .35
-grep -Fq 'FilesDrop: move Launch Checklist.txt -> Archive' /out/Files.log
-test -f '/tmp/Studio/Archive/Launch Checklist.txt'
-test ! -f '/tmp/Studio/Launch Checklist.txt'
+wait_for grep -Fq 'FilesDrop: move Launch Checklist.txt -> Archive' /out/Files.log
+wait_for test -f '/tmp/Studio/Archive/Launch Checklist.txt'
+wait_for test ! -f '/tmp/Studio/Launch Checklist.txt'
 
 click 320 317   # Projects
 sleep .25
 drag 530 336 320 413  # Fieldwork folder -> Favorites insertion area
 sleep .35
-grep -Fq 'FilesPin: pinned Fieldwork (count=5)' /out/Files.log
+wait_for grep -Fq 'FilesPin: pinned Fieldwork (count=5)' /out/Files.log
 
 click 320 283   # Studio
 sleep .25
@@ -329,8 +338,8 @@ sleep .35
 # Drag Gallery's FieldNotes.rtf sample (663-360=303, 389) into Files's exposed list background (1120, 620)
 drag 303 389 1120 620 verify-drag-external-hover
 sleep .5
-grep -Fq 'FilesDrop: copy FieldNotes.rtf -> Studio' /out/Files.log
-test -f '/tmp/Studio/FieldNotes.rtf'
+wait_for grep -Fq 'FilesDrop: copy FieldNotes.rtf -> Studio' /out/Files.log
+wait_for test -f '/tmp/Studio/FieldNotes.rtf'
 
 # 2h. Native Wayland Quick Look media playback (MP4 video + MP3 audio)
 if command -v ffmpeg >/dev/null 2>&1; then
@@ -355,6 +364,7 @@ if command -v ffmpeg >/dev/null 2>&1; then
     sleep .4
     wtype -k space
     sleep .8
+    for _ in {1..40}; do wlrctl toplevel list state:active | grep -q '^LumenFiles: Demo Clip.mp4' && break; sleep .1; done
     wlrctl toplevel list state:active | grep -q '^LumenFiles: Demo Clip.mp4'
     point 1599 999
     grim /out/verify-quicklook-video.png
@@ -382,7 +392,7 @@ sleep .3
 # Click folder location button in toolbar to enter path edit mode, capture screenshot, then Esc
 click 830 255
 sleep .35
-grep -Fq 'FilesPath: edit /tmp/Studio' /out/Files.log
+wait_for grep -Fq 'FilesPath: edit /tmp/Studio' /out/Files.log
 point 1599 999
 grim /out/verify-path-edit.png
 wtype -k Escape
@@ -397,12 +407,12 @@ wtype -k Tab
 sleep .2
 wtype -k Return
 sleep .35
-grep -Fq 'FilesPath: navigated /tmp/Studio/Projects' /out/Files.log
+wait_for grep -Fq 'FilesPath: navigated /tmp/Studio/Projects' /out/Files.log
 
 # Copy Path (Ctrl+Shift+C) in Projects, go back to Studio, then Ctrl+L + Ctrl+V + Return to jump back!
 wtype -M ctrl -M shift -k c -m shift -m ctrl
 sleep .3
-grep -Fq 'FilesCopyPath: /tmp/Studio/Projects' /out/Files.log
+wait_for grep -Fq 'FilesCopyPath: /tmp/Studio/Projects' /out/Files.log
 click 540 283   # Studio
 sleep .3
 wtype -M ctrl -k l -m ctrl
@@ -420,7 +430,7 @@ wtype -d 35 '/tmp/Studio/NoSuchFolder'
 sleep .15
 wtype -k Return
 sleep .3
-grep -Fq 'FilesPath: invalid /tmp/Studio/NoSuchFolder' /out/Files.log
+wait_for grep -Fq 'FilesPath: invalid /tmp/Studio/NoSuchFolder' /out/Files.log
 wtype -k Escape
 sleep .25
 
@@ -431,21 +441,21 @@ wtype -d 35 '~/Assets/Afterglow.png'
 sleep .15
 wtype -k Return
 sleep .35
-grep -Fq 'FilesPath: revealed /tmp/Studio/Assets/Afterglow.png' /out/Files.log
+wait_for grep -Fq 'FilesPath: revealed /tmp/Studio/Assets/Afterglow.png' /out/Files.log
 
 # New Folder (Ctrl+Shift+N) + Inline Rename -> Sketches
 click 540 283   # Studio
 sleep .3
 wtype -M ctrl -M shift -k n -m shift -m ctrl
 sleep .4
-grep -Fq 'FilesNewFolder: Untitled Folder' /out/Files.log
+wait_for grep -Fq 'FilesNewFolder: Untitled Folder' /out/Files.log
 point 1599 999
 grim /out/verify-inline-rename.png
 wtype -d 45 'Sketches'
 sleep .2
 wtype -k Return
 sleep .4
-grep -Fq 'FilesRename: Untitled Folder -> Sketches' /out/Files.log
+wait_for grep -Fq 'FilesRename: Untitled Folder -> Sketches' /out/Files.log
 test -d '/tmp/Studio/Sketches'
 
 # Copy Afterglow.png from Assets into Sketches, paste twice, Duplicate, then Cut+Paste to Archive
@@ -455,7 +465,7 @@ click 750 336   # Row 0: Afterglow.png
 sleep .25
 wtype -M ctrl -k c -m ctrl
 sleep .25
-grep -Fq 'FilesClipboard: copy 1 (Afterglow.png)' /out/Files.log
+wait_for grep -Fq 'FilesClipboard: copy 1 (Afterglow.png)' /out/Files.log
 
 wtype -M ctrl -k l -m ctrl
 sleep .25
@@ -465,20 +475,20 @@ wtype -k Return
 sleep .35
 wtype -M ctrl -k v -m ctrl
 sleep .35
-test -f '/tmp/Studio/Sketches/Afterglow.png'
+wait_for test -f '/tmp/Studio/Sketches/Afterglow.png'
 wtype -M ctrl -k v -m ctrl
 sleep .35
 # The copy has the same size and date as the item already here, so Return
 # would skip it. Keep Both is the other answer.
-grep -Fq 'FilesConflict: That name is already in use' /out/Files.log
+wait_for grep -Fq 'FilesConflict: That name is already in use' /out/Files.log
 wtype -k Tab
 sleep .2
 wtype -k space
 sleep .5
-test -f '/tmp/Studio/Sketches/Afterglow copy.png'
+wait_for test -f '/tmp/Studio/Sketches/Afterglow copy.png'
 wtype -M ctrl -M shift -k d -m shift -m ctrl
 sleep .35
-test -f '/tmp/Studio/Sketches/Afterglow copy 2.png'
+wait_for test -f '/tmp/Studio/Sketches/Afterglow copy 2.png'
 
 # Rename Afterglow copy 2.png via F2 (stem-selected) -> Study.png
 wtype -k F2
@@ -487,19 +497,19 @@ wtype -d 45 'Study'
 sleep .15
 wtype -k Return
 sleep .35
-grep -Fq 'FilesRename: Afterglow copy 2.png -> Study.png' /out/Files.log
-test -f '/tmp/Studio/Sketches/Study.png'
+wait_for grep -Fq 'FilesRename: Afterglow copy 2.png -> Study.png' /out/Files.log
+wait_for test -f '/tmp/Studio/Sketches/Study.png'
 
 # Cut Study.png and Paste into Archive
 wtype -M ctrl -k x -m ctrl
 sleep .25
-grep -Fq 'FilesClipboard: cut 1 (Study.png)' /out/Files.log
+wait_for grep -Fq 'FilesClipboard: cut 1 (Study.png)' /out/Files.log
 click 540 497   # Archive (Locations section with 5 favorites)
 sleep .3
 wtype -M ctrl -k v -m ctrl
 sleep .35
-test -f '/tmp/Studio/Archive/Study.png'
-test ! -f '/tmp/Studio/Sketches/Study.png'
+wait_for test -f '/tmp/Studio/Archive/Study.png'
+wait_for test ! -f '/tmp/Studio/Sketches/Study.png'
 
 # Multi-select (Ctrl+A) in Sketches -> capture multi-select + Inspector summary screenshot
 wtype -M ctrl -k l -m ctrl
@@ -510,26 +520,26 @@ wtype -k Return
 sleep .35
 wtype -M ctrl -k a -m ctrl
 sleep .3
-grep -Fq 'FilesSelect: all count=2' /out/Files.log
+wait_for grep -Fq 'FilesSelect: all count=2' /out/Files.log
 point 1599 999
 grim /out/verify-multiselect.png
 
 # Move both selected items to Trash with Delete key
 wtype -k Delete
 sleep .4
-grep -Fq 'FilesActivity: Trash   ·   2 complete' /out/Files.log
-test ! -f '/tmp/Studio/Sketches/Afterglow.png'
-test ! -f '/tmp/Studio/Sketches/Afterglow copy.png'
+wait_for grep -Fq 'FilesActivity: Trash   ·   2 complete' /out/Files.log
+wait_for test ! -f '/tmp/Studio/Sketches/Afterglow.png'
+wait_for test ! -f '/tmp/Studio/Sketches/Afterglow copy.png'
 
 # Hidden files toggle (Ctrl+H)
 printf 'secret\n' > '/tmp/Studio/Sketches/.hidden-note.txt'
 wtype -M ctrl -k h -m ctrl
 sleep .35
-grep -Fq 'FilesHidden: 1' /out/Files.log
+wait_for grep -Fq 'FilesHidden: 1' /out/Files.log
 grep -F 'Files: Sketches,' /out/Files.log | tail -1 | grep -Fq '1 items'
 wtype -M ctrl -k h -m ctrl
 sleep .35
-grep -Fq 'FilesHidden: 0' /out/Files.log
+wait_for grep -Fq 'FilesHidden: 0' /out/Files.log
 grep -F 'Files: Sketches,' /out/Files.log | tail -1 | grep -Fq '0 items'
 
 # Right-click context menu on a file in Studio (Row 5: Afterglow.png at y=551)
@@ -537,7 +547,7 @@ click 540 283   # Studio
 sleep .3
 rclick 750 551  # Right-click Afterglow.png
 sleep .35
-grep -Fq 'FilesContextMenu: open' /out/Files.log
+wait_for grep -Fq 'FilesContextMenu: open' /out/Files.log
 point 800 580   # Hover over an item in the menu
 sleep .2
 grim /out/verify-context-menu.png
@@ -600,7 +610,7 @@ sleep .25
 wtype -d 25 '/tmp/Studio/ScrollBench'
 wtype -k Return
 sleep .4
-grep -Fq 'Files: ScrollBench, 41 items' /out/Files.log
+wait_for grep -Fq 'Files: ScrollBench, 41 items' /out/Files.log
 for n in $(seq -w 1 12); do
     wtype -M ctrl -k l -m ctrl
     sleep .15
@@ -625,7 +635,7 @@ echo down >&3; sleep .08
 point 1272 520
 point 1272 620
 echo up >&3; sleep .35
-grep -Fq 'FilesScroll: content=' /out/Files.log
+wait_for grep -Fq 'FilesScroll: content=' /out/Files.log
 point 1599 999
 grim /out/verify-scrollbars-list-scrolled.png
 test "$(differing /out/verify-scrollbars-list-top.png /out/verify-scrollbars-list-scrolled.png)" -gt 10000
@@ -646,7 +656,7 @@ echo down >&3; sleep .08
 point 634 520
 point 634 660
 echo up >&3; sleep .35
-grep -Fq 'FilesScroll: sidebar=' /out/Files.log
+wait_for grep -Fq 'FilesScroll: sidebar=' /out/Files.log
 point 1599 999
 grim /out/verify-scrollbars-sidebar-scrolled.png
 test "$(differing /out/verify-scrollbars-list-scrolled.png /out/verify-scrollbars-sidebar-scrolled.png)" -gt 5000
@@ -681,7 +691,7 @@ echo down >&3; sleep .08
 point 900 790
 point 690 790
 echo up >&3; sleep .35
-grep -Fq 'FilesScroll: columnsX=' /out/Files.log
+wait_for grep -Fq 'FilesScroll: columnsX=' /out/Files.log
 point 1599 999
 grim /out/verify-scrollbars-columns-scrolled.png
 test "$(differing /out/verify-scrollbars-columns.png /out/verify-scrollbars-columns-scrolled.png)" -gt 10000
@@ -691,7 +701,7 @@ echo down >&3; sleep .08
 point 1066 520
 point 1066 640
 echo up >&3; sleep .35
-grep -Fq 'FilesScroll: column=1 ' /out/Files.log
+wait_for grep -Fq 'FilesScroll: column=1 ' /out/Files.log
 point 1599 999
 grim /out/verify-scrollbars-columns-vscrolled.png
 test "$(differing /out/verify-scrollbars-columns-scrolled.png /out/verify-scrollbars-columns-vscrolled.png)" -gt 5000
@@ -712,7 +722,7 @@ sleep .2
 wtype -d 15 '/tmp/Studio/WatchVideos'
 wtype -k Return
 sleep .35
-grep -Fq 'Files: WatchVideos, 2 items' /out/Files.log
+wait_for grep -Fq 'Files: WatchVideos, 2 items' /out/Files.log
 point 1599 999
 grim /out/verify-autorefresh-before.png
 
@@ -725,7 +735,7 @@ for _ in {1..30}; do
     sleep .1
 done
 test "$watch_ok" -eq 1
-grep -Fq 'FilesWatch: refresh WatchVideos' /out/Files.log
+wait_for grep -Fq 'FilesWatch: refresh WatchVideos' /out/Files.log
 point 1599 999
 grim /out/verify-autorefresh-after.png
 test "$(differing /out/verify-autorefresh-before.png /out/verify-autorefresh-after.png)" -gt 3000
@@ -733,7 +743,7 @@ test "$(differing /out/verify-autorefresh-before.png /out/verify-autorefresh-aft
 # Manual Refresh via Ctrl+R and F5
 wtype -M ctrl -k r -m ctrl
 sleep .3
-grep -Fq 'FilesRefresh: WatchVideos' /out/Files.log
+wait_for grep -Fq 'FilesRefresh: WatchVideos' /out/Files.log
 refresh_before=$(grep -Fc 'FilesRefresh: WatchVideos' /out/Files.log)
 wtype -k F5
 sleep .3
@@ -745,7 +755,7 @@ sleep .2
 wtype -d 15 '/tmp/Studio/WatchVideos/Sub'
 wtype -k Return
 sleep .35
-grep -Fq 'Files: Sub, 0 items' /out/Files.log
+wait_for grep -Fq 'Files: Sub, 0 items' /out/Files.log
 rm -rf /tmp/Studio/WatchVideos/Sub
 parent_ok=0
 for _ in {1..30}; do
@@ -884,7 +894,7 @@ stop_lumenfiles
 run_cold_open /out/FilesOpen-folders.log \
     'FilesOpen: action=open path=/tmp/Studio/Notes tabs=2 active=2' \
     bash /work/files/start /tmp/Studio/Assets /tmp/Studio/Notes
-grep -Fq 'FilesOpen: action=open path=/tmp/Studio/Assets tabs=1 active=1' /out/FilesOpen-folders.log
+wait_for grep -Fq 'FilesOpen: action=open path=/tmp/Studio/Assets tabs=1 active=1' /out/FilesOpen-folders.log
 
 # File + folder --select with percent-encoded file:// URIs
 run_cold_open /out/FilesOpen-select.log \
@@ -900,8 +910,8 @@ run_cold_open /out/FilesOpen-properties.log \
 run_cold_open /out/FilesOpen-reject.log \
     'FilesOpen: rejected action=open path=file://remote.example/tmp/Studio/Assets reason=invalid-uri' \
     env LUMEN_FILES_OPEN=$'/etc/passwd\nfile://remote.example/tmp/Studio/Assets' bash /work/files/start
-grep -Fq 'FilesOpen: rejected action=open path=/etc/passwd reason=outside-workspace' /out/FilesOpen-reject.log
-grep -Fq 'Files: Studio,' /out/FilesOpen-reject.log
+wait_for grep -Fq 'FilesOpen: rejected action=open path=/etc/passwd reason=outside-workspace' /out/FilesOpen-reject.log
+wait_for grep -Fq 'Files: Studio,' /out/FilesOpen-reject.log
 if grep -Fq 'Files: etc,' /out/FilesOpen-reject.log; then exit 1; fi
 
 if grep -l '^Xwayland$' /proc/[0-9]*/comm; then exit 1; fi

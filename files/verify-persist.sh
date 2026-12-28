@@ -36,7 +36,7 @@ expect_active() {
     exit 1
 }
 native_launch() {
-    click 608 945
+    click 576 960
     expect_active LumenFiles
     sleep .65
 }

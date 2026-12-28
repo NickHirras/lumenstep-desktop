@@ -37,7 +37,7 @@ run_native() {
   if [[ -n $script ]]; then
     args+=(-v "$PWD/$script:/desktop/test:ro")
   fi
-  args+=("${extra_env[@]}")
+  args+=(${extra_env[@]+"${extra_env[@]}"})
   podman run "${args[@]}" "$image" bash -ec '
     mkdir -m700 "$XDG_RUNTIME_DIR"
     python3 /desktop/decorations.py

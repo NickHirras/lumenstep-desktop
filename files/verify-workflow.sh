@@ -14,9 +14,13 @@ test -e "$XDG_RUNTIME_DIR/pointer-ready"
 # that is already running binds it only afterwards and can miss that key,
 # so give the seat a keyboard before anything is launched.
 wtype -k Shift_L
-echo "608 945" >&3
-sleep .25
-echo down >&3; sleep .08; echo up >&3
+rm -f /out/Files.log
+# On a busy computer the Dock can come after the first press.
+for _ in 1 2 3; do
+    echo "576 960" >&3; sleep .25
+    echo down >&3; sleep .08; echo up >&3
+    for _ in {1..40}; do [[ -e /out/Files.log ]] && break 2; sleep .1; done
+done
 for _ in {1..100}; do
     if grep -qs 'Files: Studio, 8 items' /out/Files.log; then break; fi
     sleep .1
@@ -116,6 +120,7 @@ mkdir -p Batch In
 for f in 1 2 3 4 5 6 7 8 9; do printf '%s\n' "$f" >"Batch/$f.txt"; done
 cp -p Batch/1.txt Batch/2.txt In/
 echo different >In/3.txt
+sleep .8    # Files hears about a new folder a moment later.
 go Batch
 ctrl a
 ctrl c
@@ -201,6 +206,7 @@ for name in 'XY':
     with zipfile.ZipFile(f'/tmp/Studio/Zips/{name}.zip', 'w') as z:
         z.writestr(f'{name}/note.txt', name)
 PY
+sleep .8
 go Zips
 key -k Home
 key -k Down -k Down
