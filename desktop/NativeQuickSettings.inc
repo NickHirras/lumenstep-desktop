@@ -2462,7 +2462,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                 [btnBg setFill]; [[NSBezierPath bezierPathWithRoundedRect:rr xRadius:10 yRadius:10] fill];
                 connDrawCastGlyph(NSMinX(rr) + 16.0, NSMidY(rr), 15.0, isAct ? accentText : muted);
                 shellText([d objectForKey:@"name"] ?: @"Receiver", NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 4.0, inner - 96.0, 17.0), shellFont(12.5, YES, online ? ink : muted));
-                shellText([d objectForKey:@"protocolLabel"] ?: @"Cast", NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 21.0, inner - 96.0, 15.0), shellFont(10.5, NO, muted));
+                shellText(castDeviceWords(d, devs), NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 21.0, inner - 96.0, 15.0), shellFont(10.5, NO, muted));
                 shellText(isAct ? castStopTitle(sst) : @"Cast", NSMakeRect(NSMaxX(rr) - 48.0, NSMinY(rr), 40.0, 42.0), shellFont(11.5, YES, online || isAct ? accentText : muted));
                 by += 46.0;
             }

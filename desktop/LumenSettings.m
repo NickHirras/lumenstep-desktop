@@ -7360,8 +7360,7 @@ static BOOL wholeState(id message) {
     NSString *sState=text(sess,@"state");
     if ([sState isEqual:@"connecting"] || [sState isEqual:@"pairing"] || [sState isEqual:@"casting"]) {
         [self heading:[sState isEqual:@"casting"] ? @"Now Casting" : @"Connecting"];
-        NSString *sLabel=[NSString stringWithFormat:@"%@ · %@ · %@",
-            text(sess,@"targetName"),text(sess,@"protocolLabel"),
+        NSString *sLabel=[NSString stringWithFormat:@"%@ · %@",text(sess,@"targetName"),
             [text(sess,@"status") length] ? text(sess,@"status") : @"Casting"];
         NSMutableArray *btns=[NSMutableArray array];
         if ([text(sess,@"sourceMode") isEqual:@"media"]) {
@@ -7387,8 +7386,7 @@ static BOOL wholeState(id message) {
             BOOL paired=number(dev,@"paired");
             BOOL pairing=number(dev,@"pairing");
             BOOL isAirPlay=[text(dev,@"protocol") isEqual:@"airplay2"];
-            NSString *sub=text(dev,@"protocolLabel");
-            if ([text(dev,@"model") length]) sub=[NSString stringWithFormat:@"%@ · %@",sub,text(dev,@"model")];
+            NSString *sub=castDeviceWords(dev,devs);
             if (active) sub=[NSString stringWithFormat:@"%@ · %@",sub,[text(sess,@"status") length] ? text(sess,@"status") : @"Casting"];
             else if (pairing) sub=[NSString stringWithFormat:@"%@ · Pairing…",sub];
             else if (!online) sub=[NSString stringWithFormat:@"%@ · Offline",sub];

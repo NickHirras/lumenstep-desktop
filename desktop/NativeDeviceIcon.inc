@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The picture beside a Bluetooth, cast or nearby device, in System Settings and in the shell.
+// The picture beside a Bluetooth, cast or nearby device and what a cast device is called, in System Settings and in the shell.
 // Flipped views only.
 
 static void drawBluetoothRune(CGFloat cx, CGFloat cy, CGFloat s, NSColor *color) {
@@ -71,4 +71,20 @@ static void drawDeviceIcon(NSString *kind, CGFloat cx, CGFloat cy, CGFloat size,
         drawBluetoothRune(cx, cy, s, color);
     }
     [NSGraphicsContext restoreGraphicsState];
+}
+
+// What a cast device is to the person choosing it. How it is reached is said only when another entry has
+// the same name and kind: many TVs take both Google Cast and AirPlay.
+static NSString *castDeviceKind(NSDictionary *device) {
+    NSString *kind = [device objectForKey:@"kind"];
+    return [kind isEqual:@"speaker"] ? @"Speaker" : [kind isEqual:@"computer"] ? @"Mac" : @"TV";
+}
+static NSString *castDeviceWords(NSDictionary *device, NSArray *devices) {
+    NSString *kind = castDeviceKind(device), *name = [device objectForKey:@"name"], *how = [device objectForKey:@"protocolLabel"];
+    for (NSDictionary *other in devices)
+        if (other != device && [name length] && [how length] && [castDeviceKind(other) isEqual:kind]
+            && [[other objectForKey:@"name"] caseInsensitiveCompare:name] == NSOrderedSame
+            && ![[other objectForKey:@"protocolLabel"] isEqual:how])
+            return [NSString stringWithFormat:@"%@ · %@", kind, how];
+    return kind;
 }

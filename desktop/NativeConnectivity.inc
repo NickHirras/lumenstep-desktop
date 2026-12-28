@@ -1479,9 +1479,8 @@ static void castDrawWords(NSString *words, CGFloat x, CGFloat y, CGFloat width, 
         [[NSBezierPath bezierPathWithRoundedRect:box xRadius:10 yRadius:10] fill];
         NSString *tName = [sess objectForKey:@"targetName"] ?: @"TV";
         NSString *sState = [sess objectForKey:@"state"] ?: @"casting";
-        NSString *sub = [sState isEqual:@"casting"]
-            ? ([sess objectForKey:@"protocolLabel"] ?: @"Casting")
-            : ([sess objectForKey:@"status"] ?: @"Connecting…");
+        NSString *sub = [sess objectForKey:@"status"];
+        if (![sub length]) sub = [sState isEqual:@"casting"] ? @"Casting" : @"Connecting…";
         CGFloat textMax = (activeCanPause ? NSMinX(activePauseRect) : NSMinX(activeStopRect)) - left - 16;
         shellText(tName, NSMakeRect(left + 10, top + 5, MAX(40, textMax), 17), shellFont(12.5, YES, ink));
         shellText(sub, NSMakeRect(left + 10, top + 22, MAX(40, textMax), 15), shellFont(11, NO, accentText));
@@ -1529,8 +1528,8 @@ static void castDrawWords(NSString *words, CGFloat x, CGFloat y, CGFloat width, 
                            NSMinX(rr) + 12, NSMidY(rr), 15.0, isAct ? accentText : muted);
             CGFloat textW = MAX(40, NSMinX(br) - (NSMinX(rr) + 30) - 6);
             shellText([d objectForKey:@"name"] ?: @"TV", NSMakeRect(NSMinX(rr) + 30, NSMinY(rr) + 4, textW, 17), shellFont(12.5, YES, online ? ink : muted));
-            NSString *proto = [d objectForKey:@"protocolLabel"] ?: @"Cast";
-            NSString *sub = online ? proto : [NSString stringWithFormat:@"%@ · Offline", proto];
+            NSString *sub = castDeviceWords(d, devs);
+            if (!online) sub = [sub stringByAppendingString:@" · Offline"];
             shellText(sub, NSMakeRect(NSMinX(rr) + 30, NSMinY(rr) + 21, textW, 15), shellFont(11, NO, isAct ? accentText : muted));
 
             NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(br, 0.5, 0.5) xRadius:7 yRadius:7];
