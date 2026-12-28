@@ -1106,8 +1106,13 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
     LMSpring carouselOffsetSpring;
     LMSpring carouselAlphaSpring;
     BOOL carouselSpringInitialized;
+    NSPoint menuPoint;            // where the menu opened, for the lists it leads to
+    BOOL menuFromKeyboard;
 }
 - (NSString *)itemKind;
+- (NSMenuItem *)addTo:(NSMenu *)menu title:(NSString *)title action:(SEL)action value:(id)value on:(BOOL)on;
+- (void)addList:(NSMenu *)list to:(NSMenu *)menu;
+- (void)openMenu:(NSMenu *)menu at:(NSPoint)point fromKeyboard:(BOOL)keyboard;
 - (BOOL)isLauncherTile;
 - (void)configureWithModel:(NSDictionary *)model draft:(BOOL)draft peek:(BOOL)peek;
 - (void)setCardLifted:(BOOL)lifted;
@@ -1962,14 +1967,11 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
         nil]];
 }
 
-- (void)bindToActiveScene:(id)sender {
-    NSString *sc = wStr([[WidgetBrokerClient shared]->delegate->latestState retain], @"active_scene");
-    [[WidgetBrokerClient shared]->delegate->latestState release];
-    if (![sc length]) sc = @"Writing";
+- (void)bindToScene:(NSMenuItem *)item {
     [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
         @"widget_scope", @"op",
         wStr(widgetModel, @"widget_id"), @"widget_id",
-        sc, @"scene",
+        [item representedObject], @"scene",
         nil]];
 }
 
@@ -2061,55 +2063,38 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
         nil]];
 }
 
-- (void)appendDisplayAndWorkspaceItemsToMenu:(NSMenu *)menu {
-    NSDictionary *state = [WidgetBrokerClient shared]->delegate->latestState;
-    NSArray *displays = wArr(state, @"outputs");
-    if ([displays count] >= 2) {
-        NSString *current = wStr(widgetModel, @"output");
-        for (NSDictionary *display in displays) {
-            NSString *name = wStr(display, @"name");
-            BOOL here = [name isEqualToString:current];
-            NSString *title = [NSString stringWithFormat:(here ? @"Display: %@" : @"Move to %@"), wStr(display, @"label")];
-            NSMenuItem *di = [[[NSMenuItem alloc] initWithTitle:title
-                                                         action:@selector(moveToDisplay:)
-                                                  keyEquivalent:@""] autorelease];
-            [di setTarget:self];
-            [di setRepresentedObject:name];
-            [di setState:here ? NSOnState : NSOffState];
-            [menu addItem:di];
-        }
-        [menu addItem:[NSMenuItem separatorItem]];
+- (void)appendDisplaysToMenu:(NSMenu *)menu {
+    NSString *current = wStr(widgetModel, @"output");
+    for (NSDictionary *display in wArr([WidgetBrokerClient shared]->delegate->latestState, @"outputs")) {
+        NSString *name = wStr(display, @"name");
+        [self addTo:menu title:wStr(display, @"label") action:@selector(moveToDisplay:) value:name
+                 on:[name isEqualToString:current]];
     }
-    NSInteger curWs = [widgetModel objectForKey:@"workspace"] ? wInt(widgetModel, @"workspace") : -1;
-    NSMenuItem *allWs = [[[NSMenuItem alloc] initWithTitle:@"Show on All Workspaces"
-                                                    action:@selector(setWorkspaceFromMenu:)
-                                             keyEquivalent:@""] autorelease];
-    [allWs setTarget:self];
-    [allWs setRepresentedObject:[NSNumber numberWithInteger:-1]];
-    [allWs setState:(curWs == -1 ? NSOnState : NSOffState)];
-    [menu addItem:allWs];
+}
 
-    NSArray *workspaces = wArr(state, @"workspaces");
+- (void)appendWorkspacesToMenu:(NSMenu *)menu {
+    NSArray *workspaces = wArr([WidgetBrokerClient shared]->delegate->latestState, @"workspaces");
+    NSInteger current = [widgetModel objectForKey:@"workspace"] ? wInt(widgetModel, @"workspace") : -1;
+    [self addTo:menu title:@"All Workspaces" action:@selector(setWorkspaceFromMenu:)
+          value:[NSNumber numberWithInteger:-1] on:current == -1];
     for (NSDictionary *ws in workspaces) {
-        NSInteger idx = wInt(ws, @"index");
-        NSString *nm = wStr(ws, @"name");
-        if (![nm length]) nm = [NSString stringWithFormat:@"Workspace %ld", (long)(idx + 1)];
-        NSMenuItem *wi = [[[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Move to %@", nm]
-                                                     action:@selector(setWorkspaceFromMenu:)
-                                              keyEquivalent:@""] autorelease];
-        [wi setTarget:self];
-        [wi setRepresentedObject:[NSNumber numberWithInteger:idx]];
-        [wi setState:(curWs == idx ? NSOnState : NSOffState)];
-        [menu addItem:wi];
+        NSInteger index = wInt(ws, @"index");
+        NSString *name = wStr(ws, @"name");
+        if (![name length]) name = [NSString stringWithFormat:@"Workspace %ld", (long)(index + 1)];
+        [self addTo:menu title:name action:@selector(setWorkspaceFromMenu:)
+              value:[NSNumber numberWithInteger:index] on:current == index];
     }
-    if ([workspaces count] < 8) {
-        NSMenuItem *nw = [[[NSMenuItem alloc] initWithTitle:@"Move to New Workspace"
-                                                     action:@selector(setWorkspaceFromMenu:)
-                                              keyEquivalent:@""] autorelease];
-        [nw setTarget:self];
-        [nw setRepresentedObject:@"new"];
-        [menu addItem:nw];
-    }
+    if ([workspaces count] < 8)
+        [self addTo:menu title:@"New Workspace" action:@selector(setWorkspaceFromMenu:) value:@"new" on:NO];
+}
+
+- (void)addPlaceListsTo:(NSMenu *)menu {
+    NSMenu *workspaces = [[[NSMenu alloc] initWithTitle:@"Workspace"] autorelease];
+    [self appendWorkspacesToMenu:workspaces];
+    [self addList:workspaces to:menu];
+    NSMenu *displays = [[[NSMenu alloc] initWithTitle:@"Display"] autorelease];
+    [self appendDisplaysToMenu:displays];
+    if ([displays numberOfItems] >= 2) [self addList:displays to:menu];
 }
 
 - (NSMenu *)buildContextMenu {
@@ -2128,7 +2113,7 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
         [dockItem setTarget:self];
         [menu addItem:dockItem];
         [menu addItem:[NSMenuItem separatorItem]];
-        [self appendDisplayAndWorkspaceItemsToMenu:menu];
+        [self addPlaceListsTo:menu];
         [menu addItem:[NSMenuItem separatorItem]];
         NSMenuItem *remItem = [[[NSMenuItem alloc] initWithTitle:@"Remove from Desktop"
                                                           action:@selector(removeWidget:)
@@ -2155,7 +2140,7 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
         [ungItem setTarget:self];
         [menu addItem:ungItem];
         [menu addItem:[NSMenuItem separatorItem]];
-        [self appendDisplayAndWorkspaceItemsToMenu:menu];
+        [self addPlaceListsTo:menu];
         [menu addItem:[NSMenuItem separatorItem]];
         NSMenuItem *remItem = [[[NSMenuItem alloc] initWithTitle:@"Remove Group from Desktop"
                                                           action:@selector(removeWidget:)
@@ -2181,97 +2166,86 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
 
     [menu addItem:[NSMenuItem separatorItem]];
 
+    NSMenu *sizeMenu = [[[NSMenu alloc] initWithTitle:@"Size"] autorelease];
     NSString *curSz = wStr(widgetModel, @"size");
     struct { NSString *id; NSString *label; } sizes[] = {
-        { @"small",  @"Size: Small (168×168)" },
-        { @"medium", @"Size: Medium (360×168)" },
-        { @"large",  @"Size: Large (360×360)" },
-        { @"wide",   @"Size: Wide (552×168)" },
+        { @"small", @"Small" }, { @"medium", @"Medium" }, { @"large", @"Large" }, { @"wide", @"Wide" },
     };
-    for (int i = 0; i < 4; i++) {
-        NSMenuItem *si = [[[NSMenuItem alloc] initWithTitle:sizes[i].label
-                                                     action:@selector(resizeToMenuSize:)
-                                              keyEquivalent:@""] autorelease];
-        [si setTarget:self];
-        [si setRepresentedObject:sizes[i].id];
-        [si setState:[curSz isEqualToString:sizes[i].id] ? NSOnState : NSOffState];
-        [menu addItem:si];
-    }
+    for (int i = 0; i < 4; i++)
+        [self addTo:sizeMenu title:sizes[i].label action:@selector(resizeToMenuSize:) value:sizes[i].id
+                 on:[curSz isEqualToString:sizes[i].id]];
+    [self addList:sizeMenu to:menu];
 
-    [menu addItem:[NSMenuItem separatorItem]];
-
+    NSMenu *placeMenu = [[[NSMenu alloc] initWithTitle:@"Show On"] autorelease];
     NSString *curVis = wStr(widgetModel, @"visibility");
     if (![curVis length]) curVis = @"desktop";
     BOOL isPriv = wBool(widgetModel, @"private");
     NSArray *allowedVis = wArr(widgetModel, @"allowed_visibilities");
     struct { NSString *id; NSString *label; } visItems[] = {
-        { @"desktop",     @"Show on: Desktop Only" },
-        { @"lock_screen", @"Show on: Lock Screen Only" },
-        { @"both",        @"Show on: Desktop & Lock Screen" },
+        { @"desktop", @"Desktop" }, { @"lock_screen", @"Lock Screen" }, { @"both", @"Desktop and Lock Screen" },
     };
     for (int i = 0; i < 3; i++) {
-        NSMenuItem *vi = [[[NSMenuItem alloc] initWithTitle:visItems[i].label
-                                                     action:@selector(setVisibilityFromMenu:)
-                                              keyEquivalent:@""] autorelease];
-        [vi setTarget:self];
-        [vi setRepresentedObject:visItems[i].id];
-        [vi setState:[curVis isEqualToString:visItems[i].id] ? NSOnState : NSOffState];
+        NSMenuItem *vi = [self addTo:placeMenu title:visItems[i].label action:@selector(setVisibilityFromMenu:)
+                               value:visItems[i].id on:[curVis isEqualToString:visItems[i].id]];
         BOOL blocked = (isPriv && ![visItems[i].id isEqualToString:@"desktop"])
             || ([allowedVis count] && ![allowedVis containsObject:visItems[i].id]);
         [vi setEnabled:!blocked];
-        [menu addItem:vi];
     }
+    [self addList:placeMenu to:menu];
+
+    [self addPlaceListsTo:menu];
+
+    NSMenu *whenMenu = [[[NSMenu alloc] initWithTitle:@"When to Show"] autorelease];
+    NSString *scene = wStr(widgetModel, @"scene"), *moment = wStr(widgetModel, @"moment");
+    NSString *active = wStr([WidgetBrokerClient shared]->delegate->latestState, @"active_scene");
+    BOOL external = [moment isEqualToString:@"external_display"];
+    [self addTo:whenMenu title:@"Always" action:@selector(showInAllScenes:) value:nil on:![scene length] && !external];
+    if ([scene length] || [active length]) {
+        NSString *name = [scene length] ? scene : active;
+        [self addTo:whenMenu title:[NSString stringWithFormat:@"Only in the Scene “%@”", name]
+             action:@selector(bindToScene:) value:name on:[scene length] > 0];
+    }
+    [self addTo:whenMenu title:@"Only with an External Display" action:@selector(setMomentFromMenu:)
+          value:@"external_display" on:external];
+    [self addList:whenMenu to:menu];
 
     [menu addItem:[NSMenuItem separatorItem]];
-
-    [self appendDisplayAndWorkspaceItemsToMenu:menu];
+    [self addTo:menu title:@"Duplicate" action:@selector(duplicateWidget:) value:nil on:NO];
+    [self addTo:menu title:@"Export Widget…" action:@selector(exportWidget:) value:nil on:NO];
+    [self addTo:menu title:@"Show Widget Files" action:@selector(revealWidgetFiles:) value:nil on:NO];
     [menu addItem:[NSMenuItem separatorItem]];
-
-    NSMenuItem *allSc = [[[NSMenuItem alloc] initWithTitle:@"Show in All Scenes"
-                                                    action:@selector(showInAllScenes:)
-                                             keyEquivalent:@""] autorelease];
-    [allSc setTarget:self];
-    [menu addItem:allSc];
-
-    NSMenuItem *curSc = [[[NSMenuItem alloc] initWithTitle:@"Pin to Active Scene"
-                                                    action:@selector(bindToActiveScene:)
-                                             keyEquivalent:@""] autorelease];
-    [curSc setTarget:self];
-    [menu addItem:curSc];
-
-    NSMenuItem *extMon = [[[NSMenuItem alloc] initWithTitle:@"Only on External Display"
-                                                     action:@selector(setMomentFromMenu:)
-                                              keyEquivalent:@""] autorelease];
-    [extMon setTarget:self];
-    [extMon setRepresentedObject:@"external_display"];
-    [menu addItem:extMon];
-
-    [menu addItem:[NSMenuItem separatorItem]];
-
-    NSMenuItem *exportItem = [[[NSMenuItem alloc] initWithTitle:@"Export Widget…"
-                                                         action:@selector(exportWidget:)
-                                                  keyEquivalent:@""] autorelease];
-    [exportItem setTarget:self];
-    [menu addItem:exportItem];
-
-    NSMenuItem *filesItem = [[[NSMenuItem alloc] initWithTitle:@"Show Widget Files"
-                                                        action:@selector(revealWidgetFiles:)
-                                                 keyEquivalent:@""] autorelease];
-    [filesItem setTarget:self];
-    [menu addItem:filesItem];
-
-    NSMenuItem *dupItem = [[[NSMenuItem alloc] initWithTitle:@"Duplicate"
-                                                      action:@selector(duplicateWidget:)
-                                               keyEquivalent:@""] autorelease];
-    [dupItem setTarget:self];
-    [menu addItem:dupItem];
-
-    NSMenuItem *remItem = [[[NSMenuItem alloc] initWithTitle:@"Remove from Desktop"
-                                                      action:@selector(removeWidget:)
-                                               keyEquivalent:@""] autorelease];
-    [remItem setTarget:self];
-    [menu addItem:remItem];
+    [self addTo:menu title:@"Remove from Desktop" action:@selector(removeWidget:) value:nil on:NO];
     return menu;
+}
+
+- (NSMenuItem *)addTo:(NSMenu *)menu title:(NSString *)title action:(SEL)action value:(id)value on:(BOOL)on {
+    NSMenuItem *item = [[[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""] autorelease];
+    [item setTarget:self];
+    [item setRepresentedObject:value];
+    [item setState:on ? NSOnState : NSOffState];
+    [menu addItem:item];
+    return item;
+}
+
+// A command that opens a list of its own in the menu's place. It says what is chosen now.
+- (void)addList:(NSMenu *)list to:(NSMenu *)menu {
+    NSString *title = [list title];
+    for (NSMenuItem *item in [list itemArray])
+        if ([item state] == NSOnState) {
+            // “All Workspaces” needs no “Workspace:” before it.
+            title = [[item title] rangeOfString:title].location != NSNotFound ? [item title]
+                : [NSString stringWithFormat:@"%@: %@", title, [item title]];
+            break;
+        }
+    [self addTo:menu title:[title stringByAppendingString:@"  ›"] action:@selector(openList:) value:list on:NO];
+}
+
+- (void)openList:(NSMenuItem *)item {
+    // The menu that this was chosen from is still closing.
+    [self performSelector:@selector(openListMenu:) withObject:[item representedObject] afterDelay:0];
+}
+- (void)openListMenu:(NSMenu *)list {
+    [self openMenu:list at:menuPoint fromKeyboard:menuFromKeyboard];
 }
 
 - (NSMenu *)menuForEvent:(NSEvent *)event {
@@ -2279,10 +2253,16 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
 }
 
 - (void)openContextMenuAt:(NSPoint)point fromKeyboard:(BOOL)keyboard {
+    menuPoint = point;
+    menuFromKeyboard = keyboard;
+    [self openMenu:[self buildContextMenu] at:point fromKeyboard:keyboard];
+}
+
+- (void)openMenu:(NSMenu *)menu at:(NSPoint)point fromKeyboard:(BOOL)keyboard {
     if (![[self window] isKindOfClass:[WidgetLayerWindow class]]) return;
     WidgetLayerWindow *lw = (WidgetLayerWindow *)[self window];
     WidgetAppController *app = (WidgetAppController *)[NSApp delegate];
-    [WidgetMenuWindow openMenu:[self buildContextMenu] forCard:self
+    [WidgetMenuWindow openMenu:menu forCard:self
                        display:wMenuDisplay(app->latestState, lw->outputName) output:lw->outputName
                             at:NSMakePoint(lw->posX + point.x, lw->posY + point.y) fromKeyboard:keyboard];
 }
@@ -4505,6 +4485,9 @@ static const CGFloat ChatPad = 12.0;
     LMSegments *browseSizeSegments;
     NSArray *browseSizeKeys;
     NSTextField *browseSingleSizeLabel;
+    NSTextField *browseAddedLabel;
+    NSString *addedTemplateID;    // the design last added from here, while it is still shown
+    NSUInteger countBeforeAdding;
     NSScrollView *browseCardScroll;
     WidgetCardView *browseCardView;
     CatalogCardButton *browseCustomizeBtn;
@@ -4622,6 +4605,10 @@ static NSString *wSizeText(NSString *sz) {
         browseSingleSizeLabel = [wLabel(@"", 12, 500, LMRawColor(LMPaletteCurrent().muted)) retain];
         [browsePreviewStage addSubview:browseSingleSizeLabel];
 
+        browseAddedLabel = [wLabel(@"Added to your desktop", 12, 500, LMRawColor(LMPaletteCurrent().muted)) retain];
+        [browseAddedLabel setHidden:YES];
+        [browsePreviewStage addSubview:browseAddedLabel];
+
         browseCardScroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
         [browseCardScroll setDrawsBackground:NO];
         [browseCardScroll setBorderType:NSNoBorder];
@@ -4671,6 +4658,8 @@ static NSString *wSizeText(NSString *sz) {
     [browseSizeSegments release];
     [browseSizeKeys release];
     [browseSingleSizeLabel release];
+    [browseAddedLabel release];
+    [addedTemplateID release];
     [browseCardScroll release];
     [browseCardView release];
     [browseCustomizeBtn release];
@@ -4876,6 +4865,10 @@ static NSString *wSizeText(NSString *sz) {
     [self rebuildWithState:controller->latestState];
 }
 
+- (NSUInteger)placedCount {
+    return [wArr([WidgetBrokerClient shared]->delegate->latestState, @"widgets") count];
+}
+
 - (void)placeOrCustomizeTemplate:(CatalogCardButton *)sender {
     NSMutableDictionary *op = [NSMutableDictionary dictionaryWithObjectsAndKeys:
         @"place_template", @"op",
@@ -4884,7 +4877,16 @@ static NSString *wSizeText(NSString *sz) {
         [controller placementOutput], @"output",
         nil];
     if ([sender->previewSize length]) [op setObject:sender->previewSize forKey:@"size"];
+    [addedTemplateID release];
+    addedTemplateID = sender->customizeMode ? nil : [sender->templateID copy];
+    countBeforeAdding = [self placedCount];
     [[WidgetBrokerClient shared] sendOp:op];
+}
+
+// The desktop is behind this window, so the window says that the widget is there.
+- (BOOL)justAdded:(NSString *)templateID {
+    if (![addedTemplateID isEqualToString:templateID]) return NO;
+    return [self placedCount] > countBeforeAdding;
 }
 
 // Edit > Undo and Redo act on the draft.
@@ -5025,7 +5027,7 @@ static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
         [NSNumber numberWithUnsignedInt:pal.windowBg ^ (pal.accentFill << 1)],
         controller->selectedCategory ?: @"", controller->searchQuery ?: @"",
         selectedTemplateID ?: @"", selectedPreviewSize ?: @"",
-        wArr(state, @"outputs"), [NSNumber numberWithBool:wBool(state, @"can_undo_remove")],
+        [NSNumber numberWithBool:[self justAdded:selectedTemplateID]], wArr(state, @"outputs"), [NSNumber numberWithBool:wBool(state, @"can_undo_remove")],
         modeIdx == 0 ? (id)wArr(state, @"catalog") : (id)wArr(state, @"widgets"),
         modeIdx == 0 ? (id)wArr(state, @"categories") : (id)@"", nil];
     if ([key isEqual:bodyKey]) return;
@@ -5204,6 +5206,7 @@ static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
         [browseCardScroll setHidden:!hasSel];
         [browseCustomizeBtn setHidden:!hasSel];
         [browseAddBtn setHidden:!hasSel];
+        [browseAddedLabel setHidden:!hasSel || ![self justAdded:selectedTemplateID]];
         if (!hasSel) {
             [browseSizeSegments setHidden:YES];
             [browseSingleSizeLabel setHidden:YES];
@@ -5332,6 +5335,8 @@ static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
         [browseCustomizeBtn configure:[@"Customize " stringByAppendingString:selName] label:@"Customize…" selected:NO palette:pal];
         [browseCustomizeBtn setOutlined:YES];
         [browseCustomizeBtn setFrame:NSMakeRect(stageW - 20 - addW - 8 - custW, footerY, custW, 34)];
+        [browseAddedLabel setTextColor:LMRawColor(pal.muted)];
+        [browseAddedLabel setFrame:NSMakeRect(20, footerY + 8, stageW - 40 - addW - custW - 16, 18)];
 
         NSMutableArray *browseStops = [NSMutableArray arrayWithArray:[browseCategorySegments subviews]];
         [browseStops addObject:searchField];
