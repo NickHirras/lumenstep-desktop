@@ -430,6 +430,8 @@ In System Settings, search for "time zone", "timezone", "clock", "date" and "tra
 
 ### Daily cross-device workflows
 
+Say **Sending**, **Connected** or **available in Files** only once the other device has answered. When it has not, change nothing on screen and say so in a notification with the next step, since the request may have come from Files, a widget or the panel.
+
 1. **Visibility & Pairing (`System Settings → Continuity`).** Default **Off / Hidden**. When enabled, choose among three explicit visibility scopes:
    * **Hidden** — outbound only; reject incoming drops.
    * **Paired Devices** — accept authenticated offers from paired peers only.

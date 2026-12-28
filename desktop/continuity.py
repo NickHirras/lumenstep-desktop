@@ -75,6 +75,7 @@ KDECONNECT_DEVICE_IFACE = 'org.kde.kdeconnect.device'
 KDECONNECT_BATTERY_IFACE = 'org.kde.kdeconnect.device.battery'
 KDECONNECT_CONN_IFACE = 'org.kde.kdeconnect.device.connectivity_report'
 KDECONNECT_SFTP_IFACE = 'org.kde.kdeconnect.device.sftp'
+KDECONNECT_SHARE_IFACE = 'org.kde.kdeconnect.device.share'
 
 # RFC 3526 Group 14 (2048-bit MODP) for pure-stdlib ephemeral Diffie-Hellman pairing.
 _DH_PRIME = int(
@@ -803,6 +804,19 @@ class KDEConnectAdapter:
         except Exception:
             return ''
 
+    def share_file(self, dev_id: str, path: Path) -> bool:
+        """Hand KDE Connect one file to send. It shows the transfer and its end itself."""
+        bus = self._get_bus()
+        if bus is None or not self._available:
+            return False
+        dpath = f'{KDECONNECT_DAEMON_PATH}/devices/{_safe_slug(dev_id)}/share'
+        try:
+            self._call(bus, dpath, KDECONNECT_SHARE_IFACE, 'shareUrl',
+                       GLib.Variant('(s)', (path.absolute().as_uri(),)))
+            return True
+        except Exception:
+            return False
+
     def unmount_sftp(self, dev_id: str) -> bool:
         bus = self._get_bus()
         if bus is None or not self._available:
@@ -1280,6 +1294,17 @@ class ContinuityService:
             except Exception:
                 pass
 
+    def _could_not(self, summary: str, body: str) -> None:
+        """Say what did not happen where the person is: the request may have come from Files or a widget."""
+        self.error = f'{summary}. {body}'
+        host = getattr(self.desktop, 'notifications', None) if self.desktop is not None else None
+        if not self.locked and callable(getattr(host, 'shell_notice', None)):
+            try:
+                host.shell_notice('continuity-failed', source=CONTINUITY_SOURCE, level='new', summary=summary, body=body)
+            except Exception:
+                pass
+        self._emit_change()
+
     # --- State & Visibility Controls ---
 
     def set_enabled(self, enabled: bool) -> None:
@@ -1644,10 +1669,15 @@ class ContinuityService:
             target_path = str(p)
         elif peer.get('source') == 'kdeconnect' and self._kdeconnect is not None:
             target_path = self._kdeconnect.mount_sftp(device_id)
+        if not target_path and self.personal:
+            # An empty folder in its place would look like a phone with nothing on it.
+            self._could_not(f'Couldn’t open the files on {peer["name"]}', 'Unlock it, keep it on the same network, then try again.')
+            return False
         if not target_path:
             bridge = self.runtime_dir / 'mounts' / _safe_slug(device_id)
             bridge.mkdir(parents=True, exist_ok=True)
             target_path = str(bridge)
+        self.error = ''
         peer['storageMounted'] = True
         peer['mountPath'] = target_path
         self.note = f'{peer["name"]} storage is available in Files.'
@@ -1697,6 +1727,11 @@ class ContinuityService:
                 return False
             target = self._paired_peers.get(hs['deviceId'])
         if target is None or not target.get('online') or not target.get('hotspotAvailable'):
+            return False
+        if self.personal and not target.get('hotspotSsid'):
+            # The phone does not say which network is its hotspot, and nothing here can turn it on.
+            self._could_not(f'Join the hotspot on {target["name"]} in Wi-Fi',
+                            'Turn on the hotspot on the phone, then choose its network in the Wi-Fi list.')
             return False
         self._active_hotspot_device = target['id']
         self.note = f'Connected to {target["name"]} Hotspot.'
@@ -2508,38 +2543,55 @@ class ContinuityService:
             valid_files.append(p)
         if not valid_files:
             raise ValueError('No eligible regular files selected')
+        self.error = ''
+        sent = []
+        for p in valid_files:
+            if not self._offer_file(peer_id, peer, p):
+                break   # a device that does not answer once would hold the desktop up for each file
+            sent.append(p)
+        if len(sent) < len(valid_files):
+            missed = [p.name for p in valid_files if p not in sent]
+            what = missed[0] if len(missed) == 1 else f'{len(missed)} files'
+            self._could_not(f'Couldn’t send {what} to {peer["name"]}', 'Make sure it is on, unlocked and on the same network, then try again.')
+            if not sent:
+                raise ValueError(self.error)
         record = {
             'peer_id': peer_id,
             'peer_name': peer['name'],
-            'files': [{'name': p.name, 'size': p.stat().st_size} for p in valid_files],
+            'files': [{'name': p.name, 'size': p.stat().st_size} for p in sent],
             'timestamp': self.wall_clock(),
         }
         self._sent_outbox.append(record)
-        self.note = f'Sent {len(valid_files)} file(s) to {peer["name"]}.'
-        # If peer exposes a live TCP listener, deliver authenticated drop offers immediately.
-        if peer.get('host') and peer.get('port'):
-            key = self._peer_keys.get(peer_id)
-            if key is not None:
-                for p in valid_files:
-                    env = seal_envelope(
-                        key,
-                        source_id=self.device_id,
-                        dest_id=peer_id,
-                        msg_type='drop_offer',
-                        payload={
-                            'offer_id': f'drop-{secrets.token_hex(6)}',
-                            'source_id': self.device_id,
-                            'source_name': self.device_name,
-                            'filename': p.name,
-                            'size': p.stat().st_size,
-                        },
-                    )
-                    try:
-                        send_envelope_tcp(peer['host'], int(peer['port']), env)
-                    except OSError:
-                        self.error = f'Could not reach {peer["name"]}.'
+        del self._sent_outbox[:-50]
+        what = sent[0].name if len(sent) == 1 else f'{len(sent)} files'
+        self.note = f'{"Sending" if peer.get("source") == "kdeconnect" else "Offered"} {what} to {peer["name"]}.'
         self._emit_change()
         return record
+
+    def _offer_file(self, peer_id: str, peer: dict, path: Path) -> bool:
+        """Whether the other device has been offered this file. Only its answer counts."""
+        if peer.get('source') == 'kdeconnect' and self._kdeconnect is not None:
+            return bool(peer.get('online')) and self._kdeconnect.share_file(peer_id, path)
+        key = self._peer_keys.get(peer_id)
+        if key is None or not (peer.get('host') and peer.get('port')):
+            return False
+        envelope = seal_envelope(
+            key,
+            source_id=self.device_id,
+            dest_id=peer_id,
+            msg_type='drop_offer',
+            payload={
+                'offer_id': f'drop-{secrets.token_hex(6)}',
+                'source_id': self.device_id,
+                'source_name': self.device_name,
+                'filename': path.name,
+                'size': path.stat().st_size,
+            },
+        )
+        try:
+            return bool(send_envelope_tcp(peer['host'], int(peer['port']), envelope).get('ok'))
+        except (OSError, ValueError, AttributeError):
+            return False
 
     # --- Local AF_UNIX Control Socket (from LumenFiles) ---
 

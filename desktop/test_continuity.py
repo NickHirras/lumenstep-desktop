@@ -56,6 +56,10 @@ _KC_SFTP_XML = '''
   <method name="mount"/>
   <method name="unmount"/>
 </interface></node>'''
+_KC_SHARE_XML = '''
+<node><interface name="org.kde.kdeconnect.device.share">
+  <method name="shareUrl"><arg name="url" type="s" direction="in"/></method>
+</interface></node>'''
 
 
 class MockKDEConnectServer:
@@ -74,6 +78,9 @@ class MockKDEConnectServer:
         for path in (dpath, f'{dpath}/battery', f'{dpath}/connectivity_report'):
             self._regs.append(bus.register_object(path, props_info, self._on_props, None, None))
         self._regs.append(bus.register_object(f'{dpath}/sftp', sftp_info, self._on_sftp, None, None))
+        self.shared = []
+        share_info = Gio.DBusNodeInfo.new_for_xml(_KC_SHARE_XML).interfaces[0]
+        self._regs.append(bus.register_object(f'{dpath}/share', share_info, self._on_share, None, None))
         self._own_id = Gio.bus_own_name_on_connection(
             bus, C.KDECONNECT_BUS_NAME, Gio.BusNameOwnerFlags.REPLACE, None, None
         )
@@ -102,6 +109,10 @@ class MockKDEConnectServer:
             inv.return_dbus_error('org.freedesktop.DBus.Error.InvalidArgs', f'Unknown {iface}.{prop}')
             return
         inv.return_value(GLib.Variant('(v)', (val,)))
+
+    def _on_share(self, _c, _s, _p, _i, _method, params, inv):
+        self.shared.append(params.unpack()[0])
+        inv.return_value(None)
 
     def _on_sftp(self, _c, _s, _p, _i, method, _params, inv):
         if method == 'isMounted':
@@ -247,6 +258,35 @@ class ContinuityUnitTests(unittest.TestCase):
         self.assertNotIn('channel_key', raw_snap)
         # Ensure live test flag lets mounts/peers publish for unit checks
         self.a._paired_peers['pixel-9'].update(battery=84, networkType='5G', hotspotAvailable=True)
+
+    def test_nothing_is_called_done_that_was_not(self):
+        self._pair_ab()
+        photo, plan = self.base / 'Photo.jpg', self.base / 'Plan.txt'
+        photo.write_bytes(b'x')
+        plan.write_text('y')
+        notices = self.desktop_a.notifications.notices
+        # The other device answered.
+        self.assertEqual(len(self.a.send_files_to_peer('pixel-9', [str(photo), str(plan)])['files']), 2)
+        self.assertEqual((self.a.error, notices), ('', {}))
+        # It is gone. One try is enough to know.
+        with patch('continuity.send_envelope_tcp', side_effect=ConnectionRefusedError) as tried, \
+                self.assertRaisesRegex(ValueError, 'Couldn’t send 2 files to Pixel 9'):
+            self.a.send_files_to_peer('pixel-9', [str(photo), str(plan)])
+        self.assertEqual(tried.call_count, 1)
+        self.assertIn('same network', notices.pop('continuity-failed')['body'])
+        self.assertNotIn('Sen', self.a.note)
+        # A refusal is no success either.
+        with patch('continuity.send_envelope_tcp', return_value={'ok': False}), self.assertRaises(ValueError):
+            self.a.send_files_to_peer('pixel-9', [str(photo)])
+
+        self.a.personal = True
+        self.assertFalse(self.a.toggle_phone_hotspot('pixel-9', True))
+        self.assertFalse(self.a.phone_hotspot()['connected'])
+        self.assertIn('Wi-Fi', notices.pop('continuity-failed')['summary'])
+        self.assertFalse(self.a.set_storage_mounted('pixel-9', True))
+        self.assertFalse(self.a._paired_peers['pixel-9'].get('storageMounted'))
+        self.assertIn('Couldn’t open the files', notices['continuity-failed']['summary'])
+        self.a.personal = False
 
     def test_mutual_pairing_tcp_handoff_and_security_contract(self):
         # Default state is off & hidden
@@ -736,6 +776,9 @@ class ContinuityUnitTests(unittest.TestCase):
             self.assertTrue(p['hotspotAvailable'])
             self.assertEqual(call_on_thread(lambda: adapter.mount_sftp('pixel9_kde')), str(mount_dir))
             self.assertTrue(call_on_thread(lambda: adapter.unmount_sftp('pixel9_kde')))
+            self.assertTrue(call_on_thread(lambda: adapter.share_file('pixel9_kde', Path('/tmp/My photo.jpg'))))
+            self.assertEqual(mock_kc.shared, ['file:///tmp/My%20photo.jpg'])
+            self.assertFalse(call_on_thread(lambda: adapter.share_file('another', Path('/tmp/My photo.jpg'))))
         finally:
             adapter.shutdown()
             mock_kc.stop()
