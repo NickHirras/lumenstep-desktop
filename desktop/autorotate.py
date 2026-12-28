@@ -168,7 +168,10 @@ class AutoRotateController:
         self.transform = 'normal'
         self._backend = 'none'
         self._locked = (self.runtime / 'locked').exists()
-        self._claimed = False
+        self._claimed = False       # what the sensor was last asked for
+        self._claims = 0
+        self._latest = 'normal'     # what it last said, also while the display is still turning
+        self._turning = False
         self._proxy = None
         self._proxy_sig = 0
         self._iio_dev: Path | None = None
@@ -309,26 +312,35 @@ class AutoRotateController:
         active = self.enabled and self.available and not self._locked and not self._destroyed
         if self._backend == 'dbus' and self._proxy is not None:
             if active and not self._claimed:
-                try:
-                    self._proxy.call_sync('ClaimAccelerometer', None, Gio.DBusCallFlags.NONE, 500, None)
-                    self._claimed = True
-                    cur = self._proxy.get_cached_property('AccelerometerOrientation')
-                    if cur is not None:
-                        self.handle_orientation(str(cur.unpack()))
-                except Exception:
-                    self._claimed = False
+                self._ask_sensor(True)
             elif not active and self._claimed:
-                try:
-                    self._proxy.call_sync('ReleaseAccelerometer', None, Gio.DBusCallFlags.NONE, 500, None)
-                except Exception:
-                    pass
-                self._claimed = False
+                self._ask_sensor(False)
         elif self._backend == 'iio' and self._iio_dev is not None and GLib is not None:
             if active and not self._iio_timer:
                 self._iio_timer = GLib.timeout_add(IIO_POLL_MS, self._poll_iio)
             elif not active and self._iio_timer:
                 GLib.source_remove(self._iio_timer)
                 self._iio_timer = 0
+
+    def _ask_sensor(self, claim: bool) -> None:
+        """Start or stop the sensor. It answers in order, and the panel never waits for it."""
+        self._claimed = claim
+        self._claims += 1
+        self._proxy.call('ClaimAccelerometer' if claim else 'ReleaseAccelerometer', None,
+                         Gio.DBusCallFlags.NONE, 5000, None, self._sensor_answered, self._claims)
+
+    def _sensor_answered(self, proxy, answer, claim: int) -> None:
+        try:
+            proxy.call_finish(answer)
+        except GLib.Error:
+            # Asked again the next time something changes.
+            if claim == self._claims:
+                self._claimed = False
+            return
+        if claim == self._claims and self._claimed:
+            now = proxy.get_cached_property('AccelerometerOrientation')
+            if now is not None:
+                self.handle_orientation(str(now.unpack()))
 
     def _poll_iio(self) -> bool:
         if self._destroyed or not self.enabled or self._locked or self._iio_dev is None:
@@ -344,6 +356,7 @@ class AutoRotateController:
             return False
         if orientation not in ORIENTATION_TO_TRANSFORM:
             return False
+        self._latest = orientation
         if orientation == self.orientation and ORIENTATION_TO_TRANSFORM[orientation] == self.transform:
             if self._debounce_timer and GLib is not None:
                 GLib.source_remove(self._debounce_timer)
@@ -372,18 +385,26 @@ class AutoRotateController:
         target = ORIENTATION_TO_TRANSFORM.get(orientation)
         if not target:
             return False
-        ok = False
+        if self._turning:
+            return False    # finished() goes on to the latest orientation
+        def finished(ok):
+            self._turning = False
+            if ok:
+                self.orientation = orientation
+                self.transform = target
+                self._notify()
+                if self._latest != orientation:
+                    self.handle_orientation(self._latest)
+        self._turning = True
         if callable(self._apply_transform):
             ok = bool(self._apply_transform(None, target))
-        else:
-            displays = getattr(getattr(self.desktop, 'settings', None), 'displays', None)
-            if displays is not None and hasattr(displays, 'apply_auto_rotation'):
-                ok = bool(displays.apply_auto_rotation(None, target))
-        if ok:
-            self.orientation = orientation
-            self.transform = target
-            self._notify()
-        return ok
+            finished(ok)
+            return ok
+        displays = getattr(getattr(self.desktop, 'settings', None), 'displays', None)
+        if displays is None or not displays.apply_auto_rotation(None, target, finished):
+            self._turning = False
+            return False
+        return True
 
     def set_enabled(self, value: bool) -> None:
         want = bool(value)
