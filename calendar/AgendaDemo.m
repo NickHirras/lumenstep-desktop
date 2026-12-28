@@ -30,9 +30,8 @@
 #include <unistd.h>
 #import "LMAgendaStore.h"
 #include "LMAgendaStore.inc"
-#include "AgendaNotify.inc"
-
-#define CalendarLog(...) do { if (!getenv("LUMEN_INSTALLED") || getenv("LUMEN_FIXTURE_LOG")) NSLog(__VA_ARGS__); } while (0)
+#include "AgendaDates.inc"
+#include "AgendaReminders.inc"
 
 static const int paper=0xffffff, rule=0xe5e8ee;
 static const int ink=0x252934, muted=0x656b78, light=0x838996, red=0xd63e4c;
@@ -45,25 +44,8 @@ static NSArray *legacyCalendarNames(void) {
     return [NSArray arrayWithObjects:@"Studio", @"Personal", @"Travel", nil];
 }
 
-static NSCalendarDate *shift(NSCalendarDate *day, NSInteger months, NSInteger days) {
-    return [day dateByAddingYears:0 months:months days:days hours:0 minutes:0 seconds:0];
-}
-
-static NSCalendarDate *atDate(NSCalendarDate *day, NSInteger number, NSInteger hour, NSInteger minute) {
-    return [NSCalendarDate dateWithYear:[day yearOfCommonEra] month:[day monthOfYear] day:number
-      hour:hour minute:minute second:0 timeZone:[NSTimeZone localTimeZone]];
-}
-
 static NSString *format(NSCalendarDate *day, NSString *pattern) {
     return [day descriptionWithCalendarFormat:pattern];
-}
-
-static BOOL sameDay(NSCalendarDate *a, NSCalendarDate *b) {
-    return [a dayOfCommonEra]==[b dayOfCommonEra];
-}
-
-static NSCalendarDate *midnight(NSCalendarDate *day) {
-    return atDate(day,[day dayOfMonth],0,0);
 }
 
 static NSCalendarDate *calDate(NSTimeInterval seconds) {
@@ -75,10 +57,6 @@ static NSCalendarDate *calDate(NSTimeInterval seconds) {
 static NSCalendarDate *parseDay(NSString *text) {
     NSCalendarDate *day=LMParseCivilDay(text);
     return day && [day yearOfCommonEra]>=1900 && [day yearOfCommonEra]<=2200 ? midnight(day):nil;
-}
-
-static NSString *isoDay(NSCalendarDate *day) {
-    return [NSString stringWithFormat:@"%04ld-%02ld-%02ld",(long)[day yearOfCommonEra],(long)[day monthOfYear],(long)[day dayOfMonth]];
 }
 
 static NSString *isoMoment(NSCalendarDate *date) {
@@ -156,13 +134,6 @@ static BOOL storeHiddenKey(NSString *key, BOOL set, BOOL hide) {
     [[NSUserDefaults standardUserDefaults] setObject:hidden forKey:kHiddenKey];
     [[NSUserDefaults standardUserDefaults] synchronize];
     return hide;
-}
-
-// SimpleAgenda stores a rule on a single Event. A detached local occurrence
-// has a deterministic UID in that same store. Only its original date is
-// shadowed. Removing the exception reveals the unmodified rule again.
-static NSString *occurrenceUID(id event, NSCalendarDate *day) {
-    return [NSString stringWithFormat:@"LumenOccurrence-%@-%@",isoDay(day),[event UID]];
 }
 
 // ---- Unified calendar entries and events ----
@@ -400,8 +371,6 @@ static NSInteger eventReminderMinutes(AgendaItem *item) {
     return (NSInteger)llround(-[alarm relativeTrigger]/60.0);
 }
 
-static NSString *clockText(NSCalendarDate *date) { return LMFormatTime(date,nil,NO); }
-
 static NSString *eventTime(AgendaItem *item) {
     return [item allDay] ? @"All day" : clockText([item start]);
 }
@@ -411,12 +380,7 @@ static NSString *eventLocation(AgendaItem *item) { return [item location]; }
 static NSString *eventNotes(AgendaItem *item) { return [item notes]; }
 
 static NSString *eventTimeRange(AgendaItem *item) {
-    if ([item allDay]) return @"All day";
-    NSCalendarDate *start=[item start];
-    int dur=eventDuration(item);
-    if (dur<=0) return eventTime(item);
-    NSCalendarDate *end=[start dateByAddingYears:0 months:0 days:0 hours:0 minutes:dur seconds:0];
-    return [NSString stringWithFormat:@"%@ – %@",clockText(start),clockText(end)];
+    return timeRange([item start],eventDuration(item),[item allDay]);
 }
 
 static void seedCalendars(id manager, NSCalendarDate *month) {
@@ -1086,12 +1050,10 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 - (void)reloadUpcoming;
 @end
 
-@interface AgendaSurface : NSView <LMAccessibleCollection, LMTransitionLayout> {
+@interface AgendaSurface : NSView <LMAccessibleCollection, LMTransitionLayout, AgendaRemindersTarget> {
     NSMutableArray *undoHistory, *redoHistory;
     NSSet *reviewedTrashTokens;
     NSDictionary *reviewedDeleteRecord;
-    NSMutableDictionary *delivered, *snoozes;
-    NSMutableArray *reminderQueue;
 #ifdef CALENDAR_TEST_FIXTURES
     BOOL failNextSync, failTrashCleanup, failDraftSave;
     NSMutableDictionary *fixtureSchedule;
@@ -1129,7 +1091,6 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
     NSTimeInterval sidebarRequested;
     id controller, manager;
     NSCalendarDate *today, *month, *selectedDay;
-    NSDate *clockRead;
     AgendaItem *selectedEvent;
     AgendaViewMode viewMode;
     NSScrollView *sidebarScroll, *timelineScroll, *agendaViewScroll;
@@ -1137,10 +1098,8 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
     AgendaScheduleView *agendaScheduleView;
     AgendaRemindersPopover *remindersPopover;
     BOOL remindersOpen;
-    AgendaNotifier *notifier;
-    NSDictionary *activeReminder;
-    AgendaItem *activeReminderEvent;
-    NSString *activeReminderText;
+    AgendaReminders *reminders;
+    NSString *shownReminder;
     AgendaAccounts *accounts;
     NSString *toastText;
     BOOL toastFailed;
@@ -1164,7 +1123,6 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 - (void)fixtureReplaceAlarm:(id)original with:(id)replacement;
 #endif
 - (BOOL)replaceLocal:(id)live with:(id)candidate inStore:(id)store;
-- (void)retriggerReminder:(NSDictionary *)request;
 - (void)startClock;
 - (void)clockReached:(id)sender;
 - (void)drawSidebarContent;
@@ -1182,11 +1140,7 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 - (void)dismissReminderBanner;
 - (void)snoozeReminderBanner;
 - (void)deleteSelectedEvent:(id)sender;
-- (NSArray *)reminderKey:(id)alarm event:(id)event;
-- (void)raiseReminder:(id)alarm event:(id)ev occurrence:(NSCalendarDate *)occurrence;
-- (void)presentReminder:(NSDictionary *)alert;
-- (void)finishReminder:(NSDictionary *)alert;
-- (void)snoozeReminder:(NSDictionary *)alert;
+- (NSDictionary *)activeReminder;
 - (void)clearToast;
 - (void)scrollTimelineToSensibleHour;
 - (void)setCalendar:(AgendaCalendar *)calendar visible:(BOOL)visible;
@@ -2061,7 +2015,7 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
         if (NSPointInRect(pt,NSMakeRect(16,y,w-32,26))) return 50;
         y+=36;
     } else y+=32;
-    y+=48;
+    y+=31;
     for (NSUInteger i=0;i<[upcoming count];i++) {
         if (NSPointInRect(pt,NSMakeRect(14,y+i*39,w-28,34))) return 200+(NSInteger)i;
     }
@@ -2167,8 +2121,6 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     NSRectFill(NSMakeRect(14,y,w-28,LMStrokeRule));
     y+=10;
     LMDrawLabel(@"Scheduled reminders",NSMakeRect(16,y,w-32,16),LMFont(11.5,YES),LMRawColor(p.muted));
-    y+=17;
-    LMDrawLabel(@"Given while Calendar is open, even minimized.",NSMakeRect(16,y,w-32,16),LMFont(10.5,NO),LMRawColor(p.muted));
     y+=21;
     if (![upcoming count]) {
         LMDrawLabel(@"No reminders scheduled",NSMakeRect(16,y+4,w-32,18),LMFont(11.5,NO),LMRawColor(p.muted));
@@ -2502,8 +2454,6 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         today=[day retain];
         viewMode=AgendaMonthView;
         toolbarBottom=LMSizeHeader;
-        delivered=[NSMutableDictionary new]; snoozes=[NSMutableDictionary new];
-        reminderQueue=[NSMutableArray new];
         undoHistory=[NSMutableArray new]; redoHistory=[NSMutableArray new];
         eventEditors=[NSMutableArray new];
         appointmentEditors=[NSMutableArray new];
@@ -2634,7 +2584,6 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
         [center addObserver:self selector:@selector(storeChanged:) name:@"SADataDidChangedInStoreManager" object:nil];
         [center addObserver:self selector:@selector(storeChanged:) name:@"SAStatusChangedForStore" object:nil];
-        [center addObserver:self selector:@selector(reminderFired:) name:kLMReminderNotification object:nil];
         [center addObserver:self selector:@selector(clockReached:) name:NSWindowDidBecomeKeyNotification object:nil];
         [center addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
         [center addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
@@ -2705,10 +2654,9 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
     [accounts release]; [toastText release];
     [reviewedTrashTokens release]; [reviewedDeleteRecord release];
     [hoveredSidebarKey release]; [pressedSidebarKey release];
-    [reminderQueue release]; [snoozes release]; [delivered release]; [activeReminder release];
+    [reminders stop]; [shownReminder release];
     [undoHistory release]; [redoHistory release];
     [today release]; [month release]; [selectedDay release]; [selectedEvent release];
-    [activeReminderEvent release]; [activeReminderText release];
     [super dealloc];
 }
 
@@ -2947,7 +2895,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
 - (CGFloat)statusY { return toolbarBottom; }
 
 - (void)bannerSecondaryClicked:(id)sender {
-    if (activeReminderEvent) {
+    if ([self activeReminder]) {
         [self snoozeReminderBanner];
         return;
     }
@@ -2960,7 +2908,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
 }
 
 - (void)bannerPrimaryClicked:(id)sender {
-    if (activeReminderEvent) {
+    if ([self activeReminder]) {
         [self dismissReminderBanner];
         return;
     }
@@ -3366,7 +3314,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     BOOL failed=NO, retry=NO;
     NSString *banner=[self bannerMessage:&failed retry:&retry];
     CGFloat sy=[self statusY];
-    if (activeReminderEvent) {
+    if ([self activeReminder]) {
         [bannerSecondaryButton setHidden:NO];
         [bannerSecondaryButton configure:@"Snooze reminder 5 minutes" label:@"Snooze 5m" selected:NO palette:pal];
         [bannerSecondaryButton setFrame:LMLogicalRect(bounds,NSMakeRect(width-190,sy+2,90,LMSizeControl),rtl)];
@@ -3744,216 +3692,52 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     [self setNeedsDisplay:YES];
 }
 
-// Every alert due after one moment and up to another, the earliest first.
-- (NSArray *)remindersAfter:(NSDate *)from until:(NSDate *)to {
-    NSMutableArray *found=[NSMutableArray array];
-    for (LMCalEvent *ev in [manager allEvents]) {
-        if (![ev hasAlarms]) continue;
-        NSCalendarDate *start=[[ev startDate] calendarDate];
-        if (!start) continue;
-        for (LMCalAlarm *alarm in [ev alarms]) {
-            NSTimeInterval lead=[alarm relativeTrigger];
-            NSMutableArray *starts=[NSMutableArray array];
-            if ([alarm isAbsoluteTrigger] || ![ev rrule]) [starts addObject:start];
-            else {
-                NSCalendarDate *day=midnight([NSCalendarDate dateWithTimeIntervalSinceReferenceDate:
-                    [from timeIntervalSinceReferenceDate]-lead]);
-                NSDate *last=[to dateByAddingTimeInterval:-lead];
-                for (;[day compare:last]!=NSOrderedDescending;day=shift(day,0,1))
-                    // A date changed on its own is an event of its own, with its own alerts.
-                    if ([[ev rrule] occursOnDay:day fromStart:midnight(start) durationMinutes:1440 allDay:YES] &&
-                        ![[ev store] elementWithUID:occurrenceUID(ev,day)])
-                        [starts addObject:[NSCalendarDate dateWithYear:[day yearOfCommonEra] month:[day monthOfYear]
-                            day:[day dayOfMonth] hour:[start hourOfDay] minute:[start minuteOfHour]
-                            second:[start secondOfMinute] timeZone:[day timeZone]]];
-            }
-            for (NSCalendarDate *occurrence in starts) {
-                NSDate *due=[alarm isAbsoluteTrigger]?[[alarm absoluteTrigger] calendarDate]:
-                    [occurrence dateByAddingTimeInterval:lead];
-                if (!due || [due compare:from]!=NSOrderedDescending || [due compare:to]==NSOrderedDescending) continue;
-                [found addObject:[NSDictionary dictionaryWithObjectsAndKeys:due,@"due",alarm,@"alarm",
-                    occurrence,@"occurrence",nil]];
-            }
-        }
-    }
-    [found sortUsingDescriptors:[NSArray arrayWithObject:
-        [[[NSSortDescriptor alloc] initWithKey:@"due" ascending:YES] autorelease]]];
-    return found;
-}
-
 - (void)startClock {
-    if (clockRead) return;
-    clockRead=[[NSDate date] retain];
+    if (reminders) return;
+    reminders=[[AgendaReminders alloc] initWithTarget:self];
+    [reminders start];
     [self clockReached:nil];
 }
 
-// Gives the alerts that have come due and moves Today on at midnight, then waits
-// for whichever comes next. A timer does not count the time a computer sleeps,
-// so with an alert ahead of it today the clock is read again each minute.
+// Moves Today on at midnight. A timer does not count the time a computer sleeps, so the
+// window also looks when it comes to the front.
 - (void)clockReached:(id)sender {
-    if (!clockRead) return;
+    if (!reminders) return;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(clockReached:) object:nil];
-    NSDate *now=[NSDate date];
-    // What came due more than a day ago, over a long sleep, is no longer news.
-    NSDate *from=[clockRead laterDate:[now dateByAddingTimeInterval:-86400]];
-    NSArray *due=[self remindersAfter:from until:now];
-    [clockRead release]; clockRead=[now retain];
-    for (NSDictionary *alert in due)
-        [[NSNotificationCenter defaultCenter] postNotificationName:kLMReminderNotification
-            object:[alert objectForKey:@"alarm"] userInfo:alert];
-
     NSCalendarDate *day=midnight([NSCalendarDate calendarDate]);
     if (!sameDay(day,today)) {
         [today release]; today=[day retain];
         CalendarLog(@"Calendar today is %@",isoDay(today));
         [self formatsChanged:nil];
     }
-    NSDate *tomorrow=shift(day,0,1);
-    NSDictionary *next=[[self remindersAfter:now until:tomorrow] firstObject];
-    NSTimeInterval wait=next?MIN(60,[[next objectForKey:@"due"] timeIntervalSinceDate:now]):
-        [tomorrow timeIntervalSinceDate:now];
-    [self performSelector:_cmd withObject:nil afterDelay:MAX(.05,wait)];
+    [self performSelector:_cmd withObject:nil afterDelay:MAX(.05,[shift(day,0,1) timeIntervalSinceNow])];
 }
 
-- (void)reminderFired:(NSNotification *)note {
-    if (![NSThread isMainThread]) {
-        [self performSelectorOnMainThread:_cmd withObject:note waitUntilDone:NO];
-        return;
-    }
-    id alarm=[note object];
-    // Alarm.element is a non-owning link. Establish membership by identity
-    // before messaging an event that may already have been deleted.
-    if (![alarm isKindOfClass:[LMCalAlarm class]]) return;
-    id ev=[alarm element];
-    if (!ev || [[manager allEvents] indexOfObjectIdenticalTo:ev]==NSNotFound ||
-        [[ev store] elementWithUID:[ev UID]]!=ev || [[ev alarms] indexOfObjectIdenticalTo:alarm]==NSNotFound) return;
-    // A repeating event alerts once for each occurrence, so the clock says which.
-    NSDate *occurrence=[[note userInfo] objectForKey:@"occurrence"];
-    if ([ev rrule] && ![alarm isAbsoluteTrigger] && !occurrence) return;
-    NSArray *key=[self reminderKey:alarm event:ev];
-    if (occurrence) key=[key arrayByAddingObject:occurrence];
-    if ([delivered objectForKey:key]) return;
-    [delivered setObject:alarm forKey:key];
-    [self raiseReminder:alarm event:ev occurrence:[ev rrule]?(NSCalendarDate *)occurrence:nil];
+// ---- Alerts: said here and as a desktop notification, and answered once ----
+
+static NSString *reminderText(NSDictionary *alert) {
+    return [NSString stringWithFormat:@"Reminder: %@ (%@)",[alert objectForKey:@"title"],reminderTime(alert)];
 }
 
-- (NSArray *)reminderKey:(id)alarm event:(id)event {
-    return [NSArray arrayWithObjects:[[event store] description],[event UID],isoMoment([[(LMCalEvent *)event startDate] calendarDate]),
-        [NSValue valueWithPointer:alarm],nil];
-}
+- (NSDictionary *)activeReminder { return [[reminders waiting] firstObject]; }
 
-// "9:00 – 10:00", with the day when that is not today.
-- (NSString *)reminderTime:(NSDictionary *)alert {
-    AgendaItem *item=[AgendaItem localEvent:[alert objectForKey:@"event"]];
-    NSCalendarDate *day=midnight([alert objectForKey:@"occurrence"]), *now=midnight([NSCalendarDate calendarDate]);
-    NSString *time=eventTimeRange(item);
-    if (sameDay(day,now)) return time;
-    return [NSString stringWithFormat:@"%@, %@",sameDay(day,shift(now,0,1))?@"Tomorrow":
-        LMFormatDate(day,nil,LMDateWeekday),time];
-}
-
-// An alert is said twice, in this window and as a desktop notification, and answered once.
-- (void)raiseReminder:(id)alarm event:(id)ev occurrence:(NSCalendarDate *)occurrence {
-    if (!notifier && getenv("DBUS_SESSION_BUS_ADDRESS")) notifier=[[AgendaNotifier alloc] initWithTarget:self];
-    NSDictionary *alert=[NSDictionary dictionaryWithObjectsAndKeys:ev,@"event",alarm,@"alarm",
-        eventArchive(ev),@"revision",occurrence?:[[(LMCalEvent *)ev startDate] calendarDate],@"occurrence",
-        [[NSUUID UUID] UUIDString],@"token",nil];
-    AgendaItem *item=[AgendaItem localEvent:ev];
-    NSString *place=[item location], *time=[self reminderTime:alert];
-    [notifier postToken:[alert objectForKey:@"token"] title:[item summary]
-        body:[place length]?[NSString stringWithFormat:@"%@ · %@",time,place]:time];
-    [self presentReminder:alert];
-}
-
-- (void)presentReminder:(NSDictionary *)alert {
-    if (activeReminder) {
-        [reminderQueue addObject:alert];
-        [self setNeedsDisplay:YES];
-        LMAccessibilityCollectionDidChange(self);
-        return;
-    }
-    activeReminder=[alert retain];
-    activeReminderEvent=[[AgendaItem localEvent:[alert objectForKey:@"event"]] retain];
-    activeReminderText=[[NSString stringWithFormat:@"Reminder: %@ (%@)",[activeReminderEvent summary],
-        [self reminderTime:alert]] retain];
-    [self layoutControls];
-    [self setNeedsDisplay:YES];
-    LMAccessibilityCollectionDidChange(self);
-    CalendarLog(@"Calendar reminder alert: %@",[activeReminderEvent summary]);
-}
-
-// Whether the event an alert speaks of is still there, unchanged.
-static BOOL reminderStands(NSDictionary *alert) {
-    id event=[alert objectForKey:@"event"];
-    return [[event store] elementWithUID:[event UID]]==event &&
-        [[event alarms] indexOfObjectIdenticalTo:[alert objectForKey:@"alarm"]]!=NSNotFound &&
-        [[alert objectForKey:@"revision"] isEqual:eventArchive(event)];
-}
-
-- (void)finishReminder:(NSDictionary *)alert {
-    if (!alert) return;
-    [notifier withdrawToken:[alert objectForKey:@"token"]];
-    CalendarLog(@"Calendar reminder finished: %@",[[alert objectForKey:@"event"] summary]);
-    if (alert!=activeReminder) {
-        [reminderQueue removeObjectIdenticalTo:alert];
-        [self setNeedsDisplay:YES];
-        LMAccessibilityCollectionDidChange(self);
-        return;
-    }
-    [activeReminder release]; activeReminder=nil;
-    [activeReminderEvent release]; activeReminderEvent=nil;
-    [activeReminderText release]; activeReminderText=nil;
-    while ([reminderQueue count]) {
-        NSDictionary *next=[[[reminderQueue firstObject] retain] autorelease];
-        [reminderQueue removeObjectAtIndex:0];
-        if (!reminderStands(next)) { [notifier withdrawToken:[next objectForKey:@"token"]]; continue; }
-        [self presentReminder:next];
-        return;
-    }
+- (void)remindersChanged {
+    NSDictionary *alert=[self activeReminder];
+    if (alert && ![[alert objectForKey:@"id"] isEqual:shownReminder])
+        CalendarLog(@"Calendar reminder alert: %@, %@",[alert objectForKey:@"title"],reminderTime(alert));
+    [shownReminder release]; shownReminder=[[alert objectForKey:@"id"] copy];
     LMAccessibilityCollectionDidChange(self);
     [self layoutControls];
     [self setNeedsDisplay:YES];
 }
 
-- (void)dismissReminderBanner { [self finishReminder:activeReminder]; }
+- (void)dismissReminderBanner { [reminders answer:[self activeReminder] action:@"dismiss"]; }
+- (void)snoozeReminderBanner { [reminders answer:[self activeReminder] action:@"snooze"]; }
 
-- (void)snoozeReminder:(NSDictionary *)alert {
-    if (!alert) return;
-    id event=[alert objectForKey:@"event"];
-    if (reminderStands(alert)) {
-        NSArray *key=[self reminderKey:[alert objectForKey:@"alarm"] event:event];
-        NSMutableDictionary *request=[NSMutableDictionary dictionaryWithDictionary:alert];
-        [request setObject:key forKey:@"key"];
-        [snoozes setObject:request forKey:key];
-        [self performSelector:@selector(retriggerReminder:) withObject:request afterDelay:300.0];
-        CalendarLog(@"Calendar reminder snoozed 5m");
-    }
-    [self finishReminder:alert];
-}
-
-- (void)snoozeReminderBanner { [self snoozeReminder:activeReminder]; }
-
-- (void)reminderAnswered:(NSDictionary *)answer {
-    NSString *token=[answer objectForKey:@"token"], *action=[answer objectForKey:@"action"];
-    NSDictionary *alert=[[activeReminder objectForKey:@"token"] isEqual:token]?activeReminder:nil;
-    for (NSDictionary *waiting in reminderQueue) if ([[waiting objectForKey:@"token"] isEqual:token]) alert=waiting;
-    if (!alert) return;
-    [[alert retain] autorelease];
-    CalendarLog(@"Calendar reminder answered from its notification: %@",action);
-    if ([action isEqual:@"snooze"]) { [self snoozeReminder:alert]; return; }
-    BOOL open=[action isEqual:@"open"] && reminderStands(alert);
-    [self finishReminder:alert];
-    if (!open) return;
+- (void)openReminder:(NSDictionary *)alert {
     [self lumenActivateWithOptions:nil];
-    [self openEvent:[[alert objectForKey:@"event"] UID] query:nil date:isoDay([alert objectForKey:@"occurrence"])];
-}
-
-- (void)retriggerReminder:(NSDictionary *)request {
-    NSArray *key=[request objectForKey:@"key"];
-    if ([snoozes objectForKey:key]!=request) return;
-    id event=[request objectForKey:@"event"], alarm=[request objectForKey:@"alarm"];
-    [snoozes removeObjectForKey:key];
-    if (reminderStands(request)) [self raiseReminder:alarm event:event occurrence:[request objectForKey:@"occurrence"]];
+    [self openEvent:[alert objectForKey:@"uid"] query:nil date:isoDay([NSCalendarDate
+        dateWithTimeIntervalSinceReferenceDate:[[alert objectForKey:@"start"] timeIntervalSinceReferenceDate]])];
 }
 
 - (void)newEventAtMinute:(NSInteger)minute {
@@ -4888,7 +4672,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
         [accounts retryFailed];
         return;
     }
-    if (activeReminderEvent && (ch=='s' || ch=='S')) {
+    if ([self activeReminder] && (ch=='s' || ch=='S')) {
         [bannerSecondaryButton acknowledgePress];
         [self snoozeReminderBanner];
         return;
@@ -4925,7 +4709,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
     }
     if (ch==27) {
         if (agendaFocus) { agendaFocus=NO; [self selectDay:selectedDay event:nil]; return; }
-        if (activeReminderEvent) { [bannerPrimaryButton acknowledgePress]; [self dismissReminderBanner]; return; }
+        if ([self activeReminder]) { [bannerPrimaryButton acknowledgePress]; [self dismissReminderBanner]; return; }
         if (toastText) { [bannerPrimaryButton acknowledgePress]; [self clearToast]; return; }
         if (inspectorVisible) { [inspectorCloseButton acknowledgePress]; [self closeInspector:self]; return; }
     }
@@ -5341,7 +5125,8 @@ static NSString *agendaPercentDecode(NSString *raw) {
 }
 
 - (void)drawReminderBanner {
-    if (!activeReminderEvent) return;
+    NSDictionary *alert=[self activeReminder];
+    if (!alert) return;
     LMPalette p=LMPaletteCurrent();
     BOOL rtl=LMViewIsRTL(self);
     NSRect bounds=[self bounds];
@@ -5354,8 +5139,9 @@ static NSString *agendaPercentDecode(NSString *raw) {
     NSRectFill(NSMakeRect(edge,sy+sh-LMStrokeRule,span,LMStrokeRule));
     NSRect bellBox=LMLogicalRect(bounds,NSMakeRect((compact?0:side)+14,sy+9,18,18),rtl);
     drawBellGlyph(bellBox,LMRawColor(p.accentText));
-    NSString *text=[reminderQueue count]?[NSString stringWithFormat:@"1 of %lu · %@",(unsigned long)[reminderQueue count]+1,
-        [activeReminderEvent summary]]:(compact?[activeReminderEvent summary]:activeReminderText);
+    NSUInteger count=[[reminders waiting] count];
+    NSString *title=[alert objectForKey:@"title"];
+    NSString *text=count>1?[NSString stringWithFormat:@"1 of %lu · %@",(unsigned long)count,title]:compact?title:reminderText(alert);
     LMDrawLabel(text,
         LMLogicalRect(bounds,NSMakeRect((compact?0:side)+38,sy+9,MAX(40,span-228),18),rtl),
         LMFont(12.5,YES),LMRawColor(p.ink));
@@ -5577,7 +5363,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
         NSRectFill(NSMakeRect(divX,toolbarBottom,LMStrokeRule,MAX(0,height-toolbarBottom)));
     }
 
-    if (activeReminderEvent) [self drawReminderBanner];
+    if ([self activeReminder]) [self drawReminderBanner];
     else [self drawStatusBanner];
 
     if (compact) return;

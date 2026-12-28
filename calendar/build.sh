@@ -15,10 +15,19 @@ cat > "$app/Resources/Info-gnustep.plist" <<'PLIST'
 PLIST
 
 flags=$(gnustep-config --objc-flags)
-libs="$(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0)"
-tmp=$(mktemp "$app/.LumenCalendar.XXXXXX")
-trap 'rm -f -- "$tmp"' EXIT
-gcc $flags -std=gnu11 -Wall -Werror -Wno-unused-function -I"$(cd "$(dirname "$0")" && pwd)" -I"$(if [[ -d "$root/kit" ]]; then echo "$root/kit"; else echo /kit; fi)" ${LUMEN_CALENDAR_CFLAGS:-} \
-    -MF /dev/null -o "$tmp" "$(cd "$(dirname "$0")" && pwd)/AgendaDemo.m" $libs
-chmod 755 "$tmp"
-mv -f "$tmp" "$app/LumenCalendar"
+source=$(cd "$(dirname "$0")" && pwd)
+kit=$root/kit
+[[ -d $kit ]] || kit=/kit
+tmp=$(mktemp -d "$app/.build.XXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+build() {
+    # shellcheck disable=SC2086
+    gcc $flags -std=gnu11 -Wall -Werror -Wno-unused-function -I"$source" -I"$kit" ${LUMEN_CALENDAR_CFLAGS:-} \
+        -MF /dev/null -o "$tmp/$1" "$source/$2" $3 $(pkg-config --cflags --libs gio-2.0)
+    chmod 755 "$tmp/$1"
+}
+build LumenCalendar AgendaDemo.m "$(gnustep-config --gui-libs)" &
+# What gives the reminders has no window, and none of the libraries for one.
+build LumenCalendarReminders AgendaReminderService.m "$(gnustep-config --base-libs)"
+wait $!
+mv -f "$tmp"/LumenCalendar{,Reminders} "$app/"

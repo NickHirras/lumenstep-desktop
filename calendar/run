@@ -35,6 +35,7 @@ if [[ $mode == test ]]; then
     if podman image exists "${LUMEN_DESKTOP_IMAGE:-localhost/lumen-desktop}"; then
         LUMEN_CALENDAR_LOC_OUT="$out/locations" bash "$PWD/calendar/test-locations"
         LUMEN_CALENDAR_OUT="$out" bash "$PWD/calendar/test-notifications"
+        LUMEN_CALENDAR_OUT="$out" bash "$PWD/calendar/test-reminders"
     fi
     exit 0
 fi

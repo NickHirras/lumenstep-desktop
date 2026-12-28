@@ -11,7 +11,6 @@
 static NSString *const kLMCalendarHiddenKey = @"LumenCalendarHidden";
 static NSString *const kLMStoreChangedNotification = @"SADataDidChangedInStoreManager";
 static NSString *const kLMStoreStatusNotification = @"SAStatusChangedForStore";
-static NSString *const kLMReminderNotification = @"SAEventReminderWillRun";
 
 static NSCalendarDate *lmCalMidnight(NSCalendarDate *day) {
     if (!day) return nil;

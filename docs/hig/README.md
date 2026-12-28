@@ -255,6 +255,7 @@ After closing the focused window, transfer focus and the [global menu](#global-c
 | Paused player | Remember the queue and position, then exit. Reopen paused |
 | Playback, a file transfer, download, export, build or live debugger | Keep the accepted operation controllable in Activities. Stop or completion of the last operation ends the app if it still has no windows |
 | Explicit desktop recording | Keep the recording indicator and Stop reachable throughout. End document-scoped capture when its [grant](workflows.md#accounts-and-permissions) ends |
+| Calendar with reminders set | Exit the UI. The session gives each alert when it is due, once, and its notification opens the event. Never ask for a window to stay open so that a reminder can come |
 | Mail or chat with account sync enabled | Exit the UI. The independent account service may receive updates under its existing settings. Preserve [Outbox authorization](workflows.md#outbox-and-delivery) separately |
 
 Only registered, live work counts. Release the app once paused or blocked work has a durable return path. A debugger stopped at a breakpoint still owns a live target. A draft, idle connection, tray item, timer or cached data alone never qualifies. A prewarmed or suspended cache has no app commands, background authority or running indicator and can be reclaimed at any time.

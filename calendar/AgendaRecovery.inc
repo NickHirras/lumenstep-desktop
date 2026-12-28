@@ -45,17 +45,6 @@ static id unarchiveEvent(NSData *data) {
         if (live) [self selectDay:selectedDay event:[AgendaItem localEvent:live]];
         return NO;
     }
-    if (live) {
-        for (NSUInteger i=[reminderQueue count];i>0;i--)
-            if ([[reminderQueue objectAtIndex:i-1] objectForKey:@"event"]==live)
-                [self finishReminder:[reminderQueue objectAtIndex:i-1]];
-        if ([activeReminderEvent event]==live) [self dismissReminderBanner];
-        for (NSDictionary *request in [snoozes allValues]) if ([request objectForKey:@"event"]==live) {
-            [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(retriggerReminder:) object:request];
-            [snoozes removeObjectForKey:[request objectForKey:@"key"]];
-        }
-        for (id alarm in [live alarms]) [delivered removeObjectForKey:[self reminderKey:alarm event:live]];
-    }
 #ifdef CALENDAR_TEST_FIXTURES
     if (fixtureSchedule) [self fixtureReplaceAlarm:live with:candidate];
 #endif
@@ -574,6 +563,7 @@ static NSComparisonResult compareDraftRecords(NSDictionary *a, NSDictionary *b, 
 }
 
 - (void)applicationWillTerminate {
+    [reminders stop];
     if (discardRecoveryOnQuit) return;
     [self flushAllEditorDrafts];
 }

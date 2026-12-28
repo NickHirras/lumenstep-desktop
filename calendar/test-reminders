@@ -1,0 +1,60 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Reminders with Calendar closed, and as its window opens and closes around them. The real reminder
+# program and window, the shell's real notification store on a private bus, and a stand-in clock.
+set -euo pipefail
+
+if [[ ${1:-} == session ]]; then
+    trap '/opt/lumen/labwc-native --exit 2>/dev/null || true' EXIT
+    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 LUMEN_PERSONAL=1 GDK_BACKEND=wayland
+    export LUMEN_RUN="$XDG_RUNTIME_DIR" PATH="/opt/lumen:$PATH"
+    /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+    wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
+    mkdir -p "$HOME/.local/share/applications"
+    printf '%s\n' '[Desktop Entry]' Type=Application Name=Calendar Exec=true Icon=x-office-calendar \
+        StartupWMClass=LumenCalendar >"$HOME/.local/share/applications/org.lumenstep.calendar.desktop"
+    # shellcheck source=/dev/null
+    source /desktop/toolkit-env
+    cd /
+    python3 -Bu /calendar/test_reminders_session.py | tee /out/session.log
+    touch /out/passed
+    exit 0
+fi
+root=$(cd "$(dirname "$0")/.." && pwd)
+app=${LUMEN_CALENDAR_OUT:-$root/build/calendar}
+[[ -x $app/LumenCalendar.app/LumenCalendarReminders ]] || { echo 'Run ./lumen calendar-test first.' >&2; exit 1; }
+mkdir -p "$app/reminders"
+part=${1:-all}    # or one of closed, window and desktop
+run() {
+    podman run --rm --init --network=none --tz=America/Toronto -e LUMEN_TEST_APPEARANCE -e PYTHONDONTWRITEBYTECODE=1 \
+        -v "$app/LumenCalendar.app:/opt/LumenCalendar.app:ro" -v "$root/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$root:/source:ro" -v "$app/reminders:/out" \
+        "${LUMEN_DESKTOP_IMAGE:-localhost/lumen-desktop}" dbus-run-session -- "$@"
+}
+jobs=()
+if [[ $part == all || $part == closed ]]; then run python3 /source/calendar/test_reminders.py Closed & jobs+=($!); fi
+if [[ $part == all || $part == window ]]; then
+    run xvfb-run -a -s '-noreset -screen 0 1440x960x24' python3 /source/calendar/test_reminders.py Window & jobs+=($!)
+fi
+# The whole session, in light and dark: the shell starts the program, shows the alert, and Open brings the window.
+if [[ $part == all || $part == desktop ]]; then
+rm -f "$app/reminders/passed"
+podman run --rm --init --network=none --cpus=4 --tz=America/Toronto \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 --security-opt label=disable --security-opt mask=/usr/bin/Xwayland \
+    -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION=1 \
+    -v "$root/desktop:/desktop:ro" -v "$root/docs/hig:/docs/hig:ro" -v "$root/calendar:/calendar:ro" \
+    -v "$app/LumenCalendar.app:/opt/LumenCalendar.app:ro" \
+    -v "$root/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$app/reminders:/out" \
+    "${LUMEN_DESKTOP_IMAGE:-localhost/lumen-desktop}" bash -ec '
+        mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/.config"
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        LD_LIBRARY_PATH=/opt/lumen timeout 100 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+            -S "bash /calendar/test-reminders session" 2>/out/labwc.log || true
+        test -f /out/passed || { tail -40 /out/labwc.log; exit 1; }
+    ' & jobs+=($!)
+fi
+status=0
+for job in "${jobs[@]}"; do wait "$job" || status=1; done
+exit "$status"

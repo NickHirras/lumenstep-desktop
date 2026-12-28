@@ -173,48 +173,14 @@ static NSTimeInterval fixtureDue(id event) {
     [self testRecovery];
     AgendaItem *item=[[self eventsOn:today] firstObject];
     id event=[item event], other=[[[self eventsOn:today] lastObject] event];
-    id old=[[event alarms] firstObject], second=[[other alarms] firstObject];
-    NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
-    NSString *notification=@"SAEventReminderWillRun";
-    NSAssert([old isKindOfClass:[LMCalAlarm class]] && second,@"fixture requires LMCalAlarm alarms");
-    [center postNotificationName:notification object:old];
-    NSAssert([activeReminderEvent event]==event,@"expected linked event");
-    [center postNotificationName:notification object:second];
-    [center postNotificationName:notification object:second];
-    NSAssert([activeReminderEvent event]==event && [reminderQueue count]==1,@"second alert replaced first");
-    [self snoozeReminderBanner];
-    NSAssert([activeReminderEvent event]==other && [reminderQueue count]==0,@"next alert unavailable");
-    NSDictionary *firstRequest=[snoozes objectForKey:[self reminderKey:old event:event]];
-    [center postNotificationName:notification object:second];
-    [self snoozeReminderBanner];
-    NSDictionary *secondRequest=[snoozes objectForKey:[self reminderKey:second event:other]];
-    NSAssert([snoozes count]==2,@"independent snoozes");
-    [center postNotificationName:notification object:old];
-    NSAssert(!activeReminderEvent,@"duplicate interrupted snooze");
-    [self retriggerReminder:firstRequest];
-    NSAssert([activeReminderEvent event]==event,@"first snooze lost");
-    [self snoozeReminderBanner];
-    NSDictionary *later=[snoozes objectForKey:[self reminderKey:old event:event]];
-    [self retriggerReminder:firstRequest];
-    NSAssert(!activeReminderEvent,@"superseded callback");
-    [self retriggerReminder:secondRequest];
-    NSAssert([activeReminderEvent event]==other,@"second snooze lost");
-    [self retriggerReminder:later];
-    NSAssert([activeReminderEvent event]==other && [reminderQueue count]==1,@"snoozes collided");
     fixtureSchedule=[NSMutableDictionary dictionary];
     [self fixtureReplaceAlarm:nil with:event];
     NSArray *occurrence=fixtureOccurrence(event);
     NSTimeInterval oldDue=fixtureDue(event);
     [self applyReminderMinutes:30 toEvent:item];
-    NSAssert([activeReminderEvent event]==other && [reminderQueue count]==0,@"stale alert survived");
-    [self dismissReminderBanner];
-    [self retriggerReminder:later];
-    [center postNotificationName:notification object:old];
-    NSAssert(!activeReminderEvent && ![snoozes count],@"stale snooze or notification");
     id updated=[selectedEvent event];
-    id replacement=[[updated alarms] firstObject];
     NSTimeInterval due=fixtureDue(updated), ordinaryCooldownUntil=due+10;
-    NSAssert(oldDue!=due && due<ordinaryCooldownUntil,@"reschedule setup");
+    NSAssert(updated!=event && oldDue!=due && due<ordinaryCooldownUntil,@"reschedule setup");
     NSAssert(![self fixtureBypassFor:occurrence due:oldDue now:oldDue],@"revoked reminder");
     NSAssert(![self fixtureBypassFor:fixtureOccurrence(other) due:due now:due],@"wrong occurrence");
     NSAssert(![self fixtureBypassFor:occurrence due:due now:due-1],@"early alert");
@@ -222,54 +188,52 @@ static NSTimeInterval fixtureDue(id event) {
     NSAssert(![self fixtureBypassFor:occurrence due:due now:due],@"duplicate priority");
     fixtureSchedule=nil;
     CalendarLog(@"Fixture-only scheduler verified replacement eligibility once during ordinary cooldown");
-    [center postNotificationName:notification object:replacement];
-    NSAssert([activeReminderEvent event]==updated && updated!=event,@"replacement missing");
-    [self dismissReminderBanner];
-    [center postNotificationName:notification object:replacement];
-    NSAssert(!activeReminderEvent,@"only one delivery per alarm");
     [self undoEvent:nil];
     NSAssert(eventReminderMinutes([[self eventsOn:today] firstObject])==15,@"alarm undo lost old offset");
     [self selectDay:today event:nil];
-    CalendarLog(@"Verified reminder replacement, stale, duplicate, two independent snoozes and undo");
+    CalendarLog(@"Verified reminder replacement and undo");
 }
 
-// Alerts must come from the clock itself, once for an event and once for each day of a series.
+static void settle(NSTimeInterval seconds) {
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+}
+
+// The window's own part: what waits, in turn, answered with its buttons, and gone with a change to the event.
 - (void)testClock {
     id store=[manager defaultStore];
-    NSDate *begin=[NSDate dateWithTimeIntervalSinceNow:902];
-    NSMutableArray *added=[NSMutableArray array];
-    for (int i=0;i<2;i++) {
-        NSCalendarDate *start=[NSCalendarDate dateWithTimeIntervalSinceReferenceDate:floor([begin timeIntervalSinceReferenceDate])];
-        if (i) start=shift(start,0,-9);
-        LMCalEvent *ev=[[[LMCalEvent alloc] initWithStartDate:agendaDate(start,YES) duration:30
-            title:i?@"Clock series":@"Clock single"] autorelease];
-        LMCalAlarm *alarm=[LMCalAlarm alarm];
-        [alarm setRelativeTrigger:-900]; [ev addAlarm:alarm];
-        if (i) [ev setRRule:[[[LMCalRecurrenceRule alloc] initWithFrequency:3 count:0] autorelease]];
-        [store add:ev]; [added addObject:ev];
-    }
-    NSDate *now=[NSDate date];
-    NSAssert([[self remindersAfter:now until:[now dateByAddingTimeInterval:3*86400]] count]>=4,@"a series alerts each day");
-    LMCalEvent *series=[added lastObject];
-    NSCalendarDate *later=shift([NSCalendarDate calendarDate],0,2);
-    NSUInteger before=[[self remindersAfter:now until:[now dateByAddingTimeInterval:4*86400]] count];
-    LMCalEvent *changed=[[[LMCalEvent alloc] initWithStartDate:agendaDate(later,YES) duration:30 title:@"Changed"] autorelease];
-    [changed setUID:occurrenceUID(series,later)];
-    [store add:changed];
-    NSAssert([[self remindersAfter:now until:[now dateByAddingTimeInterval:4*86400]] count]==before-1,@"a changed date alerted twice");
-    [store remove:changed];
     today=[shift([today autorelease],0,-1) retain];
     [self startClock];
     NSAssert(sameDay(today,[NSCalendarDate calendarDate]),@"Today did not move on");
-    NSAssert(!activeReminderEvent,@"alert before its time");
-    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:3.5]];
-    NSMutableSet *titles=[NSMutableSet set];
-    while (activeReminderEvent) { [titles addObject:[activeReminderEvent summary]]; [self dismissReminderBanner]; }
-    NSAssert([titles count]==2,@"alerts missing: %@",titles);
+    NSAssert(![self activeReminder],@"alert before its time");
+    NSDate *begin=[NSDate dateWithTimeIntervalSinceNow:902];
+    NSMutableArray *added=[NSMutableArray array];
+    for (int i=0;i<3;i++) {
+        NSCalendarDate *start=[NSCalendarDate dateWithTimeIntervalSinceReferenceDate:floor([begin timeIntervalSinceReferenceDate])];
+        LMCalEvent *ev=[[[LMCalEvent alloc] initWithStartDate:agendaDate(start,YES) duration:30
+            title:[NSString stringWithFormat:@"Clock %d",i]] autorelease];
+        LMCalAlarm *alarm=[LMCalAlarm alarm];
+        [alarm setRelativeTrigger:-900]; [ev addAlarm:alarm];
+        [store add:ev]; [added addObject:ev];
+    }
+    [manager synchronise];
+    settle(3);
+    NSArray *waits=[reminders waiting];
+    NSAssert([waits count]==3,@"alerts missing: %@",waits);
+    NSDictionary *first=[[[self activeReminder] retain] autorelease];
+    [self snoozeReminderBanner];
+    NSAssert([[reminders waiting] count]==2 && [self activeReminder]!=first,@"the next alert did not follow");
+    LMCalEvent *moved=[store elementWithUID:[[self activeReminder] objectForKey:@"uid"]];
+    [moved setSummary:@"Changed"]; [store update:moved]; [manager synchronise];
+    settle(.6);
+    NSAssert([[reminders waiting] count]==1,@"an alert outlived the event it spoke of");
+    [self dismissReminderBanner];
+    NSAssert(![self activeReminder],@"answered, and still there");
     [self clockReached:nil];
-    NSAssert(!activeReminderEvent,@"alerted twice");
+    NSAssert(![self activeReminder],@"alerted twice");
     for (id ev in added) [store remove:ev];
-    CalendarLog(@"Verified clock, single and repeating alerts and Today");
+    [manager synchronise];
+    settle(.6);
+    CalendarLog(@"Verified clock, alerts in turn and Today");
 }
 
 - (void)testSeriesAlarm {
@@ -284,15 +248,11 @@ static NSTimeInterval fixtureDue(id event) {
         [self clearToast];
     } else {
         [self applyReminderMinutes:30 toEvent:third];
-        NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
-        [center postNotificationName:@"SAEventReminderWillRun" object:[[parent alarms] firstObject]];
-        NSAssert(!activeReminderEvent && [before isEqual:eventArchive(parent)],@"parent also alerted");
+        NSAssert([before isEqual:eventArchive(parent)],@"the series changed too");
         id detached=[selectedEvent event];
-        [center postNotificationName:@"SAEventReminderWillRun" object:[[detached alarms] firstObject]];
-        NSAssert([activeReminderEvent event]==detached && eventReminderMinutes(selectedEvent)==30,@"exception missing");
-        [self dismissReminderBanner];
+        NSAssert(detached!=parent && eventReminderMinutes(selectedEvent)==30,@"exception missing");
         [self undoEvent:nil];
-        CalendarLog(@"Verified detached alarm without parent delivery");
+        CalendarLog(@"Verified detached alarm");
     }
     [self selectDay:today event:nil];
 }

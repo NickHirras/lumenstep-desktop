@@ -30,6 +30,7 @@ from file_manager import FileManagerBridge
 from unresponsive import UnresponsiveOverlay
 from media_keys import MediaKeys
 from clock_calendar import CalendarPopover
+from calendar_reminders import CalendarReminders
 from workspaces import WorkspaceController
 from privacy import PrivacyController, SystemProbeBackend
 from activities import ActivitiesController
@@ -369,6 +370,9 @@ class Desktop:
         )
         self.settings.attach_casting(self.casting)
         self.clipboard = Clipboard(self, ROOT, OUT, THEME, PERSONAL)
+        self.calendar_reminders = None
+        if PERSONAL and 'Calendar' in PROGRAMS:
+            self.calendar_reminders = CalendarReminders(ROOT, OUT, PROGRAMS['Calendar'][1][-1], INSTALLED)
         self.file_manager = FileManagerBridge(self, PROGRAMS)
         self.summon = Summon(self, launch_summon)
         self.summon.watch(OUT / 'toggle-lumen')
@@ -688,6 +692,8 @@ class Desktop:
         self.settings.bluetooth_service.shutdown()
         self.settings.printer_service.shutdown()
         self.clipboard.shutdown()
+        if self.calendar_reminders:
+            self.calendar_reminders.shutdown()
         self.capture.shutdown()
         self.switcher.shutdown()
         self.unresponsive.shutdown()
