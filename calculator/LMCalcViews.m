@@ -107,10 +107,26 @@ static NSString *displayMath(NSString *source) {
     return text;
 }
 
+// GNUstep draws “?” for a character a face lacks. Google Sans Flex lacks π, ⌫ and raised
+// letters, so text with one of them is set in the next face that has it.
+NSFont *LMMathFont(NSString *text, CGFloat size, BOOL bold) {
+    NSFont *font = LMFont(size, bold);
+    if ([text canBeConvertedToEncoding:NSISOLatin1StringEncoding]) return font;
+    NSString *names[] = {bold ? @"Inter-SemiBold" : @"Inter-Regular", bold ? @"DejaVuSans-Bold" : @"DejaVuSans"};
+    for (int i = -1; i < 2; i++) {
+        NSFont *face = i < 0 ? font : [NSFont fontWithName:names[i] size:size];
+        NSCharacterSet *drawn = [face coveredCharacterSet];
+        NSUInteger at = 0;
+        while (drawn && at < [text length] && [drawn characterIsMember:[text characterAtIndex:at]]) at++;
+        if (drawn && at == [text length]) return face;
+    }
+    return font;
+}
+
 static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned color, NSTextAlignment align) {
     if (![text length] || NSIsEmptyRect(box)) return;
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(size, bold), NSFontAttributeName, LMRawColor(color), NSForegroundColorAttributeName, nil];
+        LMMathFont(text, size, bold), NSFontAttributeName, LMRawColor(color), NSForegroundColorAttributeName, nil];
     NSSize extent = [text sizeWithAttributes:attrs];
     // Keep the editable end of long expressions in view.
     if (align == NSRightTextAlignment && extent.width > NSWidth(box)) {
@@ -673,10 +689,10 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     if (!NSEqualRects([formula frame],box)) [formula setFrame:box];
     CGFloat size = MIN(LMTypeDisplaySize*textScale, floor(NSHeight(box)*.8));
     while (size > LMTypeHeadingSize*textScale &&
-           [text sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(size, answer)
+           [text sizeWithAttributes:[NSDictionary dictionaryWithObject:LMMathFont(text, size, answer)
                forKey:NSFontAttributeName]].width > NSWidth(box)-LMSpace4) size -= 2;
     LMPalette p = LMPaletteCurrent();
-    [editor setExpressionFont:LMFont(MAX(size,LMTypeHeadingSize*textScale),answer)
+    [editor setExpressionFont:LMMathFont(text, MAX(size,LMTypeHeadingSize*textScale),answer)
                         color:LMRawColor(answer ? p.accentText : p.ink)];
     [editor setExpression:text selection:selection];
     [editor setErrorRange:[controller problemRange]];
@@ -1135,7 +1151,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     self = [super init];
     if (!self) return nil;
     engine = [[LMCalcEngine alloc] init];
-    mode = LMCalcModeScientific;
+    mode = LMCalcModeStandard;
     edits = [NSUndoManager new];
     [edits setGroupsByEvent:NO];
     [edits setLevelsOfUndo:100];
@@ -1148,7 +1164,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     historyCursor = -1;
     pendingSelection = problem = NSMakeRange(NSNotFound, 0);
     NSDictionary *state = [engine sessionState];
-    if ([[state objectForKey:@"standard"] isEqual:[NSNumber numberWithBool:YES]]) mode = LMCalcModeStandard;
+    if ([[state objectForKey:@"standard"] isEqual:[NSNumber numberWithBool:NO]]) mode = LMCalcModeScientific;
     NSString *saved = [state objectForKey:@"expression"], *label = [state objectForKey:@"label"];
     if ([saved isKindOfClass:[NSString class]] && [saved length] <= LMCalcExpressionLimit &&
         [saved rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location == NSNotFound) {

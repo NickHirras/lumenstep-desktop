@@ -19,7 +19,7 @@ if [[ ${1:-} != session ]]; then
         bash calculator/build.sh
         gcc $(gnustep-config --objc-flags) -std=gnu11 -Icalculator -o /tmp/calc-tests \
             calculator/{tests,EMResponder,LMCalcEngine,LMCalcViews}.m $(gnustep-config --gui-libs) -lm
-        /tmp/calc-tests
+        xvfb-run -a /tmp/calc-tests
         mkdir -m700 "$XDG_RUNTIME_DIR"
         mkdir -p "$HOME/GNUstep/Library"
         python3 /desktop/decorations.py
@@ -81,6 +81,10 @@ PYTHON
 }
 : >calculator.log
 launch
+# A first start shows the plain keypad.
+grep -q 'ready (DEG, Standard)' calculator.log
+grim -g '336,214 928x608' calculator-first.png
+wtype -M ctrl -k 2 -m ctrl -s 400
 wtype -d 20 '2^10' -k Return -s 100 'nCr(10,3)' -k Return -s 100 'sin(30)+sqrt(16)*3' -k Return -s 250
 grim -g '336,214 928x608' calculator-scientific.png
 bus=$(tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" | sed -n '4p')
@@ -191,8 +195,19 @@ sleep .6
 wtype -M ctrl -k n -m ctrl '1/3' -k Return -s 80 '*3' -k Return -s 150
 expect_copy 1
 wtype '123+456' -s 300
-# Drag over 2, then extend from the moving edge through 3.
-for point in '766 383' down '794 383' up '1500 900'; do
+# Drag over 2, then extend from the moving edge through 3. Where a digit is depends on the
+# typeface that is installed, so the gaps beside it are read from the screen.
+read -r from to < <(grim -t ppm -g '352,358 616x50' - | python3 -c '
+import sys
+data = sys.stdin.buffer.read()
+kind, width, height, top, pixels = data.split(maxsplit=4)
+width, height = int(width), int(height)
+pixels = data[-width * height * 3:]
+ink = [any(sum(pixels[(y * width + x) * 3:][:3]) < 300 for y in range(height)) for x in range(width)]
+starts = [x for x in range(1, width) if ink[x] and not ink[x - 1]]
+ends = [x for x in range(1, width) if ink[x - 1] and not ink[x]]
+print(352 + (ends[0] + starts[1]) // 2, 352 + (ends[1] + starts[2]) // 2)')
+for point in "$from 383" down "$to 383" up '1500 900'; do
     echo "$point" >&3
     sleep .1
 done

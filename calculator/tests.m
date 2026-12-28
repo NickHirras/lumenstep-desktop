@@ -370,6 +370,18 @@ int main(void) {
     [next backspace:nil];
     checkBool([next problemRange].location == NSNotFound, "editing clears error marker");
 
+    if (getenv("DISPLAY")) {
+        [NSApplication sharedApplication];
+        for (NSString *key in [NSArray arrayWithObjects:@"⌫",@"xʸ",@"ʸ√x",@"∛x",@"eˣ",@"10ˣ",@"π",@"τ",@"2 × π − 1",nil])
+            for (int bold = 0; bold < 2; bold++) {
+                NSCharacterSet *drawn = [LMMathFont(key, 20, bold) coveredCharacterSet];
+                BOOL whole = drawn != nil;
+                for (NSUInteger i = 0; i < [key length]; i++) if (![drawn characterIsMember:[key characterAtIndex:i]]) whole = NO;
+                checkBool(whole, [[key stringByAppendingString:@" is drawn and not a question mark"] UTF8String]);
+            }
+        checkBool([[LMMathFont(@"7", 20, NO) fontName] isEqual:[LMFont(20, NO) fontName]], "digits keep the interface face");
+    }
+
     [[NSFileManager defaultManager] removeItemAtPath:tmpState error:NULL];
     [[NSFileManager defaultManager] removeItemAtPath:session error:NULL];
     [pool drain];

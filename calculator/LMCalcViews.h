@@ -11,6 +11,8 @@ typedef enum {
 
 @class LMCalcSurfaceView;
 
+NSFont *LMMathFont(NSString *text, CGFloat size, BOOL bold);
+
 @interface LMCalcController : NSObject {
     NSWindow *window;
     LMCalcSurfaceView *surface;
