@@ -665,7 +665,7 @@ class ProjectStudioUnitTests(unittest.TestCase):
                 {'path': created['project_path']},
                 session_token=tok,
             )
-        self.assertEqual(approvals[-1][0], 'projectcenter_build_project')
+        self.assertEqual(approvals[-1][0].split(' ')[0], 'projectcenter_build_project')
 
         # Screen lock (`$LUMEN_RUN/locked`) immediately rejects all tiers, even in Full Access
         full_tok = self.ctrl.register_session(thread_id='studio-full', mode_getter=lambda: 'full_access')
@@ -1040,7 +1040,9 @@ class ProjectStudioUnitTests(unittest.TestCase):
             timer = self.docs_projects / 'Timer'
             timer.mkdir()
             built = self.ctrl.execute_tool('projectcenter_build_project', {'path': str(timer)}, session_token=tok)
-            self.assertEqual(asked[-1][:2], ('Allow projectcenter_build_project?', 'projectcenter_build_project'))
+            self.assertEqual(asked[-1][0], 'Build this project?')
+            # It runs what the project's files say, so "Allow in Thread" covers this project and no other.
+            self.assertRegex(asked[-1][1], r'^projectcenter_build_project [0-9a-f]{64}$')
             allow[0] = False
             del ran[:], asked[:]
             self.assertTrue(run(tok, timer)['ok'])
@@ -1169,7 +1171,7 @@ class ProjectStudioUnitTests(unittest.TestCase):
         self.assertTrue(self.ctrl.execute_tool('projectcenter_build_project', {'path': str(pdir)}, session_token=tok)['ok'])
         del chips[:]
         res = self.ctrl.execute_tool('projectcenter_verify_app', {'path': str(pdir)}, session_token=tok)
-        self.assertEqual(asked, ['Run this program?', 'Allow projectcenter_build_project?'])
+        self.assertEqual(asked, ['Run this program?', 'Build this project?'])
         self.assertTrue(res['ok'], res)
         self.assertEqual((res['runtime_errors'], res['warnings']), ([], []))
         self.assertEqual([c['id'] for c in res['cells']], ['light_default', 'dark_default', 'light_compact'])

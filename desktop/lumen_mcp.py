@@ -50,6 +50,7 @@ from urllib.parse import quote, unquote, urlsplit
 import uuid
 import zlib
 
+import assistant_approvals
 import vm_mcp
 
 try:
@@ -73,6 +74,7 @@ except ImportError:  # pragma: no cover
 
 CONFIG_FILENAME = 'lumenstep-mcp.json'
 SOCKET_FILENAME = 'lumen-mcp.sock'
+_MAX_REQUEST_BYTES = 1 << 20
 MCP_PROTOCOL_VERSION = '2024-11-05'
 SERVER_NAME = 'lumenstep-desktop'
 SERVER_VERSION = '0.10.0'
@@ -89,7 +91,23 @@ _PROTECTED_REL_PREFIXES: tuple[str, ...] = (
     '.kube',
     '.docker',
     '.netrc',
+    '.git-credentials',
+    '.npmrc',
+    '.pypirc',
+    '.pgpass',
     '.password-store',
+    '.pki',
+    '.mozilla',
+    '.thunderbird',
+    '.config/BraveSoftware',
+    '.config/chromium',
+    '.config/evolution',
+    '.config/gcloud',
+    '.config/gh',
+    '.config/git/credentials',
+    '.config/goa-1.0',
+    '.config/google-chrome',
+    '.config/rclone',
     '.local/share/keyrings',
     '.local/share/gnupg',
     '.config/lumenstep-mcp.json',
@@ -168,14 +186,15 @@ def is_protected_credential_path(target: str | Path, home: Path | None = None) -
 
 def keep_both_destination(dest: Path) -> Path:
     """Choose a non-colliding `Name (2).ext` path per LumenStep HIG Collisions rule."""
-    if not dest.exists():
+    # A link that leads nowhere holds its name too. Written to, it would make the file it points at.
+    if not os.path.lexists(dest):
         return dest
     stem = dest.stem
     suffix = dest.suffix
     parent = dest.parent
     for idx in range(2, 10000):
         candidate = parent / f'{stem} ({idx}){suffix}'
-        if not candidate.exists():
+        if not os.path.lexists(candidate):
             return candidate
     return parent / f'{stem}-{uuid.uuid4().hex[:8]}{suffix}'
 
@@ -4330,7 +4349,8 @@ class MCPController:
         self._calls_lock = threading.Lock()
         self.active_tool_calls = 0
         self.last_external_call: float | None = None
-        self._pool = ThreadPoolExecutor(max_workers=6)
+        # A call that waits for the person's answer keeps its thread, and the others go on.
+        self._pool = ThreadPoolExecutor(max_workers=24)
         self._recall_lock = threading.Lock()
         self._recall = None
         self._server_sock: socket.socket | None = None
@@ -4656,27 +4676,20 @@ class MCPController:
                 return {'behavior': 'deny', 'message': 'Interactive approval requires an active LumenAssistant thread.'}
             target_tool = str(args.get('tool_name') or 'Tool')
             tool_input = args.get('input') if isinstance(args.get('input'), dict) else {}
-            detail = json.dumps(tool_input, ensure_ascii=False)[:400]
-            approved = bool(
-                sess['permission_requester'](
-                    title=f'Allow {target_tool}?',
-                    detail=detail,
-                    tool_name=target_tool,
-                )
-            )
-            if approved:
+            if sess['permission_requester'](**assistant_approvals.request(target_tool, tool_input)):
                 return {'behavior': 'allow', 'updatedInput': tool_input}
             return {'behavior': 'deny', 'message': f'User denied {target_tool}.'}
 
         # Off is off in every mode. Full Access skips the questions, not the person's switch.
         if not self.config.enabled:
             raise PermissionError(TOOLS_OFF)
+        # So is the switch for programs outside Assistant. Full Access is what new conversations start in,
+        # and says nothing about a program that is no conversation.
+        if is_external and not self.config.allow_external_clis:
+            raise PermissionError(
+                'External Terminal & IDE access to lumen-mcp is turned off in System Settings → Actions & AI.'
+            )
         if not full_access:
-            if is_external and not self.config.allow_external_clis:
-                raise PermissionError(
-                    'External Terminal & IDE access to lumen-mcp is turned off in System Settings → Actions & AI.'
-                )
-
             tier = spec['tier']
             # Starting a program asks, as a write does, unless this conversation built it with approval.
             program = self._program_a_call_runs(name, args)
@@ -4694,6 +4707,9 @@ class MCPController:
                 if self.config.tier_write == 'off':
                     raise PermissionError('Saving items, changing settings and moving to Trash are set to Never in System Settings → Actions & AI.')
                 if sess is not None and callable(sess.get('permission_requester')):
+                    # The question names the place itself, not a link or a “..” that leads there.
+                    args = self._paths_as_they_are(name, args, sess)
+                    before = self._program_as_it_is(program) if program else None
                     if vm_write:
                         if not self.config.tier_read:
                             raise PermissionError('Enable Read & Inspect to review virtual machine changes.')
@@ -4708,13 +4724,21 @@ class MCPController:
                         request = dict(title='Add this to Listen?', tool_name=name,
                                        detail=f'{keeps}\nListen keeps a playlist or an audiobook it is opened with in its library.')
                     else:
-                        request = dict(title=f'Allow {name}?', detail=json.dumps(args, ensure_ascii=False)[:360],
-                                       tool_name=name)
+                        request = assistant_approvals.request(name, args, home=self.home_dir)
                     if not sess['permission_requester'](**request):
                         raise PermissionError(f'User declined {name}.')
-                    if vm_write and (not self.config.enabled or self.config.tier_write == 'off'
-                                     or not self.config.tier_read or self._resolve_session(session_token) != sess):
-                        raise PermissionError('Virtual machine access changed while awaiting approval.')
+                    # An answer can take minutes. It allows what was shown, if that is still allowed at all.
+                    if self._stopped or self.is_locked():
+                        raise PermissionError('LumenStep session is locked.')
+                    if (not self.config.enabled or self.config.tier_write == 'off'
+                            or (vm_write and not self.config.tier_read)
+                            or self._resolve_session(session_token) != sess):
+                        raise PermissionError('Virtual machine access changed while awaiting approval.' if vm_write
+                                              else 'Access changed while awaiting approval. Nothing was done.')
+                    if (self._paths_as_they_are(name, args, sess) != args
+                            or (program and (self._program_a_call_runs(name, args) != program
+                                             or self._program_as_it_is(program) != before))):
+                        raise PermissionError('The file changed while awaiting approval. Nothing was done.')
                 else:
                     raise PermissionError(
                         f'{name} modifies desktop state and requires inline approval in LumenAssistant (or Full Access mode).'
@@ -4769,26 +4793,14 @@ class MCPController:
             )
             if needs_explicit_owner_grant:
                 if sess is not None and callable(sess.get('permission_requester')):
-                    summary = json.dumps({'name': wbnd.get('name'), 'grants': wgrants, 'source': wsrc}, ensure_ascii=False)[:360]
-                    approved = bool(
-                        sess['permission_requester'](
-                            title=f'Approve persistent widget grants for {wbnd.get("name", "Widget")}?',
-                            detail=summary,
-                            tool_name=name,
-                        )
-                    )
-                    if not approved:
+                    if not sess['permission_requester'](**assistant_approvals.request(name, args)):
                         raise PermissionError(f'User declined persistent widget grants for {name}.')
                 else:
                     raise PermissionError(
                         f'{name} requests persistent widget grants or executable code and requires explicit user approval (Full Access does not auto-approve widget grants).'
                     )
 
-        allowed_folders = None
-        if not vm_write and sess is not None and callable(sess.get('folders_getter')):
-            raw_f = sess['folders_getter']()
-            if isinstance(raw_f, (list, tuple)):
-                allowed_folders = [Path(p).expanduser().resolve() for p in raw_f if p]
+        allowed_folders = None if vm_write else self._session_folders(sess)
 
         with self._calls_lock:
             self.active_tool_calls += 1
@@ -4845,6 +4857,36 @@ class MCPController:
                     pass
         return result
 
+    @staticmethod
+    def _session_folders(sess: dict | None) -> list[Path] | None:
+        if sess is None or not callable(sess.get('folders_getter')):
+            return None
+        raw = sess['folders_getter']()
+        return [Path(p).expanduser().resolve() for p in raw if p] if isinstance(raw, (list, tuple)) else None
+
+    _ASKED_PATHS = {
+        'files_write_text': ('path',),
+        'files_trash': ('paths',),
+        'files_move_or_copy': ('source', 'destination'),
+        'clip_export_subtitles': ('path', 'output_path'),
+    }
+
+    def _paths_as_they_are(self, name: str, args: dict, sess: dict | None) -> dict:
+        """The arguments with each file resolved and checked for Safe Mode, before anyone is asked about it."""
+        out = dict(args)
+        folders = self._session_folders(sess)
+
+        def checked(raw):
+            return str(self._check_safe_path(raw, full_access=False, allowed_folders=folders))
+
+        for key in self._ASKED_PATHS.get(name, ()):
+            value = args.get(key)
+            if isinstance(value, str) and value.strip():
+                out[key] = checked(value)
+            elif isinstance(value, list):
+                out[key] = [checked(item) for item in value if isinstance(item, str) and item.strip()]
+        return out
+
     def _check_vm_source(self, path: Path, sess: dict | None, full_access: bool):
         if is_protected_credential_path(path, home=self.home_dir):
             raise PermissionError('Credential files cannot be used as virtual machine images.')
@@ -4884,6 +4926,15 @@ class MCPController:
                 if not any(resolved == root or root in resolved.parents for root in allowed_folders):
                     raise PermissionError(f'Path {resolved} is outside this thread’s attached folders.')
         return resolved
+
+    _SEARCH_SECONDS = 8.0
+    _SEARCH_MOST = 400_000
+
+    def _refuse_with_credentials(self, folder: Path) -> None:
+        """Refuse to move, copy or trash a folder that has a shielded place somewhere inside."""
+        home = self.home_dir.resolve()
+        if any(folder in (home / rel).parents and os.path.lexists(home / rel) for rel in _PROTECTED_REL_PREFIXES):
+            raise PermissionError('That folder holds sign-in files and keys, which are blocked in Safe Mode.')
 
     def _dispatch_tool_impl(
         self,
@@ -5021,7 +5072,13 @@ class MCPController:
             q_low = q.casefold()
             is_glob = any(ch in q for ch in ('*', '?', '['))
             hits = []
+            deadline = time.monotonic() + self._SEARCH_SECONDS
+            looked = 0
             for dirpath, dirnames, filenames in os.walk(root):
+                looked += 1 + len(filenames)
+                if looked > self._SEARCH_MOST or time.monotonic() > deadline or self._stopped or self.is_locked():
+                    return {'query': q, 'matches': hits, 'complete': False,
+                            'note': 'Not every folder was searched. Search a smaller folder with path.'}
                 dpath = Path(dirpath)
                 dirnames[:] = [
                     d for d in dirnames
@@ -5038,19 +5095,25 @@ class MCPController:
                     if matched:
                         hits.append(str(candidate))
                         if len(hits) >= limit:
-                            return {'query': q, 'matches': hits}
-            return {'query': q, 'matches': hits}
+                            return {'query': q, 'matches': hits, 'complete': False}
+            return {'query': q, 'matches': hits, 'complete': True}
         if name == 'files_read_text':
             target = self._check_safe_path(args['path'], full_access=full_access, allowed_folders=allowed_folders)
             if not target.is_file():
                 raise FileNotFoundError(f'File not found: {target}')
-            raw = target.read_bytes()[:65536]
-            text = raw.decode('utf-8', errors='replace')
-            return {'path': str(target), 'content': text, 'truncated': target.stat().st_size > 65536}
+            with open(target, 'rb') as handle:
+                raw = handle.read(65537)
+            text = raw[:65536].decode('utf-8', errors='replace')
+            return {'path': str(target), 'content': text, 'truncated': len(raw) > 65536}
         if name == 'files_write_text':
             target = self._check_safe_path(args['path'], full_access=full_access, allowed_folders=allowed_folders)
             content = str(args.get('content') or '')
-            _atomic_write_private(target, content.encode('utf-8'), 0o644)
+            # A file that is there keeps who may read or run it. A private one must not open to everyone.
+            try:
+                mode = stat.S_IMODE(target.stat().st_mode)
+            except FileNotFoundError:
+                mode = 0o644
+            _atomic_write_private(target, content.encode('utf-8'), mode)
             return {'ok': True, 'path': str(target), 'bytes': len(content.encode('utf-8'))}
         if name == 'files_reveal':
             target = self._check_safe_path(args['path'], full_access=full_access, allowed_folders=allowed_folders)
@@ -5067,6 +5130,9 @@ class MCPController:
             ]
             if not checked:
                 raise ValueError('No valid paths to move to Trash.')
+            if not full_access:
+                for p in checked:
+                    self._refuse_with_credentials(Path(p))
             res = self._dbus_app_mcp_perform('org.lumenstep.files', 'trash', {'paths': checked})
             if res and res.get('ok'):
                 return res
@@ -5094,6 +5160,8 @@ class MCPController:
             dst_raw = self._check_safe_path(args['destination'], full_access=full_access, allowed_folders=allowed_folders)
             if not src.exists():
                 raise FileNotFoundError(f'Source does not exist: {src}')
+            if not full_access:
+                self._refuse_with_credentials(src)
             dest = (dst_raw / src.name) if dst_raw.is_dir() else dst_raw
             dest.parent.mkdir(parents=True, exist_ok=True)
             safe_dest = keep_both_destination(dest)
@@ -5102,7 +5170,8 @@ class MCPController:
                 shutil.move(str(src), str(safe_dest))
             else:
                 if src.is_dir():
-                    shutil.copytree(str(src), str(safe_dest))
+                    # A link is copied as a link. Followed, it would bring in files nobody was asked about.
+                    shutil.copytree(str(src), str(safe_dest), symlinks=True)
                 else:
                     shutil.copy2(str(src), str(safe_dest))
             return {'ok': True, 'operation': op, 'source': str(src), 'destination': str(safe_dest)}
@@ -7125,9 +7194,9 @@ class MCPController:
     def _serve_client(self, conn: socket.socket) -> None:
         try:
             conn.setblocking(True)
-            conn.settimeout(310.0)
+            conn.settimeout(10.0)  # to send the request; the answer to an approval may take longer
             buf = b''
-            while b'\n' not in buf and len(buf) < 262144:
+            while b'\n' not in buf and len(buf) <= _MAX_REQUEST_BYTES:
                 chunk = conn.recv(16384)
                 if not chunk:
                     break
@@ -7135,6 +7204,8 @@ class MCPController:
             line = buf.split(b'\n', 1)[0].strip()
             if not line:
                 return
+            if len(line) > _MAX_REQUEST_BYTES:
+                raise ValueError('This request is too large. Send at most 1 MB at a time.')
             req = json.loads(line.decode('utf-8'))
             if not isinstance(req, dict):
                 return
