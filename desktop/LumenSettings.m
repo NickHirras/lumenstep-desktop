@@ -274,7 +274,6 @@ static const Destination destinations[]={
     {6,@"displayOff",@"Turn display off after",@"screen blank dpms monitor power save"},
     {6,@"sleepDelay",@"Suspend after",@"put computer to sleep after automatic idle battery plugged in"},
     {6,@"lidAction",@"When laptop lid closes",@"suspend sleep clamshell docked cover external monitor"},
-    {6,@"suspend",@"Suspend",@"sleep"},
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
     {2,@"lock",@"Lock now",@"manual"},
     {17,@"ambient.enabled",@"On-Device Assistance",@"ambient semantic recall natural language launcher writing notification summaries meeting transcript organization classification indexing pause",3},
@@ -4669,9 +4668,9 @@ static BOOL wholeState(id message) {
         target:self action:@selector(review:)];
     if (review) {
         decision=[request copy];
-        // Suspending and granting consent lose nothing. Every other request here forgets or removes something.
+        // Granting consent loses nothing. Every other request here forgets or removes something.
         NSString *key=[request objectAtIndex:0];
-        [review setConstructive:[key isEqual:@"suspend"] || [key isEqual:@"assistant.fullAccessDefault"]
+        [review setConstructive:[key isEqual:@"assistant.fullAccessDefault"]
             || ([key isEqual:@"assistant.model"] && [[[request lastObject] firstObject] isEqual:@"install"])];
         [review setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
     }
@@ -5184,9 +5183,6 @@ static BOOL wholeState(id message) {
         }
         value=[NSArray arrayWithObjects:joining,typed,nil];
         [[controls objectForKey:@"password"] setStringValue:@""];
-    } else if ([key isEqual:@"suspend"]) {
-        [self review:@"Suspend this computer?" reason:@"Save your work before suspending." confirm:@"Suspend" request:[NSArray arrayWithObject:key]];
-        return;
     } else if ([sender isKindOfClass:[NSPopUpButton class]]) {
         NSInteger i=[(NSPopUpButton *)sender indexOfSelectedItem];
         if (i<0) return;
@@ -5526,23 +5522,23 @@ static BOOL wholeState(id message) {
 
     [self powerRulesFor:power live:live];
 
-    [self heading:@"Stay awake"];
+    // A choice for now ends by itself. The switches below it hold every time, until they are turned off.
+    [self heading:@"Stay awake for now"];
     BOOL awake=number(power,@"stayAwake")>0;
-    [[self choice:@"Stay awake" key:@"stayAwake"
+    [[self choice:@"Stay awake" detail:@"Just this once. Your usual times come back when it ends." key:@"stayAwake"
         items:words(@"Off|Keep awake|Keep awake and unlocked")
         index:number(power,@"stayAwake")] setEnabled:live];
     if (awake) [[self choice:@"For how long" key:@"stayAwakeDuration" items:field(power,@"stayAwakeDurations")
         index:number(power,@"stayAwakeDuration")] setEnabled:live];
     if ([text(power,@"inhibitors") length]) [self row:@"Keeping this computer awake" detail:text(power,@"inhibitors")];
+    [self heading:@"Stay awake automatically"];
     [[self check:@"Keep awake while AI agents work"
-          detail:laptop ? @"The screen still locks. Stops at 10% battery."
-                        : @"The screen still locks."
+          detail:laptop ? @"Every time they work. The screen still locks. Stops at 10% battery."
+                        : @"Every time they work. The screen still locks."
              key:@"agentKeepAwake" on:number(power,@"agentKeepAwake")] setEnabled:live];
     [[self check:@"Keep awake for remote sign-ins"
           detail:@"While plugged in and someone is using this computer from another one (SSH)."
              key:@"sshKeepAwake" on:number(power,@"sshKeepAwake")] setEnabled:live];
-
-    if (live) [self buttons:[NSArray arrayWithObject:[self button:@"Suspend…" key:@"suspend"]]];
 }
 - (void)users {
     NSDictionary *p=field(state,@"profile");

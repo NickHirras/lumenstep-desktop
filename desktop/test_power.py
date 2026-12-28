@@ -1013,6 +1013,7 @@ class PowerManagerTests(unittest.TestCase):
         detail = lambda **state: power.stay_awake_detail(state)
         self.assertEqual(detail(stayAwakeMode='unlocked', stayAwakeDuration='1h', stayAwakeRemaining=2520),
                          '42 min left · Will not lock or suspend')
+        self.assertEqual(detail(stayAwakeMode='awake', stayAwakeDuration='agents'), 'Until agents finish · Will not suspend')
         self.assertEqual(detail(stayAwakeMode='off', autoAwakeReasons=['Claude Code']), 'Awake while Claude Code runs')
         self.assertEqual(detail(stayAwakeMode='off', autoAwakeReasons=[]), '')
         self.assertEqual(power.power_caption(dict(source='On battery', powerWatts=11.4)), 'On battery · 11.4 W')

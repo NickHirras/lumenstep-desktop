@@ -261,7 +261,7 @@ def check_power(d):
                  chargeLimitSupported=1, chargeLimited=0, chargeLimitPending=0, hibernateSupported=1, hibernateAfter=0,
                  hibernateChoices=['Never', '30 minutes', '1 hour', '2 hours', '4 hours'], kbdBrightness=50,
                  autoSaverLevels=['Never', 'At 15%', 'At 20%', 'At 30%'], autoSaverLevel=2, agentKeepAwake=1, sshKeepAwake=1,
-                 stayAwakeDurations=['30 minutes', '1 hour'], sources=dict(battery=rule, ac=rule),
+                 stayAwakeDurations=['30 minutes', '1 hour', '2 hours', 'Until AI agents finish', 'Until you turn it off'], sources=dict(battery=rule, ac=rule),
                  displayOffChoices=['2 minutes', '5 minutes'], lockDelayChoices=['5 minutes', '10 minutes'],
                  sleepDelayChoices=['15 minutes', '30 minutes'])
     modes = dict(powerProfiles=['Power Saver', 'Balanced', 'Performance'], powerProfileIndex=1, powerProfileLabel='Balanced')
@@ -293,6 +293,25 @@ def check_power(d):
     page.under('hibernateAfter', hibernates)
     page.shot('power-hibernate')
     print('Power: the charge limit waits, succeeds and fails under its own switch')
+
+    # Staying awake for now and every time are apart, and nothing on the page suspends the computer.
+    page.show(power=power)
+    names = d.names()
+    assert 'Stay awake for now' in names and 'Stay awake automatically' in names, names
+    assert 'For how long' not in names and 'Suspend…' not in names, names
+    d.goto('caffeine')
+    time.sleep(0.6)     # the page scrolls to the row
+    d.click('stayAwake')
+    sent = d.press('Down', 'Return')
+    assert sent == [['stayAwake', 1]], sent
+    page.show(power=dict(power, stayAwake=1, stayAwakeDuration=2))
+    d.goto('remote sign-ins')
+    time.sleep(0.6)     # the page scrolls to the row
+    d.click('stayAwakeDuration')
+    sent = d.press('Down', 'Return')
+    assert sent == [['stayAwakeDuration', 3]], sent
+    page.show(power=dict(power, stayAwake=1, stayAwakeDuration=3, inhibitors='Keep Awake · Until agents finish'))
+    page.shot('power-stay-awake')
 
     # The brightness follows the drag, and nothing the shell reports moves it from under the pointer.
     page.show(brightness=40, power=power)

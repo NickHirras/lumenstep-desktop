@@ -122,7 +122,7 @@ def device_actions(data):
         mode = data.get('stayAwakeMode')
         if mode == 'off':
             yield '/power awake 1h', 'Keep Awake for an hour'
-            yield '/power awake agents', 'Keep Awake while agents run'
+            yield '/power awake agents', 'Keep Awake until agents finish'
             yield '/power keep-unlocked 1h', 'Review pausing the idle lock'
         elif mode:
             yield '/power awake off', f'Turn off {AWAKE_MODES.get(mode, "Keep Awake")}'
@@ -516,7 +516,7 @@ def power_awake(data):
     if mode:
         remaining, duration = data.get('stayAwakeRemaining'), data.get('stayAwakeDuration')
         if duration == 'agents':
-            parts.append('While agents run')
+            parts.append('Until agents finish')
         elif remaining is not None and duration != 'indefinite':
             parts.append(_minutes(max(1, remaining)) + ' left')
     if reasons := data.get('autoAwakeReasons'):
@@ -634,7 +634,7 @@ def _keep_unlocked(settings, args):
             return dict(lines=['Keep Unlocked is already off.'], requested=False)
         dispatch()
         return dict(lines=['Keep Unlocked off · Requested'], requested=True)
-    period = {'agents': 'while agents run', 'indefinite': 'until turned off'}.get(
+    period = {'agents': 'until agents finish', 'indefinite': 'until turned off'}.get(
         args[1], 'for ' + _minutes(AWAKE_TIMES.get(args[1], 0)))
     confirm = 'Turn on Keep Unlocked'
     lines = [f'{confirm} · {period}',

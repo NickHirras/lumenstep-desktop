@@ -196,7 +196,7 @@ def setting_page(key):
         return PAGES['typography']
     if prefix in ('gallery', 'startup', 'size', 'dodge', 'clock', 'timeZone', 'formats', 'widgets', 'place'):
         return PAGES['desktop']
-    if key in ('brightness', 'kbdBrightness', 'autoKeyboardBrightness', 'suspend', 'powerProfile', 'autoSaver', 'stayAwake',
+    if key in ('brightness', 'kbdBrightness', 'autoKeyboardBrightness', 'powerProfile', 'autoSaver', 'stayAwake',
                'stayAwakeDuration', 'chargeLimit', 'hibernateAfter', *POWER_CHOICES):
         return PAGES['power']
     if key in ('idle', 'lock'):
@@ -2886,9 +2886,6 @@ class Settings:
                     raise ValueError()
                 self.set_power_mode(profiles[value])
                 return
-            elif key == 'suspend' and SEAT and PERSONAL:
-                self.power_manager.prepare_suspend()
-                self.request(b'suspend')
             elif key == 'sink.test' and AUDIO:
                 self.test_output()
                 return

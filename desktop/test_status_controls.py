@@ -18,6 +18,7 @@ gi.require_version('Gtk', '3.0')
 gi.require_version('GtkLayerShell', '0.1')
 
 import live_values
+import session_exit
 import settings
 import status_controls as controls
 import wifi
@@ -448,11 +449,19 @@ class PowerSettingsTests(unittest.TestCase):
         self.settings.sync_power_indicator(dict(present=False))
         self.assertEqual(self.settings.battery.title, 'Power · AC power · Keep Unlocked')
 
-    def test_suspend_releases_stay_awake_first(self):
+    def test_the_session_menu_releases_stay_awake_before_it_suspends(self):
         self.edit('stayAwake', 1)
-        self.settings.request.reset_mock()
+        order = []
+        self.settings.request.side_effect = order.append
+        leaving = Mock(pending='suspend', status=dict(revision='suspend'), power=lambda action, _: order.append(action),
+                       later=lambda work, _: work())
+        leaving.desktop.settings = self.settings
+        session_exit.SessionExit.ask_power(leaving)
+        self.assertEqual(order, [b'idle', 'suspend'])
+        # Settings itself has nothing that suspends the computer.
+        order.clear()
         self.edit('suspend', '')
-        self.assertEqual([c.args[0] for c in self.settings.request.call_args_list], [b'idle', b'suspend'])
+        self.assertEqual(order, [])
 
     def test_charge_limit_waits_for_its_own_reply(self):
         ours, seat = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)

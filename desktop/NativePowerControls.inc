@@ -70,7 +70,7 @@ static NSArray *stayAwakeDurationTitles(void) {
     return [NSArray arrayWithObjects:@"30 min",@"1 hr",@"2 hr",@"AI work",@"Always",nil];
 }
 static NSArray *stayAwakeDurationNames(void) {
-    return [NSArray arrayWithObjects:@"30 minutes",@"1 hour",@"2 hours",@"While AI agents work",@"Until you turn it off",nil];
+    return [NSArray arrayWithObjects:@"30 minutes",@"1 hour",@"2 hours",@"Until AI agents finish",@"Until you turn it off",nil];
 }
 
 static BOOL parseBatteryGauge(NSDictionary *state, int *outPercent, BOOL *outCharging) {
