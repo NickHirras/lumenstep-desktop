@@ -115,6 +115,33 @@ int main(void)
     assert(![errors count] && [restored count] == 2);
     LETab *back = [restored lastObject];
     assert([back->doc->buffer isEqual:@"restored"] && !back->doc->dirty);
+    assert([s checkpoint:restored active:back error:NULL]);
+    // A file that is gone is mentioned once, and still comes back when it is there again.
+    assert(!unlink([missing fileSystemRepresentation]));
+    [errors removeAllObjects];
+    restored = [s restore:&index errors:errors];
+    assert([errors count] == 1);
+    assert([s checkpoint:restored active:[restored firstObject] error:NULL]);
+    [errors removeAllObjects];
+    restored = [s restore:&index errors:errors];
+    assert(![errors count] && [restored count] == 1);
+    assert([@"restored" writeToFile:missing atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert([[s restore:&index errors:errors] count] == 2);
+
+    // A list of documents that a failing disk has damaged must not keep Editor
+    // from starting, or anybody from their unsaved text.
+    NSString *manifest = [dir stringByAppendingPathComponent:@"Session.plist"];
+    for (NSData *damage in [NSArray arrayWithObjects:[NSData data], [@"( { path = " dataUsingEncoding:NSUTF8StringEncoding],
+                            [@"{ a = b; }" dataUsingEncoding:NSUTF8StringEncoding], nil]) {
+        assert([damage writeToFile:manifest atomically:YES]);
+        [errors removeAllObjects];
+        restored = [s restore:&index errors:errors];
+        LETab *rescued = [restored firstObject];
+        assert([errors count] == 1 && [restored count] == 1);
+        assert(rescued->doc->dirty && !rescued->doc->path && [rescued->doc->buffer isEqual:scratch->doc->buffer]);
+        assert(![fm fileExistsAtPath:manifest]);
+        assert([s checkpoint:restored active:rescued error:NULL]);
+    }
     [s release];
     assert([fm removeItemAtPath:dir error:NULL]);
     [pool drain];

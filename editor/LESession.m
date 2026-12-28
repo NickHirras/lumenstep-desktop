@@ -184,11 +184,11 @@ static BOOL Sync(NSString *path)
 - (BOOL)forward:(NSArray *)paths recordRecent:(BOOL)recordRecent
 {
     if (!flock(lockFD, LOCK_EX | LOCK_NB)) return NO;
-    if (errno != EWOULDBLOCK) [NSException raise:@"Editor" format:@"Cannot lock the session."];
+    if (errno != EWOULDBLOCK) [NSException raise:@"Editor" format:@"Another part of Editor is still starting. Try again in a moment."];
     NSString *prefix = recordRecent ? @"open-" : @"open-quiet-";
     NSString *name = [prefix stringByAppendingString:[[NSUUID UUID] UUIDString]];
     if (![paths writeToFile:[self file:name] atomically:YES])
-        [NSException raise:@"Editor" format:@"Could not forward open request"];
+        [NSException raise:@"Editor" format:@"The document could not be handed to the Editor window that is open. Check that there is space left, then try again."];
     return YES;
 }
 
@@ -207,17 +207,38 @@ static BOOL Sync(NSString *path)
     return result;
 }
 
+// The list of open documents cannot be read, after a failing disk for one. Set
+// it aside and bring back every draft as an untitled document: the text is
+// what matters, and Editor must start.
+- (NSArray *)recordsWithoutManifest:(NSString *)manifest errors:(NSMutableArray *)errors
+{
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *aside = [self file:[@"damaged-" stringByAppendingString:[[NSUUID UUID] UUIDString]]];
+    if (![fm moveItemAtPath:manifest toPath:aside error:NULL])
+        [NSException raise:@"Recovery" format:@"The list of your open documents could not be read. Your drafts are safe in “%@”.", directory];
+    NSMutableArray *records = [NSMutableArray array];
+    NSNumber *yes = [NSNumber numberWithBool:YES];
+    for (NSString *name in [[fm contentsOfDirectoryAtPath:directory error:NULL] sortedArrayUsingSelector:@selector(compare:)])
+        if (IsDraft(name))
+            [records addObject:[NSDictionary dictionaryWithObjectsAndKeys:name, @"draft", yes, @"wrap", yes, @"numbers", nil]];
+    [errors addObject:[records count]
+        ? @"The list of your open documents was damaged. Your unsaved text is back in untitled tabs. Save what you want to keep."
+        : @"The list of your open documents was damaged. Open them again from Files."];
+    return records;
+}
+
 - (NSArray *)restore:(NSUInteger *)index errors:(NSMutableArray *)errors
 {
     NSMutableArray *tabs = [NSMutableArray array];
     NSString *manifest = [self file:@"Session.plist"];
     NSArray *records = [NSArray arrayWithContentsOfFile:manifest];
-    if (!records && [[NSFileManager defaultManager] fileExistsAtPath:manifest])
-        [NSException raise:@"Recovery" format:@"Cannot read %@. Preserving session.", manifest];
+    if (![records isKindOfClass:[NSArray class]] && [[NSFileManager defaultManager] fileExistsAtPath:manifest])
+        records = [self recordsWithoutManifest:manifest errors:errors];
     [unavailable removeAllObjects];
     [late removeAllObjects];
     NSMutableSet *identities = [NSMutableSet set];
     for (NSDictionary *record in records) {
+        if (![record isKindOfClass:[NSDictionary class]]) continue;
         NSString *path = [record objectForKey:@"path"], *draft = [record objectForKey:@"draft"];
         NSString *encoding = [record objectForKey:@"encoding"], *error = nil;
         LEBuffer *b = nil;
@@ -235,9 +256,14 @@ static BOOL Sync(NSString *path)
             b = [[[LEBuffer alloc] initWithString:@""] autorelease];
         }
         if (!b) {
-            [errors addObject:[NSString stringWithFormat:@"%@ — %@", path ?: @"Untitled",
-                               error ?: @"Unreadable draft"]];
-            [unavailable addObject:record];
+            // It stays in the session and opens again when it is back. Say so
+            // once, and not at every start from then on.
+            if (![[record objectForKey:@"missed"] boolValue])
+                [errors addObject:[NSString stringWithFormat:@"%@ — %@", [path lastPathComponent] ?: @"Untitled",
+                                   error ?: @"The draft could not be read."]];
+            NSMutableDictionary *kept = [NSMutableDictionary dictionaryWithDictionary:record];
+            [kept setObject:[NSNumber numberWithBool:YES] forKey:@"missed"];
+            [unavailable addObject:kept];
             continue;
         }
         LETab *t = [[[LETab alloc] initWithBuffer:b path:path] autorelease];
@@ -266,7 +292,7 @@ static BOOL Sync(NSString *path)
             [b.fingerprint isEqual:[record objectForKey:@"fingerprint"]];
         if (draft || !path || t->doc->pendingBinding)
             t->doc->versionKey = [[record objectForKey:@"versionKey"] copy];
-        if (t->doc->pendingBinding) t->doc->saveError = [@"Saved. Retry linking version history." copy];
+        if (t->doc->pendingBinding) t->doc->saveError = [@"Saved, but earlier versions could not be kept." copy];
         t->doc->requiresSave = draft && [[record objectForKey:@"requiresSave"] boolValue];
         NSArray *states = [record objectForKey:@"views"];
         if (![states isKindOfClass:[NSArray class]] || ![states count]) states = [NSArray arrayWithObject:record];
@@ -336,7 +362,7 @@ static BOOL Sync(NSString *path)
     NSString *stage = [self file:[@"session-" stringByAppendingString:[[NSUUID UUID] UUIDString]]];
     NSArray *old = [NSArray arrayWithContentsOfFile:manifest];
     if (!old && [[NSFileManager defaultManager] fileExistsAtPath:manifest]) {
-        if (error) *error = @"Cannot read previous session. Recovery data was left intact.";
+        if (error) *error = @"Editor can’t keep drafts right now. Save your work yourself.";
         return NO;
     }
     NSMutableDictionary *documents = [NSMutableDictionary dictionary];
@@ -361,12 +387,12 @@ static BOOL Sync(NSString *path)
     if (!Sync(directory) || ![records writeToFile:stage atomically:NO] ||
         chmod([stage fileSystemRepresentation],0600) || !Sync(stage) ||
         rename([stage fileSystemRepresentation], [manifest fileSystemRepresentation])) {
-        if (error) *error = @"Unable to update the recovery session.";
+        if (error) *error = @"Editor can’t keep drafts right now. Save your work yourself.";
         unlink([stage fileSystemRepresentation]);
         goto failed;
     }
     if (!Sync(directory)) {
-        if (error) *error = @"Unable to sync the recovery session.";
+        if (error) *error = @"Editor can’t keep drafts right now. Save your work yourself.";
         return NO; // Either generation may be needed after a power loss.
     }
     for (LETab *t in tabs) {
