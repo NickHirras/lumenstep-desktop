@@ -714,7 +714,7 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
         if ([p length] > 0) [parts addObject:p];
     }
     if ([parts count] < 4 || [parts count] > 6) {
-        if (outError) *outError = @"Invalid FEN: expected 4 to 6 space-separated fields.";
+        if (outError) *outError = @"This is not a chess position";
         return NO;
     }
 
@@ -726,11 +726,11 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
 
     NSArray *ranks = [[parts objectAtIndex:0] componentsSeparatedByString:@"/"];
     if ([ranks count] != 8) {
-        if (outError) *outError = @"Invalid FEN: board must have 8 ranks.";
+        if (outError) *outError = @"This is not a chess position";
         return NO;
     }
 
-    int whiteKings = 0, blackKings = 0;
+    int whiteKings = 0, blackKings = 0, whitePieces = 0, blackPieces = 0;
     for (int ri = 0; ri < 8; ri++) {
         NSString *rStr = [ranks objectAtIndex:ri];
         int rank = 7 - ri;
@@ -741,11 +741,11 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
                 file += (int)(ch - '0');
             } else {
                 if (file >= 8) {
-                    if (outError) *outError = @"Invalid FEN: rank overflows 8 files.";
+                    if (outError) *outError = @"This is not a chess position";
                     return NO;
                 }
                 LCColor color = isupper((unsigned char)ch) ? LCColorWhite : LCColorBlack;
-                char lc = (char)tolower((unsigned char)ch);
+                char lc = ch < 128 ? (char)tolower(ch) : 0;
                 LCPieceType pt = LCPieceNone;
                 switch (lc) {
                     case 'p': pt = LCPiecePawn; break;
@@ -759,21 +759,32 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
                         else blackKings++;
                         break;
                     default:
-                        if (outError) *outError = [NSString stringWithFormat:@"Invalid FEN piece '%c'.", (char)ch];
+                        if (outError) *outError = @"This is not a chess position";
                         return NO;
                 }
+                if (pt == LCPiecePawn && (rank == 0 || rank == 7)) {
+                    if (outError) *outError = @"A pawn can’t be on the first or last row";
+                    return NO;
+                }
+                if (color == LCColorWhite) whitePieces++;
+                else blackPieces++;
                 pos.board[LCSquareMake(file, rank)] = LCPieceMake(pt, color);
                 file++;
             }
         }
         if (file != 8) {
-            if (outError) *outError = @"Invalid FEN: rank does not sum to 8 files.";
+            if (outError) *outError = @"This is not a chess position";
             return NO;
         }
     }
 
     if (whiteKings != 1 || blackKings != 1) {
-        if (outError) *outError = @"Invalid FEN: position must contain exactly one white king and one black king.";
+        if (outError) *outError = @"Each side needs one king";
+        return NO;
+    }
+
+    if (whitePieces > 16 || blackPieces > 16) {
+        if (outError) *outError = @"A side has more than 16 pieces";
         return NO;
     }
 
@@ -781,7 +792,12 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
     if ([sideStr isEqualToString:@"w"]) pos.sideToMove = LCColorWhite;
     else if ([sideStr isEqualToString:@"b"]) pos.sideToMove = LCColorBlack;
     else {
-        if (outError) *outError = @"Invalid FEN: active color must be 'w' or 'b'.";
+        if (outError) *outError = @"This is not a chess position";
+        return NO;
+    }
+
+    if (isKingInCheckPos(&pos, LCOppositeColor(pos.sideToMove))) {
+        if (outError) *outError = @"The king of the side that just moved is in check";
         return NO;
     }
 
@@ -795,11 +811,19 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
                 case 'k': pos.castling |= LCCastleBK; break;
                 case 'q': pos.castling |= LCCastleBQ; break;
                 default:
-                    if (outError) *outError = @"Invalid FEN: bad castling rights field.";
+                    if (outError) *outError = @"This is not a chess position";
                     return NO;
             }
         }
     }
+
+    // A king or rook that is not at home cannot castle.
+    if (pos.board[4] != LCPieceMake(LCPieceKing, LCColorWhite)) pos.castling &= ~(LCCastleWK | LCCastleWQ);
+    if (pos.board[7] != LCPieceMake(LCPieceRook, LCColorWhite)) pos.castling &= ~LCCastleWK;
+    if (pos.board[0] != LCPieceMake(LCPieceRook, LCColorWhite)) pos.castling &= ~LCCastleWQ;
+    if (pos.board[60] != LCPieceMake(LCPieceKing, LCColorBlack)) pos.castling &= ~(LCCastleBK | LCCastleBQ);
+    if (pos.board[63] != LCPieceMake(LCPieceRook, LCColorBlack)) pos.castling &= ~LCCastleBK;
+    if (pos.board[56] != LCPieceMake(LCPieceRook, LCColorBlack)) pos.castling &= ~LCCastleBQ;
 
     NSString *epStr = [parts objectAtIndex:3];
     if (![epStr isEqualToString:@"-"]) {
@@ -807,7 +831,7 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
         int direction = pos.sideToMove == LCColorWhite ? 8 : -8;
         if ([epStr length] != 2 || ep < 0 || LCSquareRank(ep) != (direction > 0 ? 5 : 2) ||
             pos.board[ep] || pos.board[ep-direction] != LCPieceMake(LCPiecePawn,LCOppositeColor(pos.sideToMove))) {
-            if (outError) *outError = @"Invalid FEN: bad en passant square.";
+            if (outError) *outError = @"This is not a chess position";
             return NO;
         }
         pos.epSquare = (int8_t)ep;
@@ -818,7 +842,7 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
         long long value = [field longLongValue];
         if ([field rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet]].location != NSNotFound ||
             value < (i == 5) || value > 1000000000) {
-            if (outError) *outError = @"Invalid FEN move counter.";
+            if (outError) *outError = @"This is not a chess position";
             return NO;
         }
         if (i == 4) pos.halfmoveClock = (int)value;
@@ -1165,7 +1189,9 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
 }
 
 - (BOOL)makeSANMove:(NSString *)sanRaw {
-    if (!sanRaw || [sanRaw length] == 0 || [self isGameOver]) return NO;
+    // Players may go on after a third repetition or fifty quiet moves, so a game
+    // that is read back is only over once someone ended it or cannot move.
+    if (!sanRaw || [sanRaw length] == 0 || [self hasDeclaredResult]) return NO;
     NSMutableString *s = [NSMutableString stringWithString:
         [sanRaw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]];
     // Strip trailing check/mate/annotation chars
@@ -1197,6 +1223,10 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
     }
 
     // Check promotion suffix (=Q or Q)
+    NSUInteger end = [s length];
+    if (end > 2 && [@"QRBN" rangeOfString:[s substringFromIndex:end - 1]].location != NSNotFound &&
+        ([s characterAtIndex:end - 2] == '8' || [s characterAtIndex:end - 2] == '1'))
+        [s insertString:@"=" atIndex:end - 1];
     LCPieceType promo = LCPieceNone;
     NSRange eq = [s rangeOfString:@"="];
     if (eq.location != NSNotFound && eq.location + 1 < [s length]) {
@@ -1415,12 +1445,13 @@ static NSInteger comparePieceValuesDesc(id a, id b, void *ctx) {
 
 - (BOOL)loadPGNOrFEN:(NSString *)text error:(NSString **)outError {
     if (!text) {
-        if (outError) *outError = @"Empty input.";
+        if (outError) *outError = @"There is no game or position here";
         return NO;
     }
+    if ([text hasPrefix:@"\uFEFF"]) text = [text substringFromIndex:1];
     NSString *trimmed = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if ([trimmed length] == 0) {
-        if (outError) *outError = @"File is empty.";
+        if (outError) *outError = @"There is no game or position here";
         return NO;
     }
 
@@ -1433,60 +1464,58 @@ static NSInteger comparePieceValuesDesc(id a, id b, void *ctx) {
         }
     }
 
-    // Parse PGN headers + movetext into a temporary game so failures don't corrupt current state
+    // Read into a temporary game so failures don't corrupt current state. Only the
+    // first game of a file is read: the tags of a second one end it.
     LCChessGame *tmp = [[[LCChessGame alloc] init] autorelease];
     NSString *customFEN = nil;
     NSString *resultTag = nil;
+    NSCharacterSet *spaces = [NSCharacterSet whitespaceCharacterSet];
+    NSMutableString *clean = [NSMutableString string];
+    BOOL comment = NO, moves = NO;
+    int variation = 0;
 
-    NSArray *lines = [trimmed componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
-    NSMutableString *moveText = [NSMutableString string];
-
-    for (NSString *rawLine in lines) {
-        NSString *line = [rawLine stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-        if ([line length] == 0) continue;
-        if ([line hasPrefix:@"["] && [line hasSuffix:@"]"]) {
+    for (NSString *rawLine in [trimmed componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSString *line = [rawLine stringByTrimmingCharactersInSet:spaces];
+        if ([line length] == 0 || (!comment && [line hasPrefix:@"%"])) continue;
+        if (!comment && [line hasPrefix:@"["] && [line hasSuffix:@"]"]) {
+            if (moves) break;
             NSRange q1 = [line rangeOfString:@"\""];
             NSRange q2 = [line rangeOfString:@"\"" options:NSBackwardsSearch];
             if (q1.location != NSNotFound && q2.location > q1.location) {
                 NSString *tagName = [[line substringWithRange:NSMakeRange(1, q1.location - 1)]
-                    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                    stringByTrimmingCharactersInSet:spaces];
                 NSString *tagVal = [line substringWithRange:NSMakeRange(q1.location + 1, q2.location - q1.location - 1)];
                 if ([tagName isEqualToString:@"FEN"]) customFEN = tagVal;
                 else if ([tagName isEqualToString:@"White"]) [tmp setWhitePlayerName:tagVal];
                 else if ([tagName isEqualToString:@"Black"]) [tmp setBlackPlayerName:tagVal];
                 else if ([tagName isEqualToString:@"Result"]) resultTag = tagVal;
             }
-        } else if (![line hasPrefix:@"%"]) {
-            // Strip ; line comments
-            NSRange semi = [line rangeOfString:@";"];
-            if (semi.location != NSNotFound) line = [line substringToIndex:semi.location];
-            [moveText appendString:line];
-            [moveText appendString:@" "];
+            continue;
         }
+        moves = YES;
+        // Leave out {comments}, the rest of a line after ; and (variations).
+        for (NSUInteger i = 0; i < [line length]; i++) {
+            unichar ch = [line characterAtIndex:i];
+            if (comment) comment = ch != '}';
+            else if (ch == '{') comment = YES;
+            else if (ch == ';') break;
+            else if (ch == '(') variation++;
+            else if (ch == ')' && variation > 0) variation--;
+            else if (variation == 0 && ch != '}') {
+                [clean appendString:[NSString stringWithCharacters:&ch length:1]];
+                continue;
+            }
+            [clean appendString:@" "];
+        }
+        [clean appendString:@" "];
     }
 
-    if (customFEN) {
-        if (![tmp loadFEN:customFEN error:outError]) return NO;
-    }
-
-    // Strip {...} comments and nested (...) variations
-    NSMutableString *clean = [NSMutableString stringWithCapacity:[moveText length]];
-    int braceDepth = 0, parenDepth = 0;
-    for (NSUInteger i = 0; i < [moveText length]; i++) {
-        unichar ch = [moveText characterAtIndex:i];
-        if (ch == '{' && parenDepth == 0) { braceDepth++; continue; }
-        if (ch == '}' && braceDepth > 0) { braceDepth--; [clean appendString:@" "]; continue; }
-        if (braceDepth > 0) continue;
-        if (ch == '(') { parenDepth++; continue; }
-        if (ch == ')' && parenDepth > 0) { parenDepth--; [clean appendString:@" "]; continue; }
-        if (parenDepth > 0) continue;
-        [clean appendFormat:@"%C", ch];
-    }
-
-    if (braceDepth || parenDepth) {
-        if (outError) *outError = @"Unfinished PGN comment or variation.";
+    if (customFEN && ![tmp loadFEN:customFEN error:outError]) return NO;
+    if (comment || variation) {
+        if (outError) *outError = @"The game stops in the middle of a comment";
         return NO;
     }
+    NSCharacterSet *notRemark = [[NSCharacterSet characterSetWithCharactersInString:@"!?+="] invertedSet];
     NSArray *tokens = [clean componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     for (NSString *tok in tokens) {
         if ([tok length] == 0) continue;
@@ -1509,15 +1538,17 @@ static NSInteger comparePieceValuesDesc(id a, id b, void *ctx) {
                 moveTok = [moveTok substringFromIndex:dot.location + 1];
             }
         }
-        if ([moveTok length] == 0) continue;
+        // Remarks on the move before: "!?" on its own, or "e.p."
+        if ([moveTok rangeOfCharacterFromSet:notRemark].location == NSNotFound || [moveTok isEqualToString:@"e.p."]) continue;
         if (![tmp makeSANMove:moveTok]) {
-            if (outError) *outError = [NSString stringWithFormat:@"Illegal or unrecognized SAN move '%@' in PGN.", moveTok];
+            if (outError) *outError = [NSString stringWithFormat:@"“%@” in move %d can’t be played",
+                [moveTok length] > 12 ? [moveTok substringToIndex:12] : moveTok, [tmp position].fullmoveNumber];
             return NO;
         }
     }
 
     if (![tmp plyCount] && !customFEN && !resultTag) {
-        if (outError) *outError = @"No game or position found.";
+        if (outError) *outError = @"There is no game or position here";
         return NO;
     }
     // Apply parsed game state to self

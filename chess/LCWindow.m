@@ -923,7 +923,7 @@ typedef enum {
         @"Lumen Slate", @"Warm Walnut", @"Tournament Sage",
         @"Starting position", @"Previous move (Page Up)", @"Next move (Page Down)",
         @"Return to live position (Escape)",
-        @"Save game…", @"Open game…", @"Copy FEN", @"Resign"
+        @"Save game…", @"Open game…", @"Copy position", @"Resign"
     };
 
     for (int i = 0; i < ButtonCount; i++) {
@@ -1147,7 +1147,7 @@ typedef enum {
         NSString *backup = [path stringByAppendingFormat:@".%@",[[NSUUID UUID] UUIDString]];
         if (![[NSFileManager defaultManager] moveItemAtPath:path toPath:backup error:NULL])
             path = [path stringByAppendingString:@".recovered"];
-        [self showError:@"Could not reopen the saved game. Original kept."];
+        [self showError:@"Could not reopen your last game. Its file was kept."];
     }
     checkpoint = [[LMCheckpoint alloc] initWithPath:path byteLimit:4*1024*1024];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(checkpointFinished:)
@@ -1267,7 +1267,7 @@ typedef enum {
 - (BOOL)prepareClose {
     if (closing || [checkpoint flush:[self session]]) return YES;
     if ([savedPGN isEqual:[game exportPGN]] || (![game plyCount] && !imported && ![game isGameOver])) return YES;
-    [self showError:@"Recovery failed. Save a PGN copy before closing."];
+    [self showError:@"Could not keep this game. Save a copy before you close."];
     return NO;
 }
 - (BOOL)windowShouldClose:(id)sender { return [self prepareClose]; }
@@ -1316,7 +1316,7 @@ typedef enum {
 - (BOOL)canRedo { return ![self isViewingHistory] && [game canRedo]; }
 - (BOOL)canRequestHint { return [self canEndGame] && !engineThinking && ![boardView isPromotionPending]; }
 - (NSString *)engineDisplayName {
-    return [uciEngine isAvailable] ? [uciEngine engineName] : @"Built-in AI";
+    return [uciEngine isAvailable] ? [uciEngine engineName] : @"Computer";
 }
 
 - (NSInteger)activeHighlightPly {
@@ -1332,7 +1332,7 @@ typedef enum {
 - (BOOL)isRequestingHint { return requestingHint; }
 - (NSString *)transientBannerText {
     if ([checkpoint failed]) return [savedPGN isEqual:[game exportPGN]] ?
-        @"PGN saved. Recovery unavailable." : @"Recovery failed. Save a PGN copy.";
+        @"Saved. Chess can’t reopen this game by itself." : @"Could not keep this game. Save a copy.";
     return failure ?: transientBanner;
 }
 - (NSString *)boardStatus {
@@ -1540,7 +1540,7 @@ typedef enum {
 }
 - (void)uciEngineDidFail:(LCUCIEngine *)engine reason:(NSString *)reason {
     [self syncPlayerNames];
-    [self showBanner:@"Using built-in computer"];
+    [self showBanner:@"Playing against the built-in opponent"];
     if (pendingEngineTag) { pendingEngineTag = 0; [self startFallback]; }
 }
 
@@ -1793,12 +1793,17 @@ typedef enum {
     return YES;
 }
 
+// Many collections are older than UTF-8. Their names are in Latin-1.
+static NSString *gameText(NSData *data) {
+    NSString *text = data ? [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease] : nil;
+    return text || !data ? text : [[[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding] autorelease];
+}
+
 - (BOOL)loadGameFromFile:(NSString *)path error:(NSString **)outError {
     if (!path || [path length] == 0) return NO;
-    NSError *err = nil;
-    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:&err];
+    NSString *text = gameText([NSData dataWithContentsOfFile:path]);
     if (!text) {
-        if (outError) *outError = [err localizedDescription] ?: @"Could not read file.";
+        if (outError) *outError = @"Could not read file.";
         return NO;
     }
     if (![self importText:text error:outError]) return NO;
@@ -1817,8 +1822,8 @@ typedef enum {
 - (void)gameFileRead:(LMLoad *)load {
     if ([load isStopped]) return;
     NSData *data = [load result];
-    NSString *text = data ? [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease] : nil;
-    NSString *err = data ? (text ? nil : @"Could not read file.") : [load failureMessage];
+    NSString *text = gameText(data);
+    NSString *err = data ? nil : [load failureMessage];
     if (err || ![self importText:text error:&err]) {
         [self showError:err ?: @"Load failed"];
         fprintf(stderr, "Failed to load %s: %s\n", [[load path] UTF8String], [(err ?: @"unknown error") UTF8String]);
@@ -1864,7 +1869,7 @@ typedef enum {
 - (void)openGamePanel:(id)sender {
     [(LCContentView *)surfaceView acknowledgeCommand:Open from:sender];
     NSOpenPanel *panel = [NSOpenPanel openPanel];
-    [panel setTitle:@"Open Chess Game (PGN or FEN)"];
+    [panel setTitle:@"Open Chess Game"];
     [panel setCanChooseFiles:YES];
     [panel setCanChooseDirectories:NO];
     [panel setAllowsMultipleSelection:NO];
@@ -1883,18 +1888,18 @@ typedef enum {
     [pb setString:fen forType:NSStringPboardType];
     fprintf(stderr, "Copied FEN: %s\n", [fen UTF8String]);
     fflush(stderr);
-    [self showBanner:@"FEN copied to clipboard"];
+    [self showBanner:@"Position copied"];
 }
 
 - (void)pasteFEN:(id)sender {
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
     NSString *text = [pb stringForType:NSStringPboardType];
     if (!text || [text length] == 0) {
-        [self showError:@"Clipboard has no FEN or PGN text"];
+        [self showError:@"Copy a game or a position first"];
         return;
     }
     NSString *err = nil;
-    if (![self importText:text error:&err]) [self showError:err ?: @"Invalid FEN or PGN"];
+    if (![self importText:text error:&err]) [self showError:err ?: @"This is not a chess game or position"];
 }
 
 // ---- NSWindowDelegate ----

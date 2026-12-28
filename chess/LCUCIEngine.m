@@ -92,7 +92,7 @@ static int movetimeForDifficulty(LCDifficulty diff) {
     nextTag = 1;
     readBuffer = [[NSMutableString alloc] init];
     enginePath = [[LCUCIEngine discoverEnginePath] copy];
-    engineName = [@"Built-in AI" copy];
+    engineName = [@"Computer" copy];
     return self;
 }
 
@@ -152,6 +152,14 @@ static int movetimeForDifficulty(LCDifficulty diff) {
             [self writeLine:@"setoption name Skill Level value 20"];
             break;
     }
+}
+
+// The engine speaks only when it was asked something, so an idle game does not
+// wake the computer.
+- (void)listen {
+    if (!pollTimer)
+        pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.015 target:self
+            selector:@selector(pollEngine:) userInfo:nil repeats:YES];
 }
 
 - (BOOL)start {
@@ -221,14 +229,7 @@ static int movetimeForDifficulty(LCDifficulty diff) {
     [readBuffer setString:@""];
 
     [self writeLine:@"uci"];
-
-    if (!pollTimer) {
-        pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.015
-                                                     target:self
-                                                   selector:@selector(pollEngine:)
-                                                   userInfo:nil
-                                                    repeats:YES];
-    }
+    [self listen];
     return YES;
 }
 
@@ -278,7 +279,7 @@ static int movetimeForDifficulty(LCDifficulty diff) {
 }
 
 - (NSString *)engineName {
-    return engineName ?: @"Built-in AI";
+    return engineName ?: @"Computer";
 }
 
 - (NSString *)enginePath {
@@ -304,6 +305,7 @@ static int movetimeForDifficulty(LCDifficulty diff) {
     queuedCommand = nil;
     searching = YES;
     searchStartTime = [NSDate timeIntervalSinceReferenceDate];
+    [self listen];
 }
 
 - (void)handleLine:(NSString *)line {
@@ -389,6 +391,10 @@ static int movetimeForDifficulty(LCDifficulty diff) {
         [self stopEngine];
         if ([delegate respondsToSelector:@selector(uciEngineDidFail:reason:)])
             [delegate uciEngineDidFail:self reason:@"Engine timed out."];
+    }
+    if (running && uciReady && !searching && !stopping) {
+        [pollTimer invalidate];
+        pollTimer = nil;
     }
 }
 

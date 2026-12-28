@@ -75,9 +75,9 @@
     [[mainMenu addItemWithTitle:@"Chess" action:NULL keyEquivalent:@""] setSubmenu:appMenu];
     [self addItemTo:appMenu title:@"New Game" action:@selector(menuNewGame:) target:self
       keyEquivalent:@"n" modifierMask:cmd tag:0];
-    [self addItemTo:appMenu title:@"New vs Computer" action:@selector(menuNewComputer:) target:self
+    [self addItemTo:appMenu title:@"New Game Against Computer" action:@selector(menuNewComputer:) target:self
       keyEquivalent:@"" modifierMask:0 tag:0];
-    [self addItemTo:appMenu title:@"New Local 2-Player" action:@selector(menuNewTwoPlayer:) target:self
+    [self addItemTo:appMenu title:@"New Game for Two Players" action:@selector(menuNewTwoPlayer:) target:self
       keyEquivalent:@"" modifierMask:0 tag:0];
     [appMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:appMenu title:@"Open Game…" action:@selector(menuOpenGame:) target:self
@@ -85,9 +85,9 @@
     [self addItemTo:appMenu title:@"Save Game…" action:@selector(menuSaveGame:) target:self
       keyEquivalent:@"s" modifierMask:cmd tag:0];
     [appMenu addItem:[NSMenuItem separatorItem]];
-    [self addItemTo:appMenu title:@"Copy FEN" action:@selector(menuCopyFEN:) target:self
+    [self addItemTo:appMenu title:@"Copy Position" action:@selector(menuCopyFEN:) target:self
       keyEquivalent:@"c" modifierMask:cmdShift tag:0];
-    [self addItemTo:appMenu title:@"Paste FEN / PGN" action:@selector(menuPasteFEN:) target:self
+    [self addItemTo:appMenu title:@"Paste Position or Game" action:@selector(menuPasteFEN:) target:self
       keyEquivalent:@"v" modifierMask:cmdShift tag:0];
     [appMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:appMenu title:@"Quit Chess" action:@selector(terminate:) target:NSApp

@@ -316,7 +316,7 @@ LUMEN_CHESS_ENGINE=builtin \
 bash /work/chess/start -LCMode computer -LCTheme sage -LCFile /tmp/sample.pgn >/out/chess-fallback.log 2>&1 &
 wait_active
 sleep 0.7
-grep -q "engine=Built-in AI" /out/chess-fallback.log
+grep -q "engine=Computer" /out/chess-fallback.log
 grep -q "Loaded game from /tmp/sample.pgn (plies=10)" /out/chess-fallback.log
 wtype -M ctrl -k h -m ctrl
 sleep .6

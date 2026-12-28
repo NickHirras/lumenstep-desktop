@@ -118,7 +118,7 @@ static void testCheckmateStalemateDraws(void) {
     CHECK([g status] == LCStatusDrawInsufficientMaterial, "K+B vs K insufficient material");
 
     // 50-move rule
-    CHECK([g loadFEN:@"4k3/8/8/8/8/8/4R3/4K3 w - - 100 60" error:NULL], "Load 50-move FEN");
+    CHECK([g loadFEN:@"4k3/8/8/8/8/8/3R4/4K3 w - - 100 60" error:NULL], "Load 50-move FEN");
     CHECK([g status] == LCStatusDrawFiftyMove, "Detected 50-move draw");
 
     // Threefold repetition
@@ -254,6 +254,34 @@ static void testRecovery(void) {
           [[g exportPGN] rangeOfString:@"21... Kf7"].location!=NSNotFound, "Black to move from arbitrary move number");
 }
 
+// Games and positions as other programs and sites write them.
+static void testOtherPrograms(void) {
+    LCChessGame *g = [[[LCChessGame alloc] init] autorelease];
+    CHECK([g loadPGNOrFEN:@"1. e4 {Good; better was d4} e5 2. Nf3 {a { b} Nc6 *" error:NULL] && [g plyCount]==4,
+          "A comment may hold a semicolon or a brace");
+    CHECK([g loadPGNOrFEN:@"1. e4 (1. d4 {odd :) face} d5) e5 ; the rest (is\n2. Nf3 *" error:NULL] && [g plyCount]==3,
+          "Brackets in comments do not count");
+    CHECK([g loadPGNOrFEN:@"[White \"First\"]\n[Black \"Second\"]\n\n1. e4 e5\n\n[White \"Third\"]\n[FEN \"4k3/8/8/8/8/8/8/4K3 w - - 0 1\"]\n\n1. Kd2 *"
+              error:NULL] && [g plyCount]==2 && [[g whitePlayerName] isEqual:@"First"], "Only the first game of a file is read");
+    NSMutableString *shuffle = [NSMutableString stringWithString:@"1. Nf3 Nf6"];
+    for (int i=0; i<30; i++) [shuffle appendString:@" Ng1 Ng8 Nf3 Nf6"];
+    [shuffle appendString:@" e4 e5 *"];
+    CHECK([g loadPGNOrFEN:shuffle error:NULL] && [g plyCount]==124 && ![g isGameOver], "Go on after repetitions and fifty moves");
+    CHECK([g loadPGNOrFEN:@"[FEN \"4k3/P7/8/8/8/8/8/4K3 w - - 0 1\"]\n\n1. a8Q+ !? *" error:NULL] &&
+          LCPieceTypeOf([g pieceAtSquare:56])==LCPieceQueen, "Promotion without a sign and a remark on its own");
+    CHECK([g loadPGNOrFEN:@"1. e4 a6 2. e5 d5 3. exd6 e.p. *" error:NULL] && [g plyCount]==5, "En passant that is spelled out");
+    CHECK([g loadPGNOrFEN:@"\uFEFF1. e4 *" error:NULL] && [g plyCount]==1, "A mark at the start of a file");
+    NSString *error = nil;
+    CHECK(![g loadPGNOrFEN:@"1. e4 e5 2. Ke3 *" error:&error] && [error isEqual:@"“Ke3” in move 2 can’t be played"], "Name the move that fails");
+
+    CHECK(![g loadFEN:@"4k3/8/8/8/8/8/8/K3R3 w - - 0 1" error:NULL], "The side that moved may not be in check");
+    CHECK(![g loadFEN:@"P3k3/8/8/8/8/8/8/4K3 w - - 0 1" error:NULL], "No pawn on the last row");
+    CHECK(![g loadFEN:@"4k3/8/8/8/QQQQQQQQ/8/QQQQQQQQ/4K3 b - - 0 1" error:NULL], "No more pieces than a set has");
+    CHECK(![g loadFEN:@"4k3/8/8/8/8/8/\u0150\u0150\u0150\u0150\u0150\u0150\u0150\u0150/4K3 w - - 0 1" error:NULL], "No letters of other scripts");
+    CHECK([g loadFEN:@"4k3/8/8/8/8/8/8/4K2R w KQkq - 0 1" error:NULL] && [[g currentFEN] isEqual:@"4k3/8/8/8/8/8/8/4K2R w K - 0 1"],
+          "Castling needs a king and a rook at home");
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     testInitialAndPerft();
@@ -263,6 +291,7 @@ int main(void) {
     testCheckmateStalemateDraws();
     testUndoRedoAndPGNRoundTrip();
     testRecovery();
+    testOtherPrograms();
     testFallbackAndStockfishUCI();
     testCancellation();
 

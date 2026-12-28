@@ -70,4 +70,4 @@ The test writes screenshots to `build/chess/screenshots/` and logs to `build/che
 
 ## Scope
 
-PGN imports replay the main line. Comments, variations and arbitrary tag metadata are not preserved. Games are untimed. The app adjudicates threefold repetition and the fifty-move rule automatically. The automated suite exercises the file commands directly, leaving interactive file panel navigation for manual checks.
+PGN imports replay the main line of the first game in a file, also past a third repetition or fifty quiet moves. Comments, variations and arbitrary tag metadata are not preserved. A position that cannot come up in a game, such as one where the side that just moved is in check, is refused. Games are untimed. The app adjudicates threefold repetition and the fifty-move rule automatically. The automated suite exercises the file commands directly, leaving interactive file panel navigation for manual checks.
