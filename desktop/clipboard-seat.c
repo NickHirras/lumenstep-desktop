@@ -88,17 +88,30 @@ struct entry {
 
 static void stop_scan(void);
 
+// Copied text can be a password. A copy that is offered, listed or on its way
+// to an app shares these bytes, and whoever lets go of them last wipes them.
+struct copied { gsize length; guint8 *data; };
+
+static void wipe_copied(gpointer data) {
+    struct copied *c = data;
+    explicit_bzero(c->data, c->length);
+    g_free(c->data);
+    g_free(c);
+}
+
+static GBytes *copied_bytes(GByteArray *array) {
+    struct copied *c = g_new(struct copied, 1);
+    c->length = array->len;
+    c->data = g_byte_array_free(array, FALSE);
+    return g_bytes_new_with_free_func(c->data, c->length, wipe_copied, c);
+}
+
 static void forget(void *item) {
     if (!item) return;
     struct entry *e = item;
     if (e->scan == SCANNING) stop_scan();
     if (e->expiry) g_source_remove(e->expiry);
-    if (e->masked) {
-        gsize n;
-        guint8 *data = g_bytes_unref_to_data(e->bytes, &n);
-        explicit_bzero(data, n);
-        g_free(data);
-    } else g_bytes_unref(e->bytes);
+    g_bytes_unref(e->bytes);
     g_clear_pointer(&e->preview, g_bytes_unref);
     g_free(e->masked);
     g_free(e->text);
@@ -932,7 +945,7 @@ static void complete(struct transfer *t, gboolean success) {
         g_clear_object(&t->decoder);
     }
     if (t->data) {
-        if (success) t->bytes = g_byte_array_free_to_bytes(t->data);
+        if (success) t->bytes = copied_bytes(t->data);
         else g_byte_array_unref(t->data);
         t->data = NULL;
     }

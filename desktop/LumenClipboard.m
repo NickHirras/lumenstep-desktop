@@ -581,7 +581,7 @@ static NSComparisonResult pinnedThenNewest(id a, id b, void *clips) {
     if (clip && clip->flags&ROW_SECRET) [self reveal];
 }
 - (void)pastePlain:(id)sender { if ([plain isEnabled] && ![plain isHidden]) [self invoke:plain]; }
-- (void)copyExtractedText:(id)sender { if ([list currentClip]->words) [self invoke:plain]; }
+- (void)copyExtractedText:(id)sender { Clip *clip=[list currentClip]; if (clip && clip->words) [self invoke:plain]; }
 - (void)askAssistant:(id)sender { if ([ask isEnabled]) [self invoke:ask]; }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     SEL action=[item action];
