@@ -14,6 +14,7 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenCheckpoint.inc"
 #import "../kit/LumenLoad.inc"
+#import "../kit/LumenSend.inc"
 #import "LMMediaSession.inc"
 
 static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned ink) {
@@ -1083,7 +1084,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [transcribing finish]; transcribing=nil;
     [filePlayer clearArtwork];
     if (castTargetId) {
-        LMCastStop();
+        [LMSend cast:LMCastStopCommand() target:nil then:NULL];
         [castTargetId release]; castTargetId=nil;
         [castTargetName release]; castTargetName=nil;
         castPaused=NO;
@@ -2037,12 +2038,8 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
 - (void)togglePlayPause:(id)sender {
     [error release]; error=nil;
     if (castTargetId) {
-        if (LMCastControlPlayback(@"toggle",0.0)) {
-            castPaused=!castPaused;
-            [self showToast:castPaused
-                ? [NSString stringWithFormat:@"Paused on %@", castTargetName ?: @"Device"]
-                : [NSString stringWithFormat:@"Casting to %@", castTargetName ?: @"Device"]];
-        }
+        [[LMSend cast:LMCastPlaybackCommand(@"toggle",0.0) target:self then:@selector(castToggled:)]
+            setContext:[NSNumber numberWithUnsignedInteger:castAsked]];
         return;
     }
     if (![engine currentTrack] && queueIndex>=0) [self loadIndex:queueIndex context:nil play:YES];
@@ -2088,11 +2085,11 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [self advance:[engine isPlaying]];
 }
 - (void)seekForward:(id)sender {
-    if (castTargetId) { LMCastControlPlayback(@"seek",MAX(0.0,[engine positionSeconds]+LMMediaSeekStepMs/1000.)); return; }
+    if (castTargetId) { [LMSend cast:LMCastPlaybackCommand(@"seek",MAX(0.0,[engine positionSeconds]+LMMediaSeekStepMs/1000.)) target:nil then:NULL]; return; }
     [engine seekByDelta:LMMediaSeekStepMs/1000.]; [bar refresh]; [filePlayer refreshClock];
 }
 - (void)seekBackward:(id)sender {
-    if (castTargetId) { LMCastControlPlayback(@"seek",MAX(0.0,[engine positionSeconds]-LMMediaSeekStepMs/1000.)); return; }
+    if (castTargetId) { [LMSend cast:LMCastPlaybackCommand(@"seek",MAX(0.0,[engine positionSeconds]-LMMediaSeekStepMs/1000.)) target:nil then:NULL]; return; }
     [engine seekByDelta:-LMMediaSeekStepMs/1000.]; [bar refresh]; [filePlayer refreshClock];
 }
 static NSString *LMAudioCastContentType(NSString *pathOrURL) {
@@ -2128,40 +2125,51 @@ static NSString *LMAudioCastContentType(NSString *pathOrURL) {
     NSString *tid = [dev objectForKey:@"id"];
     NSString *tName = [dev objectForKey:@"name"] ?: @"Device";
     double startSec = [track isStation] ? 0.0 : [engine positionSeconds];
-    if (LMCastStartMedia(tid, source, LMAudioCastContentType(source),
-                         [track title] ?: @"Listen",
-                         [track artist] ?: @"",
-                         [track isStation],
-                         startSec)) {
-        [castTargetId release]; castTargetId=[tid copy];
-        [castTargetName release]; castTargetName=[tName copy];
-        castPaused=NO;
-        castSavedMuted=[engine isMuted];
-        [engine setMuted:YES];
-        if ([engine isPlaying]) [engine pause];
-        [bar refresh];
-        [self showToast:[NSString stringWithFormat:@"Casting to %@", tName]];
-    } else {
-        [self showToast:[NSString stringWithFormat:@"Could not cast to %@", tName]];
-    }
+    // A television may take a while to answer: say so, and keep playing here until it has.
+    castAsked++;
+    [self showToast:[NSString stringWithFormat:@"Connecting to %@\u2026", tName]];
+    [[LMSend cast:LMCastMediaCommand(tid, source, LMAudioCastContentType(source), [track title] ?: @"Listen",
+                                     [track artist] ?: @"", [track isStation], startSec)
+           target:self then:@selector(castStarted:)]
+        setContext:[NSArray arrayWithObjects:tid, tName, [NSNumber numberWithUnsignedInteger:castAsked], nil]];
+}
+- (void)castStarted:(LMSend *)sent {
+    NSArray *asked=[sent context];
+    if ([[asked objectAtIndex:2] unsignedIntegerValue]!=castAsked) return;   // stopped, or cast elsewhere since
+    NSString *tName=[asked objectAtIndex:1];
+    if (![sent ok]) { [self showToast:[NSString stringWithFormat:@"Could not cast to %@", tName]]; return; }
+    if (!castTargetId) castSavedMuted=[engine isMuted];
+    [castTargetId release]; castTargetId=[[asked objectAtIndex:0] copy];
+    [castTargetName release]; castTargetName=[tName copy];
+    castPaused=NO;
+    [engine setMuted:YES];
+    if ([engine isPlaying]) [engine pause];
+    [bar refresh];
+    [self showToast:[NSString stringWithFormat:@"Casting to %@", tName]];
+}
+- (void)castToggled:(LMSend *)sent {
+    if (![sent ok] || !castTargetId || [[sent context] unsignedIntegerValue]!=castAsked) return;
+    castPaused=!castPaused;
+    [self showToast:castPaused
+        ? [NSString stringWithFormat:@"Paused on %@", castTargetName ?: @"Device"]
+        : [NSString stringWithFormat:@"Casting to %@", castTargetName ?: @"Device"]];
 }
 - (void)stopCasting:(id)sender {
     (void)sender;
+    castAsked++;                    // a cast on its way is not taken up when it answers
+    [LMSend cast:LMCastStopCommand() target:nil then:NULL];
     if (castTargetId) {
-        LMCastStop();
         [castTargetId release]; castTargetId=nil;
         [castTargetName release]; castTargetName=nil;
         castPaused=NO;
         [engine setMuted:castSavedMuted];
         [bar refresh];
         [self showToast:@"Stopped casting"];
-    } else {
-        LMCastStop();
     }
 }
 - (void)openCastingSettings:(id)sender {
     (void)sender;
-    LMCastOpenSettings();
+    [LMSend openCastSettings];
 }
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     if ([[menu title] isEqual:@"Cast Audio to Device"]) {
