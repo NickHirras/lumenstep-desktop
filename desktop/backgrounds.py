@@ -20,6 +20,7 @@ from art import wallpaper
 BUILTINS = ('Dusk', 'Dawn', 'Aurora', 'Dunes', 'Fjord', 'Canopy', 'Prism', 'Obsidian')
 COLLECTIONS = ('All backgrounds', 'LumenStep', 'System', 'My backgrounds')
 ALL, LUMENSTEP, SYSTEM, PERSONAL = range(len(COLLECTIONS))
+BUNDLED = Path(__file__).with_name('wallpaper-previews')
 BATCH = 8
 CACHE_SIZE = 512
 DISK_LIMIT = 2048
@@ -67,6 +68,12 @@ def thumbnail(name):
     return base64.b64encode(data.getvalue()).decode('ascii')
 
 
+def build_previews(directory):
+    directory.mkdir(exist_ok=True)
+    for name in BUILTINS:
+        (directory / (name + '.jpg')).write_bytes(base64.b64decode(thumbnail(name)))
+
+
 def images(path):
     if path.is_dir():
         for folder, dirs, files in os.walk(path):
@@ -76,6 +83,14 @@ def images(path):
                     yield Path(folder) / f
     else:
         yield path
+
+
+def system_roots(data_dirs, share=Path('/usr/share')):
+    for directory in data_dirs:
+        for folder in ('backgrounds', 'wallpapers'):
+            yield Path(directory)/folder
+    yield share/'images/desktop-base'
+    yield from (share/'desktop-base').glob('*/wallpaper')
 
 
 class Gallery:
@@ -117,10 +132,7 @@ class Gallery:
             return
         roots = []
         if self.index in (ALL, SYSTEM):
-            system = [Path(p)/d for p in GLib.get_system_data_dirs() for d in ('backgrounds', 'wallpapers')]
-            system.append(Path('/usr/share/images/desktop-base'))
-            system.extend(Path('/usr/share/desktop-base').glob('*/wallpaper'))
-            roots.extend(system)
+            roots.extend(system_roots(GLib.get_system_data_dirs()))
         if self.index in (ALL, PERSONAL):
             user = [Path(GLib.get_user_data_dir())/d for d in ('backgrounds', 'wallpapers')]
             pictures = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
@@ -198,10 +210,13 @@ class Gallery:
         if key in self.cache:
             self.cache.move_to_end(key)
             return key, None, self.cache[key]
-        if not self.cache_dir or name in BUILTINS:
+        if name in BUILTINS:
+            path = BUNDLED / (name + '.jpg')
+        elif self.cache_dir:
+            digest = hashlib.sha256(repr(('v1', key)).encode()).hexdigest()
+            path = self.cache_dir / (digest + '.jpg')
+        else:
             return key, None, None
-        digest = hashlib.sha256(repr(('v1', key)).encode()).hexdigest()
-        path = self.cache_dir / (digest + '.jpg')
         try:
             with path.open('rb') as stream:
                 data = stream.read(65536)
@@ -209,7 +224,7 @@ class Gallery:
                 return key, path, base64.b64encode(data).decode('ascii')
         except OSError:
             pass
-        return key, path, None
+        return key, None if name in BUILTINS else path, None
 
     def validate(self, name):
         key, path, preview = self.cached(name)
@@ -268,3 +283,38 @@ class Gallery:
                 item['preview'] = preview
                 self.remember(key, path, preview)
         return dict(generation=generation, start=start, items=items)
+
+
+def warm_system(share=Path('/usr/share')):
+    # Stay under the package data directory, including for symlinks.
+    # Bound the work so a huge collection cannot churn the disk cache.
+    gallery = Gallery(True)
+    gallery.trim_cache()
+    if not os.access(gallery.cache_dir, os.W_OK):
+        return
+    seen = set()
+    for root in system_roots([share], share):
+        if not root.resolve().is_relative_to(share) or not root.is_dir():
+            continue
+        for path in images(root):
+            try:
+                target = path.resolve()
+                if target in seen or not target.is_relative_to(share) or not target.is_file():
+                    continue
+                seen.add(target)
+                gallery.validate(str(path))
+            except ERRORS:
+                pass
+            if len(seen) >= CACHE_SIZE:
+                return
+
+
+if __name__ == '__main__':
+    import sys
+    if sys.argv[1:] == ['--warm-system']:
+        os.nice(15)
+        warm_system()
+    elif len(sys.argv) == 3 and sys.argv[1] == '--build-previews':
+        build_previews(Path(sys.argv[2]))
+    else:
+        raise SystemExit('Expected --warm-system or --build-previews DIRECTORY')

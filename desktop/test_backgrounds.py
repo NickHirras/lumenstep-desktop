@@ -26,6 +26,7 @@ gi.require_version('GdkPixbuf', '2.0')
 from gi.repository import GdkPixbuf
 
 import art
+import backgrounds
 from backgrounds import BUILTINS, PERSONAL, WORKERS, Gallery, render, thumbnail
 
 
@@ -124,6 +125,40 @@ class BackgroundTests(unittest.TestCase):
             self.assertEqual((pix.get_width(), pix.get_height()), (168, 94))
             thumbs.add(encoded)
         self.assertEqual(len(thumbs), len(BUILTINS))
+
+    def test_package_supplies_previews_without_rendering(self):
+        directory = self.root/'wallpaper-previews'
+        backgrounds.build_previews(directory)
+        with patch('backgrounds.BUNDLED', directory), patch('backgrounds.thumbnail', wraps=thumbnail) as make:
+            for personal in (True, False):
+                gallery = Gallery(personal)
+                gen = gallery.request('filter', backgrounds.LUMENSTEP)['generation']
+                items = gallery.previews(gen, 0)['items']
+                self.assertEqual([item['preview'] for item in items], [thumbnail(n) for n in BUILTINS])
+                gallery.request('pick', 'Dawn')
+            make.assert_not_called()
+            (directory/'Dawn.jpg').unlink()
+            Gallery(False).validate('Dawn')
+            make.assert_called_once_with('Dawn')
+            self.assertFalse((directory/'Dawn.jpg').exists())
+
+    def test_warm_only_system_files_and_reuse_across_login(self):
+        photo = self.picture('system/backgrounds/one.png')
+        other = self.picture('system/wallpapers/two.png')
+        private = self.picture('user/backgrounds/private.png')
+        (self.root/'system/backgrounds/alias.png').symlink_to(private)
+        with patch('backgrounds.thumbnail', wraps=thumbnail) as make:
+            backgrounds.warm_system(self.root/'system')
+            self.assertEqual([call.args[0] for call in make.call_args_list], [photo, other])
+            make.reset_mock()
+            backgrounds.warm_system(self.root/'system')
+            gallery = Gallery(True)
+            gallery.validate(photo)
+            gallery.validate(other)
+            make.assert_not_called()
+            render('Prism', 100, 150).write_to_png(photo)
+            backgrounds.warm_system(self.root/'system')
+            make.assert_called_once_with(photo)
 
     def test_collections(self):
         system = self.picture('system/wallpapers/Blue/contents/images/cloud.png')

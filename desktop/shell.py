@@ -276,6 +276,7 @@ class Desktop:
         self.dock_names = list(DOCK)
         self.layers = None
         self.views = {}
+        self.wallpaper_warmer = None
         self.gallery = backgrounds.Gallery(PERSONAL)
         self.background = self.gallery.current
         self.wall_pool = ThreadPoolExecutor(max_workers=1)
@@ -425,10 +426,13 @@ class Desktop:
                     if mode in RESTORE_MODES:
                         self.workspace.start_checkpoints()
                     return
+                live = first_sign_in.is_live()
+                if INSTALLED and not live:
+                    GLib.timeout_add_seconds(15, self.warm_wallpapers)
                 if os.getenv('LUMEN_OPEN') not in PROGRAMS:
                     if first_sign_in.due(
                             Path.home(), available='Welcome' in PROGRAMS, installed=INSTALLED, personal=PERSONAL,
-                            live=first_sign_in.is_live(), restart=self.restart, test=TEST,
+                            live=live, restart=self.restart, test=TEST,
                             current_logs=os.getenv('LUMEN_LOGS')):
                         # A first sign-in has no earlier session to bring back. Welcome is what opens.
                         if mode in RESTORE_MODES:
@@ -635,6 +639,17 @@ class Desktop:
 
     def _on_casting_pairing(self, req):
         self.settings.on_casting_pairing(req)
+
+    def warm_wallpapers(self):
+        # A separate process leaves the wallpaper worker free for Settings.
+        try:
+            proc = subprocess.Popen(['/usr/bin/python3', '-B', backgrounds.__file__, '--warm-system'],
+                                    stdin=subprocess.DEVNULL)
+        except OSError:
+            return False
+        self.wallpaper_warmer = proc
+        GLib.child_watch_add(proc.pid, lambda pid, status: setattr(proc, 'returncode', os.waitstatus_to_exitcode(status)))
+        return False
 
     def end_session(self):
         self.ambient.shutdown()
@@ -876,6 +891,8 @@ def main():
     finally:
         if getattr(desktop, 'captions', None):
             desktop.captions.shutdown()
+        if desktop.wallpaper_warmer is not None:
+            desktop.wallpaper_warmer.terminate()
         desktop.layers.stop()
     if TEST:
         if desktop.layers.had_failure:
