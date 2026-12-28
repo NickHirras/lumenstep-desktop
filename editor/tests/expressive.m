@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LEEditor.h"
 #include <assert.h>
+#include "open.h"
 #include <math.h>
 
 static void SpinFor(NSTimeInterval seconds) {
@@ -320,7 +321,7 @@ int main(void) {
     // Version history entrance & live GSThemeDidActivateNotification handling.
     NSString *filePath = [dir stringByAppendingPathComponent:@"Notes.md"];
     assert([@"# V1\n" writeToFile:filePath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
-    [c open:filePath];
+    openFile(c, filePath);
     [c->tab edit:NSMakeRange(4, 0) with:@" updated"];
     [c modified];
     assert([c save:c->tab as:NO]);
@@ -341,9 +342,9 @@ int main(void) {
     NSString *dupB = [subB stringByAppendingPathComponent:@"Guide.md"];
     assert([@"# A\n" writeToFile:dupA atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     assert([@"# B\n" writeToFile:dupB atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
-    [c open:dupA];
+    openFile(c, dupA);
     LETab *tabA = c->tab;
-    [c open:dupB];
+    openFile(c, dupB);
     LETab *tabB = c->tab;
     assert([[c titleForTab:tabA] isEqual:@"Guide.md · alpha"]);
     assert([[c titleForTab:tabB] isEqual:@"Guide.md · beta"]);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LEEditor.h"
 #include <assert.h>
+#include "open.h"
 
 static void paste(LEEditor *editor, NSString *s) {
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
@@ -149,7 +150,7 @@ int main(void) {
     assert(c->session && ![c->session forward:[NSArray array] recordRecent:YES]);
     NSString *path = [dir stringByAppendingPathComponent:@"draft.md"];
     assert([source writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
-    [c open:path];
+    openFile(c, path);
     t = c->tab;
     assert(c->markdown);
     [c command:@"Source"];

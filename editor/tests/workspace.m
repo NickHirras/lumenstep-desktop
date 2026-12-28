@@ -2,6 +2,7 @@
 #import "LEEditor.h"
 #import "../../kit/LumenRecents.h"
 #include <assert.h>
+#include "open.h"
 
 @interface FailingStore : LMVersions
 @end
@@ -61,7 +62,7 @@ static void checkBothChanged(LEEditor *app, NSString *dir) {
     NSString *path = [dir stringByAppendingPathComponent:@"Trip.txt"], *beside = [dir stringByAppendingPathComponent:@"Trip (2).txt"];
     NSString *third = [dir stringByAppendingPathComponent:@"Trip (3).txt"];
     assert([@"Start\n" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
-    [app open:path];
+    openFile(app, path);
     LEDocument *doc = app->tab->doc;
     [doc->history setGroupsByEvent:NO];
     replace(app, NSMakeRange(0,0), @"Mine ");
@@ -101,7 +102,7 @@ static void checkBothChanged(LEEditor *app, NSString *dir) {
 static void checkOthers(LEEditor *app, NSString *dir) {
     NSString *path = [dir stringByAppendingPathComponent:@"Shared.txt"];
     assert([@"Mine\n" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
-    [app open:path];
+    openFile(app, path);
     LEDocument *doc = app->tab->doc;
     assert([doc->path isEqual:path]);
     [doc->history setGroupsByEvent:NO];
@@ -162,7 +163,7 @@ int main(void) {
     [Preferences setObject:List(path) forKey:@"Recent"];
     [app build];
     assert(![Preferences objectForKey:@"Recent"] && !recentApps(path));
-    [app open:path];
+    openFile(app, path);
     LETab *first = app->tab;
     [app->recent update];
     assert([app->recent itemWithTitle:path] && [recentApps(path) objectForKey:@"Editor"]);
@@ -274,7 +275,7 @@ int main(void) {
     assert(!doc->pendingBinding && !doc->saveError && [stamp isEqual:[[LEBuffer openPath:path error:NULL] fingerprint]]);
     NSString *autoPath = [dir stringByAppendingPathComponent:@"Auto.txt"];
     assert([original writeToFile:autoPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
-    [peer open:autoPath];
+    openFile(peer, autoPath);
     assert([recentApps(autoPath) objectForKey:@"Editor"] && LMRecentForget(List(autoPath)));
     replace(peer, NSMakeRange(0,0), @"Automatically saved. ");
     assert([peer autoSave:peer->tab] && !recentApps(autoPath));
