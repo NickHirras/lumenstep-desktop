@@ -282,10 +282,16 @@
     [self saveVisit];
     [searchQuery release]; searchQuery = [query copy];
     searchDue = YES;
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(finishSearch) object:nil];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(searchLargeLibrary) object:nil];
     // Looking through a large library for every letter would hold up the next one.
-    if ([store takesLongToRead]) [self performSelector:@selector(finishSearch) withObject:nil afterDelay:0.25];
+    if ([store takesLongToRead]) [self performSelector:@selector(searchLargeLibrary) withObject:nil afterDelay:0.25];
     else [self finishSearch];
+}
+// Soon after opening, most articles still have to be prepared. Do that in short turns.
+- (void)searchLargeLibrary {
+    if (!searchDue || [self prepareTextFor:0.04]) { [self finishSearch]; return; }
+    [self updateStatus];
+    [self performSelector:@selector(searchLargeLibrary) withObject:nil afterDelay:0.001];
 }
 - (void)finishSearch {
     if (!searchDue) return;

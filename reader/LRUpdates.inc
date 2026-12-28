@@ -44,16 +44,18 @@
     [self updateStatus];
 }
 // Searching reads the text of every article. Prepare it while nothing else happens.
-- (void)prepareText {
-    NSTimeInterval until = [NSDate timeIntervalSinceReferenceDate] + 0.008;
+- (BOOL)prepareTextFor:(NSTimeInterval)seconds {
+    NSTimeInterval until = [NSDate timeIntervalSinceReferenceDate] + seconds;
     for (LRFeed *feed in [store feeds])
         for (LRArticle *article in [feed articles]) {
             if ([article hasPlainText]) continue;
             [article plainText];
-            if ([NSDate timeIntervalSinceReferenceDate] < until) continue;
-            [self performSelector:@selector(prepareText) withObject:nil afterDelay:0.05];
-            return;
+            if ([NSDate timeIntervalSinceReferenceDate] >= until) return NO;
         }
+    return YES;
+}
+- (void)prepareText {
+    if (![self prepareTextFor:0.008]) [self performSelector:@selector(prepareText) withObject:nil afterDelay:0.05];
 }
 - (void)updateStatus {
     if (!status) return;
@@ -80,6 +82,7 @@
         message = [NSString stringWithFormat:@"%@   ·   %@",[failure title],[failure lastError]];
         action = [fetcher isOfflineMode] ? nil : @"Retry";
     } else if (bannerIsError) { action = @"Dismiss"; selector = @selector(dismissBanner:); }
+    if (!message && searchDue) message = @"Searching…";
     if (!message) message = [NSString stringWithFormat:@"%@   ·   %lu downloaded article%@%@",
         [self scopeTitle],(unsigned long)[visibleArticles count],[visibleArticles count]==1 ? @"" : @"s",
         [fetcher isOfflineMode] ? @"   ·   Offline" : @""];

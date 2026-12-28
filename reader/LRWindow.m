@@ -27,6 +27,8 @@
 - (BOOL)saveLibrary;
 - (void)saveLibrarySoon;
 - (void)prepareText;
+- (BOOL)prepareTextFor:(NSTimeInterval)seconds;
+- (void)finishSearch;
 - (void)openStartupItems;
 - (BOOL)hasNothingYet;
 - (BOOL)available:(SEL)action;
