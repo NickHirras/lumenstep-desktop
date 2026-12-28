@@ -206,6 +206,20 @@ begin; key ctrl+v; await 'FilesConflict: That name is already in use' 60; sleep 
 key Return; await '1 complete, 0 failed' 90; row 'Paste onto a name in use, Keep Both' "$kind"
 test -s "$stick/Shopping copy.txt" || echo 'Keep Both did not write beside the name in use' >> /out/missing.log
 sleep 3
+# A duplicate is made at once and listed late. The next key acts on it, not on what it was made of.
+set_stick 'list=2500'
+begin; key ctrl+shift+d; await 'Duplicate   ·   1 complete' 30; sleep 4
+key F2; await 'FilesRename: begin Shopping copy 2.txt' 3; key Escape; sleep .3; row 'Duplicate a file, then Rename' 'late listing'
+set_stick $late
+# A folder made elsewhere since this one was listed is found by its path, and a slip is still said.
+mkdir "$stick/Made since"
+begin; go "$plugged/Made since"; await 'FilesPath: navigated' 15; row 'Go to a folder made since' "$kind"
+since | grep -Fq 'FilesPath: invalid' && echo 'a folder made since was said to be missing' >> /out/missing.log
+key ctrl+bracketleft; await 'Files: Recorder,' 15; sleep 4
+begin; go "$plugged/Mode since"; sleep 6; row 'Go to a folder that is not there' "$kind"
+since | grep -Eq 'FilesPath: invalid|is no longer here' || echo 'a folder that is not there was not said to be missing' >> /out/missing.log
+key Escape; go "$plugged"
+rmdir "$stick/Made since"; rm "$stick/Shopping copy 2.txt"; key ctrl+r; sleep 5
 begin; pick 5; key shift+Delete; await 'FilesReview: Delete' 60; sleep .5; shot jobs-delete-review
 key Escape; sleep .6; row 'Review before Delete Permanently, Cancel' "$kind"
 test -e "$stick/Letters.zip" || echo 'Cancel in the review deleted the file' >> /out/missing.log

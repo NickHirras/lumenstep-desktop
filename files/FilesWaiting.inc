@@ -198,6 +198,44 @@ static NSString *filesPlaceName(NSString *path)
     [self refresh];
     answering = NO;
     [self takePendingReveal];
+    [self takePendingMade];
+}
+
+// A completed transfer reveals its results, once their folder has listed
+// them: until then the next key would act on what was selected before.
+// Assistive selection-only requests use a separate path that leaves keyboard
+// focus unchanged.
+- (void)selectMade:(NSArray *)paths
+{
+    [pendingMade release]; pendingMade = [paths copy];
+    [madeBeside release]; madeBeside = [[collection selectedKeys] copy];
+    [self takePendingMade];
+}
+
+- (void)takePendingMade
+{
+    if (!pendingMade) return;
+    NSMutableIndexSet *indexes = [NSMutableIndexSet indexSet];
+    NSString *folder = resolveBrowsePath([self currentPath]);
+    NSUInteger here = 0;
+    BOOL caughtUp = NO;
+    for (NSString *path in pendingMade) {
+        BOOL inView = [resolveBrowsePath([path stringByDeletingLastPathComponent]) isEqual:folder];
+        if (inView && !caughtUp && ![[collection keys] containsObject:path]) caughtUp = [self catchUpWith:path];
+        if (inView) here++;
+    }
+    for (NSString *path in pendingMade) {
+        NSUInteger index = [[collection keys] indexOfObject:path];
+        if (index != NSNotFound) [indexes addIndex:index];
+    }
+    // Something else has been selected meanwhile, and that stands.
+    BOOL wanted = ![LMReview activeIn:[self window]] && [[collection selectedKeys] isEqual:madeBeside];
+    if (wanted && [indexes count] < here && folderPhase != LMWaitReady && folderPhase != LMWaitFailed) return;
+    [pendingMade release]; pendingMade = nil;
+    if (wanted && [indexes count] && [collection setIndexes:indexes]) {
+        [self syncSelection];
+        [self revealFocus];
+    }
 }
 
 // A file to select once its folder has said what it holds.
@@ -225,10 +263,27 @@ static NSString *filesPlaceName(NSString *path)
         if (renameRevealed) { renameRevealed = NO; [self beginRenameSelected:self]; }
         return;
     }
+    if ([self catchUpWith:pendingReveal]) { [self takePendingReveal]; return; }
     if (folderPhase == LMWaitReady || folderPhase == LMWaitFailed) {
         [pendingReveal release]; pendingReveal = nil;
         renameRevealed = NO;
     }
+}
+
+// The folder can answer just after its items were read for the screen. It then
+// stands as read while they are the ones from before. YES when a second look
+// brought the item.
+- (BOOL)catchUpWith:(NSString *)path
+{
+    if (folderPhase != LMWaitReady) return NO;
+    NSString *name = [path lastPathComponent];
+    for (FSNode *node in [LMFSNode nodesInFolder:resolveBrowsePath([self currentPath])]) {
+        if (![[node name] isEqual:name]) continue;
+        [self refresh];
+        for (FSNode *shown in items) if ([[shown name] isEqual:name]) return YES;
+        return NO;
+    }
+    return NO;
 }
 
 // ---- Changes the disk makes on a reader thread --------------------------------

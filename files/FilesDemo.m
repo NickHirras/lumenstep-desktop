@@ -1003,6 +1003,8 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     NSUInteger planning;
     LMBarButton *waitingRetryButton, *waitingBackButton;
     NSString *pendingReveal;
+    NSArray *pendingMade;
+    NSSet *madeBeside;
     LMOpener *opening;
     BOOL openingShown;
     FilesServer *connecting, *pendingServer;
@@ -1168,6 +1170,9 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (void)readFolderPhase;
 - (BOOL)isOpeningPath:(NSString *)path;
 - (void)revealWhenListed:(NSString *)path;
+- (void)selectMade:(NSArray *)paths;
+- (void)takePendingMade;
+- (BOOL)catchUpWith:(NSString *)path;
 - (void)layoutWaitingControls:(LMPalette)p;
 - (void)takePendingReveal;
 - (void)stopOpening:(id)sender;
@@ -2509,6 +2514,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [dropTargetPath release]; [dropHint release]; [favoriteDropHeading release];
     [hoverFolder release]; [springKey release]; [springPaths release];
     [unreadableFolder release];
+    [pendingMade release];
+    [madeBeside release];
     [renamingPath release];
     [reviewedDeletion release]; [renameStamp release];
     [contextTargetPath release];
@@ -7234,6 +7241,19 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     // there says how the wait stands and what it turned out to be.
     BOOL isDir = LMFSUnknown(target);
     if (!isDir && !LMFSExists(target, &isDir)) {
+        // That is what the listing of its folder says, which can be older than
+        // the place looked for. The disk is asked too, and decides.
+        LMDiskAsk *said = [[LMDisk shared] known:@"stat" path:[target stringByStandardizingPath]];
+        if (said && ![said isFinished] && [said waited] < LMDiskSilence) {
+            committingPathEdit = NO;
+            NSString *looking = [NSString stringWithFormat:@"Looking for “%@”…", [target lastPathComponent]];
+            if ([said waited] > .4 && ![statusMessage isEqual:looking]) [self showStatus:looking];
+            [self refocusPathField];
+            NSString *typed = [[raw copy] autorelease];
+            [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(commitPathAgain:) object:typed];
+            [self performSelector:@selector(commitPathAgain:) withObject:typed afterDelay:.1];
+            return;
+        }
         pathEditError = YES;
         pathContainer->hasError = YES;
         committingPathEdit = NO;
@@ -7259,6 +7279,11 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     } else {
         [self revealFile:target];
     }
+}
+
+- (void)commitPathAgain:(NSString *)typed
+{
+    if (pathEditing && [[pathField stringValue] isEqual:typed]) [self commitPathEdit:pathField];
 }
 
 - (void)revealFile:(NSString *)target

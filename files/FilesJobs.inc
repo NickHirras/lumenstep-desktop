@@ -79,17 +79,7 @@
     if (revealDir && ![revealDir isEqual:[self currentPath]] && ![LMReview activeIn:[self window]]) {
         [self navigate:revealDir record:YES];
     }
-    NSMutableIndexSet *indexes = [NSMutableIndexSet indexSet];
-    for (NSString *path in job->created) {
-        NSUInteger index = [[collection keys] indexOfObject:path];
-        if (index != NSNotFound) [indexes addIndex:index];
-    }
-    // A completed transfer reveals its results. Assistive selection-only
-    // requests use a separate path that leaves keyboard focus unchanged.
-    if ([indexes count] && ![LMReview activeIn:[self window]] && [collection setIndexes:indexes]) {
-        [self syncSelection];
-        [self revealFocus];
-    }
+    [self selectMade:job->created];
     FilesTransfer *only = [job->batch count] == 1 ? [job->batch firstObject] : nil;
     BOOL wrote = only && only->operation == FilesWriteImage && only->complete;
     BOOL formatted = only && only->operation == FilesFormatDrive && only->complete;
