@@ -901,12 +901,12 @@ class CaptureUnitTests(unittest.TestCase):
         svc.locked, svc.state, svc._opening, svc.channel = (lambda: True), 'picking', None, None
         svc.overlay = Mock(mode='selection')
         svc._scroll_abort_event, svc._scroll_stop_event = threading.Event(), threading.Event()
-        for name in ('restore_privacy', '_dismiss_resume_prompt', '_clear_inspect_state', '_sync_live_previews', '_with_outputs'):
+        for name in ('restore_privacy', '_dismiss_resume_prompt', '_clear_inspect_state', '_sync_live_previews', 'with_outputs'):
             setattr(svc, name, Mock())
         svc._lock_changed(None, None, None, capture.Gio.FileMonitorEvent.CREATED)
         svc.overlay._finish.assert_called_once_with(None)
         svc.show_dialog()
-        svc._with_outputs.assert_not_called()
+        svc.with_outputs.assert_not_called()
 
     def _finish(self, tmp, segments, *, state='recording', interrupted=False, usable=True, joined=True):
         svc = capture.Capture.__new__(capture.Capture)

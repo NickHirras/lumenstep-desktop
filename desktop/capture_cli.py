@@ -252,7 +252,7 @@ class CaptureServer(SeatServer):
             def known(future):
                 if peer in self.clients:
                     self._receive(None, None, peer, message, future.result())
-            controller._with_outputs(known)
+            controller.with_outputs(known)
             return
         if command == 'outputs':
             self._reply(peer, outputs=outputs)

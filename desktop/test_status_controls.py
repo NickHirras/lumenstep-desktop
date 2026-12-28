@@ -476,6 +476,33 @@ class PowerSettingsTests(unittest.TestCase):
         done(None)
         self.assertIn('Could not change', self.settings.note)
 
+    def test_a_window_to_cast_waits_for_the_displays(self):
+        desktop = self.settings.desktop = Mock()
+        layers = desktop.layers
+        layers.sizes = {'DP-1': (800, 600)}
+        cast = controls.CastingControls(self.settings)
+        cast._refresh_sources = Mock()
+        cast._windows = [dict(label='Notes')]
+        cast.native_output, cast.serial = 'DP-1', 1
+        cast._pick_window()
+        # Until they answer, nothing on the panel's loop waits and the popover stays.
+        layers.controls.start_pick.assert_not_called()
+        self.assertTrue(cast.is_open())
+        answer = desktop.capture.with_outputs.return_value
+        answer.result.side_effect = OSError
+        desktop.capture.with_outputs.call_args.args[0](answer)
+        kind, windows, outputs, picked = layers.controls.start_pick.call_args.args
+        self.assertEqual((kind, windows), ('window', cast._windows))
+        self.assertEqual(outputs, [dict(name='DP-1', x=0, y=0, width=800, height=600)])
+        self.assertFalse(cast.is_open())
+        picked(cast._windows[0])
+        self.assertEqual((cast.source_mode, cast.native_output), ('window', 'DP-1'))
+        # An answer that comes after the popover has closed starts nothing.
+        cast._pick_window()
+        cast.hide()
+        desktop.capture.with_outputs.call_args.args[0](answer)
+        layers.controls.start_pick.assert_called_once()
+
     def test_missing_seat_channel_is_reported(self):
         self.settings.desktop.leaving = Mock(channel=None)
         self.edit('chargeLimit', 1)

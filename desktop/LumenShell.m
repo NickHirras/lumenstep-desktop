@@ -577,6 +577,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     [bluetooth syncOutputs:walls];
     [network syncOutputs:walls];
     [quickSettings syncOutputs:walls];
+    [casting syncOutputs:walls];
     [workspaces syncOutputs:walls];
     [privacy syncOutputs:walls];
     [dictation syncOutputs:walls];

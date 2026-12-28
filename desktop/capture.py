@@ -3842,7 +3842,7 @@ class Capture:
         self.status_note = 'Capture cancelled.'
         self.publish()
 
-    def _with_outputs(self, then):
+    def with_outputs(self, then):
         """Ask for the displays away from the panel's loop, then go on with what they are."""
         future = self.display_pool.submit(discover_outputs)
         future.add_done_callback(lambda f: f.cancelled() or GLib.idle_add(then, f))
@@ -3869,7 +3869,7 @@ class Capture:
             return
         if self.channel:
             self._closed(self.channel)
-        self._opening = self._with_outputs(self._open_dialog)
+        self._opening = self.with_outputs(self._open_dialog)
 
     def _open_dialog(self, future):
         if self._opening is not future:
@@ -4843,7 +4843,7 @@ class Capture:
             self._set_state('idle')
             return
         self._set_state('pending')
-        self.preparing = self._with_outputs(self._capture_target)
+        self.preparing = self.with_outputs(self._capture_target)
 
     def _capture_target(self, future):
         if self.preparing is not future:
