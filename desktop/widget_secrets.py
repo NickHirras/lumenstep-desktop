@@ -43,6 +43,8 @@ class MemoryStore:
     widget whose files change cannot redirect a key the owner typed for somewhere else.
     """
 
+    may_wait = False    # for a person, or for another program
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._items: dict[str, dict[str, list[str]]] = {}     # widget id -> setting id -> [key, host]
@@ -98,8 +100,11 @@ class FileStore(MemoryStore):
 class KeyringStore:
     """The owner's Secret Service keyring. A read never raises a prompt; saving a key may ask to unlock."""
 
+    may_wait = True
+
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()           # for `_known`, never held while the keyring is asked
+        self._keyring_lock = threading.Lock()   # one request to the keyring at a time
         self._known: dict[tuple[str, str, str], str] = {}
 
     @staticmethod
@@ -138,15 +143,22 @@ class KeyringStore:
     def get(self, widget_id: str, key: str, host: str) -> str:
         if not host:
             return ''
+        entry = (widget_id, key, host)
+
+        def read(collection) -> str:
+            item = next(iter(collection.search_items(self._attributes(*entry))), None)
+            return item.get_secret().decode('utf-8', errors='replace') if item is not None else ''
+
         with self._lock:
-            if (widget_id, key, host) in self._known:
-                return self._known[(widget_id, key, host)]
-
-            def read(collection) -> str:
-                item = next(iter(collection.search_items(self._attributes(widget_id, key, host))), None)
-                return item.get_secret().decode('utf-8', errors='replace') if item is not None else ''
-
-            value = self._known[(widget_id, key, host)] = self._with_collection(read, may_prompt=False) or ''
+            if entry in self._known:
+                return self._known[entry]
+        with self._keyring_lock:
+            with self._lock:
+                if entry in self._known:
+                    return self._known[entry]
+            value = self._with_collection(read, may_prompt=False) or ''
+            with self._lock:
+                self._known[entry] = value
             return value
 
     def known(self, widget_id: str, key: str, host: str) -> bool:
@@ -164,21 +176,22 @@ class KeyringStore:
             collection.create_item(label or 'LumenStep widget key', self._attributes(widget_id, key, host),
                                    value.encode('utf-8'), replace=True)
 
-        with self._lock:
+        with self._keyring_lock:
             self._with_collection(save, may_prompt=True)
-            for known in [entry for entry in self._known if entry[:2] == (widget_id, key)]:
-                del self._known[known]
-            self._known[(widget_id, key, host)] = value
+            with self._lock:
+                for known in [entry for entry in self._known if entry[:2] == (widget_id, key)]:
+                    del self._known[known]
+                self._known[(widget_id, key, host)] = value
 
     def drop(self, widget_id: str) -> None:
-        with self._lock:
-            for known in [entry for entry in self._known if entry[0] == widget_id]:
-                del self._known[known]
+        def remove(collection) -> None:
+            for item in list(collection.search_items(self._attributes(widget_id))):
+                item.delete()
 
-            def remove(collection) -> None:
-                for item in list(collection.search_items(self._attributes(widget_id))):
-                    item.delete()
-
+        with self._keyring_lock:
+            with self._lock:
+                for known in [entry for entry in self._known if entry[0] == widget_id]:
+                    del self._known[known]
             self._with_collection(remove, may_prompt=False)
 
 

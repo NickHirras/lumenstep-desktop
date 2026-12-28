@@ -5752,11 +5752,13 @@ class WidgetBroker:
         self._draft_loading = False
         self._draft_serial = 0               # moves with every change to the draft; stale results are dropped
         self._draft_job: DraftJob | None = None
+        self._draft_adding = False      # its keys are on their way to the keyring
         self._draft_fetcher = WidgetHttpFetcher()
         self._draft_undo: list[tuple[dict[str, Any], str | None, str, str, bool]] = []
         self._draft_redo: list[tuple[dict[str, Any], str | None, str, str, bool]] = []
 
         self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix='lumen-widget')
+        self._keys_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='lumen-widget-keys')
         self._online_events: list[dict[str, Any]] = []
         self._online_reading = False
         self._online_read_again = False
@@ -7337,13 +7339,8 @@ class WidgetBroker:
                         w.last_good_data = compute_solar_sky(city, time_format=eff_settings.get('time_format'))
                 w.last_updated_ts = time.time()
                 w.last_error = ''
-            elif src_type == 'calendar.month':
-                w.last_good_data = self._resolve_calendar_month()
-                w.last_updated_ts = time.time()
-                w.last_error = ''
-            elif reader := self._store_reader(src_type, eff_settings, w.bundle):
-                if (self.desktop is not None and GLib is not None
-                        and os.environ.get('LUMEN_WIDGETS_SYNC_PROVIDERS') != '1'):
+            elif reader := self._store_reader(src_type, eff_settings, w.bundle, w.state):
+                if self._off_loop():
                     self._read_in_background(w, reader)
                     return
                 w.last_good_data = reader()
@@ -7363,10 +7360,13 @@ class WidgetBroker:
                 w.last_error = ''
             elif src_type == 'calendar.next':
                 background = self.desktop is not None and GLib is not None
-                w.last_good_data = self._resolve_calendar_next(
-                    eff_settings, online=self._online_events if background else None)
                 if background:
                     self._request_online_calendar()
+                if self._off_loop():
+                    self._read_next_event(w)
+                    return
+                w.last_good_data = self._resolve_calendar_next(
+                    eff_settings, online=self._online_events if background else None)
                 w.last_updated_ts = time.time()
                 w.last_error = ''
             elif src_type == 'contact.card':
@@ -7425,8 +7425,8 @@ class WidgetBroker:
 
         self._evaluate_until_predicate(w)
 
-    def _store_reader(self, src_type: str, settings: dict[str, Any],
-                      bundle: dict[str, Any]) -> Callable[[], dict[str, Any] | None] | None:
+    def _store_reader(self, src_type: str, settings: dict[str, Any], bundle: dict[str, Any],
+                      state: dict[str, Any]) -> Callable[[], dict[str, Any] | None] | None:
         """How to read a source that is somebody's folder, an app's files or another program."""
         if src_type == 'files.folder':
             return lambda: self._resolve_files_folder(settings, bundle)
@@ -7434,11 +7434,24 @@ class WidgetBroker:
             return lambda: self._resolve_files_photos(settings)
         if src_type == 'contact.card' and not (bundle.get('source') or {}).get('pinned'):
             return lambda: self._resolve_contact_card(settings)
+        if src_type == 'calendar.month':
+            return self._resolve_calendar_month
         if src_type == 'media.mpris':
             return lambda: self._resolve_media_mpris(settings)
+        if src_type == 'mail.peek' and self._plugin_registry.plugin_for_source(src_type) is not None:
+            return lambda: self._plugin_registry.resolve_source(src_type, self, settings, state)[1]
         if src_type in widget_producers.SOURCES:
             return lambda: widget_producers.resolve(src_type, settings, self.home_dir)
         return None
+
+    def _off_loop(self) -> bool:
+        """Under the shell, reading a file, a player or the keyring never happens on its main loop."""
+        return (self.desktop is not None and GLib is not None
+                and os.environ.get('LUMEN_WIDGETS_SYNC_PROVIDERS') != '1')
+
+    def _read_next_event(self, w: PlacedWidget) -> None:
+        self._read_in_background(w, lambda: self._resolve_calendar_next(
+            _effective_settings(w.bundle, w.settings), online=self._online_events))
 
     def _read_in_background(self, w: PlacedWidget, read: Callable[[], dict[str, Any] | None]) -> None:
         """A folder on a share that is gone, or a player that hangs, never holds up the shell."""
@@ -7558,19 +7571,48 @@ class WidgetBroker:
         name = f"LumenStep widget · {bundle.get('name') or 'Widget'} · {spec.get('label') or key}"
         self.secrets.put(widget_id, key, value, host or _secret_host(bundle, key), name)
 
-    def _drop_secrets(self, w: PlacedWidget, *, hold: bool) -> None:
-        """Take a widget's keys out of the keyring. `hold` keeps them in memory so Undo can put them back."""
+    def _with_keyring(self, work: Callable[[], None], then: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
+        """Do `work` on the keyring, then go on with what went wrong, or ''.
+
+        The keyring can wait for the person to unlock it, so under the shell the main loop never waits
+        with it: the answer then only says that the work has begun. Requests keep their order.
+        """
+        def run() -> str:
+            try:
+                work()
+            except widget_secrets.SecretError as exc:
+                return str(exc)
+            return ''
+
+        if not self.secrets.may_wait or not self._off_loop():
+            return then(run())
+
+        def finish(future: Any) -> bool:
+            if not self._stopping:
+                then(future.result())
+            return False
+
+        self._keys_executor.submit(run).add_done_callback(lambda future: GLib.idle_add(finish, future))
+        return {'ok': True}
+
+    def _drop_secrets(self, w: PlacedWidget) -> None:
+        """Take a widget's keys out of the keyring, and keep them in memory so Undo can put them back."""
         keys = list(secret_settings(w.bundle))
         if not keys:
             return
-        try:
-            if hold:
-                w.held_secrets = {
-                    key: (value, host) for key in keys
-                    if (host := _secret_host(w.bundle, key)) and (value := self.secrets.get(w.widget_id, key, host))}
+
+        def work() -> None:
+            w.held_secrets = {
+                key: (value, host) for key in keys
+                if (host := _secret_host(w.bundle, key)) and (value := self.secrets.get(w.widget_id, key, host))}
             self.secrets.drop(w.widget_id)
-        except widget_secrets.SecretError as exc:
-            print('Could not remove a widget key from the keyring:', exc, file=sys.stderr, flush=True)
+
+        def then(error: str) -> dict[str, Any]:
+            if error:
+                print('Could not remove a widget key from the keyring:', error, file=sys.stderr, flush=True)
+            return {'ok': not error}
+
+        self._with_keyring(work, then)
 
     def _run_weather_sync(self, w: PlacedWidget, eff_settings: dict[str, Any]) -> None:
         hosts = [h for h in self._declared_hosts(w.bundle) if h in widget_weather.HOSTS]
@@ -7793,20 +7835,12 @@ class WidgetBroker:
             GLib.idle_add(self._apply_online_calendar)
 
     def _apply_online_calendar(self) -> bool:
-        changed = False
         with self._lock:
             if self._stopping or self.is_locked():
                 return False
             for w in self._placed.values():
-                if (w.bundle.get('source') or {}).get('type') != 'calendar.next' or w.retired or w.occluded:
-                    continue
-                data = self._resolve_calendar_next(_effective_settings(w.bundle, w.settings), online=self._online_events)
-                if data != w.last_good_data:
-                    w.last_good_data = data
-                    w.last_updated_ts = time.time()
-                    changed = True
-        if changed:
-            self.publish_state()
+                if self._source_type(w.bundle) == 'calendar.next' and not w.retired and not w.occluded:
+                    self._read_next_event(w)
         return False
 
     def _resolve_files_folder(self, settings: dict[str, Any], bundle: dict[str, Any]) -> dict[str, Any] | None:
@@ -9359,7 +9393,7 @@ class WidgetBroker:
                 return {'ok': False, 'error': f'Widget {widget_id!r} not found.'}
             if self._expanded_group_id == widget_id:
                 self._expanded_group_id = ''
-            self._drop_secrets(pw, hold=True)
+            self._drop_secrets(pw)
             self._removed_undo.append(pw)
             for prefix in ('', 'cal:', 'folder:', 'store:', *(f'{name}:' for name in ONLINE_CALENDAR_REVISIONS)):
                 mon = self._file_monitors.pop(prefix + widget_id, None)
@@ -9413,27 +9447,37 @@ class WidgetBroker:
         with self._lock:
             if not self._removed_undo:
                 return {'ok': False, 'error': 'Nothing to undo.'}
-            pw = self._removed_undo[-1]
-            try:
-                for key, (value, host) in pw.held_secrets.items():
-                    self._store_secret(pw.widget_id, pw.bundle, key, value, host)
-            except widget_secrets.SecretError as exc:
-                return {'ok': False, 'error': str(exc)}
-            result = self.install_widget(
-                pw.bundle,
-                source_py=pw.source_py,
-                widget_id=pw.widget_id,
-                size=pw.size,
-                x=pw.x,
-                y=pw.y,
-                output=pw.output,
-                display_id=pw.display_id,
-                settings=pw.settings,
-                restored=pw,
-            )
-            if result['ok']:
-                self._removed_undo.pop()
+            pw = self._removed_undo.pop()
+
+        def work() -> None:
+            for key, (value, host) in pw.held_secrets.items():
+                self._store_secret(pw.widget_id, pw.bundle, key, value, host)
+
+        def restore(error: str) -> dict[str, Any]:
+            with self._lock:
+                result = self.install_widget(
+                    pw.bundle,
+                    source_py=pw.source_py,
+                    widget_id=pw.widget_id,
+                    size=pw.size,
+                    x=pw.x,
+                    y=pw.y,
+                    output=pw.output,
+                    display_id=pw.display_id,
+                    settings=pw.settings,
+                    restored=pw,
+                )
+                if not result['ok']:
+                    self._removed_undo.append(pw)
+                elif error:     # The widget is back. Its card says why it has no key.
+                    self._placed[pw.widget_id].last_error = error
+            if error:
+                self.publish_state()
             return result
+
+        if not secret_settings(pw.bundle):
+            return restore('')
+        return {'widget_id': pw.widget_id, **self._with_keyring(work, restore)}
 
     def bind_dropped_object(self, raw_path: str, *, place_immediately: bool = True, output: str = '') -> dict[str, Any]:
         """Tear-Off / Drop-to-Bind: turn a folder, .ics, .vcf, or note into a live widget."""
@@ -9625,6 +9669,11 @@ class WidgetBroker:
             return 'The media player did not accept the action.'
         return None
 
+    def _perform_mpris_action_async(self, w: PlacedWidget | None, action: str) -> None:
+        self._perform_mpris_action(action)
+        if w is not None:
+            GLib.idle_add(lambda: (self._refresh_widget(w, reason='action'), False)[1])
+
     def _perform_continuity_action(self, action: str, device_id: str, dropped_paths: list[str]) -> str | None:
         svc = getattr(self.desktop, 'continuity', None)
         peer = self._resolve_continuity_peer()
@@ -9713,6 +9762,10 @@ class WidgetBroker:
                 return {'ok': True}
             media_action = src_type == 'media.mpris' and act in MPRIS_ACTIONS
             phone_action = src_type == 'continuity.peer' and act in ('continuity.toggle_hotspot', 'continuity.send_files')
+            if media_action and self._off_loop():
+                # A player that hangs takes its time over the answer, and the panel must not wait with it.
+                self._executor.submit(self._perform_mpris_action_async, w, act)
+                return {'ok': True}
             if media_action:
                 error = self._perform_mpris_action(act)
             elif phone_action:
@@ -11368,7 +11421,7 @@ class WidgetBroker:
             self.draft_redo()
         elif op == 'draft_commit':
             with self._lock:
-                if self._draft_bundle is None or self._draft_job is not None:
+                if self._draft_bundle is None or self._draft_job is not None or self._draft_adding:
                     return {'ok': False, 'error': 'There is no finished draft to add.'}
                 bnd = deepcopy(self._draft_bundle)
                 src = self._draft_source_py
@@ -11378,26 +11431,37 @@ class WidgetBroker:
                          if key in secret_settings(bnd) and pair[1] == _secret_host(bnd, key)}
             output = str(msg.get('output') or '')
             wid = edit_id or f'w-{uuid.uuid4().hex[:8]}'
-            try:    # the keys go to the keyring first, so the widget's first reading can use them
+
+            def work() -> None:
                 for key, (value, host) in typed.items():
                     self._store_secret(wid, bnd, key, value, host)
-            except widget_secrets.SecretError as exc:
+
+            def add(error: str) -> dict[str, Any]:
                 with self._lock:
-                    self._draft_say('error', str(exc))
-                self.publish_state()
-                return {'ok': False, 'error': str(exc)}
-            res = self.install_widget(bnd, source_py=src, widget_id=wid, size=sz,
-                                      output='' if edit_id else output)
-            if not res.get('ok') and typed and not edit_id:
-                self.secrets.drop(wid)
-            if res.get('ok'):
-                if edit_id and output:  # An edit keeps its cell unless it changes displays.
-                    self.set_widget_output(edit_id, output)
-                with self._lock:
-                    self._draft_clear()     # the next visit to Create starts fresh
-                    self._studio_mode = 'installed'
-                self.publish_state()
-            return res
+                    self._draft_adding = False
+                    if error:
+                        self._draft_say('error', error)
+                if error:
+                    self.publish_state()
+                    return {'ok': False, 'error': error}
+                res = self.install_widget(bnd, source_py=src, widget_id=wid, size=sz,
+                                          output='' if edit_id else output)
+                if not res.get('ok') and typed and not edit_id:
+                    self._with_keyring(lambda: self.secrets.drop(wid), lambda problem: {'ok': not problem})
+                if res.get('ok'):
+                    if edit_id and output:  # An edit keeps its cell unless it changes displays.
+                        self.set_widget_output(edit_id, output)
+                    with self._lock:
+                        self._draft_clear()     # the next visit to Create starts fresh
+                        self._studio_mode = 'installed'
+                    self.publish_state()
+                return res
+
+            if not typed:
+                return add('')
+            # The keys go to the keyring first, so the widget's first reading can use them.
+            self._draft_adding = True
+            return {'widget_id': wid, **self._with_keyring(work, add)}
         elif op == 'widget_reveal_files':
             return self.reveal_widget_files(str(msg.get('widget_id') or ''))
         elif op == 'widget_move':
@@ -11586,13 +11650,17 @@ class WidgetBroker:
                 if w is not None and skey in secret_settings(w.bundle):
                     if not str(sval or '').strip():
                         return None     # leaving the field empty keeps the saved key
-                    try:
-                        self._store_secret(wid, w.bundle, skey, str(sval))
-                    except widget_secrets.SecretError as exc:
-                        w.last_error = str(exc)     # the key in use is unchanged, so there is nothing to read again
-                    else:
-                        w.last_error, w.crash_count = '', 0
-                        self._refresh_widget(w, reason='action', sync_python=True)
+
+                    def saved(error: str) -> dict[str, Any]:
+                        with self._lock:
+                            w.last_error = error    # the key in use is unchanged, so there is nothing to read again
+                            if not error:
+                                w.crash_count = 0
+                                self._refresh_widget(w, reason='action', sync_python=True)
+                        self.publish_state()
+                        return {'ok': not error}
+
+                    self._with_keyring(lambda: self._store_secret(wid, w.bundle, skey, str(sval)), saved)
                 elif w is not None and skey:
                     if isinstance(sval, str) and (sval.startswith('/') or sval.startswith('~')):
                         if is_protected_path(Path(os.path.expanduser(sval))):
@@ -11636,21 +11704,29 @@ class WidgetBroker:
                 w = self._placed.get(wid)
                 if w is not None:
                     copy_id = f'w-{uuid.uuid4().hex[:8]}'
-                    try:    # the copy reads the same service, so it gets the same keys
+
+                    def work() -> None:     # the copy reads the same service, so it gets the same keys
                         for key in secret_settings(w.bundle):
                             host = _secret_host(w.bundle, key)
                             if value := self.secrets.get(wid, key, host):
                                 self._store_secret(copy_id, w.bundle, key, value, host)
-                    except widget_secrets.SecretError as exc:
-                        w.last_error = str(exc)
-                    self.install_widget(
-                        json.loads(json.dumps(w.bundle)),
-                        source_py=w.source_py,
-                        widget_id=copy_id,
-                        size=w.size,
-                        output='' if w.parked_display else w.output,
-                        settings=dict(w.settings),
-                    )
+
+                    def copy(error: str) -> dict[str, Any]:
+                        if error:
+                            w.last_error = error
+                        return self.install_widget(
+                            json.loads(json.dumps(w.bundle)),
+                            source_py=w.source_py,
+                            widget_id=copy_id,
+                            size=w.size,
+                            output='' if w.parked_display else w.output,
+                            settings=dict(w.settings),
+                        )
+
+                    if secret_settings(w.bundle):
+                        self._with_keyring(work, copy)
+                    else:
+                        copy('')
         elif op == 'widget_remove':
             self.remove_widget(str(msg.get('widget_id') or ''))
         elif op == 'place_changed':

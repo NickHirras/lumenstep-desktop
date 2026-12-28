@@ -2181,8 +2181,92 @@ def load(ctx):
         self.assertNotIn(threading.main_thread(), threads)
         self.assertIsNone(broker._placed[wid].last_good_data)
         idle[0]()
+        _wait_until(lambda: broker._placed[wid].last_good_data, timeout=5, step=0.01)
         self.assertEqual(broker._placed[wid].last_good_data['title'], 'Planning')
         broker.desktop = None
+
+    def test_45b_nothing_a_widget_waits_for_holds_up_the_shell(self) -> None:
+        """The keyring waits for a person, a player can hang, and Mail or Calendar can sit on a slow disk."""
+        class Locked(widget_secrets.MemoryStore):
+            may_wait = True
+
+            def put(self, *args, **options):
+                threads.append(threading.current_thread())
+                release.wait(5)
+                if refuse:
+                    raise widget_secrets.SecretError(widget_secrets.LOCKED)
+                super().put(*args, **options)
+
+            def drop(self, widget_id):
+                threads.append(threading.current_thread())
+                super().drop(widget_id)
+
+        bundle = {'widget': 1, 'name': 'Sky', 'private': False, 'sizes': ['small'], 'empty': 'None', 'sample': {'t': '1'},
+                  'source': {'type': 'python', 'file': 'source.py', 'hosts': ['api.sky.example']},
+                  'grants': {'hosts': ['api.sky.example']},
+                  'settings': {'api_key': {'type': 'secret', 'label': 'API key', 'host': 'api.sky.example'}},
+                  'view': {'type': 'column', 'children': [{'type': 'text', 'text': '$t'}]}}
+        release, threads, idle, refuse = threading.Event(), [], [], False
+        broker, _root = self._widget_broker()
+        broker.secrets = Locked()
+        placed = broker.install_widget(bundle, source_py='def render(ctx):\n    return {"t": "1"}\n')
+        self.assertTrue(placed['ok'], placed)
+        wid = placed['widget_id']
+        others = [self._install_template(broker, name) for name in ('up-next-calendar', 'mail-peek', 'now-playing')]
+
+        def settle():
+            _wait_until(lambda: idle, timeout=5, step=0.01)
+            while idle:
+                call, args = idle.pop(0)
+                call(*args)
+
+        def slow(*_args, **_kwargs):
+            threads.append(threading.current_thread())
+            release.wait(5)
+
+        broker.desktop = SimpleNamespace(settings=None)
+        try:
+            with patch.dict(os.environ, {'LUMEN_WIDGETS_SYNC_PROVIDERS': '0'}), \
+                    patch.object(widgets.GLib, 'idle_add', lambda call, *args: idle.append((call, args))), \
+                    patch.object(widgets.clock_calendar, 'read_local_events_in_range', side_effect=slow, return_value=[]), \
+                    patch.object(widgets.clock_calendar, 'fetch_online_events_in_range', return_value=[]), \
+                    patch.object(broker, 'read_local_mail_peek', side_effect=slow), \
+                    patch.object(broker, '_perform_mpris_action', side_effect=slow), \
+                    patch.object(broker, '_resolve_media_mpris', side_effect=slow), \
+                    patch.object(broker, '_run_live_source_async'), patch.object(broker, 'publish_state'):
+                began = time.monotonic()
+                broker._handle_client_op({'op': 'widget_setting', 'widget_id': wid, 'key': 'api_key', 'value': 'k3y'})
+                for other in others:
+                    broker._refresh_widget(broker._placed[other], reason='install')
+                broker.perform_widget_action(others[-1], 'media.next')
+                self.assertFalse(broker.secrets.known(wid, 'api_key', 'api.sky.example'))
+                self.assertLess(time.monotonic() - began, 1.0)
+                release.set()
+                _wait_until(lambda: len(threads) >= 5 and broker.secrets.known(wid, 'api_key', 'api.sky.example'),
+                            timeout=5, step=0.01)
+                settle()
+                self.assertNotIn(threading.main_thread(), threads)
+                self.assertEqual(broker.secrets.get(wid, 'api_key', 'api.sky.example'), 'k3y')
+
+                # Removed, the key goes too. Undo in a hurry still brings back both.
+                broker.remove_widget(wid)
+                broker.undo_remove_widget()
+                _wait_until(lambda: broker.secrets.known(wid, 'api_key', 'api.sky.example') and len(idle) > 1,
+                            timeout=5, step=0.01)
+                settle()
+                self.assertIn(wid, broker._placed)
+
+                # A keyring that stays locked costs the key, not the widget.
+                broker.remove_widget(wid)
+                _wait_until(lambda: idle, timeout=5, step=0.01)
+                refuse = True
+                broker.undo_remove_widget()
+                _wait_until(lambda: len(idle) > 1, timeout=5, step=0.01)
+                settle()
+                self.assertEqual(broker._placed[wid].last_error, widget_secrets.LOCKED)
+        finally:
+            broker.desktop = None
+            release.set()
 
     def test_46_online_calendar_revisions_are_watched(self) -> None:
         broker, _root = self._widget_broker()
@@ -2197,8 +2281,7 @@ def load(ctx):
                 staged = broker.runtime_dir / '.staged'
                 staged.write_text('new', encoding='utf-8')
                 staged.replace(broker.runtime_dir / name)
-                _wait_until(lambda: context.iteration(False) or event.called, timeout=5, step=0.01)
-                _wait_until(lambda: not context.pending() and event.called, timeout=5, step=0.01)
+                _wait_until(lambda: not context.iteration(False) and event.called, timeout=5, step=0.01)
                 event.assert_called_with(wid)
         broker.remove_widget(wid)
         self.assertFalse([key for key in broker._file_monitors if key.endswith(wid)])
