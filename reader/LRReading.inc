@@ -10,11 +10,14 @@
     for (LRFeed *f in [store feeds]) if ([f isFetching]) return YES;
     return NO;
 }
+- (BOOL)hasNothingYet {
+    return ![[store feeds] count] && ![searchQuery length] && ![store libraryUnreadable] && ![self isScopeFetching];
+}
 - (NSString *)emptyListMessage {
+    if (opening) return @"Opening your feeds…";
     if ([self isScopeFetching]) {
         if (canceling) return @"Stopping refresh…";
         if ([searchQuery length]) return @"Searching incoming articles…";
-    if (opening) return @"Opening your feeds…";
         if (selectedFeedId)
             return [NSString stringWithFormat:@"Loading %@…", [[store feedWithId:selectedFeedId] title] ?: @"feed"];
         if (folder) return [NSString stringWithFormat:@"Updating %@…", folder];
@@ -44,12 +47,12 @@
         byline = [NSString stringWithFormat:@"%@%@%@   ·   %@   ·   %ld min read",
             [feed title] ?: @"", [[a author] length] ? @"   /   " : @"",[a author] ?: @"",
             lrFullDateString([a publishedAt]),(long)[a readingMinutes]];
-    } else if ([self isScopeFetching]) {
-        headline = canceling ? @"Stopping refresh…" :
-            (selectedFeedId || folder ? [NSString stringWithFormat:@"Loading %@…", [self scopeTitle]]
     } else if (opening) {
         headline = @"Opening your feeds…";
         byline = @"A large library takes a moment.";
+    } else if ([self isScopeFetching]) {
+        headline = canceling ? @"Stopping refresh…" :
+            (selectedFeedId || folder ? [NSString stringWithFormat:@"Loading %@…", [self scopeTitle]]
                                       : @"Updating subscriptions…");
         byline = @"The articles come as soon as the site answers.";
     } else if (selectedFeedId && [[feed lastError] length]) {
@@ -60,7 +63,7 @@
         byline = @"Press Escape to clear search or try another scope.";
     } else if (![store totalArticleCount] && ![[store feeds] count]) {
         headline = @"Welcome to Reader";
-        byline = @"Choose Subscribe and enter the address of a site you like to read. Import brings in the list of another reader (an OPML file).";
+        byline = @"Choose Subscribe and enter the address of a site you like to read. Import, under Folders, brings in the list of another reader (an OPML file).";
     } else if (activeFilter == LRFilterUnread) {
         headline = @"All caught up";
         byline = @"No unread articles in this view.";
@@ -462,7 +465,12 @@ static NSAttributedString *lrBuildPrintableArticle(LRArticle *a, LRFeed *feed, B
     if (sel_isEqual(action,@selector(clearSearch:))) return [searchQuery length]>0;
     return YES;
 }
-- (BOOL)validateMenuItem:(id<NSMenuItem>)item { return [self available:[item action]]; }
+- (BOOL)validateMenuItem:(id<NSMenuItem>)item {
+    SEL action = [item action];
+    if (sel_isEqual(action,@selector(toggleReadingMode:))) [item setState:readingMode ? NSOnState : NSOffState];
+    if (sel_isEqual(action,@selector(toggleSerifFont:))) [item setState:readerUseSerif ? NSOnState : NSOffState];
+    return [self available:action];
+}
 - (void)showMore:(LMBarButton *)sender {
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Reader"] autorelease];
     for (NSMenuItem *section in [[NSApp mainMenu] itemArray]) {

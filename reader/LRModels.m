@@ -1026,22 +1026,21 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
 
 - (NSUInteger)importLegacyGrrPlistData:(NSData *)data error:(NSString **)errorOut {
     if (![data length]) {
-        if (errorOut) *errorOut = @"Could not read legacy Grr file";
+        if (errorOut) *errorOut = @"The file could not be read.";
         return 0;
     }
-    NSError *err = nil;
     id plist = [NSPropertyListSerialization propertyListWithData:data
                                                          options:NSPropertyListImmutable
                                                           format:NULL
-                                                           error:&err];
+                                                           error:NULL];
     if (!plist) {
-        if (errorOut) *errorOut = [err localizedDescription] ?: @"Invalid property list format";
+        if (errorOut) *errorOut = @"This is not a Grr library, or it is damaged. Nothing was changed.";
         return 0;
     }
     NSUInteger imported = 0;
     [self collectLegacyGrrNode:plist folder:@"Imported from Grr" imported:&imported];
     if (imported == 0 && errorOut) {
-        *errorOut = @"No valid http/https feeds found in Grr plist";
+        *errorOut = @"There are no feeds in this file.";
     }
     return imported;
 }

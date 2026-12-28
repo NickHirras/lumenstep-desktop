@@ -78,15 +78,15 @@
     [self addItemTo:appMenu title:@"Unsubscribe Selected Feed" action:@selector(unsubscribeSelectedFeed:) target:controller
       keyEquivalent:@"" modifierMask:0];
     [appMenu addItem:[NSMenuItem separatorItem]];
-    [self addItemTo:appMenu title:@"Import OPML…" action:@selector(importOPMLAction:) target:controller
+    [self addItemTo:appMenu title:@"Import Feed List…" action:@selector(importOPMLAction:) target:controller
       keyEquivalent:@"i" modifierMask:cmd];
-    [self addItemTo:appMenu title:@"Export OPML…" action:@selector(exportOPMLAction:) target:controller
+    [self addItemTo:appMenu title:@"Export Feed List…" action:@selector(exportOPMLAction:) target:controller
       keyEquivalent:@"e" modifierMask:cmd];
     [self addItemTo:appMenu title:@"Import Classic Grr Library…" action:@selector(importLegacyGrrAction:) target:controller
       keyEquivalent:@"" modifierMask:0];
     [appMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:appMenu title:@"Cancel Refresh" action:@selector(cancelRefresh:) target:controller keyEquivalent:@"" modifierMask:0];
-    [self addItemTo:appMenu title:@"Retry Failed" action:@selector(retry:) target:controller keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:appMenu title:@"Try Failed Feeds Again" action:@selector(retry:) target:controller keyEquivalent:@"" modifierMask:0];
     [self addItemTo:appMenu title:@"Restore Last Subscription" action:@selector(restoreSubscription:) target:controller keyEquivalent:@"" modifierMask:0];
     [appMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:appMenu title:@"Close Window" action:@selector(performClose:) target:nil keyEquivalent:@"w" modifierMask:cmd];
@@ -124,9 +124,9 @@
     [self addItemTo:artMenu title:@"Previous Article" action:@selector(selectPreviousArticle:) target:controller
       keyEquivalent:@"[" modifierMask:cmd];
     [artMenu addItem:[NSMenuItem separatorItem]];
-    [self addItemTo:artMenu title:@"Toggle Read / Unread" action:@selector(toggleSelectedRead:) target:controller
+    [self addItemTo:artMenu title:@"Mark Read or Unread" action:@selector(toggleSelectedRead:) target:controller
       keyEquivalent:@"u" modifierMask:cmd];
-    [self addItemTo:artMenu title:@"Toggle Favorite" action:@selector(toggleSelectedFavorite:) target:controller
+    [self addItemTo:artMenu title:@"Add or Remove Favorite" action:@selector(toggleSelectedFavorite:) target:controller
       keyEquivalent:@"d" modifierMask:cmd];
     [self addItemTo:artMenu title:@"Mark Visible Articles Read" action:@selector(markAllReadAction:) target:controller
       keyEquivalent:@"A" modifierMask:cmdShift];
@@ -145,7 +145,7 @@
     // View menu
     NSMenu *viewMenu = [[[NSMenu alloc] initWithTitle:@"View"] autorelease];
     [[mainMenu addItemWithTitle:@"View" action:NULL keyEquivalent:@""] setSubmenu:viewMenu];
-    [self addItemTo:viewMenu title:@"Toggle Reading Mode" action:@selector(toggleReadingMode:) target:controller
+    [self addItemTo:viewMenu title:@"Focus" action:@selector(toggleReadingMode:) target:controller
       keyEquivalent:@"R" modifierMask:cmdShift];
     [viewMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:viewMenu title:@"Show All Articles" action:@selector(filterAllAction:) target:controller
@@ -155,7 +155,7 @@
     [self addItemTo:viewMenu title:@"Show Favorites Only" action:@selector(filterFavoritesAction:) target:controller
       keyEquivalent:@"3" modifierMask:cmd];
     [viewMenu addItem:[NSMenuItem separatorItem]];
-    [self addItemTo:viewMenu title:@"Typography…" action:@selector(showType:) target:controller
+    [self addItemTo:viewMenu title:@"Text Options…" action:@selector(showType:) target:controller
       keyEquivalent:@"T" modifierMask:cmdShift];
     [self addItemTo:viewMenu title:@"Larger Text" action:@selector(increaseFontSize:) target:controller
       keyEquivalent:@"+" modifierMask:cmd];
@@ -163,7 +163,7 @@
       keyEquivalent:@"-" modifierMask:cmd];
     [self addItemTo:viewMenu title:@"Reset Text Size" action:@selector(resetFontSize:) target:controller
       keyEquivalent:@"0" modifierMask:cmd];
-    [self addItemTo:viewMenu title:@"Toggle Serif Typography" action:@selector(toggleSerifFont:) target:controller
+    [self addItemTo:viewMenu title:@"Serif Text" action:@selector(toggleSerifFont:) target:controller
       keyEquivalent:@"" modifierMask:0];
     [viewMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:viewMenu title:@"Match System Theme" action:@selector(setThemeAuto:) target:controller

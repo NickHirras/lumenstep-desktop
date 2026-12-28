@@ -45,7 +45,7 @@ typedef enum {
     LMBarField *searchField;
     LRBarButton *subscribe, *refresh, *mark, *focus, *more, *folders, *back;
     LRBarButton *filters[3], *prev, *next, *read, *favorite, *type, *open, *summarize, *copyLink;
-    LRBarButton *importButton, *exportButton, *statusAction;
+    LRBarButton *importButton, *exportButton, *statusAction, *startHere;
     LMBarMark *filterMark;
     NSTextField *status;
     LMForm *form, *departingForm;

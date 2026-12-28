@@ -251,6 +251,8 @@
         @"Export refuses linked destinations without changing the original");
     [self dismissBanner:nil];
     check(![self importOPMLFromPath:@"reader/fixtures/malicious-opml-xxe.opml"],@"Bad import keeps subscriptions");
+    check([bannerText rangeOfString:@"malicious-opml-xxe.opml"].length && ![bannerText rangeOfString:@"XML"].length,
+        @"Bad import says which file and not how it was read");
     [self dismissBanner:nil];
     check(![self exportOPMLToPath:@"/proc/reader.opml"],@"Unwritable destination reports failure");
     [self dismissBanner:nil];
@@ -267,5 +269,16 @@
     }
     check(blocked && !saveFailed && [restart loadOrSeedDemo] && [[restart feeds] count]==[[store feeds] count],
         @"Retry saves the in-memory library after storage recovers");
+    NSArray *all = [NSArray arrayWithArray:[store feeds]];
+    check([startHere isHidden],@"Subscribing is not offered in a list that has feeds");
+    NSSize size = [window frame].size;
+    [window setContentSize:NSMakeSize(380,600)];
+    [(NSMutableArray *)[store feeds] removeAllObjects];
+    [self choose:[NSNumber numberWithInt:LRFilterAll]];
+    check(![startHere isHidden] && [startHere isEnabled] && NSContainsRect([listPane bounds],[startHere frame]) &&
+        NSMinY([startHere frame]) >= NSMaxY([searchField frame]),@"An empty library offers Subscribe in a narrow window");
+    [(NSMutableArray *)[store feeds] addObjectsFromArray:all];
+    [window setContentSize:size];
+    [self choose:[NSNumber numberWithInt:LRFilterAll]];
 }
 @end

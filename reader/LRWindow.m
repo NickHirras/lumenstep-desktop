@@ -1154,6 +1154,8 @@ static NSString *lrFullDateString(NSDate *date) {
     filters[0] = [self buttonIn:listPane title:@"All" action:@selector(filterAllAction:)];
     filters[1] = [self buttonIn:listPane title:@"Unread" action:@selector(filterUnreadAction:)];
     filters[2] = [self buttonIn:listPane title:@"Favorites" action:@selector(filterFavoritesAction:)];
+    startHere = [self buttonIn:listPane title:@"Subscribe…" action:@selector(showSubscribePanel:)];
+    [startHere setPrimary:YES];
     filterMark = [[[LMBarMark alloc] initWithFrame:NSZeroRect] autorelease];
     [listPane addSubview:filterMark];
     searchField = [[[LMBarField alloc] initWithFrame:NSMakeRect(0,0,200,32)] autorelease];
@@ -1216,8 +1218,6 @@ static NSString *lrFullDateString(NSDate *date) {
     // publish its result or start an accessibility notification.
     [self performSelector:@selector(openStartupItems) withObject:nil afterDelay:0];
 }
-- (void)openStartupItems {
-    if (opening || ![window isVisible]) return;
 - (void)readLibrary:(NSString *)path {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     LRStore *reader = [[[LRStore alloc] initWithStoragePath:path] autorelease];
@@ -1237,6 +1237,8 @@ static NSString *lrFullDateString(NSDate *date) {
     waitingLists = nil;
     for (NSString *path in lists) [self openOPMLFile:path];
 }
+- (void)openStartupItems {
+    if (opening || ![window isVisible]) return;
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSString *path = [ud stringForKey:@"ImportOPML"], *url = [ud stringForKey:@"SubscribeURL"];
     NSString *selArt = [ud stringForKey:@"SelectArticle"];
@@ -1300,12 +1302,12 @@ static NSString *lrFullDateString(NSDate *date) {
 // A list someone chose may be on a drive that answers late: a reader thread
 // fetches it, and the window carries on until then.
 - (void)openOPMLFile:(NSString *)path {
-    if ([store libraryUnreadable] || ![path length]) return;
-    [LMLoad open:path work:LMLoadBytes context:[NSNumber numberWithUnsignedLongLong:64ULL << 20] in:window
     if (opening && [path length]) {
         if (!waitingLists) waitingLists = [NSMutableArray new];
         [waitingLists addObject:path];
     }
+    if ([store libraryUnreadable] || ![path length]) return;
+    [LMLoad open:path work:LMLoadBytes context:[NSNumber numberWithUnsignedLongLong:64ULL << 20] in:window
           target:self action:@selector(opmlFileRead:)];
 }
 
@@ -1323,10 +1325,10 @@ static NSString *lrFullDateString(NSDate *date) {
     if (count > 0) {
         [self saveLibrary];
         [self reload];
-        [self setBanner:[NSString stringWithFormat:@"Migrated %lu feed%@ from legacy Grr library",
+        [self setBanner:[NSString stringWithFormat:@"Imported %lu subscription%@ from Grr",
             (unsigned long)count, count == 1 ? @"" : @"s"] isError:NO];
     } else {
-        [self setBanner:(err ?: @"No feeds imported from Grr plist") isError:YES];
+        [self setBanner:(err ?: @"There are no feeds in this file.") isError:YES];
     }
 }
 
@@ -1338,13 +1340,12 @@ static NSString *lrFullDateString(NSDate *date) {
 - (BOOL)importOPMLData:(NSData *)data named:(NSString *)name {
     if ([store libraryUnreadable]) return NO;
     if (![data length]) {
-        [self setBanner:[NSString stringWithFormat:@"Could not read OPML file: %@", name] isError:YES];
+        [self setBanner:[NSString stringWithFormat:@"“%@” could not be read.", name] isError:YES];
         return NO;
     }
-    NSString *err = nil;
-    NSArray *subs = [LROPMLCodec parseOPMLData:data error:&err];
+    NSArray *subs = [LROPMLCodec parseOPMLData:data error:NULL];
     if (!subs) {
-        [self setBanner:[NSString stringWithFormat:@"OPML import blocked: %@", err ?: @"Invalid OPML"] isError:YES];
+        [self setBanner:[NSString stringWithFormat:@"“%@” is not a list of feeds, or it is damaged. Nothing was changed.", name] isError:YES];
         return NO;
     }
     NSUInteger count = 0;
@@ -1359,8 +1360,10 @@ static NSString *lrFullDateString(NSDate *date) {
     BOOL saved = [self saveLibrary];
     [self reload];
     if (!saved) return NO;
-    [self setBanner:[NSString stringWithFormat:@"Imported %lu subscription%@ from %@",
-        (unsigned long)count, count == 1 ? @"" : @"s", name] isError:NO];
+    [self setBanner:![subs count] ? [NSString stringWithFormat:@"There are no feeds in “%@”.", name] :
+        !count ? @"You already have all of these subscriptions." :
+        [NSString stringWithFormat:@"Imported %lu subscription%@ from “%@”",
+            (unsigned long)count, count == 1 ? @"" : @"s", name] isError:NO];
     return YES;
 }
 
@@ -1370,23 +1373,24 @@ static NSString *lrFullDateString(NSDate *date) {
     BOOL exists = lstat([path fileSystemRepresentation],&info) == 0;
     if (![[[path pathExtension] lowercaseString] isEqual:@"opml"] ||
         (exists && (!S_ISREG(info.st_mode) || info.st_nlink != 1))) {
-        [self setBanner:@"Choose a regular file with the .opml extension" isError:YES];
+        [self setBanner:@"Give the list a name that ends in .opml, and choose an ordinary file." isError:YES];
         return NO;
     }
     NSArray *verified = [LROPMLCodec parseOPMLData:data error:NULL];
     if (!verified || [verified count] != [[store feeds] count] || ![data writeToFile:path atomically:YES]) {
-        [self setBanner:@"Failed to write OPML export file" isError:YES];
+        [self setBanner:@"The list could not be saved there. Choose another folder, or check that there is space left." isError:YES];
         return NO;
     }
-    [self setBanner:[NSString stringWithFormat:@"Exported %lu subscriptions to %@",
-        (unsigned long)[[store feeds] count], [path lastPathComponent]] isError:NO];
+    NSUInteger count = [[store feeds] count];
+    [self setBanner:[NSString stringWithFormat:@"Exported %lu subscription%@ to “%@”",
+        (unsigned long)count, count == 1 ? @"" : @"s", [path lastPathComponent]] isError:NO];
     return YES;
 }
 
 - (void)importOPMLAction:(id)sender {
     (void)sender;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
-    [panel setTitle:@"Import OPML Subscriptions"];
+    [panel setTitle:@"Import Feed List"];
     [panel setCanChooseFiles:YES];
     [panel setCanChooseDirectories:NO];
     [panel setAllowsMultipleSelection:NO];
@@ -1399,9 +1403,9 @@ static NSString *lrFullDateString(NSDate *date) {
 - (void)exportOPMLAction:(id)sender {
     (void)sender;
     NSSavePanel *panel = [NSSavePanel savePanel];
-    [panel setTitle:@"Export OPML Subscriptions"];
+    [panel setTitle:@"Export Feed List"];
     [panel setAllowedFileTypes:[NSArray arrayWithObject:@"opml"]];
-    [panel setNameFieldStringValue:@"LumenReader-Subscriptions.opml"];
+    [panel setNameFieldStringValue:@"Reader Subscriptions.opml"];
     if ([panel runModal] == NSOKButton) {
         NSString *p = [[panel URL] path];
         if ([p length]) [self exportOPMLToPath:p];
@@ -1411,7 +1415,7 @@ static NSString *lrFullDateString(NSDate *date) {
 - (void)importLegacyGrrAction:(id)sender {
     (void)sender;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
-    [panel setTitle:@"Import Classic GNUstep Grr Library (.plist)"];
+    [panel setTitle:@"Import Classic Grr Library"];
     [panel setCanChooseFiles:YES];
     [panel setCanChooseDirectories:NO];
     [panel setAllowsMultipleSelection:NO];

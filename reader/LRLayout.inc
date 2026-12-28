@@ -175,7 +175,8 @@
                 slot.size.width = i==1 ? NSWidth(strip)-2*(edge+gap) : edge;
             }
             [self place:filters[i] rect:LMLogicalRect(strip,slot,rtl)
-                title:i == 2 && tight ? @"★" : nil selected:i == activeFilter];
+                title:nil selected:i == activeFilter];
+            if (i == 2) [filters[i] setGlyph:tight ? LRGlyphStar : LRGlyphNone];
         }
         [searchField setFrame:NSMakeRect(gap, gap, MAX(1, openColW - 2*gap), target)];
         NSString *hint = [NSString stringWithFormat:@"Search %@",[self scopeTitle]];
@@ -187,9 +188,15 @@
                           color:LMPaletteCurrent().accentFocus animated:!snapFilter];
         [listScroll setFrame:NSMakeRect(rtl ? 1 : 0, 2*barHeight - gap, MAX(1, openColW - 1), MAX(1, workH - 2*barHeight + gap))];
         [list resize:scale rtl:rtl target:target];
+        // The first thing to do, in the list itself: a narrow window has no room for it in the bar.
+        NSString *first = [startHere command];
+        CGFloat firstWidth = ceil([LMFont(LMTypeActionSize*scale,YES) widthOfString:first])+2*LMSpace4;
+        NSRect start = NSMakeRect(LMSpace4,NSMinY([listScroll frame])+NSMaxY([list rectForRow:0]),firstWidth,target);
+        [self place:startHere rect:[self hasNothingYet] ? LMLogicalRect(strip,start,rtl) : NSZeroRect title:nil selected:NO];
         [listPane setNeedsDisplay:YES];
     } else {
         for (int i=0;i<3;i++) [self place:filters[i] rect:NSZeroRect title:nil selected:NO];
+        [self place:startHere rect:NSZeroRect title:nil selected:NO];
     }
 
     LRArticle *a = [self selectedArticle];
@@ -203,7 +210,7 @@
     NSRect line = NSMakeRect(round(NSMidX(detail)-toolWidth/2),top+gap,toolWidth,target);
     CGFloat x = NSMinX(line);
     LRBarButton *actions[] = {prev,next,favorite,type,open,read,summarize,copyLink};
-    NSString *titles[] = {@"‹",@"›",[a isFavorite] ? @"★" : @"☆",
+    NSString *titles[] = {@"‹",@"›",@"Favorite",
         @"Aa", @"Open", [a isRead] ? @"Mark Unread" : @"Mark Read", @"Summarize", @"Copy Link"};
     BOOL typeOpen = [self isTypePopoverOpen];
     for (int i=0;i<8;i++) {
