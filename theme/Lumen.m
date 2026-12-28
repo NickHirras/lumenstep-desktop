@@ -161,6 +161,10 @@ static void lmClearTrackStateForWindow(NSInteger winNum) {
     BOOL sendExit;
 }
 @end
+@interface NSTextView (LumenCaret)
+- (void)_blink:(NSTimer *)timer;
+- (void)_stopInsertionTimer;
+@end
 @implementation LMTrackEntry
 - (void)dealloc {
     [view release];
@@ -4362,7 +4366,7 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
 // make overriddenMethod:for: return the override itself. Keep the initial IMP.
 static IMP applicationSendEvent, buttonDrawTitle, buttonDrawImage, buttonCellSize, fieldBackground, fieldSetFont;
 static IMP segmentedDrawSegment;
-static IMP textMouseDown, textUndoManager, textCopy, textCut, textPaste, textDidMoveToWindow, textShouldDrawInsertionPoint;
+static IMP textMouseDown, textUndoManager, textCopy, textCut, textPaste, textDidMoveToWindow, textShouldDrawInsertionPoint, textBlink;
 static IMP scrollViewWheel, scrollViewSetDoc;
 static IMP viewOpaqueAncestor, viewDisplayRect, viewDisplayIfNeededInRect, clipViewScrollToPoint, windowSendEvent;
 
@@ -4439,6 +4443,7 @@ static int lmFontWeightFromFont(NSFont *font) {
 + (void)initialize {
     if (self != [LumenTheme class]) return;
     textShouldDrawInsertionPoint = [NSTextView instanceMethodForSelector:@selector(shouldDrawInsertionPoint)];
+    textBlink = [NSTextView instanceMethodForSelector:@selector(_blink:)];
     textMouseDown = [NSTextView instanceMethodForSelector:@selector(mouseDown:)];
     textUndoManager = [NSTextView instanceMethodForSelector:@selector(undoManager)];
     textDidMoveToWindow = [NSTextView instanceMethodForSelector:@selector(viewDidMoveToWindow)];
@@ -4552,7 +4557,17 @@ static int lmFontWeightFromFont(NSFont *font) {
     }
 }
 
+// The keyboard is in another app. AppKit still has a key window here, and would blink its caret there.
+static BOOL lmKeyboardAway;
+// Not every way to the timer asks whether there is a caret to show. The first blink without one is the last.
+- (void)_overrideNSTextViewMethod__blink:(NSTimer *)timer {
+    NSTextView *tv = (NSTextView *)self;
+    if (!lmKeyboardAway) { ((void (*)(id,SEL,id))textBlink)(self, @selector(_blink:), timer); return; }
+    [tv _stopInsertionTimer];
+    [tv setNeedsDisplay:YES];
+}
 - (BOOL)_overrideNSTextViewMethod_shouldDrawInsertionPoint {
+    if (lmKeyboardAway) return NO;
     NSTextView *tv = (NSTextView *)self;
     if (activeTextMenu && [activeTextMenu window] == [tv window]) return NO;
     if (!((BOOL (*)(id,SEL))textShouldDrawInsertionPoint)(self, @selector(shouldDrawInsertionPoint)))
@@ -4692,9 +4707,14 @@ static BOOL lmIsInput(NSEvent *event) {
     if (lmIsInput(event)) lmNoteInput([event windowNumber]);
     // AppKit can keep a key window after the Wayland seat has left the process.
     if (getenv("LUMEN_NATIVE") && [event type] == NSAppKitDefined &&
-        ([event subtype] == GSAppKitWindowFocusIn || [event subtype] == GSAppKitWindowFocusOut))
+        ([event subtype] == GSAppKitWindowFocusIn || [event subtype] == GSAppKitWindowFocusOut)) {
+        lmKeyboardAway = [event subtype] == GSAppKitWindowFocusOut;
+        NSResponder *focus = [[NSApp keyWindow] firstResponder];
+        if ([focus isKindOfClass:[NSTextView class]])
+            [(NSTextView *)focus updateInsertionPointStateAndRestartTimer:YES];
         [[NSNotificationCenter defaultCenter] postNotificationName:@"LumenKeyboardFocus"
             object:[NSNumber numberWithInteger:[event subtype] == GSAppKitWindowFocusIn ? [event windowNumber] : 0]];
+    }
     // A first-responder change need not redraw or update the window.
     NSEventType type = [event type];
     if (type == NSKeyDown || type == NSKeyUp || type == NSLeftMouseDown || type == NSLeftMouseUp ||
