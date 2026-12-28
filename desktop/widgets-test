@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Headless verification for LumenStep Desktop Widgets & Create My Widget Studio:
-#   - Suite 1: 12-cell <100ms layout/WCAG-contrast validator, contact sheet PNG,
+#   - Suite 1: 16-cell <100ms layout/WCAG-contrast validator, contact sheet PNG,
 #              Create My Widget synthesis & conversational refinement + undo/redo,
 #              tear-off / drop-to-bind objects, bi-directional Keep Both & unsent
 #              Mail draft drops, Work Bookmarks, `until` retirement, <100ms hot-reload,

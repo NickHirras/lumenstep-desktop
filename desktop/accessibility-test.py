@@ -2,6 +2,7 @@
 """Real AT-SPI clients, private disposable data. Run via desktop/accessibility-test."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 
@@ -162,6 +163,8 @@ def shell_search():
             wait_for(lambda: grid.get_description() == 'é, 1 result')
             result = wait_for(lambda: find(grid, name='Café'))
             wait_for(lambda: has(result, State.FOCUSED))
+            # Opening it closes the search. Orca has to have read it by then.
+            wait_for(lambda: re.search('Locus of focus is .*Café', Path('/tmp/orca-debug').read_text(errors='replace')))
             assert Atspi.Action.do_action(result, 0)
             assert receive('launcherOpen')['key'] == 'Café'
         finally:

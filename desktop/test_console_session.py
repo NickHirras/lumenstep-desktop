@@ -71,7 +71,7 @@ def check_widgets():
     assert call('widgets', 'undo')['restored'] == wid
     assert call('widgets')['widgets'][0]['scene'] == 'Writing'
     draft = call('widgets', 'create', 'A countdown to the field trip')
-    assert draft['validation']['valid'] and draft['validation']['cells_passed'] == 12
+    assert draft['validation']['valid'] and draft['validation']['cells_passed'] == draft['validation']['cell_count'] == 16
     wait_for(lambda: any(w['app_id'] == 'LumenWidgets' for w in call('windows')['windows']))
     path = Path('/tmp/Shared.lumenwidget')
     path.write_text(json.dumps(dict(format='lumenwidget/1', bundle=draft['draft'], source_py=None)))

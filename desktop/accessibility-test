@@ -38,6 +38,7 @@ CONTAINER
             WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH=/opt/lumen \
             timeout 65 dbus-run-session -- /opt/lumen/labwc-native -C "$PWD/desktop/config" \
             -S "bash $PWD/desktop/accessibility-test"
+        cp /tmp/orca-debug /out/orca.log || true
         test -e "$runtime/passed"
         cp "$runtime"/*.png /out/'
 fi
@@ -48,6 +49,9 @@ export NO_AT_BRIDGE=0 GTK_A11Y=atspi
 gpbs --no-fork >/tmp/gpbs.log 2>&1 &
 Xvfb :72 -screen 0 800x600x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
 sleep .3
+# Orca reads this file as it starts. Its log would otherwise be some thousand characters behind.
+mkdir -p "$HOME/.local/share/orca"
+printf 'from orca import debug\ndebug.debugFile.reconfigure(line_buffering=True)\n' >"$HOME/.local/share/orca/orca-customizations.py"
 DISPLAY=:72 orca --debug-file=/tmp/orca-debug --disable=speech,braille --no-setup >/tmp/orca.log 2>&1 &
 reader=$!
 G_DEBUG=fatal-criticals python3 -Bu desktop/accessibility-test.py
