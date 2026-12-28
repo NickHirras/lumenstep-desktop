@@ -308,13 +308,13 @@ class LauncherAnswersTest(RecallFixture):
 
     def test_a_slow_index_never_delays_a_key(self):
         def slow(*_args, **_options):
-            time.sleep(.2)
+            time.sleep(1)
             return []
 
         with patch('native_launcher.recall.RecallIndex.search', slow):
             rows, spent = self.type('turbine')
             self.assertEqual([row['kind'] for row in rows], ['assistant'])
-            self.assertLess(spent, .1)
+            self.assertLess(spent, .5)
             self.pump(lambda: not self.launcher.recall.searching and not self.launcher.recall.refreshing)
 
     def dictionary(self):

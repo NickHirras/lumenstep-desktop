@@ -334,7 +334,10 @@ printf 'PK\003\004corrupt-archive' >"/tmp/Studio/Projects/Broken.zip"
 xdotool windowfocus "$win" key ctrl+r sleep .35
 # Folders sort before files: Fieldwork (row 0), Fieldwork copy (row 1), Broken.zip (row 2)
 xdotool mousemove --window "$win" 292 214 click --repeat 2 --delay 70 1 sleep .35
-grep -Fq 'FilesArchive: error Broken.zip' run.log
+# Refused where it is, or, when the disk took its time, by the folder it opened.
+said='FilesArchive: error Broken.zip|FilesLoading: “Broken.zip” could not be read'
+for _ in {1..30}; do grep -Eq "$said" run.log && break; sleep .1; done
+grep -Eq "$said" run.log
 rm -f "/tmp/Studio/Projects/Broken.zip"
 
 # Return to Studio root before final compact 320x480 check
