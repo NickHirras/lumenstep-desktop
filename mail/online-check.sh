@@ -336,6 +336,30 @@ recovery_session() {
     [[ -e $LUMEN_RUN/out/show-settings ]]
 }
 
+quitting_session() {
+    # Being asked to end keeps what was typed a moment ago, also under a sheet that holds Mail open.
+    open_inbox
+    mark; xdotool key c; expect 'Mail compose: open new'
+    composer
+    type_text 'ada@example.invalid'
+    xdotool key Tab; type_text 'Typed'
+    xdotool key Tab; type_text 'just before logging out'
+    quit_app
+    grep -q 'just before logging out' "$LUMEN_MAIL_DATA_DIR"/drafts/draft-*.json
+    launch; expect 'drafts=1'; expect 'Mail view: Inbox rows=50'
+    mark; click 105 545; expect 'Mail view: Unsent Drafts rows=1'
+    click 440 194; mark; xdotool key Return; expect 'Mail compose: open draft'
+    composer
+    click 300 300 "$CW"; xdotool key ctrl+End; xdotool type ' again'; xdotool key ctrl+p
+    kill "$app_pid"; sleep .5
+    shot quitting-sheet "$CW"
+    kill -0 "$app_pid"
+    grep -q 'just before logging out again' "$LUMEN_MAIL_DATA_DIR"/drafts/draft-*.json
+    xdotool key Escape; sleep .3
+    quit_app
+    [[ $(drafts_count) = 1 ]]
+}
+
 layout_session() {
     open_inbox
     size 872 700; shot 22-wide
@@ -864,6 +888,7 @@ declare -A checks=(
     [first]="First look"
     [compose]="Compose"
     [recovery]="Recovery"
+    [quitting]="Quitting when the system asks"
     [layout]="Layout"
     [people]="Reply All, Forward with files and copies"
     [states]="States"
@@ -879,7 +904,7 @@ declare -A checks=(
     [activities]="A refusal after the wait"
     [cancel_online]="Compact RTL compose, 200% text and revoking a queued send"
 )
-order=(launcher first compose recovery layout people states dark link progressive outbox damaged_pictures unreached attachment_close outgoing_files waiting_choices activities cancel_online)
+order=(launcher first compose recovery quitting layout people states dark link progressive outbox damaged_pictures unreached attachment_close outgoing_files waiting_choices activities cancel_online)
 if (( $# )); then order=("$@"); fi
 for name in "${order[@]}"; do
     [[ -n ${checks[$name]:-} ]] || { echo "No session '$name'. There are: ${!checks[*]}" >&2; exit 2; }

@@ -5432,6 +5432,8 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (BOOL)prepareQuit {
+    // A sheet can refuse to quit, and the system may not ask twice.
+    for (LMComposer *c in composers) [c saveDraftNow];
     if ([LMPrintSheet activeIn:window] || [LMReview activeIn:window] || ![linkSheet isHidden]) {
         [self showMail:nil];
         return NO;
@@ -5693,37 +5695,15 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 // Application
 // ============================================================================
 
-// GNUstep's default SIGTERM handler can tear down the graphics backend in
-// the middle of drawing a row. Wake the main loop and quit between events.
-static volatile sig_atomic_t quitFD = -1;
-static void LMQuitSignal(int sig) {
-    int saved = errno;
-    if (quitFD >= 0) {
-        ssize_t n;
-        do { n = write(quitFD, "q", 1); } while (n < 0 && errno == EINTR);
-    }
-    errno = saved;
-}
-
 @interface LMAppDelegate : NSObject {
     LMMailController *controller;
     GSTheme *lumenTheme;
-    NSPipe *quitPipe;
 }
 @end
 
 @implementation LMAppDelegate
 - (void)dealloc {
-    signal(SIGTERM, SIG_DFL);
-    quitFD = -1;
-    [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [quitPipe release];
     [controller release]; [lumenTheme release]; [super dealloc];
-}
-
-- (void)quitRequested:(NSNotification *)notification {
-    LMTrace(@"Mail shutdown: main loop");
-    [NSApp terminate:self];
 }
 
 - (void)loadLumenTheme {
@@ -5871,18 +5851,7 @@ static void LMQuitSignal(int sig) {
     [LMGoogleView install:@"mail" title:@"Gmail Inbox"];
     [controller startApplication];
     [self openInitialMailtoArguments];
-    quitPipe = [[NSPipe pipe] retain];
-    NSFileHandle *reader = [quitPipe fileHandleForReading];
-    int fd = [[quitPipe fileHandleForWriting] fileDescriptor];
-    if (fcntl(fd, F_SETFL, O_NONBLOCK) == 0) {
-        fcntl(fd, F_SETFD, FD_CLOEXEC);
-        fcntl([reader fileDescriptor], F_SETFD, FD_CLOEXEC);
-        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(quitRequested:)
-            name:NSFileHandleDataAvailableNotification object:reader];
-        [reader waitForDataInBackgroundAndNotify];
-        quitFD = fd;
-        signal(SIGTERM, LMQuitSignal);
-    }
+    [[LMLifetime shared] handleTerminationOnMainThread];
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app { return NO; }
