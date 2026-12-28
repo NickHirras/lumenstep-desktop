@@ -1128,6 +1128,7 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
     NSTimeInterval sidebarRequested;
     id controller, manager;
     NSCalendarDate *today, *month, *selectedDay;
+    NSDate *clockRead;
     AgendaItem *selectedEvent;
     AgendaViewMode viewMode;
     NSScrollView *sidebarScroll, *timelineScroll, *agendaViewScroll;
@@ -1161,6 +1162,8 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 #endif
 - (BOOL)replaceLocal:(id)live with:(id)candidate inStore:(id)store;
 - (void)retriggerReminder:(NSDictionary *)request;
+- (void)startClock;
+- (void)clockReached:(id)sender;
 - (void)drawSidebarContent;
 - (void)updateSidebarHoverPoint:(NSPoint)winPt active:(BOOL)inside;
 - (void)setSidebarPressedPoint:(NSPoint)winPt down:(BOOL)down;
@@ -2623,7 +2626,8 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
         [center addObserver:self selector:@selector(storeChanged:) name:@"SADataDidChangedInStoreManager" object:nil];
         [center addObserver:self selector:@selector(storeChanged:) name:@"SAStatusChangedForStore" object:nil];
-        [center addObserver:self selector:@selector(reminderFired:) name:@"SAEventReminderWillRun" object:nil];
+        [center addObserver:self selector:@selector(reminderFired:) name:kLMReminderNotification object:nil];
+        [center addObserver:self selector:@selector(clockReached:) name:NSWindowDidBecomeKeyNotification object:nil];
         [center addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
         [center addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
         [center addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
@@ -3732,6 +3736,77 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     [self setNeedsDisplay:YES];
 }
 
+// Every alert due after one moment and up to another, the earliest first.
+- (NSArray *)remindersAfter:(NSDate *)from until:(NSDate *)to {
+    NSMutableArray *found=[NSMutableArray array];
+    for (LMCalEvent *ev in [manager allEvents]) {
+        if (![ev hasAlarms]) continue;
+        NSCalendarDate *start=[[ev startDate] calendarDate];
+        if (!start) continue;
+        for (LMCalAlarm *alarm in [ev alarms]) {
+            NSTimeInterval lead=[alarm relativeTrigger];
+            NSMutableArray *starts=[NSMutableArray array];
+            if ([alarm isAbsoluteTrigger] || ![ev rrule]) [starts addObject:start];
+            else {
+                NSCalendarDate *day=midnight([NSCalendarDate dateWithTimeIntervalSinceReferenceDate:
+                    [from timeIntervalSinceReferenceDate]-lead]);
+                NSDate *last=[to dateByAddingTimeInterval:-lead];
+                for (;[day compare:last]!=NSOrderedDescending;day=shift(day,0,1))
+                    // A date changed on its own is an event of its own, with its own alerts.
+                    if ([[ev rrule] occursOnDay:day fromStart:midnight(start) durationMinutes:1440 allDay:YES] &&
+                        ![[ev store] elementWithUID:occurrenceUID(ev,day)])
+                        [starts addObject:[NSCalendarDate dateWithYear:[day yearOfCommonEra] month:[day monthOfYear]
+                            day:[day dayOfMonth] hour:[start hourOfDay] minute:[start minuteOfHour]
+                            second:[start secondOfMinute] timeZone:[day timeZone]]];
+            }
+            for (NSCalendarDate *occurrence in starts) {
+                NSDate *due=[alarm isAbsoluteTrigger]?[[alarm absoluteTrigger] calendarDate]:
+                    [occurrence dateByAddingTimeInterval:lead];
+                if (!due || [due compare:from]!=NSOrderedDescending || [due compare:to]==NSOrderedDescending) continue;
+                [found addObject:[NSDictionary dictionaryWithObjectsAndKeys:due,@"due",alarm,@"alarm",
+                    occurrence,@"occurrence",nil]];
+            }
+        }
+    }
+    [found sortUsingDescriptors:[NSArray arrayWithObject:
+        [[[NSSortDescriptor alloc] initWithKey:@"due" ascending:YES] autorelease]]];
+    return found;
+}
+
+- (void)startClock {
+    if (clockRead) return;
+    clockRead=[[NSDate date] retain];
+    [self clockReached:nil];
+}
+
+// Gives the alerts that have come due and moves Today on at midnight, then waits
+// for whichever comes next. A timer does not count the time a computer sleeps,
+// so with an alert ahead of it today the clock is read again each minute.
+- (void)clockReached:(id)sender {
+    if (!clockRead) return;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(clockReached:) object:nil];
+    NSDate *now=[NSDate date];
+    // What came due more than a day ago, over a long sleep, is no longer news.
+    NSDate *from=[clockRead laterDate:[now dateByAddingTimeInterval:-86400]];
+    NSArray *due=[self remindersAfter:from until:now];
+    [clockRead release]; clockRead=[now retain];
+    for (NSDictionary *alert in due)
+        [[NSNotificationCenter defaultCenter] postNotificationName:kLMReminderNotification
+            object:[alert objectForKey:@"alarm"] userInfo:alert];
+
+    NSCalendarDate *day=midnight([NSCalendarDate calendarDate]);
+    if (!sameDay(day,today)) {
+        [today release]; today=[day retain];
+        CalendarLog(@"Calendar today is %@",isoDay(today));
+        [self formatsChanged:nil];
+    }
+    NSDate *tomorrow=shift(day,0,1);
+    NSDictionary *next=[[self remindersAfter:now until:tomorrow] firstObject];
+    NSTimeInterval wait=next?MIN(60,[[next objectForKey:@"due"] timeIntervalSinceDate:now]):
+        [tomorrow timeIntervalSinceDate:now];
+    [self performSelector:_cmd withObject:nil afterDelay:MAX(.05,wait)];
+}
+
 - (void)reminderFired:(NSNotification *)note {
     if (![NSThread isMainThread]) {
         [self performSelectorOnMainThread:_cmd withObject:note waitUntilDone:NO];
@@ -3744,10 +3819,11 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     id ev=[alarm element];
     if (!ev || [[manager allEvents] indexOfObjectIdenticalTo:ev]==NSNotFound ||
         [[ev store] elementWithUID:[ev UID]]!=ev || [[ev alarms] indexOfObjectIdenticalTo:alarm]==NSNotFound) return;
-    // SimpleAgenda has no activation date for a recurring relative alarm.
-    // Only a detached instance carries a verifiable start for that alert.
-    if ([ev rrule] && ![alarm isAbsoluteTrigger]) return;
+    // A repeating event alerts once for each occurrence, so the clock says which.
+    NSDate *occurrence=[[note userInfo] objectForKey:@"occurrence"];
+    if ([ev rrule] && ![alarm isAbsoluteTrigger] && !occurrence) return;
     NSArray *key=[self reminderKey:alarm event:ev];
+    if (occurrence) key=[key arrayByAddingObject:occurrence];
     if ([delivered objectForKey:key]) return;
     [delivered setObject:alarm forKey:key];
     [self presentReminder:alarm event:ev];
@@ -3981,6 +4057,27 @@ static id agendaReadICSFiles(NSString *first, id context, LMDiskAsk *ask) {
     [self importICSTexts:[load result]];
 }
 
+// Whether Calendar shows a rule on the days the file means. It knows an interval, a
+// count, an end and the days of a week, not "the second Tuesday of the month".
+static BOOL icsRuleIsShown(NSString *rule, NSCalendarDate *start) {
+    NSMutableDictionary *parts = [NSMutableDictionary dictionary];
+    for (NSString *part in [[rule uppercaseString] componentsSeparatedByString:@";"]) {
+        NSArray *pair = [part componentsSeparatedByString:@"="];
+        if ([pair count] == 2) [parts setObject:[pair objectAtIndex:1] forKey:[pair objectAtIndex:0]];
+    }
+    NSString *often = [parts objectForKey:@"FREQ"];
+    if (![[NSArray arrayWithObjects:@"DAILY", @"WEEKLY", @"MONTHLY", @"YEARLY", nil] containsObject:often ?: @""]) return NO;
+    for (NSString *key in parts) {
+        NSString *value = [parts objectForKey:key];
+        if ([[NSArray arrayWithObjects:@"FREQ", @"INTERVAL", @"COUNT", @"UNTIL", @"WKST", nil] containsObject:key]) continue;
+        if ([key isEqual:@"BYMONTHDAY"] && [often isEqual:@"MONTHLY"] &&
+            [value isEqual:[NSString stringWithFormat:@"%ld", (long)[start dayOfMonth]]]) continue;
+        if (![key isEqual:@"BYDAY"] || ![often isEqual:@"WEEKLY"]) return NO;
+        for (NSString *day in [value componentsSeparatedByString:@","]) if ([day length] != 2) return NO;
+    }
+    return YES;
+}
+
 // What the chosen files held, "" for one that could not be read.
 - (BOOL)importICSTexts:(NSArray *)paths {
     NSArray *locals = [self localCalendars];
@@ -4001,6 +4098,7 @@ static id agendaReadICSFiles(NSString *first, id context, LMDiskAsk *ask) {
     NSMutableArray *added = [NSMutableArray array];
     AgendaItem *firstExisting = nil;
     BOOL hadReadError = NO;
+    NSUInteger firstOnly = 0;
     for (NSString *content in paths) {
         if (![content length]) { hadReadError = YES; continue; }
         NSArray *parsed = icsParseEvents(content);
@@ -4025,6 +4123,7 @@ static id agendaReadICSFiles(NSString *first, id context, LMDiskAsk *ask) {
             NSString *summary = [ev objectForKey:@"summary"];
             NSString *location = [ev objectForKey:@"location"];
             NSString *desc = [ev objectForKey:@"description"];
+            NSString *repeats = [ev objectForKey:@"rrule"];
             LMCalEvent *event = [[LMCalEvent alloc] initWithStartDate:agendaDate(start, !allDay)
                                                               duration:minutes
                                                                  title:summary];
@@ -4035,6 +4134,11 @@ static id agendaReadICSFiles(NSString *first, id context, LMDiskAsk *ask) {
             if ([desc length]) {
                 NSAttributedString *attr = [[[NSAttributedString alloc] initWithString:desc] autorelease];
                 [event setText:attr];
+            }
+            if ([repeats length]) {
+                if (![[ev objectForKey:@"exceptions"] boolValue] && icsRuleIsShown(repeats, start))
+                    [event setRRule:[LMCalRecurrenceRule ruleWithICalString:repeats]];
+                else firstOnly++;
             }
             [target->store add:event];
             [added addObject:event];
@@ -4056,7 +4160,12 @@ static id agendaReadICSFiles(NSString *first, id context, LMDiskAsk *ask) {
         [self selectDay:day event:firstItem];
         NSUInteger n = [added count];
         NSString *msg = (n == 1) ? @"Imported 1 event" : [NSString stringWithFormat:@"Imported %lu events", (unsigned long)n];
-        [self showToast:msg error:NO];
+        if (firstOnly) msg = [msg stringByAppendingString:(n == 1)
+            ? @". It repeats in a way Calendar can’t show, so only the first date was added."
+            : [NSString stringWithFormat:@". %lu of them %@ in a way Calendar can’t show, so only the first date was added.", (unsigned long)firstOnly,
+                firstOnly == 1 ? @"repeats" : @"repeat"]];
+        if (hadReadError) msg = [msg stringByAppendingString:@" Another file couldn’t be read."];
+        [self showToast:msg error:firstOnly || hadReadError];
         CalendarLog(@"Imported ICS: %lu event(s) into %@ (%@)", (unsigned long)n, target->name, [firstItem summary]);
         return YES;
     }
@@ -4071,10 +4180,10 @@ static id agendaReadICSFiles(NSString *first, id context, LMDiskAsk *ask) {
         return YES;
     }
     if (hadReadError) {
-        [self showToast:@"Cannot read calendar file." error:YES];
+        [self showToast:@"This calendar file can’t be read. It may be damaged or larger than 16 MB." error:YES];
         return NO;
     }
-    [self showToast:@"No events found in calendar file." error:YES];
+    [self showToast:@"This file has no events to add." error:YES];
     return NO;
 }
 
@@ -4360,9 +4469,6 @@ static NSString *agendaPercentDecode(NSString *raw) {
         [accounts writeCalendar:[selectedEvent calendar] action:@"delete" item:selectedEvent values:nil target:self selector:@selector(deleteFinished:)];
         return;
     }
-    if ([[selectedEvent event] rrule]) {
-        [self showToast:@"This appointment repeats. Open the occurrence to change it." error:YES]; return;
-    }
     NSString *title=[[[selectedEvent summary] copy] autorelease];
     NSString *deletedKey=[[[selectedEvent itemKey] copy] autorelease];
     NSArray *siblings=[self eventsOn:selectedDay];
@@ -4404,6 +4510,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
     }
     if (selectedEvent && ![[self eventsOn:selectedDay] containsObject:selectedEvent])
         [self selectDay:selectedDay event:nil];
+    [self clockReached:nil];
     if (remindersOpen) [remindersPopover reloadUpcoming];
     [self layoutControls];
     [self setNeedsDisplay:YES];
@@ -5876,7 +5983,6 @@ static void themeAppointmentTextView(NSScrollView *sv) {
 
 - (void)selectDurationMinutes:(int)minutes {
     if (minutes<1) minutes=1;
-    if (minutes>1440) minutes=1440;
     if ([durationPop indexOfItemWithTag:minutes]==-1) {
         NSInteger idx=[durationPop numberOfItems];
         for (NSInteger i=0;i<[durationPop numberOfItems];i++) {
@@ -5898,7 +6004,7 @@ static void themeAppointmentTextView(NSScrollView *sv) {
 
 - (int)selectedDurationMinutes {
     int d=(int)[[durationPop selectedItem] tag];
-    return (d>=1 && d<=1440)?d:60;
+    return d>=1?d:60;
 }
 
 - (void)applyTheme {
@@ -5970,8 +6076,7 @@ static void themeAppointmentTextView(NSScrollView *sv) {
         isAllDay=[event allDay];
         NSCalendarDate *sd=[[event startDate] calendarDate];
         if (sd && !isAllDay) startMin=(int)([sd hourOfDay]*60+[sd minuteOfHour]);
-        durMin=[event duration]>0?[event duration]:60;
-        if (durMin>1440) durMin=1440;
+        if (!isAllDay && [event duration]>0) durMin=[event duration];
     }
     int h24=startMin/60, m=startMin%60;
     selectClockHour(hourPop,periodPop,h24);
@@ -6259,6 +6364,11 @@ static void themeAppointmentTextView(NSScrollView *sv) {
     [self close];
 }
 
+- (void)saveFailed {
+    [surface showToast:@"Couldn’t save the appointment. It is still open. Check storage and try again." error:YES];
+    NSBeep();
+}
+
 - (void)save:(id)sender {
     [locationController dismiss];
     [window makeFirstResponder:nil];
@@ -6271,7 +6381,8 @@ static void themeAppointmentTextView(NSScrollView *sv) {
 
     BOOL isAllDay=([allDayBtn state]==NSOnState);
     int startMin=[self selectedStartMinutes];
-    int durMin=isAllDay?1440:[self selectedDurationMinutes];
+    // This form has no field for the length of an all-day event, so it keeps the one it has.
+    int durMin=!isAllDay?[self selectedDurationMinutes]:[event allDay]?MAX(1440,[event duration]):1440;
     NSCalendarDate *startCal=isAllDay?midnight(baseDay):atDate(baseDay,[baseDay dayOfMonth],startMin/60,startMin%60);
 
     int freq=(int)[[freqPop selectedItem] tag];
@@ -6308,7 +6419,7 @@ static void themeAppointmentTextView(NSScrollView *sv) {
         [candidate setAlarms:draftAlarms];
 
         if (oldStore==targetStore) {
-            if (![surface replaceLocal:event with:candidate inStore:targetStore]) return;
+            if (![surface replaceLocal:event with:candidate inStore:targetStore]) { [self saveFailed]; return; }
             [surface recordChange:candidate previous:before name:@"Edit Event"];
         } else {
             if (oldStore) [oldStore remove:event];
@@ -6318,6 +6429,7 @@ static void themeAppointmentTextView(NSScrollView *sv) {
                 [targetStore remove:candidate];
                 if (oldStore) [oldStore add:event];
                 [[surface manager] synchronise];
+                [self saveFailed];
                 return;
             }
         }
@@ -6331,6 +6443,7 @@ static void themeAppointmentTextView(NSScrollView *sv) {
         [created setAlarms:draftAlarms];
         if (![surface replaceLocal:nil with:created inStore:targetStore]) {
             [created release];
+            [self saveFailed];
             return;
         }
         [surface recordChange:created previous:nil name:@"Create Event"];
@@ -7482,6 +7595,7 @@ static NSString *liveFieldString(NSTextField *field) {
 
 #ifdef CALENDAR_TEST_FIXTURES
     if (getenv("LUMEN_CALENDAR_ALARM_TEST")) [surface testReminders];
+    if (getenv("LUMEN_CALENDAR_CLOCK_TEST")) [surface testClock];
     if (getenv("LUMEN_CALENDAR_SERIES")) {
         [surface testSeriesAlarm];
         for (NSInteger i=-2;i<=2;i++) {
@@ -7499,6 +7613,14 @@ static NSString *liveFieldString(NSTextField *field) {
     [mainWindow center];
     [mainWindow makeKeyAndOrderFront:nil];
     [surface restoreSavedDrafts];
+    // Tests that pin the day have no clock to follow.
+    if (!getenv("LUMEN_CALENDAR_TEST_DATE")) [surface startClock];
+    for (NSString *name in [manager storeEnumerator]) {
+        if (![[manager storeForName:name] unreadable]) continue;
+        [surface showToast:[NSString stringWithFormat:
+            @"The calendar “%@” couldn’t be read, so it looks empty. Its file is kept when you add events.",name] error:YES];
+        CalendarLog(@"Calendar unreadable: %@",name);
+    }
 
     const char *openEnv=getenv("LUMEN_CALENDAR_OPEN");
     if (openEnv && openEnv[0]) {

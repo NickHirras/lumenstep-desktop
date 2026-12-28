@@ -149,4 +149,76 @@ win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -
 xdotool windowfocus "$win" sleep .6
 grep -q 'Imported ICS: existing event selected (Studio Review, Q4)' ics-dup.log
 quit
-echo 'Verified local occurrence exceptions, DST gap, fold, reopening, civil dates and ICS import'
+
+# Rules a file may bring, an event of three days, and what Calendar cannot show.
+stores="$HOME/GNUstep/Library/LumenCalendar/Stores"
+cat >/out/rules.ics <<'EOF'
+BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:rule-weekly
+DTSTART:20260316T150000Z
+DURATION:PT1H
+RRULE:FREQ=WEEKLY;BYDAY=MO,WE;WKST=SU
+SUMMARY:Twice a week
+END:VEVENT
+BEGIN:VEVENT
+UID:rule-second-tuesday
+DTSTART:20260310T150000Z
+DURATION:PT1H
+RRULE:FREQ=MONTHLY;BYDAY=2TU
+SUMMARY:Second Tuesday
+END:VEVENT
+BEGIN:VEVENT
+UID:three-days
+DTSTART:20260309T150000Z
+DTEND:20260312T150000Z
+SUMMARY:Three days
+END:VEVENT
+END:VCALENDAR
+EOF
+bash /demo/start /out/rules.ics >rules.log 2>&1 &
+pid=$!
+win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)
+xdotool windowfocus "$win" sleep .6
+grep -q 'Imported ICS: 3 event(s)' rules.log
+import -window "$win" rules.png
+store=$(grep -l 'rule-weekly' "$stores"/*.ics)
+grep -q 'RRULE:FREQ=WEEKLY;BYDAY=MO,WE' "$store"
+if grep -q 'FREQ=MONTHLY' "$store"; then echo 'A rule Calendar cannot show was kept' >&2; exit 1; fi
+quit
+# The notes editor keeps an appointment's length when only something else is saved.
+bash /demo/start -SelectEvent three-days -SelectDate 2026-03-09 >length.log 2>&1 &
+pid=$!
+win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)
+xdotool windowfocus "$win" sleep .6
+grep -q 'selected 2026-03-09, Three days' length.log
+xdotool key a sleep .4
+editor 'Edit appointment'
+shot length
+xdotool key Return sleep .5
+quit
+grep -A8 'UID:three-days' "$store" | grep -Eq 'DURATION:P(T72H|3D)'
+
+# A calendar that cannot be read is said to be, and never written over.
+cp "$store" /out/whole.ics
+head -c 300 /dev/urandom >"$store"
+cp "$store" /out/damaged.bin
+name=$(basename "$store" .ics)
+launch damaged
+grep -q "Calendar unreadable: $name" damaged.log
+import -window "$win" damaged.png
+quit
+cmp "$store" /out/damaged.bin
+bash /demo/start /out/invite.ics >damaged-write.log 2>&1 &
+pid=$!
+win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)
+xdotool windowfocus "$win" sleep .6
+quit
+grep -q 'ics-test-timed-1' "$store"
+cmp "$store".unreadable-* /out/damaged.bin
+
+LUMEN_CALENDAR_CLOCK_TEST=1 launch clock
+timeout 15 bash -c 'until grep -q "Verified clock" clock.log; do sleep .2; done'
+quit
+echo 'Verified local occurrence exceptions, DST gap, fold, reopening, civil dates, ICS import, rules, lengths, damaged calendars and the clock'

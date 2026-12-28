@@ -115,12 +115,15 @@
     NSMutableDictionary *_byUID;
     BOOL _modified;
     BOOL _writable;
+    BOOL _unreadable;
     BOOL _displayed;
 }
 - (id)initWithName:(NSString *)name path:(NSString *)path;
 - (NSString *)name;
 - (NSString *)path;
 - (BOOL)writable;
+// The file is there and is not a calendar that can be read. It is set aside before the next write.
+- (BOOL)unreadable;
 - (void)setWritable:(BOOL)writable;
 - (BOOL)displayed;
 - (void)setDisplayed:(BOOL)value;
@@ -149,16 +152,4 @@
 - (id)defaultStore;
 - (void)synchronise;
 - (NSSet *)visibleAppointmentsForDay:(LMCalDate *)date;
-@end
-
-@interface LMAlarmManager : NSObject {
-@public
-    BOOL _alarmsEnabled;
-    NSMutableDictionary *_timers;
-}
-+ (id)globalManager;
-- (BOOL)alarmsEnabled;
-- (void)setAlarmsEnabled:(BOOL)enabled;
-- (void)setAlarmsForElement:(id)element;
-- (void)removeAlarmsforUID:(NSString *)aUID;
 @end

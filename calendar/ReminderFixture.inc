@@ -233,6 +233,45 @@ static NSTimeInterval fixtureDue(id event) {
     CalendarLog(@"Verified reminder replacement, stale, duplicate, two independent snoozes and undo");
 }
 
+// Alerts must come from the clock itself, once for an event and once for each day of a series.
+- (void)testClock {
+    id store=[manager defaultStore];
+    NSDate *begin=[NSDate dateWithTimeIntervalSinceNow:902];
+    NSMutableArray *added=[NSMutableArray array];
+    for (int i=0;i<2;i++) {
+        NSCalendarDate *start=[NSCalendarDate dateWithTimeIntervalSinceReferenceDate:floor([begin timeIntervalSinceReferenceDate])];
+        if (i) start=shift(start,0,-9);
+        LMCalEvent *ev=[[[LMCalEvent alloc] initWithStartDate:agendaDate(start,YES) duration:30
+            title:i?@"Clock series":@"Clock single"] autorelease];
+        LMCalAlarm *alarm=[LMCalAlarm alarm];
+        [alarm setRelativeTrigger:-900]; [ev addAlarm:alarm];
+        if (i) [ev setRRule:[[[LMCalRecurrenceRule alloc] initWithFrequency:3 count:0] autorelease]];
+        [store add:ev]; [added addObject:ev];
+    }
+    NSDate *now=[NSDate date];
+    NSAssert([[self remindersAfter:now until:[now dateByAddingTimeInterval:3*86400]] count]>=4,@"a series alerts each day");
+    LMCalEvent *series=[added lastObject];
+    NSCalendarDate *later=shift([NSCalendarDate calendarDate],0,2);
+    NSUInteger before=[[self remindersAfter:now until:[now dateByAddingTimeInterval:4*86400]] count];
+    LMCalEvent *changed=[[[LMCalEvent alloc] initWithStartDate:agendaDate(later,YES) duration:30 title:@"Changed"] autorelease];
+    [changed setUID:occurrenceUID(series,later)];
+    [store add:changed];
+    NSAssert([[self remindersAfter:now until:[now dateByAddingTimeInterval:4*86400]] count]==before-1,@"a changed date alerted twice");
+    [store remove:changed];
+    today=[shift([today autorelease],0,-1) retain];
+    [self startClock];
+    NSAssert(sameDay(today,[NSCalendarDate calendarDate]),@"Today did not move on");
+    NSAssert(!activeReminderEvent,@"alert before its time");
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:3.5]];
+    NSMutableSet *titles=[NSMutableSet set];
+    while (activeReminderEvent) { [titles addObject:[activeReminderEvent summary]]; [self dismissReminderBanner]; }
+    NSAssert([titles count]==2,@"alerts missing: %@",titles);
+    [self clockReached:nil];
+    NSAssert(!activeReminderEvent,@"alerted twice");
+    for (id ev in added) [store remove:ev];
+    CalendarLog(@"Verified clock, single and repeating alerts and Today");
+}
+
 - (void)testSeriesAlarm {
     id parent=[[manager defaultStore] elementWithUID:@"sample-series"];
     NSData *before=eventArchive(parent);

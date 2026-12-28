@@ -42,9 +42,10 @@ static NSInteger lmCalDaysInMonth(NSInteger year, NSInteger month) {
 
 // ---- Bounded iCalendar (RFC 5545) helpers ----
 
+static const size_t kMaxICSSize = 16U * 1024U * 1024U;
+
 static NSString *icsReadFileBounded(NSString *path) {
     if (![path isAbsolutePath]) return nil;
-    static const size_t kMaxICSSize = 16U * 1024U * 1024U;
     int fd = open([path fileSystemRepresentation], O_RDONLY | O_CLOEXEC);
     if (fd < 0) return nil;
     struct stat st;
@@ -78,9 +79,9 @@ static NSString *icsUnescapeText(NSString *text) {
         if (c == '\\' && i + 1 < len) {
             unichar next = [text characterAtIndex:++i];
             if (next == 'n' || next == 'N') [out appendString:@"\n"];
-            else [out appendString:[NSString stringWithCharacters:&next length:1]];
+            else [out appendFormat:@"%C", next];
         } else {
-            [out appendString:[NSString stringWithCharacters:&c length:1]];
+            [out appendFormat:@"%C", c];
         }
     }
     return out;
@@ -100,7 +101,7 @@ static NSString *icsEscapeText(NSString *text) {
         } else if (c == '\\' || c == ';' || c == ',') {
             [out appendFormat:@"\\%C", c];
         } else {
-            [out appendString:[NSString stringWithCharacters:&c length:1]];
+            [out appendFormat:@"%C", c];
         }
     }
     return out;
@@ -109,16 +110,8 @@ static NSString *icsEscapeText(NSString *text) {
 static NSArray *icsUnfoldLines(NSString *content) {
     NSString *norm = [[content stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
         stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
-    NSMutableString *unfolded = [NSMutableString stringWithCapacity:[norm length]];
-    NSUInteger len = [norm length];
-    for (NSUInteger i = 0; i < len; i++) {
-        unichar c = [norm characterAtIndex:i];
-        if (c == '\n' && i + 1 < len) {
-            unichar next = [norm characterAtIndex:i + 1];
-            if (next == ' ' || next == '\t') { i++; continue; }
-        }
-        [unfolded appendString:[NSString stringWithCharacters:&c length:1]];
-    }
+    NSString *unfolded = [[norm stringByReplacingOccurrencesOfString:@"\n " withString:@""]
+        stringByReplacingOccurrencesOfString:@"\n\t" withString:@""];
     return [unfolded componentsSeparatedByString:@"\n"];
 }
 
@@ -301,7 +294,7 @@ static NSArray *icsParseEventsWithOptions(NSString *content, BOOL includeAlarms)
     NSMutableArray *events = [NSMutableArray array];
     NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
     BOOL inEvent = NO;
-    BOOL inAlarm = NO;
+    BOOL inAlarm = NO, exceptions = NO;
     int nested = 0;
     NSString *uid = nil, *summary = nil, *location = nil, *desc = nil, *rruleStr = nil;
     NSCalendarDate *dtStart = nil, *dtEnd = nil;
@@ -324,7 +317,7 @@ static NSArray *icsParseEventsWithOptions(NSString *content, BOOL includeAlarms)
                 inEvent = YES;
                 inAlarm = NO;
                 nested = 0;
-                uid = nil; summary = nil; location = nil; desc = nil; rruleStr = nil;
+                uid = nil; summary = nil; location = nil; desc = nil; rruleStr = nil; exceptions = NO;
                 dtStart = nil; dtEnd = nil; startAllDay = NO; endAllDay = NO; durationMins = 0;
                 alarms = includeAlarms ? [NSMutableArray array] : nil;
             }
@@ -370,6 +363,7 @@ static NSArray *icsParseEventsWithOptions(NSString *content, BOOL includeAlarms)
                 if ([location length]) [ev setObject:location forKey:@"location"];
                 if ([desc length]) [ev setObject:desc forKey:@"description"];
                 if ([rruleStr length]) [ev setObject:rruleStr forKey:@"rrule"];
+                if (exceptions) [ev setObject:[NSNumber numberWithBool:YES] forKey:@"exceptions"];
                 if (includeAlarms && [alarms count]) [ev setObject:alarms forKey:@"alarms"];
                 [events addObject:ev];
             }
@@ -448,6 +442,8 @@ static NSArray *icsParseEventsWithOptions(NSString *content, BOOL includeAlarms)
             durationMins = icsParseDurationMinutes(rawVal);
         } else if ([propName isEqualToString:@"RRULE"]) {
             rruleStr = [[rawVal stringByTrimmingCharactersInSet:ws] uppercaseString];
+        } else if ([propName isEqualToString:@"EXDATE"] || [propName isEqualToString:@"RDATE"]) {
+            exceptions = YES;
         }
     }
     return events;
@@ -1119,8 +1115,12 @@ static BOOL lmOccurrenceCoversDay(NSCalendarDate *occDay, NSCalendarDate *startD
     struct stat st;
     if (lstat([_path fileSystemRepresentation], &st) != 0) return;
     if (!S_ISREG(st.st_mode)) { _writable = NO; return; }
+    if (st.st_size == 0) return;
     NSString *content = icsReadFileBounded(_path);
-    if (!content) return;
+    if ([content rangeOfString:@"BEGIN:VCALENDAR" options:NSCaseInsensitiveSearch].location == NSNotFound || !content) {
+        _unreadable = YES;
+        return;
+    }
     [_events removeAllObjects];
     [_byUID removeAllObjects];
     NSArray *parsed = icsParseEventsWithOptions(content, YES);
@@ -1154,6 +1154,7 @@ static BOOL lmOccurrenceCoversDay(NSCalendarDate *occDay, NSCalendarDate *startD
 - (NSString *)name { return _name ?: @""; }
 - (NSString *)path { return _path; }
 - (BOOL)writable { return _writable; }
+- (BOOL)unreadable { return _unreadable; }
 - (void)setWritable:(BOOL)writable { _writable = writable; }
 - (BOOL)displayed { return _displayed; }
 
@@ -1262,7 +1263,15 @@ static BOOL lmOccurrenceCoversDay(NSCalendarDate *occDay, NSCalendarDate *startD
     if (lstat([_path fileSystemRepresentation], &st) == 0 && !S_ISREG(st.st_mode)) return NO;
 
     NSData *data = [[self serializeICS] dataUsingEncoding:NSUTF8StringEncoding];
-    if (!data) return NO;
+    // A calendar that could not be read back at the next launch is not saved.
+    if (!data || [data length] > kMaxICSSize) return NO;
+    // What could not be read may still be somebody's calendar. It is never written over.
+    if (_unreadable) {
+        NSString *aside = [_path stringByAppendingFormat:@".unreadable-%@", [[NSUUID UUID] UUIDString]];
+        if (rename([_path fileSystemRepresentation], [aside fileSystemRepresentation]) != 0) return NO;
+        _unreadable = NO;
+        NSLog(@"LocalStore kept an unreadable calendar at %@", aside);
+    }
 
     NSString *dir = [_path stringByDeletingLastPathComponent];
     NSString *tmpl = [dir stringByAppendingPathComponent:@".store.XXXXXX"];
@@ -1500,74 +1509,5 @@ static BOOL lmOccurrenceCoversDay(NSCalendarDate *occDay, NSCalendarDate *startD
         }
     }
     return set;
-}
-@end
-
-// ---- LMAlarmManager ----
-
-@implementation LMAlarmManager
-+ (id)globalManager {
-    static LMAlarmManager *shared = nil;
-    if (!shared) shared = [[self alloc] init];
-    return shared;
-}
-
-- (id)init {
-    if (!(self = [super init])) return nil;
-    _timers = [[NSMutableDictionary alloc] init];
-    _alarmsEnabled = NO;
-    return self;
-}
-
-- (void)dealloc {
-    for (NSArray *list in [_timers allValues]) {
-        for (NSTimer *t in list) [t invalidate];
-    }
-    [_timers release];
-    [super dealloc];
-}
-
-- (BOOL)alarmsEnabled { return _alarmsEnabled; }
-- (void)setAlarmsEnabled:(BOOL)enabled { _alarmsEnabled = enabled; }
-
-- (void)fireTimer:(NSTimer *)timer {
-    LMCalAlarm *alarm = [timer userInfo];
-    if (!alarm || ![alarm element]) return;
-    [[NSNotificationCenter defaultCenter] postNotificationName:kLMReminderNotification object:alarm];
-}
-
-- (void)removeAlarmsforUID:(NSString *)aUID {
-    if (![aUID length]) return;
-    NSArray *list = [_timers objectForKey:aUID];
-    for (NSTimer *t in list) [t invalidate];
-    [_timers removeObjectForKey:aUID];
-}
-
-- (void)setAlarmsForElement:(id)element {
-    if (![element isKindOfClass:[LMCalEvent class]]) return;
-    LMCalEvent *ev = (LMCalEvent *)element;
-    [self removeAlarmsforUID:[ev UID]];
-    if (!_alarmsEnabled || ![ev hasAlarms]) return;
-
-    NSCalendarDate *start = [[ev startDate] calendarDate];
-    if (!start) return;
-    NSDate *now = [NSDate date];
-    NSMutableArray *scheduled = [NSMutableArray array];
-    for (LMCalAlarm *alarm in [ev alarms]) {
-        NSDate *fireDate = [alarm isAbsoluteTrigger]
-            ? [[alarm absoluteTrigger] calendarDate]
-            : [start dateByAddingTimeInterval:[alarm relativeTrigger]];
-        if (!fireDate) continue;
-        NSTimeInterval delay = [fireDate timeIntervalSinceDate:now];
-        if (delay >= 0 && delay <= 86400.0) {
-            NSTimer *t = [NSTimer scheduledTimerWithTimeInterval:delay
-                                                          target:self
-                                                        selector:@selector(fireTimer:)
-                                                        userInfo:alarm
-                                                         repeats:NO];
-            [scheduled addObject:t];
-        }
-    }
-    if ([scheduled count]) [_timers setObject:scheduled forKey:[ev UID]];
 }
 @end

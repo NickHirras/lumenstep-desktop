@@ -24,7 +24,7 @@ static id unarchiveEvent(NSData *data) {
 }
 
 // Both the original and its alarms remain intact until the candidate has
-// been written. History, selection and manual alarm scheduling commit last.
+// been written. History and selection commit last.
 - (BOOL)replaceLocal:(id)live with:(id)candidate inStore:(id)store {
     NSString *uid=[live UID]?:[candidate UID];
     if (![store isKindOfClass:[LMLocalStore class]] || ![store writable] || ![uid length] ||
@@ -58,11 +58,6 @@ static id unarchiveEvent(NSData *data) {
 #ifdef CALENDAR_TEST_FIXTURES
     if (fixtureSchedule) [self fixtureReplaceAlarm:live with:candidate];
 #endif
-    id scheduler=[[LMAlarmManager class] globalManager];
-    if (scheduler && ![scheduler alarmsEnabled]) {
-        [scheduler removeAlarmsforUID:uid];
-        if (candidate && [candidate hasAlarms]) [scheduler setAlarmsForElement:candidate];
-    }
     return YES;
 }
 
@@ -130,7 +125,8 @@ static BOOL expiredEntry(NSDictionary *entry) {
         [self showToast:@"Calendar could not save the deletion. A copy remains in Trash." error:YES]; return NO;
     }
     [undoHistory addObject:entry]; [redoHistory removeAllObjects];
-    [self showToast:@"Event moved to Trash. Undo with Ctrl+Z." error:NO];
+    [self showToast:[event rrule]?@"Event moved to Trash with all its repeats. Undo with Ctrl+Z.":
+        @"Event moved to Trash. Undo with Ctrl+Z." error:NO];
     return YES;
 }
 
