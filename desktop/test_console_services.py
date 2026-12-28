@@ -59,7 +59,10 @@ class ConsoleServices(unittest.TestCase):
         self.assertTrue(source.is_destroyed())
         source = context.find_source_by_id(store._dnd_timer)
         source.set_ready_time(0)
-        context.iteration(False)
+        for _ in range(20):     # Other work that is ready may go first.
+            if source.is_destroyed():
+                break
+            context.iteration(False)
         self.assertTrue(source.is_destroyed())
         self.assertFalse(self.call('quiet')['dnd'])
 

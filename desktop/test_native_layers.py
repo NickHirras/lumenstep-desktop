@@ -529,10 +529,10 @@ class LayerTest(unittest.TestCase):
             pump(.065)
 
         def tile(i):
-            # All Apps and Settings flank the pins. Center on a tile even
+            # All Apps comes before the pins, Settings and Trash after. Center on a tile even
             # when an updated default pin list puts a divider at mid-screen.
             pitch = desktop.preferences.size + 16
-            offset = i - (len(layers.launcher.keys()) - 1) / 2
+            offset = i - len(layers.launcher.keys()) / 2
             point(f'{round((640 + offset * pitch)*1600/1280)} 944')
 
         # Keep the hover target fixed regardless of clock, tray or hardware.
@@ -543,6 +543,7 @@ class LayerTest(unittest.TestCase):
             if kind == 'panel':
                 fields.update(clock='12:00', shortClock='12:00', indicators=[
                     dict(key='sound', width=80, title='Sound', hint=hint)])
+                fields.pop('quickSettings', None)   # Its pill would take the pointer.
             send(kind, data, **fields)
 
         with patch.object(layers, 'send', fixed_panel):
