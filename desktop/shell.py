@@ -282,7 +282,7 @@ class Desktop:
         if INSTALLED:
             from drives import Drives
             self.drives = Drives()
-        self.global_menu = GlobalMenu({**{v[0]:k for k,v in PROGRAMS.items()}, 'LumenSettings':'System Settings', 'LumenCapture':'Screenshot & Recording', 'LumenWidgets':'Widgets'})
+        self.global_menu = GlobalMenu({**{v[0]:k for k,v in PROGRAMS.items()}, 'LumenSettings':'System Settings', 'LumenCapture':'Screenshots & Recording', 'LumenWidgets':'Widgets'})
         self.preferences = Preferences(self, PERSONAL, PROGRAMS)
         self.ambient = Ambient(PERSONAL, default_runtime_dir())
         self.settings = Settings(self, ROOT, THEME)

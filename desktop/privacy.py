@@ -60,9 +60,9 @@ _GENERIC_APP_NAMES = frozenset({
     'pipewire', 'python', 'python3', 'bash', 'sh', 'unknown',
 })
 _BUILTIN_NAMES = {
-    'lumencapture': 'Screenshot & Recording',
-    'lumen-screencopy': 'Screenshot & Recording',
-    'org.lumenstep.capture': 'Screenshot & Recording',
+    'lumencapture': 'Screenshots & Recording',
+    'lumen-screencopy': 'Screenshots & Recording',
+    'org.lumenstep.capture': 'Screenshots & Recording',
     'org.lumenstep.casting': 'Screen Cast',
     'org.lumenstep.captions': 'Live Captions',
     'live-captions': 'Live Captions',

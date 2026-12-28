@@ -49,7 +49,7 @@ HELP = {
     'undo': ('', 'Undo the last scene, preserving later changes'),
     'files': ('[PATH]', 'Open a folder or reveal a file in Files'),
     'clipboard': ('', 'Open private Clipboard History'),
-    'capture': ('[screenshot|record|inspect|outputs|status|stop|pick-color] [OPTIONS]', 'Use Screenshot & Recording'),
+    'capture': ('[screenshot|record|inspect|outputs|status|stop|pick-color] [OPTIONS]', 'Use Screenshots & Recording'),
     **COMMAND_HELP,
     'watch': ('TOPIC', 'Follow changes until Esc or Ctrl+C'),
     'events': ('[TOPIC]', 'Stream changed snapshots, one per line in JSON mode'),

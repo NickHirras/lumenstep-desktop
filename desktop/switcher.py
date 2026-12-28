@@ -75,7 +75,7 @@ BUILTIN_APPS: dict[str, tuple[str, str]] = {
     'InterfaceBuilder': ('Interface Builder', 'interface-builder'),
     'Gorm': ('Interface Builder', 'interface-builder'),
     'LumenSettings': ('System Settings', 'settings'),
-    'LumenCapture': ('Screenshot & Recording', 'capture'),
+    'LumenCapture': ('Screenshots & Recording', 'capture'),
     'featherpad': ('FeatherPad', 'featherpad'),
     'mousepad': ('Mousepad', 'org.xfce.mousepad'),
     'org.xfce.mousepad': ('Mousepad', 'org.xfce.mousepad'),

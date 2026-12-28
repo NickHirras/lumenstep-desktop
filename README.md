@@ -366,7 +366,7 @@ Run `./lumen desktop-test` on a headless Wayland output to exercise the shell. T
 
 [Browse the app gallery](https://lumenstep.org/apps/) or open a screenshot at full size. These are native Wayland sessions with fictional data.
 
-| [Editor](https://lumenstep.org/apps/editor/) | [Screenshot & Recording](https://lumenstep.org/apps/capture/) |
+| [Editor](https://lumenstep.org/apps/editor/) | [Screenshots & Recording](https://lumenstep.org/apps/capture/) |
 | --- | --- |
 | [![Editor highlighting matches in the field journal](docs/screenshots/tour/editor.webp)](docs/screenshots/tour/editor.webp) | [![Recording options over Editor](docs/screenshots/tour/record.webp)](docs/screenshots/tour/record.webp) |
 | **Contacts** | **Mail** |

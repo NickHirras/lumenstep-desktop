@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Live headless Wayland integration test for the Screenshot & Recording applet.
+# Live headless Wayland integration test for the Screenshots & Recording applet.
 set -euo pipefail
 
 # Run LUMEN_DEMO_MODE_TEST=1 ./lumen capture-test for a fresh, isolated consent flow.

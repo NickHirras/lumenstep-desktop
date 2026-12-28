@@ -124,7 +124,7 @@ class CaptureUnitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             snap = Path(tmp) / 'lumen-windows'
             snap.write_text(json.dumps([
-                {'app_id': 'LumenCapture', 'title': 'Screenshot & Recording', 'x': 200, 'y': 200, 'width': 540, 'height': 400, 'active': True},
+                {'app_id': 'LumenCapture', 'title': 'Screenshots & Recording', 'x': 200, 'y': 200, 'width': 540, 'height': 400, 'active': True},
                 {'app_id': 'LumenEditor', 'title': 'FieldNotes.md', 'x': 300, 'y': 100, 'width': 600, 'height': 400, 'active': False},
                 {'app_id': 'GWorkspace', 'title': 'Files', 'x': 100, 'y': 80, 'width': 900, 'height': 600, 'active': False},
             ]), encoding='utf-8')

@@ -319,7 +319,7 @@ class PrivacyUnitTests(unittest.TestCase):
         self.assertEqual(snap['recent_caps'], [])
 
         # Suppress LumenCapture streams when active recording bar is visible
-        cap_mic = privacy.PrivacyAccess('mic', 'org.lumenstep.capture', 'Screenshot & Recording', is_lumen_capture=True)
+        cap_mic = privacy.PrivacyAccess('mic', 'org.lumenstep.capture', 'Screenshots & Recording', is_lumen_capture=True)
         snap = tracker.update([cap_mic], now=30.0, suppress_lumen_capture=True)
         self.assertEqual(snap['active_caps'], [])
 

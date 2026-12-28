@@ -211,7 +211,7 @@ class ConsoleServer(SeatServer):
             return dict(lines=['Opening Clipboard History'])
         if argv == ['capture']:
             d.capture.show_dialog()
-            return dict(lines=['Opening Screenshot & Recording'])
+            return dict(lines=['Opening Screenshots & Recording'])
         if len(argv) == 2 and argv[0] in ('files', 'edit'):
             path = Path(argv[1])
             if not path.is_absolute():
