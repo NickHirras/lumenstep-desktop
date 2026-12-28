@@ -515,7 +515,7 @@ class ConnectivityUnitTests(unittest.TestCase):
             # A code to type on the device is said once however often BlueZ repeats it, and goes when it has served.
             def again(mode):
                 client.forget_device(DEV_SPEAKER)
-                _pump_until(lambda: all(d['path'] != DEV_SPEAKER for d in client.state['myDevices']))
+                _pump_until(lambda: all(d['path'] != DEV_SPEAKER for d in client.state['myDevices'] + client.state['nearby']))
                 mock.add_nearby_speaker()
                 _pump_until(lambda: any(d['path'] == DEV_SPEAKER for d in client.state['nearby']))
                 mock.pairing_mode = mode
