@@ -111,7 +111,9 @@
                     [document appendString:[diff substringToIndex:amount]];
                     if (amount < [diff length]) [document appendString:@"\n… Diff shortened for this review. Open the file to inspect the rest.\n"];
                 }
-            } else if (dictBool(file, @"binary")) [document appendString:@"Binary file. Text diff unavailable.\n"];
+            } else if ([dictArr(card->previews, [NSString stringWithFormat:@"%lu", (unsigned long)i]) count] == 2)
+                [document appendString:@"See Before and After on the turn card.\n"];
+            else if (dictBool(file, @"binary")) [document appendString:@"Binary file. Text diff unavailable.\n"];
             else if (dictBool(file, @"too_large")) [document appendString:@"Saved copy unavailable. Text diff cannot be shown.\n"];
             [document appendString:@"\n"];
             if ([document length] >= 48000) {
@@ -122,7 +124,7 @@
         if ([document length] >= 48000) break;
     }
     [changesReviewFiles release]; changesReviewFiles = [openable copy];
-    NSString *summary = [NSString stringWithFormat:@"%@ · %@ across %lu turn%@. Review the saved file diffs, then ask a focused follow-up or open a changed file in Editor.",
+    NSString *summary = [NSString stringWithFormat:@"%@ · %@ across %lu turn%@. Comments go to your draft.",
         changesReviewScope, assistantFileCount((NSInteger)total), (unsigned long)[changesReviewCheckpoints count],
         [changesReviewCheckpoints count] == 1 ? @"" : @"s"];
     LMFormSheet *sheet = [LMFormSheet presentFormIn:window header:[self headerInset] title:@"Changes & Review"
@@ -134,10 +136,10 @@
         for (NSDictionary *file in openable)
             [choice addItemWithTitle:[NSString stringWithFormat:@"%ld. %@", (long)[choice numberOfItems]+1, dictStr(file, @"rel_path")]];
         [sheet addControl:@"changed_file" label:@"File" control:choice
-            help:@"Open at the first changed line or comment on this file."];
+            help:@"Open this file or add a comment to your draft."];
         [sheet offerAlternative:@"Open selected file"];
     }
-    [sheet addField:@"comment" label:@"Comment" required:NO value:@"" help:@"Optional. Adds your comment to the draft for review." remedy:@"Use a single line."];
+    [sheet addField:@"comment" label:@"Comment" required:NO value:@"" help:@"Optional. Review your draft before sending." remedy:@"Use a single line."];
     [sheet setDismissTitle:@"Done"];
 }
 

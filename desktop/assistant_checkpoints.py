@@ -20,8 +20,10 @@ Safety & privacy invariants:
 from __future__ import annotations
 
 from collections import Counter
+import base64
 import difflib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -143,6 +145,23 @@ def _write_private(folder: Path, name: str, data: bytes) -> None:
     fd = os.open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     with os.fdopen(fd, 'wb') as handle:
         handle.write(data)
+
+
+def _image_pair(old: bytes, new: bytes) -> list[str]:
+    """Small metadata-free copies from the two snapshots, never from a later live file."""
+    from PIL import Image, ImageOps
+    pair = []
+    for data in (old, new):
+        with Image.open(io.BytesIO(data), formats=('PNG', 'JPEG')) as image:
+            if image.width * image.height > 8_000_000 or getattr(image, 'is_animated', False):
+                return []
+            image.thumbnail((320, 200))
+            pixels = ImageOps.exif_transpose(image).convert('RGBA')
+            pixels.info.clear()
+            buf = io.BytesIO()
+            pixels.save(buf, 'PNG')
+            pair.append(base64.b64encode(buf.getvalue()).decode('ascii'))
+    return pair
 
 
 def _text(data: bytes | None) -> str | None:
@@ -535,6 +554,8 @@ class TurnCheckpoints:
         names = Counter(str(path.relative_to(entry.root)) for _status, path, entry in changes)
         deadline = time.monotonic() + DIFF_SECONDS
         diff_budget, files, patches, patch_size = MAX_DIFF_TOTAL_BYTES, [], [], 0
+        previews = {}
+        attempts = 0
         for status, path, entry in changes:
             rel = str(path.relative_to(entry.root))
             if names[rel] > 1:
@@ -562,6 +583,16 @@ class TurnCheckpoints:
                 item.update(made, diff=_clip_diff(whole, diff_budget) if diff_budget > 0 else '')
                 diff_budget -= len(item['diff'].encode('utf-8'))
             elif item['binary']:
+                if (attempts < 2 and len(files) < 50 and old and data and status == 'modified'
+                        and path.suffix.casefold() in ('.jpg', '.jpeg', '.png')):
+                    attempts += 1
+                    try:
+                        pair = _image_pair(old, data)
+                        if pair and sum(map(len, pair)) <= 192 * 1024:
+                            previews[str(len(files))] = pair
+                    except Exception:
+                        # A damaged image or unsupported decoder must never cost the turn its revert.
+                        pass
                 whole = (f'diff --git {_patch_name("a", rel)} {_patch_name("b", rel)}\n'
                          f'Binary files {_patch_name("a", rel)} and {_patch_name("b", rel)} differ\n')
             else:
@@ -588,7 +619,17 @@ class TurnCheckpoints:
         manifest = [{k: item[k] for k in ('path', 'rel_path', 'status', 'can_revert', 'post_turn_sha256', 'pre_blob', 'mode')}
                     for item in files]
         _write_private(target, 'manifest.json', json.dumps({'created': time.time(), 'files': manifest}).encode('utf-8'))
+        extra = {}
+        if previews:
+            raw = json.dumps(previews).encode()
+            digest = hashlib.sha256(raw).hexdigest()
+            try:
+                _write_private(target, digest, raw)
+                extra['preview_blob'] = digest
+            except OSError:
+                pass
         return {
+            **extra,
             'checkpoint_id': turn_id, 'turn_id': turn_id,
             'files_changed': len(files),
             'added_lines': sum(item['added_lines'] for item in files),
@@ -771,7 +812,7 @@ def public_message(message: dict) -> dict:
     saved = message.get('checkpoint') if isinstance(message, dict) else None
     if not isinstance(saved, dict):
         return message
-    light = {k: v for k, v in saved.items() if k != 'patch'}
+    light = {k: v for k, v in saved.items() if k not in ('patch', 'preview_blob')}
     light['files'] = [{k: v for k, v in item.items() if k not in ('diff', 'post_turn_sha256')}
                       for item in saved.get('files') or ()]
     return message | {'checkpoint': light}
@@ -808,6 +849,7 @@ class CheckpointActions:
                     elif isinstance(saved, dict) and saved.get('checkpoint_id') not in kept and not saved.get('expired'):
                         # Keep the counts, drop the bulk with the copies.
                         saved.update(expired=True, can_revert=False, patch='')
+                        saved.pop('preview_blob', None)
                         for item in saved.get('files') or ():
                             item.update(diff='', can_revert=False)
         except Exception as exc:
@@ -827,8 +869,17 @@ class CheckpointActions:
         """Return the diffs and the patch for one turn."""
         with self._lock:
             _thread, saved = self._checkpoint_locked(thread_id, msg_id)
-            return {'ok': True, 'patch': saved.get('patch') or '',
-                    'diffs': [str(item.get('diff') or '') for item in saved.get('files') or ()]}
+            result = {'ok': True, 'patch': saved.get('patch') or '',
+                      'diffs': [str(item.get('diff') or '') for item in saved.get('files') or ()]}
+            blob = saved.get('preview_blob')
+        if blob:
+            target = self.checkpoints._turn_dir(thread_id, msg_id)
+            raw = self.checkpoints._stored(target, blob)
+            with self._lock:
+                _, current = self._checkpoint_locked(thread_id, msg_id)
+                if raw and current.get('preview_blob') == blob and not self._presentation_hidden:
+                    result['previews'] = json.loads(raw)
+        return result
 
     def open_checkpoint_file(self, thread_id: str, msg_id: str, path: str = '') -> dict:
         """Open a changed file, or the turn's first one, at its first changed line."""
@@ -842,6 +893,9 @@ class CheckpointActions:
         state, _sha, _data = _read(target, 0)
         if state != 'file' or is_shielded(target, self.checkpoints.home):
             raise ValueError(f'{name_list([target.name])} is no longer in {name_list([target.parent.name or "/"])}.')
+        if item.get('binary') and target.suffix.casefold() in ('.png', '.jpeg', '.jpg'):
+            self._run_on_desktop_main(lambda: self.desktop.open('Preview', args=[str(target)]))
+            return {'ok': True, 'path': str(target)}
         line = max(1, int(item.get('first_changed_line') or 1))
         _context, perform = lumen_mcp.asks(getattr(self.desktop, 'mcp', None))
         done = perform('org.lumenstep.editor', 'open_file', {'path': str(target), 'line': line})
@@ -894,7 +948,9 @@ class CheckpointActions:
             elif op != 'get_checkpoint':   # sent by a card as it opens, not a user command
                 self._show_status(thread_id, '')   # an earlier refusal no longer applies
 
-        if op == 'open_checkpoint_file':    # asks Editor, which may hang, and Stop must still be heard
+        if op == 'get_checkpoint':
+            self._pool.submit(run)
+        elif op == 'open_checkpoint_file':    # asks Editor, which may hang, and Stop must still be heard
             threading.Thread(target=run, name='assistant-open', daemon=True).start()
         else:
             run()

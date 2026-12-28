@@ -37,8 +37,14 @@
                 dictBool(last, @"stopped") ? @"Stopped" : !last ? @"New" : @"Completed";
             NSString *label = [NSString stringWithFormat:@"%@ · %@",status,dictStr(t, @"title")];
             [rows addObject:[NSArray arrayWithObjects:label,dictStr(t, @"id"),nil]];
-            [lines addObject:[NSString stringWithFormat:@"%@\n%@ · %@  %@", label, dictStr(t, @"provider"),
-                dictStr(t, @"model_label"), [self usageSummary:last]]];
+            NSDictionary *source = [dictStr(last, @"provider") length] ? last : t;
+            NSString *pid = dictStr(source, @"provider");
+            NSString *agent = dictStr([self providerForID:pid], @"name");
+            NSMutableArray *details = [NSMutableArray arrayWithObject:[agent length] ? agent : pid];
+            if ([dictStr(source, @"model_label") length]) [details addObject:dictStr(source, @"model_label")];
+            NSString *usage = [self usageSummary:last];
+            if ([usage length]) [details addObject:usage];
+            [lines addObject:[NSString stringWithFormat:@"%@\n%@", label, [details componentsJoinedByString:@" · "]]];
         }
     }
     NSString *document = [lines componentsJoinedByString:@"\n\n"];

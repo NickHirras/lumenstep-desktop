@@ -561,6 +561,29 @@ class BrokerTests(CheckpointCase):
             self.assertEqual(len(loaded['diffs']), message['checkpoint']['files_changed'])
             self.assertIn(expected, loaded['diffs'][0])
 
+    def test_image_comparison_uses_saved_pixels_and_stays_out_of_state(self):
+        import base64
+        import io
+        from PIL import Image
+        path = self.project / 'preview.png'
+        Image.new('RGB', (800, 450), 'red').save(path)
+        opened = []
+        desktop = SimpleNamespace(open=lambda name, args=None: opened.append((name, args)))
+        broker = self.broker(lambda: Image.new('RGB', (800, 450), 'blue').save(path), desktop=desktop)
+        tid, message = self.send(broker)
+        broker.open_checkpoint_file(tid, message['id'], str(path))
+        self.assertEqual(opened, [('Preview', [str(path)])])
+        path.write_bytes(b'later edit')
+        public = broker.ui_state_payload()['threads'][0]['messages'][-1]['checkpoint']
+        self.assertNotIn('preview_blob', public)
+        self.assertNotIn('previews', public)
+        pair = broker.get_checkpoint(tid, message['id'])['previews']['0']
+        pixels = [Image.open(io.BytesIO(base64.b64decode(data))) for data in pair]
+        self.assertEqual([p.size for p in pixels], [(320, 180)] * 2)
+        self.assertEqual([p.getpixel((1, 1))[:3] for p in pixels], [(255, 0, 0), (0, 0, 255)])
+        broker.set_presentation_hidden(True)
+        self.assertNotIn('previews', broker.get_checkpoint(tid, message['id']))
+
     def test_only_changed_turns_get_a_checkpoint(self):
         broker = self.broker()
         self.assertNotIn('checkpoint', self.send(broker)[1])

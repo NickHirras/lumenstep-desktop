@@ -1782,7 +1782,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 @public
     id<AssistantCheckpointOwner> owner;  // non-owning
     NSString *messageID, *threadID, *patch;
-    NSDictionary *checkpoint;
+    NSDictionary *checkpoint, *previews;
     NSArray *diffs;
     AssistantCheckpointToggle *toggle;
     AssistantFlippedView *detail;
@@ -1826,6 +1826,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [threadID release];
     [patch release];
     [checkpoint release];
+    [previews release];
     [diffs release];
     [actions release];
     [super dealloc];
@@ -1889,7 +1890,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 
     BOOL any = NO;
     for (NSDictionary *f in files) any = any || ![dictStr(f, @"status") isEqual:@"deleted"];
-    [[self addAction:@"open" label:@"Open in Editor" spoken:@"Open the first changed file in Editor" path:nil]
+    [[self addAction:@"open" label:@"Open File" spoken:@"Open the first changed file" path:nil]
         setEnabled:any];
     if (!expired) {
         LMBarButton *copy = [self addAction:@"copy" label:@"Copy Patch" spoken:@"Copy the unified diff as a patch" path:nil];
@@ -1917,8 +1918,11 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         NSDictionary *f = [files objectAtIndex:i];
         NSString *rel = dictStr(f, @"rel_path"), *status = dictStr(f, @"status");
         BOOL gone = [status isEqual:@"deleted"] || (reverted && [status isEqual:@"added"]);
-        AssistantPayloadButton *open = [self addAction:@"open" label:(inner < 420 ? @"Open" : @"Open in Editor")
-            spoken:[NSString stringWithFormat:@"Open %@ in Editor", rel] path:dictStr(f, @"path")];
+        BOOL photo = dictBool(f, @"binary") && [[NSArray arrayWithObjects:@"png", @"jpeg", @"jpg", nil]
+            containsObject:[[rel pathExtension] lowercaseString]];
+        NSString *app = photo ? @"Preview" : @"Editor";
+        AssistantPayloadButton *open = [self addAction:@"open" label:(inner < 420 ? @"Open" : [@"Open in " stringByAppendingString:app])
+            spoken:[NSString stringWithFormat:@"Open %@ in %@", rel, app] path:dictStr(f, @"path")];
         [open setEnabled:!gone];
         CGFloat ow = [open fittingSize].width, tw = MAX(40, inner - ow - LMSpace2);
         [open setFrame:NSMakeRect(LMSpace3 + inner - ow, y + 2, ow, LMSizeTarget)];
@@ -1945,6 +1949,27 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
             setAttributedStringValue:meta];
         y += 36 + LMSpace1;
 
+        NSArray *pair = dictArr(previews, [NSString stringWithFormat:@"%lu", (unsigned long)i]);
+        if ([pair count] == 2 && !expired) {
+            CGFloat half = (inner - LMSpace3) / 2, height = MIN(half, LMSizeRow * 5);
+            for (NSUInteger side = 0; side < 2; side++) {
+                NSString *encoded = [pair objectAtIndex:side];
+                if (![encoded isKindOfClass:[NSString class]] || [encoded length] > 192 * 1024) continue;
+                NSData *data = [[[NSData alloc] initWithBase64EncodedString:encoded options:0] autorelease];
+                NSImage *image = LMPhotoMake(data, 320, NULL);
+                if (![image isValid]) continue;
+                CGFloat left = LMSpace3 + side * (half + LMSpace3);
+                NSString *caption = side ? @"After" : @"Before";
+                [self addLabel:caption font:bold hex:p.ink frame:NSMakeRect(left, y, half, LMTypeLabelHeight)];
+                NSImageView *view = [[[NSImageView alloc] initWithFrame:
+                    NSMakeRect(left, y + LMTypeLabelHeight, half, height)] autorelease];
+                [view setImageScaling:NSImageScaleProportionallyUpOrDown];
+                [view setImage:image];
+                [view setToolTip:[NSString stringWithFormat:@"%@ · %@", rel, caption]];
+                [detail addSubview:view];
+            }
+            y += height + LMTypeLabelHeight;
+        }
         NSAttributedString *text = i < [diffs count] ? assistantDiffText([[diffs objectAtIndex:i] description]) : nil;
         if ([text length]) {
             AssistantDiffView *view = [[[AssistantDiffView alloc] initWithFrame:NSMakeRect(LMSpace3, y, inner, 20)] autorelease];
@@ -2008,6 +2033,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     LMPalette p = LMPaletteCurrent();
     [checkpoint autorelease];
     checkpoint = [info retain];
+    if (dictBool(info, @"expired")) { [previews release]; previews = nil; }
     laidOutWidth = width;
     NSInteger added = dictInt(info, @"added_lines"), removed = dictInt(info, @"removed_lines");
     NSString *count = assistantFileCount(dictInt(info, @"files_changed"));
@@ -5173,8 +5199,9 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     if (card->laidOutWidth != lane) [self rebuildFeedFromThread:[self currentThread]];
     if (!card->revealing) return;
     card->revealing = NO;  // bring the actions and the first file into view, once
-    [card scrollRectToVisible:NSMakeRect(0, 0, NSWidth([card frame]),
-        MIN(NSHeight([card frame]), MIN(200.0, [feedScroll contentSize].height)))];
+    CGFloat visible = [feedScroll contentSize].height;
+    if (![card->previews count]) visible = MIN(200.0, visible);
+    [card scrollRectToVisible:NSMakeRect(0, 0, NSWidth([card frame]), MIN(NSHeight([card frame]), visible))];
 }
 - (void)sendCheckpointOp:(NSString *)op card:(AssistantCheckpointCard *)card key:(NSString *)key value:(id)value {
     [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
@@ -5199,7 +5226,11 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     AssistantCheckpointCard *card = [self checkpointCardForMessage:mid];
     if (!card) return YES;
     if ([op isEqual:@"get_checkpoint"]) {
-        if (dictBool(result, @"ok")) [card showDiffs:dictArr(result, @"diffs") patch:dictStr(result, @"patch")];
+        if (dictBool(result, @"ok")) {
+            [card->previews release];
+            card->previews = [dictSub(result, @"previews") copy];
+            [card showDiffs:dictArr(result, @"diffs") patch:dictStr(result, @"patch")];
+        }
         else if (!card->diffs && card->toggle->expanded) [card toggleDetail:nil];
         [self changesReviewCheckpointLoaded:card];
     } else if ([op isEqual:@"check_revert_turn"] && [mid isEqual:revertMessageID]) {

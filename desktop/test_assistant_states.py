@@ -252,7 +252,7 @@ def main(out: Path) -> None:
     assert heard[-1] == dict(op='select_thread', thread_id='t-4'), heard[-1]
     message = dict(id='reply', role='assistant', provider='claude', model_label='Sonnet', effort='high',
                    text='The preview now waits for the idle timer. Moving the pointer resets the timer.',
-                   usage=dict(input_tokens=428, output_tokens=149), checkpoint=dict(checkpoint_id='reply', files_changed=1,
+                   usage=dict(input_tokens=428, output_tokens=149), checkpoint=dict(checkpoint_id='reply', files_changed=1, added_lines=1, removed_lines=1,
                    files=[dict(path=folder+'/timer.py', rel_path='timer.py', status='modified', added_lines=1, removed_lines=1)]))
     grouped_target.update(messages=[dict(id='ask', role='user', text='Reset the timer on pointer movement.'), message])
     show(grouped_target, grouped_source, group_extra | {'group_id': 'fieldnotes', 'group_title': 'Screensaver'},
@@ -276,7 +276,13 @@ def main(out: Path) -> None:
             time.sleep(.5)
         screen(name)
         frame('Open Thread' if key == 'm' else 'Ask about changes')
-        subprocess.run(['wtype', '-k', 'Escape'], check=True)
+        if key == 'r':
+            subprocess.run(['wtype', '-k', 'Tab', '-d', '20', 'What if the timer is stopped?'], check=True)
+            click('Ask about changes')
+            assert heard[-1]['op'] == 'save_draft' and 'timer.py' in heard[-1]['text'], heard[-1]
+            assert 'What if the timer is stopped?' in heard[-1]['text'], heard[-1]
+        else:
+            subprocess.run(['wtype', '-k', 'Escape'], check=True)
         time.sleep(.4)
     frame('Restore Screensaver archive')
     click('Hide Archived (1)')
@@ -303,6 +309,27 @@ def main(out: Path) -> None:
     subprocess.run(['wtype', '-k', 'Escape'], check=True)
     time.sleep(.4)
     assert heard[-1] == query
+    # Saved images belong to the turn even if the live file has since changed.
+    import base64
+    message['id'] = 'preview'
+    message['checkpoint'] = dict(checkpoint_id='preview', files_changed=1, files=[
+        dict(path=folder+'/preview.png', rel_path='preview.png', status='modified', binary=True)])
+    show(grouped_target, grouped_source, project_chat)
+    click('1 file changed, 0 lines added, 0 removed')
+    assert heard[-1]['op'] == 'get_checkpoint' and heard[-1]['message_id'] == 'preview', heard[-1]
+    pair = [base64.b64encode((out / f'groups-{theme}.png').read_bytes()).decode() for theme in ('light', 'dark')]
+    broker.sendall(json.dumps(dict(heard[-1], result=dict(ok=True, diffs=[''], previews={'0': pair}))).encode()+b'\n')
+    time.sleep(.8)
+    frame('Open preview.png in Preview')
+    point('1300 740')
+    screen('image-review')
+    # Dropping into empty space removes only that chat from the group.
+    sx, sy, sw, sh = frame('Preview animation')
+    point(f'{round((280 + sx + sw / 2) * 1600 / 1440)} {round((154 + sy + sh / 2) * 1000 / 900)}')
+    point('down')
+    point('440 650', .25)
+    point('up', .5)
+    assert heard[-1] == dict(op='leave_group', thread_id='t-3', group='fieldnotes'), heard[-1]
     assert app.poll() is None, 'Assistant quit'
     print('First use, questions, a failure, kept messages and a new tab')
 
