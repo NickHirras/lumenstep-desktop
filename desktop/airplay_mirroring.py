@@ -1223,10 +1223,18 @@ def _session_uuid() -> str:
     return '-'.join(secrets.token_hex(n).upper() for n in (4, 2, 2, 2, 6))
 
 
+def _port(value: object) -> int:
+    """A port the TV named, or 0 where it named none."""
+    port = int(value or 0)
+    if not 0 <= port <= 65535:
+        raise AirPlayMirroringError('The TV refused to start mirroring. Restart it, then try again.')
+    return port
+
+
 def _picture_port(reply: dict) -> int:
     for stream in reply.get('streams') or ():
         if isinstance(stream, dict) and int(stream.get('type') or 0) == 110:
-            return int(stream.get('dataPort') or 0)
+            return _port(stream.get('dataPort'))
     return 0
 
 
@@ -1296,7 +1304,7 @@ def _open_original(host: str, opening: _Opening, info: dict, device_id: str, nam
         })
     except Refused as err:
         raise MirroringUnavailable(str(err)) from None
-    event_port = int(reply.get('eventPort') or 0)
+    event_port = _port(reply.get('eventPort'))
     if event_port:
         opening.events = socket.create_connection((host, event_port), timeout=SETUP_TIMEOUT)
     stream_id = secrets.randbits(63)
@@ -1418,8 +1426,8 @@ def _sound_ports(reply: dict) -> tuple[int, int]:
         ports = []
         for plain, kind in (('dataPort', 'streamConnectionTypeRTP'), ('controlPort', 'streamConnectionTypeRTCP')):
             named = connections.get(kind) if isinstance(connections, dict) else None
-            ports.append(int((named.get('streamConnectionKeyPort') if isinstance(named, dict) else 0)
-                             or stream.get(plain) or 0))
+            ports.append(_port((named.get('streamConnectionKeyPort') if isinstance(named, dict) else 0)
+                               or stream.get(plain)))
         return ports[0], ports[1]
     return 0, 0
 
@@ -1476,11 +1484,11 @@ def _open_television(host: str, port: int, opening: _Opening, info: dict, device
         nonlocal record, asked
         if reply.get('skipRecord') is True:
             record = False
-        their_clock = int(reply.get('timingPort') or 0)
+        their_clock = _port(reply.get('timingPort'))
         if their_clock and not asked:
             asked = True
             opening.clock.ask(host, their_clock)
-        event_port = int(reply.get('eventPort') or 0)
+        event_port = _port(reply.get('eventPort'))
         if event_port and opening.events is None:
             opening.events = socket.create_connection((host, event_port), timeout=SETUP_TIMEOUT)
 

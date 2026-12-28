@@ -957,6 +957,19 @@ def asked_for_code(host: str, port: int, **options) -> am.CodePairing:
     return pairing
 
 
+class PortTests(unittest.TestCase):
+    def test_a_port_that_cannot_be_is_a_plain_failure(self):
+        for port in (-1, 65536, 700000):
+            picture = {'streams': [{'type': 110, 'dataPort': port}]}
+            sound = {'streams': [{'type': 96, 'dataPort': port, 'controlPort': 5}]}
+            for read, reply in ((am._picture_port, picture), (am._sound_ports, sound)):
+                with self.subTest(port=port, read=read.__name__), \
+                        self.assertRaisesRegex(am.AirPlayMirroringError, 'refused to start mirroring'):
+                    read(reply)
+        self.assertEqual(am._sound_ports({'streams': [{'type': 96, 'dataPort': 65535, 'controlPort': 1}]}),
+                         (65535, 1))
+
+
 class WireFormatTests(unittest.TestCase):
     def test_times_are_seconds_in_32_32_fixed_point(self):
         self.assertEqual(am.fixed_time(1.5), (1 << 32) | (1 << 31))
