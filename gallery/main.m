@@ -583,10 +583,20 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     back=button(root,@"All controls",NSZeroRect,self,@selector(openLibrary:));
     scrollPage=add(root,[LMScrollView class],NSZeroRect);
     [scrollPage setBorderType:NSNoBorder]; [scrollPage setDrawsBackground:NO];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(focusMoved:)
+        name:@"LumenKeyboardFocus" object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearanceChanged:)
         name:LMAppearanceDidChangeNotification object:nil];
     [self show:nil]; [window center]; [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+}
+// GNUstep's own indicators go on turning in a window nobody looks at.
+- (void)focusMoved:(NSNotification *)note {
+    BOOL here=[[note object] integerValue]!=0;
+    for (NSView *box in [page subviews]) for (NSView *v in [box subviews])
+        if ([v isKindOfClass:[NSProgressIndicator class]] && [(NSProgressIndicator *)v isIndeterminate]) {
+            if (here) [(NSProgressIndicator *)v startAnimation:nil]; else [(NSProgressIndicator *)v stopAnimation:nil];
+        }
 }
 - (void)windowDidBecomeKey:(NSNotification *)note { [library setNeedsDisplay:YES]; }
 - (void)windowDidResignKey:(NSNotification *)note { [library setNeedsDisplay:YES]; }
