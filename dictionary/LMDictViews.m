@@ -716,13 +716,7 @@ static NSString *headword(id item) {
     if (!line) {
         line = [NSString stringWithFormat:@"%@ entries, all on this computer",LMFormatInteger([store totalEntryCount])];
     }
-    if (![line isEqual:[status stringValue]]) {
-        [status setMessage:line error:error];
-        // A search ends without an event, and a screen reader is only told
-        // what is new after one.
-        [[NSNotificationCenter defaultCenter]
-            postNotificationName:LMAccessibilityCollectionChangedNotification object:status];
-    }
+    if (![line isEqual:[status stringValue]]) [status setMessage:line error:error];
 }
 - (void)render {
     if (!word) return;

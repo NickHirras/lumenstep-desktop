@@ -6,6 +6,12 @@
 - (BOOL)canMove;
 @end
 
+@interface Listener : NSObject { @public int count; }
+@end
+@implementation Listener
+- (void)told:(NSNotification *)note { (void)note; count++; }
+@end
+
 static void present(NSWindow *window, NSTimeInterval seconds)
 {
     double until = LMMotionNow()+seconds;
@@ -24,8 +30,17 @@ int main(void)
     [status setOperation:@"Import" completed:36 total:100];
     assert([[status accessibilityLabel] isEqual:@"Import · 25%"]);
     assert([[status stringValue] isEqual:@"Import · 36 of 100"]);
+    // A screen reader is told of each new message once.
+    Listener *listener = [[Listener new] autorelease];
+    [[NSNotificationCenter defaultCenter] addObserver:listener selector:@selector(told:)
+        name:LMAccessibilityCollectionChangedNotification object:status];
     [status setMessage:@"Disconnected" error:YES];
-    assert([[status accessibilityLabel] isEqual:@"Disconnected"]);
+    assert([[status accessibilityLabel] isEqual:@"Disconnected"] && listener->count == 1);
+    [status setMessage:@"Disconnected" error:YES];
+    assert(listener->count == 1);
+    [status setMessage:nil error:NO];
+    assert(![[status stringValue] length] && listener->count == 2);
+    [[NSNotificationCenter defaultCenter] removeObserver:listener];
     [status release];
 
     NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(40,40,480,120)

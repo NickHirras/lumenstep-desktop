@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #pragma once
 #import "LumenProgress.h"
+#import "LumenAccessibleCollection.h"
 
 // AppKit keeps a key window after the keyboard has left the app, for another app or as its window is minimized.
 // The theme says where the keyboard goes: a window number, or 0 away from this app.
@@ -598,12 +599,17 @@ static void lmDrawCircularArc(NSPoint center, CGFloat radius, CGFloat stroke,
 - (NSString *)accessibilityHelp { return message; }
 - (NSString *)stringValue { return message; }
 - (void)setMessage:(NSString *)text error:(BOOL)error {
+    BOOL changed = text != message && ![text isEqual:message];
     NSString *next = [text copy];
     [message release]; message = next;
     [announcement release]; announcement = [message copy];
     failure = error;
     [self setToolTip:message];
     [self setNeedsDisplay:YES];
+    // Work that ends without an event sets this too, and a screen reader is
+    // only told what is new after an event or this notice.
+    if (changed) [[NSNotificationCenter defaultCenter]
+        postNotificationName:LMAccessibilityCollectionChangedNotification object:self];
 }
 - (void)setOperation:(NSString *)verb completed:(NSUInteger)done total:(NSUInteger)total {
     if (!total) { [self setMessage:verb error:NO]; return; }
