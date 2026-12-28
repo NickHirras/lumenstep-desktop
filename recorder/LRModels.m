@@ -100,7 +100,7 @@ LRCaptureSource LRCaptureSourceFromString(NSString *raw) {
 NSString *LRCaptureSourceDisplayLabel(LRCaptureSource source) {
     switch (source) {
         case LRSourceSystemAudio: return @"System Audio";
-        case LRSourceMeetingDual: return @"Meeting · Mic + System";
+        case LRSourceMeetingDual: return @"Meeting";
         case LRSourceMicrophone:
         default: return @"Microphone";
     }

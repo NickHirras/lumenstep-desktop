@@ -77,7 +77,7 @@
     [fileMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:fileMenu title:@"Open in Editor" action:@selector(openTranscriptInEditor:) target:controller
                 key:@"e" mask:NSCommandKeyMask];
-    [self addItemTo:fileMenu title:@"Export Markdown…" action:@selector(exportMarkdown:) target:controller
+    [self addItemTo:fileMenu title:@"Save Transcript…" action:@selector(exportMarkdown:) target:controller
                 key:@"E" mask:NSCommandKeyMask | NSShiftKeyMask];
     [self addItemTo:fileMenu title:@"Summarize in Assistant…" action:@selector(summarizeInAssistant:) target:controller
                 key:@"A" mask:NSCommandKeyMask | NSShiftKeyMask];
@@ -95,7 +95,7 @@
     [[root addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""] setSubmenu:editMenu];
     [self addItemTo:editMenu title:@"Copy Transcript" action:@selector(copyTranscript:) target:controller
                 key:@"C" mask:NSCommandKeyMask | NSShiftKeyMask];
-    [self addItemTo:editMenu title:@"Copy Selected Segment" action:@selector(copySelectedSegment:) target:controller
+    [self addItemTo:editMenu title:@"Copy Selected Line" action:@selector(copySelectedSegment:) target:controller
                 key:@"c" mask:NSCommandKeyMask];
     [self addItemTo:editMenu title:@"Rename Recording…" action:@selector(beginRenameRecording:) target:controller
                 key:@"" mask:0];
@@ -119,7 +119,7 @@
                 key:@"1" mask:NSCommandKeyMask];
     [self addItemTo:recMenu title:@"System Audio" action:@selector(selectSourceSystemAudio:) target:controller
                 key:@"2" mask:NSCommandKeyMask];
-    [self addItemTo:recMenu title:@"Meeting · Mic + System" action:@selector(selectSourceMeeting:) target:controller
+    [self addItemTo:recMenu title:@"Meeting" action:@selector(selectSourceMeeting:) target:controller
                 key:@"3" mask:NSCommandKeyMask];
 
     // 5. Playback

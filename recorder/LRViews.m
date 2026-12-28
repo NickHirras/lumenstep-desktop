@@ -405,7 +405,7 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
 - (void)setController:(LRRecorderController *)ctrl { controller = ctrl; }
 
 - (NSString *)accessibilityLabel {
-    if ([segments count]) return @"Transcript Segments";
+    if ([segments count]) return @"Transcript";
     NSDictionary *notice = [controller transcriptNotice];
     NSString *detail = [notice objectForKey:@"detail"];
     NSString *text = [notice objectForKey:@"text"] ?: @"Transcript";
@@ -644,8 +644,8 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
         NSString *tsStr = [NSString stringWithFormat:@"%@ ·", [seg formattedTimestamp]];
         LMDrawTabularString(tsStr, NSMakePoint(NSMinX(row) + 12.0, NSMinY(row) + 10.0), timeAttrs);
 
-        // 2. Speaker badge ("[You]" vs "[System]")
-        NSString *spkText = [NSString stringWithFormat:@"[%@]", [seg speaker]];
+        // 2. Speaker badge
+        NSString *spkText = [seg speaker];
         CGFloat badgeX = NSMinX(row) + (NSWidth(row) < 340.0 ? 60.0 : 68.0);
         CGFloat badgeW = (NSWidth(row) < 340.0) ? 56.0 : 68.0;
         NSRect badgeRect = NSMakeRect(badgeX, NSMinY(row) + 8.0, badgeW, 22.0);
@@ -695,7 +695,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
 - (void)setController:(LRRecorderController *)ctrl { controller = ctrl; }
 
 - (NSString *)accessibilityLabel {
-    return recordingActive ? @"Live Recording Waveform" : @"Audio Waveform Scrubber";
+    return recordingActive ? @"Sound being recorded" : @"Position in the recording";
 }
 
 - (void)updateWithPeaks:(NSArray *)waveformPeaks
@@ -846,6 +846,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
 
 @interface LRRecorderController (LRPrivate)
 - (void)refreshControlsState;
+- (BOOL)showsWords;
 - (NSString *)activeSegmentIdForCurrentPosition;
 - (void)commitRenameRecording:(id)sender;
 - (NSDictionary *)backend;
@@ -1015,7 +1016,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     [[searchField cell] setPlaceholderString:@"Search recordings…"];
     [searchField setFont:LMFont(LMTypeBodySize, NO)];
     [searchField setDelegate:self];
-    [searchField setToolTip:@"Search recording titles and transcript segments (Ctrl+F)"];
+    [searchField setToolTip:@"Search titles and spoken words (Ctrl+F)"];
     [sidebarPane addSubview:searchField];
 
     newRecordButton = [self makeBarButtonWithCommand:@"new_record"
@@ -1053,7 +1054,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
                                                  labels:[NSArray arrayWithObjects:
                                                          @"Microphone",
                                                          @"System Audio",
-                                                         @"Meeting · Mic + System",
+                                                         @"Meeting",
                                                          nil]
                                                  target:self
                                                  action:@selector(sourceSegmentChanged:)] autorelease];
@@ -1138,28 +1139,28 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
                                                     label:@"Copy Transcript"
                                                      icon:LMIconCopy
                                                    action:@selector(copyTranscript:)
-                                                  tooltip:@"Copy full timestamped transcript to clipboard"];
+                                                  tooltip:@"Copy the words, with their times"];
     [detailPane addSubview:copyTranscriptButton];
 
     openEditorButton = [self makeBarButtonWithCommand:@"open_editor"
                                                 label:@"Open in Editor"
                                                  icon:LMIconDocument
                                                action:@selector(openTranscriptInEditor:)
-                                              tooltip:@"Write 0600 Markdown draft and open in Editor"];
+                                              tooltip:@"Open the words in Editor"];
     [detailPane addSubview:openEditorButton];
 
     exportMarkdownButton = [self makeBarButtonWithCommand:@"export_markdown"
-                                                    label:@"Export Markdown…"
+                                                    label:@"Save Transcript…"
                                                      icon:LMIconDown
                                                    action:@selector(exportMarkdown:)
-                                                  tooltip:@"Export Markdown transcript to a chosen path"];
+                                                  tooltip:@"Save the words as a text file"];
     [detailPane addSubview:exportMarkdownButton];
 
     summarizeAssistantButton = [self makeBarButtonWithCommand:@"summarize_assistant"
                                                         label:@"Summarize in Assistant…"
                                                          icon:-1
                                                        action:@selector(summarizeInAssistant:)
-                                                      tooltip:@"Stage transcript in Assistant without auto-sending"];
+                                                      tooltip:@"Put the words in Assistant. Nothing is sent until you press Send"];
     [summarizeAssistantButton setTonal:YES];
     [detailPane addSubview:summarizeAssistantButton];
 
@@ -1327,8 +1328,11 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     NSArray *actionBtns = [NSArray arrayWithObjects:
         copyTranscriptButton, openEditorButton, exportMarkdownButton, summarizeAssistantButton, nil];
     CGFloat ax = pad;
+    BOOL words = [self showsWords]; // these act on the words, so they wait for them
     for (NSUInteger i = 0; i < [actionBtns count]; i++) {
         LMBarButton *btn = [actionBtns objectAtIndex:i];
+        [btn setHidden:!words];
+        if (!words) continue;
         CGFloat naturalW = ceil([btn fittingSize].width) + 4.0;
         CGFloat bw = MIN(availW, MAX(96.0, naturalW));
         if (ax > pad && (ax + bw > pad + availW)) {
@@ -1338,7 +1342,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
         [btn setFrame:NSMakeRect(ax, y, bw, LMSizeTarget)];
         ax += bw + 6.0;
     }
-    y += LMSizeTarget + LMSpace3;
+    y += words ? LMSizeTarget + LMSpace3 : LMSpace1;
 
     // Transcript Scroll Area
     CGFloat transH = MAX(100.0, NSHeight(cols.detail) - y - pad);
@@ -1356,6 +1360,10 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
 // ---------------------------------------------------------------------------
 // State Synchronization & Toast Feedback
 // ---------------------------------------------------------------------------
+
+- (BOOL)showsWords {
+    return ![capture isActive] && [[[self selectedRecording] segments] count] > 0;
+}
 
 - (NSString *)activeSegmentIdForCurrentPosition {
     LRRecording *rec = [self selectedRecording];
@@ -1412,7 +1420,6 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     BOOL recPaused = [capture isPaused];
     LRRecording *sel = [self selectedRecording];
     BOOL hasSel = (sel != nil);
-    BOOL hasSegments = hasSel && ([[sel segments] count] > 0);
 
     [sourceSegments setEnabled:!recActive];
     if ((NSInteger)selectedSource != [sourceSegments selectedIndex]) {
@@ -1432,7 +1439,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     [copyTranscriptButton setOutlined:YES];
     [openEditorButton configure:@"open_editor" label:@"Open in Editor" selected:NO palette:p];
     [openEditorButton setOutlined:YES];
-    [exportMarkdownButton configure:@"export_markdown" label:@"Export Markdown…" selected:NO palette:p];
+    [exportMarkdownButton configure:@"export_markdown" label:@"Save Transcript…" selected:NO palette:p];
     [exportMarkdownButton setOutlined:YES];
     [summarizeAssistantButton configure:@"summarize_assistant" label:@"Summarize in Assistant…" selected:NO palette:p];
     [summarizeAssistantButton setTonal:YES];
@@ -1466,19 +1473,14 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
         [playbackSlider displaySeconds:0.0 duration:0.0 identity:@"none"];
     }
 
-    [copyTranscriptButton setEnabled:hasSegments];
-    [openEditorButton setEnabled:hasSel];
-    [exportMarkdownButton setEnabled:hasSel];
-    [summarizeAssistantButton setEnabled:hasSel];
+    if ([copyTranscriptButton isHidden] == [self showsWords]) [self layoutInterface];
 
     [titleLabel setTextColor:LMRawColor(p.ink)];
     [metaLabel setTextColor:LMRawColor(p.muted)];
 
     if (recActive) {
         [titleLabel setStringValue:(recPaused ? @"Recording Paused" : @"Recording in Progress…")];
-        [metaLabel setStringValue:[NSString stringWithFormat:@"%@ · %@",
-            LRCaptureSourceDisplayLabel([capture source]),
-            ([[self backend] objectForKey:@"label"] ?: @"Local Whisper")]];
+        [metaLabel setStringValue:LRCaptureSourceDisplayLabel([capture source])];
         [waveformView updateWithPeaks:[capture waveformPeaksSnapshot]
                             liveLevel:[capture currentLevel]
                               elapsed:[capture elapsedSeconds]
@@ -1488,12 +1490,10 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
                                 badge:(recPaused ? @"PAUSED" : @"RECORDING")];
     } else if (sel) {
         [titleLabel setStringValue:[sel title]];
-        NSString *eng = [[sel engineLabel] length] ? [NSString stringWithFormat:@" · %@", [sel engineLabel]] : @"";
-        [metaLabel setStringValue:[NSString stringWithFormat:@"%@ · %@ · %@%@",
+        [metaLabel setStringValue:[NSString stringWithFormat:@"%@ · %@ · %@",
             [sel formattedDuration],
             LRCaptureSourceDisplayLabel([sel source]),
-            [sel formattedDateShort],
-            eng]];
+            [sel formattedDateShort]]];
         [waveformView updateWithPeaks:[sel waveformPeaks]
                             liveLevel:[player currentPlaybackLevel]
                               elapsed:[player positionSeconds]
@@ -1503,9 +1503,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
                                 badge:nil];
     } else {
         [titleLabel setStringValue:@"Ready to Record"];
-        [metaLabel setStringValue:[NSString stringWithFormat:@"%@ · %@",
-            LRCaptureSourceDisplayLabel(selectedSource),
-            ([[self backend] objectForKey:@"label"] ?: @"Local Whisper")]];
+        [metaLabel setStringValue:LRCaptureSourceDisplayLabel(selectedSource)];
         [waveformView updateWithPeaks:[NSArray array]
                             liveLevel:0.0
                               elapsed:0.0
@@ -1754,13 +1752,14 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
         sel_isEqual(act, @selector(jumpToBeginning:))) {
         return !recActive && sel != nil && [sel durationSeconds] > 0.0;
     }
-    if (sel_isEqual(act, @selector(copyTranscript:)) || sel_isEqual(act, @selector(copySelectedSegment:))) {
-        return sel != nil && [[sel segments] count] > 0;
-    }
-    if (sel_isEqual(act, @selector(openTranscriptInEditor:)) ||
+    if (sel_isEqual(act, @selector(copyTranscript:)) ||
+        sel_isEqual(act, @selector(copySelectedSegment:)) ||
+        sel_isEqual(act, @selector(openTranscriptInEditor:)) ||
         sel_isEqual(act, @selector(exportMarkdown:)) ||
-        sel_isEqual(act, @selector(summarizeInAssistant:)) ||
-        sel_isEqual(act, @selector(beginRenameRecording:)) ||
+        sel_isEqual(act, @selector(summarizeInAssistant:))) {
+        return [self showsWords];
+    }
+    if (sel_isEqual(act, @selector(beginRenameRecording:)) ||
         sel_isEqual(act, @selector(deleteSelectedRecording:))) {
         return !recActive && sel != nil;
     }
@@ -1773,12 +1772,12 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
 
 - (void)showAbout:(id)sender {
     (void)sender;
-    [self showToast:@"Lumen Recorder · Local Voice Notes & Dual-Channel Transcripts"];
+    [self showToast:@"Recorder records sound and turns speech into words on this computer"];
 }
 
 - (void)showHelp:(id)sender {
     (void)sender;
-    [self showToast:@"Ctrl+R Record · Space Pause/Play · Ctrl+. Stop · Click timestamp to scrub"];
+    [self showToast:@"Ctrl+R to record · Space to pause or play · Ctrl+. to stop · Click a line to hear it"];
 }
 
 - (void)focusSearch:(id)sender {
@@ -2288,7 +2287,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     if (![plain length]) plain = [sel markdownDocument];
     if (LMCopyPlainText(plain, copyTranscriptButton, [copyTranscriptButton bounds])) {
         [copyTranscriptButton pulseSymbol];
-        [self showToast:@"Transcript copied to clipboard"];
+        [self showToast:@"Transcript copied"];
     }
 }
 
@@ -2300,7 +2299,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     if (idx >= [[sel segments] count]) idx = 0;
     NSString *line = [[[sel segments] objectAtIndex:idx] formattedRowText];
     if (LMCopyPlainText(line, transcriptListView, [transcriptListView rectForRow:idx])) {
-        [self showToast:@"Segment copied to clipboard"];
+        [self showToast:@"Line copied"];
     }
 }
 
@@ -2340,7 +2339,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     NSError *err = nil;
     NSString *draftPath = [store writeScratchMarkdownForRecording:sel error:&err];
     if (![draftPath length]) {
-        [self showToast:([err localizedDescription] ?: @"Could not write Markdown draft.")];
+        [self showToast:([err localizedDescription] ?: @"The transcript could not be opened in Editor. Check your free space, then try again.")];
         return;
     }
     [self launchEditorWithDraftPath:draftPath];
@@ -2384,7 +2383,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     }
 
     NSSavePanel *panel = [NSSavePanel savePanel];
-    [panel setTitle:@"Export Markdown Transcript"];
+    [panel setTitle:@"Save Transcript"];
     [panel setAllowedFileTypes:[NSArray arrayWithObject:@"md"]];
     NSString *defaultName = [NSString stringWithFormat:@"%@.md", [sel title]];
     if ([panel runModalForDirectory:NSHomeDirectory() file:defaultName] == NSOKButton) {
@@ -2443,7 +2442,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     }
 
     if ([sockPath length] && lrSendAssistantStageOverSocket(sockPath, payload)) {
-        [self showToast:@"Staged transcript in Assistant (unsent)"];
+        [self showToast:@"The transcript is in Assistant. Press Send there when you are ready"];
         return;
     }
 
@@ -2463,7 +2462,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
             } @catch (NSException *ex) { (void)ex; }
         }
     }
-    [self showToast:@"Opened Assistant with pre-staged transcript"];
+    [self showToast:@"Opened Assistant"];
 }
 
 // ---------------------------------------------------------------------------

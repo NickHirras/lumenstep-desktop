@@ -81,7 +81,7 @@ bus=$(tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" | sed -n '4p')
 path=$(tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" | sed -n '5p')
 gdbus call --session --dest "$bus" --object-path "$path" \
     --method com.canonical.dbusmenu.GetLayout -- 0 -1 '[]' >menu.txt
-for menu_title in "Quit Recorder" "Export Markdown" "Copy Transcript" "Meeting · Mic + System" "Skip Back 15 Seconds"; do
+for menu_title in "Quit Recorder" "Save Transcript" "Copy Transcript" "Meeting" "Skip Back 15 Seconds"; do
     grep -q "$menu_title" menu.txt
 done
 

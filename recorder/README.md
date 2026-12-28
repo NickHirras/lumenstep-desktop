@@ -7,13 +7,13 @@
 - **Capture Modes**:
   - **Microphone** (`Ctrl+1`): Local default microphone capture into private `0600` audio files.
   - **System Audio** (`Ctrl+2`): Captures the active PipeWire/PulseAudio output monitor (`@DEFAULT_MONITOR@`) without touching the microphone or lighting the mic privacy lease.
-  - **Meeting · Mic + System** (`Ctrl+3`): Captures microphone and system output monitor on separate channels/tracks and merges local Whisper segments deterministically into `[You]` and `[System]` speaker rows with zero cloud diarization.
+  - **Meeting** (`Ctrl+3`): Captures microphone and system output monitor on separate channels/tracks and merges local Whisper segments deterministically into `[You]` and `[System]` speaker rows with zero cloud diarization.
 - **Click-to-Scrub Audio**: Click or press `Return` on any timestamped transcript row (`00:12 · [You] ...` / `00:19 · [System] ...`) to seek playback directly to that segment's `start_seconds`.
 - **Instant Search (`Ctrl+F`)**: `0 ms` filtering across recording titles and full transcript segments.
-- **1-Click Actions**:
+- **1-Click Actions**, shown once a recording has words:
   - **Copy Transcript** (`Ctrl+Shift+C`)
   - **Open in Editor** (`Ctrl+E`) — writes a `0600` Markdown draft under `~/.local/state/lumenstep/drafts/` and opens it in `LumenEditor`.
-  - **Export Markdown…** (`Ctrl+Shift+E`)
+  - **Save Transcript…** (`Ctrl+Shift+E`) — a Markdown file
   - **Summarize in Assistant…** (`Ctrl+Shift+A`) — stages an unsent transcript attachment and prompt over `$XDG_RUNTIME_DIR/lumen-assistant.sock` without auto-sending.
 - **Keep on Desktop** (**File → Keep on Desktop**) places a [desktop widget](../docs/hig/widgets.md) with the selected recording's title, duration and transcript excerpt. With no recording selected it places **Quick Voice Memo**, which shows the latest recording. **Open** returns to the recording. **New Memo** starts a microphone recording at once and shows Recorder, with the usual privacy indicator.
 - **Privacy & Purposeful Lifetime**:

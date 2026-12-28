@@ -13,7 +13,7 @@ cat > "$app/Resources/Info-gnustep.plist" <<'PLIST'
     NSExecutable = LumenRecorder;
     NSPrincipalClass = NSApplication;
     ApplicationName = "Recorder";
-    ApplicationDescription = "Native voice memos and dual-channel local meeting transcripts for LumenStep";
+    ApplicationDescription = "Record voice memos and meetings, and turn speech into words";
     CFBundleIdentifier = "org.lumenstep.recorder";
 }
 PLIST
