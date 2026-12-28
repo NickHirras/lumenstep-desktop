@@ -25,6 +25,16 @@ expect_active() {
     wlrctl toplevel list state:active
     exit 1
 }
+# Try a check for ten seconds. What a click or a key does can take a moment.
+soon() {
+    for _ in {1..100}; do
+        if "$@"; then return; fi
+        sleep .1
+    done
+    echo "Did not come true: $*" >&2
+    return 1
+}
+active_is() { wlrctl toplevel list state:active | grep -q "$1"; }
 window_id() {
     # The app id of a program's window. Mousepad 0.7 calls itself
     # org.xfce.mousepad where 0.6 said mousepad.

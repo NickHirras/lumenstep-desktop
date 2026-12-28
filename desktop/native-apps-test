@@ -18,19 +18,19 @@ native_app() {
 }
 native_app LumenCalendar Calendar 'Calendar month 2026-12'
 click 1041 134
-grep -q 'Calendar month 2027-01' /out/Calendar.log
+soon grep -q 'Calendar month 2027-01' /out/Calendar.log
 click 1099 134
 click 220 432
-grep -q 'Calendar Studio hidden' /out/Calendar.log
+soon grep -q 'Calendar Studio hidden' /out/Calendar.log
 click 220 432
-grep -q 'Calendar Studio visible' /out/Calendar.log
+soon grep -q 'Calendar Studio visible' /out/Calendar.log
 click 615 573
-grep -q 'selected 2026-12-14, Creative review' /out/Calendar.log
+soon grep -q 'selected 2026-12-14, Creative review' /out/Calendar.log
 point 1599 999
 grim /out/native-calendar.png
 wtype -s 250 -k Return
 sleep .8
-wlrctl toplevel list state:active | grep -q '^LumenCalendar: Edit event'
+soon active_is '^LumenCalendar: Edit event'
 wtype -s 250 -d 40 'Creative review revised'
 sleep .5
 grim /out/native-appointment.png
@@ -38,7 +38,8 @@ wtype -k Return
 sleep .6
 hits=$(grep -c 'selected 2026-12-14, Creative review revised' /out/Calendar.log || true)
 click 615 573
-test "$(grep -c 'selected 2026-12-14, Creative review revised' /out/Calendar.log)" -gt "$hits"
+revised() { test "$(grep -c 'selected 2026-12-14, Creative review revised' /out/Calendar.log)" -gt "$hits"; }
+soon revised
 wlrctl toplevel minimize state:active
 sleep .4
 
@@ -46,16 +47,16 @@ native_app LumenContacts Contacts 'Contacts demo ready'
 point 1599 999
 grim /out/native-contacts.png
 click 550 365
-grep -q 'Contact selected: Cameron Blake' /out/Contacts.log
+soon grep -q 'Contact selected: Cameron Blake' /out/Contacts.log
 wtype -s 250 -k Down
 sleep .4
-grep -q 'Contact selected: Daniel Brooks' /out/Contacts.log
+soon grep -q 'Contact selected: Daniel Brooks' /out/Contacts.log
 click 585 177
 wtype -s 250 -d 75 maya
 sleep .6
-grep -q 'Contacts view: 1 visible' /out/Contacts.log
+soon grep -q 'Contacts view: 1 visible' /out/Contacts.log
 click 318 307
-grep -q 'Contacts view: 2 visible' /out/Contacts.log
+soon grep -q 'Contacts view: 2 visible' /out/Contacts.log
 click 318 264
 click 1128 177
 click 973 297
@@ -63,8 +64,8 @@ wtype -s 250 -d 75 'Alex'
 click 973 365
 wtype -s 250 -d 75 'Parker'
 click 1260 824
-grep -q 'Contact saved: Alex Parker' /out/Contacts.log
-grep -q 'Contacts view: 13 visible' /out/Contacts.log
+soon grep -q 'Contact saved: Alex Parker' /out/Contacts.log
+soon grep -q 'Contacts view: 13 visible' /out/Contacts.log
 wlrctl toplevel minimize state:active
 sleep .4
 
@@ -76,28 +77,29 @@ click 544 348
 # wtype makes up a keymap in which Shift changes no letter, so it can't press
 # the menu's Ctrl+Shift+L, which a real keyboard can.
 click 1405 169
-test "$(grep -c 'Flagged: 1' /out/Mail.log)" = 1
+flagged() { test "$(grep -c "$2" /out/Mail.log)" = "$1"; }
+soon flagged 1 'Flagged: 1'
 click 1405 169
-test "$(grep -c 'Flagged: 0' /out/Mail.log)" = 1
+soon flagged 1 'Flagged: 0'
 wtype -s 250 -k s
 sleep .4
-test "$(grep -c 'Flagged: 1' /out/Mail.log)" = 2
+soon flagged 2 'Flagged: 1'
 wtype -s 250 -k s
 sleep .4
-test "$(grep -c 'Flagged: 0' /out/Mail.log)" = 2
+soon flagged 2 'Flagged: 0'
 click 543 214
 wtype -s 250 -d 70 'palette' -k Return
 sleep .6
-grep -q 'Mail view: Inbox, 1 visible' /out/Mail.log
+soon grep -q 'Mail view: Inbox, 1 visible' /out/Mail.log
 click 272 376
 sleep .6
-wlrctl toplevel list state:active | grep -q '^LumenMail: Local - Projects'
+soon active_is '^LumenMail: Local - Projects'
 click 272 196
 sleep .6
-grep -q 'Mail view: Inbox, 10 visible' /out/Mail.log
+soon grep -q 'Mail view: Inbox, 10 visible' /out/Mail.log
 click 1220 114
 sleep .8
-wlrctl toplevel list state:active | grep -q '^LumenMail: New message'
+soon active_is '^LumenMail: New message'
 wtype -s 250 -d 35 'maya@example.invalid' -k Tab 'North Shore photos' -k Tab 'The proofs are ready for review.'
 sleep .4
 point 1599 999
