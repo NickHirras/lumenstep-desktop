@@ -1662,6 +1662,11 @@ static void installQuickInsertContextMenus(void) {
     installed = YES;
 }
 
+static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent);
+static gboolean refreshItem(DbusmenuMenuitem *wire, gpointer data) {
+    syncMenu([(NSMenuItem *)data submenu], wire);
+    return FALSE;
+}
 static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
     if (menu == [NSApp mainMenu]) {
         NSMenu *helpMenu = nil;
@@ -1728,6 +1733,7 @@ static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
             g_object_set_data_full(G_OBJECT(wire),"appkit-item",[item retain],releaseItem);
             shortcut(item,wire);
             g_signal_connect(wire,"item-activated",G_CALLBACK(activateItem),item);
+            if ([item submenu]) g_signal_connect(wire,"about-to-show",G_CALLBACK(refreshItem),item);
         } else {
             wire=link->data;
             link=link->next;
@@ -1931,12 +1937,15 @@ static void raiseApplicationWindow(GDBusConnection *bus, const char *appID, NSSt
     }
 }
 
-@interface LumenMenus : NSObject {
+@interface LumenMenus : NSObject <RunLoopEvents> {
     GDBusConnection *bus;
     DbusmenuServer *server;
     DbusmenuMenuitem *root;
     unsigned int registered;
-    NSUInteger ticks;
+    NSMutableSet *watched;
+    NSArray *modes;
+    NSTimer *timer;
+    BOOL menuPending;
     char *appID;
     guint appNameOwner;
     guint appObjectId;
@@ -1947,6 +1956,10 @@ static void raiseApplicationWindow(GDBusConnection *bus, const char *appID, NSSt
 }
 - (void)registerApplication;
 - (void)unregisterApplication;
+- (void)pumpSoon:(NSTimeInterval)delay;
+- (void)pump:(NSTimer *)sender;
+- (void)publishMenu;
+- (gint)watch;
 @end
 
 static BOOL mcpSessionLocked(void) {
@@ -2155,11 +2168,16 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
     bridge->server=dbusmenu_server_new(MENU_PATH);
     bridge->root=dbusmenu_menuitem_new();
     dbusmenu_server_set_root(bridge->server,bridge->root);
-    NSTimer *pumpTimer = [NSTimer timerWithTimeInterval:.04 target:bridge selector:@selector(pump:)
-        userInfo:nil repeats:YES];
-    [[NSRunLoop currentRunLoop] addTimer:pumpTimer forMode:NSDefaultRunLoopMode];
-    [[NSRunLoop currentRunLoop] addTimer:pumpTimer forMode:NSEventTrackingRunLoopMode];
-    [[NSRunLoop currentRunLoop] addTimer:pumpTimer forMode:NSModalPanelRunLoopMode];
+    bridge->watched=[NSMutableSet new];
+    bridge->modes=[[NSArray alloc] initWithObjects:NSDefaultRunLoopMode, NSEventTrackingRunLoopMode,
+                                                   NSModalPanelRunLoopMode, nil];
+    for (NSString *event in [NSArray arrayWithObjects:NSApplicationDidUpdateNotification,
+                              NSWindowDidUpdateNotification, NSMenuDidChangeItemNotification,
+                              NSMenuDidAddItemNotification, NSMenuDidRemoveItemNotification, nil])
+        [[NSNotificationCenter defaultCenter] addObserver:bridge selector:@selector(changedMenu:) name:event object:nil];
+    // GDBus answers on another thread, which only wakes a context that has an owner.
+    g_main_context_acquire(NULL);
+    [bridge pump:nil];
 }
 - (void)didFinishLaunching:(NSNotification *)notice {
     [self performSelector:@selector(registerApplication) withObject:nil afterDelay:0.2];
@@ -2219,15 +2237,25 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
 - (void)focusChanged:(NSNotification *)notice {
     keyboardFocus = [[notice object] integerValue];
     if (keyboardFocus > 0) lastSeatWindow = keyboardFocus;
+    [self pumpSoon:0];
+}
+// Every event ends in an update, and what the person did may have changed the menus.
+- (void)changedMenu:(NSNotification *)notice {
+    if (!menuPending && [NSThread isMainThread]) [self pumpSoon:.2];
+}
+- (void)pumpSoon:(NSTimeInterval)delay {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(pump:) object:nil];
+    menuPending = YES;
+    [self performSelector:@selector(pump:) withObject:nil afterDelay:delay inModes:modes];
 }
 - (void)changedSelection:(NSNotification *)notice {
     textRevision++;
     if (selectionInvalidationPending) return;
     selectionInvalidationPending = YES;
-    NSArray *modes = [NSApp modalWindow]
+    NSArray *now = [NSApp modalWindow]
         ? [NSArray arrayWithObjects:NSDefaultRunLoopMode, NSModalPanelRunLoopMode, nil]
         : [NSArray arrayWithObject:NSDefaultRunLoopMode];
-    [self performSelector:@selector(flushSelectionInvalidations) withObject:nil afterDelay:0.0 inModes:modes];
+    [self performSelector:@selector(flushSelectionInvalidations) withObject:nil afterDelay:0.0 inModes:now];
 }
 - (void)edited:(NSNotification *)notice {
     editRevision++;
@@ -2267,34 +2295,69 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
         invalidateTrackedSelections(NO, nil);
     }
 }
-- (void)pump:(NSTimer *)timer {
+- (void)wakeEvery:(NSTimeInterval)seconds {
+    if (timer && [timer timeInterval] == seconds) return;
+    [timer invalidate];
+    timer = [NSTimer timerWithTimeInterval:seconds target:self selector:@selector(pump:) userInfo:nil repeats:YES];
+    for (NSString *mode in modes) [[NSRunLoop currentRunLoop] addTimer:timer forMode:mode];
+}
+- (void)pump:(NSTimer *)sender {
     installQuickInsertContextMenus();
-    if (activeActionSelections && [activeActionSelections count]) {
-        invalidateTrackedSelections(NO, nil);
-    }
+    BOOL tracking = [activeActionSelections count] > 0;
+    if (tracking) invalidateTrackedSelections(NO, nil);
     // Dispatch GDBus callbacks on the AppKit thread without starving user input.
     for (int n=0;n<32 && g_main_context_iteration(NULL,FALSE);n++) {}
+    // A change that comes with no event, such as a job that ends, reaches the menus with the timer.
+    if (menuPending || sender) [self publishMenu];
+    gint timeout = [self watch];
+    NSTimeInterval wait = tracking ? .1 : keyboardFocus ? 1 : 5;
+    [self wakeEvery:timeout < 0 ? wait : MAX(.04, MIN(wait, timeout / 1000.))];
+}
+// Follow what GLib waits for, and return the milliseconds to its next timer, or -1.
+- (gint)watch {
+    GPollFD some[16], *fds = some;
+    gint capacity = 16, count, timeout = -1;
+    g_main_context_prepare(NULL, NULL);
+    while ((count = g_main_context_query(NULL, G_MAXINT, &timeout, fds, capacity)) > capacity) {
+        if (fds != some) g_free(fds);
+        fds = g_new(GPollFD, capacity = count);
+    }
+    NSMutableSet *current = [NSMutableSet set];
+    for (gint i=0;i<count;i++)
+        if (fds[i].events & G_IO_IN) [current addObject:[NSNumber numberWithInt:fds[i].fd]];
+    if (fds != some) g_free(fds);
+    NSRunLoop *loop = [NSRunLoop currentRunLoop];
+    for (NSString *mode in modes) {
+        for (NSNumber *fd in watched) if (![current containsObject:fd])
+            [loop removeEvent:(void *)(intptr_t)[fd intValue] type:ET_RDESC forMode:mode all:YES];
+        for (NSNumber *fd in current) if (![watched containsObject:fd])
+            [loop addEvent:(void *)(intptr_t)[fd intValue] type:ET_RDESC watcher:self forMode:mode];
+    }
+    [watched setSet:current];
+    return timeout;
+}
+- (void)receivedEvent:(void *)data type:(RunLoopEventType)type extra:(void *)extra forMode:(NSString *)mode {
+    [self pump:nil];
+}
+- (void)publishMenu {
     NSWindow *window=[NSApp keyWindow];
-    if (![NSApp mainMenu]) return;
-    GSDisplayServer *display=GSCurrentServer();
-    if ([display respondsToSelector:@selector(publishMenuService:path:forWindow:)]) {
-        if (++ticks%5) return;
-        syncMenu([NSApp mainMenu],root);
-        if (window) {
+    if ([NSApp mainMenu]) {
+        GSDisplayServer *display=GSCurrentServer();
+        BOOL native=[display respondsToSelector:@selector(publishMenuService:path:forWindow:)];
+        unsigned int xid=native ? 0 : (unsigned int)(uintptr_t)[window windowRef];
+        if (native || xid) syncMenu([NSApp mainMenu],root);
+        if (native && window) {
             NSString *service=[NSString stringWithUTF8String:g_dbus_connection_get_unique_name(bus)];
             [display publishMenuService:service path:@MENU_PATH forWindow:(int)[window windowNumber]];
+        } else if (xid && registered!=xid) {
+            g_dbus_connection_call(bus,REGISTRAR,"/com/canonical/AppMenu/Registrar",
+                REGISTRAR,"RegisterWindow",g_variant_new("(uo)",xid,MENU_PATH),
+                NULL,G_DBUS_CALL_FLAGS_NONE,2000,NULL,NULL,NULL);
+            registered=xid;
         }
-        return;
     }
-    if (!window) return;
-    unsigned int xid=(unsigned int)(uintptr_t)[window windowRef];
-    if (!xid || (registered==xid && ++ticks%10)) return;
-    syncMenu([NSApp mainMenu],root);
-    if (registered!=xid) {
-        g_dbus_connection_call(bus,REGISTRAR,"/com/canonical/AppMenu/Registrar",
-            REGISTRAR,"RegisterWindow",g_variant_new("(uo)",xid,MENU_PATH),
-            NULL,G_DBUS_CALL_FLAGS_NONE,2000,NULL,NULL,NULL);
-        registered=xid;
-    }
+    // Validating the menus changes them, which is not news.
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(pump:) object:nil];
+    menuPending=NO;
 }
 @end

@@ -1,6 +1,6 @@
 # Shell service performance
 
-Keep the service in Python and the renderer in Objective-C. The service owns the session bus, hardware and app state, private sockets and recovery. Its [AppKit peer](../desktop/LumenShell.m) already owns the high-frequency work of layout, drawing, pointer handling and animation. The two processes exchange state changes and a one-second heartbeat. Either language can spawn expensive commands or run unnecessary timers. Measure the remaining work on a physical seat before porting a specific component.
+Keep the service in Python and the renderer in Objective-C. The service owns the session bus, hardware and app state, private sockets and recovery. Its [AppKit peer](../desktop/LumenShell.m) already owns the high-frequency work of layout, drawing, pointer handling and animation. The two processes exchange state changes and a heartbeat every four seconds. Either language can spawn expensive commands or run unnecessary timers. Measure the remaining work on a physical seat before porting a specific component.
 
 ## Reproduce the measurements
 
@@ -40,8 +40,8 @@ These are workload measurements. No input latency, electrical power, package sle
 ## What changed
 
 - Debian compiles the shell modules once during package configuration and cleans them before upgrade or removal. The login still uses `-B -E -s` and reads the system cache. Preview also sees the read-only cache.
-- Settings and the privacy monitor share five read-only PulseAudio queries after the subscriber receives its first event. Device changes and explicit actions invalidate replies. They expire after 15 seconds even without an event. Live recording lists and failures are never cached. Losing the subscriber restores direct queries. Camera and screen checks still run every second, with less allocation per descriptor and fewer reads of unrelated processes' arguments.
-- Shortcut files use their existing file monitors. The short polling timers remain available if watch setup fails. Notification visibility checks run at their fast cadence while history or a cue is open. An idle player list waits for D-Bus name changes. The shell itself skips the application menu exporter and its 25 Hz timer. The accessibility bridge remains active.
+- Settings and the privacy monitor share five read-only PulseAudio queries after the subscriber receives its first event. Device changes and explicit actions invalidate replies. They expire after 15 seconds even without an event. Live recording lists and failures are never cached. Losing the subscriber restores direct queries. Camera and screen checks followed later, see [Waiting for events](#waiting-for-events).
+- Shortcut files use their existing file monitors. The short polling timers remain available if watch setup fails. Notification visibility checks run at their fast cadence while history or a cue is open. An idle player list waits for D-Bus name changes. The shell itself skips the application menu exporter. The accessibility bridge remains active.
 - At the time of the benchmark, AppKit sessions shared one set of indicators and stopped constructing an unused GTK desktop on each output. Scrolling the sound indicator uses the selected device directly.
 
 ## Removing the GTK fallback
@@ -58,8 +58,25 @@ Three alternating pairs compared the Python sources at `d4be36a` with the servic
 
 Python used about 1.5 MiB less anonymous memory in every pair. Total PSS varied from 101 to 127 MiB across these six runs as other processes shared libraries. The CPU ranges overlapped for both workloads. The measurements show a small memory saving and do not establish a battery-life improvement.
 
+## Waiting for events
+
+A second pass counted how often an idle session wakes up, from the voluntary context switches of every thread, in a headless container with PipeWire and WirePlumber. These are single runs of 10 to 20 seconds, so read them as orders of magnitude.
+
+| Idle | Before | After |
+| --- | ---: | ---: |
+| Python service, wakeups per second | 63–88 | 16 |
+| Commands started in 20 s | 23 | 0 |
+| Editor in front, wakeups per second | 33.5 | 8.7 |
+| Editor in front, share of one CPU | 2.1% | 0.4% |
+
+- The privacy indicators keep one `pw-dump --monitor` open and watch the camera devices with inotify. They look again when either says something, when a new process has appeared, and each second only while something is in use or a watch could not be set up.
+- Each app used to turn GLib's loop 25 times a second for its global menu and to read the whole menu five times a second. It now waits for GLib's own file descriptors, and reads the menu after an event, after a menu item changes, before a menu opens and once a second while it has the keyboard.
+- The widget service, Now Playing and the menus of X11 programs wait for their sockets and signals. Pinned folders and the Trash are read on a thread when they change.
+
+To measure again, start a session as above, wait 20 seconds, then compare the `voluntary_ctxt_switches` of `/proc/PID/task/*/status` over 20 seconds.
+
 ## Renderer recovery and next measurements
 
 The service now [restarts LumenShell](../DESKTOP.md#appkit-shell-migration) with rate limiting. It no longer constructs a second set of shell surfaces or hidden indicator widgets. Tray menus use DBusMenu GLib. GTK remains in the process for notification history, activity cards and other shared integrations. Moving history to AppKit would require separate checks for accessibility, input, lock redaction and mixed scales.
 
-On an isolated physical seat, measure camera descriptor scans with many open files, `pw-dump` with a real graph and NetworkManager status commands. Compare wall power or battery discharge at fixed brightness, refresh rate and power mode. Prioritize event-driven device updates if these probes dominate. Revisit a native worker only for a measured CPU or memory cost that persists after removing unnecessary work.
+On an isolated physical seat, measure `pw-dump --monitor` with a real graph, and NetworkManager status commands. Compare wall power or battery discharge at fixed brightness, refresh rate and power mode. Prioritize event-driven device updates if these probes dominate. Revisit a native worker only for a measured CPU or memory cost that persists after removing unnecessary work.
