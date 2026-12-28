@@ -95,6 +95,34 @@ for _ in {1..50}; do
 done
 grep -Eq 'recording_count[^0-9]*2' /tmp/mcp-ctx.txt
 
+# Waits up to $1 tenths of a second for the rest of the line to succeed, or says what did not happen.
+until_true() {
+    local tenths=$1 what=$2 i
+    shift 2
+    for ((i = 0; i < tenths; i++)); do
+        "$@" && return 0
+        sleep 0.1
+    done
+    echo "Recorder session test: $what" >&2
+    # What Recorder's threads and the compositor's were doing then: state, where each sleeps and in which call,
+    # and its time on a processor and waiting for one, in nanoseconds. Keys, resizing and a new drawing all
+    # pass through the compositor.
+    local task
+    for task in /proc/"$pid"/task/* /proc/"$(pgrep -o labwc-native)"/task/*; do
+        echo "  $(cat "$task/comm") $(cut -d' ' -f3 "$task/stat") $(cat "$task/wchan") syscall $(cut -d' ' -f1 "$task/syscall" 2>/dev/null) ran/waited $(cut -d' ' -f1,2 "$task/schedstat" 2>/dev/null)" >&2
+    done
+    wlrctl toplevel list >&2 || true
+    return 1
+}
+active() { wlrctl toplevel list state:active | grep -q '^LumenRecorder:'; }
+# Whether the window is drawn in $1 (dark or light), by its mean brightness out of 255.
+drawn() {
+    local mean
+    mean=$(grim -t ppm -g '320,190 960x620' - | python3 -c 'import sys; d = sys.stdin.buffer.read()[-960 * 620 * 3:]; print(sum(d) // len(d))')
+    [[ $mean ]] || return 1
+    if [[ $1 == dark ]]; then ((mean < 128)); else ((mean >= 128)); fi
+}
+says() { mcp "search_recordings" '{"query":"Slow Take"}' >/tmp/mcp-again.txt && grep -q "$1" /tmp/mcp-again.txt; }
 wtype -k F8 -s 350
 grim -g '320,190 960x620' recorder-light.png
 
@@ -110,14 +138,14 @@ wtype -k Escape -s 200
 
 # Live Dark appearance + compact 320px layout
 echo 'dark 4263EB 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
-sleep 0.5
+until_true 50 "the window did not turn dark within 5 seconds" drawn dark
 grim -g '320,190 960x620' recorder-dark.png
 
 wtype -k F10 -s 350
 grim -g '100,100 320x560' recorder-compact.png
 wtype -k F8 -s 300
 echo 'light 4263EB 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
-sleep 0.4
+until_true 50 "the window did not turn light again within 5 seconds" drawn light
 
 # A slow made-up transcript job: see it running, quit in the middle, see it canceled.
 mcp() {
@@ -125,16 +153,17 @@ mcp() {
         --method org.lumenstep.MCP.Perform "$@"
 }
 shots() {
+    until_true 100 "the window was not active within 10 seconds" active
     wtype -k F8 -s 350
     grim -g '320,190 960x620' "$1.png"
     echo 'dark 4263EB 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
-    sleep 0.5
+    until_true 50 "the window did not turn dark within 5 seconds" drawn dark
     grim -g '320,190 960x620' "$1-dark.png"
     wtype -k F10 -s 500
     grim -g '100,100 320x560' "$1-compact.png"
     wtype -k F8 -s 300
     echo 'light 4263EB 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
-    sleep 0.4
+    until_true 50 "the window did not turn light again within 5 seconds" drawn light
 }
 echo '{"seconds": 60}' >"$XDG_RUNTIME_DIR/lumen-recorder-test.json"
 mcp "start_recording" '{"source":"microphone"}' >/dev/null
@@ -154,16 +183,13 @@ for _ in {1..50}; do
     sleep 0.1
 done
 grep -q 'canceled' /tmp/mcp-canceled.txt
-sleep 0.5
 shots recorder-canceled
 # By keyboard: from the transcript, Tab to Make Transcript and press it; then cancel it.
-wtype -M ctrl -k f -m ctrl -s 150 -k Escape -s 200 -k Tab -s 200 -k Return -s 600
-mcp "search_recordings" '{"query":"Slow Take"}' >/tmp/mcp-again.txt
-grep -q 'transcribing' /tmp/mcp-again.txt
+wtype -M ctrl -k f -m ctrl -s 150 -k Escape -s 200 -k Tab -s 200 -k Return
+until_true 50 "Tab and Return from the transcript did not start Make Transcript within 5 seconds" says transcribing
 grim -g '320,190 960x620' recorder-keyboard.png
-wtype -k Return -s 600
-mcp "search_recordings" '{"query":"Slow Take"}' >/tmp/mcp-again.txt
-grep -q 'canceled' /tmp/mcp-again.txt
+wtype -k Return
+until_true 50 "Return on Cancel did not cancel the transcript within 5 seconds" says canceled
 # The next job outlives the closed window.
 echo '{"seconds": 3}' >"$XDG_RUNTIME_DIR/lumen-recorder-test.json"
 
