@@ -85,6 +85,11 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Dictation** lost the start of long speech without a pause, and a stuck speech helper blocked Stop. It also ends when the microphone is unplugged. Covered by `desktop/test_dictation.py`.
 - **Replace** put half of a long answer in place of the whole selection, and a note made from a selection was gone after signing out. Covered by `desktop/test_actions.py`.
 - **"Sent" and "Connected"** were said when nothing had happened. Files now go to phones through KDE Connect. Covered by `desktop/test_continuity.py`.
+- **A question to Grok** could be read by other accounts on the computer while it was being answered. It now travels in a private file. Covered by `desktop/test_assistant_drivers.py`.
+- **Dictation could type into a password field** of a browser or an administrator prompt. It refuses to start in one it recognizes, stops when the keyboard moves to one, and says why. Covered by `desktop/dictation-test`.
+- **The on-screen keyboard** offered and learned words in password fields, and offered none in ordinary text of several lines. Covered by `desktop/test_osk.py`.
+- **An Actions result** that could not be put in place was lost, and a long selection was left as it was. The result now stays until it is copied or closed. Covered by `desktop/actions-test`.
+- **Words with accents** could not be looked up. Covered by `desktop/test_reference_mcp.py`.
 
 ### Files and Preview (2C)
 
@@ -136,6 +141,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Switches in Settings** are named for what they turn on, "Suspend" is the one word for it everywhere, and searching for the old names still finds them.
 - **Store** shows apps first, under their real names, and calls everything else a system component. Installed counted 474 "apps" where there were 3. A failure says what happened and what to do, with the raw output behind **Show Details**. The pages are now System Software, App Sources, Devices and Open a File. App Sources says first what is not working, and uses names such as "Ubuntu security updates".
 - **Virtual Machines and Activity Monitor** say what is wrong and what to do in plain words. Process numbers and technical names are behind **Show Details**.
+- **Continuity** is for phones and tablets now. It offered to pair two computers, but that never carried a file and did not check who was on the other end. A phone pairs through KDE Connect with a code on both screens, sends and receives files, and shows its files in Files.
 - **Assistant** starts with one step, **Install…** or **Sign In…**, in place of suggestions nothing could answer. A question is as tall as its content and says what **Allow in Thread** covers. A failed reply gives its whole reason and puts the message back in the composer.
 - **Mail** has a calmer toolbar while reading, and shows Previous and Next only when the list is hidden. **Discard** acts at once and can be undone for 30 days. Without an account, **Accounts…** stands where **Send** would be.
 - **Files** says what a job did in one sentence, such as "3 items copied to “Notes”", where it counted "3 complete, 0 failed, 0 skipped, 0 pending". A name that is already in use shows both items with their size and date, and says which is newer.
@@ -154,12 +160,11 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - The theme checks a few files four times a second in every app. It is cheap, but could wait for a change instead.
 - The print notice redraws ten times a second even when its window is behind others.
 - Changing a password in Settings → Users opens Terminal.
+- An app that hangs can hold the panel for up to three seconds when an Assistant chip for it is opened.
 - Every app goes over its whole menu five times a second for the menu bar, which costs a little power.
 - Welcome, First Start and the installer do not follow the large text setting.
 - Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.
 - Lists that act at once may move the selection to a neighbor when an item goes away, as Activity Monitor did (`LMCollectionSelection` in the kit).
-- Sending a file to another LumenStep computer only offers it. The transfer is not built yet, and the message says "Offered".
-- Paired computers are not remembered after a restart.
 - Calendar gives its reminders in its own window only. They need a desktop notification.
 - Contact photos are kept at full size in memory, and a full Trash blocks deleting a contact.
 - Watch does not go to full screen for a movie in its walkthrough. It is not known yet if that happens on a real display.
