@@ -1550,6 +1550,7 @@ class ActionsBroker:
         self.desktop_actions: dict[str, object] = {}
         self.pending_update_id = 0
         self.waiting_for_result = False
+        self.showing_result = False
         self.committing = False
         self.active_generation = 0
         self.selection_meta: dict = {}
@@ -1772,7 +1773,7 @@ class ActionsBroker:
         return False
 
     def _on_windows_changed(self, windows):
-        if not self.is_open() or self.waiting_for_result or self.committing:
+        if not self.is_open() or self.waiting_for_result or self.showing_result or self.committing:
             return
         if not windows:
             return
@@ -1788,7 +1789,7 @@ class ActionsBroker:
                 self.dismiss()
 
     def _on_focus_changed(self, active, generation):
-        if not self.is_open() or self.waiting_for_result or self.committing:
+        if not self.is_open() or self.waiting_for_result or self.showing_result or self.committing:
             return
         if active is None:
             return
@@ -1973,6 +1974,7 @@ class ActionsBroker:
         self.target = None
         self.target_surface_id = ''
         self.waiting_for_result = False
+        self.showing_result = False
         self.committing = False
         self.rx_buf = b''
         self.selection_meta = {}
@@ -1996,12 +1998,22 @@ class ActionsBroker:
             self._recall_index.close()
             self._recall_index = None
 
+    def _raise_panel(self) -> bool:
+        """Bring back a panel that still holds a result. False when it is already in front."""
+        switcher = self.desktop.switcher
+        panel = next((w for w in switcher.live_windows or () if w.get('app_id') == 'LumenActions'), None)
+        if panel is None or panel.get('focused'):
+            return False
+        switcher.focus_view(panel['id'])
+        return True
+
     def show(self):
         if self.lock_path.exists():
             self.dismiss()
             return
         if self.is_open():
-            self.dismiss()
+            if not (self.showing_result and self._raise_panel()):
+                self.dismiss()
             return
         self.dismiss()
         if not self.binary.is_file():
@@ -2450,7 +2462,7 @@ class ActionsBroker:
 
         if op == 'ai_transform_cancel':
             self._cancel_ai_transform()
-            self.waiting_for_result = False
+            self.waiting_for_result = self.showing_result = False
             return
 
         if op == 'ai_open_editor':
@@ -2593,7 +2605,9 @@ class ActionsBroker:
             if self.last_outcome['ok']:
                 self.dismiss()
             else:
-                self.waiting_for_result = False
+                # The panel now holds the only copy, so only the person closes it.
+                self.waiting_for_result = self.committing = False
+                self.showing_result = True
             return
 
     def _dispatch_selection(self, decl: dict, text: str, rev: int):

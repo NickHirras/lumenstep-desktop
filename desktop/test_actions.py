@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -509,10 +509,15 @@ class ActionsBrokerUnitTests(unittest.TestCase):
                 self.assertEqual(broker.last_outcome['reason'], 'Document changed while generating')
                 self.assertEqual(broker.last_outcome['preserved_result'], 'Polished replacement kept safe')
                 self.assertFalse(broker.waiting_for_result)
+                # Going to another window leaves the panel with the only copy open.
+                broker.process = Mock(poll=Mock(return_value=None))
+                broker.target = (1, 10)
+                broker._on_windows_changed([{'id': 1, 'pid': 10}, {'id': 2, 'pid': 20, 'focused': True}])
+                self.assertIs(broker.channel, parent)
             finally:
                 parent.close()
                 child.close()
-                broker.channel = None
+                broker.channel = broker.process = None
 
         self.assertIn('<selected_text>', build_ai_transform_prompt('org.lumenstep.ai:formal', 'hey team'))
         self.assertIn('Spanish', build_ai_transform_prompt('org.lumenstep.ai:translate', 'hello', instruction='Spanish'))
@@ -1304,8 +1309,17 @@ sys.exit(1)
         self.assertEqual(broker.last_outcome['preserved_result'], 'Bonjour le monde')
         harness.pump(.25)
         self.assertIn('Couldn’t Replace Selection', ' | '.join(self.find_atspi_names('LumenActions')))
-        self.keys('-k', 'Return')  # Dismiss preview
+        # The panel holds the only copy: work in the document leaves it there, and the shortcut brings it back.
+        self.desktop.switcher.focus_view(next(
+            w['id'] for w in self.desktop.switcher.live_windows if w['app_id'] == 'LumenEditor'))
         self.wait_editor()
+        harness.pump(.4)
+        self.assertTrue(self.window_exists('LumenActions'))
+        self.shot('light-result-kept')
+        self.open_actions()
+        self.press_atspi('Copy Result', 'LumenActions')
+        self.wait_editor()
+        self.assertEqual(self.get_clipboard(), 'Bonjour le monde')
         self.assertEqual(self.editor_text(), 'Hello world EDITED')
         broker.registry.set_enabled('com.example.translate:translate', False)
 
@@ -1377,6 +1391,21 @@ sys.exit(1)
         self.keys('-M', 'ctrl', '-k', 'z', '-m', 'ctrl')
         harness.pump(.2)
         self.assertEqual(self.editor_text(), 'First note')
+
+        # A long selection doubles in size on its way, and more with a bullet on each line.
+        long_text = '\n'.join(['"' * 9] * 3276)
+        self.set_clipboard(long_text)
+        self.select_all_editor()
+        self.keys('-M', 'ctrl', '-k', 'v', '-m', 'ctrl')
+        harness.pump(.3)
+        self.select_all_editor()
+        self.open_actions()
+        self.keys('Bullet List')
+        harness.pump(.2)
+        self.keys('-k', 'Return')
+        self.wait_editor()
+        harness.wait(lambda: self.editor_text() == '\n'.join(['- ' + '"' * 9] * 3276), timeout=8)
+        self.set_clipboard('KEEP_CLIPBOARD_SAFE')
 
         # 2) Inline "Help Me Write" selection diff card (`LUMEN_ASSISTANT_TEST=1` -> On this device)
         os.environ['LUMEN_ASSISTANT_TEST'] = '1'

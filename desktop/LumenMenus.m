@@ -734,9 +734,17 @@ static uint64_t nextActionSelectionRevision = 0;
 static void sendJSONOnFD(int fd, NSDictionary *dict) {
     if (fd < 0 || !dict) return;
     NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:0 error:NULL];
-    if (data && [data length] && [data length] < 65500) {
-        send(fd, [data bytes], [data length], MSG_NOSIGNAL);
-    }
+    if ([data length]) send(fd, [data bytes], [data length], MSG_NOSIGNAL);
+}
+
+// One whole message of whatever length the sender's buffer allowed, or nil when
+// the other end is gone.
+static NSData *receiveMessage(int fd) {
+    ssize_t n = recv(fd, NULL, 0, MSG_PEEK | MSG_TRUNC | MSG_DONTWAIT);
+    if (n <= 0) return nil;
+    NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)n];
+    n = recv(fd, [data mutableBytes], [data length], MSG_DONTWAIT);
+    return n > 0 ? data : nil;
 }
 
 // ============================================================================
@@ -880,10 +888,8 @@ static BOOL applyGenericDictationUpdate(LMDictationSession *sess, NSString *rawT
 static gboolean handleDictationRequest(int fd, GIOCondition flags, gpointer context) {
     LMDictationSession *sess = (LMDictationSession *)context;
     if (flags & (G_IO_HUP | G_IO_ERR)) goto close_session;
-    char buf[65536];
-    ssize_t n = recv(fd, buf, sizeof(buf) - 1, MSG_DONTWAIT);
-    if (n <= 0) goto close_session;
-    NSData *raw = [NSData dataWithBytesNoCopy:buf length:(NSUInteger)n freeWhenDone:NO];
+    NSData *raw = receiveMessage(fd);
+    if (!raw) goto close_session;
     NSDictionary *req = [NSJSONSerialization JSONObjectWithData:raw options:0 error:NULL];
     if (![req isKindOfClass:[NSDictionary class]]) goto close_session;
     NSString *op = [req objectForKey:@"op"];
@@ -1200,17 +1206,14 @@ static void invalidateTrackedSelections(BOOL forceAll, NSWindow *closingWindow) 
 
 static gboolean handleActionSelectionRequest(int fd, GIOCondition flags, gpointer context) {
     LMActionSelection *sel = context;
-    char buf[65536];
-    ssize_t n = (flags & G_IO_IN) ? recv(fd, buf, sizeof(buf) - 1, MSG_DONTWAIT) : 0;
-    if (n <= 0 || (flags & (G_IO_HUP | G_IO_ERR))) {
+    NSData *data = (flags & G_IO_IN) ? receiveMessage(fd) : nil;
+    if (!data || (flags & (G_IO_HUP | G_IO_ERR))) {
         sel->sourceId = 0;
         [sel closeChannel];
         [activeActionSelections removeObjectIdenticalTo:sel];
         [sel release];
         return G_SOURCE_REMOVE;
     }
-    buf[n] = '\0';
-    NSData *data = [NSData dataWithBytes:buf length:(NSUInteger)n];
     id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
     if (![obj isKindOfClass:[NSDictionary class]]) {
         sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:
@@ -1442,6 +1445,9 @@ static gboolean captureActions(int listener, GIOCondition flags, gpointer unused
 
     if (!activeActionSelections) activeActionSelections = [NSMutableArray new];
     LMActionSelection *sel = [LMActionSelection new];
+    // The largest text offered, 32 KB, can take six times that once escaped.
+    int room = 256 * 1024;
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &room, sizeof(room));
     sel->fd = fd;
     sel->window = [window retain];
     sel->view = [responder retain];

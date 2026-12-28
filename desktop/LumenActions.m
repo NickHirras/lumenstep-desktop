@@ -150,6 +150,12 @@ static NSArray *drainBrokerMessages(BOOL *eofOut) {
     return msgs;
 }
 
+// Long enough for a busy app to put a long text in. Giving up early would call a
+// change that did happen a failure.
+static const int ActionApplyTimeout = 3000;
+// The largest text allowed, 32 KB, can take six times that once escaped.
+static const int ActionSendBuffer = 256 * 1024;
+
 static NSDictionary *sourceExchange(NSDictionary *req, int timeoutMs) {
     if (gSourceFD < 0) {
         return [NSDictionary dictionaryWithObjectsAndKeys:
@@ -171,8 +177,9 @@ static NSDictionary *sourceExchange(NSDictionary *req, int timeoutMs) {
         struct pollfd pfd = { .fd = gSourceFD, .events = POLLIN };
         int rc = poll(&pfd, 1, remain);
         if (rc <= 0) break;
-        char buf[65536];
-        ssize_t n = recv(gSourceFD, buf, sizeof(buf) - 1, MSG_DONTWAIT);
+        ssize_t n = recv(gSourceFD, NULL, 0, MSG_PEEK | MSG_TRUNC | MSG_DONTWAIT);
+        NSMutableData *message = [NSMutableData dataWithLength:n > 0 ? (NSUInteger)n : 0];
+        if (n > 0) n = recv(gSourceFD, [message mutableBytes], [message length], MSG_DONTWAIT);
         if (n <= 0) {
             gSourceInvalidated = YES;
             close(gSourceFD); gSourceFD = -1;
@@ -180,9 +187,7 @@ static NSDictionary *sourceExchange(NSDictionary *req, int timeoutMs) {
                 [NSNumber numberWithBool:NO], @"ok",
                 @"The source window disconnected.", @"reason", nil];
         }
-        buf[n] = '\0';
-        id obj = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:buf length:(NSUInteger)n]
-                                                 options:0 error:NULL];
+        id obj = [NSJSONSerialization JSONObjectWithData:message options:0 error:NULL];
         if (![obj isKindOfClass:[NSDictionary class]]) continue;
         NSDictionary *dict = obj;
         if ([[dict objectForKey:@"event"] isEqualToString:@"invalidated"]) {
@@ -247,6 +252,7 @@ static NSDictionary *connectSourceSelection(int targetPid) {
     if (![obj isKindOfClass:[NSDictionary class]]) { close(fd); return nil; }
     NSDictionary *meta = (NSDictionary *)obj;
     if ([[meta objectForKey:@"count"] intValue] > 0 && ![[meta objectForKey:@"protected"] boolValue]) {
+        setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &ActionSendBuffer, sizeof(ActionSendBuffer));
         gSourceFD = fd;
     } else {
         close(fd);
@@ -1421,7 +1427,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     NSDictionary *repReply = sourceExchange([NSDictionary dictionaryWithObjectsAndKeys:
         editOp, @"op",
         [NSNumber numberWithUnsignedLongLong:aiRevision], @"revision",
-        genText, @"text", nil], 350);
+        genText, @"text", nil], ActionApplyTimeout);
     if ([[repReply objectForKey:@"ok"] boolValue]) {
         sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
             @"apply_done", @"op", [NSNumber numberWithBool:YES], @"ok", nil]);
@@ -1634,15 +1640,13 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
                 [NSNumber numberWithBool:NO], @"ok",
                 reason, @"reason",
                 resText, @"preserved_result", nil]);
-            [[self window] makeKeyAndOrderFront:nil];
-            NSString *body = [NSString stringWithFormat:@"%@\n\nSeparate result (not inserted):\n%@", reason, resText];
-            [self showReadOnlyPreviewTitle:@"Couldn’t Replace Selection" body:body exitOnClose:YES];
+            [self keepResult:resText reason:reason];
             return;
         }
         NSDictionary *reply = sourceExchange([NSDictionary dictionaryWithObjectsAndKeys:
             @"replace", @"op",
             [NSNumber numberWithUnsignedLongLong:rev], @"revision",
-            resText, @"text", nil], 350);
+            resText, @"text", nil], ActionApplyTimeout);
         if ([[reply objectForKey:@"ok"] boolValue]) {
             sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
                 @"apply_done", @"op", [NSNumber numberWithBool:YES], @"ok", nil]);
@@ -1655,9 +1659,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
             [NSNumber numberWithBool:NO], @"ok",
             reason, @"reason",
             resText, @"preserved_result", nil]);
-        [[self window] makeKeyAndOrderFront:nil];
-        NSString *body = [NSString stringWithFormat:@"%@\n\nSeparate result (not inserted):\n%@", reason, resText];
-        [self showReadOnlyPreviewTitle:@"Couldn’t Replace Selection" body:body exitOnClose:YES];
+        [self keepResult:resText reason:reason];
         return;
     }
     if ([op isEqualToString:@"done"]) {
@@ -1689,6 +1691,25 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
         showingReview = NO;
         if (exitAfter) [self exitCleanly];
     }
+}
+// A result that could not go into the document. This panel holds the only copy.
+- (void)keepResult:(NSString *)text reason:(NSString *)reason {
+    showingReview = YES;
+    closingAfterPreview = YES;
+    [pendingGeneratedText release];
+    pendingGeneratedText = [text copy];
+    [[self window] makeKeyAndOrderFront:nil];
+    LMReview *sheet = [LMReview presentIn:[self window] header:headerH title:@"Couldn’t Replace Selection"
+        explanation:reason confirm:@"Copy Result" target:self action:@selector(keptResultReviewed:)];
+    if (!sheet) { [self exitCleanly]; return; }
+    [sheet setConstructive:YES];
+    [sheet setDismissTitle:@"Close"];
+    [sheet setDocument:text];
+}
+- (void)keptResultReviewed:(LMReview *)sheet {
+    showingReview = NO;
+    if ([sheet confirmed]) copyTextViaWaylandClipboard(pendingGeneratedText);
+    [self exitCleanly];
 }
 - (void)previewClosed:(LMReview *)sheet {
     showingReview = NO;
@@ -1725,8 +1746,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
             [NSNumber numberWithBool:NO], @"ok",
             reason, @"reason",
             genText, @"preserved_result", nil]);
-        NSString *body = [NSString stringWithFormat:@"%@\n\nSeparate result (not inserted):\n%@", reason, genText];
-        [self showReadOnlyPreviewTitle:@"Couldn’t Replace Selection" body:body exitOnClose:YES];
+        [self keepResult:genText reason:reason];
         return;
     }
     committing = YES;
@@ -1741,15 +1761,13 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
             [NSNumber numberWithBool:NO], @"ok",
             reason, @"reason",
             genText, @"preserved_result", nil]);
-        [[self window] makeKeyAndOrderFront:nil];
-        NSString *body = [NSString stringWithFormat:@"%@\n\nSeparate result (not inserted):\n%@", reason, genText];
-        [self showReadOnlyPreviewTitle:@"Couldn’t Replace Selection" body:body exitOnClose:YES];
+        [self keepResult:genText reason:reason];
         return;
     }
     NSDictionary *repReply = sourceExchange([NSDictionary dictionaryWithObjectsAndKeys:
         @"replace", @"op",
         [NSNumber numberWithUnsignedLongLong:rev], @"revision",
-        genText, @"text", nil], 350);
+        genText, @"text", nil], ActionApplyTimeout);
     if ([[repReply objectForKey:@"ok"] boolValue]) {
         sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
             @"apply_done", @"op", [NSNumber numberWithBool:YES], @"ok", nil]);
@@ -1763,9 +1781,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
         [NSNumber numberWithBool:NO], @"ok",
         reason, @"reason",
         genText, @"preserved_result", nil]);
-    [[self window] makeKeyAndOrderFront:nil];
-    NSString *body = [NSString stringWithFormat:@"%@\n\nSeparate result (not inserted):\n%@", reason, genText];
-    [self showReadOnlyPreviewTitle:@"Couldn’t Replace Selection" body:body exitOnClose:YES];
+    [self keepResult:genText reason:reason];
 }
 - (void)transferReviewed:(LMReview *)sheet {
     showingReview = NO;
@@ -1919,7 +1935,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
         NSDictionary *repReply = sourceExchange([NSDictionary dictionaryWithObjectsAndKeys:
             @"replace", @"op",
             [NSNumber numberWithUnsignedLongLong:rev], @"revision",
-            transformed, @"text", nil], 350);
+            transformed, @"text", nil], ActionApplyTimeout);
         if ([[repReply objectForKey:@"ok"] boolValue]) {
             [self exitCleanly];
             return;
