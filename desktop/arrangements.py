@@ -184,7 +184,7 @@ class Arrangements:
                         and not _reduced_motion_flag())
         choices, selected = msg['choices'], msg['selected']
         choice = choices[selected] if selected >= 0 else None
-        self.status_text = msg['status'] or ('Choose a window' if msg['offer'] else 'Arrange Windows')
+        self.status_text = msg['status'] or ('Choose a window for this space' if msg['offer'] else 'Arrange Windows')
         if choice and not msg['status']:
             self.status_text = self.name(choice)
         if msg['offer'] and any(not c['hit'][2] for c in choices):
