@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import socket
 import threading
 import time
@@ -113,7 +114,8 @@ def cue_image(desktop, entry, hints, width):
             'New message' if hints.get('category') in ('email.arrived', 'im.received') else 'New notification')
     text = f'{source} · {action}'
     layout = PangoCairo.create_layout(ctx)
-    font = Pango.FontDescription(desktop.settings.appearance.state['font_family'])
+    family = appearance.sanitize_font_family(desktop.settings.appearance.state['font_family'])
+    font = Pango.FontDescription(f'{family},{appearance.DEFAULT_FONT_FAMILY},Inter')
     font.set_absolute_size(TOKENS['type']['label'][0]*Pango.SCALE)
     layout.set_font_description(font)
     layout.set_text(text, -1)
@@ -955,6 +957,7 @@ def footer_button(name, callback, accent_badge=False):
     if accent_badge:
         badge.get_style_context().add_class('unseen')
     badge.set_no_show_all(True)
+    badge.set_valign(Gtk.Align.CENTER)
     box.pack_start(title, False, False, 0)
     box.pack_start(badge, False, False, 0)
     item.add(box)
@@ -1326,12 +1329,18 @@ class History:
 
         title = Gtk.Box(spacing=6)
         title.pack_start(label('Notifications', 'heading'), True, True, 0)
-        self.refresh = button('Show new activity', self.snapshot, 'view-refresh')
-        self.refresh.get_style_context().add_class('icon-btn')
-        settings_btn = button('Notification settings', self.settings, 'preferences-system')
+        # Shown only while something waits. Its place in the header keeps the list still when it comes.
+        self.refresh = button('Show New', self.snapshot)
+        self.refresh.set_tooltip_text('Show new activity')
+        self.refresh.get_accessible().set_name('Show new activity')
+        self.refresh.set_no_show_all(True)
+        self.refresh.get_style_context().add_class('pending')
+        settings_btn = button('Notification settings', self.settings, 'applications-system')
         settings_btn.get_style_context().add_class('icon-btn')
-        close_btn = button('Close', store.hide, 'window-close')
+        self.close_btn = close_btn = button('Close', store.hide, 'window-close')
         close_btn.get_style_context().add_class('icon-btn')
+        for item in (self.refresh, settings_btn, close_btn):
+            item.set_valign(Gtk.Align.CENTER)
         title.add(self.refresh)
         title.add(settings_btn)
         title.add(close_btn)
@@ -1374,7 +1383,7 @@ class History:
                 self.dnd.grab_focus()
             return
 
-        filters = Gtk.Box(spacing=GAP)
+        self.filters = filters = Gtk.Box(spacing=GAP)
         self.search = Gtk.SearchEntry()
         self.search.set_placeholder_text('Search notifications')
         self.search.get_accessible().set_name('Search notifications')
@@ -1483,7 +1492,7 @@ class History:
 
         warn_hex = TOKENS['palette']['dark' if dark else 'light']['warning'].lstrip('#')
         warn_seed = tuple(int(warn_hex[i:i+2], 16) for i in (0, 2, 4))
-        warn_bg_rgb = appearance._mix_rgb(palette['card_bg'], warn_seed, 0.16 if dark else 0.09)
+        warn_bg_rgb = appearance._mix_rgb(palette['card_bg'], warn_seed, 0.10 if dark else 0.09)
         warn_fg_rgb = appearance.ensure_contrast(warn_seed, warn_bg_rgb, 4.5)
         warn_bd_rgb = appearance._mix_rgb(warn_bg_rgb, warn_fg_rgb, 0.42)
 
@@ -1500,8 +1509,13 @@ class History:
         warn_bg, warn_fg, warn_bd = hx(warn_bg_rgb), hx(warn_fg_rgb), hx(warn_bd_rgb)
         shadow_rgba = 'rgba(0,0,0,0.42)' if dark else 'rgba(15,23,42,0.18)'
 
-        self.css.load_from_data(f"""
+        look = self.store.desktop.settings.appearance.state
+        family = appearance.sanitize_font_family(look.get('font_family'))
+        scale = appearance.sanitize_font_size(look.get('font_size')) / appearance.DEFAULT_FONT_SIZE
+        radius, pressed = TOKENS['radius']['button'], TOKENS['radius']['buttonPressed']
+        css = f"""
           #history, #history-backdrop {{ background: transparent; }}
+          #history * {{ font-family: {appearance.font_stack(14, family)}; }}
           #history-card {{ background: {p['window_bg']}; color: {p['fg_primary']};
             border: 1px solid {p['card_border']}; border-radius: 16px; padding: 12px;
             box-shadow: 0 10px 26px {shadow_rgba}; }}
@@ -1514,8 +1528,17 @@ class History:
           #history label.muted {{ font-size: 12px; color: {p['fg_secondary']}; }}
           #history label.empty-title {{ font-size: 15px; font-weight: 600; color: {p['fg_primary']}; }}
           #history .dnd-bar {{ background: {dnd_bg}; border: 1px solid {p['card_border']};
-            border-radius: 12px; padding: 6px 10px; }}
+            border-radius: 12px; padding: 8px 12px; }}
           #history label.dnd-title {{ font-weight: 500; }}
+          /* The 38 x 22 track of a native switch. Its thumb grows from 12 to 16 when on. */
+          #history switch {{ background: {p['switch_trough']}; border: none; box-shadow: none;
+            border-radius: 99px; min-width: 38px; min-height: 22px; padding: 0; margin: 0;
+            -gtk-outline-radius: 99px; }}
+          #history switch:checked {{ background: {p['accent_control']}; }}
+          #history switch image {{ color: transparent; -gtk-icon-transform: scale(0); }}
+          #history switch slider {{ background: {p['knob_bg']}; border: none; box-shadow: none;
+            border-radius: 99px; min-width: 12px; min-height: 12px; margin: 5px; }}
+          #history switch:checked slider {{ min-width: 16px; min-height: 16px; margin: 3px; }}
           #history separator {{ background: {p['card_border']}; min-height: 1px; }}
 
           #history .notice {{ border-radius: 16px; border: 1px solid {p['card_border']};
@@ -1561,18 +1584,18 @@ class History:
           #history label.digest-line {{ font-size: 13px; color: {digest['ink']}; }}
           #history .digest-card button label {{ font-size: 13px; font-weight: 600; color: {p['fg_primary']}; }}
 
-          /* Buttons & inputs: tactile M3E squircle morph (12px -> 7px on press), strict disabled guard */
+          /* Buttons & inputs: the native button's round ends, which tighten on press */
           #history button, #history entry {{ background: {p['btn_bg']}; color: {p['fg_primary']};
-            min-height: 32px; min-width: 28px; padding: 0 10px; border-radius: 12px;
-            -gtk-outline-radius: 11px;
+            min-height: 30px; min-width: 28px; padding: 0 12px; border-radius: {radius}px;
+            -gtk-outline-radius: {radius}px;
             box-shadow: none; border: 1px solid {p['card_border']};
             transition: background-color 90ms ease-out, border-radius 90ms cubic-bezier(0.2, 0, 0, 1),
                         border-color 90ms ease-out; }}
-          #history button.icon-btn {{ min-width: 32px; padding: 0 6px; }}
+          #history button.icon-btn {{ min-width: 28px; min-height: 28px; padding: 0; }}
           #history entry {{ background: {p['input_bg']}; border-color: {p['input_border']}; }}
-          #history button.pending {{ background: {p['accent']}; color: {p['accent_fg']};
-            border-color: {p['accent']}; }}
-          #history button.pending image {{ color: {p['accent_fg']}; }}
+          #history button.pending {{ background: {p['accent']}; border-color: {p['accent']};
+            min-height: 28px; }}
+          #history button.pending label {{ color: {p['accent_fg']}; font-size: 13px; font-weight: 600; }}
 
           #history .notice button {{ background: transparent; border-color: transparent;
             padding: 0 6px; }}
@@ -1608,7 +1631,7 @@ class History:
           #history button.small:not(:disabled):hover {{ background: {p['btn_bg']}; }}
           #history button.pending:not(:disabled):hover {{ background: {p['btn_hover']};
             border-color: {p['card_border']}; }}
-          #history button.pending:not(:disabled):hover image {{ color: {p['fg_primary']}; }}
+          #history button.pending:not(:disabled):hover label {{ color: {p['fg_primary']}; }}
 
           #history button:not(:disabled):active,
           #history .notice button:not(:disabled):active,
@@ -1616,7 +1639,7 @@ class History:
           #history .notice button.action:not(:disabled):active,
           #history .notice .times button:not(:disabled):active,
           #history button.small:not(:disabled):active,
-          #history button.pending:not(:disabled):active {{ border-radius: 7px; }}
+          #history button.pending:not(:disabled):active {{ border-radius: {pressed}px; }}
 
           /* True HIG disabled state: quiet transparent surface, 46% ink, zero hover/press */
           #history button:disabled {{ background: transparent; border-color: {disabled_bd};
@@ -1652,7 +1675,10 @@ class History:
             font-size: 12px; font-weight: 600; }}
 
           #history :focus {{ outline: 2px solid {p['accent_outline']}; outline-offset: -2px; }}
-        """.encode())
+        """
+        # Sizes above are for the default text size. Follow the one the person chose.
+        css = re.sub(r'font-size: (\d+)px', lambda m: f'font-size: {round(int(m[1]) * scale)}px', css)
+        self.css.load_from_data(css.encode())
 
     def settings(self):
         self.store.hide()
@@ -1834,6 +1860,7 @@ class History:
         if hasattr(self, 'empty'):
             has_notifications = any(r.current() for r in self.rows)
             self.empty.set_visible(not has_notifications and count == 0)
+            self.sync_filters()
 
     def snapshot(self):
         self.items = [(e, e.section) for e in reversed(self.store.entries.values())]
@@ -1950,9 +1977,8 @@ class History:
         size = sum(self.included(e, section) for e, section in self.items)
         pending = size < len(self.store.entries)
         self.refresh.set_sensitive(pending)
-        self.refresh.get_child().set_opacity(1 if pending else .46)
-        context = self.refresh.get_style_context()
-        (context.add_class if pending else context.remove_class)('pending')
+        self.refresh.get_child().show()
+        self.refresh.set_visible(pending)
         active = set()
         per_section = {name: 0 for name in ('Needs attention', 'New', 'Later', 'Quiet', 'Earlier')}
         mark_eligible = 0
@@ -1970,6 +1996,7 @@ class History:
                 total = per_section.get(section, 0)
                 count_lbl.set_text(f'·  {total}' if total else '')
         self.empty.set_visible(not active and not bool(self.activity_rows))
+        self.sync_filters()
         earlier_total = per_section.get('Earlier', 0)
         can_mark = mark_eligible > 0
         can_clear = earlier_total > 0
@@ -1991,6 +2018,12 @@ class History:
                 if per_section.get('New', 0) else 'No earlier notifications to clear'))
 
         self.footer_box.set_visible(bool(active))
+
+    def sync_filters(self):
+        """Nothing to search means no search field. One in use stays until it is cleared."""
+        self.filters.set_visible(bool(
+            self.search.get_text() or self.sources.get_active_id() or self.activity_rows
+            or any(row.current() for row in self.rows)))
 
     def mark(self):
         moved_bundles = set()
@@ -2040,8 +2073,10 @@ class History:
             self.activity_rows[0].main_btn.grab_focus()
         elif self.activity_rows and self.activities_header_btn is not None:
             self.activities_header_btn.grab_focus()
-        elif hasattr(self, 'search'):
+        elif hasattr(self, 'search') and self.filters.get_visible():
             self.search.grab_focus()
+        else:
+            self.close_btn.grab_focus()
 
     def regroup(self, selected=None, open_states=None, settled_bundles=None):
         # A local command may move a row, but never admit a concurrent arrival.
@@ -2069,6 +2104,7 @@ class History:
         if not hasattr(self, 'items'):
             return False
         if key == Gdk.KEY_f and event.state & Gdk.ModifierType.CONTROL_MASK:
+            self.filters.show()
             self.search.grab_focus()
             return True
         rows = [r for r in self.rows if r.current()]

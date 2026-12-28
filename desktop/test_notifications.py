@@ -450,7 +450,7 @@ class Session(unittest.TestCase):
             GLib.source_remove(n.wake_timer)
             n._wake_due()
         pump()
-        self.assertTrue(h.refresh.get_sensitive())
+        self.assertTrue(h.refresh.get_visible() and h.refresh.get_sensitive())
         h.clear_quiet.clicked()
         self.assertFalse(n.live(quiet))
         self.assertTrue(n.live(arriving))
@@ -459,6 +459,7 @@ class Session(unittest.TestCase):
         self.assertFalse(n.cue)
         self.assertEqual(n.counts(), (0, 1))
         h.snapshot()
+        self.assertFalse(h.refresh.get_visible())  # nothing waits any more
         self.assertIs(h.rows[0].entries[0], later)
         # Narrow down the snapshot, then clear only the visible matches.
         h.search.set_text('Recovered')
@@ -699,6 +700,7 @@ class Session(unittest.TestCase):
         pump(.2)
         self.assertEqual(len(h.rows), 0)
         self.assertFalse(h.footer_box.get_visible())
+        self.assertTrue(h.filters.get_visible())  # in use, so it stays
         clear_filter = find(h.empty, 'Clear filter')
         self.assertIsNotNone(clear_filter)
         self.shot('sim-no-matches')
@@ -714,6 +716,7 @@ class Session(unittest.TestCase):
         self.assertFalse(n.entries)
         self.assertTrue(h.empty.get_visible())
         self.assertFalse(h.footer_box.get_visible())
+        self.assertFalse(h.filters.get_visible())  # nothing to search
         self.shot('sim-caught-up')
         self.click(320, 320)
         wait(lambda: n.history is None)

@@ -262,6 +262,12 @@ def optical_family(size: float, family: str = DEFAULT_FONT_FAMILY) -> str:
     return DISPLAY_FONT_FAMILY if family == DEFAULT_FONT_FAMILY and size >= OPTICAL_DISPLAY_MIN else family
 
 
+def font_stack(size: float, family: str = DEFAULT_FONT_FAMILY) -> str:
+    """The chosen family for CSS, then what stands in for it where it is not installed."""
+    names = dict.fromkeys((optical_family(size, family), family, DEFAULT_FONT_FAMILY, 'Inter'))
+    return ', '.join(f'"{name}"' for name in names) + ', sans-serif'
+
+
 def sanitize_font_family(family: str | None) -> str:
     """Clean a font family name for safe use in CSS and Pango."""
     if not isinstance(family, str):
@@ -669,8 +675,7 @@ def build_shell_css(
     size = sanitize_font_size(font_size)
 
     def css_fonts(px):
-        names = dict.fromkeys((optical_family(px, family), family, DEFAULT_FONT_FAMILY, 'Inter'))
-        return ', '.join(f'"{name}"' for name in names) + ', sans-serif'
+        return font_stack(px, family)
 
     css_family = css_fonts(size)
     heading_size = size + 10           # 24px at default 14px
