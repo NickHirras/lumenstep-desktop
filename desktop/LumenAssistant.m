@@ -145,6 +145,7 @@ static NSString *displayFolderLabel(NSString *path) {
     NSTimeInterval voiceStarted;
     NSInteger voiceSecond;
     BOOL forceTerminate;
+    BOOL awaitingState;
 }
 - (AssistantWindowController *)primaryController;
 - (AssistantWindowController *)openWindowWithThreadID:(NSString *)threadID beside:(NSWindow *)sourceWin;
@@ -152,6 +153,7 @@ static NSString *displayFolderLabel(NSString *path) {
 - (void)brokerDidUpdateState:(NSDictionary *)newState raiseWindow:(BOOL)shouldRaise;
 - (void)brokerDidReply:(NSDictionary *)reply;
 - (void)updateClock;
+- (void)openFirstWindow;
 - (void)openSettingsActions:(id)sender;
 - (NSDictionary *)lumenMCPContext;
 - (NSDictionary *)lumenMCPPerform:(NSString *)action arguments:(NSDictionary *)args;
@@ -2046,6 +2048,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     AssistantWindow *window;
     AssistantRootView *root;
     NSTextField *privacyLabel;
+    BOOL awaitingState;
     BOOL restoreComposerFocus;
     LMTabSidebar *sidebar;
     AssistantFlippedView *pageView;
@@ -2519,9 +2522,12 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
                                                    object:nil];
 
         [[LMLifetime shared] openWindow:window];
-        [self layoutInterface];
         if ([AssistantBrokerClient shared]->state) {
+            [self layoutInterface];
             [self applyBrokerState:[AssistantBrokerClient shared]->state];
+        } else {
+            [self showWaiting:YES];
+            [self layoutInterface];
         }
     }
     return self;
@@ -4401,8 +4407,24 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     }
 }
 
+// Before the first state there is no conversation to show and nothing to press.
+- (void)showWaiting:(BOOL)waiting {
+    [privacyLabel setStringValue:waiting ? @"Waiting for Assistant to start…" : @"Conversations hidden during capture"];
+    [mcpStatusBtn setHidden:waiting];
+    [modeBtn setHidden:waiting];
+    awaitingState = waiting;
+    if (!waiting) return;
+    [privacyLabel setTextColor:LMRawColor(LMPaletteCurrent().mutedStrong)];
+    [privacyLabel setHidden:NO];
+    [sidebar setHidden:YES];
+    [feedScroll setHidden:YES];
+    [composerArea setHidden:YES];
+    restoreComposerFocus = YES;
+}
+
 - (void)applyBrokerState:(NSDictionary *)state {
     if (!state) return;
+    if (awaitingState) [self showWaiting:NO];
     syncingUI = YES;
     LMPalette p = LMPaletteCurrent();
 
@@ -4897,9 +4919,17 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     client->delegate = self;
     [client ensureConnected];
     [client pollIncoming];
-
-    [self openWindowWithThreadID:nil beside:nil];
     [self updateClock];
+    // The broker answers at once with what the window shows. Without it, say so soon instead of showing nothing.
+    awaitingState = YES;
+    if (client->state || client->sockFD < 0) [self openFirstWindow];
+    else [self performSelector:@selector(openFirstWindow) withObject:nil afterDelay:1];
+}
+
+- (void)openFirstWindow {
+    if (!awaitingState) return;
+    awaitingState = NO;
+    if (![controllers count]) [self openWindowWithThreadID:nil beside:nil];
 }
 
 - (BOOL)isRecording {
@@ -4967,6 +4997,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     voiceStarted = [NSDate timeIntervalSinceReferenceDate]
         - [[dictSub(newState, @"voice") objectForKey:@"elapsed"] doubleValue];
     [self updateClock];
+    [self openFirstWindow];
     if (![controllers count] && shouldRaise) {
         [self openWindowWithThreadID:dictStr(newState, @"active_thread_id") beside:nil];
     }

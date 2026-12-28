@@ -108,7 +108,17 @@ def main(out: Path) -> None:
         point('down')
         point('up', .4)
 
-    time.sleep(1)
+    def opened() -> bool:
+        listed = subprocess.run(['wlrctl', 'toplevel', 'list'], capture_output=True, text=True, check=True).stdout
+        return 'Assistant' in listed
+
+    # The window waits for what it will show, but not for long, and then says so.
+    time.sleep(.3)
+    assert not opened(), 'The window opened before there was anything to show'
+    time.sleep(1.7)
+    assert opened(), 'The window did not open without news from the broker'
+    frame('Waiting for Assistant to start…')
+    screen('waiting-light')
     assert {'op': 'keeps_messages'} in heard, heard
 
     # First use: one thing to do, and nothing that cannot work yet.
