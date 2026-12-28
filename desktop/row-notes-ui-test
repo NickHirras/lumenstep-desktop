@@ -5,12 +5,14 @@
 # the bottom of the window (HIG: What a row says). The shell's side is
 # hand-written state: nothing here changes a setting of any computer.
 # Screenshots go to build/row-notes-ui/, or build/row-notes-ui-dark/ with
-# LUMEN_TEST_APPEARANCE=dark.
+# LUMEN_TEST_APPEARANCE=dark. ROW_NOTES_ONLY="casting pairing" checks some pages, ROW_NOTES_RTL=1 mirrors
+# the window, and ROW_NOTES_PART=name writes to a folder of its own, so that parts can run side by side.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 mode=${LUMEN_TEST_APPEARANCE:-light}
 case $mode in light) out=$PWD/build/row-notes-ui ;; dark) out=$PWD/build/row-notes-ui-dark ;; *) exit 2 ;; esac
+out=$out${ROW_NOTES_PART:+-$ROW_NOTES_PART}
 rm -rf "$out" && mkdir -p "$out"
 
 [[ -x build/Lumen.theme/Lumen ]] || ./lumen build
@@ -18,12 +20,18 @@ rm -rf "$out" && mkdir -p "$out"
 echo "=== Compiling LumenSettings.app and the AT-SPI bridge into ${out#"$PWD"/}/ ==="
 podman run --rm --init --network=none --cpus=4 \
     --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
-    -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/runtime -e ROW_NOTES_RTL="${ROW_NOTES_RTL:-}" \
     -v "$PWD:/source:ro" -v "$out:/out" \
     "$image" bash -ec '
         mkdir -m700 "$XDG_RUNTIME_DIR"
         cd /tmp
         cp -r /source/desktop /source/kit /source/welcome .
+        # GNUstep always reports left to right.
+        if [[ -n $ROW_NOTES_RTL ]]; then
+            printf "%s\n" "@implementation SettingsView (RowNotesRTL)" \
+                "- (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection { return NSUserInterfaceLayoutDirectionRightToLeft; }" \
+                "@end" >>desktop/LumenSettings.m
+        fi
         bash desktop/build-settings /out/LumenSettings.app
         OUT=/out bash desktop/build-accessibility
     '

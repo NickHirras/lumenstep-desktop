@@ -30,7 +30,7 @@ static const NSTimeInterval PasswordPatience=65;
     BOOL final, failed;
 }
 + (instancetype)changeIn:(NSWindow *)window owner:(id<PasswordChangeOwner>)owner withoutPassword:(BOOL)none
-    scale:(CGFloat)scale rightToLeft:(BOOL)rtl;
+    scale:(CGFloat)scale touch:(BOOL)touch rightToLeft:(BOOL)rtl;
 @end
 
 #define PASSWORD_KEPT @"Your password is the same as before."
@@ -40,7 +40,7 @@ static const NSTimeInterval PasswordPatience=65;
 @end
 @implementation PasswordChange
 + (instancetype)changeIn:(NSWindow *)window owner:(id<PasswordChangeOwner>)asker withoutPassword:(BOOL)none
-    scale:(CGFloat)scale rightToLeft:(BOOL)rtl {
+    scale:(CGFloat)scale touch:(BOOL)touch rightToLeft:(BOOL)rtl {
     PasswordChange *change=[[self new] autorelease];
     LMFormSheet *sheet=[LMFormSheet presentFormIn:window header:0 title:@"Change Password"
         explanation:@"You use this password to sign in and to unlock the screen."
@@ -58,7 +58,7 @@ static const NSTimeInterval PasswordPatience=65;
     [sheet addSecureField:@"new" label:@"New password" help:@"At least 8 characters." remedy:@"Use at least 8 characters."];
     [sheet addSecureField:@"again" label:@"New password again" help:@"" remedy:@"Type the new password again."];
     [sheet offerReveal:@"Show passwords"];
-    [sheet setTextScale:scale touch:NO rightToLeft:rtl];
+    [sheet setTextScale:scale touch:touch rightToLeft:rtl];
     [sheet focusFieldForKey:@"current" selectingRange:NSMakeRange(0,0)];
     return change;
 }

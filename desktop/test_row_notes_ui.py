@@ -453,44 +453,23 @@ def check_casting(d):
         assert f'Forget “{name}”?' in words and f'To cast to it again, you will have to {again}.' in words, words
         page.shot('casting-forget')
         d.key('Escape')
-    # The code a device shows is asked for in a sheet, whose words are drawn. A screen reader hears them too.
-    page.show(casting=dict(casting, devices=devices, pairingRequest=dict(id=3, source='casting', kind='pin', deviceName='Living Room TV')))
-    asked = d.node('Pair with “Living Room TV”?')
-    assert asked.get_role() == Atspi.Role.DIALOG, asked.get_role_name()
-    assert asked.get_description() == 'It is showing 4 digits. Type them here.', asked.get_description()
-    d.focused('4 digits')
-    page.shot('casting-code')
-    d.type('4829')
-    expect(d.press('Return'), 'casting.pairing.reply', [3, True, '4829'])
-    # Return answers with the button that has the ring: Pair from the field, Cancel after Tab.
-    page.show(casting=dict(casting, devices=devices, pairingRequest=dict(id=5, source='casting', kind='pin', deviceName='Living Room TV')))
-    d.type('48')
-    assert not d.press('Tab')
-    page.shot('casting-code-cancel')
-    expect(d.press('Return'), 'casting.pairing.reply', [5, False, ''])
-    # A speaker's password is asked for in the same sheet, hidden, and once more when it was not right.
-    for number, wrong in ((6, False), (7, True)):
-        page.show(casting=dict(casting, devices=devices, pairingRequest=dict(
-            id=number, source='casting', kind='password', deviceName='Kitchen HomePod', wrong=wrong)))
-        asked = d.node('“Kitchen HomePod” asks for a password')
-        assert ('That is not its password.' in asked.get_description()) == wrong, asked.get_description()
-        d.focused('Password')
-        assert not [message for message in d.press('Return') or () if message[0] == 'casting.pairing.reply']    # nothing typed yet
-        d.type('sesame 7')
-        page.shot('casting-password-wrong' if wrong else 'casting-password')
-        assert not any('sesame' in str(name) for name in d.names())
-        expect(d.press('Return'), 'casting.pairing.reply', [number, True, 'sesame 7'])
-    page.show(casting=dict(casting, devices=devices), bluetooth=dict(
-        pairingRequest=dict(id=4, source='bluetooth', kind='confirm', deviceName='Sample Phone', displayCode='482 913')))
-    asked = d.node('Pair with “Sample Phone”?')
-    assert asked.get_description().endswith(' 482 913'), asked.get_description()
-    page.show(bluetooth={})
     # Each device is pictured as what it is.
     page.show(casting=dict(casting, devices=[
         dict(devices[1], kind='tv', active=True), dict(devices[0], kind='computer'),
         dict(devices[1], id='airplay:2', name='Kitchen', kind='speaker')],
         session=dict(state='casting', status='Casting', targetName='Living Room TV', protocolLabel='AirPlay 2')))
     page.shot('casting-kinds')
+    # It says what the device is. The technology is there only to tell two of the same name and kind apart.
+    said = [name for name in d.names() if name]
+    for words in ('Living Room TV, TV · Casting', 'Sample’s MacBook Pro, Mac', 'Kitchen, Speaker', 'Living Room TV · Casting'):
+        assert words in said, (words, said)
+    assert not [name for name in said if 'AirPlay' in name and 'It needs' not in name], said
+    twice = [dict(devices[1], kind='tv'), dict(devices[1], id='cast:1', kind='tv', protocol='googlecast', protocolLabel='Google Cast')]
+    page.show(casting=dict(casting, devices=twice + [dict(devices[1], id='airplay:3', name='Bedroom', kind='tv')]))
+    said = d.names()
+    for words in ('Living Room TV, TV · AirPlay 2', 'Living Room TV, TV · Google Cast', 'Bedroom, TV'):
+        assert words in said, (words, said)
+    page.shot('casting-twice')
     # With large text the words on a device's own buttons grow as the page's do, and not only the buttons.
     page.show(casting=dict(casting, devices=devices), font_size=20)
     page.shot('casting-large')
@@ -505,6 +484,128 @@ def check_casting(d):
     assert abs(heights['casting.scan'] - heights['casting.cast.airplay:0']) <= 4, heights
     page.show(font_size=LABEL_SIZE)
     print('Casting: an empty address is refused under the address field, and a device speaks under its own row')
+
+
+def check_pairing(d):
+    """The question a device asks while it is being paired, from each place that asks one."""
+    page = Page(d, 'casting', casting=dict(enabled=True, devices=[]))
+    count = [0]
+
+    def ask(source, kind, name, code='', wrong=False, **more):
+        count[0] += 1
+        request = dict(id=count[0], source=source, kind=kind, deviceName=name, displayCode=code, wrong=wrong)
+        page.show(**{'bluetooth': {}, 'casting': dict(enabled=True, devices=[]), 'continuity': {}, **more, source: dict(pairingRequest=request)})
+        time.sleep(0.4)
+        return request
+
+    def gone():
+        return not [node for node in d.nodes() if node.get_role() == Atspi.Role.DIALOG]
+
+    def focused():
+        return next(node for node in d.nodes() if node.get_state_set().contains(Atspi.StateType.FOCUSED))
+
+    def field():
+        d.focused('Code')
+        return focused()
+
+    # A TV shows four digits. Only digits can be typed, and not one more.
+    ask('casting', 'pin', 'Living Room TV')
+    asked = d.node('Pair with “Living Room TV”?')
+    assert asked.get_role() == Atspi.Role.DIALOG, asked.get_role_name()
+    assert asked.get_description() == 'It is showing 4 digits. Type them here.', asked.get_description()
+    d.focused('Code')
+    page.shot('code-casting')
+    d.type('4a8')
+    assert d.press('Return') == [], d.last
+    assert 'Type all 4 digits.' in field().get_description() and not gone()
+    page.shot('code-short')
+    d.type(' 2973')
+    expect(d.press('Return'), 'casting.pairing.reply', [1, True, '4829'])
+    assert gone()
+    # The shell says the same thing until the device has answered. It is not asked again.
+    page.show(casting=dict(enabled=True, devices=[], pairingRequest=dict(id=1, source='casting', kind='pin', deviceName='Living Room TV')))
+    assert gone()
+    # Every button is reached with Tab, and Return answers with the one that has the ring.
+    ask('casting', 'pin', 'Living Room TV')
+    d.type('48')
+    assert not d.press('Tab')
+    page.shot('code-cancel')
+    expect(d.press('Return'), 'casting.pairing.reply', [2, False, ''])
+    ask('casting', 'pin', 'Living Room TV')
+    expect(d.press('Escape'), 'casting.pairing.reply', [3, False, ''])
+
+    # A speaker's password is asked for in the same sheet, hidden, and once more when it was not right.
+    for wrong in (False, True):
+        ask('casting', 'password', 'Kitchen Speaker', wrong=wrong)
+        d.node('“Kitchen Speaker” asks for a password')
+        d.focused('Password')
+        said = focused().get_description()
+        assert ('That is not its password.' in said) == wrong, said
+        page.shot('password-wrong' if wrong else 'password')
+        assert d.press('Return') == [] and not gone()       # nothing typed yet
+        d.focused('Password')
+        d.type('sesame 7')
+        page.shot('password-typed')
+        assert not any('sesame' in str(name) for name in d.names())
+        assert 'sesame' not in Atspi.Text.get_text(focused(), 0, -1)
+        expect(d.press('Return'), 'casting.pairing.reply', [count[0], True, 'sesame 7'])
+
+    # Bluetooth: digits for a passkey, letters too for a PIN, which old devices keep in their manual.
+    ask('bluetooth', 'passkey', 'Desk Keyboard')
+    d.type('48x29134')
+    page.shot('code-passkey')
+    expect(d.press('Return'), 'bluetooth.pairing.reply', [count[0], True, '482913'])
+    ask('bluetooth', 'pin', 'Old Printer')
+    assert 'try 0000' in d.node('Pair with “Old Printer”?').get_description()
+    page.shot('code-pin')
+    d.type('ab12')
+    expect(d.press('Return'), 'bluetooth.pairing.reply', [count[0], True, 'ab12'])
+    # The same code on both screens: Return alone does not pair, and the code is heard.
+    ask('bluetooth', 'confirm', 'Sample Phone', '482 913')
+    assert d.node('Pair with “Sample Phone”?').get_description() == 'Choose Pair only if it shows the same code. 482 913'
+    page.shot('code-compare')
+    expect(d.press('Return'), 'bluetooth.pairing.reply', [count[0], False, ''])
+    ask('continuity', 'confirm', 'Studio Tablet', '7F3A09C1')
+    expect(d.press('Tab', 'Return'), 'continuity.pairing.reply', [count[0], True])
+    # A code to type on the device itself has nothing to answer here.
+    ask('bluetooth', 'display', 'Desk Keyboard', '204 815')
+    page.shot('code-display')
+    assert 'Pair' not in d.names() and 'Cancel' not in d.names(), d.names()
+    expect(d.press('Return'), 'bluetooth.pairing.reply', [count[0], False, ''])
+
+    # The device gives up while the code is being typed: the sheet goes, nothing is sent, and the row says why.
+    gave_up = '“Desk Speaker” didn’t finish pairing. Put it in pairing mode again, then choose Pair.'
+    ask('bluetooth', 'pin', 'Desk Speaker')
+    d.type('12')
+    d.messages(0.1)
+    sent = page.show(bluetooth=dict(present=True, available=True, powered=True, error=gave_up))
+    assert not [m for m in sent if 'pairing' in m[0]] and gone(), sent
+    # The page can be used again, and the next device asks as usual, with none of the old code.
+    ask('bluetooth', 'pin', 'Desk Speaker')
+    assert Atspi.Text.get_character_count(field()) == 0
+    # Another device's question takes the place of one that was withdrawn at the same moment.
+    ask('casting', 'pin', 'Kitchen')
+    d.node('Pair with “Kitchen”?')
+    d.press('Escape')
+
+    # It follows the text size, the window, fingers and the reading direction, and each button stays in the window.
+    for look, size, state in (('large', (900, 720), dict(font_size=26)), ('compact', (320, 300), {}), ('compact-large', (320, 480), dict(font_size=26)),
+                              ('touch', (900, 720), dict(osk=dict(touch=1)))):
+        d.resize(*size)
+        for kind, code in (('pin', ''), ('confirm', '482 913')):
+            ask('bluetooth', kind, 'Sample’s Living Room Headphones', code, **dict(dict(font_size=LABEL_SIZE, osk={}), **state))
+            page.shot(f'code-{kind}-{look}')
+            if kind == 'pin':
+                box, button = field().get_extents(Atspi.CoordType.WINDOW), d.node('Pair').get_extents(Atspi.CoordType.WINDOW)
+                assert box.y >= 0 and box.y + box.height <= button.y, (look, 'the field is out of sight', box.y, box.height, button.y)
+            for name in ('Cancel', 'Pair'):
+                box = d.node(name).get_extents(Atspi.CoordType.WINDOW)
+                assert box.x >= 0 and box.y >= 0 and box.x + box.width <= size[0] and box.y + box.height <= size[1], (look, kind, name, box.x, box.y, box.width, box.height)
+                assert look != 'touch' or box.height >= 44, (look, box.height)
+            expect(d.press('Escape'), 'bluetooth.pairing.reply', [count[0], False, ''])
+    d.resize(900, 720)
+    page.show(osk={}, font_size=LABEL_SIZE, bluetooth={})
+    print('Pairing: codes from TVs, keyboards, phones and old devices, and a device that gives up')
 
 
 def check_actions(d):
@@ -703,7 +804,7 @@ def check_stopping(d):
 
 
 CHECKS = [check_desktop, check_wallpaper, check_appearance, check_typography, check_lock, check_power, check_sound_and_displays, check_adaptive_brightness, check_input, check_about,
-          check_privacy, check_users, check_printers, check_casting, check_actions, check_actions_tabs,
+          check_privacy, check_users, check_printers, check_casting, check_pairing, check_actions, check_actions_tabs,
           check_network, check_preview,
           check_stopping]
 

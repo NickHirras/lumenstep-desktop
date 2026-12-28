@@ -1697,7 +1697,6 @@ enum { PrinterRowCompact = 440 };
 @end
 
 @class DisplaySheet;
-@class BluetoothPairingSheet;
 
 typedef enum {
     InputVisualMouseLeft,
@@ -1798,8 +1797,9 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 }
 
 #include "NativePassword.inc"
+#include "NativePairing.inc"
 
-@interface SettingsView : NSView <NSTextFieldDelegate, LMSplitButtonMenuProvider, LMFormSheetValidator, PasswordChangeOwner> {
+@interface SettingsView : NSView <NSTextFieldDelegate, LMSplitButtonMenuProvider, LMFormSheetValidator, PasswordChangeOwner, PairingPromptOwner> {
     NSDictionary *state;
     NSArray *colors;
     SidebarRow visible[PageCount+MatchCount];
@@ -1871,7 +1871,8 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     LMPreferenceLabel *computerValue;   // The computer name row's value, while the page shows it
     NSTimer *minute;                // Turns that row's clock, and the sheet's
     DisplaySheet *sheet;
-    BluetoothPairingSheet *pairingSheet;
+    PairingPrompt *pairingSheet;
+    BOOL pairingAnswered;
     int lastPairingId;
     NSString *lastPairingSource;
 
@@ -1889,13 +1890,13 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
 - (void)goBack:(id)sender;
 - (void)applyUpdates;
 - (DisplaySheet *)displaySheet;
-- (BluetoothPairingSheet *)bluetoothPairingSheet;
 - (void)search;
 - (BOOL)handleSearchKey:(NSEvent *)event;
 - (BOOL)canReverse:(NSString *)key;
 - (void)buildPage;
 - (NSString *)ruleSourceKey;
 - (void)render;
+- (BOOL)byTouch;
 - (int *)tabRef;
 - (void)submitAccount;
 - (void)accountAction:(NSString *)key sender:(NSControl *)sender;
@@ -3051,7 +3052,6 @@ static NSArray *bundledProfileAvatars(void) {
                                                      name:LMDiskDidAnswerNotification object:nil];
     return self;
 }
-- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
 // Where the picture's name and what it is for go, wrapped, beside the picture.
 - (NSRect)wordsForWidth:(CGFloat)width scale:(CGFloat)sc {
     BOOL narrow=width<360;
@@ -3061,6 +3061,7 @@ static NSArray *bundledProfileAvatars(void) {
     return NSMakeRect(x,0,w,aboutTextHeight(wallpaperDisplayTitle(wallpaperPath),LMFontWeight(LMTypeLabelSize*sc,LMTypeSemiBoldWeight),w)+2
         +aboutTextHeight(@"Desktop & sign-in background",LMFont(LMTypeCaptionSize*sc,NO),w)+2);
 }
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
     CGFloat sc=MAX(1.0,s);
     CGFloat words=[self wordsForWidth:width scale:sc].size.height;
     if (width<360) return LMSpace3+MAX(58,words)+LMSpace3+
@@ -3724,284 +3725,6 @@ static NSArray *bundledProfileAvatars(void) {
 }
 @end
 
-// Owner-bound sheet for what pairing with a device asks: a code to confirm or to
-// type, or the password of a device that is cast to.
-@interface BluetoothPairingSheet : NSView <NSTextFieldDelegate> {
-    SettingsView *owner;
-    NSDictionary *request;
-    NSButton *cancelBtn, *pairBtn;
-    NSTextField *pinField;
-    CGFloat offset;
-    LMSpring travel, scrim;
-    NSTimeInterval requested;
-    BOOL resolved, pairFocused;
-}
-- (void)present:(SettingsView *)view request:(NSDictionary *)req;
-- (void)update:(NSDictionary *)req;
-- (BOOL)handleKeyEvent:(NSEvent *)event;
-@end
-
-@implementation BluetoothPairingSheet
-- (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstResponder { return YES; }
-- (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
-- (BOOL)lumenBlocksScrollMomentum { return YES; }
-- (void)dealloc {
-    [NSObject cancelPreviousPerformRequestsWithTarget:self];
-    if (pinField) {
-        [pinField setDelegate:nil];
-        [pinField setTarget:nil];
-        [pinField release];
-        pinField=nil;
-    }
-    [request release];
-    [super dealloc];
-}
-- (void)removeFromSuperview {
-    [NSObject cancelPreviousPerformRequestsWithTarget:self];
-    if (pinField) {
-        [pinField setDelegate:nil];
-        [pinField setTarget:nil];
-    }
-    [super removeFromSuperview];
-}
-- (BOOL)needsInput {
-    NSString *kind=text(request,@"kind");
-    return [kind isEqual:@"pin"] || [kind isEqual:@"passkey"] || [self asksPassword];
-}
-- (BOOL)asksPassword { return [text(request,@"kind") isEqual:@"password"]; }
-- (NSString *)question {
-    if ([self asksPassword]) return [NSString stringWithFormat:@"“%@” asks for a password",text(request,@"deviceName")];
-    return [NSString stringWithFormat:@"Pair with “%@”?",text(request,@"deviceName")];
-}
-- (NSString *)explanation {
-    if ([self asksPassword]) return number(request,@"wrong") ? @"That is not its password. Check it, then type it again."
-        : @"Type its AirPlay password. This computer won’t ask again unless it changes.";
-    if ([text(request,@"source") isEqual:@"casting"])
-        return @"It is showing 4 digits. Type them here.";
-    return [self needsInput] ? @"Enter the pairing code shown on the device."
-        : @"Confirm that this code matches the one displayed on your device.";
-}
-// The words and the code are drawn, so this is how a screen reader comes by them.
-- (NSString *)accessibilityLabel { return [self question]; }
-- (NSString *)accessibilityHelp {
-    NSString *code=[self needsInput] ? @"" : text(request,@"displayCode");
-    return [code length] ? [NSString stringWithFormat:@"%@ %@",[self explanation],code] : [self explanation];
-}
-- (NSRect)cardRect {
-    CGFloat w=MIN(420,MAX(280,NSWidth([self bounds])-32));
-    CGFloat x=floor((NSWidth([self bounds])-w)/2);
-    BOOL hasCode=[text(request,@"displayCode") length]>0;
-    CGFloat h=([self needsInput] ? 192 : (hasCode ? 232 : 176));
-    return NSMakeRect(x,offset,w,h);
-}
-- (void)positionControls {
-    NSRect box=[self cardRect];
-    CGFloat pad=20;
-    CGFloat inner=NSWidth(box)-pad*2;
-    CGFloat by=NSMaxY(box)-pad-34;
-    CGFloat btnW=floor((inner-10)/2);
-    [cancelBtn setFrame:NSMakeRect(NSMinX(box)+pad,by,btnW,34)];
-    [pairBtn setFrame:NSMakeRect(NSMinX(box)+pad+btnW+10,by,btnW,34)];
-    if (pinField) {
-        [pinField setFrame:NSMakeRect(NSMinX(box)+pad,NSMinY(box)+94,inner,32)];
-    }
-}
-- (void)resizeSubviewsWithOldSize:(NSSize)old {
-    [self positionControls];
-    [self setNeedsDisplay:YES];
-}
-- (void)present:(SettingsView *)view request:(NSDictionary *)req {
-    owner=view;
-    request=[req retain];
-    NSView *root=[[view window] contentView];
-    [self setFrame:[root bounds]];
-    [self setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
-    [root addSubview:self];
-    LMWindowRefreshOccludedTracking([view window]);
-    cancelBtn=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
-    pairBtn=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
-    [cancelBtn setTitle:@"Cancel"];
-    BOOL displayOnly=[text(req,@"kind") isEqual:@"display"];
-    [pairBtn setTitle:displayOnly ? @"Done" : [self asksPassword] ? @"Connect" : @"Pair"];
-    [cancelBtn setTarget:self]; [cancelBtn setAction:@selector(resolve:)];
-    [pairBtn setTarget:self]; [pairBtn setAction:@selector(resolve:)];
-    [self addSubview:cancelBtn];
-    if (!displayOnly) [self addSubview:pairBtn];
-    if ([self needsInput]) {
-        pinField=[[([self asksPassword] ? [NSSecureTextField class] : [LMLabeledField class]) alloc]
-            initWithFrame:NSMakeRect(0,0,200,32)];
-        [[pinField cell] setPlaceholderString:[self asksPassword] ? @"Password" :[text(req,@"source") isEqual:@"casting"] ? @"4 digits" : ([text(req,@"kind") isEqual:@"passkey"] ? @"6-digit passkey" : @"PIN code")];
-        [pinField setDelegate:self];
-        [pinField setTarget:self];
-        [pinField setAction:@selector(submitPin:)];
-        [self addSubview:pinField];
-        pairFocused=YES;
-        [pairBtn setKeyEquivalent:@"\r"];
-        [[self window] makeFirstResponder:pinField];
-    } else {
-        // Safe default on passkey confirmation: Cancel holds focus first.
-        pairFocused=NO;
-        [[self window] makeFirstResponder:self];
-    }
-    NSTimeInterval now=LMMotionNow();
-    BOOL reduced=LMReducedMotion();
-    travel=(LMSpring){.value=-220,.destination=-220};
-    scrim=(LMSpring){.value=0,.destination=0};
-    LMSpringTargetSpatial(&travel,0,now,LMSpringSpatialDefault,0.25,reduced);
-    LMSpringTargetSpec(&scrim,1,now,LMSpringEffectsDefault,reduced);
-    offset=travel.value;
-    [self positionControls];
-    [self setNeedsDisplay:YES];
-}
-- (void)update:(NSDictionary *)req {
-    [request release];
-    request=[req retain];
-    [self positionControls];
-    [self setNeedsDisplay:YES];
-}
-- (void)resolve:(id)sender {
-    if (resolved) return;
-    resolved=YES;
-    BOOL accept=(sender==pairBtn);
-    NSString *secret=@"";
-    if (accept && pinField) {
-        NSText *ed=[[self window] fieldEditor:NO forObject:pinField];
-        if (ed && [[self window] firstResponder]==ed) secret=[[[ed string] copy] autorelease] ?: @"";
-        else secret=[pinField stringValue] ?: @"";
-        if ([self asksPassword] && ![secret length]) {
-            resolved=NO;
-            [[self window] makeFirstResponder:pinField];
-            return;
-        }
-    }
-    [[self window] makeFirstResponder:nil];
-    if (pinField) [pinField setStringValue:@""];
-    BOOL isContinuity=[text(request,@"source") isEqual:@"continuity"];
-    BOOL isCasting=[text(request,@"source") isEqual:@"casting"];
-    NSArray *payload=isContinuity
-        ? [NSArray arrayWithObjects:[NSNumber numberWithInt:number(request,@"id")],[NSNumber numberWithBool:accept],nil]
-        : [NSArray arrayWithObjects:[NSNumber numberWithInt:number(request,@"id")],[NSNumber numberWithBool:accept],secret,nil];
-    [owner send:isCasting ? @"casting.pairing.reply" : (isContinuity ? @"continuity.pairing.reply" : @"bluetooth.pairing.reply") value:payload];
-}
-- (void)submitPin:(id)sender {
-    (void)sender;
-    [self resolve:pairBtn];
-}
-- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)command {
-    (void)control; (void)textView;
-    if (sel_isEqual(command, @selector(cancelOperation:))) { [self resolve:cancelBtn]; return YES; }
-    if (sel_isEqual(command, @selector(insertNewline:))) { [self resolve:pairBtn]; return YES; }
-    return NO;
-}
-- (BOOL)handleKeyEvent:(NSEvent *)event {
-    NSString *key=[event charactersIgnoringModifiers];
-    if (![key length]) return NO;
-    unichar ch=[key characterAtIndex:0];
-    if (ch==27) { [self resolve:cancelBtn]; return YES; }
-    if (ch=='\t' || ch==NSBackTabCharacter) {
-        pairFocused=!pairFocused;
-        if ([self needsInput] && pinField) {
-            [pairBtn setKeyEquivalent:pairFocused ? @"\r" : @""];
-            [[self window] makeFirstResponder:pairFocused ? (NSView *)pinField : self];
-        }
-        [self setNeedsDisplay:YES];
-        return YES;
-    }
-    if (ch=='\r' || ch=='\n' || ch==NSEnterCharacter) {
-        [self resolve:pairFocused ? pairBtn : cancelBtn];
-        return YES;
-    }
-    if (![self needsInput] && ch==' ') {
-        [self resolve:pairFocused ? pairBtn : cancelBtn];
-        return YES;
-    }
-    if ([self needsInput] && pinField) {
-        if ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) {
-            NSString *lower=[key lowercaseString];
-            if (![lower isEqual:@"a"] && ![lower isEqual:@"c"] && ![lower isEqual:@"v"] && ![lower isEqual:@"x"]) return YES;
-        }
-        if (![[[self window] firstResponder] isKindOfClass:[NSText class]]) {
-            pairFocused=YES;
-            [pairBtn setKeyEquivalent:@"\r"];
-            [[self window] makeFirstResponder:pinField];
-            [self setNeedsDisplay:YES];
-        }
-        return NO;
-    }
-    return YES;
-}
-- (void)keyDown:(NSEvent *)event {
-    [self handleKeyEvent:event];
-}
-- (void)scrollWheel:(NSEvent *)event { (void)event; }
-- (void)mouseDown:(NSEvent *)event { (void)event; }
-- (void)rightMouseDown:(NSEvent *)event { (void)event; }
-- (void)otherMouseDown:(NSEvent *)event { (void)event; }
-- (void)mouseMoved:(NSEvent *)event { (void)event; }
-- (void)drawRect:(NSRect)dirty {
-    NSTimeInterval now=LMMotionNow();
-    BOOL moving=LMSpringAdvance(&travel,now);
-    moving|=LMSpringAdvance(&scrim,now);
-    if (offset!=travel.value) { offset=travel.value; [self positionControls]; }
-    if (moving) LMRequestFrame(self,&requested);
-    LMPalette p=LMPaletteCurrent();
-    CGFloat alpha=(p.dark ? LMOpacityScrimDark : LMOpacityScrimLight)*MAX(0.0,MIN(1.0,scrim.value));
-    [[NSColor colorWithCalibratedWhite:0 alpha:alpha] setFill];
-            }
-    NSRectFillUsingOperation([self bounds],NSCompositeSourceOver);
-
-    NSRect box=[self cardRect];
-    [NSGraphicsContext saveGraphicsState];
-    NSShadow *shadow=[[[NSShadow alloc] init] autorelease];
-    [shadow setShadowColor:[NSColor colorWithCalibratedWhite:0 alpha:0.28]];
-    [shadow setShadowOffset:NSMakeSize(0,-6)];
-    [shadow setShadowBlurRadius:20];
-    [shadow set];
-    [LMColorSurfaceBg() setFill];
-    NSBezierPath *plate=[NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
-    [plate fill];
-    [NSGraphicsContext restoreGraphicsState];
-    [LMColorBorder() setStroke];
-    [plate setLineWidth:LMStrokeRule];
-    [plate stroke];
-
-    CGFloat pad=20;
-    CGFloat x=NSMinX(box)+pad, inner=NSWidth(box)-pad*2, y=NSMinY(box)+pad;
-    int catIcon=[text(request,@"source") isEqual:@"casting"] ? 20 : ([text(request,@"source") isEqual:@"continuity"] ? 16 : 15);
-    drawCategory(catIcon,x,y+2,p.accentText);
-                BOOL card=[v isKindOfClass:[BluetoothDeviceRow class]] || [v isKindOfClass:[PrinterRow class]]
-                    || [v isKindOfClass:[AssistantAccountRow class]] || [v isKindOfClass:[ExternalMCPRow class]];
-    LMLabel([self question],x+30,y,inner-30,16,YES,p.ink);
-    aboutDrawWrapped([self explanation],NSMakeRect(x+30,y+26,inner-30,36),LMFont(12,NO),
-        LMRawColor(number(request,@"wrong") ? p.critical : p.muted),NSLeftTextAlignment);
-
-    NSString *code=text(request,@"displayCode");
-    if ([code length] && ![self needsInput]) {
-        NSRect codePlate=NSMakeRect(x,y+74,inner,68);
-        NSBezierPath *cp=[NSBezierPath bezierPathWithRoundedRect:codePlate xRadius:LMRadiusControl yRadius:LMRadiusControl];
-        [LMRawColor(p.surfaceAltBg) setFill];
-        [cp fill];
-        [LMRawColor(p.border) setStroke];
-        [cp stroke];
-        NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:
-            LMFontWeight(32,700), NSFontAttributeName,
-            LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
-        NSSize sz=LMMeasureTabularString(code,attrs);
-        LMDrawTabularString(code,NSMakePoint(round(NSMidX(codePlate)-sz.width/2),round(NSMidY(codePlate)-sz.height/2)),attrs);
-    }
-
-    // Where a code is typed, the field has the keyboard and shows it itself. Return there is Pair.
-    NSButton *focusedBtn=!pairFocused ? cancelBtn : ([self needsInput] ? nil : pairBtn);
-    if (focusedBtn && [focusedBtn superview]) {
-        [LMColorAccent() setStroke];
-        NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect([focusedBtn frame],-2,-2) xRadius:9 yRadius:9];
-        [ring setLineWidth:2];
-        [ring stroke];
-    }
-}
-@end
-
 // A message with the whole state, not a picture, a sound level or the countdown for a display.
 static BOOL wholeState(id message) {
     return [message isKindOfClass:[NSDictionary class]] && ![message objectForKey:@"previews"]
@@ -4050,10 +3773,6 @@ static BOOL wholeState(id message) {
                 [super sendEvent:event]; return;
             }
             if ([sub isKindOfClass:[LMChoiceMenu class]]) { [super sendEvent:event]; return; }
-            if ([sub isKindOfClass:[BluetoothPairingSheet class]]) {
-                if ([(BluetoothPairingSheet *)sub handleKeyEvent:event]) return;
-                [super sendEvent:event]; return;
-            }
             if ([sub isKindOfClass:[DisplaySheet class]]) {
                 [(DisplaySheet *)sub keyDown:event]; return;
             }
@@ -4076,7 +3795,6 @@ static BOOL wholeState(id message) {
 @implementation SettingsView
 - (BOOL)canReverse:(NSString *)key { return !sheet && !pairingSheet && !decision && number(state,key); }
 - (DisplaySheet *)displaySheet { return sheet; }
-- (BluetoothPairingSheet *)bluetoothPairingSheet { return pairingSheet; }
 - (NSString *)wallpaper { return text(state,@"wallpaper"); }
 - (BOOL)isFlipped { return YES; }
 - (LMScrollView *)pane:(NSView *)document {
@@ -4217,6 +3935,7 @@ static BOOL wholeState(id message) {
             for (LMPreferenceRow *row in cardRows) {
                 row->noteInside=YES;
                 row->height=[(BluetoothDeviceRow *)[row->controls firstObject] preferredHeightForWidth:fw scale:scale];
+            }
             [form fitWidth:cw minimumHeight:[content contentSize].height scale:scale rtl:rtl];
             [content tile];
         }
@@ -4238,6 +3957,8 @@ static BOOL wholeState(id message) {
             NSTextField *says=[form noteUnder:v error:&wrong];
             if (says) {
                 NSRect nr=[says convertRect:[says bounds] toView:nil];
+                BOOL card=[v isKindOfClass:[BluetoothDeviceRow class]] || [v isKindOfClass:[PrinterRow class]]
+                    || [v isKindOfClass:[AssistantAccountRow class]] || [v isKindOfClass:[ExternalMCPRow class]];
                 [rows setObject:[NSDictionary dictionaryWithObjectsAndKeys:[says stringValue],@"words",
                     [NSNumber numberWithBool:wrong],@"error",[NSNumber numberWithBool:card],@"card",
                     [NSNumber numberWithInt:(int)llround(winH-NSMaxY(nr))],@"top",
@@ -4731,29 +4452,34 @@ static BOOL wholeState(id message) {
         : ((contReq && [contReq count]) ? contReq : ((btReq && [btReq count]) ? btReq : nil));
     NSString *activeSource=(castReq && [castReq count]) ? @"casting"
         : ((contReq && [contReq count]) ? @"continuity" : @"bluetooth");
-    if (activeReq) {
-        int rid=number(activeReq,@"id");
-        if (!pairingSheet || rid!=lastPairingId || ![activeSource isEqual:lastPairingSource]) {
-            if (pairingSheet) {
-                [[self window] endEditingFor:nil];
-                [[self window] makeFirstResponder:nil];
-                [pairingSheet removeFromSuperview];
-                pairingSheet=nil;
-            }
-            lastPairingId=rid;
-            [lastPairingSource release]; lastPairingSource=[activeSource copy];
-            pairingSheet=[[[BluetoothPairingSheet alloc] initWithFrame:NSZeroRect] autorelease];
-            [pairingSheet present:self request:activeReq];
-        } else {
-            [pairingSheet update:activeReq];
-        }
-    } else if (pairingSheet) {
-        [[self window] endEditingFor:nil];
-        [[self window] makeFirstResponder:nil];
-        [pairingSheet removeFromSuperview]; pairingSheet=nil;
-        lastPairingId=0;
-        [lastPairingSource release]; lastPairingSource=nil;
+    int rid=number(activeReq,@"id");
+    BOOL same=activeReq && rid==lastPairingId && [activeSource isEqual:lastPairingSource];
+    if (same && (pairingSheet || pairingAnswered)) return;
+    [pairingSheet withdraw]; pairingSheet=nil;
+    pairingAnswered=NO;
+    lastPairingId=0;
+    [lastPairingSource release]; lastPairingSource=nil;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(askToPair) object:nil];
+    if (!activeReq) return;
+    if (sheet || decision || [LMReview activeIn:[self window]]) {
+        // One question at a time. This one waits for the answer to the other.
+        [self performSelector:@selector(askToPair) withObject:nil afterDelay:.5];
+        return;
     }
+    pairingSheet=[PairingPrompt promptIn:[self window] owner:self request:activeReq source:activeSource
+        scale:scale touch:[self byTouch] rightToLeft:rtl];
+    lastPairingId=rid;
+    lastPairingSource=[activeSource copy];
+}
+// Fingers want larger buttons than a pointer does.
+- (BOOL)byTouch { return number(field(state,@"osk"),@"touch"); }
+- (void)askToPair { [self syncPairingSheet:state]; }
+- (void)pairing:(PairingPrompt *)prompt accepted:(BOOL)accepted secret:(NSString *)secret {
+    pairingSheet=nil;
+    pairingAnswered=YES;        // until the shell takes the question back
+    NSMutableArray *answer=[NSMutableArray arrayWithObjects:[NSNumber numberWithInt:lastPairingId],[NSNumber numberWithBool:accepted],nil];
+    if (![lastPairingSource isEqual:@"continuity"]) [answer addObject:secret ?: @""];
+    [self send:[lastPairingSource stringByAppendingString:@".pairing.reply"] value:answer];
 }
 - (void)applyUpdates {
     // Don't replace the choice's target or action while its menu is open, or the slider a pointer holds.
@@ -4874,12 +4600,6 @@ static BOOL wholeState(id message) {
     }
 }
 - (BOOL)windowShouldClose:(id)sender {
-    if (pairingSheet) {
-        [pairingSheet keyDown:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0
-            timestamp:0 windowNumber:[[self window] windowNumber] context:nil characters:@"\033"
-            charactersIgnoringModifiers:@"\033" isARepeat:NO keyCode:0]];
-        return NO;
-    }
     if (sheet) {
         [sheet keyDown:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0
             timestamp:0 windowNumber:[[self window] windowNumber] context:nil characters:@"\033"
@@ -4923,7 +4643,7 @@ static BOOL wholeState(id message) {
         NSString *key=[request objectAtIndex:0];
         [review setConstructive:[key isEqual:@"suspend"] || [key isEqual:@"assistant.fullAccessDefault"]
             || ([key isEqual:@"assistant.model"] && [[[request lastObject] firstObject] isEqual:@"install"])];
-        [review setTextScale:scale touch:NO rightToLeft:rtl];
+        [review setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
     }
 }
 // The number beside a slider follows it, unless somebody is typing there.
@@ -5272,7 +4992,7 @@ static BOOL wholeState(id message) {
             title:[NSString stringWithFormat:@"Install %@",pName]
             explanation:[NSString stringWithFormat:@"Install the official %@ CLI in Terminal (LumenStep never bundles proprietary agent binaries or asks for API keys):\n\n%@",pName,hint]
             confirm:nil target:nil action:NULL];
-        if (guide) [guide setTextScale:scale touch:NO rightToLeft:rtl];
+        if (guide) [guide setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
         return;
     }
     if ([key hasPrefix:@"assistant.remove."]) {
@@ -5845,7 +5565,7 @@ static BOOL wholeState(id message) {
 - (void)changePassword {
     if (decision || sheet || pairingSheet) return;
     passwordChange=[[PasswordChange changeIn:[self window] owner:self
-        withoutPassword:number(field(state,@"profile"),@"passwordless") scale:scale rightToLeft:rtl] retain];
+        withoutPassword:number(field(state,@"profile"),@"passwordless") scale:scale touch:[self byTouch] rightToLeft:rtl] retain];
     if (passwordChange) decision=[[NSArray alloc] initWithObjects:@"user.password",nil];
 }
 - (void)passwordChange:(PasswordChange *)change ended:(NSString *)words error:(BOOL)error {
@@ -6686,7 +6406,7 @@ static BOOL wholeState(id message) {
     [asked setValidator:self];
     [asked addField:@"name" label:@"Computer name" required:YES value:name
         help:@"Letters, digits and hyphens. Capital letters become small ones." remedy:COMPUTER_NAME_RULE];
-    [asked setTextScale:scale touch:NO rightToLeft:rtl];
+    [asked setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
     [asked focusFieldForKey:@"name" selectingRange:NSMakeRange(0,[name length])];
 }
 - (BOOL)formSheet:(LMFormSheet *)asked acceptsValue:(NSString *)value forKey:(NSString *)key {
@@ -6744,7 +6464,7 @@ static BOOL wholeState(id message) {
     [asked setConstructive:YES];
     [asked setDismissTitle:@"Don’t Send"];
     [asked setDocument:words];
-    [asked setTextScale:scale touch:NO rightToLeft:rtl];
+    [asked setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
 }
 - (void)hardwareReportAnswered:(LMReview *)asked {
     // What goes is what the sheet showed, whatever the page has learned since.
@@ -7042,7 +6762,7 @@ static BOOL wholeState(id message) {
         empty:@"No towns match. Check the spelling, or try a larger town nearby that keeps the same time."];
     [zoneOptions supply:[asked picker] hint:@"Type the name of a town or city to find it."];
     [asked setCurrent:[zoneOptions optionForZone:zone]];
-    [asked setTextScale:scale touch:NO rightToLeft:rtl];
+    [asked setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
     [self zoneChosen:asked];
     [self turnMinute];
 }
@@ -7187,7 +6907,7 @@ static BOOL wholeState(id message) {
         empty:@"No countries match. Check the spelling, or choose a country nearby that writes dates the same way."];
     [[asked picker] setSource:self options:@selector(formatOptionsFor:) hint:nil];
     if (current) [asked setCurrent:current];
-    [asked setTextScale:scale touch:NO rightToLeft:rtl];
+    [asked setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
     [self formatsChosen:asked];
     [self turnMinute];
 }
@@ -7236,7 +6956,7 @@ static BOOL wholeState(id message) {
         still:@"The photo you took"];
     [asked setPausedSentence:@"The camera is off. It turns off when this window can’t be seen or hasn’t been used for a few minutes."
         turnOn:@"Turn On Camera"];
-    [asked setTextScale:scale touch:NO rightToLeft:rtl];
+    [asked setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
     [asked start];
 }
 // The photo goes the way a chosen file does, and its file goes once the account has it.
@@ -7265,7 +6985,7 @@ static BOOL wholeState(id message) {
             use:@"Use Picture" target:self action:@selector(photoAnswered:)];
         if (asked) {
             decision=[[NSArray alloc] initWithObjects:@"user.photo",nil];
-            [asked setTextScale:scale touch:NO rightToLeft:rtl];
+            [asked setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
             return;
         }
     }
