@@ -1220,9 +1220,12 @@ static NSString *formattedGreeterClock(void) {
     if ([type isEqual:@"success"]) {
         if (phase == Starting) _exit(0);
         if (phase != Creating && phase != Answering) _exit(1);
+        // The session, behind the reader of the profile: a line there that sh
+        // cannot read must not end the sign-in (login/greeter/session).
+        NSString *reader = @"/usr/lib/lumenstep/greeter/session";
         NSArray *cmd = [session indexOfSelectedItem] == 1 ?
-            [NSArray arrayWithObjects:@"/usr/bin/lumenstep-session", @"--preview", nil] :
-            [NSArray arrayWithObject:@"/usr/bin/lumenstep-session"];
+            [NSArray arrayWithObjects:reader, @"/usr/bin/lumenstep-session", @"--preview", nil] :
+            [NSArray arrayWithObjects:reader, @"/usr/bin/lumenstep-session", nil];
         NSArray *env = [NSArray arrayWithObjects:@"XDG_SESSION_TYPE=wayland", @"XDG_CURRENT_DESKTOP=LumenStep", nil];
         [self request:[NSDictionary dictionaryWithObjectsAndKeys:@"start_session", @"type", cmd, @"cmd", env, @"env", nil]
                 phase:Starting];

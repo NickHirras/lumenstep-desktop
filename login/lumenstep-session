@@ -94,10 +94,13 @@ if [[ -n ${LUMEN_INSTALLED:-} ]]; then
     if open_session_logs; then
         export LUMEN_LOGS
         exec 3>>"$LUMEN_LOGS/session.log"
+        # A profile the sign-in screen could not read (login/greeter/session).
+        if [[ -n ${LUMEN_PROFILE_PROBLEM:-} ]]; then printf '%s\n' "$LUMEN_PROFILE_PROBLEM" >&3; fi
     else
         echo 'Session logs unavailable.' >&2
     fi
 fi
+unset LUMEN_PROFILE_PROBLEM
 # Scope the patched wlroots to this compositor.
 LD_LIBRARY_PATH="$root/opt/lumen" "$compositor" \
     -C "$config" -S "/usr/bin/python3 -B -E -s $root/seat.py" >&3 2>&3 3>&- &

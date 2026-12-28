@@ -1,4 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+# The profile is read by greeter/session, where a line that sh cannot read
+# costs its variables and not the sign-in.
+[general]
+source_profile = false
+
 [terminal]
 vt = 7
 

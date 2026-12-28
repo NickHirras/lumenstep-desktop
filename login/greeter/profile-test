@@ -1,0 +1,73 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# A profile that sh cannot read costs its variables, never the sign-in.
+# Reads only made-up profiles in a temporary folder: bash login/greeter/profile-test [PATH/session]
+set -euo pipefail
+reader=${1:-$(dirname "$(readlink -f "$0")")/session}
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir -m 700 "$work/run"
+fail() { echo "profile-test: $*" >&2; exit 1; }
+
+# The session is a stand-in that says what it was started with.
+cat >"$work/started" <<'SESSION'
+#!/bin/bash
+printf '%s\n' "args=$*" "SYSTEM=${SYSTEM-}" "MINE=${MINE-}" "LINES=${LINES_OF-}" "BEFORE=${BEFORE-}" \
+    "AFTER=${AFTER-}" "GIVEN=${GIVEN-}" "PATH=$PATH" "PROBLEM=${LUMEN_PROFILE_PROBLEM-}"
+exit 7
+SESSION
+chmod 755 "$work/started"
+printf 'export SYSTEM=1\nPATH=/system/bin:$PATH\n' >"$work/system"
+# What an installer wrote for bash, as swiftly's env.sh does.
+printf 'export SYSTEM=1\nPATH="${PATH//:\\/gone/}"\n' >"$work/system-bad"
+
+# sign_in HOME-NAME SYSTEM-PROFILE: what the session saw, in $seen.
+sign_in() {
+    local status=0
+    seen=$(env -i PATH=/usr/bin:/bin GIVEN=greetd HOME="$work/$1" XDG_RUNTIME_DIR="$work/run" \
+        LUMEN_PROFILE_SYSTEM="$2" LUMEN_PROFILE_LIMIT=2 "$reader" "$work/started" one 'two words' 2>"$work/said") || status=$?
+    ((status == 7)) || fail "$1: the session was not started, or its status was lost ($status)"
+    has "args=one two words"
+    has 'GIVEN=greetd'
+    [[ -z $(ls -A "$work/run") ]] || fail "$1: something was left in the runtime folder"
+}
+has() { grep -Fqx -- "$1" <<<"$seen" || fail "expected “$1” in: $seen"; }
+says() { grep -Fq -- "$1" <<<"$seen" || fail "expected “$1” in: $seen"; }
+
+mkdir "$work"/{whole,bash,syntax,leaves,waits,none,theirs}
+# A profile that is whole: what it exports arrives, with spaces and line breaks, and what it prints does not.
+printf 'export MINE="two words"\nexport LINES_OF="a\nb"\necho noise\necho noise >&2\nPATH=$HOME/bin:$PATH\n' >"$work/whole/.profile"
+sign_in whole "$work/system"
+has 'SYSTEM=1'; has 'MINE=two words'; has 'LINES=a'; has 'b'
+has "PATH=$work/whole/bin:/system/bin:/usr/bin:/bin"; has 'PROBLEM='
+[[ ! -s $work/said ]] || fail 'a whole profile was reported'
+
+# Each way a profile ends its shell: the computer's file still counts, the
+# session starts, and the file is named for the log.
+printf 'export BEFORE=1\nPATH="${PATH//:\\/gone/}"\nexport AFTER=1\n' >"$work/bash/.profile"
+printf 'export BEFORE=1\nif then fi )\nexport AFTER=1\n' >"$work/syntax/.profile"
+printf 'export BEFORE=1\nexit 3\n' >"$work/leaves/.profile"
+printf 'export BEFORE=1\nread answer\nsleep 60\n' >"$work/waits/.profile"
+for home in bash syntax leaves waits; do
+    sign_in "$home" "$work/system"
+    has 'SYSTEM=1'; has 'BEFORE='; has 'AFTER='; has 'PATH=/system/bin:/usr/bin:/bin'
+    says "PROBLEM=$work/$home/.profile was not read"
+    grep -Fq "$work/$home/.profile was not read" "$work/said" || fail "$home: nothing was said"
+done
+sign_in bash "$work/system"; says 'Bad substitution'
+sign_in waits "$work/system"; says 'had not ended after 2 seconds'
+
+# No profile of one's own is nothing to report.
+sign_in none "$work/system"
+has 'SYSTEM=1'; has 'PROBLEM='
+
+# The computer's file is broken: the person's own still counts.
+cp "$work/whole/.profile" "$work/theirs/.profile"
+sign_in theirs "$work/system-bad"
+has 'SYSTEM='; has 'MINE=two words'; has "PATH=$work/theirs/bin:/usr/bin:/bin"
+says "PROBLEM=$work/system-bad was not read"
+# Both broken: the session starts with what it was given.
+sign_in bash "$work/system-bad"
+has 'SYSTEM='; has 'PATH=/usr/bin:/bin'
+says "$work/system-bad was not read"; says "$work/bash/.profile was not read"
+echo 'profile-test: passed'

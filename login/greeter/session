@@ -1,0 +1,95 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# What the sign-in screen asks greetd to start: the session, with the
+# environment that /etc/profile and ~/.profile set.
+#
+# greetd would read both files itself, with /bin/sh, in the very shell that
+# then becomes the session (source_profile in greetd.toml, which is off). A
+# line there that sh cannot read, such as bash's ${PATH//a/b} from an
+# installer that expected bash, ends that shell: the screen goes blank and the
+# sign-in screen comes back, for every sign-in, with nothing said.
+#
+# So the files are read here in a shell of their own, the same /bin/sh, and
+# only the variables it ends with are taken over. When ~/.profile cannot be
+# read, the session starts with what /etc/profile sets, and when that cannot be
+# read either, with what greetd and PAM gave. Nothing here may stop a sign-in.
+set -u
+limit=${LUMEN_PROFILE_LIMIT:-20}
+system=${LUMEN_PROFILE_SYSTEM:-/etc/profile}
+personal=$HOME/.profile
+problem=
+late=
+
+# Print, NUL-separated, the environment after reading the files given. What
+# the files print themselves goes nowhere, and what sh says is kept in $2.
+after() {
+    local out=$1 said=$2 status=0
+    shift 2
+    late=
+    # The files are named as arguments, never pasted into the command. A file
+    # that waits for an answer gets none, and one that never ends is stopped.
+    # shellcheck disable=SC2016
+    timeout --kill-after=2 "$limit" /bin/sh -c '
+        for file do
+            [ -f "$file" ] && . "$file"
+        done
+        exec /usr/bin/env -0 >&3' sh "$@" 3>"$out" </dev/null >/dev/null 2>"$said" || status=$?
+    if ((status == 124 || status == 137)); then late=1; fi
+    ((status == 0)) && [[ -s $out ]]
+}
+
+# Take the variables over. Bash keeps a few names for itself (UID, PPID), and
+# these describe the shell that read the files, not the session.
+adopt() {
+    local entry name
+    while IFS= read -r -d '' entry; do
+        name=${entry%%=*}
+        [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+        case $name in _|SHLVL|PWD|OLDPWD) continue ;; esac
+        export "$entry" 2>/dev/null || :
+    done <"$1"
+}
+
+# The file a person can put right is named, with the last thing sh said, or
+# that it did not end. Call it straight after the reading that failed.
+note() {
+    local said
+    said=$(tail -n 3 "$2" 2>/dev/null | cut -c -300)
+    if [[ -n $late ]]; then said="it had not ended after $limit seconds"; else said=${said:+sh said: $said}; fi
+    problem+="$1 was not read, so what it sets is missing from this session.${said:+ $said}"$'\n'
+}
+
+if work=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/lumen-profile.XXXXXXXX" 2>/dev/null); then
+    if after "$work/all" "$work/said" "$system" "$personal"; then
+        adopt "$work/all"
+    else
+        both_late=$late
+        # Which of the two it was: the computer's file alone tells.
+        if after "$work/system" "$work/system-said" "$system"; then
+            adopt "$work/system"
+            late=$both_late
+            note "$personal" "$work/said"
+        else
+            note "$system" "$work/system-said"
+            # The person's own file may still be whole.
+            if [[ -f $personal ]]; then
+                if after "$work/personal" "$work/said" "$personal"; then
+                    adopt "$work/personal"
+                else
+                    note "$personal" "$work/said"
+                fi
+            fi
+        fi
+    fi
+    rm -rf -- "$work"
+else
+    problem=$'No place to read the profile in, so what it sets is missing from this session.\n'
+fi
+if [[ -n $problem ]]; then
+    printf '%s' "$problem" >&2
+    # The session writes it to its log (login/lumenstep-session).
+    export LUMEN_PROFILE_PROBLEM=${problem%$'\n'}
+else
+    unset LUMEN_PROFILE_PROBLEM
+fi
+exec "$@"

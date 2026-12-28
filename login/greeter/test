@@ -20,6 +20,15 @@ dpkg-deb -x /src/build/packages/lumenstep-greeter_*.deb /tmp/greeter
 dpkg-deb -x /src/build/packages/lumenstep-compositor_*.deb /tmp/greeter
 dpkg-deb -x /src/build/packages/lumenstep-theme_*.deb /tmp/greeter
 export ROOT=/tmp/greeter/usr/lib/lumenstep
+# greetd leaves the profile to the packaged reader, which survives a bad one.
+python3 -IB - "$ROOT/greeter/greetd.toml" <<'PYTHON'
+import sys
+import tomllib
+
+assert tomllib.load(open(sys.argv[1], 'rb'))['general'] == {'source_profile': False}
+PYTHON
+test -x "$ROOT/greeter/session"
+bash /src/login/greeter/profile-test "$ROOT/greeter/session"
 # The early VT switch must match the console greetd will claim. Keep it
 # optional and leave Debian's normal Plymouth quit path in charge.
 python3 -IB - "$ROOT" <<'PYTHON'

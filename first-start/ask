@@ -35,7 +35,9 @@ import sys
 HELPER = '/run/lumenstep-first-start/helper.sock'
 # The shell's network program for setup flows (desktop/setup-network).
 NETWORK = '/usr/lib/lumenstep/setup-network'
-# As the sign-in screen starts it: login/greeter/LumenGreeter.m.
+# The session of the sign-in screen (login/greeter/LumenGreeter.m), without its
+# reader of the profile: greetd reads the profile here, and a new account's is
+# the computer's own, which nobody has written in yet.
 SESSION = ['/usr/bin/lumenstep-session']
 SESSION_ENVIRONMENT = ['XDG_SESSION_TYPE=wayland', 'XDG_CURRENT_DESKTOP=LumenStep']
 ANSWER_LIMIT = 1 << 20

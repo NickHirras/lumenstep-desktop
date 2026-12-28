@@ -105,6 +105,7 @@ begin greeter
 mkdir -p "$root/opt"
 cp -r /opt/LumenGreeter.app "$root/opt/"
 install -Dm755 login/greeter/start "$root/greeter/start"
+install -m755 login/greeter/session "$root/greeter/session"
 install -m644 login/greeter/{rc.xml,greetd.toml,power.py,display_ready.py} desktop/clock_format.py desktop/formats-locales.tsv desktop/display_default.py "$root/greeter/"
 install -Dm644 login/greeter/lumenstep.conf "$dest/usr/lib/systemd/system/greetd.service.d/lumenstep.conf"
 install -Dm644 -t "$dest/usr/lib/systemd/system" login/greeter/lumenstep-{handoff,display}.service

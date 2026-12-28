@@ -15,6 +15,8 @@ from PIL import Image, ImageChops, ImageOps, ImageStat
 
 # Only a greeter that hangs waits this long. A busy build machine is slow too.
 PATIENCE = 20
+# The session behind the profile's reader (login/greeter/session).
+SESSION = ['/usr/lib/lumenstep/greeter/session', '/usr/bin/lumenstep-session']
 home = Path.home()
 path = str(home / 'peer')
 os.environ['GREETD_SOCK'] = path
@@ -181,7 +183,7 @@ with socket.socket(socket.AF_UNIX) as server:
                 submit('sample')
                 assert request('post_auth_message_response')['response'] == 'sample'
                 reply('success')
-                assert request('start_session')['cmd'] == ['/usr/bin/lumenstep-session']
+                assert request('start_session')['cmd'] == SESSION
                 reply('success')
                 assert app.wait(PATIENCE) == 0
                 continue
@@ -202,7 +204,7 @@ with socket.socket(socket.AF_UNIX) as server:
                 if case == "finger":
                     assert request('post_auth_message_response').get('response') is None
                     reply('success')
-                assert request('start_session')['cmd'] == ['/usr/bin/lumenstep-session']
+                assert request('start_session')['cmd'] == SESSION
                 reply('success')
                 assert app.wait(PATIENCE) == 0
                 continue
@@ -245,7 +247,7 @@ with socket.socket(socket.AF_UNIX) as server:
                 submit('sample')
                 assert request('post_auth_message_response')['response'] == 'sample'
                 reply('success')
-                assert request('start_session')['cmd'] == ['/usr/bin/lumenstep-session']
+                assert request('start_session')['cmd'] == SESSION
                 reply('success')
                 assert app.wait(PATIENCE) == 0
                 continue
@@ -263,7 +265,7 @@ with socket.socket(socket.AF_UNIX) as server:
                 submit('sample')
                 assert request('post_auth_message_response')['response'] == 'sample'
                 reply('success')
-                assert request('start_session')['cmd'] == ['/usr/bin/lumenstep-session']
+                assert request('start_session')['cmd'] == SESSION
                 reply('success')
                 assert app.wait(PATIENCE) == 0
                 continue
@@ -278,7 +280,7 @@ with socket.socket(socket.AF_UNIX) as server:
                 assert request('create_session') == {'username': 'fixture'}
                 reply('success')
                 cmd = request('start_session')['cmd']
-                assert cmd == ['/usr/bin/lumenstep-session', '--preview'], cmd
+                assert cmd == [*SESSION, '--preview'], cmd
                 reply('success')
                 assert app.wait(PATIENCE) == 0
                 continue
@@ -311,7 +313,7 @@ with socket.socket(socket.AF_UNIX) as server:
                 submit(value)
                 assert request('post_auth_message_response')['response'] == value
             reply('success')
-            assert request('start_session')['cmd'] == ['/usr/bin/lumenstep-session']
+            assert request('start_session')['cmd'] == SESSION
             reply('success')
             assert app.wait(PATIENCE) == 0
 (home / 'passed').touch()
