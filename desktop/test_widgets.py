@@ -4789,7 +4789,10 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         time.sleep(1.0)
 
         # Minimize startup Editor window first so the desktop widgets and Dusk wallpaper are in full view!
-        subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:LumenEditor'], check=False)
+        # It would open over the cards later if it was not there yet.
+        _wait_until(lambda: subprocess.run(['wlrctl', 'toplevel', 'find', 'app_id:LumenEditor'],
+                                           check=False).returncode == 0, timeout=20.0)
+        subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:LumenEditor'], check=True)
         time.sleep(0.5)
 
         _grim(shots_dir / 'widgets-desktop-light.png')
@@ -5008,12 +5011,12 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
             shot = subprocess.run(['grim', '-t', 'ppm', '-'], check=True, capture_output=True).stdout
             return Image.open(io.BytesIO(shot)).convert('RGB')
 
-        def changed(before, pixels):
-            """Wait until that much of the screen looks different, and return how it looks then."""
+        def changed(before, pixels, box=None):
+            """Wait until that much of the screen, or of a box in it, looks different, and return it."""
             from PIL import ImageChops
 
             def look():
-                red, green, blue = ImageChops.difference(before, screen()).split()
+                red, green, blue = ImageChops.difference(before.crop(box), screen().crop(box)).split()
                 most = ImageChops.lighter(ImageChops.lighter(red, green), blue)
                 return sum(most.histogram()[4:]) > pixels
             try:
@@ -5024,13 +5027,14 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
             time.sleep(0.2)
             return screen()
 
+        bare = screen()
         for x, y in ((up_next['x'] + 60, up_next['y'] + 120),
                      (habit['x'] + plus['x'] + plus['w'] / 2, habit['y'] + plus['y'] + plus['h'] / 2)):
             subprocess.run(['wlrctl', 'pointer', 'move', '-10000', '-10000'], check=True)
             subprocess.run(['wlrctl', 'pointer', 'move', str(int(x)), str(int(y))], check=True)
-            before = screen()
             subprocess.run(['wlrctl', 'pointer', 'click', 'right'], check=True)
-            opened = changed(before, 12000)
+            # A menu that opened here covers what is below the pointer. The other card's does not.
+            opened = changed(bare, 800, (int(x) - 20, int(y) + 24, int(x) + 20, int(y) + 84))
         _grim(shots_dir / 'widgets-card-menu.png')
         # The headless seat has no keyboard until wtype attaches one, so let it settle first.
         subprocess.run(['wtype', '-s', '300', 'rem', '-s', '100'], check=True)
