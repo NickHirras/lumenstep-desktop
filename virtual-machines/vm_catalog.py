@@ -108,7 +108,7 @@ def _open_image(url):
                 continue
             if exc.code == 404:
                 raise ValueError("This installer is no longer at its published address.") from exc
-            raise ValueError(f"The installer server returned HTTP {exc.code}. Try again later.") from exc
+            raise ValueError("The download website has a problem. Try again later.") from exc
         except URLError as exc:
             if isinstance(exc.reason, TimeoutError):
                 raise ValueError("The installer server took too long to respond. Try again.") from exc

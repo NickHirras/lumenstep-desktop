@@ -28,6 +28,13 @@ static NSString *VMFingerprint(struct stat st) {
         st.st_mtim.tv_sec*1000000000LL+st.st_mtim.tv_nsec,st.st_ctim.tv_sec*1000000000LL+st.st_ctim.tv_nsec];
 }
 
+// It runs, but its controls don't answer. Without a name or a revision the
+// machine's own files can't be read, and there is nothing to act on.
+static BOOL Unanswering(NSDictionary *m) {
+    return [[m objectForKey:@"state"] isEqual:@"unavailable"] && [[m objectForKey:@"revision"] length];
+}
+// A restore point or a duplicate is being made from it.
+static BOOL Busy(NSDictionary *m) { return [[m objectForKey:@"state"] isEqual:@"busy"]; }
 static BOOL Live(NSDictionary *m) {
     return [[m objectForKey:@"state"] isEqual:@"running"] || [[m objectForKey:@"state"] isEqual:@"paused"];
 }
@@ -258,8 +265,9 @@ static NSArray *ImageTypes(void) {
     [self menu:share title:@"About Sharing…" action:@selector(sharingHelp:) key:@""];
     [self menu:view title:@"Send Ctrl+Alt+Delete" action:@selector(sendCAD:) key:@""];
     [self menu:[NSApp windowsMenu] title:@"Activity" action:@selector(showWindow:) key:@""];
-    [self menu:LMSubmenu([NSApp mainMenu],@"Help") title:@"Startup Help" action:@selector(bootHelp:) key:@""];
-    [self menu:LMSubmenu([NSApp mainMenu],@"Help") title:@"Using Virtual Machines" action:@selector(help:) key:@""];
+    NSMenu *helpMenu = LMSubmenu([NSApp mainMenu],@"Help");
+    [self menu:helpMenu title:@"Startup Help" action:@selector(bootHelp:) key:@""];
+    [self menu:helpMenu title:@"Using Virtual Machines" action:@selector(help:) key:@""];
 }
 - (void)makeLibrary {
     [surface registerForDraggedTypes:[NSArray arrayWithObject:NSFilenamesPboardType]];
@@ -594,7 +602,8 @@ static NSArray *ImageTypes(void) {
     BOOL machine = selected && !copying;
     BOOL empty = !machine && !copying;
     BOOL live = machine && Live(selected);
-    BOOL available = machine && (live || [[selected objectForKey:@"state"] isEqual:@"stopped"]);
+    BOOL available = machine && (live || [[selected objectForKey:@"state"] isEqual:@"stopped"] || Busy(selected));
+    BOOL stuck = machine && Unanswering(selected), copied = machine && Busy(selected);
     BOOL lowSpace = available && [[selected objectForKey:@"low_space"] boolValue];
     BOOL hasDisc = available && !inTrash && [[selected objectForKey:@"iso"] length];
     BOOL inserted = [[selected objectForKey:@"media"] length] > 0;
@@ -630,7 +639,9 @@ static NSArray *ImageTypes(void) {
         }
         action = !available ? @"Refresh" : inTrash ? @"Restore" : live ? @"Show Screen" : @"Start";
         icon = !available ? LMIconRefresh : inTrash ? LMIconUndo : live ? LMIconComputer : LMIconPlay;
-        note = !available ? @"Check that your virtual machine files are available, then refresh." :
+        note = stuck ? @"This machine is on but doesn’t answer. It may be busy, so wait a moment and refresh. If that doesn’t help, choose Force Off in More Actions." :
+            copied ? @"A copy of this machine is being made. You can use it again when that is done." :
+            !available ? @"Its files may have been moved, or belong to a drive that isn’t connected. Look for them in Files, then refresh." :
             inTrash ? @"Restore here or in Files. Emptying Trash permanently deletes this machine, its virtual disk and restore points." :
             [[selected objectForKey:@"temporary"] boolValue] ?
                 @"Turning off this temporary clone permanently deletes it and everything on its disk. Closing its window leaves it running." :
@@ -663,17 +674,17 @@ static NSArray *ImageTypes(void) {
     [progress setHidden:!copying];
     [primary setHidden:!snapshot && !loadingFailed];
     [primary setPrimary:!copying];
-    [primary setEnabled:copying ? !canceling : !job];
+    [primary setEnabled:copying ? !canceling : !job && !copied];
     [downloadButton setHidden:!firstRun];
     [downloadButton setEnabled:!job];
     [cloneButton setHidden:!firstRun];
     [cloneButton setEnabled:!job];
-    [bootHelp setHidden:!available || inTrash];
+    [bootHelp setHidden:!available || copied || inTrash];
     [bootHelp setEnabled:!job];
-    [settings setHidden:!available || inTrash || live || [[selected objectForKey:@"temporary"] boolValue]];
-    [disc setHidden:!hasDisc || (live && !inserted)];
-    [more setHidden:!available || (!live && [[selected objectForKey:@"temporary"] boolValue])];
-    [restorePoints setHidden:!available || inTrash || live || [[selected objectForKey:@"temporary"] boolValue]];
+    [settings setHidden:!available || copied || inTrash || live || [[selected objectForKey:@"temporary"] boolValue]];
+    [disc setHidden:!hasDisc || copied || (live && !inserted)];
+    [more setHidden:(!available && !stuck) || copied || (!live && [[selected objectForKey:@"temporary"] boolValue])];
+    [restorePoints setHidden:!available || copied || inTrash || live || [[selected objectForKey:@"temporary"] boolValue]];
     [more setEnabled:!job];
     [settings setEnabled:!job];
     [disc setEnabled:!job];
@@ -1223,7 +1234,7 @@ static NSArray *ImageTypes(void) {
 
 - (void)task:(LMHelper *)task finished:(int)status {
     NSString *verb = [[[task name] retain] autorelease];
-    NSString *fallback = @"Couldn’t reach the virtual machine service. Check that lumen-vm is installed, then try again.";
+    NSString *fallback = @"Virtual Machines couldn’t read your library. Try again. If it keeps happening, install Virtual Machines again from Store.";
     if (task == query) {
         NSDictionary *result = [queryReply autorelease];
         queryReply = nil;
@@ -1534,7 +1545,7 @@ static NSArray *ImageTypes(void) {
 - (NSString *)hardwareSuggestionForProfile:(NSDictionary *)data arch:(NSString *)arch {
     NSNumber *cpus = [data objectForKey:@"cpus"];
     NSString *disk = [data objectForKey:@"disk_bytes"] ? VMSize([data objectForKey:@"disk_bytes"]) :
-        [NSString stringWithFormat:@"%@ GiB",[data objectForKey:@"disk"]];
+        [NSString stringWithFormat:@"%@ GB",[data objectForKey:@"disk"]];
     return [NSString stringWithFormat:@"%@ · Suggested hardware · %@ memory · %@ %@ · %@ disk",
         VMArchLabel(arch),VMMemory(data),cpus,[cpus integerValue] == 1 ? @"processor" : @"processors",disk];
 }
@@ -1612,12 +1623,12 @@ static NSArray *ImageTypes(void) {
     if (!creating) {
         if (sandboxed) {
             [self addSwitch:@"guest_commands" label:@"Guest commands" to:sheet
-                help:@"Allow approved tools to run programs and read their output in this copy. They can use administrator privileges inside it. Requires the QEMU guest agent."];
+                help:@"Allow approved tools to run programs and read their output in this copy. They can use administrator privileges inside it. The system in the machine needs the “qemu-guest-agent” package."];
         } else {
             [self addSwitch:@"clipboard" label:@"Share text" to:sheet
-                help:@"Send or receive plain text once at a time. The clipboard never syncs automatically. Requires spice-vdagent in the guest."];
+                help:@"Send or receive plain text once at a time. The clipboard never syncs by itself. The system in the machine needs the “spice-vdagent” package; many already have it."];
             [self addSwitch:@"files" label:@"Send files" to:sheet
-                help:@"Choose and confirm one file at a time. No folders are shared. Requires spice-vdagent in the guest."];
+                help:@"Choose and confirm one file at a time. No folders are shared. The system in the machine needs the “spice-vdagent” package; many already have it."];
         }
         [self addSwitch:@"sound" label:@"Play sound" to:sheet help:@"Only while the screen is open. The microphone stays private."];
         [self addSwitch:@"auto_resize" label:@"Match window size" to:sheet
@@ -1645,11 +1656,11 @@ static NSArray *ImageTypes(void) {
             help:locked ? [NSString stringWithFormat:@"This image’s startup files require %@.",VMArchLabel(guestArch)] :
                 @"Defaults to this computer’s processor, or emulates the other in software."];
     }
-    [sheet addField:@"memory" label:@"Memory (MiB)" required:YES value:[[reviewed objectForKey:@"memory"] stringValue]
-        help:@"1,024 MiB is 1 GiB." remedy:@"Enter a whole number from 256 to 65536."];
+    [sheet addField:@"memory" label:@"Memory (MB)" required:YES value:[[reviewed objectForKey:@"memory"] stringValue]
+        help:@"1,024 MB is 1 GB." remedy:@"Enter a whole number from 256 to 65536."];
     [sheet addField:@"cpus" label:@"Processors" required:YES value:[[reviewed objectForKey:@"cpus"] stringValue]
         help:nil remedy:@"Enter a whole number from 1 to 32."];
-    if (installer) [sheet addField:@"disk" label:@"Virtual disk limit (GiB)" required:YES
+    if (installer) [sheet addField:@"disk" label:@"Virtual disk limit (GB)" required:YES
         value:[[reviewed objectForKey:@"disk"] stringValue] help:@"Space is used as you fill the disk."
         remedy:@"Enter a whole number from 1 to 2048."];
     BOOL canOfferBios = [guestArch isEqual:@"amd64"] || (creating && !downloading &&
@@ -1802,10 +1813,10 @@ static NSArray *ImageTypes(void) {
     NSString *name = @"LumenStep Clone";
     LMFormSheet *sheet = [LMFormSheet presentFormIn:window header:[self inset]
         title:@"Clone This Computer"
-        explanation:@"Copy system apps and your Dock preferences into an offline sandbox. It signs in automatically with administrator access. Cloning requires approval, Btrfs and KVM on amd64."
+        explanation:@"Copy system apps and your Dock preferences into an offline sandbox. It signs in by itself with administrator access. You will be asked for a password."
         confirm:@"Clone and Start" target:self action:@selector(confirmClone:)];
     [sheet setValidator:self];
-    [sheet addField:@"name" label:@"Name" required:YES value:name help:@"The virtual disk starts at 32 GiB and grows to fit your files."
+    [sheet addField:@"name" label:@"Name" required:YES value:name help:@"The virtual disk starts at 32 GB and grows to fit your files."
         remedy:@"Use 1 to 80 characters on one line."];
     NSButton *personal = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
     [personal setButtonType:NSSwitchButton];
@@ -1932,6 +1943,8 @@ static NSArray *ImageTypes(void) {
         return stopped && ![[selected objectForKey:@"temporary"] boolValue];
     if (sel_isEqual(action,@selector(activate:))) return !viewing && (stopped || Live(selected));
     if (sel_isEqual(action,@selector(shutdown:))) return running;
+    // It runs and doesn't answer. Waiting and Force Off are what is left.
+    if (sel_isEqual(action,@selector(destructive:))) return Live(selected) || Unanswering(selected);
     if (sel_isEqual(action,@selector(changeMedia:))) return [[selected objectForKey:@"media"] length] ||
         (stopped && [[selected objectForKey:@"iso"] length]);
     return Live(selected);
@@ -2018,7 +2031,7 @@ static NSArray *ImageTypes(void) {
         confirm:@"Delete Permanently" target:self action:@selector(confirm:)];
 }
 - (void)confirm:(LMReview *)sheet {
-    if ([sheet confirmed]) [self run:Live(reviewed) ? @"force-off" : @"purge" machine:reviewed
+    if ([sheet confirmed]) [self run:Live(reviewed) || Unanswering(reviewed) ? @"force-off" : @"purge" machine:reviewed
         extra:[NSArray arrayWithObject:@"--yes"]];
     Replace(&reviewed,nil);
 }
@@ -2057,7 +2070,9 @@ static NSArray *ImageTypes(void) {
             action:@selector(power:) key:@""];
         [self menu:menu title:@"Shut Down" action:@selector(shutdown:) key:@""];
         [self menu:menu title:@"Force Off…" action:@selector(destructive:) key:@""];
-    } else if (![[selected objectForKey:@"temporary"] boolValue]) {
+    } else if (Unanswering(selected)) {
+        [self menu:menu title:@"Force Off…" action:@selector(destructive:) key:@""];
+    } else if (!Busy(selected) && ![[selected objectForKey:@"temporary"] boolValue]) {
         [self menu:menu title:@"Create Restore Point…" action:@selector(createPoint:) key:@""];
         [self menu:menu title:@"Restore Points" action:@selector(showRestorePoints:) key:@""];
         [self menu:menu title:@"Duplicate…" action:@selector(duplicateMachine:) key:@""];

@@ -68,7 +68,7 @@
 - (void)sharingHelp:(id)sender {
     [display releaseInput];
     [LMReview presentIn:window header:[self inset] title:@"Sharing with this machine"
-        explanation:@"Shut down the guest and open Settings in Machines. Turn on Share Text or Send Files. The guest needs spice-vdagent running in its desktop session.\n\nChoose a transfer from Machine Actions each time. You decide which text or file to send. No folders are shared."
+        explanation:@"Shut this machine down, then open its Settings and turn on Share Text or Send Files.\n\nEach time, choose from Machine Actions which text or file to send. No folders are shared.\n\nIf nothing arrives, install the “spice-vdagent” package in the machine and restart it."
         confirm:nil target:nil action:NULL];
 }
 - (void)reviewTransfer:(NSString *)verb heading:(NSString *)heading details:(NSString *)message confirm:(NSString *)confirm {
@@ -93,7 +93,7 @@
     struct stat st;
     if (![path isAbsolutePath] || lstat([path fileSystemRepresentation],&st) || !S_ISREG(st.st_mode)
         || st.st_size < 0 || st.st_size > 512LL*1024*1024) {
-        [self showProblem:@"Choose a file up to 512 MiB. Links and devices can’t be sent."];
+        [self showProblem:@"Choose a file up to 512 MB. Links and devices can’t be sent."];
         return;
     }
     Replace(&source,path);
@@ -109,7 +109,7 @@
     NSString *text = [[NSPasteboard generalPasteboard] stringForType:NSStringPboardType];
     NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
     if (![bytes length] || [bytes length] > 65536) {
-        [self showProblem:@"Copy up to 64 KiB of plain text on this computer first."];
+        [self showProblem:@"Copy some text on this computer first. It can be up to 64 KB."];
         return;
     }
     Replace(&input,bytes);
@@ -149,11 +149,12 @@
 - (void)transferFinished:(NSDictionary *)result success:(BOOL)success {
     Replace(&transferVerb,nil);
     [self layout];
-    if (canceling) [self notice:@"Transfer stopped"];
+    // Stopping can come after the last of it went over, so look at the answer.
+    if (canceling && !success) [self notice:@"Stopped. Check the machine before you try again"];
     else if (!success) {
         [display releaseInput];
         [LMReview presentIn:window header:[self inset] title:@"Couldn’t finish sharing"
-            explanation:[result objectForKey:@"error"] ?: @"Check that spice-vdagent is running in the guest and try again."
+            explanation:[result objectForKey:@"error"] ?: @"The machine didn’t answer. Check that it has finished starting, then try again."
             confirm:nil target:nil action:NULL];
     } else if ([result objectForKey:@"text"]) {
         [display releaseInput];

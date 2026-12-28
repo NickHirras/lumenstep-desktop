@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Exercise the installed CLI contract against a private, offline VM library."""
+import argparse
 import concurrent.futures
+import contextlib
+import errno
 import fcntl
 import json
 import os
 from pathlib import Path
 import platform
 import runpy
+import signal
 import socket
 import struct
 import subprocess
@@ -19,6 +23,16 @@ from test_guest import guest
 
 CLI = Path(__file__).with_name("lumen-vm").resolve()
 Monitor = runpy.run_path(str(CLI))["Monitor"]
+
+
+class DirectoryLock:
+    """Another lumen-vm at work on the same folder."""
+    def __init__(self, path):
+        self.fd = os.open(path, os.O_DIRECTORY)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+
+    def close(self):
+        os.close(self.fd)
 
 
 class Machines(unittest.TestCase):
@@ -423,6 +437,82 @@ class Machines(unittest.TestCase):
         self.vm("start", other["id"], rejected=True)
         # Remove the deliberately broken test entry so the cleanup can verify no worker survives.
         (first / "machine.json").write_text((folder / "machine.json").read_text())
+
+    def worker(self, row):
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.connect(row["vnc"])
+            return struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+
+    def test_machine_that_stops_answering(self):
+        # The host was too busy, or QEMU hangs. The machine keeps its name,
+        # nothing calls it stopped, and it can still be forced off.
+        ident = self.vm("create", self.img, "--memory", "512", "--name", "Tax Forms")["id"]
+        other = self.vm("start", self.vm("create", self.img, "--memory", "512")["id"])
+        pid = self.worker(self.vm("start", ident))
+        os.kill(pid, signal.SIGSTOP)
+        row = next(r for r in self.vm("list") if r["id"] == ident)
+        self.assertEqual((row["name"], row["state"]), ("Tax Forms", "unavailable"))
+        self.assertTrue(row["revision"])
+        self.assertIn("answering", self.vm("shutdown", ident, rejected=True)["error"])
+        self.vm("trash", ident, rejected=True)
+        self.vm("start", ident, rejected=True)
+        self.vm("force-off", ident, rejected=True)
+        self.assertEqual(self.vm("force-off", ident, "--yes", "--if-revision", row["revision"])["state"], "stopped")
+        self.assertEqual(self.vm("show", other["id"])["state"], "running")
+        self.assertEqual(self.vm("start", ident)["state"], "running")
+
+    def test_guest_that_sleeps_is_running(self):
+        engine = runpy.run_path(str(CLI))
+        monitor = engine["Monitor"].__new__(engine["Monitor"])
+        for status, state in (("suspended", "running"), ("io-error", "paused"), ("internal-error", "unavailable")):
+            monitor.call = lambda _, status=status: {"status": status}
+            self.assertEqual(monitor.state(), state)
+
+    def test_what_a_power_cut_leaves(self):
+        ident = self.vm("create", self.img)["id"]
+        folder = self.library / ident
+        for name in (".saving-ab12cd_9", "tmpab12cd_9"):
+            (folder / name).write_text("{")
+        (folder / "tmp notes").write_text("mine")
+        self.vm("save-point", ident, "--name", "First", rejected=True)  # Never remove what we did not make.
+        self.assertEqual({p.name for p in folder.iterdir()} & {".saving-ab12cd_9", "tmpab12cd_9", "tmp notes"}, {"tmp notes"})
+        (folder / "tmp notes").unlink()
+        self.vm("save-point", ident, "--name", "First")
+        old, fresh, busy = (self.library / f".{kind}-ab12cd_9" for kind in ("import", "duplicate", "point"))
+        for stage in (old, fresh, busy):
+            stage.mkdir(mode=0o700)
+            (stage / "disk").write_bytes(bytes(4096))
+        for stage in (old, busy):
+            os.utime(stage, (time.time() - 7200,) * 2)
+        with contextlib.closing(DirectoryLock(busy)):
+            self.vm("list")
+            self.assertEqual([p.exists() for p in (old, fresh, busy)], [False, True, True])
+        self.vm("trash", ident)
+
+    def test_a_long_copy_does_not_hold_up_the_library(self):
+        copying = self.vm("create", self.img, "--name", "Being copied")["id"]
+        self.vm("create", self.img, "--name", "Ready")
+        with contextlib.closing(DirectoryLock(self.library / copying)):
+            began = time.monotonic()
+            states = {row["name"]: row["state"] for row in self.vm("list")}
+            self.assertLess(time.monotonic() - began, 5)
+            self.assertEqual(states, {"Being copied": "busy", "Ready": "stopped"})
+        self.assertEqual(self.vm("show", copying)["state"], "stopped")
+
+    def test_full_disk_after_a_power_action(self):
+        from unittest.mock import patch
+        ident = self.vm("create", self.img, "--memory", "512")["id"]
+        self.vm("start", ident)
+        with patch.dict(os.environ, self.env):
+            engine = runpy.run_path(str(CLI))
+
+        def full(*_):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        args = argparse.Namespace(command="pause", if_revision=None, yes=False)
+        with patch.dict(engine["action"].__globals__, {"save": full}):
+            self.assertEqual(engine["machine"](self.library / ident, args)["state"], "paused")
+        shown = self.vm("show", ident)
+        self.assertEqual(self.vm("resume", ident, "--if-revision", shown["revision"])["state"], "running")
 
     def test_uefi_and_disc(self):
         image = self.home / "Test, disc.iso"

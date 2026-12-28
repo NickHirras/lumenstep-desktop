@@ -109,7 +109,7 @@ class ExchangeTest(unittest.TestCase):
             pass
         mismatch = struct.pack("3i", os.getpid() + 1, os.getuid(), os.getgid())
         with self.peer(idle_peer) as path:
-            with self.assertRaisesRegex(ValueError, "verify the virtual machine"):
+            with self.assertRaisesRegex(ValueError, "couldn’t be checked"):
                 vm_exchange.connect(path, mismatch)
 
     def test_send_text_only_on_matching_request(self):
@@ -185,8 +185,8 @@ class ExchangeTest(unittest.TestCase):
 
     def test_rejects_oversize_and_invalid_guest_text(self):
         prefix = CLIPBOARD_SELECTION + WORD.pack(1)
-        for payload, reason in ((b"X" * 65537, "invalid exchange"),
-                                (b"\xff", "valid UTF-8"), (b"\0", "null characters")):
+        for payload, reason in ((b"X" * 65537, "couldn’t be read"),
+                                (b"\xff", "machine can’t be read"), (b"\0", "machine can’t be read")):
             with self.subTest(reason=reason):
                 def scenario(sock):
                     self.capabilities(sock)
@@ -214,7 +214,7 @@ class ExchangeTest(unittest.TestCase):
                     self.closed(sock)
 
                 with self.peer(scenario) as path:
-                    with self.assertRaisesRegex(ValueError, "invalid exchange"):
+                    with self.assertRaisesRegex(ValueError, "couldn’t be read"):
                         vm_exchange.receive_text(path)
 
     def test_friendly_errors_for_no_clipboard_or_no_guest_agent(self):
@@ -227,7 +227,7 @@ class ExchangeTest(unittest.TestCase):
 
         for scenario in (no_clipboard, disconnected):
             with self.peer(scenario) as path:
-                with self.assertRaisesRegex(ValueError, "Start spice-vdagent"):
+                with self.assertRaisesRegex(ValueError, "spice-vdagent"):
                     vm_exchange.send_text(path, "test")
 
     def test_clipboard_deadline_and_input_validation(self):
@@ -240,7 +240,7 @@ class ExchangeTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "paste in the guest"):
                 vm_exchange.send_text(path, "expires")
         nonexistent = Path("/invalid/exchange")
-        for text, reason in (("é" * 32769, "64 KiB"), ("a\0b", "null"), ("\ud800", "Unicode")):
+        for text, reason in (("é" * 32769, "64 KB"), ("a\0b", "can’t be sent"), ("\ud800", "can’t be sent")):
             with self.assertRaisesRegex(ValueError, reason):
                 vm_exchange.send_text(nonexistent, text)
 
@@ -332,7 +332,7 @@ class ExchangeTest(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "filename"):
                 vm_exchange.send_file(path, None, name, 0, lambda *_: None)
         for size in (-1, 512 * 1024 * 1024 + 1, True):
-            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "512 MiB"):
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "512 MB"):
                 vm_exchange.send_file(path, None, "x", size, lambda *_: None)
 
 

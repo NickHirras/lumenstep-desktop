@@ -56,8 +56,8 @@ MAX_CLIPBOARD_CAP = 1 << 10
 FILE_DISABLED = 1 << 13
 DETAILED_ERRORS = 1 << 14
 
-UNSUPPORTED = "Start spice-vdagent in the guest’s graphical session to use Guest Exchange."
-INVALID = "The guest sent an invalid exchange message."
+UNSUPPORTED = "This machine isn’t ready to share. Sign in to its desktop first. If that doesn’t help, install the “spice-vdagent” package there and restart it."
+INVALID = "The machine sent something that couldn’t be read. Nothing was kept."
 
 
 class ExchangeCancelled(ValueError):
@@ -201,7 +201,7 @@ def connect(path: Path, expected_peer: bytes | None = None) -> socket.socket:
     try:
         directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
-        raise ValueError("Guest Exchange is unavailable for this virtual machine.") from None
+        raise ValueError("Sharing isn’t available for this machine. Turn it on in the machine’s Settings while it is shut down.") from None
     try:
         conn = _Connection(directory)
     except BaseException:
@@ -210,26 +210,26 @@ def connect(path: Path, expected_peer: bytes | None = None) -> socket.socket:
     try:
         info = os.fstat(directory)
         if info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise ValueError("The virtual machine’s exchange socket is not private.")
+            raise ValueError("This machine’s connection isn’t private, so nothing was shared. Shut the machine down and start it again.")
         try:
             fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise ValueError("Another Guest Exchange is already in progress.") from None
+            raise ValueError("Another transfer is already in progress. Wait for it to finish.") from None
 
         conn.settimeout(AGENT_TIMEOUT)
         info = path.lstat()
         if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
-            raise ValueError("The virtual machine’s exchange socket is not private.")
+            raise ValueError("This machine’s connection isn’t private, so nothing was shared. Shut the machine down and start it again.")
         conn.connect(os.fspath(path))
         peer = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
         _, uid, _ = struct.unpack("3i", peer)
         if uid != os.getuid() or (expected_peer is not None and peer != expected_peer):
-            raise ValueError("Cannot verify the virtual machine’s exchange owner.")
+            raise ValueError("This machine’s connection couldn’t be checked, so nothing was shared.")
         return conn
     except BaseException as error:
         conn.close()
         if isinstance(error, OSError):
-            raise ValueError("Guest Exchange is unavailable for this virtual machine.") from None
+            raise ValueError("Sharing isn’t available for this machine. Turn it on in the machine’s Settings while it is shut down.") from None
         raise
 
 
@@ -259,15 +259,15 @@ def _session(endpoint, clipboard):
 def send_text(path: Path | socket.socket, text: str) -> None:
     """Offer one approved string and fulfill the guest’s first text request."""
     if not isinstance(text, str) or "\0" in text:
-        raise ValueError("Choose plain text without null characters.")
+        raise ValueError("This text has characters that can’t be sent. Copy plain text, then try again.")
     if len(text) > MAX_TEXT:
-        raise ValueError("Guest Exchange supports up to 64 KiB of clipboard text.")
+        raise ValueError("Choose up to 64 KB of text.")
     try:
         encoded = text.encode("utf-8")
     except UnicodeEncodeError:
-        raise ValueError("Choose valid Unicode text.") from None
+        raise ValueError("This text has characters that can’t be sent. Copy plain text, then try again.") from None
     if len(encoded) > MAX_TEXT:
-        raise ValueError("Guest Exchange supports up to 64 KiB of clipboard text.")
+        raise ValueError("Choose up to 64 KB of text.")
     with _session(path, clipboard=True) as agent:
         deadline = time.monotonic() + CLIPBOARD_TIMEOUT
         try:
@@ -318,13 +318,13 @@ def receive_text(path: Path | socket.socket) -> str:
                     if UINT.unpack_from(data)[0] != UTF8:
                         raise ValueError("The guest clipboard does not contain plain text.")
                     if len(content) > MAX_TEXT:
-                        raise ValueError("Guest Exchange supports up to 64 KiB of clipboard text.")
+                        raise ValueError("Choose up to 64 KB of text.")
                     if b"\0" in content:
-                        raise ValueError("The guest clipboard text contains null characters.")
+                        raise ValueError("The text in the machine can’t be read. Copy plain text there, then try again.")
                     try:
                         return content.decode("utf-8")
                     except UnicodeDecodeError:
-                        raise ValueError("The guest clipboard does not contain valid UTF-8 text.") from None
+                        raise ValueError("The text in the machine can’t be read. Copy plain text there, then try again.") from None
         except TimeoutError:
             raise ValueError("No guest text arrived. Start again and copy the text in the guest.") from None
         except OSError:
@@ -364,7 +364,7 @@ def _accepted(status, expected):
 
 def _file_metadata(name, size):
     if type(size) is not int or not 0 <= size <= MAX_FILE:
-        raise ValueError("Guest Exchange supports files up to 512 MiB.")
+        raise ValueError("Choose a file up to 512 MB.")
     if (not isinstance(name, str) or not name.strip() or name in (".", "..")
             or not name.isprintable() or "/" in name or "\\" in name
             or len(name.encode("utf-8")) > 255):

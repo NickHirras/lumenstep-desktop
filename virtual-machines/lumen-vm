@@ -127,8 +127,8 @@ def validate(config):
         value = config[field]
         require(type(value) is int and low <= value <= high,
                 f"Choose a value between {low} and {high} for {field}.")
-    require(config.get("arch") in ARCHITECTURES, "Choose amd64 or arm64 for the machine’s architecture.")
-    require(config["network"] in ("off", "nat"), "Choose Off or NAT for networking.")
+    require(config.get("arch") in ARCHITECTURES, "Choose Intel/AMD or ARM for the machine’s processor.")
+    require(config["network"] in ("off", "nat"), "Choose whether this machine can use the network.")
     for key, default in FEATURES.items():
         require(type(config.get(key, default)) is bool, "Check this machine’s display and sharing settings.")
     sandbox = config.get("sandbox", False)
@@ -148,10 +148,53 @@ def validate(config):
             "Choose UEFI for an arm64 virtual machine.")
 
 
+# A power cut can leave one of these. Earlier builds used Python's own names.
+UNFINISHED = re.compile(r"\.saving-[a-z0-9_]{8}|tmp[a-z0-9_]{8}")
+STAGES = (".import-", ".clone-", ".duplicate-", ".point-")
+
+
+def drop_unfinished(folder):
+    # Only while holding the folder's lock, when nobody can still be writing.
+    with os.scandir(folder) as entries:
+        for child in entries:
+            if UNFINISHED.fullmatch(child.name):
+                with contextlib.suppress(OSError, ValueError):
+                    path = folder / child.name
+                    regular(path)
+                    path.unlink()
+
+
+@contextlib.contextmanager
+def staging(prefix):
+    # The lock says that the copy is still being made. It goes with the process.
+    with tempfile.TemporaryDirectory(dir=LIBRARY, prefix=prefix) as temp:
+        fd = os.open(temp, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield Path(temp)
+        finally:
+            os.close(fd)
+
+
+def drop_abandoned(folder):
+    # What a copy left when the computer lost power or the process was killed
+    # can be as large as a disk, and nothing in the library shows it.
+    with contextlib.suppress(OSError):
+        info = folder.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or time.time() - info.st_mtime < 3600:
+            return
+        fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            shutil.rmtree(folder)
+        finally:
+            os.close(fd)
+
+
 def write_json(folder, name, value):
     data = json.dumps(value).encode()
     require(len(data) <= MAX_CONFIG, "These settings are too large to save.")
-    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
+    with tempfile.NamedTemporaryFile(dir=folder, prefix=".saving-", delete=False) as out:
         try:
             out.write(data)
             out.flush()
@@ -428,8 +471,8 @@ def prepare_clone(destination, progress, personal=False):
 def clone(args):
     require(args.yes, "Review the system copy and confirm with --yes.")
     require(ARCH == "amd64" and os.path.isfile(CLONE_HELPER),
-            "Cloning requires the amd64 LumenStep installation with Btrfs.")
-    require(os.access("/dev/kvm", os.R_OK | os.W_OK), "Cloning requires access to KVM hardware virtualization.")
+            "This computer can’t be cloned. Cloning needs an Intel or AMD computer that was set up with the LumenStep installer.")
+    require(os.access("/dev/kvm", os.R_OK | os.W_OK), "Virtualization is turned off on this computer. Turn it on in the computer’s firmware settings, then try again.")
     folder = LIBRARY / uuid.uuid4().hex
     config = defaults()
     config.update(name=args.name if args.name is not None else "Clone of This Computer", disk=CLONE_SIZE // GiB,
@@ -439,8 +482,7 @@ def clone(args):
         config.update(id=folder.name, created=int(time.time()))
     validate(config)
     check_space(LIBRARY, GiB)
-    with tempfile.TemporaryDirectory(dir=LIBRARY, prefix=".clone-") as temp:
-        stage = Path(temp)
+    with staging(".clone-") as stage:
         size = prepare_clone(stage / "disk", args.progress, args.personal)
         config.update(disk=size // GiB, personal=args.personal)
         require(disk_info(stage / "disk", "raw") == size, "The system copy has the wrong size.")
@@ -484,8 +526,7 @@ def create(args):
         config[key] = default if getattr(args, key, None) is None else getattr(args, key) == "on"
     validate(config)
     folder = LIBRARY / uuid.uuid4().hex
-    with tempfile.TemporaryDirectory(dir=LIBRARY, prefix=".import-") as temp:
-        stage = Path(temp)
+    with staging(".import-") as stage:
         dest = stage / ("disc.iso" if kind == "iso" else "disk")
         if entry:
             check_space(stage, entry["size"])
@@ -573,13 +614,52 @@ class Monitor:
         status = self.call("query-status")["status"]
         if status == "io-error":
             return "paused"  # QEMU can continue after space has been freed.
+        if status == "suspended":
+            return "running"  # The guest went to sleep. Its screen and power button still work.
         if status in ("running", "paused"):
             return status
         return "unavailable"
 
 
+class Unanswering:
+    """A machine that runs, as its lease shows, but whose controls don't
+    answer. It can still be named, and forced off."""
+
+    def __init__(self, machine):
+        self.machine = str(uuid.UUID(machine)).encode()
+
+    def close(self):
+        pass
+
+    def state(self):
+        return "unavailable"
+
+    def eject(self):
+        raise ValueError("This machine isn’t answering. Wait a moment, then try again.")
+
+    def runs(self, process):
+        with contextlib.suppress(OSError, IndexError):
+            command = (process / "cmdline").read_bytes().split(b"\0")
+            return (process.stat().st_uid == os.getuid() and self.machine in command and
+                    os.path.basename(command[0]).startswith(b"qemu-system-"))
+        return False
+
+    def call(self, command):
+        require(command == "quit", "This machine isn’t answering. Wait a moment, then try again.")
+        # Its socket takes no more connections by now, so look for the process.
+        process = next((p for p in Path("/proc").iterdir() if p.name.isdecimal() and self.runs(p)), None)
+        require(process, "Couldn’t find the running machine. Refresh before continuing.")
+        fd = os.pidfd_open(int(process.name))
+        try:
+            # The number can have gone to another process before it was held.
+            require(self.runs(process), "The running machine changed. Refresh before continuing.")
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+        finally:
+            os.close(fd)
+
+
 def copy_sparse_template(template, destination):
-    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as out, open(template, "rb") as src:
+    with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".saving-", delete=False) as out, open(template, "rb") as src:
         try:
             offset = 0
             while True:
@@ -602,7 +682,7 @@ def command(folder, config, lease, kvm):
     guest_arch = config["arch"]
     arm = guest_arch == "arm64"
     binary = "/usr/bin/qemu-system-" + ("aarch64" if arm else "x86_64")
-    require(os.path.isfile(binary), f"Install QEMU for {guest_arch} to start this virtual machine.")
+    require(os.path.isfile(binary), "This computer is missing the software to run this machine. Install “qemu-system” from Store, then try again.")
     runtime = controls(folder, config)
     disk_name, variables_name = slot_files(config.get("active", "base"))
     require((folder / disk_name).exists(), "The virtual disk is missing. Check whether its files were moved in Files.")
@@ -629,7 +709,7 @@ def command(folder, config, lease, kvm):
     if config["firmware"] == "uefi":
         code, template = FIRMWARE[guest_arch]
         require(os.path.isfile(code) and os.path.isfile(template),
-                f"Install UEFI firmware for {guest_arch} to start this virtual machine.")
+                "This computer is missing the startup firmware for this machine. Install Virtual Machines again from Store.")
         variables = folder / variables_name
         if not variables.exists():
             copy_sparse_template(template, variables)
@@ -906,8 +986,7 @@ def point_action(folder, config, args):
             updated["sandbox"] = True
         validate(updated)
         target = LIBRARY / uuid.uuid4().hex
-        with tempfile.TemporaryDirectory(dir=LIBRARY, prefix=".duplicate-") as tmp:
-            stage = Path(tmp)
+        with staging(".duplicate-") as stage:
             copy_slot(folder, config, source, stage, "base", True, files, args.progress)
             save(stage, updated)
             require(contents(folder, config) == files, "The source machine changed. Review it again.")
@@ -927,8 +1006,7 @@ def point_action(folder, config, args):
     else:
         saved = make_point(config, new_slot, args.name, False, files)
     updated["points"] = [saved, *points]
-    with tempfile.TemporaryDirectory(dir=LIBRARY, prefix=".point-") as tmp:
-        stage = Path(tmp)
+    with staging(".point-") as stage:
         copy_slot(folder, config, source, stage, new_slot, False, files, args.progress)
         require(contents(folder, config) == files, "This machine changed. Review it again.")
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -1011,7 +1089,7 @@ def boot_tips(item):
                     "A data disk alone can’t start a machine.")
     if item["os"] == "ubuntu" and item["memory"] < 4096:
         tips.append("Ubuntu may need more memory for the desktop. If this computer has enough free memory, "
-                    "try 4096 MiB or more in Settings while shut down.")
+                    "try 4096 MB or more in Settings while shut down.")
     if live and item.get("acceleration") == "tcg":
         tips.append("Software emulation can take several minutes to start. Give it time if the screen is blank.")
     if item["arch"] == "amd64":
@@ -1230,6 +1308,7 @@ def lock_folder(stack, folder, wait=True):
     st = os.fstat(fd)
     require(os.path.samestat(st, folder.lstat()) and st.st_uid == os.getuid() and not st.st_mode & 0o077,
             "The machine folder changed or is not private.")
+    drop_unfinished(folder)
     return fd
 
 
@@ -1265,6 +1344,8 @@ def action(folder, config, args, lease, monitor):
     if verb in ("pause", "resume", "shutdown", "force-off"):
         allowed = {"pause": ("running",), "resume": ("paused",), "shutdown": ("running",),
                    "force-off": ("running", "paused", "unavailable")}[verb]
+        require(state != "unavailable" or verb == "force-off",
+                "This machine isn’t answering. Wait a moment, or choose Force Off.")
         require(monitor and state in allowed, "The power state changed. Refresh before continuing.")
         if verb == "force-off":
             require(args.yes, "Force off can lose unsaved work in the guest. Use --yes to confirm.")
@@ -1274,13 +1355,18 @@ def action(folder, config, args, lease, monitor):
             deadline = time.monotonic() + 3
             while running(lease) and time.monotonic() < deadline:
                 time.sleep(.04)
-            require(not running(lease), "Power off requested. Refresh to check whether it stopped.")
+            require(not running(lease), "The machine is taking a while to stop. Refresh in a moment.")
             state = "stopped"
         elif verb != "shutdown":
             state = monitor.state()
         # ACPI power button delivery is a request, not an acknowledgement of shutdown.
-        save(folder, config)
-        return record(folder, config, state)
+        # The action has happened by now, so a full disk must not report it as failed.
+        updated = dict(config)
+        try:
+            save(folder, updated)
+        except OSError:
+            updated = config
+        return record(folder, updated, state)
     if verb == "eject":
         require(config["media"], "There is no disc in this machine.")
         if monitor:
@@ -1336,11 +1422,11 @@ def action(folder, config, args, lease, monitor):
 
 
 @contextlib.contextmanager
-def locked_machine(folder):
+def locked_machine(folder, wait=True):
     require(ID.fullmatch(folder.name) and folder.parent == LIBRARY and folder.exists(),
             "Cannot find this virtual machine. Refresh the library or check the ID.")
     with contextlib.ExitStack() as stack:
-        lock_folder(stack, folder)
+        lock_folder(stack, folder, wait)
         config = read_config(folder)
         require(config.get("id", folder.name) == folder.name, "The machine’s identity changed.")
         finish_slot(folder, config)
@@ -1349,7 +1435,12 @@ def locked_machine(folder):
         regular(folder / "lease")
         monitor = None
         if running(lease):
-            monitor = stack.enter_context(contextlib.closing(Monitor(controls(folder, config) / "qmp", folder.name)))
+            path = controls(folder, config) / "qmp"
+            try:
+                monitor = Monitor(path, folder.name)
+            except OSError:  # It timed out, or the socket is gone.
+                monitor = Unanswering(folder.name)
+            stack.enter_context(contextlib.closing(monitor))
         yield config, lease, monitor
 
 
@@ -1358,7 +1449,7 @@ def exchange(folder, args):
     actions and library refreshes proceed even if the guest stops responding."""
     import vm_exchange
     def cancel(*_):
-        raise vm_exchange.ExchangeCancelled("Transfer stopped. Check the guest before retrying.")
+        raise vm_exchange.ExchangeCancelled("Sharing was stopped. Check the machine for the file or text before you try again.")
 
     signal.signal(signal.SIGTERM, cancel)
     signal.signal(signal.SIGINT, cancel)
@@ -1368,7 +1459,7 @@ def exchange(folder, args):
         require(not sys.stdout.isatty(), "Use --json or redirect the text to a file.")
     if verb == "send-text":
         data = sys.stdin.buffer.read(vm_exchange.MAX_TEXT + 1)
-        require(0 < len(data) <= vm_exchange.MAX_TEXT, "Choose up to 64 KiB of plain text.")
+        require(0 < len(data) <= vm_exchange.MAX_TEXT, "Choose up to 64 KB of plain text.")
         text = data.decode("utf-8")
     with locked_machine(folder) as (config, lease, monitor):
         require(not config["trashed"] and monitor and monitor.state() == "running",
@@ -1396,16 +1487,16 @@ def exchange(folder, args):
             info = args.path.lstat()
             require(stat.S_ISREG(info.st_mode) and source_id(info) == args.if_source,
                     "The file changed. Choose it again.")
-            require(info.st_size <= vm_exchange.MAX_FILE, "Choose a file up to 512 MiB.")
+            require(info.st_size <= vm_exchange.MAX_FILE, "Choose a file up to 512 MB.")
             with open_image(args.path, args.if_source, allow_empty=True) as stream:
                 vm_exchange.send_file(channel, stream, args.path.name, info.st_size, progress)
     return result
 
 
-def machine(folder, args):
+def machine(folder, args, wait=True):
     if args.command in EXCHANGE:
         return exchange(folder, args)
-    with locked_machine(folder) as (config, lease, monitor):
+    with locked_machine(folder, wait) as (config, lease, monitor):
         if config.get("temporary") and not monitor:
             # Crash recovery, including a canceled hand-off between clone
             # and start. An already-booted copy must never start again.
@@ -1442,13 +1533,28 @@ def guest_exec(folder, args):
         return dict(id=folder.name, **agent.result())
 
 
+def listed(folder, args):
+    # A restore point or a duplicate holds the lock for as long as its copy
+    # takes. The rest of the library must not wait for it.
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            return machine(folder, args, wait=False)
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return record(folder, read_config(folder), "busy")
+            time.sleep(.05)
+
+
 def library(args):
     machines, trash = [], []
     for folder in LIBRARY.iterdir():
         if not ID.fullmatch(folder.name):
+            if folder.name.startswith(STAGES):
+                drop_abandoned(folder)
             continue
         try:
-            item = machine(folder, args)
+            item = listed(folder, args)
             if item is None:
                 continue
         except (OSError, ValueError, KeyError, TypeError, AttributeError):

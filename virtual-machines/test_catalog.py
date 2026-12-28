@@ -147,7 +147,7 @@ class Catalog(unittest.TestCase):
         self.destination.unlink()
         self.https.reset_mock()
         self.https.side_effect = [Response(status=503)]
-        self.assert_failed("HTTP 503")
+        self.assert_failed("download website")
         self.https.assert_called_once()
 
     def test_timeout_and_cancellation_remove_partial_file(self):

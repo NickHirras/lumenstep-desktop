@@ -77,7 +77,8 @@ static NSString *VMArchTitle(NSString *arch) {
 static NSString *VMState(NSDictionary *machine) {
     NSString *state = [machine objectForKey:@"state"];
     NSString *label = [state isEqual:@"running"] ? @"Running" : [state isEqual:@"paused"] ? @"Paused" :
-        [state isEqual:@"stopped"] ? @"Shut down" : @"Unavailable";
+        [state isEqual:@"stopped"] ? @"Shut down" : [state isEqual:@"busy"] ? @"Being copied" :
+        [[machine objectForKey:@"revision"] length] ? @"Not responding" : @"Can’t be opened";
     if ([[machine objectForKey:@"temporary"] boolValue])
         return [@"Temporary sandbox · " stringByAppendingString:label];
     return [[machine objectForKey:@"sandbox"] boolValue] ? [@"Sandbox · " stringByAppendingString:label] : label;
@@ -105,17 +106,17 @@ static NSString *VMName(NSArray *machines, NSDictionary *machine) {
 
 static NSString *VMMemory(NSDictionary *machine) {
     NSInteger memory = [[machine objectForKey:@"memory"] integerValue];
-    return memory % 1024 ? [NSString stringWithFormat:@"%ld MiB", (long)memory] :
-        [NSString stringWithFormat:@"%ld GiB", (long)memory / 1024];
+    return memory % 1024 ? [NSString stringWithFormat:@"%ld MB", (long)memory] :
+        [NSString stringWithFormat:@"%ld GB", (long)memory / 1024];
 }
 
 static NSString *VMSize(NSNumber *value) {
     if (!value) return @"—";
     unsigned long long bytes = [value unsignedLongLongValue];
-    if (bytes >= (1ULL << 40)) return [NSString localizedStringWithFormat:@"%.4g TiB", bytes / 1099511627776.0];
-    if (bytes >= (1ULL << 30)) return [NSString localizedStringWithFormat:@"%.4g GiB", bytes / 1073741824.0];
-    if (bytes >= (1ULL << 20)) return [NSString localizedStringWithFormat:@"%.4g MiB", bytes / 1048576.0];
-    if (bytes >= (1ULL << 10)) return [NSString localizedStringWithFormat:@"%.4g KiB", bytes / 1024.0];
+    if (bytes >= (1ULL << 40)) return [NSString localizedStringWithFormat:@"%.4g TB", bytes / 1099511627776.0];
+    if (bytes >= (1ULL << 30)) return [NSString localizedStringWithFormat:@"%.4g GB", bytes / 1073741824.0];
+    if (bytes >= (1ULL << 20)) return [NSString localizedStringWithFormat:@"%.4g MB", bytes / 1048576.0];
+    if (bytes >= (1ULL << 10)) return [NSString localizedStringWithFormat:@"%.4g KB", bytes / 1024.0];
     return [NSString localizedStringWithFormat:@"%llu B", bytes];
 }
 
