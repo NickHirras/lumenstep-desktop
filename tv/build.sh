@@ -10,12 +10,12 @@ cat > "$app/Resources/Info-gnustep.plist" <<'PLIST'
     NSExecutable = LumenWatch;
     NSPrincipalClass = NSApplication;
     ApplicationName = "Watch";
-    ApplicationDescription = "Video files, live IPTV channels, XMLTV program guide and DVR recordings";
+    ApplicationDescription = "Play your videos, watch live TV and record programs";
     NSTypes = (
         {
             NSUnixExtensions = ( "m3u", "m3u8" );
             NSRole = Viewer;
-            NSHumanReadableName = "IPTV Playlist";
+            NSHumanReadableName = "TV Channel List";
         },
         {
             NSUnixExtensions = ( "mp4", "mkv", "webm", "mov", "qt", "m4v", "avi", "ogv",
