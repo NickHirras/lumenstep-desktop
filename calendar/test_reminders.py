@@ -107,7 +107,9 @@ class Reminders(unittest.TestCase):
         time.tzset()
 
     def event(self, title, due, before=15, extra='', alarms=None, place='', uid=None):
-        """An event whose alert, BEFORE minutes ahead of it, is DUE seconds from now."""
+        """An event whose alert, BEFORE minutes ahead of it, is DUE seconds from now.
+
+        A busy computer needs some of them to read the calendar: what is new and already past is not given."""
         start = self.now() + timedelta(seconds=due, minutes=before)
         self.events[uid or title] = (
             f'BEGIN:VEVENT\nUID:{uid or title}\nSUMMARY:{title}\nLOCATION:{place}\nDTSTART:{start:%Y%m%dT%H%M%S}\n'
@@ -168,7 +170,7 @@ class Closed(Reminders):
     """No window at all."""
 
     def test_given_once_snoozed_and_opened(self):
-        start = self.event('Dentist', 2, place='Main St 4')
+        start = self.event('Dentist', 4, place='Main St 4')
         self.service()
         self.given('Dentist', settle=1.5)
         entry = self.entry('Dentist')
@@ -183,7 +185,7 @@ class Closed(Reminders):
         self.set_clock(301)
         self.given('Dentist')
         HOST.activate(self.entry('Dentist'), 'default')
-        self.wait(self.opened.exists, 'Calendar was not opened')
+        self.wait(lambda: self.opened.exists() and self.opened.read_text(), 'Calendar was not opened')
         self.assertEqual(self.opened.read_text(), f'-SelectEvent Dentist -SelectDate {start:%Y-%m-%d}\n')
         self.set_clock(700)
         spin(.5)
@@ -235,7 +237,7 @@ class Closed(Reminders):
 
     def test_changes_to_the_calendar(self):
         self.service()
-        self.event('Added', 2)
+        self.event('Added', 4)
         self.given('Added')
         self.events.clear()
         self.save()
@@ -245,16 +247,16 @@ class Closed(Reminders):
         spin(1)
         self.assertEqual(HOST.shown, [])
         # A second alert for one date takes the place of the first.
-        self.event('Two alerts', 1, before=30, alarms=[30, 20])
+        self.event('Two alerts', 4, before=30, alarms=[30, 20])
         self.given('Two alerts')
         self.set_clock(602)
         self.given('Two alerts')
         self.assertEqual(self.showing(), ['Two alerts'])
 
     def test_repeating(self):
-        start = self.event('Walk', 2, extra='RRULE:FREQ=DAILY\n')
+        start = self.event('Walk', 4, extra='RRULE:FREQ=DAILY\n')
         tomorrow = start + timedelta(days=1)
-        self.event('Walk later', 2 + 86400 + 3600, uid=f'LumenOccurrence-{tomorrow:%Y-%m-%d}-Walk')
+        self.event('Walk later', 4 + 86400 + 3600, uid=f'LumenOccurrence-{tomorrow:%Y-%m-%d}-Walk')
         self.service()
         self.given('Walk')
         HOST.close(self.entry('Walk'))
@@ -267,9 +269,9 @@ class Closed(Reminders):
         self.given('Walk')
 
     def test_another_process_goes_on_from_there(self):
-        self.event('Answered', 1)
-        start = self.event('Unanswered', 1)
-        self.event('Asleep', 1)
+        self.event('Answered', 4)
+        start = self.event('Unanswered', 4)
+        self.event('Asleep', 4)
         first = self.service()
         self.given('Answered', 'Unanswered', 'Asleep')
         HOST.close(self.entry('Answered'))
@@ -296,7 +298,7 @@ class Closed(Reminders):
         self.assertEqual(HOST.shown, [])
 
     def test_time_zone(self):
-        self.event('Local time', 2 + 3600)
+        self.event('Local time', 4 + 3600)
         self.service()
         spin(.3)
         self.zone('America/Halifax')     # an hour ahead: the event's own hour comes sooner
@@ -363,14 +365,14 @@ class Window(Reminders):
         subprocess.run(['xdotool', 'windowfocus', self.win, 'key', key])
 
     def test_open_and_closed_around_an_alert(self):
-        start = self.event('First', 1)
+        start = self.event('First', 4)
         self.service()
         self.given('First')
         window = self.window()       # opened on an alert that waits
         self.wait(lambda: 'reminder alert: First' in self.text(), 'the window does not show it')
         self.assertRegex(self.text(), rf'reminder alert: First, (Tomorrow, )?{self.hour(start)}')
         subprocess.run(['import', '-window', self.win, str(OUT / 'waiting.png')])
-        self.event('Second', 2)      # one that comes due while it is open
+        self.event('Second', 4)      # one that comes due while it is open
         self.given('Second')
         self.close(window)
         self.assertEqual((HOST.shown, sorted(self.showing())), ([], ['First', 'Second']))
@@ -385,7 +387,7 @@ class Window(Reminders):
         self.assertEqual(HOST.shown, [])
 
     def test_snoozed_across_a_close(self):
-        self.event('Tea', 1)
+        self.event('Tea', 4)
         self.service()
         window = self.window()
         self.given('Tea')
@@ -397,21 +399,21 @@ class Window(Reminders):
         self.given('Tea')
 
     def test_the_window_stands_in(self):
-        self.event('Alone', 4)
         service = self.service()
         window = self.window()
+        self.event('Alone', 4)
         service.kill()
         service.wait()
         self.wait(lambda: 'given by this process' in self.text().split('given by another')[-1], 'nobody gives the alerts')
         self.given('Alone')
         self.start()                 # the session starts it again. It waits for its turn.
-        self.event('Meanwhile', 1)
+        self.event('Meanwhile', 4)
         self.given('Meanwhile')
         self.press('Escape')
         self.press('Escape')
         self.wait(lambda: self.showing() == [], 'not answered')
         self.close(window)
-        self.event('Afterwards', 1)
+        self.event('Afterwards', 4)
         self.given('Afterwards')
 
 
