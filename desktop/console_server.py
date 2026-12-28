@@ -71,6 +71,8 @@ def assistant(broker, argv):
 
 
 class ConsoleServer(SeatServer):
+    schedule_source = None
+
     def __init__(self, desktop, programs, glib):
         self.desktop = desktop
         self.programs = programs
@@ -79,7 +81,6 @@ class ConsoleServer(SeatServer):
         super().__init__(glib, 'console')
         from console_automation import Scheduler
         self.scheduler = Scheduler(desktop)
-        self.schedule_source = None
         self._watch_schedules()
 
     def _watch_schedules(self):
