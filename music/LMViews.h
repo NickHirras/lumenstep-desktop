@@ -177,6 +177,8 @@ typedef enum {
 - (void)rescanLibrary:(id)sender;
 
 // Inspector & Search
+- (void)toggleSidebar:(id)sender;
+- (void)resetSidebar:(id)sender;
 - (void)toggleInspector:(id)sender;
 - (void)focusSearch:(id)sender;
 - (void)selectTrack:(LMTrack *)track;

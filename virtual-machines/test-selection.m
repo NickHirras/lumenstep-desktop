@@ -23,6 +23,19 @@ static NSDictionary *library(NSArray *machines) {
 - (id)listView { return list; }
 - (NSWindow *)theWindow { return window; }
 - (id)act { return primary; }
+- (void)checkSidebar {
+    NSSize size = [surface bounds].size;
+    [window setContentSize:NSMakeSize(900,1440)];
+    [self layout];
+    [self showLibrary:nil];
+    NSCAssert([detailsScroll isHidden] && ![sidebar isHidden],@"portrait library");
+    [self selectMachine:selected open:YES];
+    NSCAssert([sidebar isHidden] && ![detailsScroll isHidden] && !job && !viewing,
+              @"opening a portrait row shows its details without starting a guest");
+    [window setContentSize:size];
+    [self layout];
+    NSCAssert(![sidebar isHidden] && ![detailsScroll isHidden],@"landscape library");
+}
 @end
 
 static int check(void) {
@@ -47,6 +60,7 @@ static int check(void) {
     NSCAssert(![owner chosen] && [[owner heading] isEqual:@"Create a virtual machine"],@"an empty library says how to begin");
     [owner receivedLibrary:library([NSArray arrayWithObject:a])];
     NSCAssert([[owner chosen] isEqual:@"a"],@"the first machine of an empty library is shown");
+    [owner checkSidebar];
     [pool drain];
     puts("Virtual Machines: selection when the library changes passed");
     return 0;

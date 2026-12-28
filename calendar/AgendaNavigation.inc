@@ -2,6 +2,7 @@
 // One focus order for keyboard and AT-SPI. The selected day is the entry
 // point to its agenda, including events collapsed into an overflow badge.
 - (NSArray *)filters {
+    if (!side) return [NSArray array];
     return [[self localCalendars] arrayByAddingObjectsFromArray:[accounts calendars]?:[NSArray array]];
 }
 

@@ -8,6 +8,7 @@
 #include "StoreWorker.inc"
 #import "StoreKinds.h"
 #import "../kit/LumenUtility.inc"
+#import "../kit/LumenSidebar.inc"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenSegments.inc"
 #import "../kit/LumenTransition.inc"
@@ -2270,6 +2271,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     return @"Choose another section, or show All.";
 }
 
+- (void)sidebarShowPage:(LMPane)destination { showNavigation = destination == LMNavigation; }
 - (void)layoutMainWindow {
     if (arranging || !activityButton) return;
     arranging = YES;
@@ -2288,7 +2290,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     // 164-unit trailing controls + drag reservation (LMHeaderControlsInset() + LMSizeDragMin).
     CGFloat trailingHeaderReserve = LMHeaderControlsInset() + LMSizeDragMin; // 164
     CGFloat preliminaryNavW = (w >= ceil(LMLayoutNavigationMin * scale) + LMLayoutDetailMin)
-        ? LMPreferredWidth(0, LMLayoutNavigationInitial, ceil(LMLayoutNavigationMin * scale), LMLayoutNavigationMax) : 0;
+        ? LMPreferredWidth(LMSidebarPreferences(surface).navigationWidth, LMLayoutNavigationInitial, ceil(LMLayoutNavigationMin * scale), LMLayoutNavigationMax) : 0;
     CGFloat integratedLead = MAX(preliminaryNavW + inset, LMHeaderLeadingInset() + 72);
     CGFloat integratedSpan = (w - trailingHeaderReserve) - integratedLead;
     integratedHeader = hasDesktopHeader && (buttonH <= LMSizeHeader - LMSpace2) && (integratedSpan >= 260 * scale);
@@ -2301,15 +2303,14 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         .page = showNavigation ? LMNavigation : LMDetail,
         .navigationMin = ceil(LMLayoutNavigationMin * scale)
     };
-    LMLayout layout = LMColumns(work, options);
+    LMLayout layout = LMSidebarColumns(surface,self,@selector(layoutMainWindow),work,options);
     BOOL compact = NSIsEmptyRect(layout.navigation) || NSIsEmptyRect(layout.detail);
     if (!compact) showNavigation = NO;
     BOOL navOnly = NSIsEmptyRect(layout.detail);
     BOOL showPage = [self showPage], list = !showPage && !editingRepo;
     BOOL focusPage = showPage && [window firstResponder] == results;
     BOOL focusResults = list && [window firstResponder] == page;
-    if (NSIsEmptyRect(layout.navigation) && [window firstResponder] == navigation)
-        [window makeFirstResponder:back];
+    BOOL leavingNavigation = NSIsEmptyRect(layout.navigation) && [window firstResponder] == navigation;
     [sidebar setHidden:NSIsEmptyRect(layout.navigation)];
     if (![sidebar isHidden]) {
         [sidebar setFrame:layout.navigation];
@@ -2472,6 +2473,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (![listScroll isHidden]) { [listScroll setFrame:body]; [results fit:[listScroll contentSize]]; }
     if (![pageScroll isHidden]) { [pageScroll setFrame:body]; [self updatePage]; }
 
+    if (navOnly && [self canNavigate]) [window makeFirstResponder:navigation];
+    if (leavingNavigation) [window makeFirstResponder:back];
     if (!navOnly && focusPage) [window makeFirstResponder:page];
     if (!navOnly && focusResults) [window makeFirstResponder:results];
     surface->footerTopY = foot;

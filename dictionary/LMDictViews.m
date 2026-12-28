@@ -3,6 +3,7 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenSidebar.inc"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
@@ -478,7 +479,7 @@ static NSString *headword(id item) {
     [self appearance:nil];
     [[LMLifetime shared] handleTerminationOnMainThread];
     [window makeKeyAndOrderFront:nil];
-    [window makeFirstResponder:field];
+    [window makeFirstResponder:[field isHidden] ? (NSView *)text : field];
     [self syncLoadingProgress:NO];
     pendingWord = [cleanWord(launchArgument(@"-Define")) copy];
     worker = [NSOperationQueue new];
@@ -563,8 +564,13 @@ static NSString *headword(id item) {
     }
 }
 
+- (void)sidebarShowPage:(LMPane)pane { page = pane; }
+
 - (void)layout {
     if (!text) return;
+    // AppKit may advance focus to the window menu as soon as we hide the
+    // search field. Remember the control that owns its shared field editor.
+    NSResponder *focus = [field currentEditor] ? (NSResponder *)field : [window firstResponder];
     LMTextCapture(text,&anchor);
     LMPalette p = LMPaletteCurrent();
     NSRect bounds = [surface bounds];
@@ -580,7 +586,7 @@ static NSString *headword(id item) {
     NSRect work = NSMakeRect(0,top,w,h-top-LMSizeControl);
     LMColumnOptions options = {.hasList=YES,.page=page,.listWidth=LMLayoutListInitial*scale,
         .listMin=LMLayoutListMin*scale,.detailMin=LMLayoutDetailMin*scale,.rtl=rtl};
-    LMLayout layout = LMColumns(work,options);
+    LMLayout layout = LMSidebarColumns(surface,self,@selector(layout),work,options);
     NSRect left = layout.list, right = layout.detail;
     compact = NSIsEmptyRect(left) || NSIsEmptyRect(right);
     LMDictSurface *root = (LMDictSurface *)surface;
@@ -666,6 +672,8 @@ static NSString *headword(id item) {
     [self layoutFooter];
     [surface setNeedsDisplay:YES];
     [self update];
+    if ([focus isKindOfClass:[NSView class]] && [(NSView *)focus isHiddenOrHasHiddenAncestor])
+        [window makeFirstResponder:page==LMDetail ? (NSView *)text : list];
 }
 - (NSString *)currentEmptyHint {
     if (!store) return @"Opening offline dictionaries…";
@@ -990,6 +998,7 @@ static NSString *headword(id item) {
         [[scope lastItem] setRepresentedObject:[db dictId]];
     }
     [[NSApp delegate] performSelector:@selector(installMainMenu)];
+    [LMSidebarFor(surface,NO) installMenu:nil];
     NSDictionary *saved = [history resume];
     if (pendingWord) {
         NSString *target = [pendingWord autorelease];
@@ -1319,7 +1328,10 @@ static NSString *headword(id item) {
     }
     if (c == NSF6FunctionKey) {
         if (compact) [self changePane:self];
-        else [window makeFirstResponder:[window firstResponder] == text ? (NSView *)list : text];
+        else {
+            page = [window firstResponder] == text ? LMList : LMDetail;
+            [window makeFirstResponder:page == LMList ? (NSView *)list : text];
+        }
         return YES;
     }
     if (c == 27 && [sidebar isHidden]) { [self changePane:self]; return YES; }

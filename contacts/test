@@ -94,7 +94,13 @@ click 83 136
 click 1038 114
 import -window "$win" edit.png
 click 730 168
-xdotool key Home shift+End type --delay 65 'Avery-Rose'
+# An active field keeps both its draft and its caret when the surrounding
+# panes fold. Use GNUstep's X command modifier for Toggle Sidebar.
+eval "$(xdotool getwindowgeometry --shell "$win")"
+xdotool key Home shift+End type --delay 65 'Avery-'
+xdotool key alt+b sleep .25 windowsize "$win" 880 940 sleep .35
+xdotool type --delay 65 'Rose'
+xdotool windowsize "$win" "$WIDTH" "$HEIGHT" sleep .35 key alt+b sleep .25
 click 1020 696
 grep -q 'Contact saved: Avery-Rose Morgan' run.log
 import -window "$win" edited.png

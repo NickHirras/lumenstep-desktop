@@ -6,6 +6,7 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenSidebar.inc"
 #import "../kit/LumenTransition.inc"
 #import "../kit/LumenSegments.inc"
 #import "../kit/LumenForm.inc"
@@ -1149,6 +1150,8 @@ static NSString *lrFullDateString(NSDate *date) {
     mark = [self button:@"Mark Visible Read" action:@selector(markAllReadAction:)];
     focus = [self button:@"Focus" action:@selector(toggleReadingMode:)];
     more = [self button:@"More" action:@selector(showMore:)];
+    toggleSidebar = [self button:@"Toggle Sidebar" action:@selector(toggleSidebar:)];
+    [toggleSidebar setIcon:LMIconColumns];
     folders = [self button:@"Folders" action:@selector(showFolders:)];
     back = [self button:@"Articles" action:@selector(showList:)];
     importButton = [self buttonIn:navPane title:@"Import…" action:@selector(importOPMLAction:)];

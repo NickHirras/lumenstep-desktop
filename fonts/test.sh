@@ -35,6 +35,8 @@ podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 
     python3 /desktop/decorations.py
     cp -r /desktop/config /tmp/config
     sed -i "/<keyboard>/a <keybind key=\"F7\"><action name=\"MoveTo\" x=\"230\" y=\"136\"/></keybind>" /tmp/config/rc.xml
+    sed -i "/<keyboard>/a <keybind key=\"F8\"><action name=\"ResizeTo\" width=\"760\" height=\"840\"/><action name=\"MoveTo\" x=\"230\" y=\"50\"/></keybind>" /tmp/config/rc.xml
+    sed -i "/<keyboard>/a <keybind key=\"F9\"><action name=\"ResizeTo\" width=\"1140\" height=\"740\"/><action name=\"MoveTo\" x=\"230\" y=\"136\"/></keybind>" /tmp/config/rc.xml
     LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen timeout 140 dbus-run-session -- \
         /opt/lumen/labwc-native -C /tmp/config -S "bash -x /work/fonts/native-test" 2>/out/labwc.log'
 test -s "$out/passed"

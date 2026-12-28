@@ -93,7 +93,15 @@ logged /out/chess.log "UCI engine ready: Stockfish"
 point 1580 980
 sleep 0.3
 grim /shots/01-start-slate.png
-shows start 'Chessboard, White at bottom' 'e2, White pawn'
+shows start 'Chessboard, White at bottom' 'e2, White pawn' 'Resize Moves'
+ctrl b
+shows folded 'Show Moves' 'Chessboard, White at bottom'
+hides folded 'list box Move history'
+grim /shots/07-folded.png
+wtype -k F6
+shows moves 'list box Move history.*focused' 'Resize Moves'
+wtype -k F6
+shows back 'e2, White pawn.*focused'
 wtype -s 60 -k space
 shows source 'e2, White pawn, selected'
 wtype -s 60 -k Up -k Up

@@ -37,6 +37,8 @@ logged() {
     echo "Not in $2: $1" >&2
     return 1
 }
+# tail -f on a device is unavailable in some container runtimes.
+touch "$rt_dir/empty"
 set_appearance light
 LUMEN_CALENDAR_ALARM_TEST=1 LUMEN_CALENDAR_TEST_DATE=1 bash /demo/start >run.log 2>&1 &
 pid=$!
@@ -55,6 +57,14 @@ logged "Verified draft persistence, non-blocking session exit, checkpoint failur
 click() {
     xdotool mousemove --window "$win" "$1" "$2" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .2
 }
+# In portrait the grid and agenda share one page slot. Exercise the
+# visible switch, select another day there and return by keyboard.
+eval "$(xdotool getwindowgeometry --shell "$win")"
+xdotool windowsize "$win" 880 940 sleep .35
+click 196 46
+click 272 262
+logged 'Calendar month 2026-12, selected 2026-12-08' run.log
+xdotool key alt+b sleep .25 windowsize "$win" "$WIDTH" "$HEIGHT" sleep .35 key t sleep .25
 click 872 46
 logged 'Calendar month 2027-01, selected 2027-01-01' run.log
 import -window "$win" next-month.png
@@ -210,7 +220,7 @@ if grep -qa 'Creative review parked' "$HOME/GNUstep/Library/LumenCalendar/Stores
     echo 'Unsaved draft mutated Studio store before Save' >&2; exit 1
 fi
 xdotool windowfocus "$win" key alt+q
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$rt_dir/empty"
 wait "$pid"
 
 LUMEN_CALENDAR_TEST_DATE=1 bash /demo/start >draft-restore.log 2>&1 &
@@ -232,7 +242,7 @@ xdotool windowfocus "$win" sleep .2 key n sleep .4
 editor=$(find_win '^New event$')
 xdotool windowfocus "$editor" type --delay 35 'Draft across quit'
 xdotool windowfocus "$win" key alt+q
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$rt_dir/empty"
 wait "$pid"
 if grep -qa 'Draft across quit' "$HOME/GNUstep/Library/LumenCalendar/Stores/Studio.ics"; then
     echo 'Unsaved New event draft mutated Studio store on quit' >&2; exit 1
@@ -247,7 +257,7 @@ xdotool windowfocus "$editor" key Return sleep .5
 logged 'Calendar local event created: Draft across quit in Studio' draft-save.log
 logged 'Calendar draft cleared:' draft-save.log
 xdotool windowfocus "$win" key alt+q
-timeout 5 tail --pid="$pid" -f /dev/null
+timeout 5 tail --pid="$pid" -f "$rt_dir/empty"
 wait "$pid"
 grep -qa 'Draft across quit' "$HOME/GNUstep/Library/LumenCalendar/Stores/Studio.ics"
 

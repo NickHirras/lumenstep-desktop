@@ -12,12 +12,13 @@
 
 @interface LMPaneDivider : NSView {
     LMPane pane;
-    BOOL rtl, folded, hover, dragging, touch, reversed;
+    BOOL rtl, folded, hover, dragging, touch, reversed, moved, cancelling;
     int finger;
     CGFloat startX;
     NSView *previous;
     NSTrackingRectTag tracking;
 }
+- (void)toggleFold;
 - (id)initWithOwner:(id)owner pane:(LMPane)which;
 - (void)placeAt:(CGFloat)x inBounds:(NSRect)bounds rtl:(BOOL)rightToLeft visible:(BOOL)visible;
 - (void)placeFoldedInBounds:(NSRect)bounds rtl:(BOOL)rightToLeft;
@@ -68,7 +69,8 @@
     [super resetCursorRects];
     if (tracking) { [self removeTrackingRect:tracking]; tracking = 0; }
     if ([self isHidden] || NSIsEmptyRect([self bounds])) return;
-    [self addCursorRect:[self bounds] cursor:[NSCursor resizeLeftRightCursor]];
+    CGFloat inset = folded ? 0 : MAX(0,(NSWidth([self bounds])-LMSizeDividerHit)/2);
+    [self addCursorRect:NSInsetRect([self bounds],inset,0) cursor:[NSCursor resizeLeftRightCursor]];
     tracking = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:hover];
 }
 - (void)mouseEntered:(NSEvent *)event { hover = YES; [self setNeedsDisplay:YES]; }
@@ -101,13 +103,31 @@
 }
 - (BOOL)acceptsFirstResponder { return dragging; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (id<LMPaneDividerOwner>)resizeOwner { return (id<LMPaneDividerOwner>)[self superview]; }
+// Owners with a fold action override this hook. Returning to the press
+// location after crossing the threshold is still a drag, never a click.
+- (void)toggleFold {
+    // A plain edge pull also opens on a tap. A divider with its own button
+    // overrides this hook to toggle in either direction.
+    if (!folded || [self isHiddenOrHasHiddenAncestor]) return;
+    id<LMPaneDividerOwner> owner = [self resizeOwner];
+    [owner resizePane:pane by:0 finished:NO];
+    [owner resizePane:pane by:LMSizeTouchTarget finished:YES];
+}
 - (void)sendX:(CGFloat)x finished:(BOOL)finished {
     if (!dragging) return;
+    if (fabs(x-startX)>=LMDragThreshold) moved=YES;
+    BOOL toggle=finished && !moved && !cancelling;
+    if (!moved) x=startX;
     CGFloat delta = reversed ? startX - x : x - startX;
+    // A cancelled drag can make the previously focused pane visible again.
+    // Restore its geometry before deciding where the keyboard belongs.
+    if (finished) dragging = NO;
+    if (finished && !delta) [[self resizeOwner] resizePane:pane by:0 finished:YES];
     if (finished) {
-        dragging = NO;
         NSWindow *window = [self window];
         [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowDidResignKeyNotification object:window];
+        [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowDidResizeNotification object:window];
         if ([window firstResponder] == self) {
             BOOL visible = [previous window] == window && ![previous isHiddenOrHasHiddenAncestor];
             [window makeFirstResponder:visible ? previous : nil];
@@ -116,9 +136,12 @@
         previous = nil;
         [self setNeedsDisplay:YES];
     }
-    [(id<LMPaneDividerOwner>)[self superview] resizePane:pane by:delta finished:finished];
+    if (!finished || delta) [[self resizeOwner] resizePane:pane by:delta finished:finished];
+    if (toggle) [self toggleFold];
 }
-- (void)cancelOperation:(id)sender { [self sendX:startX finished:YES]; }
+- (void)cancelOperation:(id)sender {
+    cancelling=YES; [self sendX:startX finished:YES]; cancelling=NO;
+}
 - (void)viewWillMoveToWindow:(NSWindow *)window {
     if ([self window] != window) {
         if (tracking) { [self removeTrackingRect:tracking]; tracking = 0; }
@@ -132,6 +155,7 @@
 }
 - (void)beginAt:(CGFloat)x touch:(BOOL)direct finger:(int)identifier {
     if (dragging || [self isHiddenOrHasHiddenAncestor]) return;
+    moved = NO;
     dragging = YES;
     startX = x;
     reversed = rtl;
@@ -146,6 +170,9 @@
     }
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(cancelOperation:)
         name:NSWindowDidResignKeyNotification object:window];
+    // A rotation changes the coordinate system under the original press.
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(cancelOperation:)
+        name:NSWindowDidResizeNotification object:window];
     [self setNeedsDisplay:YES];
     [self sendX:x finished:NO];
 }

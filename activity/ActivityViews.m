@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #import "ActivityViews.h"
 #import "../kit/LumenUtility.inc"
+#import "../kit/LumenUtilityPane.inc"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenClipboard.h"
 #import "../kit/LumenFormats.h"
@@ -38,7 +39,7 @@ enum { ColumnCount = 8 };
 - (void)setOpensMenu:(BOOL)flag;
 @end
 
-@interface LAMonitor : NSView <NSWindowDelegate,NSTextFieldDelegate> {
+@interface LAMonitor : NSView <NSWindowDelegate,NSTextFieldDelegate,LMUtilityPaneOwner> {
     LAProcSampler *sample;
     LAProcessDetail *detail;
     NSString *detailKey;
@@ -49,7 +50,8 @@ enum { ColumnCount = 8 };
     LAProcessReview *review;
     NSString *receipt;
     CGFloat scale, target, header, topRuleY, footerRuleY;
-    BOOL touch, rtl, showDetail, page, animatingMark, resizingMonitor;
+    LMUtilityPane *detailPane;
+    BOOL touch, rtl, dock, page, animatingMark, resizingMonitor;
     int mode;
     LASortColumn sort;
     LAProcessScope scope;
@@ -100,6 +102,7 @@ enum { ColumnCount = 8 };
 - (void)refresh:(id)sender;
 - (void)clear:(id)sender;
 - (void)toggleDetail:(id)sender;
+- (BOOL)cancelPaneDrag;
 - (void)toggleTree:(id)sender;
 - (void)toggleGroup:(id)sender;
 - (void)toggleSuspend:(id)sender;
@@ -981,6 +984,7 @@ static const NSTimeInterval kPointerRest = 4;
     [self choices:view action:@selector(mode:)];
     [view addItem:[NSMenuItem separatorItem]];
     [self add:@"Process Details" to:view action:@selector(toggleDetail:) key:@"i" tag:0];
+    [self add:@"Reset Details Pane" to:view action:@selector(resetDetail:) key:@"" tag:0];
     [self add:@"Process Tree" to:view action:@selector(toggleTree:) key:@"t" tag:0];
     [self add:@"Group by App" to:view action:@selector(toggleGroup:) key:@"g" tag:0];
     [self choices:LMSubmenu(view,@"Filter") action:@selector(scope:)];
@@ -1062,7 +1066,8 @@ static const NSTimeInterval kPointerRest = 4;
     if (sel_isEqual(action, @selector(selectParent:))) return procMode && [list selected] && ![[list selected] isGroup] && [[list selected] ppid] > 0;
     if (sel_isEqual(action, @selector(signal:))) return liveProcess;
     if (sel_isEqual(action, @selector(copyInfo:))) return procMode && [list selected]!=nil;
-    if (sel_isEqual(action, @selector(toggleDetail:))) return procMode && ([list selected] || showDetail);
+    if (sel_isEqual(action, @selector(toggleDetail:)) || sel_isEqual(action, @selector(resetDetail:)))
+        return procMode && ([list selected] || ![inspectorScroll isHidden]);
     if (sel_isEqual(action, @selector(clear:))) return mode==Services ? (serviceScope!=ServiceScopeAll || [[search stringValue] length]>0) : (scope || [[search stringValue] length]);
     return YES;
 }
@@ -1169,6 +1174,8 @@ static const NSTimeInterval kPointerRest = 4;
     [[status cell] setWraps:NO];
     [status setDrawsBackground:NO]; [status setFont:LMFont(LMTypeCaptionSize*scale,NO)];
     [self addSubview:status];
+    detailPane = [[[LMUtilityPane alloc] initWithOwner:self name:@"Process Details"
+        defaultsKey:@"ProcessDetailsPane" open:NO] autorelease];
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:self selector:@selector(appearance:) name:LMAppearanceDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(appearance:) name:GSThemeDidActivateNotification object:nil];
@@ -1249,7 +1256,7 @@ static const NSTimeInterval kPointerRest = 4;
     if (paused) text = [@"Paused   ·   " stringByAppendingString:text];
     if (unavailable) text = @"Processes can’t be read right now. Choose Refresh to try again.";
     else if (message) text = message;
-    else if (showDetail && mode!=Resources && mode!=Services && [[list selected] signalRestriction]) text = [[list selected] signalRestriction];
+    else if (![inspectorScroll isHidden] && mode!=Resources && mode!=Services && [[list selected] signalRestriction]) text = [[list selected] signalRestriction];
     [status setTextColor:LMRawColor(unavailable || problem ? LMPaletteCurrent().critical : LMPaletteCurrent().muted)];
     if (![[status toolTip] isEqual:text]) [status setToolTip:text];
     [status setStringValue:LMFit(text,NSWidth([status frame])-LMSpace2,
@@ -1288,8 +1295,8 @@ static const NSTimeInterval kPointerRest = 4;
         LAFill(NSMakeRect(0, topRuleY - LMStrokeRule, NSWidth([self bounds]), LMStrokeRule), p.border);
     if (footerRuleY > 0)
         LAFill(NSMakeRect(0, footerRuleY, NSWidth([self bounds]), LMStrokeRule), p.border);
-    if (!NSIsEmptyRect(pane)) {
-        CGFloat x = rtl ? NSMaxX(pane) : NSMinX(pane);
+    if (dock && !NSIsEmptyRect(pane)) {
+        CGFloat x = rtl ? NSMaxX(pane)-LMStrokeRule : NSMinX(pane);
         LAFill(NSMakeRect(x,NSMinY(pane),LMStrokeRule,NSHeight(pane)),p.border);
     }
 }
@@ -1439,10 +1446,16 @@ static const NSTimeInterval kPointerRest = 4;
         [serviceList layoutForScale:scale target:target rtl:rtl header:serviceHeader];
     }
     CGFloat min = LMLayoutDetailMin*scale;
-    BOOL dock = w >= min+LMLayoutListMin*scale;
-    BOOL detailVisible = procUI && (dock ? showDetail : page);
+    BOOL canDock = [detailPane canDockWithMinimum:min scale:scale];
+    if (dock && !canDock) {
+        NSResponder *focus = [[self window] firstResponder];
+        page = focus == inspector || focus == copyInfo || focus == quit || focus == force;
+    }
+    dock = canDock;
+    BOOL detailVisible = procUI && (dock ? [detailPane isOpen] : page);
     BOOL listVisible = procUI && (dock || !page);
-    LMUtilityLayout split = LMUtilitySplitForSize(area,min,showDetail,detailVisible ? 1 : 0,min,scale,rtl);
+    LMUtilityLayout split = [detailPane layoutIn:area minimum:min expanded:min scale:scale rtl:rtl
+        progress:detailVisible active:procUI && (detailVisible || [list selected])];
     pane = detailVisible ? (dock ? split.pane : area) : NSZeroRect;
     [inspect setIcon:(!dock && page && action >= 76*scale) ? LMIconBack : -1];
     [inspect configure:@"Toggle process details (Ctrl+I)" label:!dock && page ? @"Back" : @"Details"
@@ -1450,6 +1463,12 @@ static const NSTimeInterval kPointerRest = 4;
     [listScroll setHidden:!listVisible];
     if (listVisible) {
         NSRect r = split.work;
+        // Keep the scroller usable alongside the folded edge grip.
+        if (!detailVisible && ![detailPane isHidden]) {
+            CGFloat reserve = NSWidth([detailPane frame]);
+            r.size.width -= reserve;
+            if (rtl) r.origin.x += reserve;
+        }
         r.origin.y += target; r.size.height = MAX(1,r.size.height-target);
         if (!NSEqualRects([listScroll frame],r)) [listScroll setFrame:r];
         [list layout:titles scale:scale target:target sort:sort ascending:ascending rtl:rtl];
@@ -1622,17 +1641,30 @@ static const NSTimeInterval kPointerRest = 4;
 }
 - (void)openDetail {
     if (review || ![list selected]) return;
-    showDetail = page = YES;
+    if (dock) [detailPane setOpen:YES];
+    else page = YES;
     [self layout];
     [[self window] makeFirstResponder:inspector];
     [self requestDetail];
 }
+- (BOOL)cancelPaneDrag { return [detailPane cancelDrag]; }
+- (void)utilityPaneResized:(BOOL)finished {
+    [self layout];
+    if (!finished || review || mode==Resources || mode==Services) return;
+    if (![inspectorScroll isHidden] && !detail) [self requestDetail];
+    NSResponder *focus = [[self window] firstResponder];
+    if (focus == [self window] || ([focus isKindOfClass:[NSView class]] && [(NSView *)focus isHiddenOrHasHiddenAncestor]))
+        [[self window] makeFirstResponder:[listScroll isHidden] ? (NSView *)inspector : list];
+}
+- (void)resetDetail:(id)sender { [detailPane reset]; }
+- (void)toggleUtilityPane:(id)sender { [self toggleDetail:sender]; }
 - (void)toggleDetail:(id)sender {
     if (review || mode==Resources || mode==Services) return;
     if (sender != inspect && ![inspect isHidden]) [inspect acknowledgePress];
     if ([inspectorScroll isHidden]) [self openDetail];
     else {
-        showDetail = page = NO;
+        if (dock) [detailPane setOpen:NO];
+        page = NO;
         [self layout];
         [[self window] makeFirstResponder:list];
     }
@@ -2230,6 +2262,7 @@ NSDictionary *LAMonitorPerform(NSString *op, NSDictionary *args) {
 - (void)sendEvent:(NSEvent *)event {
     if ([event type]==NSKeyDown && [[event charactersIgnoringModifiers] isEqual:@"\033"] &&
         !LMWindowHasActiveSheet(self) && ![(LAMonitor *)[self contentView] hasActiveOverlay]) {
+        if ([(LAMonitor *)[self contentView] cancelPaneDrag]) return;
         id focus = [self firstResponder];
         if ([focus isKindOfClass:[NSTextView class]] && [focus isFieldEditor] && ![focus hasMarkedText]) {
             [(LAMonitor *)[self contentView] clear:nil];

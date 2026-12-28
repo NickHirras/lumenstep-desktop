@@ -41,6 +41,37 @@ find_window() {
 click() {
     xdotool mousemove --window "$win" "$1" "$2" sleep .12 mousedown 1 sleep .15 mouseup 1 sleep .35
 }
+# Check the actual file names and icons at their expected working edge.
+# This also catches leaving a blank column behind after a fold.
+read -r width height < <(xdotool getwindowgeometry --shell "$win" |
+    awk -F= '/^WIDTH=/{w=$2} /^HEIGHT=/{print w, $2}')
+convert main.png -crop 100x170+208+110 +repage /tmp/files-edge.png
+check_edge() {
+    xdotool mousemove --window "$win" 500 38 sleep .35
+    import -window "$win" "$1.png"
+    convert "$1.png" -crop "100x170+$((16 + $2))+110" +repage /tmp/files-next.png
+    test "$(differing /tmp/files-edge.png /tmp/files-next.png)" -lt 150
+}
+drag_sidebar() {
+    xdotool mousemove --window "$win" "$1" "$((height/2))" sleep .1 mousedown 1 sleep .1 \
+        mousemove --window "$win" "$2" "$((height/2))" sleep .1 mouseup 1
+}
+xdotool key ctrl+b
+check_edge sidebar-folded 0
+click 140 46
+check_edge sidebar-open 192
+drag_sidebar 192 252
+check_edge sidebar-wide 252
+xdotool windowsize "$win" 750 800
+check_edge sidebar-portrait 0
+xdotool windowsize "$win" "$width" "$height"
+check_edge sidebar-restored 252
+drag_sidebar 252 75
+check_edge sidebar-drag-folded 0
+drag_sidebar 5 75
+check_edge sidebar-unfolded 252
+drag_sidebar 252 192
+check_edge sidebar-original 192
 click 69 108
 grep -Fq 'Files: Projects, 1 items, query <>' run.log
 xdotool mousemove --window "$win" 292 128 click --repeat 2 --delay 70 1 sleep .22
@@ -87,8 +118,6 @@ test "$(differing main.png grid.png)" -gt 10000
 click 651 46
 click 995 46
 # Keep the editor visible through resize and clear the live query with Escape.
-read -r width height < <(xdotool getwindowgeometry --shell "$win" |
-    awk -F= '/^WIDTH=/{w=$2} /^HEIGHT=/{print w, $2}')
 xdotool windowsize "$win" 890 575 sleep .4
 xdotool type --delay 55 'nofileshere'
 xdotool sleep .3

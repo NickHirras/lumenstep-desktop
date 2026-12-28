@@ -9,12 +9,85 @@
     return [tabs count] > 1 || showTabBar;
 }
 
-- (CGFloat)navigationWidth
+- (BOOL)docksInspector
 {
-    return NSWidth([self bounds]) >= LMLayoutNavigationMin + LMLayoutDetailMin ? LMLayoutNavigationMin : 0;
+    NSRect bounds = [self bounds];
+    return NSWidth(bounds) >= NSHeight(bounds) &&
+        NSWidth(bounds) >= LMLayoutNavigationMin + LMLayoutDetailMin + Preview;
 }
 
-- (BOOL)compactBar { return NSWidth([self bounds]) < 740; }
+- (LMColumnOptions)sidebarOptions
+{
+    return (LMColumnOptions){ .hasNavigation = YES, .page = LMDetail,
+        .navigationWidth = LMLayoutNavigationMin,
+        .detailMin = LMLayoutDetailMin + ([self docksInspector] ? [self inspectorWidth] : 0) };
+}
+
+- (CGFloat)navigationWidth
+{
+    return NSWidth(LMAdaptiveColumns([self bounds], [self sidebarOptions], sidebarPrefs, YES).navigation);
+}
+
+- (void)repositionRename
+{
+    if (renamingPath && selection && [LMFSReal([selection path]) isEqual:renamingPath])
+        renamingRect = [self renameFieldRectForNode:selection];
+}
+
+- (void)sidebarChanged:(BOOL)finished
+{
+    [self layoutControls];
+    [self setNeedsDisplay:YES];
+    if (finished) {
+        FilesTab *tab = [self activeTab];
+        if (tab && tab->viewMode != ViewColumns) tab->scrollOffset = MIN(tab->scrollOffset, [self scrollLimit]);
+        [self ensureColumnVisible];
+        [self revealFocus];
+        [self collectionChanged];
+        if ([self shouldPersist]) {
+            NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+            [defaults setFloat:sidebarPrefs.navigationWidth forKey:@"LumenFilesSidebarWidth"];
+            [defaults setBool:sidebarPrefs.navigationHidden forKey:@"LumenFilesSidebarHidden"];
+        }
+    }
+    [self repositionRename];
+}
+
+- (void)toggleSidebar:(id)sender
+{
+    if (sender != locationsButton) [locationsButton acknowledgePress];
+    if (LMSinglePage([self bounds], [self sidebarOptions], YES)) {
+        [self locations:sender];
+        return;
+    }
+    sidebarPrefs.navigationHidden = !sidebarPrefs.navigationHidden;
+    [self sidebarChanged:YES];
+}
+
+- (void)resetSidebar:(id)sender
+{
+    sidebarPrefs = (LMPanePreferences){0};
+    [self sidebarChanged:YES];
+}
+
+- (void)resizePane:(LMPane)pane by:(CGFloat)delta finished:(BOOL)finished
+{
+    if (!resizingSidebar) {
+        sidebarBeforeDrag = sidebarPrefs;
+        sidebarStartWidth = [self navigationWidth];
+    }
+    resizingSidebar = !finished;
+    CGFloat available = NSWidth([self bounds]) - [self sidebarOptions].detailMin;
+    sidebarPrefs = LMResizePane(sidebarBeforeDrag, pane, sidebarStartWidth, delta,
+        LMLayoutNavigationMin, MIN(LMLayoutNavigationMax, available));
+    [self sidebarChanged:finished];
+}
+
+- (BOOL)compactBar
+{
+    CGFloat width = NSWidth([self bounds]);
+    return width < 740 || width - [self navigationWidth] < 740 - LMLayoutNavigationMin;
+}
 - (CGFloat)actionBarHeight { return [self compactBar] ? 88 : LMSizeHeader; }
 - (CGFloat)workTop { return [self headerHeight] + separateTabHeight; }
 - (CGFloat)toolbarHeight { return [self workTop] + [self actionBarHeight]; }
@@ -23,7 +96,7 @@
 - (CGFloat)contentStartX
 {
     if (!LMViewIsRTL(self)) return [self navigationWidth];
-    return NSWidth([self bounds]) >= 875 ? [self inspectorWidth] : 0;
+    return [self docksInspector] ? [self inspectorWidth] : 0;
 }
 
 - (NSRect)actionBarBand
@@ -101,7 +174,7 @@
     }
     if (![self inRecents]) [menu addItem:[NSMenuItem separatorItem]];
     [[menu addItemWithTitle:@"Refresh" action:@selector(reloadFolder:) keyEquivalent:@"r"] setTarget:self];
-    BOOL inspOpen = NSWidth([self bounds]) >= 875 ? inspectorVisible : compactInspector;
+    BOOL inspOpen = [self docksInspector] ? inspectorVisible : compactInspector;
     [[menu addItemWithTitle:inspOpen ? @"Hide Inspector" : @"Show Inspector" action:@selector(toggleInspector:) keyEquivalent:@"i"] setTarget:self];
     [[menu addItemWithTitle:@"New Tab" action:@selector(newTab:) keyEquivalent:@"t"] setTarget:self];
     [[menu addItemWithTitle:@"File Activity" action:@selector(showActivity:) keyEquivalent:@"A"] setTarget:self];
@@ -143,7 +216,7 @@
     NSRect visFrame = LMLogicalRect([self bounds], NSMakeRect(w - iw, top, iw, paneH), rtl);
     [inspectorControlsClip setFrame:visFrame];
     [inspectorControlsClip setBoundsOrigin:NSMakePoint(rtl ? (Preview - iw) : 0, 0)];
-    BOOL accepting = (w >= 875 ? inspectorVisible : compactInspector) && iw >= Preview - 2;
+    BOOL accepting = ([self docksInspector] ? inspectorVisible : compactInspector) && iw >= Preview - 2;
     [inspectorControlsClip setAcceptingInput:accepting];
     NSUInteger selCount = [[collection selectedKeys] count];
     [revealButton setHidden:YES];
@@ -320,7 +393,7 @@
     FilesActivity *job = [FilesActivity shared];
     BOOL hasLiveJob = (job->registration != nil);
     BOOL jobAttention = !hasLiveJob && [job canRetry];
-    BOOL inspOpen = (w >= 875) ? inspectorVisible : compactInspector;
+    BOOL inspOpen = ([self docksInspector]) ? inspectorVisible : compactInspector;
 
     [newTabButton configure:@"New Tab (Ctrl+T)" label:@"" selected:NO palette:p];
     [activityButton configure:jobAttention ? @"File Activity — Retry Available (Ctrl+Shift+A)" : @"File Activity (Ctrl+Shift+A)"
@@ -340,6 +413,12 @@
     pathContainer->focused = ([pathField currentEditor] != nil) || pathEditing;
     pathContainer->hasError = pathEditError;
 
+    BOOL places = LMSinglePage(bounds, [self sidebarOptions], YES);
+    BOOL shown = [self navigationWidth] > 0;
+    CGFloat switchW = places ? 86 : LMSizeTarget;
+    [locationsButton setIcon:places ? LMIconFolder : LMIconList];
+    [locationsButton configure:places ? @"Places (Ctrl+B)" : shown ? @"Hide Sidebar (Ctrl+B)" : @"Show Sidebar (Ctrl+B)"
+                         label:places ? @"Places" : @"" selected:shown palette:p];
     if (narrow) {
         [viewSegments setHidden:YES];
         [scopeSegments setHidden:YES];
@@ -354,14 +433,8 @@
         CGFloat y1 = NSMinY(band) + 8;
         CGFloat y2 = NSMinY(band) + 48;
         CGFloat x = NSMinX(band) + 8;
-        BOOL showPlaces = ([self navigationWidth] <= 0);
-        [locationsButton setHidden:!showPlaces];
-        if (showPlaces) {
-            [locationsButton setIcon:LMIconFolder];
-            [locationsButton configure:@"Locations" label:@"Places" selected:NO palette:p];
-            [locationsButton setFrame:LMLogicalRect(band, NSMakeRect(x, y1, 86, LMSizeControl), rtl)];
-            x += 90;
-        }
+        [locationsButton setFrame:LMLogicalRect(band, NSMakeRect(x, y1, switchW, LMSizeControl), rtl)];
+        x += switchW + LMSpace1;
         [backButton setHidden:NO];
         [forwardButton setHidden:NO];
         [upButton setHidden:NO];
@@ -410,7 +483,6 @@
             [clearSearchButton configure:@"Clear Search (Esc)" label:@"" selected:NO palette:p];
         }
     } else {
-        [locationsButton setHidden:YES];
         [modeButton setHidden:YES];
         CGFloat y = NSMinY(band) + 8;
         CGFloat bx = NSMinX(band) + 12;
@@ -421,6 +493,8 @@
         [forwardButton setFrame:LMLogicalRect(band, NSMakeRect(bx + 36, y, 32, LMSizeControl), rtl)];
         [upButton setFrame:LMLogicalRect(band, NSMakeRect(bx + 72, y, 32, LMSizeControl), rtl)];
         CGFloat leadEnd = bx + 112;
+        [locationsButton setFrame:LMLogicalRect(band, NSMakeRect(leadEnd, y, switchW, LMSizeControl), rtl)];
+        leadEnd += switchW + LMSpace1;
 
         if (pathEditing) {
             [locationButton setHidden:YES];
@@ -458,7 +532,8 @@
             [inspectorButton setHidden:NO];
 
             CGFloat rx = NSMaxX(band) - 12;
-            CGFloat searchW = (w >= 980) ? 192 : (w >= 840 ? 160 : 136);
+            CGFloat available = NSWidth(band) + LMLayoutNavigationMin;
+            CGFloat searchW = available >= 980 ? 192 : (available >= 840 ? 160 : 136);
             rx -= searchW;
             [searchContainer setFrame:LMLogicalRect(band, NSMakeRect(rx, y, searchW, LMSizeControl), rtl)];
             [searchContainer layoutField:searchField actionButton:clearSearchButton showAction:hasQuery rtl:rtl];
@@ -560,7 +635,7 @@
     }
 
     // List columns button ("List Columns" accessible name preserved for AT-SPI tests).
-    BOOL showColBtn = !recents && (mode == ViewList) && !(w < 875 && compactInspector);
+    BOOL showColBtn = !recents && (mode == ViewList) && ([self docksInspector] || !compactInspector);
     [columnButton setHidden:!showColBtn];
     if (showColBtn) {
         CGFloat colX = rtl ? [self contentStartX] : ([self contentStartX] + [self bodyWidth] - LMSizeTarget);
@@ -603,6 +678,12 @@
 
     [self layoutInspectorControlsForWidth:w height:h palette:p rtl:rtl];
     [self updateScrollers];
+    NSRect area = NSMakeRect(0, [self workTop], w, MAX(0, h - [self workTop]));
+    if (!places && !shown) [sidebarDivider placeFoldedInBounds:area rtl:rtl];
+    else {
+        NSRect side = [self sidebarRect];
+        [sidebarDivider placeAt:rtl ? NSMinX(side) : NSMaxX(side) inBounds:area rtl:rtl visible:shown];
+    }
     [self rebuildKeyViewLoop];
     previousWidth = w;
 }
@@ -728,9 +809,10 @@
         view->favoritePaths = [source->favoritePaths retain];
         view->showHidden = source->showHidden;
         view->inspectorVisible = source->inspectorVisible;
+        view->sidebarPrefs = source->sidebarPrefs;
         [view refresh];
     }
-    [view->inspectorMotion setExpanded:NSWidth([view bounds]) >= 875 && view->inspectorVisible animated:NO];
+    [view->inspectorMotion setExpanded:[view docksInspector] && view->inspectorVisible animated:NO];
     [root addSubview:view];
     if (!source) [view installCommands];
     [LMHeaderClass() attachTo:view title:@"Files"];
@@ -747,7 +829,7 @@
 
 - (void)ensureInspectorVisible:(BOOL)animated
 {
-    BOOL wide = NSWidth([self bounds]) >= 875;
+    BOOL wide = [self docksInspector];
     if (wide) {
         if (!inspectorVisible) {
             inspectorVisible = YES;
@@ -959,7 +1041,7 @@
         }
 
         if (getenv("LUMEN_FILES_TEST")) {
-            BOOL inspOpen = (NSWidth([self bounds]) >= 875) ? inspectorVisible : compactInspector;
+            BOOL inspOpen = ([self docksInspector]) ? inspectorVisible : compactInspector;
             NSLog(@"FilesOpen: action=%@ path=%@ tabs=%lu active=%lu inspector=%d",
                   normAction ?: @"open",
                   [groupLogPath objectForKey:containerDir] ?: containerDir,

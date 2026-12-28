@@ -61,10 +61,8 @@ extern NSString *const LWMoviePresentationDidChangeNotification;
     BOOL fullScreenMode;
     BOOL pipMode;
     NSTimeInterval stageDrawnAt; // when the stage was last drawn whole while the film played
-    BOOL prefersSidebar;
     LMPane compactPane;
-    CGFloat savedNavWidth;
-    CGFloat savedListWidth;
+    LMPanePreferences legacySidebar;
     CGFloat savedGuideRatio;
 
     NSString *selectedScope;
@@ -138,6 +136,7 @@ extern NSString *const LWMoviePresentationDidChangeNotification;
 - (void)switchToGuideMode:(id)sender;
 - (void)switchToRecordingsMode:(id)sender;
 - (void)toggleSidebar:(id)sender;
+- (void)resetSidebar:(id)sender;
 - (void)toggleTheatreMode:(id)sender;
 - (void)toggleFullScreen:(id)sender;
 - (void)togglePictureInPicture:(id)sender;

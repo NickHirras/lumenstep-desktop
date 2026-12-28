@@ -8,6 +8,8 @@ Fonts features the unified 48-unit header, an `LMRowList` family browser with ho
 
 ## Browse and compare
 
+Drag the divider to size the family list. Click its arrow or press **Ctrl+B** to fold or reopen it. A narrow or portrait window shows one pane at a time and restores your chosen layout when there’s room again.
+
 Choose All Fonts, Favorites, User Installed, Sans-Serif, Serif, Monospace or Display above the family list. Classification uses spacing and family names. **Ctrl+F** searches within that collection by family, classification, full name, style, foundry, PostScript name, format or filename. Escape clears the search. Up and Down browse families. Return opens the selected family. Use **F6** to switch panes, or Back in a compact window. Pick a style below the family name.
 
 Click a star, press Space on a family row or use **Ctrl+D** to toggle a favorite. The existing array of family names in `$XDG_CONFIG_HOME/lumenstep/fonts-favorites.plist` is retained, including names temporarily missing from this machine. A list that can no longer be read is renamed `fonts-favorites-damaged.plist` when you next change a favorite, and a new list starts.

@@ -3,7 +3,7 @@
 #import "LumenComparison.h"
 #import "LumenClipboard.h"
 #import "LumenFormats.h"
-#import "LumenLayout.h"
+#import "LumenSidebar.inc"
 
 // Keep line endings in the comparison. In particular, a final newline is
 // a change. Track ranges in the source text so Copy never includes markup.
@@ -277,7 +277,7 @@ static BOOL LMRevisionDiff(NSString *before, NSString *after, NSMutableArray *re
     return identifier ? [[list subviews] objectAtIndex:index] : nil;
 }
 - (void)focusSelection {
-    LMBarButton *row = [self selection];
+    LMBarButton *row = [history isHidden] ? nil : [self selection];
     [[self window] makeFirstResponder:row ?: done];
     [row scrollRectToVisible:[row bounds]];
 }
@@ -459,7 +459,7 @@ static BOOL LMRevisionDiff(NSString *before, NSString *after, NSMutableArray *re
     }
     if (ch == 9 || ch == 25 || ch == NSF6FunctionKey) {
         NSMutableArray *items = [NSMutableArray array];
-        if (identifier) [items addObject:[self selection]];
+        if (identifier && ![history isHidden]) [items addObject:[self selection]];
         for (NSView *view in [NSArray arrayWithObjects:modes[0],modes[1],texts[0],texts[1],
                                                        copyButton,save,restore,clear,done,nil]) {
             if ([view isHiddenOrHasHiddenAncestor] || ![view acceptsFirstResponder]) continue;
@@ -501,6 +501,9 @@ static BOOL LMRevisionDiff(NSString *before, NSString *after, NSMutableArray *re
     [button setFrame:NSMakeRect(rtl ? NSWidth([self bounds])-x : x-width,y,width,LMSizeControl)];
     return x-width-LMSpace2;
 }
+// Versions stay above the comparison in the compact layout.
+- (void)sidebarShowPage:(LMPane)destination { rowsHidden = destination == LMDetail; }
+- (void)layoutSidebar { [self resizeSubviewsWithOldSize:[self bounds].size]; }
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
     if (!restore || !versions) return;
     CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]);
@@ -512,11 +515,14 @@ static BOOL LMRevisionDiff(NSString *before, NSString *after, NSMutableArray *re
     x = [self place:save ending:x y:y shortLabel:nil];
     [self place:copyButton ending:x y:y shortLabel:nil];
 
-    LMColumnOptions opts = {.hasNavigation=YES, .page=LMDetail, .rtl=rtl};
-    LMLayout layout = LMColumns(NSMakeRect(0,top,w,bottom-top),opts);
+    LMColumnOptions opts = {.hasNavigation=[versions count]>0, .page=LMDetail, .rtl=rtl};
+    NSRect area = NSMakeRect(0,top,w,bottom-top);
+    BOOL stacked = LMSinglePage(area,opts,NO) || h>w;
+    if (stacked && !rowsHidden) opts.page=LMNavigation;
+    LMLayout layout = LMSidebarColumns(self,self,@selector(layoutSidebar),area,opts);
     NSRect nav = layout.navigation, work = layout.detail;
     CGFloat rowHeight = LMTypeLabelHeight+LMTypeCaptionHeight+2*LMSpace2;
-    if (NSIsEmptyRect(nav) || ![versions count]) {
+    if (stacked || NSIsEmptyRect(nav) || ![versions count]) {
         work = NSMakeRect(0,top,w,bottom-top);
         CGFloat rows = MIN([versions count],MAX(1,MIN(3,floor(NSHeight(work)/rowHeight/3))));
         NSDivideRect(work,&nav,&work,rows*rowHeight,NSMinYEdge);
@@ -526,8 +532,14 @@ static BOOL LMRevisionDiff(NSString *before, NSString *after, NSMutableArray *re
         nav.origin.y += LMSizeTouchTarget;
         nav.size.height -= LMSizeTouchTarget;
     }
-    [history setHidden:![versions count]];
-    if ([versions count]) {
+    if (!stacked) rowsHidden = NO;
+    BOOL hide = ![versions count] || (stacked ? rowsHidden : LMSidebarPreferences(self).navigationHidden);
+    if (hide) {
+        work = NSMakeRect(0,top,w,bottom-top);
+        if ([[self window] firstResponder] == [self selection]) [[self window] makeFirstResponder:done];
+    }
+    [history setHidden:hide];
+    if (!hide) {
         [history setHasVerticalScroller:rowHeight*[versions count] > NSHeight(nav)];
         [history setFrame:nav];
         CGFloat extent = MAX(NSHeight(nav),rowHeight*[versions count]);

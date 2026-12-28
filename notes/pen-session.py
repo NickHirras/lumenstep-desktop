@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Use only via notes/pen-test in its disposable headless desktop."""
+from io import BytesIO
 import json
 import math
 import os
@@ -100,4 +101,29 @@ def coverage(x):
 
 
 assert coverage(1246) > coverage(796) * 1.5 > 0
-print("Notes tablet pressure, palm rejection, marker, undo and redo passed")
+
+
+# Pull the notes list closed with the pen, then tap the edge to open it.
+# Check the same region of the collection list and the saved drawing. The
+# drag crosses the paper boundary and must never be handed off to the pen tool.
+def library_strip(surface):
+    data = surface.get_data()
+    pitch = surface.get_stride()
+    return b''.join(data[y*pitch + 200*4:y*pitch + 370*4] for y in range(200, 420))
+
+
+def capture_strip():
+    time.sleep(.3)
+    output = subprocess.check_output(["grim", "-"])
+    return library_strip(cairo.ImageSurface.create_from_png(BytesIO(output)))
+
+
+original = library_strip(image)
+stroke([(714 - i*5, 524, 55) for i in range(41)])
+folded = capture_strip()
+assert sum(a != b for a, b in zip(original, folded)) > 1000
+stroke([(176, 524, 55)])
+restored = capture_strip()
+assert sum(a != b for a, b in zip(original, restored)) < 100
+assert sorted(saved(2), key=lambda o: o["id"]) == sorted(both, key=lambda o: o["id"])
+print("Notes tablet pressure, palm rejection, marker, undo, redo and sidebar drag and tap passed")

@@ -44,6 +44,8 @@
     [b configure:[b command] label:title ?: [b command] selected:selected palette:LMPaletteCurrent()];
     [b setEnabled:[self available:[b action]]];
 }
+- (void)sidebarShowPage:(LMPane)pane { page = pane; }
+- (void)toggleSidebar:(id)sender { LMSidebarToggle(surface); }
 - (void)layoutAll {
     if (layingOut || !more) return;
     // Every change of article, feed, folder or filter ends in a new layout.
@@ -54,36 +56,23 @@
     CGFloat w = NSWidth(b), gap = LMSpace2;
     CGFloat navMin = LMLayoutNavigationMin*scale, listMin = LMLayoutListMin*scale, detailMin = LMLayoutDetailMin*scale;
     BOOL stacked = w < LMLayoutListMin+LMLayoutDetailMin || target > LMSizeTarget;
-    BOOL canSplit = w >= listMin + detailMin;
     CGFloat top = LMSizeHeader + (stacked ? barHeight : 0);
     CGFloat workH = MAX(1,NSHeight(b)-top-target-LMSpace1);
     NSRect work = NSMakeRect(0,top,w,workH);
 
     LMColumnOptions openOpts = {
         .hasNavigation=YES, .hasList=YES, .rtl=rtl,
-        .page=(readingMode && canSplit) ? LMList : page,
+        .page=readingMode ? LMDetail : page,
         .navigationWidth=MAX(LMLayoutNavigationInitial,floor(w*0.22)),
         .listWidth=MAX(LMLayoutListInitial,floor(w*0.29)),
         .navigationMin=navMin, .listMin=listMin, .detailMin=detailMin
     };
-    openLayout = LMColumns(work,openOpts);
-    if (!readingMode && page == LMNavigation && NSIsEmptyRect(openLayout.navigation)) {
-        openLayout.navigation = openLayout.list;
-        openLayout.list = NSZeroRect;
-    }
-
-    if (!canSplit) {
-        LMColumnOptions compactOpts = openOpts;
-        compactOpts.hasNavigation = !readingMode;
-        compactOpts.hasList = !readingMode;
-        compactOpts.page = page;
-        layout = LMColumns(work,compactOpts);
-        if (!readingMode && page == LMNavigation && NSIsEmptyRect(layout.navigation)) {
-            layout.navigation = layout.list;
-            layout.list = NSZeroRect;
-        }
-        openLayout = layout;
-    } else {
+    LMLayout openLayout = LMSidebarColumns(surface,self,@selector(layoutAll),work,openOpts);
+    if (readingMode || [readingTransition isRunning] || form || [formTransition isRunning] || [self isTypePopoverOpen])
+        LMSidebarSuspend(surface);
+    layout = openLayout;
+    // Focus clips the existing panes without changing their saved widths or folds.
+    if ((readingMode || [readingTransition isRunning]) && !NSIsEmptyRect(openLayout.detail)) {
         CGFloat openNavW = NSWidth(openLayout.navigation), openColW = NSWidth(openLayout.list);
         CGFloat totalLead = openNavW + openColW;
         double t = [readingTransition isRunning] ? MIN(1.0, MAX(0.0, readingProgress)) : (readingMode ? 1.0 : 0.0);
@@ -110,6 +99,9 @@
     BOOL wantNav = !formOpaque && ((!readingMode && !NSIsEmptyRect(openNav)) || !navEmpty);
     BOOL wantList = !formOpaque && ((!readingMode && !NSIsEmptyRect(openCol)) || !listEmpty);
 
+    id before = [window firstResponder];
+    BOOL moveFocus = (!wantNav && before == sidebar) || (!wantList && (before == list || [searchField currentEditor])) ||
+        (detailHidden && (before == articleTextView || [summaryCard hasFocus]));
     [navPane setAcceptingInput:!readingMode && !form && !NSIsEmptyRect(openNav)];
     [listPane setAcceptingInput:!readingMode && !form && !NSIsEmptyRect(openCol)];
     [navPane setHidden:!wantNav];
@@ -125,9 +117,14 @@
     CGFloat headerReserve = LMHeaderClass() ? (LMHeaderControlsInset() + LMSizeDragMin) : gap;
     CGFloat right = w - (stacked ? gap : headerReserve);
     CGFloat y = (stacked ? LMSizeHeader : 0) + gap;
-    CGFloat start = stacked ? gap : (NSIsEmptyRect(openNav) ? LMLayoutNavigationMin : LMLayoutNavigationInitial);
+    CGFloat start = stacked ? gap : LMLayoutNavigationMin;
     BOOL needBack = !formOpaque && (readingMode ? NO : NSIsEmptyRect(openCol));
     BOOL needFolders = !formOpaque && !readingMode && NSIsEmptyRect(openNav) && !NSIsEmptyRect(openCol);
+    BOOL showToggle = !formOpaque && !readingMode && !NSIsEmptyRect(openLayout.detail) &&
+        !LMSinglePage(b,openOpts,YES);
+    [self place:toggleSidebar rect:showToggle ? LMLogicalRect(b,NSMakeRect(start,y,target,target),rtl) : NSZeroRect
+          title:@"" selected:!NSIsEmptyRect(openCol)];
+    if (showToggle) start += target+gap;
     CGFloat side = MIN(w/2,ceil(90*scale));
     CGFloat reserved = start + (needBack || needFolders ? side+gap : 0);
     LRBarButton *tools[] = {more,focus,refresh,subscribe,mark};
@@ -266,5 +263,10 @@
     [progress setFrame:NSMakeRect(0,bottom-LMSizeProgressHeight/2,w,LMSizeProgressHeight)];
     [self updateStatus];
     [surface setNeedsDisplay:YES];
+    if (moveFocus && !form && ![readingTransition isRunning]) {
+        NSView *destination = page == LMNavigation && wantNav ? (NSView *)sidebar :
+            (wantList && (page == LMList || detailHidden)) ? (NSView *)list : (NSView *)articleTextView;
+        [window makeFirstResponder:destination];
+    }
     layingOut = NO;
 }

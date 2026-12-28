@@ -5,6 +5,7 @@
 #import <AppKit/AppKit.h>
 #import <GNUstepGUI/GSTheme.h>
 #import "../kit/LumenKit.h"
+#import "../kit/LumenLayout.h"
 #import "../kit/LumenMotion.h"
 #import "LPModels.h"
 #import "../kit/LumenBar.h"
@@ -19,7 +20,7 @@
 #import "../kit/LumenLoad.h"
 
 @class LPWindowController, LPPreviewTab, LPTabStripView;
-@class LPSurfaceView;
+@class LPSurfaceView, LMPaneDivider;
 @class LPDocumentCanvasView;
 @class LPThumbnailListView;
 @class LPInspectorView;
@@ -298,10 +299,13 @@ extern NSTimeInterval LPPagePatience;
     NSMutableArray *pendingOpen;
     NSUInteger currentPage;
     CGFloat zoomScale;
-    BOOL fitting, fitToWidth, layingOut, finding, sideRequested;
+    BOOL fitting, fitToWidth, layingOut, finding;
     BOOL resizingWindow, loadingDocument;
     CGFloat zoomFloor;
-    BOOL sidebarOverlay;
+    LMPaneDivider *sidebarDivider;
+    LMPanePreferences sidebarState, sidebarStart;
+    CGFloat sidebarWidth, sidebarStartWidth, sidebarMaximum;
+    BOOL sidebarDragging, sidebarTemporary;
     LPPillButton *moreBtn, *backBtn;
     LMBarMark *toolMark;
     NSScrollView *inspectorScroll;
@@ -465,6 +469,10 @@ extern NSTimeInterval LPPagePatience;
 - (void)exportCurrentPagePNG:(id)sender;
 - (void)printDocumentAction:(id)sender;
 - (void)toggleSidebar:(id)sender;
+- (void)resetSidebar:(id)sender;
+- (void)sidebarPageChosen;
+- (void)resizePane:(LMPane)pane by:(CGFloat)delta finished:(BOOL)finished;
+- (CGFloat)sidebarWidth;
 - (void)toggleInspector:(id)sender;
 - (void)toggleMarkupBar:(id)sender;
 - (void)toggleCropMode:(id)sender;

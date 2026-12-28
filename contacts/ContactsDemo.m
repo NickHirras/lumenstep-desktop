@@ -16,6 +16,7 @@
 #import "../kit/LumenPhoto.h"
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenLayout.h"
+#import "../kit/LumenSidebar.inc"
 #import "../kit/LumenAccessibleCollection.h"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
@@ -888,6 +889,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 - (CGFloat)editFooterHeight;
 - (BOOL)draftWaits;
 - (void)showPage:(LMPane)destination;
+- (void)focusPage;
 - (void)advanceFocus:(BOOL)reverse;
 - (void)focusControl:(NSView *)control;
 - (void)showEditForm;
@@ -4536,7 +4538,7 @@ static NSInteger queryRank(NSString *query, NSString *name, NSArray *emails) {
     [window setContentView:surface];
     [surface install];
     [self installMainMenu];
-    [surface showPage:LMList];
+    [surface focusPage];
     [surface startRecovery];
     [LMGoogleView install:@"contacts" title:@"Google Contacts"];
     [LMHeaderClass() attachTo:surface title:@"Contacts"];

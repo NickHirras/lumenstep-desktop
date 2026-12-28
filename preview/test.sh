@@ -233,8 +233,10 @@ PY
 
 # The scanned, blank and password-locked PDFs come from the recognizer's own tests.
 if [[ -f /work/desktop/test_preview_ocr.py ]]; then
+    export LUMEN_PREVIEW_OCR_HELPER=/work/desktop/preview_ocr.py
     python3 -B /work/desktop/test_preview_ocr.py --fixtures "$FIX/scans"
 else
+    export LUMEN_PREVIEW_OCR_HELPER=/desktop/preview_ocr.py
     python3 -B /desktop/test_preview_ocr.py --fixtures "$FIX/scans"
 fi
 

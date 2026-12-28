@@ -34,10 +34,10 @@ static inline BOOL LMUtilityCanDock(CGFloat width) {
     return width >= LMLayoutCompactMin + LMLayoutListMin;
 }
 
-static inline LMUtilityLayout LMUtilitySplitForSize(NSRect bounds, CGFloat expandedMinimum,
-        BOOL prefersPane, CGFloat progress, CGFloat workMinimum, CGFloat scale, BOOL rtl) {
+static inline LMUtilityLayout LMUtilitySplitWithWidth(NSRect bounds, CGFloat expandedMinimum,
+        BOOL prefersPane, CGFloat progress, CGFloat workMinimum, CGFloat scale, BOOL rtl, CGFloat preferredWidth) {
     CGFloat width = NSWidth(bounds);
-    CGFloat pane = MIN(LMLayoutUtilityHistoryMax*scale, MAX(LMLayoutListMin*scale, floor(width/4)));
+    CGFloat pane = MIN(LMLayoutUtilityHistoryMax*scale, MAX(LMLayoutListMin*scale, preferredWidth > 0 ? preferredWidth : floor(width/4)));
     BOOL fits = width >= workMinimum + LMLayoutListMin*scale;
     if (fits) pane = MIN(width-workMinimum, pane);
     CGFloat work = width - (fits ? round(pane * MIN(1, MAX(0, progress))) : 0);
@@ -49,6 +49,11 @@ static inline LMUtilityLayout LMUtilitySplitForSize(NSRect bounds, CGFloat expan
         NSMakeRect(rtl ? NSMaxX(bounds)-work-pane : NSMinX(bounds)+work, NSMinY(bounds), pane, NSHeight(bounds)),
         compact
     };
+}
+
+static inline LMUtilityLayout LMUtilitySplitForSize(NSRect bounds, CGFloat expandedMinimum,
+        BOOL prefersPane, CGFloat progress, CGFloat workMinimum, CGFloat scale, BOOL rtl) {
+    return LMUtilitySplitWithWidth(bounds,expandedMinimum,prefersPane,progress,workMinimum,scale,rtl,0);
 }
 
 static inline LMUtilityLayout LMUtilitySplit(NSRect bounds, CGFloat expandedMinimum,

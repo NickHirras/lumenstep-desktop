@@ -228,6 +228,36 @@ def reach(d, name):
     return hidden
 
 
+def sidebar(d):
+    d.resize(1200, 760)
+    d.push({}, wait=0.6, **dict(pages()['users'], font_size=13, mode='light'))
+
+    def center():
+        return frames()['user.gallery'][0]
+
+    wide = center()
+    assert wide > 680, frames()
+    d.shot('wide')
+    # The X11 test backend maps the AppKit command modifier to Alt.
+    d.key('alt+b')
+    assert abs(center() - 600) < 14, frames()
+    d.shot('folded')
+    d.resize(900, 1440)
+    assert abs(center() - 450) < 14, frames()
+    d.shot('portrait')
+    d.resize(1200, 760)
+    assert abs(center() - 600) < 14, frames()
+    d.shot('returned')
+    d.xdo('mousemove', '--window', d.window, '8', '380', 'sleep', '.15',
+          'mousedown', '1', 'sleep', '.1', 'mouseup', '1', 'mousemove_relative', '1', '0', 'sleep', '.45')
+    d.shot('reopened')
+    assert center() == wide, frames()
+    d.resize(900, 1440)
+    d.resize(1200, 760)
+    assert center() == wide, frames()
+    print('Settings sidebar keyboard, grip and portrait restoration passed')
+
+
 def main():
     look, only = sys.argv[4], os.environ.get('WALK_ONLY', '').split()
     every = pages()
@@ -237,6 +267,12 @@ def main():
         part = int(look[4:])
         names = names[part::3]
     d, wrong = Driver(), []
+    if look == 'sidebar':
+        try:
+            sidebar(d)
+        finally:
+            d.close()
+        return
     width, height, size = dict(large=(900, 3400, LARGE), small=(320, 3400, 13)).get(look, (*SMALLEST, 13))
     d.resize(width, height)
     try:

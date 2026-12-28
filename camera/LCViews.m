@@ -11,6 +11,7 @@
 #import "../kit/LumenImageCollection.inc"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenLayout.h"
+#import "../kit/LumenSidebar.inc"
 #import "../kit/LumenClipboard.h"
 #import "../kit/LumenFormats.h"
 #import <GNUstepGUI/GSTheme.h>
@@ -533,6 +534,7 @@ static void place(NSView *v, NSRect r) {
 static const CGFloat LCInspectorTextTop = 652;
 
 @interface LCCameraController ()
+- (void)leaveWebcam;
 - (LCPhotoSource *)folderSourceForPath:(NSString *)path;
 - (void)openStartupPhoto:(NSString *)request;
 - (void)protectSources;
@@ -763,9 +765,14 @@ static const CGFloat LCInspectorTextTop = 652;
 
 - (NSArray *)visibleItems { return visible; }
 - (LCViewMode)viewMode { return viewMode; }
+- (BOOL)canDockInspector {
+    NSRect b = [surface bounds];
+    return NSWidth(b)>=NSHeight(b) &&
+        NSWidth(b)>=LMLayoutNavigationMin+LMLayoutDetailMin+LMLayoutInspector;
+}
 - (BOOL)isInspectorVisible {
-    BOOL dock = surface && NSWidth([surface bounds])>=LMLayoutNavigationMin+LMLayoutDetailMin+LMLayoutInspector;
-    return viewMode != LCModeWebcam && [self focusedItem] && (dock ? inspectorVisible : infoPage);
+    return viewMode != LCModeWebcam && [self focusedItem] &&
+        ([self canDockInspector] ? inspectorVisible && !locationsPage : infoPage);
 }
 - (LCPhotoItem *)focusedItem {
     NSUInteger i = [selection focusIndex];
@@ -876,8 +883,7 @@ static const CGFloat LCInspectorTextTop = 652;
 - (void)layoutInspector:(NSRect)openRect visibleRect:(NSRect)visRect rtl:(BOOL)rtl {
     BOOL visiblePane = !NSIsEmptyRect(visRect) && NSWidth(visRect) > 0;
     [inspectorReveal setHidden:!visiblePane];
-    [inspectorReveal setAcceptingInput:!NSIsEmptyRect(openRect) &&
-        (NSWidth([surface bounds]) >= LMLayoutNavigationMin+LMLayoutDetailMin+LMLayoutInspector ? inspectorVisible : infoPage)];
+    [inspectorReveal setAcceptingInput:!NSIsEmptyRect(openRect) && [self isInspectorVisible]];
     if (!visiblePane) {
         place(infoScroll, NSZeroRect);
         return;
@@ -941,6 +947,8 @@ static const CGFloat LCInspectorTextTop = 652;
     [self layoutPhotoTextAtWidth:w palette:p];
 }
 
+- (void)sidebarShowPage:(LMPane)pane { locationsPage = pane == LMNavigation; }
+
 - (void)layoutViews {
     if (!selection || layingOut) return;
     layingOut = YES;
@@ -954,39 +962,37 @@ static const CGFloat LCInspectorTextTop = 652;
 
     CGFloat width = NSWidth([surface bounds]), height = NSHeight([surface bounds]);
     BOOL video = viewMode==LCModeWebcam, zoom = viewMode==LCModeLoupe;
-    BOOL compact = width<LMLayoutNavigationMin+LMLayoutDetailMin;
-    BOOL dock = width>=LMLayoutNavigationMin+LMLayoutDetailMin+LMLayoutInspector;
+    BOOL dock = [self canDockInspector];
     if (dock) infoPage=NO;
     BOOL hasFocusItem = [self focusedItem] != nil;
     BOOL wantInfo = !video && hasFocusItem && (dock ? inspectorVisible : infoPage);
 
     NSRect area = NSMakeRect(0,LMSizeHeader,width,height-LMSizeHeader-LMSizeHeader);
-    LMLayout baseLayout = LMColumns(area,(LMColumnOptions){
-        .hasNavigation=YES, .rtl=rtl, .page=locationsPage ? LMNavigation : LMDetail, .inspector=NO
-    });
-    if (!compact) locationsPage = NO;
-
-    NSRect navRect = baseLayout.navigation;
-    NSRect detailRect = baseLayout.detail;
+    NSRect navRect = NSZeroRect, detailRect = NSZeroRect;
     NSRect openInspRect = NSZeroRect;
     NSRect visInspRect = NSZeroRect;
 
-    if (dock && !video && hasFocusItem) {
-        double rawT = [inspectorTransition isRunning] ? inspectorProgress : (inspectorVisible ? 1.0 : 0.0);
-        double clampedT = MIN(1.0, MAX(0.0, rawT));
-        CGFloat openW = LMLayoutInspector;
-        CGFloat visW = round(openW * clampedT);
-        openInspRect = NSMakeRect(rtl ? 0 : width - openW, area.origin.y, openW, area.size.height);
-        if (visW > 0) {
-            visInspRect = NSMakeRect(rtl ? 0 : width - visW, area.origin.y, visW, area.size.height);
-            CGFloat navW = NSWidth(navRect);
-            CGFloat detW = MAX(0, width - navW - visW);
-            detailRect = NSMakeRect(rtl ? visW : navW, area.origin.y, detW, area.size.height);
-        }
-    } else if (wantInfo && !dock) {
-        navRect = detailRect = NSZeroRect;
+    if (wantInfo && !dock) {
+        LMSidebarSuspend(surface);
         openInspRect = visInspRect = area;
+    } else {
+        // Reserve only the visible part of Info. Sources can still take the
+        // whole page, and the photo keeps its minimum throughout the reveal.
+        double exposure = [inspectorTransition isRunning] ? inspectorProgress : (inspectorVisible ? 1.0 : 0.0);
+        CGFloat visW = dock && !video && hasFocusItem ? round(LMLayoutInspector * MIN(1, MAX(0, exposure))) : 0;
+        LMColumnOptions options = {.hasNavigation=YES, .rtl=rtl, .detailMin=LMLayoutDetailMin+visW,
+            .page=locationsPage ? LMNavigation : LMDetail};
+        LMLayout panes = LMSidebarColumns(surface,self,@selector(layoutViews),area,options);
+        navRect = panes.navigation;
+        detailRect = panes.detail;
+        locationsPage = NSIsEmptyRect(detailRect);
+        if (!locationsPage && visW > 0) {
+            openInspRect = NSMakeRect(rtl ? 0 : width-LMLayoutInspector, NSMinY(area), LMLayoutInspector, NSHeight(area));
+            NSDivideRect(detailRect, &visInspRect, &detailRect, visW, rtl ? NSMinXEdge : NSMaxXEdge);
+        }
+        if (video && locationsPage && ([webcam isActive] || lastWebcamFrame)) [self leaveWebcam];
     }
+    BOOL compact = NSIsEmptyRect(navRect) || NSIsEmptyRect(detailRect);
 
     LCPanel *surfPanel = (LCPanel *)surface;
     surfPanel->navRect = navRect;
@@ -1213,9 +1219,10 @@ static const CGFloat LCInspectorTextTop = 652;
     [unused minusSet:visibleButtons];
     for (NSView *v in unused) [v setHidden:YES];
     if ([stops containsObject:previous] && previous!=[window firstResponder]) [window makeFirstResponder:previous];
-    id focused = [window firstResponder];
-    if ([focused isKindOfClass:[NSView class]] && [focused isHiddenOrHasHiddenAncestor] && [stops count])
-        [window makeFirstResponder:[stops lastObject]];
+    if ([previous isKindOfClass:[NSView class]] && [previous isHiddenOrHasHiddenAncestor] && [stops count]) {
+        id target = locationsPage ? (id)locations : photos;
+        [window makeFirstResponder:[stops containsObject:target] ? target : [stops lastObject]];
+    }
     layingOut = NO;
 }
 
@@ -1288,7 +1295,6 @@ static const CGFloat LCInspectorTextTop = 652;
 }
 - (void)showSources:(id)sender {
     locationsPage=YES; infoPage=NO;
-    if (viewMode==LCModeWebcam) [self leaveWebcam];
     [self layoutViews]; [window makeFirstResponder:locations];
 }
 - (void)back:(id)sender { [self enterSource:nil]; }
@@ -1429,8 +1435,7 @@ static const CGFloat LCInspectorTextTop = 652;
 - (void)switchView:(id)sender { [self setViewMode:viewMode==LCModeGrid ? LCModeLoupe : LCModeGrid]; }
 - (void)toggleInspector:(id)sender {
     if (![self focusedItem] || viewMode==LCModeWebcam) return;
-    BOOL docked = NSWidth([surface bounds])>=LMLayoutNavigationMin+LMLayoutDetailMin+LMLayoutInspector;
-    if (docked) {
+    if ([self canDockInspector]) {
         inspectorVisible = !inspectorVisible;
         if (!inspectorVisible) {
             id resp = [window firstResponder];

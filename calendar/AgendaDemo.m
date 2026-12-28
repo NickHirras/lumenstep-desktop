@@ -15,6 +15,7 @@
 #import "../kit/LumenTransition.inc"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenLayout.h"
+#import "../kit/LumenSidebar.inc"
 #import "../kit/LumenLifetime.inc"
 #import "../kit/LumenCheckpoint.inc"
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
@@ -1058,11 +1059,12 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 #endif
     NSMenuItem *trashMenu, *inspectorMenuItem;
     CGFloat side, toolbarBottom;
-    NSRect detailPane;
+    LMPane sidebarPage;
+    NSRect detailPane, fullDetail, dockedDetail;
     BOOL compact, splitToolbar, twoRowToolbar, agendaFocus;
     NSInteger filterIndex;
     AgendaModeSegments *modeSegments;
-    LMBarButton *inspectorButton, *prevButton, *nextButton, *todayButton, *newEventButton;
+    LMBarButton *sidebarButton, *inspectorButton, *prevButton, *nextButton, *todayButton, *newEventButton;
     AgendaBarButton *reminderButton;
     LMBarButton *bannerSecondaryButton, *bannerPrimaryButton;
     LMRevealView *actionDrawer;
@@ -2456,6 +2458,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         appointmentEditors=[NSMutableArray new];
         savedDrafts=[NSMutableDictionary new];
         pendingOnlineDrafts=[NSMutableArray new];
+        sidebarPage=LMDetail;
         filterIndex=-1;
 
         NSArray *modeLabels=[NSArray arrayWithObjects:@"Month",@"Week",@"Day",@"Agenda",nil];
@@ -2467,6 +2470,10 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         [syncProgress setWavy:YES];
         [syncProgress setHidden:YES];
         [self addSubview:syncProgress];
+
+        sidebarButton=[self makeBarButton:@"Show calendars" label:@"Calendars" icon:LMIconSidebarTrailing
+            outlined:YES primary:NO tag:0 action:@selector(toggleSidebar:)];
+        [self addSubview:sidebarButton];
 
         inspectorButton=[self makeBarButton:@"Event Inspector" label:@"" icon:LMIconInfo
             outlined:YES primary:NO tag:0 action:@selector(toggleInspector:)];
@@ -3066,7 +3073,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     CGFloat endY=0;
     NSArray *rows=[self calendarRows:&endY];
     CGFloat width=NSWidth([[sidebarScroll documentView] bounds]);
-    CGFloat dx=compact?(width-36)/7:28, dy=compact?LMSizeTarget:23;
+    CGFloat dx=(width-36)/7, dy=compact?LMSizeTarget:23;
     if (compact && viewMode==AgendaWeekView && point.x>=8 && point.x<width-8 && point.y>=95 && point.y<147) {
         NSInteger col=floor((point.x-8)*7/(width-16));
         return [NSString stringWithFormat:@"wday:%@",isoDay(shift([self weekStartFor:selectedDay],0,col))];
@@ -3163,20 +3170,12 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 
 - (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress {
     if (change==inspectorTransition) {
-        NSRect bounds=[self bounds];
-        BOOL rtl=LMViewIsRTL(self);
-        LMLayout closedPanes=LMColumns(bounds,(LMColumnOptions){
-            .hasNavigation=YES,.navigationWidth=233,.navigationMin=233,
-            .detailMin=7*LMSizeMessageRow+timeGutter,.inspector=NO,.rtl=rtl,.page=LMNavigation });
-        LMLayout openPanes=LMColumns(bounds,(LMColumnOptions){
-            .hasNavigation=YES,.navigationWidth=233,.navigationMin=233,
-            .detailMin=7*LMSizeMessageRow+timeGutter,.inspector=YES,.rtl=rtl,.page=LMNavigation });
-        if (openPanes.inspectorMode==LMInspectorDocked && !compact) {
+        if (!NSIsEmptyRect(dockedDetail)) {
             CGFloat t=MIN(1.0,MAX(0.0,progress));
-            CGFloat x0=NSMinX(closedPanes.detail), x1=NSMinX(openPanes.detail);
-            CGFloat mx0=NSMaxX(closedPanes.detail), mx1=NSMaxX(openPanes.detail);
+            CGFloat x0=NSMinX(fullDetail), x1=NSMinX(dockedDetail);
+            CGFloat mx0=NSMaxX(fullDetail), mx1=NSMaxX(dockedDetail);
             CGFloat left=round(x0+(x1-x0)*t), right=round(mx0+(mx1-mx0)*t);
-            detailPane=NSMakeRect(left,0,MAX(0,right-left),NSHeight(bounds));
+            detailPane=NSMakeRect(left,0,MAX(0,right-left),NSHeight(fullDetail));
             [self layoutDetailViews];
             [self alignSelection:NO];
             [self setNeedsDisplay:YES];
@@ -3210,6 +3209,94 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     [self layoutControlsAnimatedInspector:NO];
 }
 
+- (void)sidebarShowPage:(LMPane)pane { sidebarPage=pane; }
+
+- (void)toggleSidebar:(id)sender {
+    if (!LMWindowHasActiveSheet([self window])) LMSidebarToggle(self);
+}
+
+- (void)layoutAgendaSidebar {
+    [sidebarScroll setHidden:side==0];
+    if (!side) {
+        filterIndex=-1;
+        [self retireFocusFrom:sidebarScroll];
+        [self retireFocusFrom:actionDrawer];
+        [actionTransition stop];
+        [actionDrawer setAcceptingInput:NO];
+        [actionDrawer setHidden:YES];
+        actionDrawerOpen=actionTransitionReady=NO;
+        return;
+    }
+    NSRect bounds=[self bounds];
+    CGFloat width=NSWidth(bounds), height=NSHeight(bounds);
+    BOOL rtl=LMViewIsRTL(self);
+    LMPalette pal=LMPaletteCurrent();
+
+    // Sidebar + selected-event action drawer transition (LMSpringSpatialDefault)
+    CGFloat topBar=compact?([self statusY]+LMSizeRow):toolbarBottom;
+    CGFloat sideX=compact?0:(rtl?width-side:0);
+    CGFloat sideW=compact?width:(side-1);
+    CGFloat drawerH=48;
+    BOOL wantActionDrawer=(selectedEvent!=nil);
+    if (!wantActionDrawer && actionDrawerOpen) {
+        [self retireFocusFrom:actionDrawer];
+        [actionDrawer setAcceptingInput:NO];
+    }
+    if (selectedEvent) {
+        BOOL online=[selectedEvent isOnline], editable=[selectedEvent editable];
+        NSString *editLabel=(online && !editable)?@"View":@"Edit";
+        [editActionButton configure:editLabel label:editLabel selected:NO palette:pal];
+        [reminderActionButton setEnabled:!online];
+        [reminderActionButton configure:@"Event reminders" label:@"Reminder" selected:remindersOpen palette:pal];
+        [deleteActionButton setEnabled:editable];
+        [deleteActionButton configure:@"Delete event" label:@"Delete" selected:NO palette:pal];
+    }
+    [actionBarContent setFrame:NSMakeRect(0,0,sideW,drawerH)];
+    CGFloat actLead=MAX(9,floor((sideW-214)/2.0));
+    if (sideW<=240) actLead=9;
+    [editActionButton setFrame:LMLogicalRect(NSMakeRect(0,0,sideW,drawerH),NSMakeRect(actLead,8,54,LMSizeControl),rtl)];
+    [reminderActionButton setFrame:LMLogicalRect(NSMakeRect(0,0,sideW,drawerH),NSMakeRect(actLead+60,8,84,LMSizeControl),rtl)];
+    [deleteActionButton setFrame:LMLogicalRect(NSMakeRect(0,0,sideW,drawerH),NSMakeRect(actLead+150,8,64,LMSizeControl),rtl)];
+
+    NSRect scrollClosed=NSMakeRect(sideX,topBar,sideW,MAX(1,height-topBar));
+    NSRect scrollOpen=NSMakeRect(sideX,topBar,sideW,MAX(1,height-topBar-drawerH));
+    NSRect drawerOpenRect=NSMakeRect(sideX,MAX(topBar,height-drawerH),sideW,drawerH);
+    BOOL animateAction=(actionTransitionReady && wantActionDrawer!=actionDrawerOpen && [[self window] isVisible]);
+    if (!animateAction) {
+        [actionTransition stop];
+        [actionTransition release];
+        actionTransition=[[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
+        [actionTransition move:sidebarScroll from:scrollClosed to:scrollOpen];
+        [actionTransition reveal:actionDrawer frame:drawerOpenRect edge:NSMaxYEdge];
+        [actionTransition setExpanded:wantActionDrawer animated:NO];
+        actionTransitionReady=YES;
+    } else if (wantActionDrawer!=actionDrawerOpen) {
+        if (![actionTransition isRunning]) {
+            [actionTransition release];
+            actionTransition=[[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
+            [actionTransition move:sidebarScroll from:scrollClosed to:scrollOpen];
+            [actionTransition reveal:actionDrawer frame:drawerOpenRect edge:NSMaxYEdge];
+            [actionTransition setExpanded:actionDrawerOpen animated:NO];
+        }
+        [actionTransition setExpanded:wantActionDrawer animated:YES];
+    }
+    actionDrawerOpen=wantActionDrawer;
+
+    CGFloat availScroll=NSHeight([sidebarScroll frame]);
+    CGFloat needed=[self agendaListTop]-62+10;
+    NSArray *events=selectedDay?[self eventsOn:selectedDay]:[NSArray array];
+    if (![events count]) needed+=45;
+    for (AgendaItem *ev in events) needed+=[self agendaRowHeight:ev];
+    if (compact) {
+        CGFloat end=0;
+        [self calendarRows:&end];
+        needed=end-62+LMSpace3;
+    }
+    [sidebarScroll setHasVerticalScroller:needed>availScroll];
+    [[sidebarScroll documentView] setFrameSize:NSMakeSize([sidebarScroll contentSize].width,MAX(needed,availScroll))];
+    [[sidebarScroll documentView] setNeedsDisplay:YES];
+}
+
 - (void)layoutControlsAnimatedInspector:(BOOL)animateInspector {
     NSRect bounds=[self bounds];
     CGFloat width=NSWidth(bounds), height=NSHeight(bounds);
@@ -3217,14 +3304,38 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     BOOL rtl=LMViewIsRTL(self);
     LMPalette pal=LMPaletteCurrent();
 
-    LMLayout closedPanes=LMColumns(bounds,(LMColumnOptions){
-        .hasNavigation=YES,.navigationWidth=233,.navigationMin=233,
-        .detailMin=7*LMSizeMessageRow+timeGutter,.inspector=NO,.rtl=rtl,.page=LMNavigation });
-    LMLayout activePanes=LMColumns(bounds,(LMColumnOptions){
-        .hasNavigation=YES,.navigationWidth=233,.navigationMin=233,
-        .detailMin=7*LMSizeMessageRow+timeGutter,.inspector=inspectorVisible,.rtl=rtl,.page=LMNavigation });
-    compact=NSIsEmptyRect(closedPanes.detail) || height<(LMSizeHeader+88+LMSizeRow+6*LMSizeTarget*2);
-    side=compact?width:NSWidth(closedPanes.navigation);
+    // The agenda contains its own date picker and filters. It is the complete
+    // compact view when even a full-width seven-day grid would be unusable.
+    CGFloat gridMin=7*LMSizeMessageRow+timeGutter;
+    BOOL pageSwitch=NO;
+    if (width<gridMin || height<LMSizeHeader+88+LMSizeRow+6*LMSizeTarget*2) {
+        LMSidebarSuspend(self);
+        fullDetail=NSZeroRect;
+        side=width;
+    } else {
+        CGFloat top=LMSizeHeader+LMSizeTouchTarget;
+        NSRect work=NSMakeRect(0,top,width,height-top);
+        LMColumnOptions options={.hasNavigation=YES,.navigationWidth=233,.navigationMin=233,
+            .detailMin=gridMin,.rtl=rtl,.page=sidebarPage};
+        pageSwitch=LMSinglePage(bounds,options,YES);
+        LMLayout panes=LMSidebarColumns(self,self,@selector(layoutControls),work,options);
+        side=NSWidth(panes.navigation);
+        fullDetail=panes.detail;
+        if (!NSIsEmptyRect(fullDetail)) {
+            fullDetail.origin.y=0;
+            fullDetail.size.height=height;
+        }
+    }
+    compact=NSIsEmptyRect(fullDetail);
+    if (compact) {
+        [self retireFocusFrom:timelineScroll];
+        [self retireFocusFrom:agendaViewScroll];
+    }
+    // Dock inside the actual grid so opening the inspector never moves the
+    // leading divider. Its animation uses the same endpoints as live resize.
+    LMLayout openPanes=LMColumns(compact?bounds:fullDetail,(LMColumnOptions){
+        .detailMin=gridMin,.inspector=YES,.rtl=rtl });
+    dockedDetail=!compact && openPanes.inspectorMode==LMInspectorDocked ? openPanes.detail : NSZeroRect;
 
     CGFloat leadStart=compact?(LMHeaderLeadingInset()+92):MAX(side+16,LMHeaderLeadingInset()+92);
     CGFloat trailEnd=width-(LMHeaderControlsInset()+LMSizeDragMin);
@@ -3232,9 +3343,19 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     CGFloat newW=wideNew?124:LMSizeTarget;
     CGFloat segW=wideNew?296:272;
     CGFloat clusterW=32+8+32+8+32+4+32+8+68+8+newW;
-    splitToolbar=compact || (trailEnd-leadStart < segW+12+clusterW);
+    splitToolbar=compact || pageSwitch || (trailEnd-leadStart < segW+12+clusterW);
     twoRowToolbar=splitToolbar && width<560;
     toolbarBottom=!splitToolbar?LMSizeHeader:(twoRowToolbar?LMSizeHeader+78:LMSizeHeader+44);
+
+    if (!pageSwitch) [self retireFocusFrom:sidebarButton];
+    [sidebarButton setHidden:!pageSwitch];
+    if (pageSwitch) {
+        [sidebarButton setIcon:compact?LMIconBack:LMIconSidebarTrailing];
+        [sidebarButton configure:compact?@"Back to calendar":@"Show calendars" label:compact?@"Back":@"Calendars"
+                        selected:NO palette:pal];
+        [sidebarButton setFrame:LMLogicalRect(bounds,NSMakeRect(LMHeaderLeadingInset()+92,
+            (LMSizeHeader-LMSizeControl)/2,112,LMSizeControl),rtl)];
+    }
 
     if (!splitToolbar) {
         CGFloat y=floor((LMSizeHeader-LMSizeControl)/2.0);
@@ -3343,74 +3464,12 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         [bannerPrimaryButton setHidden:YES];
     }
 
-    // Sidebar + selected-event action drawer transition (LMSpringSpatialDefault)
-    CGFloat topBar=compact?([self statusY]+LMSizeRow):toolbarBottom;
-    CGFloat sideX=compact?0:(rtl?width-side:0);
-    CGFloat sideW=compact?width:(side-1);
-    CGFloat drawerH=48;
-    BOOL wantActionDrawer=(selectedEvent!=nil);
-    if (!wantActionDrawer && actionDrawerOpen) {
-        [self retireFocusFrom:actionDrawer];
-        [actionDrawer setAcceptingInput:NO];
-    }
-    if (selectedEvent) {
-        BOOL online=[selectedEvent isOnline], editable=[selectedEvent editable];
-        NSString *editLabel=(online && !editable)?@"View":@"Edit";
-        [editActionButton configure:editLabel label:editLabel selected:NO palette:pal];
-        [reminderActionButton setEnabled:!online];
-        [reminderActionButton configure:@"Event reminders" label:@"Reminder" selected:remindersOpen palette:pal];
-        [deleteActionButton setEnabled:editable];
-        [deleteActionButton configure:@"Delete event" label:@"Delete" selected:NO palette:pal];
-    }
-    [actionBarContent setFrame:NSMakeRect(0,0,sideW,drawerH)];
-    CGFloat actLead=MAX(9,floor((sideW-214)/2.0));
-    if (sideW<=240) actLead=9;
-    [editActionButton setFrame:LMLogicalRect(NSMakeRect(0,0,sideW,drawerH),NSMakeRect(actLead,8,54,LMSizeControl),rtl)];
-    [reminderActionButton setFrame:LMLogicalRect(NSMakeRect(0,0,sideW,drawerH),NSMakeRect(actLead+60,8,84,LMSizeControl),rtl)];
-    [deleteActionButton setFrame:LMLogicalRect(NSMakeRect(0,0,sideW,drawerH),NSMakeRect(actLead+150,8,64,LMSizeControl),rtl)];
-
-    NSRect scrollClosed=NSMakeRect(sideX,topBar,sideW,MAX(1,height-topBar));
-    NSRect scrollOpen=NSMakeRect(sideX,topBar,sideW,MAX(1,height-topBar-drawerH));
-    NSRect drawerOpenRect=NSMakeRect(sideX,MAX(topBar,height-drawerH),sideW,drawerH);
-    BOOL animateAction=(actionTransitionReady && wantActionDrawer!=actionDrawerOpen && [[self window] isVisible]);
-    if (!animateAction) {
-        [actionTransition stop];
-        [actionTransition release];
-        actionTransition=[[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
-        [actionTransition move:sidebarScroll from:scrollClosed to:scrollOpen];
-        [actionTransition reveal:actionDrawer frame:drawerOpenRect edge:NSMaxYEdge];
-        [actionTransition setExpanded:wantActionDrawer animated:NO];
-        actionTransitionReady=YES;
-    } else if (wantActionDrawer!=actionDrawerOpen) {
-        if (![actionTransition isRunning]) {
-            [actionTransition release];
-            actionTransition=[[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
-            [actionTransition move:sidebarScroll from:scrollClosed to:scrollOpen];
-            [actionTransition reveal:actionDrawer frame:drawerOpenRect edge:NSMaxYEdge];
-            [actionTransition setExpanded:actionDrawerOpen animated:NO];
-        }
-        [actionTransition setExpanded:wantActionDrawer animated:YES];
-    }
-    actionDrawerOpen=wantActionDrawer;
-
-    CGFloat availScroll=NSHeight([sidebarScroll frame]);
-    CGFloat needed=[self agendaListTop]-62+10;
-    NSArray *events=selectedDay?[self eventsOn:selectedDay]:[NSArray array];
-    if (![events count]) needed+=45;
-    for (AgendaItem *ev in events) needed+=[self agendaRowHeight:ev];
-    if (compact) {
-        CGFloat end=0;
-        [self calendarRows:&end];
-        needed=end-62+LMSpace3;
-    }
-    [sidebarScroll setHasVerticalScroller:needed>availScroll];
-    [[sidebarScroll documentView] setFrameSize:NSMakeSize([sidebarScroll contentSize].width,MAX(needed,availScroll))];
-    [[sidebarScroll documentView] setNeedsDisplay:YES];
+    [self layoutAgendaSidebar];
 
     // Trailing Event Inspector Drawer (LMTransition with LMSpringSpatialDefault)
     CGFloat inspTop=toolbarBottom+[self bannerHeight];
     CGFloat inspH=MAX(120,height-inspTop);
-    CGFloat inspW=(activePanes.inspectorMode==LMInspectorPage)?width:MIN(LMLayoutInspector,MAX(220,width-16));
+    CGFloat inspW=(openPanes.inspectorMode==LMInspectorPage)?width:MIN(LMLayoutInspector,MAX(220,width-16));
     CGFloat inspX=rtl?0:(width-inspW);
     NSRect inspOpenRect=NSMakeRect(inspX,inspTop,inspW,inspH);
     [inspectorContent setFrame:NSMakeRect(0,0,inspW,inspH)];
@@ -3433,8 +3492,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     [inspectorContent setNeedsDisplay:YES];
     [inspectorButton configure:@"Event Inspector" label:@"" selected:inspectorVisible palette:pal];
 
-    NSRect targetDetail=compact?NSZeroRect:
-        ((inspectorVisible && activePanes.inspectorMode==LMInspectorDocked)?activePanes.detail:closedPanes.detail);
+    NSRect targetDetail=inspectorVisible && !NSIsEmptyRect(dockedDetail) ? dockedDetail : fullDetail;
     BOOL doAnimInsp=animateInspector && inspectorTransitionReady && [[self window] isVisible];
     if (!doAnimInsp) {
         [inspectorTransition setLayoutDelegate:nil];
@@ -3472,6 +3530,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     [halo setFrame:bounds];
     [self alignSelection:NO];
     if (selectedDay) LMAccessibilityCollectionDidChange(self);
+    [self setNeedsDisplay:YES];
 }
 
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
@@ -3582,6 +3641,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 
 // A selection made in the grid can sit below the visible part of a long agenda.
 - (void)revealSelectedEvent {
+    if (!side) return;
     if (!selectedEvent) {
         if (compact && selectedDay) [[sidebarScroll documentView] scrollRectToVisible:NSMakeRect(0,[self agendaListTop]-130,1,126)];
         return;
@@ -4686,7 +4746,8 @@ static NSString *agendaPercentDecode(NSString *raw) {
         if (filterIndex>=0) {
             filterIndex=-1; [self selectDay:selectedDay event:nil]; agendaFocus=NO;
         } else if (!agendaFocus && [[self eventsOn:selectedDay] count]) [self enterAgenda:0];
-        else [self focusFilter:0];
+        else if (side) [self focusFilter:0];
+        else [self selectDay:selectedDay event:nil];
         return;
     }
     if (filterIndex>=0) {
@@ -4709,6 +4770,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
         if ([self activeReminder]) { [bannerPrimaryButton acknowledgePress]; [self dismissReminderBanner]; return; }
         if (toastText) { [bannerPrimaryButton acknowledgePress]; [self clearToast]; return; }
         if (inspectorVisible) { [inspectorCloseButton acknowledgePress]; [self closeInspector:self]; return; }
+        if (compact && ![sidebarButton isHidden]) { [self toggleSidebar:nil]; return; }
     }
     NSInteger delta=0;
     BOOL rtl=LMViewIsRTL(self);
@@ -4772,7 +4834,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
 - (void)drawMiniCalendar {
     LMPalette p=LMPaletteCurrent();
     LMDrawLabel(format(month,@"%B %Y"),NSMakeRect(19,80,195,20),LMFont(14,YES),LMRawColor(p.ink));
-    CGFloat dx=compact?(NSWidth([[sidebarScroll documentView] bounds])-36)/7:28;
+    CGFloat dx=(NSWidth([[sidebarScroll documentView] bounds])-36)/7;
     CGFloat dy=compact?LMSizeTarget:23;
     static NSString *const shortDays[]={@"S",@"M",@"T",@"W",@"T",@"F",@"S"};
     for (int col=0;col<7;col++)
@@ -5354,7 +5416,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
     }
 
     // Crisp 1-unit rule between sidebar and detail work area
-    if (!compact) {
+    if (!compact && side>0) {
         [LMRawColor(p.border) setFill];
         CGFloat divX=rtl?(width-side):(side-LMStrokeRule);
         NSRectFill(NSMakeRect(divX,toolbarBottom,LMStrokeRule,MAX(0,height-toolbarBottom)));
@@ -5371,7 +5433,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
 // ---- Mouse ----
 
 - (void)cycleColorAt:(NSPoint)point {
-    if (!NSPointInRect(point,[sidebarScroll frame])) return;
+    if (!side || !NSPointInRect(point,[sidebarScroll frame])) return;
     point=[[sidebarScroll documentView] convertPoint:point fromView:self];
     point.y+=62;
     for (NSDictionary *row in [self calendarRows:NULL]) {
@@ -5416,13 +5478,13 @@ static NSString *agendaPercentDecode(NSString *raw) {
         return;
     }
 
-    if (NSPointInRect(point,[sidebarScroll frame])) {
+    if (side && NSPointInRect(point,[sidebarScroll frame])) {
         point=[[sidebarScroll documentView] convertPoint:[event locationInWindow] fromView:nil];
         point.y+=62;
         CGFloat endY;
         NSArray *rows=[self calendarRows:&endY];
         CGFloat width=NSWidth([[sidebarScroll documentView] bounds]);
-        CGFloat dx=compact?(width-36)/7:28, dy=compact?LMSizeTarget:23;
+        CGFloat dx=(width-36)/7, dy=compact?LMSizeTarget:23;
         if (compact && viewMode==AgendaWeekView && point.x>=8 && point.x<width-8 && point.y>=95 && point.y<147) {
             [self selectDay:shift([self weekStartFor:selectedDay],0,floor((point.x-8)*7/(width-16))) event:nil];
         } else if ((!compact || viewMode==AgendaMonthView) && point.x>=18 && point.x<18+7*dx &&

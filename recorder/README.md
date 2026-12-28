@@ -10,6 +10,7 @@
   - **Meeting** (`Ctrl+3`): Captures microphone and system output monitor on separate channels/tracks and merges local Whisper segments deterministically into `[You]` and `[System]` speaker rows with zero cloud diarization.
 - **Click-to-Scrub Audio**: Click or press `Return` on any timestamped transcript row (`00:12 · [You] ...` / `00:19 · [System] ...`) to seek playback directly to that segment's `start_seconds`.
 - **Instant Search (`Ctrl+F`)**: `0 ms` filtering across recording titles and full transcript segments.
+- Drag the divider to size the recording list. Use its arrow or **Ctrl+B** to fold or reopen it. In a narrow or portrait window, **Recordings** or **Alt+Left** returns to the list. Choosing a recording opens its transcript.
 - **1-Click Actions**, shown once a recording has words:
   - **Copy Transcript** (`Ctrl+Shift+C`)
   - **Open in Editor** (`Ctrl+E`) — writes a `0600` Markdown draft under `~/.local/state/lumenstep/drafts/` and opens it in `LumenEditor`.

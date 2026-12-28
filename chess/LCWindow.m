@@ -5,7 +5,7 @@
 #import "../kit/LumenTransition.inc"
 #import "../kit/LumenProgress.inc"
 #import "../kit/LumenIcons.h"
-#import "../kit/LumenLayout.h"
+#import "../kit/LumenUtilityPane.inc"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenScroll.inc"
 #import "../kit/LumenUtility.inc"
@@ -408,7 +408,8 @@ typedef enum {
 }
 @end
 
-@interface LCContentView : NSView <LMTransitionLayout> {
+@interface LCContentView : NSView <LMTransitionLayout, LMUtilityPaneOwner> {
+    LMUtilityPane *movesPane;
     LCWindowController *controller;
     LCBoardView *boardView;
     NSScrollView *historyScroll;
@@ -433,6 +434,7 @@ typedef enum {
 - (void)layoutSubviews;
 - (void)focusPane:(id)sender;
 - (void)focusBoard;
+- (void)resetMovesPane:(id)sender;
 - (void)setComputerExpanded:(BOOL)open animated:(BOOL)animated;
 - (void)syncPonderingProgress;
 - (void)refreshAppearance;
@@ -555,6 +557,7 @@ typedef enum {
     [buttons[Flip] setIcon:LMIconRefresh];
     [buttons[Previous] setIcon:LMIconBack];
     [buttons[Next] setIcon:LMIconForward];
+    movesPane = [[[LMUtilityPane alloc] initWithOwner:self name:@"Moves" defaultsKey:@"MovesPane" open:YES] autorelease];
     return self;
 }
 - (void)dealloc {
@@ -629,6 +632,16 @@ typedef enum {
     compactSlide = (LMSpring){.value = offset, .destination = offset};
     LMSpringTargetSpatial(&compactSlide, 0.0, now, LMSpringSpatialDefault, 0.25, NO);
 }
+- (void)utilityPaneResized:(BOOL)finished {
+    [self layoutSubviews];
+    if (finished && [[self window] firstResponder] == [self window]) [[self window] makeFirstResponder:boardView];
+}
+- (void)resetMovesPane:(id)sender { [movesPane reset]; }
+- (void)toggleUtilityPane:(id)sender {
+    if (compact) { [self focusPane:sender]; return; }
+    [movesPane setOpen:![movesPane isOpen]];
+    [self layoutSubviews];
+}
 - (void)focusBoard {
     BOOL wasShowingMoves = showingMoves;
     showingMoves = NO;
@@ -641,6 +654,7 @@ typedef enum {
     if (compact ? showingMoves : [[self window] firstResponder] == historyList) {
         [self focusBoard];
     } else {
+        if (!compact) [movesPane setOpen:YES];
         BOOL wasShowingMoves = showingMoves;
         showingMoves = YES;
         if (compact && !wasShowingMoves) [self startCompactSlide:YES];
@@ -676,7 +690,8 @@ typedef enum {
     LMPalette p = LMPaletteCurrent();
     BOOL rtl = LMViewIsRTL(self);
     BOOL computer = [controller gameMode] == LCGameModeComputer;
-    BOOL narrow = w < LMLayoutCompactMin + LMLayoutListMin + (LMHeaderClass() ? LMSpace10 : 0);
+    CGFloat boardMinimum = LMLayoutCompactMin + (LMHeaderClass() ? LMSpace10 : 0);
+    BOOL narrow = ![movesPane canDockWithMinimum:boardMinimum scale:1];
 
     // 48-unit LumenHeader reservations: LMHeaderLeadingInset() (48, plus title clearance)
     // on the leading edge and LMHeaderControlsInset() + LMSizeDragMin (164) on the trailing edge.
@@ -688,7 +703,8 @@ typedef enum {
     CGFloat top = LMSizeHeader + (separateToolbarRow ? LMSpace8 : 0.0);
 
     NSRect body = NSMakeRect(0, top, w, MAX(1.0, h - top));
-    LMUtilityLayout split = LMUtilitySplitForSize(body, LMLayoutCompactMin, YES, 1.0, LMLayoutCompactMin, 1.0, rtl);
+    LMUtilityLayout split = [movesPane layoutIn:body minimum:boardMinimum expanded:boardMinimum
+        scale:1 rtl:rtl progress:[movesPane isOpen] active:YES];
     NSResponder *focus = [[self window] firstResponder];
     if (narrow && !compact) {
         showingMoves = (focus == historyList) ||
@@ -709,11 +725,11 @@ typedef enum {
 
     work = compact ? body : split.work;
     pane = compact ? body : split.pane;
-    BOOL moves = !compact || showingMoves;
+    BOOL moves = compact ? showingMoves : [movesPane isOpen];
     [historyScroll setHidden:!moves];
     [boardView setHidden:compact && showingMoves];
 
-    CGFloat statusHeight = compact ? LMSizeRow : 0.0;
+    CGFloat statusHeight = moves ? 0.0 : LMSizeRow;
     CGFloat side = MIN(NSWidth(work) - LMSpace6, NSHeight(work) - 2 * LMSizeRow - statusHeight - LMSpace4);
     side = MAX(64.0, side);
     CGFloat boardX = floor(NSMinX(work) + (NSWidth(work) - side) * 0.5) + (!showingMoves ? slideX : 0.0);
@@ -903,8 +919,10 @@ typedef enum {
     CGFloat listTop = NSMaxY(nav) + LMSpace2;
     CGFloat listH = MAX(LMSizeRow, NSMinY(footer) - listTop - LMSpace2);
     historyCardRect = NSMakeRect(x, listTop, width, listH);
-    [historyScroll setFrame:NSInsetRect(historyCardRect, 1.0, 1.0)];
-    [historyList sync];
+    if (moves) {
+        [historyScroll setFrame:NSInsetRect(historyCardRect, 1.0, 1.0)];
+        [historyList sync];
+    }
 
     NSString *labels[] = {
         compactIconsOnly ? @"" : @"New",
@@ -978,6 +996,8 @@ typedef enum {
     }
 
     // Rescue focus if its control was hidden or disabled
+    if (!moves && (focus == historyList || ([focus isKindOfClass:[NSView class]] &&
+        [(NSView *)focus isDescendantOf:modeSegments]))) [[self window] makeFirstResponder:boardView];
     for (int i = 0; i < ButtonCount; i++) {
         if (focus == buttons[i] && ([buttons[i] isHidden] || ![buttons[i] isEnabled])) {
             [[self window] makeFirstResponder:[boardView isHidden] ? (NSView *)historyList : boardView];
@@ -1205,6 +1225,8 @@ typedef enum {
 - (NSRect)toolbarFrame { return [(LCContentView *)surfaceView toolbarFrame]; }
 
 - (void)focusPane:(id)sender { [(LCContentView *)surfaceView focusPane:sender]; }
+- (void)toggleMovesPane:(id)sender { [(LCContentView *)surfaceView toggleUtilityPane:sender]; }
+- (void)resetMovesPane:(id)sender { [(LCContentView *)surfaceView resetMovesPane:sender]; }
 
 - (void)showWindow {
     started = YES;

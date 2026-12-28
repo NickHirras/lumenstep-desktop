@@ -991,6 +991,18 @@ void LPCInstallEditorHooks(void) {
     return self;
 }
 - (BOOL)isFlipped { return YES; }
+// A temporarily opened navigator can leave less than the usual 720 units.
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    [super resizeSubviewsWithOldSize:old];
+    CGFloat deficit=MAX(0,720-NSWidth([self bounds])), first=ceil(deficit/2);
+    [query setFrameSize:NSMakeSize(190-first,LMSizeControl)];
+    [prevButton setFrameOrigin:NSMakePoint(208-first,5)];
+    [nextButton setFrameOrigin:NSMakePoint(244-first,5)];
+    [count setFrameOrigin:NSMakePoint(282-first,12)];
+    [replacement setFrame:NSMakeRect(370-first,5,170-(deficit-first),LMSizeControl)];
+    [replaceButton setFrameOrigin:NSMakePoint(546-deficit,5)];
+    [replaceAllButton setFrameOrigin:NSMakePoint(628-deficit,5)];
+}
 - (void)closeFind:(id)sender { [workspace hideFind:sender]; }
 - (void)applyColors {
     LMPalette p=LMPaletteCurrent();

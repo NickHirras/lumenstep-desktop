@@ -76,6 +76,7 @@
     COMMAND(view, @"Scientific", switchToScientific, @"2");
     [view addItem:[NSMenuItem separatorItem]];
     COMMAND(view, @"Show History", toggleHistory, @"h");
+    COMMAND(view, @"Reset History Pane", resetHistoryPane, @"");
 
     NSMenu *angle = LMSubmenu(root, @"Angle");
     COMMAND(angle, @"Degrees (DEG)", setAngleDegrees, @"");

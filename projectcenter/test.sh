@@ -31,6 +31,44 @@ wait_for 10 "the sample window" window "Tidewatch — ProjectCenter"
 sleep 1
 pass "Welcome copies and opens the sample"
 
+# Drag past the minimum, then restore from the toolbar. Compare a strip of the file
+# tree, away from the divider, pointer, editor caret and the window controls.
+shot navigator
+for step in "408 500" down "265 500" up; do echo "$step" >&3; sleep .12; done
+shot navigator-folded
+click 398 132
+shot navigator-restored 1
+key ctrl 0
+shot navigator-key 1
+key ctrl 0
+shot navigator-key2 1
+key F8
+shot navigator-portrait .5 "160,40 920x950"
+key ctrl 0
+shot navigator-temporary .8 "160,40 920x950"
+key F10
+shot navigator-wide .5
+key F9
+shot navigator-narrow .5 "160,108 830x700"
+key F10
+shot navigator-wide2 .5
+python3 - <<'PYTHON' || fail "drag and the toolbar did not fold and restore the navigator"
+import cairo
+def strip(name):
+    image = cairo.ImageSurface.create_from_png("/out/navigator" + name + ".png")
+    data = image.get_data()
+    stride = image.get_stride()
+    return b"".join(data[y * stride + 80:y * stride + 800] for y in range(92, 560))
+before, folded, restored = map(strip, ("", "-folded", "-restored"))
+changed = lambda a, b: sum(x != y for x, y in zip(a, b))
+assert changed(before, folded) > 5000 and changed(before, restored) < 1500
+assert changed(folded, strip("-key")) < 1500 and changed(before, strip("-key2")) < 1500
+assert changed(before, strip("-portrait")) > 5000 and changed(before, strip("-narrow")) > 5000
+assert changed(strip("-portrait"), strip("-temporary")) > 5000
+assert changed(before, strip("-wide")) < 1500 and changed(before, strip("-wide2")) < 1500
+PYTHON
+pass "drag, toolbar and Ctrl+0 fold and restore the navigator"
+
 # Change the window title on line 5, then save.
 click 1000 314
 key End; key Left; key Left

@@ -139,20 +139,29 @@
     }
 }
 
+- (void)sidebarShowPage:(LMPane)pane {
+    if (!editing && !merging && !creatingGroup) page = pane;
+}
+
 - (void)showPage:(LMPane)destination {
     LMPane prior = page;
     page = destination;
     [self layoutControls];
     if (prior != destination && NSIsEmptyRect(panes.list)) [self triggerDetailTransition];
+    [self focusPage];
+}
+
+- (void)focusPage {
     NSView *focus = page == LMNavigation ? (NSView *)sidebarView : page == LMList ? (NSView *)list :
         (![edit isHidden] ? (NSView *)edit : ![exportButton isHidden] ? (NSView *)exportButton : (NSView *)back);
-    if (![focus isHiddenOrHasHiddenAncestor]) [[self window] makeFirstResponder:focus];
+    if ([focus isHiddenOrHasHiddenAncestor]) focus = [keyOrder firstObject];
+    [[self window] makeFirstResponder:focus];
 }
 
 - (void)goBack:(id)sender {
     if (![self canBrowse]) return;
     [back acknowledgePress];
-    [self showPage:page == LMList && !SidebarWidth ? LMNavigation : LMList];
+    [self showPage:!NSIsEmptyRect(panes.list) && !SidebarWidth ? LMNavigation : LMList];
 }
 
 - (void)focusControl:(NSView *)control {
@@ -630,15 +639,16 @@
     workTop = LMSizeHeader + subBarHeight;
 
     NSRect workArea = NSMakeRect(0, workTop, width, MAX(1, height - workTop));
-    panes = LMColumns(workArea, (LMColumnOptions){
+    id focus = [[self window] firstResponder];
+    if (focus == [search currentEditor]) focus = search;
+    if (focus == [groupField currentEditor]) focus = groupField;
+    panes = LMSidebarColumns(self, self, @selector(layoutControls), workArea, (LMColumnOptions){
         .hasNavigation = YES, .hasList = YES, .rtl = rtl,
         .page = page, .navigationWidth = 201, .listWidth = 284,
         .navigationMin = ceil(LMLayoutNavigationMin * scale),
         .listMin = ceil(LMLayoutListMin * scale),
         .detailMin = ceil(LMLayoutDetailMin * scale)
     });
-    if (page == LMNavigation && NSIsEmptyRect(panes.navigation))
-        panes = (LMLayout){.navigation = workArea};
     SidebarWidth = NSWidth(panes.navigation);
     BOOL nav = SidebarWidth > 0, rows = NSWidth(panes.list) > 0, detail = NSWidth(panes.detail) > 0;
     BOOL compact = !nav && !rows, single = !detail || compact;
@@ -676,7 +686,7 @@
     // and trailing reservation LMHeaderControlsInset() + LMSizeDragMin = 164.
     CGFloat barY = stacked ? (LMSizeHeader + LMSpace2) : floor((LMSizeHeader - ctrlH) / 2.0);
     CGFloat trailingReserve = (!stacked && hasHeader) ? (LMHeaderControlsInset() + LMSizeDragMin) : LMSpace4;
-    CGFloat leadingMin = (!stacked && hasHeader) ? (LMHeaderLeadingInset() + 84) : LMSpace3;
+    CGFloat leadingMin = !stacked ? (LMHeaderLeadingInset() + 84) : LMSpace3;
     CGFloat rightCursor = width - trailingReserve;
 
     BOOL showBack = !editing && !merging && !(nav && rows);
@@ -869,6 +879,7 @@
         for (NSControl *control in members) [self tabStop:control];
         [self tabStop:remedy]; [self tabStop:cancel]; [self tabStop:done];
     }
+    if ([focus isKindOfClass:[NSView class]] && [focus isHiddenOrHasHiddenAncestor]) [self focusPage];
     [self setNeedsDisplay:YES]; [sidebarView setNeedsDisplay:YES];
     [list setNeedsDisplay:YES]; [card setNeedsDisplay:YES];
 }

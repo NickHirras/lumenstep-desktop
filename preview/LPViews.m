@@ -15,7 +15,7 @@
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
 #import "../kit/LumenPrint.inc"
 #import "../kit/LumenLoad.inc"
-#import "../kit/LumenLayout.h"
+#import "../kit/LumenPaneDivider.inc"
 #import "../kit/LumenRecents.h"
 #import "../kit/LumenTask.h"
 #import <GNUstepGUI/GSTheme.h>
@@ -670,6 +670,9 @@ NSString *LPTroubleHeading(NSString *trouble, CGFloat width, NSDictionary *look,
 }
 
 @implementation LPSurfaceView
+- (void)resizePane:(LMPane)pane by:(CGFloat)delta finished:(BOOL)finished {
+    [controller resizePane:pane by:delta finished:finished];
+}
 
 - (id)initWithFrame:(NSRect)frame controller:(LPWindowController *)ctrl {
     self = [super initWithFrame:frame];
@@ -750,9 +753,9 @@ NSString *LPTroubleHeading(NSString *trouble, CGFloat width, NSDictionary *look,
 
     if (hasDoc) {
         if ([controller sidebarVisible]) {
-            NSRect sideBg = LMLogicalRect(b, NSMakeRect(0, y, kSidebarW, bodyH), rtl);
-            NSRect sideRule = LMLogicalRect(b, NSMakeRect(kSidebarW - 1, y, 1, bodyH), rtl);
-            NSRect headRule = LMLogicalRect(b, NSMakeRect(0, y + 47, kSidebarW - 1, 1), rtl);
+            NSRect sideBg = LMLogicalRect(b, NSMakeRect(0, y, [controller sidebarWidth], bodyH), rtl);
+            NSRect sideRule = LMLogicalRect(b, NSMakeRect([controller sidebarWidth] - 1, y, 1, bodyH), rtl);
+            NSRect headRule = LMLogicalRect(b, NSMakeRect(0, y + 47, [controller sidebarWidth] - 1, 1), rtl);
             paint(sideBg, kSidebarBg, 0);
             paint(sideRule, kHair, 0);
             paint(headRule, kHair, 0);
@@ -1146,9 +1149,14 @@ static const CGFloat kOutlineRowH = LMSizeRow;
     LMAccessibilityCollectionDidChange(self);
     return YES;
 }
-- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
+- (BOOL)previewRow:(NSUInteger)i {
     if (![self lumenAccessibilityFocusAtIndex:i]) return NO;
     [controller scrollToPage:[self pageAtRow:i]];
+    return YES;
+}
+- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
+    if (![self previewRow:i]) return NO;
+    [controller sidebarPageChosen];
     return YES;
 }
 - (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
@@ -1181,10 +1189,10 @@ static const CGFloat kOutlineRowH = LMSizeRow;
 }
 - (void)keyDown:(NSEvent *)event {
     unichar c = [[event charactersIgnoringModifiers] characterAtIndex:0];
-    if (c == NSUpArrowFunctionKey && focusRow) [self lumenAccessibilityActivateAtIndex:focusRow-1];
-    else if (c == NSDownArrowFunctionKey) [self lumenAccessibilityActivateAtIndex:focusRow+1];
-    else if (c == NSHomeFunctionKey) [self lumenAccessibilityActivateAtIndex:0];
-    else if (c == NSEndFunctionKey) [self lumenAccessibilityActivateAtIndex:[rowIDs count]-1];
+    if (c == NSUpArrowFunctionKey && focusRow) [self previewRow:focusRow-1];
+    else if (c == NSDownArrowFunctionKey) [self previewRow:focusRow+1];
+    else if (c == NSHomeFunctionKey) [self previewRow:0];
+    else if (c == NSEndFunctionKey) [self previewRow:[rowIDs count]-1];
     else if (c == '\r') { [self lumenAccessibilityActivateAtIndex:focusRow]; [[self window] makeFirstResponder:[controller canvasView]]; }
     else [super keyDown:event];
 }
@@ -2969,6 +2977,7 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     NSMenu *viewMenu = [[[NSMenu alloc] initWithTitle:@"View"] autorelease];
     [[mainMenu addItemWithTitle:@"View" action:NULL keyEquivalent:@""] setSubmenu:viewMenu];
     [self addMenuItem:viewMenu title:@"Toggle Sidebar" action:@selector(toggleSidebar:) key:@"1" target:self];
+    [self addMenuItem:viewMenu title:@"Reset Sidebar" action:@selector(resetSidebar:) key:@"" target:self];
     [self addMenuItem:viewMenu title:@"File Information" action:@selector(toggleInspector:) key:@"i" target:self];
     [self addMenuItem:viewMenu title:@"Toggle Markup Bar" action:@selector(toggleMarkupBar:) key:@"A" target:self];
     [viewMenu addItem:[NSMenuItem separatorItem]];
@@ -3046,7 +3055,8 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     zoomScale = 1.0;
     fitToWidth = YES;
     continuousScroll = YES;
-    sideRequested = YES;
+    sidebarState.navigationWidth = [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenSidebarWidth"];
+    sidebarState.navigationHidden = [[NSUserDefaults standardUserDefaults] boolForKey:@"LumenSidebarHidden"];
     inspectorVisible = startupOpenInspector;
     markupBarVisible = startupOpenMarkup;
     activeTool = LPToolSelect;
@@ -3247,6 +3257,7 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     [openLoader setActive:NO];
     [surface addSubview:openLoader];
     [openBtn setToolTip:@"Open document (Ctrl+O)"];
+    sidebarDivider = [[[LMPaneDivider alloc] initWithOwner:surface pane:LMNavigation] autorelease];
     [sidebarBtn setToolTip:@"Pages and outline (Ctrl+1)"];
     [zoomInBtn setToolTip:@"Zoom in (Ctrl+=)"];
     [zoomOutBtn setToolTip:@"Zoom out (Ctrl+-)"];
@@ -3366,6 +3377,7 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
 - (CGFloat)zoomScale { return zoomScale; }
 - (BOOL)continuousScroll { return continuousScroll; }
 - (BOOL)sidebarVisible { return sidebarVisible; }
+- (CGFloat)sidebarWidth { return sidebarWidth; }
 - (BOOL)inspectorVisible { return inspectorVisible; }
 - (BOOL)markupBarVisible { return markupBarVisible && document != nil; }
 - (BOOL)cropBarVisible { return (activeTool == LPToolCrop) && document != nil; }
@@ -3858,16 +3870,28 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     BOOL wide = w >= 1010, medium = w >= 690;
     BOOL wideSearch = isPDF && w >= 1030;
     BOOL inlineFind = [self wantsInlineFindForWidth:w];
-    if (w >= kSidebarW+LMLayoutDetailMin) sidebarOverlay = NO;
-    sidebarVisible = isPDF && sideRequested && (sidebarOverlay || w >= kSidebarW + LMLayoutDetailMin);
-    if (inspectorVisible && w < kSidebarW+kInspectorW+LMLayoutDetailMin) sidebarVisible = NO;
+    // Preserve the reading area when Properties is open. Opening Pages in
+    // portrait is temporary, and on phones the navigator gets its own page.
+    NSRect work = b;
+    if (inspectorVisible) work.size.width = MAX(0, w-kInspectorW);
+    LMColumnOptions options = {.hasNavigation=isPDF, .rtl=rtl, .page=LMDetail};
+    BOOL compact = LMSinglePage(b, options, YES);
+    if (!isPDF || !compact || inspectorVisible) sidebarTemporary = NO;
+    LMPanePreferences prefs = sidebarState;
+    if (compact) prefs.navigationHidden = !sidebarTemporary;
+    if (sidebarTemporary) options.page = LMNavigation;
+    LMLayout columns = LMAdaptiveColumns(work, options, prefs, NO);
+    sidebarMaximum = MIN(LMLayoutNavigationMax, NSWidth(work)-LMLayoutDetailMin);
+    sidebarWidth = NSWidth(columns.navigation);
+    sidebarVisible = isPDF && sidebarWidth > 0;
+    BOOL sidebarPage = sidebarVisible && sidebarWidth == w;
 
     [zoomLabelBtn setHidden:!medium];
     [exportBtn setTitle:wide ? @"Export" : @""];
     // Compact widths keep common commands and expose every group under More.
     NSArray *buttons = [NSArray arrayWithObjects:openBtn,sidebarBtn,zoomGroup,
         fitBtn,rotLeftBtn,rotRightBtn,cropBtn,markupBtn,copyImageBtn,inspectorBtn,exportBtn,moreBtn,nil];
-    CGFloat widths[] = {wide?82:32,isPDF && medium?32:0,medium?124:66,medium?64:(w>=400?32:0),
+    CGFloat widths[] = {wide?82:(isPDF && w<340?0:32),isPDF?32:0,medium?124:66,medium?64:(w>=400?32:0),
         medium?32:0,medium?32:0,medium?76:0,medium?92:0,!isPDF && w>=810?108:0,32,wide?118:66,medium?0:54};
     CGFloat leadingToolbarEnd = x;
     for (NSUInteger i=0;i<[buttons count];i++) {
@@ -4006,11 +4030,19 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
 
     // Sidebar
     BOOL showSide = hasDoc && sidebarVisible;
+    NSRect area = NSMakeRect(0, y, w, bodyH);
+    if (isPDF && !compact && sidebarMaximum >= LMLayoutNavigationMin && sidebarState.navigationHidden)
+        [sidebarDivider placeFoldedInBounds:area rtl:rtl];
+    else
+        [sidebarDivider placeAt:rtl ? w-sidebarWidth : sidebarWidth inBounds:area rtl:rtl visible:showSide && !sidebarPage];
+    NSResponder *focus = [window firstResponder];
+    if (!showSide && (focus == thumbnailView || ([focus isKindOfClass:[NSView class]] &&
+            [(NSView *)focus isDescendantOf:sideModeSegments]))) [window makeFirstResponder:canvasView];
     [sideModeSegments setHidden:!showSide];
     [sidebarScroll setHidden:!showSide];
     if (showSide) {
-        [sideModeSegments setFrame:LMLogicalRect(b, NSMakeRect(8, y + 8, kSidebarW - 17, 32), rtl)];
-        [sidebarScroll setFrame:LMLogicalRect(b, NSMakeRect(0, y + 48, kSidebarW - 1, MAX(40, bodyH - 48)), rtl)];
+        [sideModeSegments setFrame:LMLogicalRect(b, NSMakeRect(8, y + 8, sidebarWidth - 17, 32), rtl)];
+        [sidebarScroll setFrame:LMLogicalRect(b, NSMakeRect(0, y + 48, sidebarWidth - 1, MAX(40, bodyH - 48)), rtl)];
         [thumbnailView rebuildLayout];
     }
 
@@ -4030,9 +4062,9 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     // Document Canvas with clean viewport anchoring across sub-bar disclosures
     if (properties && [window firstResponder] == canvasView)
         [window makeFirstResponder:[[inspectorView tabSegments] selectedButton]];
-    [canvasScroll setHidden:!hasDoc || properties];
+    [canvasScroll setHidden:!hasDoc || properties || sidebarPage];
     if (hasDoc) {
-        CGFloat cx = showSide && !sidebarOverlay ? kSidebarW : 0;
+        CGFloat cx = showSide && !sidebarPage ? sidebarWidth : 0;
         CGFloat cw = w - cx - (showInsp && w-cx >= kInspectorW+LMLayoutDetailMin ? kInspectorW : 0);
         [canvasScroll setFrame:LMLogicalRect(b, NSMakeRect(cx, y, MAX(200, cw), bodyH), rtl)];
         if (fitting) {
@@ -4249,14 +4281,47 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     else [self showSidebarThumbs:sender];
 }
 
+- (void)rememberSidebar {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setDouble:sidebarState.navigationWidth forKey:@"LumenSidebarWidth"];
+    [defaults setBool:sidebarState.navigationHidden forKey:@"LumenSidebarHidden"];
+}
+- (void)resizePane:(LMPane)pane by:(CGFloat)delta finished:(BOOL)finished {
+    if (!sidebarDragging) {
+        sidebarDragging = YES;
+        sidebarStart = sidebarState;
+        sidebarStartWidth = sidebarWidth;
+    }
+    sidebarState = LMResizePane(sidebarStart, pane, sidebarStartWidth, delta, LMLayoutNavigationMin, sidebarMaximum);
+    if (LMSinglePage([surface bounds], (LMColumnOptions){.hasNavigation=YES}, YES)) {
+        sidebarTemporary = !delta || !sidebarState.navigationHidden;
+        sidebarState.navigationHidden = sidebarStart.navigationHidden;
+    }
+    if (finished) { sidebarDragging = NO; [self rememberSidebar]; }
+    [self layoutMainWindow];
+}
+- (void)resetSidebar:(id)sender {
+    sidebarState = (LMPanePreferences){0};
+    sidebarTemporary = NO;
+    [self rememberSidebar];
+    [self layoutMainWindow];
+}
+- (void)sidebarPageChosen {
+    if (sidebarTemporary) [self toggleSidebar:nil];
+}
 - (void)toggleSidebar:(id)sender {
-    sideRequested = !sidebarVisible;
-    sidebarOverlay = sideRequested && NSWidth([surface bounds])<kSidebarW+LMLayoutDetailMin;
-    if (sideRequested && NSWidth([surface bounds])<kSidebarW+kInspectorW+LMLayoutDetailMin)
-        inspectorVisible = NO;
+    if (!document || [document kind] != LPDocumentKindPDF) return;
+    NSRect b = [surface bounds];
+    if (LMSinglePage(b, (LMColumnOptions){.hasNavigation=YES}, YES)) {
+        sidebarTemporary = !sidebarVisible;
+        if (sidebarTemporary) inspectorVisible = NO;
+    } else {
+        if (!sidebarVisible && sidebarMaximum < LMLayoutNavigationMin) inspectorVisible = NO;
+        sidebarState.navigationHidden = sidebarVisible;
+        [self rememberSidebar];
+    }
     [self layoutMainWindow];
     [window makeFirstResponder:sidebarVisible ? (id)thumbnailView : (id)canvasView];
-    [self updateToolbarStates];
 }
 
 - (void)toggleInspector:(id)sender {
@@ -4882,6 +4947,8 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if ([LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return NO;
     SEL act = [item action];
+    if (sel_isEqual(act, @selector(toggleSidebar:)) || sel_isEqual(act, @selector(resetSidebar:)))
+        return document && [document kind] == LPDocumentKindPDF;
     if (sel_isEqual(act, @selector(openDocumentPanel:))) return !operation;
     if (sel_isEqual(act, @selector(printDocumentAction:)) ||
         sel_isEqual(act, @selector(saveCopyAction:)) ||
@@ -4944,7 +5011,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         } else if (textTask) [self cancelTextAction:nil];
         else if (bannerText) [self dismissBanner:nil];
         else if (inspectorVisible) [self toggleInspector:nil];
-        else if (sidebarOverlay) [self toggleSidebar:nil];
+        else if (sidebarTemporary) [self toggleSidebar:nil];
         else return NO;
         return YES;
     }

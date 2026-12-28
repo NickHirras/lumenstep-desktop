@@ -74,6 +74,12 @@
     assert(NSLocationInRange([now rangeOfString:@"ten"].location, [[after->changes firstObject] rangeValue]));
     assert(NSLocationInRange([now rangeOfString:@"lighthouse"].location, [[after->changes lastObject] rangeValue]));
     assert([[(id)[self firstResponder] accessibilityLabel] containsString:@"Before Restore"]);
+    NSView *history = [comparison valueForKey:@"history"];
+    LMSidebarToggle(comparison);
+    assert([history isHidden] && ![(NSView *)[self firstResponder] isHiddenOrHasHiddenAncestor]);
+    LMSidebarToggle(comparison);
+    assert(![history isHidden]);
+    [comparison focusSelection];
     [self key:NSDownArrowFunctionKey];
     assert([[before string] isEqual:[self comparisonText:@"first"]]);
     assert([(id)[self firstResponder] accessibilitySelected]);
@@ -85,6 +91,10 @@
     [self display];
     assert(![before isHiddenOrHasHiddenAncestor] && [after isHiddenOrHasHiddenAncestor]);
     assert([before selectedRange].length == 5);
+    LMSidebarToggle(comparison);
+    assert([history isHidden] && [before selectedRange].length == 5);
+    LMSidebarToggle(comparison);
+    assert(![history isHidden] && [before selectedRange].length == 5);
     LMBarButton *copyButton = [comparison valueForKey:@"copyButton"];
     LMBarButton *save = [comparison valueForKey:@"save"];
     LMBarButton *restore = [comparison valueForKey:@"restore"];

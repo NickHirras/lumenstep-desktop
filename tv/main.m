@@ -132,8 +132,10 @@
         [self addItemTo:viewMenu title:@"Recordings" action:@selector(switchToRecordingsMode:) target:controller
           keyEquivalent:@"3" modifierMask:NSCommandKeyMask];
         [viewMenu addItem:[NSMenuItem separatorItem]];
-        [self addItemTo:viewMenu title:@"Show/Hide Sidebar" action:@selector(toggleSidebar:) target:controller
+        [self addItemTo:viewMenu title:@"Toggle Sidebar" action:@selector(toggleSidebar:) target:controller
           keyEquivalent:@"0" modifierMask:NSCommandKeyMask];
+        [self addItemTo:viewMenu title:@"Reset Sidebar" action:@selector(resetSidebar:) target:controller
+          keyEquivalent:@"" modifierMask:0];
         [self addItemTo:viewMenu title:@"Change Picture Shape" action:@selector(cycleAspectMode:) target:controller
           keyEquivalent:@"a" modifierMask:NSCommandKeyMask];
         [self addItemTo:viewMenu title:@"Theatre Mode" action:@selector(toggleTheatreMode:) target:controller

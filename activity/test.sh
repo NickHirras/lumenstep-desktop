@@ -107,6 +107,8 @@ if [[ ${1:-} != session ]]; then
         python3 /desktop/decorations.py
         cp -r /desktop/config /tmp/config
         sed -i "/<keyboard>/a <keybind key=\"F7\"><action name=\"ResizeTo\" width=\"760\" height=\"445\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
+        sed -i "/<keyboard>/a <keybind key=\"F8\"><action name=\"ResizeTo\" width=\"800\" height=\"880\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
+        sed -i "/<keyboard>/a <keybind key=\"F9\"><action name=\"ResizeTo\" width=\"1180\" height=\"740\"/><action name=\"MoveTo\" x=\"210\" y=\"154\"/></keybind>" /tmp/config/rc.xml
         sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"320\" height=\"540\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
         LD_LIBRARY_PATH=/opt/lumen LUMEN_SESSION=1 \
             LUMEN_ACTIVITY_SYS_ROOT=/tmp/sim-sys \
@@ -328,6 +330,29 @@ probe tree-parent
 grep -q "Selected parent process" tree-parent || grep -q "SELECTED FOCUSED" tree-parent
 find_pid "$dummy"
 shot filtered
+# Keep the same process through a fold and an inward drag from the edge.
+for point in '1095 580' down '1190 580' up '1500 900'; do echo "$point" >&3; sleep .14; done
+probe tree-folded
+grep -q 'Show Process Details' tree-folded
+! grep -q '^button Copy Info' tree-folded || exit 1
+grep -q "^list item .* PID $dummy, .* SELECTED FOCUSED" tree-folded
+shot details-folded
+for point in '1384 580' down '1300 580' up '1500 900'; do echo "$point" >&3; sleep .14; done
+probe tree-unfolded
+grep -q 'Resize Process Details' tree-unfolded
+grep -q '^button Copy Info' tree-unfolded
+wtype -k F8 -s 400
+probe tree-portrait
+! grep -q '^button Copy Info' tree-portrait || exit 1
+shortcut i
+probe tree-portrait-inspector
+grep -q '^button Copy Info' tree-portrait-inspector
+! grep -q '^list box Processes' tree-portrait-inspector || exit 1
+grim -g '100,100 800x880' details-portrait.png
+wtype -k Escape -s 250 -k F9 -s 400
+probe tree-wide
+grep -q 'Resize Process Details' tree-wide
+grep -q "^list item .* PID $dummy, .* SELECTED FOCUSED" tree-wide
 click 1145 838
 timeout 3 wl-paste -n </dev/null | grep -q "sleep (PID $dummy,"
 sleep .65

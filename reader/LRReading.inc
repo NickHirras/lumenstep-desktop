@@ -266,8 +266,10 @@
 - (void)toggleReadingMode:(id)sender {
     [focus acknowledgePress];
     if (readingMode) {
-        [self setReadingModeEnabled:NO targetPage:LMList animated:YES];
-        [window makeFirstResponder:list]; [list revealSelection];
+        if (LMSidebarPreferences(surface).listHidden && [self selectedArticle]) {
+            [self setReadingModeEnabled:NO targetPage:LMDetail animated:YES];
+            [window makeFirstResponder:articleTextView];
+        } else [self showList:self];
     } else if ([self selectedArticle]) {
         [self setReadingModeEnabled:YES targetPage:LMDetail animated:YES];
         [window makeFirstResponder:articleTextView];

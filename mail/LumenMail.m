@@ -10,6 +10,7 @@
 #import "../kit/LumenPeople.h"
 #import "../kit/LumenChoice.h"
 #import "../kit/LumenLayout.h"
+#import "../kit/LumenSidebar.inc"
 #import "../kit/LumenBar.inc"
 #import "../kit/LumenSegments.inc"
 #import "../kit/LumenForm.inc"
@@ -429,7 +430,6 @@ typedef enum { LMPillSecondary = 0, LMPillPrimary, LMPillGhost, LMPillActive, LM
 // ============================================================================
 
 typedef enum { LMPhaseLoading = 0, LMPhaseReady, LMPhaseNoAccounts, LMPhaseError, LMPhaseUnavailable } LMPhase;
-typedef enum { LMPageMailboxes = 0, LMPageMessages, LMPageMessage } LMPage;
 
 @class LMLinkSheet, LMReadingPanel, LMComposer, LMSurface, LMSidebarView, LMListView, LMReaderHeader, LMBodyText, LMWindow;
 
@@ -474,7 +474,7 @@ static NSString *const LMDraftsSource = @"local:drafts";
     NSRect sidebarRect, listRect, readerRect;
     BOOL showSidebar, showList, showReader;
     int mode;
-    LMPage page;
+    LMPane page;
 
     LMPhase phase;
     NSString *phaseText;
@@ -507,7 +507,6 @@ static NSString *const LMDraftsSource = @"local:drafts";
     NSArray *localDrafts;
     NSMutableArray *discarded;
     BOOL olderDiscards;
-    BOOL folderOverlay;
     LMValueMotion statusMotion;
     LMSpring bannerNudge;
     NSTimeInterval bannerNudgeReq;
@@ -2942,7 +2941,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     [documentCache setCountLimit:8];
     [documentCache setTotalCostLimit:16 * 1024 * 1024];
     query = [@"" retain];
-    page = LMPageMessages;
+    page = LMList;
     return self;
 }
 
@@ -3454,6 +3453,8 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     }
 }
 
+- (void)sidebarShowPage:(LMPane)pane { page = pane; }
+
 - (void)layoutAll {
     if (!surface) return;
     // Every change of message, mailbox or account ends in a new layout.
@@ -3475,23 +3476,25 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     CGFloat topY = hdrH + (headerStacked ? 44.0 : 0.0);
     CGFloat bodyH = MAX(160, h - topY - kBannerH);
 
-    if (page == LMPageMessage && !selectedRow) page = LMPageMessages;
+    if (page == LMDetail && !selectedRow) page = LMList;
     LMColumnOptions options = { .hasNavigation=YES, .hasList=YES, .rtl=rtl,
-        .page=page == LMPageMailboxes ? LMNavigation : page == LMPageMessage ? LMDetail : LMList,
+        .page=page,
         .navigationMin=ceil(LMLayoutNavigationMin*scale), .listMin=ceil(LMLayoutListMin*scale),
         .detailMin=ceil(LMLayoutDetailMin*scale) };
-    LMLayout columns = LMColumns(NSMakeRect(0,topY,w,bodyH),options);
+    id focus = [window firstResponder];
+    if (focus == [searchField currentEditor]) focus = searchField;
+    NSRect work = NSMakeRect(0,topY,w,bodyH);
+    LMLayout columns = LMSidebarColumns(surface, self, @selector(layoutAll), work, options);
+    // A saved fold can request the reader on first launch, before a message exists.
+    if (page == LMDetail && !selectedRow) {
+        options.page = page = LMList;
+        columns = LMSidebarColumns(surface, self, @selector(layoutAll), work, options);
+    }
     sidebarRect = columns.navigation; listRect = columns.list; readerRect = columns.detail;
     showSidebar = !NSIsEmptyRect(sidebarRect);
     showList = !NSIsEmptyRect(listRect);
     showReader = !NSIsEmptyRect(readerRect);
-    int newMode = showReader && showList ? (showSidebar ? 0 : 1) : 2;
-    folderOverlay = newMode == 1 && page == LMPageMailboxes;
-    if (folderOverlay) {
-        sidebarRect = listRect;
-        showList = NO;
-        showSidebar = YES;
-    }
+    int newMode = 3 - (showReader + showList + showSidebar);
     if (newMode != mode) LMTrace(@"Mail layout: %@", newMode == 0 ? @"wide" : (newMode == 1 ? @"medium" : @"compact"));
     mode = newMode;
     BOOL ready = phase == LMPhaseReady;
@@ -3560,7 +3563,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     NSString *emptyTitle = nil;
     if (showList) {
         CGFloat lw = NSWidth(listRect), lx = NSMinX(listRect);
-        BOOL back = mode != 0 && page != LMPageMailboxes;
+        BOOL back = mode != 0 && page != LMNavigation;
         LMPlace(mailboxesBtn, LMLogicalRect(listRect,NSMakeRect(lx + 8, topY + 10, 94, LMSizeControl),rtl), back);
         [searchField setFont:LMFont(13*scale,NO)];
         LMPlace(searchField, NSMakeRect(lx + 14, topY + 60+44*(scale-1), lw - 29, 32+20*(scale-1)), ready);
@@ -3711,6 +3714,12 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         if (summary) [body setNextKeyView:listView];
         [self updateSelectionState];
     }
+    if ([focus isKindOfClass:[NSView class]] && [focus isHiddenOrHasHiddenAncestor]) {
+        NSView *target = showSidebar && page == LMNavigation ? (NSView *)sidebarView :
+            showReader && page == LMDetail ? [bodyScroll documentView] : (NSView *)listView;
+        if ([target isHiddenOrHasHiddenAncestor]) target = [backBtn isHidden] ? composeBtn : backBtn;
+        [window makeFirstResponder:target];
+    }
     [surface setNeedsDisplay:YES];
 }
 
@@ -3739,7 +3748,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     BOOL clipped = [text length] > 80000 || LMailBool([selectedRow objectForKey:@"truncated"]);
     if ([text length] > 80000) text = [text substringToIndex:[text rangeOfComposedCharacterSequenceAtIndex:80000].location];
     [summaryKey release]; summaryKey = [[self messageKey] copy];
-    if (mode == 2 && page != LMPageMessage) { page = LMPageMessage; [self layoutAll]; }
+    if (mode == 2 && page != LMDetail) { page = LMDetail; [self layoutAll]; }
     [summaryCard summarize:[NSDictionary dictionaryWithObjectsAndKeys:@"mail", @"kind",
         LMailString([selectedRow objectForKey:@"title"]), @"title",
         LMailString([selectedRow objectForKey:@"subtitle"]), @"author",
@@ -4152,7 +4161,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     for (id key in [attachmentStates allKeysForObject:[NSNumber numberWithInt:2]]) [attachmentStates removeObjectForKey:key];
     [attachmentFiles removeAllObjects];
     refreshing = NO;
-    page = LMPageMessages;
+    page = LMList;
     if (!local && !localStore) {
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
         [defaults setObject:sid forKey:@"LumenMailLastSource"];
@@ -4170,9 +4179,9 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 
 - (void)showOutbox:(id)sender { [self selectSourceWithId:LMOutboxSource]; }
 - (void)showDrafts:(id)sender { [self selectSourceWithId:LMDraftsSource]; }
-- (void)showMailboxes:(id)sender { page = LMPageMailboxes; [self layoutAll]; [window makeFirstResponder:sidebarView]; }
-- (void)focusReader:(id)sender { [window makeFirstResponder:[bodyScroll documentView]]; }
-- (void)showMessages:(id)sender { page = LMPageMessages; [self layoutAll]; [window makeFirstResponder:listView]; }
+- (void)showMailboxes:(id)sender { page = LMNavigation; [self layoutAll]; [window makeFirstResponder:sidebarView]; }
+- (void)focusReader:(id)sender { page = LMDetail; [window makeFirstResponder:[bodyScroll documentView]]; }
+- (void)showMessages:(id)sender { page = LMList; [self layoutAll]; [window makeFirstResponder:listView]; }
 
 - (void)reloadDraftRows {
     NSMutableArray *list = [NSMutableArray array];
@@ -4263,7 +4272,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [attachmentFiles removeAllObjects];
     if ([self isDraftView]) bodyLoading = NO;
     else { bodyLoading = YES; [self requestBodyFor:rid]; }
-    if ([window firstResponder] == listView) page = LMPageMessages;
+    if ([window firstResponder] == listView) page = LMList;
     LMTrace(@"Mail selected: %@", rid);
     [self renderBody];
     [self layoutAll];
@@ -4276,7 +4285,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     if (index >= [rows count]) return;
     [self selectRowAtIndex:index];
     if ([self isDraftView] && mode != 2) { [self editDraft:nil]; return; }
-    page = LMPageMessage;
+    page = LMDetail;
     [self layoutAll];
     [window makeFirstResponder:[bodyScroll documentView]];
     LMTrace(@"Mail detail: entered");
@@ -4363,7 +4372,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [readingPanel setHidden:!visible];
     if (visible) LMWindowRefreshOccludedTracking(window);
     [readingBtn setStyle:visible ? LMPillActive : LMPillSecondary];
-    [window makeFirstResponder:listView];
+    [window makeFirstResponder:showList ? (NSView *)listView : (NSView *)readingBtn];
     LMTrace(@"Reading settings: %@", visible ? @"open" : @"closed");
     if (localStore) NSLog(@"Reading settings: %@", visible ? @"open" : @"closed");
     if (visible) {
@@ -5034,7 +5043,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     NSUInteger index = [rows indexOfObjectIdenticalTo:[self rowWithId:rid]];
     if (index == NSNotFound) return [self openMessageFailed:@"Message not found."];
     [self selectRowAtIndex:index];
-    page = LMPageMessage;
+    page = LMDetail;
     [self layoutAll];
     [listView scrollRectToVisible:[listView rectForRow:index]];
     [window makeFirstResponder:[self showsList] ? (NSView *)listView : [bodyScroll documentView]];
@@ -5613,7 +5622,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
             return YES;
         }
         if ([chars isEqual:@"\033"] && [searchField currentEditor]) { [self clearSearch:nil]; return YES; }
-        if ([chars isEqual:@"\033"] && page == LMPageMailboxes) { [self showMessages:nil]; return YES; }
+        if ([chars isEqual:@"\033"] && page == LMNavigation) { [self showMessages:nil]; return YES; }
         if ([chars isEqual:@"\033"] && [summaryCard isShown] && ![summaryCard isHidden]) { [self endSummary]; return YES; }
         if ([chars isEqual:@"\033"] && [window firstResponder] == [bodyScroll documentView]) { [self showMessages:nil]; return YES; }
         if ([chars isEqual:@"w"] && ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask))) {
@@ -5660,9 +5669,9 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         case '\r': case '\n': if ([self isDraftView]) { [self editDraft:nil]; return YES; } return NO;
         case 27:
             if ([query length]) { [self clearSearch:nil]; return YES; }
-            if (page == LMPageMailboxes) { [self showMessages:nil]; return YES; }
-            if (page == LMPageMessage || first == [bodyScroll documentView]) { [self showMessages:nil]; return YES; }
-            if (mode != 0 && page == LMPageMessages) { [self showMailboxes:nil]; return YES; }
+            if (page == LMNavigation) { [self showMessages:nil]; return YES; }
+            if (page == LMDetail || first == [bodyScroll documentView]) { [self showMessages:nil]; return YES; }
+            if (mode != 0 && page == LMList) { [self showMailboxes:nil]; return YES; }
             return NO;
         default: return NO;
     }

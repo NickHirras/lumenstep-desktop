@@ -57,7 +57,7 @@ The code-built and visual starters have distinct sources. Interface Builder edit
 | Owner-bound Print sheet and spooler | [LumenPrint.h](LumenPrint.h) and [LumenPrint.inc](LumenPrint.inc) · `LMPrintSheet`, `LMTextPrintSource`, `LMImagePrintSource`, `LMPrintToast` | Supply a frozen `LMPrintSource` snapshot (`LMTextPrintSource`, `LMImagePrintSource`, or custom `drawPrintPage:inRect:settings:` / `printPDFDataForPages:settings:error:`). Presents a two-column owner sheet with **Save as PDF**, CUPS discovery, live sheet preview, range validation, `LMActivity` spooling, `"Queued on …"` toast, and **Check Queue** recovery on uncertain acknowledgement. Cancel active print sheets in `windowShouldClose:` via `[LMPrintSheet cancelActiveIn:window]`. |
 | Archive indexing, virtual paths, creation and smart extraction | [LumenArchive.h](LumenArchive.h) and [LumenArchive.inc](LumenArchive.inc) · `LMArchiveFormat`, `LMArchiveEntry`, `LMArchiveIndex`, `LMArchiveCreate`, `LMArchiveExtract` | Recognize archive filenames and compound extensions (`.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`), parse virtual browse paths, index entries with synthesized intermediate folders, read bounded preview bytes, create streaming `.zip` / `.tar.*` / `.7z` archives and extract atomically with smart root-folder wrapping and traversal/symlink/space protection. Link `-larchive` when importing `LumenArchive.inc`. |
 | Utility with a trailing pane | [LumenLayout.h](LumenLayout.h) · `LMUtilityCanDock`, `LMUtilitySplit` | Supply expanded minimum, pane preference and progress. Use the compact flag to fold controls once as space decreases. |
-| Pane geometry, dividers and inspector mode | [LumenLayout.h](LumenLayout.h) · `LMColumns`, `LMAdaptiveColumns`, `LMPageInset`, [LMPaneDivider](LumenPaneDivider.inc) | Supply measured minima, compact depth and preferred widths. Implement the visible navigation, keyboard commands and return path. |
+| Pane geometry, dividers and inspector mode | [LumenLayout.h](LumenLayout.h) · `LMColumns`, `LMAdaptiveColumns`, `LMPageInset`, [LMPaneDivider](LumenPaneDivider.inc) | Use [LMSidebarColumns](LumenSidebar.inc) for leading navigation and [LMUtilityPane](LumenUtilityPane.inc) for trailing history. Supply measured minima and a return path. |
 | Labeled text entry and consistent validation | [LumenForm.h](LumenForm.h) and [LumenForm.inc](LumenForm.inc) · `LMForm` | Provide field definitions, synchronous validation and a single submit command. Supply text scale and coarse input with `setTextScale:touch:`. |
 | One question per page: first run and install | [LumenSetup.h](LumenSetup.h) and [LumenSetup.inc](LumenSetup.inc) · `LMSetupFlow`, `LMSetupPage`, `LMOptionList`, `LMOptionGrid`, `LMOptionPicker`, `LMSetupEmblem`, `LMSetupCarried`, and the page bodies `LMSetupChooser`, `LMSetupGallery`, `LMSetupDocument`, `LMSetupNote`, `LMSetupWaiting`, `LMSetupPane` | [Build each page](#build-a-setup-flow) from your model, decide the order and what Back means, and write the copy. Keep every answer in the app so a page can be rebuilt on return. Do the irreversible work only after the consequence page. |
 | Dates, times and numbers as the place writes them | [LumenFormats.h](LumenFormats.h) with the generated [LumenFormatsTable.h](LumenFormatsTable.h) · `LMFormatDate`, `LMFormatTime`, `LMFormatDateTime`, `LMFormatClock`, `LMFormatHour`, `LMFormatFigures`, `LMFormatInteger`, `LMFormatNumber`, `LMParseDateParts`, `LMParseClock`, `LMParseNumber`, `LMClock24`, `LMWeekStart`, `LMWeekColumn`, `LMUnitsUS`, `LMPaperLetter` | Foundation only, and nothing to link. Write every date, time and grouped number a person reads with these, and read what they type with the matching `LMParse…`. Never use `NSDateFormatter`, `NSNumberFormatter`, `NSCalendar`'s first weekday or a pattern of your own for that: Foundation follows the language alone, and the panel would show something else. Prefer words (`LMFormatDate`) to figures. Offer hours as `LMClock24()` says, and start a week at `LMWeekStart()`. A date for a machine keeps its fixed form. Follow [Dates, times and numbers](../docs/hig/workflows.md#dates-times-and-numbers). The account's own choice of country (System Settings, Formats) comes before the session's variables and is read again when it changes; the theme then draws every window again and posts `LMFormatsDidChangeNotification` for text an app wrote earlier. `LMFormatsPreview` writes in another place's formats until `LMFormatsEndPreview`, for an example before a choice is made. Follow [Formats](../docs/hig/workflows.md#formats). |
@@ -535,6 +535,26 @@ Follow [Purposeful Lifetime](../docs/hig/README.md#purposeful-lifetime) and [reg
 * Keep a control path reachable. [ProjectCenter](../projectcenter/src/Workspace.m) provides a modeless Activity fallback. Its [Quit review](../projectcenter/src/Plugin.m) checks the operation list again before stopping. Durable job storage across app crashes remains an application responsibility.
 
 ## Lay out panes
+
+For a list, a navigation pane or both, import [LumenSidebar.inc](LumenSidebar.inc) once in the implementation that owns the layout. Add the content views first. Give the helper a stable host, an owner that outlives the host and a layout method with no arguments.
+
+```objc
+- (void)sidebarShowPage:(LMPane)destination { page = destination; }
+- (void)arrange {
+    LMColumnOptions options = {.hasList=YES, .page=page, .rtl=LMViewIsRTL(self)};
+    LMLayout panes = LMSidebarColumns(self,self,@selector(arrange),[self bounds],options);
+    [list setHidden:NSIsEmptyRect(panes.list)];
+    [detail setHidden:NSIsEmptyRect(panes.detail)];
+    if (![list isHidden]) [list setFrame:panes.list];
+    if (![detail isHidden]) [detail setFrame:panes.detail];
+}
+```
+
+Call the same method on resize and after navigation. The page callback updates state before layout. Keep selection, focus, Back and editing in the app. The helper owns the dividers, handles rotation and saves deliberate changes in the app’s defaults by owner class. Use `LMSidebarSeed` before the first layout to migrate old preferences. Call `LMSidebarSuspend` for an alternate workspace such as full-screen playback. `LMSidebarToggle` drives a toolbar button. The View menu targets the key window, using Ctrl+B when free. For an existing app command, define `LM_SIDEBAR_CUSTOM_MENU` before importing and route toggle and reset yourself.
+
+For a trailing history pane, create an [LMUtilityPane](LumenUtilityPane.inc) after its siblings. Implement `toggleUtilityPane:` and `utilityPaneResized:`. Use `canDockWithMinimum:scale:` and `layoutIn:minimum:expanded:scale:rtl:progress:active:` for placement. Keep a compact history command available. See [Calculator](../calculator/LMCalcViews.m). Use [LMTabSidebar](LumenTabSidebar.h) for vertical tabs with a temporary list and rail.
+
+For geometry alone, use the underlying functions directly.
 
 ```objc
 #import <LumenStep/LumenLayout.h>

@@ -509,9 +509,36 @@ int main(void) {
     [[sideSegs buttonAtIndex:0] accessibilityPerformPress];
     assert([sideSegs selectedIndex] == 0);
 
-    // 4b. Inline Find sub-bar spring disclosure at compact/medium width (<1030)
+    // Automatic folds and temporary navigation must leave the wide preference intact.
     NSWindow *win = [canvas window];
     NSSize origWinSize = [[win contentView] bounds].size;
+    [win setContentSize:NSMakeSize(1180, 720)];
+    [owner resetSidebar:nil];
+    assert([owner sidebarVisible] && [owner sidebarWidth] == LMLayoutNavigationInitial);
+    [owner resizePane:LMNavigation by:-180 finished:NO];
+    assert(![owner sidebarVisible]);
+    [owner resizePane:LMNavigation by:40 finished:NO];
+    assert([owner sidebarWidth] == LMLayoutNavigationInitial+40);
+    [owner resizePane:LMNavigation by:0 finished:YES];
+    assert([owner sidebarWidth] == LMLayoutNavigationInitial);
+    [owner resizePane:LMNavigation by:40 finished:YES];
+    [win setContentSize:NSMakeSize(760, 920)];
+    assert(![owner sidebarVisible]);
+    [owner toggleSidebar:nil];
+    assert([owner sidebarVisible]);
+    [owner sidebarPageChosen];
+    assert(![owner sidebarVisible]);
+    [win setContentSize:NSMakeSize(1180, 720)];
+    assert([owner sidebarWidth] == LMLayoutNavigationInitial+40);
+    [owner toggleSidebar:nil];
+    [win setContentSize:NSMakeSize(360, 620)];
+    [owner toggleSidebar:nil];
+    assert([owner sidebarWidth] == NSWidth([[win contentView] bounds]));
+    [win setContentSize:NSMakeSize(1180, 720)];
+    assert(![owner sidebarVisible]);
+    [owner resetSidebar:nil];
+
+    // 4b. Inline Find sub-bar spring disclosure at compact/medium width (<1030)
     [win setContentSize:NSMakeSize(780, 720)];
     assert([owner revealedFindBarHeight] == 0);
     [owner focusSearch:nil];

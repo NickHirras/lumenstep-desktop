@@ -4,6 +4,7 @@
 #import "LumenBar.inc"
 #import "LumenIcons.h"
 #import "LumenTransition.inc"
+#import "LumenPaneDivider.inc"
 
 @interface LMTabList : NSView @end
 @implementation LMTabList
@@ -12,6 +13,7 @@
 
 @interface LMTabSidebar (Internal)
 - (void)step:(NSInteger)delta;
+- (void)cancelDelay;
 - (void)choose:(id)sender;
 - (void)focusChanged:(BOOL)flag;
 - (BOOL)allowsGrouping;
@@ -106,6 +108,7 @@
 - (id)initWithOwner:(id<LMTabSidebarDelegate>)delegate {
     if ((self = [super initWithFrame:NSZeroRect])) {
         owner = delegate;
+        preferredWidth = LMLayoutNavigationInitial;
         lmTabLastKey = NSNotFound;
         lmTabLastY = -1.0;
         motion = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
@@ -138,6 +141,7 @@
         [pane setDocumentView:list]; [self addSubview:pane];
         mark = [[[LMVerticalPillMark alloc] initWithFrame:NSZeroRect] autorelease];
         [list addSubview:mark positioned:NSWindowBelow relativeTo:nil];
+        divider = [[[LMPaneDivider alloc] initWithOwner:self pane:LMNavigation] autorelease];
     }
     return self;
 }
@@ -218,12 +222,21 @@
     [create setOutlined:wide];
     [create configure:@"New Tab" label:wide ? @"New Tab" : @"" selected:NO palette:p];
     [pin setFrame:NSMakeRect(inset,h-inset-size,w-2*inset,size)];
-    NSString *action = pinned ? @"Collapse Tabs" : @"Pin Tabs Open";
-    [pin setIcon:LMIconPin];
+    BOOL open = compact ? overlayOpen : pinned;
+    NSString *action = open ? @"Collapse Tabs" : compact ? @"Show Tabs" : @"Pin Tabs Open";
     [pin setOutlined:wide];
-    [pin configure:action label:wide ? action : @"" selected:pinned palette:p];
+    [pin setIcon:compact ? LMIconList : LMIconPin];
+    [pin configure:action label:wide ? action : @"" selected:open palette:p];
     CGFloat top = LMSizeHeader + (searching ? LMTypeLabelHeight : 0);
-    [pane setFrame:NSMakeRect(0,top,w,MAX(0,h-top-2*LMSizeHeader))];
+    NSRect strip = NSMakeRect(0,top,w,MAX(0,h-top-2*LMSizeHeader));
+    [pane setFrame:strip];
+    // The grip sits inside this view so it follows the overlay and never
+    // intercepts page events. Leave the tab actions and scrollbar reachable.
+    CGFloat edge = rtl ? LMSizeDividerHit/2 : w-LMSizeDividerHit/2;
+    NSRect grip = strip;
+    grip.size.height = MIN(NSHeight(strip),2*LMSizeTarget);
+    grip.origin.y = floor(NSMidY(strip)-NSHeight(grip)/2);
+    [divider placeAt:edge inBounds:grip rtl:rtl visible:!searching];
     BOOL details = searching && [owner respondsToSelector:@selector(tabDetailForID:)];
     CGFloat rowHeight = details ? LMSizeHeader : LMSizeRow;
     NSUInteger archived = [keys count] - openCount;
@@ -475,8 +488,10 @@
 }
 - (void)transition:(LMTransition *)sender layoutAtProgress:(CGFloat)progress {
     NSRect frame = area;
-    CGFloat rawW = round(LMSizeHeader + (LMLayoutNavigationInitial-LMSizeHeader)*progress);
-    frame.size.width = MAX(LMSizeHeader, rawW);
+    CGFloat width = compact && overlayWidth ? overlayWidth : preferredWidth;
+    CGFloat limit = compact || !pinned ? NSWidth(area)-LMSizeHeader : NSWidth(area)-pageMinimum;
+    CGFloat rawW = round(LMSizeHeader + (MIN(limit,width)-LMSizeHeader)*progress);
+    frame.size.width = MIN(NSWidth(area),MAX(LMSizeHeader,rawW));
     if (rtl) frame.origin.x = NSMaxX(area)-NSWidth(frame);
     if (!NSEqualRects(frame,[self frame])) {
         if (tracking) [self removeTrackingRect:tracking];
@@ -490,11 +505,28 @@
     lmTabInTransition = NO;
 }
 - (NSRect)layoutIn:(NSRect)bounds minimumPage:(CGFloat)minimum {
-    BOOL resized = NSHeight(area) != NSHeight(bounds);
+    BOOL resized = !NSEqualSizes(area.size,bounds.size);
     area = bounds;
     rtl = [self userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
-    CGFloat reserved = pinned && NSWidth(area) >= minimum+LMLayoutNavigationInitial ?
-        LMLayoutNavigationInitial : LMSizeHeader;
+    pageMinimum = minimum;
+    BOOL fold = NSWidth(area)<minimum+LMLayoutNavigationMin || NSHeight(area)>NSWidth(area);
+    if (compact != fold) {
+        [self cancelDelay];
+        // A rotation can interrupt a drag before the pointer or finger lifts.
+        if (resizing && !interrupted) {
+            if (!compact) {
+                preferredWidth = dragStart.navigationWidth;
+                pinned = !dragStart.navigationHidden;
+            }
+            interrupted = YES;
+        }
+        compact = fold;
+        inside = overlayOpen = NO;
+        overlayWidth = 0;
+        expanded = searching || focused || (!compact && pinned);
+    }
+    CGFloat reserved = !compact && pinned ? MIN(preferredWidth,NSWidth(area)-minimum) :
+        MIN(LMSizeHeader,NSWidth(area));
     [motion setExpanded:expanded animated:NO];
     if (resized) [self revealSelection];
     if (!rtl) bounds.origin.x += reserved;
@@ -506,7 +538,8 @@
 }
 - (void)reconcile {
     [self cancelDelay];
-    expanded = searching || pinned || focused || inside;
+    if (resizing) return;
+    expanded = searching || (compact ? overlayOpen : pinned) || focused || inside;
     [motion setExpanded:expanded animated:YES];
 }
 - (void)trackPointer:(NSEvent *)event {
@@ -526,6 +559,13 @@
 - (void)scrollWheel:(NSEvent *)event { (void)event; }
 - (void)mouseMoved:(NSEvent *)event { (void)event; }
 - (void)mouseEntered:(NSEvent *)event {
+    if (resizing) return;
+    // Leave the trailing gutter still so a pointer can aim at the grip.
+    CGFloat x = [self convertPoint:[event locationInWindow] fromView:nil].x;
+    if (event && !expanded && (rtl ? x < LMSizeDividerHit : x >= NSWidth([self bounds])-LMSizeDividerHit)) {
+        [self mouseExited:event];
+        return;
+    }
     if (inside) return;
     inside = YES; [self cancelDelay];
     if (!expanded) [self performSelector:@selector(reconcile) withObject:nil afterDelay:LMTimeSidebarReveal/1000.];
@@ -533,7 +573,7 @@
 - (void)mouseExited:(NSEvent *)event {
     if (!inside) return;
     inside = NO; [self cancelDelay];
-    if (expanded && !pinned && !focused)
+    if (expanded && !(compact ? overlayOpen : pinned) && !focused)
         [self performSelector:@selector(reconcile) withObject:nil afterDelay:LMTimeSidebarDismiss/1000.];
 }
 - (void)focusChanged:(BOOL)flag { focused = flag; [self reconcile]; }
@@ -591,20 +631,77 @@
 - (void)dismiss {
     [self endSearch];
     [self cancelDelay];
-    expanded = pinned;
+    overlayOpen = NO;
+    expanded = !compact && pinned;
     [motion setExpanded:expanded animated:YES];
 }
-- (void)togglePin:(id)sender {
+- (BOOL)dismissOverlay {
+    if (!compact || !expanded || searching) return NO;
+    [self dismiss];
+    return YES;
+}
+- (CGFloat)preferredWidth { return preferredWidth; }
+- (void)restoreWidth:(CGFloat)width pinned:(BOOL)flag {
+    [self cancelResize];
     [self cancelDelay];
-    pinned = !pinned; expanded = pinned || searching;
+    preferredWidth = LMPreferredWidth(width,LMLayoutNavigationInitial,LMLayoutNavigationMin,LMLayoutNavigationMax);
+    pinned = flag;
+    overlayOpen = NO;
+    overlayWidth = 0;
+    expanded = searching || (pinned && !compact);
+}
+- (void)savePreferences {
+    if ([owner respondsToSelector:@selector(tabSidebarPreferencesChanged:)])
+        [owner tabSidebarPreferencesChanged:self];
+}
+- (BOOL)cancelResize {
+    if (!resizing) return NO;
+    [divider cancelOperation:nil];
+    return YES;
+}
+- (void)resizePane:(LMPane)which by:(CGFloat)delta finished:(BOOL)finished {
+    if (!resizing) {
+        if (finished || delta) return;
+        [self cancelDelay];
+        interrupted = NO;
+        startWidth = expanded ? NSWidth([self frame]) : 0;
+        wasExpanded = expanded;
+        dragStart = (LMPanePreferences){.navigationWidth = compact && overlayWidth ? overlayWidth : preferredWidth,
+                                      .navigationHidden = !(compact ? overlayOpen : pinned)};
+        resizing = YES;
+        return;
+    }
+    if (interrupted) { if (finished) resizing = NO; return; }
+    CGFloat limit = NSWidth(area) - (compact ? LMSizeHeader : pageMinimum);
+    LMPanePreferences next = LMResizePane(dragStart,LMNavigation,startWidth,delta,
+        LMLayoutNavigationMin,MIN(limit,LMLayoutNavigationMax));
+    if (compact) {
+        overlayWidth = next.navigationWidth;
+        overlayOpen = !next.navigationHidden;
+    } else {
+        preferredWidth = next.navigationWidth;
+        pinned = !next.navigationHidden;
+    }
+    expanded = delta ? !next.navigationHidden : wasExpanded;
+    resizing = !finished;
+    if (finished && delta && !compact) [self savePreferences];
     [owner tabSidebarLayoutChanged:self];
 }
-- (void)create:(id)sender { [owner newTab:self]; }
+- (void)togglePin:(id)sender {
+    if (resizing) return;
+    [self cancelDelay];
+    if (compact) overlayOpen = !overlayOpen;
+    else { pinned = !pinned; [self savePreferences]; }
+    expanded = (compact ? overlayOpen : pinned) || searching;
+    [owner tabSidebarLayoutChanged:self];
+}
+- (void)create:(id)sender { [self dismissOverlay]; [owner newTab:self]; }
 - (void)choose:(id)sender {
     NSInteger key = [sender tag];
     NSString *group = [self groupID:[NSNumber numberWithInteger:key]];
     if (group) [collapsedGroups removeObjectForKey:group];
     [self endSearch];
+    [self dismissOverlay];
     [owner selectTabID:key];
     [self revealSelection];
 }

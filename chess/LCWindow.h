@@ -81,6 +81,8 @@ typedef enum {
 - (void)requestHint:(id)sender;
 - (void)flipBoard:(id)sender;
 - (void)toggleLegalMoves:(id)sender;
+- (void)toggleMovesPane:(id)sender;
+- (void)resetMovesPane:(id)sender;
 - (void)toggleCoordinates:(id)sender;
 - (void)resignGame:(id)sender;
 - (void)offerDraw:(id)sender;

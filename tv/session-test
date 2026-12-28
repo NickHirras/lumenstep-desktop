@@ -199,9 +199,17 @@ key c
 sleep .5
 shot live
 
+# Hiding and restoring the two library panes leaves the current stream alone.
+ctrl 0
+shot sidebar-folded
+expect player_state playing
+ctrl 0
+expect player_state playing
+
 # Single-select another channel while Aurora Science keeps playing -> Preview banner + 1-click tune pill
 key Down
 sleep .35
+context selected_channel | grep -q 'Fjord Cinema'
 shot preview
 # Escape snaps selection & schedule card right back to actively playing channel
 key Escape

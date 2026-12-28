@@ -2,14 +2,17 @@
 #pragma once
 #import "LumenBar.h"
 #import "LumenTransition.h"
+#import "LumenLayout.h"
 
-@class LMTabSidebar;
+@class LMTabSidebar, LMPaneDivider;
 @protocol LMTabSidebarDelegate <NSObject>
 - (void)newTab:(id)sender;
 - (void)selectTabID:(NSInteger)key;
 - (void)closeTabID:(NSInteger)key;
 - (void)tabSidebarLayoutChanged:(LMTabSidebar *)sidebar;
 @optional
+// The owner stores only deliberate, completed changes to the dock.
+- (void)tabSidebarPreferencesChanged:(LMTabSidebar *)sidebar;
 // Opt in to reversible close. Archived tabs follow open tabs in setIDs:.
 // Choosing one restores it through selectTabID:. Search includes both groups.
 - (BOOL)canArchiveTabID:(NSInteger)key;
@@ -52,6 +55,10 @@
     LMTransition *motion;
     NSRect area;
     BOOL pinned, expanded, inside, focused, rtl;
+    LMPaneDivider *divider;
+    LMPanePreferences dragStart;
+    CGFloat preferredWidth, pageMinimum, startWidth, overlayWidth;
+    BOOL compact, overlayOpen, resizing, interrupted, wasExpanded;
     NSTrackingRectTag tracking;
     NSInteger lmTabLastKey;
     CGFloat lmTabLastY;
@@ -60,7 +67,11 @@
 - (id)initWithOwner:(id<LMTabSidebarDelegate>)delegate;
 - (void)setIDs:(NSArray *)ids titles:(NSArray *)names selected:(NSInteger)key;
 - (NSRect)layoutIn:(NSRect)bounds minimumPage:(CGFloat)minimum;
+- (void)restoreWidth:(CGFloat)width pinned:(BOOL)flag;
+- (CGFloat)preferredWidth;
 - (BOOL)isPinned;
+- (BOOL)cancelResize;
+- (BOOL)dismissOverlay;
 - (BOOL)isExpanded;
 - (void)togglePin:(id)sender;
 // Forward mouse moves from the containing window, including over child controls.

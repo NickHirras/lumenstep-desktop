@@ -27,6 +27,7 @@ rm -rf "$cfg"
 cp -r /desktop/config "$cfg"
 
 sed -i 's|<keyboard>|<keyboard><keybind key="F10"><action name="ResizeTo" width="320" height="560"/><action name="MoveTo" x="100" y="100"/></keybind>|' "$cfg/rc.xml"
+sed -i '/<keyboard>/a <keybind key="F7"><action name="MoveTo" x="180" y="126"/></keybind>' "$cfg/rc.xml"
 python3 /desktop/decorations.py
 
 # 4. Run native Wayland compositor session test
@@ -50,8 +51,10 @@ wlr-randr >"$OUT/output.log"
 output=$(awk 'NR==1 {print $1}' "$OUT/output.log")
 wlr-randr --output "$output" --custom-mode 1600x1000 || true
 
+rm -f "$OUT/ready"
 LUMEN_SHELL_RESTART=1 python3 -u /desktop/shell.py >"$OUT/shell.log" 2>&1 &
-sleep 1.4
+for _ in {1..120}; do [[ -f "$OUT/ready" ]] && break; sleep .1; done
+test -f "$OUT/ready"
 
 exec 3> >(python3 /desktop/pointer.py)
 Xvfb :72 -screen 0 800x600x24 -nolisten tcp >"$OUT/xvfb.log" 2>&1 &
@@ -81,7 +84,8 @@ grep -aq 'DBusMenu' "$XDG_RUNTIME_DIR/lumen-active"
 grep -q 'LumenCamera: ready .* webcamActive=0' "$OUT/camera-main.log"
 
 # Navigate to the empty library and back with the Sources list.
-wtype -M ctrl -k l -m ctrl
+# Put the pointer targets in the same place even if the Dock started late.
+wtype -k F7 -s 150 -M ctrl -k l -m ctrl
 sleep .35
 python3 /work/camera/accessibility.py "No photos here" >"$OUT/sources.log"
 echo "271 240" >&3
@@ -106,6 +110,15 @@ grim "$OUT/camera-grid.png"
 wtype -M ctrl -k Home -k Down -m ctrl
 sleep .5
 python3 /work/camera/accessibility.py >"$OUT/atspi.log"
+# The inspector stays docked while Sources folds. The photo that has focus
+# and the three selected photos must survive both changes in grid width.
+wtype -M ctrl -k b -m ctrl -s 350
+grim "$OUT/camera-folded.png"
+python3 /work/camera/accessibility.py 'Extract Text & Codes' >>"$OUT/atspi.log"
+python3 /work/camera/accessibility.py >>"$OUT/atspi.log"
+wtype -M ctrl -k b -m ctrl -s 350
+python3 /work/camera/accessibility.py 'Open Folder' >>"$OUT/atspi.log"
+python3 /work/camera/accessibility.py >>"$OUT/atspi.log"
 # Trigger real safe non-destructive import of the 3 selected photos (Ctrl+I)
 wtype -M ctrl -k i -m ctrl
 sleep 0.9

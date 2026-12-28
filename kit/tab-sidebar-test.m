@@ -4,7 +4,7 @@
 #include <assert.h>
 
 @interface Host : NSObject <LMTabSidebarDelegate> {
-@public NSInteger chosen, closed;
+@public NSInteger chosen, closed, saves;
 }
 @end
 @implementation Host
@@ -12,6 +12,7 @@
 - (void)selectTabID:(NSInteger)key { chosen = key; }
 - (void)closeTabID:(NSInteger)key { closed = key; }
 - (void)tabSidebarLayoutChanged:(LMTabSidebar *)sidebar {}
+- (void)tabSidebarPreferencesChanged:(LMTabSidebar *)sidebar { saves++; }
 @end
 
 @interface ArchiveHost : Host @end
@@ -129,7 +130,36 @@ int main(void) {
     [tabs togglePin:nil];
     assert(NSWidth([tabs layoutIn:wide minimumPage:400]) == 900-LMLayoutNavigationInitial);
     assert(NSWidth([tabs layoutIn:small minimumPage:400]) == 320-LMSizeHeader);
-    assert([tabs isPinned] && !host->closed);
+    assert([tabs isPinned] && ![tabs isExpanded] && !host->closed);
+    [tabs togglePin:nil]; // compact access overlays the page without changing the dock preference
+    assert(NSWidth([tabs layoutIn:small minimumPage:400]) == 320-LMSizeHeader);
+    assert([tabs isExpanded] && [tabs isPinned]);
+    [tabs resizePane:LMNavigation by:0 finished:NO];
+    [tabs resizePane:LMNavigation by:20 finished:YES];
+    assert([tabs preferredWidth] == LMLayoutNavigationInitial && host->saves == 1);
+    assert([tabs dismissOverlay] && ![tabs isExpanded]);
+    assert(NSWidth([tabs layoutIn:wide minimumPage:400]) == 900-LMLayoutNavigationInitial);
+    [tabs resizePane:LMNavigation by:0 finished:NO];
+    [tabs resizePane:LMNavigation by:50 finished:YES];
+    assert(NSWidth([tabs layoutIn:wide minimumPage:400]) == 900-LMLayoutNavigationInitial-50);
+    NSRect portrait = NSMakeRect(0,0,900,1300);
+    [tabs resizePane:LMNavigation by:0 finished:NO];
+    [tabs resizePane:LMNavigation by:-180 finished:NO];
+    assert(NSWidth([tabs layoutIn:portrait minimumPage:400]) == 900-LMSizeHeader);
+    [tabs resizePane:LMNavigation by:-200 finished:YES]; // rotation interrupted the drag
+    assert(![tabs isExpanded] && [tabs isPinned]);
+    assert(NSWidth([tabs layoutIn:wide minimumPage:400]) == 900-LMLayoutNavigationInitial-50);
+    [tabs resizePane:LMNavigation by:0 finished:NO];
+    [tabs resizePane:LMNavigation by:-180 finished:NO];
+    assert(![tabs isPinned]);
+    [tabs resizePane:LMNavigation by:0 finished:YES]; // cancellation restores the snapshot
+    assert([tabs isPinned] && host->saves == 2);
+    [tabs resizePane:LMNavigation by:0 finished:NO];
+    [tabs resizePane:LMNavigation by:-180 finished:YES];
+    assert(NSWidth([tabs layoutIn:wide minimumPage:400]) == 900-LMSizeHeader);
+    [tabs resizePane:LMNavigation by:0 finished:NO];
+    [tabs resizePane:LMNavigation by:80 finished:YES];
+    assert(NSWidth([tabs layoutIn:wide minimumPage:400]) == 900-LMLayoutNavigationInitial-50);
     [tabs togglePin:nil];
     [tabs mouseEntered:nil]; [tabs mouseExited:nil];
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.4]];

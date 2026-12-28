@@ -4845,6 +4845,31 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         assert alarms_tab.get_action_iface().do_action(0)
         time.sleep(0.5)
         _grim(shots_dir / 'widgets-studio-browse-clock-preview.png')
+
+        # A temporary compact page must not overwrite an intentional fold or reset the preview.
+        from gi.repository import Atspi
+
+        def catalog_button(name: str):
+            return _wait_until(lambda: _atspi_find(studio_b, 'button', name), timeout=5.0)
+
+        assert catalog_button('Hide Widget List').get_action_iface().do_action(0)
+        catalog_button('Show Widget List')
+        subprocess.run(['wtype', '-k', 'F10'], check=True)
+        back = catalog_button('Back to Widgets')
+        _grim(shots_dir / 'widgets-studio-browse-compact-preview.png')
+        assert back.get_action_iface().do_action(0)
+        catalog_button('Preview Widget')
+        assert _atspi_find(studio_b, 'button', 'Customize Clock & World Clocks') is None
+        _grim(shots_dir / 'widgets-studio-browse-compact-list.png')
+        subprocess.run(['wtype', '-M', 'ctrl', '-k', 'f', '-m', 'ctrl', '-s', '150', '-k', 'Return'], check=True)
+        catalog_button('Back to Widgets')
+        catalog_button('Customize Clock & World Clocks')
+        subprocess.run(['wtype', '-k', 'F9'], check=True)
+        catalog_button('Show Widget List')
+        subprocess.run(['wtype', '-M', 'ctrl', '-k', 'b', '-m', 'ctrl'], check=True)
+        catalog_button('Hide Widget List')
+        assert catalog_button('Wide').get_state_set().contains(Atspi.StateType.SELECTED)
+        catalog_button('Alarms')
         clear_btn = _atspi_find(studio_b, 'button', 'Clear Search')
         if clear_btn is not None:
             clear_btn.get_action_iface().do_action(0)

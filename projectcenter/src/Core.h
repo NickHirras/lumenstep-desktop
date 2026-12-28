@@ -177,11 +177,17 @@ typedef enum { PanelIssues, PanelBuild, PanelOutput, PanelSearch, PanelCount } P
 
 typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning, PhaseDebugging } Phase;
 
+@class LMPaneDivider;
 @interface LPCWorkspace : NSView <LMFormDelegate, LMTransitionLayout, LMSplitButtonMenuProvider> {
     PCProject *project;
     PCProjectWindow *owner;
     NSView *host;
     LPCNavigator *navigator;
+    LMPaneDivider *sidebarDivider;
+    LMBarButton *sidebarButton;
+    LMPanePreferences sidebarState, sidebarStart;
+    CGFloat sidebarWidth, sidebarStartWidth;
+    BOOL sidebarDragging, sidebarTemporary;
     LPCTabs *tabs;
     NSView *findClip, *panelClip;
     LPCFindBar *findBar;
@@ -203,7 +209,7 @@ typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning, PhaseDebug
     LMActivity *activity;
     NSWindow *activityWindow;
     NSTask *debugTask;
-    BOOL panelOpen, findOpen, runAfterBuild, runAfterStop, failed, sidebarHidden;
+    BOOL panelOpen, findOpen, runAfterBuild, runAfterStop, failed;
     CGFloat panelHeight;
     NSInteger compiled, compileTotal;
     NSRect symbolsRect;
@@ -247,6 +253,8 @@ typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning, PhaseDebug
 - (CGFloat)panelHeight;
 - (void)togglePanel:(id)sender;
 - (void)toggleSidebar:(id)sender;
+- (void)resetSidebar:(id)sender;
+- (void)focusSidebar;
 - (void)showFind:(id)sender;
 - (void)hideFind:(id)sender;
 - (void)openSearch:(id)sender;

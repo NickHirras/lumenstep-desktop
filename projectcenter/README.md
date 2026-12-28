@@ -34,6 +34,8 @@ edits and highlights files, and runs `make`, the product and `gdb`.
 | Ctrl+W | Close the current tab or window | Ctrl+Shift+W | Close the current window |
 | Ctrl+Q | Quit ProjectCenter | Ctrl+Shift+D | Design in Interface Builder |
 
+Drag the navigator divider to change its width, drag toward the edge to fold it, or pull the edge handle to reopen it. The toolbar button and **Ctrl+0** also toggle the navigator. **Ctrl+P** brings it back and focuses Filter files. In a narrow or portrait window the editor takes priority. You can still open the navigator temporarily without changing the layout that returns when you widen the window. Choose **View → Reset Sidebar** to restore the default layout.
+
 ## Create an app
 
 Choose **New visual app…** on the welcome screen or in the File menu. Name the project and choose **Create**. Interface Builder opens the new project's own window. The name field and output label already connect to the [controller](template/Visual/AppController.m).

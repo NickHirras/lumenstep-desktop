@@ -3,6 +3,7 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenScroll.inc"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenSidebar.inc"
 #import "../kit/LumenSegments.inc"
 #import "../kit/LumenTransport.inc"
 #import "../kit/LumenSelection.inc"
@@ -960,7 +961,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
 }
 
 // ---------------------------------------------------------------------------
-// Window Construction & Adaptive Layout (`LMColumns`)
+// Window Construction & Adaptive Layout
 // ---------------------------------------------------------------------------
 
 - (LMBarButton *)makeBarButtonWithCommand:(NSString *)cmd
@@ -1193,6 +1194,8 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     }
 }
 
+- (void)sidebarShowPage:(LMPane)pane { compactPage = pane; }
+
 - (void)layoutInterface {
     if (!rootSurface) return;
     NSRect bounds = [rootSurface bounds];
@@ -1208,9 +1211,14 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     opts.listMin = 236.0;
     opts.detailMin = 420.0;
 
-    LMLayout cols = LMColumns(contentArea, opts);
+    LMLayout cols = LMSidebarColumns(rootSurface,self,@selector(layoutInterface),contentArea,opts);
     compactLayout = (NSIsEmptyRect(cols.list) || NSIsEmptyRect(cols.detail));
 
+    NSResponder *focus = [mainWindow firstResponder];
+    BOOL inList = [searchField currentEditor] || ([focus isKindOfClass:[NSView class]] &&
+        [(NSView *)focus isDescendantOf:sidebarPane]);
+    BOOL inDetail = [renameField currentEditor] || ([focus isKindOfClass:[NSView class]] &&
+        [(NSView *)focus isDescendantOf:detailPane]);
     if (NSIsEmptyRect(cols.list)) {
         [sidebarPane setHidden:YES];
     } else {
@@ -1225,13 +1233,15 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
         [newRecordButton setFrame:NSMakeRect(sPad + fieldW + LMSpace2, sPad, newBtnW, LMSizeTarget)];
 
         CGFloat listY = sPad + LMSizeTarget + LMSpace2;
-        [recordingScroll setFrame:NSMakeRect(0, listY, NSWidth(cols.list) - (compactLayout ? 0 : 1),
+        CGFloat rule = compactLayout ? 0 : LMStrokeRule;
+        [recordingScroll setFrame:NSMakeRect(opts.rtl ? rule : 0, listY, NSWidth(cols.list) - rule,
                                              MAX(80.0, NSHeight(cols.list) - listY))];
         [recordingListView setFrameSize:NSMakeSize(NSWidth([recordingScroll bounds]),
                                                    NSHeight([recordingListView frame]))];
     }
 
     if (NSIsEmptyRect(cols.detail)) {
+        if (inDetail) [mainWindow makeFirstResponder:recordingListView];
         [detailPane setHidden:YES];
         return;
     }
@@ -1259,7 +1269,6 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     } else {
         [backToListButton setHidden:YES];
     }
-
     // Capture source selector
     CGFloat segW = MIN(availW, 512.0);
     [sourceSegments setFrame:NSMakeRect(pad, y, segW, LMSizeTarget)];
@@ -1277,6 +1286,8 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
         [titleLabel setFrame:NSMakeRect(pad, y, availW, 26.0)];
         y += 28.0;
     }
+    if ((inList && [sidebarPane isHidden]) || (focus == backToListButton && !compactLayout))
+        [mainWindow makeFirstResponder:renamingTitle ? (NSView *)renameField : transcriptListView];
     [metaLabel setFrame:NSMakeRect(pad, y, availW, 18.0)];
     y += 22.0;
 
@@ -1574,7 +1585,9 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
 - (BOOL)selectRecording:(LRRecording *)rec moveToDetail:(BOOL)toDetail {
     if (!rec) return NO;
     BOOL changed = ![selectedRecordingId isEqualToString:[rec recordingId]];
+    BOOL endRename = changed && renamingTitle;
     if (changed) {
+        renamingTitle = NO;
         [selectedRecordingId release];
         selectedRecordingId = [[rec recordingId] copy];
         if (![capture isActive]) {
@@ -1582,10 +1595,8 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
         }
         [player loadRecording:rec audioPath:[store audioPathForRecording:rec]];
     }
-    if (toDetail && compactLayout) {
-        compactPage = LMDetail;
-        [self layoutInterface];
-    }
+    if (toDetail) compactPage = LMDetail;
+    if (endRename || (toDetail && compactLayout)) [self layoutInterface];
     [self reloadRecordingsAndPreserveSelection];
     return YES;
 }
@@ -1698,8 +1709,8 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
         }
         if ([searchQuery length] || [[mainWindow firstResponder] isKindOfClass:[NSText class]]) {
             [self clearSearch:nil];
-            NSView *focusView = transcriptListView ? (NSView *)transcriptListView : (NSView *)recordingListView;
-            [mainWindow makeFirstResponder:focusView];
+            compactPage = [detailPane isHidden] ? LMList : LMDetail;
+            [mainWindow makeFirstResponder:compactPage == LMList ? (NSView *)recordingListView : transcriptListView];
             return YES;
         }
     }
@@ -1784,10 +1795,8 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
 - (void)focusSearch:(id)sender {
     (void)sender;
     [self ensureWindowBuilt];
-    if (compactLayout && compactPage != LMList) {
-        compactPage = LMList;
-        [self layoutInterface];
-    }
+    compactPage = LMList;
+    if ([sidebarPane isHidden]) [self layoutInterface];
     [mainWindow makeFirstResponder:searchField];
 }
 
@@ -1801,6 +1810,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
 
 - (void)controlTextDidChange:(NSNotification *)note {
     if ([note object] == searchField) {
+        compactPage = LMList;
         [searchQuery release];
         searchQuery = [[searchField stringValue] copy];
         [self reloadRecordingsAndPreserveSelection];
@@ -1811,6 +1821,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     (void)sender;
     compactPage = LMList;
     [self layoutInterface];
+    [mainWindow makeFirstResponder:recordingListView];
 }
 
 - (void)setCaptureSource:(LRCaptureSource)src {
@@ -2078,7 +2089,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     }
     [self showToast:nil];
     [self beginLiveRecordingActivity];
-    if (compactLayout) compactPage = LMDetail;
+    compactPage = LMDetail;
     [self layoutInterface];
     [self refreshControlsState];
 }
@@ -2250,6 +2261,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     LRRecording *sel = [self selectedRecording];
     if (!sel || [capture isActive]) return;
     renamingTitle = YES;
+    compactPage = LMDetail;
     [renameField setStringValue:[sel title]];
     [self layoutInterface];
     [mainWindow makeFirstResponder:renameField];

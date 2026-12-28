@@ -28,6 +28,8 @@ ctrl() { wtype -M ctrl -s 60 -k "$1" -m ctrl; sleep .28; }
 shot() { sleep .25; grim "/out/$1.png"; }
 dump_until() { # NAME TEXT: what the window says once it says TEXT, or after ten seconds
     for ((n=0; n<40; n++)); do dump "$1"; ! grep -q -- "$2" "/out/$1.txt" || return 0; sleep .25; done
+    echo "Missing $2 in $1" >&2
+    return 1
 }
 copied() { # NAME TEXT: what was copied once it holds TEXT, or after ten seconds
     for ((n=0; n<40; n++)); do
@@ -104,6 +106,30 @@ dump_until typed 'list item algorithm, WN'
 key Return
 dump_until opened '^text Definition.*focused'
 grep -q '^text Definition.*focused' /out/opened.txt
+# The source menu is rebuilt when indexing finishes. Its sidebar command
+# must still work and a narrow detour must preserve an intentional fold.
+ctrl f
+dump_until editing '^entry Look up a word.*focused'
+ctrl b
+shot folded
+dump_until folded '^button Browse'
+grep -q '^text Definition.*focused' /out/folded.txt
+key F6
+dump_until folded-list '^button Read'
+key F6
+key F9
+shot portrait
+dump_until portrait '^button Browse'
+key F10
+dump_until still-folded '^button Browse'
+ctrl b
+dump_until split 'list item algorithm, WN'
+grep -q '^text Definition' /out/split.txt
+key F9
+dump_until portrait-auto '^button Browse'
+key F10
+dump_until restored-list 'list item algorithm, WN'
+grep -q '^text Definition' /out/restored-list.txt
 ctrl d
 ctrl c
 copied clip 'precise rule'

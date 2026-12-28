@@ -95,6 +95,64 @@ def main(out: Path) -> None:
     assert left and len(left) == 1, 'The conversation left something behind in the empty one'
     print('Resizing leaves nothing behind')
 
+    def check_sidebar(name: str, width: int) -> None:
+        # Below the two tabs, the sidebar is solid up to its one-point rule.
+        time.sleep(0.45)
+        frame = screen(name)
+        bg = frame.getpixel((282, 588))
+        actual = next(x - 280 + 1 for x in range(283, 620) if frame.getpixel((x, 588)) != bg)
+        assert abs(actual - width) <= 2, (name, actual, width)
+        if name in ('portrait', 'overlay', 'landscape'):
+            geometry = '280,154 880x640' if name == 'landscape' else '280,154 520x640'
+            subprocess.run(['grim', '-g', geometry, str(out / f'{name}-window.png')], check=True)
+
+    def drag(start: int, end: int) -> None:
+        move(start, 474, 0.35)  # wait past the hover delay, including on the folded grip
+        point('down', 0.1)
+        move(end, 474, 0.25)
+        point('up', 0.1)
+        move(740, 555)
+
+    def toggle() -> None:
+        subprocess.run(['wtype', '-M', 'ctrl', '-k', 'b', '-m', 'ctrl'], check=True)
+
+    def resize_window(start: int, end: int) -> None:
+        move(start, 500, 0.2)
+        point('down', 0.1)
+        for x in range(start, end, 8 if end > start else -8):
+            move(x, 500, 0.01)
+        move(end, 500, 0.2)
+        point('up', 0.1)
+        move(1200, 555)
+
+    drag(500, 556)
+    check_sidebar('wider', 280)
+    drag(556, 370)
+    check_sidebar('folded', 48)
+    drag(324, 410)
+    check_sidebar('reopened', 280)
+    toggle()
+    check_sidebar('shortcut-fold', 48)
+    toggle()
+    check_sidebar('shortcut-open', 280)
+    resize_window(edge, 802)
+    check_sidebar('portrait', 48)
+    toggle()
+    check_sidebar('overlay', 280)
+    subprocess.run(['wtype', '-k', 'Escape'], check=True)
+    check_sidebar('dismissed', 48)
+    move(304, 770)
+    point('down')
+    point('up')
+    check_sidebar('tap-open', 280)
+    move(740, 555)
+    point('down')
+    point('up')
+    check_sidebar('tap-closed', 48)
+    resize_window(802, edge)
+    check_sidebar('landscape', 280)
+    print('The sidebar resizes and folds by pointer and keyboard, then recovers after portrait')
+
 
 if __name__ == '__main__':
     main(Path(sys.argv[1]))

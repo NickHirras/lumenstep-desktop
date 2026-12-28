@@ -25,7 +25,7 @@ stage=$(mktemp -d "$PWD/$out/stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 cp -r desktop "$stage/desktop"
 cp -r build/Lumen.theme "$stage/Lumen.theme"
-python3 projectcenter/window_rules.py "$stage/desktop/config/rc.xml"
+python3 projectcenter/window_rules.py "$stage/desktop/config/rc.xml" "$mode"
 install -m755 projectcenter/session "$stage/desktop/session"
 install -m755 projectcenter/{test,test-safe,test-session}.sh "$stage/desktop/"
 

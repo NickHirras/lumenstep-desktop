@@ -133,6 +133,11 @@
     [self addItemTo:viewMenu title:@"Flip Board" action:@selector(menuFlipBoard:) target:self
       keyEquivalent:@"f" modifierMask:cmd tag:0];
     [viewMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:viewMenu title:@"Toggle Moves Pane" action:@selector(menuToggleMoves:) target:self
+      keyEquivalent:@"b" modifierMask:cmd tag:0];
+    [self addItemTo:viewMenu title:@"Reset Moves Pane" action:@selector(menuResetMoves:) target:self
+      keyEquivalent:@"" modifierMask:0 tag:0];
+    [viewMenu addItem:[NSMenuItem separatorItem]];
     itemLegalMoves = [self addItemTo:viewMenu title:@"Show Legal Moves" action:@selector(menuToggleLegal:) target:self
                        keyEquivalent:@"" modifierMask:0 tag:0];
     itemCoordinates = [self addItemTo:viewMenu title:@"Show Coordinates" action:@selector(menuToggleCoords:) target:self
@@ -206,6 +211,8 @@
 - (void)menuOfferDraw:(id)sender        { [windowController offerDraw:sender]; }
 - (void)menuResign:(id)sender           { [windowController resignGame:sender]; }
 - (void)menuFlipBoard:(id)sender        { [windowController flipBoard:sender]; }
+- (void)menuToggleMoves:(id)sender      { [windowController toggleMovesPane:sender]; }
+- (void)menuResetMoves:(id)sender       { [windowController resetMovesPane:sender]; }
 - (void)menuToggleLegal:(id)sender      { [windowController toggleLegalMoves:sender]; }
 - (void)menuToggleCoords:(id)sender     { [windowController toggleCoordinates:sender]; }
 - (void)menuSelectTheme:(NSMenuItem *)sender {

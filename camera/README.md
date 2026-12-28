@@ -52,6 +52,7 @@ Choose **Open Folder** to browse a card or folder, or select a connected camera 
 
 | Action | Keyboard |
 | --- | --- |
+| Fold or reopen Sources | Ctrl+B or the arrow on the divider |
 | Cycle panes or controls | F6 or Tab, with Shift to reverse |
 | Select a photo or a range | Arrows, Home, End, Shift+arrows |
 | Move focus alone or toggle selection | Ctrl+arrows, Space or Ctrl+Space |

@@ -26,6 +26,7 @@ if [[ ${1:-} != session ]]; then
         cp -r /desktop/config /tmp/config
         sed -i "/<keyboard>/a <keybind key=\"F7\"><action name=\"ResizeTo\" width=\"570\" height=\"740\"/><action name=\"MoveTo\" x=\"980\" y=\"100\"/></keybind>" /tmp/config/rc.xml
         sed -i "/<keyboard>/a <keybind key=\"F8\"><action name=\"ResizeTo\" width=\"928\" height=\"608\"/><action name=\"MoveTo\" x=\"336\" y=\"220\"/></keybind>" /tmp/config/rc.xml
+        sed -i "/<keyboard>/a <keybind key=\"F5\"><action name=\"ResizeTo\" width=\"680\" height=\"810\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
         sed -i "/<keyboard>/a <keybind key=\"F9\"><action name=\"ResizeTo\" width=\"680\" height=\"540\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
         sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"320\" height=\"540\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
         LD_LIBRARY_PATH=/opt/lumen LUMEN_SESSION=1 timeout 120 dbus-run-session -- /opt/lumen/labwc-native \
@@ -87,6 +88,42 @@ grim -g '336,214 928x608' calculator-first.png
 wtype -M ctrl -k 2 -m ctrl -s 400
 wtype -d 20 '2^10' -k Return -s 100 'nCr(10,3)' -k Return -s 100 'sin(30)+sqrt(16)*3' -k Return -s 250
 grim -g '336,214 928x608' calculator-scientific.png
+# Resize, fold, reverse before release and cancel from the same press.
+# A strip below the last row identifies the dock independently of text.
+move_grip() {
+    for step; do echo "$step" >&3; sleep .15; done
+}
+history_at() {
+    local pixel
+    pixel=$(grim -g "$1,$2 1x1" - | convert - -format '%[hex:p{0,0}]' info:)
+    [[ $pixel == EEF2F7 ]]
+}
+move_grip '984 548' down '924 548' '1050 548'
+if history_at 1200 620; then exit 1; fi
+move_grip '924 548'
+history_at 948 620
+wtype -k Escape -s 200
+move_grip up '1500 900'
+if history_at 948 620; then exit 1; fi
+history_at 1200 620
+move_grip '984 548' down '924 548' up '1500 900'
+history_at 948 620
+grim -g '336,220 928x608' calculator-wider.png
+move_grip '924 548' down '1070 548' up '1500 900'
+if history_at 1200 620; then exit 1; fi
+grim -g '336,220 928x608' calculator-folded.png
+click 1257 548 .5
+history_at 948 620
+# A portrait window wide enough to dock still uses a temporary page.
+wtype -k F5 -s 400
+if history_at 712 650; then exit 1; fi
+wtype -M ctrl -k h -m ctrl -s 300
+history_at 280 650
+grim -g '100,100 680x810' calculator-portrait-history.png
+wtype -k Escape -s 150 -k F8 -s 400
+history_at 948 620
+move_grip '924 548' down '984 548' up '1500 900'
+expect_copy 12.5
 bus=$(tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" | sed -n '4p')
 path=$(tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" | sed -n '5p')
 gdbus call --session --dest "$bus" --object-path "$path" --method com.canonical.dbusmenu.GetLayout \
@@ -315,7 +352,15 @@ wlrctl toplevel maximize app_id:LumenCalculator
 sleep .5
 wtype 'sin(30)+sqrt(16)*3' -k Return -s 250
 expect_copy 12.5
+# The mirrored divider grows to the right at double text size.
+move_grip '560 524' down '680 524' up '1500 900'
+history_at 632 620
 grim calculator-large-rtl.png
+move_grip '680 524' down '490 524' up '1500 900'
+if history_at 300 620; then exit 1; fi
+move_grip '6 524' down '110 524' up '1500 900'
+history_at 632 620
+expect_copy 12.5
 wtype -M ctrl -k w -m ctrl
 wait "$pid"
 unset LUMEN_CALC_STATE

@@ -265,7 +265,6 @@
 
 - (void)favoritesChanged:(NSNotification *)note
 {
-    sidebarOffset = MAX(0, MIN(sidebarOffset, [self sidebarScrollLimit]));
     [self layoutControls];
     [self setNeedsDisplay:YES];
 }

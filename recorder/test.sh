@@ -76,12 +76,12 @@ grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
 grep -q libgnustep-wayland "/proc/$pid/maps"
 grep -q Lumen.theme/Lumen "/proc/$pid/maps"
 
-# Verify global menu order: Recorder · File · Edit · Recording · Playback · Window · Help
+# Verify the global menu, including the shared sidebar commands.
 bus=$(tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" | sed -n '4p')
 path=$(tr '\0' '\n' < "$XDG_RUNTIME_DIR/lumen-active" | sed -n '5p')
 gdbus call --session --dest "$bus" --object-path "$path" \
     --method com.canonical.dbusmenu.GetLayout -- 0 -1 '[]' >menu.txt
-for menu_title in "Quit Recorder" "Save Transcript" "Copy Transcript" "Meeting" "Skip Back 15 Seconds"; do
+for menu_title in "Quit Recorder" "Save Transcript" "Copy Transcript" "Meeting" "Skip Back 15 Seconds" "Toggle Sidebar" "Reset Sidebar"; do
     grep -q "$menu_title" menu.txt
 done
 
@@ -130,6 +130,24 @@ grim -g '320,190 960x620' recorder-light.png
 gdbus call --session --dest org.lumenstep.recorder --object-path /org/lumenstep/recorder \
     --method org.lumenstep.MCP.Perform "open_recording" '{"query":"Design Review","seek_seconds":19.4}' >/tmp/mcp-open.txt
 grep -Eq 'ok[^a-z]*true' /tmp/mcp-open.txt
+
+# Fold and return through the recording list without starting playback or
+# seeking away from the chosen word.
+wtype -M ctrl -k b -m ctrl -s 300
+grim -g '320,190 960x620' recorder-folded.png
+wtype -M alt -k Left -m alt -s 300 -k Return -s 300
+gdbus call --session --dest org.lumenstep.recorder --object-path /org/lumenstep/recorder \
+    --method org.lumenstep.MCP.GetContext >/tmp/mcp-folded.txt
+python3 - <<'PY'
+import ast, json, math
+def reply(name):
+    with open(f'/tmp/mcp-{name}.txt') as file:
+        return json.loads(ast.literal_eval(file.read())[0])
+opened, folded = reply('open'), reply('folded')
+assert opened['recording_id'] == folded['selected_recording']['recording_id']
+assert not folded['is_playing'] and math.isclose(folded['position_seconds'], 19.4)
+PY
+wtype -M ctrl -k b -m ctrl -s 300
 
 # Search via Ctrl+F
 wtype -M ctrl -k f -m ctrl -s 150 'diarization' -s 250

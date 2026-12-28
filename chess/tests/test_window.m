@@ -10,6 +10,12 @@
 #include <math.h>
 #include <stdlib.h>
 
+@interface NSView (LCGripTouch)
+- (void)lumenTouchDown:(int)tid point:(NSPoint)p time:(NSTimeInterval)time;
+- (void)lumenTouchMoved:(int)tid point:(NSPoint)p time:(NSTimeInterval)time;
+- (void)lumenTouchCancelled;
+@end
+
 static NSEvent *mouseEvent(NSEventType type, NSWindow *win, NSView *view, NSPoint viewPt) {
     NSPoint winPt = [view convertPoint:viewPt toView:nil];
     return [NSEvent mouseEventWithType:type
@@ -79,6 +85,43 @@ int main(int argc, const char *argv[]) {
     tbWide = [c toolbarFrame];
     assert(NSMinX(tbWide) >= LMHeaderLeadingInset());
     assert(NSMaxX(tbWide) <= NSWidth([surface bounds]) - (LMHeaderControlsInset() + LMSizeDragMin));
+
+    // A manually folded pane stays folded after visiting Moves in portrait.
+    NSView *grip = nil;
+    for (NSView *view in [surface subviews])
+        if ([view isKindOfClass:NSClassFromString(@"LMUtilityPane")]) grip = view;
+    assert(grip && ![grip isHidden]);
+    NSPoint press = NSMakePoint(NSMidX([grip frame]), NSMidY([grip frame]));
+    NSPoint wider = NSMakePoint(press.x - 60, press.y);
+    NSPoint fold = NSMakePoint(press.x + 80, press.y);
+    [grip mouseDown:mouseEvent(NSLeftMouseDown, win, surface, press)];
+    [grip mouseDragged:mouseEvent(NSLeftMouseDragged, win, surface, fold)];
+    assert([[c moveListView] isHiddenOrHasHiddenAncestor]);
+    [grip mouseDragged:mouseEvent(NSLeftMouseDragged, win, surface, wider)];
+    assert(![[c moveListView] isHiddenOrHasHiddenAncestor] && NSMidX([grip frame]) == wider.x);
+    [grip mouseUp:mouseEvent(NSLeftMouseUp, win, surface, wider)];
+    [c toggleMovesPane:nil];
+    assert([[c moveListView] isHiddenOrHasHiddenAncestor] && ![grip isHidden]);
+    [win setContentSize:NSMakeSize(760, 860)];
+    assert([grip isHidden] && ![[c boardView] isHidden]);
+    [c toggleMovesPane:nil];
+    assert([[c boardView] isHidden] && [win firstResponder] == [c moveListView]);
+    [c toggleMovesPane:nil];
+    [win setContentSize:NSMakeSize(1040, 720)];
+    assert([[c moveListView] isHiddenOrHasHiddenAncestor]);
+    [c toggleMovesPane:nil];
+    assert(NSMidX([grip frame]) == wider.x);
+    [c resetMovesPane:nil];
+    assert(NSMidX([grip frame]) == press.x);
+
+    // A cancelled touch restores the pane before returning keyboard focus.
+    [win makeFirstResponder:[c moveListView]];
+    [grip lumenTouchDown:1 point:[grip convertPoint:press fromView:surface] time:LMMotionNow()];
+    [grip lumenTouchMoved:1 point:[grip convertPoint:fold fromView:surface] time:LMMotionNow()];
+    assert([[c moveListView] isHiddenOrHasHiddenAncestor]);
+    [grip lumenTouchCancelled];
+    assert(NSMidX([grip frame]) == press.x && [win firstResponder] == [c moveListView]);
+    [win makeFirstResponder:[c boardView]];
 
     // 2. File, review, recovery, resignation undo, and cancellation checks
     assert([g makeSANMove:@"e4"] && [g makeSANMove:@"d5"] && [g makeSANMove:@"exd5"]);

@@ -6,6 +6,8 @@ Listen plays local music, DRM-free audiobooks, podcast episodes and live radio t
 
 Listen uses the unified 48-unit header, spring-driven `LMRowList` navigation, tactile `LMBarButton` transport controls (`-acknowledgePress`), calm `LMLoadingIndicator` category/service loading states and wavy `LMProgress` offline download transfers, and live Light/Dark palette sync.
 
+In the library, use the sidebar button or **Ctrl+Shift+B** to switch between browsing and the collection. Drag the divider to resize the sidebar, drag past its minimum to fold it, or click its arrow to reopen it. Narrow and portrait windows show one page at a time. Listen remembers your chosen width and visibility when space returns. **View → Reset Sidebar** restores the defaults.
+
 ## Play audio files
 
 Double-click an MP3 or other supported audio file in Files, or use **Ctrl+O** in Listen. A compact player starts the first file and plays the selected files in order. It shows the file’s title, artist and embedded cover when available. Press **Space** on the seek bar to play or pause, use **Left** or **Right** there to seek five seconds, and press **Tab** to reach volume and other controls. **Ctrl+[** and **Ctrl+]** move between tracks.

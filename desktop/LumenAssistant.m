@@ -487,7 +487,9 @@ static NSArray *assistantAttachablePaths(NSPasteboard *board) {
             LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
             LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
         NSPoint origin = [self textContainerOrigin];
-        [placeholder drawAtPoint:NSMakePoint(origin.x + 5.0, origin.y + 1.0) withAttributes:attrs];
+        // The shortcut can wrap onto a second line when the sidebar takes space.
+        NSRect hint = NSInsetRect([self bounds], origin.x + 5.0, origin.y + 1.0);
+        [placeholder drawInRect:hint withAttributes:attrs];
     }
 }
 @end
@@ -2218,6 +2220,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 - (NSDictionary *)voiceState;
 - (BOOL)voiceIsActive;
 - (void)organizeThread:(id)sender;
+- (void)toggleSidebar:(id)sender;
+- (void)resetSidebar:(id)sender;
 - (void)showThreads:(id)sender;
 - (void)showChangesReview:(id)sender;
 - (void)showChangesReviewScope:(NSString *)scope;
@@ -2325,10 +2329,12 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSString *s = [[event charactersIgnoringModifiers] lowercaseString];
     NSUInteger flags = [event modifierFlags];
     if ([s length] == 1 && [s characterAtIndex:0] == 27) {
+        if ([ctrl->sidebar cancelResize]) return YES;
         if ([ctrl->sidebar isSearching]) {
             [ctrl->sidebar endSearch];
             return YES;
         }
+        if ([ctrl->sidebar dismissOverlay]) return YES;
         if ([ctrl dismissSuggestions]) return YES;
         if ([ctrl cancelVoice]) return YES;
         NSDictionary *t = [ctrl currentThread];
@@ -2365,6 +2371,10 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         if ([s isEqual:@"o"]) {
             if (shift) [ctrl attachFolderDialog:nil];
             else [ctrl attachFileDialog:nil];
+            return YES;
+        }
+        if ([s isEqual:@"b"] && !shift && !alt) {
+            [ctrl toggleSidebar:nil];
             return YES;
         }
         if ([s isEqual:@"b"] && shift) {
@@ -2420,6 +2430,10 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         (type == NSMouseMoved || type == NSLeftMouseDragged)) {
         [ctrl->sidebar trackPointer:event];
     }
+    if (type == NSLeftMouseDown && ctrl && ![ctrl->sidebar isHidden] &&
+        !LMWindowHasActiveSheet(self) && !NSPointInRect([ctrl->sidebar convertPoint:[event locationInWindow]
+                                                                          fromView:nil], [ctrl->sidebar bounds]))
+        [ctrl->sidebar dismissOverlay];
     if (type == NSKeyDown) {
         if (![LMReview activeIn:self] && ctrl && ![ctrl->sidebar isHidden] && [ctrl->sidebar handleSearchKey:event]) {
             return;
@@ -2483,7 +2497,9 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         [root addSubview:pageView];
 
         sidebar = [[[LMTabSidebar alloc] initWithOwner:self] autorelease];
-        [sidebar togglePin:nil];
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        [sidebar restoreWidth:[defaults doubleForKey:@"ThreadSidebarWidth"]
+                       pinned:![defaults boolForKey:@"ThreadSidebarCollapsed"]];
         [root addSubview:sidebar];
 
         privacyLabel = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
@@ -2860,8 +2876,29 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [deletingThreadID release]; deletingThreadID = nil;
 }
 
+- (void)tabSidebarPreferencesChanged:(LMTabSidebar *)sb {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setDouble:[sb preferredWidth] forKey:@"ThreadSidebarWidth"];
+    [defaults setBool:![sb isPinned] forKey:@"ThreadSidebarCollapsed"];
+}
+
+- (void)toggleSidebar:(id)sender {
+    if (![privacyLabel isHidden] || LMWindowHasActiveSheet(window)) return;
+    [sidebar togglePin:sender];
+}
+
+- (void)resetSidebar:(id)sender {
+    if (![privacyLabel isHidden] || LMWindowHasActiveSheet(window)) return;
+    [sidebar restoreWidth:LMLayoutNavigationInitial pinned:YES];
+    [self tabSidebarPreferencesChanged:sidebar];
+    [self tabSidebarLayoutChanged:sidebar];
+}
+
 - (void)tabSidebarLayoutChanged:(LMTabSidebar *)sb {
+    CGFloat oldWidth = NSWidth([pageView frame]);
     [self layoutInterface];
+    if (oldWidth != NSWidth([pageView frame]) && [AssistantBrokerClient shared]->state)
+        [self rebuildFeedFromThread:[self currentThread]];
 }
 
 - (NSString *)tabDetailForID:(NSInteger)key {
@@ -5385,6 +5422,10 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [editMenu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
     [editMenu addItem:[NSMenuItem separatorItem]];
     [editMenu addItemWithTitle:@"Search Threads" action:@selector(searchThreadsMenu:) keyEquivalent:@"A"];
+
+    NSMenu *viewMenu = LMSubmenu(bar, @"View");
+    [viewMenu addItemWithTitle:@"Toggle Sidebar" action:@selector(toggleSidebar:) keyEquivalent:@"b"];
+    [viewMenu addItemWithTitle:@"Reset Sidebar" action:@selector(resetSidebar:) keyEquivalent:@""];
 
     NSMenu *threadMenu = LMSubmenu(bar, @"Thread");
     [threadMenu addItemWithTitle:@"Thread Actions…" action:@selector(showThreads:) keyEquivalent:@"K"];

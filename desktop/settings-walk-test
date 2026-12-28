@@ -26,7 +26,7 @@ podman run --rm --init --network=none --cpus=5 \
         OUT=/tmp/build bash desktop/build-accessibility
         cp -r LumenAccessibility.bundle/. /out/LumenAccessibility.bundle/
         display=100 jobs=()
-        for part in ${LOOKS:-large small keys0 keys1 keys2}; do
+        for part in ${LOOKS:-large small sidebar keys0 keys1 keys2}; do
             display=$((display + 1))
             export HOME=/tmp/$part XDG_RUNTIME_DIR=/tmp/$part/runtime GNUSTEP_USER_ROOT=/tmp/$part/gs
             mkdir -p "$HOME" /out/$part && mkdir -m700 "$XDG_RUNTIME_DIR"
@@ -40,6 +40,6 @@ podman run --rm --init --network=none --cpus=5 \
         for job in "${jobs[@]}"; do wait $job || result=1; done
         exit $result
     ' || result=1
-for log in "$out"/{large,small,keys?}.log; do grep -vE "Failed to determine|SpiRegistry|dbus-daemon" "$log" || true; done
+for log in "$out"/{large,small,sidebar,keys?}.log; do [[ -f $log ]] || continue; grep -vE "Failed to determine|SpiRegistry|dbus-daemon" "$log" || true; done
 if grep -Eiq 'NSException|unrecognized selector' "$out"/*.log; then echo 'System Settings reported an error' >&2; result=1; fi
 exit $result

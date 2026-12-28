@@ -21,7 +21,7 @@
     LMBarButton *modes[2], *done, *copyButton, *save, *restore, *clear;
     LMBarMark *mark;
     NSInteger index;
-    BOOL compact, current, available, identical, exact, rtl;
+    BOOL compact, rowsHidden, current, available, identical, exact, rtl;
     NSString *scope;
 }
 // Supply newest-first dictionaries with id, date (NSDate), reason and

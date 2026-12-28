@@ -167,6 +167,8 @@ The top panel follows the focused window. Try **View → As Grid** in Files, swi
 
 Tap **Super** or click the grid in the dock to open **All Apps**. In installed, nested and preview sessions, use **Ctrl+Left** and **Ctrl+Right** to switch categories. If a search finds nothing, **Show all apps** clears the search and category. In a source checkout, run the command below a screenshot to try that app. The first nine commands open a disposable native desktop. Files, Calendar and Contacts also have standalone demos.
 
+In native apps with [adaptive sidebars](docs/hig/README.md#adaptive-sidebars), drag the divider to resize a pane or pull it closed. Tap the arrow or sidebar button to bring it back. Most apps also use **Ctrl+B**. Turn a tablet upright to give the work the full width. Turning it back restores your chosen widths and keeps deliberately closed panes closed.
+
 Open **All Apps → Office → Notes** to [write, sketch and link notes](notes/README.md) on the same canvas. Rotate to portrait for full-width paper. Use **Ctrl+B** to fold or restore the sidebar. Try it in a disposable desktop with `./lumen notes`. On an installed desktop, run `lumen-notes` to open your own notes.
 
 | [Preview](preview/README.md) | [Reader](reader/README.md) | [Listen](music/README.md) |

@@ -3,6 +3,7 @@
 
 @interface LRReaderController (Private)
 - (void)reload;
+- (void)toggleSidebar:(id)sender;
 - (BOOL)saveLibrary;
 - (BOOL)available:(SEL)action;
 - (BOOL)windowShouldClose:(id)sender;
@@ -136,6 +137,30 @@
     [self drainLayout];
     check(fabs(NSMinY([articleTextView visibleRect])-y)<2 && [articleTextView selectedRange].location==442,
         @"Focus, narrow reflow and type round trip keep the selection and anchor");
+
+    // A portrait window can still be wide enough to fit three columns.
+    [self showDetail:nil];
+    NSRect wideList = layout.list;
+    [window setContentSize:NSMakeSize(900,940)];
+    check(NSIsEmptyRect(layout.navigation) && NSIsEmptyRect(layout.list) && NSWidth(layout.detail)==900 &&
+        [window firstResponder]==articleTextView, @"Portrait shows just the focused article");
+    [self showList:nil];
+    check(NSWidth(layout.list)==900 && [window firstResponder]==(id)list, @"Articles returns to the full-width list");
+    [self showFolders:nil];
+    check(NSWidth(layout.navigation)==900 && [window firstResponder]==(id)sidebar, @"Folders remains reachable in portrait");
+    [self showList:nil]; [self showDetail:nil];
+    [window setContentSize:NSMakeSize(980,460)];
+    check(NSEqualRects(wideList,layout.list), @"Landscape restores the list width");
+    [self toggleSidebar:nil];
+    [window setContentSize:NSMakeSize(900,940)];
+    [window setContentSize:NSMakeSize(980,460)];
+    check(NSWidth(layout.detail)==980 && ![back isHidden] && ![toggleSidebar isHidden],
+        @"A deliberate fold survives rotation with Articles and the sidebar button available");
+    [self showList:nil]; [self showDetail:nil];
+    [self toggleSidebar:nil];
+    check(NSEqualRects(wideList,layout.list) && [self selectedArticle]==first &&
+        [articleTextView selectedRange].location==442 && fabs(NSMinY([articleTextView visibleRect])-y)<2,
+        @"Visiting the hidden list and reopening the sidebar keeps the selection and reading position");
 
     // Typography (Aa) popover & traveling spring theme selection mark
     [self setThemeAuto:nil];

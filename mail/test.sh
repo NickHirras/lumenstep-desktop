@@ -14,7 +14,7 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/lumen-mail-demo-run}"
 rm -rf "$XDG_RUNTIME_DIR"
 mkdir -p "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
-bash /demo/start >run.log 2>&1 &
+LUMEN_MAIL_TRACE=1 bash /demo/start >run.log 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; rm -rf "$XDG_RUNTIME_DIR"' EXIT
 win=$(timeout 10 xdotool search --sync --onlyvisible --name '^Local - Inbox$' | head -1)
@@ -25,6 +25,9 @@ done
 grep -q 'Demo: 10 rows, 0 selected' run.log
 grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
 xdotool windowfocus "$win" sleep .35
+# The X backend may put the menu above the 820-unit content view.
+eval "$(xdotool getwindowgeometry --shell "$win")"
+menu=$((HEIGHT-820))
 import -window "$win" inbox.png
 import -window "$win" -crop 540x300+580+200 +repage first-body.png
 xdotool mousemove --window "$win" 384 258 sleep .1 mousedown 1 sleep .1 mouseup 1 sleep .5
@@ -32,8 +35,26 @@ import -window "$win" -crop 540x300+580+200 +repage second-body.png
 diff=$(differing first-body.png second-body.png)
 test "$diff" -gt 1000
 click() {
-    xdotool mousemove --window "$win" "$1" "$2" sleep .1 mousedown 1 sleep .1 mouseup 1 sleep .45
+    xdotool mousemove --window "$win" "$1" "$(($2 + menu))" sleep .1 mousedown 1 sleep .1 mouseup 1 sleep .45
 }
+# Drag through the fold threshold and reverse before release. Snapshot
+# just the folder and message headers, away from the moving focus ring.
+headers() { import -window "$win" -crop "540x46+0+$((menu+50))" +repage "$1.png"; }
+headers before
+xdotool mousemove --window "$win" 224 300 mousedown 1 sleep .1 \
+    mousemove --window "$win" 80 300 sleep .25 mousemove --window "$win" 288 300 sleep .25 mouseup 1 sleep .3
+grep -q 'Mail layout: medium' run.log
+headers wider
+test "$(differing before.png wider.png)" -gt 500
+# GNUstep's X command modifier is Alt. Keep the explicit fold through
+# portrait and back, then recover the chosen width and the same message.
+xdotool key alt+b sleep .3 windowsize "$win" 880 940 sleep .35 windowsize "$win" "$WIDTH" "$HEIGHT" sleep .35
+grep 'Mail layout:' run.log | tail -1 | grep -q 'compact'
+xdotool key alt+b sleep .35
+headers restored
+test "$(differing wider.png restored.png)" -eq 0
+xdotool mousemove --window "$win" 288 300 mousedown 1 sleep .1 \
+    mousemove --window "$win" 224 300 sleep .2 mouseup 1 sleep .3
 click 1249 73
 import -window "$win" flagged.png
 click 1249 73

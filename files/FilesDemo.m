@@ -2,6 +2,7 @@
 // Standalone LumenFiles application and filesystem presentation.
 #define _GNU_SOURCE
 #import "../kit/LumenKit.h"
+#import "../kit/LumenPaneDivider.inc"
 #import "LMFSNode.h"
 #import "LMFSNode.inc"
 #import <objc/runtime.h>
@@ -1034,6 +1035,10 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     LMSplitButton *extractArchiveButton;
     LMBarButton *restoreTrashButton, *emptyTrashButton;
     LMBarButton *locationsButton, *modeButton;
+    LMPaneDivider *sidebarDivider;
+    LMPanePreferences sidebarPrefs, sidebarBeforeDrag;
+    CGFloat sidebarStartWidth;
+    BOOL resizingSidebar;
 
     FilesFieldBox *searchContainer;
     LMBarField *searchField;
@@ -1257,6 +1262,8 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (void)rebuildKeyViewLoop;
 - (CGFloat)headerHeight;
 - (CGFloat)navigationWidth;
+- (void)locations:(id)sender;
+- (NSRect)renameFieldRectForNode:(FSNode *)node;
 - (CGFloat)workTop;
 - (CGFloat)actionBarHeight;
 - (CGFloat)toolbarHeight;
@@ -1821,7 +1828,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (CGFloat)bodyWidth
 {
-    return NSWidth([self bounds]) - [self navigationWidth] - (NSWidth([self bounds]) >= 875 ? [self inspectorWidth] : 0);
+    return NSWidth([self bounds]) - [self navigationWidth] - ([self docksInspector] ? [self inspectorWidth] : 0);
 }
 
 - (NSUInteger)columnsForWidth:(CGFloat)availWidth
@@ -1833,8 +1840,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     FilesTab *tab = [self activeTab];
     if (!tab || tab->viewMode == ViewColumns) return NO;
-    CGFloat w = NSWidth([self bounds]);
-    if (w < 875 && [self inspectorWidth] > 1) return NO;
+    if (![self docksInspector] && [self inspectorWidth] > 1) return NO;
     CGFloat bw = [self bodyWidth];
     CGFloat availH = NSHeight([self bounds]) - [self contentTop] - Footer;
     if (availH <= 1) return NO;
@@ -1868,7 +1874,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     FilesTab *tab = [self activeTab];
     if (!tab || tab->viewMode != ViewColumns) return NO;
-    if (NSWidth([self bounds]) < 875 && [self inspectorWidth] > 1) return NO;
+    if (![self docksInspector] && [self inspectorWidth] > 1) return NO;
     CGFloat totalW = [[self columnPaths] count] * [self columnWidth];
     return totalW > [self bodyWidth] + 0.5;
 }
@@ -1893,7 +1899,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (CGFloat)columnScrollerWidthForNodes:(NSArray *)colNodes
 {
-    if (NSWidth([self bounds]) < 875 && [self inspectorWidth] > 1) return 0;
+    if (![self docksInspector] && [self inspectorWidth] > 1) return 0;
     return [self columnScrollLimitForNodes:colNodes] > 0.5 ? [NSScroller scrollerWidth] : 0;
 }
 
@@ -2208,6 +2214,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             userInfo:nil repeats:YES];
     }
     if (!secondary) [self loadPersistedState];
+    if ([self shouldPersist]) {
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        sidebarPrefs.navigationWidth = [defaults floatForKey:@"LumenFilesSidebarWidth"];
+        sidebarPrefs.navigationHidden = [defaults boolForKey:@"LumenFilesSidebarHidden"];
+    }
     [self loadList:[self shouldPersist] ? [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"LumenFilesListColumns"] : nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(columnsChanged:)
         name:@"FilesListChanged" object:nil];
@@ -2219,7 +2230,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     tabStrip = [[[FilesTabStrip alloc] initWithOwner:self] autorelease];
     [self addSubview:tabStrip];
 
-    locationsButton = [self barButton:@selector(locations:) icon:LMIconFolder outlined:YES];
+    locationsButton = [self barButton:@selector(toggleSidebar:) icon:LMIconFolder outlined:YES];
     modeButton = [self barButton:@selector(chooseMode:) icon:LMIconList outlined:YES];
     backButton = [self barButton:@selector(goBack:) icon:LMIconBack outlined:YES];
     forwardButton = [self barButton:@selector(goForward:) icon:LMIconForward outlined:YES];
@@ -2447,6 +2458,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     footerCancelButton = [self barButton:@selector(cancelTransfer:) icon:-1 outlined:YES];
     [footerCancelButton setFont:LMFont(11.5, NO)];
     [footerCancelButton setHidden:YES];
+    sidebarDivider = [[[LMPaneDivider alloc] initWithOwner:self pane:LMNavigation] autorelease];
 
     [self registerForDraggedTypes:[NSArray arrayWithObject:NSFilenamesPboardType]];
 
@@ -2466,7 +2478,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [nc addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
     [nc addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
 
-    [inspectorMotion setExpanded:NSWidth([self bounds]) >= 875 && inspectorVisible animated:NO];
+    [inspectorMotion setExpanded:[self docksInspector] && inspectorVisible animated:NO];
     if ([self inRecents]) [self loadRecentsKeepingOrder:NO];
     [self refresh];
     [self ensureColumnVisible];
@@ -2602,7 +2614,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     NSRect bounds = [self bounds];
     CGFloat w = NSWidth(bounds), h = NSHeight(bounds);
-    if (w >= 875 || [self inspectorWidth] <= 1) return NSZeroRect;
+    if ([self docksInspector] || [self inspectorWidth] <= 1) return NSZeroRect;
     CGFloat top = [self contentTop];
     return LMLogicalRect(bounds, NSMakeRect(w - [self inspectorWidth], top, [self inspectorWidth], MAX(0, h - top - Footer)), LMViewIsRTL(self));
 }
@@ -3369,18 +3381,15 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
 {
     [super resizeSubviewsWithOldSize:old];
     [self refreshSurfaceHoverTracking];
-    CGFloat w = NSWidth([self bounds]);
-    if (w >= 875) compactInspector = NO;
-    [inspectorMotion setExpanded:w >= 875 ? inspectorVisible : compactInspector animated:NO];
-    if (renamingPath) {
-        [self endRenameAndFocusSelf:NO];
-    }
+    if ([self docksInspector]) compactInspector = NO;
+    [inspectorMotion setExpanded:[self docksInspector] ? inspectorVisible : compactInspector animated:NO];
     [self layoutControls];
     if ([tabs count]) {
         FilesTab *tab = [self activeTab];
         if (tab->viewMode != ViewColumns) tab->scrollOffset = MIN(tab->scrollOffset,[self scrollLimit]);
         [self favoritesChanged:nil];
         [self revealFocus];
+        [self repositionRename];
     }
 }
 
@@ -6666,7 +6675,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     CGFloat sideViewH = [self sidebarViewportHeight];
     CGFloat sideContentH = [self sidebarContentHeight];
     CGFloat sideLimit = [self sidebarScrollLimit];
-    sidebarOffset = MAX(0, MIN(sidebarOffset, sideLimit));
+    if (!NSIsEmptyRect(sb)) sidebarOffset = MAX(0, MIN(sidebarOffset, sideLimit));
     NSRect sideFrame = NSIsEmptyRect(sb) ? NSZeroRect
         : NSMakeRect(rtl ? (NSMinX(sb) + LMStrokeRule) : (NSMaxX(sb) - LMStrokeRule - scrollerW),
                      NSMinY(sb), scrollerW, NSHeight(sb));
@@ -6982,7 +6991,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 - (void)toggleInspector:(id)sender
 {
     if (sender != inspectorButton) [inspectorButton acknowledgePress];
-    BOOL wide = NSWidth([self bounds]) >= 875;
+    BOOL wide = [self docksInspector];
     if (wide) inspectorVisible = !inspectorVisible;
     else compactInspector = !compactInspector;
     [inspectorMotion setExpanded:wide ? inspectorVisible : compactInspector animated:!LMReducedMotion()];
@@ -8232,7 +8241,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         [item setState:([item tag] == (NSInteger)vm) ? NSOnState : NSOffState];
     }
     if (sel_isEqual(action, @selector(toggleInspector:))) {
-        [item setTitle:(NSWidth([self bounds]) >= 875 ? inspectorVisible : compactInspector) ? @"Hide Inspector" : @"Show Inspector"];
+        [item setTitle:([self docksInspector] ? inspectorVisible : compactInspector) ? @"Hide Inspector" : @"Show Inspector"];
     }
     if (sel_isEqual(action, @selector(toggleTabBar:))) {
         [item setTitle:[self tabsVisible] ? @"Hide Tab Bar" : @"Show Tab Bar"];
@@ -8331,6 +8340,8 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             [[menu addItemWithTitle:@"As List" action:@selector(setLayout:) keyEquivalent:@"1"] setTag:0];
             [[menu addItemWithTitle:@"As Grid" action:@selector(setLayout:) keyEquivalent:@"2"] setTag:1];
             [[menu addItemWithTitle:@"As Columns" action:@selector(setLayout:) keyEquivalent:@"3"] setTag:2];
+            [menu addItemWithTitle:@"Toggle Sidebar" action:@selector(toggleSidebar:) keyEquivalent:@"b"];
+            [menu addItemWithTitle:@"Reset Sidebar" action:@selector(resetSidebar:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Hide Inspector" action:@selector(toggleInspector:) keyEquivalent:@"i"];
             [menu addItemWithTitle:@"Show Tab Bar" action:@selector(toggleTabBar:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Show Hidden Files" action:@selector(toggleHiddenFiles:) keyEquivalent:@"h"];
@@ -8495,6 +8506,10 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             return YES;
         }
         if (!shifted && [lower isEqual:@"p"]) { [self printSelected:self]; return YES; }
+        if (!shifted && !(mods & NSAlternateKeyMask) && [lower isEqual:@"b"]) {
+            if (![event isARepeat]) [self toggleSidebar:self];
+            return YES;
+        }
         if ([lower isEqual:@"i"]) { [self toggleInspector:self]; return YES; }
         if ([lower isEqual:@"d"]) {
             if (shifted) [self duplicateSelected:self];

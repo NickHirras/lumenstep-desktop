@@ -77,6 +77,27 @@ expect() {
 launch fonts
 wtype -k F7 # the same place whether or not the dock was there first
 shot specimen
+# The family divider starts at x=230+320. Reverse through a fold before
+# releasing, choosing a width of 380. That width must outlast portrait.
+echo '550 420' >&3; sleep .15
+echo down >&3; sleep .08
+echo '412 420' >&3
+shot drag-folded
+check 'Back to families'
+echo '610 420' >&3; sleep .15
+echo up >&3; sleep .35
+check 'Font families'
+wtype -k F8 -s 350
+check 'Back to families'
+wtype -k F9 -s 350
+shot restored-width
+click 610 530
+check 'Back to families'
+click 238 530
+echo '610 420' >&3; sleep .15
+echo down >&3; sleep .08
+echo '550 420' >&3; sleep .15
+echo up >&3; sleep .35
 check 'Google Sans Flex, Sans-Serif' slider
 wtype -k Right
 shot slider

@@ -88,6 +88,17 @@ PYTHON
 : >"$OUT/music-main.log"
 launch
 state Paused
+# Folding navigation leaves the collection, playback and its shortcut alone.
+wtype -s 80 -M ctrl -M shift -k b -m shift -m ctrl
+shot sidebar-folded
+dump folded
+grep -q 'list box Listen Now' "$OUT/folded.txt"
+if grep -q 'list box Library' "$OUT/folded.txt"; then exit 1; fi
+python3 /work/music/access_tree.py press 'Toggle Sidebar' >/dev/null
+sleep .25
+dump unfolded
+grep -q 'list box Library' "$OUT/unfolded.txt"
+state Paused
 click 800 850
 sleep .8
 shot main

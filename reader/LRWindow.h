@@ -43,7 +43,7 @@ typedef enum {
     LRRows *sidebar, *list;
     NSTextView *articleTextView;
     LMBarField *searchField;
-    LRBarButton *subscribe, *refresh, *mark, *focus, *more, *folders, *back;
+    LRBarButton *subscribe, *refresh, *mark, *focus, *more, *folders, *back, *toggleSidebar;
     LRBarButton *filters[3], *prev, *next, *read, *favorite, *type, *open, *summarize, *copyLink;
     LRBarButton *importButton, *exportButton, *statusAction, *startHere;
     LMBarMark *filterMark;
@@ -56,7 +56,7 @@ typedef enum {
     LMProgress *progress;
     LMLoadingIndicator *feedLoader;
     LMActivity *activity;
-    LMLayout layout, openLayout;
+    LMLayout layout;
     LMPane page;
     LMTextAnchor anchor;
     NSMutableDictionary *positions, *visits;

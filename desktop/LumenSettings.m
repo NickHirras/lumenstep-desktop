@@ -2,6 +2,7 @@
 #import "../kit/LumenPreferences.inc"
 #import "../kit/LumenValue.inc"
 #import "../kit/LumenUtility.inc"
+#import "../kit/LumenSidebar.inc"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenSelection.inc"
@@ -3831,6 +3832,7 @@ static BOOL wholeState(id message) {
     SidebarRow r=visible[i];
     return r.destination ? [NSString stringWithFormat:@"%@, %@",r.destination->name,r.item->title] : r.item->title;
 }
+- (void)sidebarShowPage:(LMPane)destination { detail=destination==LMDetail; }
 - (void)layoutPanes {
     if (!sidebar || !content) return;
     NSRect bounds=[self bounds];
@@ -3842,7 +3844,7 @@ static BOOL wholeState(id message) {
         if (tw>widestCat) widestCat=tw;
     }
     CGFloat nav=MAX(LMLayoutNavigationInitial,ceil(widestCat)+LMSizeIcon+LMSpace2*5+18);
-    LMLayout layout=LMColumns(bounds,(LMColumnOptions){.hasNavigation=YES,.rtl=rtl,
+    LMLayout layout=LMSidebarColumns(self,self,@selector(layoutPanes),bounds,(LMColumnOptions){.hasNavigation=YES,.rtl=rtl,
         .navigationMin=nav,.navigationWidth=nav,.detailMin=LMLayoutSettingsWidth-LMLayoutNavigationMin,
         .page=detail ? LMDetail : LMNavigation});
     compact=NSIsEmptyRect(layout.navigation)||NSIsEmptyRect(layout.detail);
@@ -3850,6 +3852,9 @@ static BOOL wholeState(id message) {
     [search setHidden:hideNav]; [caption setHidden:hideNav]; [sidebar setHidden:hideNav];
     [back setHidden:!compact || !detail]; [content setHidden:NSIsEmptyRect(layout.detail)];
     [feedback setHidden:[content isHidden] || !visibleCount];
+    id responder=[[self window] firstResponder];
+    if (!decision && !sheet && [responder isKindOfClass:[NSView class]] && [responder isHiddenOrHasHiddenAncestor])
+        [[self window] makeFirstResponder:detail ? (NSView *)back : list];
     CGFloat line=ceil(LMTypeLabelHeight*scale);
     CGFloat target=MAX(LMSizeTarget,line+LMSpace3);
     if (!hideNav) {

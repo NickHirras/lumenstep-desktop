@@ -22,7 +22,7 @@ The [shared mode transition](../kit/README.md#change-layout-as-one-action) keeps
 
 ## Resizing and History
 
-Drag a window edge for immediate reflow. With History enabled, Scientific uses these widths in logical units.
+Drag a window edge for immediate reflow. With History enabled at its default width, Scientific uses these widths in logical units in landscape. A portrait window uses the History page even when wide enough to dock.
 
 | Width | Layout |
 | --- | --- |
@@ -30,11 +30,13 @@ Drag a window edge for immediate reflow. With History enabled, Scientific uses t
 | 600–759 | One bank beside docked History. Use **Functions** and **Numbers** to switch. |
 | 760 and above | Both banks beside History. Standard keeps the same result and History positions. |
 
+Drag the divider to resize History. Drag toward the window edge to fold it. Click the edge grip or drag inward to restore the chosen width. Escape cancels a drag. **View → Reset History Pane** restores automatic sizing. Visiting the compact page leaves the docked preference alone.
+
 Hiding docked History with Ctrl+H makes both banks available from 480 units. Maximize uses the available height, then centers the controls. Key rows stop at an 88-unit pitch and the keypad stops at 960 units wide. Docked History grows from 280 to 360 units. Restore preserves the calculation. The default minimum window is 320 × 504. Enlarged text and touch targets increase the minimum and move the docking thresholds. Use GNUstep defaults `-LumenTextScale 2 -LumenTouch YES -LumenHighContrast YES -LumenRightToLeft YES` to exercise the large mirrored layout. Math and the keypad retain their conventional reading order.
 
 Physical input lights the matching key. A committed or recalled value settles into the display over 180 ms. The answer is available to Copy immediately. Reduced motion removes travel and key compression.
 
-The unfinished expression, selection, keypad mode, preferred History visibility, normal size, maximized state, latest 100 calculations, last answer, memory and angle unit are saved in `$XDG_CONFIG_HOME/lumenstep/calculator.plist` (normally under `~/.config`). Calculator starts a private checkpoint within 750 ms of the first change and flushes on close. Ctrl+S retries a failed save. Cancel keeps the window open. **Close Without Saving** abandons changes after the last successful checkpoint. Undo history belongs to the running session. Clearing History and clearing memory are separate, reversible actions. The app does not log expressions or clipboard contents.
+The unfinished expression, selection, keypad mode, preferred History width and visibility, normal size, maximized state, latest 100 calculations, last answer, memory and angle unit are saved in `$XDG_CONFIG_HOME/lumenstep/calculator.plist` (normally under `~/.config`). Calculator starts a private checkpoint within 750 ms of the first change and flushes on close. Ctrl+S retries a failed save. Cancel keeps the window open. **Close Without Saving** abandons changes after the last successful checkpoint. Undo history belongs to the running session. Clearing History and clearing memory are separate, reversible actions. The app does not log expressions or clipboard contents.
 
 The recursive-descent parser supports precedence, right-associative powers, implicit multiplication (`2pi`, `3(4+5)`), scientific notation, factorials, percentages, roots, logs, permutations, combinations and trigonometry in degrees, radians and gradians. Use **2nd** for alternate functions. Parser limits are 1,024 bytes and 64 levels of nesting. A percentage that is added or taken away is a part of what is before it, so `200+10%` is 220. In a product or in brackets it is a number, so `50+(10%)` is 50.1. Whole numbers show every digit up to 15. A failed calculation leaves the expression available for correction.
 

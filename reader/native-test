@@ -112,6 +112,14 @@ close_app
 export LUMEN_READER_OFFLINE=1
 launch reader-demo
 shot demo-3pane
+wtype -s 100 -M ctrl -k b -m ctrl
+shot sidebar-folded
+wtype -s 100 -M ctrl -k b -m ctrl
+sleep .3
+# Pull the first divider past its minimum, then reverse before letting go.
+echo "441 510" >&3; sleep .1; echo down >&3
+echo "270 510" >&3; shot folders-folded
+echo "441 510" >&3; sleep .2; echo up >&3; sleep .3
 if command -v orca >/dev/null; then
     python3 /work/reader/atspi.py >/out/atspi.log
 fi

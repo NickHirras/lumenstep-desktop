@@ -5,6 +5,8 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenScroll.inc"
 #import "../kit/LumenBar.inc"
+#define LM_SIDEBAR_CUSTOM_MENU 1
+#import "../kit/LumenSidebar.inc"
 #import "../kit/LumenValue.inc"
 #import "../kit/LumenTransport.inc"
 #import "../kit/LumenSegments.inc"
@@ -101,6 +103,8 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 - (LWRootView *)rootView;
 - (LWActivityView *)activityContentView;
 - (void)layoutViews;
+- (void)focusWorkingPane;
+- (void)compactBackAction:(id)sender;
 - (void)reloadAllData;
 - (void)reloadChannelList;
 - (void)updateHeaderTitle;
@@ -188,11 +192,6 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     LWDirectorySheetView *directorySheet;
     LWToastView *toastView;
 
-    NSRect divider1Rect;
-    NSRect divider2Rect;
-    int draggingDivider;
-    CGFloat dividerDragStartX;
-    CGFloat dividerDragStartWidth;
     NSRect toolbarRect;
     BOOL toolbarHidden;
     BOOL theatreHoverVisible;
@@ -474,6 +473,11 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
             return;
         }
 
+        if (!inText && !sheetOpen && root && ![root->backBtn isHidden] &&
+            k == NSLeftArrowFunctionKey && (mods & NSAlternateKeyMask)) {
+            [c compactBackAction:self];
+            return;
+        }
         if (k == 27) {
             if (c->theatreMode || c->fullScreenMode) {
                 if (c->fullScreenMode) [c toggleFullScreen:self];
@@ -571,75 +575,6 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     [controller layoutViews];
 }
 
-- (NSRect)divider1HitRect {
-    if (NSIsEmptyRect(divider1Rect)) return NSZeroRect;
-    return NSMakeRect(NSMinX(divider1Rect) - 4.0, NSMinY(divider1Rect), 9.0, NSHeight(divider1Rect));
-}
-
-- (NSRect)divider2HitRect {
-    if (NSIsEmptyRect(divider2Rect)) return NSZeroRect;
-    return NSMakeRect(NSMinX(divider2Rect) - 4.0, NSMinY(divider2Rect), 9.0, NSHeight(divider2Rect));
-}
-
-- (void)resetCursorRects {
-    [super resetCursorRects];
-    NSRect d1 = [self divider1HitRect];
-    NSRect d2 = [self divider2HitRect];
-    if (!NSIsEmptyRect(d1)) [self addCursorRect:d1 cursor:[NSCursor resizeLeftRightCursor]];
-    if (!NSIsEmptyRect(d2)) [self addCursorRect:d2 cursor:[NSCursor resizeLeftRightCursor]];
-}
-
-- (void)mouseDown:(NSEvent *)event {
-    if (!controller) { [super mouseDown:event]; return; }
-    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
-    if (NSPointInRect(pt, [self divider1HitRect])) {
-        if ([event clickCount] == 2) {
-            controller->savedNavWidth = LMLayoutNavigationInitial;
-            [controller layoutViews];
-            [controller checkpointSoon];
-            return;
-        }
-        draggingDivider = 1;
-        dividerDragStartX = pt.x;
-        dividerDragStartWidth = NSWidth([navScroll frame]);
-        return;
-    }
-    if (NSPointInRect(pt, [self divider2HitRect])) {
-        if ([event clickCount] == 2) {
-            controller->savedListWidth = LMLayoutListInitial;
-            [controller layoutViews];
-            [controller checkpointSoon];
-            return;
-        }
-        draggingDivider = 2;
-        dividerDragStartX = pt.x;
-        dividerDragStartWidth = NSWidth([channelScroll frame]);
-        return;
-    }
-    [super mouseDown:event];
-}
-
-- (void)mouseDragged:(NSEvent *)event {
-    if (!draggingDivider || !controller) return;
-    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
-    CGFloat dx = pt.x - dividerDragStartX;
-    if (LMViewIsRTL(self)) dx = -dx;
-    if (draggingDivider == 1) {
-        controller->savedNavWidth = MIN(340.0, MAX(LMLayoutNavigationMin, round(dividerDragStartWidth + dx)));
-        [controller layoutViews];
-    } else if (draggingDivider == 2) {
-        controller->savedListWidth = MIN(LMLayoutListMax, MAX(LMLayoutListMin, round(dividerDragStartWidth + dx)));
-        [controller layoutViews];
-    }
-}
-
-- (void)mouseUp:(NSEvent *)event {
-    (void)event;
-    if (!draggingDivider) return;
-    draggingDivider = 0;
-    if (controller) [controller checkpointSoon];
-}
-
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     LMPalette p = LMPaletteCurrent();
@@ -653,10 +588,6 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
         [LMRawColor(p.border) setFill];
         NSRectFill(NSMakeRect(NSMinX(toolbarRect), NSMaxY(toolbarRect) - 1.0, NSWidth(toolbarRect), 1.0));
     }
-
-    [LMRawColor(p.border) setFill];
-    if (!NSIsEmptyRect(divider1Rect)) NSRectFill(divider1Rect);
-    if (!NSIsEmptyRect(divider2Rect)) NSRectFill(divider2Rect);
 }
 @end
 
@@ -778,13 +709,19 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     NSArray *keys = [rowSelection keys];
     if (i == NSNotFound || i >= [keys count]) return NO;
     NSString *key = [keys objectAtIndex:i];
-    [self publishRows:keys selected:key];
-    [controller selectScopeKey:key fromSidebar:YES];
-    return YES;
+    // In a stack, arrows browse categories and Return opens the chosen one.
+    if (controller->compactPane == LMNavigation) {
+        [self publishRows:keys selected:key];
+        return YES;
+    }
+    return [self activateRow:i];
 }
 
 - (BOOL)activateRow:(NSUInteger)i {
-    return [self selectRow:i];
+    NSArray *keys = [rowSelection keys];
+    if (i >= [keys count]) return NO;
+    [controller selectScopeKey:[keys objectAtIndex:i] fromSidebar:YES];
+    return YES;
 }
 
 - (void)lmUpdateHoverFromEvent:(NSEvent *)event {
@@ -813,7 +750,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     for (NSUInteger i = 0; i < count; i++) {
         if (NSPointInRect(p, [self rectForRow:i])) {
             [self lumenAccessibilityFocusAtIndex:i];
-            [self selectRow:i];
+            [self activateRow:i];
             if ([event clickCount] == 2) {
                 NSString *key = [keys objectAtIndex:i];
                 if ([key hasPrefix:@"source:"]) {
@@ -3664,10 +3601,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
         workingMode = LWModeLive;
         aspectMode = LWAspectFit;
-        prefersSidebar = YES;
         compactPane = LMList;
-        savedNavWidth = LMLayoutNavigationInitial;
-        savedListWidth = LMLayoutListInitial;
         savedGuideRatio = 0.54;
         selectedScope = [@"all" copy];
         searchQuery = [@"" copy];
@@ -3837,9 +3771,13 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     if (selectedChannelId) [d setObject:selectedChannelId forKey:@"selectedChannelId"];
     [d setObject:[NSNumber numberWithInt:(int)workingMode] forKey:@"workingMode"];
     [d setObject:[NSNumber numberWithInt:(int)aspectMode] forKey:@"aspectMode"];
-    [d setObject:[NSNumber numberWithBool:prefersSidebar] forKey:@"prefersSidebar"];
-    [d setObject:[NSNumber numberWithDouble:(double)savedNavWidth] forKey:@"navWidth"];
-    [d setObject:[NSNumber numberWithDouble:(double)savedListWidth] forKey:@"listWidth"];
+    // A movie can open without creating the library. Keep the old settings
+    // until that window has had a chance to migrate them to LumenKit.
+    if (!mainWindow) {
+        [d setObject:[NSNumber numberWithBool:!legacySidebar.navigationHidden] forKey:@"prefersSidebar"];
+        [d setObject:[NSNumber numberWithDouble:legacySidebar.navigationWidth] forKey:@"navWidth"];
+        [d setObject:[NSNumber numberWithDouble:legacySidebar.listWidth] forKey:@"listWidth"];
+    }
     [d setObject:[NSNumber numberWithDouble:(double)savedGuideRatio] forKey:@"guideSplitRatio"];
     [d setObject:[NSNumber numberWithDouble:[engine volume]] forKey:@"volume"];
     [d setObject:[NSNumber numberWithBool:[engine isMuted]] forKey:@"muted"];
@@ -3892,16 +3830,16 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         if (v >= LWAspectFit && v <= LWAspect4By3) aspectMode = (LWAspectMode)v;
     }
     id sb = [saved objectForKey:@"prefersSidebar"];
-    if ([sb isKindOfClass:[NSNumber class]]) prefersSidebar = [sb boolValue];
+    if ([sb isKindOfClass:[NSNumber class]]) legacySidebar.navigationHidden = ![sb boolValue];
     id nw = [saved objectForKey:@"navWidth"];
     if ([nw isKindOfClass:[NSNumber class]]) {
         double v = [nw doubleValue];
-        if (isfinite(v) && v >= LMLayoutNavigationMin && v <= 360.0) savedNavWidth = (CGFloat)v;
+        if (isfinite(v) && v >= LMLayoutNavigationMin && v <= 360.0) legacySidebar.navigationWidth = (CGFloat)v;
     }
     id lw = [saved objectForKey:@"listWidth"];
     if ([lw isKindOfClass:[NSNumber class]]) {
         double v = [lw doubleValue];
-        if (isfinite(v) && v >= LMLayoutListMin && v <= LMLayoutListMax) savedListWidth = (CGFloat)v;
+        if (isfinite(v) && v >= LMLayoutListMin && v <= LMLayoutListMax) legacySidebar.listWidth = (CGFloat)v;
     }
     id gr = [saved objectForKey:@"guideSplitRatio"];
     if ([gr isKindOfClass:[NSNumber class]]) {
@@ -3956,7 +3894,6 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [mainWindow setDelegate:self];
 
     LWRootView *root = [[[LWRootView alloc] initWithFrame:frame] autorelease];
-    root->controller = self;
     [mainWindow setContentView:root];
 
     // Toolbar controls
@@ -4085,6 +4022,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [LMHeaderClass() attachTo:root title:@"Watch"];
     }
 
+    LMSidebarSeed(root,legacySidebar);
+    root->controller = self;
     NSDictionary *saved = [checkpoint restore];
     if ([saved isKindOfClass:[NSDictionary class]] && [saved objectForKey:@"geometry"]) {
         [mainWindow restoreUtilityGeometry:[saved objectForKey:@"geometry"]];
@@ -4164,10 +4103,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [NSApp activateIgnoringOtherApps:YES];
     [self layoutViews];
     LWSyncTraySession((LWMediaSession *)mprisSession, self);
-    LWRootView *root = [self rootView];
-    if (root && root->channelList) {
-        [mainWindow makeFirstResponder:[self isFirstRun] ? (NSView *)root->starterView->starterBtn : (NSView *)root->channelList];
-    }
+    [self focusWorkingPane];
 }
 
 - (void)raisePlayer:(id)sender {
@@ -4205,8 +4141,6 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     if (!root) return;
     LMPalette p = LMPaletteCurrent();
 
-    [root->sidebarBtn configure:@"Show or hide sidebar" label:@"" selected:prefersSidebar palette:p];
-    [root->backBtn configure:@"Back" label:@"" selected:NO palette:p];
     [root->searchField setBackgroundColor:LMRawColor(p.controlBg)];
     [root->searchField setTextColor:LMRawColor(p.ink)];
     LMSyncTextFieldEditor(root->searchField);
@@ -4241,8 +4175,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         if ([pv isKindOfClass:[LWPipContentView class]]) [pv refreshState];
     }
     if (activityWindow) [[self activityContentView] refresh];
-    if (mainWindow) [mainWindow invalidateCursorRectsForView:root];
-    [root setNeedsDisplay:YES];
+    [self layoutViews];
 }
 
 - (BOOL)isFirstRun {
@@ -4283,7 +4216,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
 - (void)layoutViews {
     LWRootView *root = [self rootView];
-    if (!root) return;
+    if (!root || !root->controller) return;
+    NSResponder *before = [mainWindow firstResponder];
 
     NSRect b = [root bounds];
     CGFloat w = NSWidth(b);
@@ -4375,8 +4309,9 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     NSRect workRect = NSMakeRect(0.0, workTop, w, MAX(0.0, h - workTop));
 
     if (fullStage) {
-        root->divider1Rect = NSZeroRect;
-        root->divider2Rect = NSZeroRect;
+        LMSidebarSuspend(root);
+        [root->sidebarBtn setHidden:YES];
+        [root->backBtn setHidden:YES];
         [root->navScroll setHidden:YES];
         [root->channelScroll setHidden:YES];
         [root->starterView setHidden:YES];
@@ -4395,42 +4330,24 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         }
     } else {
         BOOL hasList = (workingMode == LWModeLive) && !firstRun;
-        BOOL hasNavigation = prefersSidebar && !firstRun;
         LMColumnOptions opts = {
-            .hasNavigation = hasNavigation,
-            .hasList = hasList,
-            .inspector = NO,
-            .rtl = LMViewIsRTL(root),
-            .page = compactPane,
-            .navigationWidth = savedNavWidth,
-            .listWidth = savedListWidth,
-            .navigationMin = LMLayoutNavigationMin,
-            .listMin = LMLayoutListMin,
-            .detailMin = LMLayoutDetailMin
+            .hasNavigation = !firstRun, .hasList = hasList,
+            .rtl = LMViewIsRTL(root), .page = compactPane
         };
-        LMLayout cols = LMColumns(workRect, opts);
-
+        LMLayout cols = LMSidebarColumns(root,self,@selector(layoutViews),workRect,opts);
         BOOL navVisible = !NSIsEmptyRect(cols.navigation);
         BOOL listVisible = !NSIsEmptyRect(cols.list);
         BOOL detailVisible = !NSIsEmptyRect(cols.detail);
-        BOOL isCompact = (hasNavigation && !navVisible) || (hasList && !listVisible);
-
-        BOOL showBack = (!hideToolbar && isCompact &&
-                         ((hasNavigation && compactPane != LMNavigation) ||
-                          (!hasNavigation && hasList && compactPane == LMDetail)));
+        BOOL showBack = !firstRun && ((hasList && !listVisible) || !navVisible);
+        [root->sidebarBtn configure:@"Toggle Sidebar" label:@"" selected:navVisible || listVisible palette:LMPaletteCurrent()];
+        [root->backBtn configure:hasList && !listVisible ? @"Back to Channels" : @"Back to Categories"
+                           label:@"" selected:NO palette:LMPaletteCurrent()];
         [root->backBtn setHidden:!showBack];
         if (showBack) {
             [root->backBtn setFrame:NSMakeRect(NSMaxX([root->sidebarBtn frame]) + 4.0, headerH + 6.0, 32.0, 32.0)];
         } else if (!hideToolbar) {
             [root->modeSegments setFrameOrigin:NSMakePoint(NSMaxX([root->sidebarBtn frame]) + 6.0, headerH + 6.0)];
         }
-
-        root->divider1Rect = (navVisible && (listVisible || detailVisible))
-            ? NSMakeRect(NSMaxX(cols.navigation) - 1.0, NSMinY(workRect), 1.0, NSHeight(workRect))
-            : NSZeroRect;
-        root->divider2Rect = (listVisible && detailVisible)
-            ? NSMakeRect(NSMaxX(cols.list) - 1.0, NSMinY(workRect), 1.0, NSHeight(workRect))
-            : NSZeroRect;
 
         [root->navScroll setHidden:!navVisible];
         if (navVisible) {
@@ -4558,7 +4475,11 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [root->toastView setFrame:NSMakeRect(round((w - tw) * 0.5), MAX(16.0, h - 16.0 - th), tw, th)];
     }
 
-    if (mainWindow) [mainWindow invalidateCursorRectsForView:root];
+    if (![root->sourceSheet isHidden] || ![root->directorySheet isHidden]) {
+        LMSidebarSuspend(root);
+    } else if ([before isKindOfClass:[NSView class]] && [(NSView *)before isHiddenOrHasHiddenAncestor]) {
+        [self focusWorkingPane];
+    }
     [root setNeedsDisplay:YES];
 }
 
@@ -5703,16 +5624,21 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     else if (next == LWModeRecordings) [self switchToRecordingsMode:sender];
 }
 
-// Hiding a page moves the keyboard to whatever button comes next, so hand it to what
-// the new page is about instead. `before` had the keyboard when the change began.
-- (void)showWorkingPage:(NSResponder *)before {
+- (void)focusWorkingPane {
     LWRootView *root = [self rootView];
-    [self layoutViews];
-    NSResponder *now = [mainWindow firstResponder];
-    if (!root || (now == before && now != mainWindow)) return;
-    NSView *next = workingMode == LWModeRecordings ? (NSView *)root->recordingsView->listView
-        : ([root->starterView isHidden] ? (NSView *)root->channelList : (NSView *)root->starterView->starterBtn);
+    if (!root) return;
+    NSView *next = root->videoStage;
+    if (![root->starterView isHidden]) next = root->starterView->starterBtn;
+    else if (![root->navScroll isHidden] && compactPane == LMNavigation) next = root->navList;
+    else if (![root->channelScroll isHidden]) next = root->channelList;
+    else if (![root->recordingsView isHidden]) next = root->recordingsView->listView;
+    else if (![root->guideView isHidden]) { [root->guideView focusGrid]; return; }
     if (![mainWindow makeFirstResponder:next]) [mainWindow makeFirstResponder:nil];
+}
+
+- (void)showWorkingPage:(NSResponder *)before {
+    [self layoutViews];
+    if ([mainWindow firstResponder] != before || before == mainWindow) [self focusWorkingPane];
 }
 
 - (void)switchToLiveMode:(id)sender {
@@ -5752,26 +5678,23 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     [self checkpointSoon];
 }
 
+- (void)sidebarShowPage:(LMPane)pane { compactPane = pane; }
+
 - (void)toggleSidebar:(id)sender {
-    (void)sender;
-    prefersSidebar = !prefersSidebar;
-    if (prefersSidebar && compactPane == LMDetail) {
-        // Keep current pane unless user taps Back
-    }
-    [self syncAppearance];
-    [self layoutViews];
-    [self checkpointSoon];
+    LWRootView *root = [self rootView];
+    if (!root || [root->sidebarBtn isHidden]) return;
+    BOOL returnToChannels = [root->channelScroll isHidden] && [mainWindow firstResponder] == root->videoStage;
+    LMSidebarToggle(root);
+    if (returnToChannels && ![root->channelScroll isHidden]) [mainWindow makeFirstResponder:root->channelList];
 }
 
+- (void)resetSidebar:(id)sender { [LMSidebarFor([self rootView],NO) reset]; }
+
 - (void)compactBackAction:(id)sender {
-    (void)sender;
-    if (workingMode == LWModeLive) {
-        if (compactPane == LMDetail) compactPane = LMList;
-        else if (compactPane == LMList && prefersSidebar) compactPane = LMNavigation;
-    } else if (prefersSidebar) {
-        compactPane = LMNavigation;
-    }
+    LWRootView *root = [self rootView];
+    compactPane = workingMode == LWModeLive && [root->channelScroll isHidden] ? LMList : LMNavigation;
     [self layoutViews];
+    [self focusWorkingPane];
 }
 
 - (void)setTheatreToolbarHover:(BOOL)hovered {
@@ -5993,6 +5916,10 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     LWRootView *root = [self rootView];
     if (!root) return;
     if (theatreMode || fullScreenMode) [self setTheatreToolbarHover:YES];
+    else if (workingMode == LWModeLive && [root->channelScroll isHidden]) {
+        compactPane = LMList;
+        [self layoutViews];
+    }
     [mainWindow makeFirstResponder:root->searchField];
 }
 
@@ -6010,7 +5937,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
         preSearchChannelId = nil;
     }
     [self reloadChannelList];
-    [mainWindow makeFirstResponder:root->channelList];
+    [self focusWorkingPane];
 }
 
 - (void)controlTextDidChange:(NSNotification *)note {
@@ -6021,6 +5948,10 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
         : [root->searchField stringValue];
     if (![searchQuery length] && [val length] && !preSearchChannelId) {
         preSearchChannelId = [selectedChannelId copy];
+    }
+    if (workingMode == LWModeLive && [root->channelScroll isHidden] && !theatreMode && !fullScreenMode) {
+        compactPane = LMList;
+        [self layoutViews];
     }
     [searchQuery release];
     searchQuery = [(val ?: @"") copy];
@@ -6094,10 +6025,10 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     if (!root || [root->sourceSheet isHidden]) return;
     [root->sourceSheet setHidden:YES];
     NSResponder *prev = root->sourceSheet->previousResponder;
-    if (prev && [prev acceptsFirstResponder]) {
+    if (prev && [prev acceptsFirstResponder] && (![prev isKindOfClass:[NSView class]] || ![(NSView *)prev isHiddenOrHasHiddenAncestor])) {
         [mainWindow makeFirstResponder:prev];
     } else {
-        [mainWindow makeFirstResponder:root->channelList];
+        [self focusWorkingPane];
     }
     [root->sourceSheet->previousResponder release];
     root->sourceSheet->previousResponder = nil;
@@ -6130,10 +6061,10 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     if (!root || [root->directorySheet isHidden]) return;
     [root->directorySheet setHidden:YES];
     NSResponder *prev = root->directorySheet->previousResponder;
-    if (prev && [prev acceptsFirstResponder]) {
+    if (prev && [prev acceptsFirstResponder] && (![prev isKindOfClass:[NSView class]] || ![(NSView *)prev isHiddenOrHasHiddenAncestor])) {
         [mainWindow makeFirstResponder:prev];
     } else {
-        [mainWindow makeFirstResponder:root->channelList];
+        [self focusWorkingPane];
     }
     [root->directorySheet->previousResponder release];
     root->directorySheet->previousResponder = nil;
@@ -6146,7 +6077,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     BOOL asked = root && ![root->starterView isHidden];
     [self reloadAllData];
     [self layoutViews];
-    if (asked && [root->starterView isHidden]) [mainWindow makeFirstResponder:root->channelList];
+    if (asked && [root->starterView isHidden]) [self focusWorkingPane];
 }
 
 - (void)installRecommendedStarterBundle:(id)sender {
@@ -6446,6 +6377,10 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     SEL a = [item action];
+    if (sel_isEqual(a,@selector(toggleSidebar:)) || sel_isEqual(a,@selector(resetSidebar:))) {
+        LWRootView *root = [self rootView];
+        return root && ![root->sidebarBtn isHidden] && [root->sourceSheet isHidden] && [root->directorySheet isHidden];
+    }
     if (sel_isEqual(a, @selector(undoAction:))) {
         return [library canUndo];
     }

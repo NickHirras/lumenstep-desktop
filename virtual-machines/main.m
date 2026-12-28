@@ -3,6 +3,7 @@
 #import <GNUstepGUI/GSTheme.h>
 #import <sys/stat.h>
 #import "../kit/LumenUtility.inc"
+#import "../kit/LumenSidebar.inc"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenHelper.inc"
@@ -555,7 +556,7 @@ static NSArray *ImageTypes(void) {
         Replace(&problem,nil);
         [detailsScroll resetScroll];
     }
-    BOOL compact = NSWidth([surface bounds]) < LMLayoutListMin+LMLayoutDetailMin;
+    BOOL compact = [detailsScroll isHidden] || [sidebar isHidden];
     BOOL showDetails = compact && open && !detailPage;
     if (open) detailPage = YES;
     [self layout];
@@ -997,6 +998,7 @@ static NSArray *ImageTypes(void) {
         [retry setFrame:NSMakeRect((w-rw)/2,NSMaxY([connection frame])+LMSpace4,rw,LMSizeTarget)];
     }
 }
+- (void)sidebarShowPage:(LMPane)destination { detailPage = destination == LMDetail; }
 - (void)layout {
     if ((!retry && !pointDelete) || layoutBusy || closing) return;
     layoutBusy = YES;
@@ -1025,6 +1027,7 @@ static NSArray *ImageTypes(void) {
     BOOL timeline = showingPoints && !viewing && !copying && !catalogFlow;
     [pointsPage setHidden:!timeline];
     if (viewing || timeline || catalogFlow) {
+        LMSidebarSuspend(surface);
         [sidebar setHidden:YES];
         [detailsScroll setHidden:YES];
     }
@@ -1044,7 +1047,7 @@ static NSArray *ImageTypes(void) {
         BOOL split = [[self items] count] && !copying && !loadingFailed;
         LMColumnOptions opts = {.hasList=split, .page=detailPage ? LMDetail : LMList,
             .listWidth=LMLayoutListMin, .rtl=LMViewIsRTL(surface)};
-        LMLayout panes = LMColumns(area,opts);
+        LMLayout panes = LMSidebarColumns(surface,self,@selector(layout),area,opts);
         [sidebar setHidden:NSWidth(panes.list)==0];
         [detailsScroll setHidden:NSWidth(panes.detail)==0];
         if (NSWidth(panes.list)>0) {

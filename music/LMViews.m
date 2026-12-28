@@ -8,7 +8,8 @@
 #import "../kit/LumenTransport.inc"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
-#import "../kit/LumenLayout.h"
+#define LM_SIDEBAR_CUSTOM_MENU 1
+#import "../kit/LumenSidebar.inc"
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenScroll.inc"
 #import "../kit/LumenUtility.inc"
@@ -1124,7 +1125,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     searchField=input(surface,@"Search music",self);
     [searchField setSearchMode:YES];
     [searchField setTarget:self]; [searchField setAction:@selector(searchSubmitted:)];
-    browse=button(surface,self,@selector(browse:),@"Library");
+    browse=button(surface,self,@selector(toggleSidebar:),@"Toggle Sidebar");
     tags=button(surface,self,@selector(toggleInspector:),@"Tags");
     newButton=button(surface,self,@selector(showNewPlaylistPrompt:),@"New Playlist");
     addFolder=button(surface,self,@selector(importFolderPanel:),@"Add Folder");
@@ -1336,14 +1337,13 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     CGFloat trail=strip||!LMHeaderClass()?LMSpace2:LMHeaderControlsInset()+LMSpace2;
     BOOL online=activeSection<LMViewAllSongs;
     BOOL adding=newPlaylistBarVisible;
-    place(browse,!adding&&w<700?NSMakeRect(8,y,76,32):NSZeroRect);
     place(tags,!adding&&!online?NSMakeRect(w-(strip?68:trail+60),y,60,32):NSZeroRect);
     [tags configure:@"Track tags (Ctrl+I)" label:@"Tags" selected:inspectorVisible palette:p];
     place(addFolder,!adding&&!online&&w>=920?NSMakeRect(w-(trail+292),y,104,32):NSZeroRect);
     place(newButton,!adding&&!online&&w>=920?NSMakeRect(w-(trail+180),y,112,32):NSZeroRect);
     CGFloat end=w-(strip?76:w>=920?trail+300:trail+68);
     if (online) end=w-(strip?8:trail);
-    CGFloat start=strip?92:MAX(w<700?290:224,end-300);
+    CGFloat start=strip?92:MAX(208+LMSizeTarget+LMSpace2,end-300);
     place(searchField,adding?NSZeroRect:NSMakeRect(start,y,end-start,32));
     CGFloat last=w-(strip?8:trail);
     CGFloat fieldX=MAX(strip?8:210,last-440);
@@ -1353,18 +1353,26 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     CGFloat top=strip?96:LMSizeHeader;
     BOOL words=transcriptOpen && [drawer superview]==surface, side=inspectorVisible || words;
     NSRect work=NSMakeRect(0,top,w,bottom-top-32);
-    LMColumnOptions o={.hasNavigation=YES,.page=navigation?LMNavigation:LMDetail,
+    NSResponder *before=[window firstResponder];
+    LMColumnOptions o={.hasNavigation=YES,.page=navigation?LMNavigation:LMDetail,.rtl=LMViewIsRTL(surface),
         .navigationMin=LMLayoutNavigationMin*scale,.detailMin=LMLayoutDetailMin*scale,
         .inspector=side};
-    LMLayout l=LMColumns(work,o);
-    compact=NSIsEmptyRect(l.navigation)||NSIsEmptyRect(l.detail);
-    if (l.inspectorMode==LMInspectorOverlay) {
+    LMLayout l=LMSidebarColumns(surface,self,@selector(layoutViews),work,o);
+    // A full-page inspector owns the work area until dismissed. Never cover it
+    // with the library grip, or change the preference while editing tags.
+    BOOL inspectorPage=side && (l.inspectorMode!=LMInspectorDocked || h>w);
+    if (inspectorPage) {
+        LMSidebarSuspend(surface);
         l.inspector=work; l.detail=l.navigation=NSZeroRect;
     }
-    if (compact && !adding && w>=700 && !side) {
-        place(browse,NSMakeRect(208,y,76,32));
-        if (start<292) place(searchField,NSMakeRect(292,y,end-292,32));
-    }
+    compact=NSIsEmptyRect(l.navigation)||NSIsEmptyRect(l.detail);
+    BOOL libraryOnly=!inspectorPage && NSIsEmptyRect(l.detail);
+    [browse setIcon:strip ? -1 : LMIconColumns];
+    [browse configure:libraryOnly ? @"Back to collection" : @"Toggle Sidebar"
+        label:strip ? (libraryOnly ? @"Back" : @"Library") : @""
+        selected:!NSIsEmptyRect(l.navigation) palette:p];
+    place(browse,adding||inspectorPage ? NSZeroRect :
+        NSMakeRect(strip?LMSpace2:208,y,strip?76:LMSizeTarget,LMSizeTarget));
     place(sideScroll,l.navigation); place(tagScroll,words?NSZeroRect:l.inspector);
     if (words) place(drawer,l.inspector);
     if (![tagScroll isHidden]) [inspectorView setFrameSize:NSMakeSize([tagScroll contentSize].width,MAX(500,[tagScroll contentSize].height))];
@@ -1497,8 +1505,17 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
         fields[4],fields[5],[[inspectorView subviews] objectAtIndex:6],[[inspectorView subviews] objectAtIndex:7],
         bar->shuffle,bar->prev,bar->play,bar->next,bar->repeat,bar->transcript,bar->castButton,bar->time,bar->mute,bar->volume,bar->percent};
     linkKeyViews(order,sizeof(order)/sizeof(*order),surface);
+    if ((before==sidebarView && [sideScroll isHidden]) || (before==stageView && [stageScroll isHidden])) {
+        if (inspectorPage && words) [drawer focusContent];
+        else [window makeFirstResponder:inspectorPage ? (NSView *)fields[0] : libraryOnly ? sidebarView : stageView];
+    }
 }
-- (void)windowDidResize:(NSNotification *)note { if (!restoring) [self layoutViews]; }
+- (void)windowDidResize:(NSNotification *)note {
+    if (restoring || [note object]!=window) return;
+    if ([window firstResponder]==sidebarView) navigation=YES;
+    else if ([window firstResponder]==stageView || [searchField currentEditor]) navigation=NO;
+    [self layoutViews];
+}
 - (void)focusRegion:(BOOL)reverse {
     NSView *transport=[bar->time isHidden]?(NSView *)bar->play:(NSView *)bar->time;
     if ([mini isKeyWindow]) { [mini makeFirstResponder:transport]; return; }
@@ -1512,9 +1529,10 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
         if (![v isHiddenOrHasHiddenAncestor] && [window makeFirstResponder:v]) return;
     }
 }
-- (void)browse:(id)sender {
-    inspectorVisible=NO; [self hideTranscript:nil]; navigation=!navigation;
-    [self layoutViews]; [window makeFirstResponder:navigation?sidebarView:stageView];
+- (void)sidebarShowPage:(LMPane)pane { navigation=pane==LMNavigation; }
+- (void)resetSidebar:(id)sender { [LMSidebarFor(surface,NO) reset]; }
+- (void)toggleSidebar:(id)sender {
+    if (![browse isHidden]) LMSidebarToggle(surface);
 }
 - (void)escape {
     if ([bar->time isTrackingTime]) { [bar->time cancelTrackingTime]; return; }
@@ -1531,12 +1549,15 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     }
     if (guideOpen) { [self goRadio:nil]; return; }
     if (inspectorVisible) { [self toggleInspector:nil]; return; }
-    if (navigation) { [self browse:nil]; return; }
+    if (navigation && [stageScroll isHidden]) {
+        navigation=NO; [self layoutViews]; [window makeFirstResponder:stageView]; return;
+    }
     [self clearDrilldown];
 }
 - (void)selectSection:(LMViewSection)section {
     if ([fileWindow isKeyWindow]) [self showLibrary:nil];
-    if (compact) { navigation=NO; inspectorVisible=NO; [self hideTranscript:nil]; }
+    navigation=NO;
+    if (compact) { inspectorVisible=NO; [self hideTranscript:nil]; }
     [self closeShow]; [self sourceMessage:nil];
     [stageView scrollPoint:NSZeroPoint];
     if (section<LMViewAllSongs || activeSection<LMViewAllSongs) {
@@ -1611,6 +1632,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
 }
 - (void)focusSearch:(id)sender {
     NSTextField *field=[self searchesTranscript]?(NSTextField *)drawer->search:searchField;
+    if (field==searchField && navigation) { navigation=NO; [self layoutViews]; }
     [[field window] makeFirstResponder:field]; [field selectText:nil];
 }
 - (void)searchSubmitted:(id)sender {
@@ -1797,6 +1819,8 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
         ([[engine currentTrack] isSong] && (repeatMode==LMRepeatAll || (shuffleEnabled && [queueIDs count]>1))));
 }
 - (BOOL)allowed:(SEL)a {
+    if (sel_isEqual(a,@selector(toggleSidebar:)) || sel_isEqual(a,@selector(resetSidebar:)))
+        return [window isKeyWindow] && ![browse isHidden];
     if (sel_isEqual(a,@selector(addCurrentFileToLibrary:))) {
         LMTrack *track=[engine currentTrack];
         return suspendedQueue && track && ![library trackForPath:[track path]];

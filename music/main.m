@@ -185,6 +185,10 @@
     // View menu
     NSMenu *viewMenu = [[[NSMenu alloc] initWithTitle:@"View"] autorelease];
     [[mainMenu addItemWithTitle:@"View" action:NULL keyEquivalent:@""] setSubmenu:viewMenu];
+    [self addItemTo:viewMenu title:@"Toggle Sidebar" action:@selector(toggleSidebar:) target:controller
+      keyEquivalent:@"B" modifierMask:NSCommandKeyMask|NSShiftKeyMask];
+    [self addItemTo:viewMenu title:@"Reset Sidebar" action:@selector(resetSidebar:) target:controller
+      keyEquivalent:@"" modifierMask:0];
     [self addItemTo:viewMenu title:@"Search Library" action:@selector(focusSearch:) target:controller
       keyEquivalent:@"f" modifierMask:NSCommandKeyMask];
     [self addItemTo:viewMenu title:@"Toggle Track Inspector" action:@selector(toggleInspector:) target:controller

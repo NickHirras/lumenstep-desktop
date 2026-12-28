@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "FontViews.h"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenSidebar.inc"
 #import "../kit/LumenSegments.inc"
 #import "../kit/LumenProgress.inc"
 #import "../kit/LumenValue.inc"
@@ -1272,6 +1273,9 @@ static int specimenSize(id value) {
     [slider setIntValue:lround([slider doubleValue])];
     [size setIntValue:[slider intValue]]; [self updateStage];
 }
+- (void)controlTextDidBeginEditing:(NSNotification *)note {
+    page = [note object]==search ? LMList : LMDetail;
+}
 - (void)controlTextDidChange:(NSNotification *)note {
     if ([note object]==search) [self filter];
     if ([note object]==sample) {
@@ -1468,7 +1472,13 @@ static int specimenSize(id value) {
     return NO;
 }
 
+- (void)sidebarShowPage:(LMPane)pane { page = pane; }
+
 - (void)layout {
+    NSResponder *focus = [window firstResponder];
+    if ([search currentEditor]) focus = search;
+    else if ([sample currentEditor]) focus = sample;
+    else if ([size currentEditor]) focus = size;
     LMPalette p = LMPaletteCurrent();
     CGFloat header = LMHeaderClass() ? LMSizeHeader : 0;
     NSRect b = [surface bounds];
@@ -1478,7 +1488,8 @@ static int specimenSize(id value) {
     root->footerRect = NSMakeRect(0,NSHeight(b)-bar,NSWidth(b),bar);
     LMColumnOptions options = {.hasList=YES,.page=page,.listMin=LMLayoutListMin*scale,
         .detailMin=LMLayoutDetailMin*scale,.rtl=rtl};
-    LMLayout panes = LMColumns(NSMakeRect(0,top,NSWidth(b),NSHeight(b)-top-bar),options);
+    NSRect work = NSMakeRect(0,top,NSWidth(b),NSHeight(b)-top-bar);
+    LMLayout panes = LMSidebarColumns(surface,self,@selector(layout),work,options);
     NSRect left = panes.list, right = panes.detail;
     root->sidebar = left;
     BOOL list = !NSIsEmptyRect(left), detail = !NSIsEmptyRect(right);
@@ -1492,7 +1503,8 @@ static int specimenSize(id value) {
     put(install,list ? LMLogicalRect(left,NSMakeRect(x+w-installW,y,installW,target),rtl) : NSZeroRect);
     [install setEnabled:!job && !retryDirectory];
     put(search,list ? NSMakeRect(x,top+LMSpace2,w,target) : NSZeroRect);
-    put(familyScroll,list ? NSMakeRect(NSMinX(left),top+bar,NSWidth(left)-(root->splitVisible && !rtl ? 1 : 0),NSHeight(left)-bar) : NSZeroRect);
+    CGFloat rule = root->splitVisible ? LMStrokeRule : 0;
+    put(familyScroll,list ? NSMakeRect(NSMinX(left)+(rtl ? rule : 0),top+bar,NSWidth(left)-rule,NSHeight(left)-bar) : NSZeroRect);
     rows->step = ceil(LMTypeLabelHeight*2*scale)+LMSpace4;
     rows->target = target; rows->scale = scale; rows->compact = compact; rows->rtl = rtl;
     NSSize viewport = [familyScroll contentSize];
@@ -1544,9 +1556,8 @@ static int specimenSize(id value) {
             [order addObject:v];
     }
     [focusOrder release]; focusOrder = [order copy];
-    NSResponder *focus = [window firstResponder];
     if ([focus isKindOfClass:[NSView class]] && [(NSView *)focus isHiddenOrHasHiddenAncestor])
-        [window makeFirstResponder:list ? (id)rows : (id)back];
+        [window makeFirstResponder:list ? (id)rows : face ? (id)style : (id)back];
 }
 
 - (void)syncStageMotion {

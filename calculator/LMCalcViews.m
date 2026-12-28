@@ -4,7 +4,7 @@
 
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenTransition.inc"
-#import "../kit/LumenLayout.h"
+#import "../kit/LumenUtilityPane.inc"
 #import "../kit/LumenExpression.inc"
 #import "../kit/LumenClipboard.h"
 #import "../kit/LumenForm.inc"
@@ -149,7 +149,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     [NSGraphicsContext restoreGraphicsState];
 }
 
-@interface LMCalcSurfaceView : NSView <LMTransitionLayout, LMExpressionCommands> {
+@interface LMCalcSurfaceView : NSView <LMTransitionLayout, LMExpressionCommands, LMUtilityPaneOwner> {
     LMCalcController *controller;
     NSButton *buttons[ButtonCount];
     NSScrollView *tape, *formula;
@@ -166,7 +166,8 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     CGFloat historyProgress;
     LMValueMotion resultMotion, historyMotion;
     NSString *arrivingValue;
-    BOOL historyEnabled, historyPage, canSplit, compact, functions;
+    LMUtilityPane *historyPane;
+    BOOL historyPage, canSplit, compact, functions;
     BOOL visible[ButtonCount];
     NSInteger padFocus;
     NSString *preview;
@@ -189,7 +190,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
 - (LMCalcHistoryItem *)historyItemAtIndex:(NSUInteger)index;
 - (void)copyHistoryAtIndex:(NSUInteger)index part:(NSInteger)part;
 - (void)deleteHistoryAtIndex:(NSUInteger)index;
-- (BOOL)prefersHistory;
+- (LMUtilityPane *)historyPane;
 - (void)acknowledgeKey:(NSString *)key;
 - (NSInteger)selectedHistoryRow;
 - (NSInteger)focusedHistoryRow;
@@ -373,7 +374,6 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     if (!(self = [super initWithFrame:frame])) return nil;
     controller = owner;
     NSDictionary *session = [[owner engine] sessionState];
-    historyEnabled = ![[session objectForKey:@"historyHidden"] isEqual:[NSNumber numberWithBool:YES]];
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     textScale = MIN(2, MAX(1, [defaults doubleForKey:@"LumenTextScale"]));
     coarse = [defaults boolForKey:@"LumenTouch"];
@@ -452,6 +452,9 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     [tape setAutohidesScrollers:YES];
     [tape setDocumentView:table];
     [self addSubview:tape];
+    historyPane = [[[LMUtilityPane alloc] initWithOwner:self name:@"History" defaultsKey:nil
+        open:![[session objectForKey:@"historyHidden"] isEqual:[NSNumber numberWithBool:YES]]] autorelease];
+    [historyPane restoreWidth:[session objectForKey:@"historyWidth"]];
     return self;
 }
 
@@ -513,7 +516,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
 - (void)configureReview:(LMReview *)review {
     [review setTextScale:textScale touch:coarse rightToLeft:rtl];
 }
-- (BOOL)prefersHistory { return historyEnabled; }
+- (LMUtilityPane *)historyPane { return historyPane; }
 - (NSRange)selection { return [editor selectedRange]; }
 - (void)selectAll:(id)sender {
     if (historyPage) return;
@@ -539,23 +542,24 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
 - (void)copyHistoryAtIndex:(NSUInteger)i part:(NSInteger)part {
     [controller copyHistoryAtIndex:i part:part];
 }
-- (BOOL)historyVisible { return historyPage || (canSplit && historyEnabled); }
+- (BOOL)historyVisible { return historyPage || (canSplit && [historyPane isOpen]); }
 
 - (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress {
     historyProgress = progress;
     [self layoutContent];
 }
 
+- (void)toggleUtilityPane:(id)sender { [controller toggleHistory:sender]; }
 - (void)toggleHistory {
     [[self window] makeFirstResponder:self];
     if (canSplit) {
         if (!historyChange) {
             historyChange = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
-            [historyChange setExpanded:historyEnabled animated:NO];
+            [historyChange setExpanded:[historyPane isOpen] animated:NO];
             [historyChange setLayoutDelegate:self];
         }
-        historyEnabled = !historyEnabled;
-        [historyChange setExpanded:historyEnabled animated:YES];
+        [historyPane setOpen:![historyPane isOpen]];
+        [historyChange setExpanded:[historyPane isOpen] animated:YES];
     } else {
         historyPage = !historyPage;
         [self refresh];
@@ -595,12 +599,19 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
 - (void)resizeSubviewsWithOldSize:(NSSize)size {
     [super resizeSubviewsWithOldSize:size];
     if (NSEqualSizes(size, [self bounds].size)) return;
+    [self utilityPaneResized:NO];
+}
+- (void)utilityPaneResized:(BOOL)finished {
     // A direct resize owns the geometry, including an interrupted drawer.
     [historyChange setLayoutDelegate:nil];
     [historyChange stop];
     [historyChange release];
     historyChange = nil;
-    if (tape) [self layoutContent];
+    if (historyPane) [self layoutContent];
+    if (finished) {
+        if ([[self window] firstResponder] == [self window]) [[self window] makeFirstResponder:self];
+        [controller scheduleCheckpoint];
+    }
 }
 
 - (void)discardKeypad {
@@ -748,13 +759,14 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     CGFloat gap = LMSpace2, control = [self controlHeight], inset = LMLayoutCompactInset;
     CGFloat splitMin = 8 * (ceil(LMSpace9*textScale) + gap) + 2 * inset;
     CGFloat minWidth = [self minimumSize].width;
-    canSplit = width >= minWidth + LMLayoutListMin*textScale;
-    if (canSplit && historyPage) { historyPage = NO; historyEnabled = YES; }
+    canSplit = [historyPane canDockWithMinimum:minWidth scale:textScale];
+    if (canSplit) historyPage = NO;
     if (!canSplit && focus == table && [rows count]) historyPage = YES;
     BOOL show = [self historyVisible];
     CGFloat fraction = historyChange ? historyProgress : (show ? 1 : 0);
     NSRect content = NSMakeRect(0, top, width, height-top);
-    LMUtilityLayout split = LMUtilitySplitForSize(content,splitMin,historyEnabled,fraction,minWidth,textScale,rtl);
+    LMUtilityLayout split = [historyPane layoutIn:content minimum:minWidth expanded:splitMin
+        scale:textScale rtl:rtl progress:fraction active:YES];
     CGFloat mainWidth = NSWidth(split.work);
     compact = split.compact;
     if (!sci) functions = NO;
@@ -1134,6 +1146,11 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
 @interface LMCalcWindow : LMUtilityWindow
 @end
 @implementation LMCalcWindow
+- (void)sendEvent:(NSEvent *)event {
+    if ([event type] == NSKeyDown && [[event charactersIgnoringModifiers] isEqual:@"\033"] &&
+        [[(LMCalcSurfaceView *)[self contentView] historyPane] cancelDrag]) return;
+    [super sendEvent:event];
+}
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if ([LMReview activeIn:self]) {
         if (([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)) &&
@@ -1267,13 +1284,15 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(enqueueSession:) object:nil];
     checkpointPending = NO;
     NSRange r = [self editRange];
+    LMPanePreferences pane = surface ? [[surface historyPane] savedPreferences] : (LMPanePreferences){0};
     NSDictionary *state = [NSDictionary dictionaryWithObjectsAndKeys:
         [NSString stringWithString:expression], @"expression", lastExpressionLabel ?: @"", @"label",
         [NSNumber numberWithBool:justEvaluated], @"evaluated",
         [NSNumber numberWithUnsignedInteger:r.location], @"start",
         [NSNumber numberWithUnsignedInteger:r.length], @"length",
         [NSNumber numberWithBool:mode == LMCalcModeStandard], @"standard",
-        [NSNumber numberWithBool:surface && ![surface prefersHistory]], @"historyHidden",
+        [NSNumber numberWithBool:pane.listHidden], @"historyHidden",
+        [NSNumber numberWithDouble:pane.listWidth], @"historyWidth",
         [(LMUtilityWindow *)window utilityGeometry] ?: [NSDictionary dictionary], @"geometry", nil];
     [engine setSessionState:state];
 }
@@ -1380,6 +1399,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
 - (void)switchToStandard:(id)sender { [self setMode:LMCalcModeStandard]; }
 - (void)switchToScientific:(id)sender { [self setMode:LMCalcModeScientific]; }
 
+- (void)resetHistoryPane:(id)sender { [[surface historyPane] reset]; }
 - (void)toggleHistory:(id)sender {
     [self endTyping];
     [surface toggleHistory];

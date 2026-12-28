@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #pragma once
 #import "LumenReader.h"
+#import "LumenSidebar.inc"
 #import "LumenSelection.h"
 #import "LumenScroll.inc"
 
@@ -274,6 +275,8 @@ static LMScrollView *LMReaderScroll(NSView *owner, NSView *document) {
         ([collection isHidden] || [[self window] firstResponder] == text);
 }
 
+- (void)sidebarShowPage:(LMPane)destination { page = selectedKey ? destination : LMList; }
+- (void)layoutSidebar { [self resizeSubviewsWithOldSize:[self bounds].size]; }
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     if (!reader) return;
     LMTextCapture(text, &anchor);
@@ -284,7 +287,7 @@ static LMScrollView *LMReaderScroll(NSView *owner, NSView *document) {
         else if (focus == list) page = LMList;
     }
     LMColumnOptions options = {.hasList=YES, .rtl=rtl, .page=page};
-    LMLayout layout = LMColumns([self bounds], options);
+    LMLayout layout = LMSidebarColumns(self,self,@selector(layoutSidebar),[self bounds],options);
     NSRect left = layout.list, right = layout.detail;
     BOOL compact = NSIsEmptyRect(left), hideReader = NSIsEmptyRect(right);
     CGFloat pad = LMPageInset(NSWidth([self bounds]));
@@ -322,7 +325,7 @@ static LMScrollView *LMReaderScroll(NSView *owner, NSView *document) {
     [reader setHidden:hideReader]; [title setHidden:hideReader];
     [back setHidden:!compact];
     if (!hideReader) LMTextRestore(text, &anchor);
-    if (focus == back && !compact) [[self window] makeFirstResponder:hideReader ? (NSView *)list : text];
+    if ((focus == back && !compact) || (focus == list && compact) || (focus == text && hideReader)) [[self window] makeFirstResponder:hideReader ? (NSView *)list : text];
     [self setNeedsDisplay:YES];
 }
 - (void)setTextScale:(CGFloat)value rightToLeft:(BOOL)mirror {

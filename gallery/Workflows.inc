@@ -144,6 +144,7 @@
     [sample setFrame:R(floor((width-extent)/2),y,extent,height-y-inset)];
     if (getenv("LUMEN_TEST")) NSLog(@"Preview %.0f scale %d",extent,[large state]?2:1);
 }
+- (void)sidebarShowPage:(LMPane)destination { showingLibrary=destination==LMNavigation; }
 - (void)reflow {
     if (layingOut || !page) return;
     layingOut=YES;
@@ -151,7 +152,7 @@
     bounds.origin.y+=header;
     bounds.size.height=MAX(1,NSHeight(bounds)-header);
     LMColumnOptions options={.hasNavigation=YES,.page=showingLibrary?LMNavigation:LMDetail};
-    LMLayout panes=LMColumns(bounds,options);
+    LMLayout panes=LMSidebarColumns(root,self,@selector(reflow),bounds,options);
     BOOL single=NSIsEmptyRect(panes.navigation) || NSIsEmptyRect(panes.detail);
     if (!single) showingLibrary=NO;
     [libraryScroll setHidden:NSIsEmptyRect(panes.navigation)];

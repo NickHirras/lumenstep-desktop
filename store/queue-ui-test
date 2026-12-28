@@ -97,6 +97,19 @@ pid=$!
 focus 'Lumen Store'
 await_log 'catalog-loaded total='
 await_log 'source=ids'
+# Compare the section labels inside the actual Store window. X11 maps
+# AppKit command shortcuts to Alt. An automatic reflow must preserve a fold.
+sections() { sleep .3; import -window "$win" -crop 160x320+16+80 rgb:- >"/tmp/$1.rgb"; }
+sections wide
+key alt+b
+sections folded
+if cmp -s /tmp/wide.rgb /tmp/folded.rgb; then fail 'sections did not fold'; fi
+xdotool windowsize "$win" 700 900 sleep .4 windowsize "$win" 1100 782
+sections returned
+cmp -s /tmp/folded.rgb /tmp/returned.rgb || fail 'rotation lost the fold'
+key alt+b
+sections reopened
+cmp -s /tmp/wide.rgb /tmp/reopened.rgb || fail 'sections did not return'
 review atlas
 key Tab space
 sleep .7
