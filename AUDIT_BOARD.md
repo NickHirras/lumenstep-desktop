@@ -48,6 +48,10 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **A damaged picture as the wallpaper** closed System Settings as soon as Desktop & Dock opened. Covered by `desktop/test_row_notes_ui.py`.
 - **Check marks were drawn as question marks** in Theme & Colors, panel menus and the Wi-Fi list, and the words on device buttons stayed small with large text. Covered by `desktop/test_service_names.py` and `desktop/test_row_notes_ui.py`.
 
+- **Passwords typed in first start, the installer and Files** reached the on-screen keyboard as ordinary text, so it could suggest words for them and learn them. Covered by `wayland/touch-test.m`.
+- **Every password field had the same name** in a screen reader, and the sheet that asks for a TV's code said nothing at all. Covered by `desktop/test_password_ui.py` and `desktop/test_row_notes_ui.py`.
+- **A TV had a laptop beside it** in Settings and in the Cast panel. Covered by `desktop/test_casting.py`.
+
 ### Store and system (2F)
 
 - **Store's pictures of apps** were kept in a folder in `/tmp` that every account shares, so another account could choose what Store showed or where it wrote. They are now in the account's own cache, and only a PNG or JPEG of a sensible size is opened. Covered by `store/offline-test`.
@@ -158,6 +162,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Settings → Network** was a menu of percentages and security codes beside a password field that was always there. It now looks for networks by itself, and each has its own row with **Connect**, **Join…** or **Forget…**. The password is asked for under the network it belongs to.
 - **Settings → Power** groups its settings by purpose, in plain words, and Quick Settings uses the same words. Searching for the old names still finds them.
 - **Settings → Theme & Colors** asked for two times on a 24-hour clock that did nothing most of the time. **Light from** and **Dark from** are lists now and appear with Automatic, where they matter.
+- **Settings → Users** changes a password in a sheet that says in plain words what to do when it is refused. It used to open Terminal. Ubuntu's own `passwd` still does the work, so the sign-in keyring takes the new password too. Covered by `desktop/change-password-test`, `desktop/password-ui-test` and `login/test-keyring`.
 - **Settings → Casting** starts with the TVs and speakers nearby. The choices follow in plain words, and port numbers and the name of the video encoder are gone.
 - **Switches in Settings** are named for what they turn on, "Suspend" is the one word for it everywhere, and searching for the old names still finds them.
 - **Store** shows apps first, under their real names, and calls everything else a system component. Installed counted 474 "apps" where there were 3. A failure says what happened and what to do, with the raw output behind **Show Details**. The pages are now System Software, App Sources, Devices and Open a File. App Sources says first what is not working, and uses names such as "Ubuntu security updates".
@@ -182,7 +187,6 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - The interface font has no arrows, so a few hints in other apps are drawn with question marks.
 - The theme checks a few files four times a second in every app. It is cheap, but could wait for a change instead.
 - The print notice redraws ten times a second even when its window is behind others.
-- Changing a password in Settings → Users opens Terminal.
 - Welcome, First Start and the installer do not follow the large text setting.
 - Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.
 - Lists that act at once may move the selection to a neighbor when an item goes away, as Activity Monitor did (`LMCollectionSelection` in the kit).
