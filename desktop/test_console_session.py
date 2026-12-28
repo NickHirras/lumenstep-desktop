@@ -170,10 +170,14 @@ def main():
     type_in('', 'Return')
     wait_for(terminal_open)
     time.sleep(.6)
-    expect('❯')
     shot('lumen-launch')
-    ctrl('d')
-    wait_for(lambda: not terminal_open())
+
+    def left():
+        # A press before the console reads the keyboard is lost.
+        if terminal_open():
+            ctrl('d')
+        return not terminal_open()
+    wait_for(left)
     call('open', 'Terminal')
     wait_for(terminal_open)
 

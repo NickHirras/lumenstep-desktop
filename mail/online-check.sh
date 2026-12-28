@@ -736,9 +736,8 @@ outgoing_files_session() {
     xdotool windowfocus "$panel"
     xdotool mousemove 620 667 click 1
     type_text "/tmp/mail-proof/hanging-plan.txt"
+    # Return on a whole path opens the file and the panel is gone.
     xdotool key Return
-    sleep .4
-    xdotool mousemove 790 297 click 1 sleep .5 mousemove 1089 699 click 1
     expect 'Mail compose: attachments=1'
     xdotool windowfocus "$CW"
     shot attached "$CW"
