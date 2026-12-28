@@ -252,7 +252,12 @@ def lexical_term(value) -> str:
     if not isinstance(value, str) or len(value) > 4 * MAX_TERM_CHARS or '\n' in value.strip():
         return ''
     term = clean_word(value)
-    return term if len(term) <= MAX_TERM_CHARS and _TERM.fullmatch(term) else ''
+    return term if len(term) <= MAX_TERM_CHARS and _TERM.fullmatch(_unaccented(term)) else ''
+
+
+def _unaccented(word: str) -> str:
+    """“naïve” and “café” are filed under their plain letters. In step with unaccented() in LMDictStore.m."""
+    return ''.join(c for c in unicodedata.normalize('NFD', word) if not '\u0300' <= c <= '\u036f')
 
 
 def _stems(word: str) -> list[tuple[str, str]]:
@@ -429,13 +434,15 @@ def lookup_offline_dictionary(word: str, *, max_definitions: int = 5) -> dict:
     def find(key: str) -> list[dict]:
         return [row for db in databases for row in db.lookup(key, MAX_DEFINITIONS)]
 
-    rows, speech = find(term), ''
+    rows, speech, bare = find(term), '', _unaccented(term)
+    if not rows and bare != term:
+        rows = find(bare)
     if rows:
         base, form = _base_form(rows)
         if base and (base_rows := find(base)):
             rows, speech, result['inflected'] = base_rows, form, True
     else:
-        for stem, form in _stems(term):
+        for stem, form in _stems(term) + (_stems(bare) if bare != term else []):
             if rows := find(stem):
                 speech, result['inflected'] = form, True
                 break

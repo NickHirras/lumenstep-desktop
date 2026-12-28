@@ -102,6 +102,14 @@ class DictionaryTests(Fixture):
                 self.assertEqual((found['found'], found['headword']), (True, expected))
         self.assertTrue(ref.lookup_offline_dictionary('harbored')['summary_one_line'].startswith('verb · '))
 
+    def test_accents_do_not_hide_a_word(self):
+        write_dictionary(self.dir, 'wn', ENTRIES)
+        for asked, expected in {'hárbor': 'Harbor', 'ha\u0301rbor': 'Harbor', 'bérries': 'berry', 'PARÍS': 'Paris'}.items():
+            with self.subTest(asked=asked):
+                self.assertTrue(ref.lexical_term(asked))
+                found = ref.lookup_offline_dictionary(asked)
+                self.assertEqual((found['found'], found['headword']), (True, expected))
+
     def test_missing_words_and_no_dictionaries(self):
         write_dictionary(self.dir, 'wn', ENTRIES)
         found = ref.lookup_offline_dictionary('zzyzx')
@@ -143,7 +151,8 @@ class InstalledDictionaryTests(unittest.TestCase):
     def test_real_words_are_fast(self):
         ref.warm_offline_dictionary()
         times = []
-        for word in ('harbor', 'lumen', 'Paris', 'serendipity', 'ice cream', 'zebra', 'set', 'running', 'abacus'):
+        for word in ('harbor', 'lumen', 'Paris', 'serendipity', 'ice cream', 'zebra', 'set', 'running', 'abacus',
+                     'naïve', 'naive', 'cafés', 'cafes', 'façade', 'facade'):
             started = time.perf_counter()
             found = ref.lookup_offline_dictionary(word)
             times.append(time.perf_counter() - started)
