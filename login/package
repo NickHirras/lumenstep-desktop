@@ -347,7 +347,10 @@ install -Dm644 login/shell_supervisor.py "$root/shell_supervisor.py"
 install -Dm755 login/start-shell "$root/start-shell"
 PYTHONPATH=desktop python3 -IB login/build-snap-themes.py "${version%%-*}" "$root/snap"
 install -Dm755 login/snap-sync-themes "$root/snap/sync-themes"
-install -Dm644 -t "$dest/usr/lib/systemd/system" login/systemd/lumenstep-snap-themes.path login/systemd/lumenstep-snap-themes.service
+install -Dm644 -t "$dest/usr/lib/systemd/system" login/systemd/lumenstep-{snap-themes.path,snap-themes.service,input-retry.service}
+install -Dm644 login/input_retry.py "$root/input_retry.py"
+mkdir -p "$dest/usr/lib/systemd/system/multi-user.target.wants"
+ln -s ../lumenstep-input-retry.service "$dest/usr/lib/systemd/system/multi-user.target.wants/"
 install -m755 login/session/{postinst,postrm} "$dest/DEBIAN/"
 finish 'LumenStep minimal Wayland login session' compositor shell
 

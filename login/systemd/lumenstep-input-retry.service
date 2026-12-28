@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Try touchscreens and touchpads that failed at startup again
+Documentation=file:///usr/lib/lumenstep/input_retry.py
+# Every driver has had its first try once udev is done. Nothing waits for this:
+# the sign-in screen and the desktop take a touchscreen whenever it appears.
+After=systemd-udev-trigger.service
+ConditionPathExists=/sys/bus/i2c/drivers_probe
+
+[Service]
+Type=oneshot
+ExecStartPre=-/usr/bin/udevadm settle --timeout=60
+ExecStart=/usr/bin/python3 -IB /usr/lib/lumenstep/input_retry.py
+TimeoutStartSec=120s
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict

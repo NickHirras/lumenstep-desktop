@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -64,7 +65,7 @@ KEYSYM_MAP: dict[str, str] = {
 }
 MOD_BITS = {'shift': 1, 'caps': 2, 'ctrl': 4, 'alt': 8, 'super': 64}
 VKBD_CANDIDATES = (
-    Path('/usr/lib/lumenstep/lumen-vkbd'),
+    Path('/usr/lib/lumenstep/opt/lumen/lumen-vkbd'),
     Path('/opt/lumen/lumen-vkbd'),
     Path(__file__).with_name('lumen-vkbd'),
 )
@@ -421,6 +422,7 @@ class OSKService:
     def _start_helper(self) -> None:
         exe = find_vkbd_binary()
         if not exe:
+            print('On-Screen Keyboard: lumen-vkbd is missing, so nothing it types can reach an app', file=sys.stderr)
             return
         try:
             proc = subprocess.Popen(

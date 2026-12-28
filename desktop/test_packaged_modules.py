@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Every module that the packaged desktop imports is in the package.
+"""Every module that the packaged desktop imports, and every helper it starts, is where it looks.
 
 login/package names the files one by one. A module that is missing there works in every preview
-and test, and then keeps the installed desktop from starting. This reads the sources only.
+and test, and then keeps the installed desktop from starting. A helper program lies in /opt/lumen
+there and in /usr/lib/lumenstep/opt/lumen once installed. This reads the sources only.
 """
 import ast
 from pathlib import Path
@@ -48,6 +49,23 @@ class PackagedModules(unittest.TestCase):
         missing = {f'{name} imports {module}' for name in files for module in imported(ROOT / 'desktop' / name)
                    if (ROOT / 'desktop' / f'{module}.py').exists() and f'{module}.py' not in files}
         self.assertEqual(sorted(missing), [])
+
+    def test_every_helper_is_looked_for_where_it_is_installed(self):
+        # The copies into "$root/opt/lumen/", with one or more names each.
+        helpers = set()
+        for line in (ROOT / 'login/package').read_text(encoding='utf-8').splitlines():
+            if line.startswith('cp ') and line.endswith('"$root/opt/lumen/"'):
+                for word in re.findall(r'/opt/lumen/(\S+)', line.rsplit(' ', 1)[0]):
+                    helpers.update(word.strip('{}').split(','))
+        self.assertIn('lumen-vkbd', helpers)
+        lost = []
+        for name in packaged():
+            text = (ROOT / 'desktop' / name).read_text(encoding='utf-8')
+            for helper in helpers:
+                if re.search(rf"['\"]/opt/lumen/{re.escape(helper)}['\"]", text) \
+                        and not re.search(rf"(/usr/lib/lumenstep/|['\"])opt/lumen/{re.escape(helper)}['\"]", text):
+                    lost.append(f'{name} looks for {helper}')
+        self.assertEqual(sorted(lost), [])
 
 
 if __name__ == '__main__':
