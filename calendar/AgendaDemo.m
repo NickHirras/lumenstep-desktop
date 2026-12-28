@@ -7450,7 +7450,7 @@ static NSString *liveFieldString(NSTextField *field) {
 
 #ifdef CALENDAR_TEST_FIXTURES
     if (getenv("LUMEN_CALENDAR_ALARM_TEST")) [surface testReminders];
-    if (getenv("LUMEN_CALENDAR_CLOCK_TEST")) [surface testClock];
+    if (getenv("LUMEN_CALENDAR_CLOCK_TEST")) { [surface testDays]; [surface testClock]; }
     if (getenv("LUMEN_CALENDAR_SERIES")) {
         [surface testSeriesAlarm];
         for (NSInteger i=-2;i<=2;i++) {

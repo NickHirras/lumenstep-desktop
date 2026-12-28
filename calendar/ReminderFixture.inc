@@ -199,6 +199,36 @@ static void settle(NSTimeInterval seconds) {
 }
 
 // The window's own part: what waits, in turn, answered with its buttons, and gone with a change to the event.
+// Which days a repeating event falls on, also where the clocks change at midnight and a day has none.
+- (void)testDays {
+    static const struct { const char *zone, *rule; int start[5], minutes; BOOL allDay; int day[3]; BOOL falls; } cases[]={
+        {"Atlantic/Azores","FREQ=DAILY;INTERVAL=3",{2016,10,18,0,0},1440,YES,{2017,3,26},YES},
+        {"Atlantic/Azores","FREQ=DAILY;INTERVAL=3",{2016,10,18,0,0},1440,YES,{2017,3,27},NO},
+        {"America/Sao_Paulo","FREQ=MONTHLY;COUNT=12",{2013,5,20,0,0},1440,YES,{2013,10,19},NO},
+        {"America/Sao_Paulo","FREQ=WEEKLY;BYDAY=SU",{2013,6,30,22,0},2880,NO,{2013,10,22},YES},
+        {"America/Sao_Paulo","FREQ=WEEKLY;COUNT=15",{2016,7,24,0,0},1440,YES,{2016,10,16},YES},
+        {"America/Toronto","FREQ=MONTHLY",{2024,1,31,9,0},60,NO,{2026,12,31},YES},
+        {"America/Toronto","FREQ=MONTHLY",{2024,1,31,9,0},60,NO,{2026,12,1},NO},
+        {"America/Toronto","FREQ=MONTHLY;COUNT=3",{2026,1,31,9,0},60,NO,{2026,5,31},YES},
+        {"America/Toronto","FREQ=MONTHLY;COUNT=3",{2026,1,31,9,0},60,NO,{2026,7,31},NO},
+        {"America/Toronto","FREQ=YEARLY",{2016,2,29,9,0},60,NO,{2028,2,29},YES},
+        {"America/Toronto","FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;UNTIL=20261216",{2016,12,12,9,0},60,NO,{2026,12,16},YES},
+        {"America/Toronto","FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;UNTIL=20261216",{2016,12,12,9,0},60,NO,{2026,12,28},NO},
+    };
+    NSTimeZone *zone=[[[NSTimeZone defaultTimeZone] retain] autorelease];
+    for (size_t i=0;i<sizeof cases/sizeof *cases;i++) {
+        const int *at=cases[i].start, *on=cases[i].day;
+        [NSTimeZone setDefaultTimeZone:[NSTimeZone timeZoneWithName:[NSString stringWithUTF8String:cases[i].zone]]];
+        NSCalendarDate *start=[NSCalendarDate dateWithYear:at[0] month:at[1] day:at[2] hour:at[3] minute:at[4] second:0 timeZone:[NSTimeZone localTimeZone]];
+        NSCalendarDate *day=[NSCalendarDate dateWithYear:on[0] month:on[1] day:on[2] hour:12 minute:0 second:0 timeZone:[NSTimeZone localTimeZone]];
+        BOOL falls=[[LMCalRecurrenceRule ruleWithICalString:[NSString stringWithUTF8String:cases[i].rule]]
+            occursOnDay:day fromStart:start durationMinutes:cases[i].minutes allDay:cases[i].allDay];
+        NSAssert(falls==cases[i].falls,@"%s %s on %d-%d-%d",cases[i].zone,cases[i].rule,on[0],on[1],on[2]);
+    }
+    [NSTimeZone setDefaultTimeZone:zone];
+    CalendarLog(@"Verified the days of repeating events");
+}
+
 - (void)testClock {
     id store=[manager defaultStore];
     today=[shift([today autorelease],0,-1) retain];

@@ -220,5 +220,6 @@ cmp "$store".unreadable-* /out/damaged.bin
 
 LUMEN_CALENDAR_CLOCK_TEST=1 launch clock
 timeout 15 bash -c 'until grep -q "Verified clock" clock.log; do sleep .2; done'
+grep -q 'Verified the days of repeating events' clock.log
 quit
 echo 'Verified local occurrence exceptions, DST gap, fold, reopening, civil dates, ICS import, rules, lengths, damaged calendars and the clock'

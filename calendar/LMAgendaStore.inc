@@ -715,140 +715,81 @@ static BOOL lmValidStoreName(NSString *name) {
     return s;
 }
 
-static BOOL lmOccurrenceCoversDay(NSCalendarDate *occDay, NSCalendarDate *startDate, int durationMinutes, BOOL allDay, NSCalendarDate *targetDay) {
-    NSCalendarDate *first = lmCalMidnight(targetDay);
-    NSCalendarDate *next = [first dateByAddingYears:0 months:0 days:1 hours:0 minutes:0 seconds:0];
-    if (allDay) {
-        NSInteger spanDays = MAX(1, durationMinutes / 1440);
-        NSCalendarDate *endDay = [occDay dateByAddingYears:0 months:0 days:spanDays hours:0 minutes:0 seconds:0];
-        return [occDay compare:next] == NSOrderedAscending && [endDay compare:first] == NSOrderedDescending;
-    }
-    NSCalendarDate *occBegin = lmCalAtDate(occDay, [occDay dayOfMonth], [startDate hourOfDay], [startDate minuteOfHour]);
-    NSCalendarDate *finish = [occBegin dateByAddingYears:0 months:0 days:0 hours:0 minutes:durationMinutes seconds:0];
-    return [occBegin compare:next] == NSOrderedAscending &&
-           ([finish compare:first] == NSOrderedDescending || [occBegin dayOfCommonEra] == [targetDay dayOfCommonEra]);
+// Days since a fixed one. Only ever subtracted from another.
+static NSInteger lmCivilDay(NSInteger y, NSInteger m, NSInteger d) {
+    y -= m < 3;
+    return 365 * y + y / 4 - y / 100 + y / 400 + (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d;
 }
 
+// An occurrence that began on an earlier day. An all-day one is still going on, or it would not be asked about.
+// Another ends at a time of its own, where the clocks may have changed in between. Some days have no midnight.
+static BOOL lmOccurrenceReachesDay(NSInteger daysBefore, NSCalendarDate *startDate, int durationMinutes, NSCalendarDate *day) {
+    NSCalendarDate *noon = [lmCalAtDate(day, [day dayOfMonth], 12, 0)
+        dateByAddingYears:0 months:0 days:-daysBefore hours:0 minutes:0 seconds:0];
+    NSCalendarDate *began = lmCalAtDate(noon, [noon dayOfMonth], [startDate hourOfDay], [startDate minuteOfHour]);
+    NSCalendarDate *last = [began dateByAddingYears:0 months:0 days:0 hours:0 minutes:durationMinutes seconds:-1];
+    return [last dayOfCommonEra] >= [day dayOfCommonEra];
+}
+
+// Asked for every event and every day in sight, so it counts in whole days and makes no dates.
 - (BOOL)occursOnDay:(NSCalendarDate *)day fromStart:(NSCalendarDate *)startDate durationMinutes:(int)durationMinutes allDay:(BOOL)allDay {
     if (!day || !startDate || _frequency < 3 || _frequency > 6) return NO;
-    NSCalendarDate *baseDay = lmCalMidnight(startDate);
-    NSCalendarDate *targetDay = lmCalMidnight(day);
-    NSInteger baseSerial = [baseDay dayOfCommonEra];
-    NSInteger targetSerial = [targetDay dayOfCommonEra];
-    if (targetSerial < baseSerial) return NO;
-
+    NSInteger base = [startDate dayOfCommonEra], target = [day dayOfCommonEra];
+    if (target < base) return NO;
     NSInteger interval = MAX(1, _repeatInterval);
-    NSInteger untilSerial = NSIntegerMax;
-    if (_until && [_until calendarDate]) {
-        untilSerial = [lmCalMidnight([_until calendarDate]) dayOfCommonEra];
-    }
+    NSInteger last = _until && [_until calendarDate] ? MIN(target, (NSInteger)[[_until calendarDate] dayOfCommonEra]) : target;
+    NSInteger span = allDay ? MAX(1, durationMinutes / 1440)
+        : MAX(1, (NSInteger)(([startDate hourOfDay] * 60 + [startDate minuteOfHour] + MAX(1, durationMinutes) + 1439) / 1440));
+    NSInteger from = MAX(base, target - (span - 1));
+#define COVERS(serial) ((serial) == target || allDay || \
+        lmOccurrenceReachesDay(target - (serial), startDate, durationMinutes, day))
 
-    NSInteger spanDays = 1;
-    if (allDay) spanDays = MAX(1, durationMinutes / 1440);
-    else spanDays = MAX(1, (NSInteger)(([startDate hourOfDay] * 60 + [startDate minuteOfHour] + MAX(1, durationMinutes) + 1439) / 1440));
-    NSInteger minCandidate = MAX(baseSerial, targetSerial - (spanDays - 1));
-
-    if (_repeatCount == 0 && !(_frequency == 4 && [_byDay count] > 0)) {
-        if (_frequency == 3) {
-            for (NSInteger s = minCandidate; s <= targetSerial && s <= untilSerial; s++) {
-                if ((s - baseSerial) % interval == 0) {
-                    NSCalendarDate *occ = [baseDay dateByAddingYears:0 months:0 days:(s - baseSerial) hours:0 minutes:0 seconds:0];
-                    if (lmOccurrenceCoversDay(occ, startDate, durationMinutes, allDay, targetDay)) return YES;
-                }
-            }
-            return NO;
-        }
-        if (_frequency == 4) {
-            NSInteger step = 7 * interval;
-            for (NSInteger s = minCandidate; s <= targetSerial && s <= untilSerial; s++) {
-                if ((s - baseSerial) % step == 0) {
-                    NSCalendarDate *occ = [baseDay dateByAddingYears:0 months:0 days:(s - baseSerial) hours:0 minutes:0 seconds:0];
-                    if (lmOccurrenceCoversDay(occ, startDate, durationMinutes, allDay, targetDay)) return YES;
-                }
-            }
-            return NO;
-        }
-    }
-
-    NSInteger emitted = 0;
-    const NSInteger maxSteps = 50000;
-    if (_frequency == 3) {
-        for (NSInteger step = 0; step < maxSteps; step++) {
-            NSInteger delta = step * interval;
-            if (baseSerial + delta > untilSerial || baseSerial + delta > targetSerial) break;
-            emitted++;
-            if (baseSerial + delta >= minCandidate) {
-                NSCalendarDate *occ = [baseDay dateByAddingYears:0 months:0 days:delta hours:0 minutes:0 seconds:0];
-                if (lmOccurrenceCoversDay(occ, startDate, durationMinutes, allDay, targetDay)) return YES;
-            }
-            if (_repeatCount > 0 && emitted >= _repeatCount) break;
+    if (_frequency == 3 || (_frequency == 4 && ![_byDay count])) {
+        NSInteger period = _frequency == 3 ? interval : 7 * interval;
+        for (NSInteger s = base + (from - base + period - 1) / period * period; s <= last; s += period) {
+            if (_repeatCount > 0 && (s - base) / period >= _repeatCount) break;
+            if (COVERS(s)) return YES;
         }
         return NO;
     }
 
+    // From here on occurrences are not evenly spaced. Counted ones are followed from the first.
+    NSInteger emitted = 0;
     if (_frequency == 4) {
         static NSString *const dayCodes[] = {@"SU", @"MO", @"TU", @"WE", @"TH", @"FR", @"SA"};
-        NSMutableArray *weekdays = [NSMutableArray array];
-        if ([_byDay count]) {
+        BOOL chosen[7], any = NO;
+        for (int wd = 0; wd < 7; wd++) any |= chosen[wd] = [_byDay containsObject:dayCodes[wd]];
+        if (!any) chosen[[startDate dayOfWeek]] = YES;
+        NSInteger week = base - [startDate dayOfWeek], period = 7 * interval;
+        if (!_repeatCount) week += MAX(0, (from - week) / period) * period;
+        for (; week <= last; week += period)
             for (int wd = 0; wd < 7; wd++) {
-                if ([_byDay containsObject:dayCodes[wd]]) [weekdays addObject:[NSNumber numberWithInt:wd]];
+                NSInteger s = week + wd;
+                if (!chosen[wd] || s < base) continue;
+                if (s > last) return NO;
+                if (s >= from && COVERS(s)) return YES;
+                if (_repeatCount > 0 && ++emitted >= _repeatCount) return NO;
             }
-        }
-        if (![weekdays count]) [weekdays addObject:[NSNumber numberWithInteger:[baseDay dayOfWeek]]];
-        NSInteger baseWeekSerial = baseSerial - [baseDay dayOfWeek];
-        for (NSInteger step = 0; step < maxSteps; step++) {
-            NSInteger weekSerial = baseWeekSerial + step * 7 * interval;
-            if (weekSerial > targetSerial || weekSerial > untilSerial) break;
-            BOOL done = NO;
-            for (NSNumber *wdNum in weekdays) {
-                NSInteger s = weekSerial + [wdNum integerValue];
-                if (s < baseSerial) continue;
-                if (s > untilSerial || s > targetSerial) { done = YES; break; }
-                emitted++;
-                if (s >= minCandidate) {
-                    NSCalendarDate *occ = [baseDay dateByAddingYears:0 months:0 days:(s - baseSerial) hours:0 minutes:0 seconds:0];
-                    if (lmOccurrenceCoversDay(occ, startDate, durationMinutes, allDay, targetDay)) return YES;
-                }
-                if (_repeatCount > 0 && emitted >= _repeatCount) { done = YES; break; }
-            }
-            if (done) break;
-        }
         return NO;
     }
 
-    if (_frequency == 5) {
-        NSInteger baseY = [baseDay yearOfCommonEra], baseM = [baseDay monthOfYear], baseD = [baseDay dayOfMonth];
-        for (NSInteger step = 0; step < maxSteps; step++) {
-            NSInteger totalM = (baseY * 12 + (baseM - 1)) + step * interval;
-            NSInteger y = totalM / 12, m = (totalM % 12) + 1;
-            if (y > 2200) break;
-            if (baseD > lmCalDaysInMonth(y, m)) continue;
-            NSCalendarDate *occ = [NSCalendarDate dateWithYear:y month:m day:baseD hour:0 minute:0 second:0 timeZone:[NSTimeZone localTimeZone]];
-            NSInteger s = [occ dayOfCommonEra];
-            if (s > untilSerial || s > targetSerial) break;
-            emitted++;
-            if (s >= minCandidate && lmOccurrenceCoversDay(occ, startDate, durationMinutes, allDay, targetDay)) return YES;
-            if (_repeatCount > 0 && emitted >= _repeatCount) break;
-        }
-        return NO;
+    NSInteger d = [startDate dayOfMonth], period = _frequency == 5 ? interval : 12 * interval;
+    NSInteger first = 12 * [startDate yearOfCommonEra] + [startDate monthOfYear] - 1, month = first;
+    NSInteger zero = lmCivilDay(first / 12, first % 12 + 1, d) - base;
+    if (!_repeatCount) {
+        NSInteger near = 12 * [day yearOfCommonEra] + [day monthOfYear] - 1 - (span / 28 + 1);
+        month += MAX(0, (near - first) / period) * period;
     }
-
-    if (_frequency == 6) {
-        NSInteger baseY = [baseDay yearOfCommonEra], baseM = [baseDay monthOfYear], baseD = [baseDay dayOfMonth];
-        for (NSInteger step = 0; step < maxSteps; step++) {
-            NSInteger y = baseY + step * interval;
-            if (y > 2200) break;
-            if (baseD > lmCalDaysInMonth(y, baseM)) continue;
-            NSCalendarDate *occ = [NSCalendarDate dateWithYear:y month:baseM day:baseD hour:0 minute:0 second:0 timeZone:[NSTimeZone localTimeZone]];
-            NSInteger s = [occ dayOfCommonEra];
-            if (s > untilSerial || s > targetSerial) break;
-            emitted++;
-            if (s >= minCandidate && lmOccurrenceCoversDay(occ, startDate, durationMinutes, allDay, targetDay)) return YES;
-            if (_repeatCount > 0 && emitted >= _repeatCount) break;
-        }
-        return NO;
+    for (; month / 12 <= 2200; month += period) {
+        // A month without the day has no occurrence.
+        if (d > 28 && d > lmCalDaysInMonth(month / 12, month % 12 + 1)) continue;
+        NSInteger s = lmCivilDay(month / 12, month % 12 + 1, d) - zero;
+        if (s > last) return NO;
+        if (s >= from && COVERS(s)) return YES;
+        if (_repeatCount > 0 && ++emitted >= _repeatCount) return NO;
     }
     return NO;
+#undef COVERS
 }
 @end
 
