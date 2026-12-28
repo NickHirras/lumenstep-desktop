@@ -279,6 +279,16 @@ int main(void) {
     assert([recentApps(autoPath) objectForKey:@"Editor"] && LMRecentForget(List(autoPath)));
     replace(peer, NSMakeRange(0,0), @"Automatically saved. ");
     assert([peer autoSave:peer->tab] && !recentApps(autoPath));
+    // Another app gets the keyboard. In a LumenStep session only the theme says so.
+    [Preferences setObject:@"On Window Blur / Close" forKey:@"Auto Save"];
+    replace(peer, NSMakeRange(0,0), @"Kept on leaving. ");
+    [peer->window makeKeyAndOrderFront:nil];
+    [app keyboardMoved:[NSNotification notificationWithName:@"LumenKeyboardFocus"
+        object:[NSNumber numberWithInteger:[peer->window windowNumber]]]];
+    assert(peer->tab->doc->dirty);
+    [app keyboardMoved:[NSNotification notificationWithName:@"LumenKeyboardFocus" object:[NSNumber numberWithInteger:0]]];
+    assert(!peer->tab->doc->dirty);
+    [Preferences removeObjectForKey:@"Auto Save"];
     [peer closeTab];
     assert(peer->tab == second);
     app->front = peer;

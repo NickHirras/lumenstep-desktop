@@ -174,6 +174,8 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 ### Editor, Terminal, Reader and small apps (2G)
 - **ProjectCenter and Interface Builder** emptied a project when the disk was full, and ProjectCenter emptied source text in an older encoding. Files are now written whole before they take the place of the old ones, and another app's change is kept beside yours. Covered by `projectcenter/test-safe.sh` and `gorm/tests/safe`.
 - **Editor** wrote over a file that another app had changed since. It asks which text to keep, and the other stays in Version History. Covered by `editor/tests/workspace.m`.
+- **Editor's Auto Save on leaving the window** did nothing in a LumenStep session when a person went to another app. It saves now. Covered by `editor/tests/workspace.m` and `editor/tests/relaunch.sh`.
+- **Editor stayed open** when the system asked it to end while a question was on the screen. It ends, and keeps every text.
 - **Terminal closed** when it was made narrower than a very long line. Covered by `terminal/tests/test_session.m`.
 - **A large Reader library** kept the window from opening, and Mark All Read stopped it for a second and a half. Covered by `reader/tests.m`.
 - **Dictionary** told a screen reader it was still searching after the search had ended, and Copy right after Return took the word in place of its definition. Covered by its session test.

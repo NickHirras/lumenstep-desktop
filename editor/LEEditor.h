@@ -191,6 +191,7 @@ typedef enum {
 - (void)updateMatchCount:(id)sender;
 - (void)search:(NSString *)name;
 - (void)start;
+- (void)keyboardMoved:(NSNotification *)note;
 - (void)printDocument;
 - (BOOL)save:(LETab *)target as:(BOOL)saveAs;
 // Save, asked for by the person. A file that another app changed or removed

@@ -156,6 +156,8 @@ for policy in 'After Delay' 'On Focus Change' 'On Window Blur / Close'; do
         xdotool key ctrl+n
     fi
     if [[ $policy == 'On Window Blur / Close' ]]; then
+        # Letters still on their way when the window loses the keyboard are not in what it saves.
+        wait_for has_draft 'autosaved'
         [[ ! -s "$file" ]]
         xdotool windowfocus 0
     fi

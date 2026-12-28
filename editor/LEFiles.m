@@ -258,7 +258,15 @@ static BOOL LEHasSessionContent(NSArray *items) {
                                    selector:@selector(tick:)
                                    userInfo:nil
                                     repeats:YES];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(keyboardMoved:)
+                                                 name:@"LumenKeyboardFocus" object:nil];
     [[LMLifetime shared] handleTerminationOnMainThread];
+}
+// In a LumenStep session AppKit keeps the window key when a person goes to another app. The theme says so instead.
+- (void)keyboardMoved:(NSNotification *)note {
+    if ([[note object] integerValue]) return;
+    for (LEEditor *peer in windows)
+        if ([peer->window isKeyWindow]) [peer windowDidResignKey:note];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     @try {
