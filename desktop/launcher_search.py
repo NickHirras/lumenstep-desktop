@@ -36,30 +36,30 @@ FILE_WAIT_S = 0.008
 MAX_WALK_DEPTH = 4
 MAX_WALK_ENTRIES = 2000
 
-# Mirrors every page and key control in desktop/LumenSettings.m.
+# Mirrors every page and key control in desktop/LumenSettings.m. A page goes by the name it has there.
 SETTINGS_DESTINATIONS: tuple[dict[str, str], ...] = (
-    {'page': 'network', 'key': 'wireless', 'title': 'Wi-Fi & Network', 'keywords': 'wifi wireless ethernet vpn scan saved networks'},
+    {'page': 'network', 'key': 'wireless', 'title': 'Network', 'keywords': 'wi-fi wifi wireless ethernet vpn scan saved networks'},
     {'page': 'bluetooth', 'key': 'bluetooth.power', 'title': 'Bluetooth', 'keywords': 'bluetooth pair headphones earbuds mouse keyboard'},
-    {'page': 'sound', 'key': 'sink', 'title': 'Sound & Audio', 'keywords': 'volume speaker microphone input output webcam'},
+    {'page': 'sound', 'key': 'sink', 'title': 'Sound', 'keywords': 'audio volume speaker microphone input output webcam'},
     {'page': 'displays', 'key': 'display', 'title': 'Displays', 'keywords': 'monitor resolution scale refresh rate night light'},
-    {'page': 'appearance', 'key': 'mode', 'title': 'Appearance & Theme', 'keywords': 'dark light theme accent color reduced motion tint'},
-    {'page': 'typography', 'key': 'family', 'title': 'Typography & Fonts', 'keywords': 'font text size monospace terminal font'},
-    {'page': 'power', 'key': 'batterySaver', 'title': 'Power & Battery', 'keywords': 'battery saver charge limit suspend sleep brightness lid'},
+    {'page': 'appearance', 'key': 'mode', 'title': 'Theme & Colors', 'keywords': 'appearance dark light theme accent color reduced motion tint'},
+    {'page': 'typography', 'key': 'family', 'title': 'Fonts & Text Size', 'keywords': 'typography font text size monospace terminal font'},
+    {'page': 'power', 'key': 'batterySaver', 'title': 'Power', 'keywords': 'battery saver charge limit suspend sleep brightness lid'},
     {'page': 'lock', 'key': 'idle', 'title': 'Lock Screen', 'keywords': 'lock idle timeout automatic security password'},
     {'page': 'desktop', 'key': 'wallpaper', 'title': 'Desktop & Dock', 'keywords': 'wallpaper background dock size dodge icons widgets clock 12h 24h time zone'},
     {'page': 'defaults', 'key': 'defaults', 'title': 'Default Apps', 'keywords': 'browser mail terminal pdf open with associations'},
     {'page': 'accounts', 'key': 'accounts', 'title': 'Online Accounts', 'keywords': 'google calendar mail contacts oauth sync'},
-    {'page': 'input', 'key': 'input.layout', 'title': 'Keyboard, Mouse & Touchpad', 'keywords': 'keyboard mouse touchpad trackpoint dictation shortcuts'},
-    {'page': 'users', 'key': 'users', 'title': 'Users & Profile', 'keywords': 'account avatar photo password user name'},
+    {'page': 'input', 'key': 'input.layout', 'title': 'Input Devices', 'keywords': 'keyboard mouse touchpad trackpoint dictation shortcuts'},
+    {'page': 'users', 'key': 'users', 'title': 'Users', 'keywords': 'profile account avatar photo password user name'},
     {'page': 'notifications', 'key': 'notifications', 'title': 'Notifications', 'keywords': 'alerts do not disturb silent bell history'},
-    {'page': 'clipboard', 'key': 'clipboard', 'title': 'Clipboard History', 'keywords': 'copy paste history images super v'},
+    {'page': 'clipboard', 'key': 'clipboard', 'title': 'Clipboard', 'keywords': 'copy paste history images super v'},
     {'page': 'privacy', 'key': 'recent.enabled', 'title': 'Privacy', 'keywords': 'recent files excluded folders demo recording'},
     {'page': 'continuity', 'key': 'continuity', 'title': 'Continuity', 'keywords': 'phone tablet pair android kde connect send files battery'},
     {'page': 'printers', 'key': 'printers', 'title': 'Printers', 'keywords': 'print queue cups ipp scanner'},
-    {'page': 'casting', 'key': 'casting', 'title': 'Wireless Casting', 'keywords': 'cast screen mirror tv miracast chromecast'},
+    {'page': 'casting', 'key': 'casting', 'title': 'Casting', 'keywords': 'wireless cast screen mirror tv miracast chromecast'},
     {'page': 'actions', 'key': 'ambient.enabled', 'title': 'Actions & AI', 'keywords': 'assistant ai recall mcp local models on-device'},
     {'page': 'actions', 'key': 'launcher.webSuggestions', 'title': 'Web search suggestions in All Apps', 'keywords': 'web search suggestions autocomplete launcher super online duckduckgo'},
-    {'page': 'about', 'key': 'about', 'title': 'About This Computer', 'keywords': 'version system info hardware specs updates'},
+    {'page': 'about', 'key': 'about', 'title': 'About', 'keywords': 'this computer version system info hardware specs updates'},
 )
 
 

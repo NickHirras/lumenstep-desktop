@@ -802,7 +802,7 @@ class NativeLauncher:
         if universal:
             for item in search_settings(query, limit=3):
                 add('setting', f"extra:setting:{item['key']}", item['title'],
-                    f"System Settings · {item['page'].title()}", 'sliders', 'Enter  Open',
+                    'System Settings', 'sliders', 'Enter  Open',
                     lambda p=item['page'], k=item['key']: self.desktop.settings.show(p, focus_key=k))
             if self._personal() and not private and len(''.join(query.split())) >= 2:
                 for fhit in self.files.find(query):

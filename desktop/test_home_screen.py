@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -322,7 +323,15 @@ class HomeScreenTests(unittest.TestCase):
         # A name is typed from the start of a word: “cal” means a calendar, not the end of “scale”.
         self.assertEqual({h['page'] for h in launcher_search.search_settings('cal')}, {'accounts'})
         self.assertEqual(launcher_search.search_settings('wi-fi')[0]['page'], 'network')
-        self.assertEqual(launcher_search.search_settings('fi')[0]['page'], 'network')
+        self.assertIn('network', {h['page'] for h in launcher_search.search_settings('fi')})
+        # A page goes by its own name. One control that has a row of its own is named after the control.
+        from settings import PAGES
+        source = Path(__file__).with_name('LumenSettings.m').read_text(encoding='utf-8')
+        pages = {int(n): title for n, title in re.findall(r'^    \{(\d+), \w+, @"([^"]+)"', source, re.M)}
+        self.assertGreater(len(pages), 15)
+        for entry in launcher_search.SETTINGS_DESTINATIONS:
+            if entry['key'] != 'launcher.webSuggestions':
+                self.assertEqual(entry['title'], pages[PAGES[entry['page']]])
 
         # Filename search honors excluded folders and ignores dotfiles.
         with tempfile.TemporaryDirectory() as td:
