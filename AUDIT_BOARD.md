@@ -40,6 +40,8 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Question marks for arrows, ticks and small triangles.** The theme now takes them from another installed font. Covered by `theme/tests/type.sh`.
 - **Ctrl+Shift with a letter** could run the plain Ctrl command, and Caps Lock turned shortcuts off. Covered by `theme/tests/type.sh`.
 - **Keep on Desktop and casting from Files** stopped the app while Widgets or the television took its time. Covered by `kit/widget-pin-test.m` and `kit/cast-test.m`.
+- **Icons in dark appearance** nearly vanished where an app had already picked a color for it, as five in Listen's sidebar did, and secondary text was as strong as the rest. Covered by `theme/tests/appearance_unit.m`.
+- **Commands that cannot be used now** stayed on in the menus of Activity Monitor, Store and others. Covered by `recorder/tests.m` and `desktop/test_selector_compare.py`.
 
 ### Settings and hardware state (1B)
 
@@ -193,6 +195,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - Listen and Watch wait for a television on their main loop, now for 1.5 seconds at most. `LMSend` in the kit is ready for them.
 - Welcome, First Start and the installer do not follow the large text setting.
 - Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.
+- Editor and Mail do not use `LMLifetime` to end when the system asks them to. In the tests' X session Editor once hung there. A LumenStep session does not have that handler.
 - Virtual Machines selects the first machine when the selected one goes away by itself (`receivedLibrary:` in `virtual-machines/main.m`). The other lists that act at once now select nothing.
 - Calendar gives its reminders only while it is open.
 - Fonts cannot change favorites again once the list of them is damaged.
