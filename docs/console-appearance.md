@@ -17,7 +17,7 @@ The preview shows a selection and a sample progress bar. Wider terminals also sh
 
 Open `/center` to check jobs. When the desktop reports a percentage, Lumen shows the number and adds a bar where space permits. Streams with an unknown total show a traveling highlight as updates arrive. In **Activity**, **✓ Completed** and **× Failed** distinguish the outcomes of builds. **!** draws attention to a partial result or a question that needs your answer.
 
-The welcome screen shows first light over a lake, and noon colors on a light terminal. The sun comes up as it opens, then the picture is still. It grows with the terminal. A glint crosses the rule when a view opens. In lists the highlight moves immediately, with a brief trail along the left edge. Choose **Motion → Reduced** or start with `LUMEN_REDUCED_MOTION=1 lumen` for a still view. The desktop’s Reduce Motion setting takes precedence. Counts, selection and results remain visible.
+The welcome screen shows a lake at the current hour, in paler colors on a light terminal. The sun or moon comes up as it opens, then the picture is still until the next hour. [Home](console-home.md), the theme preview and the SSH greeting show the same view. It grows with the terminal. A glint crosses the rule when a view opens. In lists the highlight moves immediately, with a brief trail along the left edge. Choose **Motion → Reduced** or start with `LUMEN_REDUCED_MOTION=1 lumen` for a still view. The desktop’s Reduce Motion setting takes precedence. Counts, selection and results remain visible.
 
 ## Read a reply
 

@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import time
 
-from console_banner import LOGO, LOGO_WIDTH, dawn
+from console_banner import LOGO, LOGO_WIDTH, lake
 from console_pixels import HOLE, Tint, mix
 
 # Use the same token sources as the shell without importing Gtk on a Linux TTY.
@@ -392,7 +392,7 @@ class Palette:
                 put(y, 3+i, ch, self.ink(fraction, glow(age, fraction)))
             return
         if self.rich:
-            picture = dawn(min(w-6, 240), rows, self.shades, self.light)
+            picture = lake(min(w-6, 240), rows, self.shades, self.light)
             self.paint(put, y-1, 4, picture.draw(1 if age is None else age/(SWEEP+5/OMEGA)))
             return
         for row, line in enumerate(LOGO):

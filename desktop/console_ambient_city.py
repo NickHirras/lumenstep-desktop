@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""After Hours, city: a street corner after the rain. Diner, jazz bar, hotel, traffic and their reflections."""
+"""After Hours, city: a street corner on a rainy night. Diner, jazz bar, hotel, traffic and their reflections."""
 import math
 import random
 
@@ -46,6 +46,7 @@ class City:
         self.sprites = {}
         self.cars, self.next = [], [2.5, 1.2]
         self.walkers = [[self.X(60), 7, 0xC23A52, 0], [self.X(250), -5.5, 0x2F9FB0, 2]]
+        self.drops = self.drizzle()
         self.last = 0
         self.spawn(0, .66)
         self.spawn(1, .12)
@@ -380,6 +381,24 @@ class City:
                     out.append((x, y, self.rng.uniform(.3, .9), self.rng.random()*6, self.rng.uniform(.5, 2)))
         return out
 
+    def drizzle(self):
+        """Light rain: where each drop starts, how fast it falls and drifts in cells a second, and how near it is."""
+        rng = random.Random(33)
+        return [(rng.random()*self.w, rng.random()*self.h, rng.uniform(10, 18), rng.uniform(3, 5), rng.random())
+                for _ in range(min(170, max(40, self.w*self.h//60)))]
+
+    def rain(self, c, t):
+        """The last thing drawn. A drop shows only in a cell of nearly one color, so it never breaks up
+        an outline, a sign or a face, and it is a little lighter than what is behind it."""
+        for x, y, fall, drift, near in self.drops:
+            x, y = int((x-t*drift) % self.w), int((y+t*fall) % self.h)
+            g, a, b = c.rows[y][x], c.ink[y][x], c.paper[y][x]
+            if g != ' ' and (g != '▀' or sum(abs(p-q) for p, q in zip(rgb(a), rgb(b))) > 60):
+                continue
+            behind = mix(a, b, .5) if g == '▀' else b
+            c.rows[y][x], c.paper[y][x] = '╱' if near > .5 else '╵', behind
+            c.ink[y][x] = mix(behind, 0xB4CCF4, .4+.35*near)
+
     def reflect(self, back):
         """What the wet road keeps of the street, one strip of colors per half row, wide enough to ripple."""
         k, w = self.k, self.w
@@ -589,7 +608,7 @@ class City:
             col, row, step = self.blade
             lit = int(t*1.6) % 9
             for i, ch in enumerate('HOTEL'):
-                c.put(col, row+i*step, ch, 0xFFD6F0 if lit >= 5 or i <= lit else 0xA84A82)
+                c.put(col, row+i*step, ch, 0xFFD6F0 if lit >= 5 or i <= lit else 0xC060A0)
         if self.cup:
             cx, cy = self.cup
             for i in range(5):
@@ -622,6 +641,7 @@ class City:
             r = (6+15*f)*k
             c.shine(mx+(sin(f*6+i*2)*3+f*12)*k, my-f*52*k, r*1.2, r, 0x99909E, .2*sin(min(1, f*1.15)*math.pi))
         self.drive(c, 1, t, dt)
+        self.rain(c, t)
         return c
 
 

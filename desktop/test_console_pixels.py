@@ -125,8 +125,9 @@ class Pictures(unittest.TestCase):
             p, q, share, one = pixels.blend(color)
             self.assertNotEqual(p, q)
             self.assertTrue(.1 < share < .9)
-            self.assertIn(one, (p, q))
-            self.assertGreaterEqual(min(p, q), 16)
+            self.assertGreaterEqual(min(p, q, one), 16)
+            # A dark color keeps some of its hue. The nearest entry by brightness alone would be a gray.
+            self.assertLess(min(p, q), 232)
         painter = pixels.Painter(true=False)
         c = Canvas(4, 1, 0x1B1040)
         c.put(1, 0, '▀', 0xFFFFFF, 0x1B1040)

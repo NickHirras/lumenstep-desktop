@@ -163,6 +163,45 @@ class AfterHours(unittest.TestCase):
             network.assert_called_once()
             self.assertEqual(self.view.delay(visible=False), -1)
 
+    def test_rain_falls_without_covering_what_matters(self):
+        city = ambient.City(120, 36)
+        with patch.object(city, 'rain'):
+            dry = city.draw(14).copy()
+        wet = dry.copy()
+        city.rain(wet, 14)
+        drops = [(x, y) for y in range(36) for x in range(120) if wet.rows[y][x] != dry.rows[y][x]]
+        self.assertGreater(len(drops), 20)
+        for x, y in drops:
+            # Only plain cells, so signs, letters and outlines stay whole.
+            self.assertIn(dry.rows[y][x], ' ▀')
+            self.assertIn(wet.rows[y][x], '╱╵')
+        later = dry.copy()
+        city.rain(later, 14.2)
+        self.assertNotEqual(wet.rows, later.rows)
+        again = dry.copy()
+        city.rain(again, 14)
+        self.assertEqual(wet.rows, again.rows)
+
+    def test_nothing_floats_over_a_camper_at_work(self):
+        camp = ambient.Camp(120, 36, False)
+        for t in range(1, 40):
+            c = camp.draw(t/4, [ambient.Camper('Codex', 0x4FD0B4, 'work', 1)])
+            letters = {y for y in range(36) for g in c.rows[y] if pixels._letter(g)}
+            self.assertEqual(len(letters), 1)           # the name tag
+
+    def test_an_idle_start_screen_wakes_once_an_hour(self):
+        self.view.panel = None
+        self.frame(40, 120)
+        idle = self.view.delay()
+        self.assertFalse(self.view.hourly)              # no picture without color
+        with patch('console_tui.remaining', return_value=1200):
+            self.view.hourly = True
+            self.view.sweep.start = self.view.focus.start = None
+            self.assertEqual(self.view.delay(), 1200000 if idle < 0 else min(idle, 1200000))
+            self.open('hearth')
+            self.frame()
+            self.assertFalse(self.view.hourly)
+
     def test_train_keeps_crossing(self):
         track = ambient.Track(0)
         pos, cars = track.train(3, 80, 1024**2)

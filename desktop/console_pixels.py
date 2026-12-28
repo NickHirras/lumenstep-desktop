@@ -124,6 +124,7 @@ _GLYPHS = ([(chr(0x2580+n), _mask(lambda x, y: y >= 8-n)) for n in range(1, 8) i
               ('─', _mask(lambda x, y: y == 3)), ('─', _mask(lambda x, y: y == 4)), ('━', _mask(lambda x, y: y in (3, 4))),
               ('╱', _mask(lambda x, y: x == 3-(y >> 1))), ('╲', _mask(lambda x, y: x == y >> 1))])
 SHAPES = dict(reversed(_GLYPHS))        # glyph → the pixels its ink covers
+SHAPES['╵'] = _mask(lambda x, y: x == 1 and y < 4)       # only for rain: fit() would find it everywhere
 _fits = {}
 
 
@@ -634,52 +635,69 @@ def encode(plate, key=luma):
 # --- Terminals --------------------------------------------------------------------------
 
 _STEPS = (0, 95, 135, 175, 215, 255)
+_ENTRIES = [(r, g, b) for r in _STEPS for g in _STEPS for b in _STEPS] + [(8+10*i,)*3 for i in range(24)]     # from 16 on
+
+
+def _miss(r, g, b):
+    """How far a color is off, from the error in each channel. An error in hue shows more than one in brightness."""
+    return 9*r*r + 11*g*g + 8*b*b - 2*(r+g+b)**2
+
+
+def _aim(c):
+    """The palette has few dark colors but many grays. A dark color aims a little past its own hue, or it would lose it."""
+    r, g, b = rgb(c)
+    k = .9*max(0, 1-max(r, g, b)/130)
+    m = (r+g+b)/3
+    return [min(255, max(0, v+(v-m)*k)) for v in (r, g, b)]
+
+
+def _around(r, g, b, grays=1):
+    """The entries around a color, with how far each is off in every channel."""
+    sides = []
+    for v in (r, g, b):
+        i = 0 if v < 95 else min(5, int(v-55)//40)
+        sides.append((i, min(5, i+1)))
+    near = round(((3*r+5*g+2*b)/10-8)/10)
+    found = {36*i+6*j+k for i in sides[0] for j in sides[1] for k in sides[2]}
+    found.update(216+max(0, min(23, near+d)) for d in range(1-grays, grays))
+    return [(n+16, r-x, g-y, b-z) for n in sorted(found) for x, y, z in (_ENTRIES[n],)]
+
+
+_nearest = {}
 
 
 def xterm(c):
     """The nearest entry of the 256-color palette, leaving the terminal's own sixteen alone."""
-    r, g, b = rgb(c)
-    i, j, k = (0 if v < 48 else 1 if v < 115 else (v-35)//40 for v in (r, g, b))
-    gray = max(0, min(23, round(((r*3+g*5+b*2)/10-8)/10)))
-    level = 8+10*gray
-    # A gray is only right for something close to gray. Otherwise a dark blue would lose its color.
-    near = 3*(r-_STEPS[i])**2 + 5*(g-_STEPS[j])**2 + 2*(b-_STEPS[k])**2
-    plain = 3*(r-level)**2 + 5*(g-level)**2 + 2*(b-level)**2 + 2*(max(r, g, b)-min(r, g, b))**2
-    return 232+gray if plain < near else 16+36*i+6*j+k
+    found = _nearest.get(c)
+    if found is None:
+        if len(_nearest) > 40000:
+            _nearest.clear()
+        found = _nearest[c] = min(_around(*_aim(c)), key=lambda e: _miss(*e[1:]))[0]
+    return found
 
 
 _blends = {}
+
+
 def blend(c):
     """Two entries of the 256-color palette, the share of the second that together come closest to a
     color, and the one entry to use where there is no room to mix. The palette has few dark colors and
     many pictures are of the night, so a color between two entries is woven from both. A quiet pair is
     preferred to an exact one: a pattern of unlike colors would show."""
-    key = c & 0xFCFCFC
+    key = c & 0xF8F8F8 | c >> 5 & 0x070707          # 32 steps a channel. Black and white stay whole.
     found = _blends.get(key)
     if found is None:
-        r, g, b = rgb(key | 0x020202)
-        steps = [{max(0, i-1), i} for i in (next((n for n, s in enumerate(_STEPS) if v <= s), 5) for v in (r, g, b))]
-        near = max(0, min(23, round(((r*3+g*5+b*2)/10-8)/10)))
-        some = [(16+36*i+6*j+k, _STEPS[i], _STEPS[j], _STEPS[k]) for i in steps[0] for j in steps[1] for k in steps[2]]
-        some += [(232+n, 8+10*n, 8+10*n, 8+10*n) for n in range(max(0, near-2), min(24, near+3))]
-        misses = [3*(r-pr)**2+5*(g-pg)**2+2*(b-pb)**2 for _, pr, pg, pb in some]
-        best = plain = min(misses)
-        one = some[misses.index(plain)][0]
-        found = one, one, 0., one
-        for m, (p, pr, pg, pb) in enumerate(some if plain > 120 else ()):
-            for n, (q, qr, qg, qb) in enumerate(some[m+1:], m+1):
-                dr, dg, db = qr-pr, qg-pg, qb-pb
-                apart = 3*dr*dr+5*dg*dg+2*db*db
-                f = (3*(r-pr)*dr+5*(g-pg)*dg+2*(b-pb)*db)/apart
-                if not .1 < f < .9:
-                    continue
-                miss = 3*(r-pr-f*dr)**2+5*(g-pg-f*dg)**2+2*(b-pb-f*db)**2
-                # What a pattern costs: the two differ, most of all in brightness, and half and half shows most.
-                miss += ((.3*dr+.55*dg+.15*db)**2*2.2+apart*.1)*f*(1-f)
-                if miss < best:
-                    # Where the nearer of the two is far off, a shape keeps the plain nearest entry.
-                    end, far = (q, misses[n]) if f > .5 else (p, misses[m])
-                    best, found = miss, (p, q, f, end if far < 2.2*plain else one)
+        some = _around(*_aim(key), 2)
+        one, *_ = min(some, key=lambda e: _miss(*e[1:]))
+        best, found = min(_miss(*e[1:]) for e in some), (one, one, 0., one)
+        for m, (p, r, g, b) in enumerate(some):
+            for q, u, v, w in some[m+1:]:
+                apart = _miss(r-u, g-v, b-w)
+                # A weave has a quarter, a half or three quarters of the second entry.
+                for f in (.25, .5, .75):
+                    miss = _miss(r+(u-r)*f, g+(v-g)*f, b+(w-b)*f) + .1*f*(1-f)*apart
+                    if miss < best:
+                        best, found = miss, (p, q, f, one)
         if len(_blends) > 40000:
             _blends.clear()
         _blends[key] = found
@@ -874,15 +892,15 @@ def tone(c):
 
 def expose(canvas, scene=None):
     """Set black and white by what the picture holds, as a camera does: its darkest third goes black and
-    its lightest twentieth white. A warm room and a night sky then both use the whole of the scale.
+    its lightest tenth white. A warm room and a night sky then both use the whole of the scale.
     A new scene is metered at once. After that the reading is averaged over a few seconds and the
     setting stays until it is clearly off, so a flame does not pump it."""
     seen = sorted(luma(c)**.5 for y in range(0, canvas.h, 2)
                   for row in (canvas.ink[y], canvas.paper[y]) for c in row[y & 2::3])
     if not seen:
         return
-    lo, hi = seen[int(len(seen)*.35)], seen[int(len(seen)*.95)]
-    lo = min(lo, .42)
+    lo, hi = seen[int(len(seen)*.35)], seen[int(len(seen)*.9)]
+    lo = min(lo, .5)
     hi = max(hi, lo+.3, .5)
     scene = scene, canvas.w, canvas.h
     fresh, _metered[0] = _metered[0] != scene, scene
@@ -901,7 +919,7 @@ def _print(g, a, b, place, light, faint):
     if light:
         a, b = 1-a, 1-b
     if _letter(g):
-        if abs(a-b) >= .3:
+        if abs(a-b) >= .2:
             # Lettering that was meant to be read: a sign, a tag, a caption.
             return (g, 2) if b > a else (g, 1 if a > .8 else 3 if a < .5 and faint else 0)
         g = ' '

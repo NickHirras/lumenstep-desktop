@@ -11,7 +11,6 @@ LEVELS = 6
 ACCENTS = {'claude': 0xE8875F, 'codex': 0x4FD0B4, 'antigravity': 0x6AA8FF, 'grok': 0xD4D7DE, 'copilot': 0xAE8CF5,
            'local': 0xA8D67A, 'ollama': 0xDDBB88}
 SPARE = (0xF48FC0, 0xF5D042, 0x35C8E0, 0xEB5A9A, 0x7FD67F, 0xAFAAF8, 0xF29A8A, 0x86EFA8)
-CODE = '{}<>/;=01()[]'
 SKIN = (0xF2C49C, 0xC98A5C, 0xE8B088, 0x8E5A3C, 0xD9A074)
 BULBS = (0xFF4A4A, 0x5AE06A, 0xFFD24A, 0x4ACBFF, 0xF06AF0, 0xFF9A3A)
 
@@ -73,9 +72,12 @@ class Camp:
         top, low = (0x050B1E, 0x1B3358) if snow else (0x040716, 0x15233F)
         for y in range(0, edge, 4):
             p.rect(0, y, W, 4, mix(top, low, (y/edge)**1.5))
-        mx, my, r = self.moon = W*.8, max(26*k, H*.15), 9*k
-        p.ellipse(mx, my, r, r, 0xF4EED2)
-        p.ellipse(mx+r*.5, my-r*.18, r*.88, r*.88, mix(top, low, (my/edge)**1.5))
+        # The crescent stands on the corner of a cell, so that a small one keeps both of its horns.
+        mx, my, r = self.moon = round(W*.8/4)*4, round(max(26*k, H*.15)/8)*8, max(11, 9*k)
+        for y in range(int(my-r), int(my+r)+1):
+            for x in range(int(mx-r), int(mx+r)+1):
+                if math.hypot(x+.5-mx, y+.5-my) < r <= math.hypot(x+.5-mx-r*.52, y+.5-my)*1.08:
+                    p.set(x, y, 0xF4EED2)
         # Two ranges with snow on them.
         for n, (level, swing, body, cap) in enumerate(((.50, .26, 0x18264A, 0x6E86B4), (.60, .18, 0x111C38, 0x4E6694))):
             line = [edge*(level+.12)-swing*edge*self.peaks(x/k, 21+n*7) for x in range(W)]
@@ -377,11 +379,6 @@ class Camp:
         px, py = x*4+2, feet*8+8
         if who.state == 'work':
             c.shine(px+turn*13*size, py-26*size, 17*size, 17*size, 0x3FB8D8, .3 if self.snow else .42)
-            for n in range(3):
-                age = (t*.32+n/3+i*.21) % 1
-                a, b = x+(n-1)*2+round(1.4*sin(t+n+i))+turn, (py-48*size)/8-age*max(3, 26*size/8)
-                if age < .92:
-                    self.glyph(c, a, int(b), CODE[int(chance(int(t*.32+n/3+i*.21), n, i)*len(CODE))], mix(who.ink, 0xFFFFFF, .25), 1-age)
         elif who.state == 'wait':
             c.shine(px+turn*11*size, py-34*size, 26*size, 26*size, 0xFFB040, .42+.06*sin(t*3+i))
             a, b = x, max(2, int((py-50*size)/8)-1)

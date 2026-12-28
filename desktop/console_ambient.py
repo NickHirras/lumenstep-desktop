@@ -21,7 +21,7 @@ from console_pixels import Canvas, GRADES, GRADE_NAMES, mix, plain
 from console_rich import width
 
 NAMES = ('hearth', 'campfire', 'railway', 'christmas', 'city', 'skyline', 'tux', 'lava')
-TITLES = ('Hearth', 'Night Shift', 'Midnight Freight', 'Night Shift  /  Christmas', 'After the Rain', 'Vesper Quay',
+TITLES = ('Hearth', 'Night Shift', 'Midnight Freight', 'Night Shift  /  Christmas', 'Night Rain', 'Vesper Quay',
           'Tux  /  after Larry Ewing', 'Slow Wax')
 ICONS = '\uf06d\uf1bb\uf238\uf06b\uf0f4\uf21a\uf17c\uf0eb'
 CAMPS, RAILWAY = (1, 3), 2

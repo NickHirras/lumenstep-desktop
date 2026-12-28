@@ -63,6 +63,7 @@ import console_recovery
 import console_results
 import console_transcript
 import console_tabs
+from console_banner import remaining
 from console_compare import Compare
 from console_plan_view import Planner
 import console_refs
@@ -624,7 +625,7 @@ class Console:
         self.picks = {}
         self.footer_keys = {}
         self.options = []
-        self.prompt_active = False
+        self.prompt_active = self.hourly = False
         palette = self.palette
         reviewing = self.chat.review if self.chat else self.pending
         if reviewing or self.live:
@@ -771,6 +772,7 @@ class Console:
             if top >= 14:
                 art = palette.banner_rows(w, top)
                 palette.banner(put, 4, w, age, art)
+                self.hourly = palette.rich
                 start = art+4
             shortcuts = ('windows', 'doctor', 'scene', 'chat', 'jobs', 'dev',
                          'compare', 'team', 'preferences', 'diagnose')
@@ -2346,6 +2348,10 @@ class Console:
             delay = 50
         if visible and (self.sweep.start is not None or self.focus.start is not None):
             delay = FRAME_MS if delay < 0 else min(delay, FRAME_MS)
+        if visible and self.hourly:
+            # The picture on the start screen follows the clock, one change an hour.
+            due = 1000 * remaining()
+            delay = due if delay < 0 else min(delay, due)
         if self.check_sharing and not self.hide_suggestions and self.needs_privacy_check():
             check = max(1, round(1000 * (self.check_at-time.monotonic())))
             delay = check if delay < 0 else min(delay, check)

@@ -44,7 +44,7 @@ Enter `/ambient` or run `lumen ambient` from a terminal. From a checkout use `./
 | `/ambient campfire` | In Night Shift every connected AI agent has a camper at the fire, with its name on a tag underneath. A camper works at a laptop while its agent works and holds up a **?** when the agent has a question or needs permission. The others sip, toast marshmallows or doze. |
 | `/ambient railway` | In Midnight Freight, downloads cross the near line to the right and uploads cross the viaduct to the left. Faster transfers send longer trains. A lone engine sometimes checks a quiet track. The station's nameboard, LUMEN FALLS, stands on its roof, clear of the trains and their steam. |
 | `/ambient christmas` | Night Shift in falling snow, with lights in the pines, presents, festive hats and an occasional sleigh. |
-| `/ambient city` | After the Rain: a diner, a jazz bar and a hotel on a wet street. Taxis, umbrellas and neon, each with its reflection. |
+| `/ambient city` | Night Rain: a diner, a jazz bar and a hotel in a light rain. Taxis, umbrellas and neon, each with its reflection in the wet street. |
 | `/ambient skyline` | Vesper Quay: an invented city glides past at dusk, with its trams, bridges, airships and a few things in the water worth waiting for. |
 | `/ambient tux` | Tux, built from the characters of a boot log. He breathes, blinks and looks around. Tux was created by Larry Ewing (lewing@isc.tamu.edu) with The GIMP. This is a new drawing of him. |
 | `/ambient lava` | Slow Wax: a lava lamp and the light it throws on the wall. |
@@ -270,13 +270,13 @@ Use `/preferences` or **F6** at an empty command prompt. Select a row with the a
 
 Preferences are stored in `$XDG_CONFIG_HOME/lumenstep/console/preferences.json`, normally under `~/.config`. They contain model identifiers and console settings. Credentials stay with the provider.
 
-The sun comes up behind the wordmark on launch. Taller windows show more of the landscape and wider ones two columns of clickable shortcuts. Start with `LUMEN_REDUCED_MOTION=1 lumen` for a still display or `NO_COLOR=1 lumen` for monochrome output.
+The lake behind the wordmark follows the clock on your computer. The sun rises at six in the morning, stands highest at noon and sets at six in the evening. Then the moon crosses until dawn, and the colors of the sky and water change with them. The picture changes once an hour and is still in between. Taller windows show more of the landscape and wider ones two columns of clickable shortcuts. Start with `LUMEN_REDUCED_MOTION=1 lumen` for a still display or `NO_COLOR=1 lumen` for monochrome output.
 
 ## Sign in over SSH
 
 To check another machine from Lumen, use [**/remote**](console-remote.md). Save an SSH destination, switch between reports or open a console on the selected machine.
 
-An interactive SSH login opens with the Lumen artwork, the LumenStep and Debian versions and a snapshot of the machine: address, uptime, kernel, load, temperature, memory, disk and battery. Failed system services, a pending restart and firmware updates appear below with the command to run next. Everything is read locally. The artwork adapts to the width of the terminal, to 24-bit or 256 colors and to `NO_COLOR`.
+An interactive SSH login opens with the Lumen artwork, the LumenStep and Debian versions and a snapshot of the machine: address, uptime, kernel, load, temperature, memory, disk and battery. Failed system services, a pending restart and firmware updates appear below with the command to run next. Everything is read locally. The artwork shows the same lake as the console at the hour you signed in, by the clock of the machine you signed in to. It adapts to the width of the terminal, to 24-bit or 256 colors and to `NO_COLOR`.
 
 Scripts, `scp`, nested shells and tmux panes stay quiet. Create `~/.hushlogin` to turn the greeting off for your account.
 
