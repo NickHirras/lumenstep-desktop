@@ -30,7 +30,7 @@ class _FakeWorkspaces:
 
     @property
     def workspaces(self):
-        return [{'index': i, 'name': f'Desk {i + 1}', 'active': i == self.active} for i in range(self.count)]
+        return [{'index': i, 'name': f'Workspace {i + 1}', 'active': i == self.active} for i in range(self.count)]
 
     def add_listener(self, fn):
         self.listeners.append(fn)
@@ -190,6 +190,59 @@ class HomeScreenTests(unittest.TestCase):
         ws.shrink(2)
         self.assertEqual(broker._placed[a2].workspace, 1)
         self.assertEqual(broker._placed[a_all].workspace, -1)
+
+    def test_trash_never_holds_an_item_without_its_origin(self):
+        import errno
+        import shutil
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            files, info = root / 'Trash/files', root / 'Trash/info'
+            note, folder = root / 'note.txt', root / 'folder'
+            note.write_text('note')
+            folder.mkdir()
+            (folder / 'inside').write_text('inside')
+            record = info / 'note.txt.trashinfo'
+            full = OSError(errno.ENOSPC, 'No space left on device')
+            move = shutil.move
+            seen = []
+
+            def look(src, dest):
+                seen.append((info / f'{Path(dest).name}.trashinfo').read_text())
+                return move(src, dest)
+
+            def half(src, dest):
+                """A copy to another drive that fills up on the way."""
+                if Path(src).is_dir():
+                    shutil.copytree(src, dest)
+                    raise shutil.Error([(src, dest, '[Errno 28] No space left on device: x')])
+                Path(dest).write_text('n')
+                raise full
+
+            with patch.dict(os.environ, {'LUMEN_TRASH': str(files), 'HOME': str(root)}):
+                # What could not be moved stays where it was, and leaves nothing in Trash.
+                with patch.object(shutil, 'move', half):
+                    moved, errors = desktop_trash.move_paths_to_trash([str(note), str(folder)])
+                self.assertEqual(moved, [])
+                self.assertEqual(errors, [f'Could not move {n} to Trash: No space left on device'
+                                          for n in ('note.txt', 'folder')])
+                self.assertEqual([*files.iterdir(), *info.iterdir()], [])
+                self.assertEqual((note.read_text(), (folder / 'inside').read_text()), ('note', 'inside'))
+                # Without room for the record, nothing moves either.
+                with patch.object(desktop_trash, 'open', side_effect=full, create=True):
+                    self.assertEqual(desktop_trash.move_paths_to_trash([str(note)])[0], [])
+                self.assertTrue(note.is_file())
+                # Once the original has begun to go, what is in Trash stays there with its record.
+                with patch.object(shutil, 'move', lambda s, d: (shutil.copytree(s, d), half(note, root / 'x'))):
+                    desktop_trash.move_paths_to_trash([str(folder)])
+                self.assertEqual((files / 'folder/inside').read_text(), 'inside')
+                self.assertIn(f'Path={folder}', (info / 'folder.trashinfo').read_text())
+                # A name whose record is still there is taken, though the item is gone.
+                record.write_text('[Trash Info]\nPath=/elsewhere\n')
+                with patch.object(shutil, 'move', look):
+                    moved, errors = desktop_trash.move_paths_to_trash([str(note)])
+                self.assertEqual((moved, errors), ([str(files / 'note (2).txt')], []))
+                self.assertIn(f'Path={note}', seen[0])
+                self.assertIn('/elsewhere', record.read_text())
 
     def test_dock_trash_keep_both_trashinfo_and_refusals(self):
         with tempfile.TemporaryDirectory() as td:

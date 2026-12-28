@@ -6,6 +6,7 @@ from datetime import datetime
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 from urllib.parse import quote
 
@@ -79,21 +80,53 @@ def _is_refused_path(path: Path) -> str | None:
     return None
 
 
-def _unique_trash_name(files_dir: Path, name: str) -> str:
+def _reserve_trash_name(files_dir: Path, info_dir: Path, name: str, record: str) -> str:
+    """Write where an item comes from under a name that is free, and return that name.
+
+    The record comes before the item, as the Trash specification has it: an item is
+    never in Trash without its origin, whenever the computer stops.
+    """
     base = Path(name)
     cand = name
     idx = 2
-    while (files_dir / cand).exists() or (files_dir / cand).is_symlink():
+    while True:
+        info = info_dir / f'{cand}.trashinfo'
+        if not os.path.lexists(files_dir / cand):
+            try:
+                with open(info, 'x', encoding='utf-8') as stream:
+                    stream.write(record)
+                return cand
+            except FileExistsError:
+                pass
+            except OSError:
+                info.unlink(missing_ok=True)
+                raise
         if base.suffix and base.stem:
             cand = f'{base.stem} ({idx}){base.suffix}'
         else:
             cand = f'{name} ({idx})'
         idx += 1
-    return cand
+
+
+def _undo_move(src: Path, dest: Path, error: OSError) -> bool:
+    """After a move that failed: whether nothing of it is left in Trash.
+
+    To another drive the item is copied, then deleted. What a copy left goes while the
+    original is whole. Once deleting has begun, Trash has the only whole copy.
+    """
+    if os.path.lexists(dest) and os.path.lexists(src):
+        if not dest.is_dir() or dest.is_symlink():
+            dest.unlink(missing_ok=True)
+        elif isinstance(error, shutil.Error):    # The copy of a folder, not the deletion.
+            shutil.rmtree(dest, ignore_errors=True)
+    return not os.path.lexists(dest)
 
 
 def _reason(error: OSError) -> str:
     """“No space left on device”, without the number and path the exception adds."""
+    if isinstance(error, shutil.Error) and error.args and isinstance(error.args[0], list) and error.args[0]:
+        # The copy of a folder reports each file, as “[Errno 28] No space left on device: 'name'”.
+        return re.sub(r'\A\[Errno \d+\] ', '', str(error.args[0][0][-1])).split(': ')[0]
     return error.strerror or str(error)
 
 
@@ -124,22 +157,20 @@ def move_paths_to_trash(paths: list[str] | tuple[str, ...]) -> tuple[list[str], 
         if reason:
             errors.append(reason)
             continue
-        dest_name = _unique_trash_name(files_dir, src.name)
+        record = f'[Trash Info]\nPath={quote(str(src.absolute()), safe="/")}\nDeletionDate={stamp}\n'
+        try:
+            dest_name = _reserve_trash_name(files_dir, info_dir, src.name, record)
+        except OSError as exc:
+            errors.append(f'Could not move {src.name} to Trash: {_reason(exc)}')
+            continue
         dest = files_dir / dest_name
-        info_path = info_dir / f'{dest_name}.trashinfo'
-        abs_src = str(src.absolute())
         try:
             shutil.move(str(src), str(dest))
         except OSError as exc:
             errors.append(f'Could not move {src.name} to Trash: {_reason(exc)}')
+            if _undo_move(src, dest, exc):
+                (info_dir / f'{dest_name}.trashinfo').unlink(missing_ok=True)
             continue
-        try:
-            info_path.write_text(
-                f'[Trash Info]\nPath={quote(abs_src, safe="/")}\nDeletionDate={stamp}\n',
-                encoding='utf-8',
-            )
-        except OSError as exc:
-            errors.append(f'Moved {src.name} to Trash, but not where it came from, so it can’t be put back: {_reason(exc)}')
         moved.append(str(dest))
     return moved, errors
 
