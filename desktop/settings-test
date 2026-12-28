@@ -11,6 +11,15 @@ setting() {
     sleep .4
     click $(python3 -c 'import json,sys; x,y,*_ = json.load(open("/out/settings-frames.json"))[sys.argv[1]]; print(x+int(sys.argv[2]), y+int(sys.argv[3]))' "$1" "$settings_x" "$settings_y")
 }
+# What the desktop was told of: the theme, the accent and the tint.
+appearance() {
+    for _ in {1..100}; do
+        if grep -Fxq "$1" "$XDG_RUNTIME_DIR/lumen-appearance"; then return; fi
+        sleep .1
+    done
+    echo "Expected appearance $1, found $(cat "$XDG_RUNTIME_DIR/lumen-appearance")" >&2
+    return 1
+}
 search_settings() {
     wtype -M ctrl -k f -m ctrl -s 200 -d 45 "$1"
     sleep .45
@@ -68,23 +77,25 @@ test "$(lumen-capture status)" = picking
 setting swatch.7C3AED  # outside the panel
 sleep .65
 test "$(lumen-capture status)" = idle
-grep -Fx 'light 1766D8 0' "$XDG_RUNTIME_DIR/lumen-appearance"
+appearance 'light 1766D8 0'
 click 956 282
 setting accent
 sleep .7
-grep -Fx 'light 7C3AED 0' "$XDG_RUNTIME_DIR/lumen-appearance"
+appearance 'light 7C3AED 0'
 wtype -M ctrl -k z -m ctrl -s 350
-grep -Fx 'light 1766D8 0' "$XDG_RUNTIME_DIR/lumen-appearance"
+appearance 'light 1766D8 0'
 setting mode.1
+appearance 'dark 1766D8 0'
 setting swatch.E11D48
+appearance 'dark E11D48 0'
 setting tint
 point 1599 999
-grep -Fx 'dark E11D48 1' "$XDG_RUNTIME_DIR/lumen-appearance"
+appearance 'dark E11D48 1'
 grim /out/settings-dark.png
 wtype -M ctrl -k z -m ctrl -s 350
-grep -Fx 'dark E11D48 0' "$XDG_RUNTIME_DIR/lumen-appearance"
+appearance 'dark E11D48 0'
 wtype -M ctrl -M shift -k z -m shift -m ctrl -s 350
-grep -Fx 'dark E11D48 1' "$XDG_RUNTIME_DIR/lumen-appearance"
+appearance 'dark E11D48 1'
 setting mode.2
 point 1599 999
 grim /out/settings-auto.png

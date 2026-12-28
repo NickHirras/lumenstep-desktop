@@ -17,7 +17,7 @@ click() {
     sleep .35
 }
 expect_active() {
-    for _ in {1..50}; do
+    for _ in {1..200}; do
         if wlrctl toplevel list state:active | grep -q "^$1:"; then return; fi
         sleep .1
     done
@@ -37,6 +37,19 @@ window_id() {
     echo "Expected a window of $1" >&2
     wlrctl toplevel list >&2
     exit 1
+}
+# Click a menu's title, wait until the menu is drawn, then click the command.
+choose() {
+    local under=210,60\ 40x40
+    point "$1" "$2"
+    grim -t ppm -g "$under" /tmp/under-menu.ppm
+    echo down >&3; sleep .06; echo up >&3
+    for _ in {1..100}; do
+        if ! grim -t ppm -g "$under" - | cmp -s - /tmp/under-menu.ppm; then break; fi
+        sleep .1
+    done
+    sleep .35
+    click "$3" "$4"
 }
 launch() {
     click "$1" 960
@@ -88,6 +101,12 @@ if [[ -n ${LUMEN_DRAG_TEST:-} ]]; then
     exit 0
 fi
 point 1599 999
+# The first click goes to the Dock, so wait until it is drawn.
+for _ in {1..100}; do
+    dock=$(grim -g '500,930 600x60' - | python3 -c 'import sys; from PIL import Image; print(len(set(Image.open(sys.stdin.buffer).convert("RGB").getdata())))')
+    if ((dock > 1500)); then break; fi
+    sleep .1
+done
 grim /out/wallpaper.png
 source /desktop/native-apps-test
     wlrctl toplevel minimize app_id:LumenMail
@@ -264,25 +283,26 @@ PY
         expect_active "$id"
         click 921 411
         if [[ $app == mousepad ]]; then
-            click 200 18
-            click 263 185   # Edit → Paste
+            choose 200 18 263 185   # Edit → Paste
         else
             wtype -M ctrl -k v -m ctrl
         fi
         sleep .4
         wtype -d 25 " $app"
-        sleep .25
-        if [[ $app == mousepad ]]; then
-            click 200 18
-            click 263 314   # Edit → Select All
-            click 200 18
-            click 263 155   # Edit → Copy
-        else
-            wtype -M ctrl -k a -s 200 -k c -m ctrl
-        fi
-        sleep .5
+        # The marker has arrived once a copy of everything holds it.
+        for _ in {1..10}; do
+            sleep .25
+            if [[ $app == mousepad ]]; then
+                choose 200 18 263 314   # Edit → Select All
+                choose 200 18 263 155   # Edit → Copy
+            else
+                wtype -M ctrl -k a -s 200 -k c -m ctrl
+            fi
+            sleep .5
+            timeout 3 wl-paste -n >"/out/$app-clipboard.txt" || true
+            if grep -q "$app" "/out/$app-clipboard.txt"; then break; fi
+        done
         grim "/out/$app-selected.png"
-        timeout 3 wl-paste -n >"/out/$app-clipboard.txt"
         grep -q 'The light before sunrise' "/out/$app-clipboard.txt"
         grep -q "$app" "/out/$app-clipboard.txt"
     done

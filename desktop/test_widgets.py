@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import io
 import json
 import math
 import os
@@ -5001,15 +5002,40 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
                                           if w['widget_id'] == habit_id and not w['flipped']), None), timeout=4.0)
         plus = next(_buttons(habit['tree']))['frame']
         up_next = _widget_rpc(sock_path)['widgets'][2]
+
+        def screen():
+            from PIL import Image
+            shot = subprocess.run(['grim', '-t', 'ppm', '-'], check=True, capture_output=True).stdout
+            return Image.open(io.BytesIO(shot)).convert('RGB')
+
+        def changed(before, pixels):
+            """Wait until that much of the screen looks different, and return how it looks then."""
+            from PIL import ImageChops
+
+            def look():
+                red, green, blue = ImageChops.difference(before, screen()).split()
+                most = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+                return sum(most.histogram()[4:]) > pixels
+            try:
+                _wait_until(look, timeout=10.0)
+            except AssertionError:
+                _grim(shots_dir / 'widgets-card-menu.png')
+                raise
+            time.sleep(0.2)
+            return screen()
+
         for x, y in ((up_next['x'] + 60, up_next['y'] + 120),
                      (habit['x'] + plus['x'] + plus['w'] / 2, habit['y'] + plus['y'] + plus['h'] / 2)):
             subprocess.run(['wlrctl', 'pointer', 'move', '-10000', '-10000'], check=True)
             subprocess.run(['wlrctl', 'pointer', 'move', str(int(x)), str(int(y))], check=True)
+            before = screen()
             subprocess.run(['wlrctl', 'pointer', 'click', 'right'], check=True)
-            time.sleep(0.7)
+            opened = changed(before, 12000)
         _grim(shots_dir / 'widgets-card-menu.png')
         # The headless seat has no keyboard until wtype attaches one, so let it settle first.
-        subprocess.run(['wtype', '-s', '300', 'rem', '-s', '150', '-k', 'Return', '-s', '100'], check=True)
+        subprocess.run(['wtype', '-s', '300', 'rem', '-s', '100'], check=True)
+        changed(opened, 1000)
+        subprocess.run(['wtype', '-s', '300', '-k', 'Return', '-s', '100'], check=True)
         left = _wait_until(lambda: (lambda ids: ids if habit_id not in ids else None)(
             [w['widget_id'] for w in _widget_rpc(sock_path)['widgets']]), timeout=5.0)
         assert len(left) == 2, f'Remove from the card menu took the wrong card: {left}'
@@ -5466,7 +5492,7 @@ def run_display_integration(shots_dir: Path) -> None:
         assert [(o['name'], o['x'], o['width']) for o in outputs] == [(left, 0, 1920), (right, 1920, 1536)], outputs
 
         _widget_rpc(sock_path, {'op': 'place_template', 'template_id': 'someones-sky', 'output': right})
-        wid = _widget_rpc(sock_path)['widgets'][0]['widget_id']
+        wid = _wait_until(lambda: _widget_rpc(sock_path)['widgets'], timeout=8.0)[0]['widget_id']
         row = widget(wid)
         assert row['output'] == right, row
         _widget_rpc(sock_path, {'op': 'widget_move', 'widget_id': wid, 'output': right, 'x': 408, 'y': 252})
