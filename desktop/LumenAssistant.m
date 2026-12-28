@@ -2544,6 +2544,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [effortIDs release];
     [selectedThreadID release];
     [lastSyncedDraftThreadID release];
+    [shownApprovalID release];
     [window setDelegate:nil];
     [window release];
     [super dealloc];

@@ -18,7 +18,6 @@ import re
 import socket
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import threading
 from urllib.parse import quote
@@ -2315,11 +2314,8 @@ class ActionsBroker:
                         })
             except Exception as exc:
                 if not handle._cancel_event.is_set():
-                    # These two carry a sentence for the person. Anything else is a fault of ours.
-                    said = str(exc) if type(exc) in (RuntimeError, ValueError) else ''
-                    if not said:
-                        print(f'Actions: {type(exc).__name__}: {exc}', file=sys.stderr)
-                    msg = _strip_controls(said or 'Something went wrong before the answer was finished. Try again.')[:240]
+                    msg = _strip_controls(assistant_drivers.words(
+                        exc, 'Something went wrong before the answer was finished. Try again.'))[:240]
                     result_box['error'] = msg
                     if self._active_ai_req_id == req_id:
                         self._deliver_ui_payload({

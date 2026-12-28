@@ -90,7 +90,7 @@ def check(tool, binary, work):
         try:
             drivers.run_acp_turn(binary, req, drivers.TurnCallbacks(), drivers.BaseTurnHandle())
         except RuntimeError as exc:
-            assert 'authentication required' in str(exc).lower() or (not image and 'does not accept images' in str(exc))
+            assert 'authentication required' in str(exc).lower() or (not image and 'does not accept pictures' in str(exc))
         else:
             raise AssertionError('Antigravity accepted a signed-out request')
         return 'ACP initialized, ' + ('image input advertised, sign-in checked' if image else 'image input refused')
@@ -105,7 +105,7 @@ def check(tool, binary, work):
             drivers.run_acp_turn(binary, req, drivers.TurnCallbacks(), drivers.BaseTurnHandle(),
                                  is_agy=False, is_copilot=True)
         except RuntimeError as exc:
-            assert 'authentication required' in str(exc).lower() or (not image and 'does not accept images' in str(exc))
+            assert 'authentication required' in str(exc).lower() or (not image and 'does not accept pictures' in str(exc))
         else:
             raise AssertionError('Copilot accepted a signed-out request')
         provider_roundtrip.check(tool, work, req.image)

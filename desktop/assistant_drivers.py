@@ -25,6 +25,7 @@ import shutil
 import signal
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1648,7 +1649,7 @@ class _AgentRpc:
             if (now - started >= timeout) if timeout is not None else (now - self._heard >= self.IDLE):
                 with self._lock:
                     self._pending.pop(rid, None)
-                raise TimeoutError(f'{self.agent.name} did not answer. Try again.')
+                raise RuntimeError(f'{self.agent.name} did not answer. Try again.')
         if 'error' in box:
             error = box['error']
             words = error.get('message') if isinstance(error, dict) else error
@@ -1822,6 +1823,15 @@ _ACP_QUESTIONS = {
     'read': 'Read these files?', 'edit': 'Change these files?', 'delete': 'Delete these files?',
     'move': 'Move these files?', 'execute': 'Run this command?', 'fetch': 'Open this web address?',
 }
+
+
+def words(exc: Exception, fallback: str) -> str:
+    """What went wrong, for a person. Only our own errors carry a sentence. Any other goes to the session log."""
+    ours = isinstance(exc, (RuntimeError, ValueError)) and not isinstance(exc, (json.JSONDecodeError, UnicodeError))
+    if ours and str(exc):
+        return str(exc)
+    print(f'Assistant: {type(exc).__name__}: {exc}'[:500], file=sys.stderr)
+    return fallback
 
 
 def _ask(cb: TurnCallbacks, title: str, tool: str, args: dict) -> bool:
@@ -2140,7 +2150,7 @@ def run_codex_turn(
             if handle._cancel_event.is_set() or rpc.closed.is_set():
                 break
             if time.monotonic() - rpc._heard >= rpc.IDLE:
-                raise TimeoutError('Codex did not answer. Try again.')
+                raise RuntimeError('Codex did not answer. Try again.')
         if not completed and not handle._cancel_event.is_set():
             raise rpc.failure or RuntimeError('Codex did not finish the turn. Check the conversation before retrying.')
         if turn_usage is not None:

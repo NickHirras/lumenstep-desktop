@@ -1437,7 +1437,7 @@ class AssistantBroker(CheckpointActions):
         try:
             proc = self._open_terminal(shlex.join(login_argv))
         except OSError as exc:
-            self._last_error = str(exc) or 'Could not open Terminal for sign-in.'
+            self._last_error = assistant_drivers.words(exc, 'Terminal could not be opened to sign in. Try again.')
             self._emit_change()
             return False
         opened_note = f"Opened {spec['name']} sign-in in Terminal."
@@ -1517,7 +1517,7 @@ class AssistantBroker(CheckpointActions):
             try:
                 self._open_terminal(script)
             except OSError as exc:
-                error = str(exc) or 'Could not open Terminal for the installer.'
+                error = assistant_drivers.words(exc, 'Terminal could not be opened for the installer. Try again.')
             else:
                 note = f'Opened the {name} installer in Terminal.'
                 self._refresh_after(lambda: self._wait_for_cli(bin_name))
@@ -3914,7 +3914,7 @@ class AssistantBroker(CheckpointActions):
                     # A provider error can echo the request body.
                     err_msg = f'{prov_name} could not process this image. Check image support or use local OCR.'
                 else:
-                    err_msg = str(exc) or f'{prov_name} failed to complete the turn.'
+                    err_msg = assistant_drivers.words(exc, f'{prov_name} stopped before it finished. Try again.')
         finally:
             self._finish_checkpoint(thread_id, msg_id)
             mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None

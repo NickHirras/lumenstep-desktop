@@ -539,6 +539,13 @@ sys.exit(1)
         self.assertFalse(worker.is_alive(), 'the turn is still waiting')
         return box
 
+    @staticmethod
+    def _ended(pid):
+        try:
+            return Path(f'/proc/{pid}/stat').read_text().split()[2] == 'Z'
+        except OSError:
+            return True
+
     def test_stop_ends_an_agent_that_will_not_and_what_it_started(self):
         # It ignores the polite request, and its command keeps the output open.
         mark = self.home / 'child'
@@ -557,8 +564,7 @@ time.sleep(60)
                 self._turn(run, handle=handle, seconds=6)
                 self.assertLess(time.monotonic() - started, 5)
                 child = int(mark.read_text())
-                self._until(lambda: not Path(f'/proc/{child}').exists()
-                            or Path(f'/proc/{child}/stat').read_text().split()[2] == 'Z')
+                self._until(lambda: self._ended(child))
         # Stop pressed before the agent has started still counts.
         handle = BaseTurnHandle()
         handle.cancel()
@@ -3510,6 +3516,18 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         desktop.clipboard.shutdown()
         if desktop.layers:
             desktop.layers.stop()
+
+
+class WordsForAPersonTests(unittest.TestCase):
+    def test_only_our_own_sentences_reach_a_person(self):
+        words = assistant_drivers.words
+        with patch('sys.stderr') as log:
+            self.assertEqual(words(RuntimeError('Codex is not installed.'), 'Try again.'), 'Codex is not installed.')
+            log.write.assert_not_called()
+            for fault in (OSError(2, 'No such file or directory'), KeyError('choices'), RuntimeError(),
+                          UnicodeDecodeError('utf-8', b'x', 0, 1, 'invalid start byte'), json.JSONDecodeError('Expecting value', '', 0)):
+                self.assertEqual(words(fault, 'Try again.'), 'Try again.')
+            log.write.assert_called()
 
 
 if __name__ == '__main__':

@@ -165,6 +165,6 @@ for line in sys.stdin:
                                  [dict(type='image', **expected), dict(type='text', text=req.prompt)])
                 output.unlink()
         (self.home/'unsupported').touch()
-        with self.assertRaisesRegex(RuntimeError, 'does not accept images'):
+        with self.assertRaisesRegex(RuntimeError, 'does not accept pictures'):
             drivers.run_acp_turn(str(fake), req, drivers.TurnCallbacks(), drivers.BaseTurnHandle())
         self.assertFalse(output.exists())
