@@ -1216,6 +1216,587 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
 }
 @end
 
+enum { FQBtnActivity = 0, FQBtnClose = 1, FQBtnKill = 2 };
+enum { FQFocusList = -1, FQFocusActivity = 0, FQFocusClose = 1, FQFocusKill = 2 };
+
+@interface ForceQuitView : ShellDialog <LMAccessibleCollection> {
+    NSArray *rows;
+    NSMutableArray *rowIcons;
+    NSDictionary *confirmInfo;
+    NSImage *confirmIcon;
+    NSRect card, listRect, buttons[3];
+    LMControlMotion buttonMotion[3];
+    int selected, hoverRow, focusTarget;
+    CGFloat scrollY;
+    BOOL lowMemory, hasActivity, confirming, dark;
+    NSString *title, *subtitle, *memorySummary, *statusText;
+}
+@end
+
+@implementation ForceQuitView
+- (BOOL)acceptsFirstResponder { return YES; }
+- (id)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    selected = 0;
+    hoverRow = -1;
+    focusTarget = FQFocusClose;
+    return self;
+}
+- (void)layoutParts {
+    CGFloat w = NSWidth([self bounds]);
+    CGFloat h = NSHeight([self bounds]);
+    card = NSMakeRect(20.0, 24.0, MAX(280.0, w - 40.0), MAX(172.0, h - 44.0));
+    CGFloat padX = 22.0;
+    CGFloat btnH = 36.0;
+    CGFloat btnY = NSMinY(card) + 18.0;
+    BOOL showAct = !confirming && hasActivity && NSWidth(card) >= 390.0;
+    CGFloat killW = confirming ? 116.0 : 120.0;
+    CGFloat closeW = 92.0;
+    CGFloat killX = NSMaxX(card) - padX - killW;
+    CGFloat closeX = killX - 10.0 - closeW;
+    buttons[FQBtnKill] = NSMakeRect(killX, btnY, killW, btnH);
+    buttons[FQBtnClose] = NSMakeRect(closeX, btnY, closeW, btnH);
+    buttons[FQBtnActivity] = showAct
+        ? NSMakeRect(NSMinX(card) + padX, btnY, 134.0, btnH)
+        : NSZeroRect;
+
+    CGFloat headerH = ([memorySummary length] && NSWidth(card) < 380.0) ? 96.0 : 76.0;
+    CGFloat listTop = NSMaxY(card) - headerH;
+    CGFloat listBottom = NSMaxY(buttons[FQBtnClose]) + 28.0;
+    listRect = NSMakeRect(NSMinX(card) + padX, listBottom, NSWidth(card) - 2.0 * padX,
+                          MAX(80.0, listTop - listBottom));
+}
+- (void)clampScroll {
+    CGFloat rowH = 46.0;
+    CGFloat contentH = (CGFloat)[rows count] * rowH;
+    CGFloat maxScroll = MAX(0.0, contentH - NSHeight(listRect));
+    if (scrollY < 0.0) scrollY = 0.0;
+    if (scrollY > maxScroll) scrollY = maxScroll;
+}
+- (void)ensureSelectedVisible {
+    CGFloat rowH = 46.0;
+    CGFloat top = (CGFloat)selected * rowH;
+    CGFloat bottom = top + rowH;
+    if (top < scrollY) scrollY = top;
+    else if (bottom > scrollY + NSHeight(listRect)) scrollY = bottom - NSHeight(listRect);
+    [self clampScroll];
+}
+- (void)update:(NSDictionary *)message {
+    BOOL wasConfirming = confirming;
+    BOOL wasEmpty = (rows == nil);
+    [super update:message];
+    hover = pressed = -1;
+    hoverRow = -1;
+    title = [state objectForKey:@"title"] ?: @"Force Quit Applications";
+    subtitle = [state objectForKey:@"subtitle"] ?: @"";
+    memorySummary = [state objectForKey:@"memorySummary"] ?: @"";
+    statusText = [state objectForKey:@"status"] ?: @"";
+    lowMemory = number(state, @"lowMemory") != 0;
+    hasActivity = number(state, @"hasActivity") != 0;
+    dark = number(state, @"dark") != 0;
+
+    [rows release];
+    rows = [[state objectForKey:@"rows"] retain];
+    [rowIcons release];
+    rowIcons = [NSMutableArray new];
+    for (NSDictionary *item in rows) {
+        NSString *enc = [item objectForKey:@"image"];
+        if ([enc isKindOfClass:[NSString class]] && [enc length] > 0)
+            [rowIcons addObject:shellImage(enc)];
+        else
+            [rowIcons addObject:[NSNull null]];
+    }
+
+    NSDictionary *nextConfirm = [state objectForKey:@"confirm"];
+    confirming = [nextConfirm isKindOfClass:[NSDictionary class]];
+    [confirmInfo release];
+    confirmInfo = confirming ? [nextConfirm retain] : nil;
+    [confirmIcon release];
+    confirmIcon = nil;
+    if (confirming) {
+        NSString *cenc = [confirmInfo objectForKey:@"image"];
+        if ([cenc isKindOfClass:[NSString class]] && [cenc length] > 0)
+            confirmIcon = [shellImage(cenc) retain];
+    }
+
+    int count = (int)[rows count];
+    int incomingSel = number(state, @"selected");
+    selected = count > 0 ? MAX(0, MIN(count - 1, incomingSel)) : 0;
+
+    [self layoutParts];
+    [self clampScroll];
+    if (confirming && !wasConfirming) {
+        focusTarget = FQFocusClose; // Cancel always holds initial focus on destructive confirm.
+    } else if (!confirming && (wasConfirming || wasEmpty)) {
+        focusTarget = FQFocusClose;
+    } else if (!confirming && count == 0 && focusTarget == FQFocusKill) {
+        focusTarget = FQFocusClose;
+    }
+}
+- (NSRect)rowRectAtIndex:(int)index {
+    CGFloat rowH = 46.0;
+    CGFloat topY = NSMaxY(listRect) - (CGFloat)(index + 1) * rowH + scrollY;
+    return NSMakeRect(NSMinX(listRect), topY, NSWidth(listRect), rowH);
+}
+- (int)hitRowAtPoint:(NSPoint)p {
+    if (confirming || !NSPointInRect(p, listRect)) return -1;
+    CGFloat offsetFromTop = NSMaxY(listRect) - p.y + scrollY;
+    int idx = (int)floor(offsetFromTop / 46.0);
+    return (idx >= 0 && idx < (int)[rows count]) ? idx : -1;
+}
+- (int)hit:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (!NSIsEmptyRect(buttons[FQBtnActivity]) && NSPointInRect(p, buttons[FQBtnActivity])) return FQBtnActivity;
+    if (NSPointInRect(p, buttons[FQBtnClose])) return FQBtnClose;
+    if (NSPointInRect(p, buttons[FQBtnKill])) {
+        if (confirming || [rows count] > 0) return FQBtnKill;
+        return -1;
+    }
+    return NSPointInRect(p, card) ? -1 : -2;
+}
+- (void)mouseMoved:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    int nextBtn = [self hit:event];
+    int nextRow = [self hitRowAtPoint:p];
+    if (hover != nextBtn || hoverRow != nextRow) {
+        hover = nextBtn;
+        hoverRow = nextRow;
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)mouseExited:(NSEvent *)event {
+    if (hover != -1 || hoverRow != -1) {
+        hover = -1;
+        hoverRow = -1;
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)scrollWheel:(NSEvent *)event {
+    if (confirming) return;
+    CGFloat dy = [event deltaY];
+    if (fabs(dy) < 0.01) return;
+    scrollY -= dy * 28.0;
+    [self clampScroll];
+    [self setNeedsDisplay:YES];
+}
+- (void)activateButton:(int)btn {
+    if (confirming) {
+        if (btn == FQBtnKill) [self respond:@"confirm_kill" index:selected];
+        else if (btn == FQBtnClose) [self respond:@"cancel" index:0];
+        return;
+    }
+    if (btn == FQBtnClose) [self respond:@"cancel" index:0];
+    else if (btn == FQBtnActivity) [self respond:@"activity" index:0];
+    else if (btn == FQBtnKill && [rows count] > 0) [self respond:@"request_kill" index:selected];
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    int btn = [self hit:event];
+    if (btn >= 0) {
+        pressed = btn;
+        focusTarget = btn;
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    if (btn == -2) {
+        if (!confirming) [self respond:@"cancel" index:0];
+        return;
+    }
+    int row = [self hitRowAtPoint:p];
+    if (row >= 0) {
+        selected = row;
+        focusTarget = FQFocusList;
+        [self respond:@"select" index:selected];
+        if ([event clickCount] >= 2) {
+            [self respond:@"request_kill" index:selected];
+        }
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)mouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
+- (void)mouseUp:(NSEvent *)event {
+    if (pressed >= 0 && pressed == [self hit:event]) [self activateButton:pressed];
+    pressed = -1;
+    [self setNeedsDisplay:YES];
+}
+- (void)cycleFocusBackward:(BOOL)backward {
+    if (confirming) {
+        focusTarget = (focusTarget == FQFocusClose) ? FQFocusKill : FQFocusClose;
+        return;
+    }
+    int order[4];
+    int n = 0;
+    if ([rows count] > 0) order[n++] = FQFocusList;
+    if (!NSIsEmptyRect(buttons[FQBtnActivity])) order[n++] = FQFocusActivity;
+    order[n++] = FQFocusClose;
+    if ([rows count] > 0) order[n++] = FQFocusKill;
+    int pos = 0;
+    for (int i = 0; i < n; i++) {
+        if (order[i] == focusTarget) { pos = i; break; }
+    }
+    focusTarget = order[(pos + (backward ? n - 1 : 1)) % n];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *chars = [event charactersIgnoringModifiers];
+    if (![chars length]) return;
+    unichar key = [chars characterAtIndex:0];
+    BOOL shift = ([event modifierFlags] & NSShiftKeyMask) != 0;
+
+    if (key == 27) {
+        [self respond:@"cancel" index:0];
+        return;
+    }
+    if (confirming) {
+        if (key == NSTabCharacter || key == NSBackTabCharacter ||
+            key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey) {
+            [self cycleFocusBackward:(key == NSBackTabCharacter || key == NSLeftArrowFunctionKey ||
+                                      (key == NSTabCharacter && shift))];
+            [self setNeedsDisplay:YES];
+        } else if (key == NSCarriageReturnCharacter || key == NSEnterCharacter) {
+            // HIG: Return never confirms a permanent loss.
+            [self activateButton:FQFocusClose];
+        } else if (key == ' ') {
+            if (![event isARepeat]) [self activateButton:focusTarget];
+        }
+        return;
+    }
+
+    int count = (int)[rows count];
+    if (key == NSUpArrowFunctionKey && count > 0) {
+        selected = MAX(0, selected - 1);
+        focusTarget = FQFocusList;
+        [self ensureSelectedVisible];
+        [self respond:@"select" index:selected];
+        [self setNeedsDisplay:YES];
+    } else if (key == NSDownArrowFunctionKey && count > 0) {
+        selected = MIN(count - 1, selected + 1);
+        focusTarget = FQFocusList;
+        [self ensureSelectedVisible];
+        [self respond:@"select" index:selected];
+        [self setNeedsDisplay:YES];
+    } else if (key == NSHomeFunctionKey && count > 0) {
+        selected = 0;
+        focusTarget = FQFocusList;
+        [self ensureSelectedVisible];
+        [self respond:@"select" index:selected];
+        [self setNeedsDisplay:YES];
+    } else if (key == NSEndFunctionKey && count > 0) {
+        selected = count - 1;
+        focusTarget = FQFocusList;
+        [self ensureSelectedVisible];
+        [self respond:@"select" index:selected];
+        [self setNeedsDisplay:YES];
+    } else if (key == NSTabCharacter || key == NSBackTabCharacter) {
+        [self cycleFocusBackward:(key == NSBackTabCharacter || shift)];
+        [self setNeedsDisplay:YES];
+    } else if (key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey) {
+        if (focusTarget != FQFocusList) {
+            [self cycleFocusBackward:(key == NSLeftArrowFunctionKey)];
+            [self setNeedsDisplay:YES];
+        }
+    } else if (key == NSCarriageReturnCharacter || key == NSEnterCharacter || key == ' ') {
+        if ([event isARepeat]) return;
+        if (focusTarget == FQFocusList) {
+            if (count > 0) [self respond:@"request_kill" index:selected];
+        } else {
+            [self activateButton:focusTarget];
+        }
+    } else if (count > 0 && key >= 33 && key < 127) {
+        // Prefix jump in list mode.
+        NSString *prefix = [[chars substringToIndex:1] lowercaseString];
+        for (int step = 1; step <= count; step++) {
+            int idx = (selected + step) % count;
+            NSString *nm = [[[rows objectAtIndex:idx] objectForKey:@"name"] lowercaseString];
+            if ([nm hasPrefix:prefix]) {
+                selected = idx;
+                focusTarget = FQFocusList;
+                [self ensureSelectedVisible];
+                [self respond:@"select" index:selected];
+                [self setNeedsDisplay:YES];
+                break;
+            }
+        }
+    }
+}
+- (void)drawActionButton:(int)idx title:(NSString *)label destructive:(BOOL)destructive enabled:(BOOL)enabled {
+    NSRect box = buttons[idx];
+    if (NSIsEmptyRect(box)) return;
+    BOOL isHover = enabled && (hover == idx);
+    BOOL isPressed = enabled && (pressed == idx);
+    LMControlUpdate(&buttonMotion[idx], self, enabled, isHover, isPressed, NO);
+    CGFloat press = (isPressed && LMReducedMotion())
+        ? 1.0 : MIN(1.25, MAX(0.0, buttonMotion[idx].press.value));
+    CGFloat pillR = MIN(18.0, NSHeight(box) * 0.5);
+    CGFloat radius = LMInterpolateRadius(pillR, 8.0, press);
+
+    NSColor *fill = destructive
+        ? LMRawColor(LMPaletteCurrent().criticalFill)
+        : [ink colorWithAlphaComponent:enabled ? 0.09 : 0.04];
+    NSBezierPath *face = dialogBox(box, radius, fill);
+    if (!destructive) {
+        [[ink colorWithAlphaComponent:enabled ? 0.16 : 0.09] setStroke];
+        [face setLineWidth:1.0];
+        [face stroke];
+    }
+    CGFloat wash = buttonMotion[idx].wash.value;
+    if (isPressed && LMReducedMotion()) wash = LMOpacityPressed;
+    else if (isHover && LMReducedMotion()) wash = LMOpacityHover;
+    if (enabled && wash > 0.002) {
+        dialogBox(box, radius, [(destructive ? [NSColor blackColor] : ink) colorWithAlphaComponent:wash]);
+    }
+    if (focusTarget == idx && enabled) {
+        [accent setStroke];
+        CGFloat ringR = LMInterpolateRadius(pillR + 2.0, 10.0, press);
+        NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, -3.0, -3.0)
+                                                             xRadius:ringR yRadius:ringR];
+        [ring setLineWidth:LMStrokeFocus];
+        [ring stroke];
+    }
+    NSColor *fg = destructive ? [NSColor whiteColor] : (enabled ? ink : [muted colorWithAlphaComponent:0.55]);
+    [self label:label box:box color:fg size:13.0 bold:YES];
+}
+- (void)drawRect:(NSRect)rect {
+    NSRectFillUsingOperation(rect, NSCompositeClear);
+    [self layoutParts];
+    [self plate:card radius:18.0];
+
+    CGFloat padX = 22.0;
+    CGFloat leftX = NSMinX(card) + padX;
+    CGFloat innerW = NSWidth(card) - 2.0 * padX;
+
+    if (confirming) {
+        CGFloat topY = NSMaxY(card) - 26.0;
+        CGFloat textX = leftX;
+        if (confirmIcon) {
+            NSRect iconBox = NSMakeRect(leftX, topY - 44.0, 44.0, 44.0);
+            [confirmIcon drawInRect:iconBox fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1.0];
+            textX = NSMaxX(iconBox) + 16.0;
+        }
+        CGFloat textW = NSMaxX(card) - padX - textX;
+        NSString *heading = [confirmInfo objectForKey:@"heading"] ?: @"Force quit application?";
+        NSString *body = [confirmInfo objectForKey:@"body"] ?: @"Unsaved changes will be lost.";
+        NSString *detail = [confirmInfo objectForKey:@"detail"] ?: @"";
+
+        NSDictionary *hAttrs = [self attributes:ink size:16.0 bold:YES];
+        [LMFit(heading, textW, hAttrs) drawAtPoint:NSMakePoint(textX, topY - 22.0) withAttributes:hAttrs];
+        NSDictionary *bAttrs = [self attributes:muted size:13.0 bold:NO];
+        [body drawInRect:NSMakeRect(textX, topY - 62.0, textW, 34.0) withAttributes:bAttrs];
+
+        if ([detail length] > 0) {
+            NSDictionary *dAttrs = [self attributes:muted size:12.0 bold:NO];
+            NSSize ds = LMMeasureTabularString(detail, dAttrs);
+            CGFloat pillW = MIN(textW, ceil(ds.width) + 20.0);
+            NSRect pill = NSMakeRect(textX, topY - 90.0, pillW, 24.0);
+            NSBezierPath *p = dialogBox(pill, 8.0, [ink colorWithAlphaComponent:0.06]);
+            [[ink colorWithAlphaComponent:0.11] setStroke];
+            [p setLineWidth:1.0];
+            [p stroke];
+            LMDrawTabularString(LMFitTabular(detail, pillW - 16.0, dAttrs),
+                                NSMakePoint(NSMinX(pill) + 10.0, round(NSMidY(pill) - ds.height * 0.5)),
+                                dAttrs);
+        }
+
+        [self drawActionButton:FQBtnClose title:@"Cancel" destructive:NO enabled:YES];
+        [self drawActionButton:FQBtnKill title:@"Force Quit" destructive:YES enabled:YES];
+        return;
+    }
+
+    // Header: title, tabular memory badge, and subtitle.
+    CGFloat topY = NSMaxY(card) - 20.0;
+    CGFloat titleW = innerW;
+    BOOL compactHeader = NSWidth(card) < 380.0;
+    if ([memorySummary length] > 0) {
+        NSDictionary *mAttrs = [self attributes:lowMemory ? LMRawColor(dark ? 0xff7b87 : 0xb3261e) : muted
+                                           size:11.5 bold:lowMemory];
+        NSSize ms = LMMeasureTabularString(memorySummary, mAttrs);
+        CGFloat pillW = MIN(innerW, ceil(ms.width) + 18.0);
+        NSRect mPill = compactHeader
+            ? NSMakeRect(leftX, topY - 46.0, pillW, 22.0)
+            : NSMakeRect(NSMaxX(card) - padX - pillW, topY - 22.0, pillW, 22.0);
+        NSColor *mFill = lowMemory
+            ? [LMRawColor(LMPaletteCurrent().criticalFill) colorWithAlphaComponent:dark ? 0.24 : 0.12]
+            : [ink colorWithAlphaComponent:0.07];
+        dialogBox(mPill, 11.0, mFill);
+        LMDrawTabularString(LMFitTabular(memorySummary, pillW - 14.0, mAttrs),
+                            NSMakePoint(NSMinX(mPill) + 9.0, round(NSMidY(mPill) - ms.height * 0.5)),
+                            mAttrs);
+        if (!compactHeader) titleW = MAX(100.0, NSMinX(mPill) - leftX - 10.0);
+    }
+
+    NSDictionary *tAttrs = [self attributes:ink size:15.5 bold:YES];
+    [LMFit(title, titleW, tAttrs) drawAtPoint:NSMakePoint(leftX, topY - 20.0) withAttributes:tAttrs];
+
+    NSDictionary *sAttrs = [self attributes:muted size:12.0 bold:NO];
+    CGFloat subY = compactHeader ? (topY - 82.0) : (topY - 58.0);
+    [subtitle drawInRect:NSMakeRect(leftX, subY, innerW, 28.0) withAttributes:sAttrs];
+
+    // Recessed application list plate.
+    NSBezierPath *well = dialogBox(listRect, 12.0, [ink colorWithAlphaComponent:dark ? 0.06 : 0.035]);
+    [[ink colorWithAlphaComponent:0.12] setStroke];
+    [well setLineWidth:1.0];
+    [well stroke];
+
+    if (focusTarget == FQFocusList && [rows count] > 0) {
+        [accent setStroke];
+        NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(listRect, -2.0, -2.0)
+                                                             xRadius:14.0 yRadius:14.0];
+        [ring setLineWidth:LMStrokeFocus];
+        [ring stroke];
+    }
+
+    int count = (int)[rows count];
+    if (count == 0) {
+        [self label:@"No applications are running" box:listRect color:muted size:13.0 bold:NO];
+    } else {
+        [NSGraphicsContext saveGraphicsState];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(listRect, 1.0, 1.0) xRadius:11.0 yRadius:11.0] addClip];
+
+        CGFloat rowH = 46.0;
+        NSColor *dangerInk = LMRawColor(dark ? 0xff7b87 : 0xc62828);
+        NSColor *amberInk = LMRawColor(dark ? 0xffc46b : 0x9a5b00);
+
+        for (int i = 0; i < count; i++) {
+            NSRect r = [self rowRectAtIndex:i];
+            if (!NSIntersectsRect(r, listRect)) continue;
+            NSDictionary *item = [rows objectAtIndex:i];
+            BOOL isSel = (i == selected);
+            BOOL isHov = (i == hoverRow);
+
+            NSRect hi = NSInsetRect(r, 4.0, 2.0);
+            if (isSel) {
+                NSBezierPath *selBox = dialogBox(hi, 9.0, [accent colorWithAlphaComponent:dark ? 0.24 : 0.14]);
+                [[accent colorWithAlphaComponent:0.45] setStroke];
+                [selBox setLineWidth:1.0];
+                [selBox stroke];
+            } else if (isHov) {
+                dialogBox(hi, 9.0, [ink colorWithAlphaComponent:0.06]);
+            }
+
+            if (i < count - 1 && !isSel && i + 1 != selected) {
+                [[ink colorWithAlphaComponent:0.07] setFill];
+                NSRectFill(NSMakeRect(NSMinX(r) + 48.0, NSMinY(r), NSWidth(r) - 60.0, 1.0));
+            }
+
+            NSRect iconBox = NSMakeRect(NSMinX(r) + 12.0, round(NSMidY(r) - 14.0), 28.0, 28.0);
+            id imgObj = (i < (int)[rowIcons count]) ? [rowIcons objectAtIndex:i] : [NSNull null];
+            if (imgObj != [NSNull null]) {
+                [(NSImage *)imgObj drawInRect:iconBox fromRect:NSZeroRect
+                                    operation:NSCompositeSourceOver fraction:1.0];
+            } else {
+                dialogBox(iconBox, 7.0, [ink colorWithAlphaComponent:0.10]);
+                [self label:@"#" box:iconBox color:muted size:13.0 bold:YES];
+            }
+
+            NSString *mem = [item objectForKey:@"memory"] ?: @"";
+            NSDictionary *memAttrs = [self attributes:isSel ? ink : muted size:12.5 bold:isSel];
+            NSSize memSize = LMMeasureTabularString(mem, memAttrs);
+            CGFloat memX = NSMaxX(r) - 14.0 - ceil(memSize.width);
+            LMDrawTabularString(mem, NSMakePoint(memX, round(NSMidY(r) - memSize.height * 0.5)), memAttrs);
+
+            CGFloat nameX = NSMaxX(iconBox) + 10.0;
+            CGFloat nameW = MAX(60.0, memX - nameX - 10.0);
+            NSString *nm = [item objectForKey:@"name"] ?: @"Application";
+            NSString *det = [item objectForKey:@"detail"] ?: @"";
+            BOOL hung = number(item, @"unresponsive") != 0;
+            BOOL paused = number(item, @"paused") != 0;
+
+            NSDictionary *nAttrs = [self attributes:ink size:13.0 bold:isSel];
+            if ([det length] > 0) {
+                [LMFit(nm, nameW, nAttrs) drawAtPoint:NSMakePoint(nameX, NSMidY(r) + 1.0) withAttributes:nAttrs];
+                NSColor *dColor = hung ? dangerInk : (paused ? amberInk : muted);
+                NSDictionary *dAttrs = [self attributes:dColor size:11.0 bold:hung || paused];
+                [LMFit(det, nameW, dAttrs) drawAtPoint:NSMakePoint(nameX, NSMidY(r) - 15.0) withAttributes:dAttrs];
+            } else {
+                NSSize ns = [nm sizeWithAttributes:nAttrs];
+                [LMFit(nm, nameW, nAttrs) drawAtPoint:NSMakePoint(nameX, round(NSMidY(r) - ns.height * 0.5))
+                                       withAttributes:nAttrs];
+            }
+        }
+
+        // Scroll thumb when the list overflows.
+        CGFloat contentH = (CGFloat)count * rowH;
+        if (contentH > NSHeight(listRect) + 1.0) {
+            CGFloat trackH = NSHeight(listRect) - 12.0;
+            CGFloat thumbH = MAX(24.0, trackH * (NSHeight(listRect) / contentH));
+            CGFloat frac = scrollY / MAX(1.0, contentH - NSHeight(listRect));
+            CGFloat thumbY = NSMaxY(listRect) - 6.0 - thumbH - frac * (trackH - thumbH);
+            dialogBox(NSMakeRect(NSMaxX(listRect) - 7.0, thumbY, 3.5, thumbH),
+                      1.75, [ink colorWithAlphaComponent:0.28]);
+        }
+        [NSGraphicsContext restoreGraphicsState];
+    }
+
+    // Reserved status row (zero layout shift).
+    if ([statusText length] > 0) {
+        NSDictionary *stAttrs = [self attributes:muted size:11.5 bold:NO];
+        [LMFit(statusText, innerW, stAttrs)
+            drawAtPoint:NSMakePoint(leftX, NSMaxY(buttons[FQBtnClose]) + 7.0)
+         withAttributes:stAttrs];
+    }
+
+    [self drawActionButton:FQBtnActivity title:@"Activity Monitor" destructive:NO enabled:YES];
+    [self drawActionButton:FQBtnClose title:@"Close" destructive:NO enabled:YES];
+    [self drawActionButton:FQBtnKill title:@"Force Quit…" destructive:NO enabled:count > 0];
+}
+- (NSString *)accessibilityLabel {
+    return confirming ? ([confirmInfo objectForKey:@"heading"] ?: @"Force Quit Confirmation")
+                      : (title ?: @"Force Quit Applications");
+}
+- (BOOL)lumenAccessibilityIsGrid { return NO; }
+- (BOOL)lumenAccessibilityAllowsMultipleSelection { return NO; }
+- (NSArray *)lumenAccessibilityItemIDs {
+    NSMutableArray *ids = [NSMutableArray array];
+    for (int i = 0; i < (int)[rows count]; i++) {
+        NSString *k = [[rows objectAtIndex:i] objectForKey:@"key"];
+        [ids addObject:k ?: [NSString stringWithFormat:@"fq-%d", i]];
+    }
+    return ids;
+}
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)index {
+    if (index >= [rows count]) return @"";
+    NSDictionary *item = [rows objectAtIndex:index];
+    NSString *nm = [item objectForKey:@"name"] ?: @"";
+    NSString *det = [item objectForKey:@"detail"] ?: @"";
+    NSString *mem = [item objectForKey:@"memory"] ?: @"";
+    if ([det length] > 0) return [NSString stringWithFormat:@"%@, %@, %@", nm, det, mem];
+    return [NSString stringWithFormat:@"%@, %@", nm, mem];
+}
+- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)index {
+    return index < [rows count] ? [self rowRectAtIndex:(int)index] : NSZeroRect;
+}
+- (NSIndexSet *)lumenAccessibilitySelection {
+    return [rows count] ? [NSIndexSet indexSetWithIndex:selected] : [NSIndexSet indexSet];
+}
+- (NSUInteger)lumenAccessibilityFocusIndex {
+    return [rows count] ? (NSUInteger)selected : NSNotFound;
+}
+- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
+    return [indexes count] == 1 && [self lumenAccessibilityFocusAtIndex:[indexes firstIndex]];
+}
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)index {
+    if (index >= [rows count]) return NO;
+    selected = (int)index;
+    focusTarget = FQFocusList;
+    [self ensureSelectedVisible];
+    [self respond:@"select" index:selected];
+    [self setNeedsDisplay:YES];
+    return YES;
+}
+- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)index {
+    if (index >= [rows count]) return NO;
+    selected = (int)index;
+    [self respond:@"request_kill" index:selected];
+    return YES;
+}
+- (void)dealloc {
+    [rows release];
+    [rowIcons release];
+    [confirmInfo release];
+    [confirmIcon release];
+    [super dealloc];
+}
+@end
+
 @interface NativeDialogs : NSObject {
     NSMutableDictionary *windows;
     NSMutableDictionary *messages;
@@ -1268,6 +1849,7 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
     BOOL overview = [name isEqual:@"overview"];
     BOOL switcher = [name isEqual:@"switcher"];
     BOOL force = [name isEqual:@"force"];
+    BOOL forceQuit = [name isEqual:@"forceQuit"];
     BOOL restore = [name isEqual:@"restore"];
     NSSize size = NSMakeSize(number(message,@"width"),number(message,@"height"));
     LayerWindow *window = [windows objectForKey:name];
@@ -1281,11 +1863,16 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
         [(ShellDialog *)[window contentView] update:message];
     } else {
         created = YES;
-        Class cls = overview ? [OverviewView class] : (switcher ? [SwitcherView class] : [PromptView class]);
+        Class cls = overview ? [OverviewView class]
+            : (switcher ? [SwitcherView class]
+            : (forceQuit ? [ForceQuitView class] : [PromptView class]));
         ShellDialog *view = [[cls alloc] initWithFrame:NSMakeRect(0,0,size.width,size.height)];
         [view update:message];
         window = [[LayerWindow alloc] initOn:output view:view
-            role:overview ? @"lumenstep-overview" : (switcher ? @"lumenstep-switcher" : (restore ? @"lumenstep-session-restore" : @"lumenstep-dialog"))
+            role:overview ? @"lumenstep-overview"
+                : (switcher ? @"lumenstep-switcher"
+                : (forceQuit ? @"lumenstep-force-quit"
+                : (restore ? @"lumenstep-session-restore" : @"lumenstep-dialog")))
             layer:restore ? Top : Overlay anchors:overview ? AllEdges : (force ? 5 : 0) zone:-1 bottom:0];
         [view release];
         if (!window) {

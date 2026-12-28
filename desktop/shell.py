@@ -28,6 +28,7 @@ from notification_ui import Notifications
 from clipboard import Clipboard
 from file_manager import FileManagerBridge
 from unresponsive import UnresponsiveOverlay
+from force_quit import ForceQuitController
 from media_keys import MediaKeys
 from clock_calendar import CalendarPopover
 from calendar_reminders import CalendarReminders
@@ -292,6 +293,7 @@ class Desktop:
         self.switcher = WindowSwitcher(self, surface)
         self.global_menu.resolver = self.switcher.resolver
         self.unresponsive = UnresponsiveOverlay(self)
+        self.force_quit = ForceQuitController(self, OUT, test_mode=TEST)
         self.media_keys = MediaKeys(self)
         self.tray = Tray(self.settings)
         self.clock_popover = CalendarPopover(self)
@@ -712,6 +714,7 @@ class Desktop:
         self.capture.shutdown()
         self.switcher.shutdown()
         self.unresponsive.shutdown()
+        self.force_quit.shutdown()
         self.media_keys.shutdown()
         Gtk.main_quit()
 
@@ -728,6 +731,7 @@ class Desktop:
             choices.append(('Online Accounts…', self.online_accounts))
         if 'Activity Monitor' in PROGRAMS:
             choices.append(('Activity Monitor     Ctrl+Shift+Esc', self.open_activity))
+        choices.append(('Force Quit…     Super+Alt+Esc', self.force_quit.show_manual))
         choices.append(('All Apps', self.launcher.toggle))
         choices.append(('New Workspace     Ctrl+Super+N', self.workspaces.create))
         choices.append((None, None))

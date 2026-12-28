@@ -1,0 +1,52 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Headless Wayland UI + process-termination test for Force Quit Applications
+# and Low-Memory Recovery. Captures light and dark screenshots to build/force-quit/.
+set -euo pipefail
+
+if [[ ${1:-} == session ]]; then
+    trap '/opt/lumen/labwc-native --exit 2>/dev/null || true' EXIT
+    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland
+    export LUMEN_RUN="$XDG_RUNTIME_DIR" LUMEN_OUT=/out PATH="/opt/lumen:$PATH"
+    mkdir -p "$HOME/.local/share/applications" "$HOME/GNUstep/Library"
+    /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+    wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
+    python3 -Bu /desktop/test_force_quit_session.py /out | tee /out/session.log
+    touch /out/passed
+    exit 0
+fi
+
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+out=$PWD/build/force-quit
+rm -rf "$out" && mkdir -p "$out"
+
+./lumen build
+
+# Compile the updated LumenShell with ForceQuitView into $out/LumenShell.app.
+podman run --rm --init --network=none --cpus=4 \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -v "$PWD:/work:ro" -v "$out:/out" -w /work \
+    "$image" bash desktop/build-shell /out/LumenShell.app
+
+# Run the headless Wayland session using the freshly built LumenShell.
+podman run --rm --init --network=none --cpus=4 \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    --security-opt mask=/usr/bin/Xwayland \
+    -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION=1 \
+    -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig:/docs/hig:ro" \
+    -v "$PWD/login/show-notifications:/usr/lib/lumenstep/show-notifications:ro" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$out/LumenShell.app:/opt/LumenShell.app:ro" \
+    -v "$out:/out" \
+    "$image" bash -ec '
+        mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        LD_LIBRARY_PATH=/opt/lumen timeout 120 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+            -S "bash /desktop/force-quit-test session" 2>/out/labwc.log
+        test -f /out/passed || { tail -40 /out/labwc.log; exit 1; }
+    '
+
+ls -la "$out"/*.png

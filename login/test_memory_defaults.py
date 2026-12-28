@@ -30,6 +30,16 @@ class MemoryDefaultsTest(unittest.TestCase):
         self.assertIn('Slice', cfg)
         self.assertEqual(cfg['Slice']['ManagedOOMPreference'], 'avoid')
 
+    def test_session_memory_protection_dropins(self):
+        user_cfg = configparser.ConfigParser()
+        user_cfg.read(ROOT / 'login/systemd/60-lumenstep-user-slice-memory.conf')
+        self.assertEqual(user_cfg['Slice']['MemoryLow'], '192M')
+
+        sess_cfg = configparser.ConfigParser()
+        sess_cfg.read(ROOT / 'login/systemd/60-lumenstep-session-memory.conf')
+        self.assertEqual(sess_cfg['Scope']['MemoryLow'], '192M')
+        self.assertEqual(sess_cfg['Scope']['ManagedOOMPreference'], 'omit')
+
     def test_recommends_and_iso_in_sync(self):
         recommends = (ROOT / 'login/recommends').read_text()
         self.assertIn('desktop=systemd-oomd | earlyoom', recommends)
@@ -45,6 +55,9 @@ class MemoryDefaultsTest(unittest.TestCase):
             '/usr/lib/systemd/zram-generator.conf.d/60-lumenstep.conf',
             '/usr/lib/sysctl.d/60-lumenstep-memory.conf',
             '/usr/lib/systemd/user/session.slice.d/60-lumenstep-oom.conf',
+            '/usr/lib/systemd/system/user.slice.d/60-lumenstep-memory.conf',
+            '/usr/lib/systemd/system/user-.slice.d/60-lumenstep-memory.conf',
+            '/usr/lib/systemd/system/session-.scope.d/60-lumenstep-memory.conf',
         ):
             self.assertIn(target, package)
 

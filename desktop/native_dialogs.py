@@ -15,6 +15,7 @@ from arrangements import group_icon
 from session_restore import MAX_PROMPT_ICONS, PROMPT_ICON_SIZE
 from switcher import clean_window_subtitle, short_tile_label
 from unresponsive import ICON_SIZE
+from force_quit import ICON_SIZE as FORCE_QUIT_ICON_SIZE
 
 
 class NativeDialogs:
@@ -91,6 +92,78 @@ class NativeDialogs:
         window = next((w for w in self.desktop.switcher.live_windows if w.get('focused')), {})
         self.show('confirm', width=460, height=218, title=title, body=body, primary=primary, danger=1,
                   output=window.get('output') or '')
+
+    def offer_force_quit(self, controller):
+        window = next((w for w in getattr(getattr(self.desktop, 'switcher', None), 'live_windows', ()) or () if w.get('focused')), {})
+        output = window.get('output') or next(iter(self.layers.sizes), '')
+        out_w, out_h = 1440, 900
+        if output and output in self.layers.sizes:
+            out_w = int(self.layers.sizes[output][0] or 1440)
+            out_h = int(self.layers.sizes[output][1] or 900)
+        scale = self.layers.scales.get(output, 1)
+        resolver = getattr(getattr(self.desktop, 'switcher', None), 'resolver', None)
+
+        rows = []
+        for entry in controller.entries:
+            img = ''
+            if resolver is not None and (entry.app_id or entry.kind == 'app'):
+                icon = resolver.icon_surface(entry.app_id, entry.name, FORCE_QUIT_ICON_SIZE, scale, entry.instance)
+                img = artwork(icon)
+            rows.append(dict(
+                key=entry.key,
+                name=entry.name,
+                detail=entry.detail_text(),
+                memory=entry.memory_text,
+                unresponsive=1 if entry.unresponsive else 0,
+                paused=1 if entry.paused else 0,
+                kind=entry.kind,
+                image=img,
+            ))
+
+        low_mem = controller.mode == 'low_memory'
+        title = 'Running Low on Memory' if low_mem else 'Force Quit Applications'
+        subtitle = (
+            'Force quit an app you aren\u2019t using to free memory.'
+            if low_mem
+            else 'Choose an app that is not responding or using too much memory.'
+        )
+
+        confirm = None
+        if controller.confirm_target is not None:
+            t = controller.confirm_target
+            cimg = ''
+            if resolver is not None and (t.app_id or t.kind == 'app'):
+                cicon = resolver.icon_surface(t.app_id, t.name, ICON_SIZE, scale, t.instance)
+                cimg = artwork(cicon)
+            confirm = dict(
+                name=t.name,
+                heading=f'Force quit {t.name}?',
+                body=f'Unsaved changes in {t.name} will be lost.',
+                detail=t.confirm_detail(),
+                image=cimg,
+            )
+
+        width = max(320, min(480, out_w - 32))
+        # Fixed list height across live 2s refreshes; compact card height for inline confirmation.
+        height = 224 if confirm is not None else max(300, min(416, out_h - 64))
+        has_activity = int(hasattr(self.desktop, 'open_activity') and 'Activity Monitor' in getattr(self.layers, 'programs', {}))
+
+        payload = dict(
+            output=output,
+            width=width,
+            height=height,
+            title=title,
+            subtitle=subtitle,
+            lowMemory=1 if low_mem else 0,
+            memorySummary=controller.memory_status.summary_text(),
+            rows=rows,
+            selected=int(controller.selected_index),
+            status=controller.status_text,
+            hasActivity=has_activity,
+        )
+        if confirm is not None:
+            payload['confirm'] = confirm
+        self.show('forceQuit', **payload)
 
     def offer_capture_resume(self, title, body, *, primary='Stop & Save', secondary='Keep Paused', tertiary=None):
         window = next((w for w in getattr(getattr(self.desktop, 'switcher', None), 'live_windows', ()) or () if w.get('focused')), {})
@@ -194,6 +267,11 @@ class NativeDialogs:
                     s.send_command(f'{action} {index}')
                 elif action == 'step' and index in (-1, 1):
                     s.send_command(f'step {index}')
+        elif name == 'forceQuit':
+            fq = getattr(self.desktop, 'force_quit', None)
+            if fq is not None:
+                idx = message.get('index')
+                fq.handle_action(str(action or ''), int(idx) if isinstance(idx, int) else 0)
         elif name == 'force':
             overlay = self.desktop.unresponsive
             if action == 'primary':

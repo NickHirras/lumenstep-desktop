@@ -63,6 +63,9 @@ EOF
     test -f /usr/lib/systemd/zram-generator.conf.d/60-lumenstep.conf
     test -f /usr/lib/sysctl.d/60-lumenstep-memory.conf
     test -f /usr/lib/systemd/user/session.slice.d/60-lumenstep-oom.conf
+    test -f /usr/lib/systemd/system/user.slice.d/60-lumenstep-memory.conf
+    test -f /usr/lib/systemd/system/user-.slice.d/60-lumenstep-memory.conf
+    test -f /usr/lib/systemd/system/session-.scope.d/60-lumenstep-memory.conf
     for pkg in lumenstep-inference lumenstep-boot greetd lumenstep-greeter gnome-keyring libpam-gnome-keyring epiphany-browser mate-polkit pkexec wlopm cups cups-pk-helper python3-cups ipp-usb printer-driver-cups-pdf printer-driver-hpcups rtkit dbus-user-session libpam-systemd polkitd xdg-desktop-portal \
         xdg-desktop-portal-gtk xdg-user-dirs gvfs-backends gvfs-fuse udisks2 udiskie \
         snapd flatpak gir1.2-flatpak-1.0 python3-gi python3-pil \

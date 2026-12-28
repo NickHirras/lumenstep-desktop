@@ -80,6 +80,7 @@ PY
         name=toggle-captions
         ;;
     focus-panel) name=focus-panel ;;
+    force-quit) name=show-force-quit ;;
     *) exit 2 ;;
 esac
 touch "${out:-/out}/$name"
