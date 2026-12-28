@@ -1484,7 +1484,7 @@ class AirPlay2Session:
                 self._forgotten = requires_pin = True
 
         if requires_pin:
-            raise PairingRequiredError(f'Enter the 4-digit AirPlay code shown on {self.target.name}.')
+            raise PairingRequiredError(f'Type the 4 digits {self.target.name} is showing.')
 
         try:
             self._pair_setup_transient()
@@ -1492,7 +1492,7 @@ class AirPlay2Session:
             self._activate()
         except Exception:
             # Receiver declined transient pairing: it wants the code on its screen.
-            raise PairingRequiredError(f'Enter the 4-digit AirPlay code shown on {self.target.name}.')
+            raise PairingRequiredError(f'Type the 4 digits {self.target.name} is showing.')
 
     def _open_player(self) -> bool:
         """Open a session of the kind a mirrored screen has, in which videos
@@ -1515,7 +1515,7 @@ class AirPlay2Session:
         except airplay_mirroring.PairingNeeded:
             self._player = None
             self._forgotten = bool(self.pairing_creds)
-            raise PairingRequiredError(f'Enter the 4-digit AirPlay code shown on {self.target.name}.') from None
+            raise PairingRequiredError(f'Type the 4 digits {self.target.name} is showing.') from None
         self._active = True
         return True
 
@@ -1854,7 +1854,7 @@ class AirPlaySpeaker:
         if code == 'unavailable':
             raise SoundUnavailableError(f'{name} does not take sound from this computer.')
         if code == 'pairing':
-            raise PairingRequiredError(f'Enter the 4-digit AirPlay code shown on {name}.')
+            raise PairingRequiredError(f'Type the 4 digits {name} is showing.')
         if code == 'declined':
             raise airplay_mirroring.NotAccepted(words)
         if code == 'password':
