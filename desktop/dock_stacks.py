@@ -41,7 +41,7 @@ from recent_history import (
 
 FOLDER_KEY_PREFIX = 'folder:'
 FOLDER_URI_PREFIX = 'folder://'
-MAX_STACK_ITEMS = 12
+MAX_STACK_ITEMS = 10  # as many as fit in the card, which does not scroll
 MAX_RECENT_FILES = 5
 MAX_DESKTOP_ACTIONS = 8
 POPOVER_WIDTH = 320

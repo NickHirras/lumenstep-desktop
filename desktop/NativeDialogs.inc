@@ -3,7 +3,7 @@
 // selection indices and presentation serials travel back to the service.
 static NSImage *dialogImage(NSDictionary *item) {
     NSData *bytes = [[NSData alloc] initWithBase64EncodedString:[item objectForKey:@"image"] options:0];
-    NSImage *image = [[NSImage alloc] initWithData:bytes];
+    NSImage *image = [[NSImage alloc] initWithData:bytes] ?: [[NSImage alloc] initWithSize:NSMakeSize(1, 1)];
     [bytes release];
     return [image autorelease];
 }
@@ -264,7 +264,7 @@ enum { DialogCancel, DialogAccept, DialogBrief };
     NSArray *items, *recapRows;
     NSMutableArray *itemIcons;
     int moreCount;
-    BOOL logout, restore, captureResume, canBrief;
+    BOOL logout, restore, captureResume, canBrief, danger;
     int focus;
 }
 @end
@@ -288,7 +288,8 @@ enum { DialogCancel, DialogAccept, DialogBrief };
     canBrief = NO;
     briefLabel = nil;
     buttons[DialogBrief] = NSZeroRect;
-    logout = [[state objectForKey:@"name"] isEqual:@"logout"];
+    logout = [[state objectForKey:@"name"] isEqual:@"logout"] || [[state objectForKey:@"name"] isEqual:@"confirm"];
+    danger = number(state, @"danger") != 0;
     restore = [[state objectForKey:@"name"] isEqual:@"restore"];
     captureResume = [[state objectForKey:@"name"] isEqual:@"captureResume"];
     focus = restore ? DialogAccept : DialogCancel;
@@ -396,7 +397,8 @@ enum { DialogCancel, DialogAccept, DialogBrief };
         }
         [self setNeedsDisplay:YES];
     } else if (key == NSCarriageReturnCharacter || key == NSEnterCharacter || key == ' ') {
-        if (modalCard) [self activate:focus];
+        // Return never confirms a permanent loss. Space does, once Tab has reached the button.
+        if (modalCard) [self activate:danger && key != ' ' ? DialogCancel : focus];
         else if (key != ' ' && number(state,@"confirm") &&
                  ([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask)))
             [self activate:DialogAccept];
@@ -413,7 +415,7 @@ enum { DialogCancel, DialogAccept, DialogBrief };
     CGFloat radius = LMInterpolateRadius(10.0, 7.0, press);
     BOOL active = i == DialogAccept;
     NSColor *color = !active ? [ink colorWithAlphaComponent:.09] :
-        (modalCard ? accent : LMRawColor(LMPaletteCurrent().criticalFill));
+        (modalCard && !danger ? accent : LMRawColor(LMPaletteCurrent().criticalFill));
     NSBezierPath *face = dialogBox(box, radius, color);
     if (!active) {
         [[ink colorWithAlphaComponent:.16] setStroke];

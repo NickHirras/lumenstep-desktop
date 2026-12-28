@@ -172,13 +172,7 @@ typedef struct {
                                            pitch+2*LMSizeDockInset)];
     state = [message retain];
     images = [NSMutableArray new];
-    for (NSDictionary *tile in tiles) {
-        NSData *data = [[NSData alloc] initWithBase64EncodedString:[tile objectForKey:@"image"] options:0];
-        NSImage *icon = [[NSImage alloc] initWithData:data];
-        [images addObject:icon];
-        [icon release];
-        [data release];
-    }
+    for (NSDictionary *tile in tiles) [images addObject:shellImage([tile objectForKey:@"image"])];
     focus = hover = pressed = gapIndex = -1;
     // One more than the slots: the last entry moves the divider.
     motion = calloc(count + 1, sizeof(DockMotion));

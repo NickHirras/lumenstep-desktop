@@ -256,6 +256,19 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
 
         self.assertFalse(layers.recovering)
 
+    def test_a_drop_of_many_files_is_one_event(self):
+        layers = self._make_layers()
+        helper = self.helpers[-1]
+        paths = [f'/home/sam/Pictures/Holiday in the mountains/IMG_{i:04}.jpg' for i in range(2000)]
+        with patch.object(layers.launcher, 'dispatch') as dispatch:
+            helper.peer.sendall(json.dumps(dict(kind='launcherTrashFiles', paths=paths)).encode() + b'\n')
+            deadline = time.monotonic() + 3
+            while not dispatch.called and not layers.recovering and time.monotonic() < deadline:
+                self._drain_idle()
+                time.sleep(.005)
+        self.assertFalse(layers.recovering)
+        self.assertEqual(dispatch.call_args.args[0]['paths'], paths)
+
     def test_hung_helper_restarts_after_active_timeout(self):
         """A deadlocked helper during active 1s ticks restarts after 8s."""
         layers = self._make_layers()

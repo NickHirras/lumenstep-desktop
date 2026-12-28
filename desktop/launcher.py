@@ -5,6 +5,8 @@ import os
 from collections import Counter
 from pathlib import Path
 import subprocess
+import sys
+import threading
 
 import cairo
 from gi.repository import Gtk, Gdk, Gio, GLib
@@ -36,6 +38,7 @@ from dock_stacks import (
 )
 from desktop_trash import (
     confirm_and_empty_trash,
+    empty_trash_now,
     move_paths_to_trash,
     open_trash_in_files,
     render_trash_icon,
@@ -406,13 +409,27 @@ class Launcher:
             self._trash_count = count
             self._sync_windows(rebuild=True)
 
+    def _file_job(self, work, done):
+        """Handle files away from the main loop. A film dropped on a folder takes minutes to copy."""
+        def finished(result, errors):
+            if errors and hasattr(self.desktop, 'settings'):
+                self.desktop.settings.error('; '.join(errors[:3]))
+            if result:
+                done()
+
+        def run():
+            try:
+                result, errors = work()
+            except Exception as exc:
+                print('A file job of the Dock failed:', exc, file=sys.stderr, flush=True)
+                result, errors = None, ['The files could not be handled.']
+            GLib.idle_add(finished, result, errors)
+
+        threading.Thread(target=run, name='dock-files', daemon=True).start()
+
     def trash_files(self, paths):
-        moved, errors = move_paths_to_trash(list(paths or ()))
-        if errors and hasattr(self.desktop, 'settings'):
-            self.desktop.settings.error('; '.join(errors[:3]))
-        if moved:
-            self.refresh_trash()
-        return moved, errors
+        paths = list(paths or ())
+        self._file_job(lambda: move_paths_to_trash(paths), self.refresh_trash)
 
     def _setup_dock_watch(self):
         watch_path = getattr(self.pins, 'watch_path', None)
@@ -533,16 +550,13 @@ class Launcher:
         return changed
 
     def drop_on_folder(self, folder_path, sources, *, move=False):
-        created, errors = transfer_files_to_folder(sources, folder_path, move=move)
-        if errors and hasattr(self.desktop, 'settings'):
-            self.desktop.settings.error('; '.join(errors[:3]))
-        if created:
-            key = folder_key(folder_path)
-            self._folder_snapshot(key)
+        def created():
+            self._folder_snapshot(folder_key(folder_path))
             if self.desktop.layers:
                 self.desktop.layers.launcher.refresh_stack(folder_path)
             self._sync_windows(rebuild=False)
-        return created, errors
+
+        self._file_job(lambda: transfer_files_to_folder(sources, folder_path, move=move), created)
 
     def sync_appearance(self):
         if self.desktop.layers:
@@ -943,7 +957,8 @@ class Launcher:
             items = [('trash-open', 'Open Trash', lambda: open_trash_in_files(self.desktop))]
             if tcount > 0:
                 items.append(('trash-empty', 'Empty Trash…',
-                              lambda: confirm_and_empty_trash(self.desktop, on_done=self.refresh_trash)))
+                              lambda: confirm_and_empty_trash(self.desktop, lambda: self._file_job(
+                                  empty_trash_now, self.refresh_trash))))
             return items
         if is_pair_key(key):
             pid = pair_id_from_key(key)

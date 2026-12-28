@@ -24,6 +24,8 @@ HEARTBEAT_TIMEOUT_SECONDS = 8.0
 TICK_STALL_SECONDS = 2.5
 WAKE_GRACE_SECONDS = 15.0
 QUEUE_MAXSIZE = 256
+# One event carries every path of a drop, so a few hundred files fit.
+MAX_EVENT_BYTES = 4 * 1024 * 1024
 MAX_FAST_RESTARTS = 2
 RESTART_WINDOW_SECONDS = 60.0
 RESTART_DELAY_MS = 250
@@ -202,10 +204,10 @@ class NativeLayers:
             channel = self.channel
         try:
             with channel.makefile('rb') as stream:
-                while line := stream.readline(8193):
-                    if len(line) > 8192:
+                while line := stream.readline(MAX_EVENT_BYTES + 1):
+                    if len(line) > MAX_EVENT_BYTES:
                         # Name it: the restart that follows looks like a crash.
-                        print(f'LumenShell event is over 8 KB: {line[:60]!r}', flush=True)
+                        print(f'LumenShell event is over the size limit: {line[:60]!r}', flush=True)
                         break
                     message = json.loads(line)
                     if gen == self.generation:

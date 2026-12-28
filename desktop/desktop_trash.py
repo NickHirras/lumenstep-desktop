@@ -175,42 +175,15 @@ def open_trash_in_files(desktop) -> bool:
     return True
 
 
-def confirm_and_empty_trash(desktop, *, confirm: bool = True, on_done=None) -> bool:
+def confirm_and_empty_trash(desktop, empty) -> bool:
+    """Ask first, always: what leaves Trash cannot be brought back."""
     count = trash_item_count()
-    if count <= 0:
+    if count <= 0 or not desktop.layers:
         return False
-
-    def _run():
-        _removed, errors = empty_trash_now()
-        if errors and hasattr(desktop, 'settings'):
-            desktop.settings.error('; '.join(errors[:3]))
-        if callable(on_done):
-            on_done()
-
-    if not confirm:
-        _run()
-        return True
-
-    dialogs = getattr(desktop, 'dialogs', None)
-    noun = 'item' if count == 1 else 'items'
-    if dialogs is not None and hasattr(dialogs, 'ask'):
-        dialogs.ask(
-            'Empty Trash?',
-            f'Permanently delete {count} {noun} from Trash? This cannot be undone.',
-            buttons=['Cancel', 'Empty Trash'],
-            default=1,
-            on_response=lambda idx: _run() if idx == 1 else None,
-        )
-        return True
-    if dialogs is not None and hasattr(dialogs, 'confirm'):
-        dialogs.confirm(
-            'Empty Trash?',
-            f'Permanently delete {count} {noun} from Trash? This cannot be undone.',
-            confirm_label='Empty Trash',
-            on_confirm=_run,
-        )
-        return True
-    _run()
+    desktop.layers.dialogs.confirm_loss(
+        'Empty Trash?',
+        f'{count:,} {"item" if count == 1 else "items"} will be deleted permanently. This cannot be undone.',
+        'Empty Trash', empty)
     return True
 
 

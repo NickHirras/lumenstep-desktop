@@ -1215,13 +1215,9 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         if (cue && gap >= cue+2*LMSizeHeaderInset && [output isEqual:[state objectForKey:@"cueOutput"]]) {
             [status setFrame:NSMakeRect(end-cue-LMSizeHeaderInset, 0, cue, LMSizePanel)];
             [status setText:[state objectForKey:@"cueText"]];
-            NSData *png = [[NSData alloc] initWithBase64EncodedString:[state objectForKey:@"cue"] options:0];
-            NSImage *image = [[NSImage alloc] initWithData:png];
-            [png release];
-            [image drawInRect:NSMakeRect(end-cue-LMSizeHeaderInset, (36-LMSizeControl)/2, cue, LMSizeControl)
+            [shellImage([state objectForKey:@"cue"]) drawInRect:NSMakeRect(end-cue-LMSizeHeaderInset, (36-LMSizeControl)/2, cue, LMSizeControl)
                 fromRect:NSZeroRect operation:NSCompositeSourceOver
                 fraction:[[state objectForKey:@"cueAlpha"] doubleValue] respectFlipped:YES hints:nil];
-            [image release];
         } else {
             [status setText:nil];
         }

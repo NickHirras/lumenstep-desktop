@@ -5,6 +5,7 @@
 #import "../kit/LumenArchive.h"
 #import <GNUstepGUI/GSDisplayServer.h>
 #include <errno.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <time.h>
 
@@ -22,12 +23,35 @@ static void sendEvent(NSDictionary *event) {
         ssize_t sent = send(0, buf, remaining, MSG_NOSIGNAL | MSG_DONTWAIT);
         if (sent < 0) {
             if (errno == EINTR) continue;
+            // A long list of dropped files can fill the socket. The service reads on
+            // a thread of its own, so it has room again at once unless it is gone.
+            struct pollfd ready = {.fd = 0, .events = POLLOUT};
+            if (errno == EAGAIN && poll(&ready, 1, 2000) > 0) continue;
             exit(1);
         }
         if (sent == 0) exit(1);
         buf += sent;
         remaining -= (size_t)sent;
     }
+}
+
+// The service sends the whole Dock and every result again when one thing in
+// them changes, and the panel draws its cue on each frame of its motion.
+// Decode a picture once. One that cannot be read is drawn as nothing.
+static NSImage *shellImage(NSString *encoded) {
+    static NSMutableDictionary *cache;
+    if (![encoded isKindOfClass:[NSString class]]) encoded = @"";
+    NSImage *image = [cache objectForKey:encoded];
+    if (image) return image;
+    NSData *data = [[NSData alloc] initWithBase64EncodedString:encoded options:0];
+    image = [data length] ? [[NSImage alloc] initWithData:data] : nil;
+    if (!image) image = [[NSImage alloc] initWithSize:NSMakeSize(1, 1)];
+    [data release];
+    if (!cache) cache = [NSMutableDictionary new];
+    if ([cache count] >= 256) [cache removeAllObjects];
+    [cache setObject:image forKey:encoded];
+    [image release];
+    return image;
 }
 
 static int number(NSDictionary *message, NSString *key) {

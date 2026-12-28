@@ -269,13 +269,8 @@ static LMIcon launcherIcon(NSString *name) {
     pressedRow = [self indexOfKey:pressed];
     [icons removeAllObjects];
     if (!context) {
-        for (NSDictionary *row in [state objectForKey:@"rows"]) {
-            NSData *data = [[NSData alloc] initWithBase64EncodedString:[row objectForKey:@"image"] options:0];
-            NSImage *image = [[NSImage alloc] initWithData:data];
-            [icons addObject:image];
-            [image release];
-            [data release];
-        }
+        for (NSDictionary *row in [state objectForKey:@"rows"])
+            [icons addObject:shellImage([row objectForKey:@"image"])];
     }
     // The new rows can leave fewer lines for tiles. Scroll the selected one back in.
     if (moved >= 0) [self selectApp:moved];

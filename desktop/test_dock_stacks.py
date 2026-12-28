@@ -420,6 +420,7 @@ def _run_shell_integration(shell_ui: str):
     )
 
     os.environ['LUMEN_DOCK_PERSIST'] = '1'
+    os.environ['LUMEN_TRASH'] = '/tmp/lumen-dock-trash/files'
     os.environ['XDG_CURRENT_DESKTOP'] = 'LumenStep'
 
     def pump(seconds: float = 0.0, cond=None):
@@ -531,9 +532,9 @@ def _run_shell_integration(shell_ui: str):
         dup_src = docs / 'Field Notes.md'
         dup_src.write_text('duplicate dropped payload')
         orig_text = (dl / 'Field Notes.md').read_text()
-        created, errs = desktop.launcher.drop_on_folder(str(dl), [str(dup_src)], move=False)
-        assert not errs and len(created) == 1
-        assert Path(created[0]).name == 'Field Notes (2).md'
+        desktop.launcher.drop_on_folder(str(dl), [str(dup_src)], move=False)
+        pump(3, lambda: (dl / 'Field Notes (2).md').exists())
+        assert (dl / 'Field Notes (2).md').read_text() == 'duplicate dropped payload'
         assert (dl / 'Field Notes.md').read_text() == orig_text
         pump(0.4)
         _wait_atspi('Downloads folder stack, 5 items')
@@ -590,6 +591,45 @@ def _run_shell_integration(shell_ui: str):
         finally:
             os.environ.pop('LUMEN_REDUCED_MOTION', None)
         print(f'[{shell_ui}] 5. Reduce Motion (0 ms settle) verified')
+
+        # 8. A folder with more than fits keeps every row it shows inside the card.
+        for i in range(14):
+            (dl / f'Receipt {i + 1}.txt').write_text('sample')
+        desktop.layers.launcher.open_stack(dl_key, {'output': out_name, 'offset': 220, 'bottom': 80})
+        pump(0.5)
+        capture(f'{shell_ui}-full-stack-light.png')
+        desktop.layers.launcher.close_stack()
+        pump(0.3)
+
+        # 9. The Dock's Trash asks before it empties, and Return is not a yes.
+        trash = Path(os.environ['LUMEN_TRASH'])
+        trash.mkdir(parents=True, exist_ok=True)
+        (trash / 'Only copy.txt').write_text('sample')
+
+        def empty():
+            next(fn for ident, _, fn in desktop.launcher.menu_items(':trash') if ident == 'trash-empty')()
+            pump(0.6)
+            assert (trash / 'Only copy.txt').exists()
+
+        asking = lambda: 'confirm' in desktop.layers.dialogs.visible
+        for keys in (['-k', 'Return'], ['-k', 'Tab', '-k', 'Return'], ['-k', 'Escape']):
+            empty()
+            assert asking()
+            subprocess.run(['wtype', *keys], check=True)
+            pump(2, lambda: not asking())
+            pump(0.3)
+            assert (trash / 'Only copy.txt').exists(), keys
+        for scheme in ('light', 'dark'):
+            empty()
+            capture(f'{shell_ui}-empty-trash-{scheme}.png')
+            subprocess.run(['wtype', '-k', 'Escape'], check=True)
+            pump(2, lambda: not asking())
+            desktop.toggle_scheme()
+            pump(0.4)
+        empty()
+        subprocess.run(['wtype', '-k', 'Tab', '-k', 'space'], check=True)
+        pump(3, lambda: not (trash / 'Only copy.txt').exists())
+        print(f'[{shell_ui}] 6. Full folder stack and the question before Trash is emptied verified')
 
         assert desktop.layers is not None
     finally:

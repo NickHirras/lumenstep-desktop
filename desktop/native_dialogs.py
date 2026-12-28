@@ -24,6 +24,7 @@ class NativeDialogs:
         self.serial = 0
         self.visible = {}
         self.tiles = None
+        self.on_confirm = None
 
     def show(self, name, **fields):
         appearance = self.desktop.settings.appearance
@@ -83,6 +84,13 @@ class NativeDialogs:
             window = next((w for w in self.desktop.switcher.live_windows if w.get('focused')), {})
             self.show('logout', width=460, height=218, title=title, body=body, primary=primary,
                       output=window.get('output') or '')
+
+    def confirm_loss(self, title, body, primary, on_confirm):
+        """Ask before something is gone for good. Only the red button itself says yes."""
+        self.on_confirm = on_confirm
+        window = next((w for w in self.desktop.switcher.live_windows if w.get('focused')), {})
+        self.show('confirm', width=460, height=218, title=title, body=body, primary=primary, danger=1,
+                  output=window.get('output') or '')
 
     def offer_capture_resume(self, title, body, *, primary='Stop & Save', secondary='Keep Paused', tertiary=None):
         window = next((w for w in getattr(getattr(self.desktop, 'switcher', None), 'live_windows', ()) or () if w.get('focused')), {})
@@ -195,6 +203,11 @@ class NativeDialogs:
         elif name == 'logout' and action in ('primary', 'cancel'):
             self.hide(name)
             self.desktop.leaving.answer(action == 'primary')
+        elif name == 'confirm' and action in ('primary', 'cancel'):
+            self.hide(name)
+            confirmed, self.on_confirm = self.on_confirm, None
+            if action == 'primary' and confirmed:
+                confirmed()
         elif name == 'captureResume' and action in ('primary', 'cancel', 'brief'):
             self.hide(name)
             self.desktop.capture.answer_resume_prompt(action)
