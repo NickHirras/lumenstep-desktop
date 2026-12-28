@@ -3492,11 +3492,11 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)commandSelector {
     (void)control; (void)textView;
-    if (commandSelector == @selector(cancelOperation:)) {
+    if (sel_isEqual(commandSelector, @selector(cancelOperation:))) {
         [popoverWindow dismissPopover];
         return YES;
     }
-    if (commandSelector == @selector(insertNewline:)) {
+    if (sel_isEqual(commandSelector, @selector(insertNewline:))) {
         [self commitName:nameField];
         [[self window] makeFirstResponder:[self superview]];
         return YES;
@@ -4818,15 +4818,15 @@ static NSString *wSizeText(NSString *sz) {
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)cmd {
     (void)textView;
     if (control != searchField) return NO;
-    if (cmd == @selector(cancelOperation:)) {
+    if (sel_isEqual(cmd, @selector(cancelOperation:))) {
         [self clearSearch:nil];
         return YES;
     }
-    if (cmd == @selector(moveDown:) || cmd == @selector(moveUp:)) {
+    if (sel_isEqual(cmd, @selector(moveDown:)) || sel_isEqual(cmd, @selector(moveUp:))) {
         if ([lastFilteredIDs count]) {
             NSUInteger cur = selectedTemplateID ? [lastFilteredIDs indexOfObject:selectedTemplateID] : NSNotFound;
             NSInteger nextIdx = (cur == NSNotFound) ? 0
-                : ((NSInteger)cur + (cmd == @selector(moveDown:) ? 1 : -1) + (NSInteger)[lastFilteredIDs count]) % (NSInteger)[lastFilteredIDs count];
+                : ((NSInteger)cur + (sel_isEqual(cmd, @selector(moveDown:)) ? 1 : -1) + (NSInteger)[lastFilteredIDs count]) % (NSInteger)[lastFilteredIDs count];
             [selectedTemplateID release];
             selectedTemplateID = [[lastFilteredIDs objectAtIndex:(NSUInteger)nextIdx] copy];
             [selectedPreviewSize release];

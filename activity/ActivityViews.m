@@ -932,8 +932,8 @@ enum { ColumnCount = 8 };
     [item setTarget:self]; [item setTag:tag];
 }
 - (void)choices:(NSMenu *)menu action:(SEL)selector {
-    BOOL isSort = selector == @selector(sort:), isMode = selector == @selector(mode:);
-    BOOL isServiceScope = selector == @selector(serviceScope:);
+    BOOL isSort = sel_isEqual(selector, @selector(sort:)), isMode = sel_isEqual(selector, @selector(mode:));
+    BOOL isServiceScope = sel_isEqual(selector, @selector(serviceScope:));
     int count = isSort ? ColumnCount : isMode ? ModeCount : isServiceScope ? ServiceScopeCount : 3;
     for (int i=0;i<count;i++) {
         NSString *name = isSort ? columns[i] : isMode ? modes[i] : isServiceScope ? serviceScopes[i] : scopes[i];
@@ -1015,25 +1015,25 @@ enum { ColumnCount = 8 };
     SEL action = [item action];
     BOOL procMode = mode != Resources && mode != Services;
     BOOL liveProcess = procMode && ![self isViewingHistory] && [list selected] && ![[list selected] signalRestriction];
-    if (action==@selector(mode:)) [item setState:[item tag]==mode];
-    if (action==@selector(scope:)) { [item setState:[item tag]==scope]; return mode!=Services; }
-    if (action==@selector(serviceScope:)) [item setState:[item tag]==serviceScope];
-    if (action==@selector(sort:)) { [item setState:[item tag]==sort]; return mode!=Services; }
-    if (action==@selector(interval:)) [item setState:[item tag]==round(interval*1000)];
-    if (action==@selector(temperatureUnit:)) [item setState:([item tag]==1)==useFahrenheit];
-    if (action==@selector(toggleTree:)) { [item setState:displayMode==LAProcessListTree]; return mode!=Services; }
-    if (action==@selector(toggleGroup:)) { [item setState:displayMode==LAProcessListGrouped]; return mode!=Services; }
-    if (action==@selector(unloadModel:)) return ![unload isHidden] && [unload isEnabled];
-    if (action==@selector(pause:)) [item setTitle:paused ? @"Resume Updates" : @"Pause Updates"];
-    if (action==@selector(stepBack:)) return [recorder count] > 1 && (recorderIndex == NSNotFound || recorderIndex > 0);
-    if (action==@selector(stepForward:)) return [self isViewingHistory];
-    if (action==@selector(jumpToLive:)) return paused || [self isViewingHistory];
-    if (action==@selector(copyReport:) || action==@selector(exportSnapshot:)) return sample != nil;
-    if (action==@selector(toggleSuspend:)) {
+    if (sel_isEqual(action, @selector(mode:))) [item setState:[item tag]==mode];
+    if (sel_isEqual(action, @selector(scope:))) { [item setState:[item tag]==scope]; return mode!=Services; }
+    if (sel_isEqual(action, @selector(serviceScope:))) [item setState:[item tag]==serviceScope];
+    if (sel_isEqual(action, @selector(sort:))) { [item setState:[item tag]==sort]; return mode!=Services; }
+    if (sel_isEqual(action, @selector(interval:))) [item setState:[item tag]==round(interval*1000)];
+    if (sel_isEqual(action, @selector(temperatureUnit:))) [item setState:([item tag]==1)==useFahrenheit];
+    if (sel_isEqual(action, @selector(toggleTree:))) { [item setState:displayMode==LAProcessListTree]; return mode!=Services; }
+    if (sel_isEqual(action, @selector(toggleGroup:))) { [item setState:displayMode==LAProcessListGrouped]; return mode!=Services; }
+    if (sel_isEqual(action, @selector(unloadModel:))) return ![unload isHidden] && [unload isEnabled];
+    if (sel_isEqual(action, @selector(pause:))) [item setTitle:paused ? @"Resume Updates" : @"Pause Updates"];
+    if (sel_isEqual(action, @selector(stepBack:))) return [recorder count] > 1 && (recorderIndex == NSNotFound || recorderIndex > 0);
+    if (sel_isEqual(action, @selector(stepForward:))) return [self isViewingHistory];
+    if (sel_isEqual(action, @selector(jumpToLive:))) return paused || [self isViewingHistory];
+    if (sel_isEqual(action, @selector(copyReport:)) || sel_isEqual(action, @selector(exportSnapshot:))) return sample != nil;
+    if (sel_isEqual(action, @selector(toggleSuspend:))) {
         [item setTitle:[[list selected] stateChar]=='T' ? @"Resume Process" : @"Suspend Process"];
         return liveProcess;
     }
-    if (action==@selector(setNice:)) {
+    if (sel_isEqual(action, @selector(setNice:))) {
         LAProcessEntry *e = [list selected];
         if (e) {
             NSInteger nv = [e niceValue];
@@ -1050,11 +1050,11 @@ enum { ColumnCount = 8 };
         [item setState:NO];
         return NO;
     }
-    if (action==@selector(selectParent:)) return procMode && [list selected] && ![[list selected] isGroup] && [[list selected] ppid] > 0;
-    if (action==@selector(signal:)) return liveProcess;
-    if (action==@selector(copyInfo:)) return procMode && [list selected]!=nil;
-    if (action==@selector(toggleDetail:)) return procMode && ([list selected] || showDetail);
-    if (action==@selector(clear:)) return mode==Services ? (serviceScope!=ServiceScopeAll || [[search stringValue] length]>0) : (scope || [[search stringValue] length]);
+    if (sel_isEqual(action, @selector(selectParent:))) return procMode && [list selected] && ![[list selected] isGroup] && [[list selected] ppid] > 0;
+    if (sel_isEqual(action, @selector(signal:))) return liveProcess;
+    if (sel_isEqual(action, @selector(copyInfo:))) return procMode && [list selected]!=nil;
+    if (sel_isEqual(action, @selector(toggleDetail:))) return procMode && ([list selected] || showDetail);
+    if (sel_isEqual(action, @selector(clear:))) return mode==Services ? (serviceScope!=ServiceScopeAll || [[search stringValue] length]>0) : (scope || [[search stringValue] length]);
     return YES;
 }
 
@@ -1813,7 +1813,7 @@ enum { ColumnCount = 8 };
     [list selectRow:0];
 }
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)view doCommandBySelector:(SEL)action {
-    if (action==@selector(cancelOperation:)) { [self clear:nil]; return YES; }
+    if (sel_isEqual(action, @selector(cancelOperation:))) { [self clear:nil]; return YES; }
     return NO;
 }
 - (void)cancelOperation:(id)sender {

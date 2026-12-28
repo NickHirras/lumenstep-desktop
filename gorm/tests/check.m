@@ -64,7 +64,7 @@ int main(int argc, const char **argv) {
     expect(NSMinX(neighbor)-NSMaxX(frame)==8 && NSMidY(frame)==NSMidY(neighbor),
         @"saved button snaps to the row with an eight-point gap");
     expect([[reset target] isKindOfClass:[ObservationController class]], @"new button targets the controller");
-    expect([reset action] == @selector(clearForm:), @"new button sends clearForm:");
+    expect(sel_isEqual([reset action], @selector(clearForm:)), @"new button sends clearForm:");
 
     NSButton *save = buttonNamed(content, @"Save Observation");
     [save performClick:nil];

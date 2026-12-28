@@ -1976,13 +1976,13 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [[[NSApp windowsMenu] addItemWithTitle:@"Store" action:@selector(reopen:) keyEquivalent:@""] setTarget:self];
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
-    if ([item action] == @selector(showActivity:) || [item action] == @selector(reopen:)) return YES;
+    if (sel_isEqual([item action], @selector(showActivity:)) || sel_isEqual([item action], @selector(reopen:))) return YES;
     if (![self canNavigate]) return NO;
-    if ([item action] == @selector(refreshCatalog:)) return !loading && !refreshing;
-    if ([item action] == @selector(checkForUpdates:)) return [self canCheckForUpdates];
-    if ([item action] == @selector(updateAll:)) return [self canUpdateAll];
-    if ([item action] == @selector(finishInstalling:)) return [self canFinishInstalling];
-    if ([item action] == @selector(menuCategory:)) [item setState:[item tag] == activeCategory && ![searchQuery length]];
+    if (sel_isEqual([item action], @selector(refreshCatalog:))) return !loading && !refreshing;
+    if (sel_isEqual([item action], @selector(checkForUpdates:))) return [self canCheckForUpdates];
+    if (sel_isEqual([item action], @selector(updateAll:))) return [self canUpdateAll];
+    if (sel_isEqual([item action], @selector(finishInstalling:))) return [self canFinishInstalling];
+    if (sel_isEqual([item action], @selector(menuCategory:))) [item setState:[item tag] == activeCategory && ![searchQuery length]];
     return YES;
 }
 - (void)menuCategory:(NSMenuItem *)sender { [self selectCategory:[sender tag]]; }

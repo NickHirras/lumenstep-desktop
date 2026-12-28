@@ -1458,7 +1458,7 @@ static NSTimeInterval agendaLocationIdleDelaySeconds(void) {
 
 - (BOOL)handleCommandSelector:(SEL)commandSelector textView:(NSTextView *)textView {
     if (![self isPopoverVisible] || (textView && [textView hasMarkedText])) return NO;
-    if (commandSelector == @selector(cancelOperation:)) {
+    if (sel_isEqual(commandSelector, @selector(cancelOperation:))) {
         [self dismiss];
         return YES;
     }
@@ -1466,19 +1466,19 @@ static NSTimeInterval agendaLocationIdleDelaySeconds(void) {
 
     NSArray *items = [popover candidates];
     if (![items count]) return NO;
-    if (commandSelector == @selector(moveDown:)) {
+    if (sel_isEqual(commandSelector, @selector(moveDown:))) {
         NSInteger next = [popover highlightedIndex] + 1;
         if (next >= (NSInteger)[items count]) next = (NSInteger)[items count] - 1;
         [popover setHighlightedIndex:next];
         return YES;
     }
-    if (commandSelector == @selector(moveUp:)) {
+    if (sel_isEqual(commandSelector, @selector(moveUp:))) {
         NSInteger prev = [popover highlightedIndex] - 1;
         if (prev < -1) prev = -1;
         [popover setHighlightedIndex:prev];
         return YES;
     }
-    if (commandSelector == @selector(insertNewline:) && [popover highlightedIndex] >= 0) {
+    if (sel_isEqual(commandSelector, @selector(insertNewline:)) && [popover highlightedIndex] >= 0) {
         NSInteger idx = [popover highlightedIndex];
         if (idx >= 0 && (NSUInteger)idx < [items count]) {
             AgendaLocationCandidate *chosen = [[[items objectAtIndex:(NSUInteger)idx] retain] autorelease];

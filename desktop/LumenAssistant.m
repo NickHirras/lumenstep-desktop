@@ -433,11 +433,11 @@ static NSArray *assistantAttachablePaths(NSPasteboard *board) {
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     // NSTextView disables Paste, and with it Ctrl+V, unless the clipboard has text.
-    if ([item action] == @selector(paste:)) return [self isEditable];
+    if (sel_isEqual([item action], @selector(paste:))) return [self isEditable];
     return [super validateMenuItem:item];
 }
 - (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
-    if ([item action] == @selector(paste:)) return [self isEditable];
+    if (sel_isEqual([item action], @selector(paste:))) return [self isEditable];
     return [super validateUserInterfaceItem:item];
 }
 // Without these a file dropped on the composer would insert its path as text.
@@ -1322,10 +1322,10 @@ static BOOL isWordChar(unichar ch) {
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     SEL act = [item action];
-    if (act == @selector(copy:)) return [selection length] > 0;
-    if (act == @selector(selectAll:)) return [fullTranscript length] > 0;
-    if (act == @selector(copyContextCodeBlock:)) return [contextCodeText length] > 0;
-    if (act == @selector(copyContextMessage:)) return [contextMessageText length] > 0;
+    if (sel_isEqual(act, @selector(copy:))) return [selection length] > 0;
+    if (sel_isEqual(act, @selector(selectAll:))) return [fullTranscript length] > 0;
+    if (sel_isEqual(act, @selector(copyContextCodeBlock:))) return [contextCodeText length] > 0;
+    if (sel_isEqual(act, @selector(copyContextMessage:))) return [contextMessageText length] > 0;
     return NO;
 }
 
@@ -3316,10 +3316,10 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (![privacyLabel isHidden]) return NO;
     NSDictionary *t = [self currentThread];
-    if ([item action] == @selector(branchConversation:))
+    if (sel_isEqual([item action], @selector(branchConversation:)))
         return [dictArr(t, @"messages") count] > 0 && !dictBool(t, @"running");
-    if ([item action] == @selector(exportMarkdown:)) return [dictArr(t, @"messages") count] > 0;
-    if ([item action] == @selector(dictatePrompt:))
+    if (sel_isEqual([item action], @selector(exportMarkdown:))) return [dictArr(t, @"messages") count] > 0;
+    if (sel_isEqual([item action], @selector(dictatePrompt:)))
         return [voiceBtn isEnabled];
     return YES;
 }

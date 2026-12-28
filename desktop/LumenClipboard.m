@@ -655,19 +655,19 @@ static NSComparisonResult pinnedThenNewest(id a, id b, void *clips) {
     SEL action=[item action];
     Clip *clip=[list currentClip];
     BOOL secret=clip && clip->flags&ROW_SECRET;
-    if (action==@selector(togglePin:)) {
+    if (sel_isEqual(action, @selector(togglePin:))) {
         [item setTitle:clip && clip->flags&ROW_PINNED ? @"Unpin" : @"Pin"];
         return clip && !secret;
     }
-    if (action==@selector(toggleReveal:)) {
+    if (sel_isEqual(action, @selector(toggleReveal:))) {
         [item setTitle:secret && clip->revealed ? @"Hide Secret" : @"Reveal Secret"];
         return secret;
     }
-    if (action==@selector(pastePlain:)) {
+    if (sel_isEqual(action, @selector(pastePlain:))) {
         [item setTitle:plain ? [plain title] : @"Paste Plain"];
         return [plain isEnabled] && ![plain isHidden];
     }
-    if (action==@selector(askAssistant:)) return [ask isEnabled];
+    if (sel_isEqual(action, @selector(askAssistant:))) return [ask isEnabled];
     return list!=nil;
 }
 - (BOOL)onlyPins {

@@ -793,8 +793,8 @@ static void LMOptionGridMeasure(CGFloat width, NSUInteger *across, CGFloat *side
     return YES;
 }
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)view doCommandBySelector:(SEL)command {
-    if (command == @selector(moveDown:) || command == @selector(moveUp:))
-        return [self moveCandidateDown:command == @selector(moveDown:)];
+    if (sel_isEqual(command, @selector(moveDown:)) || sel_isEqual(command, @selector(moveUp:)))
+        return [self moveCandidateDown:sel_isEqual(command, @selector(moveDown:))];
     return NO;
 }
 // The flow sees a key before the search field does. From that field, Up and

@@ -117,7 +117,7 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
-      - run: python3 -B -m unittest desktop/test_image_cache.py desktop/test_launcher_help.py desktop/test_program_names.py desktop/test_packaged_modules.py desktop/test_service_names.py desktop/test_saved_passwords.py installer/test_build_engine.py iso/test_due.py login/test_input_retry.py
+      - run: python3 -B -m unittest desktop/test_image_cache.py desktop/test_launcher_help.py desktop/test_program_names.py desktop/test_selector_compare.py desktop/test_packaged_modules.py desktop/test_service_names.py desktop/test_saved_passwords.py installer/test_build_engine.py iso/test_due.py login/test_input_retry.py
       - run: bash .github/prepare-podman
       - name: Prepare test tools
         uses: ./.github/actions/images

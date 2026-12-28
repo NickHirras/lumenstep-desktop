@@ -1505,13 +1505,13 @@ static BOOL persistentSessions;
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     SEL act = [item action];
-    if (act == @selector(copy:)) {
+    if (sel_isEqual(act, @selector(copy:))) {
         return hasSelection;
     }
-    if (act == @selector(paste:)) {
+    if (sel_isEqual(act, @selector(paste:))) {
         return (session && [session isRunning]);
     }
-    if (act == @selector(clearScrollback:)) {
+    if (sel_isEqual(act, @selector(clearScrollback:))) {
         return (session && [session scrollbackCount] > 0);
     }
     return YES;

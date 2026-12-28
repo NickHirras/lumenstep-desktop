@@ -5525,7 +5525,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)tv doCommandBySelector:(SEL)command {
     if (control == searchField && sel_isEqual(command, @selector(insertNewline:))) { [self searchFired:nil]; return YES; }
-    if (control == searchField && (command == @selector(cancelOperation:) || command == @selector(complete:))) { [self clearSearch:nil]; return YES; }
+    if (control == searchField && (sel_isEqual(command, @selector(cancelOperation:)) || sel_isEqual(command, @selector(complete:)))) { [self clearSearch:nil]; return YES; }
     if (control == searchField && sel_isEqual(command,@selector(moveDown:))) { [window makeFirstResponder:listView]; return YES; }
     return NO;
 }

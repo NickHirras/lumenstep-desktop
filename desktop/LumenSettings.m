@@ -4002,8 +4002,8 @@ static NSArray *bundledProfileAvatars(void) {
 }
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)command {
     (void)control; (void)textView;
-    if (command==@selector(cancelOperation:)) { [self resolve:cancelBtn]; return YES; }
-    if (command==@selector(insertNewline:)) { [self resolve:pairBtn]; return YES; }
+    if (sel_isEqual(command, @selector(cancelOperation:))) { [self resolve:cancelBtn]; return YES; }
+    if (sel_isEqual(command, @selector(insertNewline:))) { [self resolve:pairBtn]; return YES; }
     return NO;
 }
 - (BOOL)handleKeyEvent:(NSEvent *)event {

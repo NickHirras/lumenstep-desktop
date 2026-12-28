@@ -828,6 +828,14 @@ int main(int argc, const char *argv[]) {
             action:@selector(keepOnDesktop:) keyEquivalent:@""] autorelease];
         CHECK([quick selectedRecording] == nil && [quick validateMenuItem:keep],
               "Keep on Desktop stays available with an empty library");
+        // These items come from another file than the controller, as the app's menu does.
+        SEL needsRecording[] = { @selector(stopRecording:), @selector(pauseOrResumeRecording:), @selector(togglePlayPause:),
+            @selector(copyTranscript:), @selector(exportMarkdown:), @selector(deleteSelectedRecording:) };
+        for (size_t i = 0; i < sizeof needsRecording / sizeof *needsRecording; i++) {
+            NSMenuItem *item = [[[NSMenuItem alloc] initWithTitle:@"" action:needsRecording[i] keyEquivalent:@""] autorelease];
+            NSString *off = [NSString stringWithFormat:@"%s is off with no recording", sel_getName(needsRecording[i])];
+            CHECK(![quick validateMenuItem:item], [off UTF8String]);
+        }
         [quick keepOnDesktop:nil];
         line = queuedPin(queue);
         pin = line ? [NSJSONSerialization JSONObjectWithData:line options:0 error:NULL] : nil;
