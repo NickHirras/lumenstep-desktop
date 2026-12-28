@@ -25,6 +25,7 @@ import base64
 import codecs
 import hashlib
 import html.parser
+import io
 import ipaddress
 import json
 import os
@@ -46,6 +47,7 @@ MAX_LINE = 4 << 20            # one protocol line (a SEARCH of ~500k UIDs)
 MAX_LITERAL = 8 << 20         # one IMAP literal we did not size ourselves
 MAX_RESPONSE = 32 << 20       # everything the server sends for one command
 HEADER_BYTES = 4096           # header block fetched per row
+MESSAGE_HEADER_BYTES = 64 << 10   # and for one open message, with everybody it went to
 TEXT_PART_MAX = 384 << 10     # per displayed text part
 TEXT_TOTAL_MAX = 768 << 10    # all displayed text of one message
 MAX_TEXT_FETCHES = 12         # cap round trips even for many empty MIME alternatives
@@ -60,8 +62,12 @@ POP_MESSAGE_MAX = 40 << 20
 POP_SEARCH = 200              # newest messages scanned by POP search
 POP_CACHE = 5000
 IDLE_RECONNECT = 240
+REPLY_SECONDS = 120           # one whole reply, however steadily it trickles in
+RECIPIENTS_MAX = 100          # addresses of one message offered to Reply All
 
 HEADER_FIELDS = "FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO"
+MESSAGE_FIELDS = HEADER_FIELDS + " CC REPLY-TO"
+MESSAGE_ID = re.compile(r"<[\x21-\x3b\x3d\x3f-\x7e]{1,512}>")
 ADDRESS = re.compile(r"[a-zA-Z0-9._%+'-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
 HOST = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
 PART = re.compile(r"[0-9]{1,4}(\.[0-9]{1,4}){0,7}")
@@ -195,8 +201,16 @@ def display_time(ts, now=None):
     return when.strftime("%b %d" if when.year == now.year else "%Y-%m-%d")
 
 
-def message_headers(raw, internal=None):
-    fields = parse_header_block(raw)
+def whole_headers(raw, limit):
+    """Half an address can look like somebody else's: stop at the last whole one."""
+    if len(raw) < limit:
+        return raw
+    raw = raw[:limit]
+    return raw[:max(raw.rfind(b"\n"), raw.rfind(b","), 0)]
+
+
+def message_headers(raw, internal=None, limit=MESSAGE_HEADER_BYTES):
+    fields = parse_header_block(whole_headers(raw, limit))
     senders = address_list(fields.get("from", ""))
     people = address_list(fields.get("to", ""))
     ts = timestamp(fields.get("date"), internal)
@@ -204,6 +218,15 @@ def message_headers(raw, internal=None):
     return {"thread": hashlib.sha256(refs[0].encode()).hexdigest() if refs else None,
             "subject": decode_words(fields.get("subject", "")) or "(no subject)",
             "from": senders, "to": people, "ts": ts}
+
+
+def reply_details(raw):
+    """Whom an answer goes to. Only an open message carries it; a list row shows names."""
+    fields = parse_header_block(whole_headers(raw, MESSAGE_HEADER_BYTES))
+    people = {k: [a for _, a in address_list(fields.get(k, ""))[:RECIPIENTS_MAX]] for k in ("to", "cc", "reply-to")}
+    ident = MESSAGE_ID.fullmatch(fields.get("message-id", ""))
+    return {"toAddresses": people["to"], "cc": ", ".join(people["cc"]), "replyTo": ", ".join(people["reply-to"][:5]),
+            "messageId": ident.group() if ident else ""}
 
 
 def mail_row(source, rid, version, head, kind, unread, star, **extra):
@@ -393,8 +416,21 @@ def sanitize_name(name, fallback="attachment"):
 def params_of(items):
     out = {}
     if isinstance(items, list):
-        for i in range(0, len(items) - 1, 2):
-            key, value = text_of(items[i]).lower(), text_of(items[i + 1])
+        pairs = [(text_of(items[i]).lower(), text_of(items[i + 1])) for i in range(0, len(items) - 1, 2)]
+        # A long name arrives in numbered pieces, filename*0*=, filename*1*= (RFC 2231).
+        pieces = {}
+        for key, value in pairs:
+            if part := re.fullmatch(r"([^*]+)\*([0-9]{1,3})(\*?)", key):
+                pieces.setdefault(part[1], {}).setdefault(int(part[2]), (value, bool(part[3])))
+        for key, found in pieces.items():
+            joined, coded = [], found.get(0, ("", False))[1]
+            for index in range(len(found)):
+                if index not in found:
+                    break
+                value, encoded = found[index]
+                joined.append(value if encoded or not coded else urllib.parse.quote(value))
+            pairs.append((key + "*" * coded, "".join(joined)))
+        for key, value in pairs:
             if key.endswith("*"):
                 key = key[:-1]
                 if value.count("'") >= 2:
@@ -664,6 +700,31 @@ def secret(fn):
     return value
 
 
+class TimedReader(io.RawIOBase):
+    """Reads a socket until a deadline. A socket's own timeout starts again with every
+    byte, so a server that trickles would hold the mailbox, and its lock, for good."""
+
+    def __init__(self, sock, timeout):
+        self.sock, self.timeout = sock, timeout
+        self.allow()
+
+    def allow(self):
+        self.until = time.monotonic() + REPLY_SECONDS
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        left = self.until - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("reply took too long")
+        self.sock.settimeout(min(self.timeout, left))
+        try:
+            return self.sock.recv_into(buffer)
+        finally:
+            self.sock.settimeout(self.timeout)
+
+
 def tls_info(sock):
     if not isinstance(sock, ssl.SSLSocket):
         return {"version": None, "cipher": None, "fingerprint": None}
@@ -776,6 +837,10 @@ class Imap:
         self.budget = MAX_RESPONSE
 
     # transport
+    def _reader(self):
+        self.timed = TimedReader(self.sock, self.cfg["timeout"])
+        return io.BufferedReader(self.timed)
+
     def _write(self, data):
         try:
             self.sock.sendall(data)
@@ -855,6 +920,7 @@ class Imap:
         self.tag += 1
         tag = f"A{self.tag:05d}"
         self.budget = MAX_RESPONSE
+        self.timed.allow()
         self._send(tag, parts)
         data = []
         while True:
@@ -894,7 +960,7 @@ class Imap:
         self.sock = open_socket(cfg["mail_host"], cfg["mail_port"], cfg["mail_security"],
                                 self.ctx, cfg["timeout"])
         self.sock.settimeout(cfg["timeout"])
-        self.file = self.sock.makefile("rb")
+        self.file = self._reader()
         try:
             self.budget = MAX_RESPONSE
             greeting = self._response()
@@ -911,7 +977,7 @@ class Imap:
                 self.command("STARTTLS")
                 self.sock = wrap_tls(self.sock, cfg["mail_host"], self.ctx)
                 self.sock.settimeout(cfg["timeout"])
-                self.file = self.sock.makefile("rb")
+                self.file = self._reader()
                 self.caps = set()
                 self.refresh_caps()
             if not self.caps & {"IMAP4REV1", "IMAP4REV2"}:
@@ -932,6 +998,7 @@ class Imap:
             self.tag += 1
             tag = f"A{self.tag:05d}"
             self.budget = MAX_RESPONSE
+            self.timed.allow()
             self._write(f"{tag} AUTHENTICATE XOAUTH2\r\n".encode())
             sent, ok = 0, False
             while True:
@@ -1018,6 +1085,10 @@ class Pop:
         self.sock = self.file = None
         self.caps = set()
 
+    def _reader(self):
+        self.timed = TimedReader(self.sock, self.cfg["timeout"])
+        return io.BufferedReader(self.timed)
+
     def _line(self, limit=4096):
         try:
             line = self.file.readline(limit + 1)
@@ -1029,7 +1100,8 @@ class Pop:
 
     def _send(self, line):
         try:
-            self.sock.sendall(line.encode("ascii") + b"\r\n")
+            self.timed.allow()
+            self.sock.sendall(line.encode("utf-8") + b"\r\n")
         except OSError:
             raise Lost("The connection to the mail server was lost.")
 
@@ -1055,7 +1127,7 @@ class Pop:
         self.sock = open_socket(cfg["mail_host"], cfg["mail_port"], cfg["mail_security"],
                                 self.ctx, cfg["timeout"])
         self.sock.settimeout(cfg["timeout"])
-        self.file = self.sock.makefile("rb")
+        self.file = self._reader()
         try:
             greeting = self._line()
             if not greeting.startswith(b"+OK"):
@@ -1069,7 +1141,7 @@ class Pop:
                 self.command("STLS")
                 self.sock = wrap_tls(self.sock, cfg["mail_host"], self.ctx)
                 self.sock.settimeout(cfg["timeout"])
-                self.file = self.sock.makefile("rb")
+                self.file = self._reader()
             self.caps = self._capa()
             self.login()
         except BaseException:
@@ -1195,12 +1267,19 @@ def parse_id(rid):
     return int(match.group(1)), int(match.group(2))
 
 
+def check_people(text):
+    people = [r.strip() for r in re.split(r"[,;]", text or "") if r.strip()]
+    if not all(ADDRESS.fullmatch(r) for r in people):
+        raise MailError("Enter valid recipient email addresses.")
+    return people
+
+
 def check_send(values):
     if not isinstance(values, list) or len(values) != 3 or not all(isinstance(v, str) for v in values):
         raise MailError("Enter a recipient, a subject and a message.")
     to, subject, body = values[0], values[1], values[2].replace("\r\n", "\n")
-    recipients = [r.strip() for r in re.split(r"[,;]", to) if r.strip()]
-    if not 0 < len(recipients) <= 20 or not all(ADDRESS.fullmatch(r) for r in recipients):
+    recipients = check_people(to)
+    if not 0 < len(recipients) <= 20:
         raise MailError("Enter valid recipient email addresses.")
     if len(subject) > 512 or CONTROL.search(subject) or len(body) > 32000 \
             or re.search(r"[\x00-\x08\x0b-\x1f\x7f]", body):
@@ -1208,6 +1287,21 @@ def check_send(values):
     if not body.strip():
         raise MailError("Enter a message.")
     return recipients, subject.strip(), body
+
+
+def password_login(smtp, user, password):
+    """smtplib only signs in with ASCII. A password may hold any letter (RFC 4616)."""
+    if (user + password).isascii():
+        return smtp.login(user, password)
+    if "PLAIN" not in smtp.esmtp_features.get("auth", "").upper().split():
+        raise MailError("This mail server does not accept a password with accented letters. Nothing was sent.")
+    code, reply = smtp.docmd("AUTH", "PLAIN " + base64.b64encode(f"\0{user}\0{password}".encode()).decode())
+    if code not in (235, 503):
+        raise smtplib.SMTPAuthenticationError(code, reply)
+
+
+def shorten(people):
+    return ", ".join(people[:3]) + (f" and {len(people) - 3} more" if len(people) > 3 else "")
 
 
 class Mailbox:
@@ -1437,7 +1531,7 @@ class Mailbox:
             return f"Showing {offset + 1}–{offset + shown} of {total} {word}{extra}"
         return f"{total} {word}{extra}"
 
-    def _imap_row(self, source, validity, kind, item, gmail):
+    def _imap_row(self, source, validity, kind, item, gmail, limit=HEADER_BYTES):
         try:
             uid = int(item["UID"])
         except (KeyError, TypeError, ValueError):
@@ -1446,7 +1540,7 @@ class Mailbox:
         if "\\deleted" in flags:
             return None
         raw = item.get("HEADER") or b""
-        head = message_headers(raw if isinstance(raw, bytes) else raw.encode(), item.get("INTERNALDATE"))
+        head = message_headers(raw if isinstance(raw, bytes) else raw.encode(), item.get("INTERNALDATE"), limit)
         extra = {}
         if gmail:
             labels = [clean(imap_utf7(text_of(x)).lstrip("\\"), 80) for x in item.get("X-GM-LABELS") or [] if x]
@@ -1504,10 +1598,11 @@ class Mailbox:
         gmail = "X-GM-EXT-1" in conn.caps
         validity, uid, item = self._imap_item(
             conn, folder, rid, "UID FLAGS INTERNALDATE RFC822.SIZE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS "
-            f"({HEADER_FIELDS})]<0.{HEADER_BYTES}>" + (" X-GM-LABELS" if gmail else ""))
-        row = self._imap_row(source, validity, folder["kind"], item, gmail)
+            f"({MESSAGE_FIELDS})]<0.{MESSAGE_HEADER_BYTES}>" + (" X-GM-LABELS" if gmail else ""))
+        row = self._imap_row(source, validity, folder["kind"], item, gmail, MESSAGE_HEADER_BYTES)
         if not row:
             raise MailError("That message no longer exists on the server.")
+        row.update(reply_details(item.get("HEADER") if isinstance(item.get("HEADER"), bytes) else b""))
         struct = parse_body(item.get("BODYSTRUCTURE"))
 
         def part(leaf, limit):
@@ -1577,7 +1672,7 @@ class Mailbox:
     def _write_op(self, folder, req):
         action = req.get("action")
         if action == "send":
-            return self._send(folder, req.get("values"), req.get("files", []))
+            return self._send(folder, req)
         if action not in ("read", "unread", "star", "unstar"):
             raise MailError("That change is not supported.")
         if not isinstance(req.get("version"), str) or not req.get("id"):
@@ -1619,14 +1714,25 @@ class Mailbox:
         return {"status": status, "version": imap_version(validity, uid, after),
                 "unread": "\\seen" not in after, "star": "\\flagged" in after}
 
-    def _send(self, folder, values, files):
+    def _send(self, folder, req):
         if folder["kind"] != "inbox":
             raise MailError("Send new messages from the Inbox.")
-        recipients, subject, body = check_send(values)
+        recipients, subject, body = check_send(req.get("values"))
+        copies, blind = (check_people(req[k]) if isinstance(req.get(k), str) else [] for k in ("cc", "bcc"))
+        everybody = list(dict.fromkeys(recipients + copies + blind))
+        if len(everybody) > 20:
+            raise MailError("Send to 20 people or fewer at a time. Nothing was sent.")
+        files, answers = req.get("files", []), req.get("inReplyTo")
         cfg = self.cfg
         msg = EmailMessage(policy=policy.SMTP)
         msg["From"] = cfg["email"]
         msg["To"] = ", ".join(recipients)
+        if copies:
+            msg["Cc"] = ", ".join(copies)
+        if blind:
+            msg["Bcc"] = ", ".join(blind)      # for the copy in Sent; smtplib never transmits it
+        if isinstance(answers, str) and MESSAGE_ID.fullmatch(answers):
+            msg["In-Reply-To"] = msg["References"] = answers
         msg["Subject"] = subject
         msg["Date"] = utils.formatdate(localtime=True)
         msg["Message-ID"] = utils.make_msgid(domain=cfg["email"].split("@", 1)[1])
@@ -1646,11 +1752,36 @@ class Mailbox:
             if remaining < 0:
                 raise MailError("Attachments exceed 5 MiB. Nothing was sent.")
             msg.add_attachment(data, maintype="application", subtype="octet-stream", filename=sanitize_name(name))
-        refused = self._smtp(msg, recipients)
-        if refused and len(refused) < len(recipients):
-            return {"status": f"Sent, but the server refused {len(refused)} of {len(recipients)} recipients."}
-        shown = ", ".join(recipients[:3]) + (f" and {len(recipients) - 3} more" if len(recipients) > 3 else "")
-        return {"status": f"Message sent to {shown}"}
+        refused = self._smtp(msg, everybody) or {}
+        # The message is on its way. Nothing below may say anything else.
+        reached = [r for r in everybody if r not in refused]
+        reply = {"status": "Message sent to " + shorten(reached)}
+        notes = []
+        if refused:
+            notes.append(f"The server refused {shorten(list(refused))}.")
+        if self.imap and not self._keep_copy(msg):
+            notes.append("A copy couldn’t be saved in Sent.")
+        if notes:
+            reply["note"] = " ".join(notes)
+        return reply
+
+    def _keep_copy(self, msg):
+        """Put a sent message in Sent, unless the server already does so by itself."""
+        def keep(conn):
+            sent = next((f["id"] for f in self.folder_map.values() if f["kind"] == "sent"), None)
+            if "X-GM-EXT-1" in conn.caps:
+                return True
+            if not sent:
+                return False
+            conn.select(sent, True)
+            found = conn.command("UID SEARCH HEADER Message-ID ", quote(msg["Message-ID"]))
+            if not any(r[0] == "data" and len(r[1]) > 1 and str(r[1][0]).upper() == "SEARCH" for r in found.data):
+                conn.command("APPEND ", quote(sent), " (\\Seen) ", Literal(msg.as_bytes()))
+            return True
+        try:
+            return self._run(keep, "The copy was not confirmed.")
+        except Exception:
+            return False
 
     def _smtp(self, msg, recipients):
         cfg, host = self.cfg, self.cfg["smtp_host"]
@@ -1681,7 +1812,7 @@ class Mailbox:
                 blob = xoauth2_raw(cfg["username"], secret(cfg["oauth"]))   # smtplib base64-encodes it
                 smtp.auth("XOAUTH2", lambda challenge=None: blob if challenge is None else "")
             else:
-                smtp.login(cfg["username"], secret(cfg["password"]))
+                password_login(smtp, cfg["username"], secret(cfg["password"]))
             if msg is None:
                 return
             sending = True
@@ -1694,10 +1825,12 @@ class Mailbox:
             raise MailError("The mail server rejected the sign-in. Sign in again in Online Accounts." + nothing)
         except (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused, smtplib.SMTPDataError):
             raise MailError("The mail server refused the message." + nothing)
-        except (smtplib.SMTPException, OSError):
+        except Exception as error:
             if sending:
                 raise Unconfirmed("The connection dropped before the server confirmed the message. "
                                 "It was not retried; check Sent before sending again.")
+            if not isinstance(error, (smtplib.SMTPException, OSError)):
+                raise
             raise MailError(f"Could not sign in to {host}." + nothing)
         finally:
             try:
@@ -1770,6 +1903,7 @@ class Mailbox:
         raw, msg = self._pop_message(conn, uidl)
         head = message_headers(re.split(rb"\r?\n\r?\n", raw, maxsplit=1)[0])
         row = self._pop_row(source, uidl, head, self._pop_state())
+        row.update(reply_details(re.split(rb"\r?\n\r?\n", raw, maxsplit=1)[0]))
         struct, registry = email_structure(msg)
 
         def part(leaf, limit):

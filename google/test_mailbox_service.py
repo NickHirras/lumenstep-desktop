@@ -205,7 +205,7 @@ class ImapServer(Server):
             if verb == "UID":
                 sub, _, rest = rest.partition(" ")
                 verb = "UID " + sub.upper()
-            shown = re.sub(r"\x00(\d+)\x00", lambda m: "<literal:%s>" % lits[int(m.group(1))].decode(), rest)
+            shown = re.sub(r"\x00(\d+)\x00", lambda m: "<literal:%s>" % lits[int(m.group(1))].decode()[:200], rest)
             self.log.append(verb if verb in ("LOGIN", "AUTHENTICATE") else f"{verb} {shown}")
             ok = lambda t="done": c.send(f"{tag} OK {t}\r\n")
             if verb == "CAPABILITY":
@@ -259,6 +259,14 @@ class ImapServer(Server):
                 needle = words[-1].lower().encode()
                 hits = [m.uid for m in folder.msgs if needle in m.raw.lower()]
                 c.send("* SEARCH " + " ".join(map(str, hits)) + "\r\n")
+                ok()
+            elif verb == "APPEND":
+                if self.options.get("refuse_append"):
+                    c.send(f"{tag} NO quota\r\n")
+                    continue
+                words = self.tokens(rest, lits)
+                target = self.folders[words[0]]
+                target.msgs.append(Msg(900 + len(target.msgs), lits[-1], flags=("\\Seen",)))
                 ok()
             elif verb == "UID STORE":
                 uid, mode, flags = rest.split(" ", 2)
@@ -700,6 +708,31 @@ class Helpers(unittest.TestCase):
         self.assertEqual(ms.display_time(1672653600, 1672653600 + 60), ms.datetime.fromtimestamp(1672653600).strftime("%H:%M"))
         self.assertRegex(ms.display_time(1672653600, 1800000000), r"^\d{4}-\d\d-\d\d$")
 
+    def test_long_names_arrive_in_pieces(self):
+        name = "Übersicht der Rechnungen für das vergangene Geschäftsjahr und die Anlagen.pdf"
+        whole = ms.urllib.parse.quote(name)
+        pieces = [whole[i:i + 40] for i in range(0, len(whole), 40)]
+        items = []
+        for index, piece in reversed(list(enumerate(pieces))):
+            items += [f"FILENAME*{index}*", ("UTF-8''" if not index else "") + piece]
+        self.assertEqual(ms.params_of(items)["filename"], name)
+        self.assertEqual(ms.params_of(["NAME*0", "quarterly ", "NAME*1", "report.pdf"])["name"], "quarterly report.pdf")
+        self.assertEqual(ms.params_of(["NAME*1", "report.pdf"]).get("name", ""), "")
+        self.assertEqual(ms.params_of(["NAME", "plain.pdf", "NAME*0", "other"])["name"], "plain.pdf")
+
+    def test_everybody_an_answer_goes_to(self):
+        head = (b"From: Ann <ann@example.invalid>\r\nTo: Me <me@example.invalid>, \"Reed, Bo\" <bo@example.invalid>\r\n"
+                b"Cc: cy@example.invalid\r\nReply-To: list@example.invalid\r\nMessage-ID: <1@example.invalid>\r\n")
+        self.assertEqual(ms.reply_details(head), dict(
+            toAddresses=["me@example.invalid", "bo@example.invalid"], cc="cy@example.invalid",
+            replyTo="list@example.invalid", messageId="<1@example.invalid>"))
+        # A list cut by the size limit must not leave half an address that is somebody else's.
+        crowd = b"To: " + b", ".join(b"person%d@example.invalid" % i for i in range(9000))
+        for cut in range(4090, 4120):
+            for _, address in ms.message_headers(crowd, limit=cut)["to"]:
+                self.assertTrue(address.endswith("@example.invalid"), address)
+        self.assertEqual(len(ms.reply_details(crowd)["toAddresses"]), ms.RECIPIENTS_MAX)
+
     def test_send_validation(self):
         self.assertEqual(ms.check_send(["a@example.invalid, b@example.invalid", "Hi", "Text\r\nmore"]),
                          (["a@example.invalid", "b@example.invalid"], "Hi", "Text\nmore"))
@@ -1124,6 +1157,19 @@ class ImapTests(Base):
         self.assertEqual(box.request("INBOX", {"op": "list"})["total"], 5)
         self.assertEqual(server.connections, 2)
 
+    def test_a_reply_that_trickles_ends(self):
+        class Trickle(ImapServer):
+            def fetch(self, c, *rest):
+                for _ in range(400):
+                    c.send(".")
+                    ms.time.sleep(.05)
+        box = self.mailbox(self.serve(Trickle(GMAIL_FOLDERS(make_inbox()))))
+        box.folders()
+        began = ms.time.monotonic()
+        with patch.object(ms, "REPLY_SECONDS", .5):
+            self.assertIn("error", box.request("INBOX", {"op": "list"}))
+        self.assertLess(ms.time.monotonic() - began, 5)
+
     def test_idle_connection_is_renewed(self):
         server = self.server()
         box = self.mailbox(server)
@@ -1391,7 +1437,8 @@ class SmtpTests(Base):
         box = self.mailbox(self.imap, smtp=smtp)
         self.assertIn("refused the message", self.send(box, ["gone@example.invalid", "s", "b"])["error"])
         partial = self.send(box, ["gone@example.invalid, bob@example.invalid", "s", "b"])
-        self.assertEqual(partial["status"], "Sent, but the server refused 1 of 2 recipients.")
+        self.assertEqual(partial["status"], "Message sent to bob@example.invalid")
+        self.assertEqual(partial["note"], "The server refused gone@example.invalid.")
         self.assertEqual([s[1] for s in smtp.sent], [["bob@example.invalid"]])
         bad = self.mailbox(self.imap, smtp=self.serve(SmtpServer(token="different")))
         reply = self.send(bad, ["bob@example.invalid", "s", "b"])
@@ -1405,6 +1452,63 @@ class SmtpTests(Base):
         self.assertTrue(down.request("INBOX", {"op": "smtpReady"})["offline"])
         self.assertNotIn("offline", bad.request("INBOX", {"op": "smtpReady"}))
         self.assertIn("Nothing was sent", self.send(down, ["bob@example.invalid", "s", "b"])["error"])
+
+    def test_copies_and_blind_copies(self):
+        smtp = self.serve(SmtpServer())
+        box = self.mailbox(self.imap, smtp=smtp)
+        req = dict(op="write", action="send", values=["bob@example.invalid", "s", "b"], cc="carol@example.invalid",
+                   bcc="dan@example.invalid, bob@example.invalid", inReplyTo="<first@example.invalid>")
+        self.assertEqual(box.request("INBOX", req)["status"],
+                         "Message sent to bob@example.invalid, carol@example.invalid, dan@example.invalid")
+        _, people, raw = smtp.sent[0]
+        self.assertEqual(people, ["bob@example.invalid", "carol@example.invalid", "dan@example.invalid"])
+        msg = message_from_bytes(raw, policy=policy.default)
+        self.assertEqual((msg["To"], msg["Cc"]), ("bob@example.invalid", "carol@example.invalid"))
+        self.assertNotIn(b"dan@", raw)
+        self.assertEqual((msg["In-Reply-To"], msg["References"]), ("<first@example.invalid>",) * 2)
+        for bad in (dict(cc="x\r\nBcc: evil@example.invalid"), dict(bcc="nobody"),
+                    dict(cc=", ".join(f"p{i}@example.invalid" for i in range(20)))):
+            self.assertIn("error", box.request("INBOX", dict(req, **bad)))
+        box.request("INBOX", dict(req, inReplyTo="<a@b>\r\nX-Evil: yes"))
+        self.assertNotIn(b"X-Evil", smtp.sent[-1][2])
+        self.assertEqual(len(smtp.sent), 2)
+
+    def test_a_server_that_keeps_no_copy_is_given_one(self):
+        def server(**kw):
+            return self.serve(ImapServer({"INBOX": make_inbox(), "Sent": Folder(3, [], attrs="\\Sent")},
+                                         caps="IMAP4rev1 AUTH=XOAUTH2 LIST-EXTENDED SPECIAL-USE", **kw))
+        smtp, imap = self.serve(SmtpServer()), server()
+        box = self.mailbox(imap, smtp=smtp)
+        req = dict(op="write", action="send", values=["bob@example.invalid", "Kept", "b"], bcc="dan@example.invalid")
+        reply = box.request("INBOX", req)
+        self.assertNotIn("note", reply)
+        (copy,) = imap.folders["Sent"].msgs
+        self.assertEqual(copy.flags, {"\\Seen"})
+        msg = message_from_bytes(copy.raw, policy=policy.default)
+        self.assertEqual((msg["Subject"], msg["Bcc"]), ("Kept", "dan@example.invalid"))
+        # A server that files the message by itself, as Exchange does, gets no second one.
+        with patch.object(ms.utils, "make_msgid", return_value=msg["Message-ID"]):
+            self.assertIn("Message sent", box.request("INBOX", req)["status"])
+        self.assertEqual(len(imap.folders["Sent"].msgs), 1)
+        # Without room for a copy the message is still sent, and nothing sends it again.
+        full = self.mailbox(server(refuse_append=True), smtp=smtp)
+        reply = full.request("INBOX", req)
+        self.assertIn("Message sent", reply["status"])
+        self.assertIn("Sent", reply["note"])
+        self.assertNotIn("error", reply)
+        self.assertEqual(len(smtp.sent), 3)
+        # Gmail keeps its own.
+        self.send(self.mailbox(self.imap, smtp=smtp), ["bob@example.invalid", "s", "b"])
+        self.assertFalse(any(line.startswith("APPEND") for line in self.imap.log))
+
+    def test_password_with_accents(self):
+        word = "pässwörd-ключ"
+        smtp = self.serve(SmtpServer(password=word))
+        imap = self.serve(ImapServer(GMAIL_FOLDERS(make_inbox()), password=word))
+        box = self.mailbox(imap, smtp=smtp, oauth=None, password=lambda: word)
+        self.assertIn("Message sent", self.send(box, ["bob@example.invalid", "s", "b"])["status"])
+        wrong = self.mailbox(imap, smtp=self.serve(SmtpServer(password="other")), oauth=None, password=lambda: word)
+        self.assertIn("rejected the sign-in", self.send(wrong, ["bob@example.invalid", "s", "b"])["error"])
 
     def test_send_works_with_pop_inbox(self):
         smtp = self.serve(SmtpServer())

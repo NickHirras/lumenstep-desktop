@@ -95,6 +95,13 @@ def review(source, req):
             fields = fields + ["Company", "Job title"]
         if len(fields) != len(values) or not all(isinstance(value, str) for value in values):
             raise Notice("Check the fields before continuing.")
+        if action == "send":
+            # Everybody the message goes to, whoever asked for it to be sent.
+            extra = [(label, req[key]) for label, key in (("Cc", "cc"), ("Bcc", "bcc")) if req.get(key)]
+            if not all(isinstance(value, str) for _, value in extra):
+                raise Notice("Check the fields before continuing.")
+            fields = fields[:1] + [label for label, _ in extra] + fields[1:]
+            values = values[:1] + [value for _, value in extra] + values[1:]
         for label, value in zip(fields, values):
             details.append(("" if label != "Message" else "\n") +
                            (f"{label}    {value or '—'}" if label != "Message" else value))
@@ -309,8 +316,9 @@ class Library:
         mutation = {k: req.get(k) for k in ("service", "source", "action", "id", "version", "values")}
         if "extraEmails" in req:
             mutation["extraEmails"] = req["extraEmails"]
-        if req.get("files"):
-            mutation["files"] = req["files"]
+        for extra in ("files", "cc", "bcc"):
+            if req.get(extra):
+                mutation[extra] = req[extra]
         key = digest(json.dumps(mutation, sort_keys=True))
         if google and source.service == "contacts" and req["action"] == "delete" and isinstance(source.backend, Book):
             book = source.backend

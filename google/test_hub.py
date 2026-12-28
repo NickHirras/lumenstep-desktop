@@ -328,10 +328,13 @@ class LibraryTests(unittest.TestCase):
         self.assertTrue(hub.review(self.source, request))
         self.assertNotIn("Private message", str(run.call_args.args))
         self.assertIn(b"Private message", run.call_args.kwargs["input"])
+        hub.review(self.source, dict(request, cc="cy@example.invalid", bcc="hidden@example.invalid"))
+        shown = json.loads(run.call_args.kwargs["input"])["detail"]
+        self.assertIn("Cc    cy@example.invalid\nBcc    hidden@example.invalid\nSubject", shown)
         self.backend.request.return_value = dict(row=dict(version="new"))
         with self.assertRaises(Notice):
             hub.review(self.source, dict(action="read", id="1", version="old"))
-        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_count, 3)
 
     def test_deep_search(self):
         book = Book("contacts", None)
