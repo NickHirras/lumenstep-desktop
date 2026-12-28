@@ -189,5 +189,4 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.
 - Virtual Machines selects the first machine when the selected one goes away by itself (`receivedLibrary:` in `virtual-machines/main.m`). The other lists that act at once now select nothing.
 - Calendar gives its reminders only while it is open.
-- GNUstep ignores Shift in menu shortcuts, so Ctrl+Shift with a letter can run the plain Ctrl command. Listen and Watch work around it.
 - Fonts cannot change favorites again once the list of them is damaged.

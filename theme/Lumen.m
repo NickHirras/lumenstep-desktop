@@ -628,6 +628,60 @@ static BOOL lmPictureCrashes(NSData *data) {
 }
 @end
 
+// GNUstep forgets Shift when it looks a shortcut up, so Ctrl+Shift+P could run
+// what Ctrl+P does. A letter counts with Shift or without it, whatever Caps Lock
+// says. On another key Shift may only be how its character is typed, as with +,
+// so there a command that names Shift comes first and any other will do.
+@interface NSMenu (LMPrivateMenu)
+- (void)_autoenableItem:(NSMenuItem *)item;
+- (BOOL)_isVisible;
+@end
+
+static NSMenuItem *lmShortcut(NSMenu *menu, NSString *key, NSUInteger modifiers, BOOL strict) {
+    const NSUInteger chords = NSCommandKeyMask | NSAlternateKeyMask | NSControlKeyMask;
+    // Menus that are not on screen are not kept up to date.
+    if (strict && ![menu _isVisible] && [menu delegate]) [menu update];
+    for (NSMenuItem *item in [menu itemArray]) {
+        if ([item hasSubmenu]) {
+            // The application asks the Services menu itself, after this one.
+            if ([item submenu] == [NSApp servicesMenu]) continue;
+            NSMenuItem *inside = lmShortcut([item submenu], key, modifiers, strict);
+            if (inside) return inside;
+            continue;
+        }
+        NSString *its = [item keyEquivalent];
+        if (![its length] || [its caseInsensitiveCompare:key] != NSOrderedSame) continue;
+        NSUInteger mask = [item keyEquivalentModifierMask];
+        if ((mask & chords) != (modifiers & chords)) continue;
+        BOOL shift = (mask & NSShiftKeyMask) != 0 || ![its isEqual:[its lowercaseString]];
+        if (!strict || shift == ((modifiers & NSShiftKeyMask) != 0)) return item;
+    }
+    return nil;
+}
+
+@implementation NSMenu (LMShortcuts)
+- (BOOL)lmPerformKeyEquivalent:(NSEvent *)event {
+    NSString *key = [event charactersIgnoringModifiers];
+    if (([event type] != NSKeyDown && [event type] != NSKeyUp) || ![key length]) return NO;
+    unichar first = [key characterAtIndex:0];
+    NSUInteger modifiers = [event modifierFlags];
+    NSMenuItem *item = lmShortcut(self, key, modifiers, YES);
+    BOOL typed = !(modifiers & NSFunctionKeyMask) && ![[NSCharacterSet letterCharacterSet] characterIsMember:first] &&
+        ![[NSCharacterSet controlCharacterSet] characterIsMember:first];
+    if (!item && typed) item = lmShortcut(self, key, modifiers, NO);
+    if (!item) return NO;
+    NSMenu *menu = [item menu];
+    if (![menu _isVisible] && ![menu delegate]) [menu _autoenableItem:item];
+    if ([item isEnabled])
+        [[menu menuRepresentation] performActionWithHighlightingForItemAtIndex:[menu indexOfItem:item]];
+    return YES;
+}
++ (void)load {
+    method_setImplementation(class_getInstanceMethod(self, @selector(performKeyEquivalent:)),
+        method_getImplementation(class_getInstanceMethod(self, @selector(lmPerformKeyEquivalent:))));
+}
+@end
+
 @implementation LumenThemeImage
 static SEL selectorForThemeGlyph(NSString *path) {
     NSString *name = [[path lastPathComponent] stringByDeletingPathExtension];
