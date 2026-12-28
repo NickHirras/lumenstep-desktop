@@ -94,17 +94,17 @@ point 1580 980
 sleep 0.3
 grim /shots/01-start-slate.png
 shows start 'Chessboard, White at bottom' 'e2, White pawn'
-wtype -k space
+wtype -s 60 -k space
 shows source 'e2, White pawn, selected'
-wtype -k Up -k Up
+wtype -s 60 -k Up -k Up
 shows selected 'e4, empty, legal move .*focused' 'e2, White pawn, selected'
 ctrl f
 shows rotated 'Black at bottom' 'e4, empty, legal move .*focused' 'e2, White pawn, selected'
-wtype -k Up
+wtype -s 60 -k Up
 shows moved 'e3, empty, legal move .*focused'
 ctrl f
 shows returned 'White at bottom' 'e2, White pawn, selected'
-wtype -k Escape
+wtype -s 60 -k Escape
 hides cleared 'e2, White pawn, selected'
 
 read -r bx by bs < <(python3 - <<'PY'
@@ -165,12 +165,12 @@ click "$x1" "$y1"
 point 1580 980
 sleep 0.3
 grim /shots/02-computer-midgame.png
-wtype -k Escape -k Page_Up
+wtype -s 60 -k Escape -k Page_Up
 shows review 'White knight from g1 to f3 selected'
 echo "dark 3467cc 0" >"$XDG_RUNTIME_DIR/lumen-appearance"
 sleep .8
 grim /shots/06-dark-review.png
-wtype -k Escape
+wtype -s 60 -k Escape
 sleep .35
 echo "light 3467cc 0" >"$XDG_RUNTIME_DIR/lumen-appearance"
 sleep .6
@@ -184,7 +184,7 @@ click 162 17
 sleep 0.35
 grim /shots/03-hint-global-menu.png
 
-wtype -k Escape
+wtype -s 60 -k Escape
 sleep 0.35
 
 # Test Copy FEN via Ctrl+Shift+C and verify Wayland clipboard!
@@ -256,14 +256,14 @@ click "$x2" "$y2"
 shows promotion 'Promote to White queen .*focused'
 sleep .35
 grim /shots/05-promotion-walnut.png
-wtype -k Escape
+wtype -s 60 -k Escape
 hides unpromoted 'Promote to White queen'
 click "$x1" "$y1"
 click "$x2" "$y2"
 shows promoting 'Promote to White queen .*focused'
 
 # Press q to promote to Queen -> exd8=Q+ (or checkmate!)
-wtype -k q
+wtype -s 60 -k q
 shows mate Checkmate
 logged /out/chess-promo.log "Move committed: exd8=Q"
 
@@ -293,7 +293,7 @@ ctrl h
 logged /out/chess-fallback.log "Hint suggested"
 ctrl n
 shows fresh 'e2, White pawn'
-wtype -k space -k Up -k Up -k Return
+wtype -s 60 -k space -k Up -k Up -k Return
 logged /out/chess-fallback.log "Fallback AI played"
 wlrctl toplevel close app_id:LumenChess
 until_true "Chess closing" closed
@@ -313,18 +313,18 @@ wait_active
 shows resume 'f3, White knight'
 sleep .5
 grim /shots/07-compact.png
-wtype -k F6
+wtype -s 60 -k F6
 sleep .4
 grim /shots/08-moves.png
-wtype -k Escape
+wtype -s 60 -k Escape
 sleep .3
 ctrl n
 shows again 'e2, White pawn'
-wtype -k space -k Up -k Up -k Return
+wtype -s 60 -k space -k Up -k Up -k Return
 shows opened 'e4, White pawn, last move to'
 ctrl f
 shows flipped 'Black at bottom'
-wtype -k Down -k Down -k Down -k space -k Up -k Up -k Return
+wtype -s 60 -k Down -k Down -k Down -k space -k Up -k Up -k Return
 shows black 'Black at bottom. White to move' 'e5, Black pawn, last move to .*focused'
 # Keep enough logical height for the minimum window plus panel and dock at 2x.
 point 40 40
@@ -332,7 +332,7 @@ wlr-randr --output "$output" --custom-mode 2048x1440
 for scale in 1.25 1.5 2; do
     wlr-randr --output "$output" --scale "$scale"
     sleep .6
-    wtype -k Left -k Right
+    wtype -s 60 -k Left -k Right
     shows "scale-$scale" 'e5, Black pawn, last move to .*focused'
     grim "/shots/scale-$scale.png"
 done
