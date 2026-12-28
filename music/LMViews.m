@@ -1238,7 +1238,16 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     checkpointPending=NO;
     if (uiTimer) [checkpoint enqueue:[self snapshot]];
 }
+// Follow what plays and what a job answers closely. Otherwise only the guide and the sleep timer wait for the clock.
+- (void)setPace {
+    BOOL busy=worker || [engine isPlaying] || (transcriptOpen && [engine state]!=LMPlaybackStopped);
+    NSTimeInterval pace=busy ? .08 : 1;
+    if (!uiTimer || [uiTimer timeInterval]==pace) return;
+    [uiTimer invalidate]; [uiTimer release];
+    uiTimer=[[NSTimer scheduledTimerWithTimeInterval:pace target:self selector:@selector(tick:) userInfo:nil repeats:YES] retain];
+}
 - (void)tick:(id)sender {
+    [self setPace];
     pumpSession();
     [self pollSource];
     [self followTranscript];
@@ -2188,6 +2197,7 @@ static NSString *LMAudioCastContentType(NSString *pathOrURL) {
     [self checkpointSoon];
 }
 - (void)audioEngineDidChangeState:(LMAudioEngine *)eng {
+    [self setPace];
     if (!restoring) {
         if ([[eng currentTrack] isBook] && [eng isPaused]) resumeTime=[eng positionSeconds];
         [self rememberProgress]; [self clearToast]; [self updatePlayer];

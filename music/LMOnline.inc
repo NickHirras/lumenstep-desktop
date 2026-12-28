@@ -418,6 +418,7 @@ static NSString *showBucketKey(NSInteger scope) {
     }
     worker=sourceWorker(request);
     if (!worker) { [self sourceMessage:@"Could not start loading · Try again"]; return; }
+    [self setPace];
     lookupText=[searchQuery copy];
     if ([action isEqual:@"download"]) {
         transfer=[LMActivity begin:title owner:self show:@selector(showTransfer:) stop:@selector(cancelSource:)];

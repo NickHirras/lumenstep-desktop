@@ -96,6 +96,7 @@ static NSDictionary *refusal(NSString *reason) {
     NSWindow *host=presentingFilePlayer?fileWindow:window;
     if (![host isVisible] || [host isMiniaturized]) [self raisePlayer:nil];
     transcriptOpen=YES; inspectorVisible=NO; navigation=NO;
+    [self setPace];
     [self layoutTranscript];
     [drawer focusContent];
 }

@@ -212,6 +212,7 @@ typedef enum {
 - (void)openCastingSettings:(id)sender;
 - (BOOL)isCastingActive;
 - (void)escape;
+- (void)setPace;
 @end
 
 @interface LMMusicController (Transcript) <LMHelperDelegate>
