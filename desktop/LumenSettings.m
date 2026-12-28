@@ -604,8 +604,10 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [NSGraphicsContext restoreGraphicsState];
     NSRect titleArea=NSInsetRect(b,LMSpace3,LMSpace3);
     titleArea.size.height=NSHeight(b)-[self font].pointSize-LMSpace7;
-    NSString *label=selected ? [@"✓ " stringByAppendingString:[self title]] : [self title];
-    LMLabel(label,LMSpace3,NSMaxY(titleArea)+LMSpace1,NSWidth(titleArea),[self font].pointSize,selected,p.ink);
+    // Drawn, because the typeface has no check mark.
+    CGFloat size=[self font].pointSize, mark=selected ? size+LMSpace1 : 0;
+    if (selected) LMDrawIcon(LMIconCheck,NSMakeRect(LMSpace3,NSMaxY(titleArea)+LMSpace1+round(size*.2),size,size),LMRawColor(p.ink),NO);
+    LMLabel([self title],LMSpace3+mark,NSMaxY(titleArea)+LMSpace1,NSWidth(titleArea)-mark,size,selected,p.ink);
 }
 @end
 

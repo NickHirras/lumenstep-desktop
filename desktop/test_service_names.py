@@ -133,6 +133,12 @@ class ServiceNames(unittest.TestCase):
                            'casting.scan': 'scan', 'continuity.enabled': 'enable'}.items():
             self.assertIn(words, searched[key][1], key)
 
+    def test_marks_the_typeface_lacks_are_drawn(self):
+        """Google Sans Flex has no check mark or dot, and GNUstep shows “?” for either. LMDrawIcon draws them."""
+        for name in ('LumenSettings.m', 'NativePanel.inc', 'NativeQuickSettings.inc', 'NativeConnectivity.inc'):
+            source = (ROOT / 'desktop' / name).read_text(encoding='utf-8')
+            self.assertEqual([text for text in NATIVE.findall(source) if re.search('[✓✔●☑★]', text)], [], name)
+
     def test_the_rule_reads_what_it_should(self):
         self.assertEqual(trouble('Contacting NetworkManager…'), 'names a service')
         self.assertEqual(trouble('Could not change power mode. Check power-profiles-daemon permissions.'), 'names a service')

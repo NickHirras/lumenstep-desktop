@@ -1031,7 +1031,7 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
                     NSRect chk = NSMakeRect(NSMaxX(rr) - 26, NSMidY(rr) - 9, 20, 18);
                     [[LMRawColor(pal.accentSoft) colorWithAlphaComponent:alpha] setFill];
                     [[NSBezierPath bezierPathWithRoundedRect:chk xRadius:6 yRadius:6] fill];
-                    shellText(@"✓", NSMakeRect(NSMinX(chk) + 5, NSMinY(chk), 14, 18), shellFont(11, YES, accentText));
+                    LMDrawIcon(LMIconCheck, NSInsetRect(chk, 5, 4), accentText, NO);
                 }
                 top += 40;
             }

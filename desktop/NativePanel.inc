@@ -1308,8 +1308,13 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
                 shellText(@"›", NSMakeRect(x+w-23,r.origin.y-1,16,30),shellFont(19, YES, ink));
             int checked = number(row,@"checked");
             if (checked) {
-                NSString *mark = checked < 0 ? @"−" : ([[row objectForKey:@"toggle"] isEqual:@"radio"] ? @"●" : @"✓");
-                shellText(mark,NSMakeRect(x+10,r.origin.y,18,30),shellFont(14,YES,ink));
+                // Drawn, because the typeface has no check mark or dot.
+                NSRect mark = NSMakeRect(x+10,r.origin.y+9,12,12);
+                if (checked < 0) shellText(@"−",NSMakeRect(x+10,r.origin.y,18,30),shellFont(14,YES,ink));
+                else if ([[row objectForKey:@"toggle"] isEqual:@"radio"]) {
+                    [ink setFill];
+                    [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(mark,3,3)] fill];
+                } else LMDrawIcon(LMIconCheck,mark,ink,NO);
             }
         }
         [NSGraphicsContext restoreGraphicsState];
