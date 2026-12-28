@@ -49,6 +49,7 @@ WORKTREE_WARNING = ('This creates a separate checkout beside the selected projec
                     'may be shared with other chats and keeps its uncommitted changes. The new chat '
                     'will be attached to this worktree only. Nothing is deleted.')
 _review_lock = threading.Lock()
+_action_lock = threading.Lock()
 _reviews: dict[str, tuple] = {}
 
 
@@ -136,7 +137,115 @@ def create_worktree(path: str | Path, branch: str, *, new_branch: bool = False,
         return dict(ok=False, error='Could not create the reviewed worktree. Refresh Git and review it again.')
 
 
+class _WorktreeProblem(ValueError):
+    """A local, actionable refusal safe to show beside the composer."""
+
+
+def _worktree_action_snapshot(project_root, worktree_path, branch, action):
+    """Validate the pair and return the exact refs a later approval will act on."""
+    original = Repo(project_root)
+    linked = Repo(worktree_path)
+    if (original.identity[-1] != linked.identity[-1] or str(linked.root) != str(worktree_path)
+            or linked.root == original.root):
+        raise ValueError
+    rows = {tree.path: tree for tree in original.worktrees()}
+    row = rows.get(str(linked.root))
+    source_branch, source_head = linked.revision()
+    target_branch, target_head = original.revision()
+    if (not row or row.locked or row.prunable or not branch or row.branch != branch
+            or source_branch != branch or not source_head or not target_branch or not target_head):
+        raise ValueError
+    if (linked.git('rev-parse', '--verify', 'refs/heads/' + branch).strip() != source_head
+            or original.git('rev-parse', '--verify', 'refs/heads/' + target_branch).strip() != target_head):
+        raise ValueError
+    for checkout in (original, linked):
+        if any((checkout.directory / name).exists() for name in (
+                'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer')):
+            raise ValueError
+        if checkout.changes():
+            raise _WorktreeProblem('Commit or move pending changes in both checkouts first.')
+    if action == 'cleanup':
+        # Git can remove ignored files from a clean checkout. Refuse even those.
+        if linked.git('ls-files', '--others', '-z'):
+            raise _WorktreeProblem('Move ignored files out of the worktree before removing it.')
+        if original.git('merge-base', target_head, source_head).strip() != source_head:
+            raise _WorktreeProblem('Merge this branch into the original checkout before removing it.')
+        return original, linked, dict(branch=branch, head=source_head, target_branch=target_branch,
+                                      target_head=target_head, kind='cleanup')
+    if action != 'merge':
+        raise ValueError
+    keys = original.git('config', '--no-includes', '--name-only', '--list', '-z').lower().split('\0')
+    if any(k.startswith(('merge.', 'core.attributesfile', 'gpg.')) or k.endswith('.mergeoptions') for k in keys):
+        raise ValueError
+    preview = original.git('merge-tree', '--write-tree', target_head, source_head, optional=True)
+    if not re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?\n', preview):
+        raise _WorktreeProblem('Git could not merge cleanly. Resolve conflicts in Terminal.')
+    # Unrelated ignored build directories are common. Check incoming paths for
+    # collisions as well as asking Git to prevent overwrites at application time.
+    incoming = original.git('diff', '--no-ext-diff', '--no-textconv', '--no-renames',
+                            '--diff-filter=A', '--name-only', '-z', target_head, preview.strip(), '--')
+    if any(os.path.lexists(original.root / name) for name in incoming.split('\0') if name):
+        raise ValueError
+    base = original.git('merge-base', target_head, source_head).strip()
+    kind = 'fast-forward' if base == target_head else 'merge-commit'
+    if base == source_head:
+        raise _WorktreeProblem('This branch is already merged. You can remove its worktree.')
+    return original, linked, dict(branch=branch, head=source_head, target_branch=target_branch,
+                                  target_head=target_head, kind=kind)
+
+
+def review_worktree_action(project_root, worktree_path, branch, action):
+    try:
+        original, linked, snapshot = _worktree_action_snapshot(project_root, worktree_path, branch, action)
+        return dict(ok=True, action=action, project_root=str(original.root), path=str(linked.root),
+                    **snapshot)
+    except _WorktreeProblem as exc:
+        return dict(ok=False, error=str(exc))
+    except (OSError, RuntimeError, ValueError):
+        return dict(ok=False, error='The checkout changed or is not safe for this action. Refresh Git and review again.')
+
+
+def apply_worktree_action(project_root, worktree_path, branch, action, *, expected_head,
+                          target_branch, target_head, expected_kind, before_write=None):
+    try:
+        original, linked, current = _worktree_action_snapshot(project_root, worktree_path, branch, action)
+        if (current['head'], current['target_branch'], current['target_head'], current['kind']) != (
+                expected_head, target_branch, target_head, expected_kind):
+            raise ValueError
+        if os.getenv('LUMEN_MCP_SESSION_TOKEN'):
+            raise ValueError
+        if action == 'merge':
+            config = ()
+            strategy = '--ff-only'
+            if current['kind'] == 'merge-commit':
+                name, email = original.author()
+                config = ('-c', 'user.name='+name, '-c', 'user.email='+email)
+                strategy = '--no-ff'
+            if before_write:
+                before_write()
+            original.git(*config, 'merge', '--no-edit', '--no-gpg-sign', '--no-overwrite-ignore',
+                         strategy, expected_head)
+            new_head = original.revision()[1]
+            if not new_head:
+                raise ValueError
+            return dict(ok=True, action=action, new_head=new_head)
+        if before_write:
+            before_write()
+        original.git('worktree', 'remove', '--', str(linked.root))
+        return dict(ok=True, action=action, removed_path=str(linked.root))
+    except (OSError, RuntimeError, ValueError):
+        return dict(ok=False, error='Git did not apply the reviewed action. Refresh Git and check both worktrees.')
+
+
 def dispatch_worktree(broker, msg: dict, conn=None) -> None:
+    if msg.get('op') == 'worktree_action_apply':
+        # Two windows can confirm different reviews of the same original commit.
+        with _action_lock:
+            return _dispatch_worktree(broker, msg, conn)
+    return _dispatch_worktree(broker, msg, conn)
+
+
+def _dispatch_worktree(broker, msg, conn):
     """Handle one reviewed worktree UI request on the broker's worker thread."""
     op = str(msg.get('op') or '')
     tid = str(msg.get('thread_id') or '')
@@ -148,6 +257,76 @@ def dispatch_worktree(broker, msg: dict, conn=None) -> None:
         base['request'] = request
     try:
         from lumen_mcp import is_protected_credential_path
+        if op in ('worktree_action_review', 'worktree_action_apply'):
+            action = str(msg.get('action') or '')
+            with broker._lock:
+                thread = dict(broker._find_thread_locked(tid) or {})
+            project = str(thread.get('project_root') or '')
+            origin = str(thread.get('worktree_origin_thread_id') or '')
+            branch = str(thread.get('worktree_branch') or '')
+            if (action not in ('merge', 'cleanup') or not thread or thread.get('archived')
+                    or broker._presentation_hidden or broker.lock_path.exists()
+                    or not project or not branch or path != str(thread.get('cwd') or '')
+                    or path not in thread.get('attached_folders', ())
+                    or not broker._git_folder_allowed(tid, path)
+                    or not origin or not broker._git_folder_allowed(origin, project)
+                    or is_protected_credential_path(path, broker.home_dir)
+                    or is_protected_credential_path(project, broker.home_dir)):
+                raise ValueError
+            def check_chats(reserve=False):
+                with broker._lock:
+                    if not broker._git_folder_allowed(tid, path) or not broker._git_folder_allowed(origin, project):
+                        raise ValueError
+                    for other in broker.threads:
+                        refs = set(other.get('attached_folders', ())) | {str(other.get('cwd') or '')}
+                        uses_link = any(ref == path or ref.startswith(path + '/') for ref in refs)
+                        if action == 'cleanup' and other.get('id') != tid and uses_link:
+                            raise ValueError
+                        if (project in refs or uses_link) and broker._thread_busy_locked(other):
+                            raise ValueError
+                    if reserve:
+                        broker._updating_checkouts = (path, project)
+
+            check_chats()
+            if op == 'worktree_action_review':
+                result = review_worktree_action(project, path, branch, action)
+                if result.get('ok'):
+                    identities = (Repo(project).identity, Repo(path).identity)
+                    with _review_lock:
+                        now = time.monotonic()
+                        for key, row in tuple(_reviews.items()):
+                            if row[-1] < now:
+                                _reviews.pop(key, None)
+                        token = uuid.uuid4().hex
+                        result['review_id'] = token
+                        _reviews[token] = ('action', id(broker), tid, path, project, action, branch,
+                                           result['head'], result['target_branch'], result['target_head'],
+                                           result['kind'], identities, now + 300)
+                        while len(_reviews) > 256:
+                            _reviews.pop(next(iter(_reviews)))
+                broker._reply(conn, {**base, **result, 'op': 'worktree_action_review', 'action': action})
+                return
+            token = str(msg.get('review_id') or '')
+            with _review_lock:
+                approved = _reviews.pop(token, None)
+            expected = ('action', id(broker), tid, path, project, action, branch,
+                        str(msg.get('expected_head') or ''), str(msg.get('target_branch') or ''),
+                        str(msg.get('target_head') or ''), str(msg.get('kind') or ''))
+            if (not approved or approved[:-2] != expected or approved[-1] < time.monotonic()
+                    or (Repo(project).identity, Repo(path).identity) != approved[-2]):
+                raise ValueError
+            try:
+                result = apply_worktree_action(project, path, branch, action,
+                    expected_head=approved[7], target_branch=approved[8], target_head=approved[9],
+                    expected_kind=approved[10], before_write=lambda: check_chats(reserve=True))
+                if result.get('ok') and action == 'cleanup':
+                    broker._worktree_removed(tid, path)
+            finally:
+                with broker._lock:
+                    broker._updating_checkouts = ()
+                broker._broadcast_state()
+            broker._reply(conn, {**base, **result, 'op': 'worktree_action_applied', 'action': action})
+            return
         if op not in ('worktree_choices', 'worktree_review', 'create_worktree') or not broker._git_folder_allowed(tid, path):
             raise ValueError
         if is_protected_credential_path(path, broker.home_dir):
@@ -225,7 +404,8 @@ def dispatch_worktree(broker, msg: dict, conn=None) -> None:
                                                   scratch=True, tools=True, persist=False)
             thread.update(title='Worktree · ' + str(result['branch']), mode='safe', cwd=destination,
                           attached_folders=[destination], project_root=source.get('project_root') or path,
-                          worktree_branch=str(result['branch']))
+                          worktree_branch=str(result['branch']),
+                          worktree_origin_thread_id=str(source.get('worktree_origin_thread_id') or tid))
             broker.active_thread_id = thread['id']
             if broker._save_threads_locked() is False:
                 broker.threads.remove(thread)
@@ -239,4 +419,5 @@ def dispatch_worktree(broker, msg: dict, conn=None) -> None:
         broker._broadcast_state(raise_window=True)
     except (OSError, RuntimeError, ValueError, ImportError):
         broker._reply(conn, {**base, 'ok': False,
+                             'op': 'worktree_action_applied' if op == 'worktree_action_apply' else base['op'],
                              'error': 'The project or branch changed. Refresh Git and review the worktree again.'})

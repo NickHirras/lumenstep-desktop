@@ -104,7 +104,7 @@ def team(broker, tid, msg, conn):
 
 
 def plan(broker, tid, msg):
-    """A follow-up is committed once. A schedule only stages work for review."""
+    """A follow-up is committed once. Only an explicit review enables automatic prompts."""
     with broker._lock:
         t = _active(broker, tid)
         before = t.copy()
@@ -130,7 +130,33 @@ def plan(broker, tid, msg):
                 text = str(msg.get('text') or '').strip()
                 if not text or len(text) > 8192:
                     raise ValueError('Enter a prompt of up to 8192 characters.')
-                t['schedule'] = dict(text=text, interval=interval, due=time.time()+interval)
+                mode = msg.get('mode', 'draft')
+                if mode not in ('draft', 'automatic'):
+                    raise ValueError('Choose draft or automatic prompts.')
+                schedule = dict(text=text, interval=interval, due=time.time()+interval, mode=mode)
+                if mode == 'automatic':
+                    source_draft = str(msg.get('source_draft') or '')
+                    if t.get('attachments') or source_draft != str(t.get('draft_text') or '').strip():
+                        raise ValueError('Finish the current draft or attachments before enabling automatic prompts.')
+                    if source_draft and source_draft != text:
+                        raise ValueError('Use the current draft as the prompt, or clear it before scheduling another prompt.')
+                    scope = broker._console_scope_locked(dict(t, draft_text=''))
+                    if scope['problem']:
+                        raise ValueError(scope['problem'])
+                    token = msg.get('review_token')
+                    reviews = getattr(broker, '_schedule_reviews', {})
+                    review = reviews.pop(token, None) if isinstance(token, str) else None
+                    if (not review or review['expires'] < time.monotonic()
+                            or review['thread_id'] != tid or review['text'] != text
+                            or review['interval'] != interval or review['source_draft'] != source_draft
+                            or msg.get('provider') != scope['provider']
+                            or msg.get('model') != scope['model']
+                            or review['access'] != _schedule_access(scope)):
+                        raise ValueError('Review the exact prompt, destination, access, and recurrence before enabling it.')
+                    schedule.update(review['access'])
+                    t['draft_text'] = ''
+                    t['draft_revision'] = t.get('draft_revision', 0) + 1
+                t['schedule'] = schedule
             else:
                 t.pop('schedule', None)
         if broker._save_threads_locked() is False:
@@ -138,6 +164,58 @@ def plan(broker, tid, msg):
             t.update(before)
             raise ValueError('Could not save this change. Check available space.')
     broker._broadcast_state()
+
+
+def _schedule_access(scope):
+    return dict(provider=scope['provider'], model=scope['model'], effort=scope['effort'],
+                folders=list(scope['folders']), mcp=bool(scope['mcp']),
+                external_mcp=list(scope['external_mcp_ids']), access_revision=scope['access_revision'])
+
+
+def review_schedule(broker, tid, msg, conn):
+    """Issue a short-lived, single-use token for the exact automatic prompt review."""
+    try:
+        text = str(msg.get('text') or '').strip()
+        interval = msg.get('interval')
+        source_draft = str(msg.get('source_draft') or '')
+        if interval not in (3600, 86400, 604800) or not text or len(text) > 8192:
+            raise ValueError('Choose a prompt and repeat interval.')
+        if text.startswith('/'):
+            raise ValueError('Expand playbooks before scheduling automatic prompts.')
+        with broker._lock:
+            thread = _active(broker, tid)
+            if thread.get('attachments') or source_draft != str(thread.get('draft_text') or '').strip():
+                raise ValueError('The draft changed. Review the prompt again.')
+            if source_draft and source_draft != text:
+                raise ValueError('Use the current draft as the prompt, or clear it before scheduling another prompt.')
+            scope = broker._console_scope_locked(dict(thread, draft_text=''))
+            if scope['problem']:
+                raise ValueError(scope['problem'])
+            if (msg.get('provider') != scope['provider'] or msg.get('model') != scope['model']):
+                raise ValueError('The provider or model changed. Review the prompt again.')
+            import secrets
+            token = secrets.token_urlsafe(24)
+            reviews = getattr(broker, '_schedule_reviews', None)
+            if reviews is None:
+                reviews = broker._schedule_reviews = {}
+            now = time.monotonic()
+            for key, row in list(reviews.items()):
+                if row['expires'] < now or row['thread_id'] == tid:
+                    reviews.pop(key)
+            while len(reviews) >= 32:
+                reviews.pop(next(iter(reviews)))
+            reviews[token] = dict(thread_id=tid, text=text, interval=interval,
+                                  source_draft=source_draft, access=_schedule_access(scope),
+                                  expires=now + 120)
+            reply = dict(op='schedule_review', request=msg.get('request'), thread_id=tid,
+                         token=token, text=text, interval=interval,
+                         provider=scope['provider'], provider_name=scope['name'],
+                         model=scope['model'], model_label=scope['label'], effort=scope['effort'],
+                         location=scope['location'], folders=scope['folders'],
+                         mcp=scope['mcp'], external_mcp=scope['external_mcp_names'])
+    except (RuntimeError, ValueError, OSError) as exc:
+        reply = dict(op='schedule_review', request=msg.get('request'), thread_id=tid, error=str(exc))
+    broker._reply(conn, reply)
 
 
 def recover(thread):
@@ -185,18 +263,47 @@ def tick(broker):
     with broker._lock:
         for t in broker.threads:
             schedule = t.get('schedule')
-            if (not schedule or t.get('archived') or schedule['due'] > now or t.get('draft_text')
-                    or t.get('attachments') or t.get('queued') or broker._thread_busy_locked(t)):
+            if (not isinstance(schedule, dict) or schedule.get('paused') or t.get('archived') or schedule.get('due', now + 1) > now
+                    or t.get('draft_text') or t.get('attachments') or t.get('queued')
+                    or broker._thread_busy_locked(t)):
                 continue
-            t.update(draft_text=schedule['text'], draft_revision=t.get('draft_revision', 0)+1,
-                     status='Scheduled draft ready. Review before sending.', unread='schedule')
-            schedule['due'] = now + schedule['interval']
-            changed = True
+            if schedule.get('mode', 'draft') == 'automatic':
+                try:
+                    scope = broker._console_scope_locked(t)
+                    if scope['problem'] or any(schedule.get(k) != v for k, v in _schedule_access(scope).items()):
+                        raise ValueError(scope['problem'] or 'Provider, model or access changed. Review the schedule again.')
+                    # Persist the occurrence claim before starting work. A crash after this
+                    # point can skip one occurrence, but can never replay it on restart.
+                    schedule['due'] = now + schedule['interval']
+                    schedule['last_started'] = now
+                    schedule['awaiting_result'] = True
+                    schedule.pop('error', None)
+                    if broker._save_threads_locked() is False:
+                        raise OSError('Could not save the schedule before sending.')
+                    broker.send_prompt(t['id'], schedule['text'], console_revision=scope['revision'])
+                except (RuntimeError, ValueError, OSError) as exc:
+                    schedule.pop('awaiting_result', None)
+                    schedule.update(paused=True, error=str(exc)[:240])
+                    t.update(status='Automatic prompts paused. Review the schedule.', unread='schedule')
+                changed = True
+            else:
+                t.update(draft_text=schedule['text'], draft_revision=t.get('draft_revision', 0)+1,
+                         status='Scheduled draft ready. Review before sending.', unread='schedule')
+                schedule['due'] = now + schedule['interval']
+                changed = True
         if changed:
             broker._save_threads_locked()
     if changed:
         broker._broadcast_state()
     return True
+
+
+def turn_finished(thread, error=''):
+    """Clear the claim in the same save as the turn outcome, including restart recovery."""
+    schedule = thread.get('schedule')
+    if isinstance(schedule, dict) and schedule.pop('awaiting_result', False) and error:
+        schedule.update(paused=True, error=str(error)[:240])
+        thread['status'] = 'Automatic prompts paused. Review the schedule.'
 
 
 def watch_ci(broker, tid, msg):

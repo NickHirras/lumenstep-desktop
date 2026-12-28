@@ -95,6 +95,8 @@
         [dictStr(option, @"effort") length] ? dictStr(option, @"effort") : @"Default", dictStr(option, @"location")];
 }
 
+#include "AssistantCoding.inc"
+
 - (void)teamOptionsSelected:(LMFormSheet *)sheet {
     if (![sheet confirmed] || ![privacyLabel isHidden] || ![teamThreadID isEqual:dictStr([self currentThread], @"id")]) return;
     NSMutableArray *args = [NSMutableArray arrayWithObjects:[teamArgs firstObject], @"review", dictStr(teamCatalog, @"revision"),
@@ -109,6 +111,9 @@
 
 - (void)teamSendConfirmed:(LMReview *)sheet {
     if (![sheet confirmed] || ![privacyLabel isHidden] || ![teamThreadID isEqual:dictStr([self currentThread], @"id")]) return;
+    if ([[teamArgs firstObject] isEqual:@"coding"]) {
+        [self setNotice:@"Creating worktrees and starting agents…"]; [self layoutInterface];
+    }
     [self requestTeam:teamArgs];
 }
 
@@ -119,7 +124,18 @@
     NSString *action = [teamArgs objectAtIndex:1];
     BOOL team = [[teamArgs firstObject] isEqual:@"team"];
     if ([dictStr(reply, @"error") length]) {
-        [self setNotice:dictStr(reply, @"error")]; [self layoutInterface]; return;
+        if ([dictArr(reply, @"paths") count]) {
+            LMReview *sheet = [LMReview presentIn:window header:[self headerInset] title:@"Team setup interrupted"
+                explanation:dictStr(reply, @"error") confirm:nil target:nil action:NULL];
+            [sheet setDocument:[dictArr(reply, @"paths") componentsJoinedByString:@"\n"]];
+            [self setNotice:nil];
+        } else [self setNotice:dictStr(reply, @"error")];
+        [self layoutInterface]; return;
+    }
+    if ([[teamArgs firstObject] isEqual:@"coding"]) {
+        if ([action isEqual:@"choices"]) { [self codingOptions:reply]; return; }
+        if ([action isEqual:@"review"]) { [self codingReview:reply]; return; }
+        [self setNotice:nil]; [self layoutInterface];
     }
     if ([action isEqual:@"choices"]) {
         [teamCatalog release]; teamCatalog = [reply retain];

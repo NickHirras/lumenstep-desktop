@@ -330,8 +330,87 @@ def main(out: Path) -> None:
     point('440 650', .25)
     point('up', .5)
     assert heard[-1] == dict(op='leave_group', thread_id='t-3', group='fieldnotes'), heard[-1]
+    # Reviewed maintenance and parallel editing use the same native controls as real chats.
+    def shortcut(key):
+        subprocess.run(['wtype', '-M', 'ctrl', '-M', 'shift', '-k', key, '-m', 'shift', '-m', 'ctrl'], check=True)
+        time.sleep(.5)
+
+    def keys(*args):
+        subprocess.run(['wtype', *args], check=True)
+        time.sleep(.4)
+
+    def respond(**kwargs):
+        broker.sendall(json.dumps(dict(heard[-1], **kwargs)).encode()+b'\n')
+        time.sleep(.6)
+
+    folder = '/home/lumen/Projects/Fieldnotes'
+    work = thread(id='t-20', numeric_id=20, title='Screensaver', provider='claude', model='sonnet',
+                  model_label='Sonnet', effort='high', attached_folders=[folder], cwd=folder,
+                  schedule=dict(text='Check for flaky timer tests and report any regressions.', interval=86400, mode='automatic'))
+    show(work)
+    shortcut('p')
+    screen('schedule')
+    click('Save Schedule')
+    assert heard[-1]['op'] == 'schedule_review', heard[-1]
+    respond(token='once', provider_name='Claude Code', model_label='Sonnet', effort='high', location='Online',
+            folders=[folder], external_mcp=[], mcp=False)
+    screen('schedule-confirm')
+    click('Enable Automatic Prompts')
+    assert heard[-1]['op'] == 'schedule' and heard[-1]['interval'] == 86400 and heard[-1]['review_token'] == 'once', heard[-1]
+
+    shortcut('i')
+    assert heard[-1].get('args') == ['coding', 'choices'], heard[-1]
+    models = [dict(name='Codex', label='Small', location='Online', effort='low')]
+    respond(op='team_result', revision='catalog', projects=[folder], options=models)
+    keys('-d', '12', 'Screensaver', '-k', 'Tab', '-k', 'Tab', 'Implement the idle timer',
+         '-k', 'Tab', '-k', 'Tab', 'Cover battery use')
+    screen('assignments')
+    click('Review Assignments')
+    assert heard[-1].get('args') == ['coding', 'review', 'catalog', folder, 'Screensaver', '0',
+                                    'Implement the idle timer', '0', 'Cover battery use'], heard[-1]
+    respond(op='team_result', token='team-once', project=folder, start='main', head='e18a217',
+            members=[dict(option=models[0], branch='assistant/idle', path=folder+'-idle', prompt='Implement the idle timer.'),
+                     dict(option=models[0], branch='assistant/power', path=folder+'-power', prompt='Cover battery use.')])
+    both('coding-review')
+    click('Start Team')
+    assert heard[-1].get('args') == ['coding', 'send', 'team-once'], heard[-1]
+    respond(op='team_result', refs=[])
+    changed = dict(id='timer', role='assistant', text='Reset the timer on input.', checkpoint=dict(
+        checkpoint_id='timer', files_changed=1, added_lines=1, removed_lines=1,
+        files=[dict(path=folder+'/timer.py', rel_path='timer.py', status='modified', added_lines=1, removed_lines=1)]))
+    work.update(messages=[dict(id='edit', role='user', text='Fix idle detection.'), changed])
+    show(work)
+    shortcut('r')
+    assert heard[-1]['op'] == 'get_checkpoint', heard[-1]
+    respond(result=dict(ok=True, diffs=['@@ -32 +32 @@\n-start_timer()\n+reset_timer()']))
+    screen('annotation-start')
+    keys('-k', 'Tab', 'What if the timer is stopped?', '-k', 'Tab', '-k', 'Down', '-k', 'Down', '-k', 'Return')
+    screen('annotation-ready')
+    keys('-k', 'Tab', '-k', 'space')
+    both('annotation')
+    click('Ask about changes')
+    assert heard[-1]['op'] == 'save_draft' and 'timer.py −32' in heard[-1]['text'], heard[-1]
+    assert 'What if the timer is stopped?' in heard[-1]['text'] and 'changed line' in heard[-1]['text'], heard[-1]
+    work.update(cwd=folder+'-idle', attached_folders=[folder+'-idle'], project_root=folder,
+                worktree_origin_thread_id='t-1', worktree_branch='assistant/idle')
+    show(work)
+    for action, steps in [('merge', 3), ('cleanup', 4)]:
+        shortcut('k')
+        keys(*(['-k', 'Down'] * steps), '-k', 'Return')
+        assert heard[-1]['op'] == 'worktree_action_review' and heard[-1]['action'] == action, heard[-1]
+        respond(ok=True, project_root=folder, branch='assistant/idle', target_branch='main',
+                head='913deef820', target_head='e18a217233' if action == 'merge' else '913deef820',
+                kind='fast-forward' if action == 'merge' else action, review_id='approved')
+        screen(action)
+        if action == 'merge':
+            click('Merge Worktree')
+            assert heard[-1]['op'] == 'worktree_action_apply' and heard[-1]['expected_head'] == '913deef820', heard[-1]
+            respond(op='worktree_action_applied', ok=True)
+        else:
+            keys('-k', 'Escape')
+            assert heard[-1]['op'] == 'worktree_action_review', heard[-1]
     assert app.poll() is None, 'Assistant quit'
-    print('First use, questions, a failure, kept messages and a new tab')
+    print('First use, questions, failures, tabs, scheduling, coding teams, annotations and worktree reviews')
 
 
 if __name__ == '__main__':

@@ -75,6 +75,124 @@ class TeamTests(unittest.TestCase):
         self.assertTrue(0 <= x < w-1 and 0 <= y < h)
         return '\n'.join(labels)
 
+    def coding(self, *args):
+        import console_coding
+        with patch.object(self.broker, '_reply') as reply:
+            console_coding.dispatch(self.broker, self.source['id'], dict(args=['coding', *args], request=1), None)
+        return reply.call_args.args[1]
+
+    def coding_project(self):
+        import subprocess
+        if not Path('/usr/bin/git').is_file():
+            self.skipTest('Needs Git')
+        self.source = self.broker.threads[0]
+        self.project = self.broker.home_dir / 'Fieldnotes'
+        self.project.mkdir()
+        self.source.update(cwd=str(self.project), attached_folders=[str(self.project)])
+        def git(*args):
+            return subprocess.check_output(['/usr/bin/git', '-C', str(self.project), '-c', 'user.name=Test',
+                '-c', 'user.email=test@example.invalid', *args], text=True).strip()
+        git('init', '-q', '-b', 'main')
+        git('commit', '--allow-empty', '-qm', 'Start')
+        choices = self.coding('choices')
+        self.args = ['review', choices['revision'], str(self.project), 'Screensaver',
+                     '0', 'Add idle timer', '0', 'Cover battery use']
+        return git
+
+    def test_parallel_coding_agents_work_in_separate_reviewed_branches(self):
+        git = self.coding_project()
+        (self.project / 'uncommitted').write_text('keep')
+        plan = self.coding(*self.args)
+        self.assertEqual(len(plan['members']), 2, plan)
+        self.assertFalse(any(Path(m['path']).exists() for m in plan['members']))
+        self.submit.assert_not_called()
+        sent = self.coding('send', plan['token'])
+        self.assertNotIn('error', sent, sent)
+        self.assertEqual(len(sent['refs']), 2)
+        self.assertEqual(self.submit.call_count, 2)
+        for (tid, _), call, member in zip(sent['refs'], self.submit.call_args_list, plan['members']):
+            thread = self.broker._find_thread_locked(tid)
+            req = call.args[3]
+            self.assertEqual(req.cwd, member['path'])
+            self.assertEqual(req.prompt, member['prompt'])
+            self.assertEqual(thread['attached_folders'], [member['path']])
+            self.assertEqual(thread['worktree_origin_thread_id'], self.source['id'])
+            self.assertEqual(thread['group_title'], 'Screensaver')
+            self.assertFalse(req.full_access)
+            self.assertFalse((Path(req.cwd) / 'uncommitted').exists())
+        self.assertEqual(git('branch', '--show-current'), 'main')
+        self.assertEqual((self.project / 'uncommitted').read_text(), 'keep')
+        self.assertIn('error', self.coding('send', plan['token']))
+        self.assertEqual(self.submit.call_count, 2)
+
+    def test_review_merge_then_retire_a_coding_team_checkout(self):
+        import assistant_git
+        b = self.broker
+        git = self.coding_project()
+        plan = self.coding(*self.args)
+        tid = self.coding('send', plan['token'])['refs'][0][0]
+        thread = b._find_thread_locked(tid)
+        path = thread['cwd']
+        history = list(thread['messages'])
+        def action(verb, **extra):
+            request = dict(op='worktree_action_review', thread_id=tid, path=path, action=verb)
+            request.update(extra)
+            with patch.object(b, '_reply') as reply:
+                assistant_git.dispatch_worktree(b, request)
+            return reply.call_args.args[1]
+
+        self.assertFalse(action('merge')['ok'])
+        thread['running'] = False
+        b._turn_handles.pop(tid, None)
+        (Path(path) / 'timer.py').write_text('idle = True')
+        git('-C', path, 'add', 'timer.py')
+        git('-C', path, 'commit', '-qm', 'Timer')
+        self.assertFalse(action('cleanup')['ok'])
+        for verb in ['merge', 'cleanup']:
+            review = action(verb)
+            self.assertTrue(review['ok'], review)
+            approved = dict(op='worktree_action_apply', review_id=review['review_id'],
+                            expected_head=review['head'], target_branch=review['target_branch'],
+                            target_head=review['target_head'], kind=review['kind'])
+            result = action(verb, **approved)
+            self.assertTrue(result['ok'], result)
+            self.assertFalse(action(verb, **approved)['ok'])
+        self.assertEqual((self.project / 'timer.py').read_text(), 'idle = True')
+        self.assertFalse(Path(path).exists())
+        self.assertEqual(git('rev-parse', plan['members'][0]['branch']), git('rev-parse', 'HEAD'))
+        self.assertEqual(thread['messages'], history)
+        self.assertEqual(thread['attached_folders'], [])
+        self.assertNotIn('worktree_branch', thread)
+        self.assertTrue(Path(thread['cwd']).is_dir())
+
+    def test_coding_team_preserves_prepared_worktrees_on_partial_setup_failure(self):
+        import assistant_git
+        self.coding_project()
+        review = self.coding(*self.args)
+        create = assistant_git.create_worktree
+        def interrupted(path, branch, **kwargs):
+            if branch == review['members'][1]['branch']:
+                return dict(ok=False, error='No more space')
+            return create(path, branch, **kwargs)
+        with patch.object(assistant_git, 'create_worktree', side_effect=interrupted):
+            result = self.coding('send', review['token'])
+        self.assertEqual(result['refs'], [])
+        self.assertEqual(result['paths'], [review['members'][0]['path']])
+        self.assertTrue(Path(result['paths'][0]).is_dir())
+        self.submit.assert_not_called()
+
+    def test_coding_approval_rejects_changes_before_creating_any_worktree(self):
+        git = self.coding_project()
+        self.assertIn('error', self.coding(*self.args[:-1], self.args[-3]))
+        review = self.coding(*self.args)
+        git('commit', '--allow-empty', '-qm', 'New base')
+        self.assertIn('error', self.coding('send', review['token']))
+        review = self.coding(*self.args)
+        self.source['attached_folders'].clear()
+        self.assertIn('error', self.coding('send', review['token']))
+        self.assertEqual(git('worktree', 'list', '--porcelain').count('worktree '), 1)
+        self.submit.assert_not_called()
+
     def test_native_team_requires_review_and_links_replies_for_synthesis(self):
         b = self.broker
         tid = b.active_thread_id

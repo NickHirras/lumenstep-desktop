@@ -179,25 +179,94 @@
     if (![privacyLabel isHidden] || [LMReview activeIn:window]) return;
     NSDictionary *t = [self currentThread], *schedule = dictSub(t, @"schedule");
     [scheduleThreadID release]; scheduleThreadID = [dictStr(t, @"id") copy];
-    LMFormSheet *sheet = [LMFormSheet presentFormIn:window header:[self headerInset] title:@"Schedule a Draft"
-        explanation:@"Prepare a prompt for review when this chat is idle and its draft is empty. Nothing is sent automatically. Archiving pauses the schedule."
-        confirm:@"Save" target:self action:@selector(scheduleConfirmed:)];
+    [scheduleReview release]; scheduleReview = nil;
+    NSString *details = dictBool(schedule, @"paused") ?
+        [NSString stringWithFormat:@"Automatic prompts paused. %@", dictStr(schedule, @"error")] :
+        @"The first prompt is due after one interval. Prompts wait while the session is locked or this chat is busy.";
+    LMFormSheet *sheet = [LMFormSheet presentFormIn:window header:[self headerInset] title:@"Schedule a Prompt"
+        explanation:details
+        confirm:@"Save Schedule" target:self action:@selector(scheduleConfirmed:)];
     LMChoice *interval = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
     for (NSString *name in [NSArray arrayWithObjects:@"Off", @"Hourly", @"Daily", @"Weekly", nil]) [interval addItemWithTitle:name];
     NSInteger seconds = dictInt(schedule, @"interval");
     [interval selectItemAtIndex:seconds == 3600 ? 1 : seconds == 604800 ? 3 : 2];
-    [sheet addControl:@"interval" label:@"Repeat" control:interval help:@"The first draft is due one interval from now."];
+    [sheet addControl:@"interval" label:@"Repeat" control:interval help:@"Choose Off to remove this schedule."];
+    LMChoice *mode = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+    [mode addItemWithTitle:@"Prepare a draft for review"];
+    [mode addItemWithTitle:@"Send automatically (Safe Mode)"];
+    [mode selectItemAtIndex:[dictStr(schedule, @"mode") isEqual:@"automatic"] ? 1 : 0];
+    [sheet addControl:@"mode" label:@"Action" control:mode help:@"Automatic prompts require confirmation and may use quota."];
+    if ([dictStr(schedule, @"mode") isEqual:@"automatic"])
+        [sheet setConstructive:YES];
     [sheet addField:@"text" label:@"Prompt" required:NO value:schedule ? dictStr(schedule, @"text") : [composerText string]
-        help:@"You can use a /playbook here." remedy:@"Use a single line."];
+        help:@"Expand playbooks before sending automatically." remedy:@"Use a single line."];
 }
 
 - (void)scheduleConfirmed:(LMFormSheet *)sheet {
     if (![sheet confirmed] || ![privacyLabel isHidden] || ![scheduleThreadID isEqual:dictStr([self currentThread], @"id")]) return;
     NSInteger seconds[] = {0, 3600, 86400, 604800};
     NSInteger i = [(LMChoice *)[sheet controlForKey:@"interval"] indexOfSelectedItem];
-    if (i >= 0 && i < 4) [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
-        @"schedule", @"op", scheduleThreadID, @"thread_id", [sheet stringForKey:@"text"], @"text",
-        [NSNumber numberWithInteger:seconds[i]], @"interval", nil]];
+    NSInteger mode = [(LMChoice *)[sheet controlForKey:@"mode"] indexOfSelectedItem];
+    NSDictionary *t = [self currentThread];
+    if (i < 0 || i > 3 || mode < 0 || mode > 1) return;
+    NSString *text = [[sheet stringForKey:@"text"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *sourceDraft = [dictStr(t, @"draft_text") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (mode == 1 && i > 0) {
+        static NSInteger request;
+        [scheduleReview release];
+        scheduleReview = [[NSDictionary alloc] initWithObjectsAndKeys:
+            @"schedule_review", @"op", scheduleThreadID, @"thread_id", text, @"text",
+            [NSNumber numberWithInteger:seconds[i]], @"interval", sourceDraft, @"source_draft",
+            dictStr(t, @"provider"), @"provider", dictStr(t, @"model"), @"model",
+            [NSNumber numberWithInteger:++request], @"request", nil];
+        [[AssistantBrokerClient shared] sendOp:scheduleReview];
+        return;
+    }
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"schedule", @"op", scheduleThreadID, @"thread_id", text, @"text",
+        [NSNumber numberWithInteger:seconds[i]], @"interval", @"draft", @"mode", nil]];
+}
+
+- (void)scheduleReviewReply:(NSDictionary *)reply {
+    if (![privacyLabel isHidden] || !scheduleReview || [LMReview activeIn:window]
+            || dictInt(reply, @"request") != dictInt(scheduleReview, @"request")
+            || ![dictStr([self currentThread], @"id") isEqual:dictStr(reply, @"thread_id")]
+            || ![dictStr(scheduleReview, @"thread_id") isEqual:dictStr(reply, @"thread_id")]) return;
+    NSString *token = dictStr(reply, @"token"), *error = dictStr(reply, @"error");
+    if (![token length]) {
+        [self setNotice:[error length] ? error : @"Could not prepare the automatic prompt review."];
+        [self layoutInterface];
+        [scheduleReview release]; scheduleReview = nil;
+        return;
+    }
+    NSString *cadence = dictInt(reply, @"interval") == 3600 ? @"hour" :
+        dictInt(reply, @"interval") == 86400 ? @"day" : @"week";
+    NSMutableString *detail = [NSMutableString stringWithFormat:@"Send every %@ with %@ · %@ (%@). Access: %@. Quota may be used.",
+        cadence, [dictStr(reply, @"provider_name") length] ? dictStr(reply, @"provider_name") : dictStr(reply, @"provider"),
+        [dictStr(reply, @"model_label") length] ? dictStr(reply, @"model_label") : dictStr(reply, @"model"),
+        dictStr(reply, @"effort"), dictStr(reply, @"location")];
+    for (NSString *path in dictArr(reply, @"folders")) [detail appendFormat:@"\nFolder: %@", path];
+    for (NSString *name in dictArr(reply, @"external_mcp")) [detail appendFormat:@"\nConnected tool: %@", name];
+    if (dictBool(reply, @"mcp")) [detail appendString:@"\nDesktop tools are enabled."];
+    LMReview *review = [LMReview presentIn:window header:[self headerInset] title:@"Enable automatic prompts?"
+        explanation:detail confirm:@"Enable Automatic Prompts" target:self action:@selector(scheduleReviewConfirmed:)];
+    [review setDocument:dictStr(reply, @"text")];
+    [review setConstructive:YES];
+    NSMutableDictionary *pending = [NSMutableDictionary dictionaryWithDictionary:scheduleReview];
+    [pending setObject:token forKey:@"review_token"];
+    [scheduleReview release]; scheduleReview = [pending copy];
+}
+
+- (void)scheduleReviewConfirmed:(LMReview *)review {
+    NSDictionary *pending = [scheduleReview autorelease]; scheduleReview = nil;
+    if (![review confirmed] || ![privacyLabel isHidden]
+            || ![dictStr(pending, @"thread_id") isEqual:dictStr([self currentThread], @"id")]) return;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"schedule", @"op", dictStr(pending, @"thread_id"), @"thread_id",
+        dictStr(pending, @"text"), @"text", [pending objectForKey:@"interval"], @"interval",
+        @"automatic", @"mode", dictStr(pending, @"review_token"), @"review_token",
+        dictStr(pending, @"source_draft"), @"source_draft", dictStr(pending, @"provider"), @"provider",
+        dictStr(pending, @"model"), @"model", nil]];
 }
 
 - (void)stopCI:(id)sender {
@@ -216,6 +285,13 @@
     if (dictBool(t, @"watching_ci"))
         [[menu addItemWithTitle:@"Stop Watching CI" action:@selector(stopCI:) keyEquivalent:@""] setTarget:self];
     if ([dictArr(t, @"attached_folders") count]) {
+        [[menu addItemWithTitle:@"Start Coding Team…" action:@selector(startCodingTeam:) keyEquivalent:@""] setTarget:self];
+        if ([dictStr(t, @"worktree_origin_thread_id") length]) {
+            NSMenuItem *merge = [menu addItemWithTitle:@"Merge Worktree…" action:@selector(mergeAssistantWorktree:) keyEquivalent:@""];
+            NSMenuItem *remove = [menu addItemWithTitle:@"Remove Worktree…" action:@selector(cleanupAssistantWorktree:) keyEquivalent:@""];
+            [merge setTarget:self]; [remove setTarget:self];
+            [merge setEnabled:!dictBool(t, @"busy")]; [remove setEnabled:!dictBool(t, @"busy")];
+        }
         [[menu addItemWithTitle:@"Copy Worktree Path" action:@selector(copyWorktreePath:) keyEquivalent:@""] setTarget:self];
         [[menu addItemWithTitle:@"Copy Worktree Branch" action:@selector(copyWorktreeBranch:) keyEquivalent:@""] setTarget:self];
         [[menu addItemWithTitle:@"New Thread in Worktree…" action:@selector(newThreadInWorktree:) keyEquivalent:@""] setTarget:self];
@@ -232,6 +308,6 @@
     if (dictBool(t, @"running"))
         [[menu addItemWithTitle:[dictStr(t, @"queued") length] ? @"Edit or Cancel Follow-up" : @"Queue Follow-up…"
             action:@selector(queueFollowUp:) keyEquivalent:@""] setTarget:self];
-    [[menu addItemWithTitle:dictSub(t, @"schedule") ? @"Edit Schedule…" : @"Schedule a Draft…" action:@selector(scheduleDraft:) keyEquivalent:@""] setTarget:self];
+    [[menu addItemWithTitle:dictSub(t, @"schedule") ? @"Manage Schedule…" : @"Schedule…" action:@selector(scheduleDraft:) keyEquivalent:@""] setTarget:self];
     [(LMBarButton *)([threadsButton isHidden] ? attachBtn : threadsButton) showMenu:menu];
 }

@@ -22,7 +22,7 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def _catalog(broker):
+def _catalog(broker, *, minimum=2):
     from assistant_drivers import INFERENCE_PROVIDERS, test_mode_enabled
 
     catalog = broker._console_choices_locked()
@@ -44,7 +44,9 @@ def _catalog(broker):
                                     'On this device' if pid == 'local' else
                                     'External service' if pid in INFERENCE_PROVIDERS else
                                     'On this device · test agents' if test_mode_enabled() else 'Online')))
-    if len(options) < 2:
+    if len(options) < minimum:
+        if minimum == 1:
+            raise ValueError('Connect a coding agent in Actions & AI first.')
         if catalog['localOnly']:
             raise ValueError('Local Only is on. Install at least two models in System Settings → Actions & AI.')
         raise ValueError('Connect at least two models in System Settings → Actions & AI.')

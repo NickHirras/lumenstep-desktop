@@ -2051,6 +2051,7 @@ class AssistantBroker(CheckpointActions):
             if not isinstance(raw, dict) or not raw.get('id'):
                 continue
             item = dict(raw)
+            assistant_streams.turn_finished(item, 'The previous session ended during an automatic prompt.')
             item['running'] = False
             item['pending_approval'] = None
             item['pending_question'] = None
@@ -2105,10 +2106,17 @@ class AssistantBroker(CheckpointActions):
     def open_thread_count(self) -> int:
         return sum(not t.get('archived') for t in self.threads)
 
+    def _checkout_busy_locked(self, thread):
+        for path in getattr(self, '_updating_checkouts', ()):
+            for folder in [thread.get('cwd') or '', *thread.get('attached_folders', ())]:
+                if folder == path or folder.startswith(path + '/'):
+                    return True
+        return False
+
     def _thread_busy_locked(self, thread: dict) -> bool:
         tid = str(thread.get('id') or '')
         voice = self.voice.snapshot(refresh=False)
-        return bool(thread.get('running') or tid in self._turn_handles or thread.get('_recognizing')
+        return bool(self._checkout_busy_locked(thread) or thread.get('running') or tid in self._turn_handles or thread.get('_recognizing')
                     or thread.get('pending_question') or thread.get('pending_approval')
                     or (voice.get('thread_id') == tid and voice.get('state') in ('recording', 'transcribing')))
 
@@ -2404,6 +2412,9 @@ class AssistantBroker(CheckpointActions):
                    thread.get('attached_folders'), status.get('binaryPath'),
                    thread.get('model'), thread.get('effort'), ext_mcp]
         scope['revision'] = hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest()
+        # Pin the route and grants across turns without binding future runs to the last reply.
+        access = [spec, thread.get('cwd'), thread.get('attached_folders'), status.get('binaryPath'), ext_mcp]
+        scope['access_revision'] = hashlib.sha256(json.dumps(access, sort_keys=True).encode()).hexdigest()
         return scope
 
     def console_chat(self, target, *, details=False, preferred=None):
@@ -2772,6 +2783,8 @@ class AssistantBroker(CheckpointActions):
             tid = thread['id']
             if target is not None and target != [thread['provider'], thread.get('model', '')]:
                 raise ValueError('The destination changed. Check the provider and model before sending.')
+            if self._checkout_busy_locked(thread):
+                raise RuntimeError('Wait for the worktree update to finish.')
             if thread.get('running'):
                 raise RuntimeError('This thread is already running a turn.')
             voice = self.voice.snapshot(refresh=False)
@@ -3983,6 +3996,8 @@ class AssistantBroker(CheckpointActions):
                                     tl['state'] = 'error' if err_msg else 'cancelled' if m.get('stopped') else 'done'
                             break
                     t['unread'] = msg_id
+                    assistant_streams.turn_finished(t, err_msg or (
+                        'The automatic prompt was stopped.' if handle._cancel_event.is_set() else ''))
                     # Drop non-JSON transient set before persisting
                     t.pop('_thread_allowed_tools', None)
                     self._save_threads_locked()
@@ -4470,6 +4485,26 @@ class AssistantBroker(CheckpointActions):
             return False
         return True
 
+    def _worktree_removed(self, tid, path):
+        """Retain the conversation, but retire the old checkout and provider context."""
+        with self._lock:
+            t = self._find_thread_locked(tid)
+            if not t:
+                return
+            t['attached_folders'] = [folder for folder in t['attached_folders']
+                                     if folder != path and not folder.startswith(path + '/')]
+            if t.get('cwd') == path:
+                scratch = self._scratch_root() / tid
+                scratch.mkdir(parents=True, exist_ok=True)
+                t['cwd'] = str(scratch)
+            for field in ('project_root', 'worktree_branch', 'worktree_origin_thread_id', 'schedule',
+                          '_ci', '_ci_offer', 'ci_status'):
+                t.pop(field, None)
+            t.update(mode='safe', remote_session_id='', status='Worktree removed. The branch and chat are kept.')
+            assistant_streams.recover(t)
+            if self._save_threads_locked() is False:
+                t['status'] = 'Worktree removed. Could not save the updated chat. Check available space.'
+
     def _git_folder_allowed(self, tid: str, path: str) -> bool:
         from lumen_mcp import is_protected_credential_path
         with self._lock:
@@ -4545,11 +4580,17 @@ class AssistantBroker(CheckpointActions):
             self._report_failure(tid, lambda: assistant_streams.organize(self, tid, msg))
         elif op == 'watch_ci':
             self._report_failure(tid, lambda: assistant_streams.watch_ci(self, tid, msg))
+        elif op == 'schedule_review':
+            self._report_failure(tid, lambda: assistant_streams.review_schedule(self, tid, msg, conn))
         elif op in ('queue', 'schedule'):
             self._report_failure(tid, lambda: assistant_streams.plan(self, tid, msg))
+        elif op == 'team' and isinstance(msg.get('args'), list) and msg['args'][:1] == ['coding']:
+            import console_coding
+            self._pool.submit(console_coding.dispatch, self, tid, msg, conn)
         elif op == 'team':
             assistant_streams.team(self, tid, msg, conn)
-        elif op in ('worktree_choices', 'worktree_review', 'create_worktree'):
+        elif op in ('worktree_choices', 'worktree_review', 'create_worktree',
+                    'worktree_action_review', 'worktree_action_apply'):
             import assistant_git
             self._pool.submit(self._report_failure, tid, lambda: assistant_git.dispatch_worktree(self, msg, conn))
         elif op == 'new_thread':
@@ -4699,6 +4740,7 @@ class AssistantBroker(CheckpointActions):
                     if t.get('cwd') == folder:
                         t.pop('project_root', None)
                         t.pop('worktree_branch', None)
+                        t.pop('worktree_origin_thread_id', None)
                     if t.get('cwd') == folder or not t['attached_folders']:
                         t['cwd'] = next(iter(t['attached_folders']), str(self._scratch_root() / t['id']))
                     self._save_threads_locked()

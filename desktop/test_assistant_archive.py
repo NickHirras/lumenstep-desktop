@@ -41,6 +41,11 @@ class AssistantArchiveTests(unittest.TestCase):
         self.addCleanup(broker.shutdown)
         return broker
 
+    def schedule_review(self, broker, thread, **values):
+        with patch.object(broker, '_reply') as reply:
+            assistant_streams.review_schedule(broker, thread['id'], values, None)
+        return reply.call_args.args[1]
+
     def test_archive_restore_persists_drafts_history_and_selection(self):
         broker = self.broker()
         first = broker._find_thread_locked(broker.active_thread_id)
@@ -354,6 +359,133 @@ class AssistantArchiveTests(unittest.TestCase):
             send.assert_not_called()
         b._dispatch_ui_op(dict(op='schedule', thread_id=t['id'], interval=0))
         self.assertNotIn('schedule', t)
+
+    def test_reviewed_automatic_turn_uses_real_scope_and_pauses_on_worker_error(self):
+        broker = self.broker()
+        t = broker.threads[0]
+        prompt = 'Report changes since the last run.'
+        t.update(mode='safe', draft_text=prompt)
+        values = dict(interval=3600, text=prompt, source_draft=prompt, provider=t['provider'], model=t['model'])
+        review = self.schedule_review(broker, t, **values)
+        self.assertIn('token', review, review)
+        request = dict(op='schedule', thread_id=t['id'], mode='automatic', review_token=review['token'], **values)
+        broker._dispatch_ui_op(request)
+        self.assertEqual(t['draft_text'], '')
+        schedule = t['schedule']
+        for failure in (False, True):
+            schedule['due'] = 0
+            with patch.object(broker._pool, 'submit') as submit:
+                assistant_streams.tick(broker)
+                submit.assert_called_once()
+                worker, *args = submit.call_args.args
+                self.assertEqual(args[2].prompt, prompt)
+                self.assertFalse(args[2].full_access)
+                with patch('assistant_broker.execute_provider_turn', side_effect=RuntimeError('offline') if failure else None):
+                    worker(*args, **submit.call_args.kwargs)
+            self.assertNotIn('awaiting_result', schedule)
+            self.assertEqual(bool(schedule.get('paused')), failure)
+        self.assertTrue(t['messages'][-1]['error'])
+        t['draft_text'] = prompt
+        broker._dispatch_ui_op(request)
+        self.assertIs(t['schedule'], schedule)
+        self.assertEqual(t['draft_text'], prompt)
+
+    def test_restart_pauses_an_unfinished_automatic_prompt(self):
+        item = dict(id='thread', numeric_id=1, provider='claude', title='Maintenance', running=True,
+                    schedule=dict(text='Check logs', mode='automatic', interval=3600, due=0, awaiting_result=True))
+        broker = self.broker(existing=dict(threads=[item], active_thread_id='thread'))
+        schedule = broker.threads[0]['schedule']
+        self.assertTrue(schedule['paused'])
+        self.assertNotIn('awaiting_result', schedule)
+        with patch.object(broker, 'send_prompt') as send:
+            assistant_streams.tick(broker)
+            send.assert_not_called()
+
+    def test_automatic_schedule_requires_review_safe_mode_and_pins_access(self):
+        b = self.broker()
+        t = b.threads[0]
+        scope = dict(problem='', revision='review-1', provider=t['provider'], model='model-a',
+                     effort='medium', folders=[], mcp=False, external_mcp_ids=[], name='Agent',
+                     label='Model A', location='Online', external_mcp_names=[], access_revision='config-a')
+        with patch.object(b, '_console_scope_locked', return_value=scope):
+            review = self.schedule_review(b, t, interval=3600, text='Review the project',
+                                          provider=t['provider'], model='model-a', source_draft='')
+            request = dict(op='schedule', thread_id=t['id'], interval=3600, text='Review the project', mode='automatic',
+                           provider=t['provider'], model='model-a', source_draft='', review_token=review['token'])
+            b._dispatch_ui_op(request | dict(model='different'))
+            self.assertNotIn('schedule', t)
+            review = self.schedule_review(b, t, interval=3600, text='Review the project',
+                                          provider=t['provider'], model='model-a', source_draft='')
+            b._dispatch_ui_op(request | dict(review_token=review['token']))
+        self.assertEqual(t['schedule']['mode'], 'automatic')
+        self.assertEqual(t['schedule']['folders'], [])
+        self.assertFalse(t['schedule']['mcp'])
+
+    def test_automatic_schedule_claims_before_send_and_pauses_on_failure(self):
+        b = self.broker()
+        t = b.threads[0]
+        scope = dict(problem='', revision='stable', provider=t['provider'], model='model-a',
+                     effort='medium', folders=[], mcp=False, external_mcp_ids=[], name='Agent',
+                     label='Model A', location='Online', external_mcp_names=[], access_revision='config-a')
+        with patch.object(b, '_console_scope_locked', return_value=scope):
+            review = self.schedule_review(b, t, interval=3600, text='Check build', provider=t['provider'],
+                                          model='model-a', source_draft='')
+            b._dispatch_ui_op(dict(op='schedule', thread_id=t['id'], interval=3600, text='Check build',
+                                   mode='automatic', review_token=review['token'], source_draft='',
+                                   provider=t['provider'], model='model-a'))
+            t['schedule']['due'] = 0
+            with patch.object(b, 'send_prompt', return_value={}) as send:
+                assistant_streams.tick(b)
+                send.assert_called_once_with(t['id'], 'Check build', console_revision='stable')
+                saved = json.loads(self.threads_path.read_text())['threads'][0]['schedule']
+                self.assertGreater(saved['due'], 0)
+                self.assertIn('last_started', saved)
+                self.assertTrue(saved['awaiting_result'])
+                assistant_streams.turn_finished(t, 'provider unavailable')
+                self.assertTrue(t['schedule']['paused'])
+                self.assertEqual(t['schedule']['error'], 'provider unavailable')
+                assistant_streams.tick(b)
+                send.assert_called_once()
+            t['schedule']['due'] = 0
+            t['schedule'].pop('paused')
+            with patch.object(b, 'send_prompt', side_effect=RuntimeError('provider unavailable')) as failed:
+                assistant_streams.tick(b)
+                failed.assert_called_once()
+            self.assertTrue(t['schedule']['paused'])
+            self.assertEqual(t['schedule']['error'], 'provider unavailable')
+            t['schedule']['due'] = 0
+            with patch.object(b, 'send_prompt') as send:
+                assistant_streams.tick(b)
+                send.assert_not_called()
+
+    def test_automatic_schedule_pauses_when_access_changes_and_skips_private_states(self):
+        b = self.broker()
+        t = b.threads[0]
+        scope = dict(problem='', revision='stable', provider=t['provider'], model='model-a',
+                     effort='medium', folders=[], mcp=False, external_mcp_ids=[], name='Agent',
+                     label='Model A', location='Online', external_mcp_names=[], access_revision='config-a')
+        with patch.object(b, '_console_scope_locked', return_value=scope):
+            review = self.schedule_review(b, t, interval=3600, text='Check build', provider=t['provider'],
+                                          model='model-a', source_draft='')
+            b._dispatch_ui_op(dict(op='schedule', thread_id=t['id'], interval=3600, text='Check build',
+                                   mode='automatic', review_token=review['token'], source_draft='',
+                                   provider=t['provider'], model='model-a'))
+            t['schedule']['due'] = 0
+            for hidden, locked in ((True, False), (False, True)):
+                b._presentation_hidden = hidden
+                if locked:
+                    b.lock_path.touch()
+                with patch.object(b, 'send_prompt') as send:
+                    assistant_streams.tick(b)
+                    send.assert_not_called()
+                if locked:
+                    b.lock_path.unlink()
+            b._presentation_hidden = False
+            changed = scope | dict(model='model-b')
+            with patch.object(b, '_console_scope_locked', return_value=changed):
+                assistant_streams.tick(b)
+            self.assertTrue(t['schedule']['paused'])
+            self.assertIn('model or access changed', t['schedule']['error'])
 
 if __name__ == '__main__':
     unittest.main()

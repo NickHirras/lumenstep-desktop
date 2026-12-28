@@ -193,3 +193,88 @@
     [self inspectFolder:item];
     copyBranchAfterInspection = YES;
 }
+
+- (void)assistantWorktreeAction:(NSString *)action {
+    NSDictionary *thread = [self currentThread];
+    NSString *path = dictStr(thread, @"cwd");
+    if ([LMReview activeIn:window] || ![privacyLabel isHidden] ||
+        ![dictStr(thread, @"worktree_branch") length] ||
+        ![dictArr(thread, @"attached_folders") containsObject:path]) return;
+    static NSInteger serial;
+    worktreeRequest = ++serial;
+    [worktreePath release]; worktreePath = [path copy];
+    [worktreeReview release]; worktreeReview = nil;
+    [self setNotice:@"Checking both worktrees…"]; [self layoutInterface];
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"worktree_action_review", @"op", dictStr(thread, @"id"), @"thread_id", path, @"path",
+        action, @"action", [NSNumber numberWithInteger:worktreeRequest], @"request", nil]];
+}
+
+- (void)mergeAssistantWorktree:(id)sender {
+    [self assistantWorktreeAction:@"merge"];
+}
+
+- (void)cleanupAssistantWorktree:(id)sender {
+    [self assistantWorktreeAction:@"cleanup"];
+}
+
+- (void)worktreeActionReviewReply:(NSDictionary *)reply {
+    if (!worktreeRequest || dictInt(reply, @"request") != worktreeRequest) return;
+    worktreeRequest = 0;
+    NSDictionary *thread = [self currentThread];
+    if (![privacyLabel isHidden] || ![dictStr(thread, @"id") isEqual:dictStr(reply, @"thread_id")] ||
+        ![worktreePath isEqual:dictStr(reply, @"path")] ||
+        ![dictArr(thread, @"attached_folders") containsObject:worktreePath]) return;
+    if (!dictBool(reply, @"ok")) {
+        [self setNotice:dictStr(reply, @"error")]; [self layoutInterface]; return;
+    }
+    [worktreeReview release]; worktreeReview = [reply copy];
+    NSString *action = dictStr(reply, @"action");
+    [self setNotice:nil]; [self layoutInterface];
+    NSString *effect = [action isEqual:@"cleanup"] ?
+        @"Remove this checkout and clear its schedule and agent session. The branch and chat will stay." :
+        [dictStr(reply, @"kind") isEqual:@"fast-forward"] ?
+        @"Move the original branch forward to this commit." :
+        @"Create a local merge commit on the original branch.";
+    NSString *details = [NSString stringWithFormat:
+        @"%@\n\nWorktree · %@ (%@)\n%@\n\nOriginal · %@ (%@)\n%@",
+        effect, dictStr(reply, @"branch"), [dictStr(reply, @"head") substringToIndex:MIN(10, [dictStr(reply, @"head") length])], dictStr(reply, @"path"),
+        dictStr(reply, @"target_branch"), [dictStr(reply, @"target_head") substringToIndex:MIN(10, [dictStr(reply, @"target_head") length])], dictStr(reply, @"project_root")];
+    NSString *title = [action isEqual:@"merge"] ? @"Merge this worktree?" : @"Remove this merged worktree?";
+    NSString *confirm = [action isEqual:@"merge"] ? @"Merge Worktree" : @"Remove Worktree";
+    gitSheet = [LMReview presentIn:window header:[self headerInset] title:title
+        explanation:details confirm:confirm target:self action:@selector(worktreeActionReviewDismissed:)];
+    [gitSheet setConstructive:YES];
+    [gitSheet setDismissTitle:@"Cancel"];
+}
+
+- (void)worktreeActionReviewDismissed:(LMReview *)sheet {
+    gitSheet = nil;
+    if (![sheet confirmed] || ![worktreeReview isKindOfClass:[NSDictionary class]] ||
+        ![privacyLabel isHidden]) return;
+    NSDictionary *thread = [self currentThread];
+    if (![dictStr(thread, @"id") isEqual:dictStr(worktreeReview, @"thread_id")] ||
+        ![dictArr(thread, @"attached_folders") containsObject:worktreePath]) return;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"worktree_action_apply", @"op", dictStr(thread, @"id"), @"thread_id", worktreePath, @"path",
+        dictStr(worktreeReview, @"action"), @"action", dictStr(worktreeReview, @"review_id"), @"review_id",
+        dictStr(worktreeReview, @"head"), @"expected_head",
+        dictStr(worktreeReview, @"target_branch"), @"target_branch",
+        dictStr(worktreeReview, @"target_head"), @"target_head",
+        dictStr(worktreeReview, @"kind"), @"kind", nil]];
+    [self setNotice:@"Applying the reviewed worktree action…"];
+    [self layoutInterface];
+}
+
+- (void)worktreeActionAppliedReply:(NSDictionary *)reply {
+    if (![dictStr([self currentThread], @"id") isEqual:dictStr(reply, @"thread_id")]) return;
+    if (!dictBool(reply, @"ok")) {
+        [self setNotice:dictStr(reply, @"error")]; [self layoutInterface]; return;
+    }
+    [worktreeReview release]; worktreeReview = nil;
+    if ([dictStr(reply, @"action") isEqual:@"merge"])
+        [self setNotice:@"Worktree merged into the original checkout."];
+    else
+        [self setNotice:@"Merged worktree removed. Its branch was kept."];
+    [self layoutInterface];
+}

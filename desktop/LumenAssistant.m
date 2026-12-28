@@ -2121,7 +2121,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     LMBarButton *sendStopBtn;
     LMBarButton *mcpStatusBtn, *gitButton;
     LMBarButton *threadsButton;
-    NSDictionary *organizing, *teamCatalog, *ciOffer;
+    NSDictionary *organizing, *teamCatalog, *ciOffer, *scheduleReview;
     NSArray *teamArgs;
     NSString *scheduleThreadID, *queueThreadID, *teamThreadID;
     NSString *archiveQuery, *readReceipt;
@@ -2133,6 +2133,9 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSDictionary *worktreeReview;
     NSString *changesReviewThreadID, *changesReviewScope;
     NSArray *changesReviewCheckpoints, *changesReviewFiles;
+    LMFormSheet *changesReviewSheet;
+    NSMutableArray *changesReviewAnnotations;
+    NSArray *changesReviewLineAnchors;
     NSInteger gitRequest;
     LMReview *gitSheet;
     NSString *gitPath;
@@ -2225,8 +2228,12 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 - (void)showAgents:(id)sender;
 - (void)refreshAgents:(LMFormSheet *)sheet;
 - (void)askTeam:(id)sender;
+- (void)startCodingTeam:(id)sender;
+- (void)mergeAssistantWorktree:(id)sender;
+- (void)cleanupAssistantWorktree:(id)sender;
 - (void)queueFollowUp:(id)sender;
 - (void)scheduleDraft:(id)sender;
+- (void)scheduleReviewReply:(NSDictionary *)reply;
 - (void)showWaiting:(BOOL)waiting;
 - (void)showHistoryReview:(id)sender;
 - (void)archiveThread:(id)sender;
@@ -2376,6 +2383,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
             [ctrl->sidebar searchTabs:nil];
             return YES;
         }
+        if ([s isEqual:@"i"] && shift) { [ctrl startCodingTeam:nil]; return YES; }
+        if ([s isEqual:@"p"] && shift) { [ctrl scheduleDraft:nil]; return YES; }
         if ([s isEqual:@"t"] && shift) { [ctrl askTeam:nil]; return YES; }
         if ([s isEqual:@"r"] && shift) { [ctrl showHistoryReview:nil]; return YES; }
         if ([s isEqual:@"m"] && shift) { [ctrl showAgents:nil]; return YES; }
@@ -2423,6 +2432,13 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     }
     [super sendEvent:event];
 }
+@end
+
+@interface AssistantReviewSheet : LMFormSheet
+- (NSTextView *)diffView;
+@end
+@implementation AssistantReviewSheet
+- (NSTextView *)diffView { return reader; }
 @end
 
 @implementation AssistantWindowController
@@ -2652,12 +2668,13 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [ciOffer release]; [organizing release]; [queueThreadID release]; [scheduleThreadID release];
+    [scheduleReview release]; [ciOffer release]; [organizing release]; [queueThreadID release]; [scheduleThreadID release];
     [archiveQuery release]; [archiveHits release]; [readReceipt release];
     [teamCatalog release]; [teamArgs release]; [teamThreadID release];
     [worktreePath release]; [worktreeReview release];
     [changesReviewThreadID release]; [changesReviewScope release];
     [changesReviewCheckpoints release]; [changesReviewFiles release];
+    [changesReviewAnnotations release]; [changesReviewLineAnchors release];
     [folderButtons release];
     [attachmentButtons release];
     [attachmentPreviewButtons release];
@@ -3497,9 +3514,12 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         }
         return;
     }
+    if ([operation isEqual:@"schedule_review"]) { [self scheduleReviewReply:reply]; return; }
     if ([operation isEqual:@"team_result"]) { [self teamReply:reply]; return; }
     if ([operation isEqual:@"worktree_choices"]) { [self worktreeChoicesReply:reply]; return; }
     if ([operation isEqual:@"worktree_review"]) { [self worktreeReviewReply:reply]; return; }
+    if ([operation isEqual:@"worktree_action_review"]) { [self worktreeActionReviewReply:reply]; return; }
+    if ([operation isEqual:@"worktree_action_applied"]) { [self worktreeActionAppliedReply:reply]; return; }
     if ([operation isEqual:@"worktree_created"]) { [self worktreeCreatedReply:reply]; return; }
     if ([dictStr(reply, @"op") isEqual:@"git_status"]) { [self showGitReply:reply]; return; }
     if ([self checkpointReply:reply]) return;
@@ -3614,6 +3634,10 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSDictionary *t = [self currentThread];
     if (sel_isEqual([item action], @selector(copyWorktreePath:)) || sel_isEqual([item action], @selector(copyWorktreeBranch:)))
         return [dictArr(t, @"attached_folders") containsObject:dictStr(t, @"cwd")];
+    if (sel_isEqual([item action], @selector(mergeAssistantWorktree:)) ||
+        sel_isEqual([item action], @selector(cleanupAssistantWorktree:)))
+        return [dictStr(t, @"worktree_origin_thread_id") length] && !dictBool(t, @"busy");
+    if (sel_isEqual([item action], @selector(startCodingTeam:))) return [dictArr(t, @"attached_folders") count] > 0;
     if (sel_isEqual([item action], @selector(newThreadInWorktree:)) || sel_isEqual([item action], @selector(showGit:))) return [dictArr(t, @"attached_folders") count] > 0;
     if (sel_isEqual([item action], @selector(archiveThread:)) || sel_isEqual([item action], @selector(deleteThread:)))
         return [self canArchiveTabID:dictInt(t, @"numeric_id")];
@@ -4895,6 +4919,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         if (receipt) [self sendThreadOp:@"mark_read" value:unread forKey:@"message_id"];
     }
     if (hidden && [privacyLabel isHidden]) {
+        [scheduleReview release]; scheduleReview = nil;
+        worktreeRequest = 0;
         teamRequest = 0;
         [teamArgs release]; teamArgs = nil;
         [teamCatalog release]; teamCatalog = nil;
@@ -5364,10 +5390,14 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [threadMenu addItemWithTitle:@"Thread Actions…" action:@selector(showThreads:) keyEquivalent:@"K"];
     [threadMenu addItemWithTitle:@"Organize Thread…" action:@selector(organizeThread:) keyEquivalent:@"J"];
     [threadMenu addItemWithTitle:@"New Thread in Worktree…" action:@selector(newThreadInWorktree:) keyEquivalent:@""];
+    [threadMenu addItemWithTitle:@"Merge Worktree…" action:@selector(mergeAssistantWorktree:) keyEquivalent:@""];
+    [threadMenu addItemWithTitle:@"Remove Worktree…" action:@selector(cleanupAssistantWorktree:) keyEquivalent:@""];
     [threadMenu addItemWithTitle:@"Copy Worktree Branch" action:@selector(copyWorktreeBranch:) keyEquivalent:@""];
     [threadMenu addItemWithTitle:@"Copy Worktree Path" action:@selector(copyWorktreePath:) keyEquivalent:@""];
     [threadMenu addItemWithTitle:@"Review Last Turn…" action:@selector(showChangesReview:) keyEquivalent:@""];
     [threadMenu addItemWithTitle:@"Review Since Start…" action:@selector(showHistoryReview:) keyEquivalent:@"R"];
+    [threadMenu addItemWithTitle:@"Start Coding Team…" action:@selector(startCodingTeam:) keyEquivalent:@"I"];
+    [threadMenu addItemWithTitle:@"Schedule…" action:@selector(scheduleDraft:) keyEquivalent:@"P"];
     [threadMenu addItemWithTitle:@"Ask a Team…" action:@selector(askTeam:) keyEquivalent:@"T"];
     [threadMenu addItemWithTitle:@"Agents…" action:@selector(showAgents:) keyEquivalent:@"M"];
     [threadMenu addItemWithTitle:@"Send / Stop" action:@selector(sendOrStop:) keyEquivalent:@""];
