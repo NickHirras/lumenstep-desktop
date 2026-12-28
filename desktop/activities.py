@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import configparser
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
@@ -61,6 +61,9 @@ MPRIS_PREFIX = 'org.mpris.MediaPlayer2.'
 MPRIS_PATH = '/org/mpris/MediaPlayer2'
 MPRIS_ROOT = 'org.mpris.MediaPlayer2'
 MPRIS_PLAYER = 'org.mpris.MediaPlayer2.Player'
+MPRIS_TIMEOUT_MS = 2000
+MPRIS_RETRY_SECONDS = 5
+MPRIS_MAX_PLAYERS = 16
 PROPS_IFACE = 'org.freedesktop.DBus.Properties'
 
 SOCKET_FILENAME = 'lumen-activities.sock'
@@ -568,7 +571,11 @@ class ActivitiesController:
         self._local_handlers: dict[str, object] = {}
         self._mpris_items: dict[str, ActivityItem] = {}
         self._mpris_watches: list[int] = []
-        self._mpris_poll_timer = 0
+        self._mpris_retry_timer = 0
+        self._mpris_listing: bool | str = False
+        self._mpris_players: dict[str, str] = {}  # unique name -> well-known name
+        self._mpris_roots: dict[str, tuple[dict, int]] = {}  # who a player is, and its process
+        self._mpris_reading: dict[str, bool] = {}  # True when it changed during the reading
         self._notify_idle = 0
         self._listeners: list = []
         self._stopped = False
@@ -903,141 +910,186 @@ class ActivitiesController:
     def _on_name_owner_changed(self, _bus, _sender, _path, _iface, _signal, params) -> None:
         name, _old, _new = params.unpack()
         if isinstance(name, str) and name.startswith(MPRIS_PREFIX):
-            GLib.idle_add(self._refresh_mpris_idle)
-
-    def _on_mpris_props_changed(self, _bus, _sender, _path, _iface, _signal, _params) -> None:
-        GLib.idle_add(self._refresh_mpris_idle)
-
-    def _refresh_mpris_idle(self) -> bool:
-        if not self._stopped:
             self.refresh_mpris()
+
+    def _on_mpris_props_changed(self, _bus, sender, _path, _iface, _signal, _params) -> None:
+        if sender in self._mpris_players:
+            self._read_player(sender)
+        else:
+            self.refresh_mpris()
+
+    def _on_mpris_retry(self) -> bool:
+        self._mpris_retry_timer = 0
+        self.refresh_mpris()
         return False
 
-    def _on_mpris_poll(self) -> bool:
-        if self._stopped:
-            return False
-        self.refresh_mpris()
-        return True
+    def _retry_mpris(self) -> None:
+        if not self._mpris_retry_timer and not self._stopped:
+            self._mpris_retry_timer = GLib.timeout_add_seconds(MPRIS_RETRY_SECONDS, self._on_mpris_retry)
 
-    def _dbus_call(self, bus, dest: str, path: str, iface: str, method: str, params=None):
-        return bus.call_sync(
-            dest, path, iface, method, params, None,
-            Gio.DBusCallFlags.NONE, 300, None,
-        )
+    def _dbus_call(self, dest: str, path: str, iface: str, method: str, params=None, done=None) -> bool:
+        """Ask without waiting. `done` receives the reply, or None if there was none.
 
-    def refresh_mpris(self) -> None:
-        if not self._enable_mpris or self._stopped:
-            return
+        A player that hangs, or a browser that is paging in, must not hold up
+        the panel, so nothing here waits on another program.
+        """
         bus = self._session_bus()
         if bus is None or Gio is None or GLib is None:
+            return False
+
+        def finished(connection, result):
+            try:
+                reply = connection.call_finish(result).unpack()
+            except GLib.Error:
+                reply = None
+            if done is not None and not self._stopped:
+                done(reply)
+
+        bus.call(dest, path, iface, method, params, None, Gio.DBusCallFlags.NO_AUTO_START,
+                 MPRIS_TIMEOUT_MS, None, finished)
+        return True
+
+    def refresh_mpris(self) -> None:
+        """Find the players on the bus. Their own signals say when one changes."""
+        if not self._enable_mpris or self._stopped:
             return
-        # Keep a retry while players exist, ListNames fails or a D-Bus watch
-        # is unavailable. Otherwise NameOwnerChanged wakes us for the first player.
-        if not self._mpris_poll_timer:
-            self._mpris_poll_timer = GLib.timeout_add_seconds(2, self._on_mpris_poll)
-        try:
-            names = sorted(
-                n for n in self._dbus_call(
-                    bus, 'org.freedesktop.DBus', '/org/freedesktop/DBus',
-                    'org.freedesktop.DBus', 'ListNames',
-                ).unpack()[0]
-                if n.startswith(MPRIS_PREFIX)
-            )
-        except Exception:
+        if self._mpris_listing:
+            self._mpris_listing = 'again'
+            return
+        self._mpris_listing = self._dbus_call(
+            'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'ListNames',
+            done=self._players_listed)
+
+    def _players_listed(self, reply) -> None:
+        again, self._mpris_listing = self._mpris_listing == 'again', False
+        if again:
+            self.refresh_mpris()
+            return
+        if reply is None:
+            self._retry_mpris()
+            return
+        names = sorted(n for n in reply[0] if n.startswith(MPRIS_PREFIX))[:MPRIS_MAX_PLAYERS]
+        gone = set(self._mpris_players.values()) - set(names)
+        for owner in [o for o, name in self._mpris_players.items() if name in gone]:
+            self._drop_player(owner)
+        for name in names:
+            self._dbus_call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                            'GetNameOwner', GLib.Variant('(s)', (name,)),
+                            done=lambda owner, name=name: self._player_found(name, owner))
+        if names and not self._mpris_watches:
+            self._retry_mpris()  # without signals, looking again is the only way
+
+    def _player_found(self, name: str, owner) -> None:
+        if owner is None:
+            return  # it left again, and NameOwnerChanged says so
+        for old in [o for o, known in self._mpris_players.items() if known == name and o != owner[0]]:
+            self._drop_player(old)
+        self._mpris_players[owner[0]] = name
+        self._read_player(owner[0])
+
+    def _drop_player(self, owner: str) -> None:
+        self._mpris_players.pop(owner, None)
+        self._mpris_roots.pop(owner, None)
+        if not self._mpris_players and self._mpris_retry_timer:
+            GLib.source_remove(self._mpris_retry_timer)  # it was for a player that has quit
+            self._mpris_retry_timer = 0
+        if self._mpris_items.pop(f'mpris:{owner}', None) is not None:
+            self._emit_changed()
+
+    def _read_player(self, owner: str) -> None:
+        """Read one player. Changes that arrive meanwhile lead to one more reading."""
+        if owner in self._mpris_reading:
+            self._mpris_reading[owner] = True
+            return
+        self._mpris_reading[owner] = False
+        root = self._mpris_roots.get(owner)
+
+        def settled():
+            if self._mpris_reading.pop(owner, False) and owner in self._mpris_players:
+                self._read_player(owner)
+
+        def played(reply):
+            if owner in self._mpris_players:
+                if reply is None:
+                    self._show_player(owner, {}, {}, 0)
+                    self._retry_mpris()
+                else:
+                    self._show_player(owner, reply[0], *root)
+            settled()
+
+        def read_state():
+            self._dbus_call(owner, MPRIS_PATH, PROPS_IFACE, 'GetAll',
+                            GLib.Variant('(s)', (MPRIS_PLAYER,)), done=played)
+
+        def known(part, reply):
+            nonlocal root
+            parts[part] = reply[0] if reply else None
+            if len(parts) == 2:
+                root = parts['root'] or {}, int(parts['pid'] or 0)
+                if parts['root'] is not None:  # who a player is does not change
+                    self._mpris_roots[owner] = root
+                read_state()
+
+        if root is not None:
+            read_state()
+            return
+        parts: dict = {}
+        self._dbus_call(owner, MPRIS_PATH, PROPS_IFACE, 'GetAll', GLib.Variant('(s)', (MPRIS_ROOT,)),
+                        done=lambda reply: known('root', reply))
+        self._dbus_call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                        'GetConnectionUnixProcessID', GLib.Variant('(s)', (owner,)),
+                        done=lambda reply: known('pid', reply))
+
+    def _show_player(self, owner: str, props: dict, root: dict, pid: int) -> None:
+        item_id = f'mpris:{owner}'
+        existing = self._mpris_items.get(item_id)
+        status = str(props.get('PlaybackStatus') or 'Stopped')
+        if status != 'Playing' or not props.get('CanControl', True):
+            if existing is not None:
+                del self._mpris_items[item_id]
+                self._emit_changed()
             return
 
-        if not names and self._mpris_watches:
-            GLib.source_remove(self._mpris_poll_timer)
-            self._mpris_poll_timer = 0
+        def text(value) -> str:
+            return value if isinstance(value, str) else ''
 
-        next_items: dict[str, ActivityItem] = {}
-        for bus_name in names:
-            try:
-                owner = self._dbus_call(
-                    bus, 'org.freedesktop.DBus', '/org/freedesktop/DBus',
-                    'org.freedesktop.DBus', 'GetNameOwner',
-                    GLib.Variant('(s)', (bus_name,)),
-                ).unpack()[0]
-                props = self._dbus_call(
-                    bus, owner, MPRIS_PATH, PROPS_IFACE, 'GetAll',
-                    GLib.Variant('(s)', (MPRIS_PLAYER,)),
-                ).unpack()[0]
-            except Exception:
-                continue
-
-            status = str(props.get('PlaybackStatus') or 'Stopped')
-            can_control = bool(props.get('CanControl', True))
-            if status != 'Playing' or not can_control:
-                continue
-
-            identity = ''
-            desktop_entry = ''
-            can_raise = False
-            try:
-                root_props = self._dbus_call(
-                    bus, owner, MPRIS_PATH, PROPS_IFACE, 'GetAll',
-                    GLib.Variant('(s)', (MPRIS_ROOT,)),
-                ).unpack()[0]
-                if isinstance(root_props.get('Identity'), str):
-                    identity = root_props['Identity']
-                if isinstance(root_props.get('DesktopEntry'), str):
-                    desktop_entry = root_props['DesktopEntry']
-                can_raise = bool(root_props.get('CanRaise', False))
-            except Exception:
-                pass
-
-            pid = 0
-            try:
-                pid = int(self._dbus_call(
-                    bus, 'org.freedesktop.DBus', '/org/freedesktop/DBus',
-                    'org.freedesktop.DBus', 'GetConnectionUnixProcessID',
-                    GLib.Variant('(s)', (owner,)),
-                ).unpack()[0])
-            except Exception:
-                pid = 0
-
-            meta = props.get('Metadata') or {}
-            title = _clean_text(meta.get('xesam:title') if isinstance(meta, dict) else '', '', limit=160)
-            raw_artist = meta.get('xesam:artist') if isinstance(meta, dict) else ''
-            if isinstance(raw_artist, (list, tuple)):
-                artist = _clean_text(', '.join(str(a) for a in raw_artist if str(a).strip()), '', limit=120)
-            else:
-                artist = _clean_text(raw_artist, '', limit=120)
-
-            app_key, app_id, app_name, icon_key = self.desktop_index.lookup_mpris(
-                desktop_entry, identity, bus_name, pid=pid
-            )
-            item_id = f'mpris:{owner}'
-            existing = self._mpris_items.get(item_id)
-            seq = existing.started_seq if existing is not None else self._next_seq()
-            track_label = title or app_name
-            next_items[item_id] = ActivityItem(
-                id=item_id,
-                source='mpris',
-                kind='playback',
-                app_key=app_key,
-                app_id=app_id,
-                app_name=app_name,
-                icon_key=icon_key,
-                label=track_label,
-                status=artist,
-                can_stop=False,
-                can_show=can_raise,
-                playback_status=status,
-                can_prev=bool(props.get('CanGoPrevious', False)),
-                can_play=bool(props.get('CanPlay', True)),
-                can_pause=bool(props.get('CanPause', True)),
-                can_next=bool(props.get('CanGoNext', False)),
-                can_raise=can_raise,
-                bus_owner=owner,
-                bus_name=bus_name,
-                pid=pid,
-                verified_app=True,
-                started_seq=seq,
-            )
-
-        if next_items != self._mpris_items:
-            self._mpris_items = next_items
+        bus_name = self._mpris_players[owner]
+        can_raise = bool(root.get('CanRaise', False))
+        meta = props.get('Metadata')
+        meta = meta if isinstance(meta, dict) else {}
+        title = _clean_text(text(meta.get('xesam:title')), '', limit=160)
+        artist = meta.get('xesam:artist')
+        if isinstance(artist, (list, tuple)):
+            artist = ', '.join(str(a) for a in artist if str(a).strip())
+        app_key, app_id, app_name, icon_key = self.desktop_index.lookup_mpris(
+            text(root.get('DesktopEntry')), text(root.get('Identity')), bus_name, pid=pid
+        )
+        item = ActivityItem(
+            id=item_id,
+            source='mpris',
+            kind='playback',
+            app_key=app_key,
+            app_id=app_id,
+            app_name=app_name,
+            icon_key=icon_key,
+            label=title or app_name,
+            status=_clean_text(text(artist), '', limit=120),
+            can_stop=False,
+            can_show=can_raise,
+            playback_status=status,
+            can_prev=bool(props.get('CanGoPrevious', False)),
+            can_play=bool(props.get('CanPlay', True)),
+            can_pause=bool(props.get('CanPause', True)),
+            can_next=bool(props.get('CanGoNext', False)),
+            can_raise=can_raise,
+            bus_owner=owner,
+            bus_name=bus_name,
+            pid=pid,
+            verified_app=True,
+            started_seq=existing.started_seq if existing is not None else self._next_seq(),
+        )
+        if existing != item:
+            self._mpris_items[item_id] = item
             self._emit_changed()
 
     def set_mpris_items_for_test(self, items: list[ActivityItem]) -> None:
@@ -1064,9 +1116,8 @@ class ActivitiesController:
 
         merged: list[ActivityItem] = []
         for mp in mpris_list:
-            if mp.id in fallback_map and mp.fallback_show_id != fallback_map[mp.id]:
-                mp.fallback_show_id = fallback_map[mp.id]
-                mp.can_show = True
+            if mp.id in fallback_map:
+                mp = replace(mp, fallback_show_id=fallback_map[mp.id], can_show=True)
             merged.append(mp)
         for nat in native_list:
             if nat.id not in suppressed_native:
@@ -1208,9 +1259,6 @@ class ActivitiesController:
         target = self._mpris_items.get(item_id)
         if target is None:
             return False
-        bus = self._session_bus()
-        if bus is None or Gio is None or GLib is None:
-            return False
         method_map = {
             'previous': (MPRIS_PLAYER, 'Previous', target.can_prev),
             'next': (MPRIS_PLAYER, 'Next', target.can_next),
@@ -1223,13 +1271,10 @@ class ActivitiesController:
         if spec is None or not spec[2]:
             return False
         iface, method, _ = spec
-        try:
-            self._dbus_call(bus, target.bus_owner, MPRIS_PATH, iface, method)
-        except Exception:
-            return False
-        if action in ('pause', 'play', 'play_pause', 'previous', 'next'):
-            GLib.timeout_add(40, self._refresh_mpris_idle)
-        return True
+        # Some players change the track without saying so. Look once it has answered.
+        return self._dbus_call(target.bus_owner, MPRIS_PATH, iface, method,
+                               done=lambda _reply: self._read_player(target.bus_owner)
+                               if target.bus_owner in self._mpris_players else None)
 
     # --- Change Fanout ---
 
@@ -1271,7 +1316,7 @@ class ActivitiesController:
 
     def shutdown(self) -> None:
         self._stopped = True
-        for attr in ('_notify_idle', '_mpris_poll_timer', '_server_watch'):
+        for attr in ('_notify_idle', '_mpris_retry_timer', '_server_watch'):
             tid = getattr(self, attr, 0)
             if tid and GLib is not None:
                 try:

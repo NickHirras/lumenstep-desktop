@@ -345,11 +345,11 @@ class ActivitiesUnitTests(unittest.TestCase):
             enable_mpris=True,
         )
         self.addCleanup(ctrl.shutdown)
-        self.assertFalse(ctrl._mpris_poll_timer)
         player = MockMprisPlayer(bus)
         self.addCleanup(player.stop)
         _pump_until(lambda: any(i.source == 'mpris' for i in ctrl.items()))
-        self.assertTrue(ctrl._mpris_poll_timer)
+        # The player says when it changes, so nothing looks again meanwhile.
+        self.assertFalse(ctrl._mpris_retry_timer)
 
         # Native generic playback activity from the same app is deduplicated behind MPRIS.
         s1, s2 = socket.socketpair()
@@ -380,7 +380,36 @@ class ActivitiesUnitTests(unittest.TestCase):
         _pump_until(lambda: not any(i.source == 'mpris' for i in ctrl.items()))
         self.assertEqual(player.calls, ['Next', 'Previous', 'Pause'])
         player.stop()
-        _pump_until(lambda: not ctrl._mpris_poll_timer)
+        _pump_until(lambda: not ctrl._mpris_players)
+        self.assertFalse(ctrl._mpris_retry_timer)
+
+    def test_a_player_that_hangs_never_holds_up_the_shell(self):
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        player = MockMprisPlayer(bus)
+        self.addCleanup(player.stop)
+        # On the bus, and never answers, like a browser that has frozen.
+        flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+        hung = Gio.DBusConnection.new_for_address_sync(os.environ['DBUS_SESSION_BUS_ADDRESS'], flags, None, None)
+        self.addCleanup(hung.close_sync, None)
+        hung.add_filter(lambda _c, message, incoming: None if incoming and message.get_message_type()
+                        == Gio.DBusMessageType.METHOD_CALL else message)
+        hung.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName',
+                       GLib.Variant('(su)', ('org.mpris.MediaPlayer2.aaa', 0)), None, 0, 1000, None)
+        started = time.monotonic()
+        ctrl = ActivitiesController(SimpleNamespace(), desktop_dirs=[self.apps_dir], bus=bus,
+                                    enable_socket=False, enable_mpris=True)
+        self.addCleanup(ctrl.shutdown)
+        # The one that answers is there long before the other is given up on.
+        _pump_until(lambda: any(i.app_name == 'Listen' for i in ctrl.items()), timeout=1)
+        self.assertLess(time.monotonic() - started, 1)
+        longest, last = 0, time.monotonic()
+        while time.monotonic() - started < 1.2:
+            ctrl._on_mpris_props_changed(bus, player.bus.get_unique_name(), None, None, None, None)
+            ctrl.refresh_mpris()
+            GLib.MainContext.default().iteration(False)
+            now = time.monotonic()
+            longest, last = max(longest, now - last), now
+        self.assertLess(longest, .1)
 
     def test_reduced_motion_and_bell_isolation(self):
         from notifications import Store
