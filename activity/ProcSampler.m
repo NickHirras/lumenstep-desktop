@@ -63,10 +63,37 @@ static NSString *displayName(NSString *name) {
         componentsJoinedByString:@" "];
 }
 
+// What the kernel says about a process are bytes, not always text: an old
+// program may be started with a Latin-1 file name, and the kernel's limit can cut
+// a character in half. What is UTF-8 is kept, and any other byte is read as
+// Latin-1. Where the text was cut, half a character at its end is left out.
+static NSString *readableText(const char *start, size_t length, BOOL cut) {
+    const unsigned char *bytes = (const unsigned char *)start;
+    NSString *whole = [[[NSString alloc] initWithBytes:start length:length encoding:NSUTF8StringEncoding] autorelease];
+    if (whole) return whole;
+    NSMutableData *utf8 = [NSMutableData dataWithCapacity:length*2];
+    for (size_t i=0; i<length; ) {
+        unsigned char c = bytes[i];
+        size_t need = c < 0x80 ? 1 : c >= 0xC2 && c < 0xE0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
+        size_t have = need ? 1 : 0;
+        while (have && have < need && i+have < length && (bytes[i+have] & 0xC0) == 0x80) have++;
+        if (cut && have < need && i+have == length) break;
+        // The decoder also refuses surrogates and overlong forms.
+        if (have == need && need && (need == 1 ||
+            [[[NSString alloc] initWithBytes:bytes+i length:need encoding:NSUTF8StringEncoding] autorelease])) {
+            [utf8 appendBytes:bytes+i length:need];
+            i += need;
+            continue;
+        }
+        unsigned char latin[2] = { 0xC0 | (c >> 6), 0x80 | (c & 0x3F) };
+        [utf8 appendBytes:latin length:2];
+        i++;
+    }
+    return [[[NSString alloc] initWithData:utf8 encoding:NSUTF8StringEncoding] autorelease];
+}
+
 static NSString *processName(const char *start, size_t length) {
-    NSString *name = [[[NSString alloc] initWithBytes:start length:length encoding:NSUTF8StringEncoding] autorelease];
-    if (!name) name = [[[NSString alloc] initWithBytes:start length:length encoding:NSISOLatin1StringEncoding] autorelease];
-    return displayName(name);
+    return displayName(readableText(start,length,length >= 15));
 }
 
 // The process at the other end of this session's display socket.
@@ -1150,10 +1177,11 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
         char cbuf[1024];
         ssize_t cn = again ? readProcess(pid, "cmdline", cbuf, sizeof(cbuf)) : 0;
         if (cn > 0) {
+            BOOL cut = cn == (ssize_t)sizeof(cbuf)-1;
             while (cn > 0 && cbuf[cn - 1] == '\0') cn--;
             for (ssize_t i = 0; i < cn; i++) if (cbuf[i] == '\0') cbuf[i] = ' ';
             cbuf[cn] = '\0';
-            cmdLine = [NSString stringWithUTF8String:cbuf];
+            cmdLine = readableText(cbuf,(size_t)cn,cut);
         }
 
         double cpuPct = 0.0;
@@ -1332,7 +1360,7 @@ static NSString *trimmedFieldValue(const char *s) {
     ssize_t elen = readlink(path, linkBuf, sizeof(linkBuf) - 1);
     if (elen > 0) {
         linkBuf[elen] = '\0';
-        exePath = [NSString stringWithUTF8String:linkBuf];
+        exePath = readableText(linkBuf,(size_t)elen,NO);
     }
 
     NSString *cwdPath = nil;
@@ -1340,7 +1368,7 @@ static NSString *trimmedFieldValue(const char *s) {
     ssize_t clen = readlink(path, linkBuf, sizeof(linkBuf) - 1);
     if (clen > 0) {
         linkBuf[clen] = '\0';
-        cwdPath = [NSString stringWithUTF8String:linkBuf];
+        cwdPath = readableText(linkBuf,(size_t)clen,NO);
     }
 
     NSInteger fdCount = -1;

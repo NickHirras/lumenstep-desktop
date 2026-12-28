@@ -71,6 +71,44 @@ static void testBecomesAnotherProgram(void) {
     close(go[0]); close(go[1]);
 }
 
+// A program started with a file name from an old computer, and one whose long
+// command is cut in the middle of a character, still say what they are.
+static void testCommandsThatAreNotUTF8(void) {
+    char longName[1400];
+    for (size_t i=0; i+1<sizeof(longName); i+=2) memcpy(longName+i,"\xC3\xA9",2);
+    longName[sizeof(longName)-2] = 0;
+    const char *odd[] = { "caf\xE9 \xE6\x97\xA5\xE6\x9C\xAC.txt", longName };
+    for (int i=0; i<2; i++) {
+        int gate[2];
+        assert(!pipe(gate));
+        pid_t child = fork();
+        if (!child) {
+            dup2(gate[0],0);
+            close(gate[1]);
+            execl("/bin/sh","sh","-c","read xy",odd[i],(char *)NULL);
+            _exit(1);
+        }
+        close(gate[0]);
+        LAProcSampler *sample = [[[LAProcSampler alloc] init] autorelease];
+        for (int n=0; n<50 && ![[find(sample,child) name] isEqual:@"sh"]; n++) {
+            usleep(20000);
+            sample = [[[LAProcSampler alloc] init] autorelease];
+        }
+        NSString *command = [find(sample,child) commandLine];
+        if (!i) assert([command isEqual:[NSString stringWithUTF8String:"sh -c read xy caf\xC3\xA9 \xE6\x97\xA5\xE6\x9C\xAC.txt"]]);
+        else {
+            // Every character is whole, and nothing is made up at the cut.
+            NSString *names = [command substringFromIndex:[@"sh -c read xy " length]];
+            assert([names length] > 400);
+            assert(![[names stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:
+                [NSString stringWithUTF8String:"\xC3\xA9"]]] length]);
+        }
+        close(gate[1]);
+        kill(child,SIGKILL);
+        waitpid(child,NULL,0);
+    }
+}
+
 static void testGPUs(void) {
     unsetenv("LUMEN_ACTIVITY_SYS_ROOT");
     unsetenv("LUMEN_ACTIVITY_PROC_ROOT");
@@ -505,6 +543,7 @@ int main(void) {
     assert(NSEqualPoints(LMChartPoint(plot,1,3,200,100),NSMakePoint(70,20)));
 
     testBecomesAnotherProgram();
+    testCommandsThatAreNotUTF8();
     testGPUs();
     testTelemetryAndSensors();
     testTreeGroupServicesAndControls();
