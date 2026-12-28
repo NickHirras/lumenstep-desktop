@@ -331,8 +331,10 @@ notify: {
         newInfo.channels=2; newInfo.samplerate=48000; newInfo.frames=[track duration]*48000;
     } else newSF=sf_open([[track path] fileSystemRepresentation], SFM_READ, &newInfo);
     if (![track source] && !newSF) {
-        NSString *msg = [NSString stringWithFormat:@"Could not open audio file: %s",
-            sf_strerror(NULL)];
+        NSLog(@"LumenListen: %@ does not open: %s", [[track path] lastPathComponent], sf_strerror(NULL));
+        NSString *msg = [[NSFileManager defaultManager] fileExistsAtPath:[track path]]
+            ? [NSString stringWithFormat:@"“%@” can’t be played · The file is damaged or not music", [track title]]
+            : [NSString stringWithFormat:@"“%@” isn’t there · Plug in its drive or restore the file", [track title]];
         if (errorOut) *errorOut = msg;
         if ([delegate respondsToSelector:@selector(audioEngine:didEncounterError:)]) {
             [delegate audioEngine:self didEncounterError:msg];

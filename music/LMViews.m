@@ -988,6 +988,8 @@ static BOOL isBookPath(NSString *file) {
 @interface LMMusicController (FilePlayback)
 - (BOOL)loadIndex:(NSInteger)i context:(NSArray *)context play:(BOOL)play external:(BOOL)external;
 - (void)showFilePlayer;
+- (void)readFolders:(NSArray *)folders then:(SEL)then;
+- (void)favoritesArrived;
 @end
 
 #import "../kit/LumenProgress.inc"
@@ -1072,7 +1074,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     engine = [[LMAudioEngine alloc] init];
     [engine setDelegate:self];
     playbackQueue = [[NSMutableArray alloc] init];
-    addedFiles=[NSMutableArray new];
+    addedFiles=[NSMutableArray new]; awayFavorites=[NSMutableArray new]; awayPlaylists=[NSMutableArray new];
     queueIndex = -1; requestedSeek = -1; pickedAt = NSNotFound;
     searchQuery = [@"" copy];
     queueIDs=[NSMutableArray new]; history=[NSMutableArray new]; future=[NSMutableArray new];
@@ -1110,7 +1112,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [radioBuckets release]; [showBuckets release]; [radioSearchTerm release]; [showSearchTerm release]; [taskBucket release];
     [radioModeSegments release]; [radioScopeSegments release]; [guideScopeSegments release]; [showScopeSegments release];
     [library release]; [engine release]; [playbackQueue release]; [queueIDs release];
-    [suspendedQueue release]; [addedFiles release];
+    [suspendedQueue release]; [addedFiles release]; [awayFavorites release]; [awayPlaylists release];
     [history release]; [future release]; [checkpoint release]; [activePlaylist release];
     [selectedAlbumFilter release]; [selectedArtistFilter release]; [searchQuery release];
     [editing release]; [tagRevision release]; [statusToast release]; [sectionName release]; [returnKey release]; [searchKey release]; [error release];
@@ -2294,12 +2296,71 @@ static id LMReadTracks(NSString *first, id context, LMDiskAsk *ask) {
     [panel setAllowsMultipleSelection:NO];
     [panel setTitle:@"Import Music Folder"];
     if ([panel runModal] == NSOKButton) {
-        NSString *dir = [panel filename];
-        NSUInteger added = [library scanDirectory:dir];
-        [self showToast:[NSString stringWithFormat:@"Imported %lu tracks from %@",
-            (unsigned long)added, [dir lastPathComponent]]];
-        [self reloadUI];
+        [self readFolders:[NSArray arrayWithObject:[panel filename]] then:@selector(folderImported:)];
     }
+}
+
+// A large library, or one on a slow drive, takes a while: a reader thread reads it.
+static id LMReadFolders(NSString *first, id context, LMDiskAsk *ask) {
+    (void)first;
+    NSMutableArray *read=[NSMutableArray array];
+    for (NSString *folder in [context objectForKey:@"folders"]) {
+        NSDictionary *one=[LMLibraryStore readDirectory:folder except:[context objectForKey:@"known"] ask:ask];
+        if ([ask isCancelled]) return nil;
+        if (one) [read addObject:one];
+    }
+    return read;
+}
+static id LMReadSongs(NSString *first, id context, LMDiskAsk *ask) {
+    (void)first;
+    return [LMLibraryStore readFiles:context ask:ask];
+}
+- (void)readFolders:(NSArray *)folders then:(SEL)then {
+    if (![folders count]) return;
+    NSSet *known=[NSSet setWithArray:[[library allTracks] valueForKey:@"path"]];
+    [LMLoad open:[folders objectAtIndex:0] work:LMReadFolders
+         context:[NSDictionary dictionaryWithObjectsAndKeys:folders,@"folders",known,@"known",nil]
+              in:window target:self action:then];
+}
+- (NSUInteger)includeFolders:(LMLoad *)load {
+    NSUInteger added=0;
+    for (NSDictionary *one in [load result]) added+=[library includeRead:one];
+    [self favoritesArrived];
+    return added;
+}
+- (void)folderImported:(LMLoad *)load {
+    if ([load isStopped]) return;
+    NSString *name=[[load path] lastPathComponent];
+    if (![[load result] count]) {
+        [self showToast:[NSString stringWithFormat:@"Couldn’t open %@ · Check that its drive is plugged in",name]]; return;
+    }
+    NSUInteger added=[self includeFolders:load];
+    [self showToast:added?[NSString stringWithFormat:added==1?@"Added %@ song from %@":@"Added %@ songs from %@",LMFormatInteger(added),name]:
+        [NSString stringWithFormat:@"No new songs in %@",name]];
+    [self reloadUI]; [self checkpointSoon];
+}
+// Favorites kept aside for songs that were not there take effect when they are.
+- (void)favoritesArrived {
+    for (NSString *path in [[awayFavorites copy] autorelease]) {
+        LMTrack *track=[library trackForPath:path];
+        if (track) { [track setFavorite:YES]; [awayFavorites removeObject:path]; }
+    }
+}
+- (void)librarySongsRead:(LMLoad *)load {
+    if ([load isStopped]) return;
+    NSArray *read=[load result];
+    [library includeRead:[NSDictionary dictionaryWithObject:read?:[NSArray array] forKey:@"tracks"]];
+    [self favoritesArrived];
+    // Nothing was queued before, and nothing has been since: the library is the queue.
+    if (queueIsLibrary && !suspendedQueue && ![engine isPlaying] && ![history count]) {
+        LMTrack *now=[engine currentTrack];
+        [playbackQueue setArray:[library allTracks]]; [queueIDs removeAllObjects];
+        for (NSUInteger j=0;j<[playbackQueue count];j++) [queueIDs addObject:newID()];
+        NSUInteger at=now?[playbackQueue indexOfObjectIdenticalTo:now]:NSNotFound;
+        queueIndex=at!=NSNotFound?(NSInteger)at:[playbackQueue count]?0:-1;
+        if (!now && queueIndex==0) [engine loadTrack:[playbackQueue objectAtIndex:0] autoPlay:NO error:NULL];
+    }
+    [self reloadUI]; [self updatePlayer];
 }
 
 - (void)openAudioFilePanel:(id)sender {
@@ -2416,16 +2477,17 @@ static id LMReadTracks(NSString *first, id context, LMDiskAsk *ask) {
     [selectedTrack setFavorite:![selectedTrack isFavorite]]; [self reloadUI];
 }
 - (void)rescanLibrary:(id)sender {
-    NSUInteger added = 0;
-    NSArray *roots = [[[library libraryRoots] copy] autorelease];
-    for (NSString *root in roots) {
-        added += [library scanDirectory:root];
-    }
+    [self readFolders:[[[library libraryRoots] copy] autorelease] then:@selector(libraryRescanned:)];
+}
+- (void)libraryRescanned:(LMLoad *)load {
+    if ([load isStopped]) return;
+    NSUInteger added=[self includeFolders:load];
     for (NSString *file in addedFiles) {
         if (![library trackForPath:file] && [library importSingleFile:file]) added++;
     }
-    [self showToast:[NSString stringWithFormat:@"Library rescanned (%lu new)", (unsigned long)added]];
-    [self reloadUI];
+    [self showToast:![[load result] count]?@"Couldn’t find your music · Check that its drive is plugged in":
+        added?[NSString stringWithFormat:added==1?@"Found %@ new song":@"Found %@ new songs",LMFormatInteger(added)]:@"No new songs"];
+    [self reloadUI]; [self checkpointSoon];
 }
 - (void)addCurrentFileToLibrary:(id)sender {
     if (![self allowed:@selector(addCurrentFileToLibrary:)]) return;
@@ -2453,6 +2515,7 @@ static id LMReadTracks(NSString *first, id context, LMDiskAsk *ask) {
     NSString *savedError=suspendedQueue?suspendedQueue->outputError:error;
     for (LMTrack *t in savedQueue) [paths addObject:[t path]];
     for (LMTrack *t in [library allTracks]) if ([t isFavorite]) [favorites addObject:[t path]];
+    [favorites addObjectsFromArray:awayFavorites];
     if (dirtyTags && editing) {
         [draft addObject:[editing path]];
         for (int i=0;i<6;i++) [draft addObject:[fields[i] currentEditor]?[[fields[i] currentEditor] string]:[fields[i] stringValue]];
@@ -2463,7 +2526,7 @@ static id LMReadTracks(NSString *first, id context, LMDiskAsk *ask) {
         tagRevision?:@"",@"tagRevision",
         [NSArray arrayWithArray:[library libraryRoots]],@"roots",savedError?:@"",@"outputError",
         [NSArray arrayWithArray:addedFiles],@"addedFiles",
-        [[library playlists] valueForKey:@"filePath"],@"playlists",
+        [[[library playlists] valueForKey:@"filePath"] arrayByAddingObjectsFromArray:awayPlaylists],@"playlists",
         [(LMWindow *)window utilityGeometry],@"geometry",nil];
 }
 - (BOOL)saveState {
@@ -2491,8 +2554,8 @@ static id LMReadTracks(NSString *first, id context, LMDiskAsk *ask) {
     NSString *root=[defaults stringForKey:@"LibraryPath"]?:
         [[[NSProcessInfo processInfo] environment] objectForKey:@"LUMEN_MUSIC_LIBRARY"]?:
         [NSHomeDirectory() stringByAppendingPathComponent:@"Music"];
-    [library scanDirectory:root];
-    for (NSString *dir in [state objectForKey:@"roots"]) if ([dir isKindOfClass:[NSString class]]) [library scanDirectory:dir];
+    [library scanAtLaunch:root];
+    for (NSString *dir in [state objectForKey:@"roots"]) [library scanAtLaunch:dir];
     for (NSString *file in [state objectForKey:@"addedFiles"]) {
         if (![file isAbsolutePath] || ![LMTrack isSupportedAudioPath:file] || [addedFiles containsObject:file]) continue;
         [addedFiles addObject:file];
@@ -2500,6 +2563,7 @@ static id LMReadTracks(NSString *first, id context, LMDiskAsk *ask) {
     }
     for (NSString *list in [state objectForKey:@"playlists"])
         if ([[NSFileManager defaultManager] fileExistsAtPath:list]) [library importPlaylistFile:list];
+        else if (![awayPlaylists containsObject:list]) [awayPlaylists addObject:list];
     [listen restore:[state objectForKey:@"listen"]];
     NSArray *saved=[state objectForKey:@"queue"];
     NSInteger wanted=[[state objectForKey:@"index"] integerValue];
@@ -2514,9 +2578,13 @@ static id LMReadTracks(NSString *first, id context, LMDiskAsk *ask) {
         index++;
     }
     BOOL resume=queueIndex>=0;
-    if (!saved) [playbackQueue setArray:[library allTracks]];
+    if (!saved) { [playbackQueue setArray:[library allTracks]]; queueIsLibrary=YES; }
     for (NSUInteger j=0;j<[playbackQueue count];j++) [queueIDs addObject:newID()];
-    for (NSString *file in [state objectForKey:@"favorites"]) [[library trackForPath:file] setFavorite:YES];
+    [awayFavorites setArray:[state objectForKey:@"favorites"]?:[NSArray array]];
+    [self favoritesArrived];
+    if ([[library unreadFiles] count])
+        [LMLoad open:root work:LMReadSongs context:[[[library unreadFiles] copy] autorelease] in:window
+              target:self action:@selector(librarySongsRead:)];
     if (state) {
         if ([state objectForKey:@"volume"]) [engine setVolume:[[state objectForKey:@"volume"] floatValue]];
         [engine setMuted:[[state objectForKey:@"mute"] boolValue]];

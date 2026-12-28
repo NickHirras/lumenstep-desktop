@@ -7,6 +7,8 @@
 //   - Bundles/Taglib/Taglib.m, Copyright (C) 2005 Wolfgang Sourdeau
 
 #import "LMModels.h"
+#import "../kit/LumenDisk.h"
+#import "../kit/LumenFormats.h"
 #include <sndfile.h>
 #define BOOL BOOL
 #include <taglib/tag_c.h>
@@ -152,6 +154,41 @@ static NSString *formatNameForPathAndSF(NSString *path, int sfFormat) {
     [super dealloc];
 }
 
+static NSString *revisionOf(const struct stat *st) {
+    return [NSString stringWithFormat:@"%llu-%llu-%lld-%ld-%llu",
+        (unsigned long long)st->st_dev, (unsigned long long)st->st_ino,
+        (long long)st->st_mtim.tv_sec, st->st_mtim.tv_nsec, (unsigned long long)st->st_size];
+}
+
+// What -reloadMetadata found, to be had again without opening the file.
+- (NSArray *)record {
+    if (!fileRevision || source) return nil;
+    return [NSArray arrayWithObjects:fileRevision, title, artist, album, genre, format,
+        [NSNumber numberWithInteger:year], [NSNumber numberWithInteger:trackNumber],
+        [NSNumber numberWithDouble:duration], [NSNumber numberWithInteger:sampleRate],
+        [NSNumber numberWithInteger:channels], [NSNumber numberWithInteger:bitrate], nil];
+}
+
++ (LMTrack *)trackFromFile:(NSString *)filePath record:(NSArray *)record {
+    struct stat st;
+    if (![record isKindOfClass:[NSArray class]] || [record count] != 12 ||
+        stat([filePath fileSystemRepresentation], &st) != 0 || !S_ISREG(st.st_mode)) return nil;
+    for (NSUInteger i = 0; i < 12; i++)
+        if (![[record objectAtIndex:i] isKindOfClass:i < 6 ? [NSString class] : [NSNumber class]]) return nil;
+    if (![[record objectAtIndex:0] isEqual:revisionOf(&st)]) return nil;
+    LMTrack *t = [[[LMTrack alloc] init] autorelease];
+    t->path = [filePath copy];
+    t->fileSize = (unsigned long long)st.st_size;
+    t->fileRevision = [[record objectAtIndex:0] copy];
+    t->title = [[record objectAtIndex:1] copy]; t->artist = [[record objectAtIndex:2] copy];
+    t->album = [[record objectAtIndex:3] copy]; t->genre = [[record objectAtIndex:4] copy];
+    t->format = [[record objectAtIndex:5] copy];
+    t->year = [[record objectAtIndex:6] integerValue]; t->trackNumber = [[record objectAtIndex:7] integerValue];
+    t->duration = [[record objectAtIndex:8] doubleValue]; t->sampleRate = [[record objectAtIndex:9] integerValue];
+    t->channels = [[record objectAtIndex:10] integerValue]; t->bitrate = [[record objectAtIndex:11] integerValue];
+    return t;
+}
+
 - (BOOL)reloadMetadata {
     const char *cpath = [path fileSystemRepresentation];
     if (!cpath || !cpath[0]) return NO;
@@ -260,9 +297,7 @@ static NSString *formatNameForPathAndSF(NSString *path, int sfFormat) {
     year = newYear;
     trackNumber = newTrack;
     [fileRevision release];
-    fileRevision = [[NSString alloc] initWithFormat:@"%llu-%llu-%lld-%ld-%llu",
-        (unsigned long long)st.st_dev, (unsigned long long)st.st_ino,
-        (long long)st.st_mtim.tv_sec, st.st_mtim.tv_nsec, fileSize];
+    fileRevision = [revisionOf(&st) copy];
     duration = newDuration;
     sampleRate = newSampleRate;
     channels = newChannels;
@@ -305,13 +340,10 @@ static NSString *formatNameForPathAndSF(NSString *path, int sfFormat) {
 - (NSString *)formattedDuration { return LMFormatDuration(duration); }
 
 - (NSString *)formattedFileSize {
-    if (fileSize >= 1024ULL * 1024ULL) {
-        return [NSString stringWithFormat:@"%.1f MB", (double)fileSize / (1024.0 * 1024.0)];
-    }
-    if (fileSize >= 1024ULL) {
-        return [NSString stringWithFormat:@"%.0f KB", (double)fileSize / 1024.0];
-    }
-    return [NSString stringWithFormat:@"%llu B", fileSize];
+    if (fileSize >= 1024ULL * 1024ULL)
+        return [NSString stringWithFormat:@"%@ MB", LMFormatNumber((double)fileSize / (1024.0 * 1024.0), 1)];
+    if (fileSize >= 1024ULL) return [NSString stringWithFormat:@"%@ KB", LMFormatNumber((double)fileSize / 1024.0, 0)];
+    return [NSString stringWithFormat:@"%@ B", LMFormatInteger((long long)fileSize)];
 }
 
 - (NSUInteger)artworkPaletteIndex {
@@ -349,6 +381,17 @@ static NSString *formatNameForPathAndSF(NSString *path, int sfFormat) {
 // ============================================================================
 // LMPlaylist
 // ============================================================================
+
+@interface LMTrack (LMRemembered)
+- (NSArray *)record;
++ (LMTrack *)trackFromFile:(NSString *)filePath record:(NSArray *)record;
+@end
+
+@interface LMLibraryStore (LMScan)
+- (NSDictionary *)known;
+- (void)finishScan:(NSArray *)lists;
+- (NSUInteger)scan:(NSString *)directory wait:(BOOL)wait;
+@end
 
 @implementation LMPlaylist
 
@@ -417,15 +460,12 @@ static NSString *formatNameForPathAndSF(NSString *path, int sfFormat) {
 }
 
 + (NSArray *)loadTrackPathsFromPlaylistFile:(NSString *)path {
-    NSError *err = nil;
-    NSString *content = [NSString stringWithContentsOfFile:path
-                                                  encoding:NSUTF8StringEncoding
-                                                     error:&err];
-    if (!content) {
-        content = [NSString stringWithContentsOfFile:path
-                                            encoding:NSISOLatin1StringEncoding
-                                               error:&err];
-    }
+    // Anything can be called .m3u. No playlist is this large, and a pipe never ends.
+    struct stat st;
+    if (stat([path fileSystemRepresentation], &st) || !S_ISREG(st.st_mode) || st.st_size > 8 << 20) return [NSArray array];
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    NSString *content = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
+    if (!content) content = [[[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding] autorelease];
     if (!content) return [NSArray array];
 
     NSString *baseDir = [path stringByDeletingLastPathComponent];
@@ -609,6 +649,7 @@ static NSComparisonResult compareTracksDuration(id a, id b, void *ctx) {
     tracksByPath = [[NSMutableDictionary alloc] init];
     playlists = [[NSMutableArray alloc] init];
     libraryRoots = [[NSMutableArray alloc] init];
+    unread = [NSMutableArray new]; unreadPlaylists = [NSMutableArray new];
     dataDir = [dir copy];
     if ([dataDir length]) {
         NSString *plDir = [dataDir stringByAppendingPathComponent:@"playlists"];
@@ -625,6 +666,7 @@ static NSComparisonResult compareTracksDuration(id a, id b, void *ctx) {
     [tracksByPath release];
     [playlists release];
     [libraryRoots release];
+    [known release]; [unread release]; [unreadPlaylists release];
     [dataDir release];
     [super dealloc];
 }
@@ -642,7 +684,8 @@ static NSComparisonResult compareTracksDuration(id a, id b, void *ctx) {
     LMTrack *existing = [tracksByPath objectForKey:std];
     if (existing) return existing;
     if (![LMTrack isSupportedAudioPath:std]) return nil;
-    LMTrack *t = [LMTrack trackFromFile:std];
+    LMTrack *t = [LMTrack trackFromFile:std record:[[self known] objectForKey:std]];
+    if (!t && (t = [LMTrack trackFromFile:std])) knownChanged = YES;
     if (t) [self includeTrack:t];
     return t;
 }
@@ -671,59 +714,143 @@ static NSComparisonResult compareTracksDuration(id a, id b, void *ctx) {
     return pl;
 }
 
-- (NSUInteger)scanDirectory:(NSString *)directory {
-    NSString *stdRoot = [directory stringByStandardizingPath];
+- (NSString *)knownPath { return [dataDir length] ? [dataDir stringByAppendingPathComponent:@"songs.plist"] : nil; }
+
+- (NSDictionary *)known {
+    if (!known) {
+        NSData *data = [self knownPath] ? [NSData dataWithContentsOfFile:[self knownPath]] : nil;
+        id read = data ? [NSPropertyListSerialization propertyListWithData:data
+            options:NSPropertyListImmutable format:NULL error:NULL] : nil;
+        known = [[read isKindOfClass:[NSDictionary class]] ? read : [NSDictionary dictionary] retain];
+    }
+    return known;
+}
+
+- (void)rememberSongs {
+    if (!knownChanged || ![self knownPath]) return;
+    NSMutableDictionary *all = [NSMutableDictionary dictionaryWithCapacity:[tracks count]];
+    // A drive that is not plugged in keeps its songs for when it is back.
+    for (NSString *path in [self known]) {
+        NSString *root = nil;
+        for (NSString *one in libraryRoots) if ([path hasPrefix:[one stringByAppendingString:@"/"]]) root = one;
+        if (root && ![[NSFileManager defaultManager] fileExistsAtPath:root]) [all setObject:[known objectForKey:path] forKey:path];
+    }
+    for (LMTrack *track in tracks) {
+        NSArray *record = [track record];
+        if (record) [all setObject:record forKey:[track path]];
+    }
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:all
+        format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
+    if (![data writeToFile:[self knownPath] atomically:YES]) return;
+    [known release]; known = [all copy];
+    knownChanged = NO;
+}
+
++ (NSArray *)readFiles:(NSArray *)paths ask:(id)ask {
+    NSMutableArray *read = [NSMutableArray array];
+    for (NSString *path in paths) {
+        if ([ask isCancelled]) return nil;
+        NSAutoreleasePool *pool = [NSAutoreleasePool new];
+        LMTrack *track = [LMTrack trackFromFile:path];
+        if (track) [read addObject:track];
+        [pool drain];
+    }
+    return read;
+}
+
+static BOOL isPlaylistPath(NSString *path) {
+    NSString *ext = [[path pathExtension] lowercaseString];
+    return [ext isEqualToString:@"m3u"] || [ext isEqualToString:@"m3u8"] || [ext isEqualToString:@"pls"];
+}
+
+// The folder's songs and playlists by name, or nil when it is not there.
+static BOOL listDirectory(NSString *root, NSMutableArray *audio, NSMutableArray *lists, id ask) {
     NSFileManager *fm = [NSFileManager defaultManager];
     BOOL isDir = NO;
-    if (![fm fileExistsAtPath:stdRoot isDirectory:&isDir] || !isDir) return 0;
-
-    if (![libraryRoots containsObject:stdRoot]) {
-        [libraryRoots addObject:stdRoot];
-    }
-
-    NSDirectoryEnumerator *en = [fm enumeratorAtPath:stdRoot];
-    NSMutableArray *foundAudio = [NSMutableArray array];
-    NSMutableArray *foundPlaylists = [NSMutableArray array];
+    if (![fm fileExistsAtPath:root isDirectory:&isDir] || !isDir) return NO;
+    NSDirectoryEnumerator *en = [fm enumeratorAtPath:root];
     NSString *rel;
     while ((rel = [en nextObject]) != nil) {
+        if ([ask isCancelled]) return NO;
         if ([[rel lastPathComponent] hasPrefix:@"."]) continue;
-        NSString *full = [stdRoot stringByAppendingPathComponent:rel];
+        BOOL song = [LMTrack isSupportedAudioPath:rel];
+        if (!song && !isPlaylistPath(rel)) continue;
+        NSString *full = [root stringByAppendingPathComponent:rel];
         BOOL subDir = NO;
         if (![fm fileExistsAtPath:full isDirectory:&subDir] || subDir) continue;
-        NSString *ext = [[full pathExtension] lowercaseString];
-        if ([LMTrack isSupportedAudioPath:full]) {
-            [foundAudio addObject:full];
-        } else if ([ext isEqualToString:@"m3u"] || [ext isEqualToString:@"m3u8"] || [ext isEqualToString:@"pls"]) {
-            [foundPlaylists addObject:full];
-        }
+        [song ? audio : lists addObject:full];
     }
+    [audio sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+    [lists sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+    return YES;
+}
 
-    [foundAudio sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
-    [foundPlaylists sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
++ (NSDictionary *)readDirectory:(NSString *)directory except:(NSSet *)paths ask:(id)ask {
+    NSString *root = [directory stringByStandardizingPath];
+    NSMutableArray *audio = [NSMutableArray array], *lists = [NSMutableArray array];
+    if (!listDirectory(root, audio, lists, ask)) return nil;
+    NSMutableArray *new = [NSMutableArray array];
+    for (NSString *path in audio) if (![paths containsObject:path]) [new addObject:path];
+    NSArray *read = [self readFiles:new ask:ask];
+    return read ? [NSDictionary dictionaryWithObjectsAndKeys:root, @"root", read, @"tracks", lists, @"playlists", nil] : nil;
+}
 
-    NSUInteger added = 0;
-    for (NSString *p in foundAudio) {
-        if (![tracksByPath objectForKey:[p stringByStandardizingPath]]) {
-            if ([self importSingleFile:p]) added++;
-        }
-    }
-    for (NSString *p in foundPlaylists) {
-        [self importPlaylistFile:p];
-    }
+- (NSUInteger)includeRead:(NSDictionary *)read {
+    NSString *root = [read objectForKey:@"root"];
+    if (root && ![libraryRoots containsObject:root]) [libraryRoots addObject:root];
+    NSUInteger before = [tracks count];
+    for (LMTrack *track in [read objectForKey:@"tracks"]) [self includeTrack:track];
+    NSUInteger added = [tracks count] - before;
+    if (added) knownChanged = YES;
+    [unread removeAllObjects];
+    NSArray *lists = [unreadPlaylists arrayByAddingObjectsFromArray:[read objectForKey:@"playlists"] ?: [NSArray array]];
+    [unreadPlaylists removeAllObjects];
+    [self finishScan:lists];
+    return added;
+}
+
+- (void)finishScan:(NSArray *)lists {
+    for (NSString *p in lists) [self importPlaylistFile:p];
     [tracks sortUsingFunction:compareTracksAlbum context:NULL];
-
-    // Also load any saved user playlists from dataDir/playlists
+    // And the playlists a person made here.
     if ([dataDir length]) {
         NSString *plDir = [dataDir stringByAppendingPathComponent:@"playlists"];
-        NSArray *saved = [fm contentsOfDirectoryAtPath:plDir error:NULL];
-        for (NSString *name in [saved sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]) {
-            NSString *ext = [[name pathExtension] lowercaseString];
-            if ([ext isEqualToString:@"m3u"] || [ext isEqualToString:@"m3u8"] || [ext isEqualToString:@"pls"]) {
-                [self importPlaylistFile:[plDir stringByAppendingPathComponent:name]];
-            }
-        }
+        NSArray *saved = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:plDir error:NULL];
+        for (NSString *name in [saved sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)])
+            if (isPlaylistPath(name)) [self importPlaylistFile:[plDir stringByAppendingPathComponent:name]];
     }
-    return added;
+    [self rememberSongs];
+}
+
+- (NSArray *)unreadFiles { return unread; }
+- (NSUInteger)scanDirectory:(NSString *)directory { return [self scan:directory wait:YES]; }
+- (NSUInteger)scanAtLaunch:(NSString *)directory { return [self scan:directory wait:NO]; }
+
+- (NSUInteger)scan:(NSString *)directory wait:(BOOL)wait {
+    NSString *root = [directory stringByStandardizingPath];
+    NSMutableArray *audio = [NSMutableArray array], *lists = [NSMutableArray array];
+    BOOL there = listDirectory(root, audio, lists, nil);
+    // A folder on a drive that is not plugged in is still the person's library.
+    if ((there || !wait) && [root length] && ![libraryRoots containsObject:root]) [libraryRoots addObject:root];
+    if (!there) return 0;
+
+    NSUInteger before = [tracks count];
+    NSMutableArray *new = [NSMutableArray array];
+    for (NSString *path in audio) {
+        if ([tracksByPath objectForKey:path]) continue;
+        LMTrack *track = [LMTrack trackFromFile:path record:[[self known] objectForKey:path]];
+        if (track) [self includeTrack:track];
+        else [new addObject:path];
+    }
+    if (!wait && [new count] > 48) {
+        [unread addObjectsFromArray:new];
+        [unreadPlaylists addObjectsFromArray:lists];
+        [tracks sortUsingFunction:compareTracksAlbum context:NULL];
+    } else {
+        for (LMTrack *track in [LMLibraryStore readFiles:new ask:nil]) { [self includeTrack:track]; knownChanged = YES; }
+        [self finishScan:lists];
+    }
+    return [tracks count] - before;
 }
 
 - (LMPlaylist *)createPlaylistNamed:(NSString *)name {

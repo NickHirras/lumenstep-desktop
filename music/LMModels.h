@@ -141,6 +141,9 @@ typedef enum {
     NSMutableArray *playlists;
     NSMutableArray *libraryRoots;
     NSString *dataDir;
+    NSDictionary *known;
+    NSMutableArray *unread, *unreadPlaylists;
+    BOOL knownChanged;
 }
 
 - (id)initWithDataDirectory:(NSString *)dir;
@@ -150,7 +153,17 @@ typedef enum {
 - (NSArray *)playlists;
 - (LMTrack *)trackForPath:(NSString *)path;
 
+// Songs read before are taken from the store's list while their file is unchanged.
 - (NSUInteger)scanDirectory:(NSString *)directory;
+// The same for a first look at a launch: more new songs than a person would wait for
+// are left in -unreadFiles, for a reader thread and -includeRead:.
+- (NSUInteger)scanAtLaunch:(NSString *)directory;
+- (NSArray *)unreadFiles;
+// What a folder holds, read on any thread. `ask` is an LMDiskAsk, or nil.
++ (NSDictionary *)readDirectory:(NSString *)directory except:(NSSet *)paths ask:(id)ask;
++ (NSArray *)readFiles:(NSArray *)paths ask:(id)ask;
+- (NSUInteger)includeRead:(NSDictionary *)read;
+- (void)rememberSongs;
 - (LMTrack *)importSingleFile:(NSString *)path;
 - (void)includeTrack:(LMTrack *)track;
 - (LMPlaylist *)importPlaylistFile:(NSString *)path;

@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 static int gFailures = 0;
@@ -149,6 +150,64 @@ int main(int argc, const char *argv[]) {
     EXPECT([[harbor album] isEqualToString:@"Northern Lights"], "TagLib album == Northern Lights");
     EXPECT([harbor duration] > 17.0 && [harbor duration] < 19.0,
            "Accurate duration for Harbor Dawn (%.2fs)", [harbor duration]);
+
+    // A library read once is not read again, and one on a drive that is away is not forgotten.
+    {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *drive = @"/tmp/lumen-music-test-drive", *away = @"/tmp/lumen-music-test-away";
+        NSString *notes = @"/tmp/lumen-music-test-notes";
+        for (NSString *old in [NSArray arrayWithObjects:drive, away, notes, nil]) [fm removeItemAtPath:old error:NULL];
+        [fm createDirectoryAtPath:drive withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSString *song = [drive stringByAppendingPathComponent:@"one.flac"];
+        [fm copyItemAtPath:[harbor path] toPath:song error:NULL];
+        LMLibraryStore *first = [[[LMLibraryStore alloc] initWithDataDirectory:notes] autorelease];
+        [first scanAtLaunch:drive];
+        // Spoil the song where it lies, with the same size and date: only a second reading would notice.
+        struct stat st;
+        stat([song fileSystemRepresentation], &st);
+        FILE *f = fopen([song fileSystemRepresentation], "r+");
+        for (int i = 0; i < 4096; i++) fputc(0, f);
+        fclose(f);
+        struct timespec times[2] = {st.st_atim, st.st_mtim};
+        utimensat(AT_FDCWD, [song fileSystemRepresentation], times, 0);
+        LMLibraryStore *second = [[[LMLibraryStore alloc] initWithDataDirectory:notes] autorelease];
+        [second scanAtLaunch:drive];
+        EXPECT([[[second trackForPath:song] title] isEqualToString:@"Harbor Dawn"] &&
+               [[second trackForPath:song] duration] > 17.0, "A song read before is not read again");
+        times[1].tv_sec += 60;
+        utimensat(AT_FDCWD, [song fileSystemRepresentation], times, 0);
+        LMLibraryStore *third = [[[LMLibraryStore alloc] initWithDataDirectory:notes] autorelease];
+        [third scanAtLaunch:drive];
+        EXPECT(![third trackForPath:song], "A song that changed is read again");
+
+        rename([drive fileSystemRepresentation], [away fileSystemRepresentation]);
+        LMLibraryStore *without = [[[LMLibraryStore alloc] initWithDataDirectory:notes] autorelease];
+        [without scanAtLaunch:drive];
+        EXPECT([[without libraryRoots] containsObject:drive], "A folder whose drive is away stays in the library");
+        rename([away fileSystemRepresentation], [drive fileSystemRepresentation]);
+
+        [fm removeItemAtPath:song error:NULL];
+        for (int i = 0; i < 60; i++)
+            symlink([[harbor path] fileSystemRepresentation],
+                    [[drive stringByAppendingFormat:@"/%d.flac", i] fileSystemRepresentation]);
+        LMLibraryStore *many = [[[LMLibraryStore alloc] initWithDataDirectory:notes] autorelease];
+        [many scanAtLaunch:drive];
+        EXPECT([[many unreadFiles] count] == 60 && ![[many allTracks] count], "Many new songs are left for a reader thread");
+        [many includeRead:[NSDictionary dictionaryWithObject:[LMLibraryStore readFiles:[many unreadFiles] ask:nil] forKey:@"tracks"]];
+        EXPECT([[many allTracks] count] == 60 && ![[many unreadFiles] count], "and are in the library once read");
+        [@"not a list" writeToFile:[notes stringByAppendingPathComponent:@"songs.plist"] atomically:YES
+                          encoding:NSUTF8StringEncoding error:NULL];
+        LMLibraryStore *spoiled = [[[LMLibraryStore alloc] initWithDataDirectory:notes] autorelease];
+        [spoiled scanDirectory:drive];
+        EXPECT([[spoiled allTracks] count] == 60, "A damaged list of songs is made again");
+
+        NSString *pipe = [notes stringByAppendingPathComponent:@"pipe.m3u"];
+        mkfifo([pipe fileSystemRepresentation], 0600);
+        alarm(20); // opening the pipe would wait for ever
+        EXPECT([[LMPlaylistArchiver loadTrackPathsFromPlaylistFile:pipe] count] == 0, "A pipe is not taken for a playlist");
+        alarm(0);
+        for (NSString *old in [NSArray arrayWithObjects:drive, notes, nil]) [fm removeItemAtPath:old error:NULL];
+    }
 
     // 2. Grouping & search
     NSArray *albums = [store albumGroupsFromTracks:nil];

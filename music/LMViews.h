@@ -32,6 +32,8 @@ typedef enum {
     LMFilePlayer *filePlayer;
     LMSuspendedQueue *suspendedQueue;
     NSMutableArray *addedFiles;
+    NSMutableArray *awayFavorites, *awayPlaylists;  // on a drive that is not there, or not read yet
+    BOOL queueIsLibrary;
     BOOL presentingFilePlayer;
     NSView *surface, *inspectorView;
     NSTextField *status;
