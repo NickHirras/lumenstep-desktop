@@ -499,6 +499,17 @@ class SmartClipboard(Seat, unittest.TestCase):
         h.set_enabled(True)
         self.hold_keyboard()
 
+        # With nothing in the list, its shortcuts do nothing. Ctrl+Shift+C used to end the picker.
+        self.show()
+        self.atspi('0 items')
+        for key, *extra in (('c', 'shift'), ('a', 'shift'), ('p',), ('r',)):
+            self.ctrl(key, *extra)
+        self.assertTrue(self.selected())
+        self.atspi('0 items')
+        self.shot('nothing-kept')
+        self.keys('-k', 'Escape')
+        self.closed()
+
         # A pin anchors the snippet. Return still acts on the newest copy.
         snippet = 'Orchard Lane 14, side gate opens at 7'
         self.copy(snippet)

@@ -13,7 +13,8 @@ mkdir -p "$out"
 id=$(podman image inspect -f '{{.Id}}' "$image")
 [[ $(cat "$out/.image" 2>/dev/null) == "$id" ]] || rm -f "$out"/.built-*
 echo "$id" >"$out/.image"
-run=(podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000
+# GTK reads a pasted picture in a sandbox of its own, which SELinux refuses to a labeled container.
+run=(podman run --rm --init --network=none --security-opt label=disable --userns=keep-id:uid=1000,gid=1000
     --user 1000:1000 -e HOME=/home/lumen -v "$PWD/desktop:/desktop:ro")
 "${run[@]}" --cpus=2 -v "$out:/out" -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/kit:/work/kit:ro" \
     -v "$PWD/theme:/work/theme:ro" -v "$PWD/Makefile:/work/Makefile:ro" \
