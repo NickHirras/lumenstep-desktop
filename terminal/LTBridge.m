@@ -290,9 +290,22 @@ static void handleCall(GDBusConnection *connection, const gchar *sender, const g
     [pool release];
 }
 
++ (void)tickAfter:(NSTimeInterval)delay {
+    pump = [NSTimer timerWithTimeInterval:delay target:self selector:@selector(tick:) userInfo:nil repeats:NO];
+    for (NSString *mode in [NSArray arrayWithObjects:NSDefaultRunLoopMode, @"NSEventTrackingRunLoopMode",
+                            @"NSModalPanelRunLoopMode", nil])
+        [[NSRunLoop currentRunLoop] addTimer:pump forMode:mode];
+}
+
+// Assistant asks several things in a row. Look often while it does, and let the
+// computer rest while nobody asks.
 + (void)tick:(NSTimer *)timer {
     (void)timer;
-    for (int i = 0; i < 32 && g_main_context_iteration(NULL, FALSE); i++) {}
+    static int quiet;
+    int i;
+    for (i = 0; i < 32 && g_main_context_iteration(NULL, FALSE); i++) {}
+    quiet = i ? 0 : MIN(quiet + 1, 50);
+    if (pump) [self tickAfter:quiet < 50 ? 0.04 : 0.25];
 }
 
 + (void)startForTarget:(id)target {
@@ -311,10 +324,7 @@ static void handleCall(GDBusConnection *connection, const gchar *sender, const g
     if (!objectID) return;
     // Wait in line, so another Terminal process takes over when the first quits.
     nameOwner = g_bus_own_name_on_connection(bus, kBusName, G_BUS_NAME_OWNER_FLAGS_NONE, NULL, NULL, NULL, NULL);
-    pump = [NSTimer timerWithTimeInterval:0.04 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
-    for (NSString *mode in [NSArray arrayWithObjects:NSDefaultRunLoopMode, @"NSEventTrackingRunLoopMode",
-                            @"NSModalPanelRunLoopMode", nil])
-        [[NSRunLoop currentRunLoop] addTimer:pump forMode:mode];
+    [self tickAfter:0.04];
 }
 
 + (void)stop {

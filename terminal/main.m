@@ -22,6 +22,9 @@
     LTManager *manager;
     LTWorkspace *workspace;
     NSTimer *refresh;
+    BOOL askingSessions;
+    NSTask *lingerTask;
+    NSMenuItem *lingerItem;
     NSString *cliProgram;
     NSArray *cliArguments;
     NSString *cliDirectory;
@@ -321,41 +324,80 @@
 - (void)saveWorkspace:(id)sender { [workspace showSaving:YES]; }
 - (void)openWorkspace:(id)sender { [workspace showSaving:NO]; }
 
+- (void)sessionsKnown:(NSArray *)found {
+    askingSessions = NO;
+    for (LTTerminalView *view in [self allTerminalViews])
+        if ([view needsSessionInfo])
+            for (NSDictionary *info in found)
+                if ([[info objectForKey:@"id"] isEqual:[view sessionID]]) [view updateSessionInfo:info];
+}
+
+// The session server can be slow to answer on a busy computer. Typing goes on meanwhile.
+- (void)askSessions:(id)unused {
+    (void)unused;
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    NSArray *found = [LTSessionStore sessionsForHost:nil error:NULL];
+    [self performSelectorOnMainThread:@selector(sessionsKnown:) withObject:found waitUntilDone:NO];
+    [pool drain];
+}
+
+// The timer asks on a thread. Assistant's calls need the answer now and pass no timer.
 - (void)refreshSessions:(NSTimer *)timer {
     [workspace checkpoint:[self windowLayouts]];
     // Query the server only while a newly attached client still needs its shell PID.
-    NSMutableArray *pending = [NSMutableArray array];
+    BOOL pending = NO;
     for (LTTerminalView *view in [self allTerminalViews]) {
-        if ([view needsSessionInfo]) [pending addObject:view];
+        if ([view needsSessionInfo]) pending = YES;
         else [view checkForegroundJob];
     }
-    if (![pending count]) return;
-    for (NSDictionary *info in [LTSessionStore sessionsForHost:nil error:NULL])
-        for (LTTerminalView *view in pending)
-            if ([[info objectForKey:@"id"] isEqual:[view sessionID]]) [view updateSessionInfo:info];
+    if (!pending) return;
+    if (!timer) {
+        [self sessionsKnown:[LTSessionStore sessionsForHost:nil error:NULL]];
+    } else if (!askingSessions) {
+        askingSessions = YES;
+        [NSThread detachNewThreadSelector:@selector(askSessions:) toTarget:self withObject:nil];
+    }
 }
 
 - (void)toggleLogout:(NSMenuItem *)sender {
+    if (lingerTask) return;
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     if ([defaults boolForKey:@"LTKeepAfterLogout"]) {
         [defaults setBool:NO forKey:@"LTKeepAfterLogout"];
         [sender setState:NSOffState];
-        NSRunAlertPanel(@"Terminal", @"Future session servers will use the normal login lifetime. Account-wide lingering stays enabled. Existing sessions are unchanged.", @"OK", nil, nil);
+        NSRunAlertPanel(@"New sessions will end when you log out",
+            @"Sessions that are open now stay as they are. Other programs that run in the background for your account may still go on after you log out.",
+            @"OK", nil, nil);
         return;
     }
     if (NSRunAlertPanel(@"Keep sessions after logout?",
-        @"This enables lingering for your entire account. Your user services can start at boot and continue after logout. The change applies to Terminal once all current sessions have ended. Restarting the computer ends running commands.",
-        @"Cancel", @"Enable", nil) != NSAlertAlternateReturn) return;
-    NSTask *task = [NSTask launchedTaskWithLaunchPath:@"/usr/bin/loginctl"
-        arguments:[NSArray arrayWithObject:@"enable-linger"]];
-    [task waitUntilExit];
-    if ([task terminationStatus]) {
-        NSRunAlertPanel(@"Terminal", @"Could not enable lingering for this account.", @"OK", nil, nil);
-        return;
+        @"Your commands go on running after you log out, and you can return to them from the Sessions menu. Other background programs of your account may then also start with the computer and go on after you log out. This begins once all sessions that are open now have ended. Restarting the computer ends running commands.",
+        @"Cancel", @"Keep Sessions", nil) != NSAlertAlternateReturn) return;
+    lingerItem = [sender retain];
+    lingerTask = [NSTask new];
+    [lingerTask setLaunchPath:@"/usr/bin/timeout"];
+    [lingerTask setArguments:[NSArray arrayWithObjects:@"-k", @"1", @"60", @"/usr/bin/loginctl", @"enable-linger", nil]];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(lingerDone:)
+        name:NSTaskDidTerminateNotification object:lingerTask];
+    @try { [lingerTask launch]; }
+    @catch (NSException *exception) { [self lingerDone:nil]; }
+}
+
+- (void)lingerDone:(NSNotification *)note {
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:NSTaskDidTerminateNotification object:lingerTask];
+    BOOL kept = note && ![lingerTask terminationStatus];
+    if (kept) {
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        [defaults setBool:YES forKey:@"LTKeepAfterLogout"];
+        [defaults synchronize];
+        [lingerItem setState:NSOnState];
     }
-    [defaults setBool:YES forKey:@"LTKeepAfterLogout"];
-    [defaults synchronize];
-    [sender setState:NSOnState];
+    [lingerItem release];
+    [lingerTask autorelease];
+    lingerItem = nil;
+    lingerTask = nil;
+    if (!kept) NSRunAlertPanel(@"Sessions will still end when you log out",
+        @"The computer did not allow it. Try again, or ask the person who looks after this computer.", @"OK", nil, nil);
 }
 
 - (void)newTab:(id)sender {

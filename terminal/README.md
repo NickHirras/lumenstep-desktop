@@ -46,7 +46,7 @@ Terminal disables timing-based paste detection on its dedicated tmux server when
 
 ### Logout and restart
 
-In an installed session, **Sessions → Keep Sessions After Logout** offers to enable systemd user lingering. This affects the entire account. User services may start at boot and remain active after logout. The option launches the next local session server in a systemd user scope. End existing sessions first for a new server to take effect. Turning off the preference leaves the account setting intact so other services can continue. Use `loginctl disable-linger` only if you also want to disable lingering for the account.
+In an installed session, **Sessions → Keep Sessions After Logout** offers to keep them, which turns on systemd user lingering. This affects the entire account. User services may start at boot and remain active after logout. The option launches the next local session server in a systemd user scope. End existing sessions first for a new server to take effect. Turning off the preference leaves the account setting intact so other services can continue. Use `loginctl disable-linger` only if you also want to disable lingering for the account.
 
 Session survival depends on the host’s login policy. Graphical apps can lose their display and older shells may retain stale desktop environment variables after sign-in. Preview and nested test sessions end when their sandbox is destroyed. Restarting the host ends running processes. Save a workspace to reopen its layout after a restart.
 
