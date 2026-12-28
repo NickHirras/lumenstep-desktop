@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
+import struct
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+import zlib
 
 import cairo
 import sys
@@ -42,6 +48,45 @@ class BackgroundTests(unittest.TestCase):
         path.parent.mkdir(exist_ok=True, parents=True)
         self.sample.write_to_png(str(path))
         return str(path)
+
+    def test_a_damaged_wallpaper_never_keeps_the_desktop_from_starting(self):
+        """The desktop draws it at each sign-in, so whatever is in the file has to end in a picture."""
+        from native_layers import NativeLayers
+        good = Path(self.picture('good.png')).read_bytes()
+        for kind in ('tiff', 'bmp', 'jpeg'):
+            GdkPixbuf.Pixbuf.new_from_file(self.picture('good.png')).savev(str(self.root/f'good.{kind}'), kind, [], [])
+        def chunk(kind, data):
+            return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+        files = {
+            'no-colors.gif': b'GIF89a\2\0\2\0\0\0\0,\0\0\0\0\2\0\2\0\0\2\2\204Q\0;',
+            'empty-note.gif': b'GIF89a\2\0\2\0\200\0\0\0\0\0\377\377\377!\371\0,\0\0\0\0\2\0\2\0\0\2\2\204Q\0;',
+            'huge.png': good[:8] + chunk(b'IHDR', struct.pack('>IIBBBBB', 12000, 12000, 1, 0, 0, 0, 0))
+                        + chunk(b'IDAT', zlib.compress(bytes(12000 * 1501))) + chunk(b'IEND', b''),
+            'words.jpg': b'not a picture', 'empty.png': b'',
+        }
+        for kind in ('png', 'tiff', 'bmp', 'jpeg'):
+            whole = (self.root/f'good.{kind}').read_bytes()
+            files[f'half.{kind}'] = whole[:len(whole)//2]
+            files[f'head.{kind}'] = whole[:40]
+            files[f'scrambled.{kind}'] = whole[:60] + bytes(b ^ 0xa5 for b in whole[60:])
+        for name, data in files.items():
+            (self.root/name).write_bytes(data)
+        (self.root/'folder.png').mkdir()
+        os.mkfifo(self.root/'pipe.png')
+        fallback = bytes(art.wallpaper(320, 200, False).get_data())
+        for name in (*files, 'folder.png', 'pipe.png', 'gone.png'):
+            with self.subTest(name), ThreadPoolExecutor(1) as pool, redirect_stdout(StringIO()):
+                layers = SimpleNamespace(generation=1, background=str(self.root/name), scales={'A': 1},
+                                         sizes={'A': (320, 200)}, send=MagicMock(), _on_helper_failed=MagicMock())
+                layers.desktop = SimpleNamespace(layers=layers, wall_pool=pool)
+                with patch('native_layers.GLib.idle_add', side_effect=lambda ready, job: ready(job)):
+                    NativeLayers.render(layers, 'A', (320, 200))
+                    pool.shutdown()
+                layers._on_helper_failed.assert_not_called()
+                shown = cairo.ImageSurface.create_from_png(BytesIO(layers.send.call_args.args[1]))
+                self.assertEqual((shown.get_width(), shown.get_height()), (320, 200))
+                if name in ('huge.png', 'words.jpg', 'empty.png', 'pipe.png', 'gone.png'):
+                    self.assertEqual(bytes(shown.get_data()), fallback)
 
     def test_curated_builtins_and_thumbnails(self):
         expected = ('Dusk', 'Dawn', 'Aurora', 'Dunes', 'Fjord', 'Canopy', 'Prism', 'Obsidian')

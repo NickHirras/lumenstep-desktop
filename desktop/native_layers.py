@@ -318,7 +318,8 @@ class NativeLayers:
         def asset():
             try:
                 image = backgrounds.render(name, *pixels)
-            except backgrounds.ERRORS:
+            except Exception as error:  # Whatever is in the file, the desktop has a wallpaper.
+                print('Could not show the wallpaper:', type(error).__name__, error, flush=True)
                 image = wallpaper(*pixels, False)
             return png(image)
 

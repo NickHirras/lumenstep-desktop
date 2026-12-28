@@ -9,6 +9,7 @@
 #import "../kit/LumenChart.h"
 #import "../kit/LumenChoice.h"
 #import "../kit/LumenMenu.h"
+#import "../kit/LumenPhoto.h"
 #import "../kit/LumenScroll.inc"
 #import "../kit/LumenProgress.inc"
 #import <GNUstepGUI/GSDisplayServer.h>
@@ -780,8 +781,8 @@ static NSImage *wCachedImage(NSString *path) {
     if (!hit) {
         if (!cache) cache = [NSMutableDictionary new];
         if ([cache count] >= 16) [cache removeAllObjects];
-        hit = [[[NSImage alloc] initWithContentsOfFile:path] autorelease];
-        if (!hit) hit = [NSNull null];
+        // Upright and no larger than the largest card on a dense display. A damaged file is no picture.
+        hit = LMPhotoMake([NSData dataWithContentsOfFile:path], 1600, NULL) ?: (id)[NSNull null];
         [cache setObject:hit forKey:key];
     }
     return [hit isKindOfClass:[NSImage class]] ? hit : nil;
