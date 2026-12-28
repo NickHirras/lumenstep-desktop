@@ -431,6 +431,7 @@ class BluetoothAgent:
         self._reg_id = 0
         self._seq = 0
         self._pending: dict[int, tuple[Gio.DBusMethodInvocation, str, int, dict]] = {}
+        self._notice: dict | None = None        # a code to type on the device, with nothing to answer
 
     def register(self) -> bool:
         if self._reg_id:
@@ -459,7 +460,7 @@ class BluetoothAgent:
 
     def current_request(self) -> dict | None:
         if not self._pending:
-            return None
+            return dict(self._notice) if self._notice else None
         latest_id = max(self._pending)
         return dict(self._pending[latest_id][3])
 
@@ -551,9 +552,17 @@ class BluetoothAgent:
     def _on_display_notice(self, device_path: str, kind: str, display_code: str) -> None:
         if self._pending:
             return
-        _req_id, req = self._make_request(device_path, kind, display_code=display_code)
-        if self._on_request is not None:
-            self._on_request(req)
+        shown = self._notice
+        if shown and (shown['devicePath'], shown['displayCode']) == (device_path, display_code):
+            return                      # BlueZ says it again for each digit typed on the device
+        _req_id, self._notice = self._make_request(device_path, kind, display_code=display_code)
+        self._emit_current()
+
+    def end_notice(self) -> None:
+        """The code that was shown has served, or the person has read it."""
+        if self._notice is not None:
+            self._notice = None
+            self._emit_current()
 
     def reply(self, req_id: int, accepted: bool, secret: str = '') -> bool:
         """Complete a pending Agent1 request. Never logs PINs or passkeys."""
@@ -589,8 +598,9 @@ class BluetoothAgent:
         return True
 
     def cancel_all(self, *, emit: bool = True) -> None:
-        if not self._pending:
+        if not self._pending and self._notice is None:
             return
+        self._notice = None
         items = list(self._pending.values())
         self._pending.clear()
         for invocation, _kind, tid, _req in items:
@@ -627,6 +637,7 @@ class BluetoothService:
         self._objects: dict = {}
         self._pending_ops: dict[str, str] = {}
         self._pairing_request: dict | None = None
+        self._declined = ''                     # the device whose question the person answered with Cancel
         self._error = ''
         self._watch_id = 0
         self._subs: list[int] = []
@@ -683,6 +694,9 @@ class BluetoothService:
         props = _unwrap_props(ifaces.get(DEVICE_IFACE))
         name = str(props.get('Alias') or props.get('Name') or props.get('Address') or 'Bluetooth Device')
         return {'name': name, 'address': str(props.get('Address') or '')}
+
+    def _is_paired(self, path: str) -> bool:
+        return bool(_unwrap_props((self._objects.get(path) or {}).get(DEVICE_IFACE)).get('Paired'))
 
     def _handle_pairing_request(self, req: dict | None) -> None:
         self._pairing_request = req
@@ -797,6 +811,10 @@ class BluetoothService:
         self._rebuild()
 
     def _rebuild(self) -> None:
+        shown = self._pairing_request
+        if shown and shown.get('kind') == 'display' and self._is_paired(shown['devicePath']):
+            self.agent.end_notice()             # comes back here without the code
+            return
         self.state = parse_managed_objects(
             self._objects,
             pending_ops=self._pending_ops,
@@ -1032,7 +1050,7 @@ class BluetoothService:
             if on_done:
                 on_done(False, 'Turn on Bluetooth first.')
             return
-        self._error = ''
+        self._error = self._declined = ''
         self._pending_ops[device_path] = 'pair'
         self._rebuild()
 
@@ -1045,9 +1063,14 @@ class BluetoothService:
                 on_done(ok, msg)
 
         def after_pair(ok, msg):
+            self.agent.end_notice()
             if not ok:
                 self._pending_ops.pop(device_path, None)
-                self._error = 'Pairing failed or was canceled.'
+                # Whoever chose Cancel knows. A device that gave up closed its question without a word.
+                declined, self._declined = self._declined, ''
+                name = self._device_lookup(device_path)['name']
+                self._error = '' if declined == device_path else (
+                    f'“{name}” didn’t finish pairing. Put it in pairing mode again, then choose Pair.')
                 self._rebuild()
                 if on_done:
                     on_done(False, msg)
@@ -1090,9 +1113,10 @@ class BluetoothService:
         if self.agent is None:
             return False
         if not accepted and self._pairing_request and self._pairing_request.get('kind') == 'display':
-            self._pairing_request = None
-            self._rebuild()
+            self.agent.end_notice()
             return True
+        if not accepted and self._pairing_request:
+            self._declined = self._pairing_request['devicePath']
         ok = self.agent.reply(req_id, accepted, secret=secret)
         if not ok and accepted:
             self._error = 'Enter a valid pairing code.'

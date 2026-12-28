@@ -339,12 +339,25 @@ class MockBlueZServer:
                     GLib.Variant('(o)', (path,)), GLib.VariantType.new('(s)'),
                     Gio.DBusCallFlags.NONE, 5000, None, finish_agent,
                 )
+            elif self.pairing_mode == 'display':
+                # The code is typed on the device. BlueZ says it again for each digit.
+                for entered in range(4):
+                    self.bus.call(self.agent_owner, self.agent_path, bluetooth.AGENT_IFACE, 'DisplayPasskey',
+                                  GLib.Variant('(ouq)', (path, 204815, entered)), None, Gio.DBusCallFlags.NONE, 5000, None, None)
+                self.finish_display = lambda: (dprops.update(Paired=True), self._emit_props(path, bluetooth.DEVICE_IFACE, {'Paired': True}),
+                                               inv.return_value(None))
+                self.give_up = lambda: self._give_up(inv)
             else:
                 self.bus.call(
                     self.agent_owner, self.agent_path, bluetooth.AGENT_IFACE, 'RequestConfirmation',
                     GLib.Variant('(ou)', (path, self.pairing_passkey)), None,
                     Gio.DBusCallFlags.NONE, 5000, None, finish_agent,
                 )
+
+    def _give_up(self, inv):
+        """The device stops waiting: BlueZ calls Cancel, and Pair fails."""
+        self.bus.call(self.agent_owner, self.agent_path, bluetooth.AGENT_IFACE, 'Cancel', None, None, Gio.DBusCallFlags.NONE, 5000, None, None)
+        inv.return_dbus_error('org.bluez.Error.AuthenticationCanceled', 'Authentication Canceled')
 
     def stop(self):
         if self._own_id:
@@ -498,6 +511,42 @@ class ConnectivityUnitTests(unittest.TestCase):
             self.assertNotIn(secret, json.dumps(client.snapshot()))
             client.reply_pairing(client.state['pairingRequest']['id'], True, secret=secret)
             _pump_until(lambda: pair_done == [True] and mock.last_pin == secret)
+
+            # A code to type on the device is said once however often BlueZ repeats it, and goes when it has served.
+            def again(mode):
+                client.forget_device(DEV_SPEAKER)
+                _pump_until(lambda: all(d['path'] != DEV_SPEAKER for d in client.state['myDevices']))
+                mock.add_nearby_speaker()
+                _pump_until(lambda: any(d['path'] == DEV_SPEAKER for d in client.state['nearby']))
+                mock.pairing_mode = mode
+                pair_done.clear()
+                seen_pairings.clear()
+                client.pair_device(DEV_SPEAKER, on_done=lambda ok, msg: pair_done.append(ok))
+                _pump_until(lambda: client.state['pairingRequest'] is not None)
+                return client.state['pairingRequest']
+
+            request = again('display')
+            settled = time.monotonic() + 0.3
+            _pump_until(lambda: time.monotonic() > settled)
+            self.assertEqual((request['kind'], request['displayCode']), ('display', '204 815'))
+            self.assertEqual([p['id'] for p in seen_pairings if p], [request['id']])
+            mock.finish_display()
+            _pump_until(lambda: pair_done == [True])
+            self.assertIsNone(client.state['pairingRequest'])
+
+            # The device stops waiting: the question goes, and the page says what to do.
+            again('display')
+            mock.give_up()
+            _pump_until(lambda: pair_done == [False])
+            self.assertIsNone(client.state['pairingRequest'])
+            self.assertEqual(client.state['error'],
+                             '“Desk Speaker” didn’t finish pairing. Put it in pairing mode again, then choose Pair.')
+            # Someone who chose Cancel is told nothing.
+            request = again('confirm')
+            self.assertEqual(client.state['error'], '')
+            client.reply_pairing(request['id'], False)
+            _pump_until(lambda: pair_done == [False])
+            self.assertEqual(client.state['error'], '')
 
             # Adapter power off disconnects devices cleanly
             client.set_powered(False)
