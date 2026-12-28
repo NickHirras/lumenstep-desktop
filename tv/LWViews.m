@@ -6071,10 +6071,8 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
 
 - (void)sourceFetcher:(LWSourceFetcher *)f
      didFinishSourceId:(NSString *)sourceId
-               m3uData:(NSData *)m3uData
-               epgData:(NSData *)epgData
-          resolvedM3U:(NSString *)resolvedM3U
-          resolvedEPG:(NSString *)resolvedEPG
+              playlist:(LWM3UParseResult *)playlist
+                 guide:(LWXMLTVParseResult *)guide
                  error:(NSString *)errorMessage {
     (void)f;
     LWSource *src = [library sourceForId:sourceId];
@@ -6084,39 +6082,22 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
         return;
     }
 
-    if (m3uData) {
-        NSString *basePath = ([resolvedM3U length] && ![resolvedM3U containsString:@"://"])
-            ? [resolvedM3U stringByDeletingLastPathComponent] : nil;
-        NSString *baseURL = [resolvedM3U containsString:@"://"] ? resolvedM3U : nil;
-        LWM3UParseResult *res = [LWM3UParser parseData:m3uData sourceId:sourceId basePath:basePath baseURL:baseURL];
-        [library replaceChannels:[res channels] forSourceId:sourceId];
-        [src setChannelCount:[[res channels] count]];
-        if ([[res playlistTitle] length] &&
+    [src setLastError:errorMessage];
+    if (playlist) {
+        [library replaceChannels:[playlist channels] forSourceId:sourceId];
+        if ([[playlist playlistTitle] length] &&
             ([[src name] isEqualToString:@"Playlist"] || [LWSource isGenericAutoHostName:[src name]])) {
-            [src setName:[res playlistTitle]];
+            [src setName:[playlist playlistTitle]];
         }
-        if ([[res embeddedEPGURL] length]) {
-            [src setAutoEPGLocation:[res embeddedEPGURL]];
+        if ([[playlist embeddedEPGURL] length]) {
+            [src setAutoEPGLocation:[playlist embeddedEPGURL]];
         }
-        [src setLastError:nil];
         [src setLastRefreshed:[[NSDate date] timeIntervalSince1970]];
     } else if (errorMessage) {
-        [src setLastError:errorMessage];
-        [self showToast:[NSString stringWithFormat:@"%@: %@", [src name] ?: @"Source", errorMessage]];
+        // The channels from the last time stay: a website that is down now may be back in an hour.
+        [self showToast:[NSString stringWithFormat:@"%@: %@", [src name] ?: @"Your channels", errorMessage]];
     }
-
-    if (epgData) {
-        NSString *epgErr = nil;
-        LWXMLTVParseResult *epg = [LWXMLTVParser parseData:epgData error:&epgErr];
-        if (epg) {
-            [library mergeEPGResult:epg forSourceId:sourceId];
-            [src setProgramCount:[epg totalPrograms]];
-        } else if (epgErr) {
-            [src setLastError:epgErr];
-        }
-    } else if (resolvedEPG && ![[src effectiveEPGLocation] length]) {
-        [src setAutoEPGLocation:resolvedEPG];
-    }
+    if (guide) [library mergeEPGResult:guide forSourceId:sourceId];
 
     [library addOrUpdateSource:src];
     if (![fetcher isFetching]) {

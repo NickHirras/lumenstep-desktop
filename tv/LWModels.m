@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Lumen Watch (IPTV) — Playlist, Channel, XMLTV EPG, DVR Recording, and Library Models.
 #import "LWModels.h"
+#import "LWEngine.h"
 #import <gio/gio.h>
 #include <ctype.h>
 #include <math.h>
@@ -187,17 +188,31 @@ static NSString *LWBaseDirectoryFromPath(NSString *basePath) {
         [ext isEqualToString:@"xml"] || [ext isEqualToString:@"gz"]) {
         return [trimmed stringByDeletingLastPathComponent];
     }
+    BOOL directory = NO;
+    if ([[NSFileManager defaultManager] fileExistsAtPath:trimmed isDirectory:&directory] && !directory) {
+        return [trimmed stringByDeletingLastPathComponent];
+    }
     return trimmed;
+}
+
+static BOOL LWIsNetworkURL(NSString *str) {
+    NSString *lower = [str lowercaseString];
+    for (NSString *scheme in [NSArray arrayWithObjects:@"http://", @"https://", @"rtsp://", @"rtsps://",
+                                                       @"rtp://", @"udp://", nil]) {
+        if ([lower hasPrefix:scheme]) return YES;
+    }
+    return NO;
 }
 
 static NSString *LWResolveLocation(NSString *loc, NSString *basePath, NSString *baseURL) {
     NSString *trimmed = LWTrimString(loc);
     if (![trimmed length]) return @"";
-    if (LWHasURIScheme(trimmed)) return trimmed;
-
     if (LWIsHTTPURL(baseURL)) {
+        // A list from a website names other things on the network, never a file on this computer.
+        if (LWHasURIScheme(trimmed) && !LWIsNetworkURL(trimmed)) return @"";
         return LWResolveRelativeHTTPURL(trimmed, baseURL);
     }
+    if (LWHasURIScheme(trimmed)) return trimmed;
 
     if ([trimmed hasPrefix:@"~"]) {
         return [[trimmed stringByExpandingTildeInPath] stringByStandardizingPath];
@@ -216,7 +231,9 @@ static NSString *LWResolveLocation(NSString *loc, NSString *basePath, NSString *
 static NSString *LWDecodePercent(NSString *s) {
     if (![s length]) return @"";
     NSString *plusFixed = [s stringByReplacingOccurrencesOfString:@"+" withString:@" "];
-    return [plusFixed stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding] ?: s;
+    NSString *decoded = [plusFixed stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding] ?: s;
+    // These values become request headers. A line break in one would start another header.
+    return [[decoded componentsSeparatedByCharactersInSet:[NSCharacterSet controlCharacterSet]] componentsJoinedByString:@""];
 }
 
 // ============================================================================
@@ -1377,6 +1394,30 @@ static NSString *LWSanitizeM3UAttrValue(NSString *val) {
     return s;
 }
 
+static LWChannel *LWDirectChannel(NSString *uri, NSString *sourceId) {
+    LWChannel *ch = [[[LWChannel alloc] init] autorelease];
+    NSRange query = [uri rangeOfString:@"?"];
+    NSString *address = (query.location == NSNotFound) ? uri : [uri substringToIndex:query.location];
+    NSString *name = [[address lastPathComponent] stringByDeletingPathExtension];
+    if (![name length] || [[NSArray arrayWithObjects:@"index", @"playlist", @"master", nil] containsObject:[name lowercaseString]]) {
+        NSString *parent = [[address stringByDeletingLastPathComponent] lastPathComponent];
+        if ([parent length] && ![parent isEqualToString:@"/"]) name = parent;
+    }
+    if (![name length]) name = @"Channel";
+    NSString *sid = [sourceId length] ? sourceId : @"direct";
+    NSString *seed = [NSString stringWithFormat:@"%@|%@|%@", sid, uri, name];
+    [ch setChannelId:[NSString stringWithFormat:@"%@:%016llx", sid, (unsigned long long)LWFNV1aHash(seed)]];
+    [ch setSourceId:sid];
+    [ch setName:name];
+    [ch setTvgId:@""];
+    [ch setTvgName:name];
+    [ch setChannelNumber:@"1"];
+    [ch setGroupTitle:@"Live Streams"];
+    [ch setLogoLocation:@""];
+    [ch setStreamURI:uri];
+    return ch;
+}
+
 @implementation LWM3UParser
 
 + (LWM3UParseResult *)parseData:(NSData *)data
@@ -1394,6 +1435,13 @@ static NSString *LWSanitizeM3UAttrValue(NSString *val) {
         return result;
     }
 
+    // A link straight to a channel, not to a list of them: no list of text has a zero byte near its start.
+    if ([baseURL length] && memchr([data bytes], 0, MIN([data length], (NSUInteger)4096))) {
+        [result setChannels:[NSArray arrayWithObject:LWDirectChannel(baseURL, sourceId)]];
+        [result setWarnings:warnings];
+        return result;
+    }
+
     // Strip UTF-8 BOM if present
     NSData *cleanData = data;
     const unsigned char *bytes = (const unsigned char *)[data bytes];
@@ -1407,6 +1455,14 @@ static NSString *LWSanitizeM3UAttrValue(NSString *val) {
     }
     if (!text) {
         [warnings addObject:@"Unable to decode playlist text"];
+        [result setChannels:channels];
+        [result setWarnings:warnings];
+        return result;
+    }
+
+    if ([LWTrimString([text substringToIndex:MIN([text length], (NSUInteger)256)]) hasPrefix:@"<"]) {
+        // A web page or a guide. Read as a list, each of its lines would become a channel.
+        [warnings addObject:@"Not a playlist"];
         [result setChannels:channels];
         [result setWarnings:warnings];
         return result;
@@ -1442,27 +1498,7 @@ static NSString *LWSanitizeM3UAttrValue(NSString *val) {
     if (hasTargetDuration || hasMediaSequence || (hasStreamInf && !hasNamedExtInf)) {
         NSString *directURI = [baseURL length] ? baseURL : (basePath ?: @"");
         if ([directURI length]) {
-            LWChannel *ch = [[[LWChannel alloc] init] autorelease];
-            NSString *fname = [[directURI lastPathComponent] stringByDeletingPathExtension];
-            if (![fname length] || [[fname lowercaseString] isEqualToString:@"index"] ||
-                [[fname lowercaseString] isEqualToString:@"playlist"] ||
-                [[fname lowercaseString] isEqualToString:@"master"]) {
-                NSString *parent = [[directURI stringByDeletingLastPathComponent] lastPathComponent];
-                if ([parent length] && ![parent isEqualToString:@"/"]) fname = parent;
-            }
-            if (![fname length]) fname = @"Direct HLS Stream";
-            NSString *sid = [sourceId length] ? sourceId : @"direct";
-            NSString *seed = [NSString stringWithFormat:@"%@|%@|%@", sid, directURI, fname];
-            [ch setChannelId:[NSString stringWithFormat:@"%@:%016llx", sid, (unsigned long long)LWFNV1aHash(seed)]];
-            [ch setSourceId:sid];
-            [ch setName:fname];
-            [ch setTvgId:@""];
-            [ch setTvgName:fname];
-            [ch setChannelNumber:@"1"];
-            [ch setGroupTitle:@"Live Streams"];
-            [ch setLogoLocation:@""];
-            [ch setStreamURI:directURI];
-            [channels addObject:ch];
+            [channels addObject:LWDirectChannel(directURI, sourceId)];
         } else {
             [warnings addObject:@"Direct HLS playlist has no base location"];
         }
@@ -2200,10 +2236,8 @@ static NSComparisonResult LWProgramStartCompare(id a, id b, void *ctx) {
     BOOL canceled;
     NSTask *activeTask;
 
-    NSData *m3uData;
-    NSData *epgData;
-    NSString *resolvedM3U;
-    NSString *resolvedEPG;
+    LWM3UParseResult *playlist;
+    LWXMLTVParseResult *guide;
     NSString *errorMessage;
 }
 - (BOOL)isCanceled;
@@ -2219,10 +2253,8 @@ static NSComparisonResult LWProgramStartCompare(id a, id b, void *ctx) {
     [epgLocation release];
     [autoEPGLocation release];
     [activeTask release];
-    [m3uData release];
-    [epgData release];
-    [resolvedM3U release];
-    [resolvedEPG release];
+    [playlist release];
+    [guide release];
     [errorMessage release];
     [super dealloc];
 }
@@ -2297,6 +2329,94 @@ static NSComparisonResult LWProgramStartCompare(id a, id b, void *ctx) {
     [activeTasks removeAllObjects];
 }
 
+// What curl's exit status means for the person who gave the link.
+static NSString *LWDownloadProblem(int status, NSString *said) {
+    switch (status) {
+        case 6:
+        case 7:
+            if (!LWHasNetworkRoute()) return @"You’re not connected to the internet.";
+            return (status == 6) ? @"That website can’t be found. Check the link for typing mistakes."
+                                 : @"The website isn’t answering. Try again later.";
+        case 22:
+            if ([said rangeOfString:@": 401"].location != NSNotFound || [said rangeOfString:@": 403"].location != NSNotFound) {
+                return @"The website doesn’t accept this link. It may have expired, or be for subscribers only.";
+            }
+            return @"There’s nothing at this link any more.";
+        case 35: case 51: case 58: case 60:
+            return @"Watch can’t connect to this website securely.";
+        case 63:
+            return @"There’s too much at this link to be a list of channels.";
+        default:
+            return @"The website isn’t answering. Try again later.";
+    }
+}
+
+#define LW_MAX_DOWNLOAD (64U * 1024U * 1024U)
+
++ (NSData *)download:(NSString *)address error:(NSString **)errorOut jobHook:(LWSourceFetchJob *)job {
+    NSTask *task = [[[NSTask alloc] init] autorelease];
+    NSPipe *outPipe = [NSPipe pipe];
+    NSPipe *errPipe = [NSPipe pipe];
+    [task setLaunchPath:@"/usr/bin/curl"];
+    // The address can come from a list on a website: no ranges in it, no other protocols, and nothing from ~/.curlrc.
+    // A big guide on a slow line may take minutes, so what ends a download is that nothing arrives.
+    [task setArguments:[NSArray arrayWithObjects:
+        @"-q", @"-g", @"-fsSL",
+        @"--proto", @"=http,https", @"--proto-redir", @"=http,https", @"--max-redirs", @"8",
+        @"--connect-timeout", @"15", @"--speed-limit", @"200", @"--speed-time", @"20", @"--max-time", @"600",
+        @"--max-filesize", [NSString stringWithFormat:@"%u", LW_MAX_DOWNLOAD],
+        @"--retry", @"1", @"-A", @"LumenWatch/1.0", @"--", address, nil]];
+    [task setStandardInput:[NSFileHandle fileHandleWithNullDevice]];
+    [task setStandardOutput:outPipe];
+    [task setStandardError:errPipe];
+
+    NSMutableData *received = [NSMutableData data];
+    BOOL tooBig = NO, media = NO;
+    int status = -1;
+    NSString *said = @"";
+    NS_DURING
+        @synchronized(job) {
+            if (![job isCanceled]) {
+                [task launch];
+                [job setActiveTask:task];
+            }
+        }
+        if (![job isCanceled]) {
+            while (!tooBig && !media) {
+                NSAutoreleasePool *chunkPool = [NSAutoreleasePool new];
+                NSData *chunk = [[outPipe fileHandleForReading] availableData];
+                NSUInteger got = [chunk length];
+                if (got) [received appendData:chunk];
+                [chunkPool drain];
+                if (!got) break;
+                tooBig = [received length] > LW_MAX_DOWNLOAD;
+                // A link to a live channel never ends. The first of it is enough to know what it is.
+                const unsigned char *b = [received bytes];
+                media = [received length] >= 4096 && !(b[0] == 0x1F && b[1] == 0x8B) && memchr(b, 0, 4096);
+            }
+            if (tooBig || media) [task terminate];
+            NSData *err = [[errPipe fileHandleForReading] readDataToEndOfFile];
+            said = [[[NSString alloc] initWithData:err encoding:NSISOLatin1StringEncoding] autorelease] ?: @"";
+            [task waitUntilExit];
+            status = (tooBig || media) ? 0 : [task terminationStatus];
+        }
+    NS_HANDLER
+        NSLog(@"Watch: could not run curl: %@", [localException reason]);
+    NS_ENDHANDLER
+    [job setActiveTask:nil];
+
+    if ([job isCanceled]) {
+        if (errorOut) *errorOut = @"Canceled";
+        return nil;
+    }
+    if (status != 0 || tooBig) {
+        if (!tooBig) NSLog(@"Watch: %@ did not download (curl %d)", LWRedactQueryString(address), status);
+        if (errorOut) *errorOut = LWDownloadProblem(tooBig ? 63 : status, said);
+        return nil;
+    }
+    return received;
+}
+
 + (NSData *)loadLocationSynchronously:(NSString *)location
                           offlineOnly:(BOOL)offline
                          resolvedPath:(NSString **)resolvedOut
@@ -2307,139 +2427,42 @@ static NSComparisonResult LWProgramStartCompare(id a, id b, void *ctx) {
 
     NSString *trimmed = LWTrimString(location);
     if (![trimmed length]) {
-        if (errorOut) *errorOut = @"Source location is empty";
-        return nil;
-    }
-
-    if ([job isCanceled]) {
-        if (errorOut) *errorOut = @"Canceled";
+        if (errorOut) *errorOut = @"There’s no link to open.";
         return nil;
     }
 
     if (LWIsHTTPURL(trimmed)) {
         BOOL allowLocalhost = (getenv("LUMEN_TV_ALLOW_LOCALHOST") != NULL) && LWIsLocalhostHTTPURL(trimmed);
         if (offline && !allowLocalhost) {
-            if (errorOut) *errorOut = @"Network fetching disabled in offline mode";
+            if (errorOut) *errorOut = @"Watch doesn’t use the internet in this preview.";
             return nil;
         }
-
-        NSFileManager *fm = [NSFileManager defaultManager];
-        NSString *curlPath = @"/usr/bin/curl";
-        if (![fm isExecutableFileAtPath:curlPath]) {
-            if ([fm isExecutableFileAtPath:@"/bin/curl"]) curlPath = @"/bin/curl";
-            else {
-                if (errorOut) *errorOut = @"curl executable not found";
-                return nil;
-            }
-        }
-
-        NSTask *task = [[[NSTask alloc] init] autorelease];
-        NSPipe *outPipe = [NSPipe pipe];
-        NSPipe *errPipe = [NSPipe pipe];
-        [task setLaunchPath:curlPath];
-        [task setArguments:[NSArray arrayWithObjects:
-            @"-fsSL",
-            @"--max-time", @"25",
-            @"--max-filesize", @"67108864",
-            @"--retry", @"1",
-            @"-A", @"LumenWatch/1.0",
-            @"--",
-            trimmed,
-            nil]];
-        [task setStandardOutput:outPipe];
-        [task setStandardError:errPipe];
-
-        NSData *outData = nil;
-        NSData *errData = nil;
-        int exitCode = -1;
-        NSString *launchErr = nil;
-
-        NS_DURING
-            @synchronized(job) {
-                if ([job isCanceled]) {
-                    launchErr = @"Canceled";
-                } else {
-                    [task launch];
-                    [job setActiveTask:task];
-                }
-            }
-            if (!launchErr) {
-                outData = [[outPipe fileHandleForReading] readDataToEndOfFile];
-                errData = [[errPipe fileHandleForReading] readDataToEndOfFile];
-                [task waitUntilExit];
-                exitCode = [task terminationStatus];
-            }
-        NS_HANDLER
-            launchErr = [NSString stringWithFormat:@"Failed to run curl: %@", [localException reason]];
-        NS_ENDHANDLER
-        [job setActiveTask:nil];
-
-        if (launchErr) {
-            if (errorOut) *errorOut = launchErr;
-            return nil;
-        }
-        if ([job isCanceled]) {
-            if (errorOut) *errorOut = @"Canceled";
-            return nil;
-        }
-        if (exitCode != 0) {
-            NSString *errText = errData && [errData length]
-                ? [[[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] autorelease]
-                : @"";
-            errText = LWTrimString(errText);
-            if (![errText length]) {
-                errText = [NSString stringWithFormat:@"Could not download %@ (curl exit %d)",
-                    LWRedactQueryString(trimmed), exitCode];
-            } else {
-                // Redact any query string echoed in curl stderr
-                NSRange q = [errText rangeOfString:@"?"];
-                if (q.location != NSNotFound) {
-                    NSRange spaceAfter = [errText rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]
-                                                                  options:0
-                                                                    range:NSMakeRange(q.location, [errText length] - q.location)];
-                    NSUInteger endIdx = (spaceAfter.location == NSNotFound) ? [errText length] : spaceAfter.location;
-                    errText = [errText stringByReplacingCharactersInRange:NSMakeRange(q.location, endIdx - q.location)
-                                                              withString:@"?[redacted]"];
-                }
-            }
-            if (errorOut) *errorOut = errText;
-            return nil;
-        }
-        if (resolvedOut) *resolvedOut = trimmed;
-        return outData ?: [NSData data];
+        NSData *received = [self download:trimmed error:errorOut jobHook:job];
+        if (received && resolvedOut) *resolvedOut = trimmed;
+        return received;
     }
 
-    // Local file path or file:// URI
     NSString *localPath = trimmed;
     if ([[trimmed lowercaseString] hasPrefix:@"file://"]) {
         NSString *p = [trimmed substringFromIndex:7];
         if ([p hasPrefix:@"localhost/"]) p = [p substringFromIndex:9];
         localPath = [p stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding] ?: p;
     } else if (LWHasURIScheme(trimmed)) {
-        if (errorOut) *errorOut = [NSString stringWithFormat:@"Unsupported URI scheme for %@", LWRedactQueryString(trimmed)];
+        if (errorOut) *errorOut = @"Watch can’t open this kind of link. It should start with https://.";
         return nil;
     }
 
     localPath = [[localPath stringByExpandingTildeInPath] stringByStandardizingPath];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    BOOL isDir = NO;
-    if (![fm fileExistsAtPath:localPath isDirectory:&isDir]) {
-        if (errorOut) {
-            *errorOut = [NSString stringWithFormat:@"File not found: %@", localPath];
-        }
+    struct stat st;
+    if (stat([localPath fileSystemRepresentation], &st) != 0) {
+        if (errorOut) *errorOut = @"The file can’t be found. It may have been moved, renamed or deleted.";
         return nil;
     }
-    if (isDir) {
-        if (errorOut) {
-            *errorOut = [NSString stringWithFormat:@"Path is a directory: %@", localPath];
-        }
-        return nil;
-    }
-    NSData *fileData = [NSData dataWithContentsOfFile:localPath];
+    NSData *fileData = nil;
+    if (S_ISREG(st.st_mode) && st.st_size <= (off_t)LW_MAX_DOWNLOAD) fileData = [NSData dataWithContentsOfFile:localPath];
     if (!fileData) {
-        if (errorOut) {
-            *errorOut = [NSString stringWithFormat:@"Could not read %@", localPath];
-        }
+        if (errorOut) *errorOut = (S_ISREG(st.st_mode) && st.st_size <= (off_t)LW_MAX_DOWNLOAD)
+            ? @"You don’t have permission to open this file." : @"This isn’t a list of channels.";
         return nil;
     }
     if (resolvedOut) *resolvedOut = localPath;
@@ -2474,54 +2497,63 @@ static NSComparisonResult LWProgramStartCompare(id a, id b, void *ctx) {
     [NSThread detachNewThreadSelector:@selector(fetchWorker:) toTarget:self withObject:job];
 }
 
+// Why there are no channels in something that did arrive.
+static NSString *LWNoChannelsReason(NSData *data) {
+    NSString *start = [[[[NSString alloc] initWithData:[data subdataWithRange:NSMakeRange(0, MIN([data length], (NSUInteger)1024))]
+                                              encoding:NSISOLatin1StringEncoding] autorelease] lowercaseString];
+    if ([start rangeOfString:@"<tv"].location != NSNotFound) {
+        return @"This is a TV guide, not a list of channels. Add it as the TV guide instead.";
+    }
+    if ([start rangeOfString:@"<html"].location != NSNotFound || [start rangeOfString:@"<!doctype"].location != NSNotFound) {
+        return @"This link opens a web page, not a list of channels.";
+    }
+    return @"There are no channels in this list.";
+}
+
 - (void)fetchWorker:(LWSourceFetchJob *)job {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
 
-    NSString *resolvedM3U = nil;
-    NSString *m3uErr = nil;
-    NSData *m3uData = [LWSourceFetcher loadLocationSynchronously:job->m3uLocation
-                                                     offlineOnly:job->offlineOnly
-                                                    resolvedPath:&resolvedM3U
-                                                           error:&m3uErr
-                                                         jobHook:job];
-
-    if (![job isCanceled] && m3uData) {
-        job->m3uData = [m3uData retain];
-        job->resolvedM3U = [resolvedM3U copy];
-
-        // Determine EPG location: explicit epgLocation > embedded url-tvg > autoEPGLocation
-        NSString *epgLoc = LWTrimString(job->epgLocation);
-        if (![epgLoc length] && !job->ignoreEmbeddedEPG) {
-            NSString *bPath = LWIsHTTPURL(resolvedM3U) ? nil : resolvedM3U;
-            NSString *bURL = LWIsHTTPURL(resolvedM3U) ? resolvedM3U : nil;
-            LWM3UParseResult *preview = [LWM3UParser parseData:m3uData
-                                                       sourceId:job->sourceId
-                                                       basePath:bPath
-                                                        baseURL:bURL];
-            epgLoc = LWTrimString([preview embeddedEPGURL]);
+    NSString *resolved = nil;
+    NSString *problem = nil;
+    NSData *data = [LWSourceFetcher loadLocationSynchronously:job->m3uLocation
+                                                  offlineOnly:job->offlineOnly
+                                                 resolvedPath:&resolved
+                                                        error:&problem
+                                                      jobHook:job];
+    if (data && ![job isCanceled]) {
+        BOOL web = LWIsHTTPURL(resolved);
+        LWM3UParseResult *playlist = [LWM3UParser parseData:data
+                                                   sourceId:job->sourceId
+                                                   basePath:web ? nil : resolved
+                                                    baseURL:web ? resolved : nil];
+        if ([[playlist channels] count]) {
+            job->playlist = [playlist retain];
+            for (LWChannel *ch in [playlist channels]) (void)[ch searchFold];
+        } else {
+            problem = LWNoChannelsReason(data);
         }
-        if (![epgLoc length] && !job->ignoreEmbeddedEPG) {
-            epgLoc = LWTrimString(job->autoEPGLocation);
-        }
-
-        if ([epgLoc length] && ![job isCanceled]) {
-            NSString *resolvedEPG = nil;
-            NSString *epgErr = nil;
-            NSData *epgData = [LWSourceFetcher loadLocationSynchronously:epgLoc
-                                                             offlineOnly:job->offlineOnly
-                                                            resolvedPath:&resolvedEPG
-                                                                   error:&epgErr
-                                                                 jobHook:job];
-            if (epgData) {
-                job->epgData = [epgData retain];
-                job->resolvedEPG = [resolvedEPG copy];
-            } else if (epgErr && ![job isCanceled]) {
-                job->errorMessage = [[NSString stringWithFormat:@"EPG fetch failed: %@", epgErr] copy];
-            }
-        }
-    } else if (![job isCanceled]) {
-        job->errorMessage = [(m3uErr ?: @"Failed to load playlist") copy];
     }
+
+    // The guide the person gave, then the one the playlist names, then the one from the last time.
+    NSString *guideAddress = LWTrimString(job->epgLocation);
+    if (![guideAddress length] && !job->ignoreEmbeddedEPG) {
+        guideAddress = LWTrimString([job->playlist embeddedEPGURL]);
+        if (![guideAddress length]) guideAddress = LWTrimString(job->autoEPGLocation);
+    }
+    if (job->playlist && [guideAddress length] && ![job isCanceled]) {
+        NSString *why = nil;
+        NSData *guideData = [LWSourceFetcher loadLocationSynchronously:guideAddress
+                                                           offlineOnly:job->offlineOnly
+                                                          resolvedPath:NULL
+                                                                 error:&why
+                                                               jobHook:job];
+        if (guideData && ![job isCanceled]) job->guide = [[LWXMLTVParser parseData:guideData error:&why] retain];
+        if (!job->guide && ![job isCanceled]) {
+            NSLog(@"Watch: no guide from %@: %@", LWRedactQueryString(guideAddress), why);
+            problem = @"The TV guide couldn’t be loaded. The channels still play.";
+        }
+    }
+    job->errorMessage = [problem copy];
 
     [self performSelectorOnMainThread:@selector(completeJobOnMainThread:) withObject:job waitUntilDone:NO];
     [pool drain];
@@ -2532,13 +2564,12 @@ static NSComparisonResult LWProgramStartCompare(id a, id b, void *ctx) {
     if (active != job || [job isCanceled]) {
         return;
     }
+    [[job retain] autorelease];
     [activeTasks removeObjectForKey:job->sourceId];
     [delegate sourceFetcher:self
           didFinishSourceId:job->sourceId
-                    m3uData:job->m3uData
-                    epgData:job->epgData
-                resolvedM3U:job->resolvedM3U
-                resolvedEPG:job->resolvedEPG
+                   playlist:job->playlist
+                      guide:job->guide
                       error:job->errorMessage];
 }
 

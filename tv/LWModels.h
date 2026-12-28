@@ -290,13 +290,13 @@ typedef enum {
 
 @class LWSourceFetcher;
 
+// Everything is downloaded and read on a thread of its own. playlist is nil when there are no channels to show, and
+// errorMessage then says why. With a playlist, errorMessage is about its guide. Both are sentences for a person.
 @protocol LWSourceFetcherDelegate <NSObject>
 - (void)sourceFetcher:(LWSourceFetcher *)fetcher
      didFinishSourceId:(NSString *)sourceId
-               m3uData:(NSData *)m3uData
-               epgData:(NSData *)epgData
-          resolvedM3U:(NSString *)resolvedM3U
-          resolvedEPG:(NSString *)resolvedEPG
+              playlist:(LWM3UParseResult *)playlist
+                 guide:(LWXMLTVParseResult *)guide
                  error:(NSString *)errorMessage;
 @end
 

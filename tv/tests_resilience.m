@@ -116,6 +116,91 @@ static int programsWith(NSString *text)
     return count;
 }
 
+@interface FetchResult : NSObject <LWSourceFetcherDelegate> {
+@public
+    BOOL done;
+    LWM3UParseResult *playlist;
+    LWXMLTVParseResult *guide;
+    NSString *said;
+}
+@end
+@implementation FetchResult
+- (void)dealloc
+{
+    [playlist release];
+    [guide release];
+    [said release];
+    [super dealloc];
+}
+- (void)sourceFetcher:(LWSourceFetcher *)f didFinishSourceId:(NSString *)sid playlist:(LWM3UParseResult *)list
+                guide:(LWXMLTVParseResult *)programs error:(NSString *)message
+{
+    (void)f; (void)sid;
+    playlist = [list retain];
+    guide = [programs retain];
+    said = [message copy];
+    done = YES;
+}
+@end
+
+static FetchResult *fetch(NSString *link, NSString *guideLink, double seconds)
+{
+    FetchResult *result = [[[FetchResult alloc] init] autorelease];
+    LWSourceFetcher *fetcher = [[LWSourceFetcher alloc] initWithDelegate:result];
+    [fetcher setOfflineOnly:NO];
+    [fetcher fetchSource:[LWSource sourceWithId:@"s" name:@"Test" m3uLocation:link epgLocation:guideLink]];
+    double until = now() + seconds;
+    while (!result->done && now() < until) {
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+        usleep(5000);
+    }
+    [fetcher setDelegate:nil];
+    [fetcher release];
+    return result;
+}
+
+static void expectNoChannels(NSString *link, NSString *word, const char *what)
+{
+    double start = now();
+    FetchResult *r = fetch(link, nil, 20.0);
+    EXPECT(r->done && !r->playlist && [r->said rangeOfString:word].location != NSNotFound,
+           "%s: “%s” (%.1f s)", what, [r->said UTF8String], now() - start);
+}
+
+static void testLists(NSString *fixtures)
+{
+    expectNoChannels(at(@"/chaos/list/empty.m3u"), @"no channels", "A list with nothing in it");
+    expectNoChannels(at(@"/chaos/page/tv"), @"web page", "A link to a web page");
+    expectNoChannels(at(@"/guide.xml"), @"TV guide", "A link to a guide");
+    expectNoChannels(at(@"/chaos/notfound/tv.m3u"), @"nothing at this link", "A list that is gone");
+    expectNoChannels(at(@"/chaos/forbidden/tv.m3u"), @"doesn’t accept", "A link that expired");
+    expectNoChannels(at(@"/chaos/list/redirect.m3u"), @"answering", "A redirect to a file on this computer");
+    expectNoChannels(at(@"/chaos/list/endless.m3u"), @"too much", "A list without an end");
+    expectNoChannels(@"/dev/zero", @"isn’t a list", "A device");
+    expectNoChannels(@"/nowhere/tv.m3u", @"can’t be found", "A file that is gone");
+
+    FetchResult *r = fetch(at(@"/chaos/freeze/live.ts"), nil, 10.0);
+    EXPECT([[r->playlist channels] count] == 1 &&
+           [[[[r->playlist channels] objectAtIndex:0] streamURI] isEqualToString:at(@"/chaos/freeze/live.ts")],
+           "A link straight to a channel adds that channel");
+
+    r = fetch(at(@"/chaos/list/hostile.m3u"), nil, 10.0);
+    LWChannel *only = [[r->playlist channels] count] == 1 ? [[r->playlist channels] objectAtIndex:0] : nil;
+    EXPECT([[only name] isEqualToString:@"Real"] && ![[only logoLocation] length] && !r->guide &&
+           ![[r->playlist embeddedEPGURL] length] && [[only userAgent] isEqualToString:@"SetTop-Box: 1"],
+           "A list from a website cannot name files, shares or extra headers (%lu channels, “%s”)",
+           (unsigned long)[[r->playlist channels] count], [[only userAgent] UTF8String]);
+
+    r = fetch(at(@"/chaos/list/ranges.m3u"), nil, 10.0);
+    NSString *asked = [NSString stringWithContentsOfURL:[NSURL URLWithString:at(@"/chaos/counted")]];
+    EXPECT([[r->playlist channels] count] == 1 && [r->said length] && [asked intValue] <= 2,
+           "A guide address with a range in it is one address (asked %d times): “%s”", [asked intValue], [r->said UTF8String]);
+
+    NSString *local = [fixtures stringByAppendingPathComponent:@"channels.m3u"];
+    r = fetch(local, [fixtures stringByAppendingPathComponent:@"guide.xml"], 10.0);
+    EXPECT([[r->playlist channels] count] > 1 && [r->guide totalPrograms] > 0 && !r->said, "A list on this computer still works");
+}
+
 int main(int argc, const char *argv[])
 {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
@@ -135,6 +220,8 @@ int main(int argc, const char *argv[])
     NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
         [NSString stringWithFormat:@"lumen-tv-resilience-%d", (int)getpid()]];
     LWStreamEngine *eng = [[LWStreamEngine alloc] init];
+
+    testLists([NSString stringWithUTF8String:argv[1]]);
 
     // ---- Channels that never start ----
     [LWStreamEngine setStallSeconds:1.5 connectSeconds:2.0 retrySeconds:0.1];

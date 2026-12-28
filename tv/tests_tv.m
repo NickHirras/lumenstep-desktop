@@ -72,10 +72,8 @@ static int gFailures = 0;
 @public
     BOOL done;
     NSString *sourceId;
-    NSData *m3uData;
-    NSData *epgData;
-    NSString *resolvedM3U;
-    NSString *resolvedEPG;
+    LWM3UParseResult *playlist;
+    LWXMLTVParseResult *guide;
     NSString *errorMessage;
 }
 - (void)reset;
@@ -84,35 +82,27 @@ static int gFailures = 0;
 @implementation LWTestFetcherDelegate
 - (void)dealloc {
     [sourceId release];
-    [m3uData release];
-    [epgData release];
-    [resolvedM3U release];
-    [resolvedEPG release];
+    [playlist release];
+    [guide release];
     [errorMessage release];
     [super dealloc];
 }
 - (void)reset {
     done = NO;
     [sourceId release]; sourceId = nil;
-    [m3uData release]; m3uData = nil;
-    [epgData release]; epgData = nil;
-    [resolvedM3U release]; resolvedM3U = nil;
-    [resolvedEPG release]; resolvedEPG = nil;
+    [playlist release]; playlist = nil;
+    [guide release]; guide = nil;
     [errorMessage release]; errorMessage = nil;
 }
 - (void)sourceFetcher:(LWSourceFetcher *)fetcher
      didFinishSourceId:(NSString *)sid
-               m3uData:(NSData *)m3u
-               epgData:(NSData *)epg
-          resolvedM3U:(NSString *)resM3U
-          resolvedEPG:(NSString *)resEPG
+              playlist:(LWM3UParseResult *)list
+                 guide:(LWXMLTVParseResult *)programs
                  error:(NSString *)errMsg {
     (void)fetcher;
     [sourceId release]; sourceId = [sid copy];
-    [m3uData release]; m3uData = [m3u retain];
-    [epgData release]; epgData = [epg retain];
-    [resolvedM3U release]; resolvedM3U = [resM3U copy];
-    [resolvedEPG release]; resolvedEPG = [resEPG copy];
+    [playlist release]; playlist = [list retain];
+    [guide release]; guide = [programs retain];
     [errorMessage release]; errorMessage = [errMsg copy];
     done = YES;
 }
@@ -428,7 +418,7 @@ int main(int argc, const char *argv[]) {
         while (!fdel->done && [[NSDate date] timeIntervalSince1970] < fDeadline) {
             [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
         }
-        EXPECT(fdel->done && fdel->errorMessage != nil && fdel->m3uData == nil,
+        EXPECT(fdel->done && fdel->errorMessage != nil && fdel->playlist == nil,
                "Async LWSourceFetcher blocked external URL in offlineOnly mode");
 
         [fdel reset];
@@ -442,9 +432,9 @@ int main(int argc, const char *argv[]) {
         while (!fdel->done && [[NSDate date] timeIntervalSince1970] < fDeadline) {
             [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
         }
-        EXPECT(fdel->done && fdel->errorMessage == nil && fdel->m3uData != nil && fdel->epgData != nil,
-               "Async LWSourceFetcher loaded M3U (%lu B) and .xml.gz EPG (%lu B) over loopback HTTP",
-               (unsigned long)[fdel->m3uData length], (unsigned long)[fdel->epgData length]);
+        EXPECT(fdel->done && fdel->errorMessage == nil && fdel->playlist != nil && fdel->guide != nil,
+               "Async LWSourceFetcher loaded M3U (%lu channels) and .xml.gz EPG (%lu programs) over loopback HTTP",
+               (unsigned long)[[fdel->playlist channels] count], (unsigned long)[fdel->guide totalPrograms]);
 
         setenv("LUMEN_TV_CATALOG_BASE_URL", [httpBase UTF8String], 1);
         LWCatalogEntry *usOverride = [LWPublicCatalog entryForId:@"catalog-freetv-us"];
@@ -458,10 +448,10 @@ int main(int argc, const char *argv[]) {
             [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
         }
         EXPECT(fdel->done && fdel->errorMessage == nil
-               && fdel->m3uData != nil && [fdel->m3uData length] > 0
-               && fdel->epgData != nil && [fdel->epgData length] > 0,
-               "Fetched catalog-freetv-us M3U (%lu B) and EPG (%lu B) over loopback HTTP",
-               (unsigned long)[fdel->m3uData length], (unsigned long)[fdel->epgData length]);
+               && [[fdel->playlist channels] count] > 0
+               && [fdel->guide totalPrograms] > 0,
+               "Fetched catalog-freetv-us M3U (%lu channels) and EPG (%lu programs) over loopback HTTP",
+               (unsigned long)[[fdel->playlist channels] count], (unsigned long)[fdel->guide totalPrograms]);
         unsetenv("LUMEN_TV_CATALOG_BASE_URL");
     }
 
