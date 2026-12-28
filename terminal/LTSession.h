@@ -61,6 +61,7 @@ typedef struct {
     NSRunLoop *watchedRunLoop;
     NSMutableData *pendingWriteData;
     NSTimer *reapTimer;
+    NSTimeInterval lastActivity;
     id reapTimerTarget;
 
     // Terminal state properties tracked from libvterm callbacks

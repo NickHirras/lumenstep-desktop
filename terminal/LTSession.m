@@ -73,6 +73,7 @@ static const uint8_t LTPalette16[16][3] = {
 - (int)_handlePopLineCols:(int)lineCols cells:(VTermScreenCell *)cells;
 - (int)_handleClearScrollback;
 - (void)_checkChildExitTimer;
+- (void)_paceReapTimer;
 - (void)_drainRead;
 - (void)_flushPendingWrites;
 - (void)_unregisterRunLoop;
@@ -933,19 +934,33 @@ static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
     [rl addEvent:fdHandle type:ET_RDESC watcher:self forMode:LTModalPanelMode];
     watchingRead = YES;
 
-    // Periodic lightweight child reap timer (catches shell exit even if a
-    // background grandchild keeps the slave PTY fd open).
     LTWeakTimerTarget *proxy = [[LTWeakTimerTarget alloc] initWithSession:self];
     reapTimerTarget = proxy;
-    reapTimer = [[NSTimer timerWithTimeInterval:0.25
-                                         target:proxy
-                                       selector:@selector(tick:)
-                                       userInfo:nil
-                                        repeats:YES] retain];
-    [rl addTimer:reapTimer forMode:NSDefaultRunLoopMode];
+    lastActivity = [NSDate timeIntervalSinceReferenceDate];
+    [self _paceReapTimer];
     [self _refreshElevatedStateNotify:YES];
 
     return YES;
+}
+
+// Periodic lightweight child reap timer. It catches a shell that exits while a background grandchild keeps the
+// slave PTY fd open, and a command that becomes elevated. A shell that waits at its prompt starts nothing without
+// input, and its echo speeds the timer up again.
+- (void)_paceReapTimer {
+    if (!reapTimerTarget || !watchedRunLoop) return;
+    pid_t shell = paneShellPid ?: childPid;
+    BOOL resting = [NSDate timeIntervalSinceReferenceDate] - lastActivity > 2 && !elevated
+        && shell > 0 && [self foregroundGroup] == shell;
+    NSTimeInterval pace = resting ? 1 : 0.25;
+    if (reapTimer && [reapTimer timeInterval] == pace) return;
+    [reapTimer invalidate];
+    [reapTimer release];
+    reapTimer = [[NSTimer timerWithTimeInterval:pace
+                                         target:reapTimerTarget
+                                       selector:@selector(tick:)
+                                       userInfo:nil
+                                        repeats:YES] retain];
+    [watchedRunLoop addTimer:reapTimer forMode:NSDefaultRunLoopMode];
 }
 
 - (void)_unregisterRunLoop {
@@ -1525,6 +1540,10 @@ static BOOL lt_draws_its_input(const struct termios *tio) {
         vterm_screen_flush_damage(vscreen);
         vterm_state_get_cursorpos(vstate, &cursorPos);
     }
+    if (iterations) {
+        lastActivity = [NSDate timeIntervalSinceReferenceDate];
+        [self _paceReapTimer];
+    }
     [self _flushDirtyNotifications];
 
     if (eofHit) {
@@ -1585,6 +1604,7 @@ static BOOL lt_draws_its_input(const struct termios *tio) {
         }
     } else {
         [self _refreshElevatedStateNotify:YES];
+        [self _paceReapTimer];
     }
 }
 
