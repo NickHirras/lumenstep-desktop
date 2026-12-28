@@ -37,7 +37,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Choosing a large photo in an Open panel** stopped the app for a third of a second, and the panel kept every photo it had shown in memory. Covered by `theme/tests/panel.sh` and `kit/disk-test.m`.
 - **An item that goes away by itself** handed its place to its neighbour, so Return acted on something else. Covered by `kit/selection-test.m` and `desktop/clipboard-test`.
 - **Typing a whole path in an Open panel** left **Open** disabled, and a damaged GIF crashed whichever app showed it. Covered by `theme/tests/panel.sh`.
-- **Question marks for arrows, ticks and small triangles.** The theme now takes them from another installed font. Covered by `theme/tests/type.sh`.
+- **Question marks for arrows, ticks and small triangles.** The Wayland backend now takes them from another installed font. Covered by `wayland/glyphs-test.m`.
 - **Ctrl+Shift with a letter** could run the plain Ctrl command, and Caps Lock turned shortcuts off. Covered by `theme/tests/type.sh`.
 - **Keep on Desktop and casting from Files** stopped the app while Widgets or the television took its time. Covered by `kit/widget-pin-test.m` and `kit/cast-test.m`.
 - **Icons in dark appearance** nearly vanished where an app had already picked a color for it, as five in Listen's sidebar did, and secondary text was as strong as the rest. Covered by `theme/tests/appearance_unit.m`.
@@ -191,7 +191,6 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - Files does not show items whose names are in an old encoding, and Empty Trash leaves hidden items.
 - A drive that is pulled out during a copy keeps a hidden, unfinished folder.
 - Searching a PDF, copying its text and reading text from a scan still work on Preview's main loop.
-- The interface font has no arrows, so a few hints in other apps are drawn with question marks.
 - Listen and Watch wait for a television on their main loop, now for 1.5 seconds at most. `LMSend` in the kit is ready for them.
 - Welcome, First Start and the installer do not follow the large text setting.
 - Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.

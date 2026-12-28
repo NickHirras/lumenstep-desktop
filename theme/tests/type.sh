@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: LGPL-2.1-or-later
-# Glyphs the interface font lacks, italic headings and Shift in menu shortcuts.
+# Italic headings and Shift in menu shortcuts.
 set -eu
 cd "$(dirname "$0")/../.."
 mkdir -p build/text
