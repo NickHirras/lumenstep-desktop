@@ -7402,12 +7402,12 @@ static BOOL wholeState(id message) {
         [self heading:@"Active Session"];
         NSString *sLabel=[NSString stringWithFormat:@"%@ · %@ · %@",
             text(sess,@"targetName"),text(sess,@"protocolLabel"),
-            [sState isEqual:@"casting"] ? @"Casting" : ([sState isEqual:@"pairing"] ? @"Waiting for PIN" : @"Connecting…")];
+            [text(sess,@"status") length] ? text(sess,@"status") : @"Casting"];
         NSMutableArray *btns=[NSMutableArray array];
         if ([text(sess,@"sourceMode") isEqual:@"media"]) {
             [btns addObject:[self button:number(sess,@"paused") ? @"Play" : @"Pause" key:@"casting.playPause"]];
         }
-        [btns addObject:[self button:@"Stop Casting" key:@"casting.stop"]];
+        [btns addObject:[self button:[sState isEqual:@"casting"] ? @"Stop Casting" : @"Cancel" key:@"casting.stop"]];
         LMPreferenceRow *sr=[form addRow:sLabel controls:btns];
         sr->gap=LMSpace4; sr->hugControls=YES;
     }
@@ -7434,25 +7434,29 @@ static BOOL wholeState(id message) {
             BOOL online=number(dev,@"online");
             BOOL active=number(dev,@"active");
             BOOL paired=number(dev,@"paired");
+            BOOL pairing=number(dev,@"pairing");
             BOOL isAirPlay=[text(dev,@"protocol") isEqual:@"airplay2"];
             NSString *sub=text(dev,@"protocolLabel");
             if ([text(dev,@"model") length]) sub=[NSString stringWithFormat:@"%@ · %@",sub,text(dev,@"model")];
-            if (active) sub=[NSString stringWithFormat:@"%@ · Casting",sub];
+            if (active) sub=[NSString stringWithFormat:@"%@ · %@",sub,[text(sess,@"status") length] ? text(sess,@"status") : @"Casting"];
+            else if (pairing) sub=[NSString stringWithFormat:@"%@ · Pairing…",sub];
             else if (!online) sub=[NSString stringWithFormat:@"%@ · Offline",sub];
             else if (paired) sub=[NSString stringWithFormat:@"%@ · Paired",sub];
             NSMutableDictionary *rowDict=[NSMutableDictionary dictionaryWithDictionary:dev];
             [rowDict setObject:[NSNumber numberWithBool:active] forKey:@"connected"];
-            [rowDict setObject:[NSNumber numberWithBool:NO] forKey:@"connecting"];
+            [rowDict setObject:[NSNumber numberWithBool:pairing] forKey:@"connecting"];
             [rowDict setObject:sub forKey:@"subtitle"];
             [rowDict setObject:[text(dev,@"category") isEqual:@"speaker"] ? @"speaker" : @"computer" forKey:@"category"];
             NSButton *pBtn=active
-                ? [self button:@"Stop" key:@"casting.stop"]
+                ? [self button:[sState isEqual:@"casting"] ? @"Stop" : @"Cancel" key:@"casting.stop"]
                 : [self button:@"Cast" key:[@"casting.cast." stringByAppendingString:tid]];
             [pBtn setEnabled:enabled && (active || online)];
             NSButton *sBtn=nil;
-            if (paired || number(dev,@"manual")) {
+            if (pairing) {
+                sBtn=[self button:@"Cancel" key:@"casting.pairCancel"];
+            } else if (paired || number(dev,@"manual")) {
                 sBtn=[self button:@"Forget…" key:[@"casting.forget." stringByAppendingString:tid]];
-            } else if (isAirPlay && online) {
+            } else if (isAirPlay && online && !active) {
                 sBtn=[self button:@"Pair" key:[@"casting.pair." stringByAppendingString:tid]];
             }
             NSString *rowKey=[@"cast.row." stringByAppendingString:tid];
@@ -8441,10 +8445,13 @@ static NSString *const DODGE_HINT=@"Move the pointer to the bottom edge to revea
         [self say:text(said,@"text") error:number(said,@"error") under:[service isEqual:@"add"] ? @"accounts.submit" :
             [service isEqual:@"remove"] ? [@"accounts.remove." stringByAppendingString:text(said,@"id")] : nil now:now];
     } else if (page==20) {
-        // Why a device could not be paired with or cast to, under that device.
+        // What pairing with a device or casting to it asks for, or why it failed, under that device.
         NSDictionary *casting=field(state,@"casting");
         NSString *device=text(casting,@"errorTarget");
         if ([device length]) [self say:text(casting,@"error") error:YES
+            under:[@"cast.row." stringByAppendingString:device] now:now];
+        device=text(casting,@"noteTarget");
+        if ([device length]) [self say:text(casting,@"note") error:NO
             under:[@"cast.row." stringByAppendingString:device] now:now];
     } else if (page==11) {
         NSDictionary *profile=field(state,@"profile");

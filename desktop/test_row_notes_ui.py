@@ -339,6 +339,13 @@ def check_casting(d):
     refused = 'Sample’s MacBook Pro only accepts its owner’s Apple devices.'
     page.show(casting=dict(casting, devices=devices))
     expect(d.click('casting.pair.airplay:0'), 'casting.pair', 'airplay:0')
+    # While the device has yet to show its code, its row says what to do there and takes the request back.
+    hint = 'If Sample’s MacBook Pro asks whether to allow this computer, accept it there. Its code comes next.'
+    page.show(casting=dict(casting, devices=[dict(devices[0], pairing=True), devices[1]], note=hint, noteTarget='airplay:0'))
+    page.under('cast.row.airplay:0', hint, error=False)
+    page.strip()
+    page.shot('casting-pairing')
+    expect(d.click('casting.pairCancel'), 'casting.pairCancel')
     page.show(casting=dict(casting, devices=devices, error=refused, errorTarget='airplay:0'))
     page.under('cast.row.airplay:0', refused, error=True)
     page.strip()

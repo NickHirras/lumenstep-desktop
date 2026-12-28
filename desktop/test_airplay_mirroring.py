@@ -44,10 +44,13 @@ testenv.isolate()
 
 import airplay_mirroring as am
 import casting_crypto as crypto
+import casting_protocols as proto
 
 UXPLAY_FEATURES = 0x527FFEE6            # what UxPlay 1.71 announces
 PAIRING_FEATURES = UXPLAY_FEATURES | am.FEATURE_LEGACY_PAIRING
 TV_FEATURES = 0x18bcf46007f8ad0         # what a television with AirPlay built in announces
+MAC_FEATURES = 0x38174fde4a7fcfd5       # what a Mac on macOS 26 announces
+APPLE_TV_FEATURES = 0x3C177FDE4A7FDFD5
 SPS = bytes.fromhex('6742c01fda014016ec0440000003004000000f03c60c92')
 AAC_ELD_CONFIG = bytes.fromhex('f8e85000')      # what a receiver takes a screen's AAC-ELD to be (UxPlay's decoder is given it)
 NEEDS_ENCODER = 'needs the FDK AAC library (libfdk-aac2t64, in non-free)'
@@ -447,6 +450,10 @@ class StandInTelevision(StandInReceiver):
                  refuses_sound: int = 0, record_last: bool = False, volume: float | None = -22.5,
                  **options):
         self.code = code
+        self.asked, self.allowed = threading.Event(), threading.Event()
+        self.allowed.set()                              # cleared, it waits for the person at it before it shows a code
+        self.cast_allowed: bool | None = True           # None until the person at it has said whether this cast may start
+        self.asked_to_cast = threading.Event()
         self.record_last = record_last
         self.recorded_before: list[str] = []            # the streams not yet set up when it was started
         self.refuses_sound = refuses_sound
@@ -571,6 +578,9 @@ class StandInTelevision(StandInReceiver):
             return answer({'features': self.features, 'statusFlags': self.status, 'name': 'Stand-in',
                            'model': 'Television', 'sourceVersion': '377.40.00', 'pk': self._ed_public, **formats})
         if (method, path) == ('POST', '/pair-pin-start'):
+            self.asked.set()
+            if not self.allowed.wait(10.0):
+                return 403, b'', ''
             self.showing_code = bool(self.code)
             return (200, b'', '') if self.code else (404, b'', '')
         if (method, path) == ('POST', '/pair-setup'):
@@ -587,6 +597,10 @@ class StandInTelevision(StandInReceiver):
                 if not streams and self.order == 'stream':
                     return 455, b'', ''
                 if request['timingProtocol'] != self.clock:
+                    return 400, b'', ''
+                self.asked_to_cast.set()
+                self.wait_for(lambda: self.cast_allowed is not None, 10.0)
+                if not self.cast_allowed:
                     return 400, b'', ''
                 self.session = request
                 peer = (self._conn.getpeername()[0], int(request['timingPort']))
@@ -904,6 +918,12 @@ class Sender:
         return code
 
 
+def asked_for_code(host: str, port: int, **options) -> am.CodePairing:
+    pairing = am.CodePairing(host, port, **options)
+    pairing.begin_pin_pairing()
+    return pairing
+
+
 class WireFormatTests(unittest.TestCase):
     def test_times_are_seconds_in_32_32_fixed_point(self):
         self.assertEqual(am.fixed_time(1.5), (1 << 32) | (1 << 31))
@@ -966,12 +986,12 @@ class WireFormatTests(unittest.TestCase):
     def test_a_receiver_is_one_kind_or_the_other_or_left_to_the_caller(self):
         self.assertEqual(am.check_receiver({'features': UXPLAY_FEATURES}), 'original')
         self.assertEqual(am.check_receiver({'features': TV_FEATURES, 'statusFlags': 0x244}), 'television')
-        self.assertTrue(am.is_television(TV_FEATURES))
-        for features in (UXPLAY_FEATURES, 0x3C177FDE4A7FDFD5, TV_FEATURES & ~am.FEATURE_SCREEN):
+        for features in (TV_FEATURES, MAC_FEATURES, APPLE_TV_FEATURES, UXPLAY_FEATURES | 1 << 38, UXPLAY_FEATURES | 1 << 48):
+            self.assertTrue(am.is_television(features), hex(features))
+            self.assertEqual(am.check_receiver({'features': features}), 'television')
+        for features in (UXPLAY_FEATURES, TV_FEATURES & ~am.FEATURE_SCREEN):
             self.assertFalse(am.is_television(features), hex(features))
-        for info in ({'features': 0}, {'features': UXPLAY_FEATURES | 1 << 38},
-                     {'features': UXPLAY_FEATURES | 1 << 48}, {'features': UXPLAY_FEATURES, 'statusFlags': 8},
-                     {'features': 0x3C177FDE4A7FDFD5},          # an Apple TV: it checks the FairPlay message
+        for info in ({'features': 0}, {'features': UXPLAY_FEATURES, 'statusFlags': 8},
                      {'features': TV_FEATURES, 'statusFlags': 0x80}, {'features': 'many'}):
             with self.assertRaises(am.MirroringUnavailable, msg=info):
                 am.check_receiver(info)
@@ -1267,13 +1287,6 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(sender.proc.wait(timeout=5.0), 2)
         self.assertEqual(self.commands(), [])           # the screen was never captured
 
-    def test_a_homekit_receiver_is_left_to_the_caller(self):
-        receiver = self.receiver(features=UXPLAY_FEATURES | 1 << 38 | 1 << 46)
-        sender = self.sender(receiver)
-        error = sender.wait_for('error')
-        self.assertEqual((error or {}).get('code'), 'unavailable', sender.events)
-        self.assertEqual(receiver.requests, ['GET /info'])
-
     def test_a_receiver_that_falls_behind_gets_a_fresh_key_frame_not_a_queue(self):
         receiver = self.receiver(reads=False)
         sender = self.sender(receiver, fps=60, size=120000)
@@ -1415,7 +1428,7 @@ class TelevisionTests(unittest.TestCase):
         self.assertEqual(television.requests, ['GET /info'])            # it is not asked for what it cannot give
 
         television = self.television(code='4826')
-        pairing = am.CodePairing('127.0.0.1', television.port)
+        pairing = asked_for_code('127.0.0.1', television.port)
         self.assertTrue(television.showing_code)
         with self.assertRaises(ValueError):
             pairing.complete_pin_pairing('48')                          # not a code: the television is not asked
@@ -1425,7 +1438,7 @@ class TelevisionTests(unittest.TestCase):
 
         television = self.television(code='4826')
         kept = []
-        identity = am.CodePairing('127.0.0.1', television.port, on_save_pairing=kept.append).complete_pin_pairing(' 4826 ')
+        identity = asked_for_code('127.0.0.1', television.port, on_save_pairing=kept.append).complete_pin_pairing(' 4826 ')
         self.assertEqual(kept, [identity])
         self.assertEqual(identity['accessory_ltpk'], television.identity_key)
         self.assertEqual(television.controllers, {identity['client_id'].encode(): bytes.fromhex(identity['client_ltpk'])})
@@ -1439,6 +1452,97 @@ class TelevisionTests(unittest.TestCase):
             self.assert_mirrors(later, sender)
             self.assertEqual(later.requests[:3], ['GET /info', 'POST /pair-verify', 'POST /pair-verify'])
             self.assertEqual(sender.stop(), 0)
+
+    def test_a_mac_shows_its_code_once_though_it_does_not_say_that_it_wants_one(self):
+        def mac():
+            receiver = self.television(code='4826', features=MAC_FEATURES)
+            receiver.status = 0x4                                       # as one open to anyone on its network
+            return receiver
+        receiver = mac()
+        sender = self.sender(receiver)
+        error = sender.wait_for('error')
+        self.assertEqual((error or {}).get('code'), 'pairing', sender.events)
+        self.assertEqual(receiver.requests, ['GET /info'])              # going without would count as a wrong code
+        identity = asked_for_code('127.0.0.1', receiver.port).complete_pin_pairing('4826')
+        later = mac()
+        later._ed_private, later._ed_public = receiver._ed_private, receiver._ed_public
+        later.knows(identity)
+        sender = self.sender(later, identity)
+        self.assert_mirrors(later, sender)
+        self.assertNotIn('POST /fp-setup', later.requests)
+        self.assertEqual(sender.stop(), 0)
+
+    def test_a_mac_is_given_time_to_ask_the_person_at_it(self):
+        receiver = self.television(code='4826', features=MAC_FEATURES)
+        receiver.allowed.clear()
+        with unittest.mock.patch.object(am, 'SETUP_TIMEOUT', 0.5):                    # longer than any other answer may take
+            threading.Timer(1.5, receiver.allowed.set).start()
+            asked_for_code('127.0.0.1', receiver.port).complete_pin_pairing('4826')
+        self.assertEqual(receiver.requests.count('POST /pair-pin-start'), 1)
+        receiver = self.television(code='4826', features=MAC_FEATURES)
+        receiver.allowed.clear()
+        with unittest.mock.patch.object(am, 'ACCEPT_TIMEOUT', 0.5), \
+                self.assertRaisesRegex(am.NotAccepted, 'was not accepted on the TV'):
+            asked_for_code('127.0.0.1', receiver.port)
+
+    def test_waiting_for_a_mac_is_given_up_at_once(self):
+        for pairing_with in (
+                lambda port: am.CodePairing('127.0.0.1', port),
+                lambda port: proto.AirPlay2Session(proto.CastTarget(
+                    id='mac', name='Sample', protocol='airplay2', host='127.0.0.1', port=port))):
+            receiver = self.television(code='4826', features=MAC_FEATURES)
+            receiver.allowed.clear()
+            pairing, said = pairing_with(receiver.port), []
+
+            def ask():
+                try:
+                    pairing.begin_pin_pairing()
+                except (am.AirPlayMirroringError, RuntimeError) as err:
+                    said.append(err)
+            waiting = threading.Thread(target=ask)
+            waiting.start()
+            self.assertTrue(receiver.asked.wait(3.0))
+            pairing.stop()
+            waiting.join(2.0)
+            self.assertFalse(waiting.is_alive())
+            self.assertEqual(len(said), 1)
+            receiver.allowed.set()
+
+    def test_a_mac_asks_before_each_cast_too(self):
+        identity = am.new_identity()
+
+        def mac(allowed, features=MAC_FEATURES):
+            receiver = self.television(code='4826', features=features)
+            receiver.knows(identity)
+            receiver.cast_allowed = allowed
+            return receiver, self.sender(receiver, {**identity, 'accessory_ltpk': receiver.identity_key})
+
+        # It is waited for, and somebody is told.
+        receiver, sender = mac(None)
+        self.assertEqual((sender.wait_for('waiting') or {}).get('seconds'), am.PERMISSION_TIMEOUT)
+        receiver.cast_allowed = True
+        self.assert_mirrors(receiver, sender)
+        first = receiver.session['deviceID']
+        self.assertEqual(sender.stop(), 0)
+        # A refusal is one, and not a reason to try another way.
+        receiver, sender = mac(None)
+        self.assertIsNotNone(sender.wait_for('waiting'))
+        receiver.cast_allowed = False
+        error = sender.wait_for('error')
+        self.assertEqual((error or {}).get('code'), 'declined', sender.events)
+        self.assertEqual(sum(request.startswith('SETUP') for request in receiver.requests), 1)
+        # One that lets it in at once is not said to ask, and knows the computer by the same name.
+        receiver, sender = mac(True)
+        self.assert_mirrors(receiver, sender)
+        self.assertNotIn('waiting', [event.get('event') for event in sender.events])
+        self.assertEqual(receiver.session['deviceID'], first)
+        self.assertEqual(sender.stop(), 0)
+        self.assertNotEqual(am.device_id_of(am.new_identity()), first)
+
+    def test_a_receiver_that_shows_no_code_says_with_what_it_answered(self):
+        with self.assertRaises(am.CodeNotShown) as caught:
+            asked_for_code('127.0.0.1', self.television().port)
+        self.assertEqual(caught.exception.status, 404)
 
     def test_a_television_that_forgot_the_computer_shows_its_code_again(self):
         television = self.television(code='4826')
@@ -1889,11 +1993,11 @@ def doubletake_check(out: Path) -> None:
     with Receiver('code', 'roku', '-auth', 'pin', '-code', '4826'):
         refused('code', 'pairing')
         try:
-            am.CodePairing('127.0.0.1', 7000).complete_pin_pairing('0000')
+            asked_for_code('127.0.0.1', 7000).complete_pin_pairing('0000')
             raise AssertionError('a wrong code was taken')
         except ValueError:
             pass
-        identity = am.CodePairing('127.0.0.1', 7000).complete_pin_pairing('4826')
+        identity = asked_for_code('127.0.0.1', 7000).complete_pin_pairing('4826')
         mirror('code', identity)
         stranger = {**am.new_identity(), 'accessory_ltpk': identity['accessory_ltpk']}
         refused('code', 'pairing', stranger)

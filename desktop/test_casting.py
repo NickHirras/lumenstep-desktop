@@ -389,6 +389,8 @@ class MockAppleTVServer:
                     self._send_http(out_sock, 200, 'OK',
                                     plistlib.dumps(info, fmt=plistlib.FMT_BINARY),
                                     'application/x-apple-binary-plist')
+                elif method == 'SETUP':
+                    self._send_http(out_sock, 501, 'Not Implemented')       # it does not take a mirrored screen
                 elif method == 'POST' and path == '/reverse':
                     conn.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: PTTH/1.0\r\nConnection: Upgrade\r\n\r\n')
                     return
@@ -1292,6 +1294,7 @@ class CastingUnitTests(unittest.TestCase):
         s1 = proto.AirPlay2Session(pin_target, on_save_pairing=saved.update)
         with self.assertRaises(proto.PairingRequiredError):
             s1.connect(timeout=4.0)
+        s1.begin_pin_pairing()
         self.assertTrue(mock_pin.pin_started)
         creds = s1.complete_pin_pairing('4829')
         self.assertIn('accessory_ltpk', creds)
@@ -1331,12 +1334,12 @@ class CastingUnitTests(unittest.TestCase):
             svc.on_pairing = asked.append
             self.addCleanup(svc.shutdown)
 
-            def refused(model, status, act):
+            def refused(model, status, act, features=0):
                 mock = MockAppleTVServer(require_pin=True, code_status=status)
                 self.addCleanup(mock.stop)
                 svc.register_targets([proto.CastTarget(
                     id='airplay:1', name='Sample', protocol='airplay2', host='127.0.0.1', port=mock.port,
-                    model=model, requires_pin=True)])
+                    model=model, requires_pin=True, features=features)])
                 act('airplay:1')
                 deadline = time.monotonic() + 8.0
                 while time.monotonic() < deadline and not svc.error:
@@ -1352,6 +1355,8 @@ class CastingUnitTests(unittest.TestCase):
             # A Mac that takes only its owner's devices, from Pair and from Cast.
             photo = Path(tmp) / 'photo.jpg'
             photo.write_bytes(b'JPEG')
+            for features in (0, airplay_receiver.MAC_FEATURES):
+                self.assertIn('Same Network', refused('MacBookPro18,1', 403, svc.pair_target, features))
             for act in (svc.pair_target, lambda tid: svc.start_media_cast(tid, str(photo), content_type='image/jpeg')):
                 self.assertIn('set “Allow AirPlay for” to “Anyone on the Same Network”',
                               refused('MacBookPro18,1', 403, act))
@@ -1417,6 +1422,18 @@ class CastingUnitTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(svc.snapshot()['session'].get('state'), state,
                          msg=f"error={svc.error!r} session={svc.snapshot()['session']!r}")
+
+    def _wait_code_asked(self, svc) -> dict:
+        self._wait(lambda: svc.snapshot()['pairingRequest'] or svc.error, svc)
+        request = svc.snapshot()['pairingRequest']
+        self.assertIsNotNone(request, svc.error)
+        return request
+
+    def _wait(self, condition, svc, timeout: float = 10.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and not condition():
+            time.sleep(0.02)
+        self.assertTrue(condition(), svc.snapshot())
 
     def test_google_cast_mirrors_the_screen_as_chrome_does(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1619,24 +1636,24 @@ class CastingUnitTests(unittest.TestCase):
                  patch.object(casting, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')):
                 # The first time, the television shows its code and nothing is sent to it yet.
                 cast()
-                self._wait_state(svc, 'pairing')
+                self._wait_code_asked(svc)
                 self.assertTrue(television.showing_code)
                 self.assertEqual(television.picture, {})
                 typed('0000')
                 self._wait_state(svc, 'idle')
-                self.assertEqual(svc.error, 'That is not the code on the TV.')
+                self.assertEqual(svc.error, 'That is not the code on Living Room TV.')
                 self.assertEqual(svc.pairings.paired_ids(), set())
 
                 # Dismissing the question ends it there.
                 cast()
-                self._wait_state(svc, 'pairing')
+                self._wait_code_asked(svc)
                 typed('', accepted=False)
                 self._wait_state(svc, 'idle')
                 self.assertEqual(television.controllers, {})
 
                 # With the code, the screen follows without another step.
                 cast()
-                self._wait_state(svc, 'pairing')
+                self._wait_code_asked(svc)
                 typed('4826')
                 self._wait_state(svc, 'casting', 12.0)
                 self.assertEqual(svc.pairings.paired_ids(), {'tv-1'})
@@ -1666,7 +1683,7 @@ class CastingUnitTests(unittest.TestCase):
                 television.controllers.clear()
                 television.showing_code = False
                 cast()
-                self._wait_state(svc, 'pairing')
+                self._wait_code_asked(svc)
                 self.assertTrue(television.showing_code)
                 self.assertEqual(svc.pairings.paired_ids(), set())
                 self.assertFalse(target.paired)
@@ -1679,6 +1696,125 @@ class CastingUnitTests(unittest.TestCase):
             typed('4826')
             self.assertTrue(television.wait_for(lambda: svc.pairings.paired_ids() == {'tv-1'}))
             self.assertTrue(television.wait_for(lambda: svc.snapshot()['note'] == 'Paired with Living Room TV.'))
+
+    def test_a_mac_that_asks_its_owner_is_waited_for_until_somebody_gives_up(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            asked = []
+            svc = casting.CastingService(enabled=True, runtime_dir=tmp_path / 'cast', start_socket=False)
+            svc.on_pairing = asked.append
+            self.addCleanup(svc.shutdown)
+            hint = 'If Studio Mac asks whether to allow this computer, accept it there. Its code comes next.'
+
+            def mac() -> airplay_receiver.StandInTelevision:
+                receiver = airplay_receiver.StandInTelevision(code='4826', features=airplay_receiver.MAC_FEATURES)
+                self.addCleanup(receiver.close)
+                receiver.allowed.clear()
+                svc.register_targets([proto.CastTarget(
+                    id='mac-1', name='Studio Mac', protocol='airplay2', host='127.0.0.1', port=receiver.port,
+                    model='MacBookPro18,1', features=airplay_receiver.MAC_FEATURES)])
+                return receiver
+
+            def device() -> dict:
+                return svc.snapshot()['devices'][0]
+
+            # Pair, from the device's row. A cast to somewhere else goes on meanwhile.
+            elsewhere = svc._session_info = {'state': 'casting', 'targetId': 'tv-2', 'targetName': 'TV'}
+            receiver = mac()
+            svc.pair_target('mac-1')
+            self.assertTrue(device()['pairing'])                # from the moment it is pressed
+            self.assertTrue(receiver.asked.wait(5.0))
+            snap = svc.snapshot()
+            self.assertEqual((snap['note'], snap['noteTarget']), (hint, 'mac-1'))
+            self.assertIsNone(snap['pairingRequest'])
+            svc.cancel_pairing()
+            self.assertFalse(device()['pairing'])
+            self.assertEqual(svc.snapshot()['note'], '')
+            receiver.allowed.set()                              # accepted there after all: nothing asks for a code here
+            # More than there are threads to wait, each given up for the next.
+            for _ in range(6):
+                receiver = mac()
+                svc.pair_target('mac-1')
+                self.assertTrue(receiver.asked.wait(5.0))
+            self.assertIsNone(svc.snapshot()['pairingRequest'])
+            receiver.allowed.set()
+            request = self._wait_code_asked(svc)
+            self.assertEqual(svc.snapshot()['note'], '')
+            svc.reply_pairing(request['id'], False)
+            self.assertFalse(device()['pairing'])
+            self.assertIs(svc._session_info, elsewhere)
+            self.assertEqual(svc.error, '')
+            svc.stop()
+
+            # Cast, which has to wait for the same thing.
+            with patch.object(casting, 'screencast_command',
+                              lambda video, **where: airplay_receiver.capture_command(tmp_path / 'capture.log')), \
+                 patch.object(casting, 'probe_screencast', return_value=(1728, 1080, 'h264_vaapi', '/dev/dri/renderD129')):
+                receiver = mac()
+                told = len(asked)
+                svc.start_screen_cast('mac-1', source_mode='screen')
+                self.assertTrue(receiver.asked.wait(8.0))
+                session = svc.snapshot()['session']
+                self.assertEqual((session['state'], session['status'], session['hint']), ('pairing', 'Pairing…', hint))
+                self.assertFalse(device()['pairing'])           # the cast is what is given up there
+                svc.stop()
+                self.assertEqual(svc.snapshot()['session'], {'state': 'idle'})
+                receiver.allowed.set()
+                time.sleep(0.5)
+                self.assertEqual(svc.snapshot()['session'], {'state': 'idle'})
+                self.assertIsNone(svc.snapshot()['pairingRequest'])
+                self.assertEqual((svc.error, len(asked)), ('', told))
+                self.assertEqual(receiver.picture, {})
+
+                # Accepted there, the code is asked for here, and Stop takes that away too.
+                for _ in range(2):
+                    receiver = mac()
+                    receiver.allowed.set()
+                    svc.start_screen_cast('mac-1', source_mode='screen')
+                    request = self._wait_code_asked(svc)
+                    self.assertEqual(svc.snapshot()['session']['status'], 'Waiting for its code')
+                    self.assertEqual(svc.snapshot()['note'], '')
+                    if _ == 0:
+                        svc.stop()
+                        self.assertIsNone(svc.snapshot()['pairingRequest'])
+                        svc.reply_pairing(request['id'], True, '4826')      # too late
+                        self.assertEqual(receiver.controllers, {})
+                svc.reply_pairing(request['id'], True, '4826')
+                self._wait_state(svc, 'casting', 12.0)
+                self.assertEqual(svc.snapshot()['session']['status'], 'Casting')
+                self.assertTrue(receiver.wait_for(lambda: len(receiver.frames) >= 10))
+                svc.stop()
+
+                # It asks before a later cast too, for which there is no code.
+                accept = 'Studio Mac is asking whether to allow this computer. Accept it there.'
+                receiver.cast_allowed = None
+                for answer in ('given up', False, True):
+                    receiver.cast_allowed = None
+                    svc.start_screen_cast('mac-1', source_mode='screen')
+                    self._wait(lambda: svc.snapshot()['session'].get('hint'), svc)
+                    snap = svc.snapshot()
+                    self.assertEqual((snap['session']['state'], snap['session']['status'], snap['session']['hint']),
+                                     ('connecting', 'Waiting to be accepted', accept))
+                    self.assertEqual((snap['note'], snap['noteTarget']), (accept, 'mac-1'))
+                    if answer == 'given up':
+                        began = time.monotonic()
+                        svc.stop()
+                        self.assertLess(time.monotonic() - began, 1.0)      # the shell does not wait for the Mac
+                        self.assertEqual((svc.error, svc.note), ('', ''))
+                        self.assertEqual(svc.snapshot()['session'], {'state': 'idle'})
+                    receiver.cast_allowed = answer is True
+                    if answer == 'given up':
+                        time.sleep(0.5)                                     # its own question ends before the next
+                    if answer is False:
+                        self._wait_state(svc, 'idle')
+                        self.assertEqual((svc.error, svc.error_target),
+                                         ('This computer was not accepted on Studio Mac. Try again, and accept it there.', 'mac-1'))
+                        self.assertEqual(svc.note, '')
+                        self.assertEqual(svc.pairings.paired_ids(), {'mac-1'})
+                self._wait_state(svc, 'casting', 12.0)
+                self.assertFalse(svc.snapshot()['session'].get('hint'))
+                self.assertNotIn('Accept', svc.note)
+                svc.stop()
 
     def test_airplay_sends_a_television_what_plays_on_this_computer(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1740,13 +1876,13 @@ class CastingUnitTests(unittest.TestCase):
                 self.assertEqual(svc.snapshot()['session']['state'], 'casting')
 
     def test_airplay_plays_the_screen_as_video_where_it_cannot_mirror(self):
-        # An Apple TV pairs the HomeKit way, which the mirroring sender leaves alone.
+        # One of Apple's that pairs with its code, and then refuses the mirrored screen.
         steady = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-re', '-f', 'lavfi',
                   '-i', 'testsrc2=size=320x180:rate=30', '-c:v', 'libx264', '-preset', 'ultrafast',
                   '-tune', 'zerolatency', '-g', '15', '-f', 'h264', '-']
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            mock = MockAppleTVServer(require_pin=False)
+            mock = MockAppleTVServer(require_pin=True, pin='4829')
             self.addCleanup(mock.stop)
             svc = casting.CastingService(enabled=True, runtime_dir=tmp_path / 'cast', start_socket=False)
             self.addCleanup(svc.shutdown)
@@ -1758,6 +1894,9 @@ class CastingUnitTests(unittest.TestCase):
                  patch.object(casting_media, 'pulse_monitor_available', return_value=False), \
                  patch.object(casting_media, 'screencast_command', lambda video, **where: steady):
                 self.assertTrue(svc.start_screen_cast('atv-1'))
+                self._wait_code_asked(svc)
+                self.assertTrue(mock.pin_started)
+                svc.reply_pairing(svc.snapshot()['pairingRequest']['id'], True, '4829')
                 self._wait_state(svc, 'casting', 20.0)
                 self.assertEqual(svc.error, '')
                 self.assertIsNone(svc._mirroring)
@@ -2092,7 +2231,7 @@ def _run_settings_ui(app: str, theme: str, out: str):
         d.send(base(_sample_casting_state(
             devices=active_devs,
             session={'state': 'casting', 'targetId': 'sony-1', 'targetName': 'Sony BRAVIA Google TV',
-                     'protocolLabel': 'Google Cast', 'sourceMode': 'screen'},
+                     'status': 'Casting', 'protocolLabel': 'Google Cast', 'sourceMode': 'screen'},
         )))
         d.messages(0.3)
         d.shot('settings-casting-dark')
@@ -2107,6 +2246,22 @@ def _run_settings_ui(app: str, theme: str, out: str):
                                               error=refusal, errorTarget='mac-1')))
             d.messages(0.3)
             d.shot(f'settings-casting-refused-{mode}')
+
+        # A device that asks the person at it first: what to do there, and a way out here.
+        hint = 'If Sample’s MacBook Pro asks whether to allow this computer, accept it there. Its code comes next.'
+        for mode in ('dark', 'light'):
+            d.appearance(mode)
+            d.send(base(_sample_casting_state(devices=[dict(mac, pairing=True), *_sample_casting_state()['devices']],
+                                              note=hint, noteTarget='mac-1')))
+            d.messages(1.2)
+            d.shot(f'settings-casting-pairing-{mode}')
+        # The same while a cast waits for it.
+        d.send(base(_sample_casting_state(
+            devices=[dict(mac, active=True), *_sample_casting_state()['devices']], note=hint, noteTarget='mac-1',
+            session={'state': 'pairing', 'status': 'Pairing…', 'hint': hint, 'targetId': 'mac-1',
+                     'targetName': 'Sample’s MacBook Pro', 'protocolLabel': 'AirPlay 2', 'sourceMode': 'screen'})))
+        d.messages(0.4)
+        d.shot('settings-casting-pairing-cast')
 
         # 6. Compact 320px width check
         d.appearance('light')
@@ -2213,7 +2368,38 @@ def _run_shell_integration(shell_ui: str):
             pump(0.4)
         qs.hide()
         svc.error = ''
-        svc._emit_change()
+        # A device that asks the person at it before it shows a code: what to do there, and a way out.
+        mac = airplay_receiver.StandInTelevision(code='4826', features=airplay_receiver.MAC_FEATURES)
+        mac.allowed.clear()
+        svc.register_targets([proto.CastTarget(
+            id='mac-1', name='Sample’s MacBook Pro', protocol='airplay2', host='127.0.0.1', port=mac.port,
+            model='MacBookPro18,1', features=airplay_receiver.MAC_FEATURES)])
+        qs.toggle_native(desktop.layers, out_name, panel_w - 135, view='cast')
+        pump(1.5, lambda: qs.is_open())
+        assert svc.start_screen_cast('mac-1')
+        pump(8.0, mac.asked.is_set)
+        pump(0.6)
+        for look in ('light', 'dark'):
+            capture(f'casting-quick-settings-pairing-{look}.png')
+            desktop.toggle_scheme()
+            pump(0.6)
+        qs.hide()
+        desktop.settings.casting_controls.toggle_native(desktop.layers, out_name, panel_w - 260)
+        pump(1.0, lambda: desktop.settings.casting_controls.is_open())
+        pump(0.6)
+        capture('casting-popover-pairing.png')
+        # Settings is not open. Once the code is on the other device, it opens to take it.
+        desktop.settings.process.terminate()
+        pump(4.0, lambda: not desktop.settings.channel)
+        mac.allowed.set()
+        pump(5.0, lambda: svc.snapshot()['pairingRequest'] is not None and bool(desktop.settings.channel))
+        pump(1.6)
+        capture('casting-code-asked.png')
+        svc.stop()
+        pump(1.0, lambda: svc.snapshot()['pairingRequest'] is None)
+        pump(0.6)
+        capture('casting-code-withdrawn.png')
+        mac.close()
         desktop.settings.casting_controls.toggle_native(desktop.layers, out_name, panel_w - 260)
         pump(0.7, lambda: desktop.settings.casting_controls.is_open())
 

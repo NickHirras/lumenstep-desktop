@@ -35,10 +35,14 @@ of the sender's clock, and it plays each sample a fixed moment after that, so
 sound and picture stay together. It asks again for a packet that did not
 arrive.
 
-A receiver of neither kind, such as an Apple TV, which checks the FairPlay
-message, is left to the caller, who plays the screen to it as a video instead
-(MirroringUnavailable). A television that has yet to be paired is the caller's
-to pair (PairingNeeded).
+Apple's own receivers pair and take the picture as a television does. Tried on
+a Mac, which wants its code the first time whatever it announces, and which
+answers nobody but its owner's devices until its settings say otherwise.
+
+What a receiver announces does not say for certain what it takes, so it is
+asked. One that refuses a step on the way is left to the caller, who plays the
+screen to it as a video instead (MirroringUnavailable). A television that has
+yet to be paired is the caller's to pair (PairingNeeded).
 
 There is no specification. The original kind follows UxPlay's receiver
 (github.com/FDH2/UxPlay, lib/raop_handlers.h and lib/raop_rtp_mirror.c). The
@@ -156,7 +160,10 @@ FEEDBACK_INTERVAL = 2.0
 RECEIVER_SILENCE_SECONDS = 10.0
 STATS_INTERVAL = 2.0
 SETUP_TIMEOUT = 6.0
+PERMISSION_TIMEOUT = 25.0               # a Mac also asks before a cast, and takes 15 s without an answer for a no
+PERMISSION_AFTER = 1.5                  # one that has not answered by then is asking
 INFO_TIMEOUT = 3.0
+ACCEPT_TIMEOUT = 60.0                   # a Mac asks the person at it whether to allow this computer before it shows a code
 
 
 TRACE = bool(os.environ.get('LUMEN_AIRPLAY_TRACE'))
@@ -180,6 +187,17 @@ class MirroringUnavailable(AirPlayMirroringError):
 class PairingNeeded(AirPlayMirroringError):
     """The television wants its code entered once before it takes a screen, or
     no longer knows the identity it was shown."""
+
+
+class CodeNotShown(AirPlayMirroringError):
+    """A receiver answered a request to show its code with this status instead."""
+    def __init__(self, status: int):
+        super().__init__(f'The TV would not show a code (it answered {status}).')
+        self.status = status
+
+
+class NotAccepted(AirPlayMirroringError):
+    """The person at the receiver did not let this computer cast to it."""
 
 
 class Refused(AirPlayMirroringError):
@@ -831,9 +849,6 @@ def check_receiver(info: dict) -> str:
         raise MirroringUnavailable('The TV asks for a password.')
     if is_television(features):
         return 'television'
-    if features & FEATURE_HOMEKIT_PAIRING:
-        # Apple's own: it pairs the same way and then checks the FairPlay message.
-        raise MirroringUnavailable('The TV pairs the HomeKit way and checks the key.')
     if status & STATUS_PIN_REQUIRED:
         raise MirroringUnavailable('The TV asks for a code.')
     return 'original'
@@ -942,33 +957,51 @@ def _pair_setup(control: Control, code: str | None) -> dict:
 
 
 class CodePairing:
-    """A television showing its code, until the code is typed here. What comes
-    of it is the identity open_link() takes, in the form the casting service
-    keeps for a receiver."""
+    """A receiver showing its code, until the code is typed here. What comes of
+    it is the identity open_link() takes, in the form the casting service keeps
+    for a receiver. stop() ends it from any thread, also while it waits."""
 
-    def __init__(self, host: str, port: int, *, on_save_pairing=None):
+    def __init__(self, host: str, port: int, *, name: str = 'the TV', on_save_pairing=None):
+        self.address = host, port
+        self.name = name
         self.on_save_pairing = on_save_pairing
-        self.control = Control(host, port, device_id='02:00:00:00:00:00')
-        self.control.headers = [f'User-Agent: {TV_USER_AGENT}']
+        self.control: Control | None = None
+        self._stopped = False
+
+    def begin_pin_pairing(self) -> None:
+        """Returns once the code is on the receiver's screen. A Mac first asks the
+        person at it whether to allow this computer, and answers when they have."""
+        refused = f'This computer was not accepted on {self.name}. Try again, and accept it there.'
+        asked_at = time.monotonic()
         try:
+            self.control = Control(*self.address, device_id='02:00:00:00:00:00')
+            if self._stopped:
+                raise AirPlayMirroringError('Pairing was canceled.')
+            self.control.headers = [f'User-Agent: {TV_USER_AGENT}']
+            self.control.sock.settimeout(ACCEPT_TIMEOUT)
             code, _ = self.control.request('POST', '/pair-pin-start', extra=_TV_PAIRING)
-        except (OSError, AirPlayMirroringError):
+            self.control.sock.settimeout(SETUP_TIMEOUT)
+        except (OSError, AirPlayMirroringError) as err:
             self.stop()
-            raise AirPlayMirroringError('The TV did not answer.') from None
+            if self.control is not None and isinstance(err, TimeoutError):
+                raise NotAccepted(refused) from None
+            raise AirPlayMirroringError(f'There was no answer from {self.name}. Try again.') from None
         if code not in (200, 453):              # 453: it will show the code in a moment
             self.stop()
-            raise AirPlayMirroringError(f'The TV would not show a code (it answered {code}).')
+            if time.monotonic() - asked_at > PERMISSION_AFTER:
+                raise NotAccepted(refused)      # as long as a person takes to say no
+            raise CodeNotShown(code)
 
     def complete_pin_pairing(self, code: str) -> dict:
         code = (code or '').strip()
         if not (code.isascii() and code.isdigit() and 4 <= len(code) <= 8):
-            raise ValueError('Enter the pairing code displayed on the TV.')
+            raise ValueError(f'Enter the code shown on {self.name}.')
         try:
             identity = _pair_setup(self.control, code)
         except Refused:
-            raise ValueError('That is not the code on the TV.') from None
+            raise ValueError(f'That is not the code on {self.name}.') from None
         except OSError:
-            raise AirPlayMirroringError('The TV did not answer.') from None
+            raise AirPlayMirroringError(f'There was no answer from {self.name}. Try again.') from None
         finally:
             self.stop()
         if self.on_save_pairing:
@@ -976,16 +1009,25 @@ class CodePairing:
         return identity
 
     def stop(self) -> None:
+        self._stopped = True
+        if self.control is not None:
+            hang_up(self.control.sock)
+
+
+def hang_up(sock: socket.socket) -> None:
+    """Close a connection that another thread may be waiting on. Closing alone does not wake it."""
+    for end in (lambda: sock.shutdown(socket.SHUT_RDWR), sock.close):
         try:
-            self.control.sock.close()
+            end()
         except OSError:
             pass
 
 
 def is_television(features: int) -> bool:
     """Whether a receiver announcing these features is one mirrored to with an
-    identity from CodePairing."""
-    return bool(features & FEATURE_SCREEN and features & FEATURE_HOMEKIT_PAIRING and features & FEATURE_TELEVISION)
+    identity from CodePairing: a television, or one of Apple's own. A Mac takes
+    the picture as a television does, with no FairPlay message."""
+    return bool(features & FEATURE_SCREEN and features & FEATURE_HOMEKIT_PAIRING)
 
 
 def verify_identity(control: Control, identity: dict) -> bytes:
@@ -1028,10 +1070,50 @@ def verify_identity(control: Control, identity: dict) -> bytes:
     return secret
 
 
+def device_id_of(identity: dict | None) -> str:
+    """The address a session goes by. It stays the same for one pairing: a Mac
+    that just accepted a cast does not ask again for the next few minutes."""
+    kept = (identity or {}).get('client_id')
+    raw = hashlib.sha256(str(kept).encode()).digest() if kept else secrets.token_bytes(6)
+    return ':'.join(f'{b:02X}' for b in bytes([raw[0] & 0xFE | 0x02]) + raw[1:6])
+
+
+def start_session(control: Control, url: str, session: dict, info: dict, waiting=None) -> dict:
+    """The first SETUP. One of Apple's own may ask the person at it whether to
+    allow this cast and answers when they have. `waiting` is called when it does."""
+    if int(info.get('features') or 0) & FEATURE_TELEVISION:
+        return control.plist('SETUP', url, session)
+    asking = threading.Event()
+
+    def ask() -> None:
+        asking.set()
+        if waiting is not None:
+            waiting()
+    timer = threading.Timer(PERMISSION_AFTER, ask)
+    timer.daemon = True
+    control.sock.settimeout(PERMISSION_TIMEOUT)
+    timer.start()
+    try:
+        reply = control.plist('SETUP', url, session)
+    except TimeoutError:
+        raise NotAccepted('This computer was not accepted on the TV.') from None
+    except Refused as err:
+        if asking.is_set() and err.code in (400, 403):
+            raise NotAccepted('This computer was not accepted on the TV.') from None
+        raise
+    finally:
+        timer.cancel()
+        control.sock.settimeout(SETUP_TIMEOUT)
+    return reply
+
+
 def pair_television(control: Control, info: dict, identity: dict | None) -> bytes:
     """The session's secret, from the identity kept for this television or, for
     one that asks for no code, from one made on the spot."""
-    wants_code = bool(int(info.get('statusFlags') or 0) & (STATUS_PIN_REQUIRED | STATUS_PAIR_ONCE))
+    # Apple's own want a code the first time also when they do not say so, as a Mac open to anyone
+    # on its network, and count going without one as a wrong code.
+    wants_code = (bool(int(info.get('statusFlags') or 0) & (STATUS_PIN_REQUIRED | STATUS_PAIR_ONCE))
+                  or not int(info.get('features') or 0) & FEATURE_TELEVISION)
     if identity:
         try:
             return verify_identity(control, identity)
@@ -1291,7 +1373,7 @@ def _ready_volume(control: Control, url: str) -> None:
 
 
 def _open_television(host: str, port: int, opening: _Opening, info: dict, device_id: str, name: str,
-                     identity: dict | None, want_sound: bool) -> Link:
+                     identity: dict | None, want_sound: bool, waiting=None) -> Link:
     control = opening.control
     control.headers = [f'User-Agent: {TV_USER_AGENT}']
     secret = pair_television(control, info, identity)
@@ -1345,8 +1427,8 @@ def _open_television(host: str, port: int, opening: _Opening, info: dict, device
         # The session first, then its streams. A television of an older design
         # refuses that and takes the session with its first stream.
         try:
-            heard(control.plist('SETUP', url, {**session, 'updateSessionRequest': False,
-                                               'combinedGetInfoWithControlSetup': True}))
+            heard(start_session(control, url, {**session, 'updateSessionRequest': False,
+                                               'combinedGetInfoWithControlSetup': True}, info, waiting))
             session = {}
         except Refused as err:
             if err.code not in SETUP_ORDER_REFUSED:
@@ -1397,16 +1479,17 @@ def _open_television(host: str, port: int, opening: _Opening, info: dict, device
 
 
 def open_link(host: str, port: int, *, name: str = 'LumenStep', identity: dict | None = None,
-              sound: bool = False) -> Link:
+              sound: bool = False, waiting=None) -> Link:
     """Pair, agree on the picture's key and open the connection frames go down.
     With `sound`, the link carries what plays on this computer too, where the
-    receiver takes it (Link.sound)."""
-    device_id = ':'.join(f'{b:02X}' for b in bytes([secrets.randbits(8) & 0xFE | 0x02]) + secrets.token_bytes(5))
+    receiver takes it (Link.sound). `waiting` is called when the receiver asks
+    the person at it whether to allow this."""
+    device_id = device_id_of(identity)
     opening = _Opening(Control(host, port, device_id=device_id))
     try:
         info = read_info(opening.control)
         if check_receiver(info) == 'television':
-            return _open_television(host, port, opening, info, device_id, name, identity, sound)
+            return _open_television(host, port, opening, info, device_id, name, identity, sound, waiting)
         return _open_original(host, opening, info, device_id, name, sound)
     except BaseException:
         opening.close()
@@ -1864,13 +1947,17 @@ def main() -> int:
     try:
         link = open_link(config['host'], int(config['port']), name=str(config.get('name') or 'LumenStep'),
                          identity=identity if isinstance(identity, dict) else None,
-                         sound=bool(config.get('soundCommand')))
+                         sound=bool(config.get('soundCommand')),
+                         waiting=lambda: emit({'event': 'waiting', 'seconds': PERMISSION_TIMEOUT}))
     except MirroringUnavailable as err:
         emit({'event': 'error', 'code': 'unavailable', 'message': str(err)})
         return 2
     except PairingNeeded as err:
         emit({'event': 'error', 'code': 'pairing', 'message': str(err)})
         return 3
+    except NotAccepted as err:
+        emit({'event': 'error', 'code': 'declined', 'message': str(err)})
+        return 4
     except (AirPlayMirroringError, OSError) as err:
         message = str(err) if isinstance(err, AirPlayMirroringError) else 'The TV did not answer.'
         emit({'event': 'error', 'message': message})

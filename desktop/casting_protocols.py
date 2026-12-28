@@ -23,6 +23,7 @@ from typing import Callable
 from urllib.parse import quote, urlsplit
 import uuid
 
+import airplay_mirroring
 import cast_streaming
 import casting_crypto as crypto
 from casting_media import QUALITY_PRESETS, ScreenCastPipeline, route_local_ip
@@ -148,7 +149,7 @@ def no_code_reason(target: CastTarget, code: int) -> str:
         return f'{target.name} did not show a code. Try again.'
     # A Mac announces act=2 while it takes only devices signed in to its owner's Apple Account.
     # One added by address has announced nothing, and that is how a Mac starts out.
-    if 'mac' in target.model.lower() and target.txt.get('act', '2') == '2':
+    if 'mac' in target.model.lower() and (not target.txt or target.txt.get('act') == '2'):
         return (f'{target.name} only accepts its owner’s Apple devices. On that Mac, search System Settings for '
                 '“AirPlay Receiver” and set “Allow AirPlay for” to “Anyone on the Same Network”. Then try again.')
     return f'{target.name} does not accept this computer. Allow it in that device’s AirPlay settings, then try again.'
@@ -1233,6 +1234,7 @@ class AirPlay2Session:
         self._session_id = str(uuid.uuid4())
         self._client_id = str(uuid.uuid4())
         self._active = False
+        self._stopped = False
 
     def _conn(self) -> tuple[socket.socket | crypto.HAPEncryptedSocket, bool]:
         if self._enc_sock is not None:
@@ -1245,6 +1247,8 @@ class AirPlay2Session:
              body: bytes = b'') -> tuple[int, dict[str, str], bytes]:
         sock, enc = self._conn()
         hdrs = {'X-Apple-Session-ID': self._session_id}
+        if path.startswith('/pair-'):
+            hdrs['X-Apple-HKP'] = '3'       # the HomeKit kind of pairing. A Mac refuses a request that does not say so
         if headers:
             hdrs.update(headers)
         return _http_request(sock, method, path, headers=hdrs, body=body, encrypted=enc)
@@ -1279,7 +1283,6 @@ class AirPlay2Session:
                 self.pairing_creds = None
 
         if requires_pin:
-            self.begin_pin_pairing()
             raise PairingRequiredError(f'Enter the 4-digit AirPlay code shown on {self.target.name}.')
 
         try:
@@ -1287,22 +1290,34 @@ class AirPlay2Session:
             self._open_reverse()
             self._active = True
         except Exception:
-            # Receiver declined transient pairing; initiate on-screen PIN pairing.
-            self.begin_pin_pairing()
+            # Receiver declined transient pairing: it wants the code on its screen.
             raise PairingRequiredError(f'Enter the 4-digit AirPlay code shown on {self.target.name}.')
 
     def begin_pin_pairing(self) -> None:
-        """Have the receiver show its code. Raises with what to tell the person
+        """Have the receiver show its code, which may first ask the person at it
+        whether to allow this computer. Raises with what to tell the person here
         when it does not, so nobody is asked for a code that is not there."""
+        refused = f'This computer was not accepted on {self.target.name}. Try again, and accept it there.'
+        asked_at = time.monotonic()
         try:
-            if self._raw_sock is None:
+            if self._raw_sock is None and not self._stopped:
                 self._raw_sock = socket.create_connection((self.target.host, self.target.port), timeout=5.0)
+            if self._stopped or self._raw_sock is None:
+                raise ConnectionError('AirPlay pairing was canceled')
+            sock = self._raw_sock
+            sock.settimeout(airplay_mirroring.ACCEPT_TIMEOUT)
             code, _, _ = self._req('POST', '/pair-pin-start')
+            sock.settimeout(5.0)
+        except TimeoutError:
+            self.stop()
+            raise RuntimeError(refused) from None
         except (OSError, EOFError, ValueError, IndexError):
             self.stop()
-            raise RuntimeError(f'{self.target.name} did not answer.') from None
+            raise RuntimeError(f'There was no answer from {self.target.name}. Try again.') from None
         if code not in AIRPLAY_CODE_SHOWN:
             self.stop()
+            if time.monotonic() - asked_at > airplay_mirroring.PERMISSION_AFTER:
+                raise RuntimeError(refused)             # as long as a person takes to say no
             raise RuntimeError(no_code_reason(self.target, code))
 
     def complete_pin_pairing(self, pin: str) -> dict:
@@ -1531,6 +1546,9 @@ class AirPlay2Session:
             except Exception:
                 pass
         self._active = False
+        self._stopped = True
+        if self._raw_sock is not None:
+            airplay_mirroring.hang_up(self._raw_sock)       # another thread may be waiting on it
         for attr in ('_enc_sock', '_raw_sock', '_rev_sock'):
             obj = getattr(self, attr, None)
             setattr(self, attr, None)

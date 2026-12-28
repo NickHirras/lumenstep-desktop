@@ -1218,14 +1218,22 @@ static void connDrawCastGlyph(CGFloat cx, CGFloat cy, CGFloat size, NSColor *col
 }
 @end
 
-// Why a device could not be cast to says what to do about it, so it wraps and is never cut short.
-static CGFloat castErrorHeight(NSString *words, CGFloat width) {
+// What is said about a device says what to do about it, so it wraps and is never cut short.
+static CGFloat castWordsHeight(NSString *words, CGFloat width) {
     return ceil(NSHeight([words boundingRectWithSize:NSMakeSize(width, CGFLOAT_MAX)
         options:NSStringDrawingUsesLineFragmentOrigin
         attributes:shellFont(LMTypeCaptionSize, NO, [NSColor blackColor])]));
 }
-static void castDrawError(NSString *words, CGFloat x, CGFloat y, CGFloat width, NSColor *ink) {
-    if ([words length]) [words drawWithRect:NSMakeRect(x, y, width, castErrorHeight(words, width))
+// What a cast in progress asks for on the other device, or why the last one failed.
+static NSString *castWords(NSDictionary *cast) {
+    NSString *error = [cast objectForKey:@"error"];
+    id sess = [cast objectForKey:@"session"];
+    if ([error length]) return error;
+    return [sess isKindOfClass:[NSDictionary class]] ? ([sess objectForKey:@"hint"] ?: @"") : @"";
+}
+static NSString *castStopTitle(NSString *sessionState) { return [sessionState isEqual:@"casting"] ? @"Stop" : @"Cancel"; }
+static void castDrawWords(NSString *words, CGFloat x, CGFloat y, CGFloat width, NSColor *ink) {
+    if ([words length]) [words drawWithRect:NSMakeRect(x, y, width, castWordsHeight(words, width))
         options:NSStringDrawingUsesLineFragmentOrigin attributes:shellFont(LMTypeCaptionSize, NO, ink)];
 }
 
@@ -1310,8 +1318,8 @@ static void castDrawError(NSString *words, CGFloat x, CGFloat y, CGFloat width, 
         top += 48;
     }
     if (!rowCount) top += 32;
-    NSString *error = [state objectForKey:@"error"];
-    if ([error length]) top += castErrorHeight(error, inner) + LMSpace2;
+    NSString *words = castWords(state);
+    if ([words length]) top += castWordsHeight(words, inner) + LMSpace2;
     top += 1 + 8;
     footerRect = NSMakeRect(left, top, inner, 32);
     top += 32 + 12;
@@ -1535,7 +1543,7 @@ static void castDrawError(NSString *words, CGFloat x, CGFloat y, CGFloat width, 
         NSString *sState = [sess objectForKey:@"state"] ?: @"casting";
         NSString *sub = [sState isEqual:@"casting"]
             ? ([sess objectForKey:@"protocolLabel"] ?: @"Casting")
-            : @"Connecting…";
+            : ([sess objectForKey:@"status"] ?: @"Connecting…");
         CGFloat textMax = (activeCanPause ? NSMinX(activePauseRect) : NSMinX(activeStopRect)) - left - 16;
         shellText(tName, NSMakeRect(left + 10, top + 5, MAX(40, textMax), 17), shellFont(12.5, YES, ink));
         shellText(sub, NSMakeRect(left + 10, top + 22, MAX(40, textMax), 15), shellFont(11, NO, accentText));
@@ -1558,8 +1566,9 @@ static void castDrawError(NSString *words, CGFloat x, CGFloat y, CGFloat width, 
         [sb setLineWidth:(focusedStop == stopIdx) ? 2.0 : 1.0];
         [sb stroke];
         NSDictionary *stf = shellFont(11, YES, ink);
-        NSSize sts = [@"Stop" sizeWithAttributes:stf];
-        [@"Stop" drawAtPoint:NSMakePoint(round(NSMidX(activeStopRect) - sts.width * 0.5), round(NSMidY(activeStopRect) - sts.height * 0.5)) withAttributes:stf];
+        NSString *stopTitle = castStopTitle(sState);
+        NSSize sts = [stopTitle sizeWithAttributes:stf];
+        [stopTitle drawAtPoint:NSMakePoint(round(NSMidX(activeStopRect) - sts.width * 0.5), round(NSMidY(activeStopRect) - sts.height * 0.5)) withAttributes:stf];
         stopIdx++;
         top += 56;
     }
@@ -1596,7 +1605,7 @@ static void castDrawError(NSString *words, CGFloat x, CGFloat y, CGFloat width, 
               (!isAct && online ? [LMRawColor(pal.accentFill) colorWithAlphaComponent:alpha] : [LMRawColor(pal.border) colorWithAlphaComponent:alpha])) setStroke];
             [bp setLineWidth:(focusedStop == stopIdx + i) ? 2.0 : 1.0];
             [bp stroke];
-            NSString *verb = isAct ? @"Stop" : @"Cast";
+            NSString *verb = isAct ? castStopTitle([[state objectForKey:@"session"] objectForKey:@"state"]) : @"Cast";
             NSColor *vc = (!isAct && online) ? [[NSColor whiteColor] colorWithAlphaComponent:alpha] : (online ? ink : muted);
             NSDictionary *vf = shellFont(11.5, YES, vc);
             NSSize vs = [verb sizeWithAttributes:vf];
@@ -1612,7 +1621,7 @@ static void castDrawError(NSString *words, CGFloat x, CGFloat y, CGFloat width, 
         top += 32;
     }
 
-    castDrawError([state objectForKey:@"error"], left, top, inner, [LMRawColor(pal.critical) colorWithAlphaComponent:alpha]);
+    castDrawWords(castWords(state), left, top, inner, [[state objectForKey:@"error"] length] ? [LMRawColor(pal.critical) colorWithAlphaComponent:alpha] : ink);
     [[LMRawColor(pal.border) colorWithAlphaComponent:alpha] setFill];
     NSRectFill(NSMakeRect(left, NSMinY(footerRect) - 9, inner, 1));
 

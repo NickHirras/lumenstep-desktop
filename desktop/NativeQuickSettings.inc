@@ -742,8 +742,8 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         if ([sst isEqual:@"connecting"] || [sst isEqual:@"pairing"] || [sst isEqual:@"casting"]) cy += 52.0;
         NSArray *devs = [sub objectForKey:@"devices"];
         cy += 22.0 + ([devs count] ? [devs count] * 46.0 : 32.0);
-        NSString *error = [sub objectForKey:@"error"];
-        if ([error length]) cy += castErrorHeight(error, inner) + LMSpace2;
+        NSString *words = castWords(sub);
+        if ([words length]) cy += castWordsHeight(words, inner) + LMSpace2;
     } else if ([view isEqual:@"power"]) {
         cy += 58.0; // source + summary + bar
         cy += 22.0 + 38.0; // stay awake label + segments
@@ -991,7 +991,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         NSDictionary *sess = [sub objectForKey:@"session"];
         NSString *sst = [sess isKindOfClass:[NSDictionary class]] ? ([sess objectForKey:@"state"] ?: @"idle") : @"idle";
         if ([sst isEqual:@"connecting"] || [sst isEqual:@"pairing"] || [sst isEqual:@"casting"]) {
-            [self addHitId:@"cast:stopActive" label:@"Stop casting"
+            [self addHitId:@"cast:stopActive" label:[sst isEqual:@"casting"] ? @"Stop casting" : @"Cancel"
                       rect:NSMakeRect(left + inner - 62.0, by + 8.0, 56.0, 28.0)
                     action:@"castAction" kind:@"pillSecondary"
                    payload:[NSDictionary dictionaryWithObject:@"stop" forKey:@"sub"]
@@ -2458,10 +2458,10 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                 NSRect box = NSMakeRect(left, by, inner, 44.0);
                 [accentSoft setFill]; [[NSBezierPath bezierPathWithRoundedRect:box xRadius:10 yRadius:10] fill];
                 shellText([sess objectForKey:@"targetName"] ?: @"TV", NSMakeRect(left + 10.0, by + 5.0, inner - 84.0, 17.0), shellFont(12.5, YES, ink));
-                shellText([sst isEqual:@"casting"] ? @"Casting" : @"Connecting…", NSMakeRect(left + 10.0, by + 22.0, inner - 84.0, 15.0), shellFont(10.5, NO, accentText));
+                shellText([sess objectForKey:@"status"] ?: @"Casting", NSMakeRect(left + 10.0, by + 22.0, inner - 84.0, 15.0), shellFont(10.5, NO, accentText));
                 NSRect stopR = NSMakeRect(left + inner - 62.0, by + 8.0, 56.0, 28.0);
                 connDrawRoundedStroke(stopR, 14, 1.0, btnRim);
-                NSString *stLbl = @"Stop";
+                NSString *stLbl = castStopTitle(sst);
                 NSDictionary *stf = shellFont(11.5, YES, ink);
                 NSSize sts = [stLbl sizeWithAttributes:stf];
                 [stLbl drawAtPoint:NSMakePoint(round(NSMidX(stopR) - sts.width * 0.5), round(NSMidY(stopR) - sts.height * 0.5)) withAttributes:stf];
@@ -2479,7 +2479,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                 connDrawCastGlyph(NSMinX(rr) + 16.0, NSMidY(rr), 15.0, isAct ? accentText : muted);
                 shellText([d objectForKey:@"name"] ?: @"Receiver", NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 4.0, inner - 96.0, 17.0), shellFont(12.5, YES, online ? ink : muted));
                 shellText([d objectForKey:@"protocolLabel"] ?: @"Cast", NSMakeRect(NSMinX(rr) + 34.0, NSMinY(rr) + 21.0, inner - 96.0, 15.0), shellFont(10.5, NO, muted));
-                shellText(isAct ? @"Stop" : @"Cast", NSMakeRect(NSMaxX(rr) - 48.0, NSMinY(rr), 40.0, 42.0), shellFont(11.5, YES, online || isAct ? accentText : muted));
+                shellText(isAct ? castStopTitle(sst) : @"Cast", NSMakeRect(NSMaxX(rr) - 48.0, NSMinY(rr), 40.0, 42.0), shellFont(11.5, YES, online || isAct ? accentText : muted));
                 by += 46.0;
             }
             if (![devs count]) {
@@ -2487,7 +2487,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                           NSMakeRect(left, by + 4.0, inner, 20.0), shellFont(12, NO, muted));
                 by += 32.0;
             }
-            castDrawError([sub objectForKey:@"error"], left, by, inner, [LMRawColor(pal.critical) colorWithAlphaComponent:vAlpha]);
+            castDrawWords(castWords(sub), left, by, inner, [[sub objectForKey:@"error"] length] ? [LMRawColor(pal.critical) colorWithAlphaComponent:vAlpha] : ink);
         } else if ([view isEqual:@"power"]) {
             shellText([sub objectForKey:@"source"] ?: @"Power", NSMakeRect(left, by, inner, 18.0), shellFont(12, NO, muted));
             shellText([sub objectForKey:@"summary"] ?: @"", NSMakeRect(left, by + 18.0, inner, 24.0), shellFont(16, YES, ink));

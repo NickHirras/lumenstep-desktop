@@ -530,7 +530,9 @@ class Settings:
             self.publish()
 
     def on_casting_pairing(self, req):
-        if req and self.channel:
+        if req and not self.channel:
+            self.show('casting')                # cast from the panel: this is where the code is typed
+        elif req:
             self.publish(PAGES['casting'])
             if self.process and self.process.poll() is None:
                 subprocess.Popen(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'])
@@ -2962,6 +2964,8 @@ class Settings:
                     svc.stop()
                 elif key == 'casting.pair' and isinstance(value, str):
                     svc.pair_target(value)
+                elif key == 'casting.pairCancel':
+                    svc.cancel_pairing()
                 elif key == 'casting.pairing.reply' and isinstance(value, list) and len(value) >= 2:
                     pin = str(value[2]) if len(value) >= 3 and value[2] is not None else ''
                     svc.reply_pairing(int(value[0]), bool(value[1]), pin=pin)

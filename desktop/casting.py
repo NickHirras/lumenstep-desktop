@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import json
 import math
 import os
@@ -50,6 +51,7 @@ from casting_protocols import (
     PairingRequiredError,
     discover_wifi_p2p_sinks,
     _clean_label,
+    no_code_reason,
     probe_address,
     query_mdns_services,
     validate_cast_address,
@@ -294,7 +296,28 @@ def _why(err: Exception, name: str) -> str:
 
 
 class _CastStopped(Exception):
-    """A cast that was stopped while it was still starting."""
+    """This start goes no further: it was stopped, or it waits for a code to be typed."""
+
+
+class _Pairing:
+    """One attempt to pair with an AirPlay device, from asking it for a code
+    until the code is typed here or somebody gives up. `params` are those of
+    the cast that waits for it, or None for Pair on the device's own row."""
+
+    def __init__(self, target: CastTarget, params: dict | None = None):
+        self.target = target
+        self.params = params
+        self.session = None                     # CodePairing | AirPlay2Session
+        self.request: dict | None = None        # what is asked here, once the device shows its code
+
+
+@contextlib.contextmanager
+def _closed_on_failure(sess):
+    try:
+        yield sess
+    except BaseException:
+        sess.stop()
+        raise
 
 
 class CastingService:
@@ -352,11 +375,8 @@ class CastingService:
         self._hls_dir: Path | None = None
         self._session_info: dict = {'state': 'idle'}
         self._muted_sink_restore: str | None = None
-        self._pending_pair_target: CastTarget | None = None
-        self._pending_pair_session: AirPlay2Session | None = None
-        self._pending_pair_request: dict | None = None
+        self._pairing: _Pairing | None = None
         self._pair_seq = 0
-        self._pending_cast_params: dict | None = None
         self._sock: socket.socket | None = None
         self._sock_thread: threading.Thread | None = None
         self.indicator = CastIndicator('Casting', 'idle') if self.enabled else None
@@ -617,6 +637,9 @@ class CastingService:
             target = self._targets.pop(target_id, None)
             self.manual_targets.pop(target_id, None)
         self.pairings.delete(target_id)
+        pairing = self._pairing
+        if pairing is not None and pairing.target.id == target_id:
+            self.cancel_pairing()
         if self._session_info.get('targetId') == target_id:
             self.stop()
         if target is not None:
@@ -688,6 +711,7 @@ class CastingService:
             return False
         mode = source_mode if source_mode in SOURCE_MODES else self.default_source
         want_audio = self.include_audio if include_audio is None else bool(include_audio)
+        self.cancel_pairing()
         self.stop(quiet=True)
         params = dict(
             kind='screen',
@@ -701,6 +725,7 @@ class CastingService:
         )
         self._session_info = {
             'state': 'connecting',
+            'status': 'Connecting…',
             'targetId': target.id,
             'targetName': target.name,
             'protocol': target.protocol,
@@ -714,8 +739,9 @@ class CastingService:
         }
         self.error = ''
         self.note = ''
+        params['attempt'] = self._session_info
         self._emit_change()
-        self._pool.submit(self._run_start_screen, target, params)
+        self._pool.submit(self._run_start, target, params)
         return True
 
     def start_media_cast(
@@ -738,6 +764,7 @@ class CastingService:
             self.error = 'Selected TV is no longer available.'
             self._emit_change()
             return False
+        self.cancel_pairing()
         self.stop(quiet=True)
         ctype = content_type or guess_content_type(source, 'video/mp4')
         media_title = title or (Path(source).name if not source.startswith(('http://', 'https://')) else 'Stream')
@@ -753,6 +780,7 @@ class CastingService:
         )
         self._session_info = {
             'state': 'connecting',
+            'status': 'Connecting…',
             'targetId': target.id,
             'targetName': target.name,
             'protocol': target.protocol,
@@ -767,8 +795,9 @@ class CastingService:
             'position': float(start_seconds or 0.0),
         }
         self.error = ''
+        params['attempt'] = self._session_info
         self._emit_change()
-        self._pool.submit(self._run_start_media, target, params)
+        self._pool.submit(self._run_start, target, params)
         return True
 
     @property
@@ -779,118 +808,140 @@ class CastingService:
     def error(self, words: str) -> None:
         self._error, self.error_target = words, ''
 
+    @property
+    def note(self) -> str:
+        return self._note
+
+    @note.setter
+    def note(self, words: str) -> None:
+        self._note, self.note_target = words, ''
+
+    def _say(self, target: CastTarget, words: str) -> None:
+        """What is going on with one device is said where that device is."""
+        self.note = words
+        self.note_target = target.id
+
     def _fail(self, target: CastTarget, err: Exception) -> None:
         """Something asked of one device failed, so it is said where that device is."""
         self.error = _why(err, target.name)
         self.error_target = target.id
 
-    def _run_start_screen(self, target: CastTarget, params: dict, existing_session=None) -> None:
-        sess = existing_session
-        if isinstance(sess, airplay_mirroring.CodePairing):
-            sess = None                         # its work is the identity now kept for this television
-        try:
-            mode = params['source_mode']
-            if target.protocol == 'miracast':
-                sess = MiracastSession(
-                    target,
-                    quality=self.quality,
-                    source_mode=mode,
-                    output_name=params['output_name'],
-                    region=params['region'],
-                    include_audio=params['include_audio'],
-                    test_pattern=params['test_pattern'],
-                    on_event=self._on_session_event,
-                )
-                sess.connect(timeout=10.0)
-                self._session_obj = sess
-            elif target.protocol == 'googlecast':
-                sess = None
-                if mode in ('screen', 'window') and not params['test_pattern']:
-                    sess = self._start_mirroring(target, params)
-                if sess is None:
-                    sess = self._start_live_media(target, params)
-                self._session_obj = sess
-            elif (target.protocol == 'airplay2' and sess is None and target.transport != 'raop'
-                  and mode in ('screen', 'window') and not params['test_pattern']
-                  and (mirroring := self._start_airplay_mirroring(target, params)) is not None):
-                if params['include_audio'] and not mirroring.sound:
-                    # This receiver takes the picture alone.
-                    params = {**params, 'include_audio': False}
-                    self.note = self._sound_stays(target)
-            elif target.protocol == 'airplay2':
-                if sess is None:
-                    sess = AirPlay2Session(
-                        target,
-                        pairing_creds=self.pairings.get(target.id),
-                        on_save_pairing=lambda creds: self.pairings.set(target.id, creds),
-                        on_event=self._on_session_event,
-                    )
-                    sess.connect(timeout=8.0)
-                if target.transport != 'raop':
-                    local_ip = route_local_ip(target.host)
-                    srv = CastMediaServer(local_ip=local_ip, allowed_peer_ip=target.host)
-                    self._media_server = srv
-                    hls_dir = self.runtime_dir / f'hls-{int(time.time() * 1000)}'
-                    hls_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
-                    self._hls_dir = hls_dir
-                    pipe = ScreenCastPipeline(
-                        source_mode=mode,
-                        output_name=params['output_name'],
-                        region=params['region'],
-                        quality=self.quality,
-                        include_audio=params['include_audio'],
-                        target_format='hls',
-                        hls_dir=hls_dir,
-                        test_pattern=params['test_pattern'],
-                    )
-                    self._pipeline = pipe
-                    pipe.start(stdout_pipe=False)
-                    if not pipe.wait_for_hls(timeout=8.0):
-                        raise RuntimeError('Screen capture did not start.')
-                    url = srv.register_hls_dir(hls_dir, 'live.m3u8')
-                    sess.load_media(url, 'application/vnd.apple.mpegurl')
-                self._session_obj = sess
-            else:
-                raise RuntimeError(f'Unsupported protocol: {target.protocol}')
+    def _started_still(self, params: dict) -> None:
+        """Raises when the cast these are for was stopped, or another one took its place."""
+        if self._session_info is not params['attempt']:
+            raise _CastStopped()
 
+    def _run_start(self, target: CastTarget, params: dict, existing_session=None) -> None:
+        open_cast = self._open_screen if params['kind'] == 'screen' else self._open_media
+        try:
+            sess = open_cast(target, params, existing_session)
+            with self._lock:
+                current = self._session_info is params['attempt']
+                if current:
+                    self._session_obj = sess
+            if not current:
+                if sess is not None:
+                    sess.stop()
+                return
             if getattr(sess, 'gone', False) is True:
                 raise ConnectionError('The receiver left while the cast started')
-            self._session_info['state'] = 'casting'
-            if mode in ('screen', 'window'):
-                self._sync_privacy_lease(True)
-            if params['include_audio']:
-                self._apply_local_mute()
+            params['attempt'].update(state='casting', status='Casting')
+            if params['kind'] == 'screen':
+                if params['source_mode'] in ('screen', 'window'):
+                    self._sync_privacy_lease(True)
+                if params['include_audio']:
+                    self._apply_local_mute()
             self._emit_change()
-        except PairingRequiredError as err:
-            self._pending_pair_target = target
-            self._pending_pair_session = getattr(err, 'session', None) or sess
-            self._pending_cast_params = params
-            self._pair_seq += 1
-            self._pending_pair_request = {
-                'id': self._pair_seq,
-                'source': 'casting',
-                'kind': 'pin',
-                'deviceName': target.name,
-                'prompt': str(err),
-            }
-            self._session_info['state'] = 'pairing'
-            self._emit_change()
-            if self.on_pairing:
-                if GLib is not None:
-                    GLib.idle_add(self._call_on_pairing, dict(self._pending_pair_request))
-                else:
-                    self.on_pairing(dict(self._pending_pair_request))
         except _CastStopped:
             pass
         except Exception as err:
-            self._fail_start(sess, target, err)
+            if self._session_info is params['attempt']:
+                self._fail(target, err)
+                self.stop(quiet=True)
 
-    def _fail_start(self, sess, target: CastTarget, err: Exception) -> None:
-        # A session that never became the cast's own is not ended by stop().
-        if sess is not None and sess is not self._session_obj:
-            sess.stop()
-        self._fail(target, err)
-        self.stop(quiet=True)
+    def _open_airplay(self, target: CastTarget, params: dict) -> AirPlay2Session:
+        """A session that plays videos and photos. The first time, the device
+        shows its code, and the cast goes on once that is typed."""
+        sess = AirPlay2Session(
+            target,
+            pairing_creds=self.pairings.get(target.id),
+            on_save_pairing=lambda creds: self.pairings.set(target.id, creds),
+            on_event=self._on_session_event,
+        )
+        with _closed_on_failure(sess):
+            try:
+                sess.connect(timeout=8.0)
+            except PairingRequiredError:
+                pass
+            else:
+                self._started_still(params)
+                return sess
+            self._ask_for_code(self._new_pairing(target, params), sess)
+        raise _CastStopped()
+
+    def _open_screen(self, target: CastTarget, params: dict, sess=None):
+        if isinstance(sess, airplay_mirroring.CodePairing):
+            sess = None                         # its work is the identity now kept for this television
+        mode = params['source_mode']
+        if target.protocol == 'miracast':
+            sess = MiracastSession(
+                target,
+                quality=self.quality,
+                source_mode=mode,
+                output_name=params['output_name'],
+                region=params['region'],
+                include_audio=params['include_audio'],
+                test_pattern=params['test_pattern'],
+                on_event=self._on_session_event,
+            )
+            with _closed_on_failure(sess):
+                sess.connect(timeout=10.0)
+            return sess
+        if target.protocol == 'googlecast':
+            if mode in ('screen', 'window') and not params['test_pattern']:
+                sess = self._start_mirroring(target, params)
+                if sess is not None:
+                    return sess
+            return self._start_live_media(target, params)
+        if target.protocol != 'airplay2':
+            raise RuntimeError(f'Unsupported protocol: {target.protocol}')
+        if (sess is None and target.transport != 'raop' and mode in ('screen', 'window')
+                and not params['test_pattern']):
+            mirroring = self._start_airplay_mirroring(target, params)
+            if mirroring is not None:
+                if params['include_audio'] and not mirroring.sound:
+                    # This receiver takes the picture alone.
+                    params['include_audio'] = False
+                    self.note = self._sound_stays(target)
+                return None                     # self._mirroring is what stops it
+        if sess is None:
+            sess = self._open_airplay(target, params)
+        if target.transport == 'raop':
+            return sess
+        with _closed_on_failure(sess):
+            local_ip = route_local_ip(target.host)
+            srv = CastMediaServer(local_ip=local_ip, allowed_peer_ip=target.host)
+            self._media_server = srv
+            hls_dir = self.runtime_dir / f'hls-{int(time.time() * 1000)}'
+            hls_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+            self._hls_dir = hls_dir
+            pipe = ScreenCastPipeline(
+                source_mode=mode,
+                output_name=params['output_name'],
+                region=params['region'],
+                quality=self.quality,
+                include_audio=params['include_audio'],
+                target_format='hls',
+                hls_dir=hls_dir,
+                test_pattern=params['test_pattern'],
+            )
+            self._pipeline = pipe
+            pipe.start(stdout_pipe=False)
+            if not pipe.wait_for_hls(timeout=8.0):
+                raise RuntimeError('Screen capture did not start.')
+            url = srv.register_hls_dir(hls_dir, 'live.m3u8')
+            sess.load_media(url, 'application/vnd.apple.mpegurl')
+        return sess
 
     def _start_mirroring(self, target: CastTarget, params: dict) -> GoogleCastSession | None:
         """Mirror the screen the way Chrome and Android do: the TV's mirroring
@@ -942,10 +993,113 @@ class CastingService:
             raise RuntimeError(failure)
         return sess
 
-    def _show_code(self, target: CastTarget) -> airplay_mirroring.CodePairing:
-        """Have a television show its code, for the person to type here."""
+    # --- Pairing with an AirPlay device ---
+
+    def _code_pairing(self, target: CastTarget) -> airplay_mirroring.CodePairing:
         return airplay_mirroring.CodePairing(
-            target.host, target.port, on_save_pairing=lambda creds: self.pairings.set(target.id, creds))
+            target.host, target.port, name=target.name,
+            on_save_pairing=lambda creds: self.pairings.set(target.id, creds))
+
+    def _new_pairing(self, target: CastTarget, params: dict | None = None) -> _Pairing:
+        pairing = _Pairing(target, params)
+        self.cancel_pairing()
+        with self._lock:
+            self._pairing = pairing
+        if params is not None and self._session_info is not params['attempt']:
+            self._drop_pairing(pairing)         # its cast was stopped before there was anything to cancel
+        return pairing
+
+    def _drop_pairing(self, pairing: _Pairing) -> bool:
+        """Whether this was still the attempt going on. Afterwards none is."""
+        with self._lock:
+            current = self._pairing is pairing
+            if current:
+                self._pairing = None
+        return current
+
+    def cancel_pairing(self) -> None:
+        """Give up on pairing, whether the device has yet to answer or the code to be typed."""
+        with self._lock:
+            pairing, self._pairing = self._pairing, None
+        if pairing is None:
+            return
+        self.note = ''
+        if pairing.session is not None:
+            pairing.session.stop()
+        if pairing.request is not None:
+            self._tell_pairing(None)
+        self._emit_change()
+
+    def _tell_pairing(self, req: dict | None) -> None:
+        if self.on_pairing:
+            if GLib is not None:
+                GLib.idle_add(self._call_on_pairing, dict(req) if req else None)
+            else:
+                self.on_pairing(dict(req) if req else None)
+
+    def _ask_for_code(self, pairing: _Pairing, sess) -> None:
+        """Have the device show its code, then ask for it here. A Mac asks the
+        person at it first, so this waits for them, and says so. Raises
+        _CastStopped when somebody gave up meanwhile."""
+        target, params = pairing.target, pairing.params
+        pairing.session = sess
+        hint = f'If {target.name} asks whether to allow this computer, accept it there. Its code comes next.'
+        with self._lock:
+            current = self._pairing is pairing
+            if current and params is not None:
+                params['attempt'].update(state='pairing', status='Pairing…', hint=hint)
+        if not current:
+            sess.stop()
+            raise _CastStopped()
+        self._say(target, hint)
+        self._emit_change()
+        try:
+            sess.begin_pin_pairing()
+        except Exception:
+            sess.stop()
+            if not self._drop_pairing(pairing):
+                raise _CastStopped() from None
+            self.note = ''
+            if params is not None:
+                params['attempt'].update(state='connecting', status='Connecting…', hint='')
+            raise
+        with self._lock:
+            current = self._pairing is pairing
+            if current:
+                self._pair_seq += 1
+                pairing.request = {
+                    'id': self._pair_seq,
+                    'source': 'casting',
+                    'kind': 'pin',
+                    'deviceName': target.name,
+                    'prompt': f'Enter the 4-digit AirPlay code shown on {target.name}.',
+                }
+                if params is not None:
+                    params['attempt'].update(status='Waiting for its code', hint='')
+        if not current:
+            sess.stop()
+            raise _CastStopped()
+        self.note = ''
+        self._emit_change()
+        self._tell_pairing(pairing.request)
+
+    def _say_accept(self, target: CastTarget) -> None:
+        """The device asks the person at it whether to allow this cast."""
+        hint = f'{target.name} is asking whether to allow this computer. Accept it there.'
+        with self._lock:
+            if self._session_info.get('state') != 'connecting' or self._session_info.get('targetId') != target.id:
+                return
+            self._session_info.update(status='Waiting to be accepted', hint=hint)
+        self._say(target, hint)
+        self._emit_change()
+
+    def _accepted(self, target: CastTarget) -> None:
+        if self._session_info.pop('hint', '') and self.note_target == target.id:
+            self.note = ''
+
+    @staticmethod
+    def _not_accepted(target: CastTarget) -> RuntimeError:
+        return RuntimeError(f'This computer was not accepted on {target.name}. Try again, and accept it there.')
 
     @staticmethod
     def _sound_stays(target: CastTarget) -> str:
@@ -957,8 +1111,8 @@ class CastingService:
         televisions with AirPlay built in, and sends a television what plays
         on this computer too (`sound` on what is returned). None for any other
         receiver, so the caller can play the screen to it as a video. A
-        television that has not seen this computer before shows its code first
-        (PairingRequiredError)."""
+        television that has not seen this computer before shows its code first,
+        and the cast goes on once that is typed."""
         video = QUALITY_PRESETS[self.quality]
         command = screencast_command(video, source_mode=params['source_mode'],
                                      output_name=params['output_name'], region=params['region'])
@@ -991,9 +1145,11 @@ class CastingService:
         if proc.code == 'pairing':
             self.pairings.delete(target.id)     # what was kept, if anything, no longer opens it
             target.paired = False
-            err = PairingRequiredError(f'Enter the 4-digit AirPlay code shown on {target.name}.')
-            err.session = self._show_code(target)
-            raise err
+            try:
+                self._ask_for_code(self._new_pairing(target, params), self._code_pairing(target))
+            except airplay_mirroring.CodeNotShown:
+                return None                      # it may play a video without one, and says why where it does not
+            raise _CastStopped()
         raise RuntimeError(proc.error or 'The TV did not start showing the screen.')
 
     def _start_live_media(self, target: CastTarget, params: dict) -> GoogleCastSession:
@@ -1036,42 +1192,53 @@ class CastingService:
         kind = ev.get('event')
         if ev.get('code') in ('unavailable', 'pairing'):
             return                               # not an error: the screen goes as a video, or after the code
+        if kind == 'waiting' and target is not None:
+            self._say_accept(target)
+            return
+        if kind == 'playing' and target is not None:
+            self._accepted(target)
+            return
         if kind == 'sound' and not ev.get('travels') and target is not None:
             # What plays here could no longer be listened to. The picture goes on.
             self.note = self._sound_stays(target)
             self._restore_local_mute()
             self._emit_change()
         elif kind == 'error':
-            self.error = str(ev.get('message') or 'Screen mirroring stopped.')
+            words = str(ev.get('message') or 'Screen mirroring stopped.')
+            if target is None:
+                self.error = words
+            else:
+                self._fail(target, self._not_accepted(target) if ev.get('code') == 'declined' else RuntimeError(words))
             self.stop(quiet=True)
         elif kind in ('closed', 'ended'):
             self.error = 'Screen mirroring stopped.'
             self.stop(quiet=True)
 
-    def _run_start_media(self, target: CastTarget, params: dict, existing_session=None) -> None:
-        sess = existing_session
-        try:
-            source = params['source']
-            ctype = params['content_type']
-            is_url = source.startswith(('http://', 'https://'))
-            url = source
-            image_bytes = None
-            if not is_url:
-                src_path = Path(source)
-                if not src_path.is_file():
-                    raise FileNotFoundError('That media file could not be found.')
-                if ctype.startswith('image/') and target.protocol == 'airplay2':
-                    image_bytes = src_path.read_bytes()
-                else:
-                    local_ip = route_local_ip(target.host)
-                    srv = CastMediaServer(local_ip=local_ip, allowed_peer_ip=target.host)
-                    self._media_server = srv
-                    url = srv.register_file(src_path, content_type=ctype)
+    def _open_media(self, target: CastTarget, params: dict, sess=None):
+        source = params['source']
+        ctype = params['content_type']
+        url = source
+        image_bytes = None
+        if target.protocol == 'miracast':
+            raise RuntimeError('Miracast supports screen mirroring. Use Google Cast or AirPlay 2 for direct media.')
+        if not source.startswith(('http://', 'https://')):
+            src_path = Path(source)
+            if not src_path.is_file():
+                raise FileNotFoundError('That media file could not be found.')
+            if ctype.startswith('image/') and target.protocol == 'airplay2':
+                image_bytes = src_path.read_bytes()
+            elif self._media_server is None:     # it may have been there since before the code was typed
+                local_ip = route_local_ip(target.host)
+                self._media_server = CastMediaServer(local_ip=local_ip, allowed_peer_ip=target.host)
+                params['url'] = self._media_server.register_file(src_path, content_type=ctype)
+            url = params.get('url', source)
 
-            if target.protocol == 'googlecast':
-                sess = GoogleCastSession(target)
-                sess.on_event = lambda ev, _s=sess: self._on_session_event(ev, session=_s)
+        if target.protocol == 'googlecast':
+            sess = GoogleCastSession(target)
+            sess.on_event = lambda ev, _s=sess: self._on_session_event(ev, session=_s)
+            with _closed_on_failure(sess):
                 sess.connect(timeout=8.0)
+                self._started_still(params)
                 sess.load_media(
                     url, ctype,
                     title=params['title'],
@@ -1079,49 +1246,16 @@ class CastingService:
                     is_live=params['is_live'],
                     start_seconds=params['start_seconds'],
                 )
-            elif target.protocol == 'airplay2':
-                if sess is None:
-                    sess = AirPlay2Session(
-                        target,
-                        pairing_creds=self.pairings.get(target.id),
-                        on_save_pairing=lambda creds: self.pairings.set(target.id, creds),
-                        on_event=self._on_session_event,
-                    )
-                    sess.connect(timeout=8.0)
-                sess.load_media(
-                    url, ctype,
-                    start_seconds=params['start_seconds'],
-                    image_bytes=image_bytes,
-                )
-            else:
-                raise RuntimeError('Miracast supports screen mirroring. Use Google Cast or AirPlay 2 for direct media.')
-
-            self._session_obj = sess
-            if getattr(sess, 'gone', False) is True:
-                raise ConnectionError('The receiver left while the cast started')
-            self._session_info['state'] = 'casting'
-            self._emit_change()
-        except PairingRequiredError as err:
-            self._pending_pair_target = target
-            self._pending_pair_session = sess
-            self._pending_cast_params = params
-            self._pair_seq += 1
-            self._pending_pair_request = {
-                'id': self._pair_seq,
-                'source': 'casting',
-                'kind': 'pin',
-                'deviceName': target.name,
-                'prompt': str(err),
-            }
-            self._session_info['state'] = 'pairing'
-            self._emit_change()
-            if self.on_pairing:
-                if GLib is not None:
-                    GLib.idle_add(self._call_on_pairing, dict(self._pending_pair_request))
-                else:
-                    self.on_pairing(dict(self._pending_pair_request))
-        except Exception as err:
-            self._fail_start(sess, target, err)
+            return sess
+        if sess is None:
+            sess = self._open_airplay(target, params)
+        with _closed_on_failure(sess):
+            sess.load_media(
+                url, ctype,
+                start_seconds=params['start_seconds'],
+                image_bytes=image_bytes,
+            )
+        return sess
 
     def _call_on_pairing(self, req: dict | None) -> bool:
         if not self._stopped and self.on_pairing:
@@ -1133,66 +1267,47 @@ class CastingService:
         if target is None or target.protocol != 'airplay2':
             return
         self.error = ''
-        self.note = f'Asking {target.name} for a code…'
+        pairing = self._new_pairing(target)
         self._emit_change()
 
         def worker():
+            if airplay_mirroring.is_television(target.features):
+                sess = self._code_pairing(target)
+            else:
+                sess = AirPlay2Session(
+                    target,
+                    pairing_creds=None,
+                    on_save_pairing=lambda creds: self.pairings.set(target.id, creds),
+                    on_event=self._on_session_event,
+                )
             try:
-                if airplay_mirroring.is_television(target.features):
-                    sess = self._show_code(target)
-                else:
-                    sess = AirPlay2Session(
-                        target,
-                        pairing_creds=None,
-                        on_save_pairing=lambda creds: self.pairings.set(target.id, creds),
-                        on_event=self._on_session_event,
-                    )
-                    sess.begin_pin_pairing()
-                self.note = ''
-                self._pending_pair_target = target
-                self._pending_pair_session = sess
-                self._pending_cast_params = None
-                self._pair_seq += 1
-                self._pending_pair_request = {
-                    'id': self._pair_seq,
-                    'source': 'casting',
-                    'kind': 'pin',
-                    'deviceName': target.name,
-                    'prompt': f'Enter the 4-digit AirPlay code shown on {target.name}.',
-                }
-                self._emit_change()
-                if self.on_pairing:
-                    if GLib is not None:
-                        GLib.idle_add(self._call_on_pairing, dict(self._pending_pair_request))
-                    else:
-                        self.on_pairing(dict(self._pending_pair_request))
+                self._ask_for_code(pairing, sess)
+            except _CastStopped:
+                pass
             except Exception as err:
-                self.note = ''
+                if isinstance(err, airplay_mirroring.CodeNotShown):
+                    err = RuntimeError(no_code_reason(target, err.status))
                 self._fail(target, err)
                 self._emit_change()
         self._pool.submit(worker)
 
     def reply_pairing(self, req_id: int, accepted: bool, pin: str = '') -> None:
-        req = self._pending_pair_request
-        sess = self._pending_pair_session
-        target = self._pending_pair_target
-        params = self._pending_cast_params
-        if not req or req['id'] != req_id:
+        pairing = self._pairing
+        if pairing is None or pairing.request is None or pairing.request['id'] != req_id:
             return
-        self._pending_pair_request = None
-        self._pending_pair_session = None
-        self._pending_pair_target = None
-        self._pending_cast_params = None
-        if self.on_pairing:
-            if GLib is not None:
-                GLib.idle_add(self._call_on_pairing, None)
-            else:
-                self.on_pairing(None)
-        if not accepted or sess is None or target is None:
-            if sess is not None:
-                sess.stop()
-            self.stop(quiet=True)
+        params = pairing.params
+        if not accepted:
+            self.cancel_pairing()
+            if params is not None:
+                self.stop(quiet=True)
             return
+        if not self._drop_pairing(pairing):
+            return
+        self._tell_pairing(None)
+        target, sess = pairing.target, pairing.session
+        if params is not None:
+            params['attempt'].update(state='connecting', status='Connecting…')
+        self._emit_change()
 
         def worker():
             try:
@@ -1200,16 +1315,22 @@ class CastingService:
                 target.paired = True
                 if params is None:
                     sess.stop()
-                    self.note = f'Paired with {target.name}.'
+                    self._say(target, f'Paired with {target.name}.')
                     self._emit_change()
-                elif params.get('kind') == 'screen':
-                    self._run_start_screen(target, params, existing_session=sess)
-                else:
-                    self._run_start_media(target, params, existing_session=sess)
+                    return
+                self._started_still(params)
+            except _CastStopped:
+                sess.stop()
             except Exception as err:
                 sess.stop()
-                self._fail(target, err)
-                self.stop(quiet=True)
+                if params is None:
+                    self._fail(target, err)
+                    self._emit_change()
+                elif self._session_info is params['attempt']:
+                    self._fail(target, err)
+                    self.stop(quiet=True)
+            else:
+                self._run_start(target, params, existing_session=sess)
 
         self._pool.submit(worker)
 
@@ -1276,7 +1397,14 @@ class CastingService:
             self.stop(quiet=True)
 
     def stop(self, *, quiet: bool = False) -> None:
-        sess, self._session_obj = self._session_obj, None
+        with self._lock:                        # from here on, what is still starting is not this cast
+            stopped, self._session_info = self._session_info, {'state': 'idle'}
+            sess, self._session_obj = self._session_obj, None
+        if self.note_target and self.note_target == stopped.get('targetId'):
+            self.note = ''                      # what was asked of a device for this cast
+        pairing = self._pairing
+        if pairing is not None and pairing.params is not None:
+            self.cancel_pairing()               # nothing waits for its code any more
         srv, self._media_server = self._media_server, None
         pipe, self._pipeline = self._pipeline, None
         mirroring, self._mirroring = self._mirroring, None
@@ -1294,7 +1422,6 @@ class CastingService:
             sess.stop()
         if hls_dir is not None and hls_dir.exists():
             shutil.rmtree(hls_dir, ignore_errors=True)
-        self._session_info = {'state': 'idle'}
         if not quiet:
             self.error = ''
         self._emit_change()
@@ -1310,11 +1437,13 @@ class CastingService:
         active_id = self._session_info.get('targetId') if self._session_info.get('state') in (
             'connecting', 'pairing', 'casting'
         ) else ''
+        pairing = self._pairing
+        pairing_id = pairing.target.id if pairing is not None and pairing.params is None else ''
         with self._lock:
             devices = []
             for t in sorted(self._targets.values(), key=lambda d: (not d.online, d.name.casefold())):
                 t.paired = t.id in paired
-                devices.append(t.to_dict(active=(t.id == active_id)))
+                devices.append({**t.to_dict(active=(t.id == active_id)), 'pairing': t.id == pairing_id})
             session_copy = dict(self._session_info)
         return {
             'enabled': self.enabled,
@@ -1329,10 +1458,11 @@ class CastingService:
             'encoder': screencast_encoder_label() if self.enabled else 'Software (H.264)',
             'devices': devices,
             'session': session_copy,
-            'pairingRequest': dict(self._pending_pair_request) if self._pending_pair_request else None,
+            'pairingRequest': dict(pairing.request) if pairing is not None and pairing.request else None,
             'error': self.error,
             'errorTarget': self.error_target,
             'note': self.note,
+            'noteTarget': self.note_target,
         }
 
     # --- Private AF_UNIX control socket for Watch, Listen & Files ---
@@ -1424,6 +1554,7 @@ class CastingService:
 
     def shutdown(self) -> None:
         self._stopped = True
+        self.cancel_pairing()
         self.stop(quiet=True)
         srv, self._sock = self._sock, None
         if srv is not None:

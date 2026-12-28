@@ -682,6 +682,7 @@ class MirroringProcess:
         self.sound = False                       # whether what plays on this computer travels with the picture
         self.stats: dict = {}
         self._settled = threading.Event()        # playing, failed or gone
+        self._patience = 0.0                     # how much longer it may take: somebody is being asked there
         self._playing = False
         self._stopping = False
         self.proc = subprocess.Popen(
@@ -715,6 +716,8 @@ class MirroringProcess:
                     explained = True
                 elif kind == 'ended':
                     explained = True
+                elif kind == 'waiting':
+                    self._patience = float(event.get('seconds') or 0.0)
                 if kind in ('playing', 'error', 'ended'):
                     self._settled.set()
                 if not self._stopping:
@@ -728,11 +731,15 @@ class MirroringProcess:
     def wait_until_playing(self, timeout: float) -> bool:
         """True once the receiver has confirmed a first frame."""
         self._settled.wait(timeout)
+        if self._patience:
+            self._settled.wait(self._patience)
         return self._playing and not self.error
 
     def stop(self) -> None:
         self._stopping = True
         proc = self.proc
+        if not self._playing:
+            proc.terminate()                 # it may be waiting for the receiver, and hears nothing else until then
         try:
             proc.stdin.close()               # the end of its input is the end of the session
         except OSError:
