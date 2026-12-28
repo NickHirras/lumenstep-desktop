@@ -82,7 +82,8 @@ The code-built and visual starters have distinct sources. Interface Builder edit
 | Drawn, single-selection lists | [LMRowList](LumenRowList.h) | Publish stable row keys. Supply names, frames, selection and activation. Enable `setTracksHoveredRow:YES` for built-in spring hover washes. The kit handles keyboard movement, focus and accessibility. |
 | Photo grids and filmstrips | [LMImageCollection](LumenImageCollection.h) | One ordered selection, shared geometry, virtual items and activation. |
 | Transfer feedback | [LMTransferStatus](LumenProgress.h) | Reserve a status line next to progress and recovery controls. |
-| Pressure-sensitive ink | [LumenInk.h](LumenInk.h) · `LMInkSample`, `LMInkOutline`, `LMInkDistanceToSegment` | Keep the original samples and [fill a derived path](#ink-on-a-canvas). |
+| Object alignment and snapping | [LumenCanvas.h](LumenCanvas.h) · `LMCanvasProject`, `LMCanvasArrange`, `LMCanvasSnapDelta` | [Move canvas objects](#canvas-zoom) in document coordinates. |
+| Pressure-sensitive ink | [LumenInk.h](LumenInk.h) · `LMInkSample`, `LMInkStyledOutline`, `LMInkDistanceToSegment` | Keep the original samples and [fill a derived path](#ink-on-a-canvas). |
 | Live measurements | [LumenChart.h](LumenChart.h) · `LMChartMeasure`, `LMChartPoint`, `LMChartDraw` | Supply a fixed number of time slots in a flipped view. Send samples oldest first with `NAN` for missing observations. Keep the sampling interval, visible units and accessible summary in the app. See the [Activity Monitor example](../activity/README.md#using-the-chart-in-another-view). |
 | Short unquantified waits (`< 5 s`) | [LMLoadingIndicator](LumenProgress.h) | Expressive 7-shape morphing busy indicator (`setContained:NO` inline or `setContained:YES` tonal circle). Pair with a concise verb label and gate behind `setWorkingDelayed:YES`. |
 | Measured and sustained work | [LMProgress](LumenProgress.h) | Linear (`LMProgressStyleLinear`) or circular (`LMProgressStyleCircular`), wavy (`setWavy:YES`) or flat (`setWavy:NO`), confirmed units, traveling wave and accessible counts. The owner supplies the operation, result and recovery. |
@@ -197,6 +198,8 @@ LMInkSample stroke[] = {{{12, 18}, .3}, {{24, 19}, .9}, {{36, 26}, .4}};
 [LMInkOutline(stroke, 3, 3.0) fill];
 ```
 
+For stabilization, pass `LMInkRaw`, `LMInkBalanced` or `LMInkSteady` to `LMInkStyledOutline(samples, count, width, tilts, grain, fountain, smoothing)`. The optional tilt array has one pair of degrees per sample. Pass a second path for pencil grain or set `fountain` for a tapered elliptical nib. The original `LMInkOutline` uses Balanced. Keep the choice with each stroke and reuse it in export.
+
 Fill once so a translucent marker has even opacity. For PDF or SVG export using Cairo, import [LumenInkCairo.h](LumenInkCairo.h), call `LMInkAppendPath(cr, path)` and fill. See [Notes](../notes/LNCanvas.m) for anchored zoom and pen selection and [the test](ink-test.m) for dots, pressure and reversals.
 
 ## Canvas zoom
@@ -204,6 +207,8 @@ Fill once so a translucent marker has even opacity. For PDF or SVG export using 
 Use [LumenScroll.h](LumenScroll.h) with [Zoom without losing the point](../docs/hig/README.md#zoom-without-losing-the-point). Preview and Editor share `LMZoomSteps(event)` and `LMZoomBySteps(scale, steps)`. A detent or 100 surface units makes one step. Preserve fractions. Ignore momentum when zooming.
 
 For a canvas, call `LMCanvasFit(usable, content, widthOnly)` after laying out the clip view. Zero means Fit is unavailable. Keep the displayed scale as the initial floor if it is below 25%. On manual zoom capture the clip origin, pointer relative to that origin and the old page origin. Relayout once, then scroll to `LMZoomOrigin(origin, pointer, oldPage, newPage, newScale/oldScale)`. AppKit clamps at the edges. The two page origins account for centering, gutters and preceding pages. Use the viewport center for keyboard commands.
+
+For alignment, project each selected rectangle onto one axis with `LMCanvasProject`. Apply the offsets from `LMCanvasArrange` by original index. Cache unselected target rectangles at press time. On each drag, pass the starting selection bounds, total displacement and `LMDragThreshold / zoom` to `LMCanvasSnapDelta`. Draw only finite guide coordinates. Recompute attached endpoints from the resulting geometry. See [Notes arrangement](../notes/LNArrange.h) and the [pen guidelines](../docs/hig/pen.md).
 
 ## Loading and progress
 

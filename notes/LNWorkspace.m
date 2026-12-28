@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LNWorkspace.h"
+#import "LNCanvas.h"
+#import "../kit/LumenMenu.h"
 #import "../kit/LumenFloating.inc"
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenPaneDivider.inc"
@@ -18,6 +20,9 @@
 - (void)arrange;
 - (void)refreshList;
 - (void)pressed:(LMBarButton *)sender;
+- (void)refreshInk;
+- (void)dismissInk;
+- (void)pickInk:(LMBarButton *)sender;
 @end
 
 static NSString *LNTrim(NSString *s) {
@@ -213,15 +218,43 @@ static NSTextField *LNHeading(NSView *host, NSString *text) {
 @end
 
 // Drawing-specific symbols share the bar's focus, press and selected states.
+static NSString *const toolNames[] = {@"Pen",@"Highlighter",@"Eraser",@"Select",@"Text",@"Checklist",@"Shapes",@"Pan"};
+static NSString *const toolIDs[] = {@"pen",@"highlighter",@"eraser",@"select",@"text",@"check",@"shapes",@"hand"};
+static NSString *const shapeNames[] = {@"Rectangle",@"Ellipse",@"Diamond",@"Line",@"Arrow",@"Elbow Connector"};
+static NSString *const shapeIDs[] = {@"rect",@"ellipse",@"diamond",@"line",@"arrow",@"elbow"};
+static NSString *const tipNames[] = {@"Pen",@"Fountain Pen",@"Fineliner",@"Pencil",@"Highlighter"};
+static NSString *const tipIDs[] = {@"pen",@"fountain",@"fineliner",@"pencil",@"highlighter"};
+static NSString *const inkNames[] = {@"Automatic",@"Midnight",@"Ocean",@"Teal",@"Leaf",@"Ochre",@"Coral",@"Violet",@"White"};
+// Authored pigments stay the same across appearances.
+static NSString *const pigments[] = {@"", @"#25324A",@"#2867D6",@"#007F83",@"#42844D",@"#D58C19",@"#D54350",@"#8951C3",@"#FFFFFF"};
+enum {
+    LNTipCount = sizeof(tipIDs)/sizeof(*tipIDs),
+    LNColorCount = sizeof(pigments)/sizeof(*pigments),
+    LNShapeCount = sizeof(shapeIDs)/sizeof(*shapeIDs)
+};
+
+static NSInteger LNTip(NSString *name) {
+    for (NSInteger i=0; i<LNTipCount; i++) if ([name isEqual:tipIDs[i]]) return i;
+    return NSNotFound;
+}
+
+static NSColor *LNInkColor(NSString *hex, NSString *tip) {
+    return [hex length] ? LMColorFromHex(hex) : [tip isEqual:@"highlighter"] ? LMColorAccent() : LMColorInk();
+}
+
 @interface LNInkButton : LMBarButton {
     NSColor *swatch;
+    NSString *symbol;
+    CGFloat width;
 }
-- (void)setSwatch:(NSColor *)value;
+- (void)setSymbol:(NSString *)name color:(NSColor *)value width:(CGFloat)size;
 @end
 
 @implementation LNInkButton
-- (void)dealloc { [swatch release]; [super dealloc]; }
-- (void)setSwatch:(NSColor *)value {
+- (void)dealloc { [symbol release]; [swatch release]; [super dealloc]; }
+- (void)setSymbol:(NSString *)name color:(NSColor *)value width:(CGFloat)size {
+    [symbol release]; symbol = [name copy];
+    width = size;
     [value retain]; [swatch release]; swatch = value;
     [self setNeedsDisplay:YES];
 }
@@ -244,10 +277,10 @@ static NSTextField *LNHeading(NSView *host, NSString *text) {
     if ([self icon] >= 0) return;
     NSRect box = NSMakeRect(NSMidX([self bounds])-LMSizeIcon/2,NSMidY([self bounds])-LMSizeIcon/2,LMSizeIcon,LMSizeIcon);
     NSColor *ink = [self accessibilitySelected] ? LMColorAccentText() : LMColorInk();
-    if (swatch) {
+    if ([command isEqual:@"Ink color"]) {
         NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:box];
         [LMColorMuted() setStroke]; [ring stroke];
-        [swatch setFill]; [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(box,2,2)] fill];
+        [swatch setFill]; [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(box,LMStrokeFocus,LMStrokeFocus)] fill];
         return;
     }
     [NSGraphicsContext saveGraphicsState];
@@ -258,7 +291,24 @@ static NSTextField *LNHeading(NSView *host, NSString *text) {
     [path setLineWidth:LMStrokeIcon];
 #define MOVE(x,y) [path moveToPoint:NSMakePoint(x,y)]
 #define LINE(x,y) [path lineToPoint:NSMakePoint(x,y)]
-    if ([command isEqual:@"highlighter"]) {
+    if ([command isEqual:@"pen"]) {
+        if ([symbol isEqual:@"fountain"]) {
+            MOVE(3,15); LINE(5,6); LINE(11,4); LINE(16,9); LINE(14,15); LINE(3,15);
+            MOVE(3,15); LINE(9,10); MOVE(12,2); LINE(18,8);
+        } else if ([symbol isEqual:@"fineliner"]) {
+            MOVE(3,15); LINE(6,12); MOVE(5,10); LINE(13,2); LINE(17,6); LINE(9,14);
+            [path closePath]; MOVE(11,4); LINE(15,8);
+        } else {
+            MOVE(3,15); LINE(4,11); LINE(13,2); LINE(17,6); LINE(8,15);
+            [path closePath]; MOVE(11,4); LINE(15,8);
+            if ([symbol isEqual:@"pencil"]) { MOVE(4,11); LINE(8,15); }
+        }
+        // The nib stays legible even when the pigment matches the toolbar.
+        CGFloat h = MIN(4,1+width/3);
+        NSBezierPath *sample = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(3,18-h/2,14,h)
+            xRadius:h/2 yRadius:h/2];
+        [LMColorMuted() setStroke]; [sample stroke]; [swatch setFill]; [sample fill];
+    } else if ([command isEqual:@"highlighter"]) {
         MOVE(5,11); LINE(13,3); LINE(17,7); LINE(9,15); [path closePath];
         MOVE(6,12); LINE(3,15); LINE(7,15); LINE(8,14); MOVE(3,18); LINE(16,18);
     } else if ([command isEqual:@"eraser"]) {
@@ -268,12 +318,20 @@ static NSTextField *LNHeading(NSView *host, NSString *text) {
         MOVE(4,3); LINE(17,10); LINE(11,11); LINE(8,17); [path closePath];
     } else if ([command isEqual:@"text"]) {
         MOVE(3,7); LINE(3,4); LINE(17,4); LINE(17,7); MOVE(10,4); LINE(10,16); MOVE(7,16); LINE(13,16);
-    } else if ([command isEqual:@"rect"]) {
+    } else if ([symbol isEqual:@"rect"]) {
         [path appendBezierPathWithRoundedRect:NSMakeRect(2.5,4,15,12) xRadius:2 yRadius:2];
-    } else if ([command isEqual:@"ellipse"]) {
+    } else if ([symbol isEqual:@"ellipse"]) {
         [path appendBezierPathWithOvalInRect:NSMakeRect(2.5,4,15,12)];
-    } else if ([command isEqual:@"arrow"]) {
-        MOVE(3,17); LINE(16,4); LINE(16,11); MOVE(16,4); LINE(9,4);
+    } else if ([symbol isEqual:@"diamond"]) {
+        MOVE(2,10); LINE(10,2); LINE(18,10); LINE(10,18); [path closePath];
+    } else if ([symbol isEqual:@"arrow"] || [symbol isEqual:@"line"]) {
+        MOVE(3,17); LINE(16,4);
+        if ([symbol isEqual:@"arrow"]) { LINE(16,11); MOVE(16,4); LINE(9,4); }
+    } else if ([symbol isEqual:@"elbow"]) {
+        MOVE(3,16); LINE(3,8); LINE(17,8); MOVE(13,4); LINE(17,8); LINE(13,12);
+    } else if ([command isEqual:@"shapes"]) {
+        [path appendBezierPathWithOvalInRect:NSMakeRect(2,2,9,9)];
+        [path appendBezierPathWithRoundedRect:NSMakeRect(9,9,9,9) xRadius:2 yRadius:2];
     } else if ([command isEqual:@"hand"]) {
         MOVE(6,11); LINE(6,5); LINE(8.5,5); LINE(8.5,10); LINE(8.5,3); LINE(11,3); LINE(11,10);
         LINE(11,4); LINE(13.5,4); LINE(13.5,10); LINE(13.5,6); LINE(16,6); LINE(16,14);
@@ -283,6 +341,245 @@ static NSTextField *LNHeading(NSView *host, NSString *text) {
 #undef LINE
     [ink setStroke]; [path stroke];
     [NSGraphicsContext restoreGraphicsState];
+}
+@end
+
+// Use the canvas decoder even for the smallest sample. Cache the two paths
+// while the chooser is open so a hover or focus ring never rebuilds them.
+@interface LNInkChoice : LMBarButton {
+    NSArray *layers;
+    NSColor *pigment;
+    NSString *caption;
+}
+- (void)previewTip:(NSString *)tip width:(CGFloat)width smoothing:(NSInteger)level
+             color:(NSString *)hex label:(NSString *)label;
+@end
+
+@implementation LNInkChoice
+- (void)dealloc {
+    [layers release]; [pigment release]; [caption release];
+    [super dealloc];
+}
+- (BOOL)lmDrawsSelectedStroke { return YES; }
+- (void)previewTip:(NSString *)tip width:(CGFloat)width smoothing:(NSInteger)level
+             color:(NSString *)hex label:(NSString *)label {
+    [caption release]; caption = [label copy];
+    BOOL marker = [tip isEqual:@"highlighter"] && ![command isEqual:@"color"];
+    NSColor *color = LNInkColor(hex,tip);
+    [pigment release]; pigment = [(marker ? [color colorWithAlphaComponent:.32] : color) retain];
+    if ([command isEqual:@"color"]) return;
+    BOOL size = [command isEqual:@"width"];
+    if (marker) width = size ? width*2 : MIN(LMSizeIcon, MAX(12,width*5));
+    CGFloat span = NSWidth([self bounds])-2*LMSpace3;
+    CGFloat cy = (NSHeight([self bounds]) - (label ? LMTypeCaptionHeight : 0))/2;
+    NSMutableArray *points = [NSMutableArray array];
+    for (NSInteger i=0; i<=32; i++) {
+        CGFloat t = i/32., phase = 2*M_PI*t;
+        CGFloat x = LMSpace3+span*t;
+        CGFloat y = size ? cy : cy - sin(phase)*(marker ? LMSpace1 : LMSpace2);
+        CGFloat pressure = size ? 1 : marker ? .85 : .55-.45*cos(phase);
+        [points addObject:[NSArray arrayWithObjects:[NSNumber numberWithDouble:x],[NSNumber numberWithDouble:y],
+            [NSNumber numberWithDouble:pressure],[NSNumber numberWithInt:18],[NSNumber numberWithInt:8],nil]];
+    }
+    NSDictionary *stroke = [NSDictionary dictionaryWithObjectsAndKeys:tip,@"brush",points,@"points",
+        [NSNumber numberWithInteger:level],@"smoothing",nil];
+    [layers release]; layers = [LNInkLayers(stroke,width) retain];
+}
+- (void)drawRect:(NSRect)damage {
+    [super drawRect:damage];
+    NSRect b = [self bounds];
+    if ([command isEqual:@"color"]) {
+        CGFloat d = LMSpace6;
+        NSRect dot = NSMakeRect(round(NSMidX(b)-d/2),round(NSMidY(b)-d/2),d,d);
+        NSBezierPath *circle = [NSBezierPath bezierPathWithOvalInRect:dot];
+        [pigment setFill]; [circle fill];
+        if (![self tag]) {
+            [NSGraphicsContext saveGraphicsState];
+            [circle addClip];
+            [LMColorSurfaceBg() setFill]; NSRectFill(NSMakeRect(NSMidX(dot),NSMinY(dot),d/2,d));
+            [NSGraphicsContext restoreGraphicsState];
+        }
+        [LMColorMuted() setStroke]; [circle stroke];
+        if (marked) {
+            NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(dot,-LMSpace1,-LMSpace1)];
+            [LMColorAccentText() setStroke]; [ring setLineWidth:LMStrokeFocus]; [ring stroke];
+        }
+        return;
+    }
+    [NSGraphicsContext saveGraphicsState];
+    NSBezierPath *outline = [layers firstObject];
+    // Keep white and very dark authored strokes visible on either appearance.
+    unsigned rgb = lmPackRgb([pigment redComponent],[pigment greenComponent],[pigment blueComponent]);
+    if (LMContrastRatio(rgb,palette.controlBg)<2) {
+        NSRect sample = NSInsetRect(b,LMSpace2,LMSpace1+LMStrokeFocus);
+        if (caption) sample.size.height -= LMTypeCaptionHeight;
+        LMFill(sample,palette.ink,LMRadiusControl);
+    }
+    if ([layers count]==2) {
+        [[pigment colorWithAlphaComponent:LNPencilBaseOpacity] setFill]; [outline fill]; [outline addClip];
+        [[pigment colorWithAlphaComponent:LNPencilGrainOpacity] setFill]; [[layers lastObject] fill];
+    } else { [pigment setFill]; [outline fill]; }
+    [NSGraphicsContext restoreGraphicsState];
+    if (caption) {
+        CGFloat w = ceil([[self font] widthOfString:caption])+LMStrokeFocus;
+        LMDrawLabel(caption,NSMakeRect(round(NSMidX(b)-w/2),NSMaxY(b)-LMTypeCaptionHeight-LMSpace1,
+            w,LMTypeCaptionHeight),[self font],marked ? LMColorAccentText() : LMColorInk());
+    }
+}
+@end
+
+// A transient sibling of the canvas. Settings take effect immediately and
+// can be combined with one hand before returning to the paper.
+@interface LNInkChooser : NSView {
+    NSRect plate;
+    NSTextField *heading, *detail;
+    LMBarButton *done, *aids, *smooth;
+    NSArray *buttons;
+}
+- (id)initIn:(LNWorkspace *)owner;
+- (void)placeAbove:(NSRect)bar inPane:(NSRect)pane scale:(CGFloat)scale;
+- (void)displayTip:(NSInteger)tip width:(CGFloat)width color:(NSString *)hex
+         smoothing:(NSInteger)level title:(NSString *)title;
+- (void)focusTip:(NSInteger)tip;
+@end
+
+@implementation LNInkChooser
+- (id)initIn:(LNWorkspace *)owner {
+    if ((self = [super initWithFrame:[owner bounds]])) {
+        heading = LNHeading(self,@"");
+        detail = LNHeading(self,@"");
+        NSMutableArray *items = [NSMutableArray array];
+        for (NSInteger group=0; group<3; group++) {
+            NSInteger count = group==0 ? LNTipCount : group==1 ? LNWidthCount : LNColorCount;
+            for (NSInteger i=0; i<count; i++) {
+                LNInkChoice *b = [[[LNInkChoice alloc] initWithFrame:NSZeroRect] autorelease];
+                NSString *key = group==0 ? @"tool" : group==1 ? @"width" : @"color";
+                [b configure:key label:@"" selected:NO palette:LMPaletteCurrent()];
+                [b setTag:i];
+                [b setToolTip:group==0 ? tipNames[i] : group==1 ? LNWidthNames[i] : inkNames[i]];
+                [self addSubview:b]; [items addObject:b];
+            }
+        }
+        smooth = LNButton(self,@"Smoothing",@"",LMIconChevronDown,owner);
+        aids = LNButton(self,@"Drawing aids",@"Drawing aids",LMIconSliders,owner);
+        done = LNButton(self,@"Done",@"Done",LMIconCheck,owner);
+        [smooth setTonal:YES]; [aids setTonal:YES];
+        [items addObject:smooth]; [items addObject:aids]; [items addObject:done];
+        buttons = [items copy];
+        NSView *previous = done;
+        for (LMBarButton *b in buttons) {
+            [b setTarget:owner]; [b setAction:@selector(pickInk:)];
+            [previous setNextKeyView:b]; previous = b;
+        }
+        [owner addSubview:self];
+        LMWindowRefreshOccludedTracking([owner window]);
+    }
+    return self;
+}
+- (void)dealloc { [buttons release]; [super dealloc]; }
+- (BOOL)isFlipped { return YES; }
+- (BOOL)lumenBlocksScrollMomentum { return YES; }
+- (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
+- (NSString *)accessibilityLabel { return @"Ink"; }
+- (void)placeAbove:(NSRect)bar inPane:(NSRect)pane scale:(CGFloat)scale {
+    [self setFrame:[[self superview] bounds]];
+    CGFloat gap = LMSpace1, pad = LMSpace3, row = LMSizeTouchTarget;
+    CGFloat w = MIN(LNColorCount*row+(LNColorCount-1)*gap,NSWidth(pane)-2*(pad+LMSpace2));
+    BOOL wrap = w < LNColorCount*row+(LNColorCount-1)*gap;
+    BOOL rtl = LMViewIsRTL(self);
+    NSFont *small = LMFont(LMTypeCaptionSize*scale,NO);
+    CGFloat tipHeight = row;
+    BOOL labels = scale==1 && [small widthOfString:@"Fountain Pen"]+2*gap <= (w-(LNTipCount-1)*gap)/LNTipCount;
+    if (labels) tipHeight += LMTypeCaptionHeight;
+    CGFloat h = 2*pad + (wrap ? 4 : 3)*(row+gap) + 2*tipHeight+gap;
+    CGFloat x = round(NSMidX(pane)-w/2-pad), y = MAX(LMSpace2,NSMinY(bar)-LMSpace2-h);
+    plate = NSMakeRect(x,y,w+2*pad,h);
+    NSRect content = NSInsetRect(plate,pad,pad);
+    [heading setFont:LMFont(LMTypeCardTitleSize*scale,YES)];
+    [heading setTextColor:LMColorInk()];
+    [detail setFont:LMFont(LMTypeMetadataSize*scale,NO)];
+    [detail setTextColor:LMColorMuted()];
+    for (LMBarButton *b in buttons) [b setFont:LMFont(LMTypeActionSize*scale,NO)];
+    [done setTitle:wrap || scale>1 ? @"" : @"Done"];
+    CGFloat end = MAX(row,[done fittingSize].width);
+    CGFloat detailH = scale*(LMTypeMetadataHeight+LMTypeCardTitleHeight)<=row ? ceil(LMTypeMetadataHeight*scale) : 0;
+    LNPlace(heading,LNBox(content,gap,0,w-end-2*gap,row-detailH,rtl));
+    LNPlace(detail,LNBox(content,gap,row-detailH,w-end-2*gap,detailH,rtl));
+    LNPlace(done,LNBox(content,w-end,0,end,row,rtl));
+    CGFloat top = row+gap;
+    NSUInteger index = 0;
+    for (NSInteger group=0; group<(wrap ? 4 : 3); group++) {
+        NSInteger n = group==0 ? LNTipCount : group==1 ? LNWidthCount :
+                      !wrap ? LNColorCount : group==2 ? 5 : LNColorCount-5;
+        CGFloat height = group<2 ? tipHeight : row;
+        CGFloat step = (w+gap)/n;
+        for (NSInteger i=0; i<n; i++) {
+            LMBarButton *b = [buttons objectAtIndex:index++];
+            [b setFont:small];
+            LNPlace(b,LNBox(content,round(i*step),top,round((i+1)*step)-round(i*step)-gap,height,rtl));
+        }
+        top += height+gap;
+    }
+    [aids setTitle:@"Drawing aids"];
+    // Reserve the longest single value before deciding whether the second
+    // button needs its icon-only form. Keep both targets still while picking.
+    [smooth setTitle:@"Balanced"];
+    if ([aids fittingSize].width + gap + [smooth fittingSize].width > w) [aids setTitle:@""];
+    end = MAX(row,[aids fittingSize].width);
+    LNPlace(smooth,LNBox(content,0,top,w-gap-end,row,rtl));
+    LNPlace(aids,LNBox(content,w-end,top,end,row,rtl));
+    [self setNeedsDisplay:YES];
+}
+- (void)displayTip:(NSInteger)tip width:(CGFloat)width color:(NSString *)hex
+         smoothing:(NSInteger)level title:(NSString *)title {
+    [heading setStringValue:tipNames[tip]];
+    [detail setStringValue:title];
+    LMPalette p = LMPaletteCurrent();
+    for (LNInkChoice *b in buttons) {
+        if (b==smooth || b==aids || b==done) continue;
+        NSInteger i = [b tag];
+        BOOL brush = [[b command] isEqual:@"tool"], size = [[b command] isEqual:@"width"];
+        BOOL chosen = brush ? tip==i : size ? width==[LNWidths[i] doubleValue] : [hex isEqual:pigments[i]];
+        [b configure:[b command] label:@"" selected:chosen palette:p];
+        NSString *label = NSHeight([b bounds])>LMSizeTouchTarget ? [b toolTip] : nil;
+        [b previewTip:tipIDs[brush ? i : tip] width:size ? [LNWidths[i] doubleValue] : width
+            smoothing:level color:brush || size ? hex : pigments[i] label:label];
+    }
+    NSString *name = [@"Smoothing · " stringByAppendingString:smoothingNames[level]];
+    [smooth configure:@"Smoothing" label:name selected:NO palette:p];
+    if ([smooth fittingSize].width>NSWidth([smooth bounds])) [smooth setTitle:smoothingNames[level]];
+    [smooth setToolTip:name];
+    [aids configure:[aids command] label:[aids title] selected:NO palette:p];
+    [done configure:[done command] label:[done title] selected:NO palette:p];
+}
+- (void)focusTip:(NSInteger)tip { [[self window] makeFirstResponder:[buttons objectAtIndex:tip]]; }
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    LMFill(plate,p.border,LMRadiusOverlay);
+    LMFill(NSInsetRect(plate,LMStrokeRule,LMStrokeRule),p.controlBg,LMRadiusOverlay-LMStrokeRule);
+}
+- (void)mouseDown:(NSEvent *)event {
+    if (!NSPointInRect([self convertPoint:[event locationInWindow] fromView:nil],plate))
+        [(LNWorkspace *)[self superview] dismissInk];
+}
+- (void)rightMouseDown:(NSEvent *)event { [self mouseDown:event]; }
+- (void)otherMouseDown:(NSEvent *)event { [self mouseDown:event]; }
+- (void)scrollWheel:(NSEvent *)event {}
+- (void)mouseMoved:(NSEvent *)event {}
+- (void)cancelOperation:(id)sender { [(LNWorkspace *)[self superview] dismissInk]; }
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if ([[event charactersIgnoringModifiers] isEqual:@"\033"]) { [self cancelOperation:nil]; return YES; }
+    return [super performKeyEquivalent:event];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *key = [event charactersIgnoringModifiers];
+    unichar c = [key length] ? [key characterAtIndex:0] : 0;
+    if (c==27) { [(LNWorkspace *)[self superview] dismissInk]; return; }
+    id focus = [[self window] firstResponder];
+    if (c==NSLeftArrowFunctionKey || c==NSRightArrowFunctionKey) {
+        if ((c==NSLeftArrowFunctionKey)!=LMViewIsRTL(self)) [[self window] selectKeyViewPrecedingView:focus];
+        else [[self window] selectKeyViewFollowingView:focus];
+    } else [super keyDown:event];
 }
 @end
 
@@ -375,14 +672,6 @@ static NSTextField *LNHeading(NSView *host, NSString *text) {
 }
 @end
 
-static NSString *const toolNames[] = {@"Pen",@"Highlighter",@"Eraser",@"Select",@"Text",@"Checklist",
-    @"Rectangle",@"Ellipse",@"Arrow",@"Pan"};
-static NSString *const toolIDs[] = {@"pen",@"highlighter",@"eraser",@"select",@"text",@"check",
-    @"rect",@"ellipse",@"arrow",@"hand"};
-static NSString *const inkNames[] = {@"Midnight",@"Ocean",@"Teal",@"Leaf",@"Ochre",@"Coral",@"Violet",@"White"};
-// Authored pigments stay the same across appearances.
-static NSString *const pigments[] = {@"#25324A",@"#2867D6",@"#007F83",@"#42844D",@"#D58C19",@"#D54350",@"#8951C3",@"#FFFFFF"};
-
 @implementation LNWorkspace
 - (LMBarField *)field:(NSString *)label {
     Class fieldClass = [label isEqual:@"Note title"] ? [LNTitleField class] : [LMBarField class];
@@ -419,7 +708,6 @@ static NSString *const pigments[] = {@"#25324A",@"#2867D6",@"#007F83",@"#42844D"
     for (NSUInteger i=0; i<sizeof(toolIDs)/sizeof(*toolIDs); i++) {
         LNInkButton *b = [[[LNInkButton alloc] initWithFrame:NSZeroRect] autorelease];
         [b configure:toolIDs[i] label:@"" selected:NO palette:LMPaletteCurrent()];
-        if (i==0) [b setIcon:LMIconEdit];
         if (i==5) [b setIcon:LMIconCheck];
         [b setToolTip:toolNames[i]];
         [b setTarget:self]; [b setAction:@selector(pressed:)];
@@ -427,17 +715,17 @@ static NSString *const pigments[] = {@"#25324A",@"#2867D6",@"#007F83",@"#42844D"
     }
     tools = [buttons copy];
     more = [palette addItemWithTitle:@"" icon:LMIconEllipsis command:@"More tools" target:self action:@selector(pressed:)];
-    [palette addSeparator];
     color = [[[LNInkButton alloc] initWithFrame:NSZeroRect] autorelease];
     [color configure:@"Ink color" label:@"" selected:NO palette:LMPaletteCurrent()];
     [color setTarget:self]; [color setAction:@selector(pressed:)];
     [palette addControl:color];
-    [palette addSeparator];
     undo = [palette addItemWithTitle:@"" icon:LMIconUndo command:@"Undo" target:self action:@selector(pressed:)];
     redo = [palette addItemWithTitle:@"" icon:LMIconRedo command:@"Redo" target:self action:@selector(pressed:)];
-    keep = [palette addItemWithTitle:@"" icon:LMIconPin command:@"Keep selection as a linked note" target:self action:@selector(pressed:)];
-    ask = [palette addItemWithTitle:@"" icon:LMIconChip command:@"Ask Assistant about selection" target:self action:@selector(pressed:)];
-    [keep setHidden:YES]; [ask setHidden:YES];
+    selection = [palette addItemWithTitle:@"" icon:LMIconSliders command:@"Selection actions"
+                                    target:self action:@selector(pressed:)];
+    [selection setHidden:YES];
+    drawingOptions = [NSMutableSet new];
+    smoothing = LMInkBalanced;
     strokeWidth = 2.5;
     [self setInkColor:@""];
     [self setTool:@"pen"];
@@ -492,7 +780,7 @@ static NSString *const pigments[] = {@"#25324A",@"#2867D6",@"#007F83",@"#42844D"
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [search setDelegate:nil]; [titleField setDelegate:nil]; [collection setDelegate:nil];
     [notes release]; [currentID release]; [filter release]; [memberships release];
-    [tools release]; [tool release]; [ink release]; [positions release]; [query release];
+    [drawingOptions release]; [tools release]; [tool release]; [ink release]; [positions release]; [query release];
     [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
@@ -518,28 +806,68 @@ static NSString *const pigments[] = {@"#25324A",@"#2867D6",@"#007F83",@"#42844D"
                               heading || f==titleField)];
         }
     }
-    [self setInkColor:ink];
+    if (!chooser) [self refreshInk];
     [list setNeedsDisplay:YES]; [folders setNeedsDisplay:YES];
     [self arrange];
 }
-- (void)setInkWidth:(CGFloat)width { strokeWidth=width; }
-- (void)setInkColor:(NSString *)hex {
-    NSString *next = [hex uppercaseString];
-    [next retain]; [ink release]; ink = next;
-    [(LNInkButton *)color setSwatch:[ink length] ? LMColorFromHex(ink) : LMColorInk()];
+- (NSInteger)currentTip {
+    return [tool isEqual:@"highlighter"] ? LNTipCount-1 : penTip;
+}
+- (void)refreshInk {
+    NSInteger tip = [self currentTip];
     NSString *name = [ink length] ? ink : @"Automatic";
-    for (NSUInteger i=0; i<sizeof(pigments)/sizeof(*pigments); i++)
-        if ([ink isEqual:pigments[i]]) name = inkNames[i];
-    [color setToolTip:[NSString stringWithFormat:@"Ink color, %@ · Pen and stroke width",name]];
+    for (NSUInteger i=0; i<LNColorCount; i++) if ([ink isEqual:pigments[i]]) name = inkNames[i];
+    NSString *size = @"";
+    for (NSUInteger i=0; i<LNWidthCount; i++) if (strokeWidth==[LNWidths[i] doubleValue]) size = LNWidthNames[i];
+    NSString *summary = [NSString stringWithFormat:@"%@ · %@",size,name];
+    [(LNInkButton *)color setSymbol:nil color:LNInkColor(ink,tipIDs[tip]) width:strokeWidth];
+    [color setToolTip:[NSString stringWithFormat:@"Ink color, %@ · %@ · %@ · %@",name,tipNames[tip],size,smoothingNames[smoothing]]];
+    LNInkButton *pen = [tools firstObject];
+    [pen setSymbol:tipIDs[penTip] color:LNInkColor(ink,tipIDs[penTip]) width:strokeWidth];
+    [pen setToolTip:[NSString stringWithFormat:@"%@ · %@ · %@",tipNames[penTip],size,name]];
+    [chooser displayTip:tip width:strokeWidth color:ink smoothing:smoothing title:summary];
+}
+- (void)setInkWidth:(CGFloat)width { strokeWidth=width; [self refreshInk]; }
+- (void)setInkColor:(NSString *)hex {
+    NSString *next = [hex uppercaseString] ?: @"";
+    [next retain]; [ink release]; ink = next;
+    [self refreshInk];
+}
+- (void)setSmoothing:(NSInteger)level {
+    smoothing = MAX(LMInkRaw,MIN(LMInkSteady,level));
+    [self refreshInk];
+}
+- (void)setOption:(NSString *)option enabled:(BOOL)enabled {
+    if (enabled) [drawingOptions addObject:option]; else [drawingOptions removeObject:option];
 }
 - (void)setTool:(NSString *)name {
     if ([tool isEqual:name]) return;
     [tool release]; tool = [name copy];
-    BOOL tip = [tool isEqual:@"pencil"] || [tool isEqual:@"fineliner"];
-    for (LMBarButton *b in tools)
-        [b configure:[b command] label:@"" selected:[(tip ? @"pen" : tool) isEqual:[b command]] palette:LMPaletteCurrent()];
-    [[tools firstObject] setToolTip:tip ? [tool capitalizedString] : @"Pen"];
+    NSInteger tip = LNTip(tool);
+    NSString *active = tool;
+    if (tip!=NSNotFound && ![tool isEqual:@"highlighter"]) { penTip=tip; active=@"pen"; }
+    NSString *shapesTitle = @"Shapes";
+    for (NSInteger i=0; i<LNShapeCount; i++) if ([tool isEqual:shapeIDs[i]]) {
+        active=@"shapes"; shapesTitle=[@"Shapes, " stringByAppendingString:shapeNames[i]];
+    }
+    for (LNInkButton *b in tools) {
+        [b configure:[b command] label:@"" selected:[active isEqual:[b command]] palette:LMPaletteCurrent()];
+        if ([[b command] isEqual:@"shapes"]) {
+            [b setSymbol:[b accessibilitySelected] ? tool : nil color:nil width:0];
+            [b setToolTip:shapesTitle];
+        }
+    }
     if (review) [self arrange];
+    if (!chooser) [self refreshInk];
+}
+// Keep these actions in the responder chain ahead of the window's own
+// undo manager. An active text editor still gets the first chance.
+- (void)undo:(id)sender { [delegate workspaceAction:@"undo" value:nil]; }
+- (void)redo:(id)sender { [delegate workspaceAction:@"redo" value:nil]; }
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (sel_isEqual([item action],@selector(undo:))) return [undo isEnabled];
+    if (sel_isEqual([item action],@selector(redo:))) return [redo isEnabled];
+    return YES;
 }
 - (void)setCanUndo:(BOOL)canUndo redo:(BOOL)canRedo {
     [undo setEnabled:canUndo]; [redo setEnabled:canRedo];
@@ -630,6 +958,7 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
     if (![keys containsObject:filter]) { [filter release]; filter = @"all"; }
     [folders present:keys labels:names previews:nil details:facts selected:filter empty:nil];
     if (changed) {
+        [self dismissInk];
         if ([titleField currentEditor]) [titleField abortEditing];
         if ([collection currentEditor]) [collection abortEditing];
         [collection setStringValue:@""];
@@ -716,9 +1045,11 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
 - (void)layoutPalette:(NSRect)stage {
     if (!currentID || NSIsEmptyRect(stage)) return;
     [palette setHidden:NO];
-    CGFloat room = NSWidth(stage)-2*LMSpace4;
-    [palette setTouchTargets:NSHeight([self bounds])>NSWidth([self bounds])];
-    [keep setHidden:!selectedObjects]; [ask setHidden:!selectedObjects];
+    // At the minimum width, six touch targets still fit with compact margins.
+    CGFloat inset = NSWidth(stage) < LMLayoutDetailMin ? LMSpace3 : LMSpace4;
+    CGFloat room = NSWidth(stage)-2*inset;
+    [palette setTouchTargets:YES];
+    [selection setHidden:!selectedObjects];
     [more setHidden:YES];
     for (LMBarButton *b in tools) [b setHidden:NO];
     // Keep the chosen tool on the bar even when it came from the menu.
@@ -728,10 +1059,13 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
         [more setHidden:NO];
         [b setHidden:YES];
     }
-    if ([palette fittingSize].width>room) { [keep setHidden:YES]; [ask setHidden:YES]; }
-    if ([palette fittingSize].width>room) [palette setTouchTargets:NO];
-    [palette placeInBounds:stage inset:LMSpace4];
+    if ([palette fittingSize].width>room) [selection setHidden:YES];
+    [palette placeInBounds:stage inset:inset];
     [palette layoutItems];
+    if (chooser) {
+        [chooser placeAbove:[palette frame] inPane:stage scale:scale];
+        [self refreshInk];
+    }
 }
 - (void)layoutList:(NSRect)r height:(CGFloat)h rtl:(BOOL)rtl {
     BOOL visible = !NSIsEmptyRect(r);
@@ -767,7 +1101,7 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
     [focus setHidden:!visible]; [titleField setHidden:!visible];
     for (NSView *v in [NSArray arrayWithObjects:file,collection,add,paper,share,nil]) [v setHidden:!visible || !metadata];
     [canvas setHidden:!visible]; [palette setHidden:!visible];
-    if (!visible) { [review setHidden:YES]; return; }
+    if (!visible) { [self dismissInk]; [review setHidden:YES]; return; }
     CGFloat w = NSWidth(r), inset = LMSpace3, x = inset, end = w-inset;
     CGFloat y = LMSpace2, titleH = MAX(h,ceil(LMTypeTitleHeight*scale)+LMSpace2);
     CGFloat buttonY = y + floor((titleH-h)/2);
@@ -824,10 +1158,13 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
         y += h+LMSpace3;
     }
     NSRect stage = LNBox(r,0,y,w,MAX(1,NSHeight(r)-y),rtl);
-    LNPlace(canvas,stage);
+    // A fitted canvas reads both overlays during its resize callback.
+    // Place them first so a rotation never reserves the old window height.
     [self layoutPalette:stage];
-    stage.size.height = MAX(1,NSMinY([palette frame])-NSMinY(stage)-LMSpace2);
-    [review placeIn:stage scale:scale];
+    NSRect available = stage;
+    available.size.height = MAX(1,NSMinY([palette frame])-NSMinY(stage)-LMSpace2);
+    [review placeIn:available scale:scale];
+    LNPlace(canvas,stage);
 }
 - (void)arrange {
     BOOL rtl = LMViewIsRTL(self);
@@ -905,6 +1242,7 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
     [self showDetail];
 }
 - (BOOL)goBack {
+    if (chooser) { [self dismissInk]; return YES; }
     if (focused) { [self toggleFocus]; return YES; }
     if (![self singlePage] && panes.listHidden) { [self toggleSidebar]; return YES; }
     if ([search currentEditor] && [query length]) {
@@ -1034,32 +1372,79 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
         return;
     }
     if ([args count]<3 || ![[args objectAtIndex:2] isEqual:currentID]) return;
-    if ([action isEqual:@"tool"]) [self setTool:value];
-    if ([action isEqual:@"color"]) [self setInkColor:value];
     [delegate workspaceAction:action value:value];
+}
+- (void)dismissInk {
+    if (!chooser) return;
+    LNInkChooser *closing = chooser; chooser = nil;
+    if ([inkInvoker isHiddenOrHasHiddenAncestor]) inkInvoker = color;
+    if (![inkInvoker isHiddenOrHasHiddenAncestor]) [[self window] makeFirstResponder:inkInvoker];
+    inkInvoker = nil;
+    [color lumenMenuSetOpen:NO];
+    [[closing retain] autorelease];
+    [closing removeFromSuperview];
+    LMWindowRefreshOccludedTracking([self window]);
+}
+- (void)openInkFrom:(LMBarButton *)sender {
+    if (chooser) return;
+    inkInvoker = sender;
+    chooser = [[[LNInkChooser alloc] initIn:self] autorelease];
+    [color lumenMenuSetOpen:YES];
+    [chooser placeAbove:[palette frame] inPane:[canvas frame] scale:scale];
+    [self refreshInk];
+    [chooser focusTip:[self currentTip]];
+}
+- (void)pickInk:(LMBarButton *)sender {
+    NSString *key = [sender command];
+    if ([key isEqual:@"Done"]) { [self dismissInk]; return; }
+    if ([key isEqual:@"Smoothing"] || [key isEqual:@"Drawing aids"]) {
+        NSMenu *menu = [[[NSMenu alloc] initWithTitle:key] autorelease];
+        if ([key isEqual:@"Smoothing"]) {
+            for (NSInteger i=LMInkRaw; i<=LMInkSteady; i++)
+                [self addEntry:smoothingNames[i] to:menu action:@"smoothing"
+                    value:[NSString stringWithFormat:@"%ld",(long)i] checked:smoothing==i];
+        } else {
+            for (NSUInteger i=0; i<sizeof(optionIDs)/sizeof(*optionIDs); i++) {
+                BOOL on = [drawingOptions containsObject:optionIDs[i]];
+                [self addEntry:optionNames[i] to:menu action:optionIDs[i] value:on ? @"0" : @"1" checked:on];
+            }
+        }
+        [sender showMenu:menu];
+        return;
+    }
+    NSInteger i = [sender tag];
+    NSString *value = [key isEqual:@"tool"] ? tipIDs[i] : [key isEqual:@"width"] ? LNWidths[i] : pigments[i];
+    [delegate workspaceAction:key value:value];
+    if (chooser) [[self window] makeFirstResponder:sender];
+}
+- (void)fillShapes:(NSMenu *)menu {
+    for (NSUInteger i=0; i<LNShapeCount; i++)
+        [self addEntry:shapeNames[i] to:menu action:@"tool" value:shapeIDs[i] checked:[tool isEqual:shapeIDs[i]]];
+    [menu addItem:[NSMenuItem separatorItem]];
+    for (NSUInteger i=0; i<sizeof(stencilIDs)/sizeof(*stencilIDs); i++)
+        [self addEntry:stencilNames[i] to:menu action:@"stencil" value:stencilIDs[i] checked:NO];
 }
 - (void)openMenu:(LMBarButton *)sender {
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:[sender toolTip]] autorelease];
     if (sender==share) {
         [self addEntry:@"Allow Agent Access" to:menu action:@"share" value:shared ? @"0" : @"1" checked:shared];
+    } else if (sender==selection) {
+        menu = [delegate selectionMenu];
+    } else if ([[sender command] isEqual:@"shapes"]) {
+        [self fillShapes:menu];
     } else if (sender==more) {
-        for (NSUInteger i=0; i<[tools count]; i++)
-            [self addEntry:toolNames[i] to:menu action:@"tool" value:toolIDs[i] checked:[tool isEqual:toolIDs[i]]];
-        if (selectedObjects && [keep isHidden]) {
+        if (selectedObjects && [selection isHidden]) {
+            [menu setSubmenu:[delegate selectionMenu] forItem:[menu addItemWithTitle:@"Selection" action:NULL keyEquivalent:@""]];
             [menu addItem:[NSMenuItem separatorItem]];
-            [self addEntry:@"Keep Selection as Linked Note" to:menu action:@"keep" value:@"" checked:NO];
-            [self addEntry:@"Ask Assistant About Selection…" to:menu action:@"ask" value:@"" checked:NO];
         }
-    } else if (sender==color) {
-        for (NSString *name in [NSArray arrayWithObjects:@"pen",@"fineliner",@"pencil",@"highlighter",nil])
-            [self addEntry:[name capitalizedString] to:menu action:@"tool" value:name checked:[tool isEqual:name]];
-        [menu addItem:[NSMenuItem separatorItem]];
-        for (NSUInteger i=0;i<LNWidthCount;i++)
-            [self addEntry:LNWidthNames[i] to:menu action:@"width" value:LNWidths[i] checked:strokeWidth==[LNWidths[i] doubleValue]];
-        [menu addItem:[NSMenuItem separatorItem]];
-        [self addEntry:@"Automatic" to:menu action:@"color" value:@"" checked:![ink length]];
-        for (NSUInteger i=0; i<sizeof(pigments)/sizeof(*pigments); i++)
-            [self addEntry:inkNames[i] to:menu action:@"color" value:pigments[i] checked:[ink isEqual:pigments[i]]];
+        for (NSUInteger i=0; i<[tools count]; i++) {
+            if ([toolIDs[i] isEqual:@"shapes"]) [self fillShapes:LMSubmenu(menu,@"Shapes")];
+            else {
+                NSString *name = i==0 ? tipNames[penTip] : toolNames[i];
+                NSString *value = i==0 ? tipIDs[penTip] : toolIDs[i];
+                [self addEntry:name to:menu action:@"tool" value:value checked:[tool isEqual:value]];
+            }
+        }
     } else if (sender==paper) {
         for (NSString *style in [NSArray arrayWithObjects:@"plain",@"ruled",@"grid",@"dots",nil])
             [self addEntry:[style capitalizedString] to:menu action:@"paper" value:style checked:[[paper command] isEqual:style]];
@@ -1086,7 +1471,10 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
     }
     else if (sender==browse && [self singlePage]) {
         page = LMNavigation; [self arrange]; [[self window] makeFirstResponder:folders];
-    } else if (sender==more || sender==color || sender==file || sender==paper || sender==browse) {
+    } else if (sender==color || (sender==[tools firstObject] && [sender accessibilitySelected])) {
+        [self openInkFrom:sender];
+    } else if (sender==more || sender==selection || sender==file || sender==paper || sender==browse ||
+               [[sender command] isEqual:@"shapes"]) {
         [self openMenu:sender];
     } else if (sender==add) {
         NSString *name = [[LNTrim([collection stringValue]) copy] autorelease];
@@ -1100,14 +1488,12 @@ static NSString *LNFolderKey(NSString *name) { return [@"folder/" stringByAppend
         else [delegate workspaceAction:@"share" value:shared ? @"0" : @"1"];
     }
     else if ([tools containsObject:sender]) {
-        [self setTool:[sender command]];
-        [delegate workspaceAction:@"tool" value:[sender command]];
+        [delegate workspaceAction:@"tool" value:sender==[tools firstObject] ? tipIDs[penTip] : [sender command]];
     } else if ([sender superview] == notice) [self showMessage:nil];
     else if ([sender superview] == review) {
         [delegate workspaceAction:[[sender command] isEqual:@"Accept proposal"] ? @"accept" : @"dismiss" value:nil];
     } else {
-        NSString *action = sender==undo ? @"undo" : sender==redo ? @"redo" : sender==ask ? @"ask" : @"keep";
-        [delegate workspaceAction:action value:nil];
+        [delegate workspaceAction:sender==undo ? @"undo" : @"redo" value:nil];
     }
 }
 @end

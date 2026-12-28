@@ -13,20 +13,23 @@ static inline NSArray *LNInkLayers(NSDictionary *stroke, CGFloat width) {
     NSArray *points = [stroke objectForKey:@"points"];
     NSString *brush = [stroke objectForKey:@"brush"];
     BOOL pencil = [brush isEqual:@"pencil"], fixed = [brush isEqual:@"fineliner"];
+    BOOL fountain = [brush isEqual:@"fountain"];
+    NSNumber *setting = [stroke objectForKey:@"smoothing"];
+    LMInkSmoothing smoothing = [setting isKindOfClass:[NSNumber class]] ? [setting integerValue] : LMInkBalanced;
     NSUInteger count = [points count];
     LMInkSample *samples = calloc(count, sizeof(*samples));
-    NSPoint *tilts = pencil ? calloc(count, sizeof(*tilts)) : NULL;
-    if (!samples || (pencil && !tilts)) { free(samples); free(tilts); return nil; }
+    NSPoint *tilts = (pencil || fountain) ? calloc(count, sizeof(*tilts)) : NULL;
+    if (!samples || ((pencil || fountain) && !tilts)) { free(samples); free(tilts); return nil; }
     NSUInteger i = 0;
     for (NSArray *p in points) {
         samples[i].point = NSMakePoint([[p objectAtIndex:0] doubleValue], [[p objectAtIndex:1] doubleValue]);
         samples[i].pressure = fixed || [p count] < 3 ? 1 : [[p objectAtIndex:2] doubleValue];
-        if (pencil && [p count] == 5)
+        if (tilts && [p count] == 5)
             tilts[i] = NSMakePoint([[p objectAtIndex:3] doubleValue], [[p objectAtIndex:4] doubleValue]);
         ++i;
     }
     NSBezierPath *grain = pencil ? [NSBezierPath bezierPath] : nil;
-    NSBezierPath *outline = LMInkBrushOutline(samples, count, width, tilts, grain);
+    NSBezierPath *outline = LMInkStyledOutline(samples, count, width, tilts, grain, fountain, smoothing);
     free(samples); free(tilts);
     return [NSArray arrayWithObjects:outline, grain, nil];
 }
@@ -59,6 +62,13 @@ static inline NSArray *LNInkLayers(NSDictionary *stroke, CGFloat width) {
     CGFloat overviewScale;
     NSRange overviewRange;
     unsigned overviewInk;
+    NSInteger smoothing;
+    BOOL hold, scratch, circle, snap, circled;
+    NSPoint holdPoint, guides;
+    NSData *snapTargets;
+    NSRect pressBounds;
+    NSDictionary *heldShape;
+    NSTimer *holdTimer;
     NSString *gesture;
     NSPoint start, last, penTilt;
     NSMutableArray *samples;
@@ -74,9 +84,22 @@ static inline NSArray *LNInkLayers(NSDictionary *stroke, CGFloat width) {
 - (void)showProposedObjects:(NSArray *)proposed;
 - (void)showProposalBounds;
 - (void)selectIDs:(NSArray *)keys;
+- (NSString *)tool;
 - (void)setTool:(NSString *)name;
 - (void)setInkWidth:(CGFloat)width;
 - (void)setInkColor:(NSString *)hex;
+- (void)setSmoothing:(NSInteger)level;
+- (NSInteger)smoothing;
+- (void)setOption:(NSString *)option enabled:(BOOL)enabled;
+- (BOOL)optionEnabled:(NSString *)option;
+- (void)arrangeSelection:(NSString *)command;
+- (void)insertStencil:(NSString *)name;
+- (BOOL)visitHeadingForward:(BOOL)forward;
+- (void)zoomToSelection:(id)sender;
+- (NSDictionary *)viewport;
+- (void)restoreViewport:(NSDictionary *)position;
+- (BOOL)canRestoreInk;
+- (void)restoreInk:(id)sender;
 - (void)setFingerDrawing:(BOOL)enabled;
 - (NSArray *)selectedIDs;
 - (void)finishEditing;

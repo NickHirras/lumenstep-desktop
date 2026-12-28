@@ -26,6 +26,11 @@ static BOOL accessible(NSDictionary *note, NSDictionary *request) {
     return note && ![note objectForKey:@"trash"] &&
         (![[request objectForKey:@"agent"] boolValue] || [[note objectForKey:@"shared"] boolValue]);
 }
+static BOOL drawingOption(NSString *action) {
+    for (NSUInteger i=0; i<sizeof(optionIDs)/sizeof(*optionIDs); i++)
+        if ([action isEqual:optionIDs[i]]) return YES;
+    return NO;
+}
 @interface LNApp : NSObject <LNCanvasDelegate> {
     LMDocumentWindow *window;
     LNWorkspace *workspace;
@@ -34,6 +39,7 @@ static BOOL accessible(NSDictionary *note, NSDictionary *request) {
     NSString *current, *proposalRevision, *draftTitle;
     LNWriter *writer;
     NSMutableArray *past, *future;
+    NSMutableDictionary *viewports;
     BOOL finger, saveFailed;
     CGFloat strokeWidth;
 }
@@ -64,6 +70,7 @@ static BOOL accessible(NSDictionary *note, NSDictionary *request) {
 - (void)display:(NSString *)key reset:(BOOL)reset {
     NSString *copy = [key copy];
     BOOL changed = ![current isEqual:copy];
+    if (changed && current) [viewports setObject:[canvas viewport] forKey:current];
     [current release]; current=copy;
     if (changed) {
         [[NSUserDefaults standardUserDefaults] setObject:current forKey:@"CurrentNote"];
@@ -73,7 +80,8 @@ static BOOL accessible(NSDictionary *note, NSDictionary *request) {
     NSDictionary *note = [self note];
     [canvas showObjects:contents(note) paper:[note objectForKey:@"paper"]];
     [self refresh];
-    if (reset && [note objectForKey:@"source"]) [canvas revealContents];
+    if (changed && [viewports objectForKey:current]) [canvas restoreViewport:[viewports objectForKey:current]];
+    else if (reset && [note objectForKey:@"source"]) [canvas revealContents];
 }
 - (void)open:(NSString *)key {
     if (![key isEqual:current]) {
@@ -169,6 +177,18 @@ static BOOL accessible(NSDictionary *note, NSDictionary *request) {
         else [self message:@"Select part of the note first."];
     } else if ([action isEqual:@"tool"]) {
         [canvas setTool:arg]; [workspace setTool:arg]; [window makeFirstResponder:canvas];
+    } else if ([action isEqual:@"stencil"]) {
+        [canvas setTool:@"select"]; [workspace setTool:@"select"];
+        [window makeFirstResponder:canvas];
+        [canvas insertStencil:arg];
+    } else if ([action isEqual:@"smoothing"]) {
+        [canvas setSmoothing:[arg integerValue]];
+        [workspace setSmoothing:[canvas smoothing]];
+        [[NSUserDefaults standardUserDefaults] setInteger:[canvas smoothing] forKey:@"InkSmoothing"];
+    } else if (drawingOption(action)) {
+        BOOL enabled = arg ? [arg boolValue] : ![canvas optionEnabled:action];
+        [canvas setOption:action enabled:enabled]; [workspace setOption:action enabled:enabled];
+        [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:[@"Drawing." stringByAppendingString:action]];
     } else if ([action isEqual:@"color"]) {
         [canvas setInkColor:[arg length] ? arg : nil]; [workspace setInkColor:arg];
     } else if ([action isEqual:@"width"]) {
@@ -215,6 +235,19 @@ static BOOL accessible(NSDictionary *note, NSDictionary *request) {
     else if ([action isEqual:@"search"]) [workspace focusSearch];
     else if ([action isEqual:@"back"]) [workspace goBack];
     else if ([action isEqual:@"refine"]) [canvas refineSelection:nil];
+    else if ([action isEqual:@"restoreInk"]) [canvas restoreInk:nil];
+    else if ([action isEqual:@"zoomSelection"]) [canvas zoomToSelection:nil];
+    else if ([action isEqual:@"nextHeading"] || [action isEqual:@"previousHeading"]) {
+        if (![canvas visitHeadingForward:[action isEqual:@"nextHeading"]])
+            [self message:@"To mark a heading, underline handwriting and hold the tip still."];
+        else {
+            [canvas setTool:@"select"]; [workspace setTool:@"select"];
+            [window makeFirstResponder:canvas];
+        }
+    }
+    else if ([action hasPrefix:@"arrange."]) [canvas arrangeSelection:[action substringFromIndex:8]];
+    else if ([action hasPrefix:@"stencil."]) [self workspaceAction:@"stencil" value:[action substringFromIndex:8]];
+    else if ([action hasPrefix:@"smoothing."]) [self workspaceAction:@"smoothing" value:[action substringFromIndex:10]];
     else if ([action isEqual:@"trash"]) [self trash];
     else if ([action isEqual:@"restore"]) [self restoreTrash];
     else if ([action isEqual:@"retry"]) [writer save:library];
@@ -232,6 +265,18 @@ static BOOL accessible(NSDictionary *note, NSDictionary *request) {
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     NSString *action=[item representedObject];
+    if ([action isEqual:@"restoreInk"]) return [canvas canRestoreInk];
+    if ([action isEqual:@"zoomSelection"]) return [[canvas selectedIDs] count]>0;
+    if ([action hasPrefix:@"arrange."]) {
+        NSUInteger count = [[canvas selectedIDs] count];
+        if ([action hasPrefix:@"arrange.distribute"]) return count>=3;
+        if ([action isEqual:@"arrange.duplicate"] || [action isEqual:@"arrange.front"] ||
+            [action isEqual:@"arrange.back"]) return count>0;
+        return count>=2;
+    }
+    if (drawingOption(action)) [item setState:[canvas optionEnabled:action]?NSOnState:NSOffState];
+    if ([action hasPrefix:@"tool."]) [item setState:[[canvas tool] isEqual:[action substringFromIndex:5]]?NSOnState:NSOffState];
+    if ([action hasPrefix:@"smoothing."]) [item setState:[canvas smoothing]==[[action substringFromIndex:10] integerValue]?NSOnState:NSOffState];
     if ([action hasPrefix:@"width."]) [item setState:strokeWidth==[[action substringFromIndex:6] doubleValue]?NSOnState:NSOffState];
     if ([action isEqual:@"finger"]) [item setState:finger?NSOnState:NSOffState];
     if ([action isEqual:@"source"]) return [[self note] objectForKey:@"source"]!=nil;
@@ -247,10 +292,28 @@ static BOOL accessible(NSDictionary *note, NSDictionary *request) {
     id item = [menu addItemWithTitle:title action:@selector(command:) keyEquivalent:key];
     [item setRepresentedObject:action]; [item setTarget:self];
 }
+- (void)arrangementCommands:(NSMenu *)menu {
+    [self add:menu title:@"Duplicate" key:@"d" action:@"arrange.duplicate"];
+    [self add:menu title:@"Bring to Front" key:@"" action:@"arrange.front"];
+    [self add:menu title:@"Send to Back" key:@"" action:@"arrange.back"];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [self add:menu title:@"Align Left" key:@"" action:@"arrange.left"];
+    [self add:menu title:@"Align Horizontal Centers" key:@"" action:@"arrange.centerX"];
+    [self add:menu title:@"Align Right" key:@"" action:@"arrange.right"];
+    [self add:menu title:@"Align Top" key:@"" action:@"arrange.top"];
+    [self add:menu title:@"Align Vertical Centers" key:@"" action:@"arrange.centerY"];
+    [self add:menu title:@"Align Bottom" key:@"" action:@"arrange.bottom"];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [self add:menu title:@"Space Evenly Across" key:@"" action:@"arrange.distributeX"];
+    [self add:menu title:@"Space Evenly Down" key:@"" action:@"arrange.distributeY"];
+}
 - (NSMenu *)selectionMenu {
     NSMenu *menu=[[[NSMenu alloc] initWithTitle:@"Selection"] autorelease];
     [self add:menu title:@"Keep Selection as Linked Note" key:@"" action:@"keep"];
+    [self add:menu title:@"Zoom to Selection" key:@"" action:@"zoomSelection"];
+    [self arrangementCommands:LMSubmenu(menu,@"Arrange")];
     [self add:menu title:@"Refine Selection" key:@"" action:@"refine"];
+    if ([canvas canRestoreInk]) [self add:menu title:@"Restore Original Ink" key:@"" action:@"restoreInk"];
     [self add:menu title:@"Ask Assistant About Selection…" key:@"" action:@"ask"];
     [self add:menu title:@"Design in ProjectCenter with Assistant…" key:@"" action:@"wireframe"];
     [menu addItem:[NSMenuItem separatorItem]];
@@ -284,15 +347,30 @@ static BOOL accessible(NSDictionary *note, NSDictionary *request) {
     [[view addItemWithTitle:@"Zoom Out" action:@selector(zoomOut:) keyEquivalent:@"-"] setTarget:canvas];
     [[view addItemWithTitle:@"Fit" action:@selector(zoomToFit:) keyEquivalent:@"0"] setTarget:canvas];
     [[view addItemWithTitle:@"Actual Size" action:@selector(actualSize:) keyEquivalent:@"1"] setTarget:canvas];
-    for (NSString *name in [NSArray arrayWithObjects:@"pen",@"fineliner",@"pencil",@"highlighter",@"eraser",@"select",@"text",
-            @"check",@"rect",@"ellipse",@"arrow",@"hand",nil]) {
+    [self add:view title:@"Zoom to Selection" key:@"2" action:@"zoomSelection"];
+    [self add:view title:@"Next Underlined Heading" key:@"" action:@"nextHeading"];
+    [self add:view title:@"Previous Underlined Heading" key:@"" action:@"previousHeading"];
+    for (NSString *name in [NSArray arrayWithObjects:@"pen",@"fountain",@"fineliner",@"pencil",@"highlighter",@"eraser",@"select",@"text",
+            @"check",@"rect",@"ellipse",@"diamond",@"line",@"arrow",@"elbow",@"hand",nil]) {
         NSString *title=[name isEqual:@"check"] ? @"Checklist" : [name isEqual:@"rect"] ? @"Rectangle" :
+            [name isEqual:@"fountain"] ? @"Fountain Pen" : [name isEqual:@"elbow"] ? @"Elbow Connector" :
             [name isEqual:@"hand"] ? @"Pan" : [name capitalizedString];
         [self add:tools title:title key:@"" action:[@"tool." stringByAppendingString:name]];
     }
     NSMenu *widths=LMSubmenu(tools,@"Stroke Width");
     for (NSUInteger i=0; i<LNWidthCount; i++)
         [self add:widths title:LNWidthNames[i] key:@"" action:[@"width." stringByAppendingString:LNWidths[i]]];
+    NSMenu *smooth=LMSubmenu(tools,@"Ink Smoothing");
+    for (NSUInteger i=0; i<sizeof(smoothingNames)/sizeof(*smoothingNames); i++)
+        [self add:smooth title:smoothingNames[i] key:@"" action:[NSString stringWithFormat:@"smoothing.%lu",(unsigned long)i]];
+    NSMenu *drawing=LMSubmenu(tools,@"Drawing Options");
+    for (NSUInteger i=0; i<sizeof(optionIDs)/sizeof(*optionIDs); i++)
+        [self add:drawing title:optionNames[i] key:@"" action:optionIDs[i]];
+    NSMenu *stencils=LMSubmenu(tools,@"Wireframes");
+    for (NSUInteger i=0; i<sizeof(stencilIDs)/sizeof(*stencilIDs); i++)
+        [self add:stencils title:stencilNames[i] key:@"" action:[@"stencil." stringByAppendingString:stencilIDs[i]]];
+    [self arrangementCommands:LMSubmenu([NSApp mainMenu],@"Arrange")];
+    [self add:tools title:@"Restore Original Ink" key:@"" action:@"restoreInk"];
     [self add:tools title:@"Draw with Finger" key:@"" action:@"finger"];
     [self add:tools title:@"Refine Selection" key:@"" action:@"refine"];
 }
@@ -335,6 +413,7 @@ static BOOL accessible(NSDictionary *note, NSDictionary *request) {
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     [[LMLifetime shared] handleTerminationOnMainThread];
+    viewports=[NSMutableDictionary new];
     past=[NSMutableArray new]; future=[NSMutableArray new];
     window=[[LMDocumentWindow alloc] initWithContentRect:NSMakeRect(0,0,1260,800)
         styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask|NSResizableWindowMask
@@ -349,6 +428,14 @@ static BOOL accessible(NSDictionary *note, NSDictionary *request) {
     if (LMHeaderClass()) frame.size.height -= LMSizeHeader;
     canvas=[[LNCanvas alloc] initWithFrame:frame]; [canvas setDelegate:self];
     workspace=[[LNWorkspace alloc] initWithFrame:frame canvas:canvas delegate:self];
+    [canvas setSmoothing:[defaults objectForKey:@"InkSmoothing"] ? [defaults integerForKey:@"InkSmoothing"] : LMInkBalanced];
+    [workspace setSmoothing:[canvas smoothing]];
+    for (NSUInteger i=0; i<sizeof(optionIDs)/sizeof(*optionIDs); i++) {
+        NSString *option = optionIDs[i], *key = [@"Drawing." stringByAppendingString:option];
+        BOOL enabled = [defaults objectForKey:key] ? [defaults boolForKey:key] :
+            ([option isEqual:@"hold"] || [option isEqual:@"snap"]);
+        [canvas setOption:option enabled:enabled]; [workspace setOption:option enabled:enabled];
+    }
     [workspace setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [root addSubview:workspace];
     [LMHeaderClass() attachTo:root title:@"Notes"];

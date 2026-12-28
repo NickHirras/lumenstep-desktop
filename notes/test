@@ -22,6 +22,10 @@ podman run --rm --init --network none --userns=keep-id:uid=1000,gid=1000 --user 
         compile control notes/LNControl.m
         compile export notes/LNExport.m
         compile canvas notes/LN{Canvas,Export}.m
+        for unit in arrange gestures stencils; do
+            compile "$unit"
+            "/tmp/$unit"
+        done
         /tmp/library
         /tmp/control
         /tmp/export

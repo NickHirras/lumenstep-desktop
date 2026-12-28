@@ -154,6 +154,11 @@ static BOOL drawObject(cairo_t *cr, NSDictionary *object, NSUInteger *pixels, NS
     cairo_set_line_width(cr, width);
     if ([kind isEqual:@"ink"]) return drawInk(cr, object, width, rgb, grainBudget);
 
+    if (LNConnector(object) || LNShape(object)) {
+        LMInkAppendPath(cr, LNDiagramPath(object));
+        cairo_stroke(cr);
+        return YES;
+    }
     cairo_translate(cr, LNValue(object,@"x"), LNValue(object,@"y"));
     double w = LNValue(object,@"w"), h = LNValue(object,@"h");
     if ([kind isEqual:@"image"]) return drawImage(cr, [object objectForKey:@"png"], w, h, pixels);
@@ -178,19 +183,6 @@ static BOOL drawObject(cairo_t *cr, NSDictionary *object, NSUInteger *pixels, NS
             w -= LMSizeChoiceMark + LMSpace2;
         }
         drawText(cr, [object objectForKey:@"text"], w);
-    } else if ([kind isEqual:@"rect"] || [kind isEqual:@"ellipse"]) {
-        NSRect r = NSMakeRect(MIN(w,0), MIN(h,0), fabs(w), fabs(h));
-        LMInkAppendPath(cr, [kind isEqual:@"ellipse"] ? [NSBezierPath bezierPathWithOvalInRect:r] :
-            [NSBezierPath bezierPathWithRoundedRect:r xRadius:LMRadiusField yRadius:LMRadiusField]);
-    } else if ([kind isEqual:@"arrow"]) {
-        double angle = atan2(h, w), head = MIN(LMSpace3 + width, hypot(w, h) * .45);
-        cairo_move_to(cr, 0, 0);
-        cairo_line_to(cr, w, h);
-        for (int side = -1; side <= 1; side += 2) {
-            double a = angle + side * .45;
-            cairo_move_to(cr, w, h);
-            cairo_line_to(cr, w - head*cos(a), h - head*sin(a));
-        }
     } else return NO;
     cairo_stroke(cr);
     return YES;
@@ -345,7 +337,7 @@ static BOOL validSnapshot(NSDictionary *note) {
     NSArray *objects = [note objectForKey:@"objects"];
     if (![objects isKindOfClass:[NSArray class]] || [objects count] > 10000) return NO;
     NSUInteger samples = 120000, letters = 65536, encoded = maxBytes;
-    NSArray *kinds = [NSArray arrayWithObjects:@"rect", @"ellipse", @"arrow", @"text", @"check", @"ink", @"image", nil];
+    NSArray *kinds = [NSArray arrayWithObjects:@"rect", @"ellipse", @"diamond", @"line", @"arrow", @"text", @"check", @"ink", @"image", nil];
     NSArray *numbers = [NSArray arrayWithObjects:@"x", @"y", @"w", @"h", @"width", @"checked", @"marker", nil];
     NSString *nul = [NSString stringWithFormat:@"%C", (unichar)0];
     for (NSDictionary *o in objects) {
@@ -357,6 +349,8 @@ static BOOL validSnapshot(NSDictionary *note) {
         NSString *kind = [o objectForKey:@"type"], *text = [o objectForKey:@"text"];
         if (![kinds containsObject:kind] || !validString([o objectForKey:@"color"], 7) ||
             !validString(text, letters) || LNValue(o,@"width") > 1024) return NO;
+        id route = [o objectForKey:@"route"];
+        if (route && (![kind isEqual:@"arrow"] || ![route isEqual:@"elbow"])) return NO;
         if (text && [text rangeOfString:nul].location != NSNotFound) return NO;
         letters -= [text length];
         if ([kind isEqual:@"image"]) {
@@ -366,15 +360,18 @@ static BOOL validSnapshot(NSDictionary *note) {
         }
         if ([kind isEqual:@"ink"]) {
             NSString *brush = [o objectForKey:@"brush"];
-            BOOL pencil = [brush isEqual:@"pencil"];
-            if (brush && !pencil && ![brush isEqual:@"fineliner"]) return NO;
+            BOOL supportsTilt = [brush isEqual:@"pencil"] || [brush isEqual:@"fountain"];
+            if (brush && !supportsTilt && ![brush isEqual:@"fineliner"]) return NO;
+            NSNumber *smoothing = [o objectForKey:@"smoothing"];
+            if (smoothing && (!coordinate(smoothing) || [smoothing doubleValue] != [smoothing integerValue] ||
+                              [smoothing integerValue] < LMInkRaw || [smoothing integerValue] > LMInkSteady)) return NO;
             NSArray *points = [o objectForKey:@"points"];
             if (![points isKindOfClass:[NSArray class]] || ![points count] || [points count] > samples)
                 return NO;
             samples -= [points count];
             for (NSArray *p in points) {
                 if (![p isKindOfClass:[NSArray class]] || [p count] < 2 ||
-                    ([p count] > 3 && !(pencil && [p count] == 5))) return NO;
+                    ([p count] > 3 && !(supportsTilt && [p count] == 5))) return NO;
                 for (id n in p) if (!coordinate(n)) return NO;
                 if ([p count] == 5 && (fabs([[p objectAtIndex:3] doubleValue]) > 90 ||
                                        fabs([[p objectAtIndex:4] doubleValue]) > 90)) return NO;
@@ -414,7 +411,7 @@ static NSData *editable(NSDictionary *note, NSError **error) {
         if (key) [included addObject:key];
     }
     NSArray *fields = [NSArray arrayWithObjects:@"id", @"type", @"x", @"y", @"w", @"h", @"text",
-        @"checked", @"width", @"marker", @"color", nil];
+        @"checked", @"width", @"marker", @"color", @"route", nil];
     NSArray *ends = [NSArray arrayWithObjects:@"from", @"to", nil];
     NSMutableArray *objects = [NSMutableArray array];
     for (NSDictionary *o in [note objectForKey:@"objects"]) {
@@ -424,9 +421,10 @@ static NSData *editable(NSDictionary *note, NSError **error) {
         if ([kind isEqual:@"ink"]) {
             [item setObject:[o objectForKey:@"points"] forKey:@"points"];
             if ([o objectForKey:@"brush"]) [item setObject:[o objectForKey:@"brush"] forKey:@"brush"];
+            if ([o objectForKey:@"smoothing"]) [item setObject:[o objectForKey:@"smoothing"] forKey:@"smoothing"];
         }
         if ([kind isEqual:@"image"]) [item setObject:[o objectForKey:@"png"] forKey:@"png"];
-        if ([kind isEqual:@"arrow"]) for (NSString *key in ends) {
+        if (LNConnector(o)) for (NSString *key in ends) {
             NSString *target = [o objectForKey:key];
             if (target && validString(target, 128) && [included containsObject:target])
                 [item setObject:target forKey:key];

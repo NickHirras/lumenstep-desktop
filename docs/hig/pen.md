@@ -33,6 +33,32 @@ in lists, toolbars and text fields.
   [Actions](actions.md#selection-services) for deliberate requests. Keep the
   selection and the original ink intact on cancellation or a stale result.
 
+## Correct ink without losing it
+
+Use the canvas renderer for tip and width samples. Keep the chosen pigment,
+width and tip visible, with spoken names for every choice. On narrow paper,
+wrap swatches before reducing touch targets. Escape closes the chooser and
+returns focus to the tool. Stabilization applies to new marks. Preserve each
+stroke’s raw samples, pressure, tilt and rendering choice across zoom and export.
+
+A deliberate hold can preview a recognized shape after `LMTimeInkHold`
+within the screen-space drag threshold. Commit on lift. Moving beyond the
+threshold resumes the untouched stroke. Provide a visible switch, an explicit
+command for existing strokes and a way to restore the ink after reopening.
+Leave uncertain marks and highlights alone. Keep scratch erasing and circle
+selection off until enabled. An unmatched gesture stays ink.
+
+## Move objects on an open canvas
+
+Reserve space for floating controls when fitting content. Offer Fit, Actual
+Size and Zoom to Selection. Restore the view when returning to a note.
+Show one boundary for a multi-selection and handles at the ends of a
+connector. A moved shape takes attached ends with it. Allow dragging an
+end onto a new target or into free space. Keep alignment guides temporary,
+with a screen-space tolerance at every scale, a switch and a modifier to
+bypass them. Give alignment and spacing commands keyboard access.
+Keep previews out of storage and publish one undoable change per gesture.
+
 ## Review additions on paper
 
 Keep a user's marks intact when importing a selection or reviewing a suggestion. Show each addition at its proposed position, at a readable scale, with one dashed boundary around the group. Reserve room for review actions before fitting the preview. Keep proposed items out of the saved document, accessibility selection, exports and agent reads until **Accept**. Name the destination and explain the consequence. A new draft must say that it creates a separate note.
@@ -55,6 +81,14 @@ dragging, menus and the keyboard. With Notes and the desktop built, run
 `bash notes/pen-test` to check ink width on screen, saved pressure, resting
 touch, tool changes and Undo in headless labwc. Check palm behavior, display
 alignment and visible ink latency separately on a real digitizer.
+
+Hold at the end of a line, then move again and check the entire stroke.
+Repeat, lift, move the correction, reopen and restore the original samples.
+Circle two marks and move them together. Scratch across both and undo once.
+Try the same gestures with the aids off. Resize a group, reattach a connector
+and check the exported positions. In portrait, open the chooser with large
+text and reach every control. Confirm that ink and controls respond during
+a long stroke. Measure input-to-buffer time separately from visible latency.
 
 Review a proposed diagram over a page of real marks. Rotate into portrait,
 dismiss it, and verify the original data and view. Repeat, accept and undo

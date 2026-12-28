@@ -128,6 +128,28 @@ int main(void) {
     CHECK(!LNExport(sample(@"{\"objects\":[{\"type\":\"ink\",\"brush\":\"pencil\","
         "\"points\":[[0,0,1,99,0]]}]}"), @"json", NULL));
 
+    // One tilted nib at constant pressure. The second horizontal pass is
+    // wider. Both ends taper and the editable record retains every tilt.
+    NSMutableDictionary *fountain = sample(@"{\"objects\":[{\"type\":\"ink\",\"width\":20,"
+        "\"color\":\"#000000\",\"brush\":\"fountain\",\"smoothing\":2,"
+        "\"points\":[[0,0,1,-38,0],[50,0,1,-38,0],[100,0,1,65,0],[150,0,1,65,0]]}]}");
+    image = picture(fountain);
+    center = cairo_image_surface_get_height(image)/2;
+    CHECK(pixel(image, 48, center+5) == 0xffffff && pixel(image, 138, center+5) == 0);
+    cairo_surface_destroy(image);
+    CHECK([[NSJSONSerialization JSONObjectWithData:exportNote(fountain, @"json") options:0 error:NULL] isEqual:fountain]);
+    NSString *inkSVG = utf8(exportNote(fountain, @"svg"));
+    CHECK([inkSVG containsString:@"<path"] && ![inkSVG containsString:@"<image"]);
+    CHECK([exportNote(fountain, @"pdf") length] > 500);
+    NSMutableDictionary *stroke = [[fountain objectForKey:@"objects"] firstObject];
+    for (id invalid in [NSArray arrayWithObjects:@"1", [NSNull null], [NSNumber numberWithInt:-1],
+                        [NSNumber numberWithDouble:1.5], [NSNumber numberWithInt:3], nil]) {
+        [stroke setObject:invalid forKey:@"smoothing"];
+        CHECK(!LNExport(fountain, @"json", NULL));
+    }
+    [stroke setObject:[NSNumber numberWithInt:0] forKey:@"smoothing"];
+    CHECK([[NSJSONSerialization JSONObjectWithData:exportNote(fountain, @"json") options:0 error:NULL] isEqual:fountain]);
+
     // Recreate a huge IHDR and a corrupt payload without allocating a large bitmap.
     NSMutableData *huge = [[[NSMutableData alloc] initWithBase64EncodedString:[photo objectForKey:@"png"]
                                                                      options:0] autorelease];
@@ -168,6 +190,17 @@ int main(void) {
     NSDictionary *exported = [NSJSONSerialization JSONObjectWithData:exportNote(selection, @"json") options:0 error:NULL];
     NSDictionary *line = [[exported objectForKey:@"objects"] lastObject];
     CHECK([[line objectForKey:@"from"] isEqual:@"visible"] && ![line objectForKey:@"to"]);
+    NSMutableDictionary *diagram = sample(@"{\"objects\":[{\"type\":\"diamond\",\"id\":\"node\",\"w\":50,\"h\":50,"
+        "\"sourceFrame\":\"private\",\"sourceInk\":{\"points\":[[1,2]]}},"
+        "{\"type\":\"line\",\"from\":\"node\",\"w\":90,\"h\":20},"
+        "{\"type\":\"arrow\",\"route\":\"elbow\",\"from\":\"node\",\"w\":75,\"h\":100}]}");
+    NSArray *parts = [[NSJSONSerialization JSONObjectWithData:exportNote(diagram,@"json")
+        options:0 error:NULL] objectForKey:@"objects"];
+    CHECK(![[parts firstObject] objectForKey:@"sourceInk"] && ![[parts firstObject] objectForKey:@"sourceFrame"]);
+    CHECK([[[parts objectAtIndex:1] objectForKey:@"from"] isEqual:@"node"]);
+    CHECK([[[parts lastObject] objectForKey:@"route"] isEqual:@"elbow"]);
+    CHECK([exportNote(diagram,@"pdf") length] && [exportNote(diagram,@"svg") length]);
+    CHECK(!LNExport(sample(@"{\"objects\":[{\"type\":\"arrow\",\"route\":[]}] }"), @"json", NULL));
     [pool drain];
     puts("Notes export passed");
     return 0;

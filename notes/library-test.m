@@ -30,7 +30,7 @@ static NSArray *links(void) {
     NSArray *book = LNChange([NSArray arrayWithObject:note],source,@"paper",@"dots");
     NSArray *items = json(@"[{\"id\":\"a\",\"type\":\"check\",\"text\":\"Walk the pier\",\"checked\":false},"
         "{\"id\":\"b\",\"type\":\"text\",\"text\":\"private idea\"},"
-        "{\"id\":\"c\",\"type\":\"ink\",\"points\":[[14,12,0.4],[15,14,0.6]]},"
+        "{\"id\":\"c\",\"type\":\"ink\",\"sourceInk\":{\"points\":[[14,12]]},\"sourceFrame\":\"private\",\"points\":[[14,12,0.4],[15,14,0.6]]},"
         "{\"id\":\"d\",\"type\":\"image\",\"png\":\"opaque\"}]");
     book = LNEdit(book,source,items);
     CHECK(LNEdit(book,source,items) == book);
@@ -117,6 +117,7 @@ static void sharing(NSArray *book) {
     NSDictionary *note = [LNRead(book,read) objectForKey:@"note"];
     NSArray *content = [note objectForKey:@"objects"];
     CHECK([content count]==3 && [[note objectForKey:@"revision"] isEqual:revision(book,link)]);
+    CHECK(![[content objectAtIndex:1] objectForKey:@"sourceInk"] && ![[content objectAtIndex:1] objectForKey:@"sourceFrame"]);
     CHECK(![[content objectAtIndex:1] objectForKey:@"points"] && ![[content lastObject] objectForKey:@"png"]);
     CHECK([[objects(book,link) objectAtIndex:1] objectForKey:@"points"] && [[objects(book,link) lastObject] objectForKey:@"png"]);
     NSMutableDictionary *search = [NSMutableDictionary dictionaryWithDictionary:json(@"{\"action\":\"search\",\"agent\":true}")];

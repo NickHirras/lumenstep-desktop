@@ -230,6 +230,7 @@ enum {
     LMTimeFileAutoSave = 2000,
     LMTimeCopyCheck = 750,
     LMTimeLoginIdle = 90000,
+    LMTimeInkHold = 500,
     LMTimeTileHold = 500,
     LMTimeTileTop = 180,
     LMTimeTileSeam = 250,

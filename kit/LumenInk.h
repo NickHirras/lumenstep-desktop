@@ -94,46 +94,152 @@ static inline CGFloat LMInkPencilScale(NSPoint tilt) {
     return 1 + 1.5 * MIN(1,hypot(tilt.x,tilt.y)/65);
 }
 
-// Supply one tilt in degrees per sample or NULL for upright. Graphite broadens
-// when held on its side. Fill the outline first, then clip the grain to it.
-static inline NSBezierPath *LMInkBrushOutline(const LMInkSample *samples, NSUInteger count,
-                                              CGFloat width, const NSPoint *tilts, NSBezierPath *grain) {
-    NSBezierPath *path = [NSBezierPath bezierPath];
-    if (!samples || !count || !(width > 0) || !isfinite(width)) return path;
-    LMInkSample *line = calloc(count, sizeof(*line));
-    NSPoint *edge = calloc(count, 2*sizeof(*edge));
-    if (!line || !edge) { free(line); free(edge); return path; }
-    NSUInteger n = 0;
-    for (NSUInteger i = 0; i < count; ++i) {
-        NSPoint p = samples[i].point;
-        if (!isfinite(p.x) || !isfinite(p.y) || !isfinite(samples[i].pressure)) continue;
-        CGFloat r = width * (.13 + .37 * MIN(1, MAX(0, samples[i].pressure)));
-        if (tilts) r *= LMInkPencilScale(tilts[i]);
-        if (n && hypot(p.x-line[n-1].point.x, p.y-line[n-1].point.y) < .05) {
-            line[n-1].pressure = MAX(line[n-1].pressure, r);
-            continue;
-        }
-        line[n++] = (LMInkSample){p, r};
-    }
+typedef enum { LMInkRaw, LMInkBalanced, LMInkSteady } LMInkSmoothing;
+
+static inline void LMInkSmoothPass(LMInkSample *line, NSUInteger n, BOOL steady) {
+    if (n < 3) return;
     // Symmetric three-tap low-pass filter. It acts perpendicular to the
     // local chord, so unevenly spaced input cannot move a corner along
     // the stroke. Preserve deliberate changes of direction and both ends.
     // Use the unmodified predecessor so a live stroke never acquires lag.
     LMInkSample before = line[0];
+    NSPoint prior = before.point;
     for (NSUInteger i=1; i+1<n; ++i) {
         LMInkSample here = line[i], after = line[i+1];
         NSPoint a = before.point, b = here.point, c = after.point;
         CGFloat x = c.x-a.x, y = c.y-a.y, length2 = x*x+y*y;
         CGFloat dot = (b.x-a.x)*(c.x-b.x)+(b.y-a.y)*(c.y-b.y);
-        if (dot > 0 && length2 > .01) {
+        // Slow writing can alternate between adjacent digitizer positions,
+        // producing apparent right angles on a straight line. Only soften
+        // these tiny reversals when the turns on BOTH sides oppose this one.
+        BOOL chatter = NO;
+        if (steady && dot <= 0 && length2 > .01 && i >= 2 && i+2 < n &&
+            hypot(b.x-a.x,b.y-a.y) < 1.5 && hypot(c.x-b.x,c.y-b.y) < 1.5) {
+            NSPoint d = line[i+2].point;
+            CGFloat turn = (b.x-a.x)*(c.y-b.y) - (b.y-a.y)*(c.x-b.x);
+            CGFloat left = (a.x-prior.x)*(b.y-a.y) - (a.y-prior.y)*(b.x-a.x);
+            CGFloat right = (c.x-b.x)*(d.y-c.y) - (c.y-b.y)*(d.x-c.x);
+            chatter = turn*left < 0 && turn*right < 0;
+        }
+        if ((dot > 0 || chatter) && length2 > .01) {
             CGFloat t = ((b.x-a.x)*x+(b.y-a.y)*y)/length2;
+            if (chatter) t = MIN(1,MAX(0,t));
             CGFloat dx = a.x+t*x-b.x, dy = a.y+t*y-b.y;
             CGFloat gain = .5 / MAX(1.,hypot(dx,dy));
             line[i].point = NSMakePoint(b.x+gain*dx,b.y+gain*dy);
         }
         line[i].pressure = (before.pressure+2*here.pressure+after.pressure)*.25;
+        prior = a;
         before = here;
     }
+}
+
+// The two columns of this matrix are the axes of an elliptical nib. Tilt
+// deflects the default cut continuously, even as the pen crosses upright.
+typedef struct { NSPoint major, minor; } LMInkNib;
+
+static inline LMInkNib LMInkFountainNib(NSPoint tilt) {
+    CGFloat slope = .46 + .012 * tilt.x + .006 * tilt.y;
+    CGFloat x = 1 / sqrt(1 + slope*slope), y = slope*x;
+    CGFloat aspect = .48 - .18 * MIN(1, hypot(tilt.x, tilt.y)/65);
+    return (LMInkNib){{x,y}, {-aspect*y,aspect*x}};
+}
+
+// The point on the ellipse whose tangent is parallel to the pen's motion.
+// Transform the normal into nib space, normalize, then transform back.
+static inline NSPoint LMInkNibEdge(LMInkNib nib, NSPoint normal, CGFloat r) {
+    CGFloat a = normal.x*nib.major.x + normal.y*nib.major.y;
+    CGFloat b = normal.x*nib.minor.x + normal.y*nib.minor.y;
+    CGFloat scale = r / hypot(a,b);
+    return NSMakePoint(scale*(a*nib.major.x + b*nib.minor.x),
+                       scale*(a*nib.major.y + b*nib.minor.y));
+}
+
+static inline void LMInkNibCap(NSBezierPath *path, LMInkNib nib, NSPoint p, CGFloat r) {
+    NSPoint a = NSMakePoint(nib.major.x*r, nib.major.y*r);
+    NSPoint b = NSMakePoint(nib.minor.x*r, nib.minor.y*r);
+    // Four cubic quarter-ellipses. Match the winding of the ribbon.
+    const CGFloat k = .5522847498307936;
+    [path moveToPoint:NSMakePoint(p.x+a.x,p.y+a.y)];
+    for (NSUInteger i=0; i<4; i++) {
+        [path curveToPoint:NSMakePoint(p.x+b.x,p.y+b.y)
+             controlPoint1:NSMakePoint(p.x+a.x+k*b.x,p.y+a.y+k*b.y)
+             controlPoint2:NSMakePoint(p.x+b.x+k*a.x,p.y+b.y+k*a.y)];
+        NSPoint next = NSMakePoint(-a.x,-a.y);
+        a = b;
+        b = next;
+    }
+    [path closePath];
+}
+
+// Ease out over just the ends, measured in document points. Insert a support
+// sample on a sparse first/last segment so two distant events don't turn the
+// whole stroke into a hairline. The input arrays have two spare slots.
+static inline NSUInteger LMInkTaper(LMInkSample *line, LMInkNib *nibs, NSUInteger n, CGFloat width) {
+    if (n < 2) return n;
+    CGFloat span = MIN(12, MAX(3, 1.6*width));
+    for (int end=0; end<2; end++) {
+        NSUInteger i = end ? n-1 : 0, j = end ? n-2 : 1;
+        NSPoint a = line[i].point, b = line[j].point;
+        CGFloat length = hypot(b.x-a.x,b.y-a.y);
+        if (length <= span + .05) continue;
+        CGFloat t = span/length;
+        LMInkSample extra = {{a.x+t*(b.x-a.x), a.y+t*(b.y-a.y)},
+                             line[i].pressure+t*(line[j].pressure-line[i].pressure)};
+        NSUInteger slot = end ? n-1 : 1;
+        memmove(line+slot+1,line+slot,(n-slot)*sizeof(*line));
+        memmove(nibs+slot+1,nibs+slot,(n-slot)*sizeof(*nibs));
+        line[slot] = extra;
+        nibs[slot] = nibs[end ? n : 0];
+        n++;
+    }
+    for (int end=0; end<2; end++) {
+        CGFloat distance = 0;
+        for (NSUInteger j=0; j<n && distance<span; ++j) {
+            NSUInteger i = end ? n-1-j : j;
+            CGFloat t = distance/span;
+            line[i].pressure *= .55 + .45*t*t*(3-2*t);
+            if (j+1 == n) break;
+            NSPoint a = line[i].point, b = line[end ? i-1 : i+1].point;
+            distance += hypot(b.x-a.x,b.y-a.y);
+        }
+    }
+    return n;
+}
+
+// Supply one tilt in degrees per sample or NULL for upright. Graphite broadens
+// on its side, a fountain nib turns with the pen. Fill the outline first,
+// then clip any graphite grain to it. Samples always remain untouched.
+static inline NSBezierPath *LMInkStyledOutline(const LMInkSample *samples, NSUInteger count,
+        CGFloat width, const NSPoint *tilts, NSBezierPath *grain, BOOL fountain, LMInkSmoothing smoothing) {
+    NSBezierPath *path = [NSBezierPath bezierPath];
+    if (!samples || !count || !(width > 0) || !isfinite(width) || count > SIZE_MAX-2) return path;
+    NSUInteger capacity = count + (fountain ? 2 : 0);
+    LMInkSample *line = calloc(capacity, sizeof(*line));
+    NSPoint *edge = calloc(capacity, 2*sizeof(*edge));
+    LMInkNib *nibs = fountain ? calloc(capacity, sizeof(*nibs)) : NULL;
+    if (!line || !edge || (fountain && !nibs)) { free(line); free(edge); free(nibs); return path; }
+    NSUInteger n = 0;
+    for (NSUInteger i = 0; i < count; ++i) {
+        NSPoint p = samples[i].point;
+        if (!isfinite(p.x) || !isfinite(p.y) || !isfinite(samples[i].pressure)) continue;
+        NSPoint tilt = tilts ? tilts[i] : NSZeroPoint;
+        if (!isfinite(tilt.x) || !isfinite(tilt.y)) tilt = NSZeroPoint;
+        CGFloat pressure = MIN(1, MAX(0, samples[i].pressure));
+        CGFloat r = width * (fountain ? .09 + .41*pressure : .13 + .37*pressure);
+        if (tilts && !fountain) r *= LMInkPencilScale(tilt);
+        if (n && hypot(p.x-line[n-1].point.x, p.y-line[n-1].point.y) < .05) {
+            line[n-1].pressure = MAX(line[n-1].pressure, r);
+            continue;
+        }
+        if (nibs) nibs[n] = LMInkFountainNib(tilt);
+        line[n++] = (LMInkSample){p, r};
+    }
+    // A bounded symmetric filter needs no clock or predicted points. Only
+    // the last four filtered samples can change on the next pen event.
+    int passes = smoothing == LMInkRaw ? 0 : smoothing == LMInkSteady ? 3 : 1;
+    for (int pass=0; pass<passes; pass++) LMInkSmoothPass(line,n,pass == 0 && smoothing == LMInkSteady);
+    if (nibs) n = LMInkTaper(line,nibs,n,width);
     if (grain) LMInkGraphite(grain, line, n, width);
     NSPoint previous = NSZeroPoint;
     NSUInteger start = 0;
@@ -147,16 +253,23 @@ static inline NSBezierPath *LMInkBrushOutline(const LMInkSample *samples, NSUInt
         }
         if (!i) previous = next;
         BOOL cusp = previous.x*next.x + previous.y*next.y < .25;
-        if (!i || i+1 == n || cusp)
-            [path appendBezierPathWithOvalInRect:NSMakeRect(p.x-r, p.y-r, 2*r, 2*r)];
+        if (!i || i+1 == n || cusp) {
+            if (nibs) LMInkNibCap(path,nibs[i],p,r);
+            else [path appendBezierPathWithOvalInRect:NSMakeRect(p.x-r, p.y-r, 2*r, 2*r)];
+        }
         if (n == 1) break;
         for (NSUInteger k = 0; k <= (NSUInteger)cusp; ++k) {
             NSPoint normal = cusp ? (k ? next : previous) : LMInkMidpoint(previous, next);
-            CGFloat scale = r/hypot(normal.x, normal.y);
-            CGFloat x = normal.x*scale, y = normal.y*scale;
+            NSPoint offset;
+            if (nibs) {
+                offset = LMInkNibEdge(nibs[i],normal,r);
+            } else {
+                CGFloat scale = r/hypot(normal.x, normal.y);
+                offset = NSMakePoint(normal.x*scale,normal.y*scale);
+            }
             // Counterclockwise, like the ovals used for round caps.
-            edge[i] = NSMakePoint(p.x-x, p.y-y);
-            edge[2*n-1-i] = NSMakePoint(p.x+x, p.y+y);
+            edge[i] = NSMakePoint(p.x-offset.x, p.y-offset.y);
+            edge[2*n-1-i] = NSMakePoint(p.x+offset.x, p.y+offset.y);
             if ((cusp && !k) || i+1 == n) {
                 NSUInteger length = i+1-start;
                 // A cusp ends a subpath early. Compact its return edge next
@@ -168,9 +281,15 @@ static inline NSBezierPath *LMInkBrushOutline(const LMInkSample *samples, NSUInt
         }
         previous = next;
     }
+    free(nibs);
     free(line);
     free(edge);
     return path;
+}
+
+static inline NSBezierPath *LMInkBrushOutline(const LMInkSample *samples, NSUInteger count,
+                                              CGFloat width, const NSPoint *tilts, NSBezierPath *grain) {
+    return LMInkStyledOutline(samples,count,width,tilts,grain,NO,LMInkBalanced);
 }
 
 static inline NSBezierPath *LMInkOutline(const LMInkSample *samples, NSUInteger count, CGFloat width) {

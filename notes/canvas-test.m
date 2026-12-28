@@ -74,6 +74,105 @@ static void profile(LNCanvas *v) {
     fprintf(stderr,"10,000 x 22: %.2f ms per redraw at fit\n",(clockMS()-begin)/30);
 }
 
+static void drawing(LNCanvas *v, Sink *sink) {
+    [v showObjects:nil paper:@"plain"]; [v resetViewport];
+    [v setSmoothing:LMInkSteady]; [v setTool:@"fountain"];
+    [v setOption:@"hold" enabled:YES];
+    NSUInteger before = sink->changes;
+    [v lumenPen:@"down" point:[v convertPoint:NSMakePoint(50,60) toView:nil]
+       pressure:.4 tilt:NSMakePoint(35,25) eraser:NO time:1];
+    pen(v,@"move",110,61,.6); pen(v,@"move",170,60,1);
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:LMTimeInkHold/1000.+.10]];
+    assert(sink->changes == before);
+    pen(v,@"up",170,60,0);
+    assert(sink->changes == before+1 && [v canRestoreInk]);
+    assert([LNKind([sink->items lastObject]) isEqual:@"line"]);
+    stroke(v,@"select",100,60,10,20);
+    // Recreate from the serialization format, with no in-memory history.
+    NSData *json = [NSJSONSerialization dataWithJSONObject:sink->items options:0 error:NULL];
+    NSArray *saved = [NSJSONSerialization JSONObjectWithData:json options:0 error:NULL];
+    [v showObjects:nil paper:@"plain"];
+    [v showObjects:saved paper:@"plain"]; [v selectAll:nil];
+    [v restoreInk:nil];
+    NSDictionary *ink = [sink->items lastObject];
+    assert([[ink objectForKey:@"brush"] isEqual:@"fountain"] && LNValue(ink,@"smoothing")==LMInkSteady);
+    NSArray *sample = [[ink objectForKey:@"points"] firstObject];
+    assert([[sample objectAtIndex:0] doubleValue]==60 && [[sample objectAtIndex:1] doubleValue]==80);
+    assert([[sample objectAtIndex:2] doubleValue]==.4 && [[sample objectAtIndex:3] doubleValue]==35);
+    // Rotate a nearly horizontal corrected connector by dragging its end.
+    // Restoring ink must rotate its small variations too.
+    [v showObjects:saved paper:@"plain"]; [v selectAll:nil];
+    stroke(v,@"select",180,80,-120,120);
+    [v restoreInk:nil];
+    NSArray *middle = [[[sink->items lastObject] objectForKey:@"points"] objectAtIndex:1];
+    assert([[middle objectAtIndex:0] doubleValue]==59 && [[middle objectAtIndex:1] doubleValue]==140);
+    [v setTool:@"pen"];
+    pen(v,@"down",50,100,1); pen(v,@"move",175,100,1);
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:LMTimeInkHold/1000.+.10]];
+    pen(v,@"up",175,150,0);
+    assert([LNKind([sink->items lastObject]) isEqual:@"ink"]);
+    [v setOption:@"hold" enabled:NO];
+    [v showObjects:nil paper:@"plain"];
+    stroke(v,@"pen",147,80,0,80);
+    [v setOption:@"circle" enabled:YES];
+    before = sink->changes;
+    pen(v,@"down",217,120,1);
+    for (int i=1; i<48; i++)
+        pen(v,@"move",147+70*cos(i*M_PI/24),120+60*sin(i*M_PI/24),1);
+    pen(v,@"up",217,120,0);
+    assert([[v selectedIDs] count]==1 && sink->changes==before);
+    pen(v,@"down",147,120,1); pen(v,@"up",152,120,0);
+    assert(LNValue([sink->items lastObject],@"x")==152 && [sink->items count]==1);
+    before = sink->changes;
+    [v setOption:@"scratch" enabled:YES];
+    pen(v,@"down",100,100,1); pen(v,@"move",200,104,1); pen(v,@"move",101,108,1);
+    pen(v,@"move",199,112,1); pen(v,@"up",100,116,0);
+    assert(![sink->items count] && sink->changes==before+1);
+    // Underlined handwriting remains ordinary ink. Navigate in page order,
+    // including a reversed underline and a wrap past the last heading.
+    for (int y=240; y>=80; y-=160) {
+        stroke(v,@"pen",110,y-25,20,16);
+        stroke(v,@"pen",250,y,-160,0);
+        [v selectIDs:[NSArray arrayWithObject:LNKey([sink->items lastObject])]];
+        [v refineSelection:nil];
+    }
+    [v selectIDs:nil];
+    before = sink->changes;
+    assert([v visitHeadingForward:YES] && [[v selectedIDs] count]==2);
+    assert([[v selectedIDs] containsObject:LNKey([sink->items lastObject])]);
+    assert([v visitHeadingForward:NO] && [[v selectedIDs] containsObject:LNKey([sink->items firstObject])]);
+    assert([v visitHeadingForward:YES] && [[v selectedIDs] containsObject:LNKey([sink->items lastObject])]);
+    assert(before==sink->changes);
+    [v resetViewport]; [v showObjects:nil paper:@"plain"];
+    assert(![v visitHeadingForward:YES]);
+    stroke(v,@"rect",50,60,80,60);
+    stroke(v,@"diamond",300,200,80,60);
+    stroke(v,@"elbow",90,90,250,140);
+    NSDictionary *wire = [sink->items lastObject];
+    assert([[wire objectForKey:@"route"] isEqual:@"elbow"] && [wire objectForKey:@"from"] && [wire objectForKey:@"to"]);
+    [v selectIDs:[NSArray arrayWithObject:LNKey(wire)]];
+    NSPoint tip = LNEnd(wire);
+    stroke(v,@"select",tip.x,tip.y,480-tip.x,220-tip.y);
+    assert(![[sink->items lastObject] objectForKey:@"to"]);
+    stroke(v,@"select",480,220,-140,10);
+    assert([[sink->items lastObject] objectForKey:@"to"]);
+    [v setOption:@"snap" enabled:YES];
+    stroke(v,@"select",65,75,12,138);
+    assert(LNValue([sink->items firstObject],@"y")==200);
+    [v selectAll:nil]; [v arrangeSelection:@"duplicate"];
+    assert([sink->items count]==6 && [[v selectedIDs] count]==3);
+    assert([[v selectedIDs] containsObject:[[sink->items lastObject] objectForKey:@"to"]]);
+    [v showObjects:nil paper:@"plain"]; [v insertStencil:@"flow"];
+    assert([sink->items count]>6 && [sink->items count]==[[v selectedIDs] count]);
+    NSRect first = LNFrame([sink->items firstObject]);
+    [v insertStencil:@"phone"];
+    NSDictionary *phone = [sink->items objectAtIndex:[sink->items count]-[[v selectedIDs] count]];
+    assert(NSMinX(LNFrame(phone))>NSMaxX(first));
+    [v zoomToSelection:nil]; NSDictionary *pos = [v viewport];
+    [v resetViewport]; [v restoreViewport:pos]; assert([[v viewport] isEqual:pos]);
+    [[v window] display];
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
@@ -95,7 +194,9 @@ int main(void) {
     pen(v,@"down",100,100,1); pen(v,@"cancel",101,101,1);
     assert(sink->changes == 1);
     [v selectAll:nil]; [v refineSelection:nil];
-    assert([[[sink->items lastObject] objectForKey:@"points"] count] == 2);
+    assert([LNKind([sink->items lastObject]) isEqual:@"line"] && [v canRestoreInk]);
+    [v restoreInk:nil];
+    assert([[[sink->items lastObject] objectForKey:@"points"] isEqual:points]);
 
     stroke(v,@"rect",100,100,90,50);
     stroke(v,@"ellipse",300,100,70,50);
@@ -193,6 +294,7 @@ int main(void) {
     assert([first count] == 5 && [[first objectAtIndex:3] doubleValue] == 55 &&
            [[first objectAtIndex:4] doubleValue] == -15);
     [window display];
+    drawing(v,sink);
     if (getenv("LUMEN_NOTES_PROFILE")) profile(v);
     [v setDelegate:nil]; [sink release]; [v release]; [window close];
     puts("Notes ink, palm suppression, lasso, connectors, text, checks, copy, pinch and cancellation passed");

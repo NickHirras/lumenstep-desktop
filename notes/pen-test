@@ -2,16 +2,19 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # After building Notes and the desktop, use a headless labwc with a tablet
 # and touchscreen. Like desktop/touch-test, this needs the labwc toolchain.
+# LUMEN_PEN_OUT selects the directory for pressure.png, fountain.png and latency.json.
+# Timing ends at client commit. Check visible ink latency on a real digitizer.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 toolchain=${LUMEN_TOOLCHAIN_IMAGE:-localhost/lumen-labwc-toolchain}
-out=$PWD/build/notes-pen
+out=${LUMEN_PEN_OUT:-$PWD/build/notes-pen}
 test -x build/notes/LumenNotes.app/LumenNotes && test -d build/Lumen.theme || {
     echo 'Build Notes and the theme first.' >&2
     exit 1
 }
 mkdir -p "$out"
+out=$(cd "$out" && pwd)
 podman run --rm --network=none -v "$PWD/desktop:/desktop:ro" -v "$out:/out" "$toolchain" bash -ec '
     gcc -shared -fPIC -O2 -Wall -Wextra -DWLR_USE_UNSTABLE -o /out/test-touch.so /desktop/test-touch.c \
         $(pkg-config --cflags wlroots-0.18 wayland-server) -ldl'

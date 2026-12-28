@@ -7,7 +7,13 @@ static NSString *const LNWidths[] = {@"1.25",@"2.5",@"5",@"9"};
 static NSString *const LNWidthNames[] = {@"Fine",@"Medium",@"Broad",@"Extra Broad"};
 enum { LNWidthCount = sizeof(LNWidths)/sizeof(*LNWidths) };
 
-@class LMPaneDivider, LNRows, LNNotice, LMBarButton, LMBarField, LMFloatingBar;
+static NSString *const stencilNames[] = {@"Phone",@"Browser",@"Button",@"Text Field",@"Card",@"Flowchart"};
+static NSString *const stencilIDs[] = {@"phone",@"browser",@"button",@"field",@"card",@"flow"};
+static NSString *const smoothingNames[] = {@"Raw",@"Balanced",@"Steady"};
+static NSString *const optionNames[] = {@"Draw and Hold",@"Scratch to Erase",@"Circle to Select",@"Snap to Objects"};
+static NSString *const optionIDs[] = {@"hold",@"scratch",@"circle",@"snap"};
+
+@class LMPaneDivider, LNRows, LNNotice, LNInkChooser, LMBarButton, LMBarField, LMFloatingBar;
 
 @interface LNWorkspace : NSView <NSTextFieldDelegate> {
     id delegate; // non-owning, receives workspaceAction:value:
@@ -18,7 +24,10 @@ enum { LNWidthCount = sizeof(LNWidths)/sizeof(*LNWidths) };
     LMBarButton *browse, *create, *back, *focus, *details, *paper, *share, *file, *add;
     LMFloatingBar *palette;
     NSArray *tools;
-    LMBarButton *more, *color, *undo, *redo, *keep, *ask;
+    LMBarButton *more, *color, *undo, *redo, *selection, *inkInvoker;
+    LNInkChooser *chooser;
+    NSInteger penTip, smoothing;
+    NSMutableSet *drawingOptions;
     LNNotice *review, *notice;
 
     NSArray *notes, *memberships;
@@ -38,6 +47,8 @@ enum { LNWidthCount = sizeof(LNWidths)/sizeof(*LNWidths) };
 - (void)setTool:(NSString *)name;
 - (void)setInkWidth:(CGFloat)width;
 - (void)setInkColor:(NSString *)hex;
+- (void)setSmoothing:(NSInteger)level;
+- (void)setOption:(NSString *)option enabled:(BOOL)enabled;
 - (void)setCanUndo:(BOOL)canUndo redo:(BOOL)canRedo;
 - (void)setHasSelection:(BOOL)selected;
 - (void)showProposal:(NSString *)message;

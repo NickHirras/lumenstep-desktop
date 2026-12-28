@@ -60,7 +60,7 @@ def sample():
     for index, task in enumerate(('Mark the west lookout', 'Pack a wide-angle lens', 'Sketch the valley in shadow')):
         item('check', 44, 404 + 45 * index, 480, 30, text=task, checked=index == 0)
     page('Footbridge', 'Field notes', 'Cross the creek near the old mill.')
-    page('Trail map', 'Design', 'Try a quieter contour line.')
+    page('Trail planner', 'Design', 'Check the packing list before sharing a trip.')
     page('Camera kit', 'Travel', 'Leave room for a spare battery.')
     db.execute('INSERT INTO library VALUES (?,?)', ('notes', json.dumps(notes).encode()))
     db.commit()
@@ -150,6 +150,64 @@ def size(w, h):
     global width, height
     subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', f'{w}x{h}'], check=True)
     width, height = w, h
+
+
+def drawing_tools():
+    def press(label):
+        deadline = time.monotonic() + 3
+        while True:
+            views = controls()
+            key = next((k for k in views if k == label or k.startswith(label + ',') or
+                        k.startswith(label + ' ·')), None)
+            if key:
+                tap(views, key)
+                time.sleep(.18)
+                return
+            if time.monotonic() > deadline:
+                raise AssertionError((label, views))
+            time.sleep(.08)
+
+    def key(name):
+        subprocess.run(['wtype', '-k', name], check=True)
+        time.sleep(.18)
+
+    press('Ink color')
+    key('Right')
+    key('Return')
+    press('Ocean')
+    press('Broad')
+    press('Smoothing')
+    key('End')
+    key('Return')
+    assert 'Smoothing · Steady' in controls()
+    shot('ink')
+    key('Escape')
+    assert any(k.startswith('Fountain Pen · Broad · Ocean') for k in controls())
+    press('All Notes')
+    press('Trail planner')
+    press('Shapes')
+    press('Phone')
+    assert 'Trip checklist' in controls()
+    press('Shapes')
+    press('Flowchart')
+    parts = controls()
+    assert 'Elbow connector' in parts and 'Ready?' in parts and 'Selection actions' in parts
+    assert parts['Ready?'][0] > parts['Trip checklist'][0]
+    press('Selection actions')
+    press('Zoom to Selection')
+    zoomed = controls()['Ready?']
+    assert zoomed[2] > parts['Ready?'][2]
+    press('North ridge')
+    press('Trail planner')
+    assert controls()['Ready?'] == zoomed
+    shortcut('0')
+    key('Escape')
+    shot('wireframes')
+    shortcut('z')
+    time.sleep(.25)
+    remaining = controls()
+    assert 'Ready?' not in remaining and 'Trip checklist' in remaining, remaining
+    print('Ink chooser, wireframes, selection zoom, per-note viewport and one-step Undo passed')
 
 
 def exercise():
@@ -245,6 +303,14 @@ def exercise():
     size(1440, 900)
     restored = layout(True, True, True, 1440)
     assert restored['Note canvas'][0] == chosen
+    # Returning from the narrow window should already have recalculated
+    # Fit with the new palette position. A second Fit must be a no-op.
+    caption = 'Catch the light just above the tree line.'
+    shortcut('0')
+    refitted = layout(True, True, True, 1440)
+    assert restored[caption] == refitted[caption], (restored[caption], refitted[caption])
+    assert refitted[caption][2] > 400
+    drawing_tools()
     tap(restored, 'Close')
 
 
