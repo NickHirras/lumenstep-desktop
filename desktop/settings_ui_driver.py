@@ -2,6 +2,7 @@
 """Shared AT-SPI driver for isolated System Settings walkthroughs."""
 from __future__ import annotations
 
+import functools
 import json
 import os
 from pathlib import Path
@@ -12,9 +13,22 @@ import time
 
 import gi
 gi.require_version('Atspi', '2.0')
-from gi.repository import Atspi
+from gi.repository import Atspi, GLib
 
 APP, THEME, OUT = sys.argv[1:4]
+
+
+def steady(read):
+    """Read again when a control goes away while the page is being read, as it does when the page changes."""
+    @functools.wraps(read)
+    def again(*args):
+        for _ in range(9):
+            try:
+                return read(*args)
+            except GLib.Error:
+                time.sleep(0.1)
+        return read(*args)
+    return again
 
 
 class Driver:
@@ -140,6 +154,7 @@ class Driver:
         time.sleep(0.5)
         subprocess.run(['import', '-window', self.window, f'{OUT}/{name}.png'], check=True)
 
+    @steady
     def nodes(self):
         def walk(node):
             for index in range(node.get_child_count()):
@@ -155,9 +170,11 @@ class Driver:
                 return list(walk(app))
         return []
 
+    @steady
     def names(self):
         return [node.get_name() for node in self.nodes()]
 
+    @steady
     def node(self, name):
         for _ in range(20):
             for node in self.nodes():
@@ -166,6 +183,7 @@ class Driver:
             time.sleep(0.1)
         raise AssertionError(f'{name!r} is not exposed: {self.names()}')
 
+    @steady
     def focus(self):
         time.sleep(0.25)
         return [node.get_name() for node in self.nodes() if node.get_state_set().contains(Atspi.StateType.FOCUSED)]
@@ -173,6 +191,7 @@ class Driver:
     def focused(self, name):
         assert self.focus() == [name], (name, self.focus())
 
+    @steady
     def menu(self):
         """The names in the open menu, or None when no menu is open."""
         menus = [node for node in self.nodes() if node.get_role() == Atspi.Role.MENU]
@@ -184,6 +203,7 @@ class Driver:
         assert all(item.get_role() in roles for item in items), [item.get_role_name() for item in items]
         return [item.get_name() for item in items]
 
+    @steady
     def enabled(self, name):
         return self.node(name).get_state_set().contains(Atspi.StateType.ENABLED)
 
