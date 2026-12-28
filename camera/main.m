@@ -63,7 +63,7 @@
       keyEquivalent:@"o" modifierMask:NSCommandKeyMask];
     [self addItemTo:appMenu title:@"Choose Import Destination…" action:@selector(chooseDestinationPanel:) target:controller
       keyEquivalent:@"d" modifierMask:NSCommandKeyMask];
-    [self addItemTo:appMenu title:@"Rescan Sources" action:@selector(rescanSources:) target:controller
+    [self addItemTo:appMenu title:@"Rescan" action:@selector(rescanSources:) target:controller
       keyEquivalent:@"r" modifierMask:NSCommandKeyMask];
     [appMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:appMenu title:@"Quit Camera" action:@selector(terminate:) target:NSApp
@@ -92,7 +92,7 @@
     [[mainMenu addItemWithTitle:@"View" action:NULL keyEquivalent:@""] setSubmenu:viewMenu];
     [self addItemTo:viewMenu title:@"Thumbnail Grid" action:@selector(menuGridView:) target:self
       keyEquivalent:@"1" modifierMask:NSCommandKeyMask];
-    [self addItemTo:viewMenu title:@"Loupe Preview" action:@selector(menuLoupeView:) target:self
+    [self addItemTo:viewMenu title:@"Photo" action:@selector(menuLoupeView:) target:self
       keyEquivalent:@"2" modifierMask:NSCommandKeyMask];
     [self addItemTo:viewMenu title:@"Toggle Photo Inspector" action:@selector(toggleInspector:) target:controller
       keyEquivalent:@"3" modifierMask:NSCommandKeyMask];

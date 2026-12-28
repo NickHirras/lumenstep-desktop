@@ -4,7 +4,7 @@ Modern native GNUstep AppKit digital camera and removable-media photo importer f
 
 ![Lumen Camera import browser with sample photos](../docs/screenshots/tour/camera.webp)
 
-Camera uses the unified 48-unit header with `LCModeSegments` (`Grid · Loupe · Webcam`), a traveling `LMPillMark` filter bar (`All · New · Imported`), tile squircle press morphing and check-badge springs, `LMTransition` EXIF inspector and Loupe reveals, and calm wavy `LMProgress` scanning feedback.
+Camera uses the unified 48-unit header with `LCModeSegments` (`Grid · Photo · Webcam`), a traveling `LMPillMark` filter bar (`All · New · Imported`), tile squircle press morphing and check-badge springs, `LMTransition` EXIF inspector and Loupe reveals, and calm wavy `LMProgress` scanning feedback.
 
 ## Upstream Reuse, Licensing & Adaptations
 
@@ -56,14 +56,14 @@ Choose **Open Folder** to browse a card or folder, or select a connected camera 
 | Select a photo or a range | Arrows, Home, End, Shift+arrows |
 | Move focus alone or toggle selection | Ctrl+arrows, Space or Ctrl+Space |
 | Open the focused photo and return | Return, Escape |
-| Grid, Loupe, Info, Webcam | Ctrl+1 through Ctrl+4 |
+| Grid, Photo, Info, Webcam | Ctrl+1 through Ctrl+4 |
 | Zoom, actual size, fit | Ctrl++ / Ctrl+−, Ctrl+0, Ctrl+9 |
 | Open folder, choose destination, rescan | Ctrl+O, Ctrl+D, Ctrl+R |
 | Import the selected batch, view imports | Ctrl+I, Ctrl+L |
 | Extract text and codes, ask Assistant | Ctrl+Shift+T, Ctrl+Shift+A |
 | Show Activity, close window, quit | Ctrl+5, Ctrl+W, Ctrl+Q |
 
-In Loupe, click the filmstrip or use Left and Right to compare photos without changing the import batch. Ctrl+scroll zooms around the pointer. Drag to pan. Use **Import This Photo** in Info for the single focused image. The footer's Import button always names the selection count.
+In Photo, click the filmstrip or use Left and Right to compare photos without changing the import batch. Ctrl+scroll zooms around the pointer. Drag to pan. Use **Import This Photo** in Info for the single focused image. The footer's Import button always names the selection count.
 
 Copies default to `~/Pictures/Imports`. Choose the destination in Sources and set date folders and duplicate skipping before starting. Camera checks the local file against its scanned hash or checks a device download against its reported size when available. Both paths read back the staged copy and compare SHA-256 before publication. Keep Both adds a suffix on collision. A changed or missing previous copy cannot cause a duplicate skip.
 
@@ -75,7 +75,7 @@ The webcam starts only with **Enable Webcam**. Take Photo writes a JPEG to the d
 
 ## Text and codes
 
-**Extract Text & Codes** in Info, Loupe or the View menu reads text, QR codes and barcodes from the focused photo. The same button cancels while it works. Results appear in Info, where you can select them, choose **Copy Text** or choose **Open in Editor**. Editor opens a private Markdown draft from `~/.local/state/lumenstep/drafts`.
+**Extract Text & Codes** in Info, Photo or the View menu reads text, QR codes and barcodes from the focused photo. The same button cancels while it works. Results appear in Info, where you can select them, choose **Copy Text** or choose **Open in Editor**. Editor opens a private Markdown draft from `~/.local/state/lumenstep/drafts`.
 
 Recognition runs on this computer with Tesseract and ZBar, through `desktop/camera_mcp.py` in a child process. It uses no network and never writes beside the photo. It accepts PNG, JPEG and TIFF files up to 25 MB that you own. Import a photo from a USB camera before reading its text. Results last until Camera quits.
 
@@ -83,7 +83,7 @@ Recognition runs on this computer with Tesseract and ZBar, through `desktop/came
 
 ## Opening one photo, and MCP
 
-`bash camera/start -SelectPhoto NAME_OR_PATH` opens Camera on one photo in Loupe. A name matches photos in the open sources. A path also scans the photo's folder if it is not open yet.
+`bash camera/start -SelectPhoto NAME_OR_PATH` opens Camera on that one photo. A name matches photos in the open sources. A path also scans the photo's folder if it is not open yet.
 
 With `LUMEN_APP_ID=org.lumenstep.camera`, which `camera/start` sets by default, `LumenMenus.bundle` exports `org.lumenstep.MCP`:
 

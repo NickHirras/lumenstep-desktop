@@ -17,7 +17,7 @@
         [[repScroll contentView] setBackgroundColor:LMRawColor(p.canvas)];
     }
     NSString *summary = worker ? ([status stringValue] ?: @"Importing photos…") :
-        (scanning ? ([status stringValue] ?: @"Scanning source…") : ([result summaryMessage] ?: @"No imports yet"));
+        (scanning ? ([status stringValue] ?: @"Scanning photos…") : ([result summaryMessage] ?: @"No imports yet"));
     BOOL hasErr = !worker && !scanning && result && [result failedCount] > 0;
     [activityStatus setMessage:summary error:hasErr];
     if (worker) {
@@ -142,10 +142,10 @@
     [progress setCompleted:scanDone total:scanTotal label:@"Scanning photos"];
     [progress setWorking:![scanWorker isCancelled]];
     if (scanTotal > 0) {
-        [status setOperation:[NSString stringWithFormat:@"Scanning %@", scanningLabel ?: @"source"]
+        [status setOperation:[NSString stringWithFormat:@"Scanning %@", scanningLabel ?: @"photos"]
                    completed:scanDone total:scanTotal];
     } else {
-        [status setMessage:[NSString stringWithFormat:@"Scanning %@…", scanningLabel ?: @"source"] error:NO];
+        [status setMessage:[NSString stringWithFormat:@"Scanning %@…", scanningLabel ?: @"photos"] error:NO];
     }
     [self updateReport];
 }
@@ -203,7 +203,7 @@
     [progress setCompleted:0 total:0 label:@"Scanning photos"];
     [progress setWorking:YES];
     [progress setActive:YES];
-    [status setMessage:[NSString stringWithFormat:@"Scanning %@…", scanningLabel ?: @"source"] error:NO];
+    [status setMessage:[NSString stringWithFormat:@"Scanning %@…", scanningLabel ?: @"photos"] error:NO];
     [self publish];
     [self updateReport];
     scanWorker = [[NSThread alloc] initWithTarget:self selector:@selector(runSourceScan:) object:source];

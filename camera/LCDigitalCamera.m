@@ -42,7 +42,7 @@
 static BOOL unopened = NO;
 
 + (NSString *)problem {
-    return unopened ? @"Can’t open the camera. Close other photo apps, unlock it and rescan." : nil;
+    return unopened ? @"The camera can’t be opened. Unlock it and close other photo apps, then choose Rescan." : nil;
 }
 
 + (NSArray *)autodetectCamerasStatus:(NSString **)statusOut {
@@ -63,13 +63,13 @@ static BOOL unopened = NO;
     if (gp_list_new(&list) < GP_OK) {
         if (ctx) gp_context_unref(ctx);
         NSLog(@"LumenCamera: libgphoto2 could not make a camera list");
-        if (statusOut) *statusOut = @"Can’t look for cameras. Close some apps and rescan.";
+        if (statusOut) *statusOut = @"Could not look for cameras. Close some apps, then choose Rescan.";
         return cameras;
     }
 
     int count = gp_camera_autodetect(list, ctx);
     if (count <= 0) {
-        if (statusOut) *statusOut = @"No camera found. Plug one in and rescan.";
+        if (statusOut) *statusOut = @"No camera found. Plug one in and turn it on, then choose Rescan.";
         gp_list_free(list);
         if (ctx) gp_context_unref(ctx);
         return cameras;

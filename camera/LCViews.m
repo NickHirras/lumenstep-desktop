@@ -336,7 +336,7 @@ typedef struct {
     if (i>=layout.count) return nil;
     [selection contextIndex:i]; [self selectionChanged];
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Photo"] autorelease];
-    [[menu addItemWithTitle:strip ? @"Grid" : @"Loupe" action:@selector(switchView:) keyEquivalent:@""] setTarget:owner];
+    [[menu addItemWithTitle:strip ? @"Grid" : @"Photo" action:@selector(switchView:) keyEquivalent:@""] setTarget:owner];
     [[menu addItemWithTitle:@"Import Selected" action:@selector(importSelected:) keyEquivalent:@""] setTarget:owner];
     return menu;
 }
@@ -488,7 +488,7 @@ typedef struct {
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
-    if (!image) { LMLabel(@"Preview unavailable · Rescan the source",8,8,NSWidth([self bounds])-16,14,YES,p.critical); return; }
+    if (!image) { LMLabel(@"This photo can’t be shown · Reconnect the camera or card, then choose Rescan",8,8,NSWidth([self bounds])-16,14,YES,p.critical); return; }
     NSSize size = [image size];
     NSRect target = NSMakeRect(-offset.x,-offset.y,size.width*scale,size.height*scale);
     if (fabs(entranceScale - 1.0) > 0.001) {
@@ -675,11 +675,11 @@ static const CGFloat LCInspectorTextTop = 652;
     [surface addSubview:filterPillMark];
 
     modeSegments = [[[LCModeSegments alloc] initWithFrame:NSMakeRect(0, 0, 258, LMSizeControl)
-        labels:[NSArray arrayWithObjects:@"Grid", @"Loupe", @"Webcam", nil]
+        labels:[NSArray arrayWithObjects:@"Grid", @"Photo", @"Webcam", nil]
         target:self action:@selector(modeSegmentChanged:)] autorelease];
     [modeSegments setSymbolSize:15 aboveTitle:NO];
-    [[modeSegments buttonAtIndex:0] setToolTip:@"Thumbnail Grid (Ctrl+1)"];
-    [[modeSegments buttonAtIndex:1] setToolTip:@"Loupe Preview (Ctrl+2)"];
+    [[modeSegments buttonAtIndex:0] setToolTip:@"All photos (Ctrl+1)"];
+    [[modeSegments buttonAtIndex:1] setToolTip:@"One photo, large (Ctrl+2)"];
     [[modeSegments buttonAtIndex:2] setToolTip:@"Webcam (Ctrl+4)"];
     [surface addSubview:modeSegments];
 
@@ -876,7 +876,7 @@ static const CGFloat LCInspectorTextTop = 652;
     [self button:@"Skip duplicates" label:@"Skip duplicates" action:@selector(toggleSkipDuplicates:)
               in:sidebar rect:NSMakeRect(8,h-88,w-16,32)
             icon:skipDup ? LMIconCheck : -1 outlined:!skipDup marked:skipDup enabled:idle];
-    [self text:@"Originals stay on the source." key:@"safe" in:sidebar rect:NSMakeRect(12,h-36,w-24,20) size:12 bold:NO color:p.mutedStrong];
+    [self text:@"Your originals are kept." key:@"safe" in:sidebar rect:NSMakeRect(12,h-36,w-24,20) size:12 bold:NO color:p.mutedStrong];
 }
 
 - (void)layoutInspector:(NSRect)openRect visibleRect:(NSRect)visRect rtl:(BOOL)rtl {
@@ -921,10 +921,10 @@ static const CGFloat LCInspectorTextTop = 652;
         [self text:[settings objectAtIndex:i] key:[name stringByAppendingString:@"Value"] in:inspector
             rect:NSMakeRect(NSMinX(cell),NSMinY(cell)+20,NSWidth(cell),24) size:14 bold:YES color:p.ink];
     }
-    NSArray *names = [@"Focal length|Captured|Dimensions|Format|Size|SHA-256|Folder" componentsSeparatedByString:@"|"];
+    NSArray *names = [@"Focal length|Captured|Dimensions|Format|Size|Folder" componentsSeparatedByString:@"|"];
     NSArray *values = [NSArray arrayWithObjects:[it focalLength] ?: @"—",LCShownDate([it captureDateDisplay]) ?: @"—",[it pixelWidth] ?
         [NSString stringWithFormat:@"%ld × %ld",(long)[it pixelWidth],(long)[it pixelHeight]] : @"—",
-        [it format] ?: @"—",[it formattedFileSize],[it shortHash],[it relativeFolder] ?: @"—",nil];
+        [it format] ?: @"—",[it formattedFileSize],[it relativeFolder] ?: @"—",nil];
     for (NSUInteger i=0;i<[names count];i++) {
         NSString *name = [names objectAtIndex:i];
         CGFloat y = 248+i*LMSizeRow;
@@ -1064,14 +1064,14 @@ static const CGFloat LCInspectorTextTop = 652;
             [camBtn setPrimary:YES];
             if (on) [self button:@"Stop" label:@"Stop" action:@selector(deactivateWebcam:) in:surface
                             rect:NSMakeRect(x+w/2+44,sy,104,36) icon:LMIconClose outlined:YES marked:NO enabled:YES];
-            [self text:on ? @"Leaving this view stops the webcam." : @"Only Enable Webcam starts the device."
+            [self text:on ? @"Leaving this view stops the webcam." : @"The webcam stays off until you enable it."
                 key:@"privacy" in:surface rect:NSMakeRect(x+w/2-142,sy+48,284,24) size:14 bold:NO color:p.mutedStrong];
         } else {
             CGFloat right = x+w-8;
             if (!headerModes) {
                 [self button:@"Info" label:@"Info" action:@selector(info:) in:surface
                         rect:NSMakeRect(right-60,y+8,60,32) icon:-1 outlined:!wantInfo marked:wantInfo enabled:hasFocusItem];
-                [self button:zoom ? @"Grid" : @"Loupe" label:zoom ? @"Grid" : @"Loupe" action:@selector(switchView:) in:surface
+                [self button:zoom ? @"Grid" : @"Photo" label:zoom ? @"Grid" : @"Photo" action:@selector(switchView:) in:surface
                         rect:NSMakeRect(right-132,y+8,66,32) icon:-1 outlined:YES marked:NO enabled:hasFocusItem];
                 right -= 138;
             }
@@ -1255,7 +1255,7 @@ static const CGFloat LCInspectorTextTop = 652;
     [loupe setEntranceProgress:1.0];
     if (source==importedSource) for (LCPhotoItem *it in [source items]) [it setImported:YES];
     BOOL missing = [source kind]==LCSourceKindFolder && ![[NSFileManager defaultManager] fileExistsAtPath:[source rootPath]];
-    [self setBanner:missing ? @"Source disconnected. Reconnect and rescan." : @"" isError:missing];
+    [self setBanner:missing ? @"The camera or card is gone. Reconnect it, then choose Rescan." : @"" isError:missing];
     [self publish];
 }
 - (void)selectImportedLibrary:(id)sender {
@@ -1278,7 +1278,7 @@ static const CGFloat LCInspectorTextTop = 652;
             [self setViewMode:LCModeLoupe];
         } else {
             [modeSegments setSelectedIndex:(viewMode == LCModeWebcam ? 2 : 0)];
-            [self setBanner:@"Select a photo to open Loupe" isError:NO];
+            [self setBanner:@"Select a photo to see it large" isError:NO];
         }
     } else if (idx == 2) {
         [self selectWebcamView:sender];
@@ -1310,7 +1310,7 @@ static const CGFloat LCInspectorTextTop = 652;
         for (LCPhotoSource *s in gphotoSources)
             if ([[s sourceId] isEqual:[activeSource sourceId]]) { [self selectSource:s]; return; }
         [self selectSource:importedSource];
-        [self setBanner:@"Camera disconnected. Reconnect and rescan." isError:YES];
+        [self setBanner:@"The camera is gone. Reconnect it, then choose Rescan." isError:YES];
     } else [self selectSource:activeSource];
     if (cameraProblem) [self setBanner:cameraProblem isError:YES];
 }
@@ -1387,7 +1387,7 @@ static const CGFloat LCInspectorTextTop = 652;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     [panel setCanChooseFiles:NO];
     [panel setCanChooseDirectories:YES];
-    [panel setTitle:@"Open Removable Card or Photo Folder"];
+    [panel setTitle:@"Open a Memory Card or Folder of Photos"];
     if ([panel runModal] == NSOKButton) {
         [self beginAsyncScanForSource:[self folderSourceForPath:[panel filename]]];
     }
@@ -1398,10 +1398,10 @@ static const CGFloat LCInspectorTextTop = 652;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     [panel setCanChooseFiles:NO];
     [panel setCanChooseDirectories:YES];
-    [panel setTitle:@"Choose Import Destination Folder"];
+    [panel setTitle:@"Choose Where to Import Photos"];
     if ([panel runModal] == NSOKButton) {
         NSString *dest = [panel filename];
-        if (![importEngine canWriteTo:dest]) { [self setBanner:@"Choose a folder outside the source." isError:YES]; return; }
+        if (![importEngine canWriteTo:dest]) { [self setBanner:@"Choose a folder that is not on the camera or card." isError:YES]; return; }
         BOOL library = activeSource==importedSource;
         [importEngine setDestinationDirectory:dest];
         [self protectSources];
@@ -1414,7 +1414,7 @@ static const CGFloat LCInspectorTextTop = 652;
         for (LCPhotoSource *s in gphotoSources) [importEngine annotateItemsWithImportStatus:[s items]];
         if (library) [self selectSource:importedSource];
         [self updateReport];
-        [self setBanner:[NSString stringWithFormat:@"Import destination set to %@", [dest lastPathComponent]]
+        [self setBanner:[NSString stringWithFormat:@"Photos are now imported to %@", [dest lastPathComponent]]
                 isError:NO];
         [self publish];
     }
@@ -1535,7 +1535,7 @@ static const CGFloat LCInspectorTextTop = 652;
 }
 - (void)captureWebcamStill:(id)sender {
     NSString *destDir = [importEngine destinationDirectory];
-    if (![importEngine canWriteTo:destDir]) { [self setBanner:@"Choose a destination outside the source." isError:YES]; return; }
+    if (![importEngine canWriteTo:destDir]) { [self setBanner:@"Choose a folder that is not on the camera or card." isError:YES]; return; }
     [[NSFileManager defaultManager] createDirectoryAtPath:destDir
                               withIntermediateDirectories:YES
                                                attributes:nil

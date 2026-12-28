@@ -450,7 +450,7 @@ static NSString *formatFromPath(NSString *path) {
     rootPath = [[aPath stringByStandardizingPath] copy];
     sourceId = aKind==LCSourceKindImported ? [@"library" copy] : [rootPath copy];
     name = [aName copy];
-    subtitle = [(aKind == LCSourceKindImported ? @"Imported Library" : @"Removable / DCIM") copy];
+    subtitle = [(aKind == LCSourceKindImported ? @"Your imported photos" : @"Card or folder") copy];
     kind = aKind;
     items = [[NSMutableArray alloc] init];
     return self;
@@ -734,13 +734,13 @@ static BOOL within(NSString *path, NSString *root) {
     NSString *name = [item filename];
     NSString *dir = destinationDirectory;
     if (organizeByDate) dir = [dir stringByAppendingPathComponent:[item captureDateDay] ?: @"Undated"];
-    *reason = @"Choose a destination outside the source.";
+    *reason = @"Choose a folder that is not on the camera or card.";
     if (![self canWriteTo:destinationDirectory] || ![self canWriteTo:dir] ||
         within([destinationDirectory stringByResolvingSymlinksInPath],[item sourceRoot]) ||
         within([dir stringByResolvingSymlinksInPath],[item sourceRoot])) return nil;
-    *reason = @"Check the photo name.";
+    *reason = @"This file’s name can’t be used for a photo.";
     if (![name length] || [name hasPrefix:@"."] || ![name isEqual:[name lastPathComponent]] || ![LCPhotoItem isSupportedImagePath:name]) return nil;
-    *reason = @"Check destination access and free space.";
+    *reason = @"The folder you import to can’t be opened. Choose another one.";
     NSFileManager *fm = [NSFileManager defaultManager];
     if (![fm createDirectoryAtPath:destinationDirectory withIntermediateDirectories:YES attributes:nil error:NULL]) return nil;
     int folder = open([destinationDirectory fileSystemRepresentation],O_DIRECTORY|O_RDONLY);
@@ -763,7 +763,7 @@ static BOOL within(NSString *path, NSString *root) {
     int input = -1;
     BOOL device = [item sourceKind]==LCSourceKindGPhoto;
     NSThread *thread = [NSThread currentThread];
-    *reason = @"Reconnect the source and retry.";
+    *reason = @"The photo can’t be read. Reconnect the camera or card, then try again.";
     if (device) {
         bytes = [[item gphotoCamera] originalDataForFile:[item gphotoFile]];
         if (![bytes length] || ([item fileSize] && [item fileSize]!=[bytes length])) goto done;
@@ -789,18 +789,18 @@ static BOOL within(NSString *path, NSString *root) {
         offset += n;
         for (ssize_t sent=0; sent<n;) {
             ssize_t k = write(out,buffer+sent,n-sent);
-            if (k <= 0) { *reason = @"Check free space and retry."; goto done; }
+            if (k <= 0) { *reason = @"There is not enough free space. Make some room, then try again."; goto done; }
             sent += k;
         }
     }
-    *reason = @"Copy incomplete. Check free space and retry.";
+    *reason = @"The copy was not finished. Check the free space, then try again.";
     if ([thread isCancelled] || fsync(out)) goto done;
     uint8_t digest[32];
     char hex[65];
     sha256Final(&ctx,digest);
     for (int i=0;i<32;i++) sprintf(hex+2*i,"%02x",digest[i]);
     NSString *hash = [NSString stringWithUTF8String:hex];
-    *reason = @"Photo changed or verification failed. Rescan the source.";
+    *reason = @"The copy did not match the original, so it was not kept. Try again.";
     NSString *staged = [NSString stringWithFormat:@"/proc/self/fd/%d/%@",folder,temp];
     if ((!device && ![hash isEqual:[item sha256]]) || ![hash isEqual:LCComputeFileSHA256(staged)]) goto done;
     NSString *existing = [importedByHash objectForKey:hash];
@@ -809,7 +809,7 @@ static BOOL within(NSString *path, NSString *root) {
         path = existing;
         goto done;
     }
-    *reason = @"Cannot save the copy. Check the destination.";
+    *reason = @"The copy can’t be saved in the folder you import to. Choose another one.";
     for (NSUInteger suffix=1; ![thread isCancelled]; suffix++) {
         NSString *candidate = suffix==1 ? name : [NSString stringWithFormat:@"%@_%lu.%@",
             [name stringByDeletingPathExtension],(unsigned long)suffix,[name pathExtension]];
