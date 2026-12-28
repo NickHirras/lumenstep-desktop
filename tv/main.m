@@ -70,9 +70,9 @@
     [self addItemTo:watchMenu title:@"About Watch" action:@selector(orderFrontStandardAboutPanel:) target:NSApp
       keyEquivalent:@"" modifierMask:0];
     if (!movie) {
-        [self addItemTo:watchMenu title:@"Add Playlist Source…" action:@selector(showAddSourceSheet:) target:controller
+        [self addItemTo:watchMenu title:@"Add Your Own Channels…" action:@selector(showAddSourceSheet:) target:controller
           keyEquivalent:@"" modifierMask:0];
-        [self addItemTo:watchMenu title:@"Browse Public Directory…" action:@selector(showDirectorySheet:) target:controller
+        [self addItemTo:watchMenu title:@"Find Free Channels…" action:@selector(showDirectorySheet:) target:controller
           keyEquivalent:@"" modifierMask:0];
     }
     [watchMenu addItem:[NSMenuItem separatorItem]];
@@ -85,13 +85,13 @@
     [self addItemTo:fileMenu title:@"Open File…" action:@selector(openPlaylistOrStreamPanel:) target:controller
       keyEquivalent:@"o" modifierMask:NSCommandKeyMask];
     if (!movie) {
-        [self addItemTo:fileMenu title:@"Add Playlist Source…" action:@selector(showAddSourceSheet:) target:controller
+        [self addItemTo:fileMenu title:@"Add Your Own Channels…" action:@selector(showAddSourceSheet:) target:controller
           keyEquivalent:@"n" modifierMask:NSCommandKeyMask];
-        [self addItemTo:fileMenu title:@"Browse Public Directory…" action:@selector(showDirectorySheet:) target:controller
+        [self addItemTo:fileMenu title:@"Find Free Channels…" action:@selector(showDirectorySheet:) target:controller
           keyEquivalent:@"D" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
-        [self addItemTo:fileMenu title:@"Export Channel List as M3U…" action:@selector(exportPlaylistPanel:) target:controller
+        [self addItemTo:fileMenu title:@"Save Channel List As…" action:@selector(exportPlaylistPanel:) target:controller
           keyEquivalent:@"S" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
-        [self addItemTo:fileMenu title:@"Refresh Guide & Channels" action:@selector(refreshSources:) target:controller
+        [self addItemTo:fileMenu title:@"Refresh Channels" action:@selector(refreshSources:) target:controller
           keyEquivalent:@"r" modifierMask:NSCommandKeyMask];
     }
     [fileMenu addItem:[NSMenuItem separatorItem]];
@@ -107,7 +107,7 @@
         [self addItemTo:editMenu title:@"Redo" action:@selector(redoAction:) target:controller
           keyEquivalent:@"Z" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
         [editMenu addItem:[NSMenuItem separatorItem]];
-        [self addItemTo:editMenu title:@"Copy Stream Address" action:@selector(copyStreamAddress:) target:controller
+        [self addItemTo:editMenu title:@"Copy Channel Link" action:@selector(copyStreamAddress:) target:controller
           keyEquivalent:@"c" modifierMask:NSCommandKeyMask];
         [self addItemTo:editMenu title:@"Find Channel…" action:@selector(focusSearch:) target:controller
           keyEquivalent:@"f" modifierMask:NSCommandKeyMask];
@@ -134,7 +134,7 @@
         [viewMenu addItem:[NSMenuItem separatorItem]];
         [self addItemTo:viewMenu title:@"Show/Hide Sidebar" action:@selector(toggleSidebar:) target:controller
           keyEquivalent:@"0" modifierMask:NSCommandKeyMask];
-        [self addItemTo:viewMenu title:@"Cycle Aspect Ratio" action:@selector(cycleAspectMode:) target:controller
+        [self addItemTo:viewMenu title:@"Change Picture Shape" action:@selector(cycleAspectMode:) target:controller
           keyEquivalent:@"a" modifierMask:NSCommandKeyMask];
         [self addItemTo:viewMenu title:@"Theatre Mode" action:@selector(toggleTheatreMode:) target:controller
           keyEquivalent:@"t" modifierMask:NSCommandKeyMask];
@@ -165,19 +165,19 @@
         [self addItemTo:playMenu title:@"Next Channel" action:@selector(nextChannel:) target:controller
           keyEquivalent:@"]" modifierMask:NSCommandKeyMask];
     }
-    [self addItemTo:playMenu title:@"Seek Backward 5s" action:@selector(seekBackward:) target:controller
+    [self addItemTo:playMenu title:@"Back 5 Seconds" action:@selector(seekBackward:) target:controller
       keyEquivalent:@"" modifierMask:0];
-    [self addItemTo:playMenu title:@"Seek Forward 5s" action:@selector(seekForward:) target:controller
+    [self addItemTo:playMenu title:@"Forward 5 Seconds" action:@selector(seekForward:) target:controller
       keyEquivalent:@"" modifierMask:0];
     [playMenu addItem:[NSMenuItem separatorItem]];
     if (!movie) {
-        [self addItemTo:playMenu title:@"Record Live Stream" action:@selector(toggleRecording:) target:controller
+        [self addItemTo:playMenu title:@"Record" action:@selector(toggleRecording:) target:controller
           keyEquivalent:@"d" modifierMask:NSCommandKeyMask];
         [playMenu addItem:[NSMenuItem separatorItem]];
     }
     [self addItemTo:playMenu title:@"Audio Track…" action:@selector(showAudioTrackMenu:) target:controller
       keyEquivalent:@"" modifierMask:0];
-    [self addItemTo:playMenu title:@"Subtitles / CC\u2026" action:@selector(showSubtitleTrackMenu:) target:controller
+    [self addItemTo:playMenu title:@"Subtitles…" action:@selector(showSubtitleTrackMenu:) target:controller
       keyEquivalent:@"" modifierMask:0];
     NSMenu *castMenu = [[[NSMenu alloc] initWithTitle:@"Cast to Device"] autorelease];
     [castMenu setDelegate:(id)controller];
@@ -200,11 +200,11 @@
         // Channels
         NSMenu *channelsMenu = [[[NSMenu alloc] initWithTitle:@"Channels"] autorelease];
         [[mainMenu addItemWithTitle:@"Channels" action:NULL keyEquivalent:@""] setSubmenu:channelsMenu];
-        [self addItemTo:channelsMenu title:@"Browse Public Directory…" action:@selector(showDirectorySheet:) target:controller
+        [self addItemTo:channelsMenu title:@"Find Free Channels…" action:@selector(showDirectorySheet:) target:controller
           keyEquivalent:@"" modifierMask:0];
-        [self addItemTo:channelsMenu title:@"Edit Selected Source…" action:@selector(editSelectedSource:) target:controller
+        [self addItemTo:channelsMenu title:@"Edit Channel List…" action:@selector(editSelectedSource:) target:controller
           keyEquivalent:@"e" modifierMask:NSCommandKeyMask];
-        [self addItemTo:channelsMenu title:@"Remove Selected Source" action:@selector(removeSelectedSource:) target:controller
+        [self addItemTo:channelsMenu title:@"Remove Channel List" action:@selector(removeSelectedSource:) target:controller
           keyEquivalent:@"" modifierMask:0];
         [channelsMenu addItem:[NSMenuItem separatorItem]];
         [self addItemTo:channelsMenu title:@"Add to Favorites" action:@selector(toggleFavoriteSelected:) target:controller
@@ -385,6 +385,14 @@
                 }
                 if (!del->controller->moviePresentation && (k == 'm' || k == 'M')) {
                     if (![event isARepeat]) [del->controller showMovie:self];
+                    return;
+                }
+                if (!del->controller->moviePresentation && (k == 'd' || k == 'D')) {
+                    if (![event isARepeat]) [del->controller showDirectorySheet:self];
+                    return;
+                }
+                if (!del->controller->moviePresentation && (k == 's' || k == 'S')) {
+                    if (![event isARepeat]) [del->controller exportPlaylistPanel:self];
                     return;
                 }
                 if (del->controller->moviePresentation && (k == 'f' || k == 'F')) {

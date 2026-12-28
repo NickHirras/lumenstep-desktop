@@ -1,8 +1,8 @@
 # Watch
 
-Watch plays local videos and live IPTV. It includes an XMLTV program guide and DVR, built with Objective-C, AppKit and GStreamer. Launch with `./lumen watch`, `./lumen tv` or the installed `lumen-watch` (`lumen-tv`) command.
+Watch plays videos and live TV from the internet. It includes a TV guide and records, built with Objective-C, AppKit and GStreamer. Launch with `./lumen watch`, `./lumen tv` or the installed `lumen-watch` (`lumen-tv`) command.
 
-![Watch streaming live IPTV with closed captions and an XMLTV program schedule](../docs/screenshots/tour/watch.webp)
+![Watch streaming live TV with closed captions and a program schedule](../docs/screenshots/tour/watch.webp)
 
 Watch uses the unified 48-unit header (`LMBar`), `LMRowList` channel and recording lists, `LMForm` source sheets, `LMCheckpoint` recovery, `LMLifetime` activity management and live Light/Dark palette sync.
 
@@ -16,12 +16,18 @@ Choose **Watch** in the controls or **View → Show Watch** (**Ctrl+Shift+L**) t
 
 ## Channels, Guide and Recordings
 
-* **Ctrl+1** opens Live channels, **Ctrl+2** opens the multi-channel XMLTV Program Guide with the live video stage and transport bar docked above an adjustable horizontal split divider (**Ctrl+Shift+[** / **Ctrl+Shift+]** or drag the divider from 3–4 rows up to ~75% height), and **Ctrl+3** opens DVR Recordings.
-* **Ctrl+Shift+D** (or **Directory…**) opens the **Public Channel Directory** featuring curated regional Free-TV lineups with XMLTV guides and 9 `iptv-org` topic packs. When Watch starts with no configured sources, the **Get started with Watch** empty-state catalog offers 1-click **Add Starter Set** (*Free-TV USA + Guide*, *Science & Space*, and *World & Live News*) or individual regional and topic packs.
-* **Ctrl+N** opens the Add Source sheet for an M3U/M3U8 playlist and optional XMLTV EPG file or URL, auto-detecting country, language, category or `#PLAYLIST:` names when left blank (for example, `countries/gr.m3u` → **Greece**). Double-click or right-click any source in the sidebar—or press **Ctrl+E** (**Channels → Edit Selected Source…**)—to rename it, edit its M3U/XMLTV URLs, copy its address or remove it. **Ctrl+O** opens a local playlist or video file, and **Ctrl+R** refreshes active sources.
+* **Ctrl+1** opens Live channels, **Ctrl+2** opens the TV guide for all channels with the live video stage and transport bar docked above an adjustable horizontal split divider (**Ctrl+Shift+[** / **Ctrl+Shift+]** or drag the divider from 3–4 rows up to ~75% height), and **Ctrl+3** opens Recordings.
+* With nothing to watch yet, Watch opens on **What would you like to watch?** with **Watch Free TV** (public U.S., science and news channels), **Open a Video…**, **I Have a Link…** and collections by country and topic. The sidebar, list and search appear once there are channels. **Find Channels…** (**Ctrl+Shift+D**) opens the same collections later: Free-TV line-ups, some with a TV guide, and `iptv-org` topics.
+* **Add Link…** (**Ctrl+N**) opens **Add Your Own Channels** for an M3U/M3U8 list, or a link to one channel, and an optional XMLTV guide, each a link or a file. A link without `https://` gets it. The name is worked out from the country, language, category or `#PLAYLIST:` when left blank (for example, `countries/gr.m3u` → **Greece**). Double-click or right-click a list under **My Channel Lists**, or press **Ctrl+E**, to rename it, change its links, copy its address or remove it. **Ctrl+O** opens a list or video from this computer, and **Ctrl+R** refreshes the channels. Refreshing keeps the channels you had when a list does not answer.
 * **Ctrl+F** filters thousands of channels and airing XMLTV programs in real time without interrupting video playback. Escape clears an active search, snaps a previewed channel back to the actively playing broadcast, or dismisses an open sheet.
 * Single-clicking or arrow-keying a channel previews its schedule while keeping the active stream's **Now Playing** banner anchored; click the inline **Play** button on any hovered/selected row (or double-click / press **Return**) to switch streams immediately.
 * Favorite channels can be toggled, reordered and restored to defaults with full **Ctrl+Z** / **Ctrl+Shift+Z** Undo/Redo support.
+
+## When a channel does not play
+
+* The picture's place says what happened and what to do, in words for the person watching: the channel is off the air, isn't available here, needs something this computer doesn't have, or the computer is offline. **Try Again** and **Next Channel** are always there. What GStreamer said goes to the session log with addresses redacted. `LWProblem.inc` holds the kinds and their sentences.
+* A live channel that hangs up or falls silent keeps its last picture under **The channel dropped out. Reconnecting…** and is opened again, waiting a little longer each time. After repeated failures the error page appears. Pausing during a drop stays paused.
+* A window that shows no picture (hidden, minimized or on Recordings) keeps the sound and decodes no more than it must.
 
 ## Audio, Subtitles, Tray and Now Playing
 
@@ -34,14 +40,15 @@ Choose **Watch** in the controls or **View → Show Watch** (**Ctrl+Shift+L**) t
 
 ## DVR Recordings
 
-* Press **Ctrl+D** while watching a channel to capture the live stream losslessly with `ffmpeg -c copy -f mpegts` into the recordings directory.
-* Recordings appear in **Ctrl+3** with duration, file size and status. You can play back any completed `.ts` recording directly in Watch, reveal it in Files or move it to Trash with **Ctrl+Z** Undo file restoration.
+* Press **Ctrl+D** while watching a channel to capture the live stream losslessly with `ffmpeg -c copy -f mpegts` into the recordings directory. Recording stops by itself before the drive is full, and ends with Watch if Watch is killed. What was saved until then plays.
+* Recordings appear in **Ctrl+3** with duration, file size and status. One that ended early says **Stopped early** and why. You can play back any completed `.ts` recording directly in Watch, reveal it in Files or move it to Trash with **Ctrl+Z** Undo file restoration.
 
 ## M3U, XMLTV and Offline Preview Boundaries
 
 * **M3U / M3U8**: Supports `#EXTM3U` `url-tvg` / `x-tvg-url`, `#EXTINF` (`tvg-id`, `tvg-name`, `tvg-chno`, `tvg-logo`, `group-title`, `catchup-days`, `radio`), `#EXTGRP`, `#EXTVLCOPT` (`http-user-agent`, `http-referrer`), relative stream paths, direct single-HLS `.m3u8` detection and clean M3U export.
 * **XMLTV**: Parses plain `.xml` and gzipped `.xml.gz` XMLTV guides with timezone-aware timestamps (`+0000`, `+0100`, `-0500`) and XXE/entity expansion disabled.
-* **Offline Demo & Security**: Watch makes zero unsolicited network calls prior to selection—neither the **Get started with Watch** empty-state catalog nor the **Public Channel Directory** fetches playlists or guides until you click **Add Starter Set** or add a pack. Non-personal sessions seed synthetic demo fixtures (`tv/seed_fixtures.py`) into `/tmp/lumen-tv-demo` with `LUMEN_TV_AUDIO_SINK=null`. In offline mode (`offlineOnly`), `LWSourceFetcher` refuses outbound HTTP/HTTPS URLs; local loopback testing requires explicit `LUMEN_TV_ALLOW_LOCALHOST=1`. Private playlists, sources and history stay in the user's checkpoint directory without credential logging.
+* **What a list may do**: Lists and guides are read on a background thread, up to 64 MB each, over HTTP or HTTPS only. A list from the internet can name only `http(s)`, `rtsp(s)`, `rtp` and `udp` channels, never a file on this computer, and cannot add request headers of its own. A web page or guide where a list should be is explained.
+* **Offline Demo & Security**: Watch fetches nothing until you choose a collection or add a link. Non-personal sessions seed synthetic demo fixtures (`tv/seed_fixtures.py`) into `/tmp/lumen-tv-demo` with `LUMEN_TV_AUDIO_SINK=null`. In offline mode (`offlineOnly`), `LWSourceFetcher` refuses outbound HTTP/HTTPS URLs; local loopback testing requires explicit `LUMEN_TV_ALLOW_LOCALHOST=1`. Private playlists, sources and history stay in the user's checkpoint directory without credential logging.
 
 ## Build and Verify
 
@@ -53,4 +60,4 @@ bash tv/run build
 ./lumen watch-test
 ```
 
-The test suite (`tv/test.sh`) seeds synthetic multi-channel M3U, XMLTV (`.xml` and `.xml.gz`), HLS and multi-track audio/subtitle streams, serves them over loopback HTTP (`127.0.0.1:18923`) inside `--network=none`, runs `tv/tests_tv.m` (`lumen-tv-tests`), and drives `LumenWatch` on headless `labwc-native` (`tv/session-test`) verifying `libgnustep-wayland`, `Lumen.theme`, `DBusMenu`, the empty-state starter catalog, **Public Channel Directory** (`Ctrl+Shift+D`), MPRIS2, live playback, Program Guide, Add Source sheet, DVR recording, movie file playback and resume, and dark appearance. Outputs and screenshots are saved under `build/tv/`.
+The test suite (`tv/test.sh`) seeds synthetic multi-channel M3U, XMLTV (`.xml` and `.xml.gz`), HLS and multi-track audio/subtitle streams, serves them over loopback HTTP (`127.0.0.1:18923`) inside `--network=none`, runs `tv/tests_tv.m` (`lumen-tv-tests`) and `tv/tests_resilience.m` (channels that drop, freeze, vanish or send rubbish, hostile lists, and recordings that end early), and drives `LumenWatch` on headless `labwc-native` (`tv/session-test`) verifying `libgnustep-wayland`, `Lumen.theme`, `DBusMenu`, the first page and **Watch Free TV**, channels that do not play, **Find Free Channels** (`Ctrl+Shift+D`), MPRIS2, live playback, Program Guide, the sheet for your own channels, recording, movie file playback and resume, and dark appearance. Outputs and screenshots are saved under `build/tv/`.

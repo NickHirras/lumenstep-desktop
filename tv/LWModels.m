@@ -2,6 +2,7 @@
 // Lumen Watch (IPTV) — Playlist, Channel, XMLTV EPG, DVR Recording, and Library Models.
 #import "LWModels.h"
 #import "LWEngine.h"
+#import "../kit/LumenFormats.h"
 #import <gio/gio.h>
 #include <ctype.h>
 #include <math.h>
@@ -663,9 +664,9 @@ typedef struct {
     static const LWCatalogEntrySpec specs[] = {
         {
             "catalog-freetv-us",
-            "Free-TV USA",
+            "United States",
             "Regional Lineups",
-            "Curated US free-to-air & public channels with XMLTV schedule",
+            "Free and public channels from the United States",
             "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlists/playlist_usa.m3u8",
             "https://epgshare01.online/epgshare01/epg_ripper_US2.xml.gz",
             YES,
@@ -673,9 +674,9 @@ typedef struct {
         },
         {
             "catalog-freetv-ca",
-            "Free-TV Canada",
+            "Canada",
             "Regional Lineups",
-            "Canadian English & French free-to-air broadcasts with XMLTV schedule",
+            "Free channels from Canada, in English and French",
             "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlists/playlist_canada.m3u8",
             "https://epgshare01.online/epgshare01/epg_ripper_CA2.xml.gz",
             NO,
@@ -683,9 +684,9 @@ typedef struct {
         },
         {
             "catalog-freetv-uk",
-            "Free-TV United Kingdom",
+            "United Kingdom",
             "Regional Lineups",
-            "UK free-to-air channels with live XMLTV program guide",
+            "Free channels from the United Kingdom",
             "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlists/playlist_uk.m3u8",
             "https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz",
             NO,
@@ -693,9 +694,9 @@ typedef struct {
         },
         {
             "catalog-freetv-global",
-            "Free-TV Global",
+            "Around the World",
             "Regional Lineups",
-            "1,600+ quality-checked free-to-air channels organized by country",
+            "More than 1,600 free channels, sorted by country",
             "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8",
             NULL,
             NO,
@@ -745,7 +746,7 @@ typedef struct {
             "catalog-iptvorg-movies",
             "Movies & Cinema",
             "Topic Channels",
-            "Free-to-air film, indie & genre cinema streams",
+            "Free film channels, from classics to independent cinema",
             "https://iptv-org.github.io/iptv/categories/movies.m3u",
             NULL,
             NO,
@@ -775,7 +776,7 @@ typedef struct {
             "catalog-iptvorg-sports",
             "Sports",
             "Topic Channels",
-            "Public motorsports, collegiate & international sports feeds",
+            "Motorsport, college and international sports",
             "https://iptv-org.github.io/iptv/categories/sports.m3u",
             NULL,
             NO,
@@ -1122,15 +1123,9 @@ typedef struct {
 }
 
 - (NSString *)formattedTimeRange {
-    time_t t1 = (time_t)startTimestamp;
-    time_t t2 = (time_t)stopTimestamp;
-    struct tm tm1, tm2;
-    memset(&tm1, 0, sizeof(tm1));
-    memset(&tm2, 0, sizeof(tm2));
-    localtime_r(&t1, &tm1);
-    localtime_r(&t2, &tm2);
-    return [NSString stringWithFormat:@"%02d:%02d \u2013 %02d:%02d",
-        tm1.tm_hour, tm1.tm_min, tm2.tm_hour, tm2.tm_min];
+    return [NSString stringWithFormat:@"%@ \u2013 %@",
+        LMFormatTime([NSDate dateWithTimeIntervalSince1970:startTimestamp], nil, NO),
+        LMFormatTime([NSDate dateWithTimeIntervalSince1970:stopTimestamp], nil, NO)];
 }
 
 - (NSString *)programId { return programId; }
@@ -1245,27 +1240,14 @@ typedef struct {
 }
 
 - (NSString *)formattedByteSize {
-    if (byteSize >= 1024ULL * 1024ULL * 1024ULL) {
-        return [NSString stringWithFormat:@"%.2f GiB", (double)byteSize / (1024.0 * 1024.0 * 1024.0)];
-    }
-    if (byteSize >= 1024ULL * 1024ULL) {
-        return [NSString stringWithFormat:@"%.1f MiB", (double)byteSize / (1024.0 * 1024.0)];
-    }
-    if (byteSize >= 1024ULL) {
-        return [NSString stringWithFormat:@"%.0f KiB", (double)byteSize / 1024.0];
-    }
-    return [NSString stringWithFormat:@"%llu B", byteSize];
+    if (byteSize >= 1000000000ULL) return [LMFormatNumber((double)byteSize / 1e9, 1) stringByAppendingString:@" GB"];
+    if (byteSize >= 1000000ULL) return [LMFormatNumber((double)byteSize / 1e6, 0) stringByAppendingString:@" MB"];
+    return [LMFormatNumber((double)byteSize / 1e3, 0) stringByAppendingString:@" KB"];
 }
 
 - (NSString *)formattedStartedAt {
     if (startedAt <= 0.0) return @"";
-    time_t t = (time_t)startedAt;
-    struct tm tmVal;
-    memset(&tmVal, 0, sizeof(tmVal));
-    localtime_r(&t, &tmVal);
-    return [NSString stringWithFormat:@"%04d-%02d-%02d %02d:%02d",
-        tmVal.tm_year + 1900, tmVal.tm_mon + 1, tmVal.tm_mday,
-        tmVal.tm_hour, tmVal.tm_min];
+    return LMFormatDateTime([NSDate dateWithTimeIntervalSince1970:startedAt], nil, LMDateYear);
 }
 
 - (NSString *)recordingId { return recordingId; }

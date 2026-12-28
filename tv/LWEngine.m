@@ -3260,7 +3260,8 @@ static unsigned long long lwStatFileBytes(NSString *path)
     if (!activeRecording) return nil;
     if ([activeRecording status] == LWRecordingActive) {
         [self endTask];
-        [self settleWithReason:nil];
+        BOOL empty = lwStatFileBytes([activeRecording filePath]) == 0;
+        [self settleWithReason:empty ? @"The channel hadn’t sent anything yet." : nil];
         if (canceled) [activeRecording setStatus:LWRecordingCanceled];
     }
 

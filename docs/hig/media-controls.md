@@ -39,7 +39,19 @@ Keep a single independent transport window reachable from either sound menu rend
 
 Close the window on lock and suppress identifying feedback. Offer a persistent choice to disable playback keys while locked. Keep output changes in the shared device chooser. Switching players must never start, pause or reroute audio by itself.
 
+## When something will not play
+
+Media comes from places nobody here controls. Say what a person needs to know and leave out how it works.
+
+* **Where the picture or title would be**, say what happened in a short title that names the channel, video, show or station, then one sentence on what to do. Never show the player's own message, a status code, a package name or a path. Send those to the session log, with addresses redacted.
+* **Offer a way on.** Lead with **Try Again**, and beside it the next thing to watch or hear (**Next Channel**). Keep the list, search and everything already loaded usable.
+* **Reconnect before asking.** When a live source drops, keep the last picture, say **Reconnecting…** over it and open it again with growing waits. Show the error only when that has failed repeatedly. A pause during a drop stays a pause.
+* **A first run asks what the person wants**, not where their playlist is. Lead with one button that works without anything of their own, then their own files, then a link. Show the sidebar, search and transport once there is something to use them on.
+* **A recording that ends by itself** keeps what it has, plays, and says why it stopped.
+
 ## Acceptance
+
+* In Watch with no channels, press Return: channels arrive and the list has the keyboard. Open a channel that is gone, one that refuses, and one that hangs up mid-program, in light and dark. Each says so without a code or package name, **Next Channel** plays the next one, and the one that hung up comes back by itself.
 
 * Start two players, pin the paused one and verify only that player receives the next key. Change tracks during a seek and remove the selected player during a command. Verify no redirected command. Lock with keys allowed and disabled and check privacy in both cases.
 * Enter a fixture password in a secure form. Verify keyboard order, masking, validation and the AT-SPI password role. Inspect the tree and saved state for the fixture string after dismissal.

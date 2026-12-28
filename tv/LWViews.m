@@ -33,6 +33,18 @@ static NSString *LWMovieFileRevision(NSString *path) {
         (unsigned long long)info.st_size, (long long)info.st_mtim.tv_sec, info.st_mtim.tv_nsec];
 }
 
+static NSDictionary *LWWrappedText(CGFloat size, BOOL bold, NSColor *color, NSTextAlignment alignment) {
+    NSMutableParagraphStyle *para = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    [para setLineBreakMode:NSLineBreakByWordWrapping];
+    [para setAlignment:alignment];
+    return [NSDictionary dictionaryWithObjectsAndKeys:LMFont(size, bold), NSFontAttributeName,
+        color, NSForegroundColorAttributeName, para, NSParagraphStyleAttributeName, nil];
+}
+
+static NSColor *LWStageColor(CGFloat alpha) {
+    return [NSColor colorWithCalibratedRed:0x0b/255.0 green:0x0e/255.0 blue:0x14/255.0 alpha:alpha];
+}
+
 static unsigned int LWChannelBadgeHex(NSUInteger index) {
     static const unsigned int palette[8] = {
         0x3b66e8, 0x0f766e, 0xb45309, 0xbe185d,
@@ -98,6 +110,12 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 - (void)checkpointSoon;
 - (void)restoreCheckpointState;
 - (void)startPlaybackServices;
+- (BOOL)isFirstRun;
+- (void)pollEvery:(NSTimeInterval)seconds;
+- (BOOL)isPictureShown;
+- (BOOL)isLoadingFirstChannels;
+- (void)explainNoChannels:(NSString **)title hint:(NSString **)hint;
+- (void)finishRecording:(LWRecording *)finished;
 - (void)seedDefaultSourceIfNeeded;
 - (void)rememberMoviePosition;
 - (void)clearMoviePlayback;
@@ -217,8 +235,10 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     LMLoadingIndicator *connectingSpinner;
     LMBarButton *watchLiveBtn;
     LMBarButton *retryBtn;
+    LMBarButton *nextBtn;
 }
 - (void)syncControls;
+- (NSRect)stageCardRect;
 @end
 
 // ---- Transport Bar ----
@@ -376,6 +396,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     NSTimer *dismissTimer;
 }
 - (void)showMessage:(NSString *)text;
+- (CGFloat)heightForWidth:(CGFloat)width;
 - (void)hideNow;
 @end
 
@@ -684,7 +705,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     firstSourceIndex = [srcs count] ? [keys count] : NSNotFound;
     for (LWSource *src in srcs) {
         [keys addObject:[NSString stringWithFormat:@"source:%@", [src sourceId]]];
-        [rowTitles addObject:[src name] ?: @"Playlist"];
+        [rowTitles addObject:[src name] ?: @"My Channels"];
         [rowCounts addObject:[NSNumber numberWithUnsignedInteger:[src channelCount]]];
     }
 
@@ -809,18 +830,18 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
         NSString *srcId = [key substringFromIndex:7];
         LWSource *src = [controller->library sourceForId:srcId];
         if (!src) return nil;
-        NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Source"] autorelease];
-        NSMenuItem *edit = [menu addItemWithTitle:@"Edit / Rename Source…" action:@selector(menuEditSource:) keyEquivalent:@""];
+        NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Channel List"] autorelease];
+        NSMenuItem *edit = [menu addItemWithTitle:@"Edit…" action:@selector(menuEditSource:) keyEquivalent:@""];
         [edit setTarget:self];
         [edit setRepresentedObject:src];
-        NSMenuItem *ref = [menu addItemWithTitle:@"Refresh Source" action:@selector(menuRefreshSource:) keyEquivalent:@""];
+        NSMenuItem *ref = [menu addItemWithTitle:@"Refresh" action:@selector(menuRefreshSource:) keyEquivalent:@""];
         [ref setTarget:self];
         [ref setRepresentedObject:src];
-        NSMenuItem *cpy = [menu addItemWithTitle:@"Copy Playlist Address" action:@selector(menuCopySourceURL:) keyEquivalent:@""];
+        NSMenuItem *cpy = [menu addItemWithTitle:@"Copy Link" action:@selector(menuCopySourceURL:) keyEquivalent:@""];
         [cpy setTarget:self];
         [cpy setRepresentedObject:src];
         [menu addItem:[NSMenuItem separatorItem]];
-        NSMenuItem *rem = [menu addItemWithTitle:@"Remove Source" action:@selector(menuRemoveSource:) keyEquivalent:@""];
+        NSMenuItem *rem = [menu addItemWithTitle:@"Remove" action:@selector(menuRemoveSource:) keyEquivalent:@""];
         [rem setTarget:self];
         [rem setRepresentedObject:src];
         return menu;
@@ -844,7 +865,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     LWSource *src = [item representedObject];
     if (src && [[src m3uLocation] length]) {
         LMCopyPlainText([src m3uLocation], self, [self lumenContextMenuAnchor]);
-        [controller showToast:@"Copied playlist address"];
+        [controller showToast:@"Link copied"];
     }
 }
 
@@ -866,12 +887,12 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     NSArray *keys = [rowSelection keys];
     if (firstSourceIndex != NSNotFound && firstSourceIndex < [keys count]) {
         NSRect r = [self rectForRow:firstSourceIndex];
-        LMDrawLabel(@"Sources", NSMakeRect(LMSpace3, NSMinY(r) - 21.0, NSWidth([self bounds]) - 24.0, 18.0),
+        LMDrawLabel(@"My Channel Lists", NSMakeRect(LMSpace3, NSMinY(r) - 21.0, NSWidth([self bounds]) - 24.0, 18.0),
             LMFont(LMTypeCaptionSize, YES), LMRawColor(p.mutedStrong));
     }
     if (firstGroupIndex != NSNotFound && firstGroupIndex < [keys count]) {
         NSRect r = [self rectForRow:firstGroupIndex];
-        LMDrawLabel(@"Groups", NSMakeRect(LMSpace3, NSMinY(r) - 21.0, NSWidth([self bounds]) - 24.0, 18.0),
+        LMDrawLabel(@"Categories", NSMakeRect(LMSpace3, NSMinY(r) - 21.0, NSWidth([self bounds]) - 24.0, 18.0),
             LMFont(LMTypeCaptionSize, YES), LMRawColor(p.mutedStrong));
     }
 
@@ -1111,28 +1132,13 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     NSRectFill(dirty);
 
     if (![channels count]) {
-        if ([controller->searchQuery length] || [[controller->library sources] count]) {
-            NSString *msg = [controller->searchQuery length]
-                ? @"No channels match search · Esc to clear"
-                : @"No channels in this category";
-            LMDrawLabel(msg, NSInsetRect([self visibleRect], LMSpace4, LMSpace4),
-                LMFont(LMTypeLabelSize, NO), LMRawColor(p.mutedStrong));
-        } else {
-            NSRect emptyR = NSInsetRect([self visibleRect], LMSpace4, LMSpace4);
-            LMDrawLabel(@"No sources added yet",
-                NSMakeRect(NSMinX(emptyR), NSMinY(emptyR), NSWidth(emptyR), 22.0),
-                LMFont(LMTypeBodySize, YES), LMRawColor(p.ink));
-            NSMutableParagraphStyle *para = [[[NSMutableParagraphStyle alloc] init] autorelease];
-            [para setLineBreakMode:NSLineBreakByWordWrapping];
-            NSDictionary *subAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-                LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
-                LMRawColor(p.mutedStrong), NSForegroundColorAttributeName,
-                para, NSParagraphStyleAttributeName, nil];
-            NSString *hint = [controller playingMovieName] ? @"Choose Add Source to set up live TV."
-                : @"Choose a starter pack on the right or press Ctrl+N.";
-            [hint drawInRect:NSMakeRect(NSMinX(emptyR), NSMinY(emptyR) + 26.0, MAX(40.0, NSWidth(emptyR)), 60.0)
-                withAttributes:subAttrs];
-        }
+        NSString *title = nil, *hint = nil;
+        [controller explainNoChannels:&title hint:&hint];
+        NSRect r = NSInsetRect([self visibleRect], LMSpace4, LMSpace4);
+        LMDrawLabel(title, NSMakeRect(NSMinX(r), NSMinY(r), NSWidth(r), 22.0),
+            LMFont(LMTypeBodySize, YES), LMRawColor(p.ink));
+        [hint drawInRect:NSMakeRect(NSMinX(r), NSMinY(r) + 26.0, MAX(40.0, NSWidth(r)), 120.0)
+            withAttributes:LWWrappedText(LMTypeLabelSize, NO, LMRawColor(p.mutedStrong), NSLeftTextAlignment)];
         return;
     }
 
@@ -1187,7 +1193,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
             LMRawColor(selected ? p.accentText : p.ink));
 
         LWProgram *prog = [controller->library currentProgramForChannel:ch at:now];
-        NSString *sub = [prog title] ? [prog title] : ([ch groupTitle] ?: @"Live stream");
+        NSString *sub = [prog title] ? [prog title] : ([[ch groupTitle] length] ? [ch groupTitle] : @"Live TV");
         CGFloat subRight = showInlineTune ? (NSMinX(tuneRect) - LMSpace1) : (NSMinX(starRect) - LMSpace1);
         LMDrawLabel(sub,
             NSMakeRect(textX, NSMinY(r) + 27.0, MAX(20.0, subRight - textX), 16.0),
@@ -1230,7 +1236,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     if ((self = [super initWithFrame:frame])) {
         connectingSpinner = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0, 0, LMSizeLoadingContainer, LMSizeLoadingContainer)] autorelease];
         [connectingSpinner setContained:YES];
-        [connectingSpinner setLabel:@"Connecting to stream"];
+        [connectingSpinner setLabel:@"Opening channel"];
         [connectingSpinner setActive:NO];
         [self addSubview:connectingSpinner];
 
@@ -1243,6 +1249,10 @@ static const CGFloat kLWChannelRowHeight = 52.0;
         [retryBtn setPrimary:YES];
         [retryBtn setIcon:LMIconRefresh];
         [self addSubview:retryBtn];
+
+        nextBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [nextBtn setOutlined:YES];
+        [self addSubview:nextBtn];
     }
     return self;
 }
@@ -1253,13 +1263,58 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     [watchLiveBtn setAction:@selector(startSelectedAction:)];
     [retryBtn setTarget:ctrl];
     [retryBtn setAction:@selector(retryCurrentStream:)];
+    [nextBtn setTarget:ctrl];
     [self syncControls];
+}
+
+- (NSString *)busyText {
+    LWStreamEngine *engine = controller->engine;
+    if (!movieSurface && [controller isLoadingFirstChannels]) return @"Getting your channels…";
+    if ([engine isReconnecting]) return @"The channel dropped out. Reconnecting…";
+    if ([engine isWaiting]) return @"Waiting for the picture…";
+    NSString *name = [[controller playingChannel] name];
+    return [name length] ? [NSString stringWithFormat:@"Opening %@…", name] : @"Opening…";
+}
+
+- (void)drawBusyText {
+    NSRect b = [self bounds];
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(LMTypeLabelSize, YES), NSFontAttributeName, [NSColor whiteColor], NSForegroundColorAttributeName, nil];
+    NSString *text = LMFit([self busyText], MAX(60.0, NSWidth(b) - 64.0), attrs);
+    NSSize sz = [text sizeWithAttributes:attrs];
+    // Over the last picture the words need a ground of their own.
+    NSRect plate = NSMakeRect(round(NSMidX(b) - sz.width * 0.5) - LMSpace3, round(NSMidY(b) + 18.0) - LMSpace1,
+                              ceil(sz.width) + 2.0 * LMSpace3, ceil(sz.height) + 2.0 * LMSpace1);
+    [LWStageColor(0.78) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:plate xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+    [text drawAtPoint:NSMakePoint(NSMinX(plate) + LMSpace3, NSMinY(plate) + LMSpace1) withAttributes:attrs];
+}
+
+// What happened, what to do about it, and room for the buttons.
+- (void)drawNotice:(NSString *)title advice:(NSString *)advice {
+    NSRect card = [self stageCardRect];
+    BOOL roomy = NSHeight(card) > 120.0;
+    CGFloat w = NSWidth(card);
+    NSDictionary *titleAttrs = LWWrappedText(roomy ? LMTypeHeadingSize : LMTypeLabelSize, YES,
+                                             [NSColor colorWithCalibratedWhite:0.96 alpha:1.0], NSCenterTextAlignment);
+    CGFloat titleH = ceil(NSHeight([title boundingRectWithSize:NSMakeSize(w, 1000.0)
+                                                       options:NSStringDrawingUsesLineFragmentOrigin attributes:titleAttrs]));
+    titleH = MIN(titleH, MAX(18.0, NSHeight(card) - LMSizeTarget - LMSpace1));
+    if (!roomy) {
+        [title drawInRect:NSMakeRect(NSMinX(card), NSMinY(card), w, titleH) withAttributes:titleAttrs];
+        return;
+    }
+    [title drawInRect:NSMakeRect(NSMinX(card), NSMinY(card) + LMSpace4, w, titleH) withAttributes:titleAttrs];
+    CGFloat top = NSMinY(card) + LMSpace4 + titleH + LMSpace2;
+    [advice drawInRect:NSMakeRect(NSMinX(card), top, w, MAX(0.0, NSMaxY(card) - LMSpace4 - LMSizeTarget - LMSpace2 - top))
+        withAttributes:LWWrappedText(LMTypeLabelSize, NO, [NSColor colorWithCalibratedWhite:0.80 alpha:1.0], NSCenterTextAlignment)];
 }
 
 - (NSRect)stageCardRect {
     NSRect b = [self bounds];
-    CGFloat cw = MIN(340.0, MAX(220.0, NSWidth(b) - 32.0));
-    CGFloat ch = MIN(210.0, MAX(140.0, NSHeight(b) - 24.0));
+    CGFloat cw = MIN(400.0, MAX(220.0, NSWidth(b) - 32.0));
+    BOOL showsLogo = !movieSurface && [controller->engine state] == LWPlayerStopped && [controller selectedChannel];
+    CGFloat ch = MIN(showsLogo ? 210.0 : 170.0, MAX(LMSizeTarget, NSHeight(b) - 24.0));
     return NSMakeRect(round((NSWidth(b) - cw) * 0.5), round((NSHeight(b) - ch) * 0.5), cw, ch);
 }
 
@@ -1271,42 +1326,48 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     NSRect card = [self stageCardRect];
 
     BOOL connecting = [controller isPlaybackConnecting];
+    BOOL loadingChannels = !movieSurface && [controller isLoadingFirstChannels];
+    BOOL busy = connecting || loadingChannels || [engine isWaiting];
     [connectingSpinner setFrame:NSMakeRect(round(NSMidX([self bounds]) - LMSizeLoadingContainer * 0.5),
                                            round(NSMidY([self bounds]) - LMSizeLoadingContainer * 0.5 - 14.0),
                                            LMSizeLoadingContainer, LMSizeLoadingContainer)];
-    [connectingSpinner setLabel:movieSurface ? @"Opening video" : @"Connecting to stream"];
-    [connectingSpinner setActive:connecting];
-    [connectingSpinner setWorking:connecting];
+    [connectingSpinner setLabel:[self busyText]];
+    [connectingSpinner setActive:busy];
+    [connectingSpinner setWorking:busy];
 
     LWChannel *selCh = [controller selectedChannel];
     LWChannel *playingCh = [controller playingChannel];
     LWRecording *playingRec = [controller playingRecording];
     BOOL differentSelected = (!movieSurface && selCh != nil && playingCh != nil &&
                               ![[selCh channelId] isEqualToString:[playingCh channelId]]);
+    BOOL failed = (st == LWPlayerError && !connecting);
+    BOOL noChannels = (!movieSurface && st == LWPlayerStopped && !busy && ![controller playingMovieName] &&
+                       !playingRec && ![[controller->library allChannels] count] && [[controller->library sources] count]);
+    BOOL idle = (st == LWPlayerStopped && !busy && !noChannels && selCh != nil && ![controller playingMovieName]);
 
-    BOOL showRetry = (st == LWPlayerError && !connecting);
-    [retryBtn setHidden:!showRetry];
-    if (showRetry) {
-        [retryBtn setPrimary:!differentSelected];
-        [retryBtn setOutlined:differentSelected];
-        [retryBtn configure:movieSurface ? @"Retry video" : @"Retry stream" label:@"Retry" selected:NO palette:p];
-        if (differentSelected) {
-            [retryBtn setFrame:NSMakeRect(round(NSMidX(card) + 36.0), NSMaxY(card) - 48.0, 96.0, 32.0)];
-        } else {
-            [retryBtn setFrame:NSMakeRect(round(NSMidX(card) - 56.0), NSMaxY(card) - 48.0, 112.0, 32.0)];
-        }
-    }
+    // Two ways on at most: the first is what most people want next.
+    [watchLiveBtn setHidden:!(idle || (failed && differentSelected))];
+    [retryBtn setHidden:!(failed || noChannels)];
+    [nextBtn setHidden:!((failed && !movieSurface && !differentSelected && playingCh) || noChannels)];
+    [watchLiveBtn configure:@"Watch the selected channel" label:failed ? @"Watch Selected" : @"Watch" selected:NO palette:p];
+    [retryBtn setPrimary:!differentSelected];
+    [retryBtn setOutlined:differentSelected];
+    [retryBtn setAction:noChannels ? @selector(refreshSources:) : @selector(retryCurrentStream:)];
+    [retryBtn configure:@"Try again" label:@"Try Again" selected:NO palette:p];
+    [nextBtn setAction:noChannels ? @selector(showDirectorySheet:) : @selector(nextChannel:)];
+    [nextBtn configure:noChannels ? @"Find free channels" : @"Watch the next channel"
+                 label:noChannels ? @"Find Channels…" : @"Next Channel" selected:NO palette:p];
 
-    BOOL showIdleCard = (st == LWPlayerStopped && !connecting &&
-                         ![controller playingMovieName] && (selCh != nil || playingRec == nil));
-    BOOL showWatchOnError = (showRetry && differentSelected);
-    [watchLiveBtn setHidden:!((showIdleCard && selCh != nil) || showWatchOnError)];
-    if (showWatchOnError) {
-        [watchLiveBtn configure:@"Watch selected channel" label:@"Watch Selected" selected:NO palette:p];
-        [watchLiveBtn setFrame:NSMakeRect(round(NSMidX(card) - 132.0), NSMaxY(card) - 48.0, 160.0, 32.0)];
-    } else if (showIdleCard && selCh) {
-        [watchLiveBtn configure:@"Watch selected channel" label:@"Watch Live" selected:NO palette:p];
-        [watchLiveBtn setFrame:NSMakeRect(round(NSMidX(card) - 70.0), NSMaxY(card) - 48.0, 140.0, 34.0)];
+    CGFloat widths[3] = { failed ? 148.0 : 116.0, 116.0, 136.0 };
+    NSView *buttons[3] = { watchLiveBtn, retryBtn, nextBtn };
+    CGFloat total = -LMSpace2;
+    for (int i = 0; i < 3; i++) if (![buttons[i] isHidden]) total += widths[i] + LMSpace2;
+    CGFloat x = round(NSMidX(card) - total * 0.5);
+    CGFloat y = NSMaxY(card) - LMSizeTarget - (NSHeight(card) > 120.0 ? LMSpace4 : 0.0);
+    for (int i = 0; i < 3; i++) {
+        if ([buttons[i] isHidden]) continue;
+        [buttons[i] setFrame:NSMakeRect(x, y, widths[i], LMSizeTarget)];
+        x += widths[i] + LMSpace2;
     }
     [self setNeedsDisplay:YES];
 }
@@ -1379,7 +1440,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     LWPlayerState st = [engine state];
     NSBitmapImageRep *frame = [engine currentFrame];
 
-    if (frame && (st == LWPlayerPlaying || st == LWPlayerPaused)) {
+    if (frame && (st == LWPlayerPlaying || st == LWPlayerPaused || [engine isReconnecting])) {
         NSSize imgSz = NSMakeSize([frame pixelsWide], [frame pixelsHigh]);
         if (imgSz.width <= 0.0) imgSz = [frame size];
         NSRect dst = [self fittedVideoRectForImageSize:imgSz inBounds:b aspect:movieSurface ? LWAspectFit : controller->aspectMode];
@@ -1393,54 +1454,20 @@ static const CGFloat kLWChannelRowHeight = 52.0;
             [frame drawInRect:dst];
             [NSGraphicsContext restoreGraphicsState];
         }
-    } else if ([engine isConnecting]) {
-        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
-            [NSColor colorWithCalibratedWhite:0.86 alpha:1.0], NSForegroundColorAttributeName, nil];
-        NSString *msg = [controller playingMovieName] ? @"Opening video…" : @"Connecting to stream…";
-        NSSize sz = [msg sizeWithAttributes:attrs];
-        [msg drawAtPoint:NSMakePoint(round(NSMidX(b) - sz.width * 0.5),
-                                     round(NSMidY(b) + 18.0))
-          withAttributes:attrs];
+    } else if ([controller isPlaybackConnecting] || (!movieSurface && [controller isLoadingFirstChannels])) {
+        // The words are drawn below, over whatever is here.
     } else if (st == LWPlayerError) {
-        NSRect card = [self stageCardRect];
-        [[NSColor colorWithCalibratedRed:0x16/255.0 green:0x1b/255.0 blue:0x26/255.0 alpha:0.96] setFill];
-        NSBezierPath *cp = [NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay];
-        [cp fill];
-        [[NSColor colorWithCalibratedRed:0x37/255.0 green:0x3f/255.0 blue:0x52/255.0 alpha:1.0] setStroke];
-        [cp setLineWidth:1.0];
-        [cp stroke];
-
-        NSString *err = [engine errorMessage];
-        if (![err length]) err = movieSurface ? @"Unable to play this video." : @"Unable to play this stream.";
         LWChannel *failedCh = [controller playingChannel];
-        NSString *errHeading = [[failedCh name] length]
-            ? [NSString stringWithFormat:@"Playback Error · %@", [failedCh name]]
-            : @"Playback Error";
-        LMDrawLabel(errHeading, NSMakeRect(NSMinX(card) + 20.0, NSMinY(card) + 18.0, NSWidth(card) - 40.0, 24.0),
-            LMFont(LMTypeBodySize, YES), [NSColor colorWithCalibratedRed:1.0 green:0.61 blue:0.66 alpha:1.0]);
-        NSMutableParagraphStyle *para = [[[NSMutableParagraphStyle alloc] init] autorelease];
-        [para setLineBreakMode:NSLineBreakByTruncatingTail];
-        NSDictionary *eAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
-            [NSColor colorWithCalibratedWhite:0.84 alpha:1.0], NSForegroundColorAttributeName,
-            para, NSParagraphStyleAttributeName, nil];
-        [err drawInRect:NSMakeRect(NSMinX(card) + 20.0, NSMinY(card) + 48.0, NSWidth(card) - 40.0, 56.0)
-         withAttributes:eAttrs];
+        NSString *name = [failedCh name] ?: ([controller playingMovieName] ?: [[controller playingRecording] programTitle]);
+        BOOL channel = [engine isLiveStream];
+        [self drawNotice:LWProblemTitle([engine problem], channel, name) advice:LWProblemAdvice([engine problem], channel)];
     } else if (![controller playingMovieName]) {
-        // Stopped / idle stage card
         NSRect card = [self stageCardRect];
-        [[NSColor colorWithCalibratedRed:0x16/255.0 green:0x1b/255.0 blue:0x26/255.0 alpha:0.96] setFill];
-        NSBezierPath *cp = [NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay];
-        [cp fill];
-        [[NSColor colorWithCalibratedRed:0x37/255.0 green:0x3f/255.0 blue:0x52/255.0 alpha:1.0] setStroke];
-        [cp setLineWidth:1.0];
-        [cp stroke];
-
         LWChannel *selCh = [controller selectedChannel];
         if (selCh) {
+            BOOL roomy = NSHeight(card) > 180.0;
             NSRect badgeR = NSMakeRect(round(NSMidX(card) - 24.0), NSMinY(card) + 20.0, 48.0, 48.0);
-            [controller drawLogoOrBadgeForChannel:selCh inRect:badgeR radius:10.0];
+            if (roomy) [controller drawLogoOrBadgeForChannel:selCh inRect:badgeR radius:10.0];
 
             NSMutableParagraphStyle *centerPara = [[[NSMutableParagraphStyle alloc] init] autorelease];
             [centerPara setAlignment:NSCenterTextAlignment];
@@ -1450,42 +1477,34 @@ static const CGFloat kLWChannelRowHeight = 52.0;
                 LMFont(LMTypeHeadingSize, YES), NSFontAttributeName,
                 [NSColor colorWithCalibratedWhite:0.96 alpha:1.0], NSForegroundColorAttributeName,
                 centerPara, NSParagraphStyleAttributeName, nil];
-            [[selCh name] ?: @"Channel" drawInRect:NSMakeRect(NSMinX(card) + 16.0, NSMinY(card) + 78.0, NSWidth(card) - 32.0, 26.0)
+            [[selCh name] ?: @"Channel" drawInRect:NSMakeRect(NSMinX(card) + 16.0, NSMinY(card) + (roomy ? 78.0 : 0.0), NSWidth(card) - 32.0, 26.0)
                                     withAttributes:titleAttrs];
 
             NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
             LWProgram *prog = [controller->library currentProgramForChannel:selCh at:now];
             NSString *sub = prog ? [NSString stringWithFormat:@"%@ · %@", [prog title], [prog formattedTimeRange]]
-                                 : ([selCh groupTitle] ?: @"Ready to stream");
+                                 : ([selCh groupTitle] ?: @"");
             NSDictionary *subAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
                 LMFont(LMTypeCaptionSize, NO), NSFontAttributeName,
                 [NSColor colorWithCalibratedWhite:0.74 alpha:1.0], NSForegroundColorAttributeName,
                 centerPara, NSParagraphStyleAttributeName, nil];
-            [sub drawInRect:NSMakeRect(NSMinX(card) + 16.0, NSMinY(card) + 108.0, NSWidth(card) - 32.0, 36.0)
+            if (roomy) [sub drawInRect:NSMakeRect(NSMinX(card) + 16.0, NSMinY(card) + 108.0, NSWidth(card) - 32.0, 36.0)
              withAttributes:subAttrs];
         } else {
-            NSMutableParagraphStyle *centerPara = [[[NSMutableParagraphStyle alloc] init] autorelease];
-            [centerPara setAlignment:NSCenterTextAlignment];
-            NSDictionary *emptyAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-                LMFont(LMTypeBodySize, YES), NSFontAttributeName,
-                [NSColor colorWithCalibratedWhite:0.85 alpha:1.0], NSForegroundColorAttributeName,
-                centerPara, NSParagraphStyleAttributeName, nil];
-            [@"Watch" drawInRect:NSMakeRect(NSMinX(card) + 16.0, NSMinY(card) + 64.0, NSWidth(card) - 32.0, 26.0)
-                  withAttributes:emptyAttrs];
-            NSDictionary *hintAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-                LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
-                [NSColor colorWithCalibratedWhite:0.65 alpha:1.0], NSForegroundColorAttributeName,
-                centerPara, NSParagraphStyleAttributeName, nil];
-            [@"Add a playlist or select a channel to watch."
-                drawInRect:NSMakeRect(NSMinX(card) + 16.0, NSMinY(card) + 96.0, NSWidth(card) - 32.0, 44.0)
-                withAttributes:hintAttrs];
+            NSString *title = nil, *hint = nil;
+            [controller explainNoChannels:&title hint:&hint];
+            [self drawNotice:title advice:hint];
         }
+    }
+
+    if ([controller isPlaybackConnecting] || [engine isWaiting] || (!movieSurface && [controller isLoadingFirstChannels])) {
+        [self drawBusyText];
     }
 
     // Top-left status pill when playing or paused
     if (![controller playingMovieName] && (st == LWPlayerPlaying || st == LWPlayerPaused)) {
         NSMutableString *pillText = [NSMutableString string];
-        [pillText appendString:[engine isLiveStream] ? @"LIVE" : @"DVR"];
+        [pillText appendString:[engine isLiveStream] ? @"LIVE" : @"Recording"];
         LWChannel *activeCh = [controller playingChannel];
         LWRecording *activeRecItem = activeCh ? nil : [controller playingRecording];
         NSString *activeName = [[activeCh name] length]
@@ -1493,9 +1512,6 @@ static const CGFloat kLWChannelRowHeight = 52.0;
             : ([[activeRecItem programTitle] length] ? [activeRecItem programTitle] : [activeRecItem channelName]);
         if ([activeName length]) {
             [pillText appendFormat:@" · %@", activeName];
-        }
-        if ([engine videoWidth] > 0 && [engine videoHeight] > 0) {
-            [pillText appendFormat:@"  %dx%d", [engine videoWidth], [engine videoHeight]];
         }
         if (controller->aspectMode == LWAspectFill) [pillText appendString:@"  Fill"];
         else if (controller->aspectMode == LWAspect16By9) [pillText appendString:@"  16:9"];
@@ -1526,7 +1542,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     // Top-right REC pill
     if (!movieSurface && [controller->recorder isRecording]) {
         LWRecording *rec = [controller->recorder activeRecording];
-        NSString *recStr = [NSString stringWithFormat:@"REC %@", [rec formattedDuration] ?: @"0:00"];
+        NSString *recStr = [NSString stringWithFormat:@"Recording %@", [rec formattedDuration] ?: @"0:00"];
         NSDictionary *rAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(LMTypeCaptionSize, YES), NSFontAttributeName,
             [NSColor whiteColor], NSForegroundColorAttributeName, nil];
@@ -1946,9 +1962,10 @@ static const CGFloat kLWChannelRowHeight = 52.0;
         ? [NSString stringWithFormat:@"● %@", [activeRec formattedDuration] ?: @"0:00"]
         : @"Record";
     [recordBtn setEnabled:[controller canToggleRecording]];
-    [recordBtn configure:@"Record live stream" label:recLabel selected:isRec palette:p];
+    [recordBtn configure:isRec ? @"Stop recording" : @"Record this channel" label:recLabel selected:isRec palette:p];
 
-    [theatreBtn configure:@"Theatre mode" label:controller->theatreMode ? @"Exit" : @"Theatre"
+    [theatreBtn configure:controller->theatreMode ? @"Show the channel list again" : @"Hide everything but the picture"
+                    label:controller->theatreMode ? @"Exit" : @"Theatre"
                  selected:controller->theatreMode palette:p];
     if (pipBtn) {
         BOOL inPip = [controller isInPictureInPicture];
@@ -2314,14 +2331,17 @@ static const CGFloat kLWChannelRowHeight = 52.0;
                 LMFont(LMTypeLabelSize, YES), NSFontAttributeName,
                 [NSColor colorWithCalibratedWhite:0.90 alpha:1.0], NSForegroundColorAttributeName,
                 cp, NSParagraphStyleAttributeName, nil];
-            NSString *msg = [engine isConnecting] ? @"Connecting…" : @"Ready for Picture in Picture";
+            NSString *msg = [controller isPlaybackConnecting] ? @"Opening…" : @"Nothing is playing";
+            if (st == LWPlayerError) {
+                msg = LWProblemTitle([engine problem], [engine isLiveStream], [[controller playingChannel] name] ?: [controller playingMovieName]);
+            }
             [msg drawInRect:NSMakeRect(16.0, round(NSMidY(stage) - 10.0), NSWidth(stage) - 32.0, 22.0)
              withAttributes:attrs];
         }
 
         // Compact top-left channel and recording badge
         if (![controller playingMovieName] && (st == LWPlayerPlaying || st == LWPlayerPaused)) {
-            NSString *badge = [engine isLiveStream] ? @"LIVE" : @"DVR";
+            NSString *badge = [engine isLiveStream] ? @"LIVE" : @"Recording";
             NSDictionary *pAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
                 LMFont(10.0, YES), NSFontAttributeName,
                 [NSColor whiteColor], NSForegroundColorAttributeName, nil];
@@ -2536,6 +2556,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
                        ([controller->engine state] != LWPlayerStopped || [controller->engine isConnecting]));
         NSString *header = [NSString stringWithFormat:@"%@ · %@",
             [sel name] ?: @"Channel", active ? @"Now on Air" : @"Ready to Watch"];
+        if (!cur) header = [sel name] ?: @"Channel";
         LMDrawLabel(header, NSMakeRect(inset, topOffset + 14.0, availW, 20.0),
             LMFont(LMTypeCaptionSize, YES), LMRawColor(p.accentText));
     }
@@ -2583,12 +2604,13 @@ static const CGFloat kLWChannelRowHeight = 52.0;
             }
         }
     } else {
-        LMDrawLabel([sel groupTitle] ?: @"Live Stream",
+        LMDrawLabel([[sel groupTitle] length] ? [sel groupTitle] : @"Live TV",
             NSMakeRect(inset, topOffset + 38.0, availW, 24.0),
             LMFont(LMTypeBodySize, YES), LMRawColor(p.ink));
-        LMDrawLabel(@"No XMLTV program schedule available for this channel.",
+        NSString *why = [[controller->library sourceForId:[sel sourceId]] lastError];
+        LMDrawLabel([why length] ? why : @"There’s no TV guide for this channel.",
             NSMakeRect(inset, topOffset + 68.0, MAX(40.0, w - 2.0 * inset), 20.0),
-            LMFont(LMTypeCaptionSize, NO), LMRawColor(p.muted));
+            LMFont(LMTypeCaptionSize, NO), LMRawColor(p.mutedStrong));
     }
 }
 @end
@@ -2818,9 +2840,12 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     NSRectFill(dirty);
 
     if (![recordings count]) {
-        LMDrawLabel(@"No recordings yet · Click Record while watching live TV to capture a lossless MPEG-TS recording.",
-            NSInsetRect([self visibleRect], LMSpace4, LMSpace4),
-            LMFont(LMTypeBodySize, NO), LMRawColor(p.mutedStrong));
+        NSRect r = NSInsetRect([self visibleRect], LMSpace4, LMSpace4);
+        LMDrawLabel(@"No recordings yet", NSMakeRect(NSMinX(r), NSMinY(r), NSWidth(r), 22.0),
+            LMFont(LMTypeBodySize, YES), LMRawColor(p.ink));
+        [@"Choose Record while you watch a channel. It keeps recording when you change channels or close the window."
+            drawInRect:NSMakeRect(NSMinX(r), NSMinY(r) + 26.0, NSWidth(r), 60.0)
+            withAttributes:LWWrappedText(LMTypeLabelSize, NO, LMRawColor(p.mutedStrong), NSLeftTextAlignment)];
         return;
     }
 
@@ -2835,10 +2860,13 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         NSString *sub = [NSString stringWithFormat:@"%@ · %@",
             [rec channelName] ?: @"Channel", [rec formattedStartedAt] ?: @""];
 
-        NSString *badgeText = @"Saved";
+        NSString *why = [rec status] == LWRecordingActive ? nil : [rec errorMessage];
+        if ([why length]) sub = [sub stringByAppendingFormat:@" · %@", why];
+
+        NSString *badgeText = [why length] ? @"Stopped early" : @"Saved";
         unsigned int badgeColor = p.success;
         if ([rec status] == LWRecordingActive) { badgeText = @"Recording…"; badgeColor = p.critical; }
-        else if ([rec status] == LWRecordingFailed) { badgeText = @"Failed"; badgeColor = p.critical; }
+        else if ([rec status] == LWRecordingFailed) { badgeText = @"Nothing saved"; badgeColor = p.critical; }
         else if ([rec status] == LWRecordingCanceled) { badgeText = @"Canceled"; badgeColor = p.mutedStrong; }
 
         NSString *metrics = [NSString stringWithFormat:@"%@ · %@",
@@ -3033,8 +3061,6 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
 - (LMLabeledField *)makeInputWithLabel:(NSTextField *)lbl placeholder:(NSString *)ph {
     LMLabeledField *f = [[[LMLabeledField alloc] initWithFrame:NSZeroRect] autorelease];
-    [f setBordered:NO];
-    [f setBezeled:NO];
     [f setDrawsBackground:YES];
     [f setFont:LMFont(LMTypeLabelSize, NO)];
     [[f cell] setPlaceholderString:ph];
@@ -3050,22 +3076,22 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         panel = [[[LWFlippedView alloc] initWithFrame:NSZeroRect] autorelease];
         [self addSubview:panel];
 
-        headingLabel = [self makeCaptionLabel:@"Add Playlist Source"];
+        headingLabel = [self makeCaptionLabel:@"Add Your Own Channels"];
         [headingLabel setFont:LMFont(LMTypeHeadingSize, YES)];
 
-        nameLabel = [self makeCaptionLabel:@"Playlist Name (Optional)"];
-        nameField = [self makeInputWithLabel:nameLabel placeholder:@"Derived from filename or host if blank"];
+        nameLabel = [self makeCaptionLabel:@"Name (Optional)"];
+        nameField = [self makeInputWithLabel:nameLabel placeholder:@"Watch picks one if you leave this empty"];
 
-        m3uLabel = [self makeCaptionLabel:@"M3U / M3U8 Playlist (URL or File Path)"];
-        m3uField = [self makeInputWithLabel:m3uLabel placeholder:@"https://… or /path/to/channels.m3u"];
+        m3uLabel = [self makeCaptionLabel:@"Link or File"];
+        m3uField = [self makeInputWithLabel:m3uLabel placeholder:@"Paste the link from your TV provider"];
         m3uBrowseBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [m3uBrowseBtn setOutlined:YES];
         [m3uBrowseBtn setTarget:self];
         [m3uBrowseBtn setAction:@selector(browseM3U:)];
         [panel addSubview:m3uBrowseBtn];
 
-        epgLabel = [self makeCaptionLabel:@"XMLTV Guide (Optional URL or .xml / .xml.gz File)"];
-        epgField = [self makeInputWithLabel:epgLabel placeholder:@"Optional guide.xml or guide.xml.gz"];
+        epgLabel = [self makeCaptionLabel:@"TV Guide (Optional)"];
+        epgField = [self makeInputWithLabel:epgLabel placeholder:@"Only if you were given a separate link for it"];
         epgBrowseBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [epgBrowseBtn setOutlined:YES];
         [epgBrowseBtn setTarget:self];
@@ -3129,20 +3155,20 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     if ([m3u length]) {
         NSString *autoName = [LWSource suggestedNameForM3ULocation:m3u];
         if ([autoName length] && ![autoName isEqualToString:@"Playlist"]) {
-            [[nameField cell] setPlaceholderString:[NSString stringWithFormat:@"Auto: %@", autoName]];
+            [[nameField cell] setPlaceholderString:[NSString stringWithFormat:@"%@", autoName]];
             [m3u release];
             return;
         }
     }
     [m3u release];
-    [[nameField cell] setPlaceholderString:@"Derived from country, language or playlist if blank"];
+    [[nameField cell] setPlaceholderString:@"Watch picks one if you leave this empty"];
 }
 
 - (void)syncTheme {
     LMPalette p = LMPaletteCurrent();
     BOOL isEdit = (editingSource != nil);
-    [headingLabel setStringValue:isEdit ? @"Edit Playlist Source" : @"Add Playlist Source"];
-    [nameLabel setStringValue:isEdit ? @"Playlist Name" : @"Playlist Name (Optional)"];
+    [headingLabel setStringValue:isEdit ? @"Edit Channel List" : @"Add Your Own Channels"];
+    [nameLabel setStringValue:isEdit ? @"Name" : @"Name (Optional)"];
     [headingLabel setTextColor:LMRawColor(p.ink)];
     [nameLabel setTextColor:LMRawColor(p.ink)];
     [m3uLabel setTextColor:LMRawColor(p.ink)];
@@ -3154,16 +3180,16 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [f setTextColor:LMRawColor(p.ink)];
         LMSyncTextFieldEditor(f);
     }
-    [m3uBrowseBtn configure:@"Browse for M3U file" label:@"Browse…" selected:NO palette:p];
-    [epgBrowseBtn configure:@"Browse for XMLTV guide" label:@"Browse…" selected:NO palette:p];
+    [m3uBrowseBtn configure:@"Choose a file with channels" label:@"Browse…" selected:NO palette:p];
+    [epgBrowseBtn configure:@"Choose a file with a TV guide" label:@"Browse…" selected:NO palette:p];
     [directorySwitchBtn setHidden:isEdit];
     [removeBtn setHidden:!isEdit];
     [epgBrowseBtn setNextKeyView:isEdit ? removeBtn : directorySwitchBtn];
-    [directorySwitchBtn configure:@"Browse public channel directory" label:@"Public Directory…" selected:NO palette:p];
-    [removeBtn configure:@"Remove this playlist source" label:@"Remove Source" selected:NO palette:p];
+    [directorySwitchBtn configure:@"Find free channels" label:@"Free Channels…" selected:NO palette:p];
+    [removeBtn configure:@"Remove this channel list" label:@"Remove" selected:NO palette:p];
     [cancelBtn configure:@"Cancel" label:@"Cancel" selected:NO palette:p];
-    [submitBtn configure:isEdit ? @"Save changes" : @"Add Playlist"
-                   label:isEdit ? @"Save" : @"Add Playlist"
+    [submitBtn configure:isEdit ? @"Save changes" : @"Add channels"
+                   label:isEdit ? @"Save" : @"Add"
                 selected:NO
                  palette:p];
     [self setNeedsDisplay:YES];
@@ -3256,9 +3282,15 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     NSString *epg = [[epgField currentValue] stringByTrimmingCharactersInSet:ws];
 
     if (![m3u length]) {
-        [errorLabel setStringValue:@"Enter an M3U playlist URL or choose a local playlist file."];
+        [errorLabel setStringValue:@"Paste a link, or choose a file."];
         [[self window] makeFirstResponder:m3uField];
         return;
+    }
+
+    // "example.com/tv" is how people say an address.
+    if ([m3u rangeOfString:@"://"].location == NSNotFound && ![m3u hasPrefix:@"/"] && ![m3u hasPrefix:@"~"] &&
+        [m3u rangeOfString:@"."].location != NSNotFound) {
+        m3u = [@"https://" stringByAppendingString:m3u];
     }
 
     if (![name length]) {
@@ -3280,7 +3312,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
             [controller refreshSingleSource:updated];
         } else {
             [controller reloadAllData];
-            [controller showToast:[NSString stringWithFormat:@"Renamed to \"%@\"", name]];
+            [controller showToast:[NSString stringWithFormat:@"Renamed to “%@”", name]];
             [controller checkpointSoon];
         }
         return;
@@ -3376,19 +3408,6 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [LMRawColor(p.border) setStroke];
     [path setLineWidth:1.0];
     [path stroke];
-
-    for (LMLabeledField *f in [NSArray arrayWithObjects:nameField, m3uField, epgField, nil]) {
-        if (!f) continue;
-        BOOL focus = ([f currentEditor] != nil);
-        NSRect fr = NSOffsetRect([f frame], NSMinX(pr), NSMinY(pr));
-        NSRect ringRect = NSInsetRect(fr, focus ? -1.0 : -0.5, focus ? -1.0 : -0.5);
-        NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:ringRect
-                                                             xRadius:LMRadiusControl
-                                                             yRadius:LMRadiusControl];
-        [ring setLineWidth:focus ? LMStrokeFocus : LMStrokeRule];
-        [LMRawColor(focus ? p.accentText : (p.dark ? LMPaletteDarkOutline : LMPaletteLightOutline)) setStroke];
-        [ring stroke];
-    }
 }
 @end
 
@@ -3448,6 +3467,13 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     if (![self isHidden]) [self scheduleDismiss];
 }
 
+- (CGFloat)heightForWidth:(CGFloat)width {
+    NSRect r = [message ?: @"" boundingRectWithSize:NSMakeSize(MAX(40.0, width - 28.0), 1000.0)
+                                            options:NSStringDrawingUsesLineFragmentOrigin
+                                         attributes:LWWrappedText(LMTypeLabelSize, YES, [NSColor blackColor], NSCenterTextAlignment)];
+    return MAX(38.0, ceil(NSHeight(r)) + 18.0);
+}
+
 - (void)showMessage:(NSString *)text {
     [message release];
     message = [text copy];
@@ -3481,14 +3507,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [pill setLineWidth:1.0];
     [pill stroke];
 
-    NSMutableParagraphStyle *para = [[[NSMutableParagraphStyle alloc] init] autorelease];
-    [para setAlignment:NSCenterTextAlignment];
-    [para setLineBreakMode:NSLineBreakByTruncatingTail];
-    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(LMTypeLabelSize, YES), NSFontAttributeName,
-        LMRawColor(p.ink), NSForegroundColorAttributeName,
-        para, NSParagraphStyleAttributeName, nil];
-    [message drawInRect:NSInsetRect(b, 14.0, 9.0) withAttributes:attrs];
+    [message drawInRect:NSInsetRect(b, 14.0, 9.0)
+         withAttributes:LWWrappedText(LMTypeLabelSize, YES, LMRawColor(p.ink), NSCenterTextAlignment)];
 }
 @end
 
@@ -4028,6 +4048,10 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [self seedDefaultSourceIfNeeded];
 }
 
+// Thirty times a second while there is a picture to keep up with. Otherwise often enough for the media keys.
+#define LW_POLL_SHOWING 0.033
+#define LW_POLL_RESTING 0.1
+
 - (void)startPlaybackServices {
     if (pollTimer) return;
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
@@ -4035,8 +4059,22 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [center addObserver:self selector:@selector(appearanceDidChange:) name:GSThemeDidActivateNotification object:nil];
     [[LMLifetime shared] handleTerminationOnMainThread];
     mprisSession = LWStartMediaSession(self);
-    pollTimer = [[NSTimer scheduledTimerWithTimeInterval:0.033 target:self
+    [self pollEvery:LW_POLL_SHOWING];
+}
+
+- (void)pollEvery:(NSTimeInterval)seconds {
+    if (pollTimer && [pollTimer timeInterval] == seconds) return;
+    [pollTimer invalidate];
+    [pollTimer release];
+    pollTimer = [[NSTimer scheduledTimerWithTimeInterval:seconds target:self
         selector:@selector(pollTick:) userInfo:nil repeats:YES] retain];
+}
+
+- (BOOL)isPictureShown {
+    if ([self isMovieWindowVisible] && ![movieWindow isMiniaturized]) return YES;
+    if (pipMode && [pipWindow isVisible]) return YES;
+    LWRootView *root = [self rootView];
+    return root && [mainWindow isVisible] && ![mainWindow isMiniaturized] && ![root->videoStage isHidden];
 }
 
 - (void)seedDefaultSourceIfNeeded {
@@ -4072,7 +4110,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     LWSyncTraySession((LWMediaSession *)mprisSession, self);
     LWRootView *root = [self rootView];
     if (root && root->channelList) {
-        [mainWindow makeFirstResponder:root->channelList];
+        [mainWindow makeFirstResponder:[self isFirstRun] ? (NSView *)root->starterView->starterBtn : (NSView *)root->channelList];
     }
 }
 
@@ -4120,11 +4158,11 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [root->refreshBtn configure:@"Refresh guide and channels" label:@"" selected:NO palette:p];
     BOOL showDirLabel = (NSWidth([root bounds]) >= 900.0);
     [root->directoryBtn setIcon:showDirLabel ? -1 : LMIconGrid];
-    [root->directoryBtn configure:@"Browse public channel directory (Ctrl+Shift+D)"
-                            label:showDirLabel ? @"Directory…" : @""
+    [root->directoryBtn configure:@"Find free channels"
+                            label:showDirLabel ? @"Find Channels…" : @""
                          selected:NO
                           palette:p];
-    [root->addSourceBtn configure:@"Add playlist source" label:@"Add Source…" selected:NO palette:p];
+    [root->addSourceBtn configure:@"Add your own channels" label:@"Add Link…" selected:NO palette:p];
 
     [self updateRecordButton:root->recordBtn palette:p];
 
@@ -4149,6 +4187,42 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     if (activityWindow) [[self activityContentView] refresh];
     if (mainWindow) [mainWindow invalidateCursorRectsForView:root];
     [root setNeedsDisplay:YES];
+}
+
+- (BOOL)isFirstRun {
+    return [[library sources] count] == 0 && !playingMoviePath && [self playingRecording] == nil &&
+        [engine state] == LWPlayerStopped && ![self isPlaybackConnecting];
+}
+
+- (BOOL)isLoadingFirstChannels {
+    return [fetcher isFetching] && ![[library allChannels] count] && [engine state] == LWPlayerStopped;
+}
+
+// Why the list is empty, and what to do about it.
+- (void)explainNoChannels:(NSString **)title hint:(NSString **)hint {
+    NSArray *sources = [library sources];
+    if ([searchQuery length]) {
+        *title = @"No channels found";
+        *hint = @"Try another name, or press Esc to see them all.";
+    } else if (![sources count]) {
+        *title = @"No channels yet";
+        *hint = @"Choose Find Channels to add free TV.";
+    } else if ([[library allChannels] count] && ![selectedScope hasPrefix:@"source:"]) {
+        BOOL favorites = [selectedScope isEqualToString:@"favorites"];
+        *title = favorites ? @"No favorites yet" : @"Nothing here yet";
+        *hint = favorites ? @"Choose the star next to a channel to keep it here."
+                          : ([selectedScope isEqualToString:@"recent"] ? @"Channels you watch appear here." : @"Choose another category.");
+    } else if ([fetcher isFetching]) {
+        *title = @"Getting your channels…";
+        *hint = @"This can take a minute the first time.";
+    } else {
+        NSString *why = nil;
+        LWSource *chosen = [selectedScope hasPrefix:@"source:"] ? [library sourceForId:[selectedScope substringFromIndex:7]] : nil;
+        if (chosen) sources = [NSArray arrayWithObject:chosen];
+        for (LWSource *src in sources) if (!why) why = [src lastError];
+        *title = @"Your channels didn’t load";
+        *hint = [why length] ? why : @"Choose Refresh to try again.";
+    }
 }
 
 - (void)layoutViews {
@@ -4191,10 +4265,10 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
         BOOL isRec = [recorder isRecording];
         [root->directoryBtn setIcon:(w < 900.0) ? LMIconGrid : -1];
-        [root->directoryBtn setTitle:(w < 900.0) ? @"" : @"Directory…"];
-        CGFloat dirW = (w < 900.0) ? 32.0 : 96.0;
-        [root->addSourceBtn setTitle:(w < 820.0) ? @"" : @"Add Source…"];
-        CGFloat addW = (w < 820.0) ? 32.0 : 138.0;
+        [root->directoryBtn setTitle:(w < 900.0) ? @"" : @"Find Channels…"];
+        CGFloat dirW = (w < 900.0) ? 32.0 : 126.0;
+        [root->addSourceBtn setTitle:(w < 820.0) ? @"" : @"Add Link…"];
+        CGFloat addW = (w < 820.0) ? 32.0 : 112.0;
         CGFloat recW = isRec ? 106.0 : ((w < 460.0) ? 68.0 : 84.0);
 
         if (compactToolbar) {
@@ -4232,6 +4306,15 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [root->refreshSpinner setHidden:YES];
     }
 
+    // Until there are channels, the window is one page that asks what to watch.
+    BOOL firstRun = !fullStage && workingMode != LWModeRecordings && [self isFirstRun];
+    if (!hideToolbar) {
+        for (NSView *v in [NSArray arrayWithObjects:root->sidebarBtn, root->searchField, root->refreshBtn,
+                                                    root->directoryBtn, root->addSourceBtn, root->recordBtn, nil]) {
+            [v setHidden:firstRun];
+        }
+    }
+
     CGFloat workTop = fullStage ? 0.0 : (headerH + tbHeight);
     NSRect workRect = NSMakeRect(0.0, workTop, w, MAX(0.0, h - workTop));
 
@@ -4255,9 +4338,10 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
             [root->transportBar setFrame:NSMakeRect(0.0, NSHeight(workRect) - tbH, NSWidth(workRect), tbH)];
         }
     } else {
-        BOOL hasList = (workingMode == LWModeLive);
+        BOOL hasList = (workingMode == LWModeLive) && !firstRun;
+        BOOL hasNavigation = prefersSidebar && !firstRun;
         LMColumnOptions opts = {
-            .hasNavigation = prefersSidebar,
+            .hasNavigation = hasNavigation,
             .hasList = hasList,
             .inspector = NO,
             .rtl = LMViewIsRTL(root),
@@ -4273,11 +4357,11 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         BOOL navVisible = !NSIsEmptyRect(cols.navigation);
         BOOL listVisible = !NSIsEmptyRect(cols.list);
         BOOL detailVisible = !NSIsEmptyRect(cols.detail);
-        BOOL isCompact = (prefersSidebar && !navVisible) || (hasList && !listVisible);
+        BOOL isCompact = (hasNavigation && !navVisible) || (hasList && !listVisible);
 
         BOOL showBack = (!hideToolbar && isCompact &&
-                         ((prefersSidebar && compactPane != LMNavigation) ||
-                          (!prefersSidebar && hasList && compactPane == LMDetail)));
+                         ((hasNavigation && compactPane != LMNavigation) ||
+                          (!hasNavigation && hasList && compactPane == LMDetail)));
         [root->backBtn setHidden:!showBack];
         if (showBack) {
             [root->backBtn setFrame:NSMakeRect(NSMaxX([root->sidebarBtn frame]) + 4.0, headerH + 6.0, 32.0, 32.0)];
@@ -4306,10 +4390,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
             [root->channelList setFrameSize:NSMakeSize(ccs.width, MAX(ccs.height, NSHeight([root->channelList frame])))];
         }
 
-        BOOL showStarter = ([[library sources] count] == 0 &&
-                            !playingMoviePath && [self playingRecording] == nil &&
-                            [engine state] == LWPlayerStopped &&
-                            ![self isPlaybackConnecting]);
+        BOOL showStarter = firstRun;
         BOOL showMini = (detailVisible && workingMode == LWModeRecordings &&
                          ([engine isPlaying] || [engine isPaused] || [self isPlaybackConnecting] || [recorder isRecording]));
         [root->miniTransportBar setHidden:!showMini];
@@ -4417,7 +4498,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
     if (root->toastView && ![root->toastView isHidden]) {
         CGFloat tw = MIN((CGFloat)LMSizeToast, MAX(180.0, w - 32.0));
-        [root->toastView setFrame:NSMakeRect(round((w - tw) * 0.5), MAX(16.0, h - 54.0), tw, 38.0)];
+        CGFloat th = [root->toastView heightForWidth:tw];
+        [root->toastView setFrame:NSMakeRect(round((w - tw) * 0.5), MAX(16.0, h - 16.0 - th), tw, th)];
     }
 
     if (mainWindow) [mainWindow invalidateCursorRectsForView:root];
@@ -5184,10 +5266,16 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
 - (void)stopActiveRecording:(id)sender {
     (void)sender;
     if (![recorder isRecording]) return;
-    LWRecording *finished = [recorder stopRecordingCanceled:NO];
+    [self finishRecording:[recorder stopRecordingCanceled:NO]];
+}
+
+- (void)finishRecording:(LWRecording *)finished {
     if (finished) {
         [library addOrUpdateRecording:finished];
-        [self showToast:@"Recording saved to Watch"];
+        NSString *why = [finished errorMessage];
+        if (![finished byteSize]) [self showToast:[NSString stringWithFormat:@"Nothing was recorded. %@", why ?: @""]];
+        else if ([why length]) [self showToast:[NSString stringWithFormat:@"Recording ended and saved. %@", why]];
+        else [self showToast:@"Recording saved"];
     }
     [self reloadAllData];
     [self updateTransportAndEPG];
@@ -5237,7 +5325,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     LWRecording *rec = [root->recordingsView->listView selectedRecording];
     if (!rec) return;
     if ([rec status] == LWRecordingActive) {
-        [self showToast:@"Stop active recording before moving to Trash"];
+        [self showToast:@"Stop the recording first, then move it to the Trash"];
         return;
     }
     NSString *trashDir = [stateDirectory stringByAppendingPathComponent:@"Trash"];
@@ -5259,6 +5347,9 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
 
     LWEnginePollFlags ev = [engine pollEvents];
     [self updateMoviePlayback];
+    BOOL shown = [self isPictureShown];
+    [engine setVideoHidden:!shown];
+    [self pollEvery:(shown && ([engine isPlaying] || [self isPlaybackConnecting])) ? LW_POLL_SHOWING : LW_POLL_RESTING];
     BOOL recChanged = [recorder poll];
     LWRootView *root = [self rootView];
 
@@ -5278,10 +5369,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
         [self updateTransportAndEPG];
         [self updateLifetimeActivities];
         if (root && root->starterView) {
-            BOOL showStarter = ([[library sources] count] == 0 &&
-                                !playingMoviePath && [self playingRecording] == nil &&
-                                [engine state] == LWPlayerStopped &&
-                                ![self isPlaybackConnecting]);
+            BOOL showStarter = workingMode != LWModeRecordings && [self isFirstRun];
             if ([root->starterView isHidden] == showStarter) {
                 [self layoutViews];
             }
@@ -5308,11 +5396,14 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     if (recChanged) {
         LWRecording *activeRec = [recorder activeRecording];
         if (activeRec) [library addOrUpdateRecording:activeRec];
-        [self updateTransportAndEPG];
-        if (workingMode == LWModeRecordings && root && root->recordingsView) {
-            [root->recordingsView reloadData];
+        if (activeRec && ![recorder isRecording]) {
+            // It ended by itself. Say so, and why.
+            [self finishRecording:[recorder stopRecordingCanceled:NO]];
+        } else {
+            [self updateTransportAndEPG];
+            if (workingMode == LWModeRecordings && root && root->recordingsView) [root->recordingsView reloadData];
+            [self updateLifetimeActivities];
         }
-        [self updateLifetimeActivities];
     }
 
     if (root && (theatreMode || fullScreenMode) && root->theatreHoverVisible) {
@@ -5356,7 +5447,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     }
 
     if (recording && !recordActivity) {
-        recordActivity = [[LMActivity begin:@"Watch DVR recording"
+        recordActivity = [[LMActivity begin:@"Watch recording"
                                        owner:self
                                         show:@selector(raisePlayer:)
                                         stop:@selector(stopActiveRecording:)] retain];
@@ -5523,14 +5614,27 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     else if (next == LWModeRecordings) [self switchToRecordingsMode:sender];
 }
 
+// Hiding a page moves the keyboard to whatever button comes next, so hand it to what
+// the new page is about instead. `before` had the keyboard when the change began.
+- (void)showWorkingPage:(NSResponder *)before {
+    LWRootView *root = [self rootView];
+    [self layoutViews];
+    NSResponder *now = [mainWindow firstResponder];
+    if (!root || (now == before && now != mainWindow)) return;
+    NSView *next = workingMode == LWModeRecordings ? (NSView *)root->recordingsView->listView
+        : ([root->starterView isHidden] ? (NSView *)root->channelList : (NSView *)root->starterView->starterBtn);
+    if (![mainWindow makeFirstResponder:next]) [mainWindow makeFirstResponder:nil];
+}
+
 - (void)switchToLiveMode:(id)sender {
     (void)sender;
     if (moviePresentation) [self showWatch:nil];
+    NSResponder *before = [mainWindow firstResponder];
     workingMode = LWModeLive;
     if (compactPane == LMNavigation) compactPane = LMList;
     [[self rootView]->modeSegments setSelectedIndex:LWModeLive];
     [self reloadAllData];
-    [self layoutViews];
+    [self showWorkingPage:before];
     [self checkpointSoon];
 }
 
@@ -5549,11 +5653,13 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
 - (void)switchToRecordingsMode:(id)sender {
     (void)sender;
     if (moviePresentation) [self showWatch:nil];
+    NSResponder *before = [mainWindow firstResponder];
     workingMode = LWModeRecordings;
     compactPane = LMDetail;
     [[self rootView]->modeSegments setSelectedIndex:LWModeRecordings];
     [[self rootView]->recordingsView reloadData];
-    [self layoutViews];
+    [[self rootView]->navList rebuildRows];
+    [self showWorkingPage:before];
     [self checkpointSoon];
 }
 
@@ -5945,6 +6051,15 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     [self layoutViews];
 }
 
+// The page that asked is gone, so the keyboard goes to the channels.
+- (void)leaveFirstRun {
+    LWRootView *root = [self rootView];
+    BOOL asked = root && ![root->starterView isHidden];
+    [self reloadAllData];
+    [self layoutViews];
+    if (asked && [root->starterView isHidden]) [mainWindow makeFirstResponder:root->channelList];
+}
+
 - (void)installRecommendedStarterBundle:(id)sender {
     (void)sender;
     NSArray *entries = [LWPublicCatalog recommendedStarterEntries];
@@ -5959,14 +6074,12 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
         }
     }
     if (![added count]) {
-        [self showToast:@"Starter channel packs are already added"];
+        [self showToast:@"You already have these channels"];
         return;
     }
     [self refreshSources:nil];
-    [self reloadAllData];
+    [self leaveFirstRun];
     [self checkpointSoon];
-    [self showToast:[NSString stringWithFormat:@"Added %lu starter channel %@",
-        (unsigned long)[added count], [added count] == 1 ? @"pack" : @"packs"]];
 }
 
 - (void)toggleCatalogEntry:(LWCatalogEntry *)entry {
@@ -5982,15 +6095,15 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
         }
         [self reloadAllData];
         [self checkpointSoon];
-        [self showToast:[NSString stringWithFormat:@"Removed %@", [entry name] ?: @"channel pack"]];
+        [self showToast:[NSString stringWithFormat:@"Removed %@", [entry name] ?: @"channels"]];
     } else {
         LWSource *src = [entry toSource];
         if (!src) return;
         [library addOrUpdateSource:src];
         [self refreshSingleSource:src];
-        [self reloadAllData];
+        [self leaveFirstRun];
         [self checkpointSoon];
-        [self showToast:[NSString stringWithFormat:@"Loading %@…", [entry name] ?: @"channel pack"]];
+        [self showToast:[NSString stringWithFormat:@"Getting %@…", [entry name] ?: @"channels"]];
     }
 }
 
@@ -6011,7 +6124,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     (void)sender;
     NSArray *list = [self currentFilteredChannels];
     if (![list count]) {
-        [self showToast:@"No channels to export"];
+        [self showToast:@"There are no channels to save"];
         return;
     }
     NSSavePanel *panel = [NSSavePanel savePanel];
@@ -6020,7 +6133,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     if ([panel runModal] == NSOKButton) {
         NSString *content = [LWM3UParser exportM3UForChannels:list];
         BOOL ok = [content writeToFile:[panel filename] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-        [self showToast:ok ? @"Channel list exported" : @"Export failed"];
+        [self showToast:ok ? @"Channel list saved" : @"The list couldn’t be saved there"];
     }
 }
 
@@ -6042,7 +6155,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     [fetcher cancelSourceId:sid];
     if ([library removeSourceId:sid]) {
         [self reloadAllData];
-        [self showToast:[NSString stringWithFormat:@"Removed \"%@\"", [source name] ?: @"source"]];
+        [self showToast:[NSString stringWithFormat:@"Removed “%@”", [source name] ?: @"channels"]];
         [self checkpointSoon];
     }
 }
@@ -6051,7 +6164,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     (void)sender;
     NSArray *srcs = [library sources];
     if (![srcs count]) {
-        [self showToast:@"No playlist sources configured"];
+        [self showToast:@"There are no channels to refresh yet"];
         return;
     }
     LWRootView *root = [self rootView];
@@ -6066,7 +6179,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     [fetcher cancelAll];
     LWRootView *root = [self rootView];
     if (root) [root->refreshSpinner setWorkingDelayed:NO];
-    [self showToast:@"Refresh canceled"];
+    [self showToast:@"Refresh stopped"];
 }
 
 - (void)sourceFetcher:(LWSourceFetcher *)f
@@ -6134,13 +6247,13 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
 
     [menu addItem:[NSMenuItem separatorItem]];
 
-    NSMenuItem *recItem = [menu addItemWithTitle:[recorder isRecording] ? @"Stop Recording" : @"Record Live Stream"
+    NSMenuItem *recItem = [menu addItemWithTitle:[recorder isRecording] ? @"Stop Recording" : @"Record"
                                           action:@selector(menuRecordChannel:)
                                    keyEquivalent:@""];
     [recItem setTarget:self];
     [recItem setRepresentedObject:channel];
 
-    NSMenuItem *copyItem = [menu addItemWithTitle:@"Copy Stream Address" action:@selector(menuCopyStreamAddress:) keyEquivalent:@""];
+    NSMenuItem *copyItem = [menu addItemWithTitle:@"Copy Channel Link" action:@selector(menuCopyStreamAddress:) keyEquivalent:@""];
     [copyItem setTarget:self];
     [copyItem setRepresentedObject:channel];
 
@@ -6171,7 +6284,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     if (!ch || ![[ch streamURI] length]) return;
     LWRootView *root = [self rootView];
     LMCopyPlainText([ch streamURI], root->channelList, [root->channelList lumenContextMenuAnchor]);
-    [self showToast:@"Copied stream address"];
+    [self showToast:@"Link copied"];
 }
 
 - (void)toggleFavoriteSelected:(id)sender {
@@ -6215,7 +6328,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     if (!ch || ![[ch streamURI] length]) return;
     LWRootView *root = [self rootView];
     LMCopyPlainText([ch streamURI], root->channelList, [root->channelList lumenContextMenuAnchor]);
-    [self showToast:@"Copied stream address"];
+    [self showToast:@"Link copied"];
 }
 
 - (void)undoAction:(id)sender {
@@ -6274,7 +6387,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
         return [engine isSeekable];
     }
     if (sel_isEqual(a, @selector(toggleRecording:))) {
-        [item setTitle:[recorder isRecording] ? @"Stop Recording" : @"Record Live Stream"];
+        [item setTitle:[recorder isRecording] ? @"Stop Recording" : @"Record"];
         return [self canToggleRecording];
     }
     if (sel_isEqual(a, @selector(toggleFavoriteSelected:))) {
@@ -6310,9 +6423,9 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
         sel_isEqual(a, @selector(removeSelectedSource:))) {
         LWSource *src = [self activeManagedSource];
         if (src && sel_isEqual(a, @selector(editSelectedSource:))) {
-            [item setTitle:[NSString stringWithFormat:@"Edit \"%@\"…", [src name] ?: @"Source"]];
+            [item setTitle:[NSString stringWithFormat:@"Edit “%@”…", [src name] ?: @"Channel List"]];
         } else if (sel_isEqual(a, @selector(editSelectedSource:))) {
-            [item setTitle:@"Edit Selected Source…"];
+            [item setTitle:@"Edit Channel List…"];
         }
         return (src != nil);
     }
@@ -6326,11 +6439,17 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     LWRootView *root = [self rootView];
     NSString *loc = [ch logoLocation];
     if ([loc length] && ![loc containsString:@"://"]) {
-        NSImage *img = root ? [root->logoCache objectForKey:loc] : nil;
-        if (!img && [[NSFileManager defaultManager] fileExistsAtPath:loc]) {
-            img = [[[NSImage alloc] initWithContentsOfFile:loc] autorelease];
-            if (img && root) [root->logoCache setObject:img forKey:loc];
+        NSImage *img = [root->logoCache objectForKey:loc];
+        if (!img && root) {
+            // A missing or unreadable logo is remembered too, or every redraw would look for it again.
+            NSDictionary *attrs = [[NSFileManager defaultManager] fileAttributesAtPath:loc traverseLink:YES];
+            if ([[attrs fileType] isEqualToString:NSFileTypeRegular] && [attrs fileSize] < 4 * 1024 * 1024) {
+                img = [[[NSImage alloc] initWithContentsOfFile:loc] autorelease];
+            }
+            if ([root->logoCache count] >= 400) [root->logoCache removeAllObjects];
+            [root->logoCache setObject:img ? (id)img : (id)[NSNull null] forKey:loc];
         }
+        if ((id)img == [NSNull null]) img = nil;
         if (img) {
             [NSGraphicsContext saveGraphicsState];
             [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:radius yRadius:radius] addClip];
@@ -6362,7 +6481,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     NSString *label = recording
         ? [NSString stringWithFormat:@"● REC %@", [[recorder activeRecording] formattedDuration] ?: @"0:00"]
         : @"Record";
-    [button configure:recording ? @"Stop recording" : @"Record live stream"
+    [button configure:recording ? @"Stop recording" : @"Record this channel"
                 label:label selected:recording palette:p];
     [button setEnabled:[self canToggleRecording]];
 }
@@ -7062,7 +7181,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
             if (![recorder isRecording]) {
                 return [NSDictionary dictionaryWithObjectsAndKeys:
                     [NSNumber numberWithBool:NO], @"ok",
-                    @"No active DVR recording to stop.", @"error",
+                    @"No recording to stop.", @"error",
                     nil];
             }
             LWRecording *finished = [recorder stopRecordingCanceled:NO];
@@ -7081,7 +7200,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
         if ([recorder isRecording]) {
             return [NSDictionary dictionaryWithObjectsAndKeys:
                 [NSNumber numberWithBool:NO], @"ok",
-                @"A DVR recording is already active in Watch.", @"error",
+                @"Watch is already recording.", @"error",
                 [self mcpRecordingDictionary:[recorder activeRecording]], @"active_recording",
                 nil];
         }

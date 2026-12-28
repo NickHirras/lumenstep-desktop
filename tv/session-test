@@ -80,6 +80,70 @@ shot empty-starter
 ctrl q
 wait "$pid" || true
 
+context() {
+    gdbus call --session --timeout 2 --dest org.lumenstep.tv \
+        --object-path /org/lumenstep/tv --method org.lumenstep.MCP.GetContext \
+        | python3 -c 'import ast, json, sys; print(json.loads(ast.literal_eval(sys.stdin.read())[0])[sys.argv[1]])' "$1"
+}
+
+expect() {
+    local actual=
+    for _ in $(seq 1 60); do
+        actual=$(context "$1" 2>/dev/null || true)
+        if [[ $actual == "$2" ]]; then return; fi
+        sleep .1
+    done
+    echo "Expected Watch $1 = $2, got $actual" >&2
+    return 1
+}
+
+# Someone who has never used Watch: Return on the page it opens with brings channels.
+rm -rf /tmp/WatchFirstState /tmp/WatchTroubleState
+mkdir -p /tmp/WatchFirstState /tmp/WatchTroubleState
+LUMEN_PERSONAL=1 LUMEN_TV_SEED_M3U="" LUMEN_TV_STATE_DIR=/tmp/WatchFirstState \
+    LUMEN_TV_RECORDINGS_DIR=/tmp/WatchEmptyRec launch
+expect channel_count 0
+wtype -s 80 -k Return
+expect source_count 3
+expect channel_count 18
+shot free-tv
+# Pages that go away hand the keyboard on: Return still plays the chosen channel.
+ctrl 3
+ctrl 1
+wtype -s 80 -k Return
+expect player_state playing
+ctrl q
+wait "$pid" || true
+
+# A channel that is off the air, one that is not for us, and one that plays.
+cat > /tmp/WatchTroubleState/list.m3u <<'M3U'
+#EXTM3U
+#EXTINF:-1,Harbor News
+http://127.0.0.1:18923/chaos/notfound/live.ts
+#EXTINF:-1,Stadium One
+http://127.0.0.1:18923/chaos/forbidden/live.ts
+#EXTINF:-1,Open Stage
+http://127.0.0.1:18923/chaos/valid/index.m3u8
+M3U
+LUMEN_PERSONAL=1 LUMEN_TV_SEED_M3U=/tmp/WatchTroubleState/list.m3u \
+    LUMEN_TV_STATE_DIR=/tmp/WatchTroubleState LUMEN_TV_RECORDINGS_DIR=/tmp/WatchEmptyRec launch
+expect channel_count 3
+wtype -s 80 -k Return
+expect player_state error
+if context error_message | grep -Eiq 'gst|http|40[34]|internal|plug-?in|stream error'; then
+    echo "Watch showed a person the player's own words: $(context error_message)" >&2
+    exit 1
+fi
+shot trouble
+# Next Channel, as the page offers it, twice.
+ctrl bracketright
+expect player_state error
+shot trouble-not-allowed
+ctrl bracketright
+expect player_state playing
+ctrl q
+wait "$pid" || true
+
 # Seeded walkthrough into fresh state directory
 export LUMEN_TV_STATE_DIR="$LUMEN_TV_DATA_DIR"
 launch
@@ -172,11 +236,16 @@ ctrl_shift bracketleft
 sleep .25
 
 # Public Channel Directory sheet
+# Ctrl+Shift+D must not be taken for Ctrl+D, which records.
 ctrl_shift d
 sleep .4
 shot directory
 key Escape
 sleep .3
+if compgen -G '/tmp/lumen-tv-recordings/*.ts' >/dev/null; then
+    echo "Finding channels started a recording" >&2
+    exit 1
+fi
 
 # Add Source sheet — type Greek iptv-org URL (verifying Auto: Greece placeholder) & hover over scrollbar X to verify zero bleed-through
 ctrl 1

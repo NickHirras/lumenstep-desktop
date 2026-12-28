@@ -163,7 +163,7 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
         NSString *rowLabel = [self lumenAccessibilityLabelAtIndex:idx];
         if ([rowLabel length]) return rowLabel;
     }
-    return @"Public Channel Directory";
+    return @"Free channels";
 }
 
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
@@ -179,9 +179,9 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
         }
     }
     return [NSString stringWithFormat:@"%@, %@%@, %@",
-        [entry name] ?: @"Channel Pack",
+        [entry name] ?: @"Channels",
         [entry summary] ?: @"",
-        [entry hasProgramGuide] ? @", includes program guide" : @"",
+        [entry hasProgramGuide] ? @", with a TV guide" : @"",
         status];
 }
 
@@ -356,14 +356,14 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
     CGFloat headerW = MAX(40.0, NSWidth([self bounds]) - 2.0 * headerX);
     if (regionalCount > 0 && [entries count] > 0) {
         NSRect r0 = [self rectForRow:0];
-        LMDrawLabel(@"Regional Lineups",
+        LMDrawLabel(@"By Country",
                     NSMakeRect(headerX, NSMinY(r0) - 22.0, headerW, 18.0),
                     LMFont(LMTypeCaptionSize, YES),
                     LMRawColor(p.mutedStrong));
     }
     if (topicCount > 0 && regionalCount < [entries count]) {
         NSRect rt = [self rectForRow:regionalCount];
-        LMDrawLabel(@"Topic Channels",
+        LMDrawLabel(@"By Topic",
                     NSMakeRect(headerX, NSMinY(rt) - 22.0, headerW, 18.0),
                     LMFont(LMTypeCaptionSize, YES),
                     LMRawColor(p.mutedStrong));
@@ -445,14 +445,14 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
         CGFloat textX = NSMaxX(badgeRect) + LMSpace3;
         CGFloat textRight = NSMinX(actionRect) - LMSpace3;
         CGFloat maxTextW = MAX(20.0, textRight - textX);
-        NSString *title = [entry name] ?: @"Channel Pack";
+        NSString *title = [entry name] ?: @"Channels";
         NSFont *titleFont = LMFont(LMTypeBodySize, YES);
         NSDictionary *titleAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
             titleFont, NSFontAttributeName,
             LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
 
         if ([entry hasProgramGuide]) {
-            NSString *epgText = @"+ EPG";
+            NSString *epgText = @"TV guide";
             NSFont *epgFont = LMFont(LMTypeCaptionSize, YES);
             NSDictionary *epgAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
                 epgFont, NSFontAttributeName,
@@ -483,17 +483,19 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
 @end
 
 // =====================================================================
-// Empty-State Starter Catalog View (embedded in liveDetailHost)
+// First run: one page that asks what to watch
 // =====================================================================
 
 @interface LWStarterCatalogView : NSView {
 @public
     LWWatchController *controller; // non-owning
     LMBarButton *starterBtn;
+    LMBarButton *openBtn;
     LMBarButton *customBtn;
     LMScrollView *scrollView;
     LWCatalogListDocumentView *listView;
     CGFloat headerHeight;
+    NSRect column;
 }
 - (id)initWithFrame:(NSRect)frame controller:(LWWatchController *)ctrl;
 - (void)refreshState;
@@ -501,19 +503,29 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
 - (void)layoutSubviews;
 @end
 
+static NSString *const kLWStarterLabel = @"Watch Free TV";
+static NSString *const kLWOpenLabel = @"Open a Video…";
+static NSString *const kLWCustomLabel = @"I Have a Link…";
+static NSString *const kLWStarterText = @"Free TV adds public U.S., science and news channels. You can also open a video on "
+    @"this computer, or use a link from your TV provider.";
+
 @implementation LWStarterCatalogView
 - (BOOL)isFlipped { return YES; }
 
 - (id)initWithFrame:(NSRect)frame controller:(LWWatchController *)ctrl {
     if ((self = [super initWithFrame:frame])) {
         controller = ctrl;
-        headerHeight = 112.0;
-
         starterBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [starterBtn setPrimary:YES];
         [starterBtn setTarget:ctrl];
         [starterBtn setAction:@selector(installRecommendedStarterBundle:)];
         [self addSubview:starterBtn];
+
+        openBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [openBtn setOutlined:YES];
+        [openBtn setTarget:ctrl];
+        [openBtn setAction:@selector(openPlaylistOrStreamPanel:)];
+        [self addSubview:openBtn];
 
         customBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [customBtn setOutlined:YES];
@@ -532,6 +544,11 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
         [scrollView setDocumentView:listView];
         [self addSubview:scrollView];
 
+        [starterBtn setNextKeyView:openBtn];
+        [openBtn setNextKeyView:customBtn];
+        [customBtn setNextKeyView:listView];
+        [listView setNextKeyView:starterBtn];
+
         [listView reloadEntries];
         [self refreshTheme];
     }
@@ -547,14 +564,9 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
 
 - (void)refreshTheme {
     LMPalette p = LMPaletteCurrent();
-    [starterBtn configure:@"Add recommended starter channel packs"
-                    label:@"Add Starter Set (USA + Science + News)"
-                 selected:NO
-                  palette:p];
-    [customBtn configure:@"Add custom M3U or XMLTV source"
-                   label:@"Custom M3U / XMLTV…"
-                selected:NO
-                 palette:p];
+    [starterBtn configure:@"Add U.S. TV, science and news channels" label:kLWStarterLabel selected:NO palette:p];
+    [openBtn configure:@"Open a video on this computer" label:kLWOpenLabel selected:NO palette:p];
+    [customBtn configure:@"Add channels from a link or a file" label:kLWCustomLabel selected:NO palette:p];
     [listView setNeedsDisplay:YES];
     [self setNeedsDisplay:YES];
 }
@@ -568,25 +580,38 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
     NSRect b = [self bounds];
     CGFloat w = NSWidth(b);
     CGFloat h = NSHeight(b);
-    CGFloat pad = LMSpace4;
-    CGFloat availW = MAX(100.0, w - 2.0 * pad);
+    // One calm column in the middle, however wide the window is.
+    CGFloat colW = MIN(640.0, MAX(100.0, w - 2.0 * LMSpace4));
+    column = NSMakeRect(round((w - colW) * 0.5), h > 560.0 ? 40.0 : LMSpace4, colW, 0.0);
 
-    CGFloat starterW = MIN(availW, [self buttonWidthForTitle:@"Add Starter Set (USA + Science + News)" minWidth:276.0]);
-    CGFloat customW = MIN(availW, [self buttonWidthForTitle:@"Custom M3U / XMLTV…" minWidth:168.0]);
+    CGFloat textH = ceil(NSHeight([kLWStarterText boundingRectWithSize:NSMakeSize(colW, 200.0)
+        options:NSStringDrawingUsesLineFragmentOrigin
+        attributes:LWWrappedText(LMTypeLabelSize, NO, [NSColor blackColor], NSCenterTextAlignment)]));
+    column.size.height = 36.0 + textH + LMSpace3;
 
-    if (starterW + LMSpace2 + customW <= availW) {
-        headerHeight = 112.0;
-        [starterBtn setFrame:NSMakeRect(pad, 68.0, starterW, 34.0)];
-        [customBtn setFrame:NSMakeRect(pad + starterW + LMSpace2, 68.0, customW, 34.0)];
+    LMBarButton *buttons[3] = { starterBtn, openBtn, customBtn };
+    NSString *labels[3] = { kLWStarterLabel, kLWOpenLabel, kLWCustomLabel };
+    CGFloat widths[3], total = 2.0 * LMSpace2;
+    for (int i = 0; i < 3; i++) total += (widths[i] = [self buttonWidthForTitle:labels[i] minWidth:136.0]);
+    CGFloat y = NSMaxY(column);
+    if (total <= colW) {
+        CGFloat x = round(NSMidX(column) - total * 0.5);
+        for (int i = 0; i < 3; i++) {
+            [buttons[i] setFrame:NSMakeRect(x, y, widths[i], LMSizeTarget)];
+            x += widths[i] + LMSpace2;
+        }
+        y += LMSizeTarget;
     } else {
-        headerHeight = 154.0;
-        [starterBtn setFrame:NSMakeRect(pad, 68.0, starterW, 34.0)];
-        [customBtn setFrame:NSMakeRect(pad, 108.0, customW, 34.0)];
+        CGFloat stackedW = MIN(colW, 240.0);
+        for (int i = 0; i < 3; i++) {
+            [buttons[i] setFrame:NSMakeRect(round(NSMidX(column) - stackedW * 0.5), y, stackedW, LMSizeTarget)];
+            y += LMSizeTarget + LMSpace2;
+        }
+        y -= LMSpace2;
     }
+    headerHeight = y + LMSpace4 + 26.0;
 
-    CGFloat scrollY = headerHeight + 1.0;
-    CGFloat scrollH = MAX(0.0, h - scrollY);
-    [scrollView setFrame:NSMakeRect(0.0, scrollY, MAX(0.0, w), scrollH)];
+    [scrollView setFrame:NSMakeRect(NSMinX(column), headerHeight, colW, MAX(0.0, h - headerHeight))];
     NSSize cs = [scrollView contentSize];
     if (cs.width > 0.0) {
         [listView resizeToWidth:cs.width minHeight:cs.height];
@@ -606,24 +631,12 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
     [LMRawColor(p.windowBg) setFill];
     NSRectFill(b);
 
-    CGFloat pad = LMSpace4;
-    CGFloat textW = MAX(40.0, NSWidth(b) - 2.0 * pad);
-    LMDrawLabel(@"Get started with Watch",
-                NSMakeRect(pad, 10.0, textW, 24.0),
-                LMFont(LMTypeHeadingSize, YES),
-                LMRawColor(p.ink));
-
-    NSMutableParagraphStyle *para = [[[NSMutableParagraphStyle alloc] init] autorelease];
-    [para setLineBreakMode:NSLineBreakByWordWrapping];
-    NSDictionary *subAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
-        LMRawColor(p.mutedStrong), NSForegroundColorAttributeName,
-        para, NSParagraphStyleAttributeName, nil];
-    NSString *sub = @"Add free-to-air channel packs in one click\u2014no network requests are made until you choose a source\u2014or connect your own M3U playlist and XMLTV guide.";
-    [sub drawInRect:NSMakeRect(pad, 34.0, textW, 34.0) withAttributes:subAttrs];
-
-    [LMRawColor(p.border) setFill];
-    NSRectFill(NSMakeRect(0.0, headerHeight, NSWidth(b), 1.0));
+    [@"What would you like to watch?" drawInRect:NSMakeRect(NSMinX(column), NSMinY(column), NSWidth(column), 32.0)
+        withAttributes:LWWrappedText(LMTypeTitleSize, YES, LMRawColor(p.ink), NSCenterTextAlignment)];
+    [kLWStarterText drawInRect:NSMakeRect(NSMinX(column), NSMinY(column) + 36.0, NSWidth(column), NSHeight(column) - 36.0)
+                withAttributes:LWWrappedText(LMTypeLabelSize, NO, LMRawColor(p.mutedStrong), NSCenterTextAlignment)];
+    LMDrawLabel(@"Or pick a collection", NSMakeRect(NSMinX(column) + LMSpace2 + LMSpace3, headerHeight - 26.0, NSWidth(column), 20.0),
+        LMFont(LMTypeBodySize, YES), LMRawColor(p.ink));
 }
 @end
 
@@ -664,7 +677,7 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
         [headingLabel setBezeled:NO];
         [headingLabel setDrawsBackground:NO];
         [headingLabel setFont:LMFont(LMTypeHeadingSize, YES)];
-        [headingLabel setStringValue:@"Public Channel Directory"];
+        [headingLabel setStringValue:@"Find Free Channels"];
         [panel addSubview:headingLabel];
 
         subtitleLabel = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
@@ -673,7 +686,7 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
         [subtitleLabel setBezeled:NO];
         [subtitleLabel setDrawsBackground:NO];
         [subtitleLabel setFont:LMFont(LMTypeLabelSize, NO)];
-        [subtitleLabel setStringValue:@"One-click free-to-air M3U playlists and XMLTV guides."];
+        [subtitleLabel setStringValue:@"Public TV from around the world. Some channels only play in their own country."];
         [panel addSubview:subtitleLabel];
 
         listView = [[[LWCatalogListDocumentView alloc] initWithFrame:NSZeroRect] autorelease];
@@ -718,11 +731,11 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
     LMPalette p = LMPaletteCurrent();
     [headingLabel setTextColor:LMRawColor(p.ink)];
     [subtitleLabel setTextColor:LMRawColor(p.mutedStrong)];
-    [recommendedBtn configure:@"Add recommended starter channel packs"
-                        label:@"Add Recommended Set"
+    [recommendedBtn configure:@"Add U.S. TV, science and news channels"
+                        label:@"Add Free TV"
                      selected:NO
                       palette:p];
-    [doneBtn configure:@"Close directory" label:@"Done" selected:NO palette:p];
+    [doneBtn configure:@"Done" label:@"Done" selected:NO palette:p];
     [listView setNeedsDisplay:YES];
     [self setNeedsDisplay:YES];
 }
