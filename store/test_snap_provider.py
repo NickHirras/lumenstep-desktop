@@ -388,7 +388,7 @@ class SnapProvider(unittest.TestCase):
         self.assertIn('error', self.call('review', action='remove', item=item))
         self.assertFalse(self.daemon.gets)
         with patch.object(provider, '_SOCKET', str(Path(self.tmp.name) / 'missing')):
-            self.assertIn('unavailable', self.call('catalog')['error'])
+            self.assertEqual(self.call('catalog')['error'], provider._UNAVAILABLE)
 
 
 if __name__ == '__main__':
