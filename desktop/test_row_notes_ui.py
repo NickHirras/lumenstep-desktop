@@ -373,6 +373,19 @@ def check_casting(d):
     page.shot('casting-refused')
     page.show(casting=dict(casting, devices=devices, error='Selected TV is no longer available.', errorTarget=''))
     page.strip('Selected TV is no longer available.')
+    # With large text the words on a device's own buttons grow as the page's do, and not only the buttons.
+    page.show(casting=dict(casting, devices=devices), font_size=20)
+    page.shot('casting-large')
+    heights = {}
+    for key in ('casting.scan', 'casting.cast.airplay:0'):
+        x, y, width, height = d.frame(key)
+        crop = subprocess.run(['convert', f'{OUT}/casting-large.png', '-crop',
+                               f'{width - 28}x{height - 8}+{x - width // 2 + 14}+{y - height // 2 + 4}', '+repage',
+                               '-colorspace', 'Gray', '-fuzz', '25%', '-trim', '-format', '%h', 'info:'],
+                              check=True, capture_output=True, text=True).stdout
+        heights[key] = int(crop)
+    assert abs(heights['casting.scan'] - heights['casting.cast.airplay:0']) <= 4, heights
+    page.show(font_size=LABEL_SIZE)
     print('Casting: an empty address is refused under the address field, and a device speaks under its own row')
 
 

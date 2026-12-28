@@ -5881,7 +5881,7 @@ static BOOL wholeState(id message) {
                         : @"The screen still locks."
              key:@"agentKeepAwake" on:number(power,@"agentKeepAwake")] setEnabled:live];
     [[self check:@"Keep awake for remote sign-ins"
-          detail:@"While plugged in and someone is signed in over SSH."
+          detail:@"While plugged in and someone is using this computer from another one (SSH)."
              key:@"sshKeepAwake" on:number(power,@"sshKeepAwake")] setEnabled:live];
 
     if (live) [self buttons:[NSArray arrayWithObject:[self button:@"Suspend…" key:@"suspend"]]];
@@ -5946,14 +5946,14 @@ static BOOL wholeState(id message) {
          detail:@"Audio stays on this computer while listening and is deleted as soon as you finish, cancel or lock the screen."
             key:@"dictation.enabled" on:enabled];
     [self check:@"Clean up filler words and corrections"
-         detail:@"Removes fillers (\"um\", \"uh\") and self-corrections (\"scratch that\") and formats spoken punctuation on-device."
+         detail:@"Leaves out “um” and “uh”, follows “scratch that” and writes spoken punctuation as signs."
             key:@"dictation.cleanSpeech" on:clean];
     NSString *shortcut=[text(dict,@"shortcut") length] ? text(dict,@"shortcut") : @"Alt+D / Super+D";
     [self row:@"Shortcut" detail:shortcut];
 
     [self heading:@"Speech Recognition"];
-    NSString *engineLabel=[text(dict,@"engineLabel") length] ? text(dict,@"engineLabel") : @"Model required";
-    [self row:@"Engine" detail:engineLabel];
+    NSString *engineLabel=text(dict,@"engineLabel");
+    [self row:@"Status" detail:[engineLabel length] && ![engineLabel isEqual:@"Model required"] ? engineLabel : @"Needs a speech model. Choose one and download it once."];
     NSArray *modelNames=[field(dict,@"modelNames") count] ? field(dict,@"modelNames") : words(@"Small English (Fast · 252 MB)|Large v3 Turbo (Accurate · 547 MB)|Medium English (Detailed · 785 MB)");
     int modelIdx=number(dict,@"modelIndex");
     if (modelIdx<0 || modelIdx>=(int)[modelNames count]) modelIdx=0;
