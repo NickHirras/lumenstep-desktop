@@ -5,6 +5,7 @@ from __future__ import annotations
 import array
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import errno
 import hashlib
 import importlib.util
 import json
@@ -13,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import shutil
 import socket
 import struct
@@ -97,6 +99,7 @@ SAMPLE_RATE = 16000
 CHANNELS = 1
 SAMPLE_WIDTH = 2
 WAVEFORM_BARS = 7
+QUIET_SECONDS = 300.0  # a dictation somebody forgot does not go on listening
 PILL_CANVAS_W = 464
 PILL_CANVAS_H = 108
 PILL_BODY_W = 440
@@ -1347,6 +1350,26 @@ class WhisperStreamWorker:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._key: tuple | None = None
+        self._live: subprocess.Popen | None = None  # also while the model is still loading
+
+    LOAD_SECONDS = 60.0    # a large model from a slow drive
+    DECODE_SECONDS = 45.0  # half a minute of speech without a GPU
+
+    @staticmethod
+    def _answer(proc: subprocess.Popen, seconds: float) -> dict:
+        """One line from the helper, or an error when it has gone quiet."""
+        fd = proc.stdout.fileno()
+        line, deadline = b'', time.monotonic() + seconds
+        while not line.endswith(b'\n'):
+            left = deadline - time.monotonic()
+            if left <= 0 or len(line) > 1 << 20 or not select.select([fd], [], [], left)[0]:
+                raise OSError('The speech helper did not answer.')
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                raise OSError('The speech helper ended.')
+            line += chunk
+        answer = json.loads(line.decode('utf-8', errors='replace'))
+        return answer if isinstance(answer, dict) else {}
 
     def _desired_key(self, backend_info: dict) -> tuple | None:
         stream_bin = str(backend_info.get('stream_binary') or '').strip()
@@ -1381,7 +1404,7 @@ class WhisperStreamWorker:
         if use_gpu and vk_dev and 'GGML_VK_VISIBLE_DEVICES' not in run_env:
             run_env['GGML_VK_VISIBLE_DEVICES'] = vk_dev
         try:
-            proc = subprocess.Popen(
+            proc = self._live = subprocess.Popen(
                 cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -1389,19 +1412,18 @@ class WhisperStreamWorker:
                 env=run_env,
                 bufsize=0,
             )
-            assert proc.stdout is not None
-            line = proc.stdout.readline().decode('utf-8', errors='replace').strip()
-            msg = json.loads(line) if line else {}
-            if not msg.get('ready'):
-                proc.kill()
-                proc.wait(timeout=1.0)
-                return False
-            self._proc = proc
-            self._key = key
-            return True
-        except (OSError, ValueError, subprocess.SubprocessError):
-            self._stop_locked()
+        except OSError:
             return False
+        try:
+            if self._answer(proc, self.LOAD_SECONDS).get('ready'):
+                self._proc = proc
+                self._key = key
+                return True
+        except (OSError, ValueError):
+            pass
+        self._end(proc)
+        self._live = None
+        return False
 
     def decode_pcm(self, pcm_bytes: bytes, backend_info: dict, *, final: bool = False, env=None) -> str | None:
         """Decode raw 16 kHz s16le mono PCM using the warm worker; return None if worker unavailable."""
@@ -1422,25 +1444,48 @@ class WhisperStreamWorker:
                 if usable > 0:
                     proc.stdin.write(pcm_bytes[:usable])
                 proc.stdin.flush()
-                raw_line = proc.stdout.readline().decode('utf-8', errors='replace').strip()
-                if not raw_line:
-                    self._stop_locked()
-                    return None
-                reply = json.loads(raw_line)
+                reply = self._answer(proc, self.DECODE_SECONDS)
                 if not reply.get('ok'):
                     return ''
                 return clean_whisper_raw_output(str(reply.get('text') or ''))
             except (OSError, ValueError):
+                self._end(proc)
                 self._stop_locked()
                 return None
 
     def stop(self) -> None:
-        with self._lock:
+        # Signing out must not wait for a model that is loading or for a sentence being worked out.
+        if not self._lock.acquire(blocking=False):
+            live = self._live
+            if live is not None:
+                try:
+                    live.kill()
+                except OSError:
+                    pass
+            if not self._lock.acquire(timeout=2.0):
+                return
+        try:
             self._stop_locked()
+        finally:
+            self._lock.release()
+
+    @staticmethod
+    def _end(proc: subprocess.Popen) -> None:
+        if proc.poll() is None:
+            try:
+                proc.kill()
+                proc.wait(timeout=1.0)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        for stream in (proc.stdin, proc.stdout):
+            try:
+                stream.close()
+            except (OSError, AttributeError):
+                pass
 
     def _stop_locked(self) -> None:
         proc = self._proc
-        self._proc = None
+        self._proc = self._live = None
         self._key = None
         if proc is None:
             return
@@ -1449,14 +1494,9 @@ class WhisperStreamWorker:
                 proc.stdin.write(b'QUIT\n')
                 proc.stdin.flush()
                 proc.wait(timeout=1.2)
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, ValueError, subprocess.SubprocessError):
             pass
-        if proc.poll() is None:
-            try:
-                proc.kill()
-                proc.wait(timeout=1.0)
-            except (OSError, subprocess.SubprocessError):
-                pass
+        self._end(proc)
 
 
 def wav_has_speech_energy(
@@ -1677,7 +1717,7 @@ class ModelInstaller:
             return False
         if not self.can_prepare(offline=offline):
             self.error = (
-                'Model downloads are unavailable in offline or preview sessions.'
+                'Speech models cannot be downloaded in a preview or without a connection.'
                 if not self.personal
                 else 'Connect to the internet to prepare an offline speech model.'
             )
@@ -1722,7 +1762,7 @@ class ModelInstaller:
             raise ValueError('Unknown speech model.')
         if not self.can_prepare(offline=offline):
             self.downloading = False
-            self.error = 'Model downloads are unavailable in offline or preview sessions.'
+            self.error = 'Speech models cannot be downloaded in a preview or without a connection.'
             self.status = ''
             self._notify()
             raise RuntimeError(self.error)
@@ -1732,6 +1772,13 @@ class ModelInstaller:
         self.whisper_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(self.whisper_dir, 0o700)
         dest = self.whisper_dir / meta['filename']
+        for left in self.whisper_dir.glob('.whisper-dl-*'):  # from a session that ended during a download
+            try:
+                if time.time() - left.stat().st_mtime > 3600:
+                    left.unlink()
+            except OSError:
+                pass
+        most = int(meta['size_bytes'])
         fd, tmp_name = tempfile.mkstemp(prefix='.whisper-dl-', dir=str(self.whisper_dir))
         tmp_path = Path(tmp_name)
         op_id = f'model-{model}'
@@ -1744,7 +1791,9 @@ class ModelInstaller:
         last_pct = -1
         try:
             open_fn = self._opener if self._opener is not None else urllib.request.urlopen
-            with open_fn(target_url, timeout=30) as resp, os.fdopen(fd, 'wb') as out:
+            with os.fdopen(fd, 'wb') as out, open_fn(target_url, timeout=30) as resp:
+                if shutil.disk_usage(self.whisper_dir).free < most + 200_000_000:
+                    raise OSError(errno.ENOSPC, 'full')
                 os.fchmod(out.fileno(), 0o600)
                 headers = getattr(resp, 'headers', None)
                 if headers is not None and headers.get('Content-Length'):
@@ -1756,13 +1805,15 @@ class ModelInstaller:
                     self.activities.upsert(op_id, f"Downloading {meta['label']}", 'Starting…', 0, max(1, total))
                 while True:
                     if self._cancel.is_set():
-                        raise InterruptedError('Model download cancelled.')
+                        raise InterruptedError('Download canceled.')
                     chunk = resp.read(65536)
                     if not chunk:
                         break
+                    written += len(chunk)
+                    if written > most:
+                        raise ValueError('larger than the model')
                     out.write(chunk)
                     hasher.update(chunk)
-                    written += len(chunk)
                     if total > 0:
                         self.progress = min(1.0, written / float(total))
                     pct = int(round(self.progress * 100)) if total > 0 else 0
@@ -1787,27 +1838,32 @@ class ModelInstaller:
                         self._notify()
             digest = hasher.hexdigest().lower()
             if digest != target_sha:
-                raise ValueError('Downloaded model checksum did not match expected SHA-256.')
+                raise ValueError('not the model that was asked for')
             os.replace(tmp_path, dest)
             self.downloading = False
             self.progress = 1.0
             self.error = ''
-            self.status = f"{meta['label']} verified and ready offline."
+            self.status = f"{meta['label']} is ready offline."
             self._notify()
             return dest
-        except InterruptedError as exc:
+        except InterruptedError:
             cleanup_wav(tmp_path)
             self.downloading = False
             self.progress = 0.0
             self.error = ''
-            self.status = str(exc) or 'Model download cancelled.'
+            self.status = 'Download canceled.'
             self._notify()
             raise
         except Exception as exc:
             cleanup_wav(tmp_path)
             self.downloading = False
             self.progress = 0.0
-            self.error = str(exc) or 'Could not install offline speech model.'
+            if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+                self.error = f'There is not enough space on this computer. The speech model needs {most // 1_000_000} MB.'
+            elif isinstance(exc, ValueError):
+                self.error = 'The download arrived damaged and was removed. Try again.'
+            else:
+                self.error = 'The download stopped. Check the internet connection, then try again.'
             self.status = ''
             self._notify()
             raise
@@ -1819,6 +1875,35 @@ class ModelInstaller:
 # ---------------------------------------------------------------------------
 # PulseAudio / PipeWire Live Capture into 0600 WAV + Mute Probe
 # ---------------------------------------------------------------------------
+
+class LatestProbe:
+    """Asks the sound system on a thread of its own. The shell's main thread takes the newest answer."""
+
+    def __init__(self, probe):
+        self._probe = probe
+        self._lock = threading.Lock()
+        self._answer = None
+        self._asking = False
+
+    def take(self):
+        """The newest answer nobody has taken, or None, and ask again for the next time."""
+        with self._lock:
+            answer, self._answer = self._answer, None
+            if self._asking:
+                return answer
+            self._asking = True
+        threading.Thread(target=self._ask, daemon=True).start()
+        return answer
+
+    def _ask(self) -> None:
+        answer = None
+        try:
+            answer = self._probe()
+        except Exception:
+            pass  # no answer this time
+        with self._lock:
+            self._answer, self._asking = answer, False
+
 
 def probe_default_source(run_fn=subprocess.check_output) -> tuple[str, bool, bool]:
     """Return (source_name, muted, available) for the default non-monitor PulseAudio source."""
@@ -1891,7 +1976,7 @@ class AudioRecorder:
             is_replay = True
         else:
             if shutil.which('parec') is None:
-                raise RuntimeError('Microphone capture tool (parec) is unavailable.')
+                raise RuntimeError('This computer cannot record sound right now.')
             cmd = [
                 'parec',
                 '--format=s16le',
@@ -1937,6 +2022,14 @@ class AudioRecorder:
         self._reader.start()
         return wav_path
 
+    def ended(self) -> bool:
+        """Whether the microphone went away by itself, unplugged or with the sound system."""
+        return self._proc is not None and self._proc.poll() is not None and not self._replaying
+
+    def quiet_seconds(self) -> float:
+        with self._lock:
+            return time.monotonic() - self._last_speech_at if self._proc is not None and not self._replaying else 0.0
+
     def get_utterance_snapshot(self) -> tuple[bytes, float, float]:
         """Return (active_utterance_pcm_bytes, trailing_silence_seconds, snapshot_monotonic)."""
         now = time.monotonic()
@@ -1967,7 +2060,7 @@ class AudioRecorder:
         stream = proc.stdout
         if stream is None:
             return
-        max_utterance_bytes = 35 * SAMPLE_RATE * SAMPLE_WIDTH
+        max_utterance_bytes = 120 * SAMPLE_RATE * SAMPLE_WIDTH  # the stream seals long before this
         reached_eof = False
         try:
             while not self._stop_event.is_set():
@@ -2500,6 +2593,10 @@ class DictationController:
             activities=self.activities,
             on_update=self._emit_settings_change,
         )
+        self._source_watch = LatestProbe(self._source_status)
+        # A recording is deleted as soon as its words are out. One is left only if the shell was cut off.
+        for left in (self.runtime_dir / WAV_DIR_NAME).glob('dictation-*.wav'):
+            cleanup_wav(left)
         self.recorder = AudioRecorder(
             runtime_dir=self.runtime_dir,
             on_rms=self._on_audio_rms,
@@ -2939,6 +3036,7 @@ class DictationController:
         self._last_error = ''
         self._last_note = ''
         self._session_seq += 1
+        self._source_watch = LatestProbe(self._source_status)
         self._focused_window_id = focused_wid
         self.started_at = time.monotonic()
         self.elapsed = 0.0
@@ -3194,6 +3292,9 @@ class DictationController:
         should_seal = (
             (silence_sec >= 1.15 and len(pcm) >= int(SAMPLE_RATE * SAMPLE_WIDTH * 0.75) and bool(self._active_utterance_text or self._unsealed_context_raw))
             or (len(pcm) >= int(SAMPLE_RATE * SAMPLE_WIDTH * 22.0) and silence_sec >= 0.40)
+            # Somebody who never pauses. Without a seal the start would fall out of the buffer, and
+            # the words already typed for it would be taken back.
+            or len(pcm) >= int(SAMPLE_RATE * SAMPLE_WIDTH * 28.0)
         )
         if not should_seal and len(pcm) == self._last_decoded_bytes:
             return
@@ -3288,7 +3389,16 @@ class DictationController:
             and (test_mode_enabled() or (now_mono - getattr(self, '_last_mute_probe_at', 0.0) >= 1.0))
         ):
             self._last_mute_probe_at = now_mono
-            source_name, muted, _ = self._source_status()
+            source_name, muted, _ = (self._source_status() if test_mode_enabled()
+                                     else self._source_watch.take() or ('', self.state == 'muted', True))
+            if self.state == 'listening' and self.recorder.ended():
+                self.commit()  # keeps what was said until then
+                self._last_error = 'The microphone was disconnected, so dictation stopped.'
+                return True
+            if self.state == 'listening' and self.recorder.quiet_seconds() > QUIET_SECONDS:
+                self.commit()
+                self._last_note = 'Dictation stopped after five minutes without a word.'
+                return True
             if muted and self.state == 'listening':
                 # Switch cleanly to muted warning while releasing the silent mic capture.
                 self.recorder.stop_and_close(unlink_now=True)

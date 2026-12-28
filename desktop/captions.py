@@ -424,7 +424,7 @@ class CaptionsAudioStream:
     def start(self, *, source_mode: str, device_name: str) -> None:
         self.stop(wipe_buffer=False)
         if self._which_fn('parec') is None:
-            raise RuntimeError('Audio capture tool (parec) is unavailable.')
+            raise RuntimeError('This computer cannot listen to sound right now.')
         target_dev = device_name or ('@DEFAULT_MONITOR@' if source_mode == SOURCE_SYSTEM else '@DEFAULT_SOURCE@')
         stream_title = 'Live Captions (System Audio)' if source_mode == SOURCE_SYSTEM else 'Live Captions'
         cmd = [
@@ -513,6 +513,10 @@ class CaptionsAudioStream:
 
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
+
+    def ended(self) -> bool:
+        """Whether capture stopped by itself."""
+        return self._proc is not None and self._proc.poll() is not None
 
     def stop(self, *, wipe_buffer: bool = True) -> None:
         self._stop_event.set()
@@ -755,6 +759,7 @@ class CaptionsController:
         self._clipboard_fn = clipboard_fn
         self._sink_prober = sink_prober
         self._mic_prober = mic_prober
+        self._route_watch = dictation.LatestProbe(self._probe_route)
 
         self.config = CaptionsConfig.load(self.pref_path, personal=self.personal)
         self.chunk_dir = self.xdg_runtime_dir / CHUNK_DIR_NAME
@@ -1236,15 +1241,21 @@ class CaptionsController:
         self._sync_privacy_lease()
         return True
 
-    def check_audio_route(self) -> bool:
+    def _probe_route(self) -> tuple:
+        source = self.config.source
+        return source, (self._sink_prober if source == SOURCE_SYSTEM else self._mic_prober)()
+
+    def check_audio_route(self, probed: tuple | None = None) -> bool:
         """Probe active PulseAudio/PipeWire default route and rebind monitor/mic if changed."""
         if not self.enabled or self._stopped or self.state == 'unavailable':
             return False
         fixture = load_test_fixture(self.xdg_runtime_dir, fallback_dir=self.run_dir)
         is_test = test_mode_enabled()
+        if probed is not None and probed[0] != self.config.source:
+            return False  # asked before the source was changed
 
         if self.config.source == SOURCE_SYSTEM:
-            sink_id, monitor_dev, _ = self._sink_prober()
+            sink_id, monitor_dev, _ = probed[1] if probed else self._sink_prober()
             if is_test and fixture.get('default_sink'):
                 sink_id = str(fixture['default_sink']).strip()
                 monitor_dev = f'{sink_id}.monitor'
@@ -1256,7 +1267,7 @@ class CaptionsController:
                 return True
             return False
 
-        mic_id, muted, _ = self._mic_prober()
+        mic_id, muted, _ = probed[1] if probed else self._mic_prober()
         if is_test:
             if fixture.get('default_source'):
                 mic_id = str(fixture['default_source']).strip()
@@ -1489,7 +1500,16 @@ class CaptionsController:
         self._phase += 0.09
         if test_mode_enabled() or (now - self._last_route_probe_at >= 1.0):
             self._last_route_probe_at = now
-            self.check_audio_route()
+            if test_mode_enabled():
+                self.check_audio_route()
+            else:
+                probed = self._route_watch.take()
+                if self.audio_stream.ended() and self.state == 'listening':
+                    # The headphones or the sound system went away. Pick up whatever is there now.
+                    self._bind_capture_stream(initial=False)
+                    self._sync_privacy_lease()
+                elif probed is not None:
+                    self.check_audio_route(probed)
 
         if self.state == 'listening':
             rms = self.last_rms

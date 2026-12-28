@@ -468,6 +468,137 @@ class DictationUnitTests(unittest.TestCase):
             self.assertEqual(dest.read_bytes(), fake_bytes)
             self.assertIn('ready offline', good_inst.status)
 
+    def test_download_is_bounded_and_says_what_went_wrong(self):
+        import shutil
+        import urllib.error
+        size = 1000
+        meta = dict(dictation.MODEL_CATALOG['small.en'], size_bytes=size)
+
+        class Endless(io.BytesIO):
+            headers = {}
+            taken = 0
+
+            def read(self, n=-1):
+                Endless.taken += n
+                return b'x' * n
+
+        def install(opener, free=10**12):
+            inst = dictation.ModelInstaller(whisper_dir=wdir, personal=True, opener=opener)
+            before = len(os.listdir('/proc/self/fd'))
+            with patch.dict(dictation.MODEL_CATALOG, {'small.en': meta}), \
+                    patch.object(shutil, 'disk_usage', return_value=MagicMock(free=free)), self.assertRaises(Exception):
+                inst.install_sync('small.en')
+            self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+            self.assertEqual([path.name for path in wdir.iterdir()], [])
+            return inst.error
+
+        with tempfile.TemporaryDirectory() as td:
+            wdir = Path(td)
+            stale = wdir / '.whisper-dl-old'
+            stale.write_bytes(b'half')
+            os.utime(stale, (1, 1))
+            self.assertIn('damaged', install(lambda _url, timeout: Endless()))
+            self.assertLess(Endless.taken, 200_000)
+            self.assertIn('Check the internet', install(MagicMock(side_effect=urllib.error.URLError('refused'))))
+            self.assertIn('not enough space', install(lambda _url, timeout: Endless(), free=5))
+
+    def _helper(self, folder, body):
+        """A made-up speech helper, which says it is ready and then does as `body` says."""
+        script = Path(folder) / 'helper'
+        script.write_text('#!/usr/bin/env python3\nimport sys, time\n' + body)
+        script.chmod(0o755)
+        return {'backend': 'whisper_vulkan', 'stream_binary': str(script), 'model_path': 'm', 'config': {}}
+
+    def test_a_speech_helper_that_hangs_holds_up_nobody(self):
+        import threading
+        import time
+        speech = b''.join(int(9000 * (-1) ** n).to_bytes(2, 'little', signed=True) for n in range(16000))
+        ready = 'print(\'{"ready": true}\', flush=True)\n'
+        with tempfile.TemporaryDirectory() as td:
+            worker = dictation.WhisperStreamWorker()
+            worker.LOAD_SECONDS = worker.DECODE_SECONDS = .4
+            for body in ('time.sleep(60)', ready + 'time.sleep(60)', ready + 'sys.exit(1)', 'print("[1]", flush=True); time.sleep(60)'):
+                with self.subTest(body=body):
+                    started = time.monotonic()
+                    self.assertIsNone(worker.decode_pcm(speech, self._helper(td, body)))
+                    self.assertLess(time.monotonic() - started, 5)
+                    self.assertIsNone(worker._proc)
+            # Signing out while a model loads or a sentence is worked out.
+            for body in ('time.sleep(60)', ready + 'time.sleep(60)'):
+                worker = dictation.WhisperStreamWorker()
+                busy = threading.Thread(target=worker.decode_pcm, args=(speech, self._helper(td, body)), daemon=True)
+                busy.start()
+                time.sleep(.5)
+                started = time.monotonic()
+                worker.stop()
+                self.assertLess(time.monotonic() - started, 2)
+                busy.join(3)
+                self.assertFalse(busy.is_alive())
+            # One that works still does.
+            worker = dictation.WhisperStreamWorker()
+            echo = ready + 'for line in sys.stdin.buffer:\n    if line == b"QUIT\\n": break\n' \
+                '    sys.stdin.buffer.read(int(line.split()[1]))\n    print(\'{"ok": true, "text": "Hello there."}\', flush=True)\n'
+            self.assertEqual(worker.decode_pcm(speech, self._helper(td, echo)), 'Hello there.')
+            worker.stop()
+
+    def test_somebody_who_never_pauses_keeps_every_word(self):
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {'LUMEN_DICTATION_TEST': ''}):
+            ctrl = dictation.DictationController.__new__(dictation.DictationController)
+            recorder = dictation.AudioRecorder(Path(td))
+            second = dictation.SAMPLE_RATE * dictation.SAMPLE_WIDTH
+            asked = []
+            ctrl.stream_worker = MagicMock(decode_pcm=lambda pcm, backend, final: asked.append((len(pcm) // second, final)) or '')
+            ctrl.recorder = recorder
+            ctrl.runtime_dir = Path(td)
+            ctrl._stream_busy = False
+            ctrl._stream_supported = True
+            ctrl._last_stream_at = 0
+            ctrl._last_decoded_bytes = 0
+            ctrl._session_seq = 1
+            ctrl._active_utterance_text = 'Once upon a time'
+            ctrl._unsealed_context_raw = ''
+            ctrl.state = 'listening'
+            ctrl._stopped = False
+            ctrl._pool = MagicMock()
+            ctrl._pool.submit.side_effect = lambda job: (job(), MagicMock())[1]
+            ctrl._backend_info = lambda: {'backend': 'whisper_vulkan', 'stream_binary': 'x'}
+            for seconds, sealed in ((20, False), (29, True)):
+                recorder._utterance_pcm = bytearray(seconds * second)
+                recorder._last_speech_at = dictation.time.monotonic()
+                ctrl._stream_busy = False
+                ctrl._last_stream_at = 0
+                with patch.object(dictation, 'test_mode_enabled', return_value=False), \
+                        patch.object(dictation, 'load_test_fixture', return_value={}):
+                    ctrl._maybe_schedule_stream_decode()
+                self.assertEqual(asked[-1], (seconds, sealed))
+
+    def test_the_sound_system_is_asked_off_the_main_thread(self):
+        import threading
+        import time
+        go = threading.Event()
+        watch = dictation.LatestProbe(lambda: (go.wait(5), 'mic')[1])
+        started = time.monotonic()
+        self.assertIsNone(watch.take())
+        self.assertIsNone(watch.take())
+        self.assertLess(time.monotonic() - started, .2)
+        go.set()
+        deadline = time.monotonic() + 3
+        while (answer := watch.take()) is None and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(answer, 'mic')
+
+    def test_a_microphone_that_goes_away_is_noticed(self):
+        with tempfile.TemporaryDirectory() as td:
+            recorder = dictation.AudioRecorder(Path(td))
+            real = dictation.subprocess.Popen
+            with patch.object(dictation.shutil, 'which', return_value='/bin/true'), \
+                    patch.object(dictation.subprocess, 'Popen', side_effect=lambda _cmd, **kw: real(['true'], **kw)):
+                recorder.start()
+            recorder._proc.wait(3)
+            self.assertTrue(recorder.ended())
+            recorder.stop_and_close(unlink_now=True)
+            self.assertFalse(recorder.ended())
+
     def test_deliver_text_uses_stdin_never_argv(self):
         calls = []
 
