@@ -341,6 +341,7 @@ class Scheduler:
         self.attention = False
         self.baselines = {}
         self.minute = None
+        self.idle = False      # The library was read and has no schedule.
 
     def _blocked(self):
         d = self.desktop
@@ -406,10 +407,12 @@ class Scheduler:
                                               [], {'desktop-entry': 'org.lumenstep.lumen'}, -1)
 
     def tick(self):
-        """GLib timeout. Never block the shell waiting for a competing writer."""
+        """Never block the shell waiting for a competing writer."""
+        self.idle = False
         try:
             with _directory(nonblocking=True) as fd:
                 saved = _names(fd)
+                self.idle = not saved
                 if not saved or self._blocked():
                     self.baselines.clear()
                     self.minute = None

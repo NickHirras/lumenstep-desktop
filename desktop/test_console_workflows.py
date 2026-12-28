@@ -335,6 +335,22 @@ class ScheduleTests(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.assertEqual(self.handle.call_count, 1)
 
+    def test_an_idle_desktop_is_left_alone_without_schedules(self):
+        from console_server import ConsoleServer
+        server = ConsoleServer.__new__(ConsoleServer)
+        server.glib, server.scheduler, server.schedule_source = Mock(), self.scheduler, None
+        add = server.glib.timeout_add_seconds
+        server._watch_schedules()
+        self.assertEqual([server._schedule_tick() for _ in range(5)], [True]*4 + [False])
+        # A console's request, as before arming, looks again. With a schedule it goes on.
+        server._watch_schedules()
+        server._watch_schedules()
+        self.assertEqual(add.call_count, 2)
+        self.arm()
+        self.assertEqual({server._schedule_tick() for _ in range(20)}, {True})
+        self.desktop.capture.locked.return_value = True
+        self.assertEqual({server._schedule_tick() for _ in range(20)}, {True})
+
     def test_stop_does_not_disarm_a_replacement(self):
         self.arm()
         stop = automation.schedule(['stop', 'Focus'])['apply']

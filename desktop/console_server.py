@@ -79,10 +79,30 @@ class ConsoleServer(SeatServer):
         super().__init__(glib, 'console')
         from console_automation import Scheduler
         self.scheduler = Scheduler(desktop)
-        self.schedule_source = glib.timeout_add_seconds(2, self.scheduler.tick)
+        self.schedule_source = None
+        self._watch_schedules()
+
+    def _watch_schedules(self):
+        """Look at the schedules every 2 seconds, for as long as there are any.
+
+        A console asks for the status just before it arms one, so a request is what
+        starts this again. Without schedules an idle desktop is left alone.
+        """
+        self.quiet_ticks = 0
+        if self.schedule_source is None:
+            self.schedule_source = self.glib.timeout_add_seconds(2, self._schedule_tick)
+
+    def _schedule_tick(self):
+        self.scheduler.tick()
+        self.quiet_ticks = self.quiet_ticks + 1 if self.scheduler.idle else 0
+        if self.quiet_ticks < 5:
+            return True
+        self.schedule_source = None
+        return False
 
     def shutdown(self):
-        self.glib.source_remove(self.schedule_source)
+        if self.schedule_source is not None:
+            self.glib.source_remove(self.schedule_source)
         super().shutdown()
 
     def _close(self, peer):
@@ -110,6 +130,7 @@ class ConsoleServer(SeatServer):
             if not isinstance(argv, list) or not 1 <= len(argv) <= 64 or not all(
                     isinstance(v, str) and '\0' not in v for v in argv):
                 raise ValueError('Invalid command arguments.')
+            self._watch_schedules()
             if self.desktop.capture.locked() or self.desktop.file_manager._session_modal_blocking():
                 raise ValueError('Unlock the desktop or finish the session dialog first.')
             if image is not None:
