@@ -1,18 +1,26 @@
+#!/usr/bin/python3 -ISB
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Snap Store operations for the unprivileged Store worker.
+"""Snap operations for the Store worker and its installed submit command.
 
-Only apply can issue a POST. snapd owns authorization, signed downloads,
-dependency resolution, commits and ongoing changes, including after logout.
+The worker owns review, progress and verification. Only a confirmed change
+may be submitted. snapd owns downloads, commits and changes after logout.
 """
+import hashlib
 import http.client
 import json
+import os
 import re
 import socket
+import subprocess
+import sys
 import time
 import unicodedata
 from urllib.parse import urlencode
 
 _SOCKET = '/run/snapd.socket'
+_SUBMIT = '/usr/libexec/lumen-store-snap'
+_SUDO = ('/usr/bin/sudo', '-k', '-n')
+_APP_CHANGES = ('install', 'update', 'remove')
 _LIMIT = 16 * 1024 * 1024
 _NAME = re.compile(r'(?=[a-z0-9-]{1,40}$)(?=.*[a-z])[a-z0-9]+(?:-[a-z0-9]+)*')
 _CHANNEL = re.compile(r'[a-zA-Z0-9_.+-]{1,64}/(stable|candidate|beta|edge)')
@@ -47,12 +55,14 @@ class _Lost(_Error):
     """The state of a submitted operation may be unknown."""
 
 
-def _call(path, data=None):
+def _call(path, data=None, *, interactive=True):
     writing = data is not None
     headers = {'Accept': 'application/json'}
     body = None
     if writing:
-        headers.update({'X-Allow-Interaction': 'true', 'Content-Type': 'application/json'})
+        headers['Content-Type'] = 'application/json'
+        if interactive:
+            headers['X-Allow-Interaction'] = 'true'
         body = json.dumps(data).encode()
     client = http.client.HTTPConnection('localhost')
     try:
@@ -322,7 +332,7 @@ def _release(name, local, channel):
     return snap, release
 
 
-def _review(request):
+def _review(request, *, passwordless=False):
     name, local = _target(request)
     action = request['action']
     item = request['item']
@@ -393,11 +403,13 @@ def _review(request):
     if publisher:
         source += ' · ' + ('Verified publisher ' if verified else 'Publisher ') + publisher
     notes.insert(0, source)
-    notes.insert(0, 'For everyone on this computer. You may need an administrator’s password.\n')
+    permission = ('Your account can make this change without a password.' if passwordless else
+                  'You may need an administrator’s password.')
+    notes.insert(0, 'For everyone on this computer. ' + permission + '\n')
     details = 'Snap Store · ' + name
     if action in ('install', 'update'):
         details += f'\n{version} · {release_label} · Revision {revision}\nExtra components may be installed.'
-    return dict(title=question, body='\n'.join(notes), details=details, confirm=confirm,
+    return dict(title=question, passwordless=passwordless, body='\n'.join(notes), details=details, confirm=confirm,
                 name=name, snapId=snap['id'], publisherId=(snap.get('publisher') or {}).get('id', ''),
                 previous=str(local['revision']) if local else '', endpoint=endpoint, payload=payload,
                 previousChannel=_tracking(local) if local else '')
@@ -466,11 +478,30 @@ def _verify(plan):
     return 'The app was installed.' if action == 'install' else 'The app was updated.'
 
 
-def _apply(request, progress):
-    progress('Checking the app…', -1)
-    plan = _review(request)
-    if plan != request.get('plan'):
-        raise _Error(_CHANGED)
+def _passwordless():
+    # Never probe sudo during a read or in Preview. Test sockets and the
+    # disposable root launcher must stay on their own connection as well.
+    if os.getuid() == 0 or _SOCKET != '/run/snapd.socket' or not os.access(_SUBMIT, os.X_OK):
+        return False
+    try:
+        listing = subprocess.run([*_SUDO, '-l', '--', _SUBMIT], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        if listing.returncode:
+            return False
+        # Listing alone can succeed with an unrelated NOPASSWD rule. Use
+        # the same command as submit, with a read-only request on stdin.
+        check = subprocess.run([*_SUDO, '--', _SUBMIT], input=b'check-policy\n',
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3)
+        return check.returncode == 0 and check.stdout == f'OK {os.getuid()}\n'.encode()
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _digest(plan):
+    return hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def _submit(request, plan):
     # An automatic refresh may have finished while the online lookup ran.
     # Do not reinstall an older build over the newly installed one.
     if request['action'] == 'update':
@@ -478,9 +509,44 @@ def _apply(request, progress):
         if (not current or _held(current) or str(current['revision']) != plan['previous']
                 or _tracking(current) != plan['previousChannel']):
             raise _Error(_CHANGED)
-    progress('Waiting for permission…', -1)
+    return _call(plan['endpoint'], plan['payload'], interactive=not plan['passwordless'])
+
+
+def _submit_with_sudo(request, plan):
+    if not _passwordless():
+        raise _Error('Permission has changed. Review the app again. Nothing was changed.')
+    item = request['item']
+    fields = [request['action'], item['name'], item['snapId'], item.get('installedRevision', ''),
+              request.get('channel') or item.get('channel', ''), _digest(plan)]
+    # Losing the reply after sending is ambiguous. Never send the POST again
+    # through the ordinary interactive route.
     try:
-        change = _call(plan['endpoint'], plan['payload'])
+        result = subprocess.run([*_SUDO, '--', _SUBMIT], input=json.dumps(fields).encode() + b'\n',
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=270)
+        if result.returncode == 0:
+            reply = json.loads(result.stdout)
+            if isinstance(reply, dict):
+                if isinstance(reply.get('error'), str):
+                    raise _Error(reply['error'])
+                change = reply.get('change')
+                if isinstance(change, str) and re.fullmatch('[0-9]{1,20}', change):
+                    return change
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    raise _Lost(_UNCERTAIN)
+
+
+def _apply(request, progress):
+    progress('Checking the app…', -1)
+    passwordless = (request['action'] in _APP_CHANGES and
+                    request.get('plan', {}).get('passwordless') is True)
+    plan = _review(request, passwordless=passwordless)
+    if plan != request.get('plan'):
+        raise _Error(_CHANGED)
+    if not passwordless:
+        progress('Waiting for permission…', -1)
+    try:
+        change = _submit_with_sudo(request, plan) if passwordless else _submit(request, plan)
         _wait(change, progress)
         message = _verify(plan)
     except _Lost:
@@ -498,7 +564,8 @@ def handle(request, progress):
         if op == 'detail':
             return _detail(request)
         if op == 'review':
-            return {'plan': _review(request)}
+            allowed = request['action'] in _APP_CHANGES and _passwordless()
+            return {'plan': _review(request, passwordless=allowed)}
         if op == 'apply':
             return _apply(request, progress)
         return {'error': 'This request isn’t supported.'}
@@ -508,3 +575,44 @@ def handle(request, progress):
         return {'error': str(exc)}
     except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
         return {'error': _INVALID}
+
+
+# Installed separately as a root-owned, non-setuid command. Python's isolated
+# mode excludes user modules. Accept only identity, release and a digest.
+# Reconstruct every operation from snapd, including classic confinement.
+def _run_submit():
+    if (not sys.flags.isolated or not sys.flags.no_site or os.getuid() or os.geteuid()
+            or len(sys.argv) != 1 or not os.environ.get('SUDO_UID', '').isdigit()):
+        return 1
+    os.chdir('/')
+    line = sys.stdin.buffer.readline(4097)
+    if line == b'check-policy\n':
+        print('OK', os.environ['SUDO_UID'])
+        return 0
+    if len(line) > 4096 or not line.endswith(b'\n'):
+        return 1
+    try:
+        fields = json.loads(line)
+        if not isinstance(fields, list) or not all(isinstance(v, str) for v in fields):
+            return 1
+        action, name, identity, previous, channel, digest = fields
+        if action not in _APP_CHANGES or not re.fullmatch('[0-9a-f]{64}', digest):
+            return 1
+        item = dict(provider='snap', id=name, name=name, snapId=identity, channel=channel,
+                    installed=action != 'install', installedRevision=previous)
+        request = dict(action=action, item=item)
+        plan = _review(request, passwordless=True)
+        if _digest(plan) != digest:
+            raise _Error(_CHANGED)
+        print(json.dumps(dict(change=_submit(request, plan))))
+    except _Lost:
+        return 1
+    except _Error as exc:
+        print(json.dumps(dict(error=str(exc))))
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(_run_submit())

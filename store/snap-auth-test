@@ -1,0 +1,137 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Real sudo, an account outside the sudo group and only the private snapd.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+exec podman run -i --rm --init --network=none -v "$PWD/store:/work/store:ro" \
+    "${LUMEN_STORE_IMAGE:-localhost/lumen-store}" /usr/bin/python3 -IB - <<'PY'
+import json
+from pathlib import Path
+import pwd
+import socket
+from socketserver import UnixStreamServer
+import struct
+import subprocess
+import sys
+from threading import Thread
+
+assert Path('/run/.containerenv').is_file()
+sys.path.insert(0, '/work/store')
+from test_snap_provider import Handler, initialize, installed, app, release, changes
+
+subprocess.run(['useradd', '-m', 'tester'], check=True)
+uid = pwd.getpwnam('tester').pw_uid
+script = '/work/store/snap_provider.py'
+subprocess.run(['install', '-m755', script, '/usr/libexec/lumen-store-snap'], check=True)
+subprocess.run(['install', '-m644', script, '/tmp/snap_provider.py'], check=True)
+rule = Path('/etc/sudoers.d/snap-test')
+
+
+class Snapd(Handler):
+    def caller(self):
+        # Check the credentials supplied by Linux, independently of HTTP.
+        peer = self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        return struct.unpack('3i', peer)[1]
+
+    def do_GET(self):
+        if self.server.change_at_helper and self.caller() == 0 and self.path == '/v2/find?name=lens':
+            self.server.channels['latest/stable'] = release('3')
+        super().do_GET()
+
+    def prepare(self, body):
+        self.server.writers.append(self.caller())
+        self.server.polls = changes()
+        local = [] if body['action'] == 'remove' else [installed(body['revision'], body['channel'])]
+        self.server.commit = lambda: setattr(self.server, 'local', local)
+        return True
+
+
+def call(op, **request):
+    code = """import json, sys
+sys.path.insert(0, '/tmp')
+import snap_provider
+print(json.dumps(snap_provider.handle(json.load(sys.stdin), lambda *args: None)))
+"""
+    result = subprocess.run(['runuser', '-u', 'tester', '--', '/usr/bin/python3', '-IB', '-c', code],
+                            input=json.dumps(dict(provider='snap', op=op, **request)),
+                            text=True, stdout=subprocess.PIPE, check=True, timeout=15)
+    return json.loads(result.stdout)
+
+
+def review(action, passwordless):
+    op = {'install': 'search', 'update': 'updates', 'remove': 'catalog'}[action]
+    item, = call(op, query='lens')['items']
+    request = dict(action=action, item=item)
+    plan = call('review', **request)['plan']
+    assert bool(plan.get('passwordless')) == passwordless, plan
+    assert ('without a password' if passwordless else 'may need an administrator') in plan['body'], plan
+    return dict(request, plan=plan)
+
+
+def apply(request, writer):
+    assert not daemon.posts, daemon.posts
+    result = call('apply', **request)
+    if writer is None:
+        assert 'error' in result and not daemon.posts, (result, daemon.posts)
+        return
+    assert 'message' in result, result
+    expected = ('/v2/snaps/lens', 'true' if writer else None, request['plan']['payload'])
+    assert daemon.posts == [expected] and daemon.writers == [writer], (daemon.posts, daemon.writers)
+    assert all(header is None for _, header in daemon.gets)
+    daemon.posts.clear()
+    daemon.writers.clear()
+
+
+def grant(command):
+    rule.write_text(f'tester ALL=(root) NOPASSWD: {command}\n')
+    rule.chmod(0o440)
+
+
+with UnixStreamServer('/run/snapd.socket', Snapd) as daemon:
+    Path('/run/snapd.socket').chmod(0o666)
+    Thread(target=daemon.serve_forever, daemon=True).start()
+    binaries = subprocess.check_output(['update-alternatives', '--list', 'sudo'], text=True).splitlines()
+    assert binaries
+    for binary in binaries:
+        subprocess.run(['update-alternatives', '--set', 'sudo', binary], check=True, capture_output=True)
+        initialize(daemon)
+        daemon.writers = []
+        daemon.change_at_helper = False
+        rule.unlink(missing_ok=True)
+        apply(review('install', False), uid)
+        # A listing may succeed due to this unrelated grant. Running
+        # the helper would still require authentication, so use snapd.
+        rule.write_text('tester ALL=(root) PASSWD: ALL\ntester ALL=(root) NOPASSWD: /usr/bin/date\n')
+        rule.chmod(0o440)
+        apply(review('remove', False), uid)
+
+        grant('ALL')
+        approved = review('install', True)
+        grant('/usr/bin/date')
+        apply(approved, None)  # No fallback to an interactive POST after revocation.
+        grant('ALL')
+        approved = review('install', True)
+        # Keep the worker's own recheck unchanged. Only the helper sees
+        # the different revision, and must refuse before a single POST.
+        daemon.change_at_helper = True
+        apply(approved, None)
+        assert daemon.channels['latest/stable']['revision'] == '3'
+        daemon.change_at_helper = False
+        daemon.channels['latest/stable'] = release('2')
+        apply(review('install', True), 0)
+        daemon.updates = [app('4')]
+        apply(review('update', True), 0)
+        assert daemon.local[0]['revision'] == '4'
+        apply(review('remove', True), 0)
+        assert not daemon.local
+
+        # Once the privileged POST has left Store, a lost reply must
+        # never be retried as an interactive request.
+        approved = review('install', True)
+        daemon.drop_post = True
+        result = call('apply', **approved)
+        assert result.get('uncertain') and 'error' in result, result
+        assert daemon.posts == [('/v2/snaps/lens', None, approved['plan']['payload'])], daemon.posts
+        print(f'Snap authorization passed with {binary}', flush=True)
+    daemon.shutdown()
+PY

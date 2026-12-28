@@ -109,7 +109,16 @@ def changes():
 
 class Demo(Handler):
     """The native Store uses its ordinary socket and worker in the UI test."""
+    def peer_uid(self):
+        import socket
+        import struct
+        credentials = self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                                struct.calcsize('iII'))
+        return struct.unpack('iII', credentials)[1]
+
     def do_GET(self):
+        if self.server.sudo:
+            print('GET', f'uid={self.peer_uid()}', self.path, flush=True)
         query = parse_qs(urlsplit(self.path).query).get('q', [''])[0].lower()
         if query == 'slow':
             time.sleep(3)
@@ -129,9 +138,17 @@ class Demo(Handler):
             pass  # Store stopped an obsolete search
 
     def prepare(self, body):
-        print('POST', self.path, json.dumps(body, sort_keys=True, separators=(',', ':')), flush=True)
         s = self.server
-        if self.headers.get('X-Allow-Interaction') != 'true':
+        interaction = self.headers.get('X-Allow-Interaction')
+        payload = json.dumps(body, sort_keys=True, separators=(',', ':'))
+        if s.sudo:
+            uid = self.peer_uid()
+            print('POST', f'uid={uid}', f'interaction={interaction}', self.path, payload, flush=True)
+            allowed = uid == 0 and interaction is None
+        else:
+            print('POST', self.path, payload, flush=True)
+            allowed = interaction == 'true'
+        if not allowed:
             self.reply({}, 403)
             return False
         action = body['action']
@@ -155,12 +172,13 @@ class Demo(Handler):
         return True
 
 
-def serve():
+def serve(sudo=False):
     if not Path('/run/.containerenv').is_file():
         raise SystemExit('The Store UI fixture requires a disposable Podman container.')
     # bind() refuses an existing socket. Never unlink an existing service.
     with ThreadingUnixStreamServer('/run/snapd.socket', Demo) as state:
         initialize(state)
+        state.sudo = sudo
         state.remote.update(media=[], description='Develop photos and make prints.')
         state.remote['publisher'].update({'display-name': 'Test Studio'})
         state.plugs = [dict(snap='lens', plug='camera', interface='camera')]
@@ -401,7 +419,7 @@ class SnapProvider(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--serve']:
-        serve()
+    if sys.argv[1:] in (['--serve'], ['--serve-sudo']):
+        serve(sudo=sys.argv[1] == '--serve-sudo')
     else:
         unittest.main()

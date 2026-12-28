@@ -376,6 +376,7 @@ for app in calendar contacts files mail store; do
         mail) cp -r /mail-seed "$root/"; cp -r /opt/LumenMail.app "$root/opt/" ;;
         store) cp -r /opt/LumenStore.app "$root/opt/"
             install -Dm755 /work/build/store/lumen-store-helper "$dest/usr/libexec/lumen-store-helper"
+            install -Dm755 store/snap_provider.py "$dest/usr/libexec/lumen-store-snap"
             install -Dm644 store/org.lumenstep.store.policy "$dest/usr/share/polkit-1/actions/org.lumenstep.store.policy" ;;
     esac
     install -Dm755 "$app/start" "$root/work/$app/start"

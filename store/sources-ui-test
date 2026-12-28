@@ -4,18 +4,35 @@
 # A real signed Flatpak repo, a private snapd socket and the native Store.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ ${1:-} != inside ]]; then
+if [[ ${1:-} == prepare-snap-sudo ]]; then
+    test -f /run/.containerenv
+    shift
+    install -o root -g root -m 755 /work/store/snap_provider.py /usr/libexec/lumen-store-snap
+    echo 'lumen ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/store-snap
+    chmod 440 /etc/sudoers.d/store-snap
+    python3 -B store/test_snap_provider.py --serve-sudo >/tmp/snap-requests &
+    for i in {1..60}; do test -S /run/snapd.socket && break; sleep .1; done
+    test -S /run/snapd.socket
+    exec runuser -u lumen -- "$@"
+elif [[ ${1:-} != inside ]]; then
     image=${LUMEN_STORE_IMAGE:-localhost/lumen-store}
     mkdir -p build/store/sources
-    for kind in ${LUMEN_TEST_SOURCES:-snap flatpak mixed mixed-lost setup reference preview bridge candidate install conflict}; do
+    for kind in ${LUMEN_TEST_SOURCES:-snap snap-sudo flatpak mixed mixed-lost setup reference preview bridge candidate install conflict}; do
         user=()
-        if [[ $kind != snap && $kind != candidate ]]; then user=(--userns=keep-id:uid=1000,gid=1000 --user 1000); fi
+        prepare=()
+        if [[ $kind == snap-sudo ]]; then
+            # The test account owns the captures. Only setup runs as container root.
+            user=(--userns=keep-id:uid=1000,gid=1000 --user 0)
+            prepare=(bash store/sources-ui-test prepare-snap-sudo)
+        elif [[ $kind != snap && $kind != candidate ]]; then
+            user=(--userns=keep-id:uid=1000,gid=1000 --user 1000)
+        fi
         # Let the disposable user own the stand-in socket and the Flatpak installation.
         if [[ $kind == mixed* ]]; then user+=(--tmpfs /run:mode=1777); fi
         nice -n 15 podman run --init --rm --network=none ${user[@]+"${user[@]}"} \
             -v "$PWD/store:/work/store:ro" -v "$PWD/build/store/LumenStore.app:/opt/LumenStore.app:ro" \
             -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/build/store/sources:/out" \
-            "$image" dbus-run-session -- xvfb-run -a -s '-screen 0 1440x960x24' bash store/sources-ui-test inside "$kind"
+            "$image" ${prepare[@]+"${prepare[@]}"} dbus-run-session -- xvfb-run -a -s '-screen 0 1440x960x24' bash store/sources-ui-test inside "$kind"
     done
     exit 0
 fi
@@ -27,6 +44,11 @@ export XDG_STATE_HOME=$HOME/.local/state XDG_CACHE_HOME=$HOME/.cache
 unset LUMEN_STORE_PREVIEW LUMEN_STORE_OFFLINE
 file=()
 case $kind in
+    snap-sudo)
+        test "$(id -u)" = 1000
+        if id -nG | tr ' ' '\n' | grep -Fxq sudo; then exit 1; fi
+        sudo -kn -- /usr/bin/true
+        view="snap store" ;;
     snap|mixed|mixed-lost)
         echo 'dark 4263EB 1' >"$XDG_RUNTIME_DIR/lumen-appearance"
         posts=/out/posts.log
@@ -140,6 +162,30 @@ if [[ $kind == setup || $kind == reference ]]; then
     fi
     test -z "$(flatpak --user remotes --columns=name)"
     test "$(grep -c 'source=apply' "$log" || :)" = 0
+elif [[ $kind == snap-sudo ]]; then
+    # The service sees the caller's kernel credentials, independent of
+    # anything the client says. Only confirmation can start a root helper.
+    requests=/tmp/snap-requests
+    await_log 'source=find.snap items=1 error=0'
+    card
+    await_log 'source=detail items=1 error=0'
+    key Tab space
+    await_log 'source=review items=0 error=0'
+    shot review
+    grep -Fq 'GET uid=1000 /v2/find?' "$requests"
+    grep -Fq 'GET uid=1000 /v2/changes?select=in-progress&for=lens' "$requests"
+    if grep -v '^GET uid=1000 ' "$requests"; then exit 1; fi
+    key Tab space
+    await_log 'source=apply items=0 error=0'
+    await_log 'source=detail items=1 error=0' 2
+    grep -F 'POST uid=0 interaction=None /v2/snaps/lens ' "$requests" | grep -F '"action":"install"'
+    key Tab space
+    await_log 'source=review items=0 error=0' 2
+    test "$(grep -c '^POST ' "$requests")" = 1
+    key Tab space
+    await_log 'source=apply items=0 error=0' 2
+    grep -F 'POST uid=0 interaction=None /v2/snaps/lens ' "$requests" | grep -F '"action":"remove"'
+    test "$(grep -c '^POST ' "$requests")" = 2
 elif [[ $kind == mixed* ]]; then
     # Confirm a Flatpak while a Snap is downloading. The input focus and
     # query must survive both completions, with exactly one change per app.
