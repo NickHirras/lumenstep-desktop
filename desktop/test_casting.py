@@ -712,6 +712,13 @@ class MockNMWifiP2PServer:
       </interface>
       <interface name="org.freedesktop.NetworkManager.Device">
         <property name="DeviceType" type="u" access="read"/>
+        <property name="Ip4Config" type="o" access="read"/>
+      </interface>
+      <interface name="org.freedesktop.NetworkManager.IP4Config">
+        <property name="AddressData" type="aa{sv}" access="read"/>
+      </interface>
+      <interface name="org.freedesktop.NetworkManager.Connection.Active">
+        <property name="State" type="u" access="read"/>
       </interface>
       <interface name="org.freedesktop.NetworkManager.Device.WifiP2P">
         <method name="StartFind"><arg name="options" type="a{sv}" direction="in"/></method>
@@ -733,6 +740,7 @@ class MockNMWifiP2PServer:
         self.deleted = False
         self.activated_settings = None
         self.start_find_called = False
+        self.asked_state = 0                    # the screen joins the link the third time it is asked
         self._ready = threading.Event()
         self._loop = GLib.MainLoop()
         parsed = Gio.DBusNodeInfo.new_for_xml(self._NM_XML)
@@ -751,6 +759,9 @@ class MockNMWifiP2PServer:
         self._regs.append(bus.register_object('/org/freedesktop/NetworkManager/Devices/1', dev_i, None, self._dev_get, None))
         self._regs.append(bus.register_object('/org/freedesktop/NetworkManager/Devices/1', p2p_i, self._p2p_call, self._p2p_get, None))
         self._regs.append(bus.register_object('/org/freedesktop/NetworkManager/WifiP2PPeer/1', peer_i, None, self._peer_get, None))
+        for path, name in (('ActiveConnection/99', 'Connection.Active'), ('IP4Config/7', 'IP4Config')):
+            self._regs.append(bus.register_object(f'/org/freedesktop/NetworkManager/{path}', parsed.lookup_interface(
+                f'org.freedesktop.NetworkManager.{name}'), None, self._link_get, None))
         self._regs.append(bus.register_object('/org/freedesktop/NetworkManager/Settings/99', conn_i, self._conn_call, None, None))
         self._thread = threading.Thread(target=self._loop.run, daemon=True, name='mock-nm-loop')
         self._thread.start()
@@ -773,7 +784,15 @@ class MockNMWifiP2PServer:
     def _dev_get(self, _conn, _sender, _path, _iface, prop):
         if prop == 'DeviceType':
             return GLib.Variant('u', proto.NM_DEVICE_TYPE_WIFI_P2P)
+        if prop == 'Ip4Config':
+            return GLib.Variant('o', '/org/freedesktop/NetworkManager/IP4Config/7')
         return None
+
+    def _link_get(self, _conn, _sender, _path, _iface, prop):
+        if prop == 'State':
+            self.asked_state += 1
+            return GLib.Variant('u', 2 if self.asked_state > 2 else 1)
+        return GLib.Variant('aa{sv}', [{'address': GLib.Variant('s', '127.0.0.2'), 'prefix': GLib.Variant('u', 24)}])
 
     def _p2p_call(self, _conn, _sender, _path, _iface, method, _params, inv):
         if method == 'StartFind':
@@ -1819,7 +1838,19 @@ class CastingUnitTests(unittest.TestCase):
             p2p_sess = proto.MiracastSession(sinks[0], quality='720p30', include_audio=False, test_pattern=True)
             p2p_sess._start_p2p_if_needed()
             self.assertIsNotNone(nm_mock.activated_settings)
-            p2p_sess._teardown_p2p()
+
+            # Only the direct link is offered the screen, and only what is on it gets any.
+            offering = threading.Thread(target=lambda: self.assertRaises(TimeoutError, p2p_sess.connect, 3.0), daemon=True)
+            offering.start()
+            deadline = time.monotonic() + 5
+            while not p2p_sess._rtsp_port and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(p2p_sess._rtsp_server.getsockname()[0], '127.0.0.2')
+            for source, answer in (('127.0.1.9', b''), ('127.0.0.9', b'OPTIONS')):
+                with socket.create_connection(('127.0.0.2', p2p_sess._rtsp_port), 2, (source, 0)) as sink:
+                    sink.settimeout(2)
+                    self.assertEqual(sink.recv(7), answer)
+            offering.join(8)
             self.assertTrue(nm_mock.deactivated)
             self.assertTrue(nm_mock.deleted)
 

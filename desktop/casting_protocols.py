@@ -47,6 +47,7 @@ NS_MEDIA = 'urn:x-cast:com.google.cast.media'
 # Wi-Fi Display Source Information Element (subelement 0: device info, session mgmt port 7236, max throughput).
 WFD_SOURCE_IE = bytes([0x00, 0x00, 0x06, 0x00, 0x10, 0x1C, 0x44, 0x00, 0x32])
 NM_DEVICE_TYPE_WIFI_P2P = 30
+WIFI_DIRECT_SECONDS = 30.0
 MICE_CMD_SOURCE_READY = 0x01
 MICE_CMD_STOP_PROJECTION = 0x02
 MICE_TLV_FRIENDLY_NAME = 0x00
@@ -1893,6 +1894,7 @@ class MiracastSession:
         self._playing = threading.Event()
         self._p2p_active_path = ''
         self._p2p_conn_path = ''
+        self._link: ipaddress.IPv4Interface | None = None       # ours on a Wi-Fi Direct link
         self.gone = False
         self.lost = ''
 
@@ -1931,7 +1933,35 @@ class MiracastSession:
         conn_path, active_path, _ = res.unpack()
         self._p2p_conn_path = conn_path
         self._p2p_active_path = active_path
-        self._sink_ip = self.target.host or '192.168.49.1'
+        self._link = self._wait_for_link(bus, svc)
+
+    def _wait_for_link(self, bus, svc: str) -> ipaddress.IPv4Interface:
+        """This computer's address on the direct link, once the screen has joined.
+        It may ask the person at it first."""
+        from gi.repository import Gio, GLib
+
+        def read(path: str, interface: str, name: str):
+            return bus.call_sync(
+                svc, path, 'org.freedesktop.DBus.Properties', 'Get',
+                GLib.Variant('(ss)', (f'org.freedesktop.NetworkManager.{interface}', name)),
+                GLib.VariantType('(v)'), Gio.DBusCallFlags.NONE, 1500, None,
+            ).unpack()[0]
+
+        deadline = time.monotonic() + WIFI_DIRECT_SECONDS
+        while time.monotonic() < deadline:
+            try:
+                state = read(self._p2p_active_path, 'Connection.Active', 'State')
+                if state == 2:                  # activated
+                    config = read(self.target.p2p_device_path, 'Device', 'Ip4Config')
+                    for entry in read(config, 'IP4Config', 'AddressData'):
+                        return ipaddress.ip_interface(f"{entry['address']}/{entry['prefix']}")
+                elif state > 2:
+                    break
+            except (GLib.Error, KeyError, ValueError):
+                pass                            # not there yet, or no longer
+            if self._stop_event.wait(0.2):
+                raise ConnectionError('The cast was stopped')
+        raise RuntimeError(f'{self.target.name} did not connect. Turn on screen mirroring there, then try again.')
 
     def _teardown_p2p(self) -> None:
         if not self._p2p_active_path and not self._p2p_conn_path:
@@ -1964,7 +1994,8 @@ class MiracastSession:
             raise ConnectionError('The cast was stopped')
         if self.target.transport == 'wifi-p2p':
             self._start_p2p_if_needed()
-        self._local_ip = route_local_ip(self._sink_ip)
+        # Over Wi-Fi Direct the screen is offered on that link alone, not to the network.
+        self._local_ip = str(self._link.ip) if self._link is not None else route_local_ip(self._sink_ip)
 
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -2046,7 +2077,11 @@ class MiracastSession:
                 conn, peer = srv.accept()
                 # The screen goes to whoever connects, so only the chosen one may. Over
                 # Wi-Fi Direct the link itself has no one else on it.
-                if self.target.transport != 'mice' or peer[0] == socket.gethostbyname(self.target.host):
+                if self._link is not None:
+                    chosen = ipaddress.ip_address(peer[0]) in self._link.network
+                else:
+                    chosen = peer[0] == socket.gethostbyname(self.target.host)
+                if chosen:
                     break
                 conn.close()
             self._rtsp_conn = conn
