@@ -34,7 +34,13 @@ def wait_for(check):
     while time.monotonic() < end:
         while GLib.MainContext.default().iteration(False):
             pass
-        value = check()
+        try:
+            value = check()
+        except GLib.GError as error:
+            # A menu or window went away while it was being read. Look again.
+            if 'does not exist' not in error.message:
+                raise
+            value = None
         if value:
             return value
         time.sleep(.03)
