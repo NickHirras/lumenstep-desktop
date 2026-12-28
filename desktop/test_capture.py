@@ -832,6 +832,81 @@ class CaptureUnitTests(unittest.TestCase):
             self.assertIn('Low disk space', svc._low_disk_notice)
             svc.stop_recording.assert_called_once_with(interrupted=False)
 
+    def _recorder(self, tmp):
+        svc = capture.Capture.__new__(capture.Capture)
+        svc.state, svc.desktop, svc.out, svc.stopped = 'recording', None, Path(tmp), False
+        svc.screencopy_proc = svc.ffmpeg_proc = svc.audio_follow_proc = svc._finishing = None
+        svc.active_record_path, svc._record_segments = None, []
+        return svc
+
+    def test_signing_out_never_waits_for_a_recording_or_loses_it(self):
+        """The recorder is told to stop. ffmpeg then has all the time it needs, without the shell."""
+        frames = ('import signal, sys, time\nsignal.signal(signal.SIGINT, lambda *_: sys.exit(0))\n'
+                  'while True:\n sys.stdout.buffer.write(bytes(64 * 64 * 4)); sys.stdout.flush(); time.sleep(.02)')
+        real = capture.build_ffmpeg_command
+        slow = lambda path, **options: ['bash', '-c', '"$@"; sleep 2; touch "$0.whole"', str(path), *real(path, **options)]
+        spec = dict(helper='', region=None, output_name='', pointer=False, fps=30, width=64, height=64, pixfmt='bgr0',
+                    hybrid_flags='+hybrid_fragmented', device_audio=None, mic_audio=None, mic_agc=False, webcam_device=None)
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(capture, 'build_screencopy_command', return_value=[sys.executable, '-c', frames]), \
+                patch.object(capture, 'build_ffmpeg_command', side_effect=slow):
+            svc = self._recorder(tmp)
+            first, second = Path(tmp, 'Screencast.mp4'), Path(tmp, '.Screencast.part001.mp4')
+            first.write_bytes(b'before the pause')
+            self.assertTrue(svc._start_recording_segment(spec, second))
+            writer = svc.ffmpeg_proc
+            self.assertEqual(os.getsid(writer.pid), writer.pid)
+            svc.active_record_path, svc._record_segments = first, [first, second]
+            time.sleep(1)
+            started = time.monotonic()
+            svc._leave_recording()
+            self.assertLess(time.monotonic() - started, .5)
+            self.assertIsNone(writer.poll())
+            self.assertEqual(writer.wait(10), 0)
+            self.assertTrue(Path(tmp, '.Screencast.part001.mp4.whole').exists())
+            self.assertTrue(capture.usable_recording(Path(tmp, 'Screencast (part 2).mp4')))
+            self.assertTrue(first.exists())
+
+    def test_signing_out_while_parts_are_joined_leaves_them_in_sight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = self._recorder(tmp)
+            parts = [Path(tmp, 'Screencast.mp4'), Path(tmp, '.Screencast.part001.mp4')]
+            for part in (*parts, *capture.joining_files(parts[0])):
+                part.write_bytes(b'footage')
+            svc._finishing = parts, parts[0]
+            svc._leave_recording()
+            left = sorted(p.name for p in Path(tmp).iterdir())
+            self.assertEqual(len(left), 2)
+            self.assertFalse([name for name in left if name.startswith('.')])
+
+    def test_restarting_waits_for_the_recording_but_not_for_good(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = self._recorder(tmp)
+            svc.stop_recording = lambda: setattr(svc, '_finishing', ([Path(tmp, 'a.mp4')], Path(tmp, 'a.mp4')))
+            ticks, ready = [], Mock()
+            with patch.object(capture.GLib, 'timeout_add', side_effect=lambda ms, tick: ticks.append(tick)):
+                svc.save_recording_then(ready, seconds=60)
+                self.assertTrue(ticks[0]())
+                ready.assert_not_called()
+                svc._finishing = None
+                self.assertFalse(ticks[0]())
+                ready.assert_called_once()
+                svc.save_recording_then(ready, seconds=0)
+            self.assertEqual(ready.call_count, 2)
+
+    def test_locking_ends_the_picker_and_opens_nothing(self):
+        svc = capture.Capture.__new__(capture.Capture)
+        svc.stopped, svc.preparing, svc.pending_timer, svc.countdown_timer = False, None, 0, 0
+        svc.locked, svc.state, svc._opening, svc.channel = (lambda: True), 'picking', None, None
+        svc.overlay = Mock(mode='selection')
+        svc._scroll_abort_event, svc._scroll_stop_event = threading.Event(), threading.Event()
+        for name in ('restore_privacy', '_dismiss_resume_prompt', '_clear_inspect_state', '_sync_live_previews', '_with_outputs'):
+            setattr(svc, name, Mock())
+        svc._lock_changed(None, None, None, capture.Gio.FileMonitorEvent.CREATED)
+        svc.overlay._finish.assert_called_once_with(None)
+        svc.show_dialog()
+        svc._with_outputs.assert_not_called()
+
     def _finish(self, tmp, segments, *, state='recording', interrupted=False, usable=True, joined=True):
         svc = capture.Capture.__new__(capture.Capture)
         svc.state, svc.desktop, svc._resume_prompt_mode = state, None, None

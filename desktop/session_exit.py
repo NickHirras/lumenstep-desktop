@@ -280,6 +280,13 @@ class SessionExit:
             self.dispatch_power()
 
     def dispatch_power(self):
+        capture = getattr(self.desktop, 'capture', None)
+        if self.pending != 'suspend' and getattr(capture, 'state', None) in ('recording', 'paused', 'saving'):
+            capture.save_recording_then(self.ask_power)
+        else:
+            self.ask_power()
+
+    def ask_power(self):
         action, revision = self.pending, self.status['revision']
         if action == 'suspend':
             manager = getattr(getattr(self.desktop, 'settings', None), 'power_manager', None)

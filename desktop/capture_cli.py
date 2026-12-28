@@ -211,9 +211,9 @@ class CaptureServer(SeatServer):
             self.glib.source_remove(self.timer)
         super().shutdown()
 
-    def _receive(self, fd, condition, peer):
+    def _receive(self, fd, condition, peer, message=None, outputs=None):
         try:
-            message = packet(peer)
+            message = message or packet(peer)
             if peer in self.waiters:
                 # Ctrl+C addresses only the originating job, even if another
                 # recording starts between signal delivery and receipt.
@@ -222,7 +222,7 @@ class CaptureServer(SeatServer):
                 else:
                     raise EOFError
             else:
-                self._dispatch(peer, message)
+                self._dispatch(peer, message, outputs)
         except (EOFError, OSError):
             self._close(peer)
             if peer is self.owner:
@@ -233,10 +233,9 @@ class CaptureServer(SeatServer):
                 self._stop()
         return peer in self.clients
 
-    def _dispatch(self, peer, message):
+    def _dispatch(self, peer, message, outputs=None):
         from capture import (
             clamp_region_to_outputs,
-            discover_outputs,
             parse_windows_snapshot,
             resolve_window_target,
         )
@@ -249,8 +248,14 @@ class CaptureServer(SeatServer):
         if command == 'status':
             self._reply(peer, state='dialog' if controller.channel else controller.state)
             return
+        if outputs is None and command in ('outputs', 'inspect', 'screenshot', 'record', 'pick-color'):
+            def known(future):
+                if peer in self.clients:
+                    self._receive(None, None, peer, message, future.result())
+            controller._with_outputs(known)
+            return
         if command == 'outputs':
-            self._reply(peer, outputs=discover_outputs())
+            self._reply(peer, outputs=outputs)
             return
         if command == 'pause':
             if controller.state != 'recording':
@@ -279,7 +284,6 @@ class CaptureServer(SeatServer):
                 raise ValueError('Invalid clipboard flag.')
             if sum(1 for k in ('output', 'region', 'window') if message.get(k) is not None) > 1:
                 raise ValueError('Specify only one of --region, --window or --output.')
-            outputs = discover_outputs()
             window_id = message.get('window')
             if window_id is not None:
                 if not isinstance(window_id, str) or not window_id.strip():
@@ -337,7 +341,6 @@ class CaptureServer(SeatServer):
         if duration is not None and (command != 'record' or type(duration) not in (int, float)
                                      or not 0 < duration <= 86400):
             raise ValueError('Recording duration must be positive and at most 86400 seconds.')
-        outputs = discover_outputs()
         if command == 'pick-color':
             if not outputs:
                 raise ValueError('No active display.')

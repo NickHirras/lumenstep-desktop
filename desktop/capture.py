@@ -2414,6 +2414,11 @@ def usable_recording(path: Path) -> bool:
         return False
 
 
+def joining_files(out_path: Path) -> tuple[Path, Path]:
+    """What `concat_recording_segments` writes beside the recording while it works."""
+    return out_path.with_name(f'.{out_path.stem}.concat.txt'), out_path.with_name(f'.{out_path.stem}.merged.mp4')
+
+
 def concat_recording_segments(
     segments: list[Path],
     out_path: Path,
@@ -2432,8 +2437,7 @@ def concat_recording_segments(
                 return False
         return usable_recording(out_path)
 
-    list_path = out_path.with_name(f'.{out_path.stem}.concat.txt')
-    merged_tmp = out_path.with_name(f'.{out_path.stem}.merged.mp4')
+    list_path, merged_tmp = joining_files(out_path)
     try:
         lines = []
         for seg in existing:
@@ -2453,6 +2457,7 @@ def concat_recording_segments(
             stderr=subprocess.DEVNULL,
             timeout=180,
             check=False,
+            preexec_fn=_end_with_shell,
         )
         if res.returncode != 0 or not usable_recording(merged_tmp):
             return False
@@ -3427,7 +3432,10 @@ class Capture:
         self._resume_prompt_mode: str | None = None
         self._last_disk_check = 0.0
         self._low_disk_notice = ''
+        self._finishing: tuple[list[Path], Path] | None = None
+        self._opening = None
         self.pool = ThreadPoolExecutor(max_workers=2)
+        self.display_pool = ThreadPoolExecutor(max_workers=1)
 
         # Panel indicator near the clock alongside Sound/Network/Tray
 
@@ -3490,8 +3498,7 @@ class Capture:
                 self.status_note = ''
                 self.error = False
                 self._set_state('idle')
-            elif self.preparing or self.pending_timer or self.state == 'countdown' or (
-                    self.overlay and self.overlay.mode == 'color'):
+            elif self.preparing or self.pending_timer or self.state == 'countdown' or self.overlay:
                 self.on_trigger()
 
     def _helper_binary(self) -> Path:
@@ -3836,9 +3843,16 @@ class Capture:
         self.status_note = 'Capture cancelled.'
         self.publish()
 
-    def _refresh_environment(self):
+    def _with_outputs(self, then):
+        """Ask for the displays away from the panel's loop, then go on with what they are."""
+        future = self.display_pool.submit(discover_outputs)
+        future.add_done_callback(lambda f: f.cancelled() or GLib.idle_add(then, f))
+        return future
+
+    def _refresh_environment(self, outputs=None):
         self.windows = parse_windows_snapshot(self.runtime / 'lumen-windows')
-        self.outputs = discover_outputs()
+        if outputs is not None:
+            self.outputs = outputs
         self.webcams = discover_webcams()
         self.camera = self._active_webcam()
         if self.selected_window:
@@ -3848,7 +3862,7 @@ class Capture:
             self.selected_output = None
 
     def show_dialog(self):
-        if self.stopped:
+        if self.stopped or self.locked() or self._opening:
             return
         if self.channel and self.process and self.process.poll() is None:
             self.publish()
@@ -3856,7 +3870,15 @@ class Capture:
             return
         if self.channel:
             self._closed(self.channel)
-        self._refresh_environment()
+        self._opening = self._with_outputs(self._open_dialog)
+
+    def _open_dialog(self, future):
+        if self._opening is not future:
+            return
+        self._opening = None
+        if self.stopped or self.locked():
+            return
+        self._refresh_environment(future.result())
         self.audio = dict(device_id=None, mic_id=None, device_label='Checking…', mic_label='Checking…',
                           devices=[], mics=[])
         self.checking_audio = True
@@ -3888,6 +3910,7 @@ class Capture:
         self.pool.submit(discover_audio_sources).add_done_callback(lambda f: GLib.idle_add(audio_ready, f))
 
     def close_dialog(self):
+        self._opening = None
         if self.channel:
             try:
                 self.channel.sendall(b'{"quit":true}\n')
@@ -4820,7 +4843,17 @@ class Capture:
         if self.stopped or self.locked():
             self._set_state('idle')
             return
-        if self.outputs != discover_outputs():
+        self._set_state('pending')
+        self.preparing = self._with_outputs(self._capture_target)
+
+    def _capture_target(self, future):
+        if self.preparing is not future:
+            return
+        self.preparing = None
+        if self.stopped or self.locked():
+            self._set_state('idle')
+            return
+        if self.outputs != future.result():
             self.selected_region = None
             self.selected_output = None
             self._failed('Displays changed. Choose the target again.')
@@ -5791,13 +5824,17 @@ class Capture:
             )
             self.ffmpeg_proc = subprocess.Popen(
                 ff_cmd, stdin=self.screencopy_proc.stdout,
-                stdout=log_file, stderr=log_file
+                stdout=log_file, stderr=log_file,
+                start_new_session=True      # It finishes the file by itself after signing out.
             )
             if self.screencopy_proc.stdout:
                 self.screencopy_proc.stdout.close()
             log_file.close()
         except OSError:
-            self._cleanup_recording_procs()
+            sc, self.screencopy_proc = self.screencopy_proc, None
+            if sc:      # Nothing has been recorded yet.
+                sc.kill()
+                sc.wait()
             return False
         if spec['device_audio'] == DEFAULT_AUDIO_MONITOR:
             self._start_audio_output_follower(self.ffmpeg_proc)
@@ -6208,32 +6245,40 @@ class Capture:
                 return False
         return True
 
-    def _cleanup_recording_procs(self):
+    def _leave_recording(self):
+        """The session ends now. ffmpeg writes the end of the file on its own once the pictures stop."""
         self._stop_audio_output_follower()
         sc = self.screencopy_proc
-        ff = self.ffmpeg_proc
-        self.screencopy_proc = None
-        self.ffmpeg_proc = None
+        self.screencopy_proc = self.ffmpeg_proc = None
         if sc and sc.poll() is None:
             try:
                 sc.send_signal(signal.SIGINT)
             except OSError:
                 pass
-            try:
-                sc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                sc.kill()
-                sc.wait()
-        if ff and ff.poll() is None:
-            try:
-                ff.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                try:
-                    ff.send_signal(signal.SIGINT)
-                    ff.wait(timeout=6)
-                except (OSError, subprocess.TimeoutExpired):
-                    ff.kill()
-                    ff.wait()
+        # There is no time to join the parts of a paused recording. Joining stops
+        # with the shell, so give them names a person can find.
+        segments, out_path = self._finishing or (self._record_segments, self.active_record_path)
+        self._finishing = None
+        self._record_segments = []
+        if out_path and len(segments) > 1:
+            reveal_recording_segments(segments, out_path)
+            for leftover in joining_files(out_path):
+                leftover.unlink(missing_ok=True)
+
+    def save_recording_then(self, ready, seconds=10):
+        """Stop and save a recording before the computer restarts, but never wait for good."""
+        self.stop_recording()
+        deadline = time.monotonic() + seconds
+
+        def check():
+            if self._finishing and not self.stopped and time.monotonic() < deadline:
+                return True
+            self._leave_recording()
+            ready()
+            return False
+
+        if check():
+            GLib.timeout_add(100, check)
 
     def stop_recording(self, interrupted=False):
         if 'LUMEN_SESSION_TEST' in os.environ:
@@ -6259,6 +6304,7 @@ class Capture:
         out_path = self.active_record_path
         segments = list(self._record_segments) if self._record_segments else ([out_path] if out_path else [])
         self.active_record_path = None
+        self._finishing = segments, out_path
         self._record_spec = None
         self._record_segments = []
         self._record_elapsed_base = 0.0
@@ -6322,6 +6368,7 @@ class Capture:
             GLib.idle_add(done, saved, note)
 
         def done(saved, note):
+            self._finishing = None
             if saved:
                 self._saved(saved, detail=note)
             else:
@@ -6351,11 +6398,7 @@ class Capture:
         if self.overlay is not None:
             self.overlay._finish(None)
         self._dismiss_resume_prompt()
-        self._cleanup_recording_procs()
-        if self.active_record_path and len(self._record_segments) > 1:
-            # There is no time to join them while the session ends.
-            reveal_recording_segments(self._record_segments, self.active_record_path)
-            self._record_segments = []
+        self._leave_recording()
         self._starting_capture = False
         self._stop_mic_monitor()
         if self.webcam_stage is not None:
