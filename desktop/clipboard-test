@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 # Name a test class to run it alone, as in `clipboard-test SmartClipboard`.
 tests=("$@")
-((${#tests[@]})) || tests=(Clipboard SmartClipboard)
+((${#tests[@]})) || tests=(Clipboard SmartClipboard CameraPhotos)
 out=$PWD/build/clipboard
 mkdir -p "$out"
 # Rebuild everything when the image changes, and otherwise only what is out of date.

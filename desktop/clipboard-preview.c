@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Disposable decoder. Only stdin and stdout carry data. No paths, display,
 // clipboard, other history, embedded profiles or metadata in the thumbnail.
+// A camera’s photo comes out upright.
 //   clipboard-preview TYPE         dimensions and a small PNG thumbnail
 //   clipboard-preview TYPE stage   dimensions and a plain PNG for Assistant
 //   clipboard-preview TYPE text    offline text recognition, as UTF-8
@@ -27,7 +28,50 @@ static uint8_t *pixels(unsigned w, unsigned h) {
 static void invalid(j_common_ptr c) { _exit(1); }
 static void warning(j_common_ptr c, int level) { if (level < 0) invalid(c); }
 
-static uint8_t *jpeg(const uint8_t *data, size_t n, uint32_t *size) {
+static unsigned number(const uint8_t *p, int n, int little) {
+    unsigned value = 0;
+    for (int i = 0; i < n; i++) value = value << 8 | p[little ? n-1-i : i];
+    return value;
+}
+
+// How a camera was held, 1 to 8 as Exif has it. This is all that is read of the
+// metadata, and anything malformed counts as upright.
+static int orientation(jpeg_saved_marker_ptr marker) {
+    for (; marker; marker = marker->next) {
+        const size_t n = marker->data_length < 6 ? 0 : marker->data_length - 6;
+        const uint8_t *p = marker->data + 6;
+        if (n < 14 || memcmp(p-6, "Exif\0\0", 6)) continue;
+        const int little = p[0] == 'I';
+        if (memcmp(p, little ? "II" : "MM", 2) || number(p+2, 2, little) != 42) return 1;
+        const size_t at = number(p+4, 4, little);
+        if (at > n-2) return 1;
+        const size_t count = number(p+at, 2, little);
+        for (size_t i = 0; i < count && (i+1)*12 <= n-2-at; i++) {
+            const uint8_t *entry = p + at + 2 + i*12;
+            if (number(entry, 2, little) != 0x0112) continue;
+            const unsigned held = number(entry+8, 2, little);
+            return number(entry+2, 2, little) == 3 && held >= 1 && held <= 8 ? held : 1;
+        }
+        return 1;
+    }
+    return 1;
+}
+
+// w and h are the size once it is upright.
+static uint8_t *upright(const uint8_t *rgba, unsigned w, unsigned h, int held) {
+    const unsigned sw = held > 4 ? h : w, sh = held > 4 ? w : h;
+    uint8_t *turned = malloc((size_t)w*h*4);
+    if (!turned) return NULL;
+    for (unsigned y = 0; y < h; y++) for (unsigned x = 0; x < w; x++) {
+        unsigned u = held > 4 ? y : x, v = held > 4 ? x : y;
+        if (held == 2 || held == 3 || held == 7 || held == 8) u = sw-1-u;
+        if (held == 3 || held == 4 || held == 6 || held == 7) v = sh-1-v;
+        memcpy(turned + 4*((size_t)y*w+x), rgba + 4*((size_t)v*sw+u), 4);
+    }
+    return turned;
+}
+
+static uint8_t *jpeg(const uint8_t *data, size_t n, uint32_t *size, int *held) {
     struct jpeg_decompress_struct c = {0};
     struct jpeg_error_mgr errors;
     c.err = jpeg_std_error(&errors);
@@ -35,7 +79,9 @@ static uint8_t *jpeg(const uint8_t *data, size_t n, uint32_t *size) {
     errors.emit_message = warning;
     jpeg_create_decompress(&c);
     jpeg_mem_src(&c, data, n);
+    jpeg_save_markers(&c, JPEG_APP0+1, 0xffff);
     if (jpeg_read_header(&c, TRUE) != JPEG_HEADER_OK) return NULL;
+    *held = orientation(c.marker_list);
     c.out_color_space = JCS_EXT_RGBA;
     size[0] = c.image_width;
     size[1] = c.image_height;
@@ -132,11 +178,14 @@ int main(int argc, char **argv) {
     size_t n = fread(data, 1, capacity, stdin);
     if (!n || n == capacity || ferror(stdin)) return 1;
     uint32_t size[2];
-    uint8_t *rgba = !strcmp(argv[1], "image/png") ? png(data, n, size) : jpeg(data, n, size);
+    int held = 1;
+    uint8_t *rgba = !strcmp(argv[1], "image/png") ? png(data, n, size) : jpeg(data, n, size, &held);
     if (!rgba) return 1;
     free(data);
     const char *fixture = text ? getenv("LUMEN_CLIPBOARD_OCR_FIXTURE") : NULL;
     if (fixture) return fputs(fixture, stdout) < 0 || fflush(stdout);
+    const int sideways = held > 4;
+    if (sideways) { const uint32_t w = size[0]; size[0] = size[1]; size[1] = w; }
     // A 2x 72 by 48 thumbnail, a long edge an assistant can read, or a page
     // small enough to recognize before the deadline.
     unsigned w = size[0], h = size[1];
@@ -149,9 +198,16 @@ int main(int argc, char **argv) {
         if (scale*h > 96) scale = 96.0 / h;
     }
     unsigned tw = (unsigned)(scale*w+.5) ?: 1, th = (unsigned)(scale*h+.5) ?: 1;
-    uint8_t *small = tw == w && th == h ? rgba : shrink(rgba, w, h, tw, th);
+    uint8_t *small = tw == w && th == h ? rgba
+        : sideways ? shrink(rgba, h, w, th, tw) : shrink(rgba, w, h, tw, th);
     if (!small) return 1;
     if (small != rgba) free(rgba);
+    if (held > 1) {
+        uint8_t *turned = upright(small, tw, th, held);
+        if (!turned) return 1;
+        free(small);
+        small = turned;
+    }
     if (text) return recognize(small, tw, th);
     if (stage) { size[0] = tw; size[1] = th; }
     png_image out = {.version = PNG_IMAGE_VERSION, .width = tw, .height = th, .format = PNG_FORMAT_RGBA};

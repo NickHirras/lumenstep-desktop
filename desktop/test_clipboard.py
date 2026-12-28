@@ -747,5 +747,63 @@ class SmartClipboard(Seat, unittest.TestCase):
         self.look('light')
 
 
+HELPER = '/opt/LumenClipboard.app/clipboard-preview'
+
+
+@unittest.skipUnless(os.path.exists(HELPER), 'requires the clipboard helper')
+class CameraPhotos(unittest.TestCase):
+    """The picture of a camera lies as its sensor saw it. Exif says how it was held."""
+    # For each way to hold it, what turns an upright picture into the stored one.
+    STORED = {1: [], 2: ['-flop'], 3: ['-rotate', '180'], 4: ['-flip'], 5: ['-transpose'],
+              6: ['-rotate', '-90'], 7: ['-transverse'], 8: ['-rotate', '90']}
+
+    def photo(self, *edits, exif=b''):
+        """A tall picture: red, green above blue, white."""
+        jpeg = subprocess.check_output(['convert', '-size', '40x60', 'xc:red', 'xc:lime', '+append',
+                                        '(', '-size', '40x60', 'xc:blue', 'xc:white', '+append', ')', '-append',
+                                        *edits, '-sampling-factor', '4:4:4', '-quality', '95', 'jpeg:-'])
+        marker = b'Exif\0\0' + exif
+        return jpeg[:2] + b'\xff\xe1' + (len(marker)+2).to_bytes(2, 'big') + marker + jpeg[2:]
+
+    @staticmethod
+    def exif(held, order='big', count=1, at=8, kind=3):
+        n = lambda value, size: value.to_bytes(size, order)
+        return ((b'MM' if order == 'big' else b'II') + n(42, 2) + n(at, 4) + n(count, 2) +
+                n(0x0112, 2) + n(kind, 2) + n(1, 4) + n(held, 2) + bytes(2) + bytes(4))
+
+    def look(self, data, *task):
+        """The size it says, the size it draws, and the colors of the four corners."""
+        reply = subprocess.run([HELPER, 'image/jpeg', *task], input=data, stdout=subprocess.PIPE, timeout=5, check=True).stdout
+        drawn = subprocess.check_output(['convert', 'png:-', '-depth', '8', 'ppm:-'], input=reply[8:])
+        w, h, pixels = self.ppm(drawn)
+        corner = lambda x, y: ''.join('1' if c > 128 else '0' for c in pixels[3*(y*w+x):3*(y*w+x)+3])
+        return ([int.from_bytes(reply[i:i+4], sys.byteorder) for i in (0, 4)], (w, h),
+                [corner(x, y) for y in (4, h-5) for x in (4, w-5)])
+
+    @staticmethod
+    def ppm(data):
+        head, pixels = data.split(b'\n255\n', 1)
+        _, w, h = head.split()
+        return int(w), int(h), pixels
+
+    UPRIGHT = ['100', '010', '001', '111']
+
+    def test_every_way_to_hold_a_camera(self):
+        for held, edits in self.STORED.items():
+            for order in ('big', 'little'):
+                photo = self.photo(*edits, exif=self.exif(held, order))
+                with self.subTest(held=held, order=order):
+                    self.assertEqual(self.look(photo), ([80, 120], (64, 96), self.UPRIGHT))
+                    self.assertEqual(self.look(photo, 'stage'), ([80, 120], (80, 120), self.UPRIGHT))
+
+    def test_what_a_photo_says_of_itself_is_not_trusted(self):
+        good = self.exif(6)
+        for exif in (b'', good[:8], good[:13], good[:20], b'MM' + good[2:4] + b'\xff'*4 + good[8:], b'XX' + good[2:],
+                     self.exif(0), self.exif(9), self.exif(6, kind=4), self.exif(6, count=65535)[:15], self.exif(6, at=21),
+                     bytes(range(256))*200):
+            with self.subTest(exif=exif[:24]):
+                self.assertEqual(self.look(self.photo(exif=exif))[1:], ((64, 96), self.UPRIGHT))
+
+
 if __name__ == '__main__':
     unittest.main()
