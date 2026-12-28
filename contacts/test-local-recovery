@@ -201,6 +201,40 @@ expect_count "$count"
 xdotool key ctrl+w
 timeout 5 tail --pid="$pid" -f /dev/null
 wait "$pid"
+# Drafts share the store with Trash. A full one never stops a save on this computer.
+cp /tmp/pristine "$path"
+/tmp/recovery full
+book="$HOME/GNUstep/Library/LumenContacts/AddressBook.plist"
+cp "$book" /tmp/book
+open_contacts
+saved() { grep -c 'Contact saved:' more.log || true; }
+before=$(saved)
+xdotool key ctrl+e sleep .4 type --delay 65 Quentin
+sleep .5
+shot draft-full
+xdotool key ctrl+s sleep .8
+test "$(saved)" -eq $((before+1))
+# Leaving with unsaved edits offers the way on. Cancel leaves both alone.
+xdotool key ctrl+e sleep .4 type --delay 65 Rosalind
+xdotool key ctrl+w sleep .5
+shot draft-full-leaving
+xdotool key Escape sleep .4
+kill -0 "$pid"
+/tmp/recovery untouched
+xdotool key ctrl+w sleep .5 key Tab sleep .2 key space
+timeout 5 tail --pid="$pid" -f /dev/null
+wait "$pid"
+/tmp/recovery draftKept
+open_contacts
+shot draft-full-restored
+xdotool key ctrl+s sleep .8
+test "$(saved)" -eq $((before+2))
+grep 'Contact saved:' more.log | tail -1 | grep Rosalind
+xdotool key ctrl+w
+timeout 5 tail --pid="$pid" -f /dev/null
+wait "$pid"
+cp /tmp/book "$book"
+
 # A contact that no Trash can hold can be deleted too, and undone until Contacts closes.
 /tmp/recovery heavy
 open_contacts
@@ -226,7 +260,6 @@ wait "$pid"
 
 # An address book that cannot be read is said to be, and never written over.
 cp /tmp/pristine "$path"
-book="$HOME/GNUstep/Library/LumenContacts/AddressBook.plist"
 head -c 400 /dev/urandom >"$book"
 cp "$book" /tmp/damaged
 open_contacts() {

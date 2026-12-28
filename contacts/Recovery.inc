@@ -76,13 +76,18 @@
     }
     if (!sync) { [store enqueue:[NSDictionary dictionaryWithDictionary:recovery]]; return YES; }
     if ([store flush:recovery]) return YES;
-    [self showNotice:@"Couldn’t keep this draft. Free space and save again." isError:YES isPositive:NO];
+    [self showUnkeptDraft];
     return NO;
+}
+// While the person types this is all that is said. Leaving, or a save that needs the draft, asks (keepDraft:).
+- (void)showUnkeptDraft {
+    [self showNotice:[self oldestInTheWay:0] ? @"Trash is full, so your edits are kept only while this is open. Save when you’re done." :
+        @"Your edits are kept only while this is open. Free disk space or save now." isError:YES isPositive:NO];
 }
 
 - (void)checkpointFinished:(NSNotification *)note {
     if ([store failed] && (editing || creatingGroup))
-        [self showNotice:@"Draft not saved. Free space and save again." isError:YES isPositive:NO];
+        [self showUnkeptDraft];
 }
 - (void)windowDidResignKey:(NSNotification *)note {
     [self checkpoint:YES];
@@ -412,7 +417,7 @@
 }
 
 - (void)beginCheck {
-    if (![self checkpoint:YES]) return;
+    if (![self keepDraft:[self retry:_cmd]]) return;
     onlineWriting = YES;
     [self syncProgressIndicator];
     [self showNotice:@"Checking the address book…"];

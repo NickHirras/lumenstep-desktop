@@ -139,49 +139,82 @@ static NSUInteger storedSize(id value) {
         options:0 error:NULL] length];
 }
 
-// Every removal keeps a copy first. When Trash has no room, the person decides what gives way,
-// and the removal that was asked for then runs again.
+// How many of the oldest in Trash have to go before what is to be kept fits. NSNotFound when that is not enough.
+// Drafts and Trash share one store. The newest KEPT entries never go.
+- (NSUInteger)oldestInTheWay:(NSUInteger)kept {
+    NSArray *before = [[[recovery objectForKey:@"trash"] retain] autorelease] ?: [NSArray array];
+    NSUInteger drop = 0, count = [before count], size;
+    while ((size = storedSize(recovery)) > ContactRecoveryLimit && drop + kept < count) {
+        for (NSUInteger over = size - ContactRecoveryLimit, freed = 0; drop + kept < count && freed < over; drop++)
+            freed += storedSize([before objectAtIndex:drop]);
+        [recovery setObject:[before subarrayWithRange:NSMakeRange(drop, count - drop)] forKey:@"trash"];
+    }
+    [recovery setObject:before forKey:@"trash"];
+    return size <= ContactRecoveryLimit ? drop : NSNotFound;
+}
+
+- (BOOL)keepWithoutOldest:(NSUInteger)drop {
+    NSArray *before = [[[recovery objectForKey:@"trash"] retain] autorelease];
+    if (drop) [recovery setObject:[before subarrayWithRange:NSMakeRange(drop, [before count] - drop)] forKey:@"trash"];
+    if ([store flush:recovery]) return YES;
+    if (drop) [recovery setObject:before forKey:@"trash"];
+    return NO;
+}
+
+// The person decides what gives way, and what was asked for then runs again.
+- (void)offerRoom:(NSString *)need without:(NSUInteger)drop retry:(NSInvocation *)retry {
+    NSArray *entries = [recovery objectForKey:@"trash"];
+    NSMutableArray *names = [NSMutableArray array];
+    for (NSUInteger i = 0; i < MIN(drop, 3); i++) [names addObject:[[entries objectAtIndex:i] objectForKey:@"name"]];
+    if (drop > 3) [names addObject:[NSString stringWithFormat:@"%lu more", (unsigned long)drop - 3]];
+    [self askAboutTrash:TrashMakeRoom title:@"Trash is full"
+        message:[NSString stringWithFormat:@"%@ To make room, delete the oldest in Trash for good:\n\n%@\n\nThis can’t be undone.",
+            need, [names componentsJoinedByString:@"\n"]]
+        confirm:drop == 1 ? @"Delete Oldest" : [NSString stringWithFormat:@"Delete %lu Oldest", (unsigned long)drop] retry:retry];
+}
+
+- (void)askAboutTrash:(int)offer title:(NSString *)title message:(NSString *)message confirm:(NSString *)verb retry:(NSInvocation *)retry {
+    [trashRetry release]; trashRetry = [retry retain];
+    trashOffer = offer;
+    [self styleReview:[LMReview presentIn:[self window] header:LMSizeHeader title:title explanation:message
+        confirm:verb target:self action:@selector(answerFullTrash:)]];
+}
+
+// Every removal keeps a copy first.
 - (BOOL)preserveInTrash:(NSDictionary *)snapshot name:(NSString *)name retry:(NSInvocation *)retry {
     if (trashAnswer == TrashSkip) return YES;
     [self expireTrash];
     NSArray *before = [[[recovery objectForKey:@"trash"] retain] autorelease] ?: [NSArray array];
     NSDictionary *entry = [NSDictionary dictionaryWithObjectsAndKeys:snapshot,@"snapshot",name,@"name",
         [NSDate date],@"date",nil];
-    NSUInteger drop = 0, count = [before count], size;
     [recovery setObject:[before arrayByAddingObject:entry] forKey:@"trash"];
-    // Oldest first, until the rest fits.
-    while ((size = storedSize(recovery)) > ContactRecoveryLimit && drop < count) {
-        for (NSUInteger over = size - ContactRecoveryLimit, freed = 0; drop < count && freed < over; drop++)
-            freed += storedSize([before objectAtIndex:drop]);
-        [recovery setObject:[[before subarrayWithRange:NSMakeRange(drop, count - drop)] arrayByAddingObject:entry] forKey:@"trash"];
-    }
-    BOOL fits = size <= ContactRecoveryLimit;
+    NSUInteger drop = [self oldestInTheWay:1];
+    BOOL fits = drop != NSNotFound;
     BOOL agreed = fits && (!drop || trashAnswer == TrashMakeRoom);
-    if (agreed && [store flush:recovery]) return YES;
+    if (agreed && [self keepWithoutOldest:drop]) return YES;
     [recovery setObject:before forKey:@"trash"];
     ContactLog(@"Removal blocked by unavailable Trash");
-    if (agreed) {
+    if (agreed)
         [self showNotice:@"Couldn’t keep a copy in Trash, so nothing was deleted. Free disk space and try again." isError:YES isPositive:NO];
-        return NO;
-    }
-    NSString *title, *message, *verb;
-    if (fits) {
-        NSMutableArray *names = [NSMutableArray array];
-        for (NSUInteger i = 0; i < MIN(drop, 3); i++) [names addObject:[[before objectAtIndex:i] objectForKey:@"name"]];
-        if (drop > 3) [names addObject:[NSString stringWithFormat:@"%lu more", (unsigned long)drop - 3]];
-        title = @"Trash is full";
-        message = [NSString stringWithFormat:@"There is no room to keep a copy of %@. To make room, delete the oldest in Trash for good:\n\n%@\n\nThis can’t be undone.",
-            name, [names componentsJoinedByString:@"\n"]];
-        verb = drop == 1 ? @"Delete Oldest" : [NSString stringWithFormat:@"Delete %lu Oldest", (unsigned long)drop];
-    } else {
-        title = [NSString stringWithFormat:@"Delete %@ without a copy?", name];
-        message = @"This contact is too large for Trash, usually because of its photo. Undo can bring it back only until you close Contacts. To keep a copy, cancel and use Export first.";
-        verb = @"Delete Without Copy";
-    }
-    [trashRetry release]; trashRetry = [retry retain];
-    trashOffer = fits ? TrashMakeRoom : TrashSkip;
-    [self styleReview:[LMReview presentIn:[self window] header:LMSizeHeader title:title explanation:message
-        confirm:verb target:self action:@selector(answerFullTrash:)]];
+    else if (fits)
+        [self offerRoom:[NSString stringWithFormat:@"There is no room to keep a copy of %@.", name] without:drop retry:retry];
+    else
+        [self askAboutTrash:TrashSkip title:[NSString stringWithFormat:@"Delete %@ without a copy?", name]
+            message:@"This contact is too large for Trash, usually because of its photo. Undo can bring it back only until you close Contacts. To keep a copy, cancel and use Export first."
+            confirm:@"Delete Without Copy" retry:retry];
+    return NO;
+}
+
+// Keeps the open draft where the next step depends on it. Where Trash is in the way, that is asked first.
+- (BOOL)keepDraft:(NSInvocation *)retry {
+    if ([self checkpoint:YES]) return YES;
+    NSUInteger drop = store ? [self oldestInTheWay:0] : 0;
+    if (!drop || drop == NSNotFound) return NO;
+    [self showNotice:nil];
+    if (trashAnswer == TrashMakeRoom) {
+        if ([self keepWithoutOldest:drop]) return YES;
+        [self showNotice:@"Couldn’t keep this draft. Free disk space and try again." isError:YES isPositive:NO];
+    } else [self offerRoom:@"There is no room to keep your edits." without:drop retry:retry];
     return NO;
 }
 

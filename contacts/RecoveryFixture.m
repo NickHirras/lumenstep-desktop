@@ -66,6 +66,11 @@ int main(int argc, char **argv) {
     } else if ([op isEqual:@"madeRoom"]) {
         if ([trash count]!=3) return 7;
         return ![[[trash objectAtIndex:0] objectForKey:@"name"] isEqual:@"Newer photo"];
+    } else if ([op isEqual:@"untouched"]) {
+        return [trash count]!=3 || [state objectForKey:@"local"] ? 8 : 0;
+    } else if ([op isEqual:@"draftKept"]) {
+        if ([trash count]!=2 || ![[[trash objectAtIndex:0] objectForKey:@"name"] isEqual:@"Newer photo"]) return 9;
+        return ![[[[state objectForKey:@"local"] objectForKey:@"values"] objectAtIndex:0] isEqual:@"Rosalind"];
     } else if ([op isEqual:@"pruned"]) {
         return [trash count]!=1 || ![[[trash lastObject] objectForKey:@"name"] isEqual:@"Adrian Morgan"];
     } else if ([op isEqual:@"empty"]) {

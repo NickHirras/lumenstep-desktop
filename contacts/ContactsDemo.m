@@ -909,6 +909,10 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 - (void)showTrash:(id)sender;
 - (BOOL)clearTrashSnapshot:(NSDictionary *)snapshot;
 - (BOOL)preserveInTrash:(NSDictionary *)snapshot name:(NSString *)name retry:(NSInvocation *)retry;
+- (BOOL)keepDraft:(NSInvocation *)retry;
+- (NSUInteger)oldestInTheWay:(NSUInteger)kept;
+- (void)askAboutTrash:(int)offer title:(NSString *)title message:(NSString *)message confirm:(NSString *)verb retry:(NSInvocation *)retry;
+- (void)showUnkeptDraft;
 - (NSInvocation *)retry:(SEL)selector;
 - (void)expireTrash;
 - (BOOL)workFieldsBlocked;
@@ -3148,8 +3152,10 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     if (discardRecovery) return YES;
     if ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]]) return NO;
     if (saving || onlineWriting) return NO;
-    if (![self checkpoint:YES] && [self hasDirtyDraft]) {
-        if (showFailureSheet) {
+    NSInvocation *leave = [NSInvocation invocationWithMethodSignature:[NSApp methodSignatureForSelector:@selector(terminate:)]];
+    [leave setTarget:NSApp]; [leave setSelector:@selector(terminate:)];
+    if (![self keepDraft:leave] && [self hasDirtyDraft]) {
+        if (showFailureSheet && ![LMReview activeIn:[self window]]) {
             LMReview *sheet = [LMReview presentCheckpointFailureIn:[self window] header:LMSizeHeader
                 explanation:@"Contacts couldn’t save your latest draft edits. Cancel to keep working, or close without saving."
                 target:self action:@selector(discardFailedCheckpoint:)];
@@ -3433,7 +3439,10 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     }
 
     if (!editing || onlineWriting || saving || uncertain || [LMReview activeIn:[self window]]) return;
-    if (!verified && ![self checkpoint:YES]) return;
+    // An online save may end without an answer, so its draft has to be kept first. One on this computer is done or
+    // refused at once, with the form still open.
+    if (!editingOnline) [self checkpoint:YES];
+    else if (!verified && ![self keepDraft:[self retry:_cmd]]) return;
     [[self window] makeFirstResponder:nil];
 
     if (editingOnline) {
