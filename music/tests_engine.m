@@ -206,6 +206,27 @@ int main(int argc, const char *argv[]) {
         alarm(20); // opening the pipe would wait for ever
         EXPECT([[LMPlaylistArchiver loadTrackPathsFromPlaylistFile:pipe] count] == 0, "A pipe is not taken for a playlist");
         alarm(0);
+        NSString *list = [notes stringByAppendingPathComponent:@"long.m3u"];
+        NSMutableString *text = [NSMutableString string];
+        for (int i = 0; i < 300000; i++) [text appendString:@"a//"];
+        [text appendString:@".mp3\ngood.mp3\n"];
+        [text writeToFile:list atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        EXPECT([[LMPlaylistArchiver loadTrackPathsFromPlaylistFile:list] count] == 1,
+               "A line too long to be a path is passed over");
+        [text setString:@""];
+        for (int i = 0; i < 100010; i++) [text appendString:@"a.mp3\n"];
+        [text writeToFile:list atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        EXPECT([[LMPlaylistArchiver loadTrackPathsFromPlaylistFile:list] count] == 100000, "A playlist has an end");
+
+        NSString *tagged = [notes stringByAppendingPathComponent:@"tagged.flac"];
+        [fm copyItemAtPath:[harbor path] toPath:tagged error:NULL];
+        LMTrack *long1 = [LMTrack trackFromFile:tagged];
+        [long1 setTitle:[@"One\n/etc/two.mp3\n" stringByPaddingToLength:200000 withString:@"word " startingAtIndex:0]];
+        [long1 saveMetadataError:NULL];
+        NSString *title = [[LMTrack trackFromFile:tagged] title];
+        EXPECT([title hasPrefix:@"One /etc/two.mp3 word"] && [title length] <= 1024,
+               "A huge tag with line breaks is read as one short line");
+
         for (NSString *old in [NSArray arrayWithObjects:drive, notes, nil]) [fm removeItemAtPath:old error:NULL];
     }
 

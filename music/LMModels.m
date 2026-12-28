@@ -33,6 +33,11 @@ static NSString *trimStr(const char *raw) {
     if (!raw || !raw[0]) return @"";
     NSString *s = [NSString stringWithUTF8String:raw];
     if (!s) return @"";
+    // A tag can hold megabytes, which would stall every redraw, or line breaks,
+    // which would add entries to a saved playlist.
+    if ([s length] > 1024) s = [s substringToIndex:[s rangeOfComposedCharacterSequenceAtIndex:1024].location];
+    if ([s rangeOfCharacterFromSet:[NSCharacterSet newlineCharacterSet]].length)
+        s = [[s componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] componentsJoinedByString:@" "];
     return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
 
@@ -448,7 +453,8 @@ static NSString *revisionOf(const struct stat *st) {
 + (NSString *)resolvePath:(NSString *)entry relativeToDir:(NSString *)baseDir {
     NSString *trimmed = [entry stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (![trimmed length]) return nil;
+    // No path is this long, and tidying a very long one takes minutes.
+    if (![trimmed length] || [trimmed length] > 12288) return nil;
     if ([trimmed hasPrefix:@"file://"]) {
         trimmed = [[trimmed substringFromIndex:7]
             stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding];
@@ -488,7 +494,7 @@ static NSString *revisionOf(const struct stat *st) {
             if ([key hasPrefix:@"file"] && [key length] > 4) {
                 NSInteger idx = [[key substringFromIndex:4] integerValue];
                 NSString *resolved = [self resolvePath:val relativeToDir:baseDir];
-                if (idx > 0 && resolved) {
+                if (idx > 0 && resolved && [indexed count] < 100000) {
                     [indexed setObject:resolved forKey:[NSNumber numberWithInteger:idx]];
                 }
             }
@@ -505,6 +511,8 @@ static NSString *revisionOf(const struct stat *st) {
             if (![line length] || [line hasPrefix:@"#"]) continue;
             NSString *resolved = [self resolvePath:line relativeToDir:baseDir];
             if (resolved) [result addObject:resolved];
+            // Far more than anyone lists, and as many as open without a long wait.
+            if ([result count] == 100000) break;
         }
     }
     return result;
