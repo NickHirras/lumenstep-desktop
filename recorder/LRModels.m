@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#define _GNU_SOURCE // pipe2, environ
 #import "LRModels.h"
 #import "../kit/LumenFormats.h"
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <spawn.h>
 #include <math.h>
 #include <signal.h>
 #include <stdint.h>
@@ -19,7 +22,9 @@
 
 enum {
     LRSampleRate = 16000,
-    LRWaveformBinCount = 64
+    LRWaveformBinCount = 64,
+    LRPeakLimit = 2048,
+    LRDrainLimit = 2 * 1024 * 1024 // per stream, each 50 ms
 };
 
 static double lrMonotonicSeconds(void) {
@@ -351,14 +356,15 @@ static int lrOpenLiveWAV(NSString *path) {
 }
 
 // Returns 0, or the errno of the write that failed. What was written stays whole.
-static int lrAppendPCM(int fd, NSData *pcm, NSUInteger *written) {
-    NSUInteger length = ([pcm length] / 2) * 2;
+// The first byte of pcm is byte `dropped` of the sound.
+static int lrAppendPCM(int fd, NSData *pcm, NSUInteger dropped, NSUInteger *written) {
+    NSUInteger length = ((dropped + [pcm length]) / 2) * 2;
     if (fd < 0 || length <= *written) return 0;
     const uint8_t *bytes = (const uint8_t *)[pcm bytes];
     NSUInteger at = *written;
     int err = 0;
     while (at < length) {
-        ssize_t n = pwrite(fd, bytes + at, length - at, (off_t)(44 + at));
+        ssize_t n = pwrite(fd, bytes + (at - dropped), length - at, (off_t)(44 + at));
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) { err = n < 0 ? errno : ENOSPC; break; }
         at += (NSUInteger)n;
@@ -1787,7 +1793,8 @@ static BOOL lrSpawnParecStream(NSString *deviceOrNil, int *outReadFD, pid_t *out
     if (![parec length] && ![ffmpeg length]) return NO;
 
     int fds[2] = {-1, -1};
-    if (pipe(fds) != 0) return NO;
+    // Close-on-exec from the start: a transcription may be starting on its thread.
+    if (pipe2(fds, O_CLOEXEC) != 0) return NO;
 
     pid_t pid = fork();
     if (pid < 0) {
@@ -1840,8 +1847,6 @@ static BOOL lrSpawnParecStream(NSString *deviceOrNil, int *outReadFD, pid_t *out
     close(fds[1]);
     int flags = fcntl(fds[0], F_GETFL, 0);
     if (flags >= 0) fcntl(fds[0], F_SETFL, flags | O_NONBLOCK);
-    int clo = fcntl(fds[0], F_GETFD, 0);
-    if (clo >= 0) fcntl(fds[0], F_SETFD, clo | FD_CLOEXEC);
     *outReadFD = fds[0];
     *outPid = pid;
     return YES;
@@ -1927,20 +1932,36 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
     return live;
 }
 
-- (NSArray *)waveformPeaksSnapshot {
-    if (![peakHistory count]) return [NSArray array];
-    if ([peakHistory count] <= LRWaveformBinCount) {
-        return [[peakHistory copy] autorelease];
+// A long recording keeps fewer, coarser peaks, each the loudest of its span.
+- (void)notePeak:(double)value {
+    peakPending = MAX(peakPending, value);
+    if (++peakCount < peakStride) return;
+    [peakHistory addObject:[NSNumber numberWithDouble:peakPending]];
+    peakPending = 0.0;
+    peakCount = 0;
+    if ([peakHistory count] < LRPeakLimit) return;
+    for (NSUInteger i = 0; i < LRPeakLimit / 2; i++) {
+        double a = [[peakHistory objectAtIndex:i * 2] doubleValue];
+        double b = [[peakHistory objectAtIndex:i * 2 + 1] doubleValue];
+        [peakHistory replaceObjectAtIndex:i withObject:[NSNumber numberWithDouble:MAX(a, b)]];
     }
+    [peakHistory removeObjectsInRange:NSMakeRange(LRPeakLimit / 2, LRPeakLimit / 2)];
+    peakStride *= 2;
+}
+
+- (NSArray *)waveformPeaksSnapshot {
+    NSMutableArray *all = [NSMutableArray arrayWithArray:peakHistory];
+    if (peakCount) [all addObject:[NSNumber numberWithDouble:peakPending]];
+    if ([all count] <= LRWaveformBinCount) return all;
     NSMutableArray *down = [NSMutableArray arrayWithCapacity:LRWaveformBinCount];
-    NSUInteger total = [peakHistory count];
+    NSUInteger total = [all count];
     for (NSUInteger b = 0; b < LRWaveformBinCount; b++) {
         NSUInteger st = (b * total) / LRWaveformBinCount;
         NSUInteger en = ((b + 1) * total) / LRWaveformBinCount;
         if (en <= st) en = MIN(total, st + 1);
         double maxV = 0.04;
         for (NSUInteger i = st; i < en; i++) {
-            double v = [[peakHistory objectAtIndex:i] doubleValue];
+            double v = [[all objectAtIndex:i] doubleValue];
             if (v > maxV) maxV = v;
         }
         [down addObject:[NSNumber numberWithDouble:round(maxV * 1000.0) / 1000.0]];
@@ -2002,6 +2023,11 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
     sysPCM = [[NSMutableData alloc] init];
     mixedPCM = [[NSMutableData alloc] init];
     peakHistory = [[NSMutableArray alloc] init];
+    micDropped = sysDropped = mixedDropped = 0;
+    micQuiet = sysQuiet = NO;
+    peakStride = 1;
+    peakCount = 0;
+    peakPending = 0.0;
     accumulatedSeconds = 0.0;
     currentLevel = 0.0;
     paused = NO;
@@ -2063,9 +2089,11 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
     BOOL open = YES;
     uint8_t chunk[8192];
     double maxP = 0.0;
-    for (;;) {
+    // Bounded, so what arrives faster than sound is written as it goes.
+    for (NSUInteger taken = 0; taken < LRDrainLimit;) {
         ssize_t n = read(fd, chunk, sizeof(chunk));
         if (n > 0) {
+            taken += (NSUInteger)n;
             if (fd == micPipeFD || source == LRSourceSystemAudio) lastHeardMono = lrMonotonicSeconds();
             if (!paused) {
                 [buffer appendBytes:chunk length:(NSUInteger)n];
@@ -2090,12 +2118,6 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
     }
 }
 
-// A meeting's main file is the mix; otherwise it is the one stream.
-- (NSData *)mainPCM {
-    if (source == LRSourceMicrophone) return micPCM;
-    return source == LRSourceSystemAudio ? sysPCM : mixedPCM;
-}
-
 - (NSString *)keptSentenceForError:(int)err {
     NSString *kept = LRFormatTimestamp((double)MAX(mainWritten, micWritten) / (2.0 * LRSampleRate));
     if (err == ENOSPC || err == EDQUOT || err == EFBIG) {
@@ -2104,11 +2126,36 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
     return [NSString stringWithFormat:@"Recorder couldn’t keep writing. The first %@ is saved. Restart the computer, then record again.", kept];
 }
 
+- (NSUInteger)bufferedBytes {
+    return [micPCM length] + [sysPCM length] + [mixedPCM length];
+}
+
+static void lrDropFront(NSMutableData *pcm, NSUInteger *dropped, NSUInteger upTo) {
+    if (upTo <= *dropped) return;
+    NSUInteger n = MIN(upTo - *dropped, [pcm length]);
+    [pcm replaceBytesInRange:NSMakeRange(0, n) withBytes:NULL length:0];
+    *dropped += n;
+}
+
 // Returns 0, or why the sound could not reach the disk.
 - (int)writeLiveFiles {
-    int err = lrAppendPCM(mainFD, [self mainPCM], &mainWritten);
-    int micErr = lrAppendPCM(micFD, micPCM, &micWritten);
-    int sysErr = lrAppendPCM(sysFD, sysPCM, &sysWritten);
+    // A meeting's main file is the mix; otherwise it is the one stream.
+    int err, micErr = 0, sysErr = 0;
+    if (source == LRSourceMeetingDual) {
+        err = lrAppendPCM(mainFD, mixedPCM, mixedDropped, &mainWritten);
+        micErr = lrAppendPCM(micFD, micPCM, micDropped, &micWritten);
+        sysErr = lrAppendPCM(sysFD, sysPCM, sysDropped, &sysWritten);
+        NSUInteger mixed = mixedDropped + [mixedPCM length];
+        lrDropFront(micPCM, &micDropped, MIN(micWritten, mixed));
+        lrDropFront(sysPCM, &sysDropped, MIN(sysWritten, mixed));
+        lrDropFront(mixedPCM, &mixedDropped, mainWritten);
+    } else if (source == LRSourceMicrophone) {
+        err = lrAppendPCM(mainFD, micPCM, micDropped, &mainWritten);
+        lrDropFront(micPCM, &micDropped, mainWritten);
+    } else {
+        err = lrAppendPCM(mainFD, sysPCM, sysDropped, &mainWritten);
+        lrDropFront(sysPCM, &sysDropped, mainWritten);
+    }
     if (!err) err = micErr ? micErr : sysErr;
     double now = lrMonotonicSeconds();
     if (now - lastSynced >= 2.0) {
@@ -2122,24 +2169,39 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
 }
 
 - (void)mixDualBuffers {
-    NSUInteger micSamples = [micPCM length] / 2;
-    NSUInteger sysSamples = [sysPCM length] / 2;
-    NSUInteger mixedDone = [mixedPCM length] / 2;
-    NSUInteger ready = MIN(micSamples, sysSamples);
-    if (ready <= mixedDone) return;
+    NSUInteger micTotal = micDropped + [micPCM length];
+    NSUInteger sysTotal = sysDropped + [sysPCM length];
+    NSUInteger done = mixedDropped + [mixedPCM length];
+    NSUInteger ready = (MIN(micTotal, sysTotal) / 2) * 2;
+    if (ready <= done) return;
 
-    const int16_t *mPtr = (const int16_t *)[micPCM bytes];
-    const int16_t *sPtr = (const int16_t *)[sysPCM bytes];
-    NSUInteger count = ready - mixedDone;
+    const int16_t *mPtr = (const int16_t *)((const uint8_t *)[micPCM bytes] + (done - micDropped));
+    const int16_t *sPtr = (const int16_t *)((const uint8_t *)[sysPCM bytes] + (done - sysDropped));
+    NSUInteger count = (ready - done) / 2;
     NSMutableData *chunk = [NSMutableData dataWithLength:count * 2];
     int16_t *outPtr = (int16_t *)[chunk mutableBytes];
     for (NSUInteger i = 0; i < count; i++) {
-        int32_t sum = (int32_t)mPtr[mixedDone + i] + (int32_t)sPtr[mixedDone + i];
+        int32_t sum = (int32_t)mPtr[i] + (int32_t)sPtr[i];
         if (sum > 32767) sum = 32767;
         if (sum < -32768) sum = -32768;
         outPtr[i] = (int16_t)sum;
     }
     [mixedPCM appendData:chunk];
+}
+
+// A meeting side may send nothing for long (an idle output does). Once it is
+// far behind it is kept level with silence, so both tracks stay lined up in
+// time and nothing piles up in memory waiting to be mixed.
+- (void)fillQuietSideHeardMic:(BOOL)heardMic system:(BOOL)heardSys {
+    NSUInteger micTotal = micDropped + [micPCM length];
+    NSUInteger sysTotal = sysDropped + [sysPCM length];
+    NSUInteger limit = 5 * LRSampleRate * 2;
+    if (heardMic) micQuiet = NO;
+    else if (sysTotal > micTotal + limit) micQuiet = YES;
+    if (heardSys) sysQuiet = NO;
+    else if (micTotal > sysTotal + limit) sysQuiet = YES;
+    if (micQuiet && sysTotal > micTotal) [micPCM increaseLengthBy:((sysTotal - micTotal) / 2) * 2];
+    if (sysQuiet && micTotal > sysTotal) [sysPCM increaseLengthBy:((micTotal - sysTotal) / 2) * 2];
 }
 
 - (void)appendSyntheticTick {
@@ -2175,7 +2237,7 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
         [mixedPCM appendBytes:mixBuf length:sizeof(mixBuf)];
     }
     currentLevel = MIN(1.0, MAX(0.08, (double)maxAbs / 18000.0));
-    [peakHistory addObject:[NSNumber numberWithDouble:currentLevel]];
+    [self notePeak:currentLevel];
 }
 
 - (void)pollTick:(NSTimer *)timer {
@@ -2196,14 +2258,16 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
         [self appendSyntheticTick];
     } else {
         double pMic = 0.0, pSys = 0.0;
+        NSUInteger micBefore = [micPCM length], sysBefore = [sysPCM length];
         if (micPipeFD >= 0) micOpen = [self drainPipe:micPipeFD into:micPCM outPeak:&pMic];
         if (sysPipeFD >= 0) sysOpen = [self drainPipe:sysPipeFD into:sysPCM outPeak:&pSys];
         if (source == LRSourceMeetingDual) {
+            [self fillQuietSideHeardMic:[micPCM length] > micBefore system:[sysPCM length] > sysBefore];
             [self mixDualBuffers];
         }
         double peak = MAX(pMic, pSys);
         currentLevel = peak;
-        [peakHistory addObject:[NSNumber numberWithDouble:MAX(0.04, peak)]];
+        [self notePeak:MAX(0.04, peak)];
     }
 
     if ([delegate respondsToSelector:@selector(captureSession:didUpdateLevel:elapsedSeconds:)]) {
@@ -2246,9 +2310,12 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
 // A meeting side that fell behind, or never spoke, counts as silence.
 - (void)mixRemainder {
     [self mixDualBuffers];
-    NSData *longer = [micPCM length] >= [sysPCM length] ? micPCM : sysPCM;
-    NSUInteger done = [mixedPCM length], total = ([longer length] / 2) * 2;
-    if (total > done) [mixedPCM appendData:[longer subdataWithRange:NSMakeRange(done, total - done)]];
+    BOOL micLonger = micDropped + [micPCM length] >= sysDropped + [sysPCM length];
+    NSData *longer = micLonger ? micPCM : sysPCM;
+    NSUInteger dropped = micLonger ? micDropped : sysDropped;
+    NSUInteger done = mixedDropped + [mixedPCM length];
+    NSUInteger total = ((dropped + [longer length]) / 2) * 2;
+    if (total > done) [mixedPCM appendData:[longer subdataWithRange:NSMakeRange(done - dropped, total - done)]];
 }
 
 - (LRRecording *)stopWithTitle:(NSString *)customTitle
@@ -2280,7 +2347,6 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
         [self setInterruption:[self keptSentenceForError:err]];
     }
 
-    NSData *finalMainPCM = [[self mainPCM] subdataWithRange:NSMakeRange(0, mainWritten)];
     NSUInteger mainSamples = mainWritten / 2;
     if (mainSamples == 0) {
         NSString *why = err ? @"The disk is full, so nothing was recorded. Free some space, then press Record."
@@ -2319,11 +2385,7 @@ static double lrPeakFromPCMBytes(const uint8_t *bytes, NSUInteger byteLen) {
     if ([sysWavPath length]) [rec setSystemFilename:[sysWavPath lastPathComponent]];
     [rec setTranscriptionStatus:@"transcribing"];
 
-    NSArray *peaks = [self waveformPeaksSnapshot];
-    if (![peaks count]) {
-        peaks = lrDownsamplePeaksFromPCM((const int16_t *)[finalMainPCM bytes], mainSamples, LRWaveformBinCount);
-    }
-    [rec setWaveformPeaks:peaks];
+    [rec setWaveformPeaks:[self waveformPeaksSnapshot]];
 
     [store addOrUpdateRecording:rec];
     NSError *saveErr = nil;

@@ -192,10 +192,15 @@ BOOL LRWriteSyntheticWAV0600(NSString *path, double durationSeconds, double base
     int sysPipeFD;
     pid_t sysPid;
 
+    // Only what is not yet written (and, in a meeting, not yet mixed).
     NSMutableData *micPCM;
     NSMutableData *sysPCM;
     NSMutableData *mixedPCM;
+    NSUInteger micDropped, sysDropped, mixedDropped; // bytes gone from the front
+    BOOL micQuiet, sysQuiet; // a meeting side being filled with silence
     NSMutableArray *peakHistory;
+    NSUInteger peakStride, peakCount;
+    double peakPending;
 
     NSTimer *pollTimer;
     double currentLevel;
@@ -218,6 +223,7 @@ BOOL LRWriteSyntheticWAV0600(NSString *path, double durationSeconds, double base
 - (double)elapsedSeconds;
 - (double)currentLevel;
 - (NSArray *)waveformPeaksSnapshot;
+- (NSUInteger)bufferedBytes;
 // Set when the recording stopped on its own or was not all kept.
 - (NSString *)interruption;
 
