@@ -182,7 +182,7 @@ podman run --rm --init --network=none --cpus=4 \
             python3 -B test_activities.py unit
             xvfb-run -a -s \"-screen 0 1280x800x24\" python3 -B -m unittest \
                 test_notification_store.py test_native_launcher.py \
-                test_native_panel.py test_shell_restart.py
+                test_native_panel.py test_shell_restart.py test_tray.py
         "
     '
 
