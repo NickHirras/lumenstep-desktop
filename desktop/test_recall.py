@@ -426,6 +426,15 @@ class RecallActionsTests(RecallFixture):
         self.addCleanup(broker.shutdown)
         return broker
 
+    def settle(self, broker):
+        """An app is asked on a thread. A later choice would drop one that is still on its way."""
+        from gi.repository import GLib
+        until = time.monotonic() + 5
+        while broker.opening.busy:
+            self.assertLess(time.monotonic(), until, 'Timed out')
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.002)
+
     def test_rows_open_their_target(self):
         pdf = self.write('Documents/report.pdf', _build_test_pdf(['Intro', 'Turbine tolerances']))
         note = self.write('Documents/todo.md', 'turbine order')
@@ -445,6 +454,7 @@ class RecallActionsTests(RecallFixture):
             for row in broker.recall_actions('turbine'):
                 broker.recall_actions('turbine')
                 broker._handle_message({'op': 'invoke_command', 'id': row['id'], 'group': 'Recall'})
+                self.settle(broker)
             self.assertCountEqual(self.opened, [
                 ('Preview', ['-Document', str(pdf), '-Page', '2']),
                 ('Editor', [str(note)]),
@@ -471,6 +481,7 @@ class RecallActionsTests(RecallFixture):
             for row in broker.recall_actions('turbine') or rows:
                 broker.recall_actions('turbine')  # Invoking a row closes Actions.
                 broker._handle_message({'op': 'invoke_command', 'id': row['id'], 'group': 'Recall'})
+                self.settle(broker)
 
         rows = broker.recall_actions('turbine')
         self.assertEqual(len(rows), 3)

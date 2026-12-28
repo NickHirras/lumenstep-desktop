@@ -1045,10 +1045,14 @@ for line in sys.stdin:
                 self.assertEqual(desk.opened[-1], ('Editor', [str(out_md)]))
 
                 # Deleting the file causes revalidation to decline cleanly and explain inline
+                before = len(desk.opened)
                 out_md.unlink()
-                act_missing = broker.activate_outcome(tid, outcomes[1])
-                self.assertFalse(act_missing['ok'])
-                self.assertIn('Summary.md', broker._find_thread_locked(tid)['status'])
+                broker._dispatch_ui_op({'op': 'open_outcome', 'thread_id': tid, 'outcome': outcomes[1]})
+                until = time.monotonic() + 5
+                while 'Summary.md' not in broker._find_thread_locked(tid)['status']:
+                    self.assertLess(time.monotonic(), until, 'The missing file was not named')
+                    time.sleep(.01)
+                self.assertEqual(len(desk.opened), before)
             finally:
                 broker.shutdown()
                 desk.mcp.shutdown()

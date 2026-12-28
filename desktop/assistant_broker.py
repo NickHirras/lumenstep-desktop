@@ -94,6 +94,7 @@ MAX_IMAGE_PIXELS = 64_000_000
 # Base64 grows a file by a third. Keep each image under the 5 MB providers accept.
 IMAGE_TARGET_BYTES = 3_750_000
 IMAGE_EDGES = (2560, 2048, 1568, 1024)
+OPEN_SAY_AFTER = 0.6    # seconds before a chip says that its app takes long
 MAX_PDF_BYTES = 64 * 1024 * 1024
 MAX_PDF_PAGES = 15
 MAX_PDF_TEXT_BYTES = 64 * 1024
@@ -969,6 +970,7 @@ class AssistantBroker(CheckpointActions):
         self.threads: list[dict] = []
         self.active_thread_id: str = ''
         self._turn_handles: dict[str, BaseTurnHandle] = {}
+        self._opening = 0       # the newest chip that was opened
         self._approval_waiters: dict[str, tuple[threading.Event, dict]] = {}
         self._question_waiters: dict[str, tuple[threading.Event, dict]] = {}
         self._mcp_tokens: dict[str, str] = {}
@@ -3244,17 +3246,16 @@ class AssistantBroker(CheckpointActions):
             raise RuntimeError('Session is locked.')
         if not isinstance(outcome, dict):
             return {'ok': False, 'error': 'Invalid outcome action.'}
+        from lumen_mcp import asks
+
+        mcp = getattr(self.desktop, 'mcp', None)
+        get_context, perform = asks(mcp)
         action = str(outcome.get('action') or '').strip()
         raw_path = str(outcome.get('path') or '').strip()
 
         if action in ('open_editor', 'open_preview', 'reveal_file', 'open_files'):
             if not raw_path or not Path(raw_path).exists():
                 msg = f"File is no longer at {Path(raw_path).name if raw_path else 'that location'}."
-                with self._lock:
-                    t = self._find_thread_locked(thread_id)
-                    if t is not None:
-                        t['status'] = msg
-                self._broadcast_state()
                 return {'ok': False, 'error': msg}
             if action == 'open_editor':
                 self._run_on_desktop_main(lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Editor', args=[raw_path]))
@@ -3263,14 +3264,13 @@ class AssistantBroker(CheckpointActions):
                 raw_pg = outcome.get('page')
                 pg = int(raw_pg) if isinstance(raw_pg, (int, float)) and int(raw_pg) > 0 else 0
                 find_q = str(outcome.get('find') or '').strip()
-                mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
-                if (pg > 0 or find_q) and mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
+                if pg > 0 or find_q:
                     perf_args = {'path': raw_path, 'user_open': True}
                     if pg > 0:
                         perf_args['page'] = pg
                     if find_q:
                         perf_args['find'] = find_q
-                    res = mcp._dbus_app_mcp_perform('org.lumenstep.preview', 'open_page', perf_args)
+                    res = perform('org.lumenstep.preview', 'open_page', perf_args)
                     if isinstance(res, dict) and res.get('ok'):
                         return {'ok': True, 'action': action, 'path': raw_path, 'page': pg}
                 if pg > 0 or find_q:
@@ -3285,28 +3285,24 @@ class AssistantBroker(CheckpointActions):
                     return {'ok': True, 'action': action, 'path': raw_path, 'page': pg}
                 self._run_on_desktop_main(lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Preview', args=[raw_path]))
                 return {'ok': True, 'action': action, 'path': raw_path}
-            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
             if action == 'open_files':
-                if mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
-                    res = mcp._dbus_app_mcp_perform('org.lumenstep.files', 'open_folder', {'path': raw_path})
-                    if isinstance(res, dict) and res.get('ok'):
-                        if outcome.get('names'):
-                            mcp._dbus_app_mcp_perform('org.lumenstep.files', 'select_items', {'names': outcome['names']})
-                        return {'ok': True, 'action': action, 'path': raw_path}
+                res = perform('org.lumenstep.files', 'open_folder', {'path': raw_path})
+                if isinstance(res, dict) and res.get('ok'):
+                    if outcome.get('names'):
+                        perform('org.lumenstep.files', 'select_items', {'names': outcome['names']})
+                    return {'ok': True, 'action': action, 'path': raw_path}
                 self._run_on_desktop_main(lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Files', args=[raw_path]))
                 return {'ok': True, 'action': action, 'path': raw_path}
-            if mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
-                res = mcp._dbus_app_mcp_perform('org.lumenstep.files', 'reveal', {'path': raw_path})
-                if isinstance(res, dict) and res.get('ok'):
-                    return {'ok': True, 'action': action, 'path': raw_path}
+            res = perform('org.lumenstep.files', 'reveal', {'path': raw_path})
+            if isinstance(res, dict) and res.get('ok'):
+                return {'ok': True, 'action': action, 'path': raw_path}
             self._run_on_desktop_main(lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Files', args=['--select', raw_path]))
             return {'ok': True, 'action': action, 'path': raw_path}
 
         if action == 'open_activity':
             q = str(outcome.get('query') or '').strip()
-            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
-            if q and mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
-                res = mcp._dbus_app_mcp_perform('org.lumenstep.activity', 'set_filter', {'query': q})
+            if q:
+                res = perform('org.lumenstep.activity', 'set_filter', {'query': q})
                 if isinstance(res, dict) and res.get('ok'):
                     return {'ok': True, 'action': action, 'query': q}
             self._run_on_desktop_main(
@@ -3322,13 +3318,11 @@ class AssistantBroker(CheckpointActions):
                 pkg = check_package_name(outcome.get('package'))
             except ValueError as exc:
                 return {'ok': False, 'error': str(exc)}
-            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
-            if mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
-                res = mcp._dbus_app_mcp_perform('org.lumenstep.store', 'open_package', {'package': pkg})
-                if isinstance(res, dict):
-                    if not res.get('ok'):
-                        raise RuntimeError(str(res.get('error') or 'Store could not open this package.'))
-                    return {'ok': True, 'action': action, 'package': pkg}
+            res = perform('org.lumenstep.store', 'open_package', {'package': pkg})
+            if isinstance(res, dict):
+                if not res.get('ok'):
+                    raise RuntimeError(str(res.get('error') or 'Store could not open this package.'))
+                return {'ok': True, 'action': action, 'package': pkg}
             self._run_on_desktop_main(
                 lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Store', args=['-Package', pkg])
             )
@@ -3337,9 +3331,8 @@ class AssistantBroker(CheckpointActions):
         if action == 'open_reader':
             aid = str(outcome.get('article_id') or '').strip()
             q = str(outcome.get('query') or outcome.get('title') or '').strip()
-            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
-            if (aid or q) and mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
-                res = mcp._dbus_app_mcp_perform('org.lumenstep.reader', 'open_article', {'article_id': aid, 'query': q})
+            if aid or q:
+                res = perform('org.lumenstep.reader', 'open_article', {'article_id': aid, 'query': q})
                 if isinstance(res, dict) and res.get('ok'):
                     return {'ok': True, 'action': action, 'article_id': aid or q}
             sel = aid or q
@@ -3353,8 +3346,7 @@ class AssistantBroker(CheckpointActions):
             q = str(outcome.get('query') or outcome.get('title') or '').strip()
             raw_seek = outcome.get('seek_seconds')
             has_seek = isinstance(raw_seek, (int, float)) and not isinstance(raw_seek, bool)
-            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
-            if (rid or q or has_seek) and mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
+            if rid or q or has_seek:
                 perf_args: dict = {}
                 if rid:
                     perf_args['recording_id'] = rid
@@ -3362,7 +3354,7 @@ class AssistantBroker(CheckpointActions):
                     perf_args['query'] = q
                 if has_seek:
                     perf_args['seek_seconds'] = float(raw_seek)
-                res = mcp._dbus_app_mcp_perform('org.lumenstep.recorder', 'open_recording', perf_args)
+                res = perform('org.lumenstep.recorder', 'open_recording', perf_args)
                 if isinstance(res, dict) and res.get('ok'):
                     return {'ok': True, 'action': action, 'recording_id': rid or q}
             sel = rid or q
@@ -3389,10 +3381,8 @@ class AssistantBroker(CheckpointActions):
                     float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < float('inf') else None
                     for v in (outcome.get('start_seconds'), outcome.get('end_seconds'))
                 )
-                mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
                 try:
-                    open_clip_window(Path(raw_path).resolve(), start, end,
-                                     perform=getattr(mcp, '_dbus_app_mcp_perform', None))
+                    open_clip_window(Path(raw_path).resolve(), start, end, perform=perform)
                 except (OSError, RuntimeError) as exc:
                     error = str(exc)
             if error:
@@ -3406,8 +3396,6 @@ class AssistantBroker(CheckpointActions):
 
         if action in ('open_calendar', 'open_contacts', 'open_mail'):
             import recall
-
-            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
 
             class _MainDesktopProxy:
                 def __init__(self, broker):
@@ -3437,8 +3425,6 @@ class AssistantBroker(CheckpointActions):
 
         if action == 'open_terminal':
             import terminal_mcp
-
-            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
 
             class _TerminalDesktopProxy:
                 def __init__(self, broker):
@@ -3470,11 +3456,10 @@ class AssistantBroker(CheckpointActions):
 
             if raw_path and is_protected_credential_path(raw_path, home=self.home_dir):
                 return {'ok': False, 'error': 'Access to credential directories is blocked.'}
-            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
             res = listen_mcp.activate_listen_outcome(
                 outcome,
-                get_context=getattr(mcp, '_dbus_app_mcp_get_context', lambda _bus: None),
-                perform=getattr(mcp, '_dbus_app_mcp_perform', lambda *_a: None),
+                get_context=get_context,
+                perform=perform,
                 launch=lambda argv: self._run_on_desktop_main(
                     lambda: self.desktop
                     and hasattr(self.desktop, 'open')
@@ -3497,11 +3482,10 @@ class AssistantBroker(CheckpointActions):
 
             if raw_path and is_protected_credential_path(raw_path, home=self.home_dir):
                 return {'ok': False, 'error': 'Access to credential directories is blocked.'}
-            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
             res = camera_mcp.activate_camera_outcome(
                 outcome,
-                get_context=getattr(mcp, '_dbus_app_mcp_get_context', lambda _bus: None),
-                perform=getattr(mcp, '_dbus_app_mcp_perform', lambda *_a: None),
+                get_context=get_context,
+                perform=perform,
                 launch=lambda argv: self._run_on_desktop_main(
                     lambda: self.desktop
                     and hasattr(self.desktop, 'open')
@@ -3523,7 +3507,6 @@ class AssistantBroker(CheckpointActions):
 
             if raw_path and is_protected_credential_path(raw_path, home=self.home_dir):
                 return {'ok': False, 'error': 'Access to credential directories is blocked.'}
-            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
 
             def _launch_gorm(argv):
                 if mcp is not None and hasattr(mcp, '_launch_native_app'):
@@ -3535,8 +3518,8 @@ class AssistantBroker(CheckpointActions):
 
             res = project_studio.activate_gorm_outcome(
                 outcome,
-                get_context=getattr(mcp, '_dbus_app_mcp_get_context', lambda _bus: None),
-                perform=getattr(mcp, '_dbus_app_mcp_perform', lambda *_a: None),
+                get_context=get_context,
+                perform=perform,
                 launch=_launch_gorm,
                 home_dir=self.home_dir,
                 is_locked=lambda: self.lock_path.exists(),
@@ -3552,8 +3535,6 @@ class AssistantBroker(CheckpointActions):
         if action in ('open_dictionary', 'open_fonts'):
             import reference_mcp
 
-            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
-
             def _launch_ref(app_name, argv):
                 if mcp is not None and hasattr(mcp, '_launch_native_app'):
                     return mcp._launch_native_app(app_name, argv, fallback_script=f'{app_name.lower()}/start')
@@ -3564,7 +3545,7 @@ class AssistantBroker(CheckpointActions):
 
             res = reference_mcp.activate_reference_outcome(
                 outcome,
-                perform=getattr(mcp, '_dbus_app_mcp_perform', lambda *_a: None),
+                perform=perform,
                 launch=_launch_ref,
                 is_locked=lambda: self.lock_path.exists(),
             )
@@ -3638,16 +3619,14 @@ class AssistantBroker(CheckpointActions):
             opt_file = str(outcome.get('file') or '').strip()
             raw_ln = outcome.get('line')
             ln = int(raw_ln) if isinstance(raw_ln, (int, float)) and not isinstance(raw_ln, bool) and int(raw_ln) > 0 else 0
-            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
-            if mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
-                perf_args: dict = {'path': str(checked)}
-                if opt_file:
-                    perf_args['file'] = opt_file
-                if ln > 0:
-                    perf_args['line'] = ln
-                res = mcp._dbus_app_mcp_perform('org.lumenstep.projectcenter', 'open_project', perf_args)
-                if isinstance(res, dict) and res.get('ok'):
-                    return {'ok': True, 'action': action, 'path': str(checked)}
+            perf_args: dict = {'path': str(checked)}
+            if opt_file:
+                perf_args['file'] = opt_file
+            if ln > 0:
+                perf_args['line'] = ln
+            res = perform('org.lumenstep.projectcenter', 'open_project', perf_args)
+            if isinstance(res, dict) and res.get('ok'):
+                return {'ok': True, 'action': action, 'path': str(checked)}
             self._run_on_desktop_main(
                 lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('ProjectCenter', args=[str(checked)])
             )
@@ -4375,6 +4354,44 @@ class AssistantBroker(CheckpointActions):
                 t['status'] = message
         self._broadcast_state()
 
+    def _open_for(self, thread_id: str, app: str, action) -> None:
+        """Open what a chip names. The app may hang, so ask it away from the window's own messages, such as Stop.
+
+        The line beside the composer says that it waits, then why nothing opened. A later chip takes it over.
+        """
+        waiting = f'Waiting for {app} to answer…'
+        with self._lock:
+            self._opening += 1
+            turn = self._opening
+
+        def say(message: str, only_after: str | None = None) -> None:
+            with self._lock:
+                t = self._find_thread_locked(thread_id)
+                if turn != self._opening or t is None or only_after not in (None, t.get('status')):
+                    return
+                t['status'] = message
+            self._broadcast_state()
+
+        def work() -> None:
+            finished = threading.Event()
+
+            def slow() -> None:
+                if not finished.wait(OPEN_SAY_AFTER):
+                    say(waiting)
+            watch = threading.Thread(target=slow, daemon=True)
+            watch.start()
+            error = ''
+            try:
+                reply = action()
+                if isinstance(reply, dict) and not reply.get('ok'):
+                    error = str(reply.get('error') or '')
+            except Exception as exc:
+                error = str(exc)
+            finished.set()
+            watch.join()
+            say(error, None if error else waiting)
+        threading.Thread(target=work, name='assistant-open', daemon=True).start()
+
     def _report_failure(self, thread_id: str, action) -> bool:
         """Run one user command and show why it failed beside the composer."""
         try:
@@ -4580,7 +4597,7 @@ class AssistantBroker(CheckpointActions):
         elif op == 'open_outcome':
             oc = msg.get('outcome')
             if isinstance(oc, dict):
-                self._report_failure(tid, lambda: self.activate_outcome(tid, oc))
+                self._open_for(tid, str(oc.get('app') or 'the app'), lambda: self.activate_outcome(tid, oc))
         elif op in self.CHECKPOINT_OPS:
             self._dispatch_checkpoint_op(op, tid, msg, conn)
         elif op == 'login_provider':

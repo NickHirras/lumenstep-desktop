@@ -1063,8 +1063,8 @@ def activate_deep_link_outcome(outcome: dict, *, desktop=None, mcp=None, lock_pa
         desktop.open(app, args=args)
         return True
 
-    perform = getattr(mcp, '_dbus_app_mcp_perform', None)
-    reply = perform(bus_name, operation, target) if callable(perform) else None
+    _context, perform = lumen_mcp.asks(mcp)
+    reply = perform(bus_name, operation, target)
     if isinstance(reply, dict):
         if not reply.get('ok'):
             # The application says what is wrong in its own window, so bring that forward.

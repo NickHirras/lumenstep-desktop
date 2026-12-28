@@ -33,6 +33,7 @@ import threading
 import time
 import uuid
 
+import lumen_mcp
 import recall
 
 MAX_SNAPSHOT_FILES = 400
@@ -842,11 +843,10 @@ class CheckpointActions:
         if state != 'file' or is_shielded(target, self.checkpoints.home):
             raise ValueError(f'{name_list([target.name])} is no longer in {name_list([target.parent.name or "/"])}.')
         line = max(1, int(item.get('first_changed_line') or 1))
-        mcp = getattr(self.desktop, 'mcp', None)
-        if mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
-            done = mcp._dbus_app_mcp_perform('org.lumenstep.editor', 'open_file', {'path': str(target), 'line': line})
-            if isinstance(done, dict) and done.get('ok'):
-                return {'ok': True, 'path': str(target), 'line': line}
+        _context, perform = lumen_mcp.asks(getattr(self.desktop, 'mcp', None))
+        done = perform('org.lumenstep.editor', 'open_file', {'path': str(target), 'line': line})
+        if isinstance(done, dict) and done.get('ok'):
+            return {'ok': True, 'path': str(target), 'line': line}
         self._run_on_desktop_main(lambda: self.desktop.open('Editor', args=['-LumenLine', str(line), str(target)]))
         return {'ok': True, 'path': str(target), 'line': line}
 
@@ -877,17 +877,24 @@ class CheckpointActions:
 
     def _dispatch_checkpoint_op(self, op: str, thread_id: str, msg: dict, conn) -> None:
         msg_id = str(msg.get('message_id') or '')
-        try:
-            if op == 'open_checkpoint_file':
-                result = self.open_checkpoint_file(thread_id, msg_id, str(msg.get('path') or ''))
-            elif op == 'revert_turn_changes':
-                result = self.revert_turn_changes(thread_id, msg_id, msg.get('allow_overwrite_external') is True)
-            else:
-                result = getattr(self, op)(thread_id, msg_id)
-        except Exception as exc:
-            result = {'ok': False, 'error': str(exc)}
-        self._reply(conn, {'op': op, 'thread_id': thread_id, 'message_id': msg_id, 'result': result})
-        if not result['ok']:
-            self._show_status(thread_id, result['error'])
-        elif op != 'get_checkpoint':   # sent by a card as it opens, not a user command
-            self._show_status(thread_id, '')   # an earlier refusal no longer applies
+
+        def run() -> None:
+            try:
+                if op == 'open_checkpoint_file':
+                    result = self.open_checkpoint_file(thread_id, msg_id, str(msg.get('path') or ''))
+                elif op == 'revert_turn_changes':
+                    result = self.revert_turn_changes(thread_id, msg_id, msg.get('allow_overwrite_external') is True)
+                else:
+                    result = getattr(self, op)(thread_id, msg_id)
+            except Exception as exc:
+                result = {'ok': False, 'error': str(exc)}
+            self._reply(conn, {'op': op, 'thread_id': thread_id, 'message_id': msg_id, 'result': result})
+            if not result['ok']:
+                self._show_status(thread_id, result['error'])
+            elif op != 'get_checkpoint':   # sent by a card as it opens, not a user command
+                self._show_status(thread_id, '')   # an earlier refusal no longer applies
+
+        if op == 'open_checkpoint_file':    # asks Editor, which may hang, and Stop must still be heard
+            threading.Thread(target=run, name='assistant-open', daemon=True).start()
+        else:
+            run()

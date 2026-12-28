@@ -806,7 +806,7 @@ class LumenMCPUnitTests(unittest.TestCase):
                 chips.clear()
                 self.assertTrue(self.ctrl.execute_tool(tool, args, session_token=tok)['ok'])
                 self.ctrl.desktop.open.assert_called_once_with(app, args=flags)
-                perform.assert_called_once_with(bus_name, operation, args)
+                perform.assert_called_once_with(bus_name, operation, args, strict=True)
                 self.assertEqual([chip['action'] for chip in chips], [action])
 
                 chips.clear()

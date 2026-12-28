@@ -39,6 +39,7 @@ from dock_stacks import (
     scan_folder_stack,
 )
 from native_controls import artwork
+from opening import Opening
 from tile_pairs import is_pair_key, pair_accessible_label, pair_id_from_key
 
 
@@ -448,6 +449,7 @@ class NativeLauncher:
         self.recall = RecallSearch(self._recall_ready)
         self.files = FileNameSearch(self._recall_ready)
         self.web = WebSuggestSearch(self._recall_ready)
+        self.opening = Opening(self.desktop)
 
     @property
     def apps(self):
@@ -789,7 +791,7 @@ class NativeLauncher:
             head = found['headword']
             add('define', f'extra:define:{head}', f"{head} — {found['summary_one_line']}",
                 f"{found['entries'][0]['database']} · Open in Dictionary", 'document', 'Enter  Open',
-                lambda: self._open_word(head))
+                lambda: self.opening.word(head))
         notices = getattr(self.desktop, 'notifications', None)
         private = bool(notices and notices.private())
         universal = getattr(getattr(self.desktop, 'preferences', None), '_is_preferences', False) is True
@@ -815,7 +817,7 @@ class NativeLauncher:
                     hint = hit.get('suggestion') or hit['category']
                     detail = f"{hit['subtitle']} · {hint} — {hit['snippet']}"
                 add('recall', key, hit['title'], detail, _RECALL_ICONS[hit['kind']], 'Enter  Open',
-                    lambda hit=hit: self._open_recall(hit))
+                    lambda hit=hit: self.opening.hit(hit))
         if universal and self._personal() and not private and getattr(self.desktop.preferences, 'web_suggestions', False):
             for sug in self.web.find(query):
                 skey = 'extra:web:' + hashlib.sha256(sug.encode('utf-8', 'replace')).hexdigest()[:16]
@@ -838,7 +840,7 @@ class NativeLauncher:
             return
         except Exception:
             pass
-        self._launch('web', [url])
+        self.opening.launch('web', [url])
 
     def _search_in_app(self, target_id, query):
         if target_id == 'web':
@@ -846,15 +848,15 @@ class NativeLauncher:
         elif target_id == 'settings':
             self.desktop.settings.show(0)
         elif target_id == 'files':
-            self._launch('files', [])
+            self.opening.launch('files', [])
         elif target_id == 'contacts':
-            self._launch('contacts', [])
+            self.opening.launch('contacts', [])
         elif target_id == 'mail':
-            self._launch('mail', [])
+            self.opening.launch('mail', [])
         elif target_id == 'store':
-            self._launch('store', [])
+            self.opening.launch('store', [])
         elif target_id == 'dictionary':
-            self._open_word(query)
+            self.opening.word(query)
 
     def _recall_ready(self, query):
         if self.search is not None and self.search['query'].strip() == query:
@@ -868,48 +870,6 @@ class NativeLauncher:
             copy_text_to_clipboard(text)
 
         threading.Thread(target=publish, name='lumen-launcher-copy', daemon=True).start()
-
-    def _launch(self, name, args):
-        try:
-            self.desktop.open(name, args=args)
-        except (KeyError, OSError):
-            self.desktop.settings.error(f'Could not open {name}. Check that it is installed.')
-            return False
-        return True
-
-    def _perform(self, *args):
-        perform = getattr(getattr(self.desktop, 'mcp', None), '_dbus_app_mcp_perform', None)
-        return perform(*args) if callable(perform) else None
-
-    def _open_word(self, word):
-        reference_mcp.activate_reference_outcome(
-            reference_mcp.dictionary_outcome(word), perform=self._perform, launch=self._launch, is_locked=_locked)
-
-    def _open_recall(self, hit):
-        """Open the exact record, as Super+/ does."""
-        if hit['path'] and not Path(hit['path']).is_file():
-            self.desktop.settings.error(f"“{hit['title']}” is no longer there.")
-            return
-        outcome = recall.outcome_for_hit(hit)
-        if outcome['action'] in recall.DEEP_LINKS:
-            recall.activate_deep_link_outcome(outcome, desktop=self.desktop,
-                                              lock_path=lumen_mcp.default_runtime_dir() / 'locked')
-            return
-        assistant = getattr(self.desktop, 'assistant', None)
-        if assistant is not None:
-            # Shares running-app navigation with the Assistant chips.
-            assistant.activate_outcome('', outcome)
-            return
-        kind = hit['kind']
-        if kind == 'note':
-            args = [hit['path']]
-        elif kind == 'pdf':
-            args = ['-Document', hit['path'], '-Page', str(hit['page'])]
-        else:
-            args = ['-SelectRecording' if kind == 'recording' else '-SelectArticle', hit['item_id'] or hit['title']]
-            if hit['seek_seconds'] is not None:
-                args += ['-SeekSeconds', f"{hit['seek_seconds']:.2f}"]
-        self._launch(hit['app'], args)
 
     def _ask(self, query):
         """Leave the query in Assistant as a draft. Only the person can send it."""

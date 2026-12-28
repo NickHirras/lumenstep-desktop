@@ -267,6 +267,7 @@ class LauncherAnswersTest(RecallFixture):
     def activate(self, row):
         self.launcher.dispatch(dict(kind='launcherExtra', key=row['key']))
         self.assertIsNone(self.launcher.search)
+        self.pump(lambda: not self.launcher.opening.busy)
 
     def quickest(self, query):
         """The best of several runs, so a busy test machine does not count against the code."""

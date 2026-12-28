@@ -25,6 +25,7 @@ import uuid
 
 import assistant_drivers
 import clock_format
+from opening import Opening
 import recall
 import reference_mcp
 
@@ -1519,6 +1520,7 @@ class ActionsBroker:
         self.personal = personal
         self.runtime = Path(os.getenv('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR', '/tmp'))
         self.lock_path = self.runtime / 'locked'
+        self.opening = Opening(desktop, self.lock_path)
         self.binary = self.root / 'opt/LumenActions.app/LumenActions'
         self.command = [
             str(self.binary),
@@ -1914,30 +1916,9 @@ class ActionsBroker:
         if self.lock_path.exists() or self.desktop is None:
             return
         if hit['kind'] == 'definition':
-            self._open_dictionary(hit['word'])
-            return
-        outcome = recall.outcome_for_hit(hit)
-        if outcome['action'] in recall.DEEP_LINKS:
-            recall.activate_deep_link_outcome(outcome, desktop=self.desktop, lock_path=self.lock_path)
-            return
-        assistant = getattr(self.desktop, 'assistant', None)
-        if assistant is not None and hasattr(assistant, 'activate_outcome'):
-            # Shares path checks and running-app navigation with the Assistant chips.
-            assistant.activate_outcome('', outcome)
-            return
-        args = None
-        if hit['kind'] == 'note':
-            args = [hit['path']]
-        elif hit['kind'] == 'pdf':
-            args = ['-Document', hit['path'], '-Page', str(hit['page'])]
-        elif hit['kind'] == 'recording':
-            args = ['-SelectRecording', hit['item_id'] or hit['title']]
-            if hit['seek_seconds'] is not None:
-                args += ['-SeekSeconds', f"{hit['seek_seconds']:.2f}"]
-        elif hit['kind'] == 'article':
-            args = ['-SelectArticle', hit['item_id'] or hit['title']]
-        if not hit['path'] or Path(hit['path']).is_file():
-            self.desktop.open(hit['app'], args=args)
+            self.opening.word(hit['word'])
+        else:
+            self.opening.hit(hit)
 
     def dismiss(self):
         self._cancel_ai_transform()
@@ -2654,9 +2635,9 @@ class ActionsBroker:
             self._send({'op': 'done', 'ok': True})
             self.dismiss()
             if GLib is not None:
-                GLib.idle_add(lambda: (self._open_dictionary(term), False)[1])
+                GLib.idle_add(lambda: (self.opening.word(term), False)[1])
             else:
-                self._open_dictionary(term)
+                self.opening.word(term)
             return
 
         if action_id == 'org.lumenstep.editor:new-note':
@@ -2751,21 +2732,6 @@ class ActionsBroker:
                 'title': f"{decl['provider']} Error",
                 'body': 'The provider failed to complete. Your selection was preserved.',
             })
-
-    def _open_dictionary(self, term: str) -> dict:
-        """Show a word in Dictionary. A running window changes entry in place."""
-        if not term or self.desktop is None:
-            return {'ok': False}
-
-        def launch(app: str, argv: list[str]) -> None:
-            self.desktop.open(app, args=argv)
-
-        return reference_mcp.activate_reference_outcome(
-            reference_mcp.dictionary_outcome(term),
-            perform=getattr(getattr(self.desktop, 'mcp', None), '_dbus_app_mcp_perform', lambda *_args: None),
-            launch=launch,
-            is_locked=self.lock_path.exists,
-        )
 
     def _open_note(self, text: str) -> bool:
         """Save the text as a private draft that is still there after signing out, and open it."""

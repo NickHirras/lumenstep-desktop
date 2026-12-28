@@ -8,6 +8,7 @@ import signal
 import socket
 import subprocess
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -678,7 +679,7 @@ class ReferenceRowTests(unittest.TestCase):
         (self.run_dir / 'wn.index').write_text('harbor\tA\th\n')
         self.assertEqual(len(body), 33)  # “h” in the index
         (self.run_dir / 'wn.dict').write_text(body)
-        self.sent, self.opened, self.performed, self.reply = [], [], [], None
+        self.sent, self.opened, self.failed, self.performed, self.reply = [], [], [], [], None
         for patcher in (
             patch('actions_broker.GLib', None),
             patch.dict(os.environ, LUMEN_RUN=folder.name),
@@ -697,11 +698,20 @@ class ReferenceRowTests(unittest.TestCase):
             self.opened.append((app, args))
             return False  # As Desktop.open does, even when the app starts.
 
-        desktop = SimpleNamespace(open=launch, mcp=SimpleNamespace(_dbus_app_mcp_perform=perform))
+        desktop = SimpleNamespace(open=launch, settings=SimpleNamespace(error=self.failed.append),
+                                  mcp=SimpleNamespace(_dbus_app_mcp_perform=perform))
         broker = ActionsBroker(desktop, Path('/'), self.run_dir, '', personal)
         broker._send = lambda payload: self.sent.append(payload) or True
         self.addCleanup(broker.shutdown)
         return broker
+
+    def settle(self):
+        from gi.repository import GLib
+        until = time.monotonic() + 5
+        while self.broker.opening.busy:
+            self.assertLess(time.monotonic(), until, 'Timed out')
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.002)
 
     def lookup_row(self, **fields):
         self.sent.clear()
@@ -729,10 +739,11 @@ class ReferenceRowTests(unittest.TestCase):
         self.broker._handle_message({'op': 'invoke_selection', 'action_id': 'org.lumenstep.dictionary:lookup',
                                      'text': 'harbors', 'revision': 1})
         self.assertIn({'op': 'done', 'ok': True}, self.sent)
+        self.settle()
         self.assertEqual(self.opened, [('Dictionary', ['-Define', 'harbor'])])
-        self.assertTrue(self.broker._open_dictionary('harbor')['ok'])
         self.reply = {'ok': True, 'word': 'harbor', 'found': True}
-        self.assertTrue(self.broker._open_dictionary('harbor')['ok'])
+        self.broker.opening.word('harbor')
+        self.settle()
         self.assertEqual(self.performed[-1], ('org.lumenstep.dictionary', 'open_word', {'word': 'harbor'}))
         self.assertEqual(self.opened[-1], ('Dictionary', []))
 
@@ -741,6 +752,7 @@ class ReferenceRowTests(unittest.TestCase):
         self.assertEqual((row['group'], row['label'], row['provider']),
                          ('Recall', 'Look Up “harbor”', 'noun · A sheltered port · Dictionary'))
         self.broker._handle_message({'op': 'invoke_command', 'id': row['id'], 'group': 'Recall'})
+        self.settle()
         self.assertEqual(self.opened, [('Dictionary', ['-Define', 'harbor'])])
         for query in ('define', 'define ', 'define zzyzx', 'define /etc/passwd', 'undefine harbor', 'harbor'):
             self.assertEqual(self.broker.recall_actions(query), [], query)
@@ -761,7 +773,8 @@ class ReferenceRowTests(unittest.TestCase):
         (self.run_dir / 'locked').touch()
         self.assertEqual(self.broker.recall_actions('define harbor'), [])
         self.broker._open_recall({'kind': 'definition', 'word': 'harbor'})
-        self.assertEqual(self.opened, [])
+        self.settle()
+        self.assertEqual((self.opened, self.failed), ([], []))
 
 
 @unittest.skipUnless(os.getenv('LUMEN_ACTIONS_TEST'), 'requires private headless seat')

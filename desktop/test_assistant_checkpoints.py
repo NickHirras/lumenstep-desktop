@@ -610,7 +610,11 @@ class BrokerTests(CheckpointCase):
         self.assertEqual(calls, [('org.lumenstep.editor', 'open_file', {'path': str(path), 'line': 3})])
         for change in (path.unlink, lambda: path.symlink_to('/etc/hostname')):
             change()
+            broker._show_status(tid, '')
             broker._dispatch_ui_op({'op': 'open_checkpoint_file', 'thread_id': tid, 'message_id': message['id'], 'path': str(path)})
+            deadline = time.monotonic() + 5     # Editor is asked on a thread
+            while not broker._find_thread_locked(tid)['status'] and time.monotonic() < deadline:
+                time.sleep(0.005)
             self.assertEqual(broker._find_thread_locked(tid)['status'], 'a.txt is no longer in app.')
         self.assertEqual((len(opened), len(calls)), (1, 1))
 

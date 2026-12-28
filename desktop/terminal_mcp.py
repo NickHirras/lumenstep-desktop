@@ -301,15 +301,16 @@ def outcomes_for_terminal_mcp_tool(name: str, args: dict, result: dict) -> list[
 
 def activate_terminal_outcome(outcome: dict, *, desktop=None, mcp=None) -> dict:
     """Show the pane again, or open Terminal when it has closed. Never stages twice."""
+    from lumen_mcp import asks
+
     session_id = str((outcome or {}).get('session_id') or '')
-    perform = getattr(mcp, '_dbus_app_mcp_perform', None)
-    if callable(perform):
-        reply = perform(APP_BUS_ID, 'focus_session', {'session_id': session_id} if session_id else {})
-        if isinstance(reply, dict):
-            if reply.get('ok'):
-                return {'ok': True, 'action': 'open_terminal', 'session_id': session_id}
-            return {'ok': False, 'action': 'open_terminal',
-                    'error': str(reply.get('error') or 'Terminal could not show that pane.')}
+    _context, perform = asks(mcp)
+    reply = perform(APP_BUS_ID, 'focus_session', {'session_id': session_id} if session_id else {})
+    if isinstance(reply, dict):
+        if reply.get('ok'):
+            return {'ok': True, 'action': 'open_terminal', 'session_id': session_id}
+        return {'ok': False, 'action': 'open_terminal',
+                'error': str(reply.get('error') or 'Terminal could not show that pane.')}
     if desktop is not None and hasattr(desktop, 'open'):
         desktop.open('Terminal')
         return {'ok': True, 'action': 'open_terminal', 'session_id': ''}

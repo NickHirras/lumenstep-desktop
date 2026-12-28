@@ -27,6 +27,7 @@ from datetime import date, datetime, time as dtime, timedelta, timezone
 import email
 from email.policy import default as email_default_policy
 import fnmatch
+from functools import partial
 import hashlib
 from html.parser import HTMLParser
 import json
@@ -4323,6 +4324,29 @@ def open_clip_window(video: Path, start: float | None, end: float | None, *, per
     return 'launched'
 
 
+class AppNotAnswering(RuntimeError):
+    """A running app took the question and said nothing. It hangs, so a second one must not be started."""
+
+    def __init__(self, app_bus_id: str):
+        name = _APP_NAMES.get(app_bus_id.rsplit('.', 1)[-1]) or app_bus_id.rsplit('.', 1)[-1].title()
+        super().__init__(f'{name} isn’t answering. Wait a moment, then try again.')
+
+
+_APP_NAMES = {'music': 'Listen', 'tv': 'Watch', 'activity': 'Activity Monitor', 'projectcenter': 'ProjectCenter',
+              'gorm': 'Interface Builder'}
+
+
+def asks(mcp):
+    """What to ask a running app with, to open something a person chose: `get_context(bus)`, `perform(bus, op, args)`.
+
+    Both return None when the app does not run, and raise AppNotAnswering when it hangs. They wait for
+    the app, so call them from a thread.
+    """
+    found = [getattr(mcp, name, None) for name in ('_dbus_app_mcp_get_context', '_dbus_app_mcp_perform')]
+    strict = {'strict': True} if isinstance(mcp, MCPController) else {}
+    return [partial(ask, **strict) if callable(ask) else lambda *_args: None for ask in found]
+
+
 class MCPController:
     """Hosts `$XDG_RUNTIME_DIR/lumen-mcp.sock` and executes Desktop MCP tools safely."""
 
@@ -4595,7 +4619,7 @@ class MCPController:
 
     # --- D-Bus Native App `org.lumenstep.MCP` Client ---
 
-    def _dbus_app_mcp_get_context(self, app_bus_id: str) -> dict | None:
+    def _dbus_app_mcp_get_context(self, app_bus_id: str, *, strict: bool = False) -> dict | None:
         if Gio is None:
             return None
         obj_path = '/' + app_bus_id.replace('.', '/').replace('-', '_')
@@ -4615,10 +4639,15 @@ class MCPController:
             raw_json = res.unpack()[0]
             parsed = json.loads(raw_json)
             return parsed if isinstance(parsed, dict) else None
-        except Exception:
+        except Exception as error:
+            if strict and isinstance(error, GLib.Error) and (
+                    error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT)
+                    or error.matches(Gio.dbus_error_quark(), Gio.DBusError.NO_REPLY)):
+                raise AppNotAnswering(app_bus_id) from None
             return None
 
-    def _dbus_app_mcp_perform(self, app_bus_id: str, op: str, args: dict | None = None, *, auto_start: bool = False) -> dict | None:
+    def _dbus_app_mcp_perform(self, app_bus_id: str, op: str, args: dict | None = None, *, auto_start: bool = False,
+                              strict: bool = False) -> dict | None:
         if Gio is None:
             return None
         obj_path = '/' + app_bus_id.replace('.', '/').replace('-', '_')
@@ -4639,7 +4668,11 @@ class MCPController:
             raw_json = res.unpack()[0]
             parsed = json.loads(raw_json)
             return parsed if isinstance(parsed, dict) else None
-        except Exception:
+        except Exception as error:
+            if strict and isinstance(error, GLib.Error) and (
+                    error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT)
+                    or error.matches(Gio.dbus_error_quark(), Gio.DBusError.NO_REPLY)):
+                raise AppNotAnswering(app_bus_id) from None
             return None
 
     # --- Authorization & Execution ---
