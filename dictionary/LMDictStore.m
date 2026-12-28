@@ -761,10 +761,28 @@ static NSArray *stemsOf(NSString *word) {
     return found;
 }
 
+// “naïve” and “café” are filed under their plain letters.
+static NSString *unaccented(NSString *word) {
+    NSMutableString *plain = [NSMutableString string];
+    NSString *parts = [word decomposedStringWithCanonicalMapping];
+    for (NSUInteger i = 0; i < [parts length]; i++) {
+        unichar c = [parts characterAtIndex:i];
+        if (c < 0x300 || c > 0x36f) [plain appendString:[NSString stringWithCharacters:&c length:1]];
+    }
+    return plain;
+}
+
 - (NSString *)bestHeadwordFor:(NSString *)word filterDictId:(NSString *)dictId {
     NSString *plain = [word stringByReplacingOccurrencesOfString:@"\u2019" withString:@"'"];
     if ([plain hasPrefix:@"00-"]) return nil;
-    for (NSString *candidate in [[NSArray arrayWithObject:plain] arrayByAddingObjectsFromArray:stemsOf(plain)]) {
+    NSMutableArray *candidates = [NSMutableArray arrayWithObject:plain];
+    [candidates addObjectsFromArray:stemsOf(plain)];
+    NSString *bare = unaccented(plain);
+    if (![bare isEqual:plain]) {
+        [candidates addObject:bare];
+        [candidates addObjectsFromArray:stemsOf(bare)];
+    }
+    for (NSString *candidate in candidates) {
         LMDictDefinition *found = [[self lookupWord:candidate filterDictId:dictId] firstObject];
         if (found) return [found headword];
     }
@@ -772,7 +790,8 @@ static NSArray *stemsOf(NSString *word) {
 }
 
 - (NSArray *)searchQuery:(NSString *)query filterDictId:(NSString *)dictId limit:(NSUInteger)limit {
-    NSString *trimmed = [query stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *trimmed = [[query stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        stringByReplacingOccurrencesOfString:@"\u2019" withString:@"'"];
     if (![trimmed length]) return [NSArray array];
 
     NSMutableArray *order = [NSMutableArray array];
@@ -802,6 +821,8 @@ static NSArray *stemsOf(NSString *word) {
         [keys sortUsingSelector:@selector(compare:)];
         [order addObjectsFromArray:keys];
     }
+    NSString *bare = [order count] ? trimmed : unaccented(trimmed);
+    if (![bare isEqual:trimmed]) return [self searchQuery:bare filterDictId:dictId limit:limit];
     if ([order count] > limit) [order removeObjectsInRange:NSMakeRange(limit, [order count]-limit)];
 
     NSMutableArray *results = [NSMutableArray arrayWithCapacity:[order count]];

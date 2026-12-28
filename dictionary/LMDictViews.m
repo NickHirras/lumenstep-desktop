@@ -998,7 +998,7 @@ static NSString *headword(id item) {
         NSString *initial = [[store lookupWord:@"luminous" filterDictId:source] count] ? @"luminous" :
             [store randomWordFromDictId:source];
         if ([store totalEntryCount]) [self showWord:initial visit:nil];
-        else { message = [@"No dictionaries available. Install dict-wn or dict-gcide." copy]; [self update]; }
+        else { message = [@"No dictionary could be opened. Install Dictionary again in Store." copy]; [self update]; }
     }
     NSLog(@"LumenDictionary ready (%lu dicts, %lu entries)",(unsigned long)[[store databases] count],
           (unsigned long)[store totalEntryCount]);
@@ -1333,12 +1333,10 @@ static NSString *headword(id item) {
 }
 - (void)showAbout:(id)sender {
     NSRunInformationalAlertPanel(
-        @"Lumen Dictionary",
-        @"Offline dictionary for LumenStep, modernizing GNUstep Étoilé DictionaryReader.\n\n"
-        @"Reads local Debian RFC 2229 DICT databases (WordNet 3.0, GCIDE) directly "
-        @"with dictzip random access, live search, clickable cross-references, "
-        @"history navigation, and persistent favorites.\n\n"
-        @"Combined work licensed under GPL-2.0-only.",
+        @"Dictionary",
+        @"Words are looked up on this computer, in WordNet 3.0 and the Collaborative "
+        @"International Dictionary of English. Nothing you look up is sent anywhere.\n\n"
+        @"Based on DictionaryReader from the Étoilé project. Licensed under GPL-2.0-only.",
         @"OK", nil, nil);
 }
 

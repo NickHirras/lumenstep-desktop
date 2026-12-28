@@ -24,7 +24,7 @@ click() {
     sleep .35
 }
 key() { wtype -k "$1"; sleep .22; }
-ctrl() { wtype -M ctrl -k "$1" -m ctrl; sleep .28; }
+ctrl() { wtype -M ctrl -s 60 -k "$1" -m ctrl; sleep .28; }
 shot() { sleep .25; grim "/out/$1.png"; }
 dump() { python3 /work/dictionary/access_tree.py >"/out/$1.txt"; }
 # Print one app's org.lumenstep.MCP reply as sorted JSON.

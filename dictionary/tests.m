@@ -107,6 +107,10 @@ int main(void) {
     [store loadDefaultDictionaries];
     check([[store databases] count] >= 2, "Loaded >= 2 real Debian dictionaries (wn + gcide)");
     check(![store usingFallbackOnly], "Not using fallback-only when dict-wn/dict-gcide installed");
+    check([[store bestHeadwordFor:@"na\u00efve" filterDictId:@"wn"] isEqual:@"naive"], "An accent does not hide a word");
+    check([[store bestHeadwordFor:@"cafe\u0301s" filterDictId:@"wn"] length] > 0, "Nor does a combining accent or a plural");
+    check([[store searchQuery:@"na\u00efve" filterDictId:@"wn" limit:10] count] > 0, "Search finds an accented word");
+    check([[store searchQuery:@"cat\u2019s cradle" filterDictId:@"wn" limit:10] count] > 0, "Search takes a curly apostrophe");
     check([store totalEntryCount] > 300000, "Indexed > 300,000 real offline entries");
 
     // Exact multi-dictionary lookup

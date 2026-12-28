@@ -39,7 +39,7 @@ podman run --rm --network=none \
 
 echo "==> Running offline native Wayland integration test + screenshots in isolated labwc-native..."
 session() {
-    timeout 90 podman run --rm --init --network=none "$@" \
+    podman run --rm --init --network=none "$@" \
         --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
         --security-opt mask=/usr/bin/Xwayland \
         -e HOME=/home/lumen \
@@ -57,7 +57,7 @@ session() {
         -v "$PWD/dictionary:/work/dictionary:ro" \
         -v "$PWD/build/dictionary/lumen-open-dispatch:/opt/lumen/lumen-open-dispatch:ro" \
         -v "$PWD/build/dictionary:/out" \
-        "$image" bash -ec '
+        "$image" timeout 90 bash -ec '
             set -euo pipefail
             mkdir -m 700 "$XDG_RUNTIME_DIR"
             mkdir -p "$HOME/GNUstep/Library" "$HOME/.config/gtk-3.0" /tmp/labwc-cfg
