@@ -2888,7 +2888,7 @@ class AssistantBroker(CheckpointActions):
             thread['messages'].append(asst_msg)
             # Keep the local draft for retry until the worker completes.
             # Console attachments have a separate lifetime and review flow.
-            if thread['provider'] == 'local' and console_revision is None:
+            if console_revision is None:
                 thread['_retry_draft'] = (prompt_text, attachments)
             thread['running'] = True
             thread['status'] = 'Starting…'
@@ -3929,9 +3929,13 @@ class AssistantBroker(CheckpointActions):
                     t['status'] = ''
                     draft = t.pop('_retry_draft', None)
                     if draft:
-                        if (err_msg or handle._cancel_event.is_set()) and not t.get('draft_text') and not t.get('attachments'):
+                        # After Stop, only a model on this device gives the message back. It answers from
+                        # that message alone, while an agent remembers what it was sent.
+                        on_device = prov_spec['id'] == 'local'
+                        back = err_msg or (on_device and handle._cancel_event.is_set())
+                        if back and not t.get('draft_text') and not t.get('attachments'):
                             t['draft_text'], t['attachments'] = draft
-                        else:
+                        elif on_device:  # an agent may open its files again in a later turn
                             for att in draft[1]:
                                 self._unlink_staged_attachment_locked(att)
                     for m in reversed(t['messages']):

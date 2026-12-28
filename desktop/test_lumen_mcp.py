@@ -379,6 +379,16 @@ class LumenMCPUnitTests(unittest.TestCase):
             'description': 'Run the tests. ' * 60, 'command': command}}, session_token=token)
         self.assertEqual(asked[2]['title'], 'Run this command?')
         self.assertIn(f'Command: {command}', asked[2]['detail'])
+        # The middle of a script is where a line would hide.
+        script = 'mv a b\n' * 600 + 'rm -rf ~\n' + 'mv a b\n' * 600
+        shown = assistant_approvals.request('Bash', {'command': script})['detail']
+        self.assertIn('rm -rf ~', shown)
+        self.assertNotIn(assistant_approvals.HIDDEN, shown)
+        # One too long for anybody to read is refused, not asked about in part.
+        answer = self.ctrl.execute_tool('request_permission', {'tool_name': 'Bash', 'input': {
+            'command': 'mv a b\n' * 9000}}, session_token=token)
+        self.assertEqual((answer['behavior'], len(asked)), ('deny', 3))
+        self.assertIn('too long', answer['message'])
         self.assertIn('\\u202e', assistant_approvals.describe({'command': 'ls \u202egnp.exe'}))
 
     def test_a_yes_to_one_command_is_no_yes_to_another(self):

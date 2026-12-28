@@ -4676,7 +4676,11 @@ class MCPController:
                 return {'behavior': 'deny', 'message': 'Interactive approval requires an active LumenAssistant thread.'}
             target_tool = str(args.get('tool_name') or 'Tool')
             tool_input = args.get('input') if isinstance(args.get('input'), dict) else {}
-            if sess['permission_requester'](**assistant_approvals.request(target_tool, tool_input)):
+            try:
+                request = assistant_approvals.request(target_tool, tool_input)
+            except PermissionError as error:
+                return {'behavior': 'deny', 'message': str(error)}
+            if sess['permission_requester'](**request):
                 return {'behavior': 'allow', 'updatedInput': tool_input}
             return {'behavior': 'deny', 'message': f'User denied {target_tool}.'}
 

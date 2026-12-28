@@ -1825,7 +1825,10 @@ _ACP_QUESTIONS = {
 
 
 def _ask(cb: TurnCallbacks, title: str, tool: str, args: dict) -> bool:
-    asked = assistant_approvals.request(tool, args)
+    try:
+        asked = assistant_approvals.request(tool, args)
+    except PermissionError:
+        return False   # too long to show a person, so nobody can say yes to it
     return bool(cb.on_permission_request(title[:200], asked['detail'], asked['tool_name']))
 
 

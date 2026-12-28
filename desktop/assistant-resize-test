@@ -3,20 +3,23 @@
 # Resize Assistant by its edge after a tab's tooltip has shown, with a stand-in for the broker.
 # Hiding the shared tooltip window delivers the next resize while the conversation is being laid
 # out, which once left copies of its buttons behind. Screenshots go to build/assistant-resize/.
+# desktop/assistant-states-test runs another script the same way.
 set -euo pipefail
+export LUMEN_TEST_SCRIPT=${LUMEN_TEST_SCRIPT:-test_assistant_resize.py}
+name=${LUMEN_TEST_SCRIPT#test_} name=${name%.py} name=${name//_/-}
 
 if [[ ${1:-} == session ]]; then
     trap '/opt/lumen/labwc-native --exit 2>/dev/null || true' EXIT
     export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 LUMEN_RUN="$XDG_RUNTIME_DIR" PATH="/opt/lumen:$PATH" LC_ALL=C.UTF-8
     /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
     wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
-    python3 -Bu /desktop/test_assistant_resize.py /out >/out/test.log 2>&1 && touch /out/passed
+    python3 -Bu "/desktop/$LUMEN_TEST_SCRIPT" /out >/out/test.log 2>&1 && touch /out/passed
     exit
 fi
 
 cd "$(dirname "$0")/.."
 image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
-out=$PWD/build/assistant-resize
+out=$PWD/build/$name
 theme=${LUMEN_TEST_THEME:-$PWD/build/Lumen.theme}
 [[ -d $theme ]] || { echo 'Run ./lumen build first.' >&2; exit 1; }
 rm -rf "$out" && mkdir -p "$out"
@@ -31,14 +34,14 @@ run=(podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gi
     gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /out/LumenHeader.bundle/LumenHeader desktop/LumenHeader.m $(gnustep-config --gui-libs)
     wait $!'
 "${run[@]}" --security-opt mask=/usr/bin/Xwayland -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
-    -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+    -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_TEST_SCRIPT -e NO_AT_BRIDGE=0 -e GTK_A11Y=atspi \
     -v "$PWD/desktop:/desktop:ro" -v "$theme:/work/build/Lumen.theme:ro" \
     -v "$out/LumenHeader.bundle:/opt/LumenHeader.bundle:ro" -v "$out:/out" "$image" bash -ec '
     mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library"
     python3 /desktop/decorations.py
     cp -r /desktop/config /tmp/config
-    LD_LIBRARY_PATH=/opt/lumen timeout 50 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+    LD_LIBRARY_PATH=/opt/lumen timeout 90 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
         -S "bash /desktop/assistant-resize-test session" 2>/out/labwc.log' || true
 cat "$out/test.log"
-test -f "$out/passed" || { echo 'assistant-resize-test FAILED' >&2; exit 1; }
-echo 'assistant-resize-test PASSED'
+test -f "$out/passed" || { echo "$name-test FAILED" >&2; exit 1; }
+echo "$name-test PASSED"

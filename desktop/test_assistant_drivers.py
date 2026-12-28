@@ -2512,7 +2512,7 @@ def _accessible_extents(app: str, name: str) -> None:
                         print(json.dumps([box.x, box.y, box.width, box.height]))
                         return
         time.sleep(0.1)
-    raise SystemExit(f'No visible accessible object named {name!r}')
+    raise SystemExit(f'No visible accessible object named {name!r} in {[obj.get_name() for obj in tree(root)]}')
 
 
 def check_composer_workflows(desktop, harness, ctx, perform, selected, save_shot, both_shots) -> None:
@@ -3304,7 +3304,7 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
 
         def empty_conversation():
             said = assistant_ui_ctx().get('empty_subtitle', '')
-            assert 'works with your apps to read or draft across Editor' in said and 'MCP' not in said, said
+            assert 'works with your apps: Editor' in said and 'It asks before it makes a change' in said and 'MCP' not in said, said
             both_shots('assistant-empty-conversation')
 
         reply = ask_about_today(empty_conversation)

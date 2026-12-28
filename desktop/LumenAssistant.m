@@ -859,6 +859,13 @@ static void assistantSendWidgetBrokerOp(NSDictionary *opDict, NSString *fallback
 }
 @end
 
+static CGFloat assistantTextHeight(NSString *text, NSFont *font, CGFloat width) {
+    if (![text length]) return 0.0;
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName];
+    NSRect r = [text boundingRectWithSize:NSMakeSize(width, 1e6) options:NSStringDrawingUsesLineFragmentOrigin attributes:attrs];
+    return ceil(NSHeight(r));
+}
+
 @interface AssistantFeedCard : NSObject {
 @public
     BOOL isUser;
@@ -866,6 +873,7 @@ static void assistantSendWidgetBrokerOp(NSDictionary *opDict, NSString *fallback
     BOOL isQuestion;
     BOOL isOnboarding;
     BOOL selectableBody;
+    CGFloat errorHeight;
     NSRect frame;
     NSRect bodyRect;
     NSRange transcriptRange;
@@ -876,6 +884,7 @@ static void assistantSendWidgetBrokerOp(NSDictionary *opDict, NSString *fallback
     NSString *title;
     NSString *body;
     NSString *errorText;
+    NSString *note; // one quiet line between the body and the buttons
     NSString *badge;
     NSArray *tools;
     NSTextStorage *bodyStorage;
@@ -884,12 +893,15 @@ static void assistantSendWidgetBrokerOp(NSDictionary *opDict, NSString *fallback
     NSArray *codeBlocks;
 }
 - (NSSize)layoutBody:(NSString *)raw width:(CGFloat)width markdown:(BOOL)useMD caption:(BOOL)isCaption;
+- (NSSize)layoutRequest:(NSString *)raw width:(CGFloat)width;
+- (NSSize)layoutText:(NSAttributedString *)attr width:(CGFloat)width;
 @end
 @implementation AssistantFeedCard
 - (void)dealloc {
     [title release];
     [body release];
     [errorText release];
+    [note release];
     [badge release];
     [tools release];
     [bodyStorage release];
@@ -899,22 +911,48 @@ static void assistantSendWidgetBrokerOp(NSDictionary *opDict, NSString *fallback
     [super dealloc];
 }
 - (NSSize)layoutBody:(NSString *)raw width:(CGFloat)width markdown:(BOOL)useMD caption:(BOOL)isCaption {
+    NSAttributedString *attr = useMD && [raw length] ? renderMarkdown(raw) : nil;
+    if (![attr length]) {
+        LMPalette pal = LMPaletteCurrent();
+        NSDictionary *plainA = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(isCaption ? LMTypeCaptionSize : LMTypeLabelSize, NO), NSFontAttributeName,
+            LMRawColor(isCaption ? pal.mutedStrong : pal.ink), NSForegroundColorAttributeName, nil];
+        attr = [[[NSAttributedString alloc] initWithString:raw ?: @"" attributes:plainA] autorelease];
+    }
+    return [self layoutText:attr width:width];
+}
+// What an action would do, as assistant_approvals.py writes it: a label and its value on each line.
+// A long value follows its label in indented lines and is set as code.
+- (NSSize)layoutRequest:(NSString *)raw width:(CGFloat)width {
+    LMPalette pal = LMPaletteCurrent();
+    NSDictionary *value = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
+        LMRawColor(pal.ink), NSForegroundColorAttributeName, nil];
+    NSDictionary *label = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeLabelSize, YES), NSFontAttributeName,
+        LMRawColor(pal.ink), NSForegroundColorAttributeName, nil];
+    NSDictionary *code = [NSDictionary dictionaryWithObjectsAndKeys:markdownCodeFont(LMTypeCaptionSize), NSFontAttributeName,
+        LMRawColor(pal.ink), NSForegroundColorAttributeName, nil];
+    NSMutableAttributedString *text = [[NSMutableAttributedString new] autorelease];
+    for (NSString *line in [raw componentsSeparatedByString:@"\n"]) {
+        if ([text length]) [[text mutableString] appendString:@"\n"];
+        BOOL indented = [line hasPrefix:@"    "];
+        NSUInteger start = [text length];
+        [text appendAttributedString:[[[NSAttributedString alloc] initWithString:line
+            attributes:indented ? code : value] autorelease]];
+        NSRange colon = indented ? NSMakeRange(NSNotFound, 0) : [line rangeOfString:@":"];
+        if (colon.location != NSNotFound && colon.location <= 60)
+            [text setAttributes:label range:NSMakeRange(start, colon.location + 1)];
+    }
+    return [self layoutText:text width:width];
+}
+- (NSSize)layoutText:(NSAttributedString *)attr width:(CGFloat)width {
     [bodyStorage release]; bodyStorage = nil;
     [bodyLayout release]; bodyLayout = nil;
     [bodyContainer release]; bodyContainer = nil;
     [codeBlocks release]; codeBlocks = nil;
     bodyTopCodePad = 0.0;
     bodyBottomCodePad = 0.0;
-    if (![raw length]) return NSZeroSize;
+    if (![attr length]) return NSZeroSize;
 
-    NSAttributedString *attr = useMD ? renderMarkdown(raw) : nil;
-    if (!attr || ![attr length]) {
-        LMPalette pal = LMPaletteCurrent();
-        NSDictionary *plainA = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(isCaption ? LMTypeCaptionSize : LMTypeLabelSize, NO), NSFontAttributeName,
-            LMRawColor(isCaption ? pal.mutedStrong : pal.ink), NSForegroundColorAttributeName, nil];
-        attr = [[[NSAttributedString alloc] initWithString:raw attributes:plainA] autorelease];
-    }
     bodyStorage = [[NSTextStorage alloc] initWithAttributedString:attr];
     bodyLayout = [NSLayoutManager new];
     bodyContainer = [[NSTextContainer alloc] initWithContainerSize:NSMakeSize(MAX(40.0, width), 1e7)];
@@ -1493,7 +1531,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
         [emptyHeading drawInRect:NSMakeRect(padX, 28.0, laneW, 30.0) withAttributes:hAttrs];
         if ([emptySubtitle length]) {
-            [emptySubtitle drawInRect:NSMakeRect(padX, 60.0, laneW, 48.0) withAttributes:sAttrs];
+            [emptySubtitle drawInRect:NSMakeRect(padX, 60.0, laneW, 200.0) withAttributes:sAttrs];
         }
     }
 
@@ -1540,6 +1578,10 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             if (c->bodyStorage) {
                 [self drawStyledCardBody:c palette:p];
             }
+            if ([c->note length]) {
+                [c->note drawInRect:NSMakeRect(NSMinX(c->frame) + 14.0, NSMaxY(c->bodyRect) + 10.0, NSWidth(c->frame) - 28.0, 60.0)
+                     withAttributes:metaAttrs];
+            }
         } else {
             CGFloat x = NSMinX(c->frame);
             CGFloat y = NSMinY(c->frame);
@@ -1583,7 +1625,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
                 [self drawStyledCardBody:c palette:p];
             }
             if ([c->errorText length]) {
-                NSRect er = NSMakeRect(x, NSMaxY(c->frame) - 26.0, w, 24.0);
+                NSRect er = NSMakeRect(x, NSMaxY(c->frame) - c->errorHeight - 6.0, w, c->errorHeight + 4.0);
                 [c->errorText drawInRect:er withAttributes:errAttrs];
             }
         }
@@ -2041,6 +2083,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSString *noticeText;
     NSInteger lastDraftRevision;
     BOOL stickToBottom;
+    NSString *shownApprovalID; // the question the conversation was last scrolled to
     BOOL syncingUI;
     BOOL playbooksDismissed;
     // The `@` word under the insertion point, and the broker's answer for it.
@@ -3776,6 +3819,13 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     if (![messages count]) {
         NSArray *atts = dictArr(t, @"attachments");
         NSArray *folders = dictArr(t, @"attached_folders");
+        NSString *who = [provName length] ? provName : @"Your assistant";
+        // Say what it may do by itself and where the words go before the first message is sent.
+        NSString *promise = [NSString stringWithFormat:@"%@ What you send, and what it looks up for you, goes to its online service.",
+            [dictStr(t, @"mode") isEqual:@"full_access"] ? @"In Full Access it makes changes without asking."
+                                                         : @"It asks before it makes a change."];
+        BOOL notInst = !dictBool(prov, @"installed") || [authState isEqualToString:@"not_installed"] || [authState isEqualToString:@"missing"];
+        BOOL unready = !inference && !isTestEnv && ([authState isEqualToString:@"needs_login"] || notInst);
         if (inference) {
             BOOL available = [authState isEqual:@"signed_in"];
             feedDoc->emptyHeading = [(available ? (offline ? @"Ask a question on this device" : @"Ask an external service")
@@ -3812,28 +3862,32 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
             }
         } else if ([folders count] > 0) {
             NSString *fLabel = displayFolderLabel([[folders objectAtIndex:0] description]);
-            feedDoc->emptyHeading = [[NSString stringWithFormat:@"Work in %@ with your subscription agent", fLabel] copy];
-            feedDoc->emptySubtitle = [@"Your agent can read files in this attached folder and stage edits or drafts across LumenStep." copy];
+            feedDoc->emptyHeading = [[NSString stringWithFormat:@"Work in %@", fLabel] copy];
+            feedDoc->emptySubtitle = [[NSString stringWithFormat:@"%@ can read the files in this folder. %@", who, promise] copy];
         } else {
-            feedDoc->emptyHeading = [@"Work across LumenStep with your subscription agent" copy];
-            feedDoc->emptySubtitle = [@"Your agent runs locally via its official CLI login and works with your apps to read or draft across Editor, Files, Calendar, Contacts, Mail, and Screen Inspect." copy];
+            feedDoc->emptyHeading = [@"What would you like to do?" copy];
+            feedDoc->emptySubtitle = [[NSString stringWithFormat:@"%@ works with your apps: Editor, Files, Calendar, Contacts and Mail. %@", who, promise] copy];
         }
-        y = 116.0;
 
-        BOOL notInst = !dictBool(prov, @"installed") || [authState isEqualToString:@"not_installed"] || [authState isEqualToString:@"missing"];
-        if (!inference && !isTestEnv && ([authState isEqualToString:@"needs_login"] || notInst)) {
+        if (unready) {
+            [feedDoc->emptyHeading release];
+            [feedDoc->emptySubtitle release];
+            feedDoc->emptyHeading = [@"Set up Assistant" copy];
+            feedDoc->emptySubtitle = [@"Use an AI subscription you already have, or a free model that runs on this computer and works offline." copy];
+        }
+        y = 60.0 + MAX(36.0, assistantTextHeight(feedDoc->emptySubtitle, LMFont(LMTypeLabelSize, NO), laneW)) + 20.0;
+        if (unready) {
             BOOL missing = notInst;
             AssistantFeedCard *card = [[AssistantFeedCard new] autorelease];
             card->isOnboarding = YES;
             card->selectableBody = YES;
-            card->title = [(missing ? [NSString stringWithFormat:@"%@ CLI is not installed yet", provName]
-                                    : [NSString stringWithFormat:@"Sign in to %@", provName]) copy];
+            card->title = [[NSString stringWithFormat:(missing ? @"Install %@" : @"Sign in to %@"), who] copy];
             NSString *hint = dictStr(prov, @"installHint");
             NSString *installCmd = dictStr(prov, @"installCommand");
-            card->body = [(missing ? ([installCmd length] ? [NSString stringWithFormat:@"Install runs the official installer in Terminal for your account only:\n%@", installCmd]
-                                      : [hint length] ? [NSString stringWithFormat:@"Install the official CLI in Terminal:\n%@", hint]
-                                                    : @"Install the official CLI binary on your PATH, then click Refresh.")
-                                   : @"Opens the official CLI browser login in Terminal. LumenStep never asks for or stores API keys.") copy];
+            card->body = [(!missing ? @"Terminal and your web browser open to sign in with the subscription you have. LumenStep never sees your password."
+                : [installCmd length] ? [NSString stringWithFormat:@"Terminal opens and runs the maker’s own installer, for your account only:\n%@", installCmd]
+                : [hint length] ? [NSString stringWithFormat:@"Run the maker’s own installer in Terminal:\n%@", hint]
+                : @"Follow the maker’s instructions to install it. Assistant notices when it is there.") copy];
             NSSize bodySz = [card layoutBody:card->body width:(laneW - 28.0) markdown:NO caption:YES];
             CGFloat cardH = MAX(118.0, 38.0 + bodySz.height + 46.0);
             card->frame = NSMakeRect(laneX, y, laneW, cardH);
@@ -3848,20 +3902,22 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
                     [installBtn setPrimary:YES];
                     [installBtn setTarget:self];
                     [installBtn setAction:@selector(installProviderClicked:)];
-                    [installBtn configure:dictStr(prov, @"id") label:@"Install in Terminal…" selected:NO palette:p];
+                    [installBtn configure:dictStr(prov, @"id") label:@"Install…" selected:NO palette:p];
+                    [installBtn setToolTip:[NSString stringWithFormat:@"Install %@", who]];  // the command is for this file, not for people
                     CGFloat iw = [installBtn fittingSize].width;
                     [installBtn setFrame:NSMakeRect(bx, by, iw, 30.0)];
                     [feedDoc addSubview:installBtn];
                     [feedButtons addObject:installBtn];
                     bx += iw + 8.0;
                 }
-                if ([hint length]) {
+                if ([hint length] && ![installCmd length]) {
                     LMBarButton *copyCmd = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
                     [copyCmd setIcon:LMIconCopy];
-                    [copyCmd setPrimary:![installCmd length]];
+                    [copyCmd setPrimary:YES];
                     [copyCmd setTarget:self];
                     [copyCmd setAction:@selector(copyTextButtonClicked:)];
                     [copyCmd configure:hint label:@"Copy Install Command" selected:NO palette:p];
+                    [copyCmd setToolTip:@"Copy the install command"];
                     CGFloat cw = [copyCmd fittingSize].width;
                     [copyCmd setFrame:NSMakeRect(bx, by, cw, 30.0)];
                     [feedDoc addSubview:copyCmd];
@@ -3873,18 +3929,29 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
                 [signBtn setPrimary:YES];
                 [signBtn setTarget:self];
                 [signBtn setAction:@selector(signInProviderClicked:)];
-                [signBtn configure:dictStr(prov, @"id") label:@"Sign In in Terminal…" selected:NO palette:p];
+                [signBtn configure:dictStr(prov, @"id") label:@"Sign In…" selected:NO palette:p];
+                [signBtn setToolTip:[NSString stringWithFormat:@"Sign in to %@", who]];
                 CGFloat sw = [signBtn fittingSize].width;
                 [signBtn setFrame:NSMakeRect(bx, by, sw, 30.0)];
                 [feedDoc addSubview:signBtn];
                 [feedButtons addObject:signBtn];
                 bx += sw + 8.0;
             }
+            LMBarButton *others = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+            [others setOutlined:YES];
+            [others setTarget:self];
+            [others setAction:@selector(manageModels:)];
+            [others configure:@"choices" label:@"Other Choices…" selected:NO palette:p];
+            [others setToolTip:@"See every agent, and the models that run on this computer, in System Settings"];
+            [others setFrame:NSMakeRect(bx, by, [others fittingSize].width, 30.0)];
+            [feedDoc addSubview:others];
+            [feedButtons addObject:others];
             y += cardH + 16.0;
         }
 
-        NSArray *starters = dictArr(t, @"starters");
-        if (![starters count]) {
+        // Suggestions wait until something can answer them.
+        NSArray *starters = unready ? [NSArray array] : dictArr(t, @"starters");
+        if (![starters count] && !unready) {
             starters = [NSArray arrayWithObjects:
                 @"Summarize my open Editor notes",
                 @"Check today's Calendar and unread Mail",
@@ -3974,7 +4041,10 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
                     card->bodyRect = NSMakeRect(laneX, cardTop + bodyTopOffset + 4.0 + topPad, laneW, MAX(18.0, bodySz.height));
                     innerH += 4.0 + topPad + MAX(18.0, bodySz.height) + botPad + 6.0;
                 }
-                if ([errTxt length]) innerH += 28.0;
+                if ([errTxt length]) {
+                    card->errorHeight = assistantTextHeight(errTxt, LMFont(LMTypeCaptionSize, YES), laneW);
+                    innerH += card->errorHeight + 10.0;
+                }
 
                 card->frame = NSMakeRect(laneX, cardTop, laneW, MAX(30.0, innerH));
                 [feedDoc->cards addObject:card];
@@ -3985,6 +4055,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
                     [copyBtn setTarget:self];
                     [copyBtn setAction:@selector(copyTextButtonClicked:)];
                     [copyBtn configure:([card->bodyStorage string] ?: txt) label:@"Copy" selected:NO palette:p];
+                    [copyBtn setToolTip:@"Copy this reply"];
                     CGFloat cw = [copyBtn fittingSize].width;
                     [copyBtn setFrame:NSMakeRect(laneX + laneW - cw, cardTop, cw, 24.0)];
                     [feedDoc addSubview:copyBtn];
@@ -4073,6 +4144,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     }
 
     // Inline Tier-3 Permission Approval Card
+    CGFloat approvalTop = 0.0, approvalHeight = 0.0;
     NSDictionary *pending = dictSub(t, @"pending_approval");
     if (pending) {
         NSString *pTitle = dictStr(pending, @"title");
@@ -4080,21 +4152,32 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         AssistantFeedCard *ac = [[AssistantFeedCard new] autorelease];
         ac->isApproval = YES;
         ac->selectableBody = ([pDetail length] > 0);
-        ac->title = [([pTitle length] ? pTitle : @"Permission Requested") copy];
+        ac->title = [([pTitle length] ? pTitle : @"Allow this?") copy];
         ac->body = [pDetail copy];
-        NSSize detSz = [ac layoutBody:pDetail width:(laneW - 28.0) markdown:NO caption:YES];
-        CGFloat detH = [pDetail length] ? MAX(20.0, MIN(120.0, detSz.height + 4.0)) : 22.0;
-        CGFloat cardH = 48.0 + detH + 42.0;
+        // Shown whole. The buttons come after it, so there is no yes to something further down.
+        NSSize detSz = [ac layoutRequest:pDetail width:(laneW - 28.0)];
+        CGFloat detH = detSz.height > 0.0 ? detSz.height + 4.0 : 0.0;
+        NSString *covers = dictStr(pending, @"tool_name");
+        if ([covers length])
+            ac->note = [([covers rangeOfString:@" "].location != NSNotFound
+                ? @"Allow in Thread covers this same request again, until the reply ends."
+                : @"Allow in Thread covers more requests of this kind, until the reply ends.") copy];
+        CGFloat noteH = assistantTextHeight(ac->note, LMFont(LMTypeCaptionSize, NO), laneW - 28.0);
+        CGFloat cardH = 36.0 + detH + (noteH > 0.0 ? noteH + 10.0 : 0.0) + 14.0 + 38.0;
         ac->frame = NSMakeRect(laneX, y, laneW, cardH);
         ac->bodyRect = NSMakeRect(laneX + 14.0, y + 36.0, laneW - 28.0, detH);
         [feedDoc->cards addObject:ac];
+        approvalTop = y;
+        approvalHeight = cardH;
 
         CGFloat by = y + cardH - 38.0;
         CGFloat bx = laneX + 14.0;
-        NSArray *specs = [NSArray arrayWithObjects:
+        NSMutableArray *specs = [NSMutableArray arrayWithObjects:
             [NSArray arrayWithObjects:@"Allow Once", @"allow_once", [NSNumber numberWithBool:YES], nil],
-            [NSArray arrayWithObjects:@"Allow in Thread", @"allow_thread", [NSNumber numberWithBool:NO], nil],
             [NSArray arrayWithObjects:@"Deny", @"deny", [NSNumber numberWithBool:NO], nil], nil];
+        // With nothing to remember, the answer can count only once.
+        if ([covers length])
+            [specs insertObject:[NSArray arrayWithObjects:@"Allow in Thread", @"allow_thread", [NSNumber numberWithBool:NO], nil] atIndex:1];
         for (NSArray *sp in specs) {
             LMBarButton *ab = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
             BOOL prim = [[sp objectAtIndex:2] boolValue];
@@ -4104,6 +4187,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
             [ab setTarget:self];
             [ab setAction:@selector(approvalButtonClicked:)];
             [ab configure:cmd label:[sp objectAtIndex:0] selected:NO palette:p];
+            [ab setToolTip:[sp objectAtIndex:0]];
             CGFloat aw = [ab fittingSize].width;
             [ab setFrame:NSMakeRect(bx, by, aw, 28.0)];
             [feedDoc addSubview:ab];
@@ -4121,7 +4205,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         AssistantFeedCard *qc = [[AssistantFeedCard new] autorelease];
         qc->isQuestion = YES;
         qc->selectableBody = ([qText length] > 0);
-        qc->title = [@"Clarification Needed" copy];
+        qc->title = [@"One question first" copy];
         qc->body = [qText copy];
         NSSize qSz = [qc layoutBody:qText width:(laneW - 28.0) markdown:NO caption:NO];
         CGFloat qTextH = [qText length] ? MAX(22.0, qSz.height + 4.0) : 22.0;
@@ -4199,8 +4283,28 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSSize room = [feedScroll contentSize];
     if (room.width > viewW || room.height > minH)
         [feedDoc setFrameSize:NSMakeSize(MAX(viewW, room.width), MAX(minH, room.height))];
+    if (room.width < viewW) {
+        // The scroller has just appeared and took some of the width. Lay out once more beside it.
+        feedOutdated = YES;
+        return;
+    }
     [feedDoc rebuildTranscriptAndRestoreThread:curThreadID previousRange:prevSelection];
     [feedDoc setNeedsDisplay:YES];
+    NSString *approvalID = dictStr(pending, @"id");
+    if ([approvalID length] && ![approvalID isEqualToString:shownApprovalID]) {
+        CGFloat visible = NSHeight([[feedScroll contentView] bounds]);
+        if (approvalHeight + 24.0 > visible) {
+            // Taller than the window: start at the question, not at its buttons.
+            stickToBottom = NO;
+            [[feedScroll contentView] scrollToPoint:NSMakePoint(0.0, MAX(0.0, approvalTop - 12.0))];
+            [feedScroll reflectScrolledClipView:[feedScroll contentView]];
+            [jumpLatestBtn setHidden:NO];
+        }
+    }
+    if (![approvalID isEqualToString:shownApprovalID ?: @""]) {
+        [shownApprovalID release];
+        shownApprovalID = [approvalID copy];
+    }
     if (stickToBottom && !feedDoc->trackingSelection && feedDoc->selRange.length == 0) {
         [self scrollToFeedBottom];
         [jumpLatestBtn setHidden:YES];

@@ -11,10 +11,11 @@ import hashlib
 import json
 from pathlib import Path
 
-VALUE_CHARS = 1600   # one value: a long command, or the start and the end of a file
+VALUE_CHARS = 1600   # one value: the start and the end of a file. What runs is shown whole
 LINE_CHARS = 200     # a value above this goes below the short ones
 MAX_VALUES = 40
 DETAIL_CHARS = 12_000
+COMMAND_CHARS = 32_000   # a command shows whole up to here. Above it nobody is asked, and it does not run
 HIDDEN = 'are not shown here'
 
 _TITLES = {
@@ -54,6 +55,9 @@ _LABELS = {
 _RUNS_ARGUMENTS = frozenset({'Bash', 'PowerShell', 'Shell', 'execute', 'projectcenter_build_project',
                              'widgets_install', 'widgets_update'})
 
+_COMMANDS = frozenset({'Bash', 'PowerShell', 'Shell', 'execute'})
+TOO_LONG = 'This command is too long to show the person in full, so it was not run. Split it into shorter ones.'
+
 
 def _clip(text: str, limit: int) -> str:
     if len(text) <= limit:
@@ -78,8 +82,11 @@ def _value(value) -> str:
     return json.dumps(value, ensure_ascii=False, indent=1)
 
 
-def describe(args: dict, *, notes: tuple[str, ...] = ()) -> str:
-    """Every argument, one to a line: short ones first in their own order, long ones below."""
+def describe(args: dict, *, notes: tuple[str, ...] = (), whole: bool = False) -> str:
+    """Every argument, one to a line: short ones first in their own order, long ones below.
+
+    `whole` leaves nothing out, however long.
+    """
     short, long = [], []
     for key, value in args.items():
         if value is None:
@@ -90,9 +97,11 @@ def describe(args: dict, *, notes: tuple[str, ...] = ()) -> str:
             short.append(f'{label}: {text}')
         else:
             # Indented, so a line of a file cannot pass for one of the labels above it.
-            body = _clip(text, VALUE_CHARS).replace('\n', '\n    ')
+            body = (text if whole else _clip(text, VALUE_CHARS)).replace('\n', '\n    ')
             long.append(f'{label}:\n    {body}')
     lines = [*notes, *short, *long]
+    if whole:
+        return '\n'.join(lines)
     if len(lines) > MAX_VALUES:
         lines = [*lines[:MAX_VALUES], f'… {len(lines) - MAX_VALUES} more details {HIDDEN} …']
     return _clip('\n'.join(lines), DETAIL_CHARS)
@@ -122,7 +131,10 @@ def grant(tool: str, args: dict) -> str:
 
 
 def request(tool: str, args: dict, *, home: Path | None = None) -> dict:
-    """The arguments for a conversation's permission requester."""
+    """The arguments for a conversation's permission requester.
+
+    Raises PermissionError for a command too long for a person to be shown all of it.
+    """
     notes = []
     if tool == 'files_write_text' and home is not None:
         try:
@@ -139,4 +151,8 @@ def request(tool: str, args: dict, *, home: Path | None = None) -> dict:
         bundle = args['bundle']
         shown = {'name': bundle.get('name'), 'may_use': bundle.get('grants') or 'Nothing private',
                  'gets_its_data_from': bundle.get('source') or 'Itself', **args}
-    return dict(title=title(tool, args), detail=describe(shown, notes=tuple(notes)), tool_name=grant(tool, args))
+    command = tool in _COMMANDS
+    detail = describe(shown, notes=tuple(notes), whole=command)
+    if command and len(detail) > COMMAND_CHARS:
+        raise PermissionError(TOO_LONG)
+    return dict(title=title(tool, args), detail=detail, tool_name=grant(tool, args))

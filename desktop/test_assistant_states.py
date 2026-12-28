@@ -1,0 +1,167 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Drive the real Assistant for desktop/assistant-states-test. The broker here is a stand-in.
+
+First use, a question that is longer than the window, a failed reply and a conversation the
+window already has. Pictures of each in light and dark go to build/assistant-states/.
+"""
+import io
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import testenv
+
+testenv.isolate(integration=True)
+
+import assistant_approvals
+
+CLAUDE = {'id': 'claude', 'name': 'Claude Code', 'protocol': 'claude_stream', 'installed': True, 'authState': 'signed_in'}
+ABSENT = CLAUDE | {'installed': False, 'authState': 'not_installed',
+                   'installCommand': 'curl -fsSL https://claude.example.invalid/install.sh | bash', 'installHint': 'x'}
+SIGNED_OUT = CLAUDE | {'authState': 'needs_login'}
+TALK = [{'id': 'm1', 'role': 'user', 'text': 'Tidy the notes in my project'},
+        {'id': 'm2', 'role': 'assistant', 'provider': 'claude', 'text': 'I will sort them by month first.'}]
+FAILED = TALK[:1] + [{'id': 'm3', 'role': 'assistant', 'provider': 'claude', 'text': '', 'error': (
+    'Claude Code stopped before it finished. It said: “You have used all the messages in your plan for now. '
+    'More are available at 5 pm. You can also choose another model for this conversation.”')}]
+SCRIPT = '\n'.join(f'mv "notes/{n:02}.md" "notes/2026/{n:02}.md"' for n in range(1, 60))
+
+
+def thread(**values) -> dict:
+    return {'id': 't-1', 'numeric_id': 1, 'title': 'New Thread', 'provider': 'claude', 'mode': 'safe', 'messages': [],
+            'starters': ['Summarize my open Editor notes', "Check today's Calendar and unread Mail"], **values}
+
+
+def asking(tool: str, args: dict, **values) -> dict:
+    return thread(title='Tidy the notes in my project', messages=TALK, running=True, pending_approval={
+        'id': f'perm-{tool}-{len(str(args))}', **assistant_approvals.request(tool, args), **values})
+
+
+def main(out: Path) -> None:
+    from PIL import Image
+
+    runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(runtime / 'lumen-assistant.sock'))
+    server.listen()
+    heard: list[dict] = []
+
+    def appearance(mode: str) -> None:
+        (runtime / 'lumen-appearance').write_text(f'{mode} 1766D8 0')
+
+    appearance('light')
+    app = subprocess.Popen(['/out/LumenAssistant.app/LumenAssistant', '-GSBackend', 'libgnustep-wayland',
+                            '-GSTheme', '/work/build/Lumen.theme', '-GSSuppressAppIcon', 'YES'],
+                           env=os.environ | {'LUMEN_SESSION': '1'},  # loads the accessibility bridge
+                           stderr=(out / 'app.log').open('w'))
+    server.settimeout(15)
+    broker, _ = server.accept()
+
+    def listen() -> None:
+        for line in broker.makefile('rb'):
+            heard.append(json.loads(line))
+
+    threading.Thread(target=listen, daemon=True).start()
+
+    def show(active: dict, provider: dict = CLAUDE, pause: float = .5) -> None:
+        state = {'op': 'state', 'threads': [active], 'active_thread_id': active['id'], 'providers': [provider],
+                 'raise_window': False, 'mcp_enabled': True}
+        broker.sendall(json.dumps(state).encode() + b'\n')
+        time.sleep(pause)
+
+    def screen(name: str) -> Image.Image:
+        png = subprocess.check_output(['grim', '-'])
+        (out / f'{name}.png').write_bytes(png)
+        return Image.open(io.BytesIO(png)).convert('RGB')
+
+    def both(name: str) -> None:
+        for mode in ('light', 'dark'):
+            appearance(mode)
+            time.sleep(.6)
+            screen(f'{name}-{mode}')
+        appearance('light')
+        time.sleep(.3)
+
+    def frame(name: str, wanted: bool = True) -> list | None:
+        """Where a control is in the window, from the accessibility tree."""
+        probe = subprocess.run([sys.executable, '-B', str(Path(__file__).with_name('test_assistant_drivers.py')),
+                                'extents', 'Assistant', name], capture_output=True, text=True, timeout=20)
+        assert (probe.returncode == 0) == wanted, f'{name}: {probe.stderr[-1500:]}'
+        return json.loads(probe.stdout) if wanted else None
+
+    pointer = subprocess.Popen([sys.executable, '-B', str(Path(__file__).with_name('pointer.py'))],
+                               stdin=subprocess.PIPE, text=True)
+
+    def point(command: str, pause: float = .05) -> None:
+        print(command, file=pointer.stdin, flush=True)
+        time.sleep(pause)
+
+    def click(name: str) -> None:
+        x, y, w, h = frame(name)
+        # The window opens in the middle, 880 by 640 at 280,154 with its header.
+        point(f'{round((280 + x + w / 2) * 1600 / 1440)} {round((154 + y + h / 2) * 1000 / 900)}', .2)
+        point('down')
+        point('up', .4)
+
+    time.sleep(1)
+    assert {'op': 'keeps_messages'} in heard, heard
+
+    # First use: one thing to do, and nothing that cannot work yet.
+    show(thread(), ABSENT)
+    both('first-use')
+    frame('Summarize my open Editor notes', wanted=False)
+    click('Install Claude Code')
+    assert heard[-1] == {'op': 'install_provider', 'provider': 'claude'}, heard[-1]
+    show(thread(), SIGNED_OUT)
+    both('signed-out')
+    click('See every agent, and the models that run on this computer, in System Settings')
+    assert heard[-1] == {'op': 'open_settings'}, heard[-1]
+    show(thread())
+    both('ready')
+
+    # A question shows everything, and its buttons come after all of it.
+    show(asking('Bash', {'command': 'git log --oneline -20', 'description': 'Look at recent changes'}))
+    both('asks')
+    frame('allow_once', wanted=False)  # a control is named in words, never by its command
+    click('Allow in Thread')
+    assert heard[-1]['decision'] == 'allow_thread', heard[-1]
+    show(thread(title='Tidy the notes in my project', messages=TALK))
+    show(asking('Bash', {'command': SCRIPT, 'description': 'Sort the notes'}))
+    feed = (506, 246, 1160, 640)  # without the insertion point, which blinks
+    top = screen('asks-long-light').crop(feed)
+    seen = frame('Allow Once')
+    assert seen[1] > 640, f'The buttons {seen} are in view before the end of the command'
+    time.sleep(.3)
+    show(asking('Bash', {'command': SCRIPT, 'description': 'Sort the notes'}))
+    assert screen('asks-long-again').crop(feed).tobytes() == top.tobytes(), 'More news moved the question'
+    click('Jump to latest message')
+    screen('asks-long-end-light')
+    click('Deny')
+    assert heard[-1]['decision'] == 'deny', heard[-1]
+    show(thread(title='Tidy the notes in my project', messages=TALK))
+    # An answer that can count only once offers nothing else.
+    show(asking('Bash', {'command': 'ls'}, tool_name=''))
+    frame('Allow in Thread', wanted=False)
+
+    # A failure is readable to its last word.
+    show(thread(title='Tidy the notes in my project', messages=FAILED, draft_text='Tidy the notes in my project'))
+    both('failed')
+
+    # Messages the window has are left out, and stay on screen.
+    show(thread(title='Tidy the notes in my project', messages=TALK))
+    whole = screen('kept-before').crop((520, 230, 1140, 560)).tobytes()
+    kept = thread(title='Tidy the notes in my project', messages_kept=True)
+    kept.pop('messages')
+    show(kept)
+    assert screen('kept-after').crop((520, 230, 1140, 560)).tobytes() == whole, 'The conversation was lost'
+    assert app.poll() is None, 'Assistant quit'
+    print('First use, questions, a failure and kept messages')
+
+
+if __name__ == '__main__':
+    main(Path(sys.argv[1]))
