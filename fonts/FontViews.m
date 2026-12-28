@@ -1649,7 +1649,6 @@ static int specimenSize(id value) {
     [copyName setIcon:NSWidth(copySlot) >= 98*scale ? LMIconCopy : -1];
     [copyName configure:@"Copy font name" label:tiny ? @"Copy" : @"Copy name" selected:NO palette:p];
     BOOL saved = [catalog isFavoriteFamily:[family name]];
-    [favorite setIcon:NSWidth(LMGridCell(group,2,1,0,gap)) >= 98*scale ? LMIconStar : -1];
     [favorite configure:saved ? @"Remove from Favorites" : @"Add to Favorites"
         label:saved ? @"Saved" : tiny ? @"Save" : @"Favorite" selected:saved palette:p];
     [favorite setEnabled:!job]; [remove setEnabled:!job && !retryDirectory];
