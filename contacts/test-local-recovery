@@ -214,6 +214,16 @@ xdotool key ctrl+w
 timeout 5 tail --pid="$pid" -f /dev/null
 wait "$pid"
 
+# Photos that would crash GNUstep are left out, and the names stay.
+/tmp/recovery damaged
+open_contacts
+xdotool key Down sleep .2 key Down sleep .3
+shot damaged-photos
+kill -0 "$pid"
+xdotool key ctrl+w
+timeout 5 tail --pid="$pid" -f /dev/null
+wait "$pid"
+
 # An address book that cannot be read is said to be, and never written over.
 cp /tmp/pristine "$path"
 book="$HOME/GNUstep/Library/LumenContacts/AddressBook.plist"

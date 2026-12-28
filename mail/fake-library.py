@@ -52,6 +52,9 @@ def lake_picture():
 
 
 LAKE = lake_picture()
+# Either crashes GNUstep when it is given to NSImage: a GIF with no colors, and a TIFF for more than 4 GB.
+DAMAGED = {"gif": base64.b64encode(b"GIF89a\2\0\2\0\0\0\0,\0\0\0\0\2\0\2\0\0\2\2\x84Q\0;").decode(),
+           "tiff": base64.b64encode(b"II+\0\x08\0\0\0" + b"\xff" * 64).decode()}
 EXHIBITION = """<!DOCTYPE html>
 <html><body style="margin:0;background:#fcf6ed;color:#18394d">
 <table width="100%" cellspacing="0" cellpadding="0">
@@ -232,6 +235,10 @@ def handle(req):
                     if req.get("format") == "html":
                         result["markup"] = EXHIBITION
                         result["inlineImages"] = {"lake": LAKE}
+                elif r["id"] == "m3" and req.get("format") == "html":
+                    result.update(hasHTML=True, inlineImages=dict(DAMAGED, lake=LAKE), markup=(
+                        '<h2>Three pictures</h2><p><img src="cid:gif" alt="Damaged chart"></p>'
+                        '<p><img src="cid:tiff" alt="Damaged scan"></p><img src="cid:lake" width="600">'))
                 elif r["id"] == "m2" and req.get("format") == "html":
                     result.update(hasHTML=True, markup="<html><div hidden>Malformed")
                 return {"row": result}

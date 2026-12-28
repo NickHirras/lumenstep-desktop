@@ -604,6 +604,16 @@ outbox_session() {
     quit_app
 }
 
+damaged_pictures_session() {
+    launch
+    expect 'Mail view: Inbox rows=50'
+    # What cannot be shown is named, what can be is shown, and Mail stays open.
+    mark; click 440 434; expect 'Mail format: HTML remote=0'
+    shot damaged-pictures
+    kill -0 "$app_pid"
+    quit_app
+}
+
 unreached_session() {
     local before
     before=$(writes send)
@@ -733,6 +743,8 @@ progressive_session
 echo "Progressive HTML passed"
 outbox_session
 echo "Paused Outbox, lost acknowledgement and Check Sent passed"
+damaged_pictures_session
+echo "Damaged pictures passed"
 unreached_session
 echo "Message that never left passed"
 attachment_close_session

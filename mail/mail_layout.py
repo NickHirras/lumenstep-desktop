@@ -85,11 +85,13 @@ def layout(data, images, remote, pending=False):
 def raster(blob):
     """Allow only bounded raster pictures. Flatten animation and discard metadata."""
     from io import BytesIO
-    from PIL import Image
+    from PIL import Image, ImageOps
     raw = base64.b64decode(blob, validate=True)
     with Image.open(BytesIO(raw), formats=['PNG', 'JPEG', 'GIF', 'WEBP']) as im:
         if im.width * im.height > 8_000_000 or max(im.size) > 8192:
             raise ValueError('Oversized picture')
+        # A phone stores a portrait photo on its side, with a note that says so.
+        im = ImageOps.exif_transpose(im)
         im.thumbnail((1600, 2400))
         result = BytesIO()
         im = im.convert('RGBA' if im.has_transparency_data else 'RGB')

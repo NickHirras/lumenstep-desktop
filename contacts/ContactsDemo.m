@@ -13,6 +13,7 @@
 #import "LMAddresses.inc"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenPeople.h"
+#import "../kit/LumenPhoto.h"
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenLayout.h"
 #import "../kit/LumenAccessibleCollection.h"
@@ -354,55 +355,15 @@ static CGFloat drawWrappedSemanticLabel(NSString *text, NSRect area, CGFloat fon
     return [lines count] * lineH;
 }
 
-// The middle square of an ordinary color picture, averaged down. Nil for other kinds.
-// Drawing the whole of it instead would leave GNUstep holding a full-size copy.
-static NSBitmapImageRep *middleSquare(NSBitmapImageRep *from, NSInteger size) {
-    if (![from isKindOfClass:[NSBitmapImageRep class]]) return nil;
-    NSInteger parts = [from samplesPerPixel], stride = [from bytesPerRow], step = [from bitsPerPixel] / 8;
-    if ([from bitsPerSample] != 8 || [from isPlanar] ||
-        parts != ([from hasAlpha] ? 4 : 3) || ([from bitmapFormat] & ~NSAlphaNonpremultipliedBitmapFormat) ||
-        ![[NSArray arrayWithObjects:NSCalibratedRGBColorSpace,NSDeviceRGBColorSpace,nil]
-            containsObject:[from colorSpaceName]]) return nil;
-    NSInteger side = MIN([from pixelsWide], [from pixelsHigh]);
-    const uint8_t *in = [from bitmapData] + ([from pixelsHigh] - side) / 2 * stride + ([from pixelsWide] - side) / 2 * step;
-    NSBitmapImageRep *to = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:size pixelsHigh:size
-        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:[from colorSpaceName]
-        bytesPerRow:size * 4 bitsPerPixel:32] autorelease];
-    uint8_t *out = [to bitmapData];
-    BOOL plain = ([from bitmapFormat] & NSAlphaNonpremultipliedBitmapFormat) != 0;
-    for (NSInteger y = 0; y < size; y++) for (NSInteger x = 0; x < size; x++, out += 4) {
-        NSInteger top = y * side / size, bottom = (y + 1) * side / size;
-        NSInteger left = x * side / size, right = (x + 1) * side / size;
-        uint64_t sum[4] = {0, 0, 0, 0}, count = (uint64_t)((bottom - top) * (right - left));
-        for (NSInteger row = top; row < bottom; row++) {
-            const uint8_t *px = in + row * stride + left * step;
-            for (NSInteger column = left; column < right; column++, px += step) {
-                unsigned alpha = parts == 4 ? px[3] : 255, weight = plain ? alpha : 255;
-                for (int i = 0; i < 3; i++) sum[i] += px[i] * weight;
-                sum[3] += alpha;
-            }
-        }
-        for (int i = 0; i < 3; i++) out[i] = (uint8_t)(sum[i] / (count * 255));
-        out[3] = (uint8_t)(sum[3] / count);
-    }
-    return to;
-}
-
-// A picture as the avatar needs it: twice the card's largest, so it stays sharp at 200%. A
-// photo from a camera takes tens of megabytes once it is decoded, and only this is kept.
+// A picture as the avatar needs it, upright and at twice the card's largest, so it stays sharp at
+// 200%. A photo from a camera takes tens of megabytes once it is decoded, and only this is kept.
+// Nil for one that is damaged or no picture.
 static NSImage *avatarPhoto(NSData *data) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
-    NSImage *whole = [[[NSImage alloc] initWithData:data] autorelease], *kept = nil;
-    CGFloat side = MIN([whole size].width, [whole size].height);
-    NSBitmapImageRep *rep = (NSBitmapImageRep *)[[whole representations] firstObject];
-    NSInteger limit = 144;
-    if (side > 0 && MIN([rep pixelsWide], [rep pixelsHigh]) > limit && (rep = middleSquare(rep, limit))) {
-        kept = [[NSImage alloc] initWithSize:NSMakeSize(limit, limit)];
-        [rep setSize:[kept size]];
-        [kept addRepresentation:rep];
-    } else if (side > 0) kept = [whole retain];
+    LMPhotoFacts facts;
+    NSImage *image = [LMPhotoMake(data, 288, &facts) retain];
     [pool drain];
-    return [kept autorelease];
+    return [image autorelease];
 }
 
 static NSImage *personPhoto(ADPerson *person) {

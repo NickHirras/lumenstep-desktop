@@ -85,6 +85,22 @@ class Layout(unittest.TestCase):
         self.assertIn("Chart", page.get_text())
         self.assertFalse(page.get_image_mapping())
 
+    def test_damaged_pictures_and_a_portrait_photo(self):
+        # The GIF has no colors and the TIFF is one for more than 4 GB. Either crashes a GNUstep app.
+        turned = BytesIO()
+        note = Image.Exif()
+        note[0x112] = 6
+        Image.new("RGB", (260, 110), "teal").save(turned, "JPEG", exif=note)
+        damaged = {"gif": b"GIF89a\2\0\2\0\0\0\0,\0\0\0\0\2\0\2\0\0\2\2\x84Q\0;",
+                   "tiff": b"II+\0\x08\0\0\0" + b"\xff" * 64, "photo": turned.getvalue()}
+        meta, page = self.page(dict(markup='<p>Report</p><img alt="Chart" src="cid:gif">'
+                                           '<img alt="Scan" src="cid:tiff"><img src="cid:photo">',
+                                    inline={k: base64.b64encode(v).decode() for k, v in damaged.items()}))
+        self.assertIn("Report", page.get_text())
+        self.assertIn("Scan", page.get_text())
+        areas = [image.area for image in page.get_image_mapping()]
+        self.assertTrue(any(a.y2 - a.y1 > a.x2 - a.x1 for a in areas), "The portrait photo lies on its side")
+
     def test_slow_pictures_do_not_block_reading(self):
         # Hold two downloads until the early PDF is actually readable.
         from mail_pictures import _Batch
