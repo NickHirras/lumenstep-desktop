@@ -15,6 +15,9 @@ static int testRename(int a, const char *from, int b, const char *to, unsigned f
     return renameat2(a,from,b,to,flags);
 }
 #define renameat2 testRename
+#include <time.h>
+static time_t later;
+#define time(at) (time(at) + later)
 #import "../kit/LumenKit.h"
 #import "../kit/LumenSelection.h"
 #import "LMFSNode.h"
@@ -59,6 +62,35 @@ static void testLinks(void)
     sh(@"test \"$(readlink copy/out)\" = ../private; test \"$(readlink copy/days/loop)\" = ..; test -L copy/dead;"
         "test \"$(stat -c %a%Y copy/days/one)\" = \"$(stat -c %a%Y trip/days/one)\";"
         "test \"$(stat -c %Y copy/days)\" = \"$(stat -c %Y trip/days)\"; test \"$(stat -c %a copy/run)\" = 755; test ! -e copy/pipe");
+}
+
+// A drive pulled out while something was copied to it keeps a hidden half of
+// it. The next copy into that folder clears it away, and nothing else.
+static void testLeftBehind(void)
+{
+    #define STAGE(n) ".lumen-transfer-0A000000-0000-4000-8000-00000000000" #n
+    sh(@"mkdir left; cd left; echo one > one; mkdir keep; echo mine > keep/file; ln -s ../keep link;"
+        "for n in 1 2 3 4 5; do mkdir -p " STAGE() "$n/data; echo half > " STAGE() "$n/data/a; done;"
+        "touch " STAGE(1) "/held " STAGE(2) "/held " STAGE(3) "/held; ln -s ../../../keep " STAGE(1) "/data/out;"
+        "chmod 0 " STAGE(1) "/data/a; echo letter > " STAGE(3) "/letter; ln -s keep " STAGE(6) "; ln -s ../keep " STAGE(5) "/held;"
+        "mkdir .lumen-transfer-mine .lumen-rename-0A000000-0000-4000-8000-000000000001; echo x > " STAGE(7));
+    int busy = treeOpenFolder(AT_FDCWD,[at(@"left/" STAGE(2)) fileSystemRepresentation]);
+    assert(busy >= 0 && !flock(busy,LOCK_EX|LOCK_NB));  // another Files is copying
+    assert(![job(FilesCopy,at(@"left/one"),at(@"left/two")) run]);
+    // 1 was held and is not any more. 4 is from before folders were held.
+    sh(@"cd left; test ! -e " STAGE(1) "; test -e " STAGE(2) "/data/a; test -e " STAGE(3) "/letter; test -e " STAGE(4) "/data/a;"
+        "test -L " STAGE(6) "; test -f " STAGE(7) "; test -d .lumen-transfer-mine; test -d .lumen-rename-*1; test -e keep/file; test -e two");
+    // Once is enough while all goes well, and a copy that fails has another look.
+    sh(@"mkdir left/" STAGE(1) "; touch left/" STAGE(1) "/held");
+    assert(![job(FilesCopy,at(@"left/one"),at(@"left/three")) run] && there(at(@"left/" STAGE(1))));
+    FilesTransfer *stopped = job(FilesCopy,at(@"left/one"),at(@"left/four"));
+    g_cancellable_cancel(stopped->cancel);
+    assert([stopped copyAndVerify:NO]);
+    later = 25 * 60 * 60;
+    assert(![job(FilesCopy,at(@"left/one"),at(@"left/four")) run]);
+    later = 0;
+    sh(@"cd left; test ! -e " STAGE(1) "; test ! -e " STAGE(4) "; test -e " STAGE(2) "/data/a; test -e keep/file; test \"$(cat four)\" = one");
+    close(busy);
 }
 
 static void testMoves(void)
@@ -234,6 +266,7 @@ int main(void)
     setenv("LUMEN_TRASH",[at(@"data/Trash/files") fileSystemRepresentation],1);
     sh(@"mkdir -p data/Trash/files data/Trash/info");
     testLinks();
+    testLeftBehind();
     testMoves();
     testRoom();
     testStops();

@@ -351,8 +351,9 @@ static void enterPlace(gpointer data)
     if (!failure && !sameDrive(drive)) failure = [self driveChanged];
     NSString *tmp = [parent stringByAppendingPathComponent:[@".lumen-transfer-" stringByAppendingString:[[NSUUID UUID] UUIDString]]];
     NSString *stage = [tmp stringByAppendingPathComponent:@"data"];
-    int out = -1;
-    if (!failure && (mkdir([tmp fileSystemRepresentation],0700) ||
+    int out = -1, held = -1;
+    if (!failure) treeSweepFolder(parent,destinationID,cancel);
+    if (!failure && ((held = treeStage(tmp)) < 0 ||
         (out = open([stage fileSystemRepresentation],O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0666)) < 0))
         failure = @"Cannot save an image in this folder.";
     char *data = malloc(Chunk);
@@ -395,8 +396,9 @@ static void enterPlace(gpointer data)
         collision = errno == EEXIST;
         failure = collision ? @"That name is already in use" : @"The image could not be saved.";
     }
-    unlink([stage fileSystemRepresentation]);
-    rmdir([tmp fileSystemRepresentation]);
+    if (held >= 0) close(held);
+    treeDiscard(tmp);
+    if (failure) treeSweepAgain();
     return failure;
 }
 

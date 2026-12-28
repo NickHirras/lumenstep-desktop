@@ -730,6 +730,7 @@ static void filesTreeProgress(void *context)
     NSString *tmp = [parent stringByAppendingPathComponent:
         [@".lumen-transfer-" stringByAppendingString:[[NSUUID UUID] UUIDString]]];
     NSString *stage = [tmp stringByAppendingPathComponent:@"data"];
+    treeSweepFolder(parent,destinationID,cancel);
     FilesTree t = { .cancel = cancel };
     int from = treeFolderOf(source), to = -1;
     BOOL staged = NO, ok = from >= 0 && treeMeasure(from,treeLeaf(source),&t);
@@ -747,13 +748,13 @@ static void filesTreeProgress(void *context)
                 [source lastPathComponent],formatByteSize(t.bytes),place,
                 formatByteSize((unsigned long long)room.f_bavail * room.f_frsize)];
         }
-        ok = staged = !mkdir([tmp fileSystemRepresentation],0700);
-        if (!ok) treeFail(&t,errno,NO,treeLeaf(source));
+        to = treeStage(tmp);
+        staged = YES;
+        ok = to >= 0 || treeFail(&t,errno,NO,treeLeaf(source));
     }
     if (ok) {
-        to = open([tmp fileSystemRepresentation],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
         [self startTree:&t total:t.bytes bytes:YES];
-        ok = to >= 0 ? treeCopy(from,treeLeaf(source),to,"data",&t) : treeFail(&t,errno,NO,treeLeaf(source));
+        ok = treeCopy(from,treeLeaf(source),to,"data",&t);
         subCompleted = t.done;
         tree = NULL;
     }
@@ -791,6 +792,7 @@ static void filesTreeProgress(void *context)
     if (from >= 0) close(from);
     if (to >= 0) close(to);
     if (staged) treeDiscard(tmp);
+    if (failure) treeSweepAgain();
     if (failure || !move) return failure;
     committed = [fileStamp(target,NO) copy];
     return [self removeOriginal];

@@ -4,9 +4,11 @@
 // followed, so nothing outside the item is read, changed or removed, whatever
 // happens to the folders meanwhile. Runs on the worker only.
 #include <dirent.h>
+#include <pthread.h>
 #include <sys/file.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
+#include <sys/vfs.h>
 #include <sys/xattr.h>
 
 enum { FilesTreeChanged = -1, FilesTreeStopped = -2, FilesTreeLink = -3 };
@@ -343,6 +345,92 @@ static void treeDiscard(NSString *folder)
         treeRemove(parent,treeLeaf(folder),-1,NULL,st.st_dev,&t);
     }
     close(parent);
+}
+
+// ---- The working folder --------------------------------------------------------
+
+// What is copied is put together in a hidden folder beside its destination. The
+// folder is locked for as long as that takes, and "held" inside says that it was.
+static int treeStage(NSString *folder)
+{
+    if (mkdir([folder fileSystemRepresentation],0700)) return -1;
+    int fd = treeOpenFolder(AT_FDCWD,[folder fileSystemRepresentation]);
+    if (fd >= 0 && !flock(fd,LOCK_EX|LOCK_NB)) {
+        int mark = openat(fd,"held",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+        if (mark >= 0) close(mark);
+    }
+    return fd;
+}
+
+// Whether another computer may be writing here, whose locks do not show.
+static BOOL treeShared(int fd)
+{
+    static const unsigned int kinds[] = { 0x6969, 0x517b, 0xff534d42, 0xfe534d42, 0x65735546, 0x01021997, 0x00c36400 };
+    struct statfs fs;
+    if (fstatfs(fd,&fs)) return YES;
+    for (size_t i = 0; i < sizeof kinds / sizeof *kinds; i++) if ((unsigned int)fs.f_type == kinds[i]) return YES;
+    return NO;
+}
+
+// A drive that is pulled out, or a session that ends, leaves the working folder
+// behind, hidden and as large as the copy was. Removes the ones in an open
+// folder that nobody works on any more: held once and not locked now, or, where
+// that cannot be told, unchanged for a day. An original is only removed once its
+// copy has left the working folder, so what is in there was never the only one.
+static void treeSweep(int parent, GCancellable *cancel)
+{
+    static const char prefix[] = ".lumen-transfer-";
+    size_t count;
+    char **names = treeNames(parent,&count);
+    struct stat home, st;
+    if (names && !fstat(parent,&home)) for (size_t i = 0; i < count; i++) {
+        const char *name = names[i];
+        const char *made = name + sizeof prefix - 1;     // an identifier of 36 letters, as treeStage gets it
+        if (strncmp(name,prefix,sizeof prefix - 1) || strlen(made) != 36 || strspn(made,"0123456789ABCDEFabcdef-") != 36) continue;
+        int fd = treeOpenFolder(parent,name);
+        if (fd < 0) continue;
+        BOOL dead = !fstat(fd,&st) && st.st_uid == geteuid() && st.st_dev == home.st_dev && !flock(fd,LOCK_EX|LOCK_NB), held = NO;
+        size_t inside = 0;
+        char **parts = dead ? treeNames(fd,&inside) : NULL;
+        dead = dead && parts;
+        for (size_t j = 0; dead && j < inside; j++) {
+            held |= !strcmp(parts[j],"held");
+            dead = !strcmp(parts[j],"held") || !strcmp(parts[j],"data");
+        }
+        if (parts) treeForget(parts,inside);
+        if (dead && (!held || treeShared(fd))) {
+            FilesTree age = { .cancel = cancel };
+            dead = treeMeasure(parent,name,&age) && age.newest.tv_sec < time(NULL) - 24 * 60 * 60;
+        }
+        if (dead) {
+            FilesTree t = { .cancel = cancel, .newest = { LONG_MAX, 0 }, .unlinked = [NSMutableSet set] };
+            treeRemove(parent,name,-1,NULL,home.st_dev,&t);
+        }
+        close(fd);
+    }
+    if (names) treeForget(names,count);
+}
+
+// Before something is written to a folder. Once is enough until a copy fails.
+static NSString *treeSwept;
+static pthread_mutex_t treeSweeping = PTHREAD_MUTEX_INITIALIZER;
+static void treeSweepFolder(NSString *folder, NSString *identity, GCancellable *cancel)
+{
+    pthread_mutex_lock(&treeSweeping);
+    BOOL known = identity && [identity isEqual:treeSwept];
+    if (!known) { [treeSwept release]; treeSwept = [identity copy]; }
+    pthread_mutex_unlock(&treeSweeping);
+    int fd = known ? -1 : treeOpenFolder(AT_FDCWD,[folder fileSystemRepresentation]);
+    if (fd < 0) return;
+    treeSweep(fd,cancel);
+    close(fd);
+}
+static void treeSweepAgain(void)
+{
+    pthread_mutex_lock(&treeSweeping);
+    [treeSwept release];
+    treeSwept = nil;
+    pthread_mutex_unlock(&treeSweeping);
 }
 
 // ---- In plain words --------------------------------------------------------------
