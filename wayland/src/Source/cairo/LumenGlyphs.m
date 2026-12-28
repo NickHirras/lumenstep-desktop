@@ -247,6 +247,13 @@ static BOOL isEmoji(const unichar *text, NSUInteger length)
     return NO;
 }
 
+// Whether the font has no glyph for a character it should draw. GNUstep would show "?".
+static BOOL lacks(GSFontInfo *font, unichar c)
+{
+    return c >= 0x80 && c != NSAttachmentCharacter && [font glyphForCharacter:c] == NSNullGlyph
+        && ![[NSCharacterSet controlCharacterSet] characterIsMember:c];
+}
+
 // Widen a range so that every cluster it touches is whole.
 static NSRange wholeClusters(NSString *string, NSRange range)
 {
@@ -263,7 +270,11 @@ static void generateGlyphs(id self, SEL _cmd, id <NSGlyphStorage> storage, NSUIn
                            NSUInteger *glyph, NSUInteger *index)
 {
     NSUInteger start = *index, end = start + count, plain = start;
-    NSString *string = [[storage attributedString] string];
+    NSAttributedString *attributed = [storage attributedString];
+    NSString *string = [attributed string];
+    // GNUstep asks for one run at a time, so one font covers the range.
+    NSFont *face = count ? [attributed attribute:NSFontAttributeName atIndex:start effectiveRange:NULL] : nil;
+    GSFontInfo *font = [face ?: [NSFont userFontOfSize:0] fontInfo];
     NSRange text = wholeClusters(string, NSMakeRange(start, count));
     NSMutableData *data = nil;
     unichar local[256], *characters = local;
@@ -277,7 +288,7 @@ static void generateGlyphs(id self, SEL _cmd, id <NSGlyphStorage> storage, NSUIn
     [string getCharacters:characters range:text];
     NSUInteger i = 0;
     // BMP emoji such as U+2705 start at U+231A.
-    while (i < text.length && characters[i] < 0x231a && !joins(characters[i])) i++;
+    while (i < text.length && characters[i] < 0x231a && !joins(characters[i]) && !lacks(font, characters[i])) i++;
     if (i == text.length) {
         generatePlain(self, _cmd, storage, count, glyph, index);
         [data release];
@@ -308,6 +319,8 @@ static void generateGlyphs(id self, SEL _cmd, id <NSGlyphStorage> storage, NSUIn
             special = hiddenGlyph();
         } else if (c > 0xffff) {
             used = 2;
+            special = clusterGlyph(here, used, c, NO);
+        } else if (lacks(font, here[0])) {
             special = clusterGlyph(here, used, c, NO);
         } else {
             at++;

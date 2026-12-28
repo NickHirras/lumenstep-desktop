@@ -3601,7 +3601,7 @@ static NSMutableDictionary *fieldHistories;
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
     pillOpt([self bounds], LMRadiusSelection, p.accentFill, 0);
-    LMLabel(@"✓", 4, 1, LMSizeIcon-4, LMTypeLabelSize, YES, p.onAccent);
+    LMDrawIcon(LMIconCheck, NSInsetRect([self bounds], LMSpace1, LMSpace1), rgb(p.onAccent), NO);
 }
 @end
 
@@ -3867,7 +3867,8 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
                               LMRadiusSelection, p.accentSoft, 0);
         unsigned int color = [item isEnabled] ? p.ink : p.disabledText;
         CGFloat left = menu ? LMMenuCheck : 15, right = [self trailingFor:item];
-        if ([item state] == NSOnState) LMLabel(@"✓", 8, y+7, 17, 13, NO, color);
+        if ([item state] == NSOnState)
+            LMDrawIcon(LMIconCheck, R(8, y+(LMMenuRow-14)/2, 14, 14), rgb(color), NO);
         NSString *shortcut = [self shortcutFor:item];
         if ([item submenu]) LMLabel(opensLeft ? @"‹" : @"›", w-22, y+4, 17, 17, NO, color);
         else if (shortcut) {

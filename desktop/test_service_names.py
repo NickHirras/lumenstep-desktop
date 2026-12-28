@@ -134,9 +134,10 @@ class ServiceNames(unittest.TestCase):
             self.assertIn(words, searched[key][1], key)
 
     def test_marks_the_typeface_lacks_are_drawn(self):
-        """Google Sans Flex has no check mark or dot, and GNUstep shows “?” for either. LMDrawIcon draws them."""
-        for name in ('LumenSettings.m', 'NativePanel.inc', 'NativeQuickSettings.inc', 'NativeConnectivity.inc'):
-            source = (ROOT / 'desktop' / name).read_text(encoding='utf-8')
+        """Google Sans Flex has no check mark or dot. One from another font has its own size and weight. LMDrawIcon draws them."""
+        for name in ('desktop/LumenSettings.m', 'desktop/NativePanel.inc', 'desktop/NativeQuickSettings.inc',
+                     'desktop/NativeConnectivity.inc', 'theme/Lumen.m'):
+            source = (ROOT / name).read_text(encoding='utf-8')
             self.assertEqual([text for text in NATIVE.findall(source) if re.search('[✓✔●☑★]', text)], [], name)
 
     def test_the_rule_reads_what_it_should(self):

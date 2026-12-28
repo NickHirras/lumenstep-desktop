@@ -22,13 +22,13 @@ For simultaneous users, give each session its own pasteboard service and user en
 - **`LumenWindowDidLeaveScreens`:** A notification with the `NSWindow` as its object, posted once the compositor has taken a toplevel's surface off its last output: the window is minimized or rolled up, on a workspace that is not on show, or its screens are turned off or gone. The header's Minimize and the dock ask the compositor, so AppKit's own miniaturize notifications never fire here. A window moving between two screens is not reported. Use it to stop what nobody can see, as LumenKit's [camera](../kit/LumenCamera.h) does. wlroots 0.18 says nothing to a surface whose window it hides, so the session's private build carries a [scene patch](../desktop/scene-hidden.patch) that does: a backport of what wlroots does from 0.20.0, with the commits named at its head. Under another compositor the notification may never come. A window behind another is rarely reported: only when what covers all of it declares itself opaque, which LumenStep's own app surfaces do not.
 - **`WaylandDrag.inc`, `DesktopLayers.inc`, `Activation.inc`, `Beside.inc`, `ShortcutsInhibit.inc`:** Modular Wayland protocol extensions included by `WaylandServer.m`.
 - **`clip.patch`:** Minimal Cairo `CairoGState.m` clip adjustment applied during the backend build.
-- **`LumenGlyphs.m`, `glyphs.patch`:** Color emoji and characters above U+FFFF for every native text view. GNUstep passes the backend one 16-bit character per glyph and shows `?` for the rest. The backend instead finds each grapheme cluster with libunistring, shapes it with HarfBuzz and gives it one glyph, so skin tones, joined emoji, flags and keycaps stay whole. Other text keeps GNUstep's glyph generator. Color glyphs have no vector outline, so bezier paths leave a gap for them.
+- **`LumenGlyphs.m`, `glyphs.patch`:** Color emoji, characters above U+FFFF and symbols the font lacks, such as `✓` and `★` in Google Sans Flex, for every native text view. GNUstep passes the backend one 16-bit character per glyph and shows `?` for the rest. It looks for another font first, but misses some, depending on what it looked up before. The backend instead finds each grapheme cluster with libunistring, shapes it with HarfBuzz and gives it one glyph, so skin tones, joined emoji, flags and keycaps stay whole. A character the font lacks is drawn from a font fontconfig finds for it. Other text keeps GNUstep's glyph generator. Color glyphs have no vector outline, so bezier paths leave a gap for them.
 - **`WaylandPasteboard.m`:** Pasteboard bridge compiled into LumenStep's private `gpbs` process for UTF-8 text clipboard sync via `wlr-data-control-unstable-v1`.
 
 ## Testing
 
 ```sh
-./lumen wayland-test    # Replays scroll/touchpad/flick frames, checks emoji and launches Gallery under Weston
+./lumen wayland-test    # Replays scroll/touchpad/flick frames, checks emoji and borrowed symbols, and launches Gallery under Weston
 ./lumen drag-test       # Exercises native Wayland drag-and-drop between GNUstep and GTK
 ```
 

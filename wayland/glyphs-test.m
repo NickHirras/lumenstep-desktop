@@ -33,7 +33,7 @@ static CGFloat width(void)
 }
 
 // Inked or colored pixels. Text is black on white, so a "?" or an outline has no color.
-static NSUInteger pixels(NSString *text, CGFloat alpha, BOOL colored)
+static NSBitmapImageRep *drawn(NSString *text, NSString *face, CGFloat alpha)
 {
     NSRect bounds = NSMakeRect(0,0,80,40);
     NSImage *image = [[[NSImage alloc] initWithSize:bounds.size] autorelease];
@@ -41,10 +41,15 @@ static NSUInteger pixels(NSString *text, CGFloat alpha, BOOL colored)
     [[NSColor whiteColor] setFill];
     NSRectFill(bounds);
     [text drawAtPoint:NSMakePoint(4,4) withAttributes:[NSDictionary dictionaryWithObjectsAndKeys:
-        font(@"GoogleSansFlex-Regular",20), NSFontAttributeName,
+        font(face,20), NSFontAttributeName,
         [NSColor colorWithCalibratedWhite:0 alpha:alpha], NSForegroundColorAttributeName, nil]];
     [image unlockFocus];
-    NSBitmapImageRep *bitmap = [NSBitmapImageRep imageRepWithData:[image TIFFRepresentation]];
+    return [NSBitmapImageRep imageRepWithData:[image TIFFRepresentation]];
+}
+
+static NSUInteger pixels(NSString *text, CGFloat alpha, BOOL colored)
+{
+    NSBitmapImageRep *bitmap = drawn(text,@"GoogleSansFlex-Regular",alpha);
     NSUInteger found = 0;
     for (NSInteger y = 0; y < [bitmap pixelsHigh]; y++) for (NSInteger x = 0; x < [bitmap pixelsWide]; x++) {
         NSColor *c = [[bitmap colorAtX:x y:y] colorUsingColorSpaceName:NSDeviceRGBColorSpace];
@@ -53,6 +58,12 @@ static NSUInteger pixels(NSString *text, CGFloat alpha, BOOL colored)
         if (colored ? MAX(r,MAX(g,b)) - low > .3 : low < .9) found++;
     }
     return found;
+}
+
+// Whether two texts look the same in a face, as every missing character did when it was drawn as "?".
+static BOOL alike(NSString *one, NSString *other, NSString *face)
+{
+    return [[drawn(one,face,1) TIFFRepresentation] isEqual:[drawn(other,face,1) TIFFRepresentation]];
 }
 
 int main(int argc, char **argv)
@@ -107,6 +118,23 @@ int main(int argc, char **argv)
     CHECK(pixels(@"❤︎",1,YES) == 0);
     NSUInteger plain = drawnGlyphs(@"office → 12");
     CHECK(drawnGlyphs(@"🚀office → 12") == plain + 1);
+
+    // Symbols the interface and code fonts lack come from another font, in any order. A character that no
+    // font has still shows a mark, and never "?".
+    NSString *faces[] = { @"GoogleSansFlex-Regular", @"GoogleSansFlex-Bold", @"GeistMono-Regular" };
+    NSMutableArray *unknown = [NSMutableArray array];
+    for (size_t f = 0; f < sizeof(faces)/sizeof(faces[0]); f++) {
+        CHECK(alike(@"?",@"?",faces[f]) && !alike(@"?",@"a",faces[f]));
+        for (NSString *mark in [@"✓ ✔ ✗ ● ○ ▸ ▾ ▲ ▼ ◀ ▶ ← → ↑ ↓ ⌘ ⌥ ⌫ ⋯ ☐ ☑ ★ ☆ ■ □ ♥ π ∞ � א ก"
+                componentsSeparatedByString:@" "])
+            if (alike(mark,@"?",faces[f])) [unknown addObject:[NSString stringWithFormat:@"%@ in %@",mark,faces[f]]];
+        unichar none = 0xf8fe;
+        NSString *nowhere = [NSString stringWithCharacters:&none length:1];
+        if (alike(nowhere,@"?",faces[f])) [unknown addObject:[@"U+F8FE in " stringByAppendingString:faces[f]]];
+        CHECK(!alike(nowhere,@"",faces[f]));
+    }
+    if ([unknown count]) { NSLog(@"Drawn as “?”: %@",[unknown componentsJoinedByString:@", "]); return 1; }
+    CHECK(drawnGlyphs(@"a✓b") == 3 && [layout characterIndexForGlyphAtIndex:2] == 2);
 
     // A color change inside a cluster must not split it.
     drawnGlyphs(@"x👩‍💻y");
