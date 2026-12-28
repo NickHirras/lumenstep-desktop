@@ -15,7 +15,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 | 2C | Files and Preview | `files`, `open`, `preview`, `restore` | In progress |
 | 2D | People and accounts | `mail`, `contacts`, `calendar`, `google` | In progress |
 | 2E | Media | `music`, `tv`, `camera`, `recorder`, casting | In progress |
-| 2F | Store and system | `store`, `virtual-machines`, `activity`, `installer`, `first-start`, `welcome`, `protection` | In progress |
+| 2F | Store and system | `store`, `virtual-machines`, `activity`, `installer`, `first-start`, `welcome`, `protection` | Merged |
 | 2G | Editor, Terminal, Reader and small apps | `editor`, `terminal`, `reader`, `dictionary`, `calculator`, `chess`, `fonts`, `projectcenter`, `gorm` | In progress |
 
 ## First scan
@@ -45,17 +45,31 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **The Auto-rotate tile** also started Dictation, and the Dictation tile did nothing.
 - The panel no longer waits for the battery service on its main loop.
 
+### Store and system (2F)
+
+- **Store's pictures of apps** were kept in a folder in `/tmp` that every account shares, so another account could choose what Store showed or where it wrote. They are now in the account's own cache, and only a PNG or JPEG of a sensible size is opened. Covered by `store/offline-test`.
+- **Activity Monitor could stop the wrong app.** When the selected process ended, the one beside it became selected. Nothing is selected now until the person chooses. Covered by `activity/test.sh`.
+- **Suspending the window manager** froze the whole desktop with no way back. It is refused, and quitting it warns that this signs the person out.
+- **Priority** changed only one thread of an app, VPN traffic was counted twice, and Services never refreshed.
+- **A virtual machine that is slow to answer** became "Unavailable" and could not be turned off. It keeps its name and can be forced off. Copies cut short by a power cut no longer block Trash and restore points or fill the disk. A long copy no longer holds up the library.
+- **Clone This Computer** stopped with an error on every Ubuntu 26.04 computer, because it did not know how its kernel modules are compressed.
+
 ## Redesigned
 
 - **Settings → Network** was a menu of percentages and security codes beside a password field that was always there. It now looks for networks by itself, and each has its own row with **Connect**, **Join…** or **Forget…**. The password is asked for under the network it belongs to.
 - **Settings → Power** groups its settings by purpose, in plain words, and Quick Settings uses the same words. Searching for the old names still finds them.
+- **Store** shows apps first, under their real names, and calls everything else a system component. Installed counted 474 "apps" where there were 3. A failure says what happened and what to do, with the raw output behind **Show Details**. The pages are now System Software, App Sources, Devices and Open a File.
+- **Virtual Machines and Activity Monitor** say what is wrong and what to do in plain words. Process numbers and technical names are behind **Show Details**.
 
 ## Open
 
 - Files keeps the contents and full-size pictures of what it has shown in memory (2C has it).
 - The theme checks a few files four times a second in every app. It is cheap, but could wait for a change instead.
 - The print notice redraws ten times a second even when its window is behind others.
-
 - Applying a display layout, two clipboard buttons and switching auto-rotate still work on the panel's main loop, each with a short limit.
 - "Managed by TLP" is still shown on the Power page of a computer that uses it.
 - The Power page says both "Suspend" and "Sleep" for the same thing.
+- Deleting a restore point of a virtual machine needs free space, so it fails on a full disk.
+- App Sources still shows Ubuntu's own names for its parts, such as "resolute-updates".
+- Adding a source to Store is undone when another source is broken.
+- Lists that act at once may move the selection to a neighbor when an item goes away, as Activity Monitor did (`LMCollectionSelection` in the kit).
