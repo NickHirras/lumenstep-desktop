@@ -83,6 +83,7 @@ class AutoRotateTests(unittest.TestCase):
         ctrl.available = True
         return ctrl
 
+    @unittest.skipIf(ar.GLib is None, 'needs GLib')
     def test_the_panel_never_waits_for_the_sensor(self):
         class Sensor:
             """Answers when the test says so, and fails at waiting."""
@@ -119,6 +120,7 @@ class AutoRotateTests(unittest.TestCase):
         ctrl._sync_polling()
         self.assertEqual(len(sensor.asked), 4)
 
+    @unittest.skipIf(ar.GLib is None, 'needs GLib')
     def test_turning_again_while_the_display_still_turns_ends_the_right_way_up(self):
         turns = []
         displays = SimpleNamespace(apply_auto_rotation=lambda _out, tr, finished: (turns.append((tr, finished)), True)[1])
