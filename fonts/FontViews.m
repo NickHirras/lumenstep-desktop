@@ -911,6 +911,7 @@ static int specimenSize(id value) {
     if ([source isKindOfClass:[NSString class]]) {
         if ([next installFontFileAtPath:source installedFamily:&name installedPath:&path error:&problem]) {
             [reply setObject:name forKey:@"name"]; [reply setObject:path forKey:@"path"];
+            if ([next alreadyInstalled]) [reply setObject:@"" forKey:@"already"];
             if (problem) [reply setObject:[next userFontsDirectory] forKey:@"retry"];
         }
     } else if (source) {
@@ -982,7 +983,8 @@ static int specimenSize(id value) {
     }
     [job finish]; job = nil; worker = nil;
     [self filter];
-    NSString *result = path ? [NSString stringWithFormat:@"Installed %@ for you.",[path lastPathComponent]] :
+    NSString *result = path ? [NSString stringWithFormat:[reply objectForKey:@"already"] ? @"%@ is already installed." :
+            @"Installed %@.",[path lastPathComponent]] :
         [reply objectForKey:@"removed"] ? @"Moved to Trash. Files can restore it." :
         [NSString stringWithFormat:@"%lu styles",(unsigned long)[catalog totalFaceCount]];
     if (path && ![[face filePath] isEqual:path] && !problem) problem = @"Installed. Press Ctrl+R to see it.";

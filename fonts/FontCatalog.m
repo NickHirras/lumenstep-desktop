@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #import "FontCatalog.h"
 #include <fcntl.h>
+#include <dirent.h>
 #include <errno.h>
 #include <gio/gio.h>
 #include <limits.h>
@@ -45,6 +46,33 @@ static int openUserDirectory(NSString *dir, BOOL create) {
         fd = next;
     }
     return fd;
+}
+
+// The file in this folder that holds the same bytes, whatever it is called.
+static NSString *sameFile(int directory, int fd, off_t size) {
+    int copy = openat(directory,".",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    DIR *listing = copy < 0 ? NULL : fdopendir(copy);
+    if (!listing) { if (copy >= 0) close(copy); return nil; }
+    NSString *found = nil;
+    struct dirent *entry;
+    while (!found && (entry = readdir(listing))) {
+        struct stat st;
+        if (fstatat(directory,entry->d_name,&st,AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode) || st.st_size != size) continue;
+        int other = openat(directory,entry->d_name,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+        if (other < 0) continue;
+        char ours[65536], theirs[65536];
+        off_t at = 0;
+        while (at < size) {
+            ssize_t n = pread(fd,ours,MIN((off_t)sizeof ours,size-at),at);
+            if (n <= 0 || pread(other,theirs,n,at) != n || memcmp(ours,theirs,n)) break;
+            at += n;
+        }
+        close(other);
+        if (at == size) found = [[NSFileManager defaultManager]
+            stringWithFileSystemRepresentation:entry->d_name length:strlen(entry->d_name)];
+    }
+    closedir(listing);
+    return found;
 }
 
 static NSString *stringValue(FcPattern *pattern, const char *key) {
@@ -513,6 +541,7 @@ static NSInteger compareFaces(id a, id b, void *ctx) {
 
 @interface LFFontCatalog (Private)
 - (void)loadFavorites;
+- (BOOL)setAsideDamagedFavorites;
 @end
 
 @implementation LFFontCatalog
@@ -594,23 +623,32 @@ static NSInteger compareFaces(id a, id b, void *ctx) {
 
 - (BOOL)toggleFavoriteFamily:(NSString *)familyName {
     if (![familyName length]) return NO;
-    // Preserve unavailable families and reject stale/corrupt snapshots.
-    if ([[NSFileManager defaultManager] fileExistsAtPath:favoritesPath]) {
-        NSArray *saved = [NSArray arrayWithContentsOfFile:favoritesPath];
-        if (!saved || ![[NSSet setWithArray:saved] isEqual:favorites]) return [self isFavoriteFamily:familyName];
+    BOOL nowFav = ![favorites containsObject:familyName];
+    NSFileManager *files = [NSFileManager defaultManager];
+    if ([files fileExistsAtPath:favoritesPath]) {
+        // Another window may have saved since: change its list, not an old copy of it.
+        if ([NSArray arrayWithContentsOfFile:favoritesPath]) [self loadFavorites];
+        // A damaged list cannot be read or added to. It stays beside the new one.
+        else if (![self setAsideDamagedFavorites]) return !nowFav;
     }
-    BOOL nowFav = NO;
-    if ([favorites containsObject:familyName]) {
-        [favorites removeObject:familyName];
-        nowFav = NO;
-    } else {
-        [favorites addObject:familyName];
-        nowFav = YES;
-    }
+    NSSet *before = [[favorites copy] autorelease];
+    if (nowFav) [favorites addObject:familyName];
+    else [favorites removeObject:familyName];
     if ([self saveFavorites]) return nowFav;
-    if (nowFav) [favorites removeObject:familyName];
-    else [favorites addObject:familyName];
+    [favorites setSet:before];
     return !nowFav;
+}
+
+- (BOOL)setAsideDamagedFavorites {
+    NSString *stem = [[favoritesPath stringByDeletingPathExtension] stringByAppendingString:@"-damaged"];
+    for (int i=0; i<100; i++) {
+        NSString *aside = [i ? [NSString stringWithFormat:@"%@-%d",stem,i] : stem stringByAppendingPathExtension:@"plist"];
+        // Link, then unlink: a file that is already there is never replaced.
+        if (!link([favoritesPath fileSystemRepresentation],[aside fileSystemRepresentation]))
+            return !unlink([favoritesPath fileSystemRepresentation]);
+        if (errno != EEXIST) return NO;
+    }
+    return NO;
 }
 
 static NSInteger compareFamilies(id a, id b, void *ctx) {
@@ -725,6 +763,7 @@ static NSInteger compareFamilies(id a, id b, void *ctx) {
     NSString *name = nil, *detected = nil;
     BOOL installed = NO;
     struct stat st;
+    alreadyInstalled = NO;
     if (outFamily) *outFamily = nil;
     if (outPath) *outPath = nil;
     if (![ext length] || ![[NSArray arrayWithObjects:@"ttf", @"otf", @"ttc", nil] containsObject:ext]) goto done;
@@ -759,6 +798,10 @@ static NSInteger compareFamilies(id a, id b, void *ctx) {
     detected = stringValue(pattern,FC_FAMILY);
     FcPatternDestroy(pattern);
     if (![detected length] || !count) goto done;
+    if ((name = sameFile(directory,temporary,st.st_size))) {
+        alreadyInstalled = installed = YES;
+        goto finish;
+    }
 
     NSString *stem = [[sourcePath lastPathComponent] stringByDeletingPathExtension];
     while ([stem hasPrefix:@"."]) stem = [stem substringFromIndex:1];
@@ -775,6 +818,7 @@ static NSInteger compareFamilies(id a, id b, void *ctx) {
         }
         if (errno != EEXIST) break;
     }
+finish:
     if (installed) {
         if (outFamily) *outFamily = detected;
         if (outPath) *outPath = [userFontsDir stringByAppendingPathComponent:name];
@@ -787,6 +831,8 @@ done:
     if (outError) *outError = problem;
     return installed;
 }
+
+- (BOOL)alreadyInstalled { return alreadyInstalled; }
 
 - (BOOL)removeUserFontFace:(LFTypefaceFace *)face error:(NSString **)outError {
     if (![self canRemoveFace:face]) {

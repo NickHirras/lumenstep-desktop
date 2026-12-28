@@ -102,6 +102,7 @@ typedef enum {
     NSString *favoritesPath;
     NSString *userFontsDir;
     NSUInteger totalFaceCount;
+    BOOL alreadyInstalled;
     struct _GCancellable *cancellation;
 }
 
@@ -126,5 +127,7 @@ typedef enum {
               installedFamily:(NSString **)outFamily
                  installedPath:(NSString **)outPath
                          error:(NSString **)outError;
+// The last font asked for was here already, and its copy was used.
+- (BOOL)alreadyInstalled;
 - (BOOL)removeUserFontFace:(LFTypefaceFace *)face error:(NSString **)outError;
 @end

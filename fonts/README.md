@@ -10,7 +10,7 @@ Fonts features the unified 48-unit header, an `LMRowList` family browser with ho
 
 Choose All Fonts, Favorites, User Installed, Sans-Serif, Serif, Monospace or Display above the family list. Classification uses spacing and family names. **Ctrl+F** searches within that collection by family, classification, full name, style, foundry, PostScript name, format or filename. Escape clears the search. Up and Down browse families. Return opens the selected family. Use **F6** to switch panes, or Back in a compact window. Pick a style below the family name.
 
-Click a star, press Space on a family row or use **Ctrl+D** to toggle a favorite. The existing array of family names in `$XDG_CONFIG_HOME/lumenstep/fonts-favorites.plist` is retained, including names temporarily missing from this machine.
+Click a star, press Space on a family row or use **Ctrl+D** to toggle a favorite. The existing array of family names in `$XDG_CONFIG_HOME/lumenstep/fonts-favorites.plist` is retained, including names temporarily missing from this machine. A list that can no longer be read is renamed `fonts-favorites-damaged.plist` when you next change a favorite, and a new list starts.
 
 | Shortcut | View |
 | --- | --- |
@@ -23,7 +23,7 @@ Fontconfig supplies the catalog, face indexes and coverage. AppKit renders the s
 
 ## Install and recover
 
-Choose **Install…** (Ctrl+I), drop one font on the window or open it with Fonts. A regular .ttf, .otf or .ttc file may take up to 256 MB, which is enough for the large East Asian families. Fonts checks the header and asks fontconfig to identify the staged copy. Installation requires a filesystem supporting Linux unnamed temporary files. The app publishes that same file under `~/.local/share/fonts/LumenFonts/` and keeps both files on a name collision by adding a numeric suffix.
+Choose **Install…** (Ctrl+I), drop one font on the window or open it with Fonts. A regular .ttf, .otf or .ttc file may take up to 256 MB, which is enough for the large East Asian families. Fonts checks the header and asks fontconfig to identify the staged copy. Installation requires a filesystem supporting Linux unnamed temporary files. The app publishes that same file under `~/.local/share/fonts/LumenFonts/` and keeps both files on a name collision by adding a numeric suffix. A font that is already there, under any name, is not copied again.
 
 **Move to Trash** moves the entire selected file, including all faces of a collection. Restore it from Trash in Files and press **Ctrl+R** in Fonts. Only unchanged, user-owned regular files under `~/.local/share/fonts/` and legacy `~/.fonts/` qualify. Symlinks and redirected directories are excluded. If Trash is unavailable the file stays in place.
 

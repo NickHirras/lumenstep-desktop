@@ -160,7 +160,8 @@ LUMEN_DISPOSABLE_TEST=1 LUMEN_FONTS_APP=/work/build/fonts/reopen-test \
     timeout 12 bash /work/fonts/start -GSBackend libgnustep-wayland -InstallFont /tmp/TestUserMono.ttf \
     >/out/reopen.log 2>&1
 grep -q 'Reopened during cache refresh' /out/reopen.log
-test -s "$HOME/.local/share/fonts/LumenFonts/TestUserMono-1.ttf"
+# The same font again uses the copy that is here.
+test "$(ls "$HOME/.local/share/fonts/LumenFonts")" = TestUserMono.ttf
 # Deep links: flags on a cold start, then the dispatcher and MCP into the open window.
 launch deep -SelectFamily "dejavu serif" -SampleText $'Cast off\n at dawn' -SpecimenSize 48
 shot deep-cold
