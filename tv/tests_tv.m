@@ -10,6 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -88,6 +91,33 @@ static double lwTestCallMs(LWTestCallClock c) {
 }
 
 static int gFailures = 0;
+
+// A casting service that takes a second to answer each command, as a television may.
+static int gSlowCastListener = -1;
+static NSMutableArray *gSlowCastActions;
+static void *lwServeSlowCast(void *unused) {
+    (void)unused;
+    int fd;
+    while ((fd = accept(gSlowCastListener, NULL, NULL)) >= 0) {
+        char line[8192];
+        size_t used = 0;
+        ssize_t n;
+        while (used < sizeof line - 1 && (n = recv(fd, line + used, sizeof line - 1 - used, 0)) > 0) {
+            used += (size_t)n;
+            if (memchr(line, '\n', used)) break;
+        }
+        NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+        id asked = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:used] options:0 error:NULL];
+        @synchronized (gSlowCastActions) {
+            [gSlowCastActions addObject:[asked objectForKey:@"action"] ?: @"?"];
+        }
+        [pool drain];
+        sleep(1);
+        (void)send(fd, "{\"ok\":true}\n", 12, MSG_NOSIGNAL);
+        close(fd);
+    }
+    return NULL;
+}
 
 #define EXPECT(cond, fmt, ...) do { \
     if (!(cond)) { \
@@ -1161,6 +1191,52 @@ int main(int argc, const char *argv[]) {
                [[mcpPlay objectForKey:@"ok"] boolValue] &&
                [[mcpCtx objectForKey:@"channel_count"] unsignedIntegerValue] == (NSUInteger)kCtrlChannels,
                "LWWatchController org.lumenstep.MCP search_channels, play_channel, and GetContext succeeded at 4,000 channels");
+
+        // Casting hands the command to a worker, so a TV that takes a second to answer holds nothing up.
+        {
+            char castDir[] = "/tmp/lumen-tv-cast-XXXXXX";
+            struct sockaddr_un addr;
+            memset(&addr, 0, sizeof addr);
+            addr.sun_family = AF_UNIX;
+            snprintf(addr.sun_path, sizeof addr.sun_path, "%s/control.sock", mkdtemp(castDir));
+            gSlowCastActions = [[NSMutableArray alloc] init];
+            gSlowCastListener = socket(AF_UNIX, SOCK_STREAM, 0);
+            pthread_t server;
+            BOOL serving = bind(gSlowCastListener, (struct sockaddr *)&addr, sizeof addr) == 0 &&
+                listen(gSlowCastListener, 8) == 0 && pthread_create(&server, NULL, lwServeSlowCast, NULL) == 0;
+            setenv("LUMEN_CAST_SOCKET", addr.sun_path, 1);
+            NSMenuItem *den = [[[NSMenuItem alloc] initWithTitle:@"Den TV" action:NULL keyEquivalent:@""] autorelease];
+            [den setRepresentedObject:[NSDictionary dictionaryWithObjectsAndKeys:@"tv-1", @"id", @"Den TV", @"name", nil]];
+            LWTestCallClock tCast = lwTestCallStart();
+            [ctrl castToDeviceItem:den];
+            double castMs = lwTestCallMs(tCast);
+            BOOL waitedFirst = ![ctrl isCastingActive];
+            for (int i = 0; i < 200 && ![ctrl isCastingActive]; i++)
+                [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+            EXPECT(serving && castMs < 100.0 && waitedFirst && [ctrl isCastingActive] &&
+                   [[ctrl castTargetName] isEqual:@"Den TV"],
+                   "Casting to a TV that answers in a second returned in %.2f ms and cast once it answered", castMs);
+            // A cast still on its way when Stop is chosen is not taken up when it answers.
+            [ctrl stopCasting:nil];
+            [ctrl castToDeviceItem:den];
+            [ctrl stopCasting:nil];
+            for (int i = 0; i < 200; i++) {
+                @synchronized (gSlowCastActions) { if ([gSlowCastActions count] >= 4) break; }
+                [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+            }
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
+            NSString *order = nil;
+            @synchronized (gSlowCastActions) { order = [gSlowCastActions componentsJoinedByString:@" "]; }
+            EXPECT(![ctrl isCastingActive] && [order isEqual:@"cast_media stop cast_media stop"],
+                   "Stop during a cast on its way left nothing casting (sent in order: %s)", [order UTF8String]);
+            unsetenv("LUMEN_CAST_SOCKET");
+            shutdown(gSlowCastListener, SHUT_RDWR);
+            close(gSlowCastListener);
+            if (serving) pthread_join(server, NULL);
+            unlink(addr.sun_path);
+            rmdir(castDir);
+        }
+
         [ctrl stopPlayback:nil];
         [LWStreamEngine waitForPendingTeardownsWithTimeout:8.0];
 

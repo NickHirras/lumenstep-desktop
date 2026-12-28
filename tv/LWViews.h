@@ -99,6 +99,7 @@ extern NSString *const LWMoviePresentationDidChangeNotification;
     NSString *castTargetName;
     BOOL castPaused;
     BOOL castSavedMuted;
+    NSUInteger castAsked;           // counts casts asked for and stopped, so a late answer is known
     NSString *recordingsDirectory;
     NSString *stateDirectory;
 }
