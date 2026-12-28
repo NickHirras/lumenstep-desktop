@@ -185,17 +185,17 @@ class SessionExit:
         title, verb = VERBS[self.pending]
         if unmanaged:
             if status.get('shared'):
-                body = 'Other sessions are active. Everyone will be signed out. Save work in other apps before continuing.'
+                body = 'Other people are signed in. They will be signed out too, and lose what they have not saved. Save your own work first.'
             else:
-                body = 'Open apps will close. Native drafts are saved automatically; save work in other apps first.'
+                body = 'Open apps will close. LumenStep’s own apps keep unsaved drafts. Save your work in the others first.'
         elif status.get('shared'):
-            body = 'Other sessions are active. Everyone will be signed out.'
+            body = 'Other people are signed in. They will be signed out too, and lose what they have not saved.'
         elif self.personal and self.desktop.preferences.startup in RESTORE_MODES:
-            body = 'Open apps will close. Your workspace and unsaved drafts will be ready when you return.'
+            body = 'Open apps will close. Your windows and unsaved drafts will be ready when you return.'
         else:
-            body = 'Open apps will close. Unsaved drafts in native apps are saved automatically.'
+            body = 'Open apps will close. LumenStep’s own apps keep unsaved drafts.'
         if getattr(getattr(self.desktop, 'capture', None), 'state', None) in ('recording', 'paused'):
-            body += ' An active screen recording will be stopped and saved.'
+            body += ' The screen recording will stop and be saved.'
         self.dialog(title, body, verb)
 
     def dialog(self, title, body, primary):

@@ -276,7 +276,7 @@ class RestoreTests(unittest.TestCase):
         leave.dialog = Mock()
         leave.request('restart')
         leave.request('shutdown')
-        self.assertIn('Other sessions', leave.dialog.call_args.args[1])
+        self.assertIn('Other people are signed in', leave.dialog.call_args.args[1])
         leave.commit([])
         leave.power.assert_called_with('restart','first')
         self.desktop.settings.error.assert_called_once_with('denied')
@@ -328,21 +328,21 @@ class RestoreTests(unittest.TestCase):
             leave.request('logout')
             self.assertEqual(
                 leave.dialog.call_args.args[1],
-                'Open apps will close. Your workspace and unsaved drafts will be ready when you return.')
+                'Open apps will close. Your windows and unsaved drafts will be ready when you return.')
             leave.answer(False)
 
             self.desktop.preferences.startup = 'Automatic'
             leave.request('logout')
             self.assertEqual(
                 leave.dialog.call_args.args[1],
-                'Open apps will close. Unsaved drafts in native apps are saved automatically.')
+                'Open apps will close. LumenStep’s own apps keep unsaved drafts.')
             leave.answer(False)
 
             leave.power = Mock(return_value={'shared': True, 'revision': 'r1'})
             leave.request('restart')
             self.assertEqual(
                 leave.dialog.call_args.args[1],
-                'Other sessions are active. Everyone will be signed out.')
+                'Other people are signed in. They will be signed out too, and lose what they have not saved.')
             leave.answer(False)
 
         non_personal = session_exit.SessionExit(self.desktop, False, True, False)
@@ -353,7 +353,7 @@ class RestoreTests(unittest.TestCase):
             non_personal.request('logout')
             self.assertEqual(
                 non_personal.dialog.call_args.args[1],
-                'Open apps will close. Unsaved drafts in native apps are saved automatically.')
+                'Open apps will close. LumenStep’s own apps keep unsaved drafts.')
 
     def test_logout_copy_warns_when_unmanaged_foreign_windows_are_open(self):
         import session_exit
@@ -369,14 +369,14 @@ class RestoreTests(unittest.TestCase):
             leave.request('logout')
             self.assertEqual(
                 leave.dialog.call_args.args[1],
-                'Open apps will close. Native drafts are saved automatically; save work in other apps first.')
+                'Open apps will close. LumenStep’s own apps keep unsaved drafts. Save your work in the others first.')
             leave.answer(False)
 
             leave.power = Mock(return_value={'shared': True, 'revision': 'r2'})
             leave.request('shutdown')
             self.assertEqual(
                 leave.dialog.call_args.args[1],
-                'Other sessions are active. Everyone will be signed out. Save work in other apps before continuing.')
+                'Other people are signed in. They will be signed out too, and lose what they have not saved. Save your own work first.')
             leave.answer(False)
 
     @patch.object(session.GLib, 'source_remove')
