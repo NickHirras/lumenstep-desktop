@@ -97,6 +97,10 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **The on-screen keyboard** offered and learned words in password fields, and offered none in ordinary text of several lines. Covered by `desktop/test_osk.py`.
 - **An Actions result** that could not be put in place was lost, and a long selection was left as it was. The result now stays until it is copied or closed. Covered by `desktop/actions-test`.
 - **Words with accents** could not be looked up. Covered by `desktop/test_reference_mcp.py`.
+- **Files and messages from a phone** showed their names on the screen while it was being shared. They wait without a banner now, while sharing, casting, presenting or recording. Covered by `desktop/test_privacy_pill.py`.
+- **KDE Connect went on running** after Continuity was turned off. It stops now, unless another desktop started it, and then the page says so and offers to stop it. Covered by `desktop/test_continuity.py`.
+- **An app that hangs** no longer stops the desktop when Assistant or search asks it to show something. The screen says what it waits for. Covered by `desktop/test_opening.py`.
+- **Voice Dictation** wrote into the password questions of `sudo` and `ssh` in a terminal. It refuses there, never records what the computer plays in place of a missing microphone, and says on the screen why it does not start. Covered by `desktop/test_dictation.py` and `terminal/tests/test_bridge.m`.
 
 ### Files and Preview (2C)
 
@@ -178,7 +182,6 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - The theme checks a few files four times a second in every app. It is cheap, but could wait for a change instead.
 - The print notice redraws ten times a second even when its window is behind others.
 - Changing a password in Settings → Users opens Terminal.
-- An app that hangs can hold the panel for up to three seconds when an Assistant chip for it is opened.
 - Welcome, First Start and the installer do not follow the large text setting.
 - Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.
 - Lists that act at once may move the selection to a neighbor when an item goes away, as Activity Monitor did (`LMCollectionSelection` in the kit).
