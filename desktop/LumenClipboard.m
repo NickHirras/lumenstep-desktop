@@ -47,6 +47,8 @@ enum { RowText = 65536, RowWords = 4096 };
     NSUInteger current;
 }
 - (Clip *)currentClip;
+- (NSUInteger)place;
+- (void)step:(NSInteger)by;
 @end
 
 @interface Picker : NSView <NSTextFieldDelegate> {
@@ -193,6 +195,12 @@ static NSArray *preview(NSString *s) {
     [(Picker *)[[self window] contentView] selected];
     return YES;
 }
+// With nothing selected, the arrows start at the item beside the one that went.
+- (NSUInteger)place {
+    if (current!=NSNotFound) return current;
+    return [rowSelection focusIndex]==NSNotFound ? 0 : [rowSelection focusIndex];
+}
+- (void)step:(NSInteger)by { [self selectRow:current==NSNotFound ? [self place] : current+by]; }
 - (BOOL)activateRow:(NSUInteger)i {
     if (![self selectRow:i]) return NO;
     [(Picker *)[[self window] contentView] invoke:nil];
@@ -525,9 +533,9 @@ static NSArray *preview(NSString *s) {
     [hint setStringValue:secret ? @"Forgotten after 5 minutes or when the screen locks. Never saved." :
         image ? @"Copy, then paste in an app that accepts images." :
         mode=='P' ? @"Paste once without changing the clipboard." : @"Paste in the app with its usual shortcut."];
-    [remove setEnabled:any]; [primary setEnabled:any]; [copyButton setEnabled:any];
-    [pin setEnabled:any]; [plain setEnabled:any];
-    [ask setEnabled:any && !(clip->flags&(ROW_SECRET|ROW_SHOWS_SECRET))];
+    [remove setEnabled:clip!=nil]; [primary setEnabled:clip!=nil]; [copyButton setEnabled:clip!=nil];
+    [pin setEnabled:clip!=nil]; [plain setEnabled:clip!=nil];
+    [ask setEnabled:clip && !(clip->flags&(ROW_SECRET|ROW_SHOWS_SECRET))];
     [clear setEnabled:[list->clips count]>0];
     [empty setHidden:any];
     [empty setStringValue:[list->clips count] ? @"No matches. Try another word." :
@@ -540,7 +548,7 @@ static NSComparisonResult pinnedThenNewest(id a, id b, void *clips) {
 }
 - (void)filter:(NSUInteger)index {
     NSString *query=[search stringValue];
-    if ([query length] && !beforeSearch && [list->keys count])
+    if ([query length] && !beforeSearch && [list currentClip])
         beforeSearch=[[list->keys objectAtIndex:list->current] copy];
     [list->query release]; list->query=[query copy];
     [list->keys removeAllObjects];
@@ -557,12 +565,18 @@ static NSComparisonResult pinnedThenNewest(id a, id b, void *clips) {
     else [list selectRow:MIN(index,count-1)];
     [self selected];
 }
-// Rebuild the rows around the same selection.
+// Rebuild the rows around the same selection. When it is gone, nothing takes
+// its place: Return would paste an item nobody chose.
 - (void)filterKeeping:(NSString *)key {
     [key retain];
-    [self filter:list->current];
+    BOOL listed=[list->keys count]>0;
+    [self filter:[list place]];
     NSUInteger i=key ? [list->keys indexOfObject:key] : NSNotFound;
-    if (i!=NSNotFound && i!=list->current) [list selectRow:i];
+    if (i==NSNotFound && listed && [list->keys count]) {
+        list->current=NSNotFound;
+        [list publishRows:list->keys selected:@""];
+        [self selected];
+    } else if (i!=NSNotFound && i!=list->current) [list selectRow:i];
     [key release];
 }
 - (void)refreshAfter {
@@ -595,7 +609,11 @@ static NSComparisonResult pinnedThenNewest(id a, id b, void *clips) {
             changed=YES;
         }
     }
-    if (changed) [self filterKeeping:selected];
+    if (changed) {
+        BOOL gone=selected && ![list->clips objectForKey:selected];
+        [self filterKeeping:selected];
+        if (gone && [list->keys count]) [hint setStringValue:@"That secret was forgotten. Choose another item."];
+    }
     [list setNeedsDisplay:YES];
     [self refreshAfter];
 }
@@ -753,7 +771,7 @@ static NSComparisonResult pinnedThenNewest(id a, id b, void *clips) {
         return YES;
     }
     if (focus!=list && (c==NSDownArrowFunctionKey || c==NSUpArrowFunctionKey)) {
-        [list selectRow:c==NSUpArrowFunctionKey ? list->current-1 : list->current+1];
+        [list step:c==NSUpArrowFunctionKey ? -1 : 1];
         return YES;
     }
     return NO;

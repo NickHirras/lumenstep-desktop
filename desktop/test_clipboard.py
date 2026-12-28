@@ -599,6 +599,26 @@ class SmartClipboard(Seat, unittest.TestCase):
         self.atspi('0 items')
         self.keys('-k', 'Escape')
 
+        # A secret that runs out under the open picker leaves nothing chosen: Return
+        # must not hand over the copy that moved into its place.
+        self.copy('elm street 9')
+        h.env['LUMEN_CLIPBOARD_SECRET_SECONDS'] = '4'
+        self.restart_seat()
+        self.copy(secrets['sk-'])
+        self.show()
+        harness.pump(4)
+        self.atspi('That secret was forgotten. Choose another item.')
+        self.shot('secret-gone')
+        self.keys('-k', 'Return')
+        harness.pump(.5)
+        self.assertTrue(self.selected())
+        self.keys('-k', 'Down')
+        self.atspi('Paste in the app with its usual shortcut.')
+        self.keys('-k', 'Return')
+        self.closed()
+        self.clipboard_is('elm street 9')
+        del h.env['LUMEN_CLIPBOARD_SECRET_SECONDS']
+
         # Pins outlast twenty newer copies, a crash and Clear History.
         for index in range(21):
             self.copy('sample %02d' % index)
