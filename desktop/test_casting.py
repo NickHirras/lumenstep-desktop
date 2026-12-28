@@ -968,6 +968,20 @@ class HostileDeviceTests(unittest.TestCase):
         reader.join(3)
         self.assertEqual((events, session.lost), ([{'event': 'closed'}], ''))
 
+    def test_a_screen_is_only_offered_at_an_address_on_this_network(self):
+        with patch.object(proto, 'route_local_ip', return_value='192.168.1.7'):
+            for ip in ('192.168.1.45', '10.0.0.4', '172.20.1.1', '169.254.3.3', 'fe80::1', '2001:db8::5'):
+                self.assertTrue(proto.is_on_this_network(ip), ip)
+            for ip in ('127.0.0.1', '::1', '8.8.8.8', '224.0.0.251', '0.0.0.0', '255.255.255.255', '', 'tv.local'):
+                self.assertFalse(proto.is_on_this_network(ip), ip)
+        with patch.object(proto, 'route_local_ip', return_value='130.60.4.7'):      # a university
+            self.assertTrue(proto.is_on_this_network('130.60.9.9'))
+        with patch.object(proto, 'route_local_ip', return_value='192.168.1.7'):
+            for service in ('_googlecast._tcp', '_airplay._tcp', '_raop._tcp', '_display._tcp'):
+                # from the system's discovery as from this computer's own
+                self.assertIsNone(proto.announced_target(service, 'Den TV', '8.8.8.8', 8009, {}))
+                self.assertIsNotNone(proto.announced_target(service, 'Den TV', '192.168.1.45', 8009, {}))
+
     def test_cast_messages_of_the_wrong_shape_are_passed_over(self):
         def frame(namespace, payload):
             return proto.encode_cast_message('receiver-0', 'sender-lumenstep', namespace, payload)

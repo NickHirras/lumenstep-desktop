@@ -344,6 +344,23 @@ def _parse_airplay_features(raw: str) -> int:
         return 0
 
 
+def is_on_this_network(ip: str) -> bool:
+    """Whether a device that announced this address can be one nearby. Anyone on
+    the network can announce anything, so a screen is offered neither at this
+    computer's own address nor, from a home or office network, on the internet."""
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if address.is_loopback:
+        return bool(os.getenv('LUMEN_MDNS_PORT')) or os.getenv('LUMEN_CAST_TEST') == '1'
+    if address.is_multicast or address.is_unspecified or address.is_reserved:
+        return False
+    if address.version == 6 or not address.is_global:
+        return True
+    return ipaddress.ip_address(route_local_ip(ip)).is_global       # some networks give everyone a public one
+
+
 def _flags(raw: object) -> int:
     try:
         return int(str(raw or '0'), 0)
@@ -352,7 +369,10 @@ def _flags(raw: object) -> int:
 
 
 def announced_target(service: str, name: str, ip: str, port: int, txt: dict[str, str]) -> CastTarget | None:
-    """The device behind one announcement on the network."""
+    """The device behind one announcement on the network, or None where it
+    names an address that cannot be one nearby."""
+    if not is_on_this_network(ip):
+        return None
     common = {'host': ip, 'supports_audio': True, 'txt': txt}
     if service.startswith('_googlecast._tcp'):
         model = _clean_label(txt.get('md'), fallback='')
