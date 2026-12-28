@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-import contextlib
 import json
 import math
 import os
@@ -281,15 +280,6 @@ class _Pairing:
         self.request: dict | None = None        # what is asked here, once the device shows its code
 
 
-@contextlib.contextmanager
-def _closed_on_failure(sess):
-    try:
-        yield sess
-    except BaseException:
-        sess.stop()
-        raise
-
-
 class CastingService:
     """Manages casting preferences, discovery, AirPlay pairing, active stream, privacy lease & IPC."""
     _is_casting_service = True
@@ -343,6 +333,11 @@ class CastingService:
         self._pipeline: ScreenCastPipeline | None = None
         self._mirroring: MirroringProcess | AirPlaySpeaker | None = None
         self._hls_dir: Path | None = None
+        self._opening = None                    # a session still on its way to a device
+        self._ending = ThreadPoolExecutor(max_workers=1, thread_name_prefix='cast-end')
+        self._ended = None                      # what is left to end of the cast before
+        self._controls = ThreadPoolExecutor(max_workers=1, thread_name_prefix='cast-control')
+        self._change_told = False
         self._session_info: dict = {'state': 'idle'}
         self._muted_sink_restore: str | None = None
         self._pairing: _Pairing | None = None
@@ -435,16 +430,26 @@ class CastingService:
         else:
             self.indicator = CastIndicator('Cast to Device', 'idle')
 
+    @staticmethod
+    def _on_desktop(change: Callable[[], None]) -> None:
+        """The panel and Activities belong to the thread that draws them."""
+        if GLib is None or threading.current_thread() is threading.main_thread():
+            change()
+        else:
+            GLib.idle_add(lambda: (change(), False)[1])
+
     def _emit_change(self) -> None:
         self._publish_runtime_files()
-        self._sync_activities()
+        self._on_desktop(self._sync_activities)
         if self.on_change:
-            if GLib is not None:
-                GLib.idle_add(self._call_on_change)
-            else:
+            if GLib is None:
                 self.on_change()
+            elif not self._change_told:         # a device can report faster than the desktop draws
+                self._change_told = True
+                GLib.idle_add(self._call_on_change)
 
     def _call_on_change(self) -> bool:
+        self._change_told = False
         if not self._stopped and self.on_change:
             self.on_change()
         return False
@@ -808,38 +813,47 @@ class CastingService:
         if self._session_info is not params['attempt']:
             raise _CastStopped()
 
+    def _keep(self, params: dict, attr: str, part, end: Callable[[], None]) -> None:
+        """Hold a part of the cast these are for, where stop() finds it. When that
+        cast is over, the part ends at once, and a newer cast keeps its own."""
+        with self._lock:
+            current = self._session_info is params['attempt']
+            if current:
+                setattr(self, attr, part)
+        if not current:
+            end()
+            raise _CastStopped()
+
     def _run_start(self, target: CastTarget, params: dict, existing_session=None) -> None:
         open_cast = self._open_screen if params['kind'] == 'screen' else self._open_media
         try:
+            if self._ended is not None:
+                self._ended.result()            # its goodbye would end this one, on the same device
+            if existing_session is not None:
+                self._keep(params, '_opening', existing_session, existing_session.stop)
             sess = open_cast(target, params, existing_session)
-            with self._lock:
-                current = self._session_info is params['attempt']
-                if current:
-                    self._session_obj = sess
-            if not current:
-                if sess is not None:
-                    sess.stop()
-                return
+            self._keep(params, '_session_obj', sess, sess.stop if sess is not None else lambda: None)
+            self._opening = None
             if getattr(sess, 'gone', False) is True:
                 raise ConnectionError('The receiver left while the cast started')
             self._accepted(target)
             params['attempt'].update(state='casting', status='Casting')
             if params['kind'] == 'screen':
                 if params['source_mode'] in ('screen', 'window'):
-                    self._sync_privacy_lease(True)
+                    self._on_desktop(lambda: self._sync_privacy_lease(self._session_info is params['attempt']))
                 if params['include_audio']:
                     self._apply_local_mute()
+                    if self._session_info is not params['attempt']:
+                        self._restore_local_mute()      # stopped meanwhile
             self._emit_change()
             if getattr(sess, 'ended', False):
                 self._on_session_event({'event': 'closed'}, session=sess)      # before anyone was listening
         except _CastStopped:
             pass
         except Exception as err:
-            if self._session_info is params['attempt']:
-                if isinstance(err, airplay_mirroring.NotAccepted):
-                    err = self._not_accepted(target)
-                self._fail(target, err)
-                self.stop(quiet=True)
+            if isinstance(err, airplay_mirroring.NotAccepted):
+                err = self._not_accepted(target)
+            self.stop(quiet=True, attempt=params['attempt'], why=_why(err, target.name))
 
     def _open_airplay(self, target: CastTarget, params: dict) -> AirPlay2Session:
         """A session that plays videos and photos. The first time, the device
@@ -851,15 +865,15 @@ class CastingService:
             on_waiting=lambda: self._say_accept(target),
         )
         sess.on_event = lambda ev: self._on_session_event(ev, session=sess)
-        with _closed_on_failure(sess):
-            try:
-                sess.connect(timeout=8.0)
-            except PairingRequiredError:
-                pass
-            else:
-                self._started_still(params)
-                return sess
-            self._ask_for_code(self._new_pairing(target, params), sess)
+        self._keep(params, '_opening', sess, sess.stop)
+        try:
+            sess.connect(timeout=8.0)
+        except PairingRequiredError:
+            self._opening = None            # from here on, canceling the code ends it
+        else:
+            self._started_still(params)
+            return sess
+        self._ask_for_code(self._new_pairing(target, params), sess)
         raise _CastStopped()
 
     def _open_screen(self, target: CastTarget, params: dict, sess=None):
@@ -875,10 +889,10 @@ class CastingService:
                 region=params['region'],
                 include_audio=params['include_audio'],
                 test_pattern=params['test_pattern'],
-                on_event=self._on_session_event,
             )
-            with _closed_on_failure(sess):
-                sess.connect(timeout=10.0)
+            sess.on_event = lambda ev, _s=sess: self._on_session_event(ev, session=_s)
+            self._keep(params, '_opening', sess, sess.stop)
+            sess.connect(timeout=10.0)
             return sess
         if target.protocol == 'googlecast':
             if mode in ('screen', 'window') and not params['test_pattern']:
@@ -902,29 +916,31 @@ class CastingService:
                 return None                     # self._mirroring is what stops it
         if sess is None:
             sess = self._open_airplay(target, params)
-        with _closed_on_failure(sess):
-            local_ip = route_local_ip(target.host)
-            srv = CastMediaServer(local_ip=local_ip, allowed_peer_ip=target.host)
-            self._media_server = srv
-            hls_dir = self.runtime_dir / f'hls-{int(time.time() * 1000)}'
-            hls_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
-            self._hls_dir = hls_dir
-            pipe = ScreenCastPipeline(
-                source_mode=mode,
-                output_name=params['output_name'],
-                region=params['region'],
-                quality=self.quality,
-                include_audio=params['include_audio'],
-                target_format='hls',
-                hls_dir=hls_dir,
-                test_pattern=params['test_pattern'],
-            )
-            self._pipeline = pipe
-            pipe.start(stdout_pipe=False)
-            if not pipe.wait_for_hls(timeout=8.0):
-                raise RuntimeError('Screen capture did not start.')
-            url = srv.register_hls_dir(hls_dir, 'live.m3u8')
-            sess.load_media(url, 'application/vnd.apple.mpegurl')
+        local_ip = route_local_ip(target.host)
+        srv = CastMediaServer(local_ip=local_ip, allowed_peer_ip=target.host)
+        self._keep(params, '_media_server', srv, srv.close)
+        hls_dir = self.runtime_dir / f'hls-{int(time.time() * 1000)}'
+        hls_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+        self._keep(params, '_hls_dir', hls_dir, lambda: shutil.rmtree(hls_dir, ignore_errors=True))
+        pipe = ScreenCastPipeline(
+            source_mode=mode,
+            output_name=params['output_name'],
+            region=params['region'],
+            quality=self.quality,
+            include_audio=params['include_audio'],
+            target_format='hls',
+            hls_dir=hls_dir,
+            test_pattern=params['test_pattern'],
+        )
+        self._keep(params, '_pipeline', pipe, pipe.stop)
+        pipe.start(stdout_pipe=False)
+        if self._pipeline is not pipe:
+            pipe.stop()                     # stopped before it had begun
+            raise _CastStopped()
+        if not pipe.wait_for_hls(timeout=8.0):
+            raise RuntimeError('Screen capture did not start.')
+        url = srv.register_hls_dir(hls_dir, 'live.m3u8')
+        sess.load_media(url, 'application/vnd.apple.mpegurl')
         return sess
 
     def _start_mirroring(self, target: CastTarget, params: dict) -> GoogleCastSession | None:
@@ -947,11 +963,13 @@ class CastingService:
         )
         sess = GoogleCastSession(target)
         sess.on_event = lambda ev, _s=sess: self._on_session_event(ev, session=_s)
+        self._keep(params, '_opening', sess, sess.stop)
         try:
             sess.connect(timeout=8.0, app_id=cast_streaming.MIRRORING_APP_ID)
             port = sess.offer_mirroring(streams)
         except (CastAppUnavailableError, cast_streaming.CastStreamingError):
             sess.stop()
+            self._started_still(params)
             self.note = f'{target.name} does not mirror a screen directly. It plays this one as a video, a few seconds behind.'
             return None
         except BaseException:
@@ -964,7 +982,7 @@ class CastingService:
             'videoCommand': command,
             'audio': any(stream.kind == 'audio' and stream.receiver_ssrc for stream in streams),
         }, on_event=lambda ev: self._on_mirroring_event(ev, proc))
-        self._mirroring = proc
+        self._keep(params, '_mirroring', proc, proc.stop)
         if not proc.wait_until_playing(10.0):
             failure = proc.error or 'The TV did not start showing the screen.'
             stopped = self._mirroring is not proc        # by the user, or by the error it reported
@@ -989,27 +1007,24 @@ class CastingService:
             on_event=lambda ev: self._on_session_event(ev, session=speaker),
             on_waiting=lambda: self._say_accept(target),
         )
-        self._mirroring = speaker                # what stops it while it starts
-        with _closed_on_failure(speaker):
+        self._keep(params, '_opening', speaker, speaker.stop)     # what stops it while it starts
+        try:
+            speaker.connect()
+        except PairingRequiredError:
+            self._opening = None                # it has ended, and canceling the code ends the cast
+            self._started_still(params)
+            self._forget_identity(target)
             try:
-                self._started_still(params)
-                speaker.connect()
-            except PairingRequiredError:
-                self._started_still(params)
-                self._forget_identity(target)
-                try:
-                    self._ask_for_code(self._new_pairing(target, params), self._code_pairing(target))
-                except airplay_mirroring.CodeNotShown as err:
-                    raise RuntimeError(no_code_reason(target, err.status)) from None
-                raise _CastStopped() from None
-            except SoundUnavailableError:
-                self._started_still(params)
-                if not target.supports_video:
-                    raise
-                return None
-            finally:
-                if self._mirroring is speaker:
-                    self._mirroring = None
+                self._ask_for_code(self._new_pairing(target, params), self._code_pairing(target))
+            except airplay_mirroring.CodeNotShown as err:
+                raise RuntimeError(no_code_reason(target, err.status)) from None
+            raise _CastStopped() from None
+        except SoundUnavailableError:
+            self._opening = None
+            self._started_still(params)
+            if not target.supports_video:
+                raise
+            return None
         params['attempt'].update(speaker.volume)
         return speaker
 
@@ -1156,7 +1171,7 @@ class CastingService:
             'height': found[1],
             'bitrate': video[3],
         }, program='airplay_mirroring.py', on_event=lambda ev: self._on_mirroring_event(ev, proc, target))
-        self._mirroring = proc
+        self._keep(params, '_mirroring', proc, proc.stop)
         if proc.wait_until_playing(12.0):
             return proc
         stopped = self._mirroring is not proc        # by the user, or by the error it reported
@@ -1181,7 +1196,7 @@ class CastingService:
         mode = params['source_mode']
         local_ip = route_local_ip(target.host)
         srv = CastMediaServer(local_ip=local_ip, allowed_peer_ip=target.host)
-        self._media_server = srv
+        self._keep(params, '_media_server', srv, srv.close)
         pipe = ScreenCastPipeline(
             source_mode=mode,
             output_name=params['output_name'],
@@ -1191,26 +1206,24 @@ class CastingService:
             target_format='audio_only' if mode == 'audio' else 'fmp4',
             test_pattern=params['test_pattern'],
         )
-        self._pipeline = pipe
+        self._keep(params, '_pipeline', pipe, pipe.stop)
         ctype = 'audio/aac' if mode == 'audio' else 'video/mp4'
         route = 'live.aac' if mode == 'audio' else 'live.mp4'
         url = srv.register_live_stream(lambda: pipe.start(stdout_pipe=True), route=route, content_type=ctype)
         sess = GoogleCastSession(target)
         sess.on_event = lambda ev, _s=sess: self._on_session_event(ev, session=_s)
-        try:
-            sess.connect(timeout=8.0)
-            sess.load_media(
-                url, ctype,
-                title=params['window_title'] or f'LumenStep {mode.title()}',
-                subtitle='Live cast',
-                is_live=True,
-            )
-        except BaseException:
-            sess.stop()                     # the caller never gets it to stop
-            raise
+        self._keep(params, '_opening', sess, sess.stop)
+        sess.connect(timeout=8.0)
+        sess.load_media(
+            url, ctype,
+            title=params['window_title'] or f'LumenStep {mode.title()}',
+            subtitle='Live cast',
+            is_live=True,
+        )
         return sess
 
     def _on_mirroring_event(self, ev: dict, proc: MirroringProcess, target: CastTarget | None = None) -> None:
+        info = self._session_info
         if proc is not self._mirroring:
             return
         kind = ev.get('event')
@@ -1229,14 +1242,12 @@ class CastingService:
             self._emit_change()
         elif kind == 'error':
             words = str(ev.get('message') or 'Screen mirroring stopped.')
-            if target is None:
-                self.error = words
-            else:
-                self._fail(target, self._not_accepted(target) if ev.get('code') == 'declined' else RuntimeError(words))
-            self.stop(quiet=True)
+            if target is not None:
+                words = _why(self._not_accepted(target) if ev.get('code') == 'declined' else RuntimeError(words),
+                             target.name)
+            self.stop(quiet=True, attempt=info, why=words)
         elif kind in ('closed', 'ended'):
-            self.error = 'Screen mirroring stopped.'
-            self.stop(quiet=True)
+            self.stop(quiet=True, attempt=info, why='Screen mirroring stopped.')
 
     def _open_media(self, target: CastTarget, params: dict, sess=None):
         source = params['source']
@@ -1258,47 +1269,47 @@ class CastingService:
             if ctype.startswith('image/') and target.protocol == 'airplay2':
                 image_bytes = src_path.read_bytes()
             elif self._media_server is None:     # it may have been there since before the code was typed
-                local_ip = route_local_ip(target.host)
-                self._media_server = CastMediaServer(local_ip=local_ip, allowed_peer_ip=target.host)
-                params['url'] = self._media_server.register_file(src_path, content_type=ctype)
+                srv = CastMediaServer(local_ip=route_local_ip(target.host), allowed_peer_ip=target.host)
+                self._keep(params, '_media_server', srv, srv.close)
+                params['url'] = srv.register_file(src_path, content_type=ctype)
             url = params.get('url', source)
 
         if target.protocol == 'googlecast':
             sess = GoogleCastSession(target)
             sess.on_event = lambda ev, _s=sess: self._on_session_event(ev, session=_s)
-            with _closed_on_failure(sess):
-                sess.connect(timeout=8.0)
-                self._started_still(params)
-                sess.load_media(
-                    url, ctype,
-                    title=params['title'],
-                    subtitle=params['subtitle'],
-                    is_live=params['is_live'],
-                    start_seconds=params['start_seconds'],
-                )
+            self._keep(params, '_opening', sess, sess.stop)
+            sess.connect(timeout=8.0)
+            self._started_still(params)
+            sess.load_media(
+                url, ctype,
+                title=params['title'],
+                subtitle=params['subtitle'],
+                is_live=params['is_live'],
+                start_seconds=params['start_seconds'],
+            )
             return sess
         if sess is None:
             sess = self._open_airplay(target, params)
-        with _closed_on_failure(sess):
-            if image_bytes is not None and not sess.takes_photos:
-                url = self._serve_still(target, src_path)
-                sess.load_media(url)
-                sess.pause()
-                return sess
-            sess.load_media(
-                url, ctype,
-                start_seconds=params['start_seconds'],
-                image_bytes=image_bytes,
-            )
+        if image_bytes is not None and not sess.takes_photos:
+            url = self._serve_still(target, src_path, params)
+            sess.load_media(url)
+            sess.pause()
+            return sess
+        sess.load_media(
+            url, ctype,
+            start_seconds=params['start_seconds'],
+            image_bytes=image_bytes,
+        )
         return sess
 
-    def _serve_still(self, target: CastTarget, photo: Path) -> str:
+    def _serve_still(self, target: CastTarget, photo: Path, params: dict) -> str:
         folder = self.runtime_dir / f'still-{int(time.time() * 1000)}'
         folder.mkdir(parents=True, mode=0o700, exist_ok=True)
-        self._hls_dir = folder                  # goes when the cast does
+        self._keep(params, '_hls_dir', folder, lambda: shutil.rmtree(folder, ignore_errors=True))
         still_video(photo, folder / 'photo.mp4')
-        self._media_server = CastMediaServer(local_ip=route_local_ip(target.host), allowed_peer_ip=target.host)
-        return self._media_server.register_file(folder / 'photo.mp4', content_type='video/mp4')
+        srv = CastMediaServer(local_ip=route_local_ip(target.host), allowed_peer_ip=target.host)
+        self._keep(params, '_media_server', srv, srv.close)
+        return srv.register_file(folder / 'photo.mp4', content_type='video/mp4')
 
     def _call_on_pairing(self, req: dict | None) -> bool:
         if not self._stopped and self.on_pairing:
@@ -1321,7 +1332,6 @@ class CastingService:
                     target,
                     pairing_creds=None,
                     on_save_pairing=lambda creds: self.pairings.set(target.id, creds),
-                    on_event=self._on_session_event,
                 )
             try:
                 self._ask_for_code(pairing, sess)
@@ -1369,53 +1379,46 @@ class CastingService:
                 if params is None:
                     self._fail(target, err)
                     self._emit_change()
-                elif self._session_info is params['attempt']:
-                    self._fail(target, err)
-                    self.stop(quiet=True)
+                else:
+                    self.stop(quiet=True, attempt=params['attempt'], why=_why(err, target.name))
             else:
                 self._run_start(target, params, existing_session=sess)
 
         self._pool.submit(worker)
 
     def media_control(self, command: str, value: float = 0.0) -> bool:
-        sess = self._session_obj
+        """Ask the device to do something with what it plays. What is shown here
+        changes at once; the device is asked on another thread, in order."""
+        sess, info = self._session_obj, self._session_info
         if sess is None:
             return False
-        try:
-            if command == 'play':
-                if hasattr(sess, 'play'):
-                    sess.play()
-                    self._session_info['paused'] = False
-            elif command == 'pause':
-                if hasattr(sess, 'pause'):
-                    sess.pause()
-                    self._session_info['paused'] = True
-            elif command == 'toggle':
-                if self._session_info.get('paused'):
-                    if hasattr(sess, 'play'):
-                        sess.play()
-                    self._session_info['paused'] = False
-                else:
-                    if hasattr(sess, 'pause'):
-                        sess.pause()
-                    self._session_info['paused'] = True
-            elif command == 'seek' and hasattr(sess, 'seek'):
-                sess.seek(value)
-                self._session_info['position'] = max(0.0, float(value))
-            elif command == 'volume' and hasattr(sess, 'set_volume'):
-                pct = max(0, min(100, int(round(value))))
-                sess.set_volume(pct, muted=self._session_info.get('muted'))
-                self._session_info['volume'] = pct
-            elif command == 'mute' and hasattr(sess, 'set_volume'):
-                muted = bool(value)
-                sess.set_volume(self._session_info.get('volume', 100), muted=muted)
-                self._session_info['muted'] = muted
+        if command == 'toggle':
+            command = 'play' if info.get('paused') else 'pause'
+        if command in ('play', 'pause') and hasattr(sess, command):
+            ask = getattr(sess, command)
+            info['paused'] = command == 'pause'
+        elif command == 'seek' and hasattr(sess, 'seek'):
+            info['position'] = max(0.0, float(value))
+            ask = lambda: sess.seek(value)
+        elif command in ('volume', 'mute') and hasattr(sess, 'set_volume'):
+            if command == 'volume':
+                info['volume'] = max(0, min(100, int(round(value))))
             else:
-                return False
-        except Exception as err:
-            self.error = _why(err, self._session_info.get('targetName') or 'The TV')
-            self._emit_change()
+                info['muted'] = bool(value)
+            level, muted = info.get('volume', 100), info.get('muted')
+            ask = lambda: sess.set_volume(level, muted=muted)
+        else:
             return False
+
+        def worker() -> None:
+            try:
+                ask()
+            except Exception as err:
+                if self._session_obj is sess:
+                    self.error = _why(err, info.get('targetName') or 'The TV')
+                    self._emit_change()
+
+        self._controls.submit(worker)
         self._emit_change()
         return True
 
@@ -1437,37 +1440,52 @@ class CastingService:
                 self._session_info['position'] = ev['position']
             self._emit_change()
         elif kind == 'closed':
-            target = self._find_target(str(self._session_info.get('targetId') or ''))
-            if ev.get('failed') and target is not None:
-                self._fail(target, RuntimeError(ev.get('reason') or f'{target.name} could not play this.'))
-            self.stop(quiet=True)
+            info = self._session_info
+            words = getattr(session, 'lost', '')
+            if ev.get('failed'):
+                name = info.get('targetName') or 'The TV'
+                words = _why(RuntimeError(ev.get('reason') or f'{name} could not play this.'), name)
+            self.stop(quiet=True, attempt=info, why=words)
 
-    def stop(self, *, quiet: bool = False) -> None:
+    def stop(self, *, quiet: bool = False, attempt: dict | None = None, why: str = '') -> None:
+        """End the cast, or only the one `attempt` is about, and say `why` where
+        its device is. Saying goodbye to the device is left to another thread:
+        one that was switched off takes seconds not to answer."""
         with self._lock:                        # from here on, what is still starting is not this cast
+            if attempt is not None and self._session_info is not attempt:
+                return
+            if why:
+                self.error, self.error_target = why, self._session_info.get('targetId') or ''
             stopped, self._session_info = self._session_info, {'state': 'idle'}
             sess, self._session_obj = self._session_obj, None
+            opening, self._opening = self._opening, None
+            srv, self._media_server = self._media_server, None
+            pipe, self._pipeline = self._pipeline, None
+            mirroring, self._mirroring = self._mirroring, None
+            hls_dir, self._hls_dir = self._hls_dir, None
         if self.note_target and self.note_target == stopped.get('targetId'):
             self.note = ''                      # what was asked of a device for this cast
         pairing = self._pairing
         if pairing is not None and pairing.params is not None:
             self.cancel_pairing()               # nothing waits for its code any more
-        srv, self._media_server = self._media_server, None
-        pipe, self._pipeline = self._pipeline, None
-        mirroring, self._mirroring = self._mirroring, None
-        hls_dir, self._hls_dir = self._hls_dir, None
 
-        self._sync_privacy_lease(False)
-        self._restore_local_mute()
-        if mirroring is not None:
-            mirroring.stop()
-        if pipe is not None:
-            pipe.stop()
-        if srv is not None:
-            srv.close()
-        if sess is not None:
-            sess.stop()
-        if hls_dir is not None and hls_dir.exists():
-            shutil.rmtree(hls_dir, ignore_errors=True)
+        def end() -> None:
+            if opening is not None and opening is not sess:
+                opening.stop()
+            if mirroring is not None:
+                mirroring.stop()
+            if pipe is not None:
+                pipe.stop()
+            if srv is not None:
+                srv.close()
+            self._on_desktop(lambda: self._sync_privacy_lease(False))
+            self._restore_local_mute()
+            if sess is not None:
+                sess.stop()
+            if hls_dir is not None:
+                shutil.rmtree(hls_dir, ignore_errors=True)
+
+        self._ended = self._ending.submit(end)
         if not quiet:
             self.error = ''
         self._emit_change()
@@ -1616,3 +1634,5 @@ class CastingService:
         if self._sock_thread is not None and self._sock_thread.is_alive():
             self._sock_thread.join(timeout=1.0)
         self._pool.shutdown(wait=False, cancel_futures=True)
+        self._controls.shutdown(wait=False, cancel_futures=True)
+        self._ending.shutdown(wait=True)        # the device is told, and its speaker taken off this computer

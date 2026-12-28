@@ -215,6 +215,7 @@ class ServiceTests(PlaybackTests):
         self.service.media_control('pause')
         self.service.media_control('seek', 20.0)
         self.service.media_control('volume', 50)
+        self.wait(lambda: receiver.player and any(said['type'] == 'setProperty' for said in receiver.player))
         self.assertEqual([said['type'] for said in receiver.player if said['type'] != 'playbackInfo'],
                          ['insertPlayQueueItem', 'setRate', 'setRate', 'seek', 'setProperty'])
         self.assertEqual(self.service.error, '')
@@ -255,7 +256,7 @@ class ServiceTests(PlaybackTests):
         self.assertLessEqual(found['width'], 1920)
         self.assertAlmostEqual(found['width'] / found['height'], 1.5, delta=0.01)
         self.service.stop()
-        self.assertEqual(list((self.folder / 'cast').glob('still-*')), [])
+        self.wait(lambda: not list((self.folder / 'cast').glob('still-*')))
 
         broken = self.folder / 'broken.jpg'
         broken.write_bytes(b'JPEG')

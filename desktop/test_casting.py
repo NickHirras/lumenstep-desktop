@@ -299,6 +299,7 @@ class MockAppleTVServer:
         self.fetched_hls = b''
         self.fetched_ts = b''
         self.pin_started = False
+        self.scrub = ''                         # 'silent', 'hangup' or 'refuse' from now on
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind(('127.0.0.1', 0))
@@ -499,6 +500,12 @@ class MockAppleTVServer:
                         except Exception:
                             pass
                     self._send_http(out_sock, 200, 'OK')
+                elif method == 'GET' and path == '/scrub' and self.scrub == 'hangup':
+                    break
+                elif method == 'GET' and path == '/scrub' and self.scrub == 'silent':
+                    continue
+                elif method == 'GET' and path == '/scrub' and self.scrub == 'refuse':
+                    self._send_http(out_sock, 500, 'Refused')
                 elif method == 'GET' and path == '/scrub':
                     self._send_http(out_sock, 200, 'OK', b'duration: 120.0\nposition: 33.5\n', 'text/parameters')
                 else:
@@ -949,6 +956,18 @@ class HostileDeviceTests(unittest.TestCase):
         reader.start()
         return session, there, events, reader
 
+    def test_only_a_receiver_that_stopped_answering_is_said_to_have(self):
+        with patch.object(proto, 'CAST_SILENCE_SECONDS', 0.3):
+            session, _, _, reader = self._cast_session()
+            reader.join(3)
+        self.assertEqual(session.lost, 'Den TV stopped answering. Check that it is on, then cast again.')
+        closed = proto.encode_cast_message('app', 'sender-lumenstep', proto.NS_CONNECTION, {'type': 'CLOSE'})
+        session, there, events, reader = self._cast_session()
+        session._transport_id = 'app'
+        there.sendall(closed)
+        reader.join(3)
+        self.assertEqual((events, session.lost), ([{'event': 'closed'}], ''))
+
     def test_cast_messages_of_the_wrong_shape_are_passed_over(self):
         def frame(namespace, payload):
             return proto.encode_cast_message('receiver-0', 'sender-lumenstep', namespace, payload)
@@ -1026,6 +1045,7 @@ class HostileDeviceTests(unittest.TestCase):
         svc._session_info = params['attempt']
         with patch.object(casting, 'GoogleCastSession', Leaves):
             svc._run_start(target, params)
+        settle(svc)
         self.assertEqual(ended, [True])
         self.assertEqual(svc.error, 'Den TV stopped answering. Check that it is on and on the same network, '
                                     'then try again.')
@@ -1052,12 +1072,13 @@ class HostileDeviceTests(unittest.TestCase):
         target = proto.CastTarget(id='cast:x', name='Den TV', protocol='googlecast', host='192.0.2.9',
                                   port=8009, transport='lan', category='tv')
         params = dict(source_mode='screen', output_name='', region=None, include_audio=False,
-                      test_pattern=True, window_title='')
+                      test_pattern=True, window_title='', kind='screen', attempt={'state': 'connecting'})
+        svc._session_info = params['attempt']
         with patch.object(casting, 'GoogleCastSession', Leaves), patch.object(casting, 'CastMediaServer'), \
                 patch.object(casting, 'ScreenCastPipeline'), \
                 patch.object(casting, 'route_local_ip', return_value='127.0.0.1'):
-            with self.assertRaises(BrokenPipeError):
-                svc._start_live_media(target, params)
+            svc._run_start(target, params)
+            settle(svc)
         self.assertEqual(ended, [True])
 
     def test_an_address_that_hangs_up_does_not_stay_being_checked(self):
@@ -1122,6 +1143,353 @@ class HostileDeviceTests(unittest.TestCase):
 
         threading.Thread(target=flood, daemon=True).start()
         self.assertIsInstance(self._within(5, lambda: session._read_rtsp_msg(here)), ValueError)
+
+
+def settle(svc) -> None:
+    """Wait until the last cast has said goodbye, and let the desktop's own thread catch up."""
+    if svc._ended is not None:
+        svc._ended.result(10)
+    if casting.GLib is not None:
+        while casting.GLib.MainContext.default().iteration(False):
+            pass
+
+
+class _Receiver:
+    """A session that only records what is done to it. `during` runs while it connects."""
+
+    def __init__(self, during=None):
+        self.during = during
+        self.stopped = False
+        self.on_event = None
+
+    def connect(self, **_):
+        if self.during:
+            self.during()
+
+    def load_media(self, *_, **__):
+        pass
+
+    def stop(self):
+        self.stopped = True
+
+
+class AwayAndLateTests(unittest.TestCase):
+    """A device that leaves ends its cast, and a start that comes too late ends
+    only what it made."""
+
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.home = Path(home.name)
+        for change in (patch.dict(os.environ, {'XDG_CONFIG_HOME': f'{home.name}/config',
+                                               'XDG_STATE_HOME': f'{home.name}/state'}),
+                       patch.object(casting, 'screencast_encoder_label', return_value='Software (H.264)'),
+                       patch.object(proto, 'AIRPLAY_POLL_SECONDS', 0.05, create=True),
+                       patch.object(proto, 'CAST_SILENCE_SECONDS', 0.3)):
+            change.start()
+            self.addCleanup(change.stop)
+        self.svc = casting.CastingService(enabled=True, runtime_dir=self.home / 'run', start_socket=False)
+        self.addCleanup(self.svc.shutdown)
+        self.old = self._target('old', 'Den TV')
+        self.new = self._target('new', 'Hall TV')
+
+    def _target(self, key, name, protocol='airplay2', port=7000, transport='lan'):
+        target = proto.CastTarget(id=key, name=name, protocol=protocol, host='127.0.0.1', port=port,
+                                  transport=transport, category='tv')
+        self.svc.register_targets([target])
+        return target
+
+    def _until(self, check, seconds=2.0):
+        deadline = time.monotonic() + seconds
+        while not check() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return check()
+
+    def _state(self):
+        return self.svc.snapshot()['session']['state']
+
+    # --- An AirPlay device that leaves ---
+
+    def _airplay_cast(self):
+        mock = MockAppleTVServer()
+        self.addCleanup(mock.stop)
+        target = self._target('atv', 'Den TV', port=mock.port)
+        self.assertTrue(self.svc.start_media_cast(target.id, 'http://192.0.2.1/a.mp4'))
+        self.assertTrue(self._until(lambda: self._state() == 'casting', 5))
+        return mock, self.svc._session_obj
+
+    def _assert_ended_and_said(self, session):
+        self.assertTrue(self._until(lambda: self._state() == 'idle'), 'the cast went on')
+        self.assertTrue(self._until(lambda: self.svc.error != ''))
+        self.assertEqual(self.svc.error, 'Den TV stopped answering. Check that it is on, then cast again.')
+        self.assertEqual(self.svc.error_target, 'atv')
+        self.assertTrue(self._until(lambda: not session._watcher.is_alive()))
+
+    def test_an_airplay_device_that_goes_silent_ends_the_cast(self):
+        mock, session = self._airplay_cast()
+        mock.scrub = 'silent'
+        self._assert_ended_and_said(session)
+
+    def test_an_airplay_device_that_hangs_up_ends_the_cast(self):
+        mock, session = self._airplay_cast()
+        mock.scrub = 'hangup'
+        self._assert_ended_and_said(session)
+
+    def test_an_airplay_device_that_answers_with_an_error_is_still_there(self):
+        mock, session = self._airplay_cast()
+        mock.scrub = 'refuse'
+        time.sleep(0.6)
+        self.assertEqual(self._state(), 'casting')
+        self.assertIn('/scrub', [path for _, path, _ in mock.requests])
+        self.assertTrue(self.svc.media_control('pause'))        # a control still gets its own answer
+        self.assertTrue(self._until(lambda: '/rate?value=0.000000' in [path for _, path, _ in mock.requests]))
+        self.assertEqual(self.svc.error, '')
+
+    def test_a_control_the_device_does_not_answer_holds_nobody_up(self):
+        class Slow(_Receiver):
+            def pause(self):
+                time.sleep(0.5)
+                raise TimeoutError('timed out')
+
+        self.svc._session_obj, self.svc._session_info = Slow(), {'state': 'casting', 'targetName': 'Den TV'}
+        began = time.monotonic()
+        self.assertTrue(self.svc.media_control('toggle'))
+        self.assertLess(time.monotonic() - began, 0.2)
+        self.assertTrue(self.svc.snapshot()['session']['paused'])
+        self.assertTrue(self._until(lambda: self.svc.error.startswith('Den TV')))
+
+    def test_a_device_that_reports_without_end_is_drawn_once_a_time(self):
+        with patch.object(casting.GLib, 'idle_add') as later:
+            self.svc.on_change = lambda: None
+            self.svc._session_info = {'state': 'casting'}
+            for n in range(500):
+                self.svc._on_session_event({'event': 'media', 'playerState': 'PLAYING', 'position': n})
+        self.assertEqual(later.call_count, 1)
+
+    def test_a_player_of_apples_that_goes_silent_says_so(self):
+        session = proto.AirPlay2Session(self.old)
+        session._player = proto.airplay_playback.Playback('127.0.0.1', 1)
+        self.assertEqual(session.lost, '')
+        session._player._control = type('Control', (), {'request': staticmethod(unittest.mock.Mock(side_effect=TimeoutError)),
+                                                        'sock': socket.socket()})()
+        with self.assertRaises(Exception):
+            session.pause()
+        self.assertEqual(session.lost, 'Den TV stopped answering. Check that it is on, then cast again.')
+
+    def test_a_cast_can_be_stopped_while_a_question_waits_for_its_answer(self):
+        with patch.object(proto, 'CAST_SILENCE_SECONDS', 30.0):
+            mock, session = self._airplay_cast()
+            mock.scrub = 'silent'
+            self.assertTrue(self._until(lambda: '/scrub' in [path for _, path, _ in mock.requests]))
+            began = time.monotonic()
+            self.svc.stop()
+            self.assertLess(time.monotonic() - began, 0.3)      # the desktop's own thread asks for this
+            settle(self.svc)
+            self.assertLess(time.monotonic() - began, 1.8)
+            self.assertFalse(session._watcher.is_alive())
+        self.assertEqual(self.svc.error, '')
+
+    def test_an_airplay_speaker_that_goes_away_ends_its_cast_and_only_its_own(self):
+        made = []
+
+        class Program:
+            """airplay_sound.py, which notices by itself when an answer it waits for does not come."""
+
+            def __init__(self, config, program, on_event):
+                self.on_event, self.code, self.error = on_event, '', ''
+                made.append(self)
+
+            def wait_until_playing(self, _):
+                return True
+
+            def stop(self):
+                pass
+
+        gone = {'event': 'error', 'code': '',
+                'message': 'The speaker stopped answering. Check that it is on, then cast again.'}
+        self.svc.register_targets([proto.CastTarget(id='spk', name='Kitchen', protocol='airplay2', host='127.0.0.1',
+                                                    port=5000, transport='raop', category='speaker',
+                                                    supports_video=False)])
+        with patch.object(proto, 'MirroringProcess', Program):
+            for _ in range(2):
+                self.assertTrue(self.svc.start_screen_cast('spk', source_mode='audio', include_audio=False))
+                self.assertTrue(self._until(lambda: self._state() == 'casting'))
+        made[0].on_event(gone)                  # the one before, late
+        settle(self.svc)
+        self.assertEqual((self._state(), self.svc.error), ('casting', ''))
+        made[1].on_event(gone)
+        self.assertTrue(self._until(lambda: self._state() == 'idle'))
+        self.assertEqual(self.svc.error, 'Kitchen stopped answering. Check that it is on, then cast again.')
+        self.assertEqual(self.svc.error_target, 'spk')
+
+    def test_a_google_cast_that_goes_silent_says_so_and_one_taken_over_does_not(self):
+        for lost in ('Den TV stopped answering. Check that it is on, then cast again.', ''):
+            session = _Receiver()
+            session.lost = lost
+            self.svc.error = ''
+            self.svc._session_obj = session
+            self.svc._session_info = {'state': 'casting', 'targetId': 'old'}
+            self.svc._on_session_event({'event': 'closed'}, session=session)
+            self.assertEqual((self.svc.error, self._state()), (lost, 'idle'))
+
+    # --- Starts that come too late ---
+
+    def _overtaken(self, ending):
+        """A cast to Den TV during which one to Hall TV is begun, after which
+        the first ends the way `ending` says. Returns both sessions."""
+        made = []
+
+        def overtake():
+            self.svc.start_media_cast('new', 'http://192.0.2.1/b.mp4')
+            self.assertTrue(self._until(lambda: self._state() == 'casting'))
+            ending()
+
+        def receiver(target, **_):
+            made.append(_Receiver(overtake if target.id == 'old' else None))
+            return made[-1]
+
+        params = dict(source='http://192.0.2.1/a.mp4', content_type='video/mp4', title='a', subtitle='',
+                      is_live=False, start_seconds=0.0, kind='media', attempt={'state': 'connecting', 'targetId': 'old'})
+        self.svc._session_info = params['attempt']
+        with patch.object(casting, 'AirPlay2Session', receiver):
+            self.svc._run_start(self.old, params)
+        settle(self.svc)
+        return made
+
+    def _assert_newer_goes_on(self, made):
+        old, new = made
+        self.assertTrue(old.stopped)
+        self.assertFalse(new.stopped)
+        self.assertIs(self.svc._session_obj, new)
+        self.assertEqual((self._state(), self.svc.error), ('casting', ''))
+        self.assertEqual(self.svc.snapshot()['session']['targetId'], 'new')
+        self.assertIsNone(self.svc.snapshot()['pairingRequest'])
+
+    def test_a_start_that_fails_late_leaves_the_newer_cast_alone(self):
+        def fail():
+            raise TimeoutError('timed out')
+
+        self._assert_newer_goes_on(self._overtaken(fail))
+
+    def test_a_start_that_succeeds_late_does_not_replace_the_newer_cast(self):
+        self._assert_newer_goes_on(self._overtaken(lambda: None))
+
+    def test_a_code_asked_for_late_is_not_asked(self):
+        def ask():
+            raise proto.PairingRequiredError('Enter the code.')
+
+        self._assert_newer_goes_on(self._overtaken(ask))
+
+    def test_a_screen_capture_begun_after_stop_is_ended(self):
+        running = []
+
+        class Capture:
+            def __init__(self, **_):
+                pass
+
+            def start(self, **_):
+                service.stop()              # stopped just before the programs began
+                running.append(True)
+
+            def wait_for_hls(self, **_):
+                return True
+
+            def stop(self):
+                running.clear()
+
+        service = self.svc
+        params = dict(source_mode='screen', output_name='', region=None, include_audio=False,
+                      test_pattern=True, window_title='', kind='screen', attempt={'state': 'connecting'})
+        service._session_info = params['attempt']
+        session = _Receiver()
+        with patch.object(casting, 'AirPlay2Session', return_value=session), \
+                patch.object(casting, 'CastMediaServer'), patch.object(casting, 'ScreenCastPipeline', Capture), \
+                patch.object(casting, 'route_local_ip', return_value='127.0.0.1'):
+            service._run_start(self.old, params)
+        settle(service)
+        self.assertEqual(running, [])
+        self.assertTrue(session.stopped)
+        self.assertEqual((self._state(), service.error), ('idle', ''))
+
+    def test_a_mirroring_program_started_after_stop_is_ended(self):
+        made = []
+        service = self.svc
+
+        class Mirroring:
+            def __init__(self, *_, **__):
+                service.stop()
+                self.stopped = False
+                made.append(self)
+
+            def wait_until_playing(self, _):
+                return True
+
+            def stop(self):
+                self.stopped = True
+
+        params = dict(source_mode='screen', output_name='', region=None, include_audio=False,
+                      attempt={'state': 'connecting'})
+        service._session_info = params['attempt']
+        with patch.object(casting, 'MirroringProcess', Mirroring), \
+                patch.object(casting, 'screencast_command', return_value=['x']), \
+                patch.object(casting, 'probe_screencast', return_value=(1280, 720, 'a', 'b')):
+            with self.assertRaises(casting._CastStopped):
+                service._start_airplay_mirroring(self.old, params)
+        settle(service)
+        self.assertTrue(made[0].stopped)
+        self.assertIsNone(service._mirroring)
+
+    # --- Miracast ---
+
+    def _miracast(self):
+        target = self._target('wfd', 'Den TV', protocol='miracast', port=7250)
+        session = proto.MiracastSession(target)
+        self.addCleanup(session.stop)
+        return session
+
+    def test_stopping_miracast_ends_its_listening_thread(self):
+        session = self._miracast()
+        outcome = []
+
+        def connect():
+            try:
+                session.connect(timeout=1.5)
+            except (TimeoutError, OSError) as err:
+                outcome.append(err)
+
+        thread = threading.Thread(target=connect, daemon=True)
+        thread.start()
+        self.assertTrue(self._until(lambda: session._thread is not None and session._thread.is_alive()))
+        time.sleep(0.1)
+        session.stop()
+        self.assertFalse(session._thread.is_alive())
+        thread.join(3)
+
+    def test_a_miracast_sink_naming_no_real_port_gets_no_picture(self):
+        for port in (0, 70000):
+            with self.subTest(port=port), patch.object(casting_media.ScreenCastPipeline, 'start'), \
+                    patch.object(proto, 'ScreenCastPipeline') as pipeline:
+                session = self._miracast()
+                events: list = []
+                session.on_event = events.append
+                there = socket.socket()
+                self.addCleanup(there.close)
+                session._rtsp_server = socket.create_server(('127.0.0.1', 0))
+                there.connect(session._rtsp_server.getsockname())
+                there.settimeout(2)
+                reply = 'RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n'
+                body = f'wfd_client_rtp_ports: RTP/AVP/UDP;unicast {port} 0 mode=play\r\n'
+                there.sendall((reply + 'OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n'
+                               f'RTSP/1.0 200 OK\r\nContent-Length: {len(body)}\r\n\r\n{body}'
+                               + reply * 2 + 'SETUP x RTSP/1.0\r\nCSeq: 2\r\n\r\n'
+                               'PLAY x RTSP/1.0\r\nCSeq: 3\r\n\r\n').encode())
+                session.target.transport = 'lan'
+                thread = threading.Thread(target=session._run_rtsp_server, daemon=True)
+                thread.start()
+                self.assertTrue(self._until(lambda: events))
+                pipeline.assert_not_called()
+                session.stop()
+                thread.join(2)
 
 
 class CastingUnitTests(unittest.TestCase):
@@ -1514,6 +1882,7 @@ class CastingUnitTests(unittest.TestCase):
                 self.assertEqual([n for n, _, _ in seen], list(range(len(seen))))
                 delays = sorted(f['at'] - captured for f, (_, _, captured) in zip(video.frames, seen))
                 self.assertLess(delays[len(delays) // 2], 0.05, delays)
+                settle(svc)
                 self.assertTrue(priv_ctrl.snapshot().get('screen_sharing'))
                 # The keys went down a pipe, not onto a command line.
                 sender = svc._mirroring.proc
@@ -1523,6 +1892,7 @@ class CastingUnitTests(unittest.TestCase):
                 mock.take_over()
                 self._wait_state(svc, 'idle', 5.0)
                 self.assertEqual(svc.error, '')
+                settle(svc)
                 self.assertFalse(priv_ctrl.snapshot().get('screen_sharing'))
                 self.assertIsNotNone(sender.poll())
                 self.assertIn('end', log.read_text().split())
@@ -1533,6 +1903,7 @@ class CastingUnitTests(unittest.TestCase):
                 subprocess.run(['pkill', '-P', str(svc._mirroring.proc.pid)], check=True)
                 self._wait_state(svc, 'idle', 5.0)
                 self.assertEqual(svc.error, 'Screen capture stopped.')
+                settle(svc)
                 self.assertFalse(priv_ctrl.snapshot().get('screen_sharing'))
 
     def test_google_cast_plays_the_screen_as_video_where_it_cannot_mirror(self):
@@ -1606,6 +1977,7 @@ class CastingUnitTests(unittest.TestCase):
                 delays = sorted(frame['arrived'] - frame['captured'] for frame in frames)
                 self.assertLess(delays[len(delays) // 2], 0.05, delays)
                 self.assertEqual(receiver.configs[0]['size'], (1728.0, 1080.0))
+                settle(svc)
                 self.assertTrue(priv_ctrl.snapshot().get('screen_sharing'))
                 # Nothing here can be listened to, as in a session with no sound server. Only
                 # the picture travels, so this computer keeps playing its sound, and says so.
@@ -1617,7 +1989,9 @@ class CastingUnitTests(unittest.TestCase):
                 sender = svc._mirroring.proc
                 svc.stop()
                 self.assertTrue(receiver.torn_down.wait(3.0))
+                settle(svc)
                 self.assertIsNotNone(sender.poll())
+                settle(svc)
                 self.assertFalse(priv_ctrl.snapshot().get('screen_sharing'))
 
             # The receiver goes away under a running cast: the cast ends and says why.
@@ -1634,6 +2008,7 @@ class CastingUnitTests(unittest.TestCase):
                 receiver.hang_up()
                 self._wait_state(svc, 'idle', 5.0)
                 self.assertIn(svc.error, ('The TV closed the picture.', 'The TV ended the session.'))
+                settle(svc)
                 self.assertFalse(priv_ctrl.snapshot().get('screen_sharing'))
 
     def test_airplay_mirrors_to_a_television_once_its_code_is_typed(self):
@@ -1894,6 +2269,7 @@ class CastingUnitTests(unittest.TestCase):
                 # goes on, Settings says where the sound is, and the speakers come back.
                 playing['limit'] = 22050
                 self.assertTrue(svc.start_screen_cast('tv-1', source_mode='screen', include_audio=True))
+                settle(svc)
                 restored.reset_mock()                           # starting a cast ends the one before it
                 self._wait_state(svc, 'casting', 12.0)
                 self.assertTrue(television.wait_for(
@@ -2034,10 +2410,12 @@ class CastingUnitTests(unittest.TestCase):
                 svc.snapshot()['session']['state'], 'casting',
                 msg=f"error={svc.error!r} session={svc.snapshot()['session']!r}",
             )
+            settle(svc)
             self.assertTrue(priv_ctrl.snapshot().get('screen_sharing'))
             # Screen-lock auto-stop tears down immediately
             svc.on_screen_locked()
             self.assertEqual(svc.snapshot()['session']['state'], 'idle')
+            settle(svc)
             self.assertFalse(priv_ctrl.snapshot().get('screen_sharing'))
 
             # Start again & stop via PrivacyController.stop_sharing()
@@ -2049,6 +2427,7 @@ class CastingUnitTests(unittest.TestCase):
                 svc.snapshot()['session']['state'], 'casting',
                 msg=f"error={svc.error!r} session={svc.snapshot()['session']!r}",
             )
+            settle(svc)
             priv_ctrl.stop_sharing()
             self.assertEqual(svc.snapshot()['session']['state'], 'idle')
 
@@ -2498,7 +2877,7 @@ if __name__ == '__main__':
     mode = sys.argv[1] if len(sys.argv) > 1 else 'unit'
     if mode == 'unit':
         suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case)
-                                   for case in (CastingUnitTests, HostileDeviceTests))
+                                   for case in (CastingUnitTests, HostileDeviceTests, AwayAndLateTests))
         res = unittest.TextTestRunner(verbosity=2).run(suite)
         raise SystemExit(0 if res.wasSuccessful() else 1)
     if mode == 'settings':

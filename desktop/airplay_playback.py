@@ -79,6 +79,7 @@ class Playback:
         self._events: socket.socket | None = None
         self._sealed: am.Sealed | None = None
         self._played = False
+        self.silent = False                     # it stopped answering, instead of saying that it is over
         self._asking = threading.Lock()         # one request at a time
         self._ending = threading.Lock()
         self._stopped = threading.Event()
@@ -109,7 +110,7 @@ class Playback:
                 'sourceVersion': am.TV_SOURCE_VERSION, 'timingProtocol': 'NTP', 'timingPort': clock.port,
                 'osBuildVersion': '13F69', 'model': 'Linux', 'name': self.name,
             }, info, self.waiting)
-            event_port = int(reply.get('eventPort') or 0)
+            event_port = am._port(reply.get('eventPort'))
             if not event_port:
                 raise PlaybackUnavailable('The TV reports nothing about what it plays.')
             self._events = socket.create_connection((host, event_port), timeout=am.SETUP_TIMEOUT)
@@ -142,7 +143,7 @@ class Playback:
             try:
                 return self._control.request(method, path, body, content_type, extra)[0]
             except TimeoutError:
-                pass
+                self.silent = True
         self._close(tell=True)                  # a late answer would be taken for the next one's
         raise am.AirPlayMirroringError('The TV did not answer.')
 

@@ -842,6 +842,8 @@ class GoogleCastSession:
         self.app_id = DEFAULT_MEDIA_RECEIVER_ID
         self._launch_refused = False
         self.gone = False                   # the receiver ended it or stopped answering
+        self.lost = ''                      # what to tell the person, when it stopped answering
+        self._ended_there = False           # closed by the receiver itself, which is answering
         self._answer: dict | None = None
         self._answered = threading.Event()
 
@@ -884,7 +886,8 @@ class GoogleCastSession:
         raw.settimeout(timeout)
         self._sock = ctx.wrap_socket(raw, server_hostname=self.target.host)
         self._sock.settimeout(0.5)
-        self._stop_event.clear()
+        if self._stop_event.is_set():
+            raise ConnectionError('The cast was stopped')
         self._reader = threading.Thread(target=self._read_loop, daemon=True, name='cast-v2-reader')
         self._reader.start()
         self._heartbeat = threading.Thread(target=self._heartbeat_loop, daemon=True, name='cast-v2-hb')
@@ -898,6 +901,8 @@ class GoogleCastSession:
                                               'Restart it, then try again.')
         if self._launch_refused:
             raise CastAppUnavailableError(f'{self.target.name} cannot start that Cast app.')
+        if self.gone or self._stop_event.is_set():
+            raise ConnectionError(self._error or 'The cast was stopped')
         self._send(self._transport_id, NS_CONNECTION, {'type': 'CONNECT'})
 
     def offer_mirroring(self, streams: list[cast_streaming.StreamOffer], timeout: float = 8.0) -> int:
@@ -1018,9 +1023,12 @@ class GoogleCastSession:
             # However the reading ends, nobody is left believing the cast goes on.
             self._answer = None
             self._answered.set()                 # nobody waits for an answer that cannot come
+            self._ready.set()
             if not self._stop_event.is_set():
                 self.gone = True
-                self._error = f'{self.target.name} stopped answering. Check that it is on, then cast again.'
+                self._error = _stopped_answering(self.target)
+                if not self._ended_there:
+                    self.lost = self._error
                 if self.on_event:
                     self.on_event({'event': 'closed'})
 
@@ -1066,6 +1074,7 @@ class GoogleCastSession:
                 self._ready.set()
             elif ns == NS_CONNECTION and data.get('type') == 'CLOSE':
                 if self._transport_id and msg['source_id'] == self._transport_id:
+                    self._ended_there = True
                     break                    # the app closed its side
             elif ns == cast_streaming.NS_WEBRTC and data.get('type') == 'ANSWER':
                 self._answer = data
@@ -1078,6 +1087,7 @@ class GoogleCastSession:
                     # else has taken the TV, or it went back to its home screen.
                     if self._session_id and not any(
                             str(app.get('sessionId') or '') == self._session_id for app in apps):
+                        self._ended_there = True
                         break
                 else:
                     for app in apps:
@@ -1112,6 +1122,14 @@ class GoogleCastSession:
 # --- AirPlay 2 / HAP Session ---
 
 HTTP_SECONDS = 15.0
+# How often an AirPlay device is asked whether it is still there, and how long a
+# control waits for that question to be answered.
+AIRPLAY_POLL_SECONDS = 5.0
+AIRPLAY_BUSY_SECONDS = 2.0
+
+
+def _stopped_answering(target: CastTarget) -> str:
+    return f'{target.name} stopped answering. Check that it is on, then cast again.'
 
 
 def _status_code(line: str) -> int:
@@ -1232,7 +1250,11 @@ class AirPlay2Session:
         self._session_id = str(uuid.uuid4())
         self._client_id = str(uuid.uuid4())
         self._active = False
-        self._stopped = False
+        self.gone = False
+        self._lost = ''
+        self._io_lock = threading.Lock()    # one request and its answer at a time
+        self._stop_event = threading.Event()
+        self._watcher: threading.Thread | None = None
 
     def _conn(self) -> tuple[socket.socket | crypto.HAPEncryptedSocket, bool]:
         if self._enc_sock is not None:
@@ -1243,6 +1265,15 @@ class AirPlay2Session:
 
     def _req(self, method: str, path: str, *, headers: dict[str, str] | None = None,
              body: bytes = b'') -> tuple[int, dict[str, str], bytes]:
+        if not self._io_lock.acquire(timeout=AIRPLAY_BUSY_SECONDS):
+            raise TimeoutError(_stopped_answering(self.target))
+        try:
+            return self._exchange(method, path, headers=headers, body=body)
+        finally:
+            self._io_lock.release()
+
+    def _exchange(self, method: str, path: str, *, headers: dict[str, str] | None = None,
+                  body: bytes = b'') -> tuple[int, dict[str, str], bytes]:
         sock, enc = self._conn()
         hdrs = {'X-Apple-Session-ID': self._session_id}
         if path.startswith('/pair-'):
@@ -1250,6 +1281,51 @@ class AirPlay2Session:
         if headers:
             hdrs.update(headers)
         return _http_request(sock, method, path, headers=hdrs, body=body, encrypted=enc)
+
+    @property
+    def lost(self) -> str:
+        """What to tell the person, when it stopped answering."""
+        silent = self._player is not None and self._player.silent
+        return _stopped_answering(self.target) if silent else self._lost
+
+    def _activate(self) -> None:
+        if self._stop_event.is_set():
+            raise ConnectionError('AirPlay was stopped')
+        self._active = True
+        self._watcher = threading.Thread(target=self._watch, daemon=True, name='airplay-watch')
+        self._watcher.start()
+
+    def _still_answers(self) -> bool:
+        """Ask for the position. Any answer, a refusal too, means it is there.
+        The event connection is not asked: many receivers never answer it."""
+        if not self._io_lock.acquire(timeout=1.0):
+            return True                     # a control is waiting for its answer
+        try:
+            raw = self._raw_sock
+            if raw is None:
+                return False
+            before = raw.gettimeout()
+            raw.settimeout(CAST_SILENCE_SECONDS)
+            try:
+                self._exchange('GET', '/scrub')
+            finally:
+                raw.settimeout(before)
+        except (EOFError, OSError):
+            return False
+        except ValueError:
+            pass                            # something answered
+        finally:
+            self._io_lock.release()
+        return True
+
+    def _watch(self) -> None:
+        while not self._stop_event.wait(AIRPLAY_POLL_SECONDS):
+            if not self._still_answers() and not self._stop_event.is_set():
+                self.gone = True
+                self._lost = _stopped_answering(self.target)
+                if self.on_event:
+                    self.on_event({'event': 'closed'})
+                return
 
     def connect(self, timeout: float = 6.0) -> None:
         self._raw_sock = socket.create_connection((self.target.host, self.target.port), timeout=timeout)
@@ -1276,7 +1352,7 @@ class AirPlay2Session:
             try:
                 self._pair_verify(self.pairing_creds)
                 self._open_reverse()
-                self._active = True
+                self._activate()
                 return
             except Exception:
                 self.pairing_creds = None
@@ -1287,7 +1363,7 @@ class AirPlay2Session:
         try:
             self._pair_setup_transient()
             self._open_reverse()
-            self._active = True
+            self._activate()
         except Exception:
             # Receiver declined transient pairing: it wants the code on its screen.
             raise PairingRequiredError(f'Enter the 4-digit AirPlay code shown on {self.target.name}.')
@@ -1295,7 +1371,7 @@ class AirPlay2Session:
     def _open_player(self) -> bool:
         """Open a session of the kind a mirrored screen has, in which videos
         play. False where the receiver takes none, and POST /play is what is left."""
-        if self._stopped:
+        if self._stop_event.is_set():
             raise ConnectionError('AirPlay playback was stopped')
         self._hang_up()                         # it has a connection of its own
         player = airplay_playback.Playback(
@@ -1328,9 +1404,9 @@ class AirPlay2Session:
         refused = f'This computer was not accepted on {self.target.name}. Try again, and accept it there.'
         asked_at = time.monotonic()
         try:
-            if self._raw_sock is None and not self._stopped:
+            if self._raw_sock is None and not self._stop_event.is_set():
                 self._raw_sock = socket.create_connection((self.target.host, self.target.port), timeout=5.0)
-            if self._stopped or self._raw_sock is None:
+            if self._stop_event.is_set() or self._raw_sock is None:
                 raise ConnectionError('AirPlay pairing was canceled')
             sock = self._raw_sock
             sock.settimeout(airplay_mirroring.ACCEPT_TIMEOUT)
@@ -1425,7 +1501,7 @@ class AirPlay2Session:
             self._raw_sock = socket.create_connection((self.target.host, self.target.port), timeout=5.0)
         self._pair_verify(creds)
         self._open_reverse()
-        self._active = True
+        self._activate()
         return creds
 
     def _pair_setup_transient(self) -> None:
@@ -1568,16 +1644,23 @@ class AirPlay2Session:
             pass
 
     def stop(self) -> None:
-        self._stopped = True
+        self._stop_event.set()
         if self._player is not None:
             self._player.stop()
-        elif self._active:
-            try:
-                self._req('POST', '/stop')
-            except Exception:
-                pass
+        elif self._active and not self.gone:
+            # A question still waiting for its answer is not waited for.
+            if self._io_lock.acquire(timeout=1.0):
+                try:
+                    self._exchange('POST', '/stop')
+                except Exception:
+                    pass
+                finally:
+                    self._io_lock.release()
         self._active = False
         self._hang_up()
+        watcher = self._watcher
+        if watcher is not None and watcher is not threading.current_thread():
+            watcher.join(timeout=0.5)       # one still knocking ends by itself
 
     def _hang_up(self) -> None:
         if self._raw_sock is not None:
@@ -1790,6 +1873,8 @@ class MiracastSession:
         self._playing = threading.Event()
         self._p2p_active_path = ''
         self._p2p_conn_path = ''
+        self.gone = False
+        self.lost = ''
 
     def _next_cseq(self) -> int:
         self._cseq += 1
@@ -1855,8 +1940,8 @@ class MiracastSession:
         self._p2p_conn_path = ''
 
     def connect(self, timeout: float = 8.0) -> None:
-        self._stop_event.clear()
-        self._playing.clear()
+        if self._stop_event.is_set():
+            raise ConnectionError('The cast was stopped')
         if self.target.transport == 'wifi-p2p':
             self._start_p2p_if_needed()
         self._local_ip = route_local_ip(self._sink_ip)
@@ -1885,7 +1970,7 @@ class MiracastSession:
                 source_id=self.source_guid,
             ))
 
-        if not self._playing.wait(timeout=timeout):
+        if not self._playing.wait(timeout=timeout) or self._pipeline is None:
             self.stop()
             raise TimeoutError(f'{self.target.name} did not start showing the screen. '
                                'Turn on screen mirroring there, then try again.')
@@ -1971,7 +2056,10 @@ class MiracastSession:
             _, _, sink_caps = self._read_rtsp_msg(conn)
             m_port = re.search(r'RTP/AVP/UDP;unicast\s+(\d+)', sink_caps)
             if m_port:
-                self._sink_rtp_port = int(m_port.group(1))
+                port = int(m_port.group(1))
+                if not 0 < port < 65536:
+                    raise ValueError('No such port')
+                self._sink_rtp_port = port
             profile, level, cea, video = choose_wfd_video_format(sink_caps, self.quality)
             # The sound goes as AAC (two channels, 48 kHz). A sink that takes only
             # LPCM gets the picture without sound.
@@ -2038,27 +2126,32 @@ class MiracastSession:
                         'Session': '12345678',
                     })
                     self._read_rtsp_msg(conn)
-                except OSError:
+                except TimeoutError:
+                    self.lost = _stopped_answering(self.target)
                     break
         except (EOFError, OSError, ValueError):
             pass
         finally:
-            if not self._stop_event.is_set() and self.on_event:
-                self.on_event({'event': 'closed'})
+            self._playing.set()                 # nobody waits for a picture that cannot come
+            if not self._stop_event.is_set():
+                self.gone = True
+                if self.on_event:
+                    self.on_event({'event': 'closed'})
 
     def stop(self) -> None:
         if self._stop_event.is_set():
             return
         self._stop_event.set()
-        if self._pipeline is not None:
-            self._pipeline.stop()
-            self._pipeline = None
         if self._rtsp_conn is not None:
             try:
                 self._send_rtsp(self._rtsp_conn, 'SET_PARAMETER rtsp://localhost/wfd1.0 RTSP/1.0', {
                     'CSeq': str(self._next_cseq()),
                     'Content-Type': 'text/parameters',
                 }, 'wfd_trigger_method: TEARDOWN\r\n')
+            except OSError:
+                pass
+            try:
+                self._rtsp_conn.shutdown(socket.SHUT_RDWR)    # wakes the thread's read
             except OSError:
                 pass
             try:
@@ -2078,8 +2171,17 @@ class MiracastSession:
             self._mice_sock = None
         if self._rtsp_server is not None:
             try:
+                self._rtsp_server.shutdown(socket.SHUT_RDWR)  # wakes a waiting accept
+            except OSError:
+                pass
+            try:
                 self._rtsp_server.close()
             except OSError:
                 pass
             self._rtsp_server = None
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout=2.0)
+        if self._pipeline is not None:      # after the thread, which may have been starting it
+            self._pipeline.stop()
+            self._pipeline = None
         self._teardown_p2p()

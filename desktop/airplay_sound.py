@@ -617,7 +617,7 @@ class SpeakerSession:
             while not self._stop:
                 now = self.clock()
                 if self._asked_at is not None and now - self._asked_at > SILENCE_SECONDS:
-                    self._fail('The speaker stopped answering.')
+                    self._fail('The speaker stopped answering. Check that it is on, then cast again.')
                     break
                 if self.speaker.keep_alive and now >= self._next_keep_alive:
                     self._next_keep_alive = now + KEEP_ALIVE_INTERVAL
