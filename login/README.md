@@ -260,7 +260,7 @@ With APT’s default settings the [recommendations](recommends) also cover the f
 | Store | Snap (`snapd`) and Flatpak (`flatpak`). Adding Flathub is a separate choice. `fwupd` for the **Devices** page, which is also how Ubuntu delivers Secure Boot certificates and revocations |
 | Audio | PipeWire audio or PulseAudio, WirePlumber, RTKit, ALSA utilities and volume controls |
 | Printing and discovery | CUPS, IPP over USB, the CUPS bindings and polkit helper behind **System Settings → Printers**, a **PDF** printer that saves to `~/PDF`, Debian’s printer drivers for older models, Avahi and mDNS |
-| Storage | UDisks, udiskie, GVfs backends, FUSE, xorriso for writing discs, and dosfstools and wimtools for USB drives that install Windows |
+| Storage | UDisks, udiskie, GVfs backends, FUSE, xorriso for writing discs, dosfstools and wimtools for USB drives that install Windows, and dosfstools, exfatprogs and ntfs-3g for formatting drives |
 | Laptop power | UPower and power profiles (`power-profiles-daemon` or `tuned-ppd`), with an alternative for existing TLP setups |
 | Appearance and media | Debian desktop artwork, Noto fonts, GStreamer base, good, bad and ugly plug-ins, PulseAudio output and libav |
 | Casting | Fraunhofer's AAC-ELD encoder (`libfdk-aac2t64`), the form a television takes a mirrored screen's sound in over AirPlay. Debian keeps it in non-free, so APT passes over it unless that section is enabled, as it is on a system installed from the ISO. Without it the screen is mirrored and its sound stays on the computer |

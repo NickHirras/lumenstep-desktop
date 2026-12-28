@@ -1073,17 +1073,18 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     NSString *pendingExtractArchiveFile;
     NSArray *pendingExtractInnerPaths;
 
-    // The open Write or Create sheet and what its menus stand for.
+    // The open Write, Create or Format sheet and what its menus stand for.
     LMFormSheet *imageSheet;
-    LMChoice *imageDriveChoice, *imageFolderChoice;
+    LMChoice *imageDriveChoice, *imageFolderChoice, *formatUseChoice;
     NSArray *imageDrives, *imageFolders;
+    NSArray *formatUses;        // for each drive of the Format sheet, what it can be used with
     NSString *imagePath, *imageStamp;
     // Read with the drives, off the main thread: which drives hold each
     // folder, the room each folder has, and whether the image is for a disc.
     NSDictionary *imageHeld, *imageRoom;
     BOOL imageForDisc;
     FilesInstaller *imageInstaller;
-    FilesTransfer *reviewedImage;
+    FilesTransfer *reviewedDiskJob;
     BOOL findingDrives, openingImage;
 
     LMProgress *directoryProgress;
@@ -1341,6 +1342,9 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (void)writeSelectedImage:(id)sender;
 - (void)createDiskImage:(id)sender;
 - (void)createContextDiskImage:(id)sender;
+- (void)formatDrive:(id)sender;
+- (void)formatContextDrive:(id)sender;
+- (const FilesFormat *)chosenFormat;
 - (NSString *)imageFormErrorForKey:(NSString *)key value:(NSString *)value;
 - (void)clearImageSheet;
 - (void)checkDrives:(NSTimer *)timer;
@@ -2504,7 +2508,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [contextTargetPath release];
     [self clearArchiveSheetContext];
     [self clearImageSheet];
-    [reviewedImage release];
+    [reviewedDiskJob release];
     [previewWindow close];
     [previewWindow release];
     lumenCleanupQuickLookTempDir();
@@ -5773,9 +5777,12 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 [self addContextSeparatorTo:entries];
                 [self addContextItemTo:entries title:networkVolume(volume) ? @"Disconnect" : @"Eject" shortcut:@"" action:@selector(ejectContextVolume:)
                     enabled:![ejecting objectForKey:volume] checked:NO destructive:NO];
-                if (!networkVolume(volume) && !volumeImage(volume))
+                if (!networkVolume(volume) && !volumeImage(volume)) {
                     [self addContextItemTo:entries title:@"Create Disk Image…" shortcut:@"" action:@selector(createContextDiskImage:)
                         enabled:![FilesActivity shared]->registration checked:NO destructive:NO];
+                    [self addContextItemTo:entries title:@"Format…" shortcut:@"" action:@selector(formatContextDrive:)
+                        enabled:installedSession() && ![FilesActivity shared]->registration checked:NO destructive:NO];
+                }
             }
             [self addContextSeparatorTo:entries];
             NSUInteger i = [favoritePaths indexOfObject:path];
@@ -8066,7 +8073,8 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
     }
 
     if (sel_isEqual(action, @selector(writeSelectedImage:))) return [self writableDiskImage] && ![FilesActivity shared]->registration;
-    if (sel_isEqual(action, @selector(createDiskImage:))) return installedSession() && ![FilesActivity shared]->registration;
+    if (sel_isEqual(action, @selector(createDiskImage:)) || sel_isEqual(action, @selector(formatDrive:)))
+        return installedSession() && ![FilesActivity shared]->registration;
 
     if (sel_isEqual(action, @selector(retryNavigation:))) return failedPath != nil || folderPhase == LMWaitFailed;
     if (sel_isEqual(action,@selector(raiseCurrentFavorite:)) || sel_isEqual(action,@selector(lowerCurrentFavorite:))) {
@@ -8218,6 +8226,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             [menu addItem:[NSMenuItem separatorItem]];
             [menu addItemWithTitle:@"Write Image to Drive…" action:@selector(writeSelectedImage:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Create Disk Image…" action:@selector(createDiskImage:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Format Drive…" action:@selector(formatDrive:) keyEquivalent:@""];
             [menu addItem:[NSMenuItem separatorItem]];
             [menu addItemWithTitle:@"Remove from Recents" action:@selector(forgetRecents:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Move to Trash" action:@selector(trashSelected:) keyEquivalent:@""];

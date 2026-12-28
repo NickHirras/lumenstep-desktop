@@ -2,7 +2,7 @@
 
 Part of the [LumenStep HIG](README.md). Use the same rules for an ordinary file copy, a long render and a queued invitation. Keep [controls](controls.md) consistent across apps. Apply [sheets and feedback](README.md#3-dialogs-and-feedback) at the smallest scope that can handle the decision.
 
-[Jobs](#jobs-and-partial-completion) · [Review](#review-a-changing-target) · [File commands](#open-save-and-export) · [Conflicts](#collisions-and-moves) · [Archives](#archives) · [Disk images](#disk-images) · [Print](#print) · [Accounts](#accounts-and-permissions) · [Delivery](#outbox-and-delivery) · [Project inputs](#project-inputs) · [Setup flows](#setup-flows) · [Take a photo](#take-a-photo) · [Time zone](#time-zone) · [Computer name](#computer-name) · [Password](#password) · [Device continuity](#continue-on-another-device)
+[Jobs](#jobs-and-partial-completion) · [Review](#review-a-changing-target) · [File commands](#open-save-and-export) · [Conflicts](#collisions-and-moves) · [Archives](#archives) · [Disk images](#disk-images) · [Format a drive](#format-a-drive) · [Print](#print) · [Accounts](#accounts-and-permissions) · [Delivery](#outbox-and-delivery) · [Project inputs](#project-inputs) · [Setup flows](#setup-flows) · [Take a photo](#take-a-photo) · [Time zone](#time-zone) · [Computer name](#computer-name) · [Password](#password) · [Device continuity](#continue-on-another-device)
 
 Follow [Protect the work](safety.md) for Undo, Trash, version history and offline changes. A notification can offer a shortcut to recovery. The owning app keeps the recovery command available.
 
@@ -175,6 +175,21 @@ For an unrelated existing destination, keep the current sheet and replace its bo
 **Acceptance.** With no drive attached, **Write Image to Drive…** says what to connect. Attach one that is too small and two that fit: the small one is explained and the others can be chosen. Press Enter through both sheets and check that nothing is erased. Repeat with Tab and Space on **Erase and Write**, and compare the drive with the image. Swap the drive while the review is open, keep a file on it open, and stop a write half way. The first two change nothing and the last says the drive is incomplete. Write a Windows installer: the review names it, and the drive holds its files on a volume a PC can start from. Create an image of a drive, compare it, and undo it. Run `bash files/disk-ui-test` in both appearances and `bash files/disk-vm-test`.
 
 **Rejected** — Asking for the drive's name to be typed trains people to copy text without reading it. Listing internal drives behind a warning turns one wrong click into a lost system.
+
+## Format a drive
+
+**Ask where the drive will be used, never which file system it should have.**
+
+* **From the drive itself.** A [volume's row](files-sidebar.md#an-attached-volume-has-its-own-row) offers **Format…** and the File menu **Format Drive…**. Both open on that drive. Offer only what [can be taken away](#disk-images), and give the reason beside the list for one that can't be formatted.
+* **Choose by use.** One menu, **Use with**, lists **Windows, Mac and Linux** first, then **Cameras, TVs and older devices**, **Windows only** and **Linux only**. One or two sentences under it say what the chosen use is good for and what it costs, such as a 4 GB limit on files. The first is right for almost everyone, so it is the default. Leave out a use this computer can't make or the drive is too large for. Name the file system once, in brackets in the review, for those who look for it.
+* **The whole drive, one volume.** Formatting replaces whatever partitions the drive had with one volume that fills it. Choose the partition table and partition type from the use and the size. Never ask.
+* **Keep its name.** Start from the name the drive already has when it fits the chosen use, otherwise from **Untitled**. Hold the name to what the use can carry as it is typed or as the use changes, and say the limit in a few words. Show a name in the review exactly as the drive will carry it.
+* **Two steps, then no more questions.** The form collects answers and changes nothing. The [review](#review-a-changing-target) names the drive, the volumes that will be lost, the new name and the use. Cancel is the default and **Erase and Format** is the destructive confirm. The reviewed drive or none, as for [disk images](#disk-images).
+* **Ready means open.** A formatted drive appears under its new name like one just plugged in, and the status says it is ready to use. If formatting stops after erasing began, say that the drive has to be formatted again. Offer neither Undo nor Retry.
+
+**Acceptance.** Open a drive's menu and choose **Format…**: the sheet opens on that drive, its own name and **Windows, Mac and Linux**. Choose **Cameras, TVs and older devices** with a name of twelve letters: the limit is said under the name and Continue does not pass. Shorten it and press Enter through the review: nothing is erased. Format with Tab and Space on **Erase and Format**: the drive returns under its name and the status says it is ready. Keep a file on the drive open, swap the drive while the review is open and dismiss the password prompt: each changes nothing. Attach a drive over 2 TB: the older devices are not offered for it. Run `bash files/disk-ui-test` in both appearances and `bash files/disk-vm-test`.
+
+**Rejected** — A list of FAT32, exFAT, NTFS and ext4 asks a question most people can't answer and punishes a wrong guess months later, when a file won't copy or a TV shows nothing. A “Mac only” use would need a file system Linux can't safely make, and the first use already works on a Mac. Formatting one partition of several leaves a casual user with a drive whose other parts they can't see.
 
 ## Print
 

@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Open Image, Write Image to Drive and Create Disk Image in Files by keyboard.
+# Open Image, Write Image to Drive, Create Disk Image and Format in Files by keyboard.
 # A stand-in for UDisks hands out ordinary files, so no real drive is touched.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -103,7 +103,7 @@ touch /tmp/state.json       # plugged in again, with its volume open
 printf 'new data' | dd of=/tmp/stick bs=1 seek=100000000 conv=notrunc status=none
 xdotool mousemove --window "$win" 90 320 click 3
 shot volume-menu
-xdotool mousemove --window "$win" 182 596 click 1
+xdotool mousemove --window "$win" 182 564 click 1
 xdotool windowfocus "$win"
 logged 'create sheet SanDisk Ultra'
 shot create-form
@@ -118,6 +118,38 @@ key Return
 logged 'FilesActivity: Create Image   ·   1 complete, 0 failed, 0 skipped, 0 pending'
 shot created
 cmp /tmp/stick "$(find "$HOME" -name 'Recorder backup.img')"
+
+# A drive's own menu formats it. It keeps its name, and the first use is the one that works everywhere.
+format() { xdotool mousemove --window "$win" 90 320 click 3 sleep .4 mousemove --window "$win" 182 596 click 1 sleep .2 windowfocus "$win"; }
+format
+logged 'Field Recorder as Field Recorder for Windows, Mac and Linux'
+shot format-form
+# Another use says what it is good for, and holds the name to what it can carry.
+key space
+shot format-uses
+key Down Return
+shot format-name
+key Tab ctrl+a
+xdotool type --delay 40 'trip 2026'
+key Return
+logged 'format review /dev/sdw as TRIP 2026 (FAT32)'
+shot format-review
+# Cancel is the default of the review, so Enter alone erases nothing.
+key Return
+sleep .5
+! grep -q 'Format sdw' /tmp/requests
+format
+sleep .5
+key Tab Return
+logged 'format review /dev/sdw as Field Recorder (exFAT)'
+key Tab
+shot format-confirm
+key space
+logged 'FilesActivity: Format Drive   ·   1 complete, 0 failed, 0 skipped, 0 pending'
+logged 'FilesStatus: “Field Recorder” is ready to use'
+shot formatted
+grep -Fxq 'sdw dos 0x07 0 exfat [Field Recorder]' /tmp/requests.formats
+touch /tmp/state.json
 
 # Enter opens an image, and its volume closes like any other.
 xdotool mousemove --window "$win" 350 170 click 1 sleep .3
@@ -156,6 +188,16 @@ logged '1 complete, 0 failed, 0 skipped, 0 pending'
 shot windows-written
 diff -r /tmp/windows /media/sam/WINDOWS
 grep -Fxq 'CreatePartitionAndFormat sdw' /tmp/requests
+
+# The Format sheet follows its window down to the smallest size.
+touch /tmp/state.json
+echo '{"Field Recorder":{"path":"/media/sam/Recorder","action":"stop","device":"/dev/sdv"}}' > "$LUMEN_RUN/volumes.json"
+sleep 3.3
+format
+logged 'Field Recorder as Field Recorder for Windows, Mac and Linux'
+xdotool windowsize "$win" 480 600 sleep .6
+shot compact-format
+key Escape
 
 # The same sheets fit the smallest window.
 kill $app; wait $app || true

@@ -227,6 +227,19 @@ int main(int argc, const char **argv) {
     [choice selectItemAtIndex:0];
     [sheet addControl:@"format" label:@"Format" control:choice help:nil];
 
+    // Help under a control follows its value and takes room only while it says something.
+    NSString *note = @"Opens on any computer without another app.";
+    CGFloat plain = NSHeight([[choice superview] frame]);
+    [sheet setHelp:note forKey:@"format"];
+    NSTextField *shown = nil;
+    for (NSView *each in [[choice superview] subviews])
+        if ([each isKindOfClass:[NSTextField class]] && [[(NSTextField *)each stringValue] isEqual:note]) shown = (NSTextField *)each;
+    assert(shown && NSHeight([shown frame]) > 0 && NSMinY([shown frame]) >= NSMaxY([choice frame]));
+    assert(NSHeight([[choice superview] frame]) > plain);
+    [sheet setHelp:nil forKey:@"format"];
+    assert(NSHeight([[choice superview] frame]) == plain && ![[shown stringValue] length]);
+    [sheet setHelp:note forKey:@"format"];
+
     NSString *stem = LMArchiveStemForFilename(@"Summer Photos.zip");
     [sheet focusFieldForKey:@"name" selectingRange:NSMakeRange(0, [stem length])];
     NSText *ed = [nameField currentEditor];

@@ -65,6 +65,17 @@ static GVariant *diskObjects(GError **error)
     return objects;
 }
 
+// A request turned down before it began, so the drive is as it was.
+static BOOL diskRefused(GError *error)
+{
+    if (!error) return NO;
+    gchar *remote = g_dbus_error_get_remote_error(error);
+    BOOL refused = remote && (strstr(remote,"NotAuthorized") || g_str_has_suffix(remote,"DeviceBusy") ||
+        g_str_has_suffix(remote,"ServiceUnknown"));
+    g_free(remote);
+    return refused;
+}
+
 // One sentence for a request UDisks turned down.
 static NSString *diskFailure(GError *error, NSString *name)
 {
@@ -147,6 +158,60 @@ static NSArray *diskMountPoints(GVariant *object)
     return paths;
 }
 
+// What a drive can be formatted for. People choose where it will be used, and
+// the file system and the kind of partition follow from that.
+typedef struct {
+    const char *type;               // as UDisks names the file system
+    const char *mbr, *gpt;          // its partition in each kind of table
+    const char *tool;               // what UDisks runs to make it
+    NSString *use, *name, *note;
+    unsigned limit;                 // the longest name, in UTF-16 units or in bytes
+    BOOL bytes, plain;              // counted in UTF-8 bytes; capital letters and digits only
+    unsigned long long largest;     // the largest drive it suits, or 0
+} FilesFormat;
+
+#define GPT_DATA "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
+#define GPT_LINUX "0fc63daf-8483-4772-8e79-3d69d8477de4"
+// Where the older kind of partition table ends. A larger drive gets the newer.
+static const unsigned long long diskTableLimit = 2000000000000ULL;
+enum { FilesFormatAnywhere, FilesFormatDevices, FilesFormatWindows, FilesFormatLinux, FilesFormatCount };
+// A test points a tool somewhere else, so this is not const.
+static FilesFormat diskFormats[FilesFormatCount] = {
+    { "exfat", "0x07", GPT_DATA, "/usr/sbin/mkfs.exfat", @"Windows, Mac and Linux", @"exFAT",
+        @"Best for most drives. Works with Windows, Mac and Linux computers, phones, and most TVs and consoles "
+        "made since about 2010.", 15, NO, NO, 0 },
+    { "vfat", "0x0c", GPT_DATA, "/usr/sbin/mkfs.vfat", @"Cameras, TVs and older devices", @"FAT32",
+        @"Works with nearly everything, old or new. No single file can be larger than 4 GB.", 11, YES, YES, diskTableLimit },
+    { "ntfs", "0x07", GPT_DATA, "/usr/sbin/mkfs.ntfs", @"Windows only", @"NTFS",
+        @"For a drive that stays with Windows PCs. A Mac can open its files but can’t change them.", 32, NO, NO, 0 },
+    { "ext4", "0x83", GPT_LINUX, "/usr/sbin/mkfs.ext4", @"Linux only", @"ext4",
+        @"Keeps permissions and links the way Linux does. Windows and Mac can’t open it.", 16, YES, NO, 0 },
+};
+
+// The name as a volume of this format carries it, or nil and what to change.
+static NSString *formatVolumeName(const FilesFormat *format, NSString *typed, NSString **problem)
+{
+    NSString *name = [typed ?: @"" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *wrong = nil;
+    if (format->plain) {
+        name = [name uppercaseString];
+        NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_"];
+        if ([[name stringByTrimmingCharactersInSet:allowed] length]) wrong = @"Use only letters, numbers and spaces for these devices.";
+    } else {
+        NSMutableCharacterSet *refused = [NSMutableCharacterSet controlCharacterSet];
+        [refused addCharactersInString:format->bytes ? @"/" : @"\"*/:<>?\\|"];
+        if ([name rangeOfCharacterFromSet:refused].location != NSNotFound)
+            wrong = format->bytes ? @"A name can’t include slashes." : @"A name can’t include \" * / : < > ? \\ or |.";
+    }
+    NSUInteger length = format->bytes ? [name lengthOfBytesUsingEncoding:NSUTF8StringEncoding] : [name length];
+    if (![name length]) wrong = @"Enter a name for the drive.";
+    else if (!wrong && length > format->limit)
+        wrong = format->bytes && [name length] <= format->limit ? @"Use a shorter name."
+            : [NSString stringWithFormat:@"Use up to %u characters.",format->limit];
+    if (wrong && problem) *problem = wrong;
+    return wrong ? nil : name;
+}
+
 // A Windows installer, which a PC only starts from a FAT32 volume. FAT files
 // stay under 4 GB, so a larger install.wim is split the way Windows Setup reads.
 static unsigned long long fatFileLimit = 0xffffffffULL;
@@ -180,6 +245,8 @@ static unsigned splitPartSize = 3800;       // MiB, as Microsoft's own steps use
 - (BOOL)holdsPath:(NSString *)path;
 - (NSString *)refusalForImage:(NSString *)path installer:(FilesInstaller *)installer;
 - (NSString *)refusalAsSource;
+- (NSArray *)formats;
+- (NSString *)refusalForFormat;
 @end
 
 // The first bytes of an image say how a computer would treat it.
@@ -280,6 +347,23 @@ static NSString *discWriter(void)
 {
     if (optical && blank) return [NSString stringWithFormat:@"The disc in “%@” is blank.",title];
     if (optical && !dataDisc) return [NSString stringWithFormat:@"The disc in “%@” has audio tracks, which a disk image can’t hold.",title];
+    return nil;
+}
+// What this computer can format it for, as numbers into diskFormats.
+- (NSArray *)formats
+{
+    NSMutableArray *found = [NSMutableArray array];
+    for (int i = 0; i < FilesFormatCount; i++)
+        if (!access(diskFormats[i].tool,X_OK) && (!diskFormats[i].largest || size <= diskFormats[i].largest))
+            [found addObject:[NSNumber numberWithInt:i]];
+    return found;
+}
+- (NSString *)refusalForFormat
+{
+    if (optical) return [NSString stringWithFormat:@"“%@” holds a disc. A disc is erased when an image is written to it.",title];
+    if (readOnly) return [NSString stringWithFormat:@"“%@” is write-protected.",title];
+    if (size < 16 << 20) return [NSString stringWithFormat:@"“%@” is too small to format.",title];
+    if (![[self formats] count]) return [NSString stringWithFormat:@"“%@” can’t be formatted on this computer.",title];
     return nil;
 }
 @end
@@ -680,22 +764,34 @@ static FilesInstaller *installerInImage(NSString *path)
     return installer;
 }
 
-// Erase a drive and give it one FAT32 volume. erased says whether that began.
-static NSString *formatDrive(FilesDrive *drive, NSString *label, BOOL *erased, GCancellable *cancel, NSString **failure)
+// Erase a drive and give it one volume. erased says whether that began: a
+// request that was refused leaves the drive as it was, and any other failure
+// may not have.
+static NSString *formatDrive(FilesDrive *drive, const FilesFormat *format, NSString *label, BOOL *erased,
+    GCancellable *cancel, NSString **failure)
 {
     GError *error = NULL;
-    GVariant *reply = diskCall(drive->object,UDISKS ".Block","Format",g_variant_new("(sa{sv})","dos",NULL),NULL,NULL,G_MAXINT,cancel,&error);
+    // FAT stops where the older table does, so a larger drive keeps that table
+    // and one volume of that size.
+    BOOL large = drive->size > diskTableLimit, fat = !strcmp(format->type,"vfat");
+    BOOL newer = large && !fat;
+    GVariant *reply = diskCall(drive->object,UDISKS ".Block","Format",g_variant_new("(sa{sv})",newer ? "gpt" : "dos",NULL),
+        NULL,NULL,G_MAXINT,cancel,&error);
     if (reply) {
-        *erased = YES;
         g_variant_unref(reply);
         GVariantBuilder options;
         g_variant_builder_init(&options,G_VARIANT_TYPE_VARDICT);
         g_variant_builder_add(&options,"{sv}","label",g_variant_new_string([label UTF8String]));
-        // Zero takes the whole drive. This kind of table ends at 2 TB.
-        guint64 size = drive->size > 2000000000000ULL ? 2000000000000ULL : 0;
+        // A Linux volume belongs to root unless it is handed over.
+        if (!strcmp(format->type,"ext4")) g_variant_builder_add(&options,"{sv}","take-ownership",g_variant_new_boolean(TRUE));
+        // mkfs.vfat makes FAT16 of a small volume, which has a number of its own.
+        const char *kind = newer ? format->gpt : fat && drive->size >> 9 <= 1064960 + 2048 ? "0x0e" : format->mbr;
+        // Zero takes the whole drive.
         reply = diskCall(drive->object,UDISKS ".PartitionTable","CreatePartitionAndFormat",
-            g_variant_new("(ttssa{sv}sa{sv})",(guint64)1 << 20,size,"0x0c","",NULL,"vfat",&options),NULL,NULL,G_MAXINT,cancel,&error);
-    }
+            g_variant_new("(ttssa{sv}sa{sv})",(guint64)1 << 20,(guint64)(large && fat ? diskTableLimit : 0),kind,"",NULL,
+                format->type,&options),NULL,NULL,G_MAXINT,cancel,&error);
+        *erased = YES;
+    } else *erased = !diskRefused(error);
     NSString *object = nil;
     if (reply) {
         const char *made = NULL;

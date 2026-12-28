@@ -3,4 +3,4 @@
 FROM localhost/lumen-goa-test:latest
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends linux-image-virtual initramfs-tools udev kmod \
-    e2fsprogs dosfstools mtools fdisk udisks2 polkitd xorriso genisoimage wimtools libpam-systemd && rm -rf /var/lib/apt/lists/*
+    e2fsprogs dosfstools exfatprogs ntfs-3g mtools fdisk udisks2 polkitd xorriso genisoimage wimtools libpam-systemd && rm -rf /var/lib/apt/lists/*

@@ -99,6 +99,14 @@ static int request(int argc, char **argv)
             if (installer) printf("installer\n");
             failure = [drive refusalForImage:file installer:installer] ?: [[FilesTransfer writeImage:file toDrive:drive installer:installer] execute];
         }
+        else if ([verb isEqual:@"format"]) {
+            // format DEVICE TYPE NAME, with the file system as UDisks names it.
+            const FilesFormat *use = NULL;
+            for (NSNumber *each in [drive formats]) if (!strcmp(argv[3],diskFormats[[each intValue]].type)) use = &diskFormats[[each intValue]];
+            NSString *name = use && argc > 4 ? formatVolumeName(use,[NSString stringWithUTF8String:argv[4]],&failure) : nil;
+            if (!use) failure = @"not offered for this drive";
+            else if (name) failure = [drive refusalForFormat] ?: [[FilesTransfer formatDrive:drive for:use name:name] execute];
+        }
         else failure = [[FilesTransfer imageOfDrive:drive to:file] execute];
     }
     if (failure) printf("%s\n",[failure UTF8String]);
@@ -306,7 +314,98 @@ int main(int argc, char **argv)
     installer = installerInImage(image);
     assert(installer && !installer->split && has([named(@"Ultra") refusalForImage:image installer:installer],@"“install.esd”"));
 
-    puts("Drive listing, writing, checking, images of drives, discs, opening images and Windows installers passed");
+    // Formatting. A name is held to what the chosen use can carry.
+    const FilesFormat *anywhere = &diskFormats[FilesFormatAnywhere], *devices = &diskFormats[FilesFormatDevices];
+    const FilesFormat *forWindows = &diskFormats[FilesFormatWindows], *forLinux = &diskFormats[FilesFormatLinux];
+    NSString *problem = nil;
+    assert([formatVolumeName(anywhere,@"  Holiday photos ",NULL) isEqual:@"Holiday photos"]);
+    assert(!formatVolumeName(anywhere,@"Sixteen letters!",&problem) && has(problem,@"up to 15"));
+    assert(!formatVolumeName(anywhere,@"a/b",&problem) && has(problem,@"can’t include"));
+    assert([formatVolumeName(devices,@"my stick",NULL) isEqual:@"MY STICK"]);
+    assert(!formatVolumeName(devices,@"Twelve chars",&problem) && has(problem,@"up to 11"));
+    assert(!formatVolumeName(devices,@"Café",&problem) && has(problem,@"letters, numbers"));
+    assert(formatVolumeName(forWindows,@"A name of thirty-two characters!",NULL) && !formatVolumeName(forWindows,@"A name of thirty-three characters",NULL));
+    assert([formatVolumeName(forLinux,@"Sixteen letters!",NULL) length] == 16);
+    assert(!formatVolumeName(forLinux,@"ÄÄÄÄÄÄÄÄÄ",&problem) && has(problem,@"shorter"));
+    assert(!formatVolumeName(forLinux,@" ",&problem) && has(problem,@"Enter a name"));
+    // What can be formatted, and for what.
+    NSString *sticks = @"{\"drives\":[{\"name\":\"Ultra\",\"size\":134217728,\"file\":\"@/stick\",\"format\":\"@/made\","
+        "\"volumes\":{\"Old\":\"/media/me/Old\"}},{\"name\":\"Vault\",\"size\":4000000000000,\"file\":\"@/none\",\"format\":\"@/made\"},"
+        "{\"name\":\"Tiny\",\"size\":1000,\"file\":\"@/none\"},{\"name\":\"Locked\",\"size\":9000000000,\"file\":\"@/none\",\"readonly\":true},"
+        "{\"name\":\"Burner\",\"bus\":\"\",\"optical\":\"optical_dvd_r\",\"blank\":true,\"device\":\"/dev/sr0\",\"size\":0,\"file\":\"@/disc\"}]}";
+    setState(sticks);
+    assert(![named(@"Ultra") refusalForFormat] && ![named(@"Vault") refusalForFormat]);
+    assert(has([named(@"Tiny") refusalForFormat],@"too small") && has([named(@"Locked") refusalForFormat],@"write-protected"));
+    assert(has([named(@"Burner") refusalForFormat],@"holds a disc"));
+    NSArray *all = [NSArray arrayWithObjects:[NSNumber numberWithInt:FilesFormatAnywhere],[NSNumber numberWithInt:FilesFormatDevices],
+        [NSNumber numberWithInt:FilesFormatWindows],[NSNumber numberWithInt:FilesFormatLinux],nil];
+    assert([[named(@"Ultra") formats] isEqual:all]);
+    // FAT ends at 2 TB, and a use whose tool is missing isn't offered.
+    assert(![[named(@"Vault") formats] containsObject:[NSNumber numberWithInt:FilesFormatDevices]] && [[named(@"Vault") formats] count] == 3);
+    const char *tools[FilesFormatCount];
+    for (int i = 0; i < FilesFormatCount; i++) tools[i] = diskFormats[i].tool;
+    diskFormats[FilesFormatWindows].tool = "/missing/mkfs.ntfs";
+    assert(![[named(@"Ultra") formats] containsObject:[NSNumber numberWithInt:FilesFormatWindows]] && ![named(@"Ultra") refusalForFormat]);
+    for (int i = 0; i < FilesFormatCount; i++) diskFormats[i].tool = "/missing";
+    assert(has([named(@"Ultra") refusalForFormat],@"can’t be formatted on this computer"));
+    for (int i = 0; i < FilesFormatCount; i++) diskFormats[i].tool = tools[i];
+    // Each use asks UDisks for its own table, partition and file system.
+    #define FORMATTED() ({ NSString *path = at(@"log.formats"), *text = [NSString stringWithContentsOfFile:path \
+        encoding:NSUTF8StringEncoding error:NULL] ?: @""; unlink([path fileSystemRepresentation]); text; })
+    struct { const FilesFormat *use; NSString *drive, *name, *asked; } cases[] = {
+        { anywhere, @"Ultra", @"Holiday", @"sdv dos 0x07 0 exfat [Holiday]\n" },
+        { devices, @"Ultra", @"CARD", @"sdv dos 0x0e 0 vfat [CARD]\n" },
+        { forWindows, @"Ultra", @"Work", @"sdv dos 0x07 0 ntfs [Work]\n" },
+        { forLinux, @"Ultra", @"Backup", @"sdv dos 0x83 0 ext4 [Backup] take-ownership\n" },
+        { anywhere, @"Vault", @"Vault", @"sdw gpt " GPT_DATA " 0 exfat [Vault]\n" },
+        { forLinux, @"Vault", @"Vault", @"sdw gpt " GPT_LINUX " 0 ext4 [Vault] take-ownership\n" } };
+    FORMATTED();
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++) {
+        setState(sticks);
+        requests();
+        FilesTransfer *format = [FilesTransfer formatDrive:named(cases[i].drive) for:cases[i].use name:cases[i].name];
+        failure = [format execute];
+        NSString *asked = FORMATTED();
+        if (failure || ![asked isEqual:cases[i].asked]) NSLog(@"%@ %@",failure,asked);
+        assert(!failure && [asked isEqual:cases[i].asked] && format->diskStage == FilesDiskFinishing);
+        log = requests();
+        BOOL ultra = [cases[i].drive isEqual:@"Ultra"];
+        assert(has(log,ultra ? @"Unmount sdv1 Format sdv CreatePartitionAndFormat sdv Mount sdv1" : @"Format sdw CreatePartitionAndFormat sdw Mount sdw1"));
+        assert(!has(log,@"OpenDevice"));
+        assert([[format phrase:2] isEqual:[NSString stringWithFormat:@"Formatted as “%@”",cases[i].name]] && ![format canRetry]);
+    }
+    // A drive of ordinary size holds FAT32 itself, and a Windows installer on
+    // a drive past 2 TB keeps the older table and one volume of that size.
+    setState([sticks stringByReplacingOccurrencesOfString:@"134217728" withString:@"32000000000"]);
+    assert(![[FilesTransfer formatDrive:named(@"Ultra") for:devices name:@"CARD"] execute] && [FORMATTED() isEqual:@"sdv dos 0x0c 0 vfat [CARD]\n"]);
+    setState(sticks);
+    BOOL began = NO;
+    assert(formatDrive(named(@"Vault"),devices,@"WINDOWS",&began,NULL,&failure) && began);
+    assert([FORMATTED() isEqual:@"sdw dos 0x0c 2000000000000 vfat [WINDOWS]\n"]);
+    // In use, denied and swapped: nothing is erased and the volume opens again.
+    #define WITH(key) [sticks stringByReplacingOccurrencesOfString:@"{\"drives\"" withString:@"{" key ",\"drives\""]
+    setState(WITH("\"busy\":true"));
+    requests();
+    FilesTransfer *format = [FilesTransfer formatDrive:named(@"Ultra") for:anywhere name:@"Holiday"];
+    assert(has([format execute],@"“Ultra” is in use") && format->diskStage == FilesDiskPreparing && !has(requests(),@"Format"));
+    setState(WITH("\"deny\":true"));
+    format = [FilesTransfer formatDrive:named(@"Ultra") for:anywhere name:@"Holiday"];
+    assert(has([format execute],@"Nothing was changed") && format->diskStage == FilesDiskPreparing);
+    assert(has(requests(),@"Unmount sdv1 Format sdv Mount sdv1") && [named(@"Ultra")->volumes isEqual:[NSArray arrayWithObject:@"Old"]]);
+    format = [FilesTransfer formatDrive:named(@"Ultra") for:anywhere name:@"Holiday"];
+    setState([sticks stringByReplacingOccurrencesOfString:@"\"Ultra\"," withString:@"\"Ultra\",\"detected\":2,"]);
+    requests();
+    assert(has([format execute],@"removed or changed") && !has(requests(),@"mount"));
+    // Stopped or failed once erasing began: the drive is said to need formatting again.
+    setState(WITH("\"slow\":1"));
+    format = [FilesTransfer formatDrive:named(@"Ultra") for:anywhere name:@"Holiday"];
+    assert(has(runWith(format,FilesDiskErasing,nil),@"Canceled. Format “Ultra” again") && format->diskStage == FilesDiskErasing);
+    g_usleep(1200000);      // the stand-in answers one request at a time
+    setState(WITH("\"fails\":true"));
+    format = [FilesTransfer formatDrive:named(@"Ultra") for:anywhere name:@"Holiday"];
+    assert(has([format execute],@"“Ultra” could not be formatted") && format->diskStage == FilesDiskErasing && ![FORMATTED() length]);
+
+    puts("Drive listing, writing, checking, images of drives, discs, opening images, Windows installers and formatting passed");
     [pool drain];
     return 0;
 }

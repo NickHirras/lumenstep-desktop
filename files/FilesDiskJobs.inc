@@ -277,7 +277,7 @@ static void enterPlace(gpointer data)
     NSString *volume = nil, *place = nil;
     if (!failure) {
         [self disk:FilesDiskErasing done:0 of:0];
-        volume = formatDrive(now,@"WINDOWS",&erased,cancel,&failure);
+        volume = formatDrive(now,&diskFormats[FilesFormatDevices],@"WINDOWS",&erased,cancel,&failure);
         if (!erased) [self disk:FilesDiskPreparing done:0 of:0];
     }
     if (volume) place = openVolume(volume,drive->title,&failure);
@@ -298,6 +298,35 @@ static void enterPlace(gpointer data)
     if (!erased) reopenVolumes(now);
     if (opened) closeVolumeAt(folder);
     return failure;
+}
+
+// Erase a drive and give it one empty volume, opened like a drive just plugged in.
+- (NSString *)executeFormat
+{
+    [self disk:FilesDiskPreparing done:0 of:0];
+    FilesDrive *now = sameDrive(drive);
+    if (!now) return [self driveChanged];
+    NSString *failure = [now refusalForFormat] ?: closeVolumes(now,cancel);
+    // Closing can take a while. Look once more before anything is erased.
+    if (!failure && !sameDrive(drive)) failure = [self driveChanged];
+    if (!failure && g_cancellable_is_cancelled(cancel)) failure = @"Canceled";
+    BOOL erased = NO;
+    NSString *volume = nil;
+    if (!failure) {
+        [self disk:FilesDiskErasing done:0 of:0];
+        volume = formatDrive(now,format,volumeName,&erased,cancel,&failure);
+    }
+    if (!erased) {
+        [self disk:FilesDiskPreparing done:0 of:0];
+        reopenVolumes(now);
+        return failure;
+    }
+    if (!volume) return [NSString stringWithFormat:g_cancellable_is_cancelled(cancel) ?
+        @"Canceled. Format “%@” again before using it." : @"“%@” could not be formatted. Try again, or try another drive.",drive->title];
+    [self disk:FilesDiskFinishing done:0 of:0];
+    // The drive is ready whether or not it opens here: the desktop opens it too.
+    if (!openVolume(volume,volumeName,&failure)) NSLog(@"Files: formatted %@ but could not open it: %@",drive->device,failure);
+    return nil;
 }
 
 - (NSString *)executeReadImage

@@ -92,8 +92,9 @@
     }
     FilesTransfer *only = [job->batch count] == 1 ? [job->batch firstObject] : nil;
     BOOL wrote = only && only->operation == FilesWriteImage && only->complete;
-    [self showStatus:wrote ? [NSString stringWithFormat:@"“%@” is ready on “%@”",
-        [only->source lastPathComponent],only->drive->title] : job->summary];
+    BOOL formatted = only && only->operation == FilesFormatDrive && only->complete;
+    [self showStatus:wrote ? [NSString stringWithFormat:@"“%@” is ready on “%@”",[only->source lastPathComponent],only->drive->title] :
+        formatted ? [NSString stringWithFormat:@"“%@” is ready to use",only->volumeName] : job->summary];
     if (only && only->drive) [self checkDrives:nil];
     if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesActivity: %@",job->tally);
     if (failed) [job show:self];
@@ -367,7 +368,7 @@ static id filesCollisionsWork(NSString *path, id context, LMDiskAsk *ask)
     if ([failure length]) {
         item->reason = [failure copy];
         // A drive that was being written is left half done. That is no skip.
-        BOOL halfWritten = item->operation == FilesWriteImage && item->diskStage != FilesDiskPreparing;
+        BOOL halfWritten = filesErasesDrive(item->operation) && item->diskStage != FilesDiskPreparing;
         item->skipped = job->stopping && !item->committed && !halfWritten;
     } else {
         item->complete = YES;

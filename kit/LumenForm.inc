@@ -1583,6 +1583,20 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [self setTextScale:textScale touch:touch rightToLeft:rtl];
 }
 
+- (void)setHelp:(NSString *)help forKey:(NSString *)key {
+    for (LMFormSheetRow *row in entries) {
+        if (![row->key isEqual:key] || row->textInput || [row->helpText ?: @"" isEqual:help ?: @""]) continue;
+        [row->helpText autorelease];
+        row->helpText = [help copy];
+        if (!row->helpView && [help length]) row->helpView = [LMFormLabel([body documentView], help) retain];
+        [row->helpView setStringValue:help ?: @""];
+        [self setTextScale:textScale touch:touch rightToLeft:rtl];
+        [self refreshColors:nil];
+        [self resizeSubviewsWithOldSize:NSZeroSize];
+        if ([help length]) LMAnnounce(row->control, help);
+    }
+}
+
 - (NSButton *)offerReveal:(NSString *)title {
     NSParameterAssert(!revealButton && [title length]);
     revealButton = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];

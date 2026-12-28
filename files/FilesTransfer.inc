@@ -243,8 +243,11 @@ typedef enum {
     FilesCompress,
     FilesExtract,
     FilesWriteImage,    // source is the image, the drive has no file name
-    FilesReadImage      // source is the drive's device, target the new image
+    FilesReadImage,     // source is the drive's device, target the new image
+    FilesFormatDrive    // source is the drive's device, and nothing is left of what it held
 } FilesOperation;
+// Erases a drive. Doing it again, or taking it back, needs a new review.
+static BOOL filesErasesDrive(FilesOperation operation) { return operation == FilesWriteImage || operation == FilesFormatDrive; }
 
 // Where a disk job is. Each one measures its own part of the work.
 typedef enum { FilesDiskPreparing, FilesDiskErasing, FilesDiskCopying, FilesDiskChecking, FilesDiskFinishing } FilesDiskStage;
@@ -276,6 +279,8 @@ typedef enum { FilesDiskPreparing, FilesDiskErasing, FilesDiskCopying, FilesDisk
     BOOL navigateToExtractedOnSuccess;
     FilesDrive *drive;
     FilesInstaller *installer;      // set when its files are copied instead of the image
+    const FilesFormat *format;      // what a drive is formatted for, and the name it gets
+    NSString *volumeName;
     volatile FilesDiskStage diskStage;
     volatile int archiveCancelFlag;
     volatile unsigned long long subCompleted;
@@ -302,6 +307,7 @@ typedef enum { FilesDiskPreparing, FilesDiskErasing, FilesDiskCopying, FilesDisk
 // The same from what a worker already read of the image, for the main thread.
 + (instancetype)writeImage:(NSString *)image as:(NSString *)stamp toDrive:(FilesDrive *)picked installer:(FilesInstaller *)found;
 + (instancetype)imageOfDrive:(FilesDrive *)picked to:(NSString *)destination;
++ (instancetype)formatDrive:(FilesDrive *)picked for:(const FilesFormat *)use name:(NSString *)name;
 - (void)progressed;
 - (NSString *)sourcePath;
 - (NSString *)displayLabel;
@@ -464,6 +470,17 @@ static void filesTreeProgress(void *context)
     item->drive = [picked retain];
     return item;
 }
++ (instancetype)formatDrive:(FilesDrive *)picked for:(const FilesFormat *)use name:(NSString *)name
+{
+    FilesTransfer *item = [[[self alloc] init] autorelease];
+    item->operation = item->originalOperation = FilesFormatDrive;
+    item->source = [picked->device copy];
+    item->cancel = g_cancellable_new();
+    item->drive = [picked retain];
+    item->format = use;
+    item->volumeName = [name copy];
+    return item;
+}
 // From the worker. The window hears at most about sixteen times a second.
 - (void)progressed
 {
@@ -490,7 +507,7 @@ static void filesTreeProgress(void *context)
         return [NSString stringWithFormat:@"%@ (from %@)",
             [archiveEntryPath lastPathComponent], [source lastPathComponent]];
     }
-    if (operation == FilesReadImage) return drive->title;
+    if (operation == FilesReadImage || operation == FilesFormatDrive) return drive->title;
     return [source lastPathComponent];
 }
 - (NSString *)incomingDescription
@@ -522,8 +539,10 @@ static void filesTreeProgress(void *context)
         { @"Compress into", @"Compressing into", @"Compressed into" },
         { @"Extract to", @"Extracting to", @"Extracted to" },
         { @"Write to", @"Writing to", @"Written to" },
-        { @"Create image in", @"Creating image in", @"Image created in" } };
+        { @"Create image in", @"Creating image in", @"Image created in" },
+        { @"Format as", @"Formatting as", @"Formatted as" } };
     NSString *verb = verbs[operation][tense];
+    if (operation == FilesFormatDrive) return [NSString stringWithFormat:@"%@ “%@”",verb,volumeName];
     if (operation == FilesWriteImage) {
         if (tense == 1 && diskStage != FilesDiskCopying)
             verb = diskStage == FilesDiskChecking ? @"Checking" : diskStage == FilesDiskErasing ? @"Erasing" :
@@ -597,17 +616,18 @@ static void filesTreeProgress(void *context)
     [committed release]; [reason release]; [reviewedStamp release]; [alternative release];
     [reviewedTarget release]; [incoming release]; [inTheWay release]; [newer release]; [undo release];
     [archiveSources release]; [archiveSourceStamps release]; [archiveEntryPath release]; [drive release]; [installer release];
+    [volumeName release];
     g_object_unref(cancel);
     [super dealloc];
 }
 - (BOOL)canRetry
 {
     // Writing again needs a new review: the drive may hold something else by then.
-    return !uncertain && !complete && !skipped && reason && operation != FilesDelete && operation != FilesWriteImage;
+    return !uncertain && !complete && !skipped && reason && operation != FilesDelete && !filesErasesDrive(operation);
 }
 - (FilesTransfer *)inverse
 {
-    if (!committed || operation == FilesDelete || operation == FilesWriteImage || cloud) return nil;
+    if (!committed || operation == FilesDelete || filesErasesDrive(operation) || cloud) return nil;
     BOOL trash = (operation == FilesCopy || operation == FilesRestore ||
                   operation == FilesCompress || operation == FilesExtract || operation == FilesReadImage);
     FilesTransfer *back = [FilesTransfer from:target to:trash ? nil : source
@@ -911,6 +931,7 @@ static void filesTreeProgress(void *context)
     if (operation == FilesWriteImage) return drive->optical ? [self executeWriteDisc] :
         installer ? [self executeWriteInstaller] : [self executeWriteDrive];
     if (operation == FilesReadImage) return [self executeReadImage];
+    if (operation == FilesFormatDrive) return [self executeFormat];
     if (committed) return [self removeOriginal];
     NSString *name = [source lastPathComponent];
     if (![revision isEqual:fileStamp(source,NO)] || !plainPath(source))

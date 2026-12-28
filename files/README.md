@@ -143,7 +143,22 @@ UDisks finds, opens and formats the drives, `xorriso` writes discs and `wimlib-i
 
 - `./lumen files-test` runs every job against a stand-in for UDisks with files for drives.
 - `bash files/disk-ui-test` drives the sheets by keyboard. Set `LUMEN_TEST_APPEARANCE=dark` for dark mode.
-- `bash files/disk-vm-test` uses the real UDisks with a virtual USB stick and CD, and makes a small stand-in for a Windows installer. It needs KVM and `qemu-system-x86_64`.
+- `bash files/disk-vm-test` uses the real UDisks with two virtual USB drives and a CD, and makes a small stand-in for a Windows installer. It needs KVM and `qemu-system-x86_64`.
+
+## Formatting a drive
+
+To erase a USB stick, memory card or external disk and start it afresh, choose **Format…** in the context menu of its row, or **File → Format Drive…**. Give it a name and say where it will be used:
+
+| Use with | Good for | File system |
+| --- | --- | --- |
+| Windows, Mac and Linux | Most drives. Computers, phones, and most TVs and consoles made since about 2010 | exFAT |
+| Cameras, TVs and older devices | Nearly everything, old or new. No file can be larger than 4 GB | FAT32 |
+| Windows only | A drive that stays with Windows PCs. A Mac can read it but not change it | NTFS |
+| Linux only | Linux permissions and links. Windows and Mac can't open it | ext4 |
+
+Then check what will be erased. Cancel is the default, and nothing changes before **Erase and Format**. The drive gets one volume that fills it, whatever partitions it had, and opens under its new name when it is ready. Only drives you can unplug are offered, never an internal drive or the one LumenStep runs from. A drive over 2 TB gets a GPT partition table and the others the older kind that every device reads, and the older devices are not offered for a drive that large. A name is held to what the file system can carry: 11 capital letters and numbers for FAT32, 15 characters for exFAT, 32 for NTFS and 16 bytes for ext4. There is no Mac-only choice, because Linux can't safely make Apple's file systems. A Mac reads and writes the first one.
+
+UDisks makes the partition and runs `mkfs.exfat` (exfatprogs), `mkfs.vfat` (dosfstools), `mkfs.ntfs` (ntfs-3g) or `mkfs.ext4`. A use whose tool is not installed is left out. The checks under [Disk images](#disk-images) cover formatting too: the jobs and the names against the stand-in, the sheets by keyboard, and every file system with the real UDisks in the virtual machine, including a 3 TB drive.
 
 ## Google Drive
 

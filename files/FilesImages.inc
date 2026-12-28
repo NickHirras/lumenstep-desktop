@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Open Image, Write Image to Drive… and Create Disk Image… in LumenFiles.
+// Open Image, Write Image to Drive…, Create Disk Image… and Format Drive… in LumenFiles.
 
 - (NSString *)selectedDiskImage
 {
@@ -39,7 +39,17 @@
         [request setObject:[NSNumber numberWithBool:traits.disc && !traits.startsFromDrive] forKey:@"forDisc"];
         NSString *stamp = fileStamp(path,NO);
         if (stamp) [request setObject:stamp forKey:@"stamp"];
-    } else {
+    }
+    if ([[request objectForKey:@"next"] isEqual:@"presentFormat:"]) {
+        NSMutableArray *refusals = [NSMutableArray array], *formats = [NSMutableArray array];
+        for (FilesDrive *drive in drives) {
+            [refusals addObject:[drive refusalForFormat] ?: (id)[NSNull null]];
+            [formats addObject:[drive formats]];
+        }
+        [request setObject:refusals forKey:@"refusals"];
+        [request setObject:formats forKey:@"formats"];
+    }
+    if (![[request objectForKey:@"next"] isEqual:@"presentWriteImage:"]) {
         // Which drives hold each folder, and the room each folder has.
         NSMutableDictionary *held = [NSMutableDictionary dictionary], *room = [NSMutableDictionary dictionary];
         NSArray *folders = [request objectForKey:@"folders"] ?: [NSArray array];
@@ -79,7 +89,8 @@
 - (void)clearImageSheet
 {
     imageSheet = nil;
-    imageDriveChoice = imageFolderChoice = nil;
+    imageDriveChoice = imageFolderChoice = formatUseChoice = nil;
+    [formatUses release]; formatUses = nil;
     [imageDrives release]; imageDrives = nil;
     [imageFolders release]; imageFolders = nil;
     [imagePath release]; imagePath = nil;
@@ -223,10 +234,10 @@
     BOOL forDisc = imageForDisc;
     [self clearImageSheet];
     if (![sheet confirmed] || !drive) return;
-    [reviewedImage release];
+    [reviewedDiskJob release];
     // Both ends are fixed here, as they were read when the drives were found.
     // The review and the job use this same item.
-    reviewedImage = [[FilesTransfer writeImage:image as:stamp toDrive:drive installer:installer] retain];
+    reviewedDiskJob = [[FilesTransfer writeImage:image as:stamp toDrive:drive installer:installer] retain];
     BOOL erases = !drive->blank;
     NSMutableString *message = [NSMutableString string];
     if (!erases) [message appendFormat:@"The blank %@ will be filled with this image.",drive->media];
@@ -235,12 +246,12 @@
             drive->optical ? @"the disc" : @"this drive",[drive->volumes componentsJoinedByString:@"”, “"]];
     else [message appendFormat:@"Everything on %@ will be lost. This can’t be undone.",drive->optical ? @"the disc" : @"this drive"];
     [message appendFormat:@"\n\nDrive\n%@\n%@\n\nImage\n%@",[drive label],drive->device,image];
-    if (reviewedImage->installer)
+    if (reviewedDiskJob->installer)
         [message appendString:@"\n\nThis is a Windows installer. Its files are set up so that a PC can start from the drive. "
             "PCs without UEFI, mostly from before 2012, can’t."];
     else if (!drive->optical && forDisc)
         [message appendString:@"\n\nThis image is made for a disc. A computer may not start from it on a USB drive."];
-    if (!drive->optical && !reviewedImage->installer) [message appendString:@"\n\nYou may be asked for your password."];
+    if (!drive->optical && !reviewedDiskJob->installer) [message appendString:@"\n\nYou may be asked for your password."];
     LMReview *review = [LMReview presentIn:[self window] header:[self reviewHeaderHeight]
         title:erases ? [NSString stringWithFormat:@"Erase “%@” and write “%@”?",drive->title,name]
             : [NSString stringWithFormat:@"Write “%@” to the disc?",name]
@@ -251,8 +262,8 @@
 
 - (void)writeImageReviewed:(LMReview *)review
 {
-    FilesTransfer *item = [reviewedImage autorelease];
-    reviewedImage = nil;
+    FilesTransfer *item = [reviewedDiskJob autorelease];
+    reviewedDiskJob = nil;
     if (![review confirmed] || !item) return;
     if ([item->drive holdsPath:[self currentPath]]) [self navigate:NSHomeDirectory() record:YES];
     [self startBatch:[NSArray arrayWithObject:item] name:@"Write Image" history:0];
@@ -299,6 +310,12 @@
 
 - (NSString *)imageFormErrorForKey:(NSString *)key value:(NSString *)value
 {
+    if (formatUseChoice) {
+        NSString *problem = nil;
+        const FilesFormat *format = [self chosenFormat];
+        if ([key isEqual:@"name"] && format) formatVolumeName(format,value,&problem);
+        return problem;
+    }
     FilesDrive *drive = [self chosenImageDrive];
     NSString *folder = [self chosenImageFolder];
     if (![key isEqual:@"name"] || !drive) return nil;
@@ -386,4 +403,135 @@
     if (!drive->optical && [drive holdsPath:[self currentPath]]) [self navigate:folder record:YES];
     [self make:[NSDictionary dictionaryWithObjectsAndKeys:@"image",@"make",@"Create Image",@"title",
         drive,@"drive",folder,@"folder",name,@"name",nil] at:folder];
+}
+
+// --- Format ---
+
+- (void)formatDrive:(id)sender
+{
+    (void)sender;
+    [self findDrivesFor:[self currentPath] then:@selector(presentFormat:)];
+}
+- (void)formatContextDrive:(id)sender
+{
+    (void)sender;
+    [self findDrivesFor:contextTargetPath then:@selector(presentFormat:)];
+}
+
+- (const FilesFormat *)chosenFormat
+{
+    NSInteger drive = [imageDriveChoice indexOfSelectedItem], use = [formatUseChoice indexOfSelectedItem];
+    NSArray *uses = drive >= 0 && (NSUInteger)drive < [formatUses count] ? [formatUses objectAtIndex:drive] : nil;
+    return use >= 0 && (NSUInteger)use < [uses count] ? &diskFormats[[[uses objectAtIndex:use] intValue]] : NULL;
+}
+
+- (void)formatUseChanged:(id)sender
+{
+    (void)sender;
+    const FilesFormat *format = [self chosenFormat];
+    if (!format) return;
+    [imageSheet setHelp:format->note forKey:@"use"];
+    // A name can be right for one use and too long for another.
+    if ([[imageSheet stringForKey:@"name"] length]) [imageSheet revalidateKey:@"name"];
+}
+
+// What the chosen drive can be used with, and a name to start from: its own
+// when the drive has one that fits, so formatting doesn't rename it unasked.
+- (void)formatDriveChanged:(id)sender
+{
+    (void)sender;
+    FilesDrive *drive = [self chosenImageDrive];
+    NSInteger index = [imageDriveChoice indexOfSelectedItem];
+    if (!drive || index < 0) return;
+    const FilesFormat *before = [self chosenFormat];
+    [formatUseChoice removeAllItems];
+    for (NSNumber *use in [formatUses objectAtIndex:index]) {
+        const FilesFormat *format = &diskFormats[[use intValue]];
+        [formatUseChoice addItemWithTitle:format->use];
+        if (format == before) [formatUseChoice selectItemAtIndex:[formatUseChoice numberOfItems] - 1];
+    }
+    const FilesFormat *format = [self chosenFormat];
+    NSString *kept = [drive->volumes count] == 1 ? formatVolumeName(format,[drive->volumes firstObject],NULL) : nil;
+    [imageSheet setString:kept ?: formatVolumeName(format,@"Untitled",NULL) forKey:@"name"];
+    [self formatUseChanged:nil];
+}
+
+- (void)presentFormat:(NSDictionary *)found
+{
+    findingDrives = NO;
+    if (![self canPresentImageSheet]) return;
+    NSMutableArray *usable = [NSMutableArray array], *uses = [NSMutableArray array], *refused = [NSMutableArray array];
+    NSArray *drives = [found objectForKey:@"drives"], *refusals = [found objectForKey:@"refusals"];
+    NSArray *here = [found objectForKey:@"path"] ? [[found objectForKey:@"held"] objectForKey:[found objectForKey:@"path"]] : nil;
+    NSUInteger preferred = 0;
+    for (NSUInteger i = 0; i < [drives count]; i++) {
+        id why = [refusals objectAtIndex:i];
+        if (why != [NSNull null]) { [refused addObject:why]; continue; }
+        if ([here indexOfObjectIdenticalTo:[drives objectAtIndex:i]] != NSNotFound) preferred = [usable count];
+        [usable addObject:[drives objectAtIndex:i]];
+        [uses addObject:[[found objectForKey:@"formats"] objectAtIndex:i]];
+    }
+    NSString *reasons = [refused componentsJoinedByString:@"\n"];
+    if (![usable count]) {
+        NSString *message = [found objectForKey:@"failure"];
+        if (!message) message = [@"Connect a USB drive or memory card, then choose Format Drive again."
+            stringByAppendingString:[refused count] ? [@"\n\n" stringByAppendingString:reasons] : @""];
+        [LMReview presentIn:[self window] header:[self reviewHeaderHeight] title:@"No drive to format"
+            explanation:message confirm:nil target:nil action:NULL];
+        return;
+    }
+    LMFormSheet *sheet = [LMFormSheet presentFormIn:[self window] header:[self reviewHeaderHeight]
+        title:@"Format a drive" explanation:[@"Formatting erases a drive and gets it ready for where you will use it. "
+            "You can check what will be erased before anything changes." stringByAppendingString:
+            [refused count] ? [@"\n\n" stringByAppendingString:reasons] : @""]
+        confirm:@"Continue" target:self action:@selector(formatChosen:)];
+    if (!sheet) return;
+    imageSheet = sheet;
+    imageDrives = [usable copy];
+    formatUses = [uses copy];
+    [sheet setValidator:self];
+    imageDriveChoice = [self imageChoice:[usable valueForKey:@"label"] selected:preferred];
+    [imageDriveChoice setTarget:self];
+    [imageDriveChoice setAction:@selector(formatDriveChanged:)];
+    [sheet addControl:@"drive" label:@"Drive" control:imageDriveChoice help:nil];
+    formatUseChoice = [self imageChoice:[NSArray array] selected:0];
+    [formatUseChoice setTarget:self];
+    [formatUseChoice setAction:@selector(formatUseChanged:)];
+    [sheet addControl:@"use" label:@"Use with" control:formatUseChoice help:nil];
+    [sheet addField:@"name" label:@"Name" required:YES value:@"" help:nil remedy:@"Enter a name for the drive."];
+    [self formatDriveChanged:nil];
+    [[self window] makeFirstResponder:formatUseChoice];
+    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesImage: format sheet %@ as %@ for %@",[[self chosenImageDrive] label],
+        [sheet stringForKey:@"name"],[formatUseChoice titleOfSelectedItem]);
+    [[[self window] contentView] setNeedsDisplay:YES];
+}
+
+- (void)formatChosen:(LMFormSheet *)sheet
+{
+    FilesDrive *drive = [[[self chosenImageDrive] retain] autorelease];
+    const FilesFormat *format = [self chosenFormat];
+    NSString *name = format ? formatVolumeName(format,[sheet stringForKey:@"name"],NULL) : nil;
+    [self clearImageSheet];
+    if (![sheet confirmed] || !drive || !name) return;
+    [reviewedDiskJob release];
+    // The drive is fixed here, as it was when the drives were found. The
+    // review and the job use this same item.
+    reviewedDiskJob = [[FilesTransfer formatDrive:drive for:format name:name] retain];
+    NSString *loss = [drive->volumes count] ? [NSString stringWithFormat:@"Everything on this drive will be lost, including “%@”. "
+        "This can’t be undone.",[drive->volumes componentsJoinedByString:@"”, “"]] : @"Everything on this drive will be lost. This can’t be undone.";
+    [LMReview presentIn:[self window] header:[self reviewHeaderHeight]
+        title:[NSString stringWithFormat:@"Erase and format “%@”?",drive->title]
+        explanation:[NSString stringWithFormat:@"%@\n\nDrive\n%@\n%@\n\nNew name\n%@\n\nUse with\n%@ (%@)",
+            loss,[drive label],drive->device,name,format->use,format->name]
+        confirm:@"Erase and Format" target:self action:@selector(formatReviewed:)];
+    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesImage: format review %@ as %@ (%@)",drive->device,name,format->name);
+}
+
+- (void)formatReviewed:(LMReview *)review
+{
+    FilesTransfer *item = [reviewedDiskJob autorelease];
+    reviewedDiskJob = nil;
+    if (![review confirmed] || !item) return;
+    if ([item->drive holdsPath:[self currentPath]]) [self navigate:NSHomeDirectory() record:YES];
+    [self startBatch:[NSArray arrayWithObject:item] name:@"Format Drive" history:0];
 }

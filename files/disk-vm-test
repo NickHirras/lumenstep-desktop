@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Disk images with the real kernel and the real UDisks, in a disposable virtual
-# machine with a virtual USB stick and a virtual CD. Needs KVM and
+# Disk images and formatting with the real kernel and the real UDisks, in a
+# disposable virtual machine with two virtual USB drives and a virtual CD. Needs KVM and
 # qemu-system-x86_64. No drive of this computer is passed in.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -66,6 +66,8 @@ head -c 3M /dev/urandom > /tmp/win/sources/boot.wim
 echo efi > /tmp/win/efi/boot/bootx64.efi
 genisoimage -quiet -udf -iso-level 3 -V WINSETUP -o windows.iso /tmp/win 2>/dev/null
 cp disk.img /out/stick.raw
+rm -f /out/large.raw
+truncate -s 3T /out/large.raw       # sparse, and only ever written to a snapshot
 cp hybrid.iso /out/cd.iso
 cat > guest <<'GUEST'
 install -d -o tester -m700 /run/t
@@ -73,7 +75,7 @@ runuser -u tester -- env HOME=/home/tester XDG_RUNTIME_DIR=/run/t LUMEN_INSTALLE
 GUEST
 cat > check <<'CHECK'
 set -eEu
-trap 'echo "FAILED at line $LINENO"; losetup -a; lsblk' ERR
+trap 'echo "FAILED at line $LINENO"; cat /tmp/errors; losetup -a; lsblk' ERR
 cd ~
 disks() { /mnt/disk-test "$@" 2>/tmp/errors; }
 says() {
@@ -87,11 +89,14 @@ ready() { for _ in {1..50}; do udisksctl info -b "$1" 2>/dev/null | grep -q "IdT
 at() { findmnt -no TARGET "$1"; }
 shut() { ! findmnt "$1" >/dev/null; }
 
-# The stick and the disc are offered. The system's own drives are not.
+# The stick, the large drive and the disc are offered. The system's own drives are not.
 udevadm settle
+test "$(readlink -f /dev/disk/by-id/usb-*LUMENTEST1-0:0)" = /dev/sda
+large=$(readlink -f /dev/disk/by-id/usb-*LUMENTEST2-0:0)
 says /dev/sda list
+says "$large" list
 says /dev/sr0 list
-test "$(disks list | wc -l)" = 2
+test "$(disks list | wc -l)" = 3
 
 # A plain, a hybrid and a partitioned image open. Opening one twice reuses it,
 # and it is let go when its volume closes.
@@ -153,6 +158,41 @@ test -f efi/boot/bootx64.efi
 test -f sources/install2.swm
 test ! -e sources/install.wim
 wimlib-imagex verify sources/install.swm --ref='sources/install*.swm' >/dev/null 2>&1
+cd ~
+
+# Formatting gives the drive one volume of the chosen kind under the chosen
+# name, open like a drive just plugged in, that its owner can write to.
+formats() {     # drive, file system, name typed, name carried, table, partition
+    local part where
+    disks format "$1" "$2" "$3"
+    part=${1}1
+    ready "$part" "$2"
+    test "$(lsblk -dno LABEL "$part")" = "$4"
+    test "$(lsblk -dno PTTYPE "$1")" = "$5"
+    test "$(lsblk -dno PARTTYPE "$part")" = "$6"
+    test "$(lsblk -nro NAME "$1" | wc -l)" = 2
+    # One megabyte before it, and no more than the table's own room after.
+    test "$(lsblk -bdno SIZE "$part")" -gt $(($(lsblk -bdno SIZE "$1") - 3145728))
+    where=$(at "$part")
+    echo kept > "$where/note.txt"
+    sync
+    echo "ok: $2 on $1 as $4"
+}
+formats /dev/sda exfat 'Trip 2026' 'Trip 2026' dos 0x7
+formats /dev/sda vfat 'card 1' 'CARD 1' dos 0xe
+formats /dev/sda ntfs Work Work dos 0x7
+formats /dev/sda ext4 Backup Backup dos 0x83
+# A drive past 2 TB gets the newer table, and FAT isn't offered for it.
+formats "$large" exfat Vault Vault gpt ebd0a0a2-b9e5-4433-87c0-68b6b72699c7
+formats "$large" ext4 Vault Vault gpt 0fc63daf-8483-4772-8e79-3d69d8477de4
+says 'not offered' format "$large" vfat VAULT
+says 'Use up to 11' format /dev/sda vfat 'Twelve chars'
+# A file held open refuses it and leaves the drive as it was.
+exec 9<"$(at /dev/sda1)/note.txt"
+says 'is in use' format /dev/sda exfat Other
+exec 9<&-
+grep -q kept "$(at /dev/sda1)/note.txt"
+test "$(lsblk -dno LABEL /dev/sda1)" = Backup
 CHECK
 chmod -R a+rX .
 rm -f /out/in.raw
@@ -161,11 +201,13 @@ mkfs.ext4 -q -F -d . /out/in.raw
 PACK
 echo "$id" > "$out/image"
 cd "$out"
-timeout 90 qemu-system-x86_64 -accel kvm -cpu host -m 2048 -smp 4 -nodefaults -no-reboot -kernel vmlinuz -initrd initrd \
+timeout 240 qemu-system-x86_64 -accel kvm -cpu host -m 2048 -smp 4 -nodefaults -no-reboot -kernel vmlinuz -initrd initrd \
     -append "root=/dev/vda rw console=ttyS0 systemd.mask=serial-getty@ttyS0.service noresume quiet loglevel=3 panic=1" \
     -drive file=disk.raw,format=raw,if=virtio,snapshot=on -drive file=in.raw,format=raw,if=virtio,readonly=on \
     -device qemu-xhci -drive file=stick.raw,format=raw,if=none,id=stick \
-    -device usb-storage,drive=stick,removable=on,serial=LUMENTEST1 -device ahci,id=ahci \
+    -device usb-storage,drive=stick,removable=on,serial=LUMENTEST1 \
+    -drive file=large.raw,format=raw,if=none,id=large,snapshot=on -device usb-storage,drive=large,removable=on,serial=LUMENTEST2 \
+    -device ahci,id=ahci \
     -drive file=cd.iso,format=raw,if=none,id=cd,media=cdrom,readonly=on -device ide-cd,drive=cd,bus=ahci.0 \
     -display none -nic none -serial file:log </dev/null
 tr -d '\r' <log | grep -aE '^ok|FAILED|wanted|Error|PASSED' || true

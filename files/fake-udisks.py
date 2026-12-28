@@ -6,13 +6,17 @@
 
 STATE is a JSON file, read again for every request so a test can pull a drive
 out or change a disc: {"drives": [{"name", "file", "size", ...}], "deny": bool,
+"slow": seconds a new partition table takes, "fails": bool for the file system,
 "images": {"image path": "folder to show"}}. A drive with a "format" folder shows
-that once it is formatted. Each request is appended to LOG.
+that once it is formatted, under the name it was given. Each request is appended
+to LOG, and what a drive was formatted as to LOG.formats: its table, the kind and
+size of its partition, the file system, the name and the other options.
 """
 import itertools
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 from gi.repository import Gio, GLib
@@ -39,7 +43,7 @@ XML = '''<node><interface name="org.freedesktop.DBus.ObjectManager">
 state_path, log_path = map(Path, sys.argv[1:])
 interfaces = {i.name: i for i in Gio.DBusNodeInfo.new_for_xml(XML).interfaces}
 numbers = itertools.count()
-closed, loops, exported, formatted = {}, {}, set(), {}
+closed, loops, exported, formatted, tables, labels = {}, {}, set(), {}, {}, {}
 
 
 def state():
@@ -85,7 +89,7 @@ def objects():
         volumes = drive.get('volumes', {})
         path = f'{ROOT}/block_devices/{name}'
         if formatted.get(path) == state_path.stat().st_mtime_ns:
-            volumes = {'WINDOWS': drive['format']}
+            volumes = {labels[path]: drive['format']}
         for part, (label, mount) in enumerate(volumes.items(), 1):
             node = f'{name}{part}'
             path = f'{ROOT}/block_devices/{node}'
@@ -138,10 +142,19 @@ def call(bus, sender, path, interface, method, arguments, invocation):
         elif method in ('Format', 'CreatePartitionAndFormat'):
             if now.get('deny'):
                 return fail('NotAuthorized', 'Not authorized to perform operation')
+            if method == 'Format':
+                time.sleep(now.get('slow', 0))
+                tables[path] = arguments[0]
+                return invocation.return_value(None)
+            if now.get('fails'):
+                return fail('Failed', 'Error creating file system')
             formatted[path] = state_path.stat().st_mtime_ns
             closed[path + '1'] = formatted[path]
-            if method == 'Format':
-                return invocation.return_value(None)
+            labels[path] = arguments[6].get('label', '')
+            others = ' '.join(sorted(key for key in arguments[6] if key != 'label'))
+            with log_path.with_name(log_path.name + '.formats').open('a') as log:
+                log.write(f'{Path(path).name} {tables.get(path)} {arguments[2]} {arguments[1]} {arguments[5]} '
+                          f'[{labels[path]}] {others}'.rstrip() + '\n')
             export(path + '1')
             invocation.return_value(GLib.Variant('(o)', (path + '1',)))
         elif method == 'LoopSetup':

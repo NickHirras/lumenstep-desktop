@@ -193,6 +193,9 @@
 - (void)clearSecret:(NSString *)key;
 - (void)clearSecrets;
 - (void)addControl:(NSString *)key label:(NSString *)label control:(NSControl *)control help:(NSString *)help;
+// What a control's help says once its value changed, such as what a chosen
+// kind is good for. The sheet grows or shrinks to fit, and the change is spoken.
+- (void)setHelp:(NSString *)help forKey:(NSString *)key;
 // A single optional group at the end of this sheet. Add its fields as usual.
 // Collapsing preserves answers. Invalid answers reopen the group on submit.
 - (NSButton *)addDetailsDisclosure:(NSString *)title;
