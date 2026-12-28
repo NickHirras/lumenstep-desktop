@@ -25,7 +25,7 @@ class OverviewUnitTests(unittest.TestCase):
 
     def test_filter_overview_active_and_cross_workspace_and_excludes_pip(self):
         ws = [
-            {'index': 0, 'name': 'Desk 1', 'windows': 2},
+            {'index': 0, 'name': 'Workspace 1', 'windows': 2},
             {'index': 1, 'name': 'Studio', 'windows': 2},
         ]
         windows = [
@@ -58,7 +58,7 @@ class OverviewUnitTests(unittest.TestCase):
         )
         self.assertEqual([w['id'] for w in by_app], [2])
         self.assertTrue(by_app[0]['cross_workspace'])
-        self.assertEqual(by_app[0]['workspace_name'], 'Desk 1')
+        self.assertEqual(by_app[0]['workspace_name'], 'Workspace 1')
 
         # Active workspace matches come before cross-workspace matches
         all_docs = self.switcher.filter_overview_windows(
@@ -71,7 +71,7 @@ class OverviewUnitTests(unittest.TestCase):
         self.assertEqual([w['id'] for w in all_docs], [11, 10])
 
     def test_layout_pairs_stay_on_same_row_and_no_close_all(self):
-        ws = [{'index': i, 'name': f'Desk {i + 1}', 'windows': 1} for i in range(8)]
+        ws = [{'index': i, 'name': f'Workspace {i + 1}', 'windows': 1} for i in range(8)]
         items = [
             {'id': 1, 'title': 'Solo', 'app_id': 'LumenMail', 'app_name': 'Mail', 'workspace': 0, 'group_id': 0, 'group_size': 1},
             {'id': 2, 'title': 'Left', 'app_id': 'LumenFiles', 'app_name': 'Files', 'workspace': 0, 'group_id': 9, 'group_size': 2},
@@ -277,7 +277,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         # Verify socket permissions are strictly 0600
         assert (ov_sock_path.stat().st_mode & 0o777) == 0o600
 
-        # 1. Open 4 windows across 2 workspaces (tiled pair on Desk 1; fullscreen + normal on Desk 2)
+        # 1. Open 4 windows across 2 workspaces (tiled pair on Workspace 1; fullscreen + normal on Workspace 2)
         fcmd('open win1 Alpha Notes')
         fcmd('open win2 Beta Canvas')
         wins = snap_windows()
@@ -298,7 +298,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         fcmd('open win4 Delta Docs')
         pump(0.3)
 
-        # Return to Desk 1 and focus Alpha Notes
+        # Return to Workspace 1 and focus Alpha Notes
         keys('-M', 'ctrl', '-M', 'logo', '-k', '1', '-m', 'logo', '-m', 'ctrl')
         pump(1.0, lambda: desktop.workspaces.active == 0)
         wmap = snap_windows()
@@ -356,7 +356,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
             keys('-k', 'Escape')
             pump(0.8, lambda: read_ov_ui().get('query') == '' and read_ov_ui().get('open') is True)
 
-        # Re-type Gamma and press Return -> switches to Desk 2 & focuses Gamma Fullscreen
+        # Re-type Gamma and press Return -> switches to Workspace 2 & focuses Gamma Fullscreen
         keys('Gamma')
         pump(1.2, lambda: len(read_ov_ui().get('items', [])) == 1 and read_ov_ui()['items'][0]['title'] == 'Gamma Fullscreen')
         keys('-k', 'Return')
@@ -405,7 +405,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         nr = ui2['layout']['new_pill_rect']
         drag_pointer(er[0] + er[2] / 2.0, er[1] + er[3] / 2.0, nr[0] + nr[2] / 2.0, nr[1] + nr[3] / 2.0, steps=10)
         pump(1.5, lambda: desktop.workspaces.count == 3 and snap_windows()['Echo Scratch']['workspace'] == 2)
-        # Switch Overview to Desk 3 by clicking pill 2 and press Delete to close ONLY Echo Scratch
+        # Switch Overview to Workspace 3 by clicking pill 2 and press Delete to close ONLY Echo Scratch
         ui3 = read_ov_ui()
         pr2 = ui3['layout']['pill_rects'][2]
         ptr(f'{int(round(pr2[0] + pr2[2] / 2.0))} {int(round(pr2[1] + pr2[3] / 2.0))}', 0.05)
@@ -427,7 +427,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         print(f'[{mode}/{shell_ui}] 4. Drag-and-drop unpairing, + New Workspace drop, safeguard & Delete verified')
 
         # 5. 4-finger horizontal trackpad swipes
-        # (a) Boundary rubber-band swipe right at Desk 1
+        # (a) Boundary rubber-band swipe right at Workspace 1
         mids = send_swipe(4, [(45.0, 0.0, 20), (45.0, 0.0, 20), (45.0, 0.0, 20)])
         assert mids and 0.0 < mids[-1]['offset'] < 1600.0 * 0.18 + 1.0, mids
         pump(1.5, lambda: read_ov_state()['gesture']['mode'] == 'idle')
@@ -441,7 +441,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         g = read_ov_state()['gesture']
         assert g['outcome'] == 'rebound' and g['active_workspace'] == 0, g
 
-        # (c) Full swipe left (> 25%) -> 1:1 tracking and spatialSlow commit to Desk 2
+        # (c) Full swipe left (> 25%) -> 1:1 tracking and spatialSlow commit to Workspace 2
         mids = send_swipe(4, [(-110.0, 0.0, 25), (-110.0, 0.0, 25), (-110.0, 0.0, 25), (-110.0, 0.0, 25)])
         assert mids and abs(mids[-1]['offset'] - (-440.0)) < 2.0, mids
         pump(1.5, lambda: read_ov_state()['gesture']['mode'] == 'idle'
@@ -449,7 +449,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         g = read_ov_state()['gesture']
         assert g['outcome'] == 'commit' and g['settle_ms'] > 0, g
 
-        # (d) Fast short flick right (>= 550 units/s) -> commits back to Desk 1
+        # (d) Fast short flick right (>= 550 units/s) -> commits back to Workspace 1
         send_swipe(4, [(40.0, 0.0, 16), (40.0, 0.0, 16), (40.0, 0.0, 16)])
         pump(1.5, lambda: read_ov_state()['gesture']['mode'] == 'idle'
              and read_ov_state()['gesture']['active_workspace'] == 0)

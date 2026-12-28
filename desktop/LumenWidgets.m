@@ -2093,7 +2093,7 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
     for (NSDictionary *ws in workspaces) {
         NSInteger idx = wInt(ws, @"index");
         NSString *nm = wStr(ws, @"name");
-        if (![nm length]) nm = [NSString stringWithFormat:@"Desk %ld", (long)(idx + 1)];
+        if (![nm length]) nm = [NSString stringWithFormat:@"Workspace %ld", (long)(idx + 1)];
         NSMenuItem *wi = [[[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Move to %@", nm]
                                                      action:@selector(setWorkspaceFromMenu:)
                                               keyEquivalent:@""] autorelease];
@@ -2103,7 +2103,7 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
         [menu addItem:wi];
     }
     if ([workspaces count] < 8) {
-        NSMenuItem *nw = [[[NSMenuItem alloc] initWithTitle:@"Move to New Desktop"
+        NSMenuItem *nw = [[[NSMenuItem alloc] initWithTitle:@"Move to New Workspace"
                                                      action:@selector(setWorkspaceFromMenu:)
                                               keyEquivalent:@""] autorelease];
         [nw setTarget:self];
@@ -3231,7 +3231,7 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
             [bp fill];
         }
         NSString *title = isNew ? @"+ New" : wStr([workspaces objectAtIndex:i], @"name");
-        if (![title length]) title = [NSString stringWithFormat:@"Desk %lu", (unsigned long)(i + 1)];
+        if (![title length]) title = [NSString stringWithFormat:@"Workspace %lu", (unsigned long)(i + 1)];
         NSColor *fg = isHover ? LMRawColor(pal.onAccent) : (isActive ? LMRawColor(pal.accentText) : LMRawColor(pal.ink));
         NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFontWeight(12.0, (isHover || isActive) ? 600 : 500), NSFontAttributeName,

@@ -10,6 +10,7 @@ import socket
 from gi.repository import GLib
 
 from notification_ui import reduced_motion
+from workspace_names import default_name
 
 MAX_WORKSPACES = 8
 MAX_NAME_LEN = 32
@@ -31,11 +32,10 @@ def accessible_label(workspaces: list[dict], active: int) -> str:
     count = max(1, len(workspaces))
     idx = max(0, min(count - 1, int(active)))
     if not workspaces:
-        return 'Workspaces, Desk 1 of 1'
-    name = sanitize_name(workspaces[idx].get('name')) or f'Desk {idx + 1}'
-    default_name = f'Desk {idx + 1}'
-    if name == default_name:
-        return f'Workspaces, {default_name} of {count}'
+        return 'Workspaces, 1 of 1'
+    name = sanitize_name(workspaces[idx].get('name')) or default_name(idx)
+    if name == default_name(idx):
+        return f'Workspaces, {idx + 1} of {count}'
     return f'Workspaces, {name} ({idx + 1} of {count})'
 
 
@@ -66,7 +66,7 @@ def build_popover_state(
                 'index': i,
                 'number': i + 1,
                 'id': int(ws.get('id', i + 1)),
-                'name': sanitize_name(ws.get('name')) or f'Desk {i + 1}',
+                'name': sanitize_name(ws.get('name')) or default_name(i),
                 'active': i == active,
                 'windows': max(0, int(ws.get('windows', 0))),
                 'tiled': max(0, int(ws.get('tiled', 0))),
@@ -88,7 +88,7 @@ class WorkspaceController:
         self.listeners = []
 
         self.workspaces: list[dict] = [
-            {'index': 0, 'number': 1, 'id': 1, 'name': 'Desk 1', 'active': True, 'windows': 0, 'tiled': 0}
+            {'index': 0, 'number': 1, 'id': 1, 'name': default_name(0), 'active': True, 'windows': 0, 'tiled': 0}
         ]
         self.active = 0
         self.active_id = 1
@@ -291,14 +291,14 @@ class WorkspaceController:
         }
 
     def panel_model(self) -> dict:
-        name = sanitize_name(self.workspaces[self.active].get('name')) if self.workspaces else 'Desk 1'
+        name = sanitize_name(self.workspaces[self.active].get('name')) if self.workspaces else ''
         return {
             'visible': self.count > 1,
             'active': self.active,
             'activeId': self.active_id,
             'count': self.count,
             'max': self.max_count,
-            'name': name or f'Desk {self.active + 1}',
+            'name': name or default_name(self.active),
             'accessibleLabel': self.accessible_label(),
             'reducedMotion': self.is_reduced_motion(),
             'switchSeq': int(self.last_switch.get('seq', 0)),
@@ -354,7 +354,7 @@ class WorkspaceController:
         return self._send({'cmd': 'pin_window', 'view_id': int(view_id), 'omnipresent': bool(omnipresent)})
 
     def restore_workspaces(self, names: list[str], active: int = 0) -> bool:
-        cleaned = [sanitize_name(n) or f'Desk {i + 1}' for i, n in enumerate(names[:MAX_WORKSPACES])]
+        cleaned = [sanitize_name(n) or default_name(i) for i, n in enumerate(names[:MAX_WORKSPACES])]
         if not cleaned:
             return False
         idx = max(0, min(len(cleaned) - 1, int(active)))

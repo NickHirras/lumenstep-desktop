@@ -165,7 +165,7 @@ def actions(data):
         if isinstance(app, dict):
             yield '/open ' + shlex.quote(app['id']), app['name']
     for desk in data.get('workspaces', ()):
-        yield '/workspace switch ' + shlex.quote(desk['name']), f"Desk {desk['number']}"
+        yield '/workspace switch ' + shlex.quote(desk['name']), f"Workspace {desk['number']}"
     for name in data.get('scenes', ()):
         yield '/scene apply ' + shlex.quote(name), 'Review layout'
         yield '/scene edit ' + shlex.quote(name), 'Edit scene'

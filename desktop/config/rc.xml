@@ -219,5 +219,5 @@
       <mousebind button="Right" action="Press"><action name="ShowMenu" menu="root-menu"/></mousebind>
     </context>
   </mouse>
-  <desktops number="1" prefix="Desk" popupTime="0"/>
+  <desktops number="1" prefix="Workspace" popupTime="0"/>
 </labwc_config>

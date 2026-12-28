@@ -345,7 +345,7 @@ The [arrangement guidelines](docs/hig/tiling.md) cover the interaction and geome
 
 ### Workspaces
 
-Fresh sessions start calmly with one workspace (`Desk 1`) and hide the top-panel indicator until a second workspace exists (up to 8). Create or visit another workspace via **✦ → New Workspace**, **Ctrl+Super+N**, **Ctrl+Super+Right**, or **Alt+Space → Move to Workspace → New Workspace**.
+Fresh sessions start calmly with one workspace (`Workspace 1`) and hide the top-panel indicator until a second workspace exists (up to 8). Create or visit another workspace via **✦ → New Workspace**, **Ctrl+Super+N**, **Ctrl+Super+Right**, or **Alt+Space → Move to Workspace → New Workspace**.
 
 * **Workspace Pill & Popover.** Once 2–8 workspaces exist, the top panel shows a collapsible **Workspace Pill** with indicator dots and the active desk name (collapsing to `2/3` on compact widths). Click it or press **Ctrl+Super+W** to jump between desks, rename a desk inline (`F2`), add a desk (**+ New Workspace**), or remove one (**×**).
 * **Zero-data-loss removal.** Removing a workspace never closes open windows. Windows migrate cleanly to the adjacent surviving workspace, keeping non-conflicting tile groups intact and floating conflicting tiles to their natural frames.

@@ -1078,7 +1078,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         int wsActive = MAX(0, MIN(wsCount - 1, number(ws, @"active")));
         NSString *wsText = compact
             ? [NSString stringWithFormat:@"%d/%d", wsActive + 1, wsCount]
-            : ([ws objectForKey:@"name"] ?: [NSString stringWithFormat:@"Desk %d", wsActive + 1]);
+            : ([ws objectForKey:@"name"] ?: [NSString stringWithFormat:@"Workspace %d", wsActive + 1]);
         NSDictionary *wsFont = shellFont(12, YES, ink);
         CGFloat textAvail = MIN(96.0, ceil([wsText sizeWithAttributes:wsFont].width));
         CGFloat dotsW = wsCount * 9.0 + 5.0;

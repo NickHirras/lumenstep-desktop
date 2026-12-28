@@ -25,14 +25,16 @@ class WorkspaceUnitTests(unittest.TestCase):
         self.assertEqual(len(sanitize_name('A' * 60)), 32)
 
         default_ws = [
-            {'name': 'Desk 1', 'windows': 1},
-            {'name': 'Desk 2', 'windows': 2},
-            {'name': 'Desk 3', 'windows': 0},
+            {'name': 'Workspace 1', 'windows': 1},
+            {'name': 'Workspace 2', 'windows': 2},
+            {'name': 'Workspace 3', 'windows': 0},
         ]
-        self.assertEqual(accessible_label(default_ws, 1), 'Workspaces, Desk 2 of 3')
+        self.assertEqual(accessible_label(default_ws, 1), 'Workspaces, 2 of 3')
+
+        self.assertEqual(accessible_label([], 0), 'Workspaces, 1 of 1')
 
         named_ws = [
-            {'name': 'Desk 1', 'windows': 1},
+            {'name': 'Workspace 1', 'windows': 1},
             {'name': 'Studio', 'windows': 2},
             {'name': 'Code', 'windows': 0},
         ]
@@ -50,11 +52,11 @@ class WorkspaceUnitTests(unittest.TestCase):
         self.assertEqual(pop['workspaces'][1]['name'], 'Studio')
         self.assertEqual(pop['workspaces'][1]['windows'], 2)
 
-        single = build_popover_state({'active': 0, 'max': 8, 'workspaces': [{'name': 'Desk 1'}]})
+        single = build_popover_state({'active': 0, 'max': 8, 'workspaces': [{'name': 'Workspace 1'}]})
         self.assertFalse(single['canRemove'])
         self.assertTrue(single['canCreate'])
 
-        full = build_popover_state({'active': 0, 'max': 8, 'workspaces': [{'name': f'Desk {i+1}'} for i in range(8)]})
+        full = build_popover_state({'active': 0, 'max': 8, 'workspaces': [{'name': f'Workspace {i+1}'} for i in range(8)]})
         self.assertFalse(full['canCreate'])
         self.assertTrue(full['canRemove'])
 
@@ -195,11 +197,11 @@ def _run_integration(mode: str, shell_ui: str) -> None:
     try:
         # 1. Calm single-desk start
         st = read_ws_state()
-        assert st['count'] == 1 and st['active'] == 0 and st['workspaces'][0]['name'] == 'Desk 1', st
+        assert st['count'] == 1 and st['active'] == 0 and st['workspaces'][0]['name'] == 'Workspace 1', st
         assert not desktop.workspaces.panel_model()['visible']
         print(f'[{mode}/{shell_ui}] 1. Calm single-desk default verified')
 
-        # Open first window on Desk 1
+        # Open first window on Workspace 1
         fcmd('open win1 Alpha Notes')
         wins = snap_windows()
         assert 'Alpha Notes' in wins and wins['Alpha Notes']['workspace'] == 0, wins
@@ -208,17 +210,17 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         sys_menu = desktop.build_system_menu()
         assert any(label and label.startswith('New Workspace') for label, _ in sys_menu), sys_menu
 
-        # 2. Create Desk 2 via Ctrl+Super+N (keybind -> compositor) and verify pill reveals
+        # 2. Create Workspace 2 via Ctrl+Super+N (keybind -> compositor) and verify pill reveals
         keys('-M', 'ctrl', '-M', 'logo', '-k', 'n', '-m', 'logo', '-m', 'ctrl')
         pump(1.5, lambda: desktop.workspaces.count == 2 and desktop.workspaces.active == 1)
         assert desktop.workspaces.panel_model()['visible']
-        # Also create Desk 3 to verify AT-SPI "Workspaces, Desk 2 of 3"
+        # Also create Workspace 3 to verify AT-SPI "Workspaces, 2 of 3"
         keys('-M', 'ctrl', '-M', 'logo', '-k', 'n', '-m', 'logo', '-m', 'ctrl')
         pump(1.5, lambda: desktop.workspaces.count == 3 and desktop.workspaces.active == 2)
         keys('-M', 'ctrl', '-M', 'logo', '-k', '2', '-m', 'logo', '-m', 'ctrl')
         pump(1.5, lambda: desktop.workspaces.active == 1)
-        assert desktop.workspaces.accessible_label() == 'Workspaces, Desk 2 of 3', desktop.workspaces.accessible_label()
-        assert desktop.workspaces.panel_model()['accessibleLabel'] == 'Workspaces, Desk 2 of 3'
+        assert desktop.workspaces.accessible_label() == 'Workspaces, 2 of 3', desktop.workspaces.accessible_label()
+        assert desktop.workspaces.panel_model()['accessibleLabel'] == 'Workspaces, 2 of 3'
         # Toggle popover with Ctrl+Super+W and dismiss with Escape
         keys('-M', 'ctrl', '-M', 'logo', '-k', 'w', '-m', 'logo', '-m', 'ctrl')
         pump(1.0, lambda: desktop.workspaces.is_open())
@@ -229,7 +231,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         pump(1.0, lambda: desktop.workspaces.active == 0)
         keys('-M', 'ctrl', '-M', 'logo', '-k', 'Right', '-m', 'logo', '-m', 'ctrl')
         pump(1.0, lambda: desktop.workspaces.active == 1)
-        # Rename Desk 2 -> Studio and verify it survives theme switch (SIGHUP reconfigure)
+        # Rename Workspace 2 -> Studio and verify it survives theme switch (SIGHUP reconfigure)
         desktop.workspaces.rename(1, 'Studio')
         pump(1.0, lambda: desktop.workspaces.workspaces[1]['name'] == 'Studio')
         desktop.toggle_scheme()
@@ -237,7 +239,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         desktop.toggle_scheme()
         pump(0.4)
         assert read_ws_state()['workspaces'][1]['name'] == 'Studio', 'Custom name must survive reload/theme change'
-        # Remove empty Desk 3 so we test 2 desks cleanly
+        # Remove empty Workspace 3 so we test 2 desks cleanly
         desktop.workspaces.remove(2)
         pump(1.0, lambda: desktop.workspaces.count == 2)
         print(f'[{mode}/{shell_ui}] 2. Dynamic creation, switching, AT-SPI label, and rename verified')
@@ -278,7 +280,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         keys('-M', 'alt', '-k', 'space', '-m', 'alt')
         pump(0.3)
         keys('-k', 'Escape')
-        # Move Beta Canvas via move_window command to a newly created Desk 3 and back to Studio
+        # Move Beta Canvas via move_window command to a newly created Workspace 3 and back to Studio
         desktop.workspaces.create('Code', switch=False)
         pump(1.0, lambda: desktop.workspaces.count == 3)
         desktop.workspaces.move_window(after_move['Beta Canvas']['id'], index=2, follow=True)
@@ -299,7 +301,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         pump(0.8, lambda: desktop.workspaces.active == 0)
         pip_after = json.loads(pip_state_path.read_text())['pip_views'][0]
         assert pip_after['workspace'] == 0 and pip_after['visible_on_all_workspaces'], pip_after
-        # Pin PiP to Desk 1 and switch to Studio -> PiP stays on Desk 1
+        # Pin PiP to Workspace 1 and switch to Studio -> PiP stays on Workspace 1
         desktop.workspaces.pin_window(pip_after['id'], False)
         pump(0.5)
         keys('-M', 'ctrl', '-M', 'logo', '-k', '2', '-m', 'logo', '-m', 'ctrl')
@@ -339,7 +341,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
             pump(0.8, lambda: desktop.workspaces.count == 2)
 
         # 6. Zero-data-loss removal of occupied `Studio` (and test non-conflicting tile group migration)
-        # First confirm Studio holds Beta Canvas and Desk 1 holds Alpha Notes (tiled left)
+        # First confirm Studio holds Beta Canvas and Workspace 1 holds Alpha Notes (tiled left)
         pre_rm = snap_windows()
         assert pre_rm['Beta Canvas']['workspace'] == 1, pre_rm
         assert len([w for w in pre_rm.values() if 'workspace' in w]) >= 3, pre_rm
@@ -372,7 +374,7 @@ def _run_integration(mode: str, shell_ui: str) -> None:
 
         # 8. Session restore round-trip across multiple named workspaces (live compositor)
         import session_restore
-        desktop.workspaces.restore_workspaces(['Desk 1', 'Studio'], 1)
+        desktop.workspaces.restore_workspaces(['Workspace 1', 'Studio'], 1)
         pump(1.0, lambda: desktop.workspaces.count == 2 and desktop.workspaces.workspaces[1]['name'] == 'Studio')
         assert read_ws_state()['active'] == 1
         snap_now = snap_windows()
@@ -381,10 +383,10 @@ def _run_integration(mode: str, shell_ui: str) -> None:
         assert snap_windows()['Beta Canvas']['workspace'] == 1
         # Simulate save -> consume -> restore_workspaces round-trip
         roundtrip_path = out_dir / 'ws-session-test.json'
-        saved_doc = {'version': 1, 'workspaces': {'names': ['Desk 1', 'Studio'], 'active': 1}, 'windows': []}
+        saved_doc = {'version': 1, 'workspaces': {'names': ['Workspace 1', 'Studio'], 'active': 1}, 'windows': []}
         session_restore.save(saved_doc, roundtrip_path)
         loaded_doc = session_restore.consume(roundtrip_path)
-        desktop.workspaces.restore_workspaces(['Desk 1'], 0)
+        desktop.workspaces.restore_workspaces(['Workspace 1'], 0)
         pump(0.8, lambda: desktop.workspaces.count == 1 and desktop.workspaces.active == 0)
         desktop.workspace.restore(loaded_doc)
         pump(1.0, lambda: desktop.workspaces.count == 2 and desktop.workspaces.active == 1

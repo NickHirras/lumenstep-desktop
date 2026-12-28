@@ -18,6 +18,7 @@ import clock_calendar
 import clock_format
 from focus_session import list_saved_scenes
 from preferences import RESTORE_MODES
+from workspace_names import current_name, default_name
 
 STATE = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'lumenstep/session.json'
 RUNTIME = Path(os.environ.get('XDG_RUNTIME_DIR', '/nonexistent'))
@@ -439,9 +440,10 @@ def valid_workspaces(value):
         return None
     cleaned = [
         ''.join(ch for ch in n if ord(ch) >= 0x20 and ord(ch) != 0x7f).strip()[:32]
-        or f'Desk {i + 1}'
+        or default_name(i)
         for i, n in enumerate(names)
     ]
+    cleaned = [current_name(n) for n in cleaned]
     if not valid_workspace_index(active, len(cleaned)):
         active = 0
     return {'names': cleaned, 'active': active}
@@ -692,9 +694,9 @@ class Workspace:
         ws_names = []
         ws_active = 0
         if isinstance(ws_state, dict) and isinstance(ws_state.get('workspaces'), list) and ws_state['workspaces']:
-            ws_names = [str(w.get('name') or f'Desk {i + 1}') for i, w in enumerate(ws_state['workspaces'][:8])]
+            ws_names = [str(w.get('name') or default_name(i)) for i, w in enumerate(ws_state['workspaces'][:8])]
             ws_active = int(ws_state.get('active', 0)) if 0 <= int(ws_state.get('active', 0)) < len(ws_names) else 0
-        save_ws = bool(ws_names) and (len(ws_names) > 1 or ws_names != ['Desk 1'] or ws_active != 0)
+        save_ws = bool(ws_names) and (len(ws_names) > 1 or ws_names != [default_name(0)] or ws_active != 0)
         if save_ws:
             result['workspaces'] = {'names': ws_names, 'active': ws_active}
         counts = Counter(self.identify(w) for w in windows)

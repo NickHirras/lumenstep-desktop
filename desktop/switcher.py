@@ -21,6 +21,7 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, PangoCairo
 from appearance import DEFAULT_ACCENT, DEFAULT_FONT_FAMILY, compute_palette, optical_family
 import art
 from arrangements import Arrangements
+from workspace_names import default_name
 
 SHADOW_TOP = 24
 SHADOW_SIDE = 36
@@ -1536,7 +1537,7 @@ def _overview_ws_name(workspaces: list[dict], index: int) -> str:
         name = str(workspaces[index].get('name') or '').strip()
         if name:
             return name
-    return f'Desk {index + 1}'
+    return default_name(index)
 
 
 def filter_overview_windows(
@@ -1639,7 +1640,7 @@ def compute_overview_layout(
     mw = max(640, int(monitor_w))
     mh = max(480, int(monitor_h))
 
-    ws_list = list(workspaces or [{'index': 0, 'name': 'Desk 1', 'windows': len(items)}])
+    ws_list = list(workspaces or [{'index': 0, 'name': default_name(0), 'windows': len(items)}])
     pill_h = 38.0
     pill_gap = 10.0
     strip_y = 48.0
@@ -1851,7 +1852,7 @@ class SpatialOverview:
         self.is_open = False
         self.output_name = ''
         self.active_workspace = 0
-        self.workspaces: list[dict] = [{'index': 0, 'name': 'Desk 1', 'windows': 0}]
+        self.workspaces: list[dict] = [{'index': 0, 'name': default_name(0), 'windows': 0}]
         self.items: list[dict] = []
         self.layout: dict | None = None
         self.query = ''

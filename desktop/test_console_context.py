@@ -49,7 +49,7 @@ class DesktopContext(unittest.TestCase):
             dict(app_id=app, app='private', title='private', workspace=desk)
             for desk, app in [(2, 'LumenEditor'), (2, 'LumenEditor'), (1, 'LumenFiles'),
                               (2, 'private'), (2, 'LumenTerminal')]])
-        self.assertEqual(self.summary('workspace'), '[Workspace · Desk 2 · 4 windows · Editor, Terminal · 1 other window]')
+        self.assertEqual(self.summary('workspace'), '[Workspace · Workspace 2 · 4 windows · Editor, Terminal · 1 other window]')
         self.assertEqual(self.fetch.call_args_list, [
             call(['status']), call(['workspace']), call(['windows']), call(['status'])])
 

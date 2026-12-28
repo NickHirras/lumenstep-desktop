@@ -19,6 +19,7 @@ import console_scene_options as options
 import console_widgets
 import session_restore as restore
 import tile_pairs as tiles
+from workspace_names import current_name
 
 
 # Give startup views time to settle, within the console request timeout.
@@ -332,7 +333,7 @@ def _scene(desktop, args, windows, overrides=()):
             review = [_connection(desktop), desktop.workspaces.active_id, name, scene, targets, skipped]
             fingerprint = hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest()
             if preview:
-                lines = [f'{scene["desk"]} · {scene["mode"]} appearance']
+                lines = [f'{current_name(scene["desk"])} · {scene["mode"]} appearance']
                 if scene['dnd'] is not None:
                     lines.append(f'Do Not Disturb · {"on" if scene["dnd"] else "off"}')
                 portable = {s['app'] for s in scene['windows']}
@@ -387,7 +388,7 @@ def _scene(desktop, args, windows, overrides=()):
     if not skipped and len(targets) == len(scene['windows']) and (count := scene.get('session_count')):
         skipped.append(f'{_count(count, "window")} · only available in the original session')
     if action in ('show', 'edit'):
-        lines = [f'{name} · {scene["desk"]} · {scene["mode"]}']
+        lines = [f'{name} · {current_name(scene["desk"])} · {scene["mode"]}']
         if action == 'edit':
             lines.insert(0, f'Updated {name} · {field}')
         lines.extend(options.describe(scene))
@@ -423,7 +424,7 @@ def _preferences(desktop, changes, skipped):
 
 def _apply(desktop, windows, scene, name, preview, revision, targets, skipped, overrides):
     ws = desktop.workspaces
-    desk = _one([w for w in ws.workspaces if w['name'] == scene['desk']], 'workspace')
+    desk = _one([w for w in ws.workspaces if w['name'] == current_name(scene['desk'])], 'workspace')
     current = _prefs(desktop)
     # A separate reviewed plan step owns these settings. Avoid binding this
     # preview to a value that an earlier step is explicitly going to change.

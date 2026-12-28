@@ -32,7 +32,7 @@ class ScenesTest(unittest.TestCase):
         self.document = Path(root) / 'Writing notes.md'
         self.wins = [window()]
         desks = [dict(name=n, number=i+1, index=i, id=i+21, active=i == 0, windows=1)
-                 for i, n in enumerate(('Desk 1', 'Work'))]
+                 for i, n in enumerate(('Workspace 1', 'Work'))]
         self.ws = Mock(workspaces=desks, active=0, active_id=21, count=2, max_count=8, last_switch=dict(seq=0))
         appearance = NS(state=dict(mode='dark'))
         appearance.set_mode = lambda m: appearance.state.update(mode=m)
@@ -118,8 +118,8 @@ class ScenesTest(unittest.TestCase):
         self.wins[1]['maximized'] = True
         args = ('scene', 'apply', 'Pair')
         preview = self.command(*args, '--dry-run')
-        self.assertIn('@21 Editor → Desk 1 · maximized', preview['changes'])
-        self.assertIn('@19 Editor → Desk 1 · floating', preview['changes'])
+        self.assertIn('@21 Editor → Workspace 1 · maximized', preview['changes'])
+        self.assertIn('@19 Editor → Workspace 1 · floating', preview['changes'])
         self.wins[1] = window(25, maximized=True)
         with self.assertRaisesRegex(ValueError, 'Preview'):
             self.command(*args, '--revision', preview['revision'])
@@ -134,6 +134,14 @@ class ScenesTest(unittest.TestCase):
         self.assertEqual(len(self.calls()), 2)
         self.assertTrue(self.calls()[1].startswith('restore_view 21 '))
         self.assertTrue(self.calls()[1].endswith(' 0 0'))
+
+    def test_scene_of_an_earlier_release_finds_its_workspace(self):
+        self.command('scene', 'save', 'Writing')
+        library = json.loads(self.path.read_text())
+        library['scenes']['Writing']['desk'] = 'Desk 1'
+        self.path.write_text(json.dumps(library))
+        self.assertIn('Workspace 1', self.command('scene', 'show', 'Writing')['lines'][0])
+        self.command('scene', 'apply', 'Writing', '--dry-run')
 
     def test_single_window_stays_bound_when_another_opens(self):
         self.command('scene', 'save', 'Single')
@@ -379,7 +387,7 @@ class ScenesTest(unittest.TestCase):
         self.wins = [launched, window(52)]
         self.assertIn('Left open · LumenEditor', self.command('undo')['lines'])
         self.assertEqual(len(self.calls()), 1)
-        self.assertIn('@28 Editor → Desk 1 · floating', self.command('scene', 'apply', 'Demo')['changes'])
+        self.assertIn('@28 Editor → Workspace 1 · floating', self.command('scene', 'apply', 'Demo')['changes'])
 
     def test_launch_in_later_session_keeps_new_binding_and_skips_shared_ids(self):
         self.wins.extend([window(21, 'Files'), window(30, 'Files')])

@@ -24,7 +24,7 @@ class Lists(unittest.TestCase):
         self.status = dict(lines=['Studio'], personal=False, dnd=False)
         self.apps = [dict(name='Notes', id="Alex's Notes.desktop"), dict(name='Notes', id='other.desktop')]
         self.desks = [dict(number=i, id=i+100, name=n, active=i == 1, windows=1)
-                      for i, n in enumerate(['Work', 'Studio', 'Desk 3'], 1)]
+                      for i, n in enumerate(['Work', 'Studio', 'Workspace 3'], 1)]
         self.windows = [dict(app='Notes', title=title, id=i, workspace=1, focused=i == 7, placement='floating')
                         for i, title in enumerate(['May', 'June', 'July'], 7)]
         self.data = dict(status=self.status, apps=dict(apps=self.apps), windows=dict(windows=self.windows),
@@ -250,7 +250,7 @@ class Lists(unittest.TestCase):
         self.assertTrue(any(c.args[2] == 'Studio' and c.args[3] & curses.A_UNDERLINE
                             for c in self.view.screen.addstr.call_args_list))
         self.keys('\x1b')
-        self.assertIn('Desk 3', self.draw())
+        self.assertIn('Workspace 3', self.draw())
         self.keys('\x1b')
         self.assertIn('MOVE wo', self.draw())
         self.keys('\x1b', '\x1b')

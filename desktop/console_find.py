@@ -232,7 +232,7 @@ def _items(verb, records):
                 title = _text(row.get('title')) or app or 'Window'
                 detail = f'@{target}' + (' · ' + app if app and app != title else '')
                 if type(row.get('workspace')) is int:
-                    detail += f' · Desk {row["workspace"]}'
+                    detail += f' · Workspace {row["workspace"]}'
                 yield lists.Item(('windows', 'focus', f'@{target}'), title, detail)
             elif verb == 'open' and _safe(target):
                 yield lists.Item(('open', '@' + target), _text(row.get('name')) or target, '@' + target)

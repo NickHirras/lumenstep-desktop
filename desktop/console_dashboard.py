@@ -266,7 +266,7 @@ class Dashboard:
         topic = self.topic
         if topic == 'windows':
             rows = [Item(r['id'], r['app'] + ' · ' + r['title'],
-                         f"Desk {r['workspace']} · {r['placement']} · @{r['id']}",
+                         f"Workspace {r['workspace']} · {r['placement']} · @{r['id']}",
                          identity=(r.get('app_id'), r['app'])) for r in self.items]
         elif topic == 'apps':
             rows = [Item(r['id'], r['name'], r['id'], identity=r['name']) for r in self.items]
@@ -568,7 +568,7 @@ class Dashboard:
                 label = f"{mark}  {row['app']}  ·  {row['title']}"
                 detail = f"@{row['id']}  ·  {row['placement']}"
                 if w >= 48:
-                    detail += f"  ·  Desk {row['workspace']}"
+                    detail += f"  ·  Workspace {row['workspace']}"
                 else:
                     label = f"{row['workspace']} {label}"
                 meter = ''

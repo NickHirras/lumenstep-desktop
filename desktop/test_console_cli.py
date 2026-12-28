@@ -128,7 +128,7 @@ class CommandTests(unittest.TestCase):
     @patch('console_tui.curses.has_colors', return_value=False)
     @patch('console_tui.execute')
     def test_review_cancel_and_revalidate(self, execute, _):
-        execute.return_value = dict(lines=['Desk 1'], personal=True, dnd=False, changes=['move'], revision='abc')
+        execute.return_value = dict(lines=['Workspace 1'], personal=True, dnd=False, changes=['move'], revision='abc')
         screen = Mock()
         screen.getmaxyx.return_value = (20, 65)
         view = tui.Console(screen)
@@ -185,7 +185,7 @@ class CommandTests(unittest.TestCase):
 
     @patch('console_tui.execute')
     def test_shortcut_columns_and_idle_wait(self, execute):
-        execute.return_value = dict(lines=['Desk 1'], dnd=False, personal=True)
+        execute.return_value = dict(lines=['Workspace 1'], dnd=False, personal=True)
         screen = Mock()
         screen.getmaxyx.return_value = (30, 118)
         with patch.dict(os.environ, NO_COLOR='1'):
@@ -206,7 +206,7 @@ class CommandTests(unittest.TestCase):
 
     @patch('console_tui.execute')
     def test_animation_paints_never_requery_or_move_targets(self, execute):
-        execute.return_value = dict(lines=['Desk 1'], dnd=False, personal=True)
+        execute.return_value = dict(lines=['Workspace 1'], dnd=False, personal=True)
         screen = Mock()
         screen.getmaxyx.return_value = (30, 118)
         with patch.dict(os.environ, LUMEN_REDUCED_MOTION='NO'), \

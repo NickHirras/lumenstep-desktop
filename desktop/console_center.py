@@ -56,7 +56,7 @@ def _windows(data, state):
         label = app + (' · ' + title if title and title != app else '')
         focused = item.get('focused')
         desk = _count(item, 'workspace')
-        detail = 'Minimized' if item.get('minimized') else f'Desk {desk}' if desk else ''
+        detail = 'Minimized' if item.get('minimized') else f'Workspace {desk}' if desk else ''
         rows.append((not focused, ('● ' if focused else '  ') + label, detail))
     rows.sort(key=lambda row: row[0])
     return _plural(_count(state, 'window_count'), 'window'), [(s, d) for _, s, d in rows[:5]]

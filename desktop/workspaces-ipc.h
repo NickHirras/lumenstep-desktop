@@ -2,7 +2,7 @@
 /* Included at the bottom of src/workspaces.c.
  *
  * Dynamic virtual desktops (1..8) for LumenStep:
- *   - Calm single-desk start ("Desk 1")
+ *   - Calm single-desk start ("Workspace 1")
  *   - Create, rename, switch, non-destructive remove (never closes windows;
  *     preserves non-conflicting tile groups on target workspace)
  *   - Safe window migration with automatic split unpairing when moving a
@@ -340,7 +340,7 @@ lumen_ws_build_state(struct server *server, struct buf *b)
 		}
 		buf_add_fmt(b, "{\"index\":%d,\"number\":%d,\"id\":%u,\"name\":",
 			i, i + 1, ws->lumen_id);
-		lumen_ws_buf_json_str(b, ws->name ? ws->name : "Desk");
+		lumen_ws_buf_json_str(b, ws->name ? ws->name : "Workspace");
 		buf_add_fmt(b, ",\"active\":%s,\"windows\":%d,\"tiled\":%d}",
 			ws == server->workspaces.current ? "true" : "false",
 			windows, tiled);
@@ -446,7 +446,7 @@ lumen_workspace_create(struct server *server, const char *name, bool switch_to)
 	if (!lumen_ws_sanitize_name(name, clean)) {
 		int n = lumen_workspace_count(server) + 1;
 		for (int attempt = 0; attempt < 32; attempt++, n++) {
-			snprintf(clean, sizeof(clean), "Desk %d", n);
+			snprintf(clean, sizeof(clean), "Workspace %d", n);
 			if (!lumen_ws_name_exists(server, clean)) {
 				break;
 			}
@@ -985,7 +985,7 @@ ws_json_get_names_array(const char *json,
 			return 0;
 		}
 		if (!lumen_ws_sanitize_name(raw, out[count])) {
-			snprintf(out[count], LUMEN_WS_NAME_MAX + 1, "Desk %d", count + 1);
+			snprintf(out[count], LUMEN_WS_NAME_MAX + 1, "Workspace %d", count + 1);
 		}
 		count++;
 	}

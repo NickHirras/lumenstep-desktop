@@ -27,7 +27,7 @@ class WindowMap(unittest.TestCase):
         self.wins = [window(19, pid=971862), window(20, 'LumenFiles', focused=False,
                      placement=[42, 1200, 900, 700, 450, 440, 400])]
         self.ws = Mock(workspaces=[dict(id=31+i, index=i, number=1+i, name=name, active=i == 0, windows=0)
-                                   for i, name in enumerate(('Work', 'Desk 2'))],
+                                   for i, name in enumerate(('Work', 'Workspace 2'))],
                        active=0, active_id=31, count=2, max_count=8)
         self.sw = Mock()
         self.sw.resolver.display_name.side_effect = lambda app, *_: app.removeprefix('Lumen')

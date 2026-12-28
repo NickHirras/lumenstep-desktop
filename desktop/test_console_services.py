@@ -243,7 +243,7 @@ class ConsoleServices(unittest.TestCase):
 
         def rpc(argv):
             if argv == ['status']:
-                return dict(lines=['Desk 1'], personal=False, dnd=False)
+                return dict(lines=['Workspace 1'], personal=False, dnd=False)
             return self.call(*argv)
 
         self.enterContext(patch.object(console_cli, 'rpc', rpc))
@@ -479,7 +479,7 @@ class ConsoleServices(unittest.TestCase):
 
         def rpc(argv):
             if argv == ['status']:
-                return dict(lines=['Desk 1'], personal=True, dnd=False)
+                return dict(lines=['Workspace 1'], personal=True, dnd=False)
             return self.call(*argv)
 
         self.enterContext(patch.object(console_cli, 'rpc', rpc))

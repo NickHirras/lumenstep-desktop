@@ -456,7 +456,7 @@ class RestoreTests(unittest.TestCase):
         # Single default workspace keeps snapshot unchanged (no workspace keys).
         self.desktop.workspaces = Mock()
         self.desktop.workspaces.snapshot_state.return_value = {
-            'active': 0, 'workspaces': [{'name': 'Desk 1'}],
+            'active': 0, 'workspaces': [{'name': 'Workspace 1'}],
         }
         plain = self.workspace.snapshot([dict(app_id='LumenEditor', id=1, placement=BOX, workspace=0)])
         self.assertNotIn('workspaces', plain)
@@ -464,19 +464,19 @@ class RestoreTests(unittest.TestCase):
 
         # Multi-workspace named snapshot persists names, active desk and per-window assignment.
         self.desktop.workspaces.snapshot_state.return_value = {
-            'active': 1, 'workspaces': [{'name': 'Desk 1'}, {'name': 'Studio'}],
+            'active': 1, 'workspaces': [{'name': 'Workspace 1'}, {'name': 'Studio'}],
         }
         windows = [
             dict(app_id='LumenEditor', id=10, placement=BOX, workspace=0),
             dict(app_id='GWorkspace', id=20, placement=BOX, workspace=1, omnipresent=False),
         ]
         saved = self.workspace.snapshot(windows)
-        self.assertEqual(saved['workspaces'], {'names': ['Desk 1', 'Studio'], 'active': 1})
+        self.assertEqual(saved['workspaces'], {'names': ['Workspace 1', 'Studio'], 'active': 1})
         self.assertEqual([w['workspace'] for w in saved['windows']], [0, 1])
         self.assertTrue(saved['windows'][1]['front'])
 
         self.workspace.restore(saved)
-        self.desktop.workspaces.restore_workspaces.assert_called_once_with(['Desk 1', 'Studio'], 1)
+        self.desktop.workspaces.restore_workspaces.assert_called_once_with(['Workspace 1', 'Studio'], 1)
         self.desktop.switcher.live_windows = windows
         self.workspace.place()
         commands = [c.args[0] for c in self.desktop.switcher.send_command.call_args_list]
@@ -490,9 +490,13 @@ class RestoreTests(unittest.TestCase):
         for bad in (None, [], {}, {'names': []}, {'names': ['x'] * 9}, {'names': [123]}):
             self.assertIsNone(session.valid_workspaces(bad))
         self.assertEqual(
-            session.valid_workspaces({'names': ['Desk 1', '  Code\n '], 'active': 99}),
-            {'names': ['Desk 1', 'Code'], 'active': 0},
+            session.valid_workspaces({'names': ['Workspace 1', '  Code\n '], 'active': 99}),
+            {'names': ['Workspace 1', 'Code'], 'active': 0},
         )
+
+    def test_names_saved_by_an_earlier_release(self):
+        self.assertEqual(session.valid_workspaces({'names': ['Desk 1', 'Standing Desk 2', 'Desk 3', ' '], 'active': 2}),
+                         {'names': ['Workspace 1', 'Standing Desk 2', 'Workspace 3', 'Workspace 4'], 'active': 2})
 
 
 class NativeDialogTests(unittest.TestCase):
@@ -681,10 +685,10 @@ class WelcomeRecapTests(unittest.TestCase):
             json.dumps({
                 'version': 1,
                 'scenes': {
-                    'Writing': {'desk': 'Desk 1', 'mode': 'light', 'dnd': None, 'windows': []},
-                    'Coding': {'desk': 'Desk 1', 'mode': 'dark', 'dnd': None, 'windows': []},
-                    'Focus': {'desk': 'Desk 1', 'mode': 'dark', 'dnd': True, 'windows': []},
-                    'Zeta': {'desk': 'Desk 1', 'mode': 'dark', 'dnd': None, 'windows': []},
+                    'Writing': {'desk': 'Workspace 1', 'mode': 'light', 'dnd': None, 'windows': []},
+                    'Coding': {'desk': 'Workspace 1', 'mode': 'dark', 'dnd': None, 'windows': []},
+                    'Focus': {'desk': 'Workspace 1', 'mode': 'dark', 'dnd': True, 'windows': []},
+                    'Zeta': {'desk': 'Workspace 1', 'mode': 'dark', 'dnd': None, 'windows': []},
                 },
             }),
             encoding='utf-8',

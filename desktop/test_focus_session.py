@@ -280,7 +280,7 @@ class FocusSessionTests(unittest.TestCase):
             json.dumps({
                 'version': 1,
                 'scenes': {
-                    'Writing': {'desk': 'Desk 1', 'mode': 'dark', 'dnd': None, 'windows': []},
+                    'Writing': {'desk': 'Workspace 1', 'mode': 'dark', 'dnd': None, 'windows': []},
                 },
             }),
             encoding='utf-8',

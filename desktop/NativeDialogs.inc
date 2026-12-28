@@ -1025,7 +1025,7 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
         [self label:ord box:chip color:(isActive || isDrop) ? [[NSColor whiteColor] colorWithAlphaComponent:alpha]
                                                             : [muted colorWithAlphaComponent:alpha] size:10.5 bold:YES];
 
-        NSString *wname = [ws objectForKey:@"name"] ?: [NSString stringWithFormat:@"Desk %d", i + 1];
+        NSString *wname = [ws objectForKey:@"name"] ?: [NSString stringWithFormat:@"Workspace %d", i + 1];
         CGFloat countSpace = NSWidth(pr) >= 88.0 ? 28.0 : 0.0;
         NSDictionary *nAttrs = [self attributes:[(isActive || isDrop) ? ink : muted colorWithAlphaComponent:alpha] size:12.5 bold:YES];
         NSString *fitName = LMFit(wname, MAX(20.0, NSWidth(pr) - 36.0 - countSpace), nAttrs);
@@ -1151,7 +1151,7 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
         if (dropPill == -2 || dropPill >= 0) {
             NSString *dest = dropPill == -2 ? @"Move to New Workspace"
                 : [NSString stringWithFormat:@"Move to %@",
-                    (dropPill < (int)[workspaces count]) ? ([[workspaces objectAtIndex:dropPill] objectForKey:@"name"] ?: @"Desk") : @"Desk"];
+                    (dropPill < (int)[workspaces count]) ? ([[workspaces objectAtIndex:dropPill] objectForKey:@"name"] ?: @"Workspace") : @"Workspace"];
             [self drawBadge:dest x:NSMinX(ghost) + 10.0 y:NSMinY(ghost) - 24.0
                          bg:[accent colorWithAlphaComponent:0.97] fg:[NSColor whiteColor] widthOut:NULL];
         }

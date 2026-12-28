@@ -54,7 +54,7 @@ def _workspace(data, windows):
     desk = data['active']
     if type(desk) is not int or not 1 <= desk <= 9999:
         raise ValueError(_UNAVAILABLE)
-    yield f'Desk {desk}'
+    yield f'Workspace {desk}'
     here = [w for w in windows['windows'] if w['workspace'] == desk]
     yield _count(len(here), 'window')
     apps = [_APPS.get(w.get('app_id')) for w in here]
