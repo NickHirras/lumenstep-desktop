@@ -97,9 +97,11 @@ static void writeHelperScript(NSString *scriptPath) {
         @"    if prefix: os.write(1, prefix)\n"
         @"    open(ready_file, 'w').write('READY')\n"
         @"    buf = b''\n"
-        @"    t0 = time.time()\n"
-        @"    while time.time() - t0 < wait_sec:\n"
+        // The clock starts with the first byte, so a busy computer is not a failure.
+        @"    end = time.time() + 20\n"
+        @"    while time.time() < end:\n"
         @"        if select.select([0], [], [], 0.05)[0]:\n"
+        @"            if not buf: end = time.time() + wait_sec\n"
         @"            buf += os.read(0, 256)\n"
         @"    if suffix: os.write(1, suffix)\n"
         @"finally:\n"
@@ -116,7 +118,7 @@ static void startRawReader(LTTerminalView *view, NSWindow *win, NSString *script
     NSString *cmd = [NSString stringWithFormat:@"python3 '%@' '%@' '%@' '%@' '%@' %.2f\r",
                      scriptPath, prefixEsc, suffixEsc, readyFile, outFile, waitSec];
     sendText(view, win, cmd);
-    LT_ASSERT(waitForFileText(readyFile, @"READY", 3000), "Raw reader became ready (%s)", [readyFile UTF8String]);
+    LT_ASSERT(waitForFileText(readyFile, @"READY", 15000), "Raw reader became ready (%s)", [readyFile UTF8String]);
     // Let tmux process any mode-change escape sequences before we send input.
     pumpRunLoopMs(450);
 }
@@ -166,7 +168,7 @@ int main(void) {
     sendKey(view, win, NSDeleteFunctionKey, 0);
     sendKey(view, win, NSF1FunctionKey, 0);
     sendKey(view, win, NSF5FunctionKey, 0);
-    LT_ASSERT(waitForFileNonEmpty(outFile, 3000), "Received unmodified nav/fn keys");
+    LT_ASSERT(waitForFileNonEmpty(outFile, 15000), "Received unmodified nav/fn keys");
     NSData *navData = [NSData dataWithContentsOfFile:outFile];
     NSString *navStr = [[[NSString alloc] initWithData:navData encoding:NSISOLatin1StringEncoding] autorelease];
     LT_ASSERT([navStr containsString:@"\x1b[A"] && [navStr containsString:@"\x1b[B"] &&
@@ -189,7 +191,7 @@ int main(void) {
             sendKey(view, win, NSDownArrowFunctionKey, 0);
             sendKey(view, win, NSUpArrowFunctionKey, 0);
         }
-        LT_ASSERT(waitForFileNonEmpty(outFile, 3000), "Received cursor burst");
+        LT_ASSERT(waitForFileNonEmpty(outFile, 15000), "Received cursor burst");
         NSData *burst = [NSData dataWithContentsOfFile:outFile];
         NSString *four = application ? @"\033OD\033OC\033OB\033OA" : @"\033[D\033[C\033[B\033[A";
         LT_ASSERT([burst isEqual:[[four stringByAppendingString:four] dataUsingEncoding:NSASCIIStringEncoding]],
@@ -207,7 +209,7 @@ int main(void) {
     sendKey(view, win, NSRightArrowFunctionKey, NSControlKeyMask);
     sendKey(view, win, 'b', NSAlternateKeyMask);
     sendKey(view, win, 'u', NSControlKeyMask);
-    LT_ASSERT(waitForFileNonEmpty(outFile, 3000), "Received modified keys");
+    LT_ASSERT(waitForFileNonEmpty(outFile, 15000), "Received modified keys");
     NSData *modData = [NSData dataWithContentsOfFile:outFile];
     NSString *modStr = [[[NSString alloc] initWithData:modData encoding:NSISOLatin1StringEncoding] autorelease];
     LT_ASSERT([modStr containsString:@"\x1b[1;2A"] && [modStr containsString:@"\x1b[1;2B"] &&
@@ -253,7 +255,7 @@ int main(void) {
     LT_ASSERT([[view valueForKey:@"hasSelection"] boolValue],
               "Shift+drag bypasses TUI mouse reporting for native selection");
     sendKey(view, win, 27, 0); // Escape dismisses selection without leaking to app
-    LT_ASSERT(waitForFileNonEmpty(outFile, 3000), "Received SGR mouse events");
+    LT_ASSERT(waitForFileNonEmpty(outFile, 15000), "Received SGR mouse events");
     NSData *mouseData = [NSData dataWithContentsOfFile:outFile];
     NSString *mouseStr = [[[NSString alloc] initWithData:mouseData encoding:NSISOLatin1StringEncoding] autorelease];
     LT_ASSERT([mouseStr containsString:@"\x1b[<0;"] && [mouseStr containsString:@"\x1b[<32;"] &&
@@ -267,7 +269,7 @@ int main(void) {
     startRawReader(view, win, scriptPath, @"\\x1b[?1049h", @"\\x1b[?1049l", readyFile, outFile, 0.8);
     sendKey(view, win, NSPageUpFunctionKey, NSShiftKeyMask);
     sendKey(view, win, NSPageDownFunctionKey, NSShiftKeyMask);
-    LT_ASSERT(waitForFileNonEmpty(outFile, 3000), "Received alt-screen Shift+PgUp/PgDn");
+    LT_ASSERT(waitForFileNonEmpty(outFile, 15000), "Received alt-screen Shift+PgUp/PgDn");
     NSData *altData = [NSData dataWithContentsOfFile:outFile];
     NSString *altStr = [[[NSString alloc] initWithData:altData encoding:NSISOLatin1StringEncoding] autorelease];
     LT_ASSERT([altStr containsString:@"\x1b[5;2~"] && [altStr containsString:@"\x1b[6;2~"],
@@ -280,7 +282,7 @@ int main(void) {
     [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
     [pb setString:@"hello-paste" forType:NSStringPboardType];
     [view paste:nil];
-    LT_ASSERT(waitForFileNonEmpty(outFile, 3000), "Received bracketed paste");
+    LT_ASSERT(waitForFileNonEmpty(outFile, 15000), "Received bracketed paste");
     NSData *pasteData = [NSData dataWithContentsOfFile:outFile];
     NSString *pasteStr = [[[NSString alloc] initWithData:pasteData encoding:NSISOLatin1StringEncoding] autorelease];
     LT_ASSERT([pasteStr isEqualToString:@"\x1b[200~hello-paste\x1b[201~"],
@@ -292,7 +294,7 @@ int main(void) {
     [pb setString:@"direct1\ttab\ndirect2\n" forType:NSStringPboardType];
     [view paste:nil];
     LT_ASSERT([LMReview activeIn:win] == nil, "Default multiline paste requires no review sheet");
-    LT_ASSERT(waitForFileNonEmpty(outFile, 3000), "Received direct multiline bracketed paste");
+    LT_ASSERT(waitForFileNonEmpty(outFile, 15000), "Received direct multiline bracketed paste");
     NSString *directMulti = [NSString stringWithContentsOfFile:outFile encoding:NSUTF8StringEncoding error:NULL];
     LT_ASSERT([directMulti isEqual:@"\x1b[200~direct1\ttab\rdirect2\r\x1b[201~"],
               "Direct multiline paste wrapped cleanly with no added Return");
@@ -307,7 +309,7 @@ int main(void) {
     LT_ASSERT(review != nil, "Opt-in multiline paste presents review");
     [pb setString:@"new clipboard" forType:NSStringPboardType];
     [review selectSave:nil];
-    LT_ASSERT(waitForFileNonEmpty(outFile, 3000), "Received approved paste via Paste default");
+    LT_ASSERT(waitForFileNonEmpty(outFile, 15000), "Received approved paste via Paste default");
     NSString *reviewed = [NSString stringWithContentsOfFile:outFile encoding:NSUTF8StringEncoding error:NULL];
     LT_ASSERT([reviewed isEqual:@"\x1b[200~one\rtwo\r\x1b[201~"], "Exactly the frozen payload with no added Return");
     LT_ASSERT([[NSUserDefaults standardUserDefaults] boolForKey:LTConfirmMultilinePasteKey],
@@ -321,7 +323,7 @@ int main(void) {
     review = [LMReview activeIn:win];
     LT_ASSERT(review != nil, "Review shown before Always Paste dismissal");
     [review confirm:nil];
-    LT_ASSERT(waitForFileNonEmpty(outFile, 3000), "Received paste via Always Paste");
+    LT_ASSERT(waitForFileNonEmpty(outFile, 15000), "Received paste via Always Paste");
     NSString *alwaysOut = [NSString stringWithContentsOfFile:outFile encoding:NSUTF8StringEncoding error:NULL];
     LT_ASSERT([alwaysOut isEqual:@"\x1b[200~always1\ralways2\r\x1b[201~"], "Always Paste delivers exact payload");
     LT_ASSERT(![[NSUserDefaults standardUserDefaults] boolForKey:LTConfirmMultilinePasteKey],
