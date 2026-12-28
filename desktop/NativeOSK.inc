@@ -1547,6 +1547,7 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
                                    bottom:0];
         if (!win) {
             [retainedView release];
+            [view release];
             view = nil;
             return;
         }
@@ -1595,6 +1596,7 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
     BOOL wantFloat = number(message, @"floating") != 0;
     if (!win || ![outName isEqual:activeOutput] || wantFloat != floating) {
         [self close];
+        [activeOutput release];
         activeOutput = [outName copy];
         floating = wantFloat;
         floatX = number(message, @"floatX");
