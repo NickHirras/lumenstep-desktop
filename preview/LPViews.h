@@ -329,11 +329,6 @@ typedef enum {
     BOOL searchingPDF;
     NSTimer *searchTimer;
 
-    NSUInteger warmupPage;
-    NSUInteger warmupGeneration;
-    NSTimeInterval warmupStartedAt;
-    NSTimer *warmupTimer;
-
     // Status banner
     NSString *bannerText;
     BOOL bannerIsError;

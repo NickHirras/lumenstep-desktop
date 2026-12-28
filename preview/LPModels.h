@@ -105,11 +105,17 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
 }
 @end
 
+@class LPDrawer;
+
+// A page has been drawn (`page`), or looked at for text (`looked`).
+extern NSString * const LPDocumentDidDrawNotification;
+
 @interface LPDocument : NSObject {
 @private
     void *popplerDoc; // PopplerDocument *
     NSData *sourceData; // A PDF as it was read. Pages are drawn from here, never from the disk again.
     NSString *identityPath; // The file behind any links, as found when it was read.
+    NSData *pixels;             // owns baseRGBA, and is shared with every copy
     unsigned char *baseRGBA;
     NSInteger baseWidth;
     NSInteger baseHeight;
@@ -149,6 +155,10 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
     NSMutableDictionary *pageCache;
     NSMutableArray *pageCacheOrder;
     NSMutableDictionary *thumbCache;
+    LPDrawer *drawer;           // when pages are drawn away from the main thread
+    NSMutableDictionary *drawings; // what was asked of it
+    NSImage *standIn;
+    NSUInteger standInPage;
     NSUInteger nextAnnotationUID;
 
     // Undo stack
@@ -302,6 +312,15 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
               includeAnnotations:(BOOL)includeAnnotations
                       monochrome:(BOOL)monochrome
                            error:(NSString **)outError;
+@end
+
+@interface LPDocument (Drawing)
+// With this on, a page that takes a moment is drawn away from the main thread.
+// What is asked for returns what there is to show meanwhile, or nil, and
+// LPDocumentDidDrawNotification says when to ask again.
+- (void)setDrawsLater:(BOOL)later;
+- (NSTimeInterval)waitForPage:(NSUInteger)pageIndex;   // How long it has been drawn, or 0
+- (BOOL)pageCannotBeDrawn:(NSUInteger)pageIndex;
 @end
 
 // Safe atomic file helper exposed for unit testing as well

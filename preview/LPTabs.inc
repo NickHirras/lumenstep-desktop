@@ -213,7 +213,7 @@
 - (void)activateTab:(LPPreviewTab *)tab {
     if (!tab || tab==activeTab || operation) return;
     [self cancelPDFSearch];
-    [self cancelPageWarmup];
+    [self refreshProgressIndicator];
     [self storeTab];
     activeTab = tab;
     [document release];
@@ -259,7 +259,6 @@
     [self scrollToPage:tab->page];
     if (!fitting) [canvasView scrollPoint:tab->origin];
     [window makeFirstResponder:canvasView];
-    [self startPageWarmup];
     [self enqueueSession];
 }
 
@@ -283,7 +282,7 @@
     if (victim != activeTab && ![victim->doc isDirty]) {
         [self stopTextJobFor:victim->doc];
         if (victim->writer && ![victim->writer flush:[NSDictionary dictionary]]) {
-            [self setStatusBanner:@"Could not update recovery. Try again before closing." isError:YES];
+            [self setStatusBanner:@"Your changes could not be kept. Save a copy before closing." isError:YES];
             return;
         }
         if (victim->lock >= 0) { close(victim->lock); victim->lock = -1; }
@@ -310,7 +309,7 @@
         [self flushSession];
     } else {
         [self cancelPDFSearch];
-        [self cancelPageWarmup];
+        [self refreshProgressIndicator];
         [document release];
         document = nil;
         [window setRepresentedFilename:@""];

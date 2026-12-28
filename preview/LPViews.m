@@ -1348,6 +1348,35 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     }
 }
 
+- (void)setNeedsDisplayForPage:(NSUInteger)page {
+    if (page < [pageRects count]) [self setNeedsDisplayInRect:NSInsetRect([[pageRects objectAtIndex:page] rectValue], -2, -2)];
+}
+
+// A page that is not there says why, once it has taken long enough to wonder.
+- (void)explainBlankPage:(NSUInteger)page in:(NSRect)rect {
+    LPDocument *doc = [controller document];
+    NSString *said = nil;
+    if ([doc pageCannotBeDrawn:page])
+        said = [doc kind] == LPDocumentKindPDF ? @"This page is damaged and can’t be shown." : @"There is not enough memory to show this picture.";
+    else {
+        NSTimeInterval waited = [doc waitForPage:page], quiet = LMTimeActivityDelay / 1000.0;
+        if (!waited) return;
+        if (waited < quiet) {
+            [self performSelector:@selector(redrawBlankPage:) withObject:[NSNumber numberWithUnsignedInteger:page]
+                       afterDelay:quiet - waited + .02];
+            return;
+        }
+        said = @"Drawing this page…";
+    }
+    NSDictionary *look = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(13, NO), NSFontAttributeName,
+        LMRawColor(0x64748b), NSForegroundColorAttributeName, nil];   // The paper is white in dark appearance too.
+    NSRect seen = NSIntersectionRect(rect, [self visibleRect]);
+    NSSize size = [said sizeWithAttributes:look];
+    if (size.width + 16 > NSWidth(seen)) return;
+    [said drawAtPoint:NSMakePoint(floor(NSMidX(seen) - size.width / 2), floor(NSMidY(seen) - size.height / 2)) withAttributes:look];
+}
+- (void)redrawBlankPage:(NSNumber *)page { [self setNeedsDisplayForPage:[page unsignedIntegerValue]]; }
+
 - (void)drawRect:(NSRect)dirty {
     paint(dirty, kCanvasBg, 0);
     LPDocument *doc = [controller document];
@@ -1373,7 +1402,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
         if (img) {
             [img drawInRect:pr fromRect:NSZeroRect operation:NSCompositeSourceOver
                    fraction:1.0 respectFlipped:YES hints:nil];
-        }
+        } else [self explainBlankPage:i in:pr];
         drawRoundedStroke(pr, 0, kHair, 1.0);
 
         // Search match overlays
@@ -2244,9 +2273,7 @@ enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
 - (void)syncSubbarDisclosuresAnimated:(BOOL)animated;
 - (void)stopDisclosureTimer;
 - (void)cancelPDFSearch;
-- (void)cancelPageWarmup;
 - (void)stopTextJobFor:(LPDocument *)doc;
-- (void)startPageWarmup;
 - (void)refreshProgressIndicator;
 - (BOOL)openDocumentAtPath:(NSString *)path allowPasswordPrompt:(BOOL)allowPrompt recordRecent:(BOOL)recordRecent;
 - (BOOL)openChosen:(NSString *)path password:(NSString *)password recordRecent:(BOOL)recordRecent
@@ -2605,7 +2632,6 @@ static void lpResolvePrintScale(LMPrintSettings *settings, CGFloat *outFactor, B
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [self stopDisclosureTimer];
     [self cancelPDFSearch];
-    [self cancelPageWarmup];
     [self detachAllDrafts];
     [sessionCheckpoint release];
     [sessionAwaited release];
@@ -2634,7 +2660,6 @@ static void lpResolvePrintScale(LMPrintSettings *settings, CGFloat *outFactor, B
     [self stopTextJob];
     [self stopDisclosureTimer];
     [self cancelPDFSearch];
-    [self cancelPageWarmup];
     [self detachAllDrafts];
 }
 
@@ -3091,6 +3116,7 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     [center addObserver:self selector:@selector(checkpointFinished:) name:LMCheckpointDidFinish object:nil];
     [center addObserver:self selector:@selector(applicationWillTerminate:) name:NSApplicationWillTerminateNotification object:nil];
     [center addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(pageDrawn:) name:LPDocumentDidDrawNotification object:nil];
     [center addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
     [center addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
 
@@ -3288,16 +3314,6 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
             return;
         }
     }
-    if (warmupTimer && document && [document pageCount] > 1) {
-        [openLoader setWorkingDelayed:NO];
-        if ((LMMotionNow() - warmupStartedAt) * 1000.0 >= LMTimeActivityDelay) {
-            [progress setCompleted:warmupPage total:[document pageCount] label:@"Loading pages"];
-            [progress setWorking:YES];
-            [progress setActive:YES];
-            [surface setNeedsDisplay:YES];
-            return;
-        }
-    }
     if (loadingDocument) {
         [progress setWorking:NO];
         [progress setActive:NO];
@@ -3312,49 +3328,16 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     [surface setNeedsDisplay:YES];
 }
 
-- (void)cancelPageWarmup {
-    warmupGeneration++;
-    [warmupTimer invalidate];
-    warmupTimer = nil;
-    warmupPage = 0;
-    [self refreshProgressIndicator];
-}
+// --- Pages drawn away from the main thread ---
 
-- (void)startPageWarmup {
-    [self cancelPageWarmup];
-    if (!document || [document kind] != LPDocumentKindPDF || [document pageCount] <= 1) return;
-    warmupPage = 0;
-    warmupStartedAt = LMMotionNow();
-    warmupTimer = [NSTimer scheduledTimerWithTimeInterval:0.012
-                                                   target:self
-                                                 selector:@selector(warmupTimerTick:)
-                                                 userInfo:nil
-                                                  repeats:YES];
-}
-
-- (void)warmupTimerTick:(NSTimer *)sender {
-    if (!document || [document kind] != LPDocumentKindPDF || operation) {
-        [self cancelPageWarmup];
+- (void)pageDrawn:(NSNotification *)note {
+    if ([note object] != document) return;
+    if ([[[note userInfo] objectForKey:@"looked"] boolValue]) {
+        [self inspectVisiblePage];
         return;
     }
-    NSTimeInterval start = LMMotionNow();
-    NSUInteger total = [document pageCount];
-    while (warmupPage < total && (LMMotionNow() - start) < 0.006) {
-        if (sidebarVisible && ![thumbnailView showOutline]) {
-            [document thumbnailForPage:warmupPage maxDimension:134.0];
-        } else {
-            [document sourceSizeForPage:warmupPage];
-        }
-        warmupPage++;
-    }
-    if (warmupPage >= total) {
-        [warmupTimer invalidate];
-        warmupTimer = nil;
-        if (sidebarVisible) [thumbnailView setNeedsDisplay:YES];
-        [self refreshProgressIndicator];
-        return;
-    }
-    [self refreshProgressIndicator];
+    [canvasView setNeedsDisplayForPage:[[[note userInfo] objectForKey:@"page"] unsignedIntegerValue]];
+    [thumbnailView setNeedsDisplay:YES];
 }
 
 // --- Sub-Bar Spring Disclosures ---
@@ -3426,6 +3409,7 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     if (!doc) return NO;
     LPPreviewTab *tab = [[[LPPreviewTab alloc] init] autorelease];
     tab->doc = [doc retain];
+    if (window) [doc setDrawsLater:YES];
     if ([doc kind] == LPDocumentKindImage && [doc pageCount] == 1) {
         NSSize imgSize = [doc displaySizeForPage:0];
         if (imgSize.width > 0 && imgSize.height >= imgSize.width * 2.2) {
@@ -3519,8 +3503,8 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     if (!doc) {
         if (hadNoDoc && window) [self layoutMainWindow];
         if (window) {
-            [self setStatusBanner:[NSString stringWithFormat:@"Could not open %@: %@",
-                [path lastPathComponent], err ? [err localizedDescription] : @"Unsupported format"]
+            [self setStatusBanner:[NSString stringWithFormat:@"“%@” could not be opened. %@",
+                [path lastPathComponent], err ? [err localizedDescription] : @"Preview doesn’t know this kind of file."]
                           isError:YES];
         }
         return NO;
@@ -3550,7 +3534,7 @@ static id LPReadDocument(NSString *path, id context, LMDiskAsk *ask) {
     LPDocument *doc = [[[LPDocument alloc] initWithFilePath:path password:[context objectForKey:@"password"]
                                                       error:&err] autorelease];
     if (!doc) {
-        [ask fail:err ? (int)[err code] : EIO reason:err ? [err localizedDescription] : @"Unsupported format"];
+        [ask fail:err ? (int)[err code] : EIO reason:err ? [err localizedDescription] : @"Preview doesn’t know this kind of file."];
         return nil;
     }
     return doc;
@@ -3643,7 +3627,7 @@ static id LPReadDocument(NSString *path, id context, LMDiskAsk *ask) {
         if (window) {
             // What the disk refused is in the kit's words. What Preview found in the file is its own.
             NSString *why = [load failureReason]
-                ? [NSString stringWithFormat:@"Could not open %@: %@", [path lastPathComponent], [load failureReason]]
+                ? [NSString stringWithFormat:@"“%@” could not be opened. %@", [path lastPathComponent], [load failureReason]]
                 : [load failureMessage];
             [self setStatusBanner:why isError:YES];
         }
@@ -4141,7 +4125,6 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     [thumbnailView revealPage];
     [window makeFirstResponder:thumbnailView];
     [self updateToolbarStates];
-    [self startPageWarmup];
 }
 
 - (void)showSidebarOutline:(id)sender {
@@ -4165,7 +4148,6 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     [self layoutMainWindow];
     [window makeFirstResponder:sidebarVisible ? (id)thumbnailView : (id)canvasView];
     [self updateToolbarStates];
-    if (sidebarVisible) [self startPageWarmup];
 }
 
 - (void)toggleInspector:(id)sender {

@@ -21,6 +21,112 @@ static int gFailed = 0;
     } \
 } while (0)
 
+// Files made to crash, fill the memory or never end, and a photo taken with the camera on its side.
+static NSData *pdfOf(NSArray *objects) {
+    NSMutableString *body = [NSMutableString stringWithString:@"%PDF-1.7\n"], *table = [NSMutableString string];
+    for (NSUInteger i = 0; i < [objects count]; i++) {
+        [table appendFormat:@"%010lu 00000 n \n", (unsigned long)[body length]];
+        [body appendFormat:@"%lu 0 obj\n%@\nendobj\n", (unsigned long)i + 1, [objects objectAtIndex:i]];
+    }
+    [body appendFormat:@"xref\n0 %lu\n0000000000 65535 f \n%@trailer<</Size %lu/Root 1 0 R>>\nstartxref\n%lu\n%%%%EOF\n",
+        (unsigned long)[objects count] + 1, table, (unsigned long)[objects count] + 1, (unsigned long)[body length]];
+    return [body dataUsingEncoding:NSASCIIStringEncoding];
+}
+static LPDocument *opened(NSData *data, NSString *name, NSString *outDir, NSError **error) {
+    NSString *path = [outDir stringByAppendingPathComponent:name];
+    [data writeToFile:path atomically:NO];
+    LPDocument *doc = [[[LPDocument alloc] initWithFilePath:path password:nil error:error] autorelease];
+    unlink([path fileSystemRepresentation]);
+    return doc;
+}
+static double seconds(void) { return [NSDate timeIntervalSinceReferenceDate]; }
+
+static void testHostileFiles(NSString *outDir) {
+    NSError *error = nil;
+    uint8_t png[33] = "\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x3e\x80\0\0\x3e\x80\x08\x06";
+    CHECK(!opened([NSData dataWithBytes:png length:33], @"large.png", outDir, &error) && [error code] == 303,
+          "A picture made to fill the memory is refused by its header");
+    uint8_t gif[] = "GIF89a\2\0\2\0\0\0\0,\0\0\0\0\2\0\2\0\0\2\2\204Q\0;";
+    CHECK(!opened([NSData dataWithBytes:gif length:sizeof gif - 1], @"colors.gif", outDir, &error) && [error code] == 301,
+          "A GIF without colors is damaged, not a crash");
+
+    // Three by two, held on its side: the first row becomes the right column.
+    NSBitmapImageRep *small = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:30 pixelsHigh:20
+        bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace
+        bytesPerRow:90 bitsPerPixel:24] autorelease];
+    memset([small bitmapData], 0, 1800);
+    memset([small bitmapData], 255, 900);
+    NSData *jpeg = [small representationUsingType:NSJPEGFileType properties:[NSDictionary dictionary]];
+    uint8_t exif[] = "\xff\xe1\0\x22" "Exif\0\0II*\0\x08\0\0\0\1\0\x12\1\3\0\1\0\0\0\6\0\0\0\0\0\0\0";
+    NSMutableData *turned = [NSMutableData dataWithData:[jpeg subdataWithRange:NSMakeRange(0, 2)]];
+    [turned appendBytes:exif length:36];
+    [turned appendData:[jpeg subdataWithRange:NSMakeRange(2, [jpeg length] - 2)]];
+    LPDocument *photo = opened(turned, @"turned.jpg", outDir, &error);
+    NSSize size = [photo displaySizeForPage:0];
+    NSBitmapImageRep *shown = [[[photo renderedPage:0 scale:1] representations] lastObject];
+    CHECK(photo && size.width == 20 && size.height == 30 && [photo imageWidth] == 20, "A photo opens the right way up");
+    CHECK([shown bitmapData][15 * [shown bytesPerRow] + 18 * 4] > 200 && [shown bitmapData][15 * [shown bytesPerRow] + 4] < 50,
+          "and is turned the way the camera says");
+
+    // Chapters that nest without end, and a page that would take years to draw.
+    NSMutableArray *deep = [NSMutableArray arrayWithObjects:@"<</Type/Catalog/Pages 2 0 R/Outlines 4 0 R>>",
+        @"<</Type/Pages/Kids[3 0 R]/Count 1>>", @"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>",
+        @"<</Type/Outlines/First 5 0 R/Last 5 0 R/Count 1>>", nil];
+    for (int i = 5; i < 20005; i++)
+        [deep addObject:[NSString stringWithFormat:@"<</Title(a)/Parent %d 0 R/First %d 0 R/Last %d 0 R/Count 1/Dest[3 0 R/Fit]>>", i - 1, i + 1, i + 1]];
+    double start = seconds();
+    LPDocument *chapters = opened(pdfOf(deep), @"deep.pdf", outDir, &error);
+    CHECK(chapters && [[chapters outlineItems] count] <= 33 && seconds() - start < 2, "Endless chapters end");
+    NSMutableArray *bomb = [NSMutableArray arrayWithObjects:@"<</Type/Catalog/Pages 2 0 R>>",
+        @"<</Type/Pages/Kids[3 0 R 3 0 R]/Count 2>>",
+        @"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R/Resources<</XObject<</F 5 0 R>>>>>>",
+        @"<</Length 12>>stream\n/F Do /F Do \nendstream", nil];
+    for (int i = 5; i < 17; i++)
+        [bomb addObject:[NSString stringWithFormat:@"<</Type/XObject/Subtype/Form/BBox[0 0 200 200]/Resources<</XObject<</F %d 0 R>>>>"
+            "/Length 48>>stream\n/F Do /F Do /F Do /F Do /F Do /F Do /F Do /F Do \nendstream", i + 1]];
+    [bomb addObject:@"<</Type/XObject/Subtype/Form/BBox[0 0 200 200]/Length 12>>stream\n0 0 9 9 re f\nendstream"];
+    LPDocument *endless = opened(pdfOf(bomb), @"endless.pdf", outDir, &error);
+    [endless setDrawsLater:YES];
+    start = seconds();
+    CHECK(endless && ![endless renderedPage:0 scale:1] && ![endless thumbnailForPage:0 maxDimension:134] &&
+          ![endless isScannedPage:0] && [endless waitForPage:0] > 0 && seconds() - start < .5, "A page that never ends holds nothing up");
+}
+
+// With a window, a page is drawn on a thread of its own and shown when it is there.
+static void testDrawingLater(NSString *pdfPath, NSString *imagePath) {
+    LPDocument *direct = [[[LPDocument alloc] initWithFilePath:pdfPath password:nil error:NULL] autorelease];
+    LPDocument *later = [[LPDocument alloc] initWithFilePath:pdfPath password:nil error:NULL];
+    [later setDrawsLater:YES];
+    for (NSUInteger page = 0; page < [direct pageCount]; page++) {
+        double end = seconds() + 10;
+        NSImage *image = nil;
+        while (!(image = [later renderedPage:page scale:1]) && seconds() < end)
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+        CHECK([[image TIFFRepresentation] isEqual:[[direct renderedPage:page scale:1] TIFFRepresentation]], "A page drawn later is the same page");
+        CHECK([later isScannedPage:page] == [direct isScannedPage:page], "and is known to be a scan or not");
+    }
+    [later rotatePage:0 byDegrees:90];
+    NSImage *turned = [later renderedPage:0 scale:1];
+    CHECK(!turned || [turned size].width == [later displaySizeForPage:0].width, "A turned page is never shown as it was");
+    [later renderedPage:1 scale:3];
+    [later release];    // while it draws
+    LPDocument *photo = [[[LPDocument alloc] initWithFilePath:imagePath password:nil error:NULL] autorelease];
+    [photo setDrawsLater:YES];
+    LPImageAdjustments gray = [photo imageAdjustments];
+    gray.grayscale = YES;
+    [photo renderedPage:0 scale:1];
+    [photo setImageAdjustments:gray recordUndo:NO];
+    BOOL colored = YES;
+    for (double end = seconds() + 10; colored && seconds() < end;) {
+        NSBitmapImageRep *rep = [[[photo renderedPage:0 scale:1] representations] lastObject];
+        const uint8_t *px = [rep bitmapData] + [rep bytesPerRow] * ([rep pixelsHigh] / 2);
+        colored = !rep;
+        for (NSInteger x = 0; rep && x < [rep pixelsWide]; x++, px += 4) colored |= abs(px[0] - px[2]) > 2;
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+    }
+    CHECK(!colored, "A change made while drawing is drawn too");
+}
+
 static NSMenuItem *menuItem(SEL action) {
     return [[[NSMenuItem alloc] initWithTitle:@"" action:action keyEquivalent:@""] autorelease];
 }
@@ -417,6 +523,8 @@ int main(int argc, const char *argv[]) {
     }
 
     testRecognition(scans, pdfPath, pngPath, outDir);
+    testHostileFiles(outDir);
+    testDrawingLater(pdfPath, pngPath);
 
     fprintf(stderr, "Engine test summary: %d passed, %d failed\n", gPassed, gFailed);
     [pool drain];

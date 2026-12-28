@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LPModels.h"
 #import "../kit/LumenFormats.h"
+#import "../kit/LumenPhoto.h"
+#import "../kit/LumenWaiting.h"
 #include <poppler.h>
 #include <cairo.h>
 #include <cairo-pdf.h>
@@ -71,35 +73,55 @@ NSString *LPFileVersion(NSString *path) {
 
 // --- Safe Atomic File Helpers ---
 
+// Why a copy could not be saved, and what to do about it.
+static NSError *LPSaveTrouble(NSInteger code, int err, NSString *destPath) {
+    NSString *folder = LMWaitNameOf([[destPath stringByStandardizingPath] stringByDeletingLastPathComponent]);
+    NSString *said = nil;
+    switch (err) {
+        case ENOSPC: case EDQUOT: case EFBIG:
+            said = [NSString stringWithFormat:@"There is no room left in “%@”. Make room, or save the copy somewhere else.", folder]; break;
+        case EACCES: case EPERM: case EROFS:
+            said = [NSString stringWithFormat:@"You can’t save in “%@”. Choose another folder.", folder]; break;
+        case ENAMETOOLONG: said = @"That name is too long. Choose a shorter one."; break;
+        case ENOENT: case ENOTDIR: case ENODEV: case ENXIO: case EIO: case ESTALE: case ENOTCONN:
+            said = [NSString stringWithFormat:@"“%@” can’t be reached any more. Connect its drive again, or save somewhere else.", folder]; break;
+        default:
+            said = [NSString stringWithFormat:@"The copy could not be saved in “%@”. Try again, or save it somewhere else.", folder];
+    }
+    return LPMakeError(code, said);
+}
+
+static NSString * const LPDamagedPDF = @"The PDF is damaged or incomplete. Try getting it again.";
+static NSString * const LPDamagedPicture = @"The picture is damaged, or of a kind Preview doesn’t know.";
+static NSString * const LPNotMade = @"The copy could not be made. The original is unchanged. Try again, or choose another format.";
+
 BOOL LPValidateSafeOutputPath(NSString *destPath, NSError **outError) {
     if (![destPath length]) {
-        if (outError) *outError = LPMakeError(100, @"Destination path is empty.");
+        if (outError) *outError = LPMakeError(100, @"Choose a name for the copy.");
         return NO;
     }
     NSString *expanded = [destPath stringByStandardizingPath];
     const char *cpath = [expanded fileSystemRepresentation];
     if (!cpath || !cpath[0]) {
-        if (outError) *outError = LPMakeError(101, @"Invalid destination path.");
+        if (outError) *outError = LPMakeError(101, @"Choose another name for the copy.");
         return NO;
     }
     struct stat st;
     if (lstat(cpath, &st) == 0) {
         if (S_ISLNK(st.st_mode)) {
-            if (outError) *outError = LPMakeError(102, @"Refusing to overwrite a symbolic link for safety.");
+            if (outError) *outError = LPMakeError(102, @"That name belongs to a link to another file. Choose another name.");
             return NO;
         }
         if (S_ISDIR(st.st_mode)) {
-            if (outError) *outError = LPMakeError(103, @"Destination path is a directory.");
+            if (outError) *outError = LPMakeError(103, @"There is a folder with that name. Choose another name.");
             return NO;
         }
         if (!S_ISREG(st.st_mode) || st.st_nlink != 1) {
-            if (outError) *outError = LPMakeError(104, @"Choose a regular file without hard links.");
+            if (outError) *outError = LPMakeError(104, @"That file can’t be replaced safely. Choose another name.");
             return NO;
         }
     } else if (errno != ENOENT) {
-        if (outError) {
-            *outError = LPMakeError(105, [NSString stringWithFormat:@"Cannot inspect destination: %s", strerror(errno)]);
-        }
+        if (outError) *outError = LPSaveTrouble(105, errno, expanded);
         return NO;
     }
 
@@ -108,11 +130,11 @@ BOOL LPValidateSafeOutputPath(NSString *destPath, NSError **outError) {
     const char *cdir = [dir fileSystemRepresentation];
     struct stat dst;
     if (stat(cdir, &dst) != 0 || !S_ISDIR(dst.st_mode)) {
-        if (outError) *outError = LPMakeError(106, @"Destination directory does not exist.");
+        if (outError) *outError = LPSaveTrouble(106, ENOENT, expanded);
         return NO;
     }
     if (access(cdir, W_OK | X_OK) != 0) {
-        if (outError) *outError = LPMakeError(107, @"Destination directory is not writable.");
+        if (outError) *outError = LPSaveTrouble(107, EACCES, expanded);
         return NO;
     }
     return YES;
@@ -127,16 +149,14 @@ static BOOL LPCreateAtomicTempFile(NSString *destPath, NSString **outTmpPath, in
     const char *ctmpl = [tmplStr fileSystemRepresentation];
     char *buf = strdup(ctmpl);
     if (!buf) {
-        if (outError) *outError = LPMakeError(108, @"Out of memory allocating temp filename.");
+        if (outError) *outError = LPMakeError(108, @"There is not enough memory. Close something and try again.");
         return NO;
     }
     int fd = mkstemp(buf);
     if (fd < 0) {
         int err = errno;
         free(buf);
-        if (outError) {
-            *outError = LPMakeError(109, [NSString stringWithFormat:@"Failed to create temporary file: %s", strerror(err)]);
-        }
+        if (outError) *outError = LPSaveTrouble(109, err, expanded);
         return NO;
     }
     *outTmpPath = [NSString stringWithUTF8String:buf];
@@ -161,7 +181,7 @@ static BOOL LPCommitAtomicTempFile(NSString *tmpPath, int fd, NSString *destPath
     if (lstat(cdest, &destSt) == 0) {
         if (S_ISLNK(destSt.st_mode) || !S_ISREG(destSt.st_mode) || destSt.st_nlink != 1) {
             LPAbortAtomicTempFile(tmpPath, fd);
-            if (outError) *outError = LPMakeError(110, @"Destination changed to an unsafe file type.");
+            if (outError) *outError = LPMakeError(110, @"That name now belongs to something else. Choose another name.");
             return NO;
         }
         targetMode = destSt.st_mode & 0777;
@@ -169,7 +189,7 @@ static BOOL LPCommitAtomicTempFile(NSString *tmpPath, int fd, NSString *destPath
         targetMode = 0600;
     } else {
         LPAbortAtomicTempFile(tmpPath, fd);
-        if (outError) *outError = LPMakeError(110, @"Could not check the destination.");
+        if (outError) *outError = LPSaveTrouble(110, errno, expanded);
         return NO;
     }
     int syncFd = fd >= 0 ? fd : open(ctmp, O_RDONLY | O_NOFOLLOW);
@@ -179,16 +199,14 @@ static BOOL LPCommitAtomicTempFile(NSString *tmpPath, int fd, NSString *destPath
     if (syncFd >= 0 && close(syncFd)) valid = NO;
     if (!valid) {
         LPAbortAtomicTempFile(tmpPath,-1);
-        if (outError) *outError = LPMakeError(111, @"Could not flush the new file. Original untouched.");
+        if (outError) *outError = LPSaveTrouble(111, ENOSPC, expanded);
         return NO;
     }
 
     if (rename(ctmp, cdest) != 0) {
         int err = errno;
         unlink(ctmp);
-        if (outError) {
-            *outError = LPMakeError(112, [NSString stringWithFormat:@"Failed to commit saved file: %s", strerror(err)]);
-        }
+        if (outError) *outError = LPSaveTrouble(112, err, expanded);
         return NO;
     }
 
@@ -204,7 +222,7 @@ static BOOL LPCommitAtomicTempFile(NSString *tmpPath, int fd, NSString *destPath
 
 static BOOL LPWriteDataAtomically(NSData *data, NSString *destPath, NSError **outError) {
     if (![data length]) {
-        if (outError) *outError = LPMakeError(113, @"No encoded data to write.");
+        if (outError) *outError = LPMakeError(113, LPNotMade);
         return NO;
     }
     NSString *tmpPath = nil;
@@ -220,9 +238,7 @@ static BOOL LPWriteDataAtomically(NSData *data, NSString *destPath, NSError **ou
             if (errno == EINTR) continue;
             int err = errno;
             LPAbortAtomicTempFile(tmpPath, fd);
-            if (outError) {
-                *outError = LPMakeError(114, [NSString stringWithFormat:@"Write failed: %s", strerror(err)]);
-            }
+            if (outError) *outError = LPSaveTrouble(114, err, destPath);
             return NO;
         }
         written += (NSUInteger)n;
@@ -660,6 +676,8 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     return rep;
 }
 
+#import "LPDrawing.inc"
+
 // --- LPDocument ---
 
 @implementation LPDocument
@@ -691,7 +709,8 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
 }
 
 - (void)loadOutlineIter:(PopplerIndexIter *)iter depth:(NSUInteger)depth {
-    if (!iter) return;
+    // A damaged PDF can nest its chapters without end.
+    if (!iter || depth > 32) return;
     do {
         PopplerAction *action = poppler_index_iter_get_action(iter);
         if (action) {
@@ -724,7 +743,7 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
             [self loadOutlineIter:child depth:depth + 1];
             poppler_index_iter_free(child);
         }
-    } while (poppler_index_iter_next(iter));
+    } while ([outlineItems count] < 20000 && poppler_index_iter_next(iter));
 }
 
 - (void)loadExistingPDFAnnotations {
@@ -812,16 +831,16 @@ static void LPReleaseSource(gpointer data) {
     PopplerDocument *doc = [self newPopplerWithPassword:password error:&gerr];
     if (!doc) {
         NSInteger code = (gerr && gerr->code == POPPLER_ERROR_ENCRYPTED) ? 201 : 202;
-        NSString *msg = gerr ? [NSString stringWithUTF8String:gerr->message] : @"Failed to open PDF.";
         if (gerr) g_error_free(gerr);
-        if (outError) *outError = LPMakeError(code, msg);
+        if (outError) *outError = LPMakeError(code, code == 202 ? LPDamagedPDF :
+            [password length] ? @"That password doesn’t open this PDF." : @"This PDF needs a password.");
         return NO;
     }
 
     int n = poppler_document_get_n_pages(doc);
     if (n <= 0) {
         g_object_unref(doc);
-        if (outError) *outError = LPMakeError(203, @"PDF document contains zero pages.");
+        if (outError) *outError = LPMakeError(203, @"The PDF has no pages Preview can show. Try getting it again.");
         return NO;
     }
 
@@ -879,46 +898,63 @@ static void LPReleaseSource(gpointer data) {
     return YES;
 }
 
+static BOOL LPPictureTooLarge(LMPhotoFacts facts, NSError **outError) {
+    if (!LMPhotoTooLarge(facts) && facts.wide <= 16384 && facts.high <= 16384) return NO;
+    if (outError) *outError = LPMakeError(303, [NSString stringWithFormat:
+        @"The picture is too large to open in Preview: %ld by %ld pixels.", facts.wide, facts.high]);
+    return YES;
+}
+
 - (BOOL)loadImageData:(NSData *)data error:(NSError **)outError {
     if (fileSizeBytes > LPSourceInMemoryLimit) {
-        if (outError) *outError = LPMakeError(303, @"Image file exceeds 512 MiB.");
+        if (outError) *outError = LPMakeError(303, @"The picture is too large to open in Preview.");
         return NO;
     }
     if (![data length]) {
-        if (outError) *outError = LPMakeError(300, @"Could not read image file.");
+        if (outError) *outError = LPMakeError(300, @"The file is empty. Try getting it again.");
         return NO;
     }
+
+    // The header first: a small file can claim a picture that would fill the memory.
+    LMPhotoFacts facts = LMPhotoLook(data);
+    if (facts.broken) {
+        if (outError) *outError = LPMakeError(301, LPDamagedPicture);
+        return NO;
+    }
+    if (LPPictureTooLarge(facts, outError)) return NO;
 
     NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:data];
     if (!rep) {
         NSImage *img = [[[NSImage alloc] initWithData:data] autorelease];
         if (!img) {
-            if (outError) *outError = LPMakeError(301, @"Unsupported or corrupted image file.");
+            if (outError) *outError = LPMakeError(301, LPDamagedPicture);
             return NO;
         }
         NSData *tiff = [img TIFFRepresentation];
         rep = tiff ? [NSBitmapImageRep imageRepWithData:tiff] : nil;
     }
     if (!rep || [rep pixelsWide] <= 0 || [rep pixelsHigh] <= 0) {
-        if (outError) *outError = LPMakeError(302, @"Image contains no decodable bitmap data.");
+        if (outError) *outError = LPMakeError(302, LPDamagedPicture);
         return NO;
     }
 
+    NSInteger bps = [rep bitsPerSample];
+    CGFloat dpi = [rep size].width > 0.5 ? [rep pixelsWide] * 72.0 / [rep size].width : 72.0;
+    // A camera held on its side says so in the file.
+    rep = LMPhotoUpright(rep, facts.turn, 32768);
     NSInteger w = [rep pixelsWide];
     NSInteger h = [rep pixelsHigh];
-    if (w > 16384 || h > 16384) {
-        if (outError) *outError = LPMakeError(303, @"Image dimensions exceed safe maximum (16384x16384).");
-        return NO;
-    }
+    if (LPPictureTooLarge((LMPhotoFacts){ w, h, 1, NO }, outError)) return NO;
 
     baseRGBA = (unsigned char *)calloc((size_t)w * (size_t)h * 4, 1);
     if (!baseRGBA) {
-        if (outError) *outError = LPMakeError(304, @"Out of memory decoding image.");
+        if (outError) *outError = LPMakeError(304, @"There is not enough memory for this picture. Close something and try again.");
         return NO;
     }
 
+    pixels = [[NSData alloc] initWithBytesNoCopy:baseRGBA length:(NSUInteger)w * h * 4 freeWhenDone:YES];
+
     NSInteger spp = [rep samplesPerPixel];
-    NSInteger bps = [rep bitsPerSample];
     BOOL planar = [rep isPlanar];
     NSBitmapFormat fmt = [rep bitmapFormat];
     BOOL alphaFirst = (fmt & NSAlphaFirstBitmapFormat) != 0;
@@ -927,7 +963,7 @@ static void LPReleaseSource(gpointer data) {
     unsigned char *srcData = [rep bitmapData];
     NSInteger bpr = [rep bytesPerRow];
 
-    if (!planar && bps == 8 && srcData && (spp == 1 || spp == 2 || spp == 3 || spp == 4)) {
+    if (!planar && [rep bitsPerSample] == 8 && srcData && (spp == 1 || spp == 2 || spp == 3 || spp == 4)) {
         for (NSInteger y = 0; y < h; y++) {
             const unsigned char *srow = srcData + y * bpr;
             unsigned char *drow = baseRGBA + y * w * 4;
@@ -992,8 +1028,7 @@ static void LPReleaseSource(gpointer data) {
     baseSamplesPerPixel = spp > 0 ? spp : 4;
     baseHasAlpha = hasAlpha;
     baseColorSpace = [[rep colorSpaceName] copy] ?: [@"RGB" copy];
-    NSSize ptSize = [rep size];
-    baseDPI = (ptSize.width > 0.5) ? (CGFloat)((w * 72.0) / ptSize.width) : 72.0;
+    baseDPI = dpi;
 
     kind = LPDocumentKindImage;
     pageCount = 1;
@@ -1054,14 +1089,14 @@ static void LPReleaseSource(gpointer data) {
     NSFileManager *fm = [NSFileManager defaultManager];
     BOOL isDir = NO;
     if (![expanded length] || ![fm fileExistsAtPath:expanded isDirectory:&isDir] || isDir) {
-        if (outError) *outError = LPMakeError(1, @"File does not exist or is a directory.");
+        if (outError) *outError = LPMakeError(1, @"The file is no longer there.");
         [self release];
         return nil;
     }
 
     struct stat source;
     if (stat([expanded fileSystemRepresentation],&source) || !S_ISREG(source.st_mode)) {
-        if (outError) *outError = LPMakeError(2, @"Choose a regular document file.");
+        if (outError) *outError = LPMakeError(2, @"Preview can’t open this. Choose a PDF or a picture.");
         [self release];
         return nil;
     }
@@ -1097,7 +1132,7 @@ static void LPReleaseSource(gpointer data) {
         ok = isPDF ? [self loadPDFAtPath:expanded password:password error:outError]
                    : [self loadImageData:bytes error:outError];
     } @catch (NSException *exception) {
-        if (outError) *outError = LPMakeError(3, @"The document could not be decoded.");
+        if (outError) *outError = LPMakeError(3, @"The file is damaged. Try getting it again.");
     }
 
     if (!ok) {
@@ -1108,14 +1143,13 @@ static void LPReleaseSource(gpointer data) {
 }
 
 - (void)dealloc {
+    if (drawer) [self stopDrawing];
     if (popplerDoc) {
         g_object_unref((PopplerDocument *)popplerDoc);
         popplerDoc = NULL;
     }
-    if (baseRGBA && !imageOwner) {
-        free(baseRGBA);
-        baseRGBA = NULL;
-    }
+    [pixels release];
+    [standIn release];
     [baseColorSpace release];
     [sourceData release];
     [filePath release];
@@ -1415,63 +1449,71 @@ static void LPReleaseSource(gpointer data) {
     return surf;
 }
 
-- (NSImage *)renderedPage:(NSUInteger)pageIndex scale:(CGFloat)scale {
-    if (pageIndex >= pageCount) return nil;
-    // Reuse a render within one percentage point.
-    int scaleBucket = (int)llround(scale * 100.0);
-    NSString *key = [NSString stringWithFormat:@"%lu@%d", (unsigned long)pageIndex, scaleBucket];
-    NSImage *cached = [pageCache objectForKey:key];
-    if (cached) return cached;
-
-    cairo_surface_t *surf = [self renderPageToCairoSurface:pageIndex
-                                                     scale:scale
-                                        includeAnnotations:YES
-                                               forPrinting:NO];
+- (NSImage *)drawPage:(NSUInteger)pageIndex scale:(CGFloat)scale {
+    cairo_surface_t *surf = [self renderPageToCairoSurface:pageIndex scale:scale includeAnnotations:YES forPrinting:NO];
     if (!surf) return nil;
     NSSize dsize = [self displaySizeForPage:pageIndex];
     NSImage *img = imageFromCairoARGB32Surface(surf, NSMakeSize(dsize.width * scale, dsize.height * scale));
     cairo_surface_destroy(surf);
-
-    if (img) {
-        [pageCache setObject:img forKey:key];
-        [pageCacheOrder addObject:key];
-        // Retain fewer full-resolution zoom levels.
-        while ([pageCacheOrder count] > (dsize.width*dsize.height*scale*scale>3000000 ? 2 : 10)) {
-            NSString *evict = [pageCacheOrder objectAtIndex:0];
-            [pageCache removeObjectForKey:evict];
-            [pageCacheOrder removeObjectAtIndex:0];
-        }
-    }
     return img;
+}
+
+// A page that cannot be drawn is remembered too, or every redraw would try again.
+- (void)keep:(NSImage *)image forKey:(NSString *)key page:(NSUInteger)pageIndex scale:(CGFloat)scale {
+    id kept = image ? (id)image : [NSNull null];
+    if (![key rangeOfString:@"@"].length) {
+        if ([thumbCache count] >= 128) [thumbCache removeAllObjects];
+        [thumbCache setObject:kept forKey:[NSNumber numberWithUnsignedInteger:pageIndex]];
+        return;
+    }
+    if (standInPage == pageIndex) { [standIn release]; standIn = nil; }
+    NSSize dsize = [self displaySizeForPage:pageIndex];
+    if (![pageCache objectForKey:key]) [pageCacheOrder addObject:key];
+    [pageCache setObject:kept forKey:key];
+    // Retain fewer full-resolution zoom levels.
+    while ([pageCacheOrder count] > (dsize.width*dsize.height*scale*scale>3000000 ? 2 : 10)) {
+        [pageCache removeObjectForKey:[pageCacheOrder objectAtIndex:0]];
+        [pageCacheOrder removeObjectAtIndex:0];
+    }
+}
+
+- (NSImage *)renderedPage:(NSUInteger)pageIndex scale:(CGFloat)scale {
+    if (pageIndex >= pageCount) return nil;
+    // Reuse a render within one percentage point.
+    NSString *key = [NSString stringWithFormat:@"%lu@%d", (unsigned long)pageIndex, (int)llround(scale * 100.0)];
+    id cached = [pageCache objectForKey:key];
+    if (!cached) {
+        if (!drawer) [self keep:[self drawPage:pageIndex scale:scale] forKey:key page:pageIndex scale:scale];
+        else if (![self askDrawer:key page:pageIndex scale:scale]) return [self standInForPage:pageIndex];
+        cached = [pageCache objectForKey:key];
+    }
+    return cached == [NSNull null] ? nil : cached;
 }
 
 - (NSImage *)thumbnailForPage:(NSUInteger)pageIndex maxDimension:(CGFloat)maxDim {
     if (pageIndex >= pageCount) return nil;
-    NSNumber *key = [NSNumber numberWithUnsignedInteger:pageIndex];
-    NSImage *cached = [thumbCache objectForKey:key];
-    if (cached) return cached;
-
-    NSSize dsize = [self displaySizeForPage:pageIndex];
-    CGFloat maxSide = MAX(1.0, MAX(dsize.width, dsize.height));
-    CGFloat scale = maxDim / maxSide;
-    if (scale > 1.0) scale = 1.0;
-
-    cairo_surface_t *surf = [self renderPageToCairoSurface:pageIndex
-                                                     scale:scale
-                                        includeAnnotations:YES
-                                               forPrinting:NO];
-    if (!surf) return nil;
-    NSImage *img = imageFromCairoARGB32Surface(surf, NSMakeSize(dsize.width * scale, dsize.height * scale));
-    cairo_surface_destroy(surf);
-
-    if (img) {
-        if ([thumbCache count]>=128) [thumbCache removeAllObjects];
-        [thumbCache setObject:img forKey:key];
+    NSNumber *page = [NSNumber numberWithUnsignedInteger:pageIndex];
+    id cached = [thumbCache objectForKey:page];
+    if (!cached) {
+        NSSize dsize = [self displaySizeForPage:pageIndex];
+        CGFloat scale = MIN(1.0, maxDim / MAX(1.0, MAX(dsize.width, dsize.height)));
+        NSString *key = [NSString stringWithFormat:@"%lu small", (unsigned long)pageIndex];
+        if (!drawer) [self keep:[self drawPage:pageIndex scale:scale] forKey:key page:pageIndex scale:scale];
+        else if (![self askDrawer:key page:pageIndex scale:scale]) return nil;
+        cached = [thumbCache objectForKey:page];
     }
-    return img;
+    return cached == [NSNull null] ? nil : cached;
 }
 
 - (void)invalidateCachesForPage:(NSUInteger)pageIndex {
+    [self forgetDrawingsForPage:pageIndex];
+    NSImage *was = drawer ? [self standInForPage:pageIndex] : nil;
+    if (was) {
+        [was retain];
+        [standIn release];
+        standIn = was;
+        standInPage = pageIndex;
+    }
     NSString *prefix = [NSString stringWithFormat:@"%lu@", (unsigned long)pageIndex];
     NSMutableArray *toRemove = [NSMutableArray array];
     for (NSString *k in pageCacheOrder) {
@@ -1485,6 +1527,9 @@ static void LPReleaseSource(gpointer data) {
 }
 
 - (void)invalidateAllCaches {
+    for (LPDrawing *job in [drawings allValues]) if (job->key) [self forgetDrawingsForPage:job->page];
+    [standIn release];
+    standIn = nil;
     [pageCache removeAllObjects];
     [pageCacheOrder removeAllObjects];
     [thumbCache removeAllObjects];
@@ -1735,6 +1780,10 @@ static void LPReleaseSource(gpointer data) {
     if (![self canReadPage:pageIndex]) return NO;
     NSNumber *key = [NSNumber numberWithUnsignedInteger:pageIndex];
     NSNumber *known = [pagesWithText objectForKey:key];
+    if (!known && drawer) {
+        [self askDrawer:nil page:pageIndex scale:1];
+        return [[pagesWithText objectForKey:key] boolValue];
+    }
     if (!known) {
         NSMutableCharacterSet *blank = [[[NSCharacterSet whitespaceAndNewlineCharacterSet] mutableCopy] autorelease];
         [blank formUnionWithCharacterSet:[NSCharacterSet controlCharacterSet]];
@@ -1779,7 +1828,7 @@ static BOOL pageShowsInk(PopplerPage *page) {
     if (![self canReadPage:pageIndex] || [self hasEmbeddedTextOnPage:pageIndex]) return NO;
     NSNumber *key = [NSNumber numberWithUnsignedInteger:pageIndex];
     NSNumber *known = [scannedPages objectForKey:key];
-    if (!known) {
+    if (!known && !drawer) {
         PopplerPage *page = poppler_document_get_page((PopplerDocument *)popplerDoc, (int)pageIndex);
         if (!page) return NO;
         GList *images = poppler_page_get_image_mapping(page);
@@ -1876,7 +1925,7 @@ NSString *LPWriteRecognizedTextDraft(NSString *document, NSUInteger page, NSStri
     GError *gerr = NULL;
     PopplerDocument *cloneDoc = [self newPopplerWithPassword:nil error:&gerr];
     if (!cloneDoc) {
-        if (outError) *outError = LPMakeError(402, gerr ? [NSString stringWithUTF8String:gerr->message] : @"Failed to reload source PDF for safe save.");
+        if (outError) *outError = LPMakeError(402, LPNotMade);
         if (gerr) g_error_free(gerr);
         return NO;
     }
@@ -1887,7 +1936,7 @@ NSString *LPWriteRecognizedTextDraft(NSString *document, NSUInteger page, NSStri
         if (!page || [exportOperation isCancelled]) {
             if (page) g_object_unref(page);
             g_object_unref(cloneDoc);
-            if (outError) *outError = LPMakeError(405, @"Could not finish the PDF copy.");
+            if (outError) *outError = LPMakeError(405, LPNotMade);
             return NO;
         }
         double pw = 0, ph = 0;
@@ -1940,7 +1989,7 @@ NSString *LPWriteRecognizedTextDraft(NSString *document, NSUInteger page, NSStri
     gchar *dstUri = g_filename_to_uri([tmpPath fileSystemRepresentation], NULL, &gerr);
     if (!dstUri) {
         g_object_unref(cloneDoc);
-        if (outError) *outError = LPMakeError(403, @"Failed to construct destination URI.");
+        if (outError) *outError = LPMakeError(403, LPNotMade);
         if (gerr) g_error_free(gerr);
         return NO;
     }
@@ -1949,7 +1998,7 @@ NSString *LPWriteRecognizedTextDraft(NSString *document, NSUInteger page, NSStri
     g_free(dstUri);
     g_object_unref(cloneDoc);
     if (!saved) {
-        if (outError) *outError = LPMakeError(404, gerr ? [NSString stringWithUTF8String:gerr->message] : @"Poppler save failed.");
+        if (outError) *outError = LPMakeError(404, LPNotMade);
         if (gerr) g_error_free(gerr);
         return NO;
     }
@@ -1969,7 +2018,7 @@ NSString *LPWriteRecognizedTextDraft(NSString *document, NSUInteger page, NSStri
     cairo_surface_t *pdfSurf = cairo_pdf_surface_create([tmpPath fileSystemRepresentation], initW, initH);
     if (cairo_surface_status(pdfSurf) != CAIRO_STATUS_SUCCESS) {
         cairo_surface_destroy(pdfSurf);
-        if (outError) *outError = LPMakeError(410, @"Could not initialize Cairo PDF surface.");
+        if (outError) *outError = LPSaveTrouble(410, errno, tmpPath);
         return NO;
     }
 
@@ -2038,13 +2087,11 @@ NSString *LPWriteRecognizedTextDraft(NSString *document, NSUInteger page, NSStri
     cairo_status_t st = cairo_surface_status(pdfSurf);
     cairo_surface_destroy(pdfSurf);
     if (!complete) {
-        if (outError) *outError = LPMakeError(412, @"Could not render all pages. The copy was not saved.");
+        if (outError) *outError = LPMakeError(412, @"Not every page could be drawn, so no copy was saved. The PDF may be damaged.");
         return NO;
     }
     if (st != CAIRO_STATUS_SUCCESS) {
-        if (outError) {
-            *outError = LPMakeError(411, [NSString stringWithFormat:@"PDF export error: %s", cairo_status_to_string(st)]);
-        }
+        if (outError) *outError = st == CAIRO_STATUS_WRITE_ERROR ? LPSaveTrouble(411, ENOSPC, tmpPath) : LPMakeError(411, LPNotMade);
         return NO;
     }
     return YES;
@@ -2078,7 +2125,7 @@ NSString *LPWriteRecognizedTextDraft(NSString *document, NSUInteger page, NSStri
            quality:(float)quality
              error:(NSError **)outError {
     if (pageIndex >= pageCount) {
-        if (outError) *outError = LPMakeError(420, @"Invalid page index for image export.");
+        if (outError) *outError = LPMakeError(420, LPNotMade);
         return NO;
     }
     // Render PDFs at 2x (144 DPI) for crisp raster export; images at 1x native pixels
@@ -2088,7 +2135,7 @@ NSString *LPWriteRecognizedTextDraft(NSString *document, NSUInteger page, NSStri
                                         includeAnnotations:YES
                                                forPrinting:YES];
     if (!surf) {
-        if (outError) *outError = LPMakeError(421, @"Failed to render page for export.");
+        if (outError) *outError = LPMakeError(421, LPNotMade);
         return NO;
     }
 
@@ -2104,7 +2151,7 @@ NSString *LPWriteRecognizedTextDraft(NSString *document, NSUInteger page, NSStri
         cairo_surface_destroy(surf);
         if (st != CAIRO_STATUS_SUCCESS) {
             LPAbortAtomicTempFile(tmpPath, -1);
-            if (outError) *outError = LPMakeError(422, [NSString stringWithFormat:@"PNG export failed: %s", cairo_status_to_string(st)]);
+            if (outError) *outError = st == CAIRO_STATUS_WRITE_ERROR ? LPSaveTrouble(422, ENOSPC, destPath) : LPMakeError(422, LPNotMade);
             return NO;
         }
         return LPCommitAtomicTempFile(tmpPath, -1, destPath, outError);
@@ -2114,7 +2161,7 @@ NSString *LPWriteRecognizedTextDraft(NSString *document, NSUInteger page, NSStri
     NSBitmapImageRep *rep = bitmapRepFromCairoARGB32Surface(surf, opaqueWhite);
     cairo_surface_destroy(surf);
     if (!rep) {
-        if (outError) *outError = LPMakeError(423, @"Could not encode bitmap representation.");
+        if (outError) *outError = LPMakeError(423, LPNotMade);
         return NO;
     }
 
@@ -2130,7 +2177,7 @@ NSString *LPWriteRecognizedTextDraft(NSString *document, NSUInteger page, NSStri
     }
 
     if (![encoded length]) {
-        if (outError) *outError = LPMakeError(424, @"Image encoder produced empty output.");
+        if (outError) *outError = LPMakeError(424, LPNotMade);
         return NO;
     }
     return LPWriteDataAtomically(encoded, destPath, outError);
@@ -2159,6 +2206,7 @@ NSString *LPWriteRecognizedTextDraft(NSString *document, NSUInteger page, NSStri
     copy->pageStates = [[NSMutableArray alloc] initWithArray:pageStates copyItems:YES];
     copy->kind = kind;
     copy->adjustments = adjustments;
+    copy->pixels = [pixels retain];
     copy->baseRGBA = baseRGBA;
     copy->baseWidth = baseWidth;
     copy->baseHeight = baseHeight;
@@ -2410,13 +2458,13 @@ static NSRect lpFittedPrintBox(NSSize docPoints, NSRect printableRect, CGFloat s
     exportProgressCtx = progressCtx;
     if ([version isEqual:sourceVersion] || [path isEqual:filePath] ||
         ![sourceVersion isEqual:LPFileVersion(filePath)]) {
-        if (error) *error = LPMakeError(430, @"Check the source and choose a separate destination.");
+        if (error) *error = LPMakeError(430, @"The original changed, or has that same name. Open it again, or choose another name.");
         return NO;
     }
     if (kind == LPDocumentKindPDF) {
         popplerDoc = [self newPopplerWithPassword:pdfPassword error:NULL];
         if (!popplerDoc) {
-            if (error) *error = LPMakeError(432, @"Could not reopen the PDF.");
+            if (error) *error = LPMakeError(432, LPDamagedPDF);
             return NO;
         }
     }
@@ -2431,7 +2479,7 @@ static NSRect lpFittedPrintBox(NSSize docPoints, NSRect printableRect, CGFloat s
         }
         ok = [self exportToPath:stage format:format currentPage:page quality:.92 error:error];
         if (ok && (![version isEqual:LPFileVersion(path)] || ![sourceVersion isEqual:LPFileVersion(filePath)])) {
-            if (error) *error = LPMakeError(433, @"A file changed during export. Choose another name.");
+            if (error) *error = LPMakeError(433, @"The original or the copy changed meanwhile, so nothing was replaced. Try again.");
             ok = NO;
         }
         if (ok && ![operation isCancelled]) {

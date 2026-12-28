@@ -69,7 +69,7 @@
 
 - (void)checkpointFinished:(NSNotification *)note {
     if ([note object]==checkpoint && [checkpoint failed])
-        [self setStatusBanner:@"Draft could not be saved. Save a copy before closing." isError:YES];
+        [self setStatusBanner:@"Your changes could not be kept. Save a copy before closing." isError:YES];
 }
 
 - (void)detachDraft {
@@ -140,7 +140,7 @@
                                         palette:LMPaletteCurrent()];
     }
     if (checkpoint && [document isDirty] && !trackingAdjustment && ![checkpoint flush:[document draft]])
-        [self setStatusBanner:@"Draft could not be saved. Save a copy before closing." isError:YES];
+        [self setStatusBanner:@"Your changes could not be kept. Save a copy before closing." isError:YES];
     if ([tabs count]) [self flushSession];
 }
 
@@ -156,7 +156,7 @@
                 ok = NO;
                 if (errorOut && !*errorOut)
                     *errorOut = [NSString stringWithFormat:
-                        @"Preview could not save recovery changes for “%@”.", [tab->doc fileName]];
+                        @"Preview could not keep your changes to “%@”.", [tab->doc fileName]];
             } else if (tab == activeTab) {
                 queuedRevision = [document revision];
             }
@@ -167,7 +167,7 @@
     if (![self flushSession] && hasDirty) {
         ok = NO;
         if (errorOut && !*errorOut)
-            *errorOut = @"Preview could not save the open tab session.";
+            *errorOut = @"Preview could not remember your open documents.";
     }
     return ok || !hasDirty;
 }
@@ -184,8 +184,8 @@
 - (void)presentCheckpointFailure:(NSString *)reason terminating:(BOOL)terminate {
     discardTerminates = terminate;
     NSString *detail = [NSString stringWithFormat:
-        @"%@ Cancel to keep working, or close without saving your recovery drafts.",
-        [reason length] ? reason : @"Preview could not save your recovery drafts."];
+        @"%@ Cancel to keep working and save a copy, or close and lose the changes you have not saved.",
+        [reason length] ? reason : @"Preview could not keep your unsaved changes."];
     if (![LMReview presentCheckpointFailureIn:window header:LMHeaderClass() ? LMSizeHeader : 0
                                   explanation:detail target:self
                                        action:@selector(checkpointFailureDecision:)])
@@ -203,7 +203,7 @@
         else {
             LMCheckpoint *store = tab==activeTab ? checkpoint : tab->writer;
             if (store && ![store flush:[NSDictionary dictionary]]) {
-                [self setStatusBanner:@"Could not update recovery. Try again before closing." isError:YES];
+                [self setStatusBanner:@"Your changes could not be kept. Save a copy before closing." isError:YES];
                 return NO;
             }
         }
@@ -212,8 +212,8 @@
     closeAll = all;
     NSString *title = [names count]>1 ? [NSString stringWithFormat:@"Save changes to %lu documents?",(unsigned long)[names count]]
         : [NSString stringWithFormat:@"Save changes to “%@”?",[names firstObject]];
-    NSString *detail = [names count]==1 ? @"Save a copy to keep your edits. Discard Changes removes the recovery draft and leaves the original untouched." :
-        [NSString stringWithFormat:@"Discard Changes removes unsaved edits and recovery drafts for %@.",
+    NSString *detail = [names count]==1 ? @"Save a copy to keep your edits. Discard Changes removes them and leaves the original as it is." :
+        [NSString stringWithFormat:@"Discard Changes removes your unsaved edits to %@. The originals stay as they are.",
             [names componentsJoinedByString:@", "]];
     LMReview *review = [LMReview presentIn:window header:LMHeaderClass()?LMSizeHeader:0 title:title explanation:detail
         confirm:@"Discard Changes" target:self action:@selector(closeDecision:)];
@@ -280,7 +280,7 @@
         LMCheckpoint *store = tab==activeTab ? checkpoint : tab->writer;
         if (store && ![store flush:[NSDictionary dictionary]]) {
             [self activateTab:tab];
-            [self setStatusBanner:@"Could not remove the recovery draft. Try again." isError:YES];
+            [self setStatusBanner:@"The unsaved changes could not be removed. Try again." isError:YES];
             return;
         }
         [tab->doc markSaved:[tab->doc revision]];
@@ -390,7 +390,7 @@ static void LPExportProgressTrampoline(NSUInteger completed, NSUInteger total, v
     [pendingOpen removeAllObjects];
     closing = NO;
     if (![[result objectForKey:@"ok"] boolValue]) {
-        [self setStatusBanner:canceled ? @"Export canceled. Destination unchanged." : [result objectForKey:@"message"]
+        [self setStatusBanner:canceled ? @"Export canceled. Nothing was changed." : [result objectForKey:@"message"]
                      isError:!canceled];
         return;
     }
@@ -403,7 +403,7 @@ static void LPExportProgressTrampoline(NSUInteger completed, NSUInteger total, v
     if (saving) {
         [document markSaved:[[result objectForKey:@"revision"] unsignedIntegerValue]];
         if (checkpoint && ![checkpoint flush:[document draft]]) {
-            [self setStatusBanner:@"Copy saved, but the recovery draft could not be updated." isError:YES];
+            [self setStatusBanner:@"The copy is saved, but Preview will offer the same changes again next time." isError:YES];
             return;
         }
     }
@@ -451,7 +451,7 @@ static void LPExportProgressTrampoline(NSUInteger completed, NSUInteger total, v
             [[NSFileManager defaultManager] removeItemAtPath:[NSString stringWithUTF8String:folder] error:NULL];
     }
     NSString *message = ok ? [NSString stringWithFormat:@"Saved %@",[dest lastPathComponent]] :
-        ([error localizedDescription] ?: @"Export failed. Choose another destination.");
+        ([error localizedDescription] ?: @"The copy could not be saved. Choose another folder.");
     if (copy) message = ok ? @"Image copied with edits." : @"Could not copy the image. Save a PNG copy instead.";
     NSDictionary *result = [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:ok],@"ok",
         message,@"message",[job objectForKey:@"revision"],@"revision",!copy && ok ? dest : nil,@"path",nil];
@@ -475,7 +475,7 @@ static void LPExportProgressTrampoline(NSUInteger completed, NSUInteger total, v
         }
     }
     if (!version || (!copy && !LPValidateSafeOutputPath(path,&error))) {
-        [self setStatusBanner:[error localizedDescription] ?: @"Cannot inspect destination." isError:YES];
+        [self setStatusBanner:[error localizedDescription] ?: @"That folder can’t be reached. Choose another one." isError:YES];
         return NO;
     }
     copyingImage = copy;
