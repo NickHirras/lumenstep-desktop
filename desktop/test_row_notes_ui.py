@@ -97,7 +97,8 @@ def check_desktop(d):
     page.answer('My place is Lisbon, Portugal.', 'place.set', placeLabel='Lisbon, Portugal')
     page.under('place.name', 'My place is Lisbon, Portugal.')
     # Every row kept its room: nothing above moved, and what is below the time zone only went down.
-    assert d.frame('dodge') == still, (still, d.frame('dodge'))
+    # A page that has become taller than the window has a scroll bar, which moves everything aside.
+    assert d.frame('dodge')[1:] == still[1:], (still, d.frame('dodge'))
     assert d.frame('place.name')[1] >= below, (below, d.frame('place.name'))
     # Remove My Place goes when the place does. What it did is said where a place is set.
     # It can be below the window by now, so the keyboard goes to it, which brings it into view.
@@ -106,6 +107,22 @@ def check_desktop(d):
     page.under('place.name', 'My place was removed.')
     page.strip()
     print('Desktop & Dock: the dock hint, the time zone and My place speak under their own rows')
+
+
+def check_wallpaper(d):
+    """A damaged picture as the wallpaper leaves its place empty. It used to take Settings with it."""
+    seen = lambda: subprocess.run(['convert', f'{OUT}/wallpaper-row.png', '-crop', '1x1+310+130', '-depth', '8', 'txt:'],
+                                  check=True, capture_output=True, text=True).stdout.splitlines()[-1].split()[2]
+    damaged, whole = Path(OUT, 'damaged.gif'), Path(OUT, 'whole.png')
+    damaged.write_bytes(b'GIF89a\2\0\2\0\0\0\0,\0\0\0\0\2\0\2\0\0\2\2\204Q\0;')     # no colors
+    subprocess.run(['convert', '-size', '1600x1000', 'xc:#20C040', str(whole)], check=True)
+    page = Page(d, 'desktop', wallpaper=str(damaged), widgetsEnabled=1, widgetsCount=0, placeLabel='')
+    page.strip()
+    page.show(wallpaper=str(whole))
+    time.sleep(0.5)
+    page.shot('wallpaper-row')
+    assert seen().upper().startswith('#20C040'), seen()
+    print('Desktop & Dock: a damaged wallpaper is refused, and a whole one shows')
 
 
 def check_appearance(d):
@@ -593,7 +610,7 @@ def check_stopping(d):
     print('Asked to stop while it draws a page, Settings stops, fifteen times of fifteen')
 
 
-CHECKS = [check_desktop, check_appearance, check_typography, check_lock, check_power, check_input, check_about,
+CHECKS = [check_desktop, check_wallpaper, check_appearance, check_typography, check_lock, check_power, check_input, check_about,
           check_privacy, check_users, check_printers, check_casting, check_actions, check_actions_tabs,
           check_network, check_preview,
           check_stopping]

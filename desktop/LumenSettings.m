@@ -18,6 +18,8 @@
 #import "../kit/LumenPlaces.inc"
 #import "../kit/LumenPlaceOptions.inc"
 #import "../kit/LumenAccount.inc"
+#import "../kit/LumenPhoto.h"
+#import "../kit/LumenLoad.inc"
 #include <sys/socket.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -39,6 +41,21 @@ static NSString *cameraPath(NSDictionary *state) {
 // A photo on its way to the account: 1 once sent, 2 while the service is busy with it.
 static int photoSent;
 static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",value]; }
+// On a reader thread: the first of these files that is a picture, no larger in memory than the edge
+// asked for. A damaged one is refused, because GNUstep would crash on it.
+static id readPicture(NSString *path, id context, LMDiskAsk *ask) {
+    for (NSString *file in [context objectForKey:@"files"]) {
+        NSData *data=[NSData dataWithContentsOfFile:file];
+        NSImage *image=[data length] ? LMPhotoMake(data,[[context objectForKey:@"edge"] intValue],NULL) : nil;
+        if (image) return image;
+        if ([ask isCancelled]) break;
+    }
+    [ask fail:EINVAL reason:@"Not a picture"];
+    return nil;
+}
+static NSDictionary *pictureIn(NSArray *files, int edge) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:files,@"files",[NSNumber numberWithInt:edge],@"edge",nil];
+}
 // Every half hour of the day, and the saved time when it is another one, as the shell stores them.
 static NSArray *startTimes(NSString *saved) {
     NSMutableArray *times=[NSMutableArray array];
@@ -1961,6 +1978,7 @@ typedef enum {
     BOOL rtl;
 }
 - (void)configure:(NSString *)wall button:(NSButton *)btn scale:(CGFloat)s rtl:(BOOL)rightToLeft;
+- (void)readPreview;
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
 @end
 
@@ -2803,7 +2821,7 @@ static NSImage *lmPreclippedAvatarThumb(NSImage *src, int sidePx, int radiusPx) 
         cachedAvatarSide=cachedAvatarRadius=0;
         if ([b64 length]) {
             NSData *raw=[[[NSData alloc] initWithBase64EncodedString:b64 options:0] autorelease];
-            if ([raw length]) avatarImage=[[NSImage alloc] initWithData:raw];
+            avatarImage=[LMPhotoMake(raw,512,NULL) retain];
         }
     }
     [self setNeedsDisplay:YES];
@@ -3162,6 +3180,7 @@ static NSArray *bundledProfileAvatars(void) {
 @implementation WallpaperHeroRow
 - (BOOL)isFlipped { return YES; }
 - (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     [wallpaperPath release];
     [previewImage release];
     [cachedPreviewKey release];
@@ -3193,24 +3212,32 @@ static NSArray *bundledProfileAvatars(void) {
     if (![key isEqual:cachedPreviewKey ?: @""]) {
         [cachedPreviewKey release]; cachedPreviewKey=[key copy];
         [previewImage release]; previewImage=nil;
-        NSFileManager *fm=[NSFileManager defaultManager];
-        NSString *leaf=wallpaperName(key);
-        NSArray *candidates=[NSArray arrayWithObjects:
-            [key hasPrefix:@"/"] ? key : @"",
-            [@"/usr/share/backgrounds/lumenstep" stringByAppendingPathComponent:leaf],
-            [@"backgrounds" stringByAppendingPathComponent:leaf],
-            [@"/source/backgrounds" stringByAppendingPathComponent:leaf],
-            nil];
-        for (NSString *cand in candidates) {
-            if ([cand length] && [fm isReadableFileAtPath:cand]) {
-                previewImage=[[NSImage alloc] initWithContentsOfFile:cand];
-                if (previewImage && [previewImage size].width>0) break;
-                [previewImage release]; previewImage=nil;
-            }
-        }
+        [self readPreview];
     }
     [self layoutControls];
     [self setNeedsDisplay:YES];
+}
+// The picture can be on a drive that answers late, so the row shows without it until it comes.
+- (void)readPreview {
+    NSString *leaf=wallpaperName(cachedPreviewKey);
+    if (![leaf length]) return;
+    NSMutableArray *files=[NSMutableArray arrayWithObjects:
+        [@"/usr/share/backgrounds/lumenstep" stringByAppendingPathComponent:leaf],
+        [@"backgrounds" stringByAppendingPathComponent:leaf],
+        [@"/source/backgrounds" stringByAppendingPathComponent:leaf],nil];
+    if ([cachedPreviewKey hasPrefix:@"/"]) [files insertObject:cachedPreviewKey atIndex:0];
+    LMDiskAsk *ask=[[LMDisk shared] ask:@"wallpaper" path:[files objectAtIndex:0] context:pictureIn(files,448) work:readPicture];
+    if ([ask answer]) { [previewImage autorelease]; previewImage=[[ask answer] retain]; [self setNeedsDisplay:YES]; }
+}
+- (void)diskAnswered:(NSNotification *)note {
+    LMDiskAsk *ask=[note object];
+    if (!previewImage && [ask answer] && [[ask kind] isEqual:@"wallpaper"]) [self readPreview];
+}
+- (id)initWithFrame:(NSRect)frame {
+    if ((self=[super initWithFrame:frame]))
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(diskAnswered:)
+                                                     name:LMDiskDidAnswerNotification object:nil];
+    return self;
 }
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
     CGFloat sc=MAX(1.0,s);
@@ -7338,7 +7365,12 @@ static BOOL wholeState(id message) {
 }
 - (void)cropChosenPhoto:(NSString *)chosenPath {
     if (![chosenPath length]) return;
-    NSImage *img=[[[NSImage alloc] initWithContentsOfFile:chosenPath] autorelease];
+    [LMLoad open:chosenPath work:readPicture context:pictureIn([NSArray arrayWithObject:chosenPath],2048)
+              in:[self window] target:self action:@selector(photoRead:)];
+}
+- (void)photoRead:(LMLoad *)load {
+    if ([load isStopped]) return;
+    NSImage *img=[load result];
     if (!decision && !sheet && !pairingSheet && img && [img size].width>0 && [img size].height>0) {
         LMPhotoSheet *asked=[LMPhotoSheet presentCropIn:[self window] header:0 image:img
             title:@"Adjust Profile Picture"
@@ -7350,7 +7382,8 @@ static BOOL wholeState(id message) {
             return;
         }
     }
-    [self send:@"user.photo" value:chosenPath from:asker];
+    // Not one that can be framed here. The answer to this says why.
+    [self send:@"user.photo" value:[load path] from:@"user.photo"];
 }
 - (void)placeRows {
     NSString *place=text(state,@"placeLabel");
