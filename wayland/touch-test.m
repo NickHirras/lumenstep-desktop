@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Verify wl_touch mouse synthesis, double-tap, press and hold to drag or open a
 // menu, two-finger tap and scroll, 1-finger drag-scroll, multi-touch slot
-// delivery, and seat capability removal cleanup without physical touch hardware.
+// delivery, seat capability removal cleanup and what counts as a password field,
+// without physical touch hardware.
 #import <AppKit/AppKit.h>
 #import "wayland/WaylandServer.h"
 #include <assert.h>
+#include <objc/runtime.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <wayland-server-core.h>
@@ -12,6 +14,18 @@
 extern const struct wl_seat_listener seat_listener;
 extern const struct wl_touch_listener touch_listener;
 extern const struct wl_interface wl_seat_interface, wl_touch_interface;
+
+extern BOOL LMWaylandSecureResponder(id resp);
+
+// A field of LumenKit's forms: not an NSSecureTextField, but with its cell.
+@interface FormField : NSTextField {
+@public
+  id held;
+}
+@end
+@implementation FormField
+- (id)cell { return held; }
+@end
 
 static NSMutableArray *mouseEvents;
 static NSMutableArray *multiEvents;
@@ -340,7 +354,19 @@ int main(void) {
   assert(!cfg.touch && touches == 0);
   assert([[multiEvents lastObject] isEqual:@"cancel"]);
 
+  // 7. The on-screen keyboard is told about every kind of password field, so that
+  // it neither suggests nor learns what is typed there. Nothing is drawn here,
+  // so the objects are only made, not set up.
+  FormField *form = class_createInstance([FormField class], 0);
+  NSText *editor = class_createInstance(NSClassFromString(@"NSSecureTextView"), 0);
+  assert(editor && LMWaylandSecureResponder(editor));
+  assert(LMWaylandSecureResponder(class_createInstance([NSTextView class], 0)) == NO);
+  form->held = class_createInstance([NSTextFieldCell class], 0);
+  assert(!LMWaylandSecureResponder(form));
+  form->held = class_createInstance([NSSecureTextFieldCell class], 0);
+  assert(LMWaylandSecureResponder(form));
+
   [pool release];
-  puts("Wayland multi-touch, double-tap, hold to drag or open a menu, two-finger tap and scroll, and capability removal passed");
+  puts("Wayland multi-touch, double-tap, hold to drag or open a menu, two-finger tap and scroll, capability removal and password fields passed");
   return 0;
 }

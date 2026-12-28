@@ -2,7 +2,7 @@
 // Opt-in search layers keep the lumenSearchRect/lumenCommit:preedit: path.
 // Ordinary AppKit windows enable zwp_text_input_v3 whenever an editable
 // NSText responder (or opt-in custom view via lumenTextInputPurpose) holds
-// focus, marking NSSecureTextField as PASSWORD | SENSITIVE_DATA with zero
+// focus, marking a password field as PASSWORD | SENSITIVE_DATA with zero
 // surrounding text.
 #include <AppKit/NSView.h>
 #include <AppKit/NSWindow.h>
@@ -28,19 +28,24 @@ static NSView *searchView(struct window *window)
   return window ? [GSWindowWithNumber(window->window_id) contentView] : nil;
 }
 
-static BOOL isSecureResponder(id resp)
+// A password field is one by its class or, as in LumenKit's forms, by its cell
+// alone. AppKit gives either the same editor, NSSecureTextView. Not static, so
+// touch-test.m can ask.
+BOOL LMWaylandSecureResponder(id resp)
 {
-  if ([resp isKindOfClass:[NSSecureTextField class]]) return YES;
+  if ([resp isKindOfClass:NSClassFromString(@"NSSecureTextView")]) return YES;
   if ([resp isKindOfClass:[NSText class]])
     {
       id del = [(NSText *)resp delegate];
-      if ([del isKindOfClass:[NSSecureTextField class]]) return YES;
+      if ([del isKindOfClass:[NSControl class]]
+          && [[(NSControl *)del cell] isKindOfClass:[NSSecureTextFieldCell class]]) return YES;
     }
   if ([resp isKindOfClass:[NSView class]])
     {
       NSView *v;
       for (v = (NSView *)resp; v; v = [v superview])
-        if ([v isKindOfClass:[NSSecureTextField class]]) return YES;
+        if ([v isKindOfClass:[NSControl class]]
+            && [[(NSControl *)v cell] isKindOfClass:[NSSecureTextFieldCell class]]) return YES;
     }
   return NO;
 }
@@ -62,7 +67,7 @@ static id activeEditableResponder(struct window *window, uint32_t *outHint, uint
     }
   if ([resp isKindOfClass:[NSText class]] && [(NSText *)resp isEditable])
     {
-      BOOL secure = isSecureResponder(resp);
+      BOOL secure = LMWaylandSecureResponder(resp);
       if (outHint)
         *outHint = secure
           ? (ZWP_TEXT_INPUT_V3_CONTENT_HINT_SENSITIVE_DATA | ZWP_TEXT_INPUT_V3_CONTENT_HINT_LATIN)
