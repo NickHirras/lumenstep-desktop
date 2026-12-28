@@ -11223,7 +11223,6 @@ class WidgetBroker:
         srv.bind(str(self.socket_path))
         os.chmod(self.socket_path, 0o600)
         srv.listen(8)
-        srv.settimeout(0.25)
         self._server_sock = srv
         t = threading.Thread(target=self._accept_loop, name='lumen-widgets-sock', daemon=True)
         self._accept_thread = t
@@ -11244,8 +11243,6 @@ class WidgetBroker:
                 break
             try:
                 conn, _ = srv.accept()
-            except socket.timeout:
-                continue
             except OSError:
                 break
             if self._stopping or self._stop_event.is_set():

@@ -4,8 +4,8 @@ from contextlib import nullcontext
 from pathlib import Path
 import os
 import shutil
-import threading
 import subprocess
+import threading
 import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('GtkLayerShell', '0.1')

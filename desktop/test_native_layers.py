@@ -73,6 +73,10 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
         import native_layers
 
         self.nl = native_layers
+        # The tests below count seconds. Only one is about how often the shell asks.
+        often = patch.object(native_layers, 'PING_SECONDS', 1.0)
+        often.start()
+        self.addCleanup(often.stop)
         self.clock = _FakeClock(100.0)
         self.helpers = []
         self.idle_queue = []
@@ -290,6 +294,25 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
         self._drain_idle()
         self.assertIs(self.desktop.layers, layers)
         self.assertTrue(layers.recovering)
+
+    def test_an_idle_shell_asks_every_fourth_second_and_still_finds_one_that_hangs(self):
+        with patch.object(self.nl, 'PING_SECONDS', 4.0):
+            layers = self._make_layers()
+            helper = self.helpers[-1]
+            with patch.object(layers, 'send', wraps=layers.send) as send:
+                for _ in range(12):
+                    self.clock.advance(1.0)
+                    layers.tick()
+                    if layers.awaiting_ping:
+                        self._reply_pong(helper, layers)
+                self.assertEqual([c.args[0] for c in send.call_args_list if c.args[0] == 'ping'], ['ping'] * 3)
+            seconds = 0
+            while not layers.recovering:
+                self.clock.advance(1.0)
+                layers.tick()
+                self._drain_idle()
+                seconds += 1
+                self.assertLessEqual(seconds, 14)  # Up to 4 until it asks, then over 8 without an answer.
 
     def test_idle_callback_delay_does_not_false_positive_when_socket_replied(self):
         """Socket replies update heartbeat immediately even if GLib idle dispatch lags."""

@@ -23,6 +23,7 @@ from art import wallpaper
 HEARTBEAT_TIMEOUT_SECONDS = 8.0
 TICK_STALL_SECONDS = 2.5
 WAKE_GRACE_SECONDS = 15.0
+PING_SECONDS = 4.0  # each one wakes both processes
 QUEUE_MAXSIZE = 256
 # One event carries every path of a drop, so a few hundred files fit.
 MAX_EVENT_BYTES = 4 * 1024 * 1024
@@ -69,6 +70,7 @@ class NativeLayers:
         now = self.clock()
         self.last_reply = now
         self.last_tick = now
+        self.last_ping = now - PING_SECONDS
         self.awaiting_ping = False
         self.silence = 0.0
         self.grace_until = 0.0
@@ -107,6 +109,7 @@ class NativeLayers:
         self.process = process
         self.last_reply = now
         self.last_tick = now
+        self.last_ping = now - PING_SECONDS
         self.awaiting_ping = False
         self.silence = 0.0
         reader = threading.Thread(target=self.listen, args=(gen, channel), daemon=True)
@@ -379,8 +382,9 @@ class NativeLayers:
             if self.silence > HEARTBEAT_TIMEOUT_SECONDS:
                 self._on_helper_failed(self.generation)
                 return
-        self.awaiting_ping = True
-        self.send('ping')
+        if not self.awaiting_ping and now - self.last_ping >= PING_SECONDS - .5:
+            self.awaiting_ping, self.last_ping = True, now
+            self.send('ping')
         self.controls.tick()
         self.panel.tick()
         self.dock()

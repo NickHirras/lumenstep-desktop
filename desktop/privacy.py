@@ -19,6 +19,7 @@ import threading
 import time
 
 import media
+from privacy_events import CameraWatch, PipeWireWatch
 
 try:
     from gi.repository import Gio, GLib
@@ -1165,6 +1166,33 @@ class SystemProbeBackend:
         self.pulse = pulse or media.PulseQueries()
         self._has_pw_dump = shutil.which('pw-dump') is not None
         self._default_source = ''
+        self.pipewire = self.cameras = None  # Set while something says when these change.
+        self._cameras_changed = True
+        self._camera_users: list[PrivacyAccess] = []
+
+    def watch(self, changed) -> None:
+        """Call `changed` from any thread when a stream or camera starts or stops."""
+        def camera():
+            self._cameras_changed = True
+            changed()
+
+        if self._has_pw_dump:
+            self.pipewire = PipeWireWatch(changed)
+        self.cameras = CameraWatch(camera)
+
+    def stop(self) -> None:
+        for watch in (self.pipewire, self.cameras):
+            if watch is not None:
+                watch.stop()
+
+    def _camera_accesses(self, own_pids, capture_pids) -> list[PrivacyAccess]:
+        """Looking through every open file takes a while. Do it when a camera was used."""
+        live = self.cameras is not None and self.cameras.live
+        if self._cameras_changed or self._camera_users or not live:
+            self._cameras_changed = False
+            self._camera_users = probe_v4l2_camera_users(
+                resolver=self.resolver, own_pids=own_pids, capture_pids=capture_pids)
+        return self._camera_users
 
     def _run_json(self, *args, timeout: float = 1.5):
         try:
@@ -1226,15 +1254,13 @@ class SystemProbeBackend:
             pa_accesses, mic_muted, mic_available = self._pulse_status(capture_pids)
             accesses.extend(pa_accesses)
 
-        accesses.extend(probe_v4l2_camera_users(
-            resolver=self.resolver,
-            own_pids=own_pids,
-            capture_pids=capture_pids,
-        ))
+        accesses.extend(self._camera_accesses(own_pids, capture_pids))
 
         pw_objects = None
         if self._has_pw_dump:
-            pw_objects = self._run_json('pw-dump')
+            pw_objects = self.pipewire.objects() if self.pipewire is not None else None
+            if pw_objects is None:
+                pw_objects = self._run_json('pw-dump')
             if isinstance(pw_objects, list):
                 accesses.extend(parse_pipewire_nodes(
                     pw_objects,
@@ -1377,10 +1403,13 @@ class PrivacyController:
         self._poll_timer = 0
         self._expiry_timer = 0
         self._debounce_timer = 0
+        self._camera_source = 0
         self._rt_monitor = None
         self._pa_proc = None
         self._pa_thread = None
         self._last_sharing = False
+        self._last_process = ''
+        self._in_use = True
         self._leases: dict[str, PrivacyAccess] = {}
         self._leases_lock = threading.Lock()
 
@@ -1393,7 +1422,8 @@ class PrivacyController:
             self.refresh_now()
 
     def _start_monitors(self) -> None:
-        self._poll_timer = GLib.timeout_add(int(POLL_INTERVAL_SECONDS * 1000), self._on_poll_tick)
+        # Wakes together with the shell's other timers.
+        self._poll_timer = GLib.timeout_add_seconds(int(POLL_INTERVAL_SECONDS), self._on_poll_tick)
         rt = getattr(self.backend, 'runtime_dir', None)
         if rt is not None and Gio is not None:
             try:
@@ -1404,6 +1434,10 @@ class PrivacyController:
                 self._rt_monitor.connect('changed', self._on_runtime_changed)
             except GLib.Error:
                 self._rt_monitor = None
+        if isinstance(self.backend, SystemProbeBackend):
+            self.backend.watch(lambda: GLib.idle_add(self._schedule_debounced_refresh))
+            if self.backend.cameras.fd >= 0:
+                self._camera_source = GLib.io_add_watch(self.backend.cameras.fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN, self.backend.cameras.read)
         if getattr(self.backend, '_has_pactl', False) and isinstance(self.backend, SystemProbeBackend):
             self._pa_thread = threading.Thread(target=self._watch_pulseaudio, daemon=True)
             self._pa_thread.start()
@@ -1455,7 +1489,7 @@ class PrivacyController:
 
     def _on_runtime_changed(self, _monitor, file_obj, _other, _event) -> None:
         name = file_obj.get_basename() if file_obj is not None else ''
-        if name in ('sharing', TEST_HOOK_FILENAME, 'lumen-reduced-motion'):
+        if name in ('sharing', TEST_HOOK_FILENAME, 'lumen-reduced-motion', *MIC_MARKERS):
             self._schedule_debounced_refresh()
 
     def _schedule_debounced_refresh(self) -> bool:
@@ -1472,9 +1506,19 @@ class PrivacyController:
         return False
 
     def _on_poll_tick(self) -> bool:
+        """Streams and cameras say when they start. A screen recorder run by name does not, but it is a new process."""
         if self._stopped:
             return False
-        self.refresh_now()
+        try:
+            process = Path('/proc/loadavg').read_text().split()[-1]
+        except OSError:
+            process = ''
+        backend, demo = self.backend, getattr(getattr(self.desktop, 'capture', None), 'demo', None)
+        events = (self._rt_monitor is not None and isinstance(backend, SystemProbeBackend) and backend.cameras.live
+                  and (backend.pipewire is None or backend.pipewire.objects() is not None))
+        if not events or self._in_use or process != self._last_process or not process or (demo and demo.owner):
+            self._last_process = process
+            self.refresh_now()
         return True
 
     def refresh_now(self) -> None:
@@ -1500,6 +1544,7 @@ class PrivacyController:
             except Exception:
                 result = None
             if isinstance(result, dict):
+                self._in_use = bool(result.get('accesses'))
                 self._apply_probe_result(result)
             if owner and owner is demo.owner:
                 # Ignore a probe begun before this segment. A failed probe,
@@ -1698,6 +1743,11 @@ class PrivacyController:
             if tid and GLib is not None:
                 GLib.source_remove(tid)
                 setattr(self, attr, 0)
+        if self._camera_source:
+            GLib.source_remove(self._camera_source)
+            self._camera_source = 0
+        if hasattr(self.backend, 'stop'):
+            self.backend.stop()
         if self._rt_monitor is not None:
             self._rt_monitor.cancel()
             self._rt_monitor = None

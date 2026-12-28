@@ -175,7 +175,7 @@ class ShellRestartIntegrationComponentTests(unittest.TestCase):
             self.assertFalse(broker._poll_tick())
 
     def test_registrar_learns_a_windows_program_without_waiting(self) -> None:
-        bus, changed, call = Mock(), Mock(), Mock()
+        bus, changed, call = MagicMock(), MagicMock(), MagicMock()
         with patch.object(registrar.Gio, 'bus_own_name_on_connection', return_value=1):
             menus = registrar.Registrar(bus, changed)
         for sender in (':1.4', ':1.5'):     # Both number their first window 1.

@@ -8,7 +8,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -17,6 +19,7 @@ import testenv
 testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] != ['unit'])
 
 import privacy
+from privacy_events import CameraWatch, PipeWireWatch
 
 
 class PrivacyUnitTests(unittest.TestCase):
@@ -319,6 +322,91 @@ class PrivacyUnitTests(unittest.TestCase):
         cap_mic = privacy.PrivacyAccess('mic', 'org.lumenstep.capture', 'Screenshot & Recording', is_lumen_capture=True)
         snap = tracker.update([cap_mic], now=30.0, suppress_lumen_capture=True)
         self.assertEqual(snap['active_caps'], [])
+
+    def test_pipewire_changes_arrive_without_asking_again(self):
+        """`pw-dump --monitor` prints everything, then an array of what changed, as PipeWire's own does."""
+        def node(number, state):
+            return {'id': number, 'type': 'PipeWire:Interface:Node', 'info': {
+                'state': state, 'props': {'media.class': 'Stream/Input/Video', 'media.role': 'Screen',
+                                          'application.name': 'Call'}}}
+        batches = [[node(40, 'suspended'), {'id': 1, 'type': 'PipeWire:Interface:Core', 'info': {}}],
+                   [{'id': 60, 'type': 'PipeWire:Interface:Client', 'info': {}}],
+                   [node(40, 'running')], [{'id': 40, 'info': None}]]
+        script = self.root / 'pw-dump'
+        script.write_text('#!/usr/bin/python3\nimport sys\n' + ''.join(
+            f'print({json.dumps(json.dumps(b, indent=2))}, flush=True)\nsys.stdin.readline()\n' for b in batches))
+        step, told = threading.Event(), []
+        read, write = os.pipe()
+        self.addCleanup(os.close, write)
+        spawn = subprocess.Popen
+        with patch('privacy_events.subprocess.Popen',
+                   side_effect=lambda argv, **kw: spawn(argv, **dict(kw, stdin=read))):
+            watch = PipeWireWatch(lambda: (told.append(1), step.set()), argv=['/usr/bin/python3', str(script)])
+            self.addCleanup(watch.stop)
+            self.assertTrue(step.wait(10))
+        os.close(read)
+        running = lambda: privacy.parse_pipewire_nodes(watch.objects() or [], resolver=self.resolver)
+        self.assertEqual(running(), [])
+        step.clear()
+        os.write(write, b'\n')  # A client came and went, as each of our own questions does.
+        self.assertFalse(step.wait(.3))
+        os.write(write, b'\n')
+        self.assertTrue(step.wait(10))
+        self.assertEqual([a.app_name for a in running()], ['Call'])
+        step.clear()
+        os.write(write, b'\n')
+        self.assertTrue(step.wait(10))
+        self.assertEqual((running(), len(told)), ([], 3))
+        step.clear()
+        os.write(write, b'\n')  # PipeWire stopped: ask the slow way until it is back.
+        self.assertTrue(step.wait(10))
+        self.assertIsNone(watch.objects())
+
+    def test_a_camera_that_is_opened_says_so(self):
+        dev = self.root / 'dev'
+        dev.mkdir()
+        (dev / 'video0').touch()
+        (dev / 'random').touch()
+        told = []
+        watch = CameraWatch(lambda: told.append(1), dev_root=dev)
+        self.addCleanup(watch.stop)
+        self.assertTrue(watch.live)
+        (dev / 'random').read_bytes()
+        watch.read()
+        self.assertEqual(told, [])
+        with open(dev / 'video0'):
+            watch.read()
+            self.assertEqual(len(told), 1)
+        watch.read()
+        self.assertEqual(len(told), 2)
+        (dev / 'video2').touch()  # One is plugged in,
+        watch.read()
+        told.clear()
+        (dev / 'video2').read_bytes()  # and used.
+        watch.read()
+        self.assertEqual(len(told), 1)
+
+    def test_an_idle_desktop_does_not_look_again_each_second(self):
+        backend = privacy.SystemProbeBackend(runtime_dir=self.root)
+        backend._has_pactl = backend._has_pw_dump = False
+        with patch('privacy.PrivacyController.refresh_now') as refresh:
+            control = privacy.PrivacyController(SimpleNamespace(), backend=backend)
+            self.addCleanup(control.shutdown)
+            if not backend.cameras.live:
+                self.skipTest('this container keeps its cameras to itself')
+            refresh.reset_mock()
+            with patch('privacy.Path.read_text', return_value='0.1 0.2 0.3 1/200 4242'):
+                control._on_poll_tick()  # The first look finds a new process number.
+                control._in_use = False
+                control._on_poll_tick()
+                refresh.assert_called_once()
+                control._in_use = True  # Something is shown, so see when it ends.
+                control._on_poll_tick()
+                self.assertEqual(refresh.call_count, 2)
+            control._in_use = False
+            with patch('privacy.Path.read_text', return_value='0.1 0.2 0.3 1/201 4243'):
+                control._on_poll_tick()  # A recorder may have started.
+            self.assertEqual(refresh.call_count, 3)
 
     def test_notifications_sharing_dnd_suppression(self):
         from notifications import Store

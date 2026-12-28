@@ -254,7 +254,8 @@
     [privacy setState:[[info objectForKey:@"allowLocked"] boolValue]];
     [state release]; state=[info retain];
 }
-- (void)poll:(NSTimer *)timer {
+// The shell sends each change down the socket, and closes it to end the window.
+- (void)receivedEvent:(void *)data type:(RunLoopEventType)type extra:(void *)extra forMode:(NSString *)mode {
     static char buffer[220000];
     ssize_t n=recv(0,buffer,sizeof(buffer),MSG_DONTWAIT);
     if (n<0 && (errno==EAGAIN || errno==EINTR)) return;
@@ -305,7 +306,7 @@
     [self refreshAppearance:nil];
     if (LMHeaderClass()) [LMHeaderClass() attachTo:[window contentView] title:@"Now Playing"];
     [window recalculateKeyViewLoop]; [window center]; [window makeKeyAndOrderFront:nil];
-    [NSTimer scheduledTimerWithTimeInterval:.1 target:self selector:@selector(poll:) userInfo:nil repeats:YES];
+    [[NSRunLoop mainRunLoop] addEvent:(void *)0 type:ET_RDESC watcher:self forMode:NSDefaultRunLoopMode];
 }
 @end
 

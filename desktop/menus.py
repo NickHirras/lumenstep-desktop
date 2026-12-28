@@ -15,7 +15,7 @@ class GlobalMenu:
         self.window_items = None
         self.names = names
         self.resolver = resolver
-        self.x = None
+        self.x = self.watched = None
         self.snapshot = os.path.join(os.environ['XDG_RUNTIME_DIR'], 'lumen-active')
         runtime = Gio.File.new_for_path(os.environ['XDG_RUNTIME_DIR'])
         try:
@@ -52,10 +52,6 @@ class GlobalMenu:
 
     def connect_x(self):
         self.x = display.Display()
-        # X11 clients can publish menu properties after the first focus event.
-        if self.monitor:
-            GLib.source_remove(self._poll)
-            self._poll = GLib.timeout_add(250, self.refresh)
         self.root = self.x.screen().root
         self.atom = self.x.intern_atom('_NET_ACTIVE_WINDOW')
         self.root.change_attributes(event_mask=X.PropertyChangeMask)
@@ -103,6 +99,10 @@ class GlobalMenu:
             return None
         xid = int(prop.value[0])
         win = self.x.create_resource_object('window', xid)
+        if xid != self.watched:
+            # A program can publish its menu some time after its window has the focus.
+            self.watched = xid
+            win.change_attributes(event_mask=X.PropertyChangeMask, onerror=error.CatchError())
         identity = (win.get_wm_class() or ('', ''))[0]
         name = self.names.get(identity, identity.capitalize())
         if xid in self.registrar.entries:
