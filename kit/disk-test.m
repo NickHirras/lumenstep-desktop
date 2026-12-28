@@ -84,6 +84,24 @@ int main(void)
         name:LMDiskDidAnswerNotification object:nil];
     NSNumber *quick = [NSNumber numberWithInt:0], *slow = [NSNumber numberWithInt:400];
 
+    // A menu that checks each of its items asks a prompt place once. After that every question is a new one.
+    LMDiskAsk *item = [disk ask:@"test" path:@"/tmp/menu" context:nil work:Answer];
+    Require([item isFinished] && [disk ask:@"test" path:@"/tmp/menu" context:nil work:Answer] != item,
+            "a prompt place is asked anew");
+    [disk rememberFor:0.25];
+    item = [disk ask:@"test" path:@"/tmp/menu" context:nil work:Answer];
+    Require([disk ask:@"test" path:@"/tmp/menu" context:nil work:Answer] == item, "one pass asks it once");
+    Require([disk askAgain:@"test" path:@"/tmp/menu" context:nil work:Answer] != item, "unless it must know");
+    item = [disk ask:@"test" path:@"/tmp/menu" context:nil work:Answer];
+    [disk forget:@"/tmp/menu"];
+    Require([disk ask:@"test" path:@"/tmp/menu" context:nil work:Answer] != item, "or something changed there");
+    item = [disk ask:@"test" path:@"/tmp/menu" context:nil work:Answer];
+    Turn(0.3);
+    Require([disk ask:@"test" path:@"/tmp/menu" context:nil work:Answer] != item, "or time has passed");
+    item = [disk ask:@"test" path:@"/tmp/menu" context:nil work:Answer];
+    [disk rememberFor:0];
+    Require([disk ask:@"test" path:@"/tmp/menu" context:nil work:Answer] != item, "and only during the pass");
+
     // While an app starts, all its questions together wait no longer than
     // one would, and an answer that was not waited for does not make its
     // place a slow one.
