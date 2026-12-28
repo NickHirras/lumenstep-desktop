@@ -2,6 +2,7 @@
 // Compiled into the offline probe only. The real backend performs read-only
 // simulations. Never invoke the helper, pkexec, or a network service here.
 #import "StoreViews.m"
+#include <dlfcn.h>
 #include <sys/wait.h>
 
 @interface ProbeBackend : StoreAPTBackend {
@@ -678,12 +679,88 @@ static void checkEditionOrder(void) {
     NSCAssert(!preferEdition(snap, personal, @"snap"), @"Keep the installed edition first");
 }
 
+// A busy computer may let a quick program end before NSTask has written down
+// that it runs. Holding the launch back brings that about every time.
+static volatile int slowLaunches;
+pid_t fork(void) {
+    static pid_t (*real)(void);
+    if (!real) real = (pid_t (*)(void))dlsym(RTLD_NEXT, "fork");
+    pid_t pid = real();
+    if (pid > 0 && ![NSThread isMainThread] && slowLaunches > 0) {
+        slowLaunches--;
+        // The end of the program cuts a single sleep short.
+        for (int i = 0; i < 60; i++) usleep(5000);
+    }
+    return pid;
+}
+
+@interface StoreTaskResult : NSObject
++ (StoreTaskResult *)runExecutable:(NSString *)path arguments:(NSArray *)args;
+- (int)status;
+- (NSString *)stdoutString;
+@end
+
+@interface QuickWorker : StoreWorker
+- (id)initWithOwner:(id)target slot:(NSString *)key script:(NSString *)path;
+@end
+@implementation QuickWorker
+- (id)initWithOwner:(id)target slot:(NSString *)key script:(NSString *)path {
+    if ((self = [super initWithOwner:target slot:key request:[NSDictionary dictionary]])) {
+        [script release]; script = [path copy];
+    }
+    return self;
+}
+@end
+
+@interface QuickPrograms : NSObject { @public volatile BOOL done; NSString *said; int status; NSDictionary *reply; }
+@end
+@implementation QuickPrograms
+- (void)read {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    StoreTaskResult *result = [StoreTaskResult runExecutable:@"/bin/echo" arguments:[NSArray arrayWithObject:@"ready"]];
+    status = [result status]; said = [[result stdoutString] copy];
+    done = YES;
+    [pool drain];
+}
+- (void)workerReply:(NSDictionary *)answer { reply = [answer retain]; done = YES; }
+- (void)waitFor:(NSString *)what {
+    NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:20];
+    while (!done && [limit timeIntervalSinceNow] > 0)
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+    NSCAssert(done, @"Store waits forever for %@", what);
+    done = NO;
+}
+@end
+
+static void checkQuickPrograms(void) {
+    QuickPrograms *quick = [QuickPrograms new];
+    slowLaunches = 2;
+    [NSThread detachNewThreadSelector:@selector(read) toTarget:quick withObject:nil];
+    [quick waitFor:@"a program that ended at once"];
+    NSCAssert(!slowLaunches && quick->status == 0 && [quick->said isEqual:@"ready\n"],
+              @"A quick program: %d, %@", quick->status, quick->said);
+    // The run loop collects a source's program too. What it answered stays.
+    NSString *script = [NSTemporaryDirectory() stringByAppendingPathComponent:@"quick-source.py"];
+    [@"import os,sys\nsys.stdin.read()\nprint('{\"fine\":1}',flush=True)\n"
+        writeToFile:script atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    NSOperationQueue *queue = [NSOperationQueue new];
+    for (int i = 0; i < 40; i++) {
+        StoreWorker *worker = [[QuickWorker alloc] initWithOwner:quick slot:@"quick" script:script];
+        [queue addOperation:worker]; [worker release];
+        [quick waitFor:@"a source"];
+        NSCAssert([[quick->reply objectForKey:@"response"] objectForKey:@"fine"], @"Source %d was not heard: %@", i, quick->reply);
+        [quick->reply release]; quick->reply = nil;
+    }
+    [queue release]; [quick->said release]; [quick release];
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
     checkPackagePresentation();
     checkWords();
     checkEditionOrder();
+    checkQuickPrograms();
     ProbeController *probe = [ProbeController new];
     [NSApp setDelegate:probe];
     [NSApp run];

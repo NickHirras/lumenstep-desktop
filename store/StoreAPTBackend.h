@@ -141,3 +141,7 @@ NSImage *StoreBoundedImage(NSData *data);
 // skipped unless polkit already allows it for this session.
 - (void)refreshListsAsync:(BOOL)automatic;
 @end
+
+// Waits for a task that was launched. NO when its end went by unseen, so that
+// nobody can say any more how it ended.
+BOOL StoreTaskEnded(NSTask *task);

@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 // Guarantee standard file descriptors 0..2 are occupied before GNUstep
@@ -41,7 +42,22 @@ static void storeEnsureStandardDescriptors(void) {
 - (NSString *)stdoutString;
 - (NSString *)combinedOutput;
 + (StoreTaskResult *)runExecutable:(NSString *)path arguments:(NSArray *)args;
++ (StoreTaskResult *)runOnce:(NSString *)path arguments:(NSArray *)args;
 @end
+
+// GNUstep collects every program that ended, on any thread, and forgets one
+// that NSTask has not written down yet. A quick program can end that early.
+// Its task then says "running" forever, and waitUntilExit never returns.
+BOOL StoreTaskEnded(NSTask *task) {
+    for (int gone = 0; [task isRunning]; usleep(5000)) {
+        siginfo_t info = { 0 };
+        // Another thread may be about to note the end, so allow it a second.
+        if (waitid(P_PID, [task processIdentifier], &info, WEXITED | WNOHANG | WNOWAIT) < 0 &&
+            errno == ECHILD && ++gone > 200) return NO;
+    }
+    [task waitUntilExit];
+    return YES;
+}
 
 @implementation StoreTaskResult
 - (void)dealloc {
@@ -74,6 +90,13 @@ static void storeEnsureStandardDescriptors(void) {
 }
 
 + (StoreTaskResult *)runExecutable:(NSString *)path arguments:(NSArray *)args {
+    // Everything run here only reads, so what got lost is asked again.
+    StoreTaskResult *res = nil;
+    for (int tries = 0; tries < 5 && (!res || res->status < 0); tries++) res = [self runOnce:path arguments:args];
+    return res;
+}
+
++ (StoreTaskResult *)runOnce:(NSString *)path arguments:(NSArray *)args {
     StoreTaskResult *res = [[[StoreTaskResult alloc] init] autorelease];
     res->status = 127;
     if (!path || ![[NSFileManager defaultManager] isExecutableFileAtPath:path]) {
@@ -128,8 +151,7 @@ static void storeEnsureStandardDescriptors(void) {
                 else errOpen = NO;
             }
         }
-        [task waitUntilExit];
-        res->status = [task terminationStatus];
+        res->status = StoreTaskEnded(task) ? [task terminationStatus] : -1;
         res->stdoutData = [outBuf retain];
         res->stderrData = [errBuf retain];
     NS_HANDLER
@@ -2534,11 +2556,15 @@ static void consumeStreamLines(NSMutableData *pendingBytes,
                                     waitUntilDone:NO];
             }
 
-            [task waitUntilExit];
-            exitCode = ([task terminationReason] == NSTaskTerminationReasonUncaughtSignal)
-                ? (128 + [task terminationStatus])
-                : [task terminationStatus];
-            output = [[cleanOutput copy] autorelease];
+            if (StoreTaskEnded(task)) {
+                exitCode = ([task terminationReason] == NSTaskTerminationReasonUncaughtSignal)
+                    ? (128 + [task terminationStatus])
+                    : [task terminationStatus];
+                output = [[cleanOutput copy] autorelease];
+            } else {
+                exitCode = 127;
+                output = @"Couldn’t confirm the change. Reload to check what’s installed.";
+            }
         NS_HANDLER
             output = [NSString stringWithFormat:@"Failed to run %@: %@", execPath, [localException reason]];
             exitCode = 127;

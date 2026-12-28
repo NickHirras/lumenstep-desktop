@@ -150,8 +150,8 @@ static int runLines(NSArray *command, NSTimeInterval limit, StoreLineHandler eac
             [task terminate];
             status = -1;
         } else {
-            [task waitUntilExit];
-            status = [task terminationReason] == NSTaskTerminationReasonUncaughtSignal
+            status = !StoreTaskEnded(task) ? -1
+                : [task terminationReason] == NSTaskTerminationReasonUncaughtSignal
                 ? 128 + [task terminationStatus] : [task terminationStatus];
         }
     NS_HANDLER

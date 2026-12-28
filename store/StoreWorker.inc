@@ -154,7 +154,9 @@ static NSImage *storeImage(NSString *data) {
             int status = 0;
             pid_t waited;
             do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
-            if (waited != pid || !WIFEXITED(status) || WEXITSTATUS(status)) answer = nil;
+            // The run loop may have collected the program first. Its answer
+            // was read to the end, so it still counts.
+            if (waited == pid && (!WIFEXITED(status) || WEXITSTATUS(status))) answer = nil;
         }
     }
     return answer;
