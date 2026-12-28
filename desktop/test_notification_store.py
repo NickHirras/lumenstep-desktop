@@ -295,6 +295,28 @@ class NotificationStore(unittest.TestCase):
         self.store.close(back)
         self.assertEqual(gone, ['restart'])
 
+    def test_only_the_shell_speaks_for_its_own_parts(self):
+        from notifications import CONTINUITY, FOCUS
+        for source in (FOCUS, CONTINUITY):
+            notice = self.store.shell_notice('own', source=source, summary='From the shell')
+            claimed = self.send(source=source)
+            self.assertEqual(claimed.source, UNKNOWN)
+            self.assertNotEqual(claimed.bundle, notice.bundle)
+
+    def test_a_flood_never_pushes_out_what_others_said(self):
+        first = self.send(owner=':1.1')
+        for _ in range(230):
+            self.send(owner=':1.2')
+        self.assertIn(first.id, self.store.entries)
+        self.assertLessEqual(len(self.store.entries), 200)
+
+    def test_text_cannot_be_made_to_read_as_something_else(self):
+        ident = self.store.notify(':1.1', 'Safe\u202eknaB', 0, '', 'Pay\x1b[2J \u2067now\u2069', 'One\x00\nTwo 👩\u200d💻',
+                                  ['default', 'Open\u202e'], {}, -1)
+        entry = self.store.entries[ident]
+        self.assertEqual((entry.name, entry.summary, entry.body, entry.actions),
+                         ('SafeknaB', 'Pay[2J now', 'One\nTwo 👩\u200d💻', {'default': 'Open'}))
+
     def test_system_hazard_priority_escalation_resolution_and_sender_isolation(self):
         from notifications import POWER
 

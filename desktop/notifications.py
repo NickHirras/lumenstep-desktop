@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Session notification store, delivery policy and freedesktop bus endpoint."""
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 import json
@@ -34,6 +35,8 @@ CONTINUITY = 'org.lumenstep.continuity'
 UPDATES = 'org.lumenstep.updates'
 # Sources the shell speaks for. Only Mail is also an app that sends its own.
 INTERNAL = {MAIL: 'Mail', PRINTERS: 'Printers', FOCUS: 'Focus', CONTINUITY: 'Continuity', UPDATES: 'Updates'}
+# Names no other program can speak under.
+RESERVED = {UNKNOWN, POWER, 'chime', 'dnd', *INTERNAL} - {MAIL}
 MODES = ('panel', 'history', 'off')
 TOPICS = ('promotions', 'news', 'social', 'suggested')
 MAX_SENDER = 256
@@ -72,8 +75,14 @@ def desktop_info(key):
         return None
 
 
+# Control characters, and the marks that make text read in another order than it is
+# written, which can turn a harmless name into another. Joiners in emoji and the
+# marks of right-to-left writing stay.
+UNSEEN = re.compile('[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\u202a-\u202e\u2066-\u2069]')
+
+
 def clean(text, limit=256):
-    return ' '.join(text[:limit].split())
+    return ' '.join(UNSEEN.sub('', text[:limit]).split())
 
 
 def excerpt(text, limit):
@@ -400,7 +409,7 @@ class Store:
         # A desktop entry is a presentation hint, never authority to replace,
         # withdraw, obtain priority or run commands. Ignore sender-supplied paths.
         key = hints.get('desktop-entry', '').removesuffix('.desktop')
-        if (key and key not in (UNKNOWN, POWER, PRINTERS, UPDATES, 'chime', 'dnd')
+        if (key and key not in RESERVED
                 and (key in self.names or len(self.names) < MAX_SOURCES)):
             if key not in self.names and (info := desktop_info(key)):
                 self.names[key] = clean(info.get_display_name(), 64)
@@ -453,7 +462,7 @@ class Store:
         name = self.names[source] if source != UNKNOWN else clean(app, 64) or 'Application'
         commands = {k: clean(v, 80) for k, v in zip(actions[:32:2], actions[1:32:2])
                     if 0 < len(k) <= 256}
-        entry = Entry(ident, owner, source, name, clean(summary, 512), body[:8192], commands,
+        entry = Entry(ident, owner, source, name, clean(summary, 512), UNSEEN.sub('', body[:8192]), commands,
                       datetime.now(), stable, attention, quiet or bool(previous and previous.seen),
                       persistent, resident, hints.get('transient', False), quiet=quiet, topic=topic,
                       sensitive=hints.get('sensitive', False) or hints.get('x-lumenstep-sensitive', False))
@@ -602,7 +611,11 @@ class Store:
             entry.timer = GLib.timeout_add(TOKENS['time']['notification'], self.expire, entry)
         ordinary = [e for e in self.entries.values() if not e.persistent]
         if len(ordinary) > POLICY['historyEntries']:
-            self.close(next((e for e in ordinary if e.seen), ordinary[0]), 1)
+            # What was read goes first, then the oldest of whoever sent the most, so a
+            # program that floods the list cannot push out what others had to say.
+            sent = Counter(e.owner for e in ordinary)
+            self.close(next((e for e in ordinary if e.seen), None) or
+                       max(ordinary, key=lambda e: sent[e.owner]), 1)
         self.changed()
         if announce and self.live(entry):
             self.offer(entry, hints, mode)
