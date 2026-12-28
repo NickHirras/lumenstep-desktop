@@ -6,6 +6,7 @@
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenMenu.h"
+#import "../kit/LumenPhoto.h"
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -822,8 +823,8 @@ static NSComparisonResult pinnedThenNewest(id a, id b, void *clips) {
             if (n<=sizeof(dimensions)) continue;
             memcpy(dimensions,packet.data,sizeof(dimensions));
             NSData *data=[NSData dataWithBytes:packet.data+sizeof(dimensions) length:n-sizeof(dimensions)];
-            NSImage *thumb=[[[NSImage alloc] initWithData:data] autorelease];
-            if (!thumb || ![thumb isValid] || [thumb size].width<=0 || [thumb size].height<=0) continue;
+            NSImage *thumb=LMPhotoMake(data,144,NULL);      // as small as clipboard-preview makes it
+            if (!thumb) continue;
             uint64_t bytes=packet.row.bytes;
             NSString *size=bytes>=1048576 ? [NSString stringWithFormat:@"%.1f MiB",bytes/1048576.] :
                 [NSString stringWithFormat:@"%.0f KiB",ceil(bytes/1024.)];

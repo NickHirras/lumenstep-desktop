@@ -22,7 +22,7 @@ def artwork(url):
     if not isinstance(url, str) or len(url) > 200000:
         return ''
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
     except ImportError:
         return ''
     try:
@@ -45,7 +45,7 @@ def artwork(url):
                 return ''
             image.thumbnail((192, 192))
             output = io.BytesIO()
-            image.convert('RGB').save(output, format='JPEG', quality=88)
+            ImageOps.exif_transpose(image).convert('RGB').save(output, format='JPEG', quality=88)
             return base64.b64encode(output.getvalue()).decode('ascii')
     except (OSError, ValueError, ImportError, Image.DecompressionBombError):
         return ''

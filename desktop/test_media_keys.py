@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import socket
 import sys
@@ -131,6 +132,27 @@ class MediaKeyStepTests(unittest.TestCase):
         self.assertIsNone(client.pinned)
         self.assertFalse(now_playing.artwork('https://example.invalid/cover.png'))
         self.assertFalse(now_playing.artwork('file:///etc/passwd'))
+
+    def test_cover_art_is_small_upright_and_whole(self):
+        import base64
+        import io
+        import tempfile
+        from PIL import Image
+        import now_playing
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, XDG_CACHE_HOME=folder):
+            # Red over blue as a person sees it, stored lying on its side as a camera does.
+            seen = Image.new('RGB', (400, 800), 'blue')
+            seen.paste('red', (0, 0, 400, 400))
+            exif = Image.Exif()
+            exif[0x112] = 6
+            cover = Path(folder)/'cover.jpg'
+            seen.transpose(Image.Transpose.ROTATE_90).save(cover, exif=exif)
+            shown = Image.open(io.BytesIO(base64.b64decode(now_playing.artwork(cover.as_uri()))))
+            self.assertEqual(shown.size, (96, 192))
+            self.assertGreater(shown.getpixel((48, 20))[0], 200)
+            self.assertGreater(shown.getpixel((48, 170))[2], 200)
+            cover.write_bytes(cover.read_bytes()[:900])
+            self.assertEqual(now_playing.artwork(cover.as_uri()), '')
 
     def test_select_mpris_player_priority(self):
         players = [

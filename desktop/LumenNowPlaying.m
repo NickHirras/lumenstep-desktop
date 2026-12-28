@@ -4,6 +4,7 @@
 #import "../kit/LumenTransport.inc"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenMenu.h"
+#import "../kit/LumenPhoto.h"
 #include <sys/socket.h>
 
 @interface GSDisplayServer (LumenNowPlayingPip)
@@ -236,7 +237,7 @@
     NSString *art=[info objectForKey:@"art"];
     if (![art isEqual:[state objectForKey:@"art"]]) {
         NSData *bytes=[art length]?[[NSData alloc] initWithBase64EncodedString:art options:0]:nil;
-        [cover setImage:bytes?[[[NSImage alloc] initWithData:bytes] autorelease]:nil];
+        [cover setImage:bytes?LMPhotoMake(bytes,192,NULL):nil];
         [bytes release];
     }
     [cover setActive:[owner length]>0];
