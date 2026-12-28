@@ -376,6 +376,7 @@ class Clipboard(Seat, unittest.TestCase):
         # and a clean logout/reboot (shutdown + restart).
         photo_bytes = Path('/seed/Afterglow.png').read_bytes()
         self.image(photo_bytes)
+        harness.wait(lambda: h.count == 2)
         self.copy('survives crash and reboot')
         harness.wait(lambda: h.count == 3)
         self.assertEqual(store_dir.stat().st_mode & 0o777, 0o700)

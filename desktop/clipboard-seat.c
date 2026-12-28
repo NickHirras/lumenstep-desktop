@@ -42,7 +42,7 @@ static const char *image_type;
 static gboolean images, offers_image, text_only, clear_on_lock, persist, mode_initialized;
 static gboolean excluded, own_offer, enabled, locked, initial = TRUE;
 static char **picker_argv;
-static int control_fd = STDIN_FILENO, server_fd = -1;
+static int control_fd = -1, server_fd = -1;
 static int picker = -1, destination = -1;
 static pid_t picker_pid;
 static guint control_watch, server_watch, orphan_timeout;
@@ -1735,6 +1735,12 @@ static gboolean privacy(int fd, GIOCondition flags, gpointer data) {
 
 int main(int argc, char **argv) {
     if (argc < 2) return 1;
+    // The shell's socket arrives as standard input. Keep that number taken when the socket
+    // closes for a shell restart: a pipe that got it instead never reached the image helper.
+    control_fd = fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, STDERR_FILENO+1);
+    int null = open("/dev/null", O_RDWR);
+    if (control_fd < 0 || null < 0 || dup2(null, STDIN_FILENO) < 0) return 1;
+    if (null > STDERR_FILENO) close(null);
     picker_argv = argv+1;
     char *dir = g_path_get_dirname(argv[0]);
     preview_path = g_build_filename(dir, "clipboard-preview", NULL);
