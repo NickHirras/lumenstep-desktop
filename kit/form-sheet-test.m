@@ -325,6 +325,27 @@ int main(int argc, const char **argv) {
     assert(harness->submittedFormatIdx == 1);
     assert([LMReview activeIn:win] == nil);
 
+    // A sheet that only asks to choose starts on the choice, and Return takes it.
+    for (int careful = 0; careful < 2; careful++) {
+        harness->callbackFired = NO;
+        LMFormSheet *shares = [LMFormSheet presentFormIn:win header:LMSizeHeader
+            title:@"Shared Folders on Studio" explanation:@"Choose a folder to open in Files." confirm:@"Connect"
+            target:harness action:@selector(sheetDone:)];
+        LMChoice *share = [[[LMChoice alloc] initWithFrame:NSMakeRect(0, 0, 240, LMSizeControl) pullsDown:NO] autorelease];
+        [share addItemsWithTitles:[NSArray arrayWithObjects:@"Family", @"Photos", nil]];
+        [shares addControl:@"share" label:@"Shared folder" control:share help:nil];
+        assert([win firstResponder] == share);
+        if (careful) {
+            [shares requireExplicitConfirmation];
+            assert([win firstResponder] != share);
+        }
+        NSEvent *enter = [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
+            windowNumber:[win windowNumber] context:nil characters:@"\r" charactersIgnoringModifiers:@"\r" isARepeat:NO keyCode:36];
+        assert([shares performKeyEquivalent:enter]);
+        assert(harness->callbackFired && harness->wasConfirmed == !careful);
+        assert([LMReview activeIn:win] == nil);
+    }
+
     // 2. Cancel via LMReview cancelActiveIn: restores clean state with confirmed == NO
     harness->callbackFired = NO;
     LMFormSheet *sheet2 = [LMFormSheet presentFormIn:win header:LMSizeHeader

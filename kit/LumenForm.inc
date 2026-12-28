@@ -1672,6 +1672,9 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
     [self rebuildFocusRing];
     [self setTextScale:textScale touch:touch rightToLeft:rtl];
+    // As with a field, the keyboard starts on what there is to choose, so Return takes the choice shown.
+    if ([entries count] == 1 && !explicitConfirmation && [control acceptsFirstResponder])
+        [[self window] makeFirstResponder:control];
 }
 
 - (void)setHelp:(NSString *)help forKey:(NSString *)key {
