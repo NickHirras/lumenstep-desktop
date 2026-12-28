@@ -99,7 +99,7 @@ def read(url, limit=5 * 1024 * 1024, **options):
 
 
 def clean(text, limit=180):
-    return ' '.join(html.unescape(re.sub('<[^>]*>', ' ', str(text or ''))).split()).replace(' .', '.')[:limit]
+    return ' '.join(html.unescape(re.sub('<[^<>]*>', ' ', str(text or ''))).split()).replace(' .', '.')[:limit]
 
 
 def identity(key):
@@ -384,7 +384,8 @@ def directory(kind, term):
 def seconds(text):
     try:
         n = 0
-        for part in text.split(':'):
+        # A clock of many parts would be added up for hours.
+        for part in text.split(':', 3):
             n = 60 * n + int(part)
         return max(0, min(n, 604800))
     except (ValueError, AttributeError):

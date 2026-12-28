@@ -270,6 +270,15 @@ class Test(unittest.TestCase):
         with self.assertRaises(ValueError):
             sources.read(base+'/feed', 10)
 
+    def test_hostile_text(self):
+        # Each of these kept a core busy until Listen gave up on the helper.
+        start = time.monotonic()
+        sources.clean('<' * 200000)
+        self.assertEqual(sources.seconds('1:' * 400000 + '1'), 0)
+        self.assertEqual(sources.seconds('1:02:03'), 3723)
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertEqual(sources.clean('<b>Night</b> <3 school'), 'Night <3 school')
+
 
 if __name__ == '__main__':
     data = io.BytesIO()
