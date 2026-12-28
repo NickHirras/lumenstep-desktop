@@ -285,7 +285,7 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
             NSString *where = [[pkg provider] isEqual:@"flatpak"] ?
                 F(@" · %@ · %@", appScope([pkg edition]), [[pkg edition] objectForKey:@"channel"] ?: @"stable") : @"";
             NSString *label = F(@"%@%@%@%@", [pkg sourceTitle], where, ![pkg installsSnap] && [[pkg version] length] ?
-                F(@" · %@", [pkg version]) : @"", [pkg isInstalled] ? @" · Installed" : @"");
+                F(@" · %@", [pkg edition] ? [pkg version] : [StoreValidators plainVersion:[pkg version]]) : @"", [pkg isInstalled] ? @" · Installed" : @"");
             if ([titles containsObject:label]) label = F(@"%@ (%@)", label, [pkg name]);
             [titles addObject:label]; [keys addObject:[pkg name]];
         }

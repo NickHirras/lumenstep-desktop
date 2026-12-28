@@ -610,6 +610,12 @@ static void checkWords(void) {
               [[[problems objectAtIndex:1] objectForKey:@"reason"] hasPrefix:@"It couldn’t prove who it is"] &&
               [[[problems objectAtIndex:2] objectForKey:@"reason"] hasPrefix:@"Its settings make no sense"],
               @"Broken sources: %@", problems);
+    struct { NSString *full, *plain; } versions[] = {
+        { @"3.2.2-1ubuntu0.26.04.1", @"3.2.2" }, { @"1:2.3+dfsg-4", @"2.3" }, { @"4:25.8.1", @"25.8.1" },
+        { @"2.0~rc1-1", @"2.0~rc1" }, { @"1.0", @"1.0" }, { @"-", @"-" }, { @"", @"" },
+    };
+    for (size_t i = 0; i < sizeof(versions) / sizeof(*versions); i++)
+        NSCAssert([[StoreValidators plainVersion:versions[i].full] isEqual:versions[i].plain], @"Version %@", versions[i].full);
     // A person who has never seen these names types them as they sound.
     NSMutableArray *shelf = [NSMutableArray array];
     struct { NSString *name, *summary; BOOL part; } things[] = {

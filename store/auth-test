@@ -983,7 +983,7 @@ grep -F 'Store: update-all review' "$log" | tail -1 >"$work/review"
 for words in '9 updates are ready for this computer.' 'Atlas, Darkroom and Ledger, and 6 system components that work behind them.' \
     '1 new component that the updates need is installed with them.' 'Nothing is removed.' \
     'Studio is not included, because installing it would remove other software.' \
-    'This includes a new system kernel. Restart afterwards to start using it. Nothing restarts by itself.'; do
+    'This includes the core of the system. Restart afterwards to start using it. Nothing restarts by itself.'; do
     grep -Fq -- "$words" "$work/review" || fail "the review does not say: $words ($(cat "$work/review"))"
 done
 shot update-all-review-no-password

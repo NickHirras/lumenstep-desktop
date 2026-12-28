@@ -801,6 +801,17 @@ static NSString *closestWord(NSArray *packages, NSString *typed, NSOperation *op
     return rows;
 }
 
++ (NSString *)plainVersion:(NSString *)version {
+    NSRange epoch = [version rangeOfString:@":"], revision = [version rangeOfString:@"-" options:NSBackwardsSearch];
+    NSString *plain = version;
+    if (revision.location != NSNotFound) plain = [plain substringToIndex:revision.location];
+    if (epoch.location != NSNotFound && epoch.location < [plain length]) plain = [plain substringFromIndex:NSMaxRange(epoch)];
+    // What a distribution did to the source: +dfsg, +ds, ~rc stays.
+    NSRange repacked = [plain rangeOfString:@"+d"];
+    if (repacked.location != NSNotFound) plain = [plain substringToIndex:repacked.location];
+    return [plain length] ? plain : version;
+}
+
 + (NSArray *)sourceProblems:(NSString *)output {
     NSMutableArray *problems = [NSMutableArray array];
     NSMutableSet *seen = [NSMutableSet set];

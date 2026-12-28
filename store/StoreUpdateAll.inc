@@ -127,7 +127,7 @@ static BOOL restartIsWaiting(void) {
     // Updates notice afterwards, never by Store.
     BOOL kernel = batchHasPrefix([preview toUpgrade], @"linux-image-") || batchHasPrefix([preview toInstall], @"linux-image-");
     BOOL desktop = batchHasPrefix([preview toUpgrade], @"lumenstep-");
-    if (kernel) [text appendString:@"\n\nThis includes a new system kernel. Restart afterwards to start using it. Nothing restarts by itself."];
+    if (kernel) [text appendString:@"\n\nThis includes the core of the system. Restart afterwards to start using it. Nothing restarts by itself."];
     else if (restartIsWaiting()) [text appendString:@"\n\nA restart is already waiting to finish earlier updates. Nothing restarts by itself."];
     if (desktop) [text appendFormat:@"\n\nLumenStep itself is updated. %@",
         kernel ? @"The restart finishes that too." : @"Log out and back in afterwards to finish."];
