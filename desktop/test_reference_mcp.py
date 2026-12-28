@@ -110,6 +110,19 @@ class DictionaryTests(Fixture):
                 found = ref.lookup_offline_dictionary(asked)
                 self.assertEqual((found['found'], found['headword']), (True, expected))
 
+    def test_a_word_filed_with_accents_is_found_without_them(self):
+        write_dictionary(self.dir, 'wn', {
+            'resume': 'resume\n    v 1: begin again\n', 'résumé': 'résumé\n    n 1: a summary of a career\n',
+            'été': 'été\n    n 1: the warm season\n', 'École': 'École\n    n 1: a school\n'})
+        for asked, expected in {'ete': 'été', 'ETE': 'été', 'e\u0301te\u0301': 'été', 'étè': 'été', 'etes': 'été',
+                                'ecole': 'École', 'école': 'École', 'résumé': 'résumé', 'resume': 'resume'}.items():
+            with self.subTest(asked=asked):
+                found = ref.lookup_offline_dictionary(asked)
+                self.assertEqual((found['found'], found['headword']), (True, expected))
+        # Typed plainly, both words are meant. The one spelled that way comes first.
+        self.assertEqual([entry['headword'] for entry in ref.lookup_offline_dictionary('resume')['entries']],
+                         ['resume', 'résumé'])
+
     def test_missing_words_and_no_dictionaries(self):
         write_dictionary(self.dir, 'wn', ENTRIES)
         found = ref.lookup_offline_dictionary('zzyzx')

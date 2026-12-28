@@ -54,6 +54,18 @@ def _number(digits: bytes) -> int:
     return value
 
 
+def _unaccented(word: str) -> str:
+    """“naïve” and “café” are filed under their plain letters. In step with unaccented() in LMDictStore.m."""
+    return ''.join(c for c in unicodedata.normalize('NFD', word) if not '\u0300' <= c <= '\u036f')
+
+
+def _plain(word: str) -> str:
+    return _unaccented(word).casefold()
+
+
+_ACCENTED_KEY = re.compile(rb'(?<=\n)(?!00-)([^\t\n]*[\x80-\xff][^\t\n]*)(?=\t)')
+
+
 class _Database:
     """One dictionary: a lower-cased index in memory and its text on disk."""
 
@@ -66,6 +78,12 @@ class _Database:
                 raise ValueError(f'{index} is not a dictionary index.')
             # bytes.lower() changes ASCII only, so offsets still match the file.
             self.keys = b'\n' + handle.read().lower()
+        # Entries filed under accented letters, by the same word without them.
+        self.accented: dict[str, list[bytes]] = {}
+        for found in _ACCENTED_KEY.finditer(self.keys):
+            keys = self.accented.setdefault(_plain(found[1].decode('utf-8', 'replace')), [])
+            if found[1] not in keys:
+                keys.append(found[1])
         self._read_header()
 
     def _read_header(self) -> None:
@@ -138,12 +156,14 @@ class _Database:
         key = word.encode('utf-8', 'replace').lower()
         if not key or key.startswith(b'00-') or b'\t' in key or b'\n' in key:
             return []
-        lines, at = [], self.keys.find(b'\n' + key + b'\t')
+        lines = []
         with open(self.index, 'rb') as handle:
-            while at >= 0 and len(lines) < limit:
-                handle.seek(at)
-                lines.append(handle.readline(4096))
-                at = self.keys.find(b'\n' + key + b'\t', at + 1)
+            for key in dict.fromkeys([key, *self.accented.get(_plain(word), [])]):
+                at = self.keys.find(b'\n' + key + b'\t')
+                while at >= 0 and len(lines) < limit:
+                    handle.seek(at)
+                    lines.append(handle.readline(4096))
+                    at = self.keys.find(b'\n' + key + b'\t', at + 1)
         rows, seen = [], set()
         for line in lines:
             try:
@@ -253,11 +273,6 @@ def lexical_term(value) -> str:
         return ''
     term = clean_word(value)
     return term if len(term) <= MAX_TERM_CHARS and _TERM.fullmatch(_unaccented(term)) else ''
-
-
-def _unaccented(word: str) -> str:
-    """“naïve” and “café” are filed under their plain letters. In step with unaccented() in LMDictStore.m."""
-    return ''.join(c for c in unicodedata.normalize('NFD', word) if not '\u0300' <= c <= '\u036f')
 
 
 def _stems(word: str) -> list[tuple[str, str]]:
