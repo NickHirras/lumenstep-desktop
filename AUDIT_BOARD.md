@@ -11,7 +11,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 | 1A | Foundation | `kit`, `theme`, `wayland`, `gallery` | Merged |
 | 1B | Settings and hardware state | System Settings, Quick Settings, power, sound, network, displays, media keys | Merged |
 | 2A | Shell | Dock, launcher, panel, notifications, switcher, widgets, capture, clipboard, session, greeter | In progress |
-| 2B | Assistant and automation | Assistant, actions, MCP, console, dictation, captions | In progress |
+| 2B | Assistant and automation | Assistant, actions, MCP, console, dictation, captions | Merged |
 | 2C | Files and Preview | `files`, `open`, `preview`, `restore` | In progress |
 | 2D | People and accounts | `mail`, `contacts`, `calendar`, `google` | In progress |
 | 2E | Media | `music`, `tv`, `camera`, `recorder`, casting | In progress |
@@ -58,12 +58,25 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 
 - **Signing in could delete a folder.** The new reader of `~/.profile` removed its temporary folder by a variable's name, and a profile that set the same name pointed it at a folder of the person's. It was on `main` for under an hour and in no release. Covered by `login/greeter/profile-test`.
 
+### Assistant and automation (2B)
+
+- **A question could hide part of the action**, and a yes could cover a different command or a file that was swapped meanwhile. Everything is shown now, a yes covers only that, and it is checked again after the answer. A command too long to show whole does not run. Covered by `desktop/test_lumen_mcp.py`.
+- **Programs outside Assistant** could use desktop tools with their switch off, when new conversations start in Full Access. Covered by `desktop/test_lumen_mcp.py`.
+- **Files with sign-ins and keys** of browsers, mail apps and command-line tools are shielded in Safe Mode, also inside a folder that is copied or moved.
+- **Stop** left some agents running, and an agent that asked something unknown waited for good. Covered by `desktop/test_assistant_drivers.py`.
+- **An Assistant window that stopped reading** held up the desktop. Only the first 40 conversations were saved.
+- **New Tab** could jump back to the old conversation. Covered by `desktop/assistant-states-test`.
+- **Dictation** lost the start of long speech without a pause, and a stuck speech helper blocked Stop. It also ends when the microphone is unplugged. Covered by `desktop/test_dictation.py`.
+- **Replace** put half of a long answer in place of the whole selection, and a note made from a selection was gone after signing out. Covered by `desktop/test_actions.py`.
+- **"Sent" and "Connected"** were said when nothing had happened. Files now go to phones through KDE Connect. Covered by `desktop/test_continuity.py`.
+
 ## Redesigned
 
 - **Settings → Network** was a menu of percentages and security codes beside a password field that was always there. It now looks for networks by itself, and each has its own row with **Connect**, **Join…** or **Forget…**. The password is asked for under the network it belongs to.
 - **Settings → Power** groups its settings by purpose, in plain words, and Quick Settings uses the same words. Searching for the old names still finds them.
 - **Store** shows apps first, under their real names, and calls everything else a system component. Installed counted 474 "apps" where there were 3. A failure says what happened and what to do, with the raw output behind **Show Details**. The pages are now System Software, App Sources, Devices and Open a File.
 - **Virtual Machines and Activity Monitor** say what is wrong and what to do in plain words. Process numbers and technical names are behind **Show Details**.
+- **Assistant** starts with one step, **Install…** or **Sign In…**, in place of suggestions nothing could answer. A question is as tall as its content and says what **Allow in Thread** covers. A failed reply gives its whole reason and puts the message back in the composer.
 
 ## Open
 
@@ -77,3 +90,5 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - App Sources still shows Ubuntu's own names for its parts, such as "resolute-updates".
 - Adding a source to Store is undone when another source is broken.
 - Lists that act at once may move the selection to a neighbor when an item goes away, as Activity Monitor did (`LMCollectionSelection` in the kit).
+- Sending a file to another LumenStep computer only offers it. The transfer is not built yet, and the message says "Offered".
+- Paired computers are not remembered after a restart.
