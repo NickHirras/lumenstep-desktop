@@ -118,21 +118,21 @@ static NSArray *actionsTabTitles(void) { return words(@"Assistant|Permissions|On
 // Each match names its destination. Never route a search by translated text or row index.
 typedef struct { int page; NSString *key, *name, *aliases; int tab; } Destination;
 static const Destination destinations[]={
-    {0,@"wireless",@"Enable Wi-Fi",@"wifi wireless"},
-    {0,@"scan",@"Scan for Wi-Fi",@"nearby wifi join password"},
+    {0,@"wireless",@"Wi-Fi",@"enable turn on wifi wireless"},
+    {0,@"scan",@"Search for networks",@"scan for wi-fi nearby wifi join password"},
     {0,@"saved",@"Saved networks",@"connect forget"},
     {0,@"editor",@"Manage connections",@"ethernet profiles"},
-    {15,@"bluetooth.power",@"Enable Bluetooth",@"bluetooth power radio adapter wireless"},
+    {15,@"bluetooth.power",@"Bluetooth",@"enable bluetooth turn on power radio adapter wireless"},
     {15,@"bluetooth.myDevices",@"Paired devices",@"bluetooth headphones earbuds mouse keyboard speaker connected battery forget disconnect"},
-    {15,@"bluetooth.scan",@"Scan for Bluetooth devices",@"bluetooth pair nearby discover search add device"},
-    {16,@"continuity.enabled",@"Enable Continuity",@"continuity phone handoff quick share nearby send device"},
+    {15,@"bluetooth.scan",@"Search for Bluetooth devices",@"scan for bluetooth devices pair nearby discover add"},
+    {16,@"continuity.enabled",@"Continuity",@"enable continuity turn on phone handoff quick share nearby send device"},
     {16,@"continuity.visibility",@"Visible to",@"continuity quick share nearby everyone hidden paired devices 10 minutes countdown"},
     {16,@"continuity.paired",@"Paired continuity devices",@"continuity phone storage mount hotspot pixel android unpair battery"},
     {16,@"continuity.nearby",@"Nearby continuity devices",@"continuity pair quick share discover scan nearby"},
     {20,@"casting.defaultSource",@"Default cast source",@"cast casting screen window audio mirror google tv sony airplay miracast"},
     {20,@"casting.includeAudio",@"Include computer audio",@"cast casting audio sound tv speaker airplay chromecast"},
     {20,@"casting.quality",@"Stream quality",@"cast casting 1080p 720p 60fps 30fps vaapi encoder"},
-    {20,@"casting.scan",@"Scan for TVs",@"cast casting discover find google tv sony airplay 2 apple tv miracast"},
+    {20,@"casting.scan",@"Search for TVs",@"scan for tvs cast casting discover find google tv sony airplay 2 apple tv miracast"},
     {20,@"casting.addAddress",@"Add TV by address",@"cast casting ip address host chromecast airplay miracast manual"},
     {1,@"sink.device",@"Output device",@"audio speakers headphones"},
     {1,@"sink.volume",@"Volume",@"output level"},
@@ -166,8 +166,8 @@ static const Destination destinations[]={
     {10,@"input.pad.scrollMethod",@"Touchpad scroll method",@"two fingers edge",2},
     {10,@"input.pad.clickMethod",@"Secondary click",@"touchpad corner two fingers",2},
     {10,@"input.pad.tap",@"Tap to click",@"trackpad touchpad",2},
-    {10,@"input.pad.disableWhileTyping",@"Disable while typing",@"touchpad",2},
-    {10,@"input.pad.sendEventsMode",@"Disable with mouse",@"touchpad connected",2},
+    {10,@"input.pad.disableWhileTyping",@"Ignore touchpad while typing",@"disable while typing palm",2},
+    {10,@"input.pad.sendEventsMode",@"Ignore touchpad when a mouse is connected",@"disable with mouse",2},
     {10,@"input.stick.speed",@"Pointing stick speed",@"trackpoint pointer",3},
     {10,@"input.stick.accelProfile",@"Stick acceleration",@"trackpoint pointing pointer",3},
     {10,@"dictation.enabled",@"Voice dictation",@"dictation voice speech whisper microphone rambler typing",4},
@@ -4245,8 +4245,8 @@ static BOOL wholeState(id message) {
             (page==3 && number(field(state,@"screens"),@"busy")) ||
             (page==14 && (number(field(state,@"about"),@"busy") || number(field(state,@"computerName"),@"busy")));
         if (pageBusy) {
-            [busyIndicator setLabel:page==0 ? @"Updating Wi-Fi" : page==15 ? @"Scanning for Bluetooth devices" :
-                page==16 ? @"Scanning for nearby devices" :
+            [busyIndicator setLabel:page==0 ? @"Updating Wi-Fi" : page==15 ? @"Searching for Bluetooth devices" :
+                page==16 ? @"Searching for nearby devices" :
                 page==18 ? (number(field(state,@"printers"),@"searching") ? @"Searching for printers" : @"Updating printers") :
                 page==9 ? @"Updating accounts" :
                 page==3 ? @"Changing the display" :
@@ -5927,7 +5927,7 @@ static BOOL wholeState(id message) {
     NSDictionary *dict=field(state,@"dictation");
     BOOL enabled=number(dict,@"enabled");
     BOOL clean=dict ? ([dict objectForKey:@"cleanSpeech"] ? number(dict,@"cleanSpeech") : YES) : YES;
-    [self check:@"Enable Voice Dictation"
+    [self check:@"Voice Dictation"
          detail:@"Audio stays on this computer while listening and is deleted as soon as you finish, cancel or lock the screen."
             key:@"dictation.enabled" on:enabled];
     [self check:@"Clean up filler words and corrections"
@@ -5984,7 +5984,7 @@ static BOOL wholeState(id message) {
     NSDictionary *ar=field(state,@"autorotate");
     NSDictionary *osk=field(state,@"osk");
     [self heading:@"Touchscreen"];
-    [self check:@"Enable touchscreen" key:@"input.touch.enabled" on:number(d,@"touch.enabled")];
+    [self check:@"Touchscreen" key:@"input.touch.enabled" on:number(d,@"touch.enabled")];
     NSArray *outNames=field(d,@"touch.outputNames");
     if ([outNames count])
         [self choice:@"Touch display" key:@"input.touch.output" items:outNames index:number(d,@"touch.outputIndex")];
@@ -6092,9 +6092,9 @@ static BOOL wholeState(id message) {
     } else if (tab==2) {
         [self check:@"Tap to click" detail:@"Lightly tap the touchpad with one finger to click"
                 key:@"input.pad.tap" on:number(d,@"pad.tap")];
-        [self check:@"Disable while typing" detail:@"Ignore accidental palm brushes while typing on the keyboard"
+        [self check:@"Ignore touchpad while typing" detail:@"Your palm cannot move the pointer as you type."
                 key:@"input.pad.disableWhileTyping" on:number(d,@"pad.disableWhileTyping")];
-        [self check:@"Disable when a mouse is connected"
+        [self check:@"Ignore touchpad when a mouse is connected"
                 key:@"input.pad.sendEventsMode" on:number(d,@"pad.sendEventsMode")];
     }
 
@@ -6172,18 +6172,17 @@ static BOOL wholeState(id message) {
         return;
     }
     BOOL busy=number(state,@"networkBusy"), ready=number(state,@"canScan") && !busy;
-    [self heading:@"Wi-Fi"];
     if (field(state,@"wireless")) {
         NSString *wifiSub=!number(state,@"wifiHardware") ? @"Wi-Fi is blocked. Check the hardware switch or airplane mode." :
             (!number(state,@"wifiAllowed") ? @"Your account isn’t allowed to turn Wi-Fi on or off. Ask an administrator of this computer." :
             (!number(state,@"wireless") ? @"Turn on Wi-Fi to see the networks around you." : nil));
-        NSSwitch *radio=[self check:@"Enable Wi-Fi" detail:wifiSub key:@"wireless" on:number(state,@"wireless")];
+        NSSwitch *radio=[self check:@"Wi-Fi" detail:wifiSub key:@"wireless" on:number(state,@"wireless")];
         [radio setEnabled:!busy && number(state,@"wifiHardware") && number(state,@"wifiAllowed")];
-    } else [self help:@"This computer has no Wi-Fi adapter."];
+    } else [self row:@"Wi-Fi" detail:@"This computer has no Wi-Fi adapter"];
 
     NSMutableArray *actions=[NSMutableArray array];
     if (field(state,@"wireless")) {
-        NSButton *scan=[self button:@"Scan for Wi-Fi" key:@"scan"], *profiles=[self button:@"Saved networks" key:@"saved"];
+        NSButton *scan=[self button:@"Search for networks" key:@"scan"], *profiles=[self button:@"Saved networks" key:@"saved"];
         [scan setEnabled:ready]; [profiles setEnabled:!busy];
         [actions addObject:scan]; [actions addObject:profiles];
     }
@@ -6310,7 +6309,7 @@ static BOOL wholeState(id message) {
     for (NSString *name in field(d,@"names"))
         [monitors addObject:several ? [NSString stringWithFormat:@"%d · %@",(int)[monitors count]+1,name] : name];
     [[self choice:@"Monitor" key:@"display.select" items:monitors index:number(d,@"selected")] setEnabled:live];
-    [[self check:@"Enable display" key:@"display.enable" on:number(d,@"enabled")] setEnabled:live];
+    [[self check:@"Use this display" key:@"display.enable" on:number(d,@"enabled")] setEnabled:live];
     if (number(d,@"enabled")) {
         [[self choice:@"Resolution and rate" key:@"display.mode" items:field(d,@"modes") index:number(d,@"mode")] setEnabled:live];
         NSArray *scales=field(d,@"scale_labels");
@@ -6811,7 +6810,7 @@ static BOOL wholeState(id message) {
         [self help:@"No Bluetooth adapter detected on this computer."];
         return;
     }
-    [self check:@"Enable Bluetooth" key:@"bluetooth.power" on:powered];
+    [self check:@"Bluetooth" key:@"bluetooth.power" on:powered];
     NSString *adapterName=[text(bt,@"name") length] ? text(bt,@"name") : @"Bluetooth";
     NSString *adapterDetail=powered ?
         (number(bt,@"discoverable") ? [adapterName stringByAppendingString:@" · Visible while this page is open"] :
@@ -6826,7 +6825,7 @@ static BOOL wholeState(id message) {
     [self heading:@"My Devices"];
     NSArray *mine=field(bt,@"myDevices");
     if (![mine count]) {
-        [self help:@"No paired devices yet. Scan below to add headphones, speakers, keyboards, or mice."];
+        [self help:@"No paired devices yet. Search below to add headphones, speakers, a keyboard or a mouse."];
     } else {
         for (NSDictionary *dev in mine) {
             NSString *devPath=text(dev,@"path");
@@ -6851,11 +6850,11 @@ static BOOL wholeState(id message) {
     }
 
     [self heading:@"Nearby Devices"];
-    NSButton *scanBtn=[self button:discovering ? @"Stop Scanning" : @"Scan for Devices" key:@"bluetooth.scan"];
+    NSButton *scanBtn=[self button:discovering ? @"Stop Searching" : @"Search for Devices" key:@"bluetooth.scan"];
     [self buttons:[NSArray arrayWithObject:scanBtn]];
     NSArray *nearby=field(bt,@"nearby");
     if (![nearby count]) {
-        [self help:discovering ? @"Looking for nearby Bluetooth devices…" : @"Put your accessory in pairing mode, then scan to discover it."];
+        [self help:discovering ? @"Looking for nearby Bluetooth devices…" : @"Put your device in pairing mode, often by holding its Bluetooth button, then search for it."];
     } else {
         for (NSDictionary *dev in nearby) {
             NSString *devPath=text(dev,@"path");
@@ -7426,7 +7425,7 @@ static BOOL wholeState(id message) {
     if ([text(info,@"encoder") length]) [self row:@"Video encoder" detail:text(info,@"encoder")];
 
     [self heading:@"Available Devices"];
-    NSButton *scanBtn=[self button:scanning ? @"Scanning…" : @"Scan for TVs" key:@"casting.scan"];
+    NSButton *scanBtn=[self button:scanning ? @"Searching…" : @"Search for TVs" key:@"casting.scan"];
     [scanBtn setEnabled:enabled && !scanning];
     [self buttons:[NSArray arrayWithObject:scanBtn]];
     NSArray *devs=field(info,@"devices");
@@ -7491,7 +7490,7 @@ static BOOL wholeState(id message) {
     BOOL enabled=number(cont,@"enabled");
     BOOL isolated=number(cont,@"isolated");
     BOOL scanning=number(cont,@"scanning");
-    [self check:@"Enable Continuity"
+    [self check:@"Continuity"
          detail:isolated ? @"Preview and demo sessions keep Continuity isolated from personal devices."
                          : @"Send files nearby, hand off work from your phone, browse phone files and share Phone Hotspot."
             key:@"continuity.enabled" on:enabled];
@@ -7569,7 +7568,7 @@ static BOOL wholeState(id message) {
     [self heading:@"Paired Devices"];
     NSArray *paired=field(cont,@"pairedDevices");
     if (![paired count]) {
-        [self help:@"No paired devices yet. Scan below to pair a phone or laptop with a 6-digit verification code."];
+        [self help:@"No paired devices yet. Search below to pair a phone or laptop with a 6-digit code."];
     } else {
         for (NSDictionary *dev in paired) {
             NSString *devId=text(dev,@"id");
@@ -7604,7 +7603,7 @@ static BOOL wholeState(id message) {
     }
 
     [self heading:@"Nearby Devices"];
-    NSButton *scanBtn=[self button:scanning ? @"Stop Scanning" : @"Scan for Devices" key:@"continuity.scan"];
+    NSButton *scanBtn=[self button:scanning ? @"Stop Searching" : @"Search for Devices" key:@"continuity.scan"];
     [self buttons:[NSArray arrayWithObject:scanBtn]];
     NSArray *nearby=field(cont,@"nearbyDevices");
     if (![nearby count]) {
@@ -7773,7 +7772,7 @@ static BOOL wholeState(id message) {
     BOOL enabled=number(info,@"enabled");
     NSString *offSub=number(info,@"managed") ? @"Recall and suggestions are off. Turn on assistance to choose sources."
         : @"Enables topic search across your chosen local sources.";
-    [self check:@"Enable on-device assistance" detail:enabled ? nil : offSub key:@"ambient.enabled" on:enabled];
+    [self check:@"On-device assistance" detail:enabled ? nil : offSub key:@"ambient.enabled" on:enabled];
     if (enabled) {
         [self check:@"Pause assistance"
              detail:@"Temporarily stops searches and suggestions without clearing your index."

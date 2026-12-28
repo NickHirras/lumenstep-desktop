@@ -3005,7 +3005,7 @@ class DictationController:
         if self.state != 'idle' or self._stopped:
             return False
         if not self.config.enabled:
-            self._last_note = 'Enable Voice Dictation in System Settings → Input Devices → Dictation.'
+            self._last_note = 'Turn on Voice Dictation in System Settings → Input Devices → Dictation.'
             self._emit_settings_change()
             return False
         if self.is_locked():

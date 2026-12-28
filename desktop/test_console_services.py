@@ -365,7 +365,7 @@ class ConsoleServices(unittest.TestCase):
         data = self.call('power')
         self.assertEqual(data['lines'], [
             '82% · 3 hr left · On battery · 11.8 W', 'Battery  92% health · 214 cycles · 80% limit',
-            'On Battery · Display off 5 min · Lock 1 min · Sleep Never', 'Power profile  balanced',
+            'On Battery · Display off 5 min · Lock 1 min · Suspend Never', 'Power profile  balanced',
             'Brightness  60%', 'Keyboard brightness  40%', 'Battery Saver  Off · Automatic at 20%',
             'Stay awake  Keep Awake · 45 min left · Auto: Assistant, SSH session'])
         self.assertTrue(data['discharging'])
@@ -375,7 +375,7 @@ class ConsoleServices(unittest.TestCase):
                    autoAwakeReasons=['Claude Code'], effectiveKeepAwake=True)
         data = self.call('power')
         self.assertEqual(data['lines'], ['AC Power · Desktop',
-                                         'Plugged In · Display off 5 min · Lock 1 min · Sleep Never',
+                                         'Plugged In · Display off 5 min · Lock 1 min · Suspend Never',
                                          'Power profile  TLP', 'Stay awake  Auto: Claude Code'])
         self.assertIsNone(data['brightness'])
         self.assertNotIn('/power saver on', dict(device_actions(data)))

@@ -956,7 +956,7 @@ class BluetoothService:
         def done(ok, msg):
             if not ok:
                 self._discovery_owned = False
-                self._error = 'Could not start Bluetooth scanning.'
+                self._error = 'Could not search for Bluetooth devices. Turn Bluetooth off and on, then try again.'
                 self._rebuild()
             else:
                 self.refresh()

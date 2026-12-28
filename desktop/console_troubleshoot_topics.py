@@ -101,7 +101,7 @@ def bluetooth(fetch, personal):
         lines.append('Wait for the connection to settle, then refresh.')
         draft = '/watch bluetooth'
     elif not rows:
-        lines.append('Put the device in pairing mode, then choose Scan for Devices in Bluetooth settings.')
+        lines.append('Put the device in pairing mode, then choose Search for Devices in Bluetooth settings.')
     else:
         candidates = [row for row in rows if row.get('action') == 'connect' and row.get('connected') is False
                       and row.get('target') and row['target'].startswith('@bt-')]

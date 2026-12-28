@@ -148,7 +148,7 @@ class Dashboards(unittest.TestCase):
     def test_power_readings_and_rows_fit_every_width(self):
         dash = self.power()
         text = self.draw(dash)
-        for part in ('82%', '11.8 W', '92% health', '214 cycles', '80% limit', 'On Battery', 'Sleep 15 min',
+        for part in ('82%', '11.8 W', '92% health', '214 cycles', '80% limit', 'On Battery', 'Suspend 15 min',
                      'Display brightness', '60%', 'Keyboard backlight', 'Auto: Claude Code', 'Balanced',
                      'Battery Saver', 'Open Power Settings', 'Keep Awake 1 hr'):
             self.assertIn(part, text)

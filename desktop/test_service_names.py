@@ -122,6 +122,17 @@ class ServiceNames(unittest.TestCase):
             self.assertIn('sleep', words, key)
             self.assertIn('suspend', words, key)
 
+    def test_a_switch_is_named_for_what_it_turns_on(self):
+        """“Enable Wi-Fi” reads as an order. The switch already says on or off, so its label is the thing."""
+        shown, searched = self.settings_words()
+        order = re.compile(r'^(?:Enable|Disable|Scan|Stop Scanning|Scanning)\b')
+        kept = {'Enable Full Access', 'Enable Full Access (Unsupervised Mode)?'}    # a decision, in a confirmation
+        self.assertEqual([text for text in shown if order.match(text) and text not in kept and '%@' not in text], [])
+        self.assertEqual([name for name, _ in searched.values() if order.match(name)], [])
+        for key, words in {'wireless': 'enable', 'scan': 'scan', 'bluetooth.power': 'enable', 'bluetooth.scan': 'scan',
+                           'casting.scan': 'scan', 'continuity.enabled': 'enable'}.items():
+            self.assertIn(words, searched[key][1], key)
+
     def test_the_rule_reads_what_it_should(self):
         self.assertEqual(trouble('Contacting NetworkManager…'), 'names a service')
         self.assertEqual(trouble('Could not change power mode. Check power-profiles-daemon permissions.'), 'names a service')

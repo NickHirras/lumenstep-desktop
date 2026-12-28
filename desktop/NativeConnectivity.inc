@@ -1482,7 +1482,7 @@ static void castDrawWords(NSString *words, CGFloat x, CGFloat y, CGFloat width, 
     connDrawCastGlyph(left + 10, top + 12, 18.0, hasActiveSession ? accentText : ink);
     shellText(@"Cast", NSMakeRect(left + 26, top + 1, inner - 110, 22), shellFont(14, YES, ink));
     if (number(state, @"scanning")) {
-        shellText(@"Scanning…", NSMakeRect(left + inner - 80, top + 3, 80, 18), shellFont(11.5, NO, muted));
+        shellText(@"Searching…", NSMakeRect(left + inner - 80, top + 3, 80, 18), shellFont(11.5, NO, muted));
     }
     top += 34;
 

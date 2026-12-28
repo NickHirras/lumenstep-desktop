@@ -1351,7 +1351,7 @@ class ContinuityService:
         if mode not in VISIBILITY_MODES:
             raise ValueError(f'Invalid visibility mode: {mode}')
         if not self.enabled and mode != 'hidden':
-            raise ValueError('Enable Continuity before changing visibility')
+            raise ValueError('Turn on Continuity before changing visibility')
         if self.locked and mode == 'everyone':
             raise ValueError('Cannot enable temporary visibility while locked')
         self.visibility = mode
@@ -1489,7 +1489,7 @@ class ContinuityService:
     ) -> dict:
         """Initiate mutual 6-digit verification code pairing (`Cancel` default)."""
         if not self.enabled:
-            raise ValueError('Enable Continuity before pairing a device')
+            raise ValueError('Turn on Continuity before pairing a device')
         if self.locked:
             raise ValueError('Unlock the screen before pairing a device')
         if not isinstance(peer_id, str) or not _SAFE_ID_RE.fullmatch(peer_id):

@@ -284,7 +284,7 @@ def _advice(topic, data):
         if data.get('internet') != 'Full':
             return 'Check Network Settings for a disconnected link or a sign-in page.'
     if topic == 'bluetooth' and not data.get('powered'):
-        return ('Enable Bluetooth in Settings.' if data.get('present') else
+        return ('Turn on Bluetooth in Settings.' if data.get('present') else
                 'No adapter reported. Check the adapter or hardware radio switch.')
     if topic == 'displays' and not any(o.get('enabled') for o in data.get('outputs', ())):
         return 'No enabled output reported. Check the cable and Display Settings.'

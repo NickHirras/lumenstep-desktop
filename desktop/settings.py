@@ -2183,7 +2183,7 @@ class Settings:
                 setattr(self, 'networks' if key == 'scan' else 'saved', result.result())
                 if not quiet:
                     say(self, '' if result.result() else
-                        'No saved Wi-Fi networks.' if key == 'saved' else 'No networks found. Try scanning again.', key)
+                        'No saved Wi-Fi networks.' if key == 'saved' else 'No networks found. Move closer to your router and search again.', key)
             else:
                 self.saved = []
                 if key == 'wireless':

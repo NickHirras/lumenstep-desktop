@@ -224,7 +224,7 @@ def check_touchscreen_tab(d: Driver):
     )
     push(d, inputs=touch_inputs, extra=extra)
     names = d.names()
-    assert 'Touchscreen' in names and 'Enable touchscreen' in names, names
+    assert 'Touchscreen' in names, names
     assert 'Press and hold for secondary click' in names, names
     assert 'Automatic screen rotation' in names, names
     d.shot('touchscreen-light')

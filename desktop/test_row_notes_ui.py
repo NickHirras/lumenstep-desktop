@@ -479,13 +479,13 @@ def check_network(d):
               dict(id='00:11:22:33:44:77', name='Campus', bars=3, state='editor')]
     page = Page(d, 'network', manager=1, canScan=0, wireless=0, wifiHardware=1, wifiAllowed=1, connection='Wired',
                 internet='Full', ip='192.0.2.10', gateway='192.0.2.1', networks=[], saved=[])
-    assert 'Scan for Wi-Fi' in d.names()
+    assert 'Search for networks' in d.names()
     # The page looks around by itself, once, as soon as Wi-Fi is on.
     expect(page.show(canScan=1, wireless=1), 'scan')
     page.answer('Looking for networks…', 'scan', networkBusy=1)
     page.under('scan', 'Looking for networks…')
-    assert not page.answer('No networks found. Try scanning again.', 'scan', networkBusy=0)
-    page.under('scan', 'No networks found. Try scanning again.')
+    assert not page.answer('No networks found. Move closer to your router and search again.', 'scan', networkBusy=0)
+    page.under('scan', 'No networks found. Move closer to your router and search again.')
     page.strip()
     failed = "Couldn't look for networks. Try again."
     page.answer(failed, 'scan', error=True)
