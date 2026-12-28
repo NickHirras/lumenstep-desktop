@@ -45,7 +45,7 @@ static NSString *programTimeText(LMTrack *t) {
     NSTimeZone *tz=[NSTimeZone localTimeZone];
     NSDate *start=[NSDate dateWithTimeIntervalSince1970:[[[t source] objectForKey:@"start"] doubleValue]];
     NSDate *end=[NSDate dateWithTimeIntervalSince1970:[[[t source] objectForKey:@"end"] doubleValue]];
-    if (live) return [@"● Live until " stringByAppendingString:LMFormatTime(end,tz,NO)];
+    if (live) return [@"Live until " stringByAppendingString:LMFormatTime(end,tz,NO)];
     NSString *today=[[NSDate date] descriptionWithCalendarFormat:@"%Y-%m-%d" timeZone:tz locale:nil];
     NSString *day=[[start descriptionWithCalendarFormat:@"%Y-%m-%d" timeZone:tz locale:nil] isEqual:today]?@"Today":
         [start descriptionWithCalendarFormat:@"%a" timeZone:tz locale:nil];
@@ -168,6 +168,12 @@ typedef enum {
     MGPlay, MGHome, MGPodcast, MGRadio, MGDownload, MGBook, MGServices,
 } MusicGlyph;
 
+// LMLine takes the light palette's colors and finds the dark ones itself. The ink here is already the one to use.
+static void drawLine(CGFloat x, CGFloat y, CGFloat x2, CGFloat y2, int hex, CGFloat width) {
+    NSBezierPath *line=[NSBezierPath bezierPath];
+    [line moveToPoint:NSMakePoint(x,y)]; [line lineToPoint:NSMakePoint(x2,y2)];
+    strokePath(line,hex,width);
+}
 static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
     CGFloat cx = NSMidX(r), cy = NSMidY(r);
     CGFloat s = MIN(NSWidth(r), NSHeight(r));
@@ -182,16 +188,16 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
             return;
         case MGBook:
             for (int i=-1;i<=1;i+=2) {
-                LMLine(cx,cy+6,cx+7*i,cy+4,hex,1.6);
-                LMLine(cx+7*i,cy+4,cx+7*i,cy-6,hex,1.6);
-                LMLine(cx+7*i,cy-6,cx,cy-4,hex,1.6);
+                drawLine(cx,cy+6,cx+7*i,cy+4,hex,1.6);
+                drawLine(cx+7*i,cy+4,cx+7*i,cy-6,hex,1.6);
+                drawLine(cx+7*i,cy-6,cx,cy-4,hex,1.6);
             }
-            LMLine(cx,cy-4,cx,cy+6,hex,1.6);
+            drawLine(cx,cy-4,cx,cy+6,hex,1.6);
             return;
         case MGHome:
             for (int i=-2;i<=2;i++) {
                 CGFloat h=3+(i==0?4:i==-1?2:0);
-                LMLine(cx+i*3,cy-h,cx+i*3,cy+h,hex,1.8);
+                drawLine(cx+i*3,cy-h,cx+i*3,cy+h,hex,1.8);
             }
             return;
         case MGPodcast:
@@ -208,12 +214,12 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
                     strokePath(arc,hex,1.5);
                 }
             }
-            LMLine(cx,cy-1,cx,cy+(g==MGPodcast?7:1),hex,2.5);
+            drawLine(cx,cy-1,cx,cy+(g==MGPodcast?7:1),hex,2.5);
             return;
         case MGDownload:
-            LMLine(cx,cy-7,cx,cy+3,hex,1.6);
-            LMLine(cx-4,cy-1,cx,cy+3,hex,1.6); LMLine(cx+4,cy-1,cx,cy+3,hex,1.6);
-            LMLine(cx-6,cy+6,cx+6,cy+6,hex,1.6);
+            drawLine(cx,cy-7,cx,cy+3,hex,1.6);
+            drawLine(cx-4,cy-1,cx,cy+3,hex,1.6); drawLine(cx+4,cy-1,cx,cy+3,hex,1.6);
+            drawLine(cx-6,cy+6,cx+6,cy+6,hex,1.6);
             return;
         case MGPlay: {
             [p moveToPoint:NSMakePoint(cx - s * 0.26, cy - s * 0.34)];
@@ -255,7 +261,7 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
         case MGQueue:
         case MGPlaylist: {
             for (int i = -1; i <= 1; i++) {
-                LMLine(cx - 6, cy + i * 4.0, cx + 6, cy + i * 4.0, hex, 1.6);
+                drawLine(cx - 6, cy + i * 4.0, cx + 6, cy + i * 4.0, hex, 1.6);
             }
             return;
         }
@@ -442,11 +448,11 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
     if (![t isKindOfClass:[LMTrack class]] || ![t source]) return nil;
     NSString *kind = [[t source] objectForKey:@"kind"];
     if ([kind isEqual:@"portal"]) return @"Connect…";
-    if ([self current:i]) return @"● Playing";
+    if ([self current:i]) return @"Playing";
     BOOL active = (i == lmHoverRow) || [[rowSelection indexes] containsIndex:i];
     if (!active) return nil;
-    if ([t isProgram]) return [t isLiveProgram] ? @"▶ Listen" : @"Details";
-    if ([t isStation] || [t isEpisode] || [kind isEqual:@"song"]) return @"▶ Play";
+    if ([t isProgram]) return [t isLiveProgram] ? @"Listen" : @"Details";
+    if ([t isStation] || [t isEpisode] || [kind isEqual:@"song"]) return @"Play";
     if ([t isShow]) return @"Episodes";
     if ([kind isEqual:@"shelf"]) return @"Browse";
     if ([kind isEqual:@"volume"]) return @"Chapters";
@@ -459,7 +465,7 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
     if (NSWidth(r)-2*LMSpace3-50 <= 340*s) return NSZeroRect;
     LMTrack *t = [items objectAtIndex:i];
     CGFloat end = [self hasStarForTrack:t] ? (NSMaxX(r)-LMSpace3-36*s) : (NSMaxX(r)-LMSpace3);
-    CGFloat w = ([act isEqual:@"Connect…"] || [act isEqual:@"● Playing"] ? 90 : 78) * s;
+    CGFloat w = ([act isEqual:@"Connect…"] || [act isEqual:@"Playing"] ? 90 : 78) * s;
     CGFloat h = 26 * s;
     return NSMakeRect(end-w, round(NSMidY(r)-h/2), w, h);
 }
@@ -645,8 +651,8 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
                 NSString *act=[self actionTitleForRow:i];
                 NSRect pill=[self actionRectForRow:i title:act];
                 if (!NSIsEmptyRect(pill)) {
-                    BOOL livePill=[act isEqual:@"● Playing"];
-                    BOOL primaryPill=[act isEqual:@"Connect…"] || [act isEqual:@"▶ Play"] || [act isEqual:@"▶ Listen"];
+                    BOOL livePill=[act isEqual:@"Playing"];
+                    BOOL primaryPill=[act isEqual:@"Connect…"] || [act isEqual:@"Play"] || [act isEqual:@"Listen"];
                     NSBezierPath *bp=[NSBezierPath bezierPathWithRoundedRect:pill xRadius:LMRadiusControl yRadius:LMRadiusControl];
                     [LMRawColor(livePill?p.accentSoft:p.controlBg) setFill]; [bp fill];
                     [LMRawColor((livePill || selected)?p.accentBorder:p.outline) setStroke];
@@ -713,8 +719,9 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
                 label([t album],NSMakeRect(a,y-12*s,end-a-12,24*s),body,NO,p.mutedStrong);
                 end=a;
             }
-            NSString *title = [t isFavorite] ? [@"♥  " stringByAppendingString:[t title]] : [t title];
-            label(title,NSMakeRect(x,y-21*s,end-x-8,22*s),body,YES,ink);
+            CGFloat mark=[t isFavorite]?22*s:0;
+            if (mark) LMDrawStar(NSMakeRect(x,y-18*s,16*s,16*s),YES,p,p.canvas);
+            label([t title],NSMakeRect(x+mark,y-21*s,end-x-mark-8,22*s),body,YES,ink);
             label([t artist],NSMakeRect(x,y+s,end-x-8,20*s),small,NO,p.mutedStrong);
         }
     }
@@ -784,7 +791,7 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
     [prev setEnabled:[c->playbackQueue count]>0]; [next setEnabled:[c canNext]];
     [play setEnabled:[c allowed:@selector(togglePlayPause:)]];
     LMPalette p = LMPaletteCurrent();
-    [shuffle configure:@"Shuffle" label:c->shuffleEnabled?@"✓ Shuffle":@"Shuffle" selected:c->shuffleEnabled palette:p];
+    [shuffle configure:@"Shuffle" label:c->shuffleEnabled?@"Shuffle on":@"Shuffle" selected:c->shuffleEnabled palette:p];
     NSString *mode=c->repeatMode==LMRepeatOne?@"Repeat 1":c->repeatMode==LMRepeatAll?@"Repeat all":@"Repeat";
     [repeat configure:mode label:mode selected:c->repeatMode!=LMRepeatOff palette:p];
     LMTrack *track=[c->engine currentTrack];
@@ -904,8 +911,8 @@ static NSString *fieldName(int i) {
     }
     if (![c->stageScroll isHidden]) {
         NSRect r=[c->stageScroll frame];
-        CGFloat x=r.origin.x+LMPageInset(r.size.width)+([c->back isHidden]?0:72);
-        CGFloat y=r.origin.y-([c->actions[0] isHidden]?60:104);
+        CGFloat x=r.origin.x+LMPageInset(r.size.width)+([c->back isHidden]?0:74+LMSpace3);
+        CGFloat y=r.origin.y-104;
         label(c->sectionName,NSMakeRect(x,y,NSMaxX(r)-x-16,36),LMTypeTitleSize,YES,p.ink);
         double total=0;
         for (LMTrack *t in c->tracks) total+=[t duration];
