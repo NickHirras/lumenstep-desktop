@@ -314,6 +314,16 @@ def guide(directory=None, refresh=False):
                 missing=missing)
 
 
+def stations(args):
+    query = '/json/stations/search?' + urlencode(args)
+    try:
+        return json.loads(read(RADIO + query))
+    except (OSError, ValueError, http.client.HTTPException):
+        if TEST:
+            raise
+        return json.loads(read('https://de2.api.radio-browser.info' + query))
+
+
 def directory(kind, term):
     term = term.strip()
     if term.startswith(('https://', 'http://')):
@@ -353,13 +363,15 @@ def directory(kind, term):
                     result[st['id']] = st
                 if len(result) >= 12:
                     break
-        query = '/json/stations/search?' + urlencode(args)
-        try:
-            rows = json.loads(read(RADIO + query))
-        except (OSError, ValueError, http.client.HTTPException):
-            if TEST:
-                raise
-            rows = json.loads(read('https://de2.api.radio-browser.info' + query))
+        rows = stations(args)
+        # Someone who types “jazz” or “Vermont” means the music or the place.
+        for other in () if rows or band or field != 'name' or not value.strip() else ('tag', 'state'):
+            del args[field]
+            field = other
+            args[field] = value.strip()
+            rows = stations(args)
+            if rows:
+                break
     for row in rows:
         try:
             if kind == 'shows':

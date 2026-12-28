@@ -259,6 +259,17 @@ class Test(unittest.TestCase):
         self.assertEqual(first['notes'], 'Meet the astronomers.')
         self.assertIn('0:15  Moonrise', sources.run(dict(action='details', item=first)))
         self.assertEqual(len(sources.directory('radio', 'tag:jazz')), 3)
+        # A plain word looks for the name first, then the kind of music, then the place.
+        asked = []
+
+        def only_places(url, *_):
+            query = parse_qs(urlsplit(url).query)
+            asked.append([key for key in ('name', 'tag', 'state') if key in query])
+            return json.dumps([dict(name='Green Mountain', url_resolved=base + '/audio')] if 'state' in query else [])
+
+        with patch.object(sources, 'read', side_effect=only_places):
+            self.assertEqual([r['title'] for r in sources.directory('radio', 'Vermont')], ['Green Mountain'])
+        self.assertEqual(asked, [['name'], ['tag'], ['state']])
         opml = Path('/tmp/shows.opml')
         opml.write_text(f'<opml><body><outline><outline xmlUrl="{base}/feed"/><outline xmlUrl="{base}/feed"/></outline></body></opml>')
         self.assertEqual([x['id'] for x in sources.opml(opml)], [show['id']])
