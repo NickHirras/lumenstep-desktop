@@ -29,6 +29,7 @@ typedef enum {
     BOOL read;
     BOOL favorite;
     NSInteger readingMinutes;
+    BOOL undated; // the feed gives no date, so this is when it was first seen
     NSArray *categories;
 }
 
@@ -59,7 +60,8 @@ typedef enum {
 - (NSString *)contentHTML;
 - (void)setContentHTML:(NSString *)html;
 - (NSString *)plainText;
-- (void)refreshPlainTextAndReadingTime;
+- (void)refreshPlainTextAndReadingTime; // done when it is first asked for
+- (BOOL)hasPlainText;
 - (NSDate *)publishedAt;
 - (void)setPublishedAt:(NSDate *)d;
 - (BOOL)isRead;
@@ -145,12 +147,17 @@ typedef enum {
 + (NSString *)defaultStoragePath;
 + (int)accentColorForSeed:(NSString *)seed;
 + (BOOL)isSafeWebURL:(NSString *)urlString;
+// The address for what a person typed: "example.org/feed" and "feed://…" too, or nil.
++ (NSString *)webURLFromTyped:(NSString *)typed;
 
 - (id)initWithStoragePath:(NSString *)path;
 - (NSString *)storagePath;
 - (BOOL)claimLibrary;
 - (BOOL)loadOrSeedDemo;
 - (BOOL)saveToDisk:(NSString **)errorOut;
+// What saveToDisk: writes, taken now, to be written on another thread.
+- (NSDictionary *)snapshot;
++ (BOOL)writeSnapshot:(NSDictionary *)root toPath:(NSString *)path;
 - (void)seedDemoLibrary;
 
 - (NSArray *)feeds;

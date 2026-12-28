@@ -1,8 +1,58 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 - (BOOL)saveLibrary {
+    // A write that is under way holds an older library. It must not land on this one.
+    [saveLock lock];
+    saveCount++;
     saveFailed = ![store saveToDisk:NULL];
+    [saveLock unlock];
+    saveSoon = NO;
     [self updateStatus];
     return !saveFailed;
+}
+// For what happens often: reading along, and hundreds of feeds that come in.
+// A large library takes too long to write for the main thread.
+- (void)saveLibrarySoon {
+    if (saveSoon || [store libraryUnreadable]) return;
+    saveSoon = YES;
+    [self performSelector:@selector(writeLibrary) withObject:nil afterDelay:0.4];
+}
+- (void)writeLibrary {
+    if (!saveSoon) return;
+    if (saveRunning) { [self performSelector:@selector(writeLibrary) withObject:nil afterDelay:0.4]; return; }
+    saveSoon = NO;
+    saveRunning = YES;
+    [NSThread detachNewThreadSelector:@selector(writeSnapshot:) toTarget:self withObject:
+        [NSArray arrayWithObjects:[store snapshot], [store storagePath], [NSNumber numberWithUnsignedInteger:saveCount], nil]];
+}
+- (void)writeSnapshot:(NSArray *)request {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    [saveLock lock];
+    BOOL old = [[request lastObject] unsignedIntegerValue] != saveCount;
+    BOOL ok = old || [LRStore writeSnapshot:[request firstObject] toPath:[request objectAtIndex:1]];
+    [saveLock unlock];
+    [self performSelectorOnMainThread:@selector(wroteLibrary:)
+        withObject:[NSArray arrayWithObjects:[NSNumber numberWithBool:ok], [NSNumber numberWithBool:old], nil] waitUntilDone:NO];
+    [pool drain];
+}
+- (void)wroteLibrary:(NSArray *)result {
+    saveRunning = NO;
+    if ([[result lastObject] boolValue]) return;
+    BOOL failed = ![[result firstObject] boolValue];
+    if (failed == saveFailed) return;
+    saveFailed = failed;
+    [self updateStatus];
+}
+// Searching reads the text of every article. Prepare it while nothing else happens.
+- (void)prepareText {
+    NSTimeInterval until = [NSDate timeIntervalSinceReferenceDate] + 0.008;
+    for (LRFeed *feed in [store feeds])
+        for (LRArticle *article in [feed articles]) {
+            if ([article hasPlainText]) continue;
+            [article plainText];
+            if ([NSDate timeIntervalSinceReferenceDate] < until) continue;
+            [self performSelector:@selector(prepareText) withObject:nil afterDelay:0.05];
+            return;
+        }
 }
 - (void)updateStatus {
     if (!status) return;
@@ -14,8 +64,8 @@
     BOOL busy = [fetcher isBusy], error = saveFailed || failure || bannerIsError || [store libraryUnreadable];
     NSString *message = bannerText, *action = nil;
     SEL selector = @selector(retry:);
-    if ([store libraryUnreadable]) message = @"Library unreadable. Original preserved. Check Library.plist and reopen.";
-    else if (saveFailed) { message = @"Changes not saved. Check available space and permissions."; action = @"Retry"; }
+    if ([store libraryUnreadable]) message = @"Your feeds could not be read, so Reader leaves them as they are. Restore the file “Library.plist” from a backup, then open Reader again.";
+    else if (saveFailed) { message = @"Your changes could not be saved. Check that there is space left, then try again."; action = @"Retry"; }
     else if (busy) {
         if (canceling) message = @"Canceling refresh…";
         else if (started <= 1 && completed == 0 && selectedFeedId)
@@ -81,6 +131,13 @@
     if (text && !error) [self performSelector:@selector(dismissBanner:) withObject:nil afterDelay:LMTimeToast/1000.];
 }
 - (void)dismissBanner:(id)sender { [self setBanner:nil isError:NO]; }
+// Many feeds come in one after another. Redraw the list once for all of them.
+- (void)reloadSoon {
+    if (reloadDue) return;
+    reloadDue = YES;
+    [self performSelector:@selector(reloadNow) withObject:nil afterDelay:[[store feeds] count] > 20 ? 0.25 : 0];
+}
+- (void)reloadNow { reloadDue = NO; [self reload]; }
 - (void)startFetchForFeed:(LRFeed *)feed {
     if (!feed || [feed isFetching] || [feed isDemoOnly] || canceling || [fetcher isOfflineMode]) return;
     if (!activity) {
@@ -99,7 +156,7 @@
     [refresh acknowledgePress];
     for (LRFeed *feed in [store feeds]) [self startFetchForFeed:feed];
     if (![fetcher isBusy]) [self setBanner:[fetcher isOfflineMode] ? @"Offline · Showing downloaded articles" :
-        @"Subscribe to an RSS or Atom feed to get updates" isError:NO];
+        @"Subscribe to a site to get its articles" isError:NO];
 }
 - (void)refreshSelectedFeed:(id)sender {
     LRFeed *feed = [store feedWithId:selectedFeedId];
@@ -133,9 +190,12 @@
                 if ([[parsed subtitle] length]) [feed setSubtitle:[parsed subtitle]];
                 if ([[parsed siteURL] length]) [feed setSiteURL:[parsed siteURL]];
                 [feed mergeArticles:[parsed articles]];
+                if ([result foundURL] && ![store feedWithURL:[result foundURL]]) [feed setFeedURL:[result foundURL]];
+                [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(prepareText) object:nil];
+                [self performSelector:@selector(prepareText) withObject:nil afterDelay:1];
             }
-        } else [feed setLastError:[result errorMessage] ?: @"Refresh failed"];
-        [self saveLibrary]; [self reload];
+        } else [feed setLastError:[result errorMessage] ?: @"The feed could not be loaded. Try again later."];
+        [self saveLibrarySoon]; [self reloadSoon];
     }
     if (![fetcher isBusy]) {
         [activity finish]; activity = nil;
@@ -155,7 +215,7 @@
     if (review) { [review cancel:nil]; return NO; }
     if ([self isTypePopoverOpen]) [self dismissTypePopover:NO];
     if (form) { [self cancelForm:nil]; return NO; }
-    if (saveFailed && ![self saveLibrary]) return NO;
+    if ((saveFailed || saveSoon || saveRunning) && ![self saveLibrary]) return NO;
     [[NSUserDefaults standardUserDefaults] setObject:[window utilityGeometry] forKey:@"ReaderWindow"];
     [self cancelRefresh:nil];
     [self endSummary];
@@ -189,10 +249,10 @@
     [subscribe acknowledgePress];
     [editingFeedId release];
     editingFeedId = nil;
-    LMForm *nextForm = [[[LMForm alloc] initWithFrame:[surface bounds] title:@"Subscribe to a feed" action:@"Subscribe"
-        resultExample:@"Enter an HTTP or HTTPS feed address." delegate:self] autorelease];
-    NSTextField *url = [nextForm addField:@"url" label:@"Feed address" required:YES value:@""
-        help:@"RSS or Atom, for example https://example.org/feed.xml" remedy:@"Enter an HTTP or HTTPS feed address."];
+    LMForm *nextForm = [[[LMForm alloc] initWithFrame:[surface bounds] title:@"Subscribe to a site" action:@"Subscribe"
+        resultExample:@"Enter a web address, for example example.org." delegate:self] autorelease];
+    NSTextField *url = [nextForm addField:@"url" label:@"Site or feed address" required:YES value:@""
+        help:@"The address of a site or of its feed, for example example.org" remedy:@"Enter a web address, for example example.org."];
     [nextForm addField:@"title" label:@"Custom title" required:NO value:@"" help:@"Leave blank to use the feed title." remedy:@"Check the value and try again."];
     [nextForm addField:@"folder" label:@"Folder" required:NO value:folder ?: [[store feedWithId:selectedFeedId] folderName] ?: @"Subscriptions"
         help:@"Enter an existing or new folder name." remedy:@"Check the value and try again."];
@@ -206,9 +266,9 @@
     [editingFeedId release];
     editingFeedId = [selectedFeedId copy];
     LMForm *nextForm = [[[LMForm alloc] initWithFrame:[surface bounds] title:@"Feed settings" action:@"Save"
-        resultExample:@"Enter an HTTP or HTTPS feed address." delegate:self] autorelease];
+        resultExample:@"Enter a web address, for example example.org." delegate:self] autorelease];
     [nextForm addField:@"url" label:@"Feed address" required:YES value:[feed feedURL] ?: @""
-        help:@"RSS or Atom address for this subscription." remedy:@"Enter an HTTP or HTTPS feed address."];
+        help:@"The address of the site or of its feed." remedy:@"Enter a web address, for example example.org."];
     NSTextField *titleField = [nextForm addField:@"title" label:@"Custom title" required:NO
         value:[feed hasCustomTitle] ? ([feed title] ?: @"") : @""
         help:@"Leave blank to use the publisher's feed title." remedy:@"Check the value and try again."];
@@ -219,7 +279,7 @@
 }
 
 - (BOOL)form:(LMForm *)sender acceptsValue:(NSString *)value forKey:(NSString *)key {
-    return ![key isEqual:@"url"] || [LRStore isSafeWebURL:value];
+    return ![key isEqual:@"url"] || [LRStore webURLFromTyped:value];
 }
 - (void)cancelForm:(id)sender {
     [window makeFirstResponder:nil];
@@ -243,8 +303,8 @@
     [window makeFirstResponder:page==LMDetail ? (NSView *)articleTextView : page==LMNavigation ? (NSView *)sidebar : (NSView *)list];
 }
 - (void)submitForm:(LMForm *)sender {
-    NSString *url = [sender stringForKey:@"url"];
-    if (![LRStore isSafeWebURL:url]) return;
+    NSString *url = [LRStore webURLFromTyped:[sender stringForKey:@"url"]];
+    if (!url) return;
     NSString *title = [sender stringForKey:@"title"], *name = [sender stringForKey:@"folder"];
     NSString *editId = editingFeedId ? [[editingFeedId retain] autorelease] : nil;
     [self cancelForm:nil];
@@ -278,7 +338,7 @@
 }
 - (BOOL)subscribeToURL:(NSString *)url title:(NSString *)title folder:(NSString *)name {
     LRFeed *feed = [store addFeedWithURL:url title:title folder:name];
-    if (!feed) { [self setBanner:@"Enter an HTTP or HTTPS address" isError:YES]; return NO; }
+    if (!feed) { [self setBanner:@"Enter a web address, for example example.org" isError:YES]; return NO; }
     if ([title length]) [feed setCustomTitle:YES];
     BOOL saved = [self saveLibrary];
     [self choose:feed]; [self showList:nil]; [sidebar revealSelection];

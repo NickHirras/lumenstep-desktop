@@ -38,7 +38,9 @@ launch() {
 }
 close_app() {
     wtype -M ctrl -s 100 -k w -s 100 -m ctrl
-    if ! timeout 6 tail --pid="$pid" -s .1 -f /dev/null; then
+    # tail --pid opens /dev/null for writing in some containers, which fails there.
+    for _ in {1..60}; do kill -0 "$pid" 2>/dev/null || break; sleep .1; done
+    if kill -0 "$pid" 2>/dev/null; then
         wlrctl toplevel list
         ps -L -p "$pid" -o pid,lwp,stat,pcpu,wchan,comm
         grim /out/close-failure.png
@@ -87,6 +89,23 @@ shot loading-light
 echo 'dark 4263eb 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
 sleep .45
 shot loading-dark
+echo 'light 4263eb 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .25
+close_app
+# The address of a site leads to its feed. One without a feed says so in words.
+LUMEN_READER_DATA_DIR=/tmp/site launch reader-site -SubscribeURL http://127.0.0.1:18766/site
+for attempt in {1..30}; do
+    grep -q 'sample-rss20.xml' /tmp/site/Library.plist && break
+    sleep .15
+done
+grep -q 'sample-rss20.xml' /tmp/site/Library.plist
+close_app
+LUMEN_READER_DATA_DIR=/tmp/failed launch reader-failed -SubscribeURL http://127.0.0.1:18766/plain-site
+sleep .5
+shot failed-light
+echo 'dark 4263eb 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .45
+shot failed-dark
 echo 'light 4263eb 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
 sleep .25
 close_app
@@ -162,7 +181,7 @@ if test -f /tmp/orca-debug; then
     grep -iE 'Changing locus of focus|list item: ' /tmp/orca-debug > /out/focus.log
     grep -q 'Changing locus of focus .*Cairo Text' /out/focus.log
     grep -q 'Changing locus of focus .*Search All feeds' /out/focus.log
-    grep -q 'Changing locus of focus .*Feed address' /out/focus.log
+    grep -q 'Changing locus of focus .*Site or feed address' /out/focus.log
 fi
 if grep -Ei 'exception|unrecognized selector|assertion failed' /out/reader*.log; then exit 1; fi
 echo 'Verified native Reader launch, menu, HTTP refresh, keyboard, pointer, restart and close' >/out/passed

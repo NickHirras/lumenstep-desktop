@@ -22,6 +22,75 @@ static void check(BOOL cond, NSString *name) {
     }
 }
 
+static LRParsedFeed *parsed(NSString *xml, NSStringEncoding encoding, NSString **error) {
+    return [LRFeedParser parseData:[xml dataUsingEncoding:encoding] baseURL:@"https://example.org/" feedId:@"f" error:error];
+}
+static double epoch(NSString *date) { return [[LRFeedParser dateFromString:date] timeIntervalSince1970]; }
+
+// What people and programs really write. None of it may lose the text after it.
+static void checkBrokenFeeds(void) {
+    NSString *shown = nil;
+    NSArray *kept = [NSArray arrayWithObjects:
+        @"if a < b then REST", @"5 <6 and more REST", @"a <- b REST", @"I <3 this. REST", @"<p title=\"open>text</p>REST",
+        @"<!-- never closed <p>REST</p>", @"<input type=\"checkbox\"> done REST", @"<embed src=\"x\">REST",
+        @"<form><p>REST", @"<svg><p>REST", @"<script>if (a < b) x = '</p>';</script>REST", @"x <y REST", @"<p>REST<a hr", nil];
+    for (NSString *html in kept) {
+        shown = [[LRHTMLRenderer attributedStringFromHTML:html fontSize:14 useSerif:NO theme:LRThemeLight] string];
+        check([shown rangeOfString:@"REST"].location != NSNotFound && [[LRHTMLRenderer plainTextFromHTML:html] rangeOfString:@"REST"].location != NSNotFound,
+              [@"Text after a mistake is shown: " stringByAppendingString:html]);
+    }
+    check([[LRHTMLRenderer plainTextFromHTML:@"if a < b &amp; c"] isEqual:@"if a < b & c"], @"A less-than sign is shown as one");
+    shown = [[LRHTMLRenderer attributedStringFromHTML:@"<table><tr><td>A</td><td>1</td></tr><tr><td>B</td></tr></table>" fontSize:14 useSerif:NO theme:LRThemeLight] string];
+    check([shown isEqual:@"A   1\nB"], @"Table cells do not run together");
+    check([[LRHTMLRenderer plainTextFromHTML:@"\u0120abc \u2028x<p>\u4e20</p>"] rangeOfString:@"\u0120"].location == 0, @"Letters are not taken for spaces");
+
+    NSMutableString *hostile = [NSMutableString string];
+    for (int i = 0; i < 40000; i++) [hostile appendString:@"<a \"<!--<form><b x='"];
+    NSDate *start = [NSDate date];
+    [LRHTMLRenderer plainTextFromHTML:hostile];
+    [LRHTMLRenderer attributedStringFromHTML:hostile fontSize:14 useSerif:NO theme:LRThemeLight];
+    double took = -[start timeIntervalSinceNow];
+    printf("Hostile markup of %lu letters: %.0f ms\n", (unsigned long)[hostile length], took * 1000);
+    check(took < 2, @"Hostile markup is read in time");
+
+    LRParsedFeed *feed = parsed(@"<feed xmlns='http://www.w3.org/2005/Atom'><title>P</title>"
+        "<entry><id>one</id><title type='xhtml'><div xmlns='http://www.w3.org/1999/xhtml'>Hello <b>you</b></div></title>"
+        "<content type='xhtml'><div xmlns='http://www.w3.org/1999/xhtml'><p>First &lt;b&gt;</p><p>See <a href='https://example.org/x?a=1&amp;b=2'>this</a></p></div></content>"
+        "<source><id>planet</id><title>Elsewhere</title><updated>2001-01-01T00:00:00Z</updated></source></entry>"
+        "<entry><id>two</id><title>Second</title><source><id>planet</id></source></entry></feed>", NSUTF8StringEncoding, NULL);
+    LRArticle *first = [[feed articles] firstObject], *second = [[feed articles] lastObject];
+    check([[feed articles] count] == 2 && [[first articleId] isEqual:@"one"] && [[second articleId] isEqual:@"two"], @"Entries of a planet feed stay apart");
+    check([[first title] isEqual:@"Hello you"] && [[first plainText] isEqual:@"First <b> See this"], @"Atom XHTML content is kept");
+    check([[first contentHTML] rangeOfString:@"href=\"https://example.org/x?a=1&amp;b=2\""].location != NSNotFound, @"Atom XHTML links are kept");
+
+    NSString *head = @"<rss version='2.0'><channel><title>T</title>", *foot = @"</channel></rss>";
+    feed = parsed([NSString stringWithFormat:@"\n %@<item><title>A &nbsp;&amp; B & C</title><guid>1</guid></item>\v<item><title>Caf\u00e9 \u201cx\u201d</title><guid>2</guid></item>%@", head, foot], NSWindowsCP1252StringEncoding, NULL);
+    check([[feed articles] count] == 2 && [[[[feed articles] lastObject] title] isEqual:@"Caf\u00e9 \u201cx\u201d"] &&
+          [[[[feed articles] firstObject] title] isEqual:@"A \u00a0& B & C"], @"Usual mistakes in a feed are put right");
+    feed = parsed([NSString stringWithFormat:@"%@<item><title>Whole</title><guid>1</guid></item><item><title>Cut", head], NSUTF8StringEncoding, NULL);
+    check([[feed articles] count] == 1, @"Articles before the damaged place are kept");
+    NSString *error = nil;
+    check(!parsed(@"<opml/>", NSUTF8StringEncoding, &error) && [error rangeOfString:@"copy that address"].location != NSNotFound, @"Something else than a feed says what to do");
+
+    LRFeed *undated = [[[LRFeed alloc] initWithId:@"f" title:@"T" feedURL:@"https://example.org/f" folderName:nil] autorelease];
+    NSString *plain = [NSString stringWithFormat:@"%@<item><title>No date</title><guid>1</guid></item>%@", head, foot];
+    [undated mergeArticles:[parsed(plain, NSUTF8StringEncoding, NULL) articles]];
+    NSDate *seen = [[[[[undated articles] firstObject] publishedAt] retain] autorelease];
+    [NSThread sleepForTimeInterval:.02];
+    [undated mergeArticles:[parsed(plain, NSUTF8StringEncoding, NULL) articles]];
+    check([[undated articles] count] == 1 && [[[[undated articles] firstObject] publishedAt] isEqual:seen], @"An article without a date keeps the day it was first seen");
+
+    check(epoch(@"2026-12-14T18:30:00.25+0530") == epoch(@"2026-12-14T13:00:00Z") && epoch(@"2026-12-14T13:00:00Z") == 1797253200, @"ISO dates");
+    check(epoch(@"Mon, 14 Dec 2026 08:00 EST") == 1797253200 && epoch(@"14 Dec 26 13:00:00 GMT") == 1797253200, @"Mail dates and named zones");
+    check(epoch(@"2026-1-2") == 1767312000 && ![LRFeedParser dateFromString:@"soon"] && ![LRFeedParser dateFromString:@"2026-99-99"], @"Short and wrong dates");
+
+    check([[LRStore webURLFromTyped:@" example.org/feed "] isEqual:@"https://example.org/feed"] &&
+          [[LRStore webURLFromTyped:@"feed://example.org/x"] isEqual:@"https://example.org/x"] &&
+          [[LRStore webURLFromTyped:@"feed:http://example.org/x"] isEqual:@"http://example.org/x"], @"Addresses are taken as people type them");
+    for (NSString *no in [NSArray arrayWithObjects:@"bad", @"file:///etc/passwd", @"javascript:alert(1)", @"file:/a.b", @"", @"a b.c", @"user:pw@example.org", nil])
+        check(![LRStore webURLFromTyped:no], [@"Not a web address: " stringByAppendingString:no]);
+}
+
 @interface LRTestAsyncCollector : NSObject <LRFeedFetcherDelegate> {
     NSMutableArray *results;
 }
@@ -52,6 +121,8 @@ int main(int argc, const char *argv[]) {
     NSString *fixtureDir = @"reader/fixtures";
     if (argc > 1 && argv[1][0]) fixtureDir = [NSString stringWithUTF8String:argv[1]];
     [LRHTMLRenderer setEntityPlistPath:@"reader/Resources/HTML-Entities.plist"];
+
+    checkBrokenFeeds();
 
     // 1. RSS 2.0 parsing (content:encoded, dc:creator, relative link, RFC-822 date, categories)
     {
@@ -103,7 +174,7 @@ int main(int argc, const char *argv[]) {
         NSString *err = nil;
         LRParsedFeed *pf = [LRFeedParser parseData:xxe baseURL:@"https://evil.example.org/xxe.xml"
                                             feedId:@"f-xxe" error:&err];
-        check(pf == nil && err != nil && [err rangeOfString:@"XXE"].location != NSNotFound,
+        check(pf == nil && err != nil && [err rangeOfString:@"for safety"].location != NSNotFound,
               @"XXE feed payload hard-rejected before XML entity expansion");
 
         NSData *lol = [NSData dataWithContentsOfFile:[fixtureDir stringByAppendingPathComponent:@"malicious-billion-laughs.xml"]];
@@ -374,13 +445,13 @@ int main(int argc, const char *argv[]) {
         LRFetchResult *badScheme = [LRFeedFetcher fetchSynchronouslyForFeedId:@"f1"
                                                                           url:@"file:///etc/passwd"
                                                                          etag:nil lastModified:nil offlineMode:NO];
-        check(![badScheme isSuccess] && [[badScheme errorMessage] rangeOfString:@"Blocked"].location != NSNotFound,
+        check(![badScheme isSuccess] && [[badScheme errorMessage] rangeOfString:@"not a web address"].location != NSNotFound,
               @"Fetcher blocks file:// URL scheme");
 
         LRFetchResult *offRes = [LRFeedFetcher fetchSynchronouslyForFeedId:@"f1"
                                                                        url:@"https://example.org/feed.xml"
                                                                       etag:nil lastModified:nil offlineMode:YES];
-        check(![offRes isSuccess] && [[offRes errorMessage] rangeOfString:@"Offline"].location != NSNotFound,
+        check(![offRes isSuccess] && [[offRes errorMessage] rangeOfString:@"offline"].location != NSNotFound,
               @"Fetcher respects offline mode cleanly");
 
         const char *httpBase = getenv("LUMEN_READER_TEST_HTTP");
@@ -420,13 +491,29 @@ int main(int argc, const char *argv[]) {
                     atomOk = YES;
                 }
                 if ([[r feedId] isEqualToString:@"live-xxe"] && ![r isSuccess] &&
-                    [[r errorMessage] rangeOfString:@"XXE"].location != NSNotFound) {
+                    [[r errorMessage] rangeOfString:@"for safety"].location != NSNotFound) {
                     xxeBlocked = YES;
                 }
             }
             check(rssOk, @"Live async HTTP RSS 2.0 fetch succeeded");
             check(atomOk, @"Live async HTTP Atom 1.0 fetch succeeded");
             check(xxeBlocked, @"Live async HTTP XXE feed blocked");
+
+            // The address of a site, a page without a feed, and an answer that unpacks to far more than it is.
+            #define FETCH(path) [LRFeedFetcher fetchSynchronouslyForFeedId:@"w" url:[base stringByAppendingString:path] etag:nil lastModified:nil offlineMode:NO]
+            LRFetchResult *page = FETCH(@"/site");
+            check([page isSuccess] && [[page foundURL] isEqual:[base stringByAppendingString:@"/sample-rss20.xml"]] &&
+                  [[[page parsedFeed] articles] count] == 2, @"The feed of a site is found from its page");
+            page = FETCH(@"/plain-site");
+            check(![page isSuccess] && [[page errorMessage] rangeOfString:@"without a feed"].location != NSNotFound, @"A page without a feed says so");
+            page = FETCH(@"/loop");
+            check(![page isSuccess] && [[page errorMessage] rangeOfString:@"without a feed"].location != NSNotFound, @"A page that names itself ends");
+            page = FETCH(@"/bomb");
+            check(![page isSuccess] && [[page errorMessage] rangeOfString:@"too large"].location != NSNotFound, @"A small answer that unpacks to a huge one is stopped");
+            page = FETCH(@"/nothing-here");
+            check(![page isSuccess] && [[page errorMessage] rangeOfString:@"new address"].location != NSNotFound, @"A feed that is gone says so");
+            page = [LRFeedFetcher fetchSynchronouslyForFeedId:@"w" url:@"http://127.0.0.1:9/" etag:nil lastModified:nil offlineMode:NO];
+            check([[page errorMessage] rangeOfString:@"not answering"].location != NSNotFound, @"A site that is down says so");
 
             // Conditional ETag 304 Not Modified check
             LRFetchResult *cond = [LRFeedFetcher fetchSynchronouslyForFeedId:@"live-rss"

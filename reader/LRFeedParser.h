@@ -30,7 +30,8 @@
 + (BOOL)validateSafeXMLData:(NSData *)data error:(NSString **)errorOut;
 
 // Parses RFC-822/2822 and ISO-8601/RFC-3339 timestamps commonly found in RSS/Atom feeds.
-+ (NSDate *)parseDateString:(NSString *)raw;
++ (NSDate *)parseDateString:(NSString *)raw; // now when it cannot be read
++ (NSDate *)dateFromString:(NSString *)raw;  // nil when it cannot be read
 
 // Parses RSS 2.0, RSS 1.0/RDF, or Atom 1.0/0.3 data safely without resolving external entities.
 + (LRParsedFeed *)parseData:(NSData *)data

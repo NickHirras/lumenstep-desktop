@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Lumen Reader — Safe Asynchronous HTTP/HTTPS Feed Fetcher
 #import "LRFeedFetcher.h"
+#import "LRHTMLRenderer.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -16,6 +17,7 @@
 - (void)setLastModified:(NSString *)v;
 - (void)setErrorMessage:(NSString *)v;
 - (void)setParsedFeed:(LRParsedFeed *)v;
+- (void)setFoundURL:(NSString *)v;
 @end
 
 @implementation LRFetchResult
@@ -27,6 +29,7 @@
     [lastModified release];
     [errorMessage release];
     [parsedFeed release];
+    [foundURL release];
     [super dealloc];
 }
 - (LRFeed *)source { return source; }
@@ -65,12 +68,16 @@
 - (void)setEtag:(NSString *)v { [etag release]; etag = [v copy]; }
 - (void)setLastModified:(NSString *)v { [lastModified release]; lastModified = [v copy]; }
 - (void)setErrorMessage:(NSString *)v { [errorMessage release]; errorMessage = [v copy]; }
+- (NSString *)foundURL { return foundURL; }
+- (void)setFoundURL:(NSString *)v { [foundURL release]; foundURL = [v copy]; }
 - (void)setParsedFeed:(LRParsedFeed *)v { [parsedFeed release]; parsedFeed = [v retain]; }
 @end
 
 @interface LRFeedFetcher (Private)
 - (void)pumpQueue;
 + (LRFetchResult *)performFetch:(LRFetchResult *)result etag:(NSString *)etag
+                  lastModified:(NSString *)lastModified offlineMode:(BOOL)offline;
++ (LRFetchResult *)performFetch:(LRFetchResult *)result url:(NSString *)url etag:(NSString *)etag
                   lastModified:(NSString *)lastModified offlineMode:(BOOL)offline;
 @end
 
@@ -88,7 +95,7 @@
     delegate = aDelegate;
     pendingQueue = [[NSMutableArray alloc] init];
     running = [NSMutableArray new];
-    maxConcurrent = 2;
+    maxConcurrent = 6;
     const char *off = getenv("LUMEN_READER_OFFLINE");
     offlineMode = (off && strcmp(off, "1") == 0);
     return self;
@@ -149,7 +156,7 @@
                        offlineMode:[[input lastObject] boolValue]];
     } @catch (NSException *exception) {
         [job setSuccess:NO];
-        [job setErrorMessage:@"Could not process this feed"];
+        [job setErrorMessage:@"This feed could not be read. Try again later."];
     }
     [self performSelectorOnMainThread:@selector(completeJobOnMainThread:) withObject:job waitUntilDone:NO];
     [pool drain];
@@ -181,24 +188,88 @@
     return [self performFetch:res etag:etag lastModified:lastModified offlineMode:offline];
 }
 
+static const unsigned long long LRMaxDownload = 16 * 1024 * 1024;
+
+// What went wrong on the way, and what to do about it.
+static NSString *LRTransferProblem(int code) {
+    switch (code) {
+    case 6: return @"This address was not found. Check it for a mistake, and that you are online.";
+    case 7: case 52: case 55: case 56: return @"The site is not answering. Check that you are online, or try again later.";
+    case 28: return @"The site took too long to answer. Try again later.";
+    case 35: case 51: case 58: case 60: case 77: case 83:
+        return @"The site could not prove that it is the right one, so nothing was loaded from it.";
+    case 47: return @"This address leads round in circles. Look for the feed’s new address on the site.";
+    case 23: return @"The feed could not be stored. Check that there is space left.";
+    case 63: return @"This feed is too large for Reader.";
+    }
+    return @"The feed could not be loaded. Try again later.";
+}
+static NSString *LRStatusProblem(NSInteger status) {
+    if (status == 404 || status == 410) return @"There is no feed at this address any more. Look for its new address on the site.";
+    if (status == 401 || status == 403) return @"The site did not let Reader in. The feed may be for members only.";
+    if (status == 429) return @"The site asks for a pause. Try again later.";
+    if (status >= 500) return @"The site has a problem at the moment. Try again later.";
+    return @"The site did not send a feed. Try again later.";
+}
+
+// People paste the address of the site. Its page names the feed.
+static BOOL LRIsWebPage(NSData *body) {
+    NSString *head = [[[NSString alloc] initWithBytes:[body bytes] length:MIN([body length], (NSUInteger)4096)
+        encoding:NSISOLatin1StringEncoding] autorelease];
+    for (NSString *mark in [NSArray arrayWithObjects:@"<!doctype html", @"<html", @"<head", nil])
+        if ([head rangeOfString:mark options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    return NO;
+}
+static NSString *LRFeedInPage(NSData *body, NSString *address) {
+    NSString *page = [[[NSString alloc] initWithBytes:[body bytes] length:MIN([body length], (NSUInteger)1048576)
+        encoding:NSISOLatin1StringEncoding] autorelease];
+    NSUInteger at = 0, length = [page length];
+    while (at < length) {
+        NSRange start = [page rangeOfString:@"<link" options:NSCaseInsensitiveSearch range:NSMakeRange(at, length - at)];
+        if (start.location == NSNotFound) break;
+        NSRange end = [page rangeOfString:@">" options:0 range:NSMakeRange(start.location, length - start.location)];
+        if (end.location == NSNotFound) break;
+        at = NSMaxRange(end);
+        NSString *link = [page substringWithRange:NSMakeRange(NSMaxRange(start), end.location - NSMaxRange(start))];
+        NSString *type = [[LRHTMLRenderer attribute:@"type" in:link] lowercaseString];
+        if ([[[LRHTMLRenderer attribute:@"rel" in:link] lowercaseString] rangeOfString:@"alternate"].location == NSNotFound ||
+            !([type hasPrefix:@"application/rss+xml"] || [type hasPrefix:@"application/atom+xml"])) continue;
+        NSString *href = [LRHTMLRenderer attribute:@"href" in:link];
+        NSString *found = [href length] ? [[[NSURL URLWithString:href relativeToURL:[NSURL URLWithString:address]]
+            absoluteURL] absoluteString] : nil;
+        if ([LRStore isSafeWebURL:found]) return found;
+    }
+    return nil;
+}
+
 + (LRFetchResult *)performFetch:(LRFetchResult *)res etag:(NSString *)etag
                   lastModified:(NSString *)lastModified offlineMode:(BOOL)offline {
-    NSString *url = [res feedURL], *feedId = [res feedId];
+    [self performFetch:res url:[res feedURL] etag:etag lastModified:lastModified offlineMode:offline];
+    NSString *found = [[[res foundURL] retain] autorelease];
+    if (!found || [res isCanceled]) return res;
+    [res setErrorMessage:nil];
+    [self performFetch:res url:found etag:nil lastModified:nil offlineMode:offline];
+    return res;
+}
+
++ (LRFetchResult *)performFetch:(LRFetchResult *)res url:(NSString *)url etag:(NSString *)etag
+                  lastModified:(NSString *)lastModified offlineMode:(BOOL)offline {
+    NSString *feedId = [res feedId];
 
     if (![LRStore isSafeWebURL:url]) {
         [res setSuccess:NO];
-        [res setErrorMessage:@"Blocked unsafe URL (only http:// and https:// are permitted)"];
+        [res setErrorMessage:@"This is not a web address. A feed’s address starts with https:// or http://."];
         return res;
     }
     if (offline) {
         [res setSuccess:NO];
-        [res setErrorMessage:@"Offline mode enabled (showing cached articles)"];
+        [res setErrorMessage:@"Reader is offline and shows the articles it has."];
         return res;
     }
     NSString *curlPath = [self curlExecutablePath];
     if (!curlPath) {
         [res setSuccess:NO];
-        [res setErrorMessage:@"curl executable not found for network updates"];
+        [res setErrorMessage:@"Reader cannot reach the internet, because a part of the system is missing. Install “curl” in Store."];
         return res;
     }
 
@@ -206,7 +277,7 @@
     char *path = strdup([pattern fileSystemRepresentation]);
     if (!path || !mkdtemp(path)) {
         free(path);
-        [res setErrorMessage:@"Cannot create temporary download folder"];
+        [res setErrorMessage:@"The feed could not be stored. Check that there is space left."];
         return res;
     }
     NSString *directory = [NSString stringWithUTF8String:path];
@@ -222,13 +293,13 @@
         @"--proto-redir", @"=http,https",
         @"--connect-timeout", @"8",
         @"--max-time", @"18",
-        @"--max-filesize", @"4194304",
+        @"--max-filesize", [NSString stringWithFormat:@"%llu", LRMaxDownload],
         @"--compressed",
         @"--user-agent", @"LumenReader/1.0 (+GNUstep; LumenStep)",
-        @"-H", @"Accept: application/atom+xml, application/rss+xml, application/xml;q=0.9, text/xml;q=0.8",
+        @"-H", @"Accept: application/atom+xml, application/rss+xml, application/xml;q=0.9, text/xml;q=0.8, text/html;q=0.5, */*;q=0.1",
         @"--dump-header", hdrPath,
         @"--output", bodyPath,
-        @"--write-out", @"%{http_code}",
+        @"--write-out", @"%{http_code} %{url_effective}",
         nil];
 
     if ([etag length] > 0) {
@@ -245,37 +316,43 @@
     NSTask *task = [[[NSTask alloc] init] autorelease];
     NSPipe *outPipe = [NSPipe pipe];
     NSPipe *errPipe = [NSPipe pipe];
+    // curl limits what it receives, and not what that unpacks to. The system
+    // stops it from writing more.
+    NSString *limiter = @"/usr/bin/prlimit";
+    if ([[NSFileManager defaultManager] isExecutableFileAtPath:limiter]) {
+        [args insertObject:curlPath atIndex:0];
+        [args insertObject:@"--core=0" atIndex:0];
+        [args insertObject:[NSString stringWithFormat:@"--fsize=%llu", LRMaxDownload] atIndex:0];
+        curlPath = limiter;
+    }
     [task setLaunchPath:curlPath];
     [task setArguments:args];
     [task setStandardOutput:outPipe];
     [task setStandardError:errPipe];
 
     NSString *stdOutStr = @"";
-    NSString *stdErrStr = @"";
     int exitCode = -1;
 
     NS_DURING
         if ([res launch:task]) {
             NSData *outData = [[outPipe fileHandleForReading] readDataToEndOfFile];
-            NSData *errData = [[errPipe fileHandleForReading] readDataToEndOfFile];
+            [[errPipe fileHandleForReading] readDataToEndOfFile];
             [task waitUntilExit];
             exitCode = [task terminationStatus];
             if ([outData length]) {
                 stdOutStr = [[[NSString alloc] initWithData:outData encoding:NSUTF8StringEncoding] autorelease] ?: @"";
             }
-            if ([errData length]) {
-                stdErrStr = [[[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] autorelease] ?: @"";
-            }
         }
     NS_HANDLER
         [res setSuccess:NO];
-        [res setErrorMessage:[NSString stringWithFormat:@"Fetch failed to start: %@", [localException reason]]];
+        [res setErrorMessage:LRTransferProblem(0)];
     NS_ENDHANDLER
     [res detach];
 
     NSFileManager *fm = [NSFileManager defaultManager];
     NSData *hdrData = [NSData dataWithContentsOfFile:hdrPath];
-    NSData *bodyData = [NSData dataWithContentsOfFile:bodyPath];
+    unsigned long long size = [[fm attributesOfItemAtPath:bodyPath error:NULL] fileSize];
+    NSData *bodyData = size < LRMaxDownload ? [NSData dataWithContentsOfFile:bodyPath] : nil;
     [fm removeItemAtPath:directory error:NULL];
     if ([res isCanceled]) return res;
 
@@ -287,10 +364,8 @@
     [res setHttpStatus:status];
 
     if (exitCode != 0) {
-        NSString *cleanErr = [stdErrStr stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (![cleanErr length]) cleanErr = [NSString stringWithFormat:@"Network error (curl exit %d)", exitCode];
         [res setSuccess:NO];
-        [res setErrorMessage:cleanErr];
+        [res setErrorMessage:LRTransferProblem(size >= LRMaxDownload ? 63 : exitCode)];
         return res;
     }
 
@@ -318,20 +393,31 @@
     }
     if (status < 200 || status >= 300) {
         [res setSuccess:NO];
-        [res setErrorMessage:[NSString stringWithFormat:@"HTTP %ld while fetching feed", (long)status]];
+        [res setErrorMessage:LRStatusProblem(status)];
         return res;
     }
     if (![bodyData length]) {
         [res setSuccess:NO];
-        [res setErrorMessage:@"Empty response body from feed server"];
+        [res setErrorMessage:LRStatusProblem(0)];
+        return res;
+    }
+
+    NSRange space = [stdOutStr rangeOfString:@" "];
+    NSString *address = space.location == NSNotFound ? url : [stdOutStr substringFromIndex:NSMaxRange(space)];
+    if (![LRStore isSafeWebURL:address]) address = url;
+    if (LRIsWebPage(bodyData)) {
+        NSString *found = [res foundURL] ? nil : LRFeedInPage(bodyData, address);
+        [res setSuccess:NO];
+        [res setFoundURL:found];
+        [res setErrorMessage:@"This is a web page without a feed. Look for “RSS” or “Atom” on the site and copy that address."];
         return res;
     }
 
     NSString *parseErr = nil;
-    LRParsedFeed *parsed = [LRFeedParser parseData:bodyData baseURL:url feedId:feedId error:&parseErr];
+    LRParsedFeed *parsed = [LRFeedParser parseData:bodyData baseURL:address feedId:feedId error:&parseErr];
     if (!parsed) {
         [res setSuccess:NO];
-        [res setErrorMessage:parseErr ?: @"Invalid RSS/Atom XML"];
+        [res setErrorMessage:parseErr];
         return res;
     }
 

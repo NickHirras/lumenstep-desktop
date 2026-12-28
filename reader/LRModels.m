@@ -64,8 +64,8 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
     publishedAt = [(date ?: [NSDate date]) retain];
     read = NO;
     favorite = NO;
+    undated = !date;
     categories = [[NSArray alloc] init];
-    [self refreshPlainTextAndReadingTime];
     return self;
 }
 
@@ -159,6 +159,8 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
     if (!existing) return;
     read = [existing isRead];
     favorite = [existing isFavorite];
+    // Without a date of its own it must not become today's news at each refresh.
+    if (undated) [self setPublishedAt:[existing publishedAt]];
 }
 
 - (NSString *)rowKey {
@@ -184,9 +186,14 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
 - (void)setContentHTML:(NSString *)html {
     [contentHTML release];
     contentHTML = [html isKindOfClass:[NSString class]] ? [html copy] : nil;
-    [self refreshPlainTextAndReadingTime];
+    [plainText release];
+    plainText = nil;
 }
-- (NSString *)plainText { return plainText ?: @""; }
+- (BOOL)hasPlainText { return plainText != nil; }
+- (NSString *)plainText {
+    if (!plainText) [self refreshPlainTextAndReadingTime];
+    return plainText;
+}
 - (NSDate *)publishedAt { return publishedAt; }
 - (void)setPublishedAt:(NSDate *)d {
     if (!d) return;
@@ -197,7 +204,10 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
 - (void)setRead:(BOOL)flag { read = flag; }
 - (BOOL)isFavorite { return favorite; }
 - (void)setFavorite:(BOOL)flag { favorite = flag; }
-- (NSInteger)readingMinutes { return readingMinutes; }
+- (NSInteger)readingMinutes {
+    if (!plainText) [self refreshPlainTextAndReadingTime];
+    return readingMinutes;
+}
 - (NSArray *)categories { return categories; }
 - (void)setCategories:(NSArray *)cats {
     [categories release];
@@ -457,6 +467,27 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
     return palette[h % (sizeof(palette) / sizeof(palette[0]))];
 }
 
++ (NSString *)webURLFromTyped:(NSString *)typed {
+    NSString *text = lrTrim(typed), *lower = [text lowercaseString];
+    if ([lower hasPrefix:@"feed:"]) {
+        text = [text substringFromIndex:5];
+        if ([text hasPrefix:@"//"]) text = [text substringFromIndex:2];
+        lower = [text lowercaseString];
+    }
+    if (![lower hasPrefix:@"http://"] && ![lower hasPrefix:@"https://"]) {
+        // "example.org/feed", but neither "news" nor "file:/etc/hosts".
+        NSString *host = [[[text componentsSeparatedByString:@"/"] firstObject] lowercaseString];
+        NSRange colon = [host rangeOfString:@":"];
+        if (colon.location != NSNotFound) {
+            if (![[host substringFromIndex:NSMaxRange(colon)] intValue]) return nil;
+            host = [host substringToIndex:colon.location];
+        }
+        if ([host rangeOfString:@"."].location == NSNotFound || [host hasPrefix:@"."] || [host hasSuffix:@"."]) return nil;
+        text = [@"https://" stringByAppendingString:text];
+    }
+    return [self isSafeWebURL:text] ? text : nil;
+}
+
 + (BOOL)isSafeWebURL:(NSString *)urlString {
     NSString *trimmed = lrTrim(urlString);
     if (![trimmed length] || [trimmed length] > 2048) return NO;
@@ -562,34 +593,25 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
     return NO;
 }
 
-- (BOOL)saveToDisk:(NSString **)errorOut {
-    if (libraryUnreadable) {
-        if (errorOut) *errorOut = @"Existing library could not be read. Saving disabled.";
-        return NO;
-    }
-    NSError *err = nil;
-    NSMutableArray *feedDicts = [NSMutableArray arrayWithCapacity:[feeds count]];
-    for (LRFeed *f in feeds) {
-        [feedDicts addObject:[f toDictionary]];
-    }
-    NSDictionary *root = [NSDictionary dictionaryWithObjectsAndKeys:
+- (NSDictionary *)snapshot {
+    return [NSDictionary dictionaryWithObjectsAndKeys:
         [NSNumber numberWithInt:1], @"schemaVersion",
         @"LumenReader", @"application",
-        feedDicts, @"feeds", [removed valueForKey:@"toDictionary"], @"removed",
+        [feeds valueForKey:@"toDictionary"], @"feeds", [removed valueForKey:@"toDictionary"], @"removed",
         nil];
+}
+
++ (BOOL)writeSnapshot:(NSDictionary *)root toPath:(NSString *)path {
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:root
-                                                              format:NSPropertyListXMLFormat_v1_0
-                                                             options:0
-                                                               error:&err];
-    if (!data) {
-        if (errorOut) *errorOut = [err localizedDescription] ?: @"Could not serialize library";
-        return NO;
-    }
-    if (!LMWriteCheckpoint(data, storagePath)) {
-        if (errorOut) *errorOut = [err localizedDescription] ?: @"Could not save library";
-        return NO;
-    }
-    return YES;
+        format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
+    return data && LMWriteCheckpoint(data, path);
+}
+
+- (BOOL)saveToDisk:(NSString **)errorOut {
+    if (!libraryUnreadable && [LRStore writeSnapshot:[self snapshot] toPath:storagePath]) return YES;
+    if (errorOut) *errorOut = libraryUnreadable ? @"The library could not be read, so nothing is saved over it."
+        : @"The library could not be saved. Check that there is space left.";
+    return NO;
 }
 
 - (void)seedDemoLibrary {

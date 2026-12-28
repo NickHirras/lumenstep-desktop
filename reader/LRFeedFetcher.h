@@ -18,6 +18,7 @@
     NSString *lastModified;
     NSString *errorMessage;
     LRParsedFeed *parsedFeed;
+    NSString *foundURL;
 }
 
 - (LRFeed *)source;
@@ -31,6 +32,7 @@
 - (NSString *)lastModified;
 - (NSString *)errorMessage;
 - (LRParsedFeed *)parsedFeed;
+- (NSString *)foundURL; // the feed that a web page at feedURL names, when it was one
 
 @end
 
@@ -53,7 +55,7 @@
 - (void)cancelAll;
 - (void)cancelFeed:(LRFeed *)feed;
 
-// Enqueues an asynchronous, non-blocking feed update (bounded concurrency = 2).
+// Enqueues an asynchronous, non-blocking feed update (six at once, so slow servers do not hold up the others).
 - (void)fetchFeed:(LRFeed *)feed;
 
 // Synchronous safe fetch helper (used on background worker threads and unit tests).

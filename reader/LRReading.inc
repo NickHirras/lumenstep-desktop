@@ -46,16 +46,16 @@
         headline = canceling ? @"Stopping refresh…" :
             (selectedFeedId || folder ? [NSString stringWithFormat:@"Loading %@…", [self scopeTitle]]
                                       : @"Updating subscriptions…");
-        byline = @"Articles will appear here as soon as the feed responds.";
+        byline = @"The articles come as soon as the site answers.";
     } else if (selectedFeedId && [[feed lastError] length]) {
-        headline = [feed title] ?: @"Couldn’t load feed";
-        byline = [NSString stringWithFormat:@"%@   ·   Use Retry below to try again.", [feed lastError]];
+        headline = [NSString stringWithFormat:@"“%@” could not be loaded", [feed title] ?: [feed feedURL]];
+        byline = [feed lastError];
     } else if ([searchQuery length]) {
         headline = @"No matching articles";
         byline = @"Press Escape to clear search or try another scope.";
     } else if (![store totalArticleCount] && ![[store feeds] count]) {
         headline = @"Welcome to Reader";
-        byline = @"Subscribe to a feed or import an OPML file.";
+        byline = @"Choose Subscribe and enter the address of a site you like to read. Import brings in the list of another reader (an OPML file).";
     } else if (activeFilter == LRFilterUnread) {
         headline = @"All caught up";
         byline = @"No unread articles in this view.";
@@ -64,7 +64,7 @@
         byline = @"Star an article to keep it here.";
     } else {
         headline = @"No articles";
-        byline = [store totalArticleCount] ? @"Try another feed or filter." : @"Subscribe to a feed or import an OPML file.";
+        byline = [store totalArticleCount] ? @"Try another feed or filter." : @"Choose Subscribe and enter the address of a site you like to read.";
     }
     NSArray *revision = [NSArray arrayWithObjects:source, headline ?: @"", byline ?: @"", nil];
     if ([revision isEqual:renderedSource] && ((renderedKey == selectedArticleId) || [renderedKey isEqual:selectedArticleId])) return;
@@ -83,8 +83,8 @@
         attributes:[NSDictionary dictionaryWithObjectsAndKeys:LMFont(readerFontSize*scale+LMSpace2,YES),NSFontAttributeName,
             LMRawColor(calmLoading ? palette.muted : palette.ink),NSForegroundColorAttributeName,nil]] autorelease]];
     [text appendAttributedString:[[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"\n%@\n\n",byline]
-        attributes:[NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeCaptionSize*scale,YES),NSFontAttributeName,
-            LMRawColor(calmLoading ? palette.muted : palette.link),NSForegroundColorAttributeName,nil]] autorelease]];
+        attributes:[NSDictionary dictionaryWithObjectsAndKeys:a ? LMFont(LMTypeCaptionSize*scale,YES) : LMFont(LMTypeBodySize*scale,NO),NSFontAttributeName,
+            LMRawColor(a ? palette.link : palette.muted),NSForegroundColorAttributeName,nil]] autorelease]];
     if (a) [text appendAttributedString:[LRHTMLRenderer attributedStringFromHTML:source
         fontSize:readerFontSize*scale useSerif:readerUseSerif theme:readerTheme]];
     [[articleTextView textStorage] setAttributedString:text];
@@ -169,7 +169,7 @@
     [selectedArticleId release]; selectedArticleId = [[a rowKey] copy];
     // Previewing Unread must not evict the row under keyboard focus.
     if (activeFilter != LRFilterUnread && ![a isRead]) {
-        [a setRead:YES]; [self saveLibrary]; if (window) [self publishNavigation];
+        [a setRead:YES]; [self saveLibrarySoon]; if (window) [self publishNavigation];
     }
     if (!window) return;
     [list publish:visibleArticles selected:selectedArticleId];

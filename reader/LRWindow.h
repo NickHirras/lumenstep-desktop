@@ -69,6 +69,9 @@ typedef enum {
     LRReaderTheme readerTheme;
     CGFloat readerFontSize, scale, barHeight, target, lastFilterStripWidth;
     double readingProgress, formProgress;
+    NSLock *saveLock;
+    NSUInteger saveCount; // under saveLock
+    BOOL saveSoon, saveRunning, reloadDue;
     BOOL readingMode, readerUseSerif, rtl, touch, bannerIsError, saveFailed;
     BOOL canceling, quitting, layingOut, animatingFilter;
     NSUInteger started, completed;

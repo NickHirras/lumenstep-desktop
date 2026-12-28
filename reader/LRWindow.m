@@ -24,6 +24,8 @@
 - (void)appearanceChanged:(NSNotification *)note;
 - (BOOL)textView:(NSTextView *)text clickedOnLink:(id)link atIndex:(NSUInteger)index;
 - (BOOL)saveLibrary;
+- (void)saveLibrarySoon;
+- (void)prepareText;
 - (BOOL)available:(SEL)action;
 - (void)reload;
 - (void)updateStatus;
@@ -1050,6 +1052,7 @@ static NSString *lrFullDateString(NSDate *date) {
     [departingForm release];
     [articleTextView setDelegate:nil];
     [window setDelegate:nil];
+    [saveLock release];
     [window release]; [store release]; [fetcher release]; [history release];
     [selectedFeedId release]; [folder release]; [selectedArticleId release]; [searchQuery release];
     [editingFeedId release];
@@ -1078,11 +1081,13 @@ static NSString *lrFullDateString(NSDate *date) {
 - (void)startApplication {
     store = [[LRStore alloc] initWithStoragePath:[LRStore defaultStoragePath]];
     if (![store claimLibrary]) {
-        NSRunAlertPanel(@"Cannot open Reader", @"Close other copies of Reader and check library folder permissions.", @"Close",nil,nil);
+        NSRunAlertPanel(@"Reader could not open your feeds", @"Another Reader may still be open. Close it, then try again.", @"Close",nil,nil);
         [NSApp terminate:nil];
         return;
     }
+    saveLock = [NSLock new];
     [store loadOrSeedDemo];
+    [self performSelector:@selector(prepareText) withObject:nil afterDelay:1];
     fetcher = [[LRFeedFetcher alloc] initWithDelegate:self];
     visits = [NSMutableDictionary new]; positions = [NSMutableDictionary new];
     history = [NSUndoManager new];

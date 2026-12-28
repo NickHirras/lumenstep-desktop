@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Lumen Reader — Hardened RSS 2.0 / RSS 1.0 (RDF) / Atom 1.0 XML Parser
 #import "LRFeedParser.h"
+#import "LRHTMLRenderer.h"
 #include <ctype.h>
 #include <string.h>
 #include <time.h>
 
-static const NSUInteger kLRMaxXMLBytes = 4 * 1024 * 1024; // 4 MiB cap
+static const NSUInteger kLRMaxXMLBytes = 16 * 1024 * 1024; // 16 MiB cap
+
+static NSString *const kLRUnsafeFeed = @"This feed asks for something Reader does not do for safety, so it was not loaded. Look for another feed on the site.";
+static NSString *const kLRDamagedFeed = @"This feed is damaged and could not be read. Try again later.";
+static NSString *const kLRNoFeed = @"This address is not a feed. Look for “RSS” or “Atom” on the site and copy that address.";
 
 @implementation LRParsedFeed
 - (id)init {
@@ -128,6 +133,13 @@ typedef enum {
     LRFormatAtom
 } LRFeedFormat;
 
+static NSString *lrEscape(NSString *text) {
+    text = [text stringByReplacingOccurrencesOfString:@"&" withString:@"&amp;"];
+    text = [text stringByReplacingOccurrencesOfString:@"<" withString:@"&lt;"];
+    text = [text stringByReplacingOccurrencesOfString:@">" withString:@"&gt;"];
+    return [text stringByReplacingOccurrencesOfString:@"\"" withString:@"&quot;"];
+}
+
 @interface LRFeedXMLDelegate : NSObject {
     LRParsedFeed *result;
     NSString *baseURL;
@@ -142,6 +154,9 @@ typedef enum {
 
     NSMutableArray *elementStack;
     NSMutableString *currentText;
+    // While the text of an article is read, elements inside it are its markup.
+    NSUInteger bodyLevel, sourceLevel;
+    BOOL bodyIsTitle, bodyIsXHTML;
 
     // Current item fields
     NSMutableString *itemId;
@@ -158,6 +173,7 @@ typedef enum {
 - (id)initWithBaseURL:(NSString *)base feedId:(NSString *)fid;
 - (LRParsedFeed *)result;
 - (NSString *)errorMessage;
+- (BOOL)isUnsafe;
 
 @end
 
@@ -194,8 +210,9 @@ typedef enum {
 }
 
 - (LRParsedFeed *)result { return result; }
+- (BOOL)isUnsafe { return securityAborted; }
 - (NSString *)errorMessage {
-    if (securityAborted) return securityReason ?: @"Blocked unsafe XML DTD/entity declaration";
+    if (securityAborted) return securityReason ?: kLRUnsafeFeed;
     return parseError;
 }
 
@@ -221,24 +238,25 @@ typedef enum {
 // Defense-in-depth NSXMLParser entity callbacks
 - (void)parser:(NSXMLParser *)parser foundExternalEntityDeclarationWithName:(NSString *)name publicID:(NSString *)pub systemID:(NSString *)sys {
     (void)name; (void)pub; (void)sys;
-    [self abortSecurity:parser reason:@"Blocked external XML entity declaration (XXE)"];
+    [self abortSecurity:parser reason:kLRUnsafeFeed];
 }
 
 - (void)parser:(NSXMLParser *)parser foundInternalEntityDeclarationWithName:(NSString *)name value:(NSString *)val {
     (void)name; (void)val;
-    [self abortSecurity:parser reason:@"Blocked internal XML entity declaration"];
+    [self abortSecurity:parser reason:kLRUnsafeFeed];
 }
 
 - (NSData *)parser:(NSXMLParser *)parser resolveExternalEntityName:(NSString *)name systemID:(NSString *)sys {
     (void)name; (void)sys;
-    [self abortSecurity:parser reason:@"Blocked external XML entity resolution (XXE)"];
+    [self abortSecurity:parser reason:kLRUnsafeFeed];
     return nil;
 }
 
 - (void)parser:(NSXMLParser *)parser parseErrorOccurred:(NSError *)err {
     (void)parser;
     if (!securityAborted && !parseError) {
-        parseError = [[err localizedDescription] copy] ?: [@"Malformed XML feed" copy];
+        (void)err;
+        parseError = [kLRDamagedFeed copy];
     }
 }
 
@@ -250,8 +268,19 @@ didStartElement:(NSString *)elementName
     (void)parser;
     NSString *local = [elementName lowercaseString];
     NSString *qn = [qName length] ? [qName lowercaseString] : local;
-    NSString *ns = [namespaceURI lowercaseString] ?: @"";
 
+    if (sourceLevel) { [elementStack addObject:qn]; return; }
+    if (bodyLevel) {
+        [elementStack addObject:qn];
+        if (bodyIsTitle) return;
+        [currentText appendFormat:@"<%@", local];
+        for (NSString *name in [NSArray arrayWithObjects:@"href", @"alt", nil]) {
+            NSString *value = [attributeDict objectForKey:name];
+            if (value) [currentText appendFormat:@" %@=\"%@\"", name, lrEscape(value)];
+        }
+        [currentText appendString:@">"];
+        return;
+    }
     if ([elementStack count] == 0) {
         if ([local isEqualToString:@"rss"]) {
             format = LRFormatRSS2;
@@ -268,6 +297,14 @@ didStartElement:(NSString *)elementName
 
     [elementStack addObject:qn];
     [currentText setString:@""];
+    // An entry taken from another feed carries that feed's own name and number.
+    if (inItem && [local isEqualToString:@"source"]) { sourceLevel = [elementStack count]; return; }
+    bodyIsTitle = [local isEqualToString:@"title"];
+    if (inItem && ![qn hasPrefix:@"media:"] && (bodyIsTitle || [local isEqualToString:@"content"] ||
+        [local isEqualToString:@"encoded"] || [local isEqualToString:@"summary"] || [local isEqualToString:@"description"])) {
+        bodyLevel = [elementStack count];
+        bodyIsXHTML = [[[attributeDict objectForKey:@"type"] lowercaseString] isEqualToString:@"xhtml"];
+    }
 
     if ((format == LRFormatRSS2 || format == LRFormatRDF) && [local isEqualToString:@"channel"]) {
         inChannel = YES;
@@ -302,17 +339,17 @@ didStartElement:(NSString *)elementName
             [itemCategories addObject:term];
         }
     }
-    (void)ns;
 }
 
 - (void)parser:(NSXMLParser *)parser foundCharacters:(NSString *)string {
     (void)parser;
-    if ([string length]) [currentText appendString:string];
+    if (![string length] || sourceLevel) return;
+    [currentText appendString:bodyLevel && bodyIsXHTML && !bodyIsTitle ? lrEscape(string) : string];
 }
 
 - (void)parser:(NSXMLParser *)parser foundCDATA:(NSData *)CDATABlock {
     (void)parser;
-    if (![CDATABlock length]) return;
+    if (![CDATABlock length] || sourceLevel) return;
     NSString *s = [[[NSString alloc] initWithData:CDATABlock encoding:NSUTF8StringEncoding] autorelease];
     if (!s) s = [[[NSString alloc] initWithData:CDATABlock encoding:NSISOLatin1StringEncoding] autorelease];
     if (s) [currentText appendString:s];
@@ -325,14 +362,21 @@ didStartElement:(NSString *)elementName
     (void)parser;
     NSString *local = [elementName lowercaseString];
     NSString *qn = [qName length] ? [qName lowercaseString] : local;
-    NSString *ns = [namespaceURI lowercaseString] ?: @"";
+    NSUInteger level = [elementStack count];
+    if (sourceLevel || (bodyLevel && level > bodyLevel)) {
+        if (bodyLevel && !bodyIsTitle) [currentText appendFormat:@"</%@>", local];
+        if (level) [elementStack removeLastObject];
+        if (sourceLevel == level) { sourceLevel = 0; [currentText setString:@""]; }
+        return;
+    }
+    bodyLevel = 0;
     NSString *text = [currentText stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 
     if (inItem) {
         if ((format == LRFormatAtom && [local isEqualToString:@"entry"]) ||
             ((format == LRFormatRSS2 || format == LRFormatRDF) && [local isEqualToString:@"item"])) {
             NSString *resolvedLink = lrResolveURL(itemLink, baseURL);
-            NSDate *pubDate = [LRFeedParser parseDateString:itemDateStr];
+            NSDate *pubDate = [LRFeedParser dateFromString:itemDateStr];
             NSString *htmlBody = [itemContent length] ? itemContent : itemSummary;
             NSString *sumText = [itemSummary length] ? itemSummary : htmlBody;
             LRArticle *art = [[[LRArticle alloc] initWithId:itemId
@@ -387,7 +431,6 @@ didStartElement:(NSString *)elementName
         }
     }
 
-    (void)ns;
     if ([elementStack count] > 0) [elementStack removeLastObject];
     [currentText setString:@""];
 }
@@ -402,15 +445,15 @@ didStartElement:(NSString *)elementName
 
 + (BOOL)validateSafeXMLData:(NSData *)data error:(NSString **)errorOut {
     if (![data length]) {
-        if (errorOut) *errorOut = @"Empty XML payload";
+        if (errorOut) *errorOut = kLRNoFeed;
         return NO;
     }
     if ([data length] > kLRMaxXMLBytes) {
-        if (errorOut) *errorOut = @"XML payload exceeds 4 MiB safety limit";
+        if (errorOut) *errorOut = @"This feed is too large for Reader.";
         return NO;
     }
     if (lrContainsForbiddenXMLDeclaration(data)) {
-        if (errorOut) *errorOut = @"Rejected XML containing DOCTYPE or ENTITY declaration (XXE protection)";
+        if (errorOut) *errorOut = kLRUnsafeFeed;
         return NO;
     }
     return YES;
@@ -429,98 +472,159 @@ static int lrMonthFromAbbrev(const char *m) {
     return 0;
 }
 
+// "+05:30", "+0530", "-08", "Z", "GMT" or "PDT", in seconds east.
+static int lrZoneOffset(const char *zone) {
+    while (*zone == ' ') zone++;
+    if (*zone == '+' || *zone == '-') {
+        int digits[4] = {0}, count = 0;
+        for (const char *p = zone + 1; *p && count < 4; p++) {
+            if (*p == ':') continue;
+            if (!isdigit((unsigned char)*p)) break;
+            digits[count++] = *p - '0';
+        }
+        if (count < 2) return 0;
+        int seconds = (digits[0] * 10 + digits[1]) * 3600 + (count == 4 ? (digits[2] * 10 + digits[3]) * 60 : 0);
+        return *zone == '-' ? -seconds : seconds;
+    }
+    static const struct { const char *name; int hours; } zones[] = {
+        {"EST",-5},{"EDT",-4},{"CST",-6},{"CDT",-5},{"MST",-7},{"MDT",-6},{"PST",-8},{"PDT",-7},{"BST",1},{"CET",1},{"CEST",2}};
+    for (size_t i = 0; i < sizeof(zones) / sizeof(*zones); i++)
+        if (!strncasecmp(zone, zones[i].name, strlen(zones[i].name))) return zones[i].hours * 3600;
+    return 0;
+}
+
+static NSDate *lrDate(int Y, int M, int D, int h, int m, int s, int offset) {
+    if (Y < 1970 || Y > 2100 || M < 1 || M > 12 || D < 1 || D > 31 ||
+        h < 0 || h > 24 || m < 0 || m > 59 || s < 0 || s > 60) return nil;
+    struct tm date = { .tm_year = Y - 1900, .tm_mon = M - 1, .tm_mday = D, .tm_hour = h, .tm_min = m, .tm_sec = s };
+    time_t when = timegm(&date) - offset;
+    return when > 0 ? [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)when] : nil;
+}
+
+// nil when the feed gives no date that can be read.
++ (NSDate *)dateFromString:(NSString *)raw {
+    const char *text = [[raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] UTF8String];
+    if (!text || !*text) return nil;
+    int Y = 0, M = 0, D = 0, h = 0, m = 0, s = 0, used = 0;
+
+    // 2026-12-14T18:30:00.5+01:00
+    if (sscanf(text, "%4d-%2d-%2d%n", &Y, &M, &D, &used) == 3 && used) {
+        const char *p = text + used;
+        if (*p == 'T' || *p == 't' || *p == ' ') {
+            used = 0;
+            if (sscanf(p + 1, "%2d:%2d%n", &h, &m, &used) == 2 && used) {
+                p += 1 + used;
+                if (*p == ':' && sscanf(p, ":%2d%n", &s, &used) == 1) p += used;
+                if (*p == '.') for (p++; isdigit((unsigned char)*p); p++) {}
+            }
+        }
+        return lrDate(Y, M, D, h, m, s, lrZoneOffset(p));
+    }
+
+    // Mon, 14 Dec 2026 18:30:00 +0000
+    const char *p = strchr(text, ',');
+    p = p ? p + 1 : text;
+    char month[16] = {0};
+    used = 0;
+    if (sscanf(p, " %2d%*1[ -]%15[A-Za-z]%*1[ -]%4d%n", &D, month, &Y, &used) != 3 || !used) {
+        // Mon Dec 14 18:30:00 2026
+        if (sscanf(text, "%*3s %15[A-Za-z] %2d %2d:%2d:%2d %4d", month, &D, &h, &m, &s, &Y) != 6) return nil;
+        return lrDate(Y, lrMonthFromAbbrev(month), D, h, m, s, 0);
+    }
+    if (Y < 100) Y += Y >= 70 ? 1900 : 2000;
+    p += used;
+    used = 0;
+    if (sscanf(p, " %2d:%2d%n", &h, &m, &used) == 2 && used) {
+        p += used;
+        if (*p == ':' && sscanf(p, ":%2d%n", &s, &used) == 1) p += used;
+    }
+    return lrDate(Y, lrMonthFromAbbrev(month), D, h, m, s, lrZoneOffset(p));
+}
+
 + (NSDate *)parseDateString:(NSString *)raw {
-    NSString *s = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (![s length]) return [NSDate date];
-    const char *cs = [s UTF8String];
-    if (!cs) return [NSDate date];
+    return [self dateFromString:raw] ?: [NSDate date];
+}
 
-    // 1. ISO-8601 / RFC-3339: YYYY-MM-DD[T| ]HH:MM[:SS][.fff][Z|+HH:MM|-HH:MM]
-    int Y = 0, M = 0, D = 0, h = 0, m = 0, sec = 0;
-    int matched = sscanf(cs, "%4d-%2d-%2d%*1[Tt ]%2d:%2d:%2d", &Y, &M, &D, &h, &m, &sec);
-    if (matched >= 3 && Y >= 1970 && Y <= 2100 && M >= 1 && M <= 12 && D >= 1 && D <= 31) {
-        struct tm tmv;
-        memset(&tmv, 0, sizeof(tmv));
-        tmv.tm_year = Y - 1900;
-        tmv.tm_mon = M - 1;
-        tmv.tm_mday = D;
-        tmv.tm_hour = h;
-        tmv.tm_min = m;
-        tmv.tm_sec = sec;
-        time_t epoch = timegm(&tmv);
-        // Check timezone offset after time part
-        const char *tz = strpbrk(cs + 10, "+-Zz");
-        if (tz && (*tz == '+' || *tz == '-')) {
-            int tzh = 0, tzm = 0;
-            if (sscanf(tz + 1, "%2d:%2d", &tzh, &tzm) >= 1 || sscanf(tz + 1, "%2d%2d", &tzh, &tzm) >= 1) {
-                int offsetSec = (tzh * 3600) + (tzm * 60);
-                if (*tz == '+') epoch -= offsetSec;
-                else epoch += offsetSec;
-            }
-        }
-        if (epoch > 0) return [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)epoch];
++ (LRFeedXMLDelegate *)readData:(NSData *)data baseURL:(NSString *)baseURL feedId:(NSString *)feedId {
+    NSXMLParser *parser = [[[NSXMLParser alloc] initWithData:data] autorelease];
+    [parser setShouldProcessNamespaces:YES];
+    [parser setShouldReportNamespacePrefixes:YES];
+    [parser setShouldResolveExternalEntities:NO];
+    LRFeedXMLDelegate *delegate = [[[LRFeedXMLDelegate alloc] initWithBaseURL:baseURL feedId:feedId] autorelease];
+    [parser setDelegate:(id<NSXMLParserDelegate>)delegate];
+    if (![parser parse] && ![delegate errorMessage]) [delegate parser:parser parseErrorOccurred:nil];
+    return delegate;
+}
+
+// The mistakes that feeds make most: letters that are not in the encoding they
+// name, control characters, a blank line in front, and "&" or "&nbsp;" as in HTML.
+// nil when there is nothing to put right.
++ (NSData *)repairedData:(NSData *)data {
+    if ([data length] < 2) return nil;
+    const unsigned char *bytes = [data bytes];
+    if (!bytes[0] || !bytes[1] || bytes[0] >= 0xFE) return nil; // UTF-16
+    NSString *text = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
+    if (!text) {
+        NSString *head = [[[NSString alloc] initWithBytes:bytes length:MIN([data length], (NSUInteger)200)
+                                                 encoding:NSISOLatin1StringEncoding] autorelease];
+        NSRange named = [head rangeOfString:@"encoding=" options:NSCaseInsensitiveSearch];
+        if (named.location != NSNotFound &&
+            [head rangeOfString:@"utf-8" options:NSCaseInsensitiveSearch].location == NSNotFound) return nil;
+        text = [[[NSString alloc] initWithData:data encoding:NSWindowsCP1252StringEncoding] autorelease]
+            ?: [[[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding] autorelease];
     }
-
-    // 2. RFC-822 / RFC-2822: [Mon, ]14 Dec 2026 18:30:00 +0000
-    const char *p = strchr(cs, ',');
-    p = p ? (p + 1) : cs;
-    while (*p && isspace((unsigned char)*p)) p++;
-    char monStr[16] = {0};
-    char tzStr[16] = {0};
-    int r = sscanf(p, "%d %15s %d %d:%d:%d %15s", &D, monStr, &Y, &h, &m, &sec, tzStr);
-    if (r >= 3) {
-        int mo = lrMonthFromAbbrev(monStr);
-        if (Y < 100) Y += (Y >= 70 ? 1900 : 2000);
-        if (mo >= 1 && mo <= 12 && Y >= 1970 && Y <= 2100 && D >= 1 && D <= 31) {
-            struct tm tmv;
-            memset(&tmv, 0, sizeof(tmv));
-            tmv.tm_year = Y - 1900;
-            tmv.tm_mon = mo - 1;
-            tmv.tm_mday = D;
-            tmv.tm_hour = (r >= 4) ? h : 0;
-            tmv.tm_min = (r >= 5) ? m : 0;
-            tmv.tm_sec = (r >= 6) ? sec : 0;
-            time_t epoch = timegm(&tmv);
-            if (r >= 7 && (tzStr[0] == '+' || tzStr[0] == '-')) {
-                int tzh = 0, tzm = 0;
-                if (sscanf(tzStr + 1, "%2d%2d", &tzh, &tzm) >= 1) {
-                    int offsetSec = (tzh * 3600) + (tzm * 60);
-                    if (tzStr[0] == '+') epoch -= offsetSec;
-                    else epoch += offsetSec;
-                }
-            }
-            if (epoch > 0) return [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)epoch];
+    NSMutableString *fixed = [NSMutableString stringWithCapacity:[text length] + 64];
+    NSUInteger length = [text length], at = 0;
+    while (at < length && [text characterAtIndex:at] != '<') at++;
+    NSMutableCharacterSet *stops = [[[NSMutableCharacterSet alloc] init] autorelease];
+    [stops addCharactersInString:@"&"];
+    [stops addCharactersInRange:NSMakeRange(0, 9)];
+    [stops addCharactersInRange:NSMakeRange(11, 2)];
+    [stops addCharactersInRange:NSMakeRange(14, 18)];
+    static NSString *const plain[] = { @"&amp;", @"&lt;", @"&gt;", @"&quot;", @"&apos;", @"&#" };
+    while (at < length) {
+        NSRange stop = [text rangeOfCharacterFromSet:stops options:NSLiteralSearch range:NSMakeRange(at, length - at)];
+        NSUInteger end = stop.location == NSNotFound ? length : stop.location;
+        [fixed appendString:[text substringWithRange:NSMakeRange(at, end - at)]];
+        at = end;
+        if (at == length) break;
+        if ([text characterAtIndex:at] != '&') { at++; continue; }
+        NSString *next = [text substringWithRange:NSMakeRange(at, MIN((NSUInteger)12, length - at))];
+        BOOL fine = NO;
+        for (size_t i = 0; i < sizeof(plain) / sizeof(*plain); i++) fine |= [next hasPrefix:plain[i]];
+        NSRange semi = [next rangeOfString:@";"];
+        NSString *name = !fine && semi.location != NSNotFound ? [next substringToIndex:NSMaxRange(semi)] : nil;
+        NSString *letter = name ? [LRHTMLRenderer decodeEntities:name] : nil;
+        if (letter && ![letter isEqualToString:name]) {
+            [fixed appendString:lrEscape(letter)];
+            at += [name length];
+        } else {
+            [fixed appendString:fine ? @"&" : @"&amp;"];
+            at++;
         }
     }
-
-    return [NSDate date];
+    NSData *result = [fixed dataUsingEncoding:NSUTF8StringEncoding];
+    return [result isEqualToData:data] ? nil : result;
 }
 
 + (LRParsedFeed *)parseData:(NSData *)data
                     baseURL:(NSString *)baseURL
                      feedId:(NSString *)feedId
                       error:(NSString **)errorOut {
-    if (![self validateSafeXMLData:data error:errorOut]) {
-        return nil;
+    if (![self validateSafeXMLData:data error:errorOut]) return nil;
+    LRFeedXMLDelegate *read = [self readData:data baseURL:baseURL feedId:feedId];
+    if ([read errorMessage] && ![read isUnsafe]) {
+        NSData *repaired = [self repairedData:data];
+        LRFeedXMLDelegate *again = repaired && [self validateSafeXMLData:repaired error:NULL]
+            ? [self readData:repaired baseURL:baseURL feedId:feedId] : nil;
+        if (again && ![again isUnsafe] && (![again errorMessage] ||
+            [[[again result] articles] count] > [[[read result] articles] count])) read = again;
     }
-
-    NSXMLParser *parser = [[[NSXMLParser alloc] initWithData:data] autorelease];
-    [parser setShouldProcessNamespaces:YES];
-    [parser setShouldReportNamespacePrefixes:YES];
-    [parser setShouldResolveExternalEntities:NO];
-
-    LRFeedXMLDelegate *delegate = [[[LRFeedXMLDelegate alloc] initWithBaseURL:baseURL feedId:feedId] autorelease];
-    [parser setDelegate:(id<NSXMLParserDelegate>)delegate];
-
-    BOOL ok = [parser parse];
-    if (!ok || [delegate errorMessage]) {
-        if (errorOut) *errorOut = [delegate errorMessage] ?: @"Failed to parse RSS/Atom XML";
-        return nil;
-    }
-
-    LRParsedFeed *parsed = [delegate result];
-    if ([[parsed formatName] isEqualToString:@"Unknown"]) {
-        if (errorOut) *errorOut = @"Unrecognized feed format (expected RSS 2.0, RSS 1.0/RDF, or Atom 1.0)";
+    LRParsedFeed *parsed = [read result];
+    BOOL known = ![[parsed formatName] isEqualToString:@"Unknown"];
+    // Articles before the damaged place are whole, and better than none.
+    if ([read isUnsafe] || !known || ([read errorMessage] && ![[parsed articles] count])) {
+        if (errorOut) *errorOut = [read isUnsafe] ? [read errorMessage] : known ? kLRDamagedFeed : kLRNoFeed;
         return nil;
     }
     return parsed;
