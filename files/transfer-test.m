@@ -54,7 +54,7 @@ static void *testConflictOffMain(void *arg)
     late->reviewedTarget = late->target;
     late->target = [late->alternative copy];
     late->keepsBoth = YES;
-    assert([[late run] hasPrefix:@"Destination changed"] && late->stale && !late->collision && !late->undo);
+    assert([[late run] hasPrefix:@"That folder changed"] && late->stale && !late->collision && !late->undo);
     assert(!fileStamp(late->target,YES));
     // A name that is free has nothing to review, and a conflict the worker
     // runs into comes back with what the review will say.

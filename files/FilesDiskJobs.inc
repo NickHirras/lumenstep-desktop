@@ -307,7 +307,7 @@ static void enterPlace(gpointer data)
     NSString *parent = [target stringByDeletingLastPathComponent];
     if (!plainPath(parent) || !isInsideRoot(parent) || ![destinationID isEqual:fileStamp(parent,YES)] || isTrashDirectory(parent))
         return @"Destination missing, changed or unsafe.";
-    if (fileStamp(target,YES)) { collision = YES; return @"Name already in use"; }
+    if (fileStamp(target,YES)) { collision = YES; return @"That name is already in use"; }
     FilesDrive *now = sameDrive(drive);
     if (!now) return [self driveChanged];
     NSString *failure = [now refusalAsSource];
@@ -361,10 +361,10 @@ static void enterPlace(gpointer data)
     if (out >= 0 && close(out) && !failure) failure = @"The image could not be saved.";
     if (in >= 0) close(in);
     if (!now->optical) reopenVolumes(now);
-    if (!failure && (![destinationID isEqual:fileStamp(parent,YES)] || !plainPath(parent))) failure = @"Destination changed.";
+    if (!failure && (![destinationID isEqual:fileStamp(parent,YES)] || !plainPath(parent))) failure = @"The folder it was going to has moved. Open it again, then try once more.";
     if (!failure && !publishPath(stage,target)) {
         collision = errno == EEXIST;
-        failure = collision ? @"Name already in use" : @"The image could not be saved.";
+        failure = collision ? @"That name is already in use" : @"The image could not be saved.";
     }
     unlink([stage fileSystemRepresentation]);
     rmdir([tmp fileSystemRepresentation]);

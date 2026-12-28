@@ -252,22 +252,6 @@ static id filesStampWork(NSString *path, id context, LMDiskAsk *ask)
     return fileStamp(path, NO);
 }
 
-// context: the new path, then the stamp taken when the name was opened for
-// editing, or NSNull when the disk had not said by then.
-static id filesRenameWork(NSString *oldPath, id context, LMDiskAsk *ask)
-{
-    NSString *newPath = [context objectAtIndex:0];
-    id stamp = [context objectAtIndex:1];
-    struct stat taken;
-    if (!lstat([newPath fileSystemRepresentation], &taken)) { [ask fail:EEXIST reason:nil]; return nil; }
-    if ((stamp != [NSNull null] && ![stamp isEqual:fileStamp(oldPath, NO)]) || !plainPath(oldPath) ||
-        !publishPath(oldPath, newPath)) {
-        [ask fail:EIO reason:nil];
-        return nil;
-    }
-    return fileStamp(newPath, NO) ?: @"";
-}
-
 // context: this reader's own handle on the watch list, then which list it is.
 static id filesWatchWork(NSString *path, id context, LMDiskAsk *ask)
 {

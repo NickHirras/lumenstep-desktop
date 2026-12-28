@@ -109,7 +109,7 @@
         item->skipped = YES;
         [item->reason release]; item->reason = [@"That name is already in use" copy];
     } else if (!item->reviewedStamp || !item->alternative) {
-        [item->reason release]; item->reason = [@"Destination changed. Retry to review again." copy];
+        [item->reason release]; item->reason = [@"That folder changed meanwhile. Try again to see what is there now." copy];
     } else {
         // The worker looks once more before it writes, where a drive that is
         // slow to say so holds nobody up. See -[FilesTransfer run].
@@ -663,20 +663,24 @@ static id filesMakeWork(NSString *path, id context, LMDiskAsk *ask)
 {
     if (reviewedDeletion || LMWindowHasActiveSheet([self window])) return;
     NSUInteger machines = 0, count = [batch count];
-    for (FilesTransfer *item in batch) if (item->machineFiles) machines++;
+    unsigned long long inside = 0;
+    for (FilesTransfer *item in batch) { if (item->machineFiles) machines++; inside += item->heldItems; }
     NSString *title = count == 1 ? [NSString stringWithFormat:@"Delete “%@” permanently?",[names objectAtIndex:0]]
         : [NSString stringWithFormat:@"Delete %lu items permanently?",(unsigned long)count];
-    NSString *loss = @"Files and empty folders cannot be recovered. Nonempty folders will be left in place.";
-    if (machines) {
-        loss = machines == 1 ? @"This deletes the virtual machine, everything on its disk and all its restore points." :
-            [NSString stringWithFormat:@"This deletes %lu virtual machines, everything on their disks and all their restore points.", (unsigned long)machines];
-        if (machines < count)
-            loss = [loss stringByAppendingString:@" Files and empty folders will also be deleted. Other nonempty folders will stay in Trash."];
-        else loss = [loss stringByAppendingString:machines == 1 ? @" Your original image will stay where it is." : @" Your original images will stay where they are."];
-        loss = [loss stringByAppendingString:@" You can’t undo this."];
+    NSMutableString *message = [NSMutableString string];
+    if (machines == 1) [message appendString:@"This deletes the virtual machine, everything on its disk and all its restore points."];
+    else if (machines) [message appendFormat:@"This deletes %lu virtual machines, everything on their disks and all their restore points.",(unsigned long)machines];
+    // What is in the folders goes too, so it is counted here.
+    if (inside) [message appendFormat:@"%@%@ %llu %@ inside.",machines ? @" " : @"",
+        count == 1 ? @"This folder has" : @"The folders have",inside,inside == 1 ? @"item" : @"items"];
+    [message appendFormat:@"%@You can’t undo this.",[message length] ? @" " : @""];
+    if (machines) [message appendString:machines == 1 ? @" Your original image will stay where it is."
+        : @" Your original images will stay where they are."];
+    if (count > 1) {
+        NSUInteger shown = MIN((NSUInteger)8,count);
+        [message appendFormat:@"\n\n%@",[[names subarrayWithRange:NSMakeRange(0,shown)] componentsJoinedByString:@"\n"]];
+        if (count > shown) [message appendFormat:@"\nand %lu more",(unsigned long)(count - shown)];
     }
-    NSString *message = machines && count == 1 ? loss : [NSString stringWithFormat:@"%@\n\n%@",loss,
-        [(machines ? names : [batch valueForKey:@"sourcePath"]) componentsJoinedByString:@"\n"]];
     if (![LMReview presentIn:[self window] header:[self reviewHeaderHeight] title:title explanation:message
         confirm:@"Delete Permanently" target:self action:@selector(deleteReviewed:)]) return;
     reviewedDeletion = [batch copy];

@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <gio/gio.h>
 #import "FilesDisk.inc"
+#import "FilesTree.inc"
 
 static NSString *fileStamp(NSString *path, BOOL identityOnly)
 {
@@ -47,15 +48,41 @@ static NSString *droppedPath(NSString *path)
     return path;
 }
 
+// Gives an item its name only while that name is free. Shares, online drives
+// and some other disks have no such call of their own. There a file is linked
+// to its name first, which fails when the name is taken, and anything that
+// cannot be linked is renamed once the name has been seen to be free.
 static BOOL publishPath(NSString *from, NSString *to)
 {
-    return renameat2(AT_FDCWD,[from fileSystemRepresentation],
-                     AT_FDCWD,[to fileSystemRepresentation],RENAME_NOREPLACE) == 0;
+    const char *a = [from fileSystemRepresentation], *b = [to fileSystemRepresentation];
+    if (!renameat2(AT_FDCWD,a,AT_FDCWD,b,RENAME_NOREPLACE)) return YES;
+    if (errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP) return NO;
+    struct stat st, taken;
+    if (lstat(a,&st)) return NO;
+    if (S_ISREG(st.st_mode)) {
+        if (!link(a,b)) return !unlink(a) || (unlink(b), NO);
+        if (errno == EEXIST) return NO;
+    }
+    if (!lstat(b,&taken)) { errno = EEXIST; return NO; }
+    return errno == ENOENT && !rename(a,b);
 }
 
 static NSString *trashFolder(void)
 {
     return [[NSString stringWithUTF8String:g_get_user_data_dir()] stringByAppendingPathComponent:@"Trash/files"];
+}
+
+// Where something at this path goes: the person's own Trash, or the one a
+// drive that is plugged in keeps for them.
+static NSArray *trashFolders(NSString *path)
+{
+    NSMutableArray *folders = [NSMutableArray arrayWithObject:trashFolder()];
+    NSString *mount = [[LMDisk shared] placeOfPath:path];
+    if ([mount length] > 1) {
+        [folders addObject:[mount stringByAppendingFormat:@"/.Trash-%u/files",getuid()]];
+        [folders addObject:[mount stringByAppendingFormat:@"/.Trash/%u/files",getuid()]];
+    }
+    return folders;
 }
 
 static NSString *trashInfo(NSString *entry)
@@ -77,6 +104,9 @@ static NSString *originalPath(NSString *entry)
         if (![line hasPrefix:@"Path="]) continue;
         if (path) return nil;
         path = [[line substringFromIndex:5] stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding];
+        // The Trash of a drive counts from the top of the drive.
+        if ([path length] && ![path isAbsolutePath] && ![[entry stringByDeletingLastPathComponent] isEqual:trashFolder()])
+            path = [[[LMDisk shared] placeOfPath:entry] stringByAppendingPathComponent:path];
         if (![path isAbsolutePath] || ![[path stringByStandardizingPath] isEqual:path] ||
             !isStrictlyInsideRoot(path)) return nil;
     }
@@ -98,6 +128,15 @@ static BOOL machineSlot(NSString *slot)
     return [slot isEqual:@"base"] || machineID(slot);
 }
 
+// A trashed folder that came from the library of Virtual Machines, whatever
+// state it is in. It is only ever deleted as the machine it is.
+static BOOL fromMachineLibrary(NSString *entry)
+{
+    NSString *original = originalPath(entry), *library = [[NSString stringWithUTF8String:g_get_user_data_dir()]
+        stringByAppendingPathComponent:@"lumenstep/virtual-machines"];
+    return [[original stringByDeletingLastPathComponent] isEqual:library] && machineID([original lastPathComponent]);
+}
+
 static NSDictionary *trashedMachine(NSString *entry)
 {
     NSString *parent = [entry stringByDeletingLastPathComponent];
@@ -105,11 +144,8 @@ static NSDictionary *trashedMachine(NSString *entry)
     struct stat st;
     if (lstat([entry fileSystemRepresentation], &st) || !S_ISDIR(st.st_mode) ||
         st.st_uid != getuid() || (st.st_mode & 077) || !plainPath(entry)) return nil;
-    NSString *original = originalPath(entry);
-    NSString *library = [[NSString stringWithUTF8String:g_get_user_data_dir()]
-        stringByAppendingPathComponent:@"lumenstep/virtual-machines"];
-    NSString *identifier = [original lastPathComponent];
-    if (![[original stringByDeletingLastPathComponent] isEqual:library] || !machineID(identifier)) return nil;
+    if (!fromMachineLibrary(entry)) return nil;
+    NSString *identifier = [originalPath(entry) lastPathComponent];
 
     NSMutableSet *allowed = [NSMutableSet setWithObjects:@"machine.json", @"lease", @"disc.iso", nil];
     NSMutableSet *slots = [NSMutableSet set];
@@ -228,6 +264,11 @@ typedef enum { FilesDiskPreparing, FilesDiskErasing, FilesDiskCopying, FilesDisk
     volatile unsigned long long subCompleted;
     volatile unsigned long long subTotal;
     volatile BOOL subBytes;
+    FilesTree *tree;                    // the copy or removal under way, on the worker
+    // A folder about to be deleted, as it was when the review was made: what
+    // it holds, and the last moment anything in it had changed.
+    unsigned long long heldItems, heldBytes;
+    struct timespec lastChange;
     NSTimeInterval lastProgressNotify;
     GCancellable *cancel;
 }
@@ -255,6 +296,10 @@ typedef enum { FilesDiskPreparing, FilesDiskErasing, FilesDiskCopying, FilesDisk
 - (void)takeCollisionFacts:(NSDictionary *)facts;
 - (NSString *)run;
 - (NSString *)execute;
+- (NSString *)remove;
+- (void)lookInside;
+- (void)startTree:(FilesTree *)t total:(unsigned long long)total bytes:(BOOL)bytes;
+- (NSString *)copyAndVerify:(BOOL)move;
 - (BOOL)canRetry;
 @end
 
@@ -282,13 +327,10 @@ static void lmFilesTransferArchiveProgress(unsigned long long completedEntries,
     [item progressed];
 }
 
-static void filesCopyProgress(goffset current, goffset total, gpointer data)
+static void filesTreeProgress(void *context)
 {
-    FilesTransfer *item = (FilesTransfer *)data;
-    if (total <= 0) return;
-    item->subCompleted = (unsigned long long)current;
-    item->subTotal = (unsigned long long)total;
-    item->subBytes = YES;
+    FilesTransfer *item = context;
+    if (item->tree) item->subCompleted = item->tree->done;
     [item progressed];
 }
 
@@ -309,6 +351,7 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
     if (kind == FilesRestore || kind == FilesDelete) {
         item->machineFiles = [trashedMachine(path) copy];
         if (item->machineFiles) item->machineInfo = [fileStamp(trashInfo(path), NO) copy];
+        else if (kind == FilesDelete) [item lookInside];
     }
     item->protectedSource = kind != FilesCopy && kind != FilesRestore &&
                             kind != FilesCompress && kind != FilesExtract &&
@@ -554,84 +597,161 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
     [back->revision release]; back->revision = [committed copy];
     return back;
 }
+// What a deletion would take with it. The folder itself is not counted.
+- (void)lookInside
+{
+    struct stat st;
+    int dir = treeFolderOf(source);
+    FilesTree t = { 0 };
+    if (dir >= 0 && !fstatat(dir,treeLeaf(source),&st,AT_SYMLINK_NOFOLLOW) && S_ISDIR(st.st_mode)) {
+        // One that cannot be read to the end says what was found. The rest stays.
+        treeMeasure(dir,treeLeaf(source),&t);
+        heldItems = t.items ? t.items - 1 : 0;
+        heldBytes = t.bytes;
+        lastChange = t.newest;
+    }
+    if (dir >= 0) close(dir);
+}
+// The folder or drive being written to, as the person knows it.
+- (NSString *)place { return [target length] ? LMWaitNameOf([target stringByDeletingLastPathComponent]) : nil; }
+- (void)startTree:(FilesTree *)t total:(unsigned long long)total bytes:(BOOL)bytes
+{
+    t->cancel = cancel;
+    t->moved = filesTreeProgress;
+    t->context = self;
+    t->done = 0;
+    subCompleted = 0ULL;
+    subBytes = bytes;
+    subTotal = total;
+    tree = t;
+}
 - (NSString *)trash
 {
-    NSString *identity = fileStamp(source,YES);
+    NSString *identity = fileStamp(source,YES), *name = [source lastPathComponent];
     GFile *file = g_file_new_for_path([source fileSystemRepresentation]);
     GError *error = NULL;
     BOOL ok = g_file_trash(file,cancel,&error);
     g_object_unref(file);
     if (!ok) {
-        NSString *failure = error ? [NSString stringWithUTF8String:error->message] : @"Trash unavailable";
+        int code = error && error->domain == G_IO_ERROR ? error->code : G_IO_ERROR_FAILED;
+        if (error) NSLog(@"Files: could not move to Trash: %s",error->message);
         g_clear_error(&error);
-        return failure;
+        if (code == G_IO_ERROR_CANCELLED) return @"Canceled";
+        if (code == G_IO_ERROR_NO_SPACE) return filesTrouble(ENOSPC,NO,name,@"Trash");
+        if (code == G_IO_ERROR_READ_ONLY) return filesTrouble(EROFS,NO,name,nil);
+        if (code == G_IO_ERROR_PERMISSION_DENIED)
+            return [NSString stringWithFormat:@"You don’t have permission to remove “%@” from its folder.",name];
+        return [NSString stringWithFormat:@"“%@” is on a drive without a Trash. To remove it, press Shift+Delete to delete it permanently.",name];
     }
     // GIO chooses the final trash name. Match the moved inode and metadata,
-    // never guess from the old basename or a timestamp.
-    NSString *dir = trashFolder();
-    for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:NULL]) {
-        NSString *entry = [dir stringByAppendingPathComponent:name];
-        if ([identity isEqual:fileStamp(entry,YES)] && [source isEqual:originalPath(entry)]) {
+    // never guess from the old basename or a timestamp. Most keep their name,
+    // so look there before going through everything in Trash. A drive that was
+    // plugged in has a Trash of its own, where Undo finds the item too.
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *dir in trashFolders(source)) {
+        BOOL kept = [identity isEqual:fileStamp([dir stringByAppendingPathComponent:name],YES)];
+        for (NSString *entry in kept ? [NSArray arrayWithObject:name] : [fm contentsOfDirectoryAtPath:dir error:NULL]) {
+            entry = [dir stringByAppendingPathComponent:entry];
+            if (![identity isEqual:fileStamp(entry,YES)] || ![source isEqual:originalPath(entry)]) continue;
             target = [entry copy];
-            break;
+            return nil;
         }
     }
     return nil;
 }
+// The last part of a move to another drive: the copy is in place and checked,
+// so the original goes. Whatever changed or arrived meanwhile stays behind.
 - (NSString *)removeOriginal
 {
-    NSString *parent = [target stringByDeletingLastPathComponent];
-    if (![destinationID isEqual:fileStamp(parent,YES)]) return @"Destination changed. Original retained.";
+    NSString *parent = [target stringByDeletingLastPathComponent], *name = [source lastPathComponent];
+    if (![destinationID isEqual:fileStamp(parent,YES)])
+        return [NSString stringWithFormat:@"“%@” was copied, but its new folder has moved. The original is still in its old place.",name];
     int fd = open([parent fileSystemRepresentation],O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
-    BOOL synced = fd >= 0 && !fsync(fd);
+    BOOL synced = fd >= 0 && !syncfs(fd);
     if (fd >= 0) close(fd);
-    if (!synced) return @"Copied. Original remains. Could not sync the destination.";
-    if (![committed isEqual:fileStamp(target,NO)] || ![revision isEqual:fileStamp(source,NO)] ||
-        !plainPath(source) || !plainPath(target) || g_cancellable_is_cancelled(cancel) ||
-        ![[NSFileManager defaultManager] contentsEqualAtPath:source andPath:target] ||
-        unlink([source fileSystemRepresentation]))
-        return @"Copied. Original remains. Retry checks both files before removing the original.";
-    return nil;
+    struct stat st;
+    if (!synced || g_cancellable_is_cancelled(cancel) || ![committed isEqual:fileStamp(target,NO)] ||
+        !plainPath(source) || !plainPath(target) || lstat([source fileSystemRepresentation],&st) ||
+        (!S_ISDIR(st.st_mode) && ![revision isEqual:fileStamp(source,NO)]))
+        return [NSString stringWithFormat:@"“%@” was copied. The original is still in its old place too.",name];
+    FilesTree t = { .newest = lastChange, .unlinked = [NSMutableSet set] };
+    int from = treeFolderOf(source), to = treeFolderOf(target);
+    BOOL gone = from >= 0 && to >= 0 && treeRemove(from,treeLeaf(source),to,treeLeaf(target),st.st_dev,&t);
+    if (from >= 0) close(from);
+    if (to >= 0) close(to);
+    if (gone && !t.left) return nil;
+    return S_ISDIR(st.st_mode)
+        ? [NSString stringWithFormat:@"“%@” was copied. Some of the original is still in its old place, because it changed or can’t be removed.",name]
+        : [NSString stringWithFormat:@"“%@” was copied. The original is still in its old place too.",name];
 }
-- (NSString *)copyAndVerify:(BOOL)move directory:(BOOL)directory
+- (NSString *)copyAndVerify:(BOOL)move
 {
-    if (move && directory) return @"Cross-volume folder moves are unavailable. Use Copy instead.";
     // Stage beside the destination, never merge into an existing tree.
-    NSString *parent = [target stringByDeletingLastPathComponent];
+    NSString *parent = [target stringByDeletingLastPathComponent], *place = [self place];
     NSString *tmp = [parent stringByAppendingPathComponent:
         [@".lumen-transfer-" stringByAppendingString:[[NSUUID UUID] UUIDString]]];
-    if (mkdir([tmp fileSystemRepresentation],0700)) return @"Cannot stage a copy in this folder.";
     NSString *stage = [tmp stringByAppendingPathComponent:@"data"];
-    NSFileManager *fm = [NSFileManager defaultManager];
+    FilesTree t = { .cancel = cancel };
+    int from = treeFolderOf(source), to = -1;
+    BOOL staged = NO, ok = from >= 0 && treeMeasure(from,treeLeaf(source),&t);
+    if (from < 0) treeFail(&t,errno,YES,treeLeaf(source));
+    struct stat st = { 0 }, there = { 0 };
+    if (ok) {
+        // Say at once that it will not fit, not an hour later.
+        struct statvfs room;
+        fstatat(from,treeLeaf(source),&st,AT_SYMLINK_NOFOLLOW);
+        if (!stat([parent fileSystemRepresentation],&there) && there.st_dev != st.st_dev &&
+            !statvfs([parent fileSystemRepresentation],&room) && room.f_blocks &&
+            (unsigned long long)room.f_bavail * room.f_frsize < t.bytes) {
+            close(from);
+            return [NSString stringWithFormat:@"“%@” needs %@ and “%@” has %@ free. Free some space there, then try again.",
+                [source lastPathComponent],formatByteSize(t.bytes),place,
+                formatByteSize((unsigned long long)room.f_bavail * room.f_frsize)];
+        }
+        ok = staged = !mkdir([tmp fileSystemRepresentation],0700);
+        if (!ok) treeFail(&t,errno,NO,treeLeaf(source));
+    }
+    if (ok) {
+        to = open([tmp fileSystemRepresentation],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        [self startTree:&t total:t.bytes bytes:YES];
+        ok = to >= 0 ? treeCopy(from,treeLeaf(source),to,"data",&t) : treeFail(&t,errno,NO,treeLeaf(source));
+        subCompleted = t.done;
+        tree = NULL;
+    }
+    if (ok && move) {
+        // On the disk itself, and the same as the original as it is now.
+        FilesTree now = { .cancel = cancel };
+        if (syncfs(to)) ok = treeFail(&t,errno,NO,treeLeaf(source));
+        else if (!treeMeasure(from,treeLeaf(source),&now) || !treeSame(from,treeLeaf(source),to,"data",&now)) {
+            t = now;
+            ok = NO;
+        }
+        lastChange = now.newest;
+    }
     NSString *failure = nil;
-    if (directory) {
-        NSError *error = nil;
-        if (![fm copyItemAtPath:source toPath:stage error:&error])
-            failure = [error localizedDescription] ?: @"Cannot copy the folder.";
-    } else {
-        GFile *input = g_file_new_for_path([source fileSystemRepresentation]);
-        GFile *output = g_file_new_for_path([stage fileSystemRepresentation]);
-        GError *error = NULL;
-        if (!g_file_copy(input,output,G_FILE_COPY_NOFOLLOW_SYMLINKS,cancel,filesCopyProgress,self,&error))
-            failure = error ? [NSString stringWithUTF8String:error->message] : @"Cannot copy this file.";
-        g_clear_error(&error);
-        g_object_unref(input); g_object_unref(output);
-        if (!failure && move) {
-            int fd = open([stage fileSystemRepresentation],O_RDONLY|O_NOFOLLOW);
-            if (fd < 0 || fsync(fd) || ![fm contentsEqualAtPath:source andPath:stage])
-                failure = @"Could not verify the copy. Original retained.";
-            if (fd >= 0) close(fd);
+    if (ok && (![revision isEqual:fileStamp(source,NO)] || !plainPath(source))) ok = treeFail(&t,FilesTreeChanged,YES,treeLeaf(source));
+    if (ok && (![destinationID isEqual:fileStamp(parent,YES)] || !plainPath(parent))) ok = treeFail(&t,ENOENT,NO,"");
+    if (g_cancellable_is_cancelled(cancel)) { ok = NO; failure = @"Canceled"; }
+    // A folder that is closed to changes cannot be moved into place until it is open.
+    if (ok && S_ISDIR(st.st_mode) && fchmodat(to,"data",0700,0)) ok = treeFail(&t,errno,NO,treeLeaf(source));
+    if (ok && !publishPath(stage,target)) {
+        int code = errno;
+        ok = NO;
+        collision = code == EEXIST;
+        failure = collision ? @"That name is already in use" : filesTrouble(code,NO,[target lastPathComponent],place);
+    }
+    if (!ok && !failure) failure = treeTrouble(&t,place);
+    if (ok && S_ISDIR(st.st_mode)) {
+        int fd = open([target fileSystemRepresentation],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        if (fd >= 0) {
+            fchmod(fd,st.st_mode & 0777);
+            futimens(fd,(struct timespec[]){ st.st_atim, st.st_mtim });
+            close(fd);
         }
     }
-    if (!failure && (![revision isEqual:fileStamp(source,NO)] || !plainPath(source) ||
-        ![destinationID isEqual:fileStamp(parent,YES)] || !plainPath(parent)))
-        failure = @"Source or destination changed during copy.";
-    if (g_cancellable_is_cancelled(cancel)) failure = @"Canceled";
-    if (!failure && !publishPath(stage,target)) {
-        collision = errno == EEXIST;
-        failure = collision ? @"Name already in use" : @"Could not publish the copy safely.";
-    }
-    [fm removeItemAtPath:tmp error:NULL];
+    if (from >= 0) close(from);
+    if (to >= 0) close(to);
+    if (staged) treeDiscard(tmp);
     if (failure || !move) return failure;
     committed = [fileStamp(target,NO) copy];
     return [self removeOriginal];
@@ -641,20 +761,20 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
     NSString *parent = [target stringByDeletingLastPathComponent];
     if (!plainPath(parent) || !isInsideRoot(parent) || ![destinationID isEqual:fileStamp(parent, YES)] ||
         isTrashDirectory(parent)) {
-        return @"Destination missing, changed or unsafe.";
+        return @"The folder it was going to has moved or is no longer there. Open it again, then try once more.";
     }
     if (![archiveSources count] || [archiveSourceStamps count] != [archiveSources count]) {
-        return @"Source changed or unavailable. Select it again.";
+        return @"Some of these items have changed or are no longer there. Select them again.";
     }
     for (NSString *src in archiveSources) {
         NSString *wantStamp = [archiveSourceStamps objectForKey:src];
         if (!wantStamp || ![wantStamp isEqual:fileStamp(src, NO)] || !plainPath(src) || !isInsideRoot(src)) {
-            return @"Source changed or unavailable. Select it again.";
+            return @"Some of these items have changed or are no longer there. Select them again.";
         }
     }
     if (fileStamp(target, YES)) {
         collision = YES;
-        return @"Name already in use";
+        return @"That name is already in use";
     }
     archiveCancelFlag = g_cancellable_is_cancelled(cancel) ? 1 : 0;
     subCompleted = 0ULL;
@@ -664,7 +784,7 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
                                     &archiveCancelFlag, lmFilesTransferArchiveProgress, self, &collided);
     if (collided) {
         collision = YES;
-        return @"Name already in use";
+        return @"That name is already in use";
     }
     return err;
 }
@@ -672,12 +792,12 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
 - (NSString *)executeArchiveExtract
 {
     if (![revision isEqual:fileStamp(source, NO)] || !plainPath(source)) {
-        return @"Archive changed or unavailable. Select it again.";
+        return @"The archive has changed or is no longer there. Select it again.";
     }
     NSString *parent = [target stringByDeletingLastPathComponent];
     if (!plainPath(parent) || !isInsideRoot(parent) || ![destinationID isEqual:fileStamp(parent, YES)] ||
         isTrashDirectory(parent)) {
-        return @"Destination missing, changed or unsafe.";
+        return @"The folder it was going to has moved or is no longer there. Open it again, then try once more.";
     }
     archiveCancelFlag = g_cancellable_is_cancelled(cancel) ? 1 : 0;
     subCompleted = 0ULL;
@@ -687,14 +807,14 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
     if ([archiveEntryPath length]) {
         if (fileStamp(target, YES)) {
             collision = YES;
-            return @"Name already in use";
+            return @"That name is already in use";
         }
         res = LMArchiveExtractSubtree(source, archiveEntryPath, target,
                                       &archiveCancelFlag, lmFilesTransferArchiveProgress, self);
     } else {
         if (explicitTargetPath && fileStamp(target, YES)) {
             collision = YES;
-            return @"Name already in use";
+            return @"That name is already in use";
         }
         res = LMArchiveExtractAll(source, parent, explicitTargetPath ? target : nil,
                                   &archiveCancelFlag, lmFilesTransferArchiveProgress, self);
@@ -713,7 +833,7 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
             [target release];
             target = nextTarget;
         }
-        return @"Name already in use";
+        return @"That name is already in use";
     }
     if (res.canceled || g_cancellable_is_cancelled(cancel)) {
         return @"Canceled";
@@ -773,43 +893,70 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
         installer ? [self executeWriteInstaller] : [self executeWriteDrive];
     if (operation == FilesReadImage) return [self executeReadImage];
     if (committed) return [self removeOriginal];
+    NSString *name = [source lastPathComponent];
     if (![revision isEqual:fileStamp(source,NO)] || !plainPath(source))
-        return @"Source changed or unavailable. Select it again.";
+        return [NSString stringWithFormat:@"“%@” has changed or is no longer there. Select it again.",name];
     if (protectedSource)
-        return @"This item is protected or read-only.";
-    if (cloud && operation != FilesCopy) return @"Move unavailable for cloud storage. Use Copy.";
+        return [NSString stringWithFormat:@"“%@” belongs where it is, or its folder can’t be changed.",name];
+    if (cloud && operation != FilesCopy) return @"Items in an online drive can’t be moved from here. Copy them instead.";
     if (machineFiles) return [self executeMachine];
     if (operation == FilesTrash) return [self trash];
-    if (operation == FilesDelete) {
-        // Never recursively unlink descendants that were absent from review.
-        struct stat st;
-        if (lstat([source fileSystemRepresentation],&st)) return @"Item unavailable.";
-        if (S_ISDIR(st.st_mode)) {
-            if (rmdir([source fileSystemRepresentation]))
-                return @"Cannot permanently delete this folder. Check that it is empty and writable.";
-        } else if (unlink([source fileSystemRepresentation])) return @"Could not delete this file.";
-        if (isTrashDirectory([source stringByDeletingLastPathComponent]))
-            unlink([trashInfo(source) fileSystemRepresentation]);
-        return nil;
-    }
+    if (operation == FilesDelete) return [self remove];
     NSString *parent = [target stringByDeletingLastPathComponent];
-    if (!plainPath(parent) || !isInsideRoot(parent) || ![destinationID isEqual:fileStamp(parent,YES)] ||
-        isDescendantOrSame(parent,source) || isTrashDirectory(parent))
-        return @"Destination missing, changed or unsafe.";
+    if (isDescendantOrSame(parent,source))
+        return [NSString stringWithFormat:@"“%@” can’t go inside itself. Choose another folder.",name];
+    if (operation == FilesRestore && ![originalPath(source) length])
+        return @"Trash no longer knows where this came from. Open Trash and drag it to a folder instead.";
+    if (!plainPath(parent) || !isInsideRoot(parent) || ![destinationID isEqual:fileStamp(parent,YES)] || isTrashDirectory(parent))
+        return operation == FilesRestore
+            ? @"The folder this came from is no longer there. Open Trash and drag it to another folder instead."
+            : @"The folder it was going to has moved or is no longer there. Open it again, then try once more.";
     if ([target isEqual:source]) return @"Already in this folder.";
-    if (operation == FilesRestore && ![originalPath(source) length]) return @"Missing Trash information.";
-    if (fileStamp(target,YES)) { collision = YES; return @"Name already in use"; }
+    if (fileStamp(target,YES)) { collision = YES; return @"That name is already in use"; }
     struct stat st;
     if (lstat([source fileSystemRepresentation],&st) || !(S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)))
-        return @"Unsupported file type.";
-    if (operation == FilesCopy) return [self copyAndVerify:NO directory:S_ISDIR(st.st_mode)];
+        return @"This is a system item, not a file. It can’t be copied or moved.";
+    if (operation == FilesCopy) return [self copyAndVerify:NO];
     if (!publishPath(source,target)) {
         int code = errno;
-        if (code == EXDEV && operation == FilesMove) return [self copyAndVerify:YES directory:S_ISDIR(st.st_mode)];
+        if (code == EXDEV) {
+            NSString *info = operation == FilesRestore ? trashInfo(source) : nil;
+            NSString *failure = [self copyAndVerify:YES];
+            if (!failure && info) unlink([info fileSystemRepresentation]);
+            return failure;
+        }
         collision = code == EEXIST;
-        return [NSString stringWithUTF8String:strerror(code)];
+        return collision ? @"That name is already in use" : filesTrouble(code,NO,name,[self place]);
     }
     if (operation == FilesRestore) unlink([trashInfo(source) fileSystemRepresentation]);
+    return nil;
+}
+
+// Delete for good what the review showed: the item, and for a folder what was
+// in it then. Anything that changed or arrived since stays.
+- (NSString *)remove
+{
+    NSString *name = [source lastPathComponent];
+    struct stat st;
+    if (fromMachineLibrary(source))
+        return [NSString stringWithFormat:@"“%@” is a virtual machine with something unexpected in its folder. Restore it, then delete it in Virtual Machines.",name];
+    int dir = treeFolderOf(source);
+    if (dir < 0 || fstatat(dir,treeLeaf(source),&st,AT_SYMLINK_NOFOLLOW)) {
+        if (dir >= 0) close(dir);
+        return [NSString stringWithFormat:@"“%@” is no longer there.",name];
+    }
+    FilesTree t = { .newest = S_ISDIR(st.st_mode) ? lastChange : st.st_ctim, .unlinked = [NSMutableSet set] };
+    [self startTree:&t total:heldItems + 1 bytes:NO];
+    BOOL ok = treeRemove(dir,treeLeaf(source),-1,NULL,st.st_dev,&t);
+    subCompleted = t.done;
+    tree = NULL;
+    close(dir);
+    if (!ok && t.code == FilesTreeStopped)
+        return t.done ? @"Stopped. What was already deleted can’t be brought back. The rest is still there." : @"Canceled";
+    if (!ok) return t.code == EACCES || t.code == EPERM
+        ? [NSString stringWithFormat:@"You don’t have permission to delete everything in “%@”.",name] : treeTrouble(&t,nil);
+    if (t.left) return [NSString stringWithFormat:@"Some of “%@” changed after you were asked, so it was not deleted. Look at it again first.",name];
+    if (isTrashDirectory([source stringByDeletingLastPathComponent])) unlink([trashInfo(source) fileSystemRepresentation]);
     return nil;
 }
 
@@ -826,7 +973,7 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
         if (![reviewedStamp isEqual:fileStamp(reviewedTarget,NO)] || fileStamp(target,YES)) {
             stale = YES;
             collision = NO;
-            return @"Destination changed. Retry to review again.";
+            return @"That folder changed meanwhile. Try again to see what is there now.";
         }
     }
     failure = [self execute];
@@ -838,3 +985,36 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
     return failure;
 }
 @end
+
+// Renaming in place, on a reader thread. Answers with what the item and its
+// folder are now, for Undo.
+// context: the new path, then the stamp taken when the name was opened for
+// editing, or NSNull when the disk had not said by then.
+static id filesRenameWork(NSString *oldPath, id context, LMDiskAsk *ask)
+{
+    NSString *newPath = [context objectAtIndex:0];
+    id stamp = [context objectAtIndex:1];
+    if (![fileStamp(oldPath, YES) length]) { [ask fail:ENOENT reason:nil]; return nil; }
+    if ((stamp != [NSNull null] && ![stamp isEqual:fileStamp(oldPath, NO)]) || !plainPath(oldPath)) {
+        [ask fail:EBUSY reason:nil];
+        return nil;
+    }
+    if ([fileStamp(newPath, YES) isEqual:fileStamp(oldPath, YES)] && [newPath caseInsensitiveCompare:oldPath] == NSOrderedSame) {
+        // A drive that takes "photo" and "Photo" for one name says that the new
+        // one is taken, by the file itself. It goes there by way of another.
+        NSString *between = [[oldPath stringByDeletingLastPathComponent] stringByAppendingPathComponent:
+            [@".lumen-rename-" stringByAppendingString:[[NSUUID UUID] UUIDString]]];
+        if (!publishPath(oldPath, between)) { [ask fail:errno reason:nil]; return nil; }
+        if (!publishPath(between, newPath)) {
+            int refused = errno;
+            publishPath(between, oldPath);
+            [ask fail:refused reason:nil];
+            return nil;
+        }
+    } else if (!publishPath(oldPath, newPath)) {
+        [ask fail:errno reason:nil];
+        return nil;
+    }
+    return [NSArray arrayWithObjects:fileStamp(newPath, NO) ?: @"",
+        fileStamp([newPath stringByDeletingLastPathComponent], YES) ?: @"", nil];
+}

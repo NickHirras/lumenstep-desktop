@@ -7598,7 +7598,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         renameError = YES;
         committingRename = NO;
         LMSpringImpulse(&renameErrorSpring, 120.0, LMMotionNow(), LMReducedMotion());
-        [self showStatus:@"Invalid name"];
+        [self showStatus:@"A name can’t contain a slash or be a single dot."];
         [self performSelector:@selector(refocusInlineEditField) withObject:nil afterDelay:0.0];
         return;
     }
@@ -7620,7 +7620,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     BOOL here = [renamingPath isEqual:oldPath];
     committingRename = NO;
     if ([ask failureCode] == EEXIST) {
-        [self showStatus:[NSString stringWithFormat:@"\"%@\" already exists", newName]];
+        [self showStatus:[NSString stringWithFormat:@"“%@” is already here. Choose another name.", newName]];
         if (!here) return;
         renameError = YES;
         LMSpringImpulse(&renameErrorSpring, 120.0, LMMotionNow(), LMReducedMotion());
@@ -7629,12 +7629,15 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     }
     if (here) [self endRenameAndFocusSelf:YES];
     if ([ask failureCode]) {
-        [self showStatus:@"Could not rename item"];
+        [self showStatus:[ask failureCode] == EBUSY
+            ? [NSString stringWithFormat:@"“%@” changed meanwhile. Try renaming it again.", oldName]
+            : filesTrouble([ask failureCode], [ask failureCode] == ENOENT,
+                [ask failureCode] == ENOENT ? oldName : newName, LMWaitNameOf([oldPath stringByDeletingLastPathComponent]))];
         return;
     }
 
     [undoBatches addObject:[NSArray arrayWithObject:[FilesTransfer from:newPath to:oldPath operation:FilesMove
-        revision:[ask answer] destinationID:nil]]];
+        revision:[[ask answer] objectAtIndex:0] destinationID:[[ask answer] objectAtIndex:1]]]];
     [redoBatches removeAllObjects];
     if ([newName hasPrefix:@"."] && !showHidden) {
         showHidden = YES;
@@ -7678,7 +7681,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 {
     NSString *target = [[ask answer] objectAtIndex:0];
     if (!target) {
-        [self showStatus:@"Could not create folder"];
+        [self showStatus:filesTrouble([ask failureCode], NO, @"Untitled Folder", LMWaitNameOf([ask path]))];
         return;
     }
     [[LMDisk shared] outdate:[ask path]];

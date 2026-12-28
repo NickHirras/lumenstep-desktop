@@ -495,10 +495,13 @@ static BOOL isBuiltInFavoritePath(NSString *path)
     return NO;
 }
 
+// Whether a name is taken, also by a link that leads nowhere.
+static BOOL nameTaken(NSString *path) { return [[LMFSNode nodeWithPath:path] isValid]; }
+
 static NSString *uniqueDestinationPath(NSString *destDir, NSString *filename)
 {
     NSString *candidate = [destDir stringByAppendingPathComponent:filename];
-    if (!LMFSExists(candidate, NULL)) return candidate;
+    if (!nameTaken(candidate)) return candidate;
     NSString *arcSuffix = LMArchiveSuffixForFilename(filename);
     NSString *dotExt = nil;
     NSString *stem = nil;
@@ -527,10 +530,12 @@ static NSString *uniqueDestinationPath(NSString *destDir, NSString *filename)
     }
     for (NSUInteger i = 1; i < 1000; i++) {
         NSString *suffix = (i == 1) ? @" copy" : [NSString stringWithFormat:@" copy %lu", (unsigned long)i];
-        NSString *name = [dotExt length] ? [NSString stringWithFormat:@"%@%@%@", stem, suffix, dotExt]
-                                         : [stem stringByAppendingString:suffix];
-        candidate = [destDir stringByAppendingPathComponent:name];
-        if (!LMFSExists(candidate, NULL)) return candidate;
+        NSString *ending = [suffix stringByAppendingString:dotExt];
+        // A name holds 255 bytes. A long one gives up its last letters for the ending.
+        while ([stem length] > 1 && strlen([[stem stringByAppendingString:ending] fileSystemRepresentation]) > 255)
+            stem = [stem substringToIndex:[stem rangeOfComposedCharacterSequenceAtIndex:[stem length] - 1].location];
+        candidate = [destDir stringByAppendingPathComponent:[stem stringByAppendingString:ending]];
+        if (!nameTaken(candidate)) return candidate;
     }
     return candidate;
 }
@@ -539,11 +544,11 @@ static NSString *uniqueNewFolderPath(NSString *destDir)
 {
     NSString *base = @"Untitled Folder";
     NSString *candidate = [destDir stringByAppendingPathComponent:base];
-    if (!LMFSExists(candidate, NULL)) return candidate;
+    if (!nameTaken(candidate)) return candidate;
     for (NSUInteger i = 2; i < 1000; i++) {
         candidate = [destDir stringByAppendingPathComponent:
             [NSString stringWithFormat:@"%@ %lu", base, (unsigned long)i]];
-        if (!LMFSExists(candidate, NULL)) return candidate;
+        if (!nameTaken(candidate)) return candidate;
     }
     return candidate;
 }
