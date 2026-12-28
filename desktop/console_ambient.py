@@ -192,7 +192,7 @@ class Ambient:
             w -= 1                      # curses cannot fill the last cell of a screen
         c = self.picture(w, h)
         if not self.full or self.help:
-            self.captions(c, w, h)
+            self.captions(c, w, h, rich)
         if self.help:
             self.keys(c, w, h)
         if rich:
@@ -242,16 +242,16 @@ class Ambient:
     def values(self):
         return [s[-1] if s else None for s in self.samples.series.values()]
 
-    def captions(self, c, w, h):
+    def captions(self, c, w, h, rich=True):
         cpu, memory, disk, battery, down, up = [reading(k, v) for k, v in zip(METRICS, self.values())]
         stats = f'CPU {cpu}   RAM {memory}   Disk {disk}   Battery {battery}'
         info = f'IN > {down}     OUT < {up}' if self.index == RAILWAY else self.tasks if self.index in CAMPS else stats
         if self.label and self.label != 'Sample':
             info = self.label
         for y in (0, h-1):
-            # A dark pane over the picture keeps text readable on any scene.
+            # A dark pane over the picture keeps text readable on any scene. Without color it is plain black.
             for x in range(w):
-                c.paper[y][x] = mix(c.mean(x, y), 0x04060C, .78)
+                c.paper[y][x] = mix(c.mean(x, y), 0x04060C, .78) if rich else 0x04060C
                 c.rows[y][x] = ' '
         title = (ICONS[self.index]+'  ' if self.icons else '')+TITLES[self.index]
         if self.economy:

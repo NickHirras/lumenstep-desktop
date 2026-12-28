@@ -642,6 +642,44 @@ def xterm(c):
     return 232+gray if plain < near else 16+36*i+6*j+k
 
 
+_blends = {}
+def blend(c):
+    """Two entries of the 256-color palette, the share of the second that together come closest to a
+    color, and the one entry to use where there is no room to mix. The palette has few dark colors and
+    many pictures are of the night, so a color between two entries is woven from both. A quiet pair is
+    preferred to an exact one: a pattern of unlike colors would show."""
+    key = c & 0xFCFCFC
+    found = _blends.get(key)
+    if found is None:
+        r, g, b = rgb(key | 0x020202)
+        steps = [{max(0, i-1), i} for i in (next((n for n, s in enumerate(_STEPS) if v <= s), 5) for v in (r, g, b))]
+        near = max(0, min(23, round(((r*3+g*5+b*2)/10-8)/10)))
+        some = [(16+36*i+6*j+k, _STEPS[i], _STEPS[j], _STEPS[k]) for i in steps[0] for j in steps[1] for k in steps[2]]
+        some += [(232+n, 8+10*n, 8+10*n, 8+10*n) for n in range(max(0, near-2), min(24, near+3))]
+        misses = [3*(r-pr)**2+5*(g-pg)**2+2*(b-pb)**2 for _, pr, pg, pb in some]
+        best = plain = min(misses)
+        one = some[misses.index(plain)][0]
+        found = one, one, 0., one
+        for m, (p, pr, pg, pb) in enumerate(some if plain > 120 else ()):
+            for n, (q, qr, qg, qb) in enumerate(some[m+1:], m+1):
+                dr, dg, db = qr-pr, qg-pg, qb-pb
+                apart = 3*dr*dr+5*dg*dg+2*db*db
+                f = (3*(r-pr)*dr+5*(g-pg)*dg+2*(b-pb)*db)/apart
+                if not .1 < f < .9:
+                    continue
+                miss = 3*(r-pr-f*dr)**2+5*(g-pg-f*dg)**2+2*(b-pb-f*db)**2
+                # What a pattern costs: the two differ, most of all in brightness, and half and half shows most.
+                miss += ((.3*dr+.55*dg+.15*db)**2*2.2+apart*.1)*f*(1-f)
+                if miss < best:
+                    # Where the nearer of the two is far off, a shape keeps the plain nearest entry.
+                    end, far = (q, misses[n]) if f > .5 else (p, misses[m])
+                    best, found = miss, (p, q, f, end if far < 2.2*plain else one)
+        if len(_blends) > 40000:
+            _blends.clear()
+        _blends[key] = found
+    return found
+
+
 def true_color():
     return os.getenv('COLORTERM', '').lower() in ('truecolor', '24bit') or 'direct' in os.getenv('TERM', '')
 
@@ -655,14 +693,23 @@ GRADE_NAMES = ('Night', 'Amber', 'Frost', 'Phosphor')
 
 class _Codes(dict):
     """Colors to the end of an SGR sequence, one lookup each after the first."""
-    def __init__(self, lead, true, grade):
-        self.lead, self.true, self.grade = lead, true, grade
+    def __init__(self, lead, grade):
+        self.lead, self.grade = lead, grade
 
     def __missing__(self, c):
         shown = gradient(self.grade, luma(c)**.8) if self.grade else c
-        code = '%d;2;%d;%d;%d' % (self.lead, *rgb(shown)) if self.true else f'{self.lead};5;{xterm(shown)}'
-        self[c] = code = f'\x1b[{code}m'
+        self[c] = code = '\x1b[%d;2;%d;%d;%dm' % (self.lead, *rgb(shown))
         return code
+
+
+class _Weave(dict):
+    """Colors to their two palette entries and the share of the second."""
+    def __init__(self, grade):
+        self.grade = grade
+
+    def __missing__(self, c):
+        self[c] = found = blend(gradient(self.grade, luma(c)**.8) if self.grade else c)
+        return found
 
 
 class Painter:
@@ -685,13 +732,14 @@ class Painter:
         if place != self.place:
             self.place, self.old = place, None
         if grade not in self.codes or len(self.codes[grade][0]) > 60000:
-            self.codes[grade] = _Codes(38, self.true, GRADES[grade]), _Codes(48, self.true, GRADES[grade])
-        inks, papers = self.codes[grade]
+            self.codes[grade] = ((_Codes(38, GRADES[grade]), _Codes(48, GRADES[grade])) if self.true
+                                 else (_Weave(GRADES[grade]),))
         fresh = self.old is None
         if fresh:
             self.old = [[None]*canvas.h for _ in range(3)]
         oldg, oldi, oldp = self.old
-        out, ink_now, paper_now = [], None, None
+        out = []
+        cell = self.exact(out, *self.codes[grade]) if self.true else self.woven(out, *self.codes[grade])
         add = out.append
         for y in range(canvas.h):
             g, a, b = canvas.rows[y], canvas.ink[y], canvas.paper[y]
@@ -707,56 +755,169 @@ class Painter:
             for x in dirty:
                 if x != at:
                     add(f'\x1b[{top+y+1};{left+x+1}H')
-                c = b[x]
-                if c != paper_now:
-                    add(papers[c])
-                    paper_now = c
-                ch = g[x]
-                if ch != ' ':
-                    c = a[x]
-                    if c != ink_now:
-                        add(inks[c])
-                        ink_now = c
-                add(ch)
+                cell(x, y, g[x], a[x], b[x])
                 at = x+1
         return ''.join(out)
+
+    @staticmethod
+    def exact(out, inks, papers):
+        """Cells in 24-bit color."""
+        add, now = out.append, [None, None]
+
+        def cell(x, y, ch, a, b):
+            if b != now[1]:
+                add(papers[b])
+                now[1] = b
+            if ch != ' ' and a != now[0]:
+                add(inks[a])
+                now[0] = a
+            add(ch)
+        return cell
+
+    @staticmethod
+    def woven(out, pairs):
+        """Cells in the 256-color palette. A flat cell mixes its two entries with a shade glyph, which is
+        finer than any pattern of cells. A cell with a shape in it has no room for that and takes the nearer
+        entry. Either way a color always comes out the same, so nothing shimmers."""
+        add, now = out.append, [None, None]
+
+        def cell(x, y, ch, a, b):
+            p, q, f, one = pairs[b]
+            if ch == '▀':
+                other = pairs[a]
+                if other[0] == p and other[1] == q and -.26 < f-other[2] < .26:
+                    # Two halves a shade apart, as in a sky: one cell of the tone between them.
+                    ch, f = ' ', (f+other[2])/2
+            if ch == ' ':
+                n = int(f*4+.5)
+                if n == 0 or p == q:
+                    b = p
+                elif n == 4:
+                    b = q
+                else:
+                    ch, a, b = '░▒▓'[n-1], q, p
+            else:
+                b, a = one, pairs[a][3]
+                if a == b and _letter(ch):
+                    p, q, f, _ = pairs[b]
+                    a = q if a == p else p          # lettering never dissolves into its paper
+            if b != now[1]:
+                add(f'\x1b[48;5;{b}m')
+                now[1] = b
+            if ch != ' ' and a != now[0]:
+                add(f'\x1b[38;5;{a}m')
+                now[0] = a
+            add(ch)
+        return cell
 
 
 def _letter(g):
     return g not in ('', ' ') and g not in SHAPES and not '\u2800' <= g <= '\u28ff'
 
 
-def plain(canvas, screen, light=False):
-    """A picture without color: tone from shades, bold and reverse video only."""
-    looks = (0, curses.A_BOLD, curses.A_REVERSE)
+# --- One color ----------------------------------------------------------------------------
+#
+# Without color a picture is printed in the terminal's own ink: full for what is lit, faint for what
+# lies in shadow, each in four densities. That makes eight tones where bold and reverse video alone
+# give two. An outline against the dark keeps its shape to a quarter of a cell.
+
+_QUADS = ' ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█'       # bit 1 upper left, 2 upper right, 4 lower left, 8 lower right
+# (tone, glyph, look) from black to full ink. Looks: 0 plain, 1 bold, 2 reverse, 3 faint.
+_SCALES = (((.14, ' ', 0), (.36, '░', 0), (.58, '▒', 0), (.8, '▓', 0), (9, '█', 0)),
+           ((.07, ' ', 0), (.17, '░', 3), (.29, '▒', 3), (.42, '▓', 3), (.6, '█', 3), (.82, '▓', 0), (9, '█', 0)))
+_covers = {}
+_tones = {}
+_prints = {}
+
+
+def _cover(g):
+    """How much of each quarter of a cell a glyph's ink fills."""
+    found = _covers.get(g)
+    if found is None:
+        shape = FULL & 0xFFFF0000 if g == '▄' else SHAPES.get(g, 0)
+        found = _covers[g] = tuple(sum(shape >> (y*4+x) & 1 for y in range(j, j+4) for x in range(i, i+2))/8
+                                   for j in (0, 4) for i in (0, 2))
+    return found
+
+
+def tone(c):
+    """How much ink a color gets on a dark screen, 0–1. Night scenes live in the lowest tenth of the
+    scale, so that is opened up, and the last of the dark is left black."""
+    found = _tones.get(c)
+    if found is None:
+        v = (luma(c)**.5-.2)/.62
+        found = _tones[c] = 0 if v < .03 else v
+    return found
+
+
+def _print(g, a, b, place, light, faint):
+    """One cell without color: its glyph and a look."""
+    a, b = tone(a), tone(b)
+    if light:
+        a, b = 1-a, 1-b
+    if _letter(g):
+        if abs(a-b) >= .3:
+            # Lettering that was meant to be read: a sign, a tag, a caption.
+            return (g, 2) if b > a else (g, 1 if a > .8 else 3 if a < .5 and faint else 0)
+        g = ' '
+    elif '\u2800' <= g <= '\u28ff':
+        if a-b > .25 and b < .4:
+            return g, 0 if a > .6 or not faint else 3
+        g = ' '
+    if g == ' ':
+        a = b
+    elif g != '▚' and (a < .12 and b > .85 or b < .12 and a > .85):
+        # Black against white keeps the finer glyph.
+        return g, 2 if b > a else 0
+    quarters = [b+(a-b)*f for f in _cover(g)]
+    low, high = min(quarters), max(quarters)
+    if high-low > .28 and low < .17:
+        # An outline against the dark, cut to the quarter.
+        middle = (low+high)/2
+        bits = sum(1 << n for n, v in enumerate(quarters) if v > middle)
+        return _QUADS[bits], 3 if faint and high < .6 else 0
+    v = sum(quarters)/4
+    return next((g, look) for top, g, look in _SCALES[faint] if v < top)
+
+
+def plain(canvas, screen, light=False, faint=None):
+    """A picture without color: shades of the terminal's ink, faint ink, bold and reverse video only."""
+    looks = (0, curses.A_BOLD, curses.A_REVERSE, curses.A_DIM)
+    if faint is None:
+        faint = _dims()
+    if len(_prints) > 200000:
+        _prints.clear()
     for y in range(canvas.h):
-        line, look = [], []
         row, papers = canvas.rows[y], canvas.paper[y]
+        place = (y & 1)*2+light*4+faint*8
+        line, look = [], []
         for x, (g, a, b) in enumerate(zip(row, canvas.ink[y], papers)):
-            a, b = luma(a)**.62, luma(b)**.62
-            style = 0
-            if _letter(g) or g == ' ' and any(_letter(row[i]) and papers[i] == papers[x] for i in (x-1, x+1) if 0 <= i < canvas.w):
-                # Lettering always shows, on one even strip. A bright tag stays a bright tag.
-                style = 2 if b > .6 and (b > a or g == ' ') else 1 if a > .8 else 0
-            elif abs(a-b) > .28 and g != ' ':
-                if '\u2800' <= g:
-                    g = '·' if a > .6 else ' '
-                elif (b > a) != light:
-                    style = 2
-            else:
-                shape = SHAPES.get(g)
-                tone = b+(a-b)*shape.bit_count()/32 if shape else b
-                tone += (chance(x, y, 9)-.5)*.05
-                if light:
-                    tone = 1-tone
-                g = ' ' if tone < .3 else '░' if tone < .48 else '▒' if tone < .68 else '▓' if tone < .86 else '█'
-            line.append(g)
-            look.append(style)
+            key = g, a, b, place+(x & 1)
+            found = _prints.get(key)
+            if found is None:
+                found = _prints[key] = _print(g, a, b, key[3] & 3, light, faint)
+            line.append(found[0])
+            look.append(found[1])
+        for x, g in enumerate(row):
+            # Lettering stands on one even strip: the blanks of a sign or a tag look like its letters.
+            if g == ' ':
+                near = (x-1 if x and _letter(line[x-1]) and papers[x-1] == papers[x]
+                        else x+1 if x+1 < canvas.w and _letter(line[x+1]) and papers[x+1] == papers[x] else None)
+                if near is not None:
+                    line[x], look[x] = ' ', 2 if look[near] == 2 else 0
         start = 0
         for x in range(1, canvas.w+1):
             if x == canvas.w or look[x] != look[start]:
                 screen.addstr(y, start, ''.join(line[start:x]), looks[look[start]])
                 start = x
+
+
+def _dims():
+    """Whether the terminal has faint ink."""
+    try:
+        return bool(curses.tigetstr('dim'))
+    except curses.error:
+        return False
 
 
 def sgr(fg, bg=None, bold=False, turned=False, true=True):
