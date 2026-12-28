@@ -551,7 +551,11 @@ wait_count "$log" 'Store: list-refresh outcome=partial automatic=1' 1 240
 wait_count "$log" 'Store: catalog-loaded' 2
 test "$(lists)" -ge 1
 grep -E 'catalog-loaded' "$log" | tail -1 | grep -Eq 'lists=[1-9]' || fail "the reachable source was not used"
+grep -Eq 'broken-sources Not working: archive.lumenstep.invalid\.' "$log" || fail "the source that did not answer is not named"
 shot catalog-partial
+xdotool key alt+k
+wait_count "$log" 'Store: view=Repositories' 1
+shot sources-one-broken
 # And one that fails outright: an unsigned source is refused, as it always was.
 no_sources; source_unsigned; no_lists
 start_store unsigned root

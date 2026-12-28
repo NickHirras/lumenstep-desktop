@@ -121,6 +121,9 @@ static NSString *keyFingerprint(NSString *summary) {
     return text;
 }
 
+static NSString *withNote(NSString *text, NSString *note) {
+    return [note length] ? [NSString stringWithFormat:@"%@ %@", text, note] : text;
+}
 static NSString *lowerFirst(NSString *text) {
     return [text length] ? [[[text substringToIndex:1] lowercaseString] stringByAppendingString:[text substringFromIndex:1]] : text;
 }
@@ -1238,7 +1241,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     if (![[field stringValue] isEqual:text]) [field setStringValue:text];
     [field setFont:LMFont((isTitle ? LMTypeTitleSize : isSection ? LMTypeHeadingSize :
         prose ? LMTypeBodySize : LMTypeLabelSize) * scale, isTitle || isSection)];
-    unsigned fg = [key isEqual:@"error"] ? p.critical :
+    unsigned fg = [key isEqual:@"error"] || [key hasPrefix:@"problem."] ? p.critical :
         ([key isEqual:@"trust"] ? p.warning :
         ([key isEqual:@"meta"] || [key isEqual:@"screenshots"] ? p.muted : p.ink));
     [field setTextColor:LMRawColor(fg)];
@@ -1806,7 +1809,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [localPreview release]; [pending release];
     [txStep release]; [txLockHolder release]; [txLiveOutput release]; [recoveryRecord release];
     [launchCommand release]; [outcome release]; [diagnostic release]; [checkpoint release];
-    [listsRefreshed release]; [refreshOutcome release]; [unfinished release];
+    [listsRefreshed release]; [refreshOutcome release]; [sourceProblems release]; [unfinished release];
     [super dealloc];
 }
 
@@ -2606,18 +2609,22 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     } else if (activeCategory == StoreCategoryRepositories) {
         [page line:@"title" text:@"App Sources"];
         [page line:@"meta" text:@"The places Store gets apps from. Most people never need to change these."];
+        [self showSourceProblems];
         [[page action:@"Add Another Source…" selector:@selector(addSource:) key:@"add"
                  icon:LMIconPlus primary:NO] setEnabled:enabled || (!loading && [self canNavigate])];
         [self renderLiveTransactionOnPage];
         [self showSourceSettings];
         [page section:@"System software"];
         for (StoreRepository *repo in repositories) {
-            NSString *rid = [repo repoId];
+            NSString *rid = [repo repoId], *purpose = [repo purpose];
             NSUInteger index = [repositories indexOfObjectIdenticalTo:repo];
-            NSString *name = [rid length] ? rid : [repo suites];
             [page line:F(@"section.repo.%lu", (unsigned long)index)
-                  text:F(@"%@  ·  %@", name, [repo isEnabled] ? @"On" : @"Off")];
-            [page line:F(@"repo.where.%lu", (unsigned long)index) text:hostsOf([repo uris])];
+                  text:F(@"%@  ·  %@", [repo displayName],
+                    [self hasSourceProblem:repo] ? @"Not working" : [repo isEnabled] ? @"On" : @"Off")];
+            // Where it comes from matters for a source that Store does not know.
+            NSString *hosts = hostsOf([repo uris]);
+            [page line:F(@"repo.where.%lu", (unsigned long)index)
+                  text:purpose ?: [hosts isEqual:[repo displayName]] ? nil : hosts];
             if (showTechnical) [page codeBlock:F(@"repo.%lu", (unsigned long)index) text:F(@"%@\n%@   %@\n%@\n%@",
                 [repo uris], [repo suites], [repo components], [repo filePath],
                 [[repo signedBy] length] ? F(@"Key  %@", [repo signedBy]) : @"No key of its own")];
@@ -3401,8 +3408,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 - (NSString *)done:(StoreTransactionPreview *)preview {
     NSString *action = [preview action], *name = [self nameOfTarget:preview];
-    if ([action isEqual:@"add-repo"]) return @"The app source was added.";
-    if ([action isEqual:@"remove-repo"]) return @"The app source was removed. Apps you already have stay.";
+    if ([action isEqual:@"add-repo"]) return withNote(@"The app source was added.", [self sourceProblemNote]);
+    if ([action isEqual:@"remove-repo"])
+        return withNote(@"The app source was removed. Apps you already have stay.", [self sourceProblemNote]);
     if ([action isEqual:@"fwupd-refresh"]) return @"Checked for device updates just now.";
     if ([action isEqual:@"fwupd-update-all"]) return @"Your devices were updated.";
     return F([action isEqual:@"remove-pkg"] ? @"%@ was removed." :
@@ -4355,6 +4363,8 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
         return;
     }
 
+    if ([[preview action] hasSuffix:@"-repo"] && [output rangeOfString:@"ed repository lumen-store-"].location != NSNotFound)
+        replace(&sourceProblems, [StoreValidators sourceProblems:output]);
     NSString *message = nil;
     if (!code) {
         message = stagedReboot
@@ -4372,7 +4382,15 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
         message = @"Nothing was changed, because an administrator’s password was not given.";
     }
     else if ([output length] && [output rangeOfString:@"Removed repository lumen-store-"].location != NSNotFound) {
-        message = @"The app source was removed, but Store could not read the others afterwards. Choose Check for Updates to try again.";
+        message = [sourceProblems count] ? [self done:preview]
+            : @"The app source was removed, but Store could not read the others afterwards. Choose Check for Updates to try again.";
+    }
+    else if (commitStarted && [[preview action] isEqual:@"add-repo"]) {
+        // Judged by itself and taken away again.
+        NSString *why = [StoreValidators plainReason:output];
+        if ([why hasPrefix:@"The download didn’t work"])
+            why = @"Nothing answered at its address. Check the address and your internet connection, then try again.";
+        message = F(@"%@ %@", [self notDone:preview], why ?: @"Activity has the details.");
     }
     else if ([lowOut rangeOfString:@"could not get lock"].location != NSNotFound) {
         message = F(@"%@ %@", [self notDone:preview], [StoreValidators plainReason:@"Could not get lock"]);

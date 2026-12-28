@@ -739,6 +739,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
                 NSString *en = [[fields objectForKey:@"enabled"] lowercaseString];
                 [r setEnabled:!(en && [en isEqual:@"no"])];
                 [r setManagedByStore:managed];
+                [r setSourceCode:[[fields objectForKey:@"types"] isEqual:@"deb-src"]];
                 [repos addObject:r];
             }
         } else {
@@ -778,6 +779,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
                 [r setSignedBy:signedBy];
                 [r setEnabled:YES];
                 [r setManagedByStore:NO];
+                [r setSourceCode:[line hasPrefix:@"deb-src "]];
                 [repos addObject:r];
             }
         }

@@ -566,6 +566,48 @@ static void checkWords(void) {
               @"A full disk is said as one");
     NSCAssert([[StoreValidators plainReason:@"W: x\nE: Failed to fetch http://a.invalid  Temporary failure resolving 'a.invalid'"]
               rangeOfString:@"internet connection"].location != NSNotFound, @"No network is said as that");
+    // A source by the name a person can use, and the ones that do not work, from what APT prints.
+    NSString *sources[][5] = {
+        // address, suites, key, name, what it brings
+        { @"http://archive.ubuntu.com/ubuntu/", @"resolute resolute-updates resolute-backports", nil,
+          @"Ubuntu", @"Apps and system software, recommended updates and newer versions of some apps." },
+        { @"http://security.ubuntu.com/ubuntu/", @"resolute-security", nil,
+          @"Ubuntu security updates", @"Fixes that keep this computer safe." },
+        { @"https://mirror.example.org/ubuntu", @"resolute-updates", @"/usr/share/keyrings/ubuntu-archive-keyring.gpg",
+          @"Ubuntu recommended updates", @"Recommended updates." },
+        // Not Ubuntu's, whatever it calls its suites.
+        { @"https://ubuntu.com.example.org/ubuntu", @"resolute-security", @"/etc/apt/keyrings/other.gpg", @"ubuntu.com.example.org", nil },
+        { @"https://ppa.launchpadcontent.net/obsproject/obs-studio/ubuntu", @"resolute", nil, @"obs-studio by obsproject", nil },
+        { @"file:/srv/archive", @"stable", nil, @"A folder on this computer", nil },
+    };
+    for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+        StoreRepository *repo = [[[StoreRepository alloc] init] autorelease];
+        [repo setUris:sources[i][0]];
+        [repo setSuites:sources[i][1]];
+        [repo setSignedBy:sources[i][2]];
+        NSCAssert([[repo displayName] isEqual:sources[i][3]] && (sources[i][4] ? [[repo purpose] isEqual:sources[i][4]] : ![repo purpose]),
+                  @"%@: %@ %@", sources[i][0], [repo displayName], [repo purpose]);
+    }
+    NSArray *problems = [StoreValidators sourceProblems:
+        @"Hit:1 http://archive.ubuntu.com/ubuntu resolute InRelease\n"
+        @"Err:2 https://gone.example.org/apt stable InRelease\n  Temporary failure resolving 'gone.example.org'\n"
+        @"W: https://old.example.org/dists/x/InRelease: Key is stored in legacy trusted.gpg keyring\n"
+        @"E: Failed to fetch https://gone.example.org/apt/dists/stable/InRelease  Temporary failure resolving 'gone.example.org'\n"
+        @"E: The repository 'file:/srv/archive trixie Release' is not signed.\n"
+        @"E: Malformed entry 1 in list file /etc/apt/sources.list.d/odd.list (Suite)\n"
+        @"E: Some index files failed to download. They have been ignored, or old ones used instead.\n"];
+    // Outside the macro, which would split these at their commas.
+    NSArray *places = [NSArray arrayWithObjects:@"gone.example.org/apt", @"/srv/archive", @"/etc/apt/sources.list.d/odd.list", nil];
+    NSArray *names = [NSArray arrayWithObjects:@"gone.example.org", @"archive", @"odd.list", nil];
+    NSCAssert([[problems valueForKey:@"place"] isEqual:places] && [[problems valueForKey:@"name"] isEqual:names] &&
+              [[[problems objectAtIndex:0] objectForKey:@"reason"] isEqual:@"It couldn’t be reached."] &&
+              [[[problems objectAtIndex:1] objectForKey:@"reason"] hasPrefix:@"It couldn’t prove who it is"] &&
+              [[[problems objectAtIndex:2] objectForKey:@"reason"] hasPrefix:@"Its settings make no sense"],
+              @"Broken sources: %@", problems);
+    StoreRepository *flat = [[[StoreRepository alloc] init] autorelease];
+    [flat setUris:@"https://gone.example.org/apt/"];
+    NSCAssert([flat isAtPlace:@"gone.example.org/apt"] && ![flat isAtPlace:@"gone.example.org"] && ![flat isAtPlace:@"/srv/archive"],
+              @"A problem belongs to one source, not to all of its host");
     NSCAssert(![StoreValidators plainReason:@"E: Something new"] && ![StoreValidators plainReason:nil], @"No guess about what is not known");
     StorePackage *pkg = [[[StorePackage alloc] init] autorelease];
     [pkg setName:@"libpaint1"];

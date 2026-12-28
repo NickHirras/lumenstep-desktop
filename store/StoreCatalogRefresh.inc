@@ -200,6 +200,10 @@ static NSString *ageText(NSDate *date) {
     NSString *kind = [result objectForKey:@"outcome"];
     BOOL automatic = [[result objectForKey:@"automatic"] boolValue];
     replace(&refreshOutcome, kind);
+    // Offline says nothing about any one source.
+    if ([kind isEqual:StoreRefreshOK] || [kind isEqual:StoreRefreshPartial] || [kind isEqual:StoreRefreshFailed])
+        replace(&sourceProblems, [StoreValidators sourceProblems:[result objectForKey:@"output"]]);
+    if (getenv("LUMEN_STORE_TEST") && [sourceProblems count]) NSLog(@"Store: broken-sources %@", [self sourceProblemNote]);
 
     NSString *message = nil;
     BOOL problem = NO;
@@ -216,10 +220,11 @@ static NSString *ageText(NSDate *date) {
         if (!automatic) message = @"Checking for updates was not authorized. Nothing was changed.";
     } else if ([kind isEqual:StoreRefreshPartial]) {
         problem = YES;
-        message = @"Some software sources could not be reached. The others are up to date. Nothing was installed.";
+        message = withNote([self sourceProblemNote] ?: @"Some app sources couldn’t be reached.",
+            @"The others are up to date. Nothing was installed.");
     } else if ([kind isEqual:StoreRefreshFailed]) {
         problem = YES;
-        message = @"The software sources could not be read. Nothing was installed or changed.";
+        message = withNote(@"Store couldn’t read its app sources. Nothing was installed or changed.", [self sourceProblemNote]);
     }
     // A transaction waiting to be reconciled keeps the footer and Activity.
     // What Store did by itself replaces an earlier result only to report a problem.

@@ -86,6 +86,7 @@
     NSUInteger listCount;
     NSDate *listsRefreshed;
     NSString *refreshOutcome;
+    NSArray *sourceProblems;        // +[StoreValidators sourceProblems:] of the last time the sources were read.
 
     // StoreUpdateAll.inc: every update under one review.
     LMBarButton *updateAllButton;

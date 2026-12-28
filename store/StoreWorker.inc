@@ -23,6 +23,9 @@
 - (void)findEditions;
 - (void)filterSystemPackages;
 - (void)readSources:(BOOL)online;
+- (BOOL)hasSourceProblem:(StoreRepository *)repo;
+- (NSString *)sourceProblemNote;
+- (void)showSourceProblems;
 - (void)searchSources;
 - (void)reloadApps;
 - (void)showSourceSettings;

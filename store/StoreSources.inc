@@ -375,6 +375,44 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
     [self beginJob:@"Checking what’s needed…" canStop:YES];
     [backend previewPackageActionAsync:@"install-pkg" packageName:name];
 }
+// One broken source leaves the others working. It is named wherever Store reads
+// them, and App Sources says what to do about it, above everything else there.
+- (StoreRepository *)sourceWithProblem:(NSDictionary *)problem {
+    for (StoreRepository *repo in repositories)
+        if ([repo isAtPlace:[problem objectForKey:@"place"]]) return repo;
+    return nil;  // A file that APT cannot read is on no list.
+}
+- (BOOL)hasSourceProblem:(StoreRepository *)repo {
+    for (NSDictionary *problem in sourceProblems)
+        if ([repo isAtPlace:[problem objectForKey:@"place"]]) return YES;
+    return NO;
+}
+- (NSString *)nameOfSourceProblem:(NSDictionary *)problem {
+    return [[self sourceWithProblem:problem] displayName] ?: [problem objectForKey:@"name"];
+}
+
+- (NSString *)sourceProblemNote {
+    NSMutableArray *names = [NSMutableArray array];
+    for (NSDictionary *problem in sourceProblems) {
+        NSString *name = [self nameOfSourceProblem:problem];
+        if (![names containsObject:name]) [names addObject:name];
+    }
+    if (![names count]) return nil;
+    return F(@"Not working: %@. App Sources says what to do.", [names componentsJoinedByString:@", "]);
+}
+
+- (void)showSourceProblems {
+    NSUInteger shown = 0;
+    for (NSDictionary *problem in sourceProblems) {
+        StoreRepository *repo = [self sourceWithProblem:problem];
+        NSString *next = !repo ? @"Ask whoever set up this computer." : [repo isManagedByStore]
+            ? @"Choose Check for Updates to try again. If it keeps happening, remove it below."
+            : @"Choose Check for Updates to try again. If it keeps happening, ask whoever set up this computer.";
+        [page line:F(@"problem.%lu", (unsigned long)shown++) text:F(@"Not working: %@. %@ %@",
+            [self nameOfSourceProblem:problem], [problem objectForKey:@"reason"], next)];
+    }
+}
+
 - (void)showSourceSettings {
     BOOL enabled = [self canNavigate] && !needsReload;
     [page section:@"Preferred source"];

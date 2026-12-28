@@ -127,6 +127,7 @@ typedef enum {
     NSString *signedBy;
     BOOL enabled;
     BOOL managedByStore;
+    BOOL sourceCode;
 }
 - (NSString *)repoId;
 - (void)setRepoId:(NSString *)v;
@@ -146,6 +147,15 @@ typedef enum {
 - (void)setEnabled:(BOOL)v;
 - (BOOL)isManagedByStore;
 - (void)setManagedByStore:(BOOL)v;
+- (BOOL)isSourceCode;
+- (void)setSourceCode:(BOOL)v;
+// The source and what it brings, for whoever uses this computer. APT's own
+// words for it (address, suites, sections, file) belong behind Show Details.
+// The second is nil when Store does not know.
+- (NSString *)displayName;
+- (NSString *)purpose;
+// Whether a place named by +[StoreValidators sourceProblems:] is this source.
+- (BOOL)isAtPlace:(NSString *)place;
 @end
 
 @interface StoreScreenshot : NSObject {
@@ -351,6 +361,10 @@ typedef enum {
 // when what it printed says nothing Store knows. The output itself belongs
 // behind Show Details.
 + (NSString *)plainReason:(NSString *)output;
+// The sources APT could not use, from what it printed, in its order: "place"
+// is the address without its scheme, or the path of a file that makes no
+// sense, "name" the part to show and "reason" one sentence.
++ (NSArray *)sourceProblems:(NSString *)output;
 + (NSString *)humanDisplayNameForPackage:(NSString *)name;
 + (NSArray *)featuredPackageNames;
 @end

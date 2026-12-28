@@ -180,6 +180,21 @@
 
 @end
 
+// "archive.ubuntu.com/ubuntu" for each address APT prints about that source.
+static NSString *placeOf(NSString *address) {
+    NSRange scheme = [address rangeOfString:@":/"];
+    if (scheme.location == NSNotFound) return nil;
+    NSString *place = [address substringFromIndex:scheme.location + 1];
+    NSRange lists = [place rangeOfString:@"/dists/"];
+    if (lists.location == NSNotFound) lists = [place rangeOfString:@"/./"];
+    if (lists.location != NSNotFound) place = [place substringToIndex:lists.location];
+    if ([address hasPrefix:@"file:"]) {
+        while ([place hasPrefix:@"//"]) place = [place substringFromIndex:1];
+    } else while ([place hasPrefix:@"/"]) place = [place substringFromIndex:1];
+    while ([place length] > 1 && [place hasSuffix:@"/"]) place = [place substringToIndex:[place length] - 1];
+    return place;
+}
+
 @implementation StoreRepository
 - (void)dealloc {
     [repoId release]; [filePath release]; [format release]; [uris release];
@@ -204,6 +219,77 @@
 - (void)setEnabled:(BOOL)v { enabled = v; }
 - (BOOL)isManagedByStore { return managedByStore; }
 - (void)setManagedByStore:(BOOL)v { managedByStore = v; }
+- (BOOL)isSourceCode { return sourceCode; }
+- (void)setSourceCode:(BOOL)v { sourceCode = v; }
+
+- (NSArray *)addresses {
+    NSMutableArray *found = [NSMutableArray array];
+    for (NSString *word in [uris componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]])
+        if ([word length]) [found addObject:word];
+    return found;
+}
+- (NSString *)host {
+    return [[NSURL URLWithString:[[self addresses] firstObject] ?: @""] host];
+}
+// Only Ubuntu's own computers, or a copy that is checked with Ubuntu's key, may go by its name.
+- (BOOL)isFromUbuntu {
+    return [[self host] hasSuffix:@".ubuntu.com"] ||
+        [signedBy isEqual:@"/usr/share/keyrings/ubuntu-archive-keyring.gpg"];
+}
+// "resolute-security" is the security updates of the release resolute.
+- (NSSet *)ubuntuParts {
+    NSMutableSet *parts = [NSMutableSet set];
+    for (NSString *suite in [suites componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]) {
+        if (![suite length]) continue;
+        NSRange dash = [suite rangeOfString:@"-" options:NSBackwardsSearch];
+        [parts addObject:dash.location == NSNotFound ? @"" : [suite substringFromIndex:NSMaxRange(dash)]];
+    }
+    return parts;
+}
+- (NSString *)displayName {
+    if ([[self repoId] length]) return repoId;
+    if ([[filePath lastPathComponent] isEqual:@"lumenstep.sources"]) return @"LumenStep";
+    if ([self isFromUbuntu]) {
+        if (sourceCode) return @"Ubuntu program code";
+        if ([[self host] isEqual:@"esm.ubuntu.com"]) return @"Ubuntu Pro security updates";
+        NSSet *parts = [self ubuntuParts];
+        NSString *only = [parts count] == 1 ? [parts anyObject] : nil;
+        return [only isEqual:@"security"] ? @"Ubuntu security updates" :
+            [only isEqual:@"updates"] ? @"Ubuntu recommended updates" :
+            [only isEqual:@"backports"] ? @"Newer versions from Ubuntu" :
+            [only isEqual:@"proposed"] ? @"Ubuntu updates still being tested" : @"Ubuntu";
+    }
+    NSArray *path = [[[NSURL URLWithString:[[self addresses] firstObject] ?: @""] path] pathComponents];
+    // https://ppa.launchpadcontent.net/OWNER/NAME/ubuntu
+    if ([[self host] hasPrefix:@"ppa.launchpad"] && [path count] > 2)
+        return [NSString stringWithFormat:@"%@ by %@", [path objectAtIndex:2], [path objectAtIndex:1]];
+    return [self host] ?: @"A folder on this computer";
+}
+- (NSString *)purpose {
+    if (sourceCode) return @"What programs are made from. Only people who write software need it.";
+    if ([[filePath lastPathComponent] isEqual:@"lumenstep.sources"]) return @"The desktop and its apps, and their updates.";
+    if (![self isFromUbuntu]) return nil;
+    NSSet *parts = [self ubuntuParts];
+    NSMutableArray *brings = [NSMutableArray array];
+    if ([parts containsObject:@""]) [brings addObject:@"apps and system software"];
+    if ([parts containsObject:@"security"]) [brings addObject:@"fixes that keep this computer safe"];
+    if ([parts containsObject:@"updates"]) [brings addObject:@"recommended updates"];
+    if ([parts containsObject:@"backports"]) [brings addObject:@"newer versions of some apps"];
+    if ([parts containsObject:@"proposed"]) [brings addObject:@"updates that are still being tested"];
+    if (![brings count]) return nil;
+    NSString *last = [brings lastObject], *text = last;
+    if ([brings count] > 1) {
+        [brings removeLastObject];
+        text = [NSString stringWithFormat:@"%@ and %@", [brings componentsJoinedByString:@", "], last];
+    }
+    return [NSString stringWithFormat:@"%@%@.", [[text substringToIndex:1] uppercaseString], [text substringFromIndex:1]];
+}
+- (BOOL)isAtPlace:(NSString *)place {
+    if ([place isEqual:[self filePath]]) return YES;
+    for (NSString *address in [self addresses])
+        if ([placeOf(address) isEqual:place]) return YES;
+    return NO;
+}
 @end
 
 @implementation StoreScreenshot
@@ -565,6 +651,8 @@
         { @"Hash Sum mismatch", @"What was downloaded isn’t what the source promised, so it was not used. Check for updates, then try again." },
         { @"NO_PUBKEY", @"The source couldn’t prove who it is, so it was not used." },
         { @"is not signed", @"The source couldn’t prove who it is, so it was not used." },
+        { @"Conflicting values set for option", @"Another source already uses this address with a different key. Remove that one first." },
+        { @"does not have a Release file", @"There is nothing Store can use at this address. Check the address and the release with the publisher." },
         { @"Temporary failure resolving", @"The download didn’t work. Check your internet connection, then try again." },
         { @"Could not resolve", @"The download didn’t work. Check your internet connection, then try again." },
         { @"Could not connect", @"The download didn’t work. Check your internet connection, then try again." },
@@ -583,6 +671,45 @@
     for (NSUInteger i = 0; i < sizeof(reasons) / sizeof(*reasons); i++)
         if ([output rangeOfString:reasons[i][0]].location != NSNotFound) return reasons[i][1];
     return nil;
+}
+
++ (NSArray *)sourceProblems:(NSString *)output {
+    NSMutableArray *problems = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    NSCharacterSet *quotes = [NSCharacterSet characterSetWithCharactersInString:@"'"];
+    for (NSString *line in [output componentsSeparatedByString:@"\n"]) {
+        if (![line hasPrefix:@"Err:"] && ![line hasPrefix:@"E: "] &&
+            !([line hasPrefix:@"W: "] && [line rangeOfString:@"GPG error"].location != NSNotFound)) continue;
+        NSString *place = nil;
+        NSRange file = [line rangeOfString:@" in list file "];
+        if (file.location == NSNotFound) file = [line rangeOfString:@" in sources file "];
+        BOOL unreadable = file.location != NSNotFound || [line hasPrefix:@"E: Conflicting values"];
+        if (file.location != NSNotFound) {
+            place = [[[line substringFromIndex:NSMaxRange(file)] componentsSeparatedByString:@" "] objectAtIndex:0];
+        } else for (NSString *word in [line componentsSeparatedByString:@" "]) {
+            NSString *address = [word stringByTrimmingCharactersInSet:quotes];
+            if ([address rangeOfString:@"://"].location == NSNotFound && ![address hasPrefix:@"file:/"]) continue;
+            place = placeOf(address);
+            break;
+        }
+        if (![place length]) continue;
+        BOOL unproven = NO;
+        for (NSString *sign in [NSArray arrayWithObjects:@"is not signed", @"NO_PUBKEY", @"KEYSIG", @"GPG error", @"signature", nil])
+            unproven |= [line rangeOfString:sign].location != NSNotFound;
+        NSString *reason = unreadable ? @"Its settings make no sense, so Store can’t use any source until it is put right." :
+            unproven ? @"It couldn’t prove who it is, so nothing is taken from it." : @"It couldn’t be reached.";
+        // APT names a source several times, and says why only once.
+        if ([seen containsObject:place]) {
+            if (unproven) for (NSMutableDictionary *known in problems)
+                if ([[known objectForKey:@"place"] isEqual:place]) [known setObject:reason forKey:@"reason"];
+            continue;
+        }
+        [seen addObject:place];
+        NSString *name = [place hasPrefix:@"/"] ? [place lastPathComponent] : [[place componentsSeparatedByString:@"/"] objectAtIndex:0];
+        [problems addObject:[NSMutableDictionary dictionaryWithObjectsAndKeys:
+            place, @"place", name, @"name", reason, @"reason", nil]];
+    }
+    return problems;
 }
 
 + (NSString *)humanDisplayNameForPackage:(NSString *)name {

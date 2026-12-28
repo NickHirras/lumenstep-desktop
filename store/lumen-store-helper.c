@@ -756,18 +756,42 @@ static bool install_keyring(const char *src_path, bool is_armored, const char *d
     return true;
 }
 
-static int run_apt_update(void) {
+// Reads every source again, or only the one in the file `only`. That one is
+// then judged by itself, whatever state the others are in, and their lists and
+// APT's index of them all are left as they were.
+static int run_apt_update(const char *only) {
     emit_stage("refreshing");
-    char *argv[] = {
+    char list[PATH_MAX + 32];
+    char *argv[24] = {
         "/usr/bin/apt-get",
         "-o", "Acquire::AllowInsecureRepositories=false",
         "-o", "Acquire::AllowDowngradeToInsecureRepositories=false",
         "-o", "APT::Get::AllowUnauthenticated=false",
-        "-o", "APT::Update::Error-Mode=any",
-        "update",
-        NULL
+        "-o", "APT::Update::Error-Mode=any"
     };
+    size_t i = 9;
+    if (only) {
+        snprintf(list, sizeof(list), "Dir::Etc::sourcelist=%s", only);
+        char *alone[] = {
+            "-o", list, "-o", "Dir::Etc::sourceparts=/dev/null", "-o", "APT::Get::List-Cleanup=0",
+            "-o", "Dir::Cache::pkgcache=", "-o", "Dir::Cache::srcpkgcache="
+        };
+        memcpy(argv + i, alone, sizeof(alone));
+        i += sizeof(alone) / sizeof(*alone);
+    }
+    argv[i++] = "update";
+    argv[i] = NULL;
     return run_apt_with_status(argv);
+}
+
+// Whether APT can make sense of the source files taken together. Two that
+// name one place with different keys stop it from reading any of them.
+static bool sources_agree(void) {
+    int devnull = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    char *argv[] = { "/usr/bin/apt-get", "indextargets", NULL };
+    int rc = run_exec(argv[0], argv, devnull);
+    if (devnull >= 0) close(devnull);
+    return rc == 0;
 }
 
 // The file's SHA-256 as sha256sum works it out, against the reviewed one.
@@ -1266,6 +1290,7 @@ static int cmd_add_repo(const char *id, const char *uri, const char *suite,
         fprintf(stderr, "Repository ID already exists. Choose a different ID.\n");
         return 2;
     }
+    bool agreed = sources_agree();
     int sw = snprintf(sources_tmp, sizeof(sources_tmp), "%s.tmp.%ld", sources_dest, (long)getpid());
     if (sw < 0 || (size_t)sw >= sizeof(sources_tmp)) return 1;
 
@@ -1311,7 +1336,8 @@ static int cmd_add_repo(const char *id, const char *uri, const char *suite,
 
     printf("Validating signed repository %s (%s %s)...\n", id, uri, suite);
     fflush(stdout);
-    int rc = run_apt_update();
+    int rc = run_apt_update(sources_dest);
+    if (rc == 0 && agreed && !sources_agree()) rc = 1;
     if (rc != 0) {
         fprintf(stderr, "Repository verification failed (rolling back %s).\n", id);
         unlink(sources_dest);
@@ -1319,6 +1345,9 @@ static int cmd_add_repo(const char *id, const char *uri, const char *suite,
         return rc;
     }
     printf("Added verified repository lumen-store-%s.\n", id);
+    fflush(stdout);
+    // It stays, whatever the others do. What APT says about them is for Store to pass on.
+    if (run_apt_update(NULL) != 0) printf("Another source could not be read. It does not affect lumen-store-%s.\n", id);
     return 0;
 }
 
@@ -1341,7 +1370,7 @@ static int cmd_remove_repo(const char *id, const char *digest) {
     unlink(keyring_dest);
     printf("Removed repository lumen-store-%s. Refreshing APT cache...\n", id);
     fflush(stdout);
-    return run_apt_update();
+    return run_apt_update(NULL);
 }
 
 // Do not verify one file and then pass a user-writable path to APT or
@@ -1876,7 +1905,7 @@ static struct caller identify_caller(void) {
 static int run_command(int argc, char **argv) {
     const char *cmd = argv[1];
     if (strcmp(cmd, "refresh") == 0 && argc == 2) {
-        return run_apt_update();
+        return run_apt_update(NULL);
     }
     if ((strcmp(cmd, "install-pkg") == 0 ||
          strcmp(cmd, "remove-pkg") == 0 ||

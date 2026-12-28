@@ -169,6 +169,40 @@ if [[ $rc != 0 ]] || ! cmp -s /etc/apt/keyrings/lumen-store-swap-test.gpg "$work
 fi
 "$helper" sources remove-repo swap-test "$(digest /etc/apt/sources.list.d/lumen-store-swap-test.sources)" >>helper-tests.log 2>&1
 
+# A new source is judged by itself. One that is fine stays while another is
+# broken, and what APT says names the broken one. The lists of the others stay.
+broken() { printf 'Types: deb\nURIs: %s\nSuites: trixie\nComponents: main\nSigned-By: %s\n' "$2" "$3" >"/etc/apt/sources.list.d/$1.sources"; }
+lists_before=$(cd /var/lib/apt/lists; ls | grep -v '^_tmp' | sort)
+[[ -n $lists_before ]]
+broken old-shop "https://gone.example.invalid/apt" "$work/fixture-repo.gpg"
+rc=0; "$helper" sources add-repo beside-broken "file://$work/repo" trixie main "$work/fixture-repo.asc" "$key_digest" >beside.log 2>&1 || rc=$?
+cat beside.log >>helper-tests.log
+if [[ $rc != 0 || ! -f /etc/apt/sources.list.d/lumen-store-beside-broken.sources ]]; then
+    echo "FAIL: a good source was undone because of another one ($rc)" >&2; exit 1
+fi
+grep -Fq 'Added verified repository lumen-store-beside-broken.' beside.log
+grep -Fq 'E: Failed to fetch https://gone.example.invalid/apt' beside.log
+grep -Fq 'Package: lumen-repo-widget' <<<"$(apt-cache show lumen-repo-widget)"
+test "$lists_before" = "$(cd /var/lib/apt/lists; ls | grep -v '^_tmp' | sort)"
+# A new source that is no good is still taken away, and so is one that
+# contradicts a source already there: APT would then read none of them.
+if "$helper" sources add-repo unsigned-test "file://$work/badrepo" trixie main "$work/fixture-repo.asc" "$key_digest" 2>>helper-tests.log; then
+    echo "FAIL: helper accepted an unsigned source beside a broken one" >&2; exit 1
+fi
+"$helper" sources remove-repo beside-broken "$(digest /etc/apt/sources.list.d/lumen-store-beside-broken.sources)" >>helper-tests.log 2>&1 || true
+rm /etc/apt/sources.list.d/old-shop.sources
+broken twin "file://$work/repo" "$work/fixture-repo.gpg"
+rc=0; "$helper" sources add-repo contradicts "file://$work/repo" trixie main "$work/fixture-repo.asc" "$key_digest" >beside.log 2>&1 || rc=$?
+cat beside.log >>helper-tests.log
+if [[ $rc = 0 ]]; then echo "FAIL: a source that contradicts another was kept" >&2; exit 1; fi
+grep -Fq 'Conflicting values set for option Signed-By' beside.log
+rm /etc/apt/sources.list.d/twin.sources
+for id in beside-broken unsigned-test contradicts; do
+    test ! -e "/etc/apt/sources.list.d/lumen-store-$id.sources"
+    test ! -e "/etc/apt/keyrings/lumen-store-$id.gpg"
+done
+apt-get indextargets >/dev/null
+
 # Signed fixture repo MUST succeed, expose lumen-repo-widget, install & remove it, and remove repo cleanly!
 "$helper" sources add-repo fixture-repo "file://$work/repo" trixie main "$work/fixture-repo.asc" "$key_digest" >>helper-tests.log 2>&1
 if "$helper" sources add-repo fixture-repo "file://$work/badrepo" trixie main "$work/fixture-repo.asc" "$key_digest" 2>>helper-tests.log; then
