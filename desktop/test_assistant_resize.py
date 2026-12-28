@@ -10,6 +10,10 @@ import sys
 import threading
 import time
 
+import testenv
+
+testenv.isolate(integration=True)
+
 PROMPT = ('Build updated packages, install them on this computer, and then make a disc image '
           'from the same packages for the other computer on my desk')
 

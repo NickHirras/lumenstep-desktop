@@ -270,6 +270,7 @@ class BrokerTest(unittest.TestCase):
         config = SimpleNamespace(enabled=enabled)
         mcp = Mock(config=config, socket_path=self.runtime / 'lumen-mcp.sock')
         mcp.set_enabled.side_effect = lambda on: setattr(config, 'enabled', on)
+        mcp.turn_on_unless_kept_off.side_effect = lambda: setattr(config, 'enabled', True) or True
         mcp.snapshot.side_effect = lambda: {'enabled': config.enabled}
         mcp.register_session.return_value = 'token'
         desk = Mock(mcp=mcp)
@@ -529,7 +530,7 @@ class BrokerTest(unittest.TestCase):
                                  ('token', True, str(desk.mcp.socket_path)) if expected else ('', False, ''))
                 self.assertEqual(req.attached_folders, [str(project)] if provider == 'local' else [])
                 self.assertFalse(req.full_access or req.external_mcp_servers)
-                self.assertEqual(desk.mcp.set_enabled.called, expected)
+                self.assertEqual(desk.mcp.turn_on_unless_kept_off.called, expected)
                 self.assertEqual(desk.mcp.unregister_session.called, expected)
                 scope = broker._console_scope_locked(self.thread)
                 self.assertEqual(scope['mcp'], expected)
