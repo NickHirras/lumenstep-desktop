@@ -1,0 +1,78 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Runs inside the headless session. A damaged file, a full disk, a folder that cannot be
+# changed and another app must never cost a person their interface. /small is a tiny disk.
+source /stage/tests/session.sh
+trap '[[ -z $failed ]] && echo "Interface Builder keeps every version of an interface" >/out/passed; kill "$PPID"' EXIT
+sample=/stage/tests/sample.gorm
+mkdir /tmp/work; cd /tmp/work || exit 1
+sum() { cat "$1"/* | md5sum; }
+same() { [[ $1 == "$2" ]]; }
+differs() { [[ $1 != "$2" ]]; }
+holds() { grep -aqF "$2" "$1/objects.gorm"; }
+lacks() { ! holds "$@"; }
+soon() { for _ in {1..40}; do "$@" >/dev/null 2>&1 && return; sleep .25; done; return 1; }
+windows() { [[ $(wlrctl toplevel list | wc -l) == "$1" ]]; }
+edited() { titled "$1" && double 800 377 && wtype -s 200 "Sandhill Crane" && wtype -k Return; sleep .3; }
+save() { key s; soon windows 2; sleep .5; } # and wait for what it says
+answer() { wtype -k "$1"; soon windows 1 || { wtype -k "$1"; soon windows 1; }; sleep .3; }
+
+# A file that is damaged or was cut off is left as it is, and the app goes on.
+damaged() { # name, what is wrong
+    local before; before=$(sum "$1.gorm")
+    bash /stage/start "$PWD/$1.gorm" >>/out/gorm.log 2>&1 & gorm=$!
+    soon windows 1 || soon windows 1
+    shot "$1"
+    check "$2 is not opened" eval '! titled "$1.gorm —"'
+    wtype -k Return; soon titled Untitled || wtype -k Return
+    check "$2 leaves the app working" soon titled Untitled
+    shot "$1-after"
+    check "$2 is not changed" same "$before" "$(sum "$1.gorm")"
+    stop
+}
+cp -r "$sample" cut.gorm; head -c 7000 "$sample/objects.gorm" >cut.gorm/objects.gorm
+damaged cut "a file that was cut off"
+cp -r "$sample" noise.gorm; head -c 5000 /dev/urandom >noise.gorm/objects.gorm
+damaged noise "a file with something else in it"
+cp -r "$sample" classes.gorm; echo '{ broken' >classes.gorm/data.classes
+damaged classes "a file whose classes are damaged"
+
+# No space left: the file on the disk stays whole, and the edit can still be saved.
+cp -r "$sample" /small/a.gorm
+before=$(sum /small/a.gorm)
+start /small/a.gorm
+dd if=/dev/zero of=/small/fill bs=1k 2>/dev/null
+edited a.gorm; save; shot full
+check "a full disk leaves the saved file whole" same "$before" "$(sum /small/a.gorm)"
+check "a full disk leaves nothing half written" eval '! ls -A /small/a.gorm | grep -q "^\."'
+answer Return
+rm /small/fill; key s
+check "the edit is saved once there is space" soon holds /small/a.gorm "Sandhill Crane"
+stop
+
+# A folder that cannot be changed.
+mkdir locked; cp -r "$sample" locked/a.gorm; chmod 555 locked locked/a.gorm
+before=$(sum locked/a.gorm)
+start /tmp/work/locked/a.gorm
+edited a.gorm; save; shot locked
+check "a folder that cannot be changed keeps its file" same "$before" "$(sum locked/a.gorm)"
+stop
+
+# Another app saved the same interface meanwhile. Neither version is lost.
+cp -r "$sample" shared.gorm
+start /tmp/work/shared.gorm
+edited shared.gorm
+sed -i 's/Maya Torres/Alex Morgan/' shared.gorm/objects.gorm
+save; shot shared
+check "saving waits for an answer" holds shared.gorm "Alex Morgan"
+answer Escape
+check "Cancel keeps the other version" holds shared.gorm "Alex Morgan"
+check "Cancel makes no copy" test ! -e "shared (2).gorm"
+save; answer Return
+check "Save keeps this version" soon holds shared.gorm "Sandhill Crane"
+check "Save keeps the other version beside it" holds "shared (2).gorm" "Alex Morgan"
+before=$(sum "shared (2).gorm")
+click 1280 142; sleep 1; click 800 523; sleep 1
+key s; sleep 1
+check "the question is not asked again" test ! -e "shared (3).gorm"
+stop

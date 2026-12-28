@@ -18,7 +18,7 @@ Choose **All Apps → Interface Builder** or run `./lumen gorm` for a blank inte
 ```sh
 gorm/run build                    # build the image and build/gorm/root
 gorm/run live [Interface.gorm]    # run on the current Wayland desktop
-gorm/run test                     # headless editing test
+gorm/run test                     # headless editing and safe saving tests
 gorm/run screenshots              # test, then refresh gorm/screenshots
 ```
 
@@ -83,9 +83,9 @@ ProjectCenter project. Choose **Fieldnotes** on the ProjectCenter welcome screen
 ### Try the complete edit
 
 1. Open a copy of Fieldnotes and fold **New Observation** in the navigator to reveal **ObservationController(0)**.
-2. Drag a button just left of **Needs identification review**. Double-click its title, type **Start Over** and press Return.
+2. Drag a button just left of **Needs identification review**. Double-click its title, type **Reset** and press Return.
 3. Control-drag from the new button to **ObservationController(0)**. Select **clearForm:** and click **Connect**.
-4. Save, then run Fieldnotes in ProjectCenter. Click **Start Over** to clear Species and Location. Enter a species and click **Save Observation**.
+4. Save, then run Fieldnotes in ProjectCenter. Click **Reset** to clear Species and Location. Enter a species and click **Save Observation**.
 
 Run `gorm/run build` followed by `gorm/run test` for the native Wayland check.
 It uses a disposable project, checks the saved geometry and connections in
@@ -101,6 +101,7 @@ Look in `build/gorm/test/shots/` for the preview, saved design and running app.
 | `src/` | Workspace, canvas, navigator, library and in-app dragging |
 | `compile` | Uses the [generated HIG header](../kit/LumenTokens.h) at build time and stages `InterfaceBuilder.app` inside the toolchain image |
 | `tests/edit` | Drives the editor with a pointer, a keyboard and the desktop bridge |
+| `tests/safe` | Opens damaged files, then saves on a full disk, in a locked folder and over another app's change |
 | `tests/check.m` | Loads the saved file in a program without Interface Builder and clicks its buttons |
 
 The patch also fixes upstream problems:

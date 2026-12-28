@@ -56,7 +56,7 @@ int main(int argc, const char **argv) {
     NSTextField *species = fieldWith(content, @"Sandhill Crane");
     expect(species != nil, @"species text edited in Interface Builder");
 
-    NSButton *reset = buttonNamed(content, @"Start Over");
+    NSButton *reset = buttonNamed(content, @"Reset");
     expect(reset != nil, @"button added from the library");
     NSRect frame=[reset frame], neighbor=[buttonNamed(content, @"Needs identification review") frame];
     printf("Button %s, review checkbox %s\n",[NSStringFromRect(frame) UTF8String],[NSStringFromRect(neighbor) UTF8String]);

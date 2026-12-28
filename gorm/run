@@ -37,6 +37,7 @@ cp -r desktop/config "$stage/config"
 cp desktop/decorations.py desktop/pointer.py "$stage/"
 cp -r build/Lumen.theme "$stage/Lumen.theme"
 cp -r gorm/start gorm/tests "$stage/"
+cp -r gorm/sample/Fieldnotes/Resources/MainMenu.gorm "$stage/tests/sample.gorm"
 python3 gorm/window_rule.py "$stage/config/rc.xml"
 
 opts=(--rm --init --name "lumen-gorm-$mode-$$" "--userns=keep-id:uid=1000,gid=1000" --user 1000:1000 --network=none
@@ -64,10 +65,16 @@ work=$out/test
 rm -rf "$work"; mkdir -p "$work"
 cp -r gorm/sample/Fieldnotes "$work/"
 podman run --rm -v "$work:/out" -v "$PWD/gorm/tests:/tests:ro" "$tools" bash /tests/build-check
-timeout 240 podman run "${opts[@]}" -v "$work:/out" -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+mkdir "$work/safe"
+headless=(-e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1)
+timeout 240 podman run "${opts[@]}" --name "lumen-gorm-safe-$$" --tmpfs /small:size=100k,mode=1777 -v "$work/safe:/out" \
+    "${headless[@]}" "$image" bash -c "$session" /stage/tests/safe 2>"$work/safe/labwc.log" &
+sleep 2 # two containers that start at the same moment can fail to
+timeout 240 podman run "${opts[@]}" -v "$work:/out" "${headless[@]}" \
     "$image" bash -c "$session" /stage/tests/edit 2>"$work/labwc.log" || true
-cat "$work/result" 2>/dev/null || true
-[[ -s $work/passed ]] || { echo "Gorm test failed; see build/gorm/test" >&2; exit 1; }
+wait
+cat "$work/result" "$work/safe/result" 2>/dev/null || true
+[[ -s $work/passed && -s $work/safe/passed ]] || { echo "Gorm test failed; see build/gorm/test" >&2; exit 1; }
 if [[ $mode == screenshots ]]; then
     mkdir -p gorm/screenshots
     cp "$work"/shots/{design,connections,classes,test,new,dark}.png gorm/screenshots/

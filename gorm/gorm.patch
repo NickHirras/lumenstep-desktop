@@ -34,7 +34,7 @@
  {
    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
 +  NSMenu *menu = [NSApp mainMenu];
-+
+ 
 +  if (menu != nil)
 +    {
 +      NSMenuItem *info = [menu itemWithTitle: @"Info"];
@@ -43,7 +43,7 @@
 +      [[[info submenu] itemWithTitle: @"Info Panel..."] setTitle: @"About Interface Builder"];
 +      [quit setTitle: @"Quit Interface Builder"];
 +    }
- 
++
 +  // Inspector and library are part of each document window.
 +  if ([GormWorkspace isEnabled])
 +    {
@@ -130,7 +130,7 @@
  	inView: _editedObject];
 --- a/GormCore/GNUmakefile
 +++ b/GormCore/GNUmakefile
-@@ -36,6 +36,12 @@
+@@ -36,6 +36,13 @@
  
  SUBPROJECTS =
  
@@ -139,20 +139,22 @@
 +GormCanvas.m_FILE_FLAGS = -std=gnu11
 +GormSidebar.m_FILE_FLAGS = -std=gnu11
 +GormLocalDrag.m_FILE_FLAGS = -std=gnu11
++GormSaving.m_FILE_FLAGS = -std=gnu11
 +
  GormCore_HEADER_FILES = \
  	GormCore.h \
  	GormAbstractDelegate.h \
-@@ -94,6 +100,8 @@
+@@ -94,6 +101,9 @@
  	GormViewKnobs.h \
  	GormViewSizeInspector.h \
  	GormViewWindow.h \
 +	GormWorkspace.h \
 +	GormWorkspaceUI.h \
++	GormSaving.h \
  	GormViewWithContentViewEditor.h \
  	GormViewWithSubviewsEditor.h \
  	GormWindowEditor.h \
-@@ -171,6 +179,11 @@
+@@ -171,6 +181,12 @@
  	GormViewKnobs.m \
  	GormViewSizeInspector.m \
  	GormViewWindow.m \
@@ -161,6 +163,7 @@
 +	GormCanvas.m \
 +	GormSidebar.m \
 +	GormLocalDrag.m \
++	GormSaving.m \
  	GormViewWithContentViewEditor.m \
  	GormViewWithSubviewsEditor.m \
  	GormWindowEditor.m \
@@ -214,6 +217,18 @@
  		  NSArray *items = findAll(testMenu);
  		  NSEnumerator *en = [items objectEnumerator];
  		  id item;
+@@ -986,9 +993,8 @@
+ 
+ - (void) exceptionWhileLoadingModel: (NSString *)errorMessage
+ {
+-  NSRunAlertPanel(_(@"Exception"), 
+-		  errorMessage,
+-		  nil, nil, nil);  
++  // The document says what happened in a person's words.
++  NSLog(@"%@", errorMessage);
+ }
+ 
+ @end
 --- a/GormCore/GormClassManager.m
 +++ b/GormCore/GormClassManager.m
 @@ -1908,7 +1908,7 @@
@@ -258,17 +273,28 @@
  	  else if ([outlets count] == 1)
  	    {
  	      [newBrowser selectRow: 0 inColumn: 0];
+--- a/GormCore/GormDocument.h
++++ b/GormCore/GormDocument.h
+@@ -92,6 +92,7 @@
+   NSMutableArray        *images;     /* temporary storage for images. */             
+   NSMutableArray        *sounds;     /* temporary storage for sounds. */
+   NSFileWrapper         *scmWrapper;
++  NSString              *savedStamp;  /* the files as they were read or written */
+ 
+   // container data structures
+   NSMutableDictionary   *nameTable;
 --- a/GormCore/GormDocument.m
 +++ b/GormCore/GormDocument.m
-@@ -37,6 +37,7 @@
+@@ -37,6 +37,8 @@
  #import <GNUstepGUI/GSGormLoading.h>
  
  #import "GormPrivate.h"
 +#import "GormWorkspace.h"
++#import "GormSaving.h"
  #import "GormClassManager.h"
  #import "GormCustomView.h"
  #import "GormOutlineView.h"
-@@ -340,8 +341,11 @@
+@@ -340,8 +342,11 @@
    [toolbar setAllowsUserCustomization: NO];
    // [toolbar setSizeMode: NSToolbarSizeModeSmall];
    [toolbar setDelegate: self];
@@ -282,7 +308,7 @@
    [toolbar setSelectedItemIdentifier: @"ObjectsItem"]; // set initial selection.
  
    // set up notifications for window.
-@@ -418,8 +422,11 @@
+@@ -418,8 +423,11 @@
  
    [outlineScrollView setDocumentView: outlineView];
    [objectViewController setOutlineView: outlineScrollView];
@@ -296,7 +322,7 @@
    
    RELEASE(outlineView);
    
-@@ -551,6 +558,7 @@
+@@ -551,6 +559,7 @@
  
    // set the file type in the prefs manager...
    [filePrefsManager setFileTypeName: [self fileType]];  
@@ -304,7 +330,7 @@
  }
  
  /**
-@@ -1045,6 +1053,7 @@
+@@ -1045,6 +1054,7 @@
        }
        break;
      }
@@ -312,7 +338,15 @@
  }
  
  - (NSView *) viewWithTag:(int)tag
-@@ -1935,7 +1944,7 @@
+@@ -1317,6 +1327,7 @@
+   DESTROY(openEditors);
+ 
+   TEST_RELEASE(scmWrapper);
++  TEST_RELEASE(savedStamp);
+   [super dealloc];
+ }
+ 
+@@ -1935,7 +1946,7 @@
  	  NSEnumerator	*enumerator;
  	  id		obj;
  
@@ -321,7 +355,7 @@
            
  	  enumerator = [hidden objectEnumerator];
  	  while ((obj = [enumerator nextObject]) != nil)
-@@ -2591,6 +2600,11 @@
+@@ -2591,6 +2602,11 @@
  	  isActive = YES;
  
  	  // display everything.
@@ -333,7 +367,7 @@
  	  while ((obj = [enumerator nextObject]) != nil)
  	    {
  	      NSString *name = [document nameForObject: obj];
-@@ -2616,6 +2630,8 @@
+@@ -2616,6 +2632,8 @@
        else
  	{
  	  isActive = NO;
@@ -342,7 +376,7 @@
  	  while ((obj = [enumerator nextObject]) != nil)
  	    {
  	      if ([obj isKindOfClass: [NSWindow class]])
-@@ -2658,7 +2674,10 @@
+@@ -2658,7 +2676,10 @@
   */
  - (void) touch
  {
@@ -354,7 +388,7 @@
    [self updateChangeCount: NSChangeDone];
  }
  
-@@ -2670,6 +2689,10 @@
+@@ -2670,6 +2691,10 @@
    /*
     * Get the window and rectangle for which link markup should be drawn.
     */
@@ -365,13 +399,14 @@
    if ([objectsView containsObject: object])
      {
        /*
-@@ -3512,6 +3535,38 @@
+@@ -3510,6 +3535,84 @@
+     }
+   
    return result;
- }
- 
-+/* NSDocument renames the file on disk to its backup before asking for the
-+   new contents. Ask about upgrading first, and put the original back if
-+   nothing was written, so a cancelled save never loses the interface. */
++}
++
++/* NSDocument moves the file on disk away before it writes the new one, and does
++   not notice when that fails. The new contents are made and written whole first. */
 +- (BOOL) writeSafelyToURL: (NSURL *)url
 +		   ofType: (NSString *)type
 +	 forSaveOperation: (NSSaveOperationType)op
@@ -379,9 +414,8 @@
 +{
 +  NSFileManager *manager = [NSFileManager defaultManager];
 +  NSString *path = [url path];
-+  NSString *backup;
-+  BOOL existed = [manager fileExistsAtPath: path];
-+  BOOL written;
++  NSString *stamp = [GormSaving stampOfPath: path];
++  NSFileWrapper *wrapper = nil;
 +
 +  if (isOlderArchive && [filePrefsManager isLatest])
 +    {
@@ -391,19 +425,65 @@
 +	}
 +      isOlderArchive = NO;
 +    }
-+  written = [super writeSafelyToURL: url ofType: type forSaveOperation: op error: error];
-+  if (written == NO && existed && [manager fileExistsAtPath: path] == NO)
++  if (op == NSSaveOperation && savedStamp != nil && stamp != nil
++      && [stamp isEqual: savedStamp] == NO
++      && [GormSaving keepOtherVersionOf: path error: error] == NO)
 +    {
-+      backup = [[[path stringByDeletingPathExtension] stringByAppendingString: @"~"]
-+		 stringByAppendingPathExtension: [path pathExtension]];
-+      [manager movePath: backup toPath: path handler: nil];
++      return NO;
 +    }
-+  return written;
++  NS_DURING
++    {
++      wrapper = [self fileWrapperRepresentationOfType: type];
++    }
++  NS_HANDLER
++    {
++      NSLog(@"Could not archive %@: %@", path, [localException reason]);
++    }
++  NS_ENDHANDLER;
++  if (wrapper == nil)
++    {
++      if (error != NULL)
++	*error = [GormSaving error: [NSString stringWithFormat: @"“%@” was not saved", [path lastPathComponent]]
++			   because: @"Interface Builder could not put this interface into a file. The file on the disk was not changed."];
++      return NO;
++    }
++  if ([self keepBackupFile] && [manager fileExistsAtPath: path])
++    {
++      NSString *backup = [[[path stringByDeletingPathExtension] stringByAppendingString: @"~"]
++			   stringByAppendingPathExtension: [path pathExtension]];
++      [manager removeItemAtPath: backup error: NULL];
++      [manager copyItemAtPath: path toPath: backup error: NULL];
++    }
++  if ([GormSaving write: wrapper toPath: path error: error] == NO)
++    {
++      return NO;
++    }
++  if (op != NSSaveToOperation)
++    {
++      ASSIGN(savedStamp, [GormSaving stampOfPath: path]);
++      [self updateChangeCount: NSChangeCleared];
++    }
++  return YES;
 +}
 +
++- (BOOL) readFromURL: (NSURL *)url
++	      ofType: (NSString *)type
++	       error: (NSError **)error
++{
++  NSString *stamp = [GormSaving stampOfPath: [url path]];
++
++  if ([super readFromURL: url ofType: type error: error])
++    {
++      ASSIGN(savedStamp, stamp);
++      return YES;
++    }
++  if (error != NULL)
++    *error = [GormSaving error: [NSString stringWithFormat: @"“%@” could not be opened", [[url path] lastPathComponent]]
++		       because: @"The file is damaged, or was not saved completely. It was not changed."];
++  return NO;
+ }
+ 
  - (BOOL) keepBackupFile
- {
-   return ([[NSUserDefaults standardUserDefaults]
 --- a/GormCore/GormDocumentWindow.h
 +++ b/GormCore/GormDocumentWindow.h
 @@ -29,6 +29,7 @@
@@ -416,13 +496,13 @@
  - (void) setDocument:(id)document;
 --- a/GormCore/GormDocumentWindow.m
 +++ b/GormCore/GormDocumentWindow.m
-@@ -27,6 +27,16 @@
+@@ -27,7 +27,17 @@
  
  #include "GormDocumentWindow.h"
  #include "GormPrivate.h"
 +#include "GormWorkspace.h"
 +#include "GormViewEditor.h"
-+
+ 
 +static BOOL isDelete(NSEvent *event)
 +{
 +  NSString *keys = [event characters];
@@ -430,13 +510,15 @@
 +  return key == NSDeleteCharacter || key == NSBackspaceCharacter
 +    || key == NSDeleteFunctionKey;
 +}
- 
++
  @implementation GormDocumentWindow
  /*
-@@ -36,6 +46,105 @@
+ - (BOOL) canBecomeMainWindow
+@@ -35,6 +45,105 @@
+   return NO;
  }
  */
- 
++
 +/* The workspace rule in the compositor matches this title. */
 +- (void) setTitleWithRepresentedFilename: (NSString *)path
 +{
@@ -535,10 +617,9 @@
 +  [[GormWorkspace workspaceForDocument: _document] refreshOverlay];
 +  [super displayIfNeeded];
 +}
-+
+ 
  - (void) setDocument:(id)document
  {
-   _document = document;
 --- a/GormCore/GormInspectorsManager.m
 +++ b/GormCore/GormInspectorsManager.m
 @@ -28,6 +28,7 @@
@@ -696,10 +777,12 @@
  
    return YES;
  }
-@@ -673,6 +676,27 @@
+@@ -671,6 +674,27 @@
+       current = -1;
+     }
    [dragView setNeedsDisplay: YES];
- }
- 
++}
++
 +/* Every palette with its views back in its own window, for the library. */
 +- (NSArray *) palettes
 +{
@@ -719,11 +802,9 @@
 +      current = -1;
 +    }
 +  return palettes;
-+}
-+
+ }
+ 
  - (NSMutableArray *) actionsForClass: (Class) cls
- {
-   NSArray *methodArray = _GSObjCMethodNamesForClass(cls, NO);
 --- a/GormCore/GormViewKnobs.m
 +++ b/GormCore/GormViewKnobs.m
 @@ -26,6 +26,7 @@
@@ -792,10 +873,12 @@
  
  @interface GormViewWindowDelegate : NSObject
  {
-@@ -195,6 +196,18 @@
+@@ -193,6 +194,18 @@
+ {
+   [NSException raise: NSInternalInconsistencyException
  	       format: @"Cannot encode a GormViewWindow"];
- }
- 
++}
++
 +- (id) contentView
 +{
 +  id view = [super contentView];
@@ -806,11 +889,9 @@
 +{
 +  if ([GormWorkspace orderWindow: self place: place] == NO)
 +    [super orderWindow: place relativeTo: otherWin];
-+}
-+
+ }
+ 
  - (void) orderFront: (id)sender
- {
-   [super orderFront: sender];
 --- a/GormCore/GormViewWithSubviewsEditor.m
 +++ b/GormCore/GormViewWithSubviewsEditor.m
 @@ -28,6 +28,7 @@
@@ -839,3 +920,32 @@
        NSFrameRectWithWidth(rect, 2);
        
        [_editedObject unlockFocus];
+--- a/Plugins/Gorm/GormGormWrapperLoader.m
++++ b/Plugins/Gorm/GormGormWrapperLoader.m
+@@ -483,15 +483,14 @@
+ 	      // turn off custom classes.
+ 	      [GSClassSwapper setIsInInterfaceBuilder: YES]; 
+ 	      container = [u decodeObject];
++	      // turn on custom classes.
++	      [GSClassSwapper setIsInInterfaceBuilder: NO]; 
+ 	      if (container == nil || [container isKindOfClass: [GSNibContainer class]] == NO)
+ 		{
+ 		  result = NO;
+ 		}
+ 	      else
+ 		{
+-		  // turn on custom classes.
+-		  [GSClassSwapper setIsInInterfaceBuilder: NO]; 
+-		  
+ 		  //
+ 		  // Retrieve the custom class data and refresh the classes view...
+ 		  //
+@@ -646,6 +645,8 @@
+     }
+   NS_HANDLER
+     {
++      // A damaged file must not keep the next one from opening.
++      [GSClassSwapper setIsInInterfaceBuilder: NO];
+       id delegate = [NSApp delegate];
+       NSString *errorMessage = [NSString stringWithFormat: @"Failed to load file.  Exception: %@",[localException reason]];
+ 

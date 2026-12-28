@@ -2,46 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Runs inside the headless session. Edits the sample with the pointer and keyboard,
 # saves, reopens the file in a new process and checks it with a plain GNUstep program.
-unset DISPLAY
-export PATH=/opt/lumen:$PATH
+source /stage/tests/session.sh
 file=/out/Fieldnotes/Resources/MainMenu.gorm
-mkdir -p /out/shots; : >/out/result
-gpbs --no-fork >/dev/null 2>&1 &
-wlr-randr --output HEADLESS-1 --custom-mode 1600x1000; sleep 1
-mkfifo /tmp/pointer
-python3 -u /stage/pointer.py </tmp/pointer & exec 7>/tmp/pointer
-
-p() { echo "$@" >&7; sleep "${D:-.12}"; }
-click() { p "$1" "$2"; p down; p up; sleep .4; }
-double() { p "$1" "$2"; D=.04; p down; p up; p down; p up; D=.12; sleep .5; }
-drag() {
-    local i
-    p "$1" "$2"; p down
-    for i in 1 2 3 4 5 6 7 8; do p $(($1+($3-$1)*i/8)) $(($2+($4-$2)*i/8)); done
-    sleep .3; p up; sleep .6
-}
-shot() { sleep "${2:-.7}"; grim "/out/shots/$1.png"; }
-key() { wtype -M ctrl "$1" -m ctrl; }
-check() { # description, command...
-    local what=$1; shift
-    if "$@" >/dev/null 2>&1; then echo "ok   $what" >>/out/result; else echo "FAIL $what" >>/out/result; failed=1; fi
-}
-titled() { wlrctl toplevel list | grep -qF "$1"; }
-start() {
-    bash /stage/start "$@" >>/out/gorm.log 2>&1 & gorm=$!
-    for _ in {1..60}; do titled '— Interface Builder' && break; sleep .25; done
-    sleep 2
-}
-stop() { kill "$gorm" 2>/dev/null; wait "$gorm" 2>/dev/null; sleep .5; }
-bridge() { # method, arguments...
-    gdbus call --session --dest org.lumenstep.gorm --object-path /org/lumenstep/gorm --method "org.lumenstep.MCP.$1" "${@:2}"
-}
-answers() { local want=$1; shift; bridge "$@" | grep -qF "$want"; }
 finish() {
     [[ -z $failed ]] && echo "Interface Builder edits, saves, reopens and runs interfaces" >/out/passed
     kill "$PPID"
 }
-failed=
 trap finish EXIT
 
 # An interface opened by name.
@@ -61,7 +27,7 @@ p 165 646; p down; p 280 663; p 570 683; wtype -k Escape; p up; shot cancelled
 p 165 646; p down; p 289 657; p 530 660; p 629 713; p 735 726; shot placement
 p 592 676; shot aligned
 p up; shot dropped
-double 590 676; wtype -s 200 "Start Over"; wtype -k Return; sleep .3
+double 590 676; wtype -s 200 "Reset"; wtype -k Return; sleep .3
 
 # Control-drag from the button to the controller and connect.
 click 590 676
@@ -96,7 +62,7 @@ check "the app uses the saved archive" cmp "$file/objects.gorm" "$app/Resources/
 sleep 2
 check "Fieldnotes opens the edited window" titled 'New Observation'
 shot running
-click 612 640 # Start Over clears the fields and focuses Species.
+click 612 640 # Reset clears the fields and focuses Species.
 wtype 'Great Egret'; sleep .3
 click 969 693 # Save Observation
 check "the running app clears the form and saves a new observation" grep -q '"Great Egret","","Maya Torres",1,' "$HOME/Documents/Observations.csv"
@@ -146,7 +112,7 @@ start
 shot compact
 # Compare only the title strip of the document, away from the pointer.
 grim -g '310,180 400x24' /out/before-scroll.png || failed=1
-p 72 860; p down; p 270 704; p 670 680; p 1122 640; shot edge 1
+p 72 860; p down; p 270 704; p 670 680; p 1112 640; shot edge 1
 p 802 635; shot compactdrag
 grim -g '310,180 400x24' /out/after-scroll.png || failed=1
 check "edge scrolling reveals more of the document" test "$(md5sum </out/before-scroll.png)" != "$(md5sum </out/after-scroll.png)"
