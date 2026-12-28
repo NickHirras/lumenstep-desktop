@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "utilities-pack",
   "name": "Utilities Pack",
-  "description": "Offline calculator, dictionary lookup, and quick phrase translator in one Dashboard card.",
+  "description": "A calculator, a dictionary and a phrase translator in one widget.",
   "category": "utilities_ai",
   "order": 19,
   "keywords": ["utilities", "calculator", "calc", "math", "dictionary", "define", "translate", "language", "dashboard"],

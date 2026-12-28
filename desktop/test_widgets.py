@@ -1340,7 +1340,7 @@ def load(ctx):
                 wid = broker.install_widget(draft['bundle'], output='DP-1')['widget_id']
                 row = next(r for r in broker.snapshot_for_ui()['widgets'] if r['widget_id'] == wid)
                 self.assertEqual(gauges(row), expected, prompt)
-                self.assertEqual(row['provenance']['network'], 'Contacts nobody (offline).')
+                self.assertEqual(row['provenance']['network'], 'Does not use the internet.')
                 self.assertIn('Zero-Process', row['provenance']['chips'])
                 self.assertFalse(broker._is_private_widget(broker._placed[wid]))
             placed = list(broker._placed.values())
@@ -2037,6 +2037,14 @@ def load(ctx):
         rows['home'].clear()
         broker._on_source_data_event(wid)
         self.assertIsNone(card.last_good_data)
+
+    def test_48a_a_small_card_drops_the_unit_before_it_cuts_a_word(self) -> None:
+        habit = next(i['bundle'] for i in widgets.builtin_catalog() if i['template_id'] == 'daily-question')
+        def number(size, count):
+            tree = widgets.solve_widget_layout(habit, size, {**habit['sample'], 'count': count})['tree']
+            return next(n for row in tree['children'] if row['type'] == 'row' for n in row['children'] if n['type'] == 'number')
+        self.assertEqual((number('small', 0)['text'], number('small', 0)['fullText']), ('0', '0 blocks'))
+        self.assertEqual(number('medium', 3)['text'], '3 blocks')
 
     def test_48_clock_sizes_fit_every_card_in_both_formats(self) -> None:
         def readings(tree):
@@ -3119,7 +3127,7 @@ def load(ctx):
         self.assertEqual(calls, ['https://air.example/v1/now?lat=39.8&lon=-89.65'])
         self.assertEqual((w.last_good_data, w.notice), ({'town': 'Springfield', 'aqi': '17'}, ''))
         self.assertEqual(broker.provenance_summary(w.bundle, w)['network'],
-                         'Contacts HTTPS: air.example, sending My place.')
+                         'Connects to air.example and sends My place.')
 
         broker.load_into_studio_draft(bundle, source, trusted=True)
         self.assertIn('Sends My place, Springfield, to air.example. It is a town, to about a kilometre, never an address.',
@@ -3212,7 +3220,7 @@ def load(ctx):
         self.assertEqual(row()['settings_values'], {'city': 'Lisbon', 'api_key': False})
         self.assertEqual(row()['settings_hints'], {'api_key': 'Free key from sky.example'})
         self.assertEqual(row()['provenance']['network'],
-                         'Contacts HTTPS: api.sky.example, cdn.sky.example, sending your API key.')
+                         'Connects to api.sky.example, cdn.sky.example and sends your API key.')
 
         # Entered, it fills the address and the header for its host, on a request that may not leave that host.
         broker._handle_client_op({'op': 'widget_setting', 'widget_id': wid, 'key': 'api_key', 'value': ' s3cr3t/key '})
@@ -4821,7 +4829,7 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         assert focused_typing is not None and focused_typing[0] == 'entry', f'Search lost focus: {focused_typing}'
         assert _atspi_find(studio_b, 'button', 'Add Clock & World Clocks') is not None
         assert _atspi_find(studio_b, 'button', 'Add Folder Watch') is None
-        wide_seg = _atspi_find(studio_b, 'button', 'Wide (3×1)') or _atspi_find(studio_b, 'button', '3×1')
+        wide_seg = _atspi_find(studio_b, 'button', 'Wide')
         assert wide_seg is not None, 'Wide size segment missing in Browse preview'
         assert wide_seg.get_action_iface().do_action(0)
         time.sleep(0.4)

@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "photo-frame-slideshow",
   "name": "Photo Frame",
-  "description": "Local slideshow from ~/Pictures with timed rotation, crossfade toggle, cadence control, and an offline curated fallback deck — strictly Desktop-only.",
+  "description": "Photos from your Pictures folder, changing by themselves.",
   "category": "productivity",
   "order": 14,
   "keywords": ["photo", "frame", "slideshow", "pictures", "gallery", "memories", "album", "crossfade"],

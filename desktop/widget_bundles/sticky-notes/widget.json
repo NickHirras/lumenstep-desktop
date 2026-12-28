@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "sticky-notes",
   "name": "Sticky Notes",
-  "description": "Color-coded personal sticky notes with quick switching, inline editing, font sizing, and local JSON storage — strictly Desktop-only.",
+  "description": "Colored notes you write directly on the desktop.",
   "category": "productivity",
   "order": 6,
   "keywords": ["sticky", "notes", "memo", "scratchpad", "jot", "reminders", "color", "text"],

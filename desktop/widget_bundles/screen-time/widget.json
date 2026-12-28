@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "screen-time",
   "name": "Screen Time",
-  "description": "Daily active desktop usage, focus streak, top apps breakdown, and daily goal tracking — strictly Desktop-only.",
+  "description": "How long you used this computer today, and in which apps.",
   "category": "productivity",
   "order": 15,
   "keywords": ["screen time", "usage", "focus", "streak", "apps", "goal", "productivity", "desktop"],

@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "ask-gemini",
   "name": "Ask Gemini",
-  "description": "Quick desktop prompt bar with quick-action chips, prompt history, and a stubbed offline Gemini provider ready for future API wiring — strictly Desktop-only.",
+  "description": "A place to write questions to Gemini. It is not connected yet and only gives examples.",
   "category": "utilities_ai",
   "order": 16,
   "keywords": ["gemini", "ai", "assistant", "prompt", "ask", "summarize", "draft", "explain", "code"],
@@ -21,7 +21,7 @@
   "settings": {
     "response_style": {
       "type": "choice",
-      "label": "Stub response style",
+      "label": "Example answers",
       "choices": ["concise", "detailed"],
       "default": "concise"
     },

@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "calendar-agenda",
   "name": "Calendar Agenda",
-  "description": "Today's schedule with countdown, upcoming events, quick local reminders, and a month grid — strictly Desktop-only.",
+  "description": "What is on today, what comes next, and the month.",
   "category": "productivity",
   "order": 4,
   "keywords": ["calendar", "agenda", "schedule", "events", "today", "upcoming", "month", "reminders"],

@@ -1325,27 +1325,29 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
     }
     [NSGraphicsContext restoreGraphicsState];
 
-    // 2. Top outer shaded cut edge (y = 0 .. midY)
-    [NSGraphicsContext saveGraphicsState];
-    NSRectClip(NSMakeRect(0, 0, NSWidth(bounds), NSMidY(card)));
-    [[umbra colorWithAlphaComponent:(dark ? 0.72 : 0.36)] setStroke];
+    // 2. The rim: shaded at the top, catching the light at the bottom, each fading out down the sides.
     [plate setLineWidth:1.0];
-    [plate stroke];
-    [NSGraphicsContext restoreGraphicsState];
-
-    // 3. 1px bottom-lip grazing catchlight outside the lower cut rim (y = midY .. H)
-    [NSGraphicsContext saveGraphicsState];
-    NSRectClip(NSMakeRect(0, NSMidY(card), NSWidth(bounds), NSHeight(bounds) - NSMidY(card)));
     NSBezierPath *lip = [NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(card, 0.0, 0.9)
                                                         xRadius:LMRadiusWindow
                                                         yRadius:LMRadiusWindow];
     NSColor *catchlight = dark
         ? [NSColor colorWithCalibratedRed:0.86 green:0.92 blue:1.0 alpha:0.30]
         : [NSColor colorWithCalibratedWhite:1.0 alpha:0.50];
-    [catchlight setStroke];
     [lip setLineWidth:1.0];
-    [lip stroke];
-    [NSGraphicsContext restoreGraphicsState];
+    CGFloat height = NSHeight(bounds);
+    const int bands = 14;
+    for (int i = 0; i < bands; i++) {
+        CGFloat from = i ? round(height * (0.2 + 0.6 * (i - 1) / (bands - 2))) : 0.0;
+        CGFloat to = i < bands - 1 ? round(height * (0.2 + 0.6 * i / (bands - 2))) : height;
+        CGFloat light = (CGFloat)i / (bands - 1);
+        [NSGraphicsContext saveGraphicsState];
+        NSRectClip(NSMakeRect(0, from, NSWidth(bounds), to - from));
+        [[umbra colorWithAlphaComponent:(dark ? 0.72 : 0.36) * (1.0 - light)] setStroke];
+        [plate stroke];
+        [[catchlight colorWithAlphaComponent:[catchlight alphaComponent] * light] setStroke];
+        [lip stroke];
+        [NSGraphicsContext restoreGraphicsState];
+    }
 }
 @end
 
@@ -3747,7 +3749,7 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFontWeight(13, 600), NSFontAttributeName,
         LMRawColor(pal.ink), NSForegroundColorAttributeName, nil];
-    [@"Widgets Peek" drawAtPoint:NSMakePoint(38, 12) withAttributes:attrs];
+    [@"Your Widgets" drawAtPoint:NSMakePoint(38, 12) withAttributes:attrs];
 }
 @end
 
@@ -4520,22 +4522,8 @@ static const CGFloat ChatPad = 12.0;
 - (void)linkHeaderAndTabsForMode:(NSInteger)modeIdx to:(NSView *)firstStop;
 @end
 
-static NSString *wSizeSpanText(NSString *sz) {
-    if ([sz isEqualToString:@"small"]) return @"1×1";
-    if ([sz isEqualToString:@"medium"]) return @"2×1";
-    if ([sz isEqualToString:@"large"]) return @"2×2";
-    if ([sz isEqualToString:@"wide"]) return @"3×1";
-    return sz ?: @"";
-}
-
-static NSString *wSizeFullText(NSString *sz, BOOL compact) {
-    NSString *span = wSizeSpanText(sz);
-    if (compact) return span;
-    if ([sz isEqualToString:@"small"]) return @"Small (1×1)";
-    if ([sz isEqualToString:@"medium"]) return @"Medium (2×1)";
-    if ([sz isEqualToString:@"large"]) return @"Large (2×2)";
-    if ([sz isEqualToString:@"wide"]) return @"Wide (3×1)";
-    return sz ?: @"";
+static NSString *wSizeText(NSString *sz) {
+    return [sz capitalizedString] ?: @"";
 }
 
 @implementation StudioRootView
@@ -5057,17 +5045,17 @@ static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
             : ([selCat isEqualToString:@"utilities_ai"] ? 4 : 0)));
         [browseCategorySegments setSelectedIndex:catIdx];
         CGFloat segMinW = [browseCategorySegments minimumSingleLineWidth];
-        CGFloat searchW = wideBar ? MIN(280, MAX(180, contentW - segMinW - 104)) : MAX(180, contentW - 88);
+        CGFloat searchW = wideBar ? MIN(280, MAX(180, contentW - segMinW - 140)) : MAX(180, contentW - 108);
         if (wideBar) {
-            [browseCategorySegments setFrame:NSMakeRect(0, 2, MIN(segMinW + 12, contentW - searchW - 96), 32)];
-            [searchPillView setFrame:NSMakeRect(contentW - searchW - 68, 2, searchW, 32)];
+            [browseCategorySegments setFrame:NSMakeRect(0, 2, MIN(segMinW + 12, contentW - searchW - 132), 32)];
+            [searchPillView setFrame:NSMakeRect(contentW - searchW - 104, 2, searchW, 32)];
             [clearSearchBtn setFrame:NSMakeRect(NSMaxX([searchPillView frame]) + 4, 4, 28, 28)];
-            [matchCountLabel setFrame:NSMakeRect(contentW - 36, 9, 36, 18)];
+            [matchCountLabel setFrame:NSMakeRect(contentW - 72, 9, 72, 18)];
         } else {
             [browseCategorySegments setFrame:NSMakeRect(0, 2, contentW, 32)];
             [searchPillView setFrame:NSMakeRect(0, 40, searchW, 32)];
             [clearSearchBtn setFrame:NSMakeRect(NSMaxX([searchPillView frame]) + 4, 42, 28, 28)];
-            [matchCountLabel setFrame:NSMakeRect(contentW - 56, 47, 56, 18)];
+            [matchCountLabel setFrame:NSMakeRect(contentW - 72, 47, 72, 18)];
         }
         [searchField setFrame:NSMakeRect(30, 5, MAX(40, searchW - 38), 22)];
         [searchField setTextColor:LMRawColor(pal.ink)];
@@ -5099,7 +5087,8 @@ static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
         }
         [lastFilteredIDs release];
         lastFilteredIDs = [fIDs copy];
-        [matchCountLabel setStringValue:[NSString stringWithFormat:@"%lu", (unsigned long)[filtered count]]];
+        [matchCountLabel setStringValue:[NSString stringWithFormat:@"%lu %@",
+            (unsigned long)[filtered count], [filtered count] == 1 ? @"widget" : @"widgets"]];
         [matchCountLabel setTextColor:LMRawColor(pal.muted)];
 
         // Maintain selected template within filtered set.
@@ -5184,22 +5173,10 @@ static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
                 [[tLbl cell] setLineBreakMode:NSLineBreakByTruncatingTail];
                 [box addSubview:tLbl];
 
-                NSMutableArray *spans = [NSMutableArray array];
-                for (NSString *sz in wArr(item, @"sizes")) [spans addObject:wSizeSpanText(sz)];
-                NSString *meta = [NSString stringWithFormat:@"%@ · %@", wStr(item, @"category_label"),
-                                  [spans componentsJoinedByString:@" · "]];
-                NSString *fitMeta = LMFit(meta, textW,
-                    [NSDictionary dictionaryWithObject:LMFontWeight(11.5, 500) forKey:NSFontAttributeName]);
-                NSTextField *mLbl = wLabel(fitMeta, 11.5, 500, LMRawColor(pal.accentText));
-                [mLbl setFrame:NSMakeRect(14, 30, textW, 16)];
-                [[mLbl cell] setLineBreakMode:NSLineBreakByTruncatingTail];
-                [box addSubview:mLbl];
-
-                NSString *fitDesc = LMFit(wStr(item, @"description"), textW,
-                    [NSDictionary dictionaryWithObject:LMFontWeight(12, 400) forKey:NSFontAttributeName]);
-                NSTextField *dLbl = wLabel(fitDesc, 12, 400, LMRawColor(pal.muted));
-                [dLbl setFrame:NSMakeRect(14, 48, textW, 18)];
-                [[dLbl cell] setLineBreakMode:NSLineBreakByTruncatingTail];
+                NSTextField *dLbl = wLabel(wStr(item, @"description"), 12, 400, LMRawColor(pal.muted));
+                [dLbl setFrame:NSMakeRect(14, 32, textW, 34)];
+                [[dLbl cell] setWraps:YES];
+                [[dLbl cell] setLineBreakMode:NSLineBreakByWordWrapping];
                 [box addSubview:dLbl];
 
                 CatalogCardButton *addBtn = [[[CatalogCardButton alloc] initWithFrame:NSMakeRect(addX, 22, addW, 32)] autorelease];
@@ -5255,13 +5232,12 @@ static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
         [browseTitleLabel setTextColor:LMRawColor(pal.ink)];
         [browseTitleLabel setFrame:NSMakeRect(20, 16, stageW - 40, 24)];
 
-        NSString *visBadge = [wStr(selectedItem, @"visibility") isEqualToString:@"both"] ? @"Desktop & Lock"
-            : ([wStr(selectedItem, @"visibility") isEqualToString:@"lock_screen"] ? @"Lock Screen"
-            : ([wArr(selectedItem, @"allowed_visibilities") containsObject:@"lock_screen"] ? @"Desktop · Lock-ready" : @"Desktop Only"));
-        NSString *metaLine = [NSString stringWithFormat:@"%@  ·  %@  ·  %@",
-                              wStr(selectedItem, @"category_label"),
-                              visBadge,
-                              wStr(selectedItem, @"refresh_summary")];
+        NSString *metaLine = wStr(selectedItem, @"category_label");
+        if ([wStr(selectedItem, @"visibility") isEqualToString:@"lock_screen"])
+            metaLine = [metaLine stringByAppendingString:@"  ·  For the lock screen"];
+        else if ([wStr(selectedItem, @"visibility") isEqualToString:@"both"] ||
+                 [wArr(selectedItem, @"allowed_visibilities") containsObject:@"lock_screen"])
+            metaLine = [metaLine stringByAppendingString:@"  ·  Can be on the lock screen too"];
         [browseMetaLabel setStringValue:metaLine];
         [browseMetaLabel setTextColor:LMRawColor(pal.accentText)];
         [browseMetaLabel setFrame:NSMakeRect(20, 40, stageW - 40, 18)];
@@ -5270,7 +5246,6 @@ static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
         [browseDescLabel setTextColor:LMRawColor(pal.muted)];
         [browseDescLabel setFrame:NSMakeRect(20, 62, stageW - 40, 34)];
 
-        BOOL compactSz = stageW < 460;
         if ([sizes count] >= 2) {
             [browseSingleSizeLabel setHidden:YES];
             if (![browseSizeKeys isEqual:sizes] || !browseSizeSegments) {
@@ -5279,7 +5254,7 @@ static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
                 [browseSizeKeys release];
                 browseSizeKeys = [sizes copy];
                 NSMutableArray *labels = [NSMutableArray array];
-                for (NSString *sz in sizes) [labels addObject:wSizeFullText(sz, compactSz)];
+                for (NSString *sz in sizes) [labels addObject:wSizeText(sz)];
                 browseSizeSegments = [[LMSegments alloc] initWithFrame:NSMakeRect(20, 102, stageW - 40, 32)
                                                                 labels:labels
                                                                 target:self
@@ -5288,7 +5263,7 @@ static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
                 [browsePreviewStage addSubview:browseSizeSegments];
             } else {
                 for (NSUInteger si = 0; si < [sizes count]; si++) {
-                    [[browseSizeSegments buttonAtIndex:(NSInteger)si] setTitle:wSizeFullText([sizes objectAtIndex:si], compactSz)];
+                    [[browseSizeSegments buttonAtIndex:(NSInteger)si] setTitle:wSizeText([sizes objectAtIndex:si])];
                 }
                 [browseSizeSegments resizeSubviewsWithOldSize:[browseSizeSegments bounds].size];
             }
@@ -5298,7 +5273,7 @@ static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
         } else {
             [browseSizeSegments setHidden:YES];
             [browseSingleSizeLabel setHidden:NO];
-            [browseSingleSizeLabel setStringValue:wSizeFullText([sizes objectAtIndex:0], NO)];
+            [browseSingleSizeLabel setStringValue:wSizeText([sizes objectAtIndex:0])];
             [browseSingleSizeLabel setTextColor:LMRawColor(pal.muted)];
             [browseSingleSizeLabel setFrame:NSMakeRect(20, 108, stageW - 40, 20)];
         }

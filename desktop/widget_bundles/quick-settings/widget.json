@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "quick-settings",
   "name": "Quick Settings",
-  "description": "Event-driven toggles for Internet, Wi-Fi Hotspot, VPN, Data Saver, and Notifications with Settings shortcuts.",
+  "description": "Switch Wi-Fi, hotspot, VPN and notifications on or off.",
   "category": "system_media",
   "order": 9,
   "keywords": ["quick", "settings", "internet", "wifi", "hotspot", "vpn", "data", "saver", "display", "touch", "notifications", "apps", "toggles"],

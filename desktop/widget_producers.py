@@ -49,9 +49,9 @@ READS = {
     'mail.thread': 'Reads one conversation in local Mail, or the message you pinned.',
 }
 WAKES = {
-    'reader.feed': 'Wakes when Reader saves its library.',
-    'recorder.memo': 'Wakes when Recorder saves a recording.',
-    'mail.thread': 'Wakes when the local mailbox changes.',
+    'reader.feed': 'Updates when Reader saves its library.',
+    'recorder.memo': 'Updates when Recorder saves a recording.',
+    'mail.thread': 'Updates when the local mailbox changes.',
 }
 
 MAX_STORE_BYTES = 64 * 1024 * 1024

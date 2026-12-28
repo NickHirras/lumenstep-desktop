@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "clock-world",
   "name": "Clock & World Clocks",
-  "description": "Analog dial, tabular digital readout, world clocks, and quick alarms in one adaptive card.",
+  "description": "The time as a clock face or digits, in other cities too, with alarms.",
   "category": "time_weather",
   "order": 1,
   "keywords": ["clock", "analog", "digital", "world", "timezone", "alarm", "time", "seconds"],

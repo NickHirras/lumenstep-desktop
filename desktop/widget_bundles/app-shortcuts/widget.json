@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "app-shortcuts",
   "name": "App Shortcuts",
-  "description": "Quick launcher tiles for favorite apps and actions with live reordering and inline additions.",
+  "description": "Your favorite apps and actions, one click away.",
   "category": "utilities_ai",
   "order": 10,
   "keywords": ["apps", "shortcuts", "launcher", "favorites", "quick launch", "scripts", "reorder", "tiles"],

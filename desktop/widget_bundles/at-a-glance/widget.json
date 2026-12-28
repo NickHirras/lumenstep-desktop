@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "at-a-glance",
   "name": "At a Glance",
-  "description": "Contextual date, weather, focus cue, and power status designed for both Desktop and Lock Screen.",
+  "description": "The date, the weather, your next focus time and the battery together.",
   "category": "productivity",
   "order": 3,
   "keywords": ["glance", "lock", "screen", "summary", "date", "weather", "battery", "scope", "privacy"],

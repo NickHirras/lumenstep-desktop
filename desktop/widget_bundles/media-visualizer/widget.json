@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "media-visualizer",
   "name": "Media Visualizer",
-  "description": "Album art, playback controls, minimalist audio visualizer bars, and up-next queue.",
+  "description": "What is playing, with its cover, controls and what comes next.",
   "category": "system_media",
   "order": 13,
   "keywords": ["media", "music", "visualizer", "audio", "spectrum", "equalizer", "player", "queue", "playlist", "bars"],

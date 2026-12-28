@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "news-rss",
   "name": "News & RSS",
-  "description": "Offline news and RSS headline digest with category filtering, story reader, safe HTTPS article launch, and feed controls.",
+  "description": "Headlines from the news sites you choose.",
   "category": "utilities_ai",
   "order": 18,
   "keywords": ["news", "rss", "feeds", "headlines", "reader", "articles", "tech", "science", "design"],

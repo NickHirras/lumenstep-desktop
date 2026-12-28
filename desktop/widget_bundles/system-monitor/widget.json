@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "system-monitor",
   "name": "System Monitor",
-  "description": "Live CPU, memory, GPU, disk I/O, and network gauges and sparklines with pause and history reset.",
+  "description": "How busy the processor, memory, disk and network are.",
   "category": "system_media",
   "order": 11,
   "keywords": ["system", "monitor", "cpu", "ram", "memory", "gpu", "disk", "network", "io", "sparkline", "gauge", "telemetry", "conky", "rainmeter"],

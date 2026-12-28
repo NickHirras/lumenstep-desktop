@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "countdown-timers",
   "name": "Countdown & Timers",
-  "description": "Adaptive countdown timer with ring progress, one-tap presets, custom inline timers, and quick alarms.",
+  "description": "Start a timer with one click, or set your own.",
   "category": "time_weather",
   "order": 2,
   "keywords": ["timer", "countdown", "alarm", "pomodoro", "focus", "tea", "sprint", "kitchen", "reminder"],

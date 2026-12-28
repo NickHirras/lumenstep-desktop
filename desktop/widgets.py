@@ -383,23 +383,21 @@ def category_label(raw: Any) -> str:
 def refresh_policy_summary(policy: dict[str, Any]) -> str:
     mode = str(policy.get('mode') or 'event')
     if mode == 'event':
-        return 'Event-driven'
+        return 'Updates when something changes'
     if mode == 'minute':
-        return 'Minute sync'
+        return 'Updates every minute'
     if mode == 'second':
-        return 'Live 1s'
+        return 'Updates every second'
     if mode == 'adaptive':
-        base = str(policy.get('base') or 'minute')
-        active = str(policy.get('active') or 'second')
-        return f'Adaptive ({base}/{active})'
+        return f"Updates every {policy.get('active') or 'second'}"
     if mode == 'polled':
         every = int(policy.get('interval_seconds') or 60)
         if every >= 3600 and every % 3600 == 0:
-            return f'Polled {every // 3600}h'
+            return f'Updates every {every // 3600} h'
         if every >= 60:
-            return f'Polled {every // 60}m'
-        return f'Polled {every}s'
-    return 'Event-driven'
+            return f'Updates every {every // 60} min'
+        return f'Updates every {every} s'
+    return 'Updates when something changes'
 
 
 def default_runtime_dir() -> Path:
@@ -1943,8 +1941,12 @@ def _layout_node(
         prefix = str(_resolve_path_value(node.get('prefix', ''), context) or '')
         unit = str(_resolve_path_value(node.get('unit', ''), context) or '')
         val_s = '--' if raw_val is None else str(raw_val)
-        combined = f'{prefix}{val_s}{(" " + unit) if unit and not unit.startswith(("%", "°")) else unit}'
+        spaced = unit and not unit.startswith(('%', '°'))
+        combined = f'{prefix}{val_s}{" " + unit if spaced else unit}'
         fitted, meridiem = _truncate_text_to_width(combined, w, fsize, tabular=True), ''
+        if fitted != combined and spaced:
+            # The number matters more than half a word after it.
+            fitted = _truncate_text_to_width(prefix + val_s, w, fsize, tabular=True)
         if fitted != combined and re.fullmatch(r'\d{1,2}:\d{2}(?::\d{2})? [AP]M', combined):
             # A big clock keeps its digits whole and sets AM or PM small on the same baseline.
             hands, _, half = combined.partition(' ')
@@ -3832,7 +3834,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
             'bundle': {
                 'widget': 1,
                 'name': 'Up Next',
-                'description': 'Your next Calendar appointment with countdown and file drop.',
+                'description': 'Your next appointment and how long until it starts.',
                 'sizes': ['small', 'medium', 'large', 'wide'],
                 'source': {'type': 'calendar.next'},
                 'grants': {'local_sources': ['calendar.next']},
@@ -3870,7 +3872,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
             'bundle': {
                 'widget': 1,
                 'name': 'Folder Watch',
-                'description': 'Live folder projection that keeps updating after Files closes.',
+                'description': 'What is in a folder, always up to date.',
                 'sizes': ['small', 'medium', 'large', 'wide'],
                 'source': {'type': 'files.folder'},
                 'grants': {'local_sources': ['files.folder'], 'paths': [docs_dir]},
@@ -3912,7 +3914,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
             'bundle': {
                 'widget': 1,
                 'name': 'Work Bookmark',
-                'description': 'One-line mental context plus your saved window arrangement.',
+                'description': 'A line about what you were doing, and your windows as you left them.',
                 'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'bookmark.work'},
                 'grants': {'local_sources': ['bookmark.work']},
@@ -3949,7 +3951,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
             'bundle': {
                 'widget': 1,
                 'name': 'Daily Check-In',
-                'description': 'One tap a day builds a private local trend chart.',
+                'description': 'Answer one question a day and see how it goes over time.',
                 'sizes': ['small', 'medium', 'large', 'wide'],
                 'source': {'type': 'habit.checkin'},
                 'grants': {},
@@ -3969,9 +3971,9 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'empty': 'Tap +1 to log today',
                 'view': {
                     'type': 'column',
-                    'gap': 6,
+                    'gap': 4,
                     'children': [
-                        {'type': 'text', 'text': '$question', 'role': 'medium', 'tone': 'ink', 'icon': 'heart', 'keep': 1},
+                        {'type': 'text', 'text': '$question', 'role': 'medium', 'tone': 'ink', 'icon': 'heart', 'maxLines': 2, 'keep': 1},
                         {'type': 'row', 'gap': 8, 'keep': 1, 'children': [
                             {'type': 'number', 'value': '$count', 'unit': '$unit', 'role': 'title', 'tone': 'accent', 'keep': 1},
                             {'type': 'button', 'label': '+1', 'icon': 'plus', 'style': 'primary', 'action': 'state.increment', 'keep': 1},
@@ -3990,7 +3992,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
             'bundle': {
                 'widget': 1,
                 'name': 'Milestone Countdown',
-                'description': 'Counts down to your date and retires cleanly on arrival.',
+                'description': 'Counts the days to a date that matters to you.',
                 'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'clock'},
                 'grants': {},
@@ -4024,7 +4026,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
             'bundle': {
                 'widget': 1,
                 'name': "Someone's Sky",
-                'description': 'Offline local clock and solar daylight phase for a city you care about.',
+                'description': 'The time and daylight in a city you care about.',
                 'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'world_clock'},
                 'grants': {},
@@ -4069,7 +4071,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
             'bundle': {
                 'widget': 1,
                 'name': 'Next Match',
-                'description': 'Kickoff countdown and fixture card.',
+                'description': 'When the next match starts.',
                 'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'clock'},
                 'grants': {},
@@ -4100,7 +4102,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
             'bundle': {
                 'widget': 1,
                 'name': 'Metric Watch',
-                'description': 'Clean tabular readout and trend trace.',
+                'description': 'A number you follow and how it changes.',
                 'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'none'},
                 'grants': {},
@@ -4132,7 +4134,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
             'bundle': {
                 'widget': 1,
                 'name': 'Storage Gauge',
-                'description': 'Deterministic local disk space instrument with zero background polling.',
+                'description': 'How much space is left on this computer.',
                 'sizes': ['small', 'medium', 'large', 'wide'],
                 'source': {'type': 'system.disk'},
                 'grants': {},
@@ -4164,7 +4166,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
             'bundle': {
                 'widget': 1,
                 'name': 'System Telemetry',
-                'description': 'Live CPU, memory and battery levels, read once a minute while visible.',
+                'description': 'How busy this computer is, and its battery.',
                 'sizes': ['small', 'medium', 'wide'],
                 'source': {'type': 'system.telemetry'},
                 'grants': {},
@@ -4192,7 +4194,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
             'bundle': {
                 'widget': 1,
                 'name': 'Now Playing',
-                'description': 'Track artwork and playback controls for your active media player.',
+                'description': 'What is playing, with its cover and controls.',
                 'sizes': ['small', 'medium', 'large', 'wide'],
                 'source': {'type': 'media.mpris'},
                 'sample': {
@@ -10652,58 +10654,58 @@ class WidgetBroker:
         paths = list(grants.get('paths') or [])
 
         reads_map = {
-            'none': 'Reads local widget state only.',
-            'clock': 'Reads system clock.',
-            'world_clock': 'Computes solar daylight locally from city timezone.',
+            'none': 'Keeps only what you put in it.',
+            'clock': 'Reads the time on this computer.',
+            'world_clock': 'Works out the daylight on this computer.',
             'calendar.next': 'Reads your upcoming Calendar events, including online accounts.',
-            'calendar.month': 'Reads this month\'s Calendar events locally.',
+            'calendar.month': 'Reads this month\'s Calendar events.',
             'files.folder': f"Reads folder {paths[0] if paths else 'in your account'}.",
-            'files.photos': 'Reads image files in your chosen Photos folder locally.',
-            'contact.card': 'Reads selected Contact card.',
-            'sky.daylight': 'Reads pinned contact details and estimates daylight for the selected city.',
-            'activities.live': 'Reads active desktop Live Activities.',
-            'bookmark.work': 'Reads saved window layout snapshot.',
-            'habit.checkin': 'Stores daily check-ins privately on this device.',
-            'focus.timer': 'Tracks a local focus countdown timer.',
-            'time.progress': 'Computes day and year progress from the system clock.',
+            'files.photos': 'Reads image files in the folder you chose.',
+            'contact.card': 'Reads the contact you chose.',
+            'sky.daylight': 'Reads the contact you chose and works out the daylight in their city.',
+            'activities.live': 'Reads what is running, such as copies and timers.',
+            'bookmark.work': 'Reads the window arrangement you saved.',
+            'habit.checkin': 'Keeps your answers on this computer.',
+            'focus.timer': 'Keeps a timer on this computer.',
+            'time.progress': 'Works out the day and year from the clock.',
             'power.devices': 'Reads battery levels on this computer and paired devices.',
-            'system.disk': 'Reads local volume free space.',
+            'system.disk': 'Reads how much space is free.',
             'system.telemetry': 'Reads CPU, memory and battery levels on this computer.',
-            'media.mpris': 'Reads playback state and local album artwork.',
+            'media.mpris': 'Reads what is playing and its cover.',
             'continuity.peer': 'Reads your paired phone status and recent received files.',
-            'python': 'Runs one-shot Bubblewrap Python 3 sandbox.',
+            'python': 'Runs its own small program, kept apart from your files.',
             widget_weather.SOURCE: 'Reads the forecast for the place you set. Weather data by Open-Meteo.com.',
             **widget_producers.READS,
             **PLUGIN_REGISTRY.reads_map(),
         }
         wake_map = {
-            'none': 'Wakes only on your click.',
-            'clock': 'Wakes once per minute while visible.',
-            'world_clock': 'Wakes once per minute while visible.',
-            'sky.daylight': 'Wakes once per minute while visible.',
-            'calendar.next': 'Wakes when calendar events change.',
-            'calendar.month': 'Wakes on day change or calendar updates.',
-            'files.folder': 'Wakes on folder file changes (inotify).',
-            'files.photos': 'Wakes on folder changes or slideshow step.',
-            'contact.card': 'Wakes on interaction or drop.',
-            'activities.live': 'Wakes on Live Activity transitions.',
-            'bookmark.work': 'Wakes only on Capture or Resume.',
-            'habit.checkin': 'Wakes only when you tap.',
-            'focus.timer': 'Ticks once per minute while running and visible.',
-            'time.progress': 'Wakes once per minute while visible.',
-            'power.devices': 'Wakes once per minute while visible.',
-            'system.disk': 'Wakes when revealed.',
-            'system.telemetry': 'Wakes once per minute while visible.',
-            'media.mpris': 'Wakes when the player, track or playback state changes.',
-            'continuity.peer': 'Wakes on paired device updates.',
-            'python': 'Wakes on refresh while visible; 0 wakeups when covered.',
+            'none': 'Changes only when you click.',
+            'clock': 'Updates every minute while you can see it.',
+            'world_clock': 'Updates every minute while you can see it.',
+            'sky.daylight': 'Updates every minute while you can see it.',
+            'calendar.next': 'Updates when your calendar changes.',
+            'calendar.month': 'Updates each day and when your calendar changes.',
+            'files.folder': 'Updates when the folder changes.',
+            'files.photos': 'Updates when the folder changes.',
+            'contact.card': 'Changes only when you use it.',
+            'activities.live': 'Updates as they go on.',
+            'bookmark.work': 'Changes only when you use it.',
+            'habit.checkin': 'Changes only when you click.',
+            'focus.timer': 'Updates every minute while it runs.',
+            'time.progress': 'Updates every minute while you can see it.',
+            'power.devices': 'Updates every minute while you can see it.',
+            'system.disk': 'Updates when you uncover it.',
+            'system.telemetry': 'Updates every minute while you can see it.',
+            'media.mpris': 'Updates when the music changes.',
+            'continuity.peer': 'Updates when your phone does.',
+            'python': 'Updates only while you can see it.',
             **widget_producers.WAKES,
             **PLUGIN_REGISTRY.wakes_map(),
         }
         every = self._refresh_interval(bundle)
         if every:
             span = f'{every // 3600} h' if every % 3600 == 0 else f'{max(1, every // 60)} min'
-            wake_map[src_t] = f'Wakes every {span} while visible; never while covered.'
+            wake_map[src_t] = f'Updates every {span} while you can see it.'
         if w is not None:
             pol = self.effective_refresh_policy(w)
         else:
@@ -10717,19 +10719,19 @@ class WidgetBroker:
             else:
                 pol = {'mode': 'event'}
         pol_summary = refresh_policy_summary(pol)
-        net_line = f"Contacts HTTPS: {', '.join(hosts)}." if hosts else 'Contacts nobody (offline).'
+        net_line = f"Connects to {', '.join(hosts)}." if hosts else 'Does not use the internet.'
         sends = (['My place'] if uses_place(bundle) else []) + [
             f"your {str(spec.get('label') or 'key').strip()}" for spec in secret_settings(bundle).values()]
         if hosts and sends:
-            net_line = f"Contacts HTTPS: {', '.join(hosts)}, sending {' and '.join(sends)}."
+            net_line = f"Connects to {', '.join(hosts)} and sends {' and '.join(sends)}."
         elif sends:
-            net_line = 'Uses My place on this computer. Contacts nobody.'
+            net_line = 'Uses My place on this computer. Does not use the internet.'
         updated_line = 'Draft preview'
         if w is not None:
             if w.last_updated_ts > 0:
                 updated_line = f'Updated {_relative_age(w.last_updated_ts)}'
             else:
-                updated_line = 'Waiting for first sample'
+                updated_line = 'Not updated yet'
             if w.last_fetch_offline:
                 updated_line += ' · Offline'
 
@@ -10749,9 +10751,9 @@ class WidgetBroker:
 
         return {
             'reads': ('Reads pinned contact details.' if src_t == 'contact.card' and src_cfg.get('pinned')
-                      else reads_map.get(src_t, 'Reads local widget data.')),
+                      else reads_map.get(src_t, 'Reads data on this computer.')),
             'network': net_line,
-            'wakes': wake_map.get(src_t, 'Zero wakeups while covered.'),
+            'wakes': wake_map.get(src_t, 'Updates only while you can see it.'),
             'refresh': pol_summary,
             'updated': updated_line,
             'chips': chips,
@@ -11024,9 +11026,6 @@ class WidgetBroker:
                     'tree': psolved['tree'],
                 }
             src_t = self._source_type(bnd)
-            raw_pol = self._plugin_registry.refresh_policy(src_t, _effective_settings(bnd, {}), pstate)
-            if not isinstance(raw_pol, dict) or raw_pol.get('mode') not in REFRESH_MODES:
-                raw_pol = item.get('refresh') if isinstance(item.get('refresh'), dict) else {'mode': 'event'}
             entry = {
                 'template_id': tid,
                 'category': item['category'],
@@ -11039,7 +11038,6 @@ class WidgetBroker:
                 'preferred_size': pref_sz,
                 'visibility': item['visibility'],
                 'allowed_visibilities': item['allowed_visibilities'],
-                'refresh_summary': refresh_policy_summary(raw_pol),
                 'previews': previews,
             }
             self._catalog_preview_cache[tid] = (cache_key, entry)
@@ -11160,7 +11158,6 @@ class WidgetBroker:
                     'visibility_label': VISIBILITY_LABELS.get(w.visibility, 'Desktop Only'),
                     'allowed_visibilities': self._allowed_visibilities_for(w.bundle),
                     'private': personal,
-                    'refresh_summary': refresh_policy_summary(self.effective_refresh_policy(w)),
                     'tree': solved['tree'],
                     'provenance': self.provenance_summary(w.bundle, w),
                     'settings_schema': w.bundle.get('settings') or {},

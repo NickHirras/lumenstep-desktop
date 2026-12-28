@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "weather-forecast",
   "name": "Weather & Forecast",
-  "description": "Current conditions, hourly temperature curve, and 5-day forecast with instant °C/°F toggle and multi-city switching.",
+  "description": "The weather now, by the hour and for the next five days.",
   "category": "time_weather",
   "order": 5,
   "keywords": ["weather", "forecast", "temperature", "hourly", "rain", "wind", "uv", "city", "celsius", "fahrenheit"],

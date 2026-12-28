@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "reminders-tasks",
   "name": "Reminders & Tasks",
-  "description": "Interactive checklist with priorities, due dates, hide-completed filter, clear-done, and shorthand quick-add — strictly Desktop-only.",
+  "description": "A checklist with due dates you can tick off on the desktop.",
   "category": "productivity",
   "order": 7,
   "keywords": ["reminders", "tasks", "todo", "checklist", "priority", "due", "productivity", "quick add"],

@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "mail-peek",
   "name": "Mail Peek",
-  "description": "Read-only inbox preview with unread count, unread filter, message stepping, and quick open hooks — strictly Desktop-only.",
+  "description": "See who wrote to you, and open a message in Mail.",
   "category": "productivity",
   "order": 8,
   "keywords": ["mail", "email", "inbox", "unread", "messages", "preview", "peek", "read-only"],

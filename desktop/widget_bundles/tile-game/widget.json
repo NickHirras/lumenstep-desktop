@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "tile-game",
   "name": "Tile Game",
-  "description": "Classic 4×4 sliding 15-tile puzzle with solvable shuffles, move counter, elapsed timer, and win celebration.",
+  "description": "Slide the 15 tiles into order.",
   "category": "utilities_ai",
   "order": 20,
   "keywords": ["tile", "game", "puzzle", "15-puzzle", "sliding", "board", "brain", "break"],

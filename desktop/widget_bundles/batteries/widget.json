@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "batteries",
   "name": "Batteries",
-  "description": "Host and wireless peripheral battery rings with charging indicators and configurable low-power alerts.",
+  "description": "Battery levels of this computer and its wireless mouse, keyboard and headphones.",
   "category": "system_media",
   "order": 12,
   "keywords": ["battery", "batteries", "power", "charge", "charging", "bluetooth", "headphones", "mouse", "trackpad", "peripheral", "low", "alert", "ring"],

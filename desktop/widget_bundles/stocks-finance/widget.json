@@ -2,7 +2,7 @@
   "widget": 1,
   "id": "stocks-finance",
   "name": "Stocks & Finance",
-  "description": "Offline market watchlist with 1D/1W/1M sparklines, delta badges, ticker stepping, and inline symbol editing.",
+  "description": "A list of the shares you follow, with small charts.",
   "category": "utilities_ai",
   "order": 17,
   "keywords": ["stocks", "finance", "markets", "ticker", "crypto", "watchlist", "sparkline", "prices"],
