@@ -36,6 +36,7 @@
 - (void)openEdition:(StorePackage *)pkg;
 - (void)requestChange:(NSString *)action;
 - (void)cancelSourceReview;
+- (void)startSourceChange:(NSDictionary *)apply;
 - (void)mergeApps:(NSMutableArray *)rows;
 - (void)loadIcons;
 - (NSString *)sourceHint;
@@ -67,6 +68,8 @@ static NSImage *storeImage(NSString *data) {
     [super dealloc];
 }
 - (void)stopReading {
+    // Browsing can retire any read, but never an approved change.
+    if ([[request objectForKey:@"op"] isEqual:@"apply"]) return;
     [self cancel];
     @synchronized(self) {
         if (childPID > 0) kill(childPID, SIGTERM);
@@ -169,10 +172,12 @@ static NSImage *storeImage(NSString *data) {
     } @catch (NSException *exception) {
         answer = nil;
     }
+    if (!answer && [[request objectForKey:@"op"] isEqual:@"apply"])
+        answer = [NSDictionary dictionaryWithObjectsAndKeys:
+            @"Couldn’t confirm the change. Reload to check what’s installed.", @"error",
+            [NSNumber numberWithBool:YES], @"uncertain", nil];
     if (!answer) answer = [NSDictionary dictionaryWithObject:
-        [[request objectForKey:@"op"] isEqual:@"apply"]
-          ? @"Couldn’t confirm the change. Reload to check what’s installed."
-          : @"This source didn’t respond. Try again later." forKey:@"error"];
+        @"This source didn’t respond. Try again later." forKey:@"error"];
     [self send:answer];
     [pool drain];
 }

@@ -1,0 +1,51 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Only in a disposable container, with its own offline, signed archive.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ ${1:-} != inside ]]; then
+    exec podman run --rm --network=none --tmpfs /tmp:exec \
+        -v "$PWD/store:/work/store:ro" -v "$PWD/kit:/work/kit:ro" \
+        "${LUMEN_STORE_IMAGE:-localhost/lumen-store}" bash store/batch-test inside
+fi
+test -f /run/.containerenv
+export HOME=/tmp DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+gcc -std=gnu11 -O2 -Wall -Wextra -o /tmp/PlanProbe store/PlanProbe.c
+/tmp/PlanProbe
+gcc -std=gnu11 -O2 -Wall -Wextra -o /tmp/helper store/lumen-store-helper.c
+gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -o /tmp/BatchProbe store/BatchProbe.m \
+    store/StoreAPTBackend.m store/StoreAuthorization.m store/StoreModels.m $(gnustep-config --gui-libs)
+bash store/sample-updates build /tmp/sample
+mv /etc/apt/sources.list.d /tmp/unused
+mkdir /etc/apt/sources.list.d
+echo 'deb [signed-by=/tmp/sample/key.gpg] file:/tmp/sample/repo trixie main' >/etc/apt/sources.list
+apt-get -qq update
+apt-get -qq -y install lumen-sample-engine >/dev/null
+targets=(lumen-sample-atlas lumen-sample-ledger)
+apply() {
+    /tmp/helper packages "$@" </dev/null >/tmp/log 2>&1 || { rc=$?; cat /tmp/log; return "$rc"; }
+}
+digest=$(/tmp/BatchProbe install-pkg)
+# Reject a new operation and an extra name that would do nothing, even
+# with the original valid digest.
+for other in lumen-sample-spare lumen-sample-engine; do
+    rc=0
+    apply install-pkg "${targets[@]}" "$other" "$digest" || rc=$?
+    test "$rc" = 42
+done
+check() {
+    for name in "${targets[@]}"; do
+        version=$(dpkg-query -W -f='${Version} ${Status}' "$name" 2>/dev/null || true)
+        test "$version" = "$1"
+    done
+}
+check ''
+apply install-pkg "${targets[@]}" "$digest"
+check '1.0 install ok installed'
+bash store/sample-updates publish /tmp/sample 2.0
+apt-get -qq update
+apply upgrade-pkg "${targets[@]}" "$(/tmp/BatchProbe upgrade-pkg)"
+check '2.0 install ok installed'
+apply remove-pkg "${targets[@]}" "$(/tmp/BatchProbe remove-pkg)"
+check ''
+echo 'Store reviewed package batches passed'

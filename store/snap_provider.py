@@ -483,8 +483,9 @@ def _apply(request, progress):
         change = _call(plan['endpoint'], plan['payload'])
         _wait(change, progress)
         message = _verify(plan)
-    except _Lost as exc:
-        raise _Error(_UNCERTAIN) from exc
+    except _Lost:
+        # snapd may still own the change. Don't dispatch another queued job.
+        return {'error': _UNCERTAIN, 'uncertain': True}
     progress(message, 1)
     return {'message': message}
 

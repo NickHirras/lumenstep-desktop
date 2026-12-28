@@ -273,6 +273,7 @@ typedef enum {
     BOOL ok;
     NSString *errorMessage;
     NSDictionary *batch;
+    NSArray *batchTargets;
 }
 // "plan" is the records of APT's simulation, shown and compared in Store.
 // "planDigest" names them for the helper (StorePlan.h). "digest" is that of a
@@ -281,6 +282,8 @@ typedef enum {
 // Update All: "apps" (names a person would know), "keptBack" (package names
 // left for a review of their own) and "blocked" (set when nothing may be applied).
 @property(retain) NSDictionary *batch;
+// Independently reviewed package requests combined for one APT run.
+@property(copy) NSArray *batchTargets;
 - (NSString *)action;
 - (void)setAction:(NSString *)v;
 - (NSString *)title;

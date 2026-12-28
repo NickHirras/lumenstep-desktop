@@ -65,7 +65,7 @@ echo "=== [1/11] An archive signed on the spot, and no package lists ==="
 arch=$(dpkg --print-architecture)
 mkdir -p "$work"/repo/{pool/main,dists/trixie/main/binary-$arch} "$work/gnupg" "$work/bad/dists/trixie/main/binary-$arch"
 chmod 700 "$work/gnupg"
-for name in one two three four five six; do
+for name in one two three four five six seven; do
     pkg=$work/src-$name
     mkdir -p "$pkg/DEBIAN" "$pkg/usr/share/lumen-auth-$name"
     cat >"$pkg/DEBIAN/control" <<CTL
@@ -276,7 +276,7 @@ real_sudo=$(readlink -f /usr/bin/sudo)
 : >"$sudo_asked"
 chmod 666 "$sudo_asked"
 rm /usr/bin/sudo
-printf '#!/bin/sh\necho "$(id -un) : $*" >>%s\nexec %s "$@"\n' "$sudo_asked" "$real_sudo" >/usr/bin/sudo
+printf '#!/bin/sh\necho "$(id -un) : $*" >>%s\nif test -e /tmp/auth/noisy-sudo; then echo "Sample diagnostic" >&2; fi\nexec %s "$@"\n' "$sudo_asked" "$real_sudo" >/usr/bin/sudo
 chmod 755 /usr/bin/sudo
 uid_sam=$(id -u sam) uid_ada=$(id -u ada) uid_kit=$(id -u kit)
 
@@ -669,9 +669,16 @@ installed lumen-auth-three
 expect_prompts 1 "ada's second install in a row is not asked again"
 grep -Fq 'org.lumenstep.store.manage-packages | Authentication is required to install, update or remove software. | ada' "$record"
 grep -Eq "uid $uid_ada through polkit: packages install-pkg lumen-auth-three ended with status 0\$" "$work/syslog"
-test "$(count "$sudo_asked" 'ada :')" = 1 || fail "sudo was asked about ada $(count "$sudo_asked" 'ada :') times in one run"
-# Closing Store ends the keeping. A new Store asks again, and remembers
-# sudo's earlier "no" instead of asking sudo a second time.
+# Only a noninteractive policy lookup at each review. A password-required
+# account must never execute a refused helper through sudo.
+only_lookups() {
+    local user=$1
+    if grep -F "$user :" "$sudo_asked" | grep -Fvx "$user : -k -n -l -- $helper check-policy"; then
+        fail "Store tried to run a command through sudo for $user"
+    fi
+}
+only_lookups ada
+# Closing Store ends the keeping. A new Store asks again.
 start_store ada-again ada
 start_agent ada "$store_pid" ada ada-pass
 gui_review lumen-auth-four
@@ -679,13 +686,13 @@ gui_apply
 test "$last_status" = 0
 installed lumen-auth-four
 expect_prompts 2 "a new Store process is asked again"
-test "$(count "$sudo_asked" 'ada :')" = 1 || fail "sudo's refusal of ada was not remembered"
+only_lookups ada
 stop_agent
 cp "$record" "$out/prompts-ada.txt"
 : >"$record"
 
 start_store kit kit
-# kit is never put to sudo. The dialog offers the administrators, not kit.
+# The dialog offers the administrators, not kit.
 start_agent kit "$store_pid" ada wrong-pass
 gui_review lumen-auth-five
 test "$(last_route)" = polkit
@@ -726,7 +733,27 @@ xdotool key alt+shift+r
 wait_count "$log" 'Store: list-refresh outcome=ok automatic=0 status=0' 1
 expect_prompts 3 "kit checks for updates"
 grep -Eq "uid $uid_kit through polkit: catalog refresh ended with status 0\$" "$work/syslog"
-test "$(count "$sudo_asked" 'kit :')" = 0 || fail "a standard account was put to sudo"
+only_lookups kit
+# A named sudoers rule works without group membership. Change it in place
+# while Store stays open, after a refusal. A diagnostic on stderr must not
+# obscure the identity the helper reports on stdout.
+if id -nG kit | tr ' ' '\n' | grep -Fxq sudo; then fail "kit is in the sudo group"; fi
+echo 'kit ALL=(ALL) NOPASSWD: /usr/bin/true' >/etc/sudoers.d/kit
+chmod 440 /etc/sudoers.d/kit
+gui_review lumen-auth-seven
+test "$(last_route)" = polkit || fail "an unrelated sudo rule was accepted"
+xdotool key Escape sleep .4
+echo 'kit ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/kit
+touch "$work/noisy-sudo"
+gui_review lumen-auth-seven
+test "$(last_route)" = sudo || fail "a named passwordless rule was missed"
+shot named-rule-no-password
+gui_apply
+test "$last_status" = 0
+installed lumen-auth-seven
+expect_prompts 3 "a new passwordless rule without sudo group membership"
+grep -Eq "uid $uid_kit through sudo: packages install-pkg lumen-auth-seven ended with status 0$" "$work/syslog"
+rm "$work/noisy-sudo" /etc/sudoers.d/kit
 stop_agent
 stop_store
 cp "$record" "$out/prompts-kit.txt"
@@ -1136,7 +1163,7 @@ free_lock
 expect_prompts 2 "a cancelled install within the keeping"
 tail -1 "$record" | grep -Fq '| ada'
 grep -Eq "uid $uid_kit through polkit: packages upgrade-all ended with status 0\$" "$work/syslog"
-test "$(count "$sudo_asked" 'kit :')" = 0 || fail "a standard account was put to sudo"
+only_lookups kit
 stop_agent
 stop_store
 cp "$record" "$out/prompts-update-all-kit.txt"
@@ -1404,12 +1431,17 @@ cp "$sudo_asked" "$out/sudo-asked.log"
 cp "$work/syslog" "$out/helper-audit.log"
 cp "$work/transcript" "$out/agent-transcript.txt"
 if grep -Ei 'exception|unrecognized selector' "${store_logs[@]}"; then fail "a Store run logged an exception"; fi
-for image in catalog-downloading catalog-ready catalog-offline catalog-partial updates-page review-no-password review-password review-standard-account \
+for image in catalog-downloading catalog-ready catalog-offline catalog-partial updates-page review-no-password named-rule-no-password review-password review-standard-account \
     update-all-list update-all-review-no-password update-all-review-password update-all-done update-all-partial \
-    update-all-waiting update-all-cancelled install-cancelled update-all-many-review update-all-many-review-compact update-all-many-done \
+    update-all-waiting update-all-cancelled install-cancelled \
     finish-failed finish-after-failure finish-offer finish-review-no-password finish-done finish-waiting finish-cancelled \
     finish-review-password finish-slow-step finish-stopped; do
     test -s "$out/$image.png"
 done
+if (( many > 0 )); then
+    for image in update-all-many-review update-all-many-review-compact update-all-many-done; do
+        test -s "$out/$image.png"
+    done
+fi
 chmod -R a+rX "$out"
 echo "ALL STORE AUTHORIZATION AND CATALOG CHECKS PASSED"

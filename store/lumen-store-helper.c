@@ -55,9 +55,9 @@
 #ifndef STORE_LISTEN_LIMIT
 #define STORE_LISTEN_LIMIT 20
 #endif
-// The longest command the helper builds: a repair names the packages to install again.
+// Both a repair and a run of reviewed package changes name their packages.
 #define REPAIR_NAMES 64
-#define PLAN_ARGV (16 + REPAIR_NAMES)
+#define PLAN_ARGV (16 + (REPAIR_NAMES > STORE_BATCH_LIMIT ? REPAIR_NAMES : STORE_BATCH_LIMIT))
 
 static char *const SAFE_ENV[] = {
     "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
@@ -828,38 +828,44 @@ static bool valid_digest(const char *s) {
 struct plan_facts {
     char digest[65];
     bool installs, removals;
-    int hits;               // records that install, or remove, the named package
-    char version[256];      // the version APT would install of it
+    struct {
+        int hits;           // records that install, or remove, this target
+        char version[256];  // the version APT would install of it
+    } targets[STORE_BATCH_LIMIT];
 };
 
 // Takes one record of a simulation into the digest and the facts.
 // False if the named package's version is not one that can be pinned.
 static bool plan_record(struct plan_facts *facts, struct store_sha256 *sum, const char *line, size_t length,
-                        const char *target, bool removing) {
+                        char *const targets[], bool removing) {
     store_plan_add(sum, line, length);
     bool installing = !strncmp(line, "Inst ", 5), deleting = !strncmp(line, "Remv ", 5) || !strncmp(line, "Purg ", 5);
     facts->installs |= installing;
     facts->removals |= deleting;
-    size_t size = target ? strlen(target) : 0;
-    if (!target || !(removing ? deleting : installing) || strncmp(line + 5, target, size) || line[5 + size] != ' ')
-        return true;
-    facts->hits++;
+    if (!targets || !(removing ? deleting : installing)) return true;
+    size_t t = 0;
+    for (; targets[t]; t++) {
+        size_t size = strlen(targets[t]);
+        if (!strncmp(line + 5, targets[t], size) && line[5 + size] == ' ') break;
+    }
+    if (!targets[t]) return true;
+    facts->targets[t].hits++;
     if (removing) return true;
     const char *start = strchr(line, '(');
     if (!start) return false;
     start++;
     size_t n = strcspn(start, " )\n");
-    if (!n || n >= sizeof(facts->version)) return false;
+    if (!n || n >= sizeof(facts->targets[t].version)) return false;
     for (size_t i = 0; i < n; i++)
         if (!isalnum((unsigned char)start[i]) && !strchr(".+-:~", start[i])) return false;
-    memcpy(facts->version, start, n);
-    facts->version[n] = '\0';
+    memcpy(facts->targets[t].version, start, n);
+    facts->targets[t].version[n] = '\0';
     return true;
 }
 
 // Runs one read-only simulation and reads its records as they come, however
 // many there are. Only fixed commands reach execve.
-static bool simulate(char *const argv[], const char *target, bool removing, struct plan_facts *facts) {
+static bool simulate(char *const argv[], char *const targets[], bool removing, struct plan_facts *facts) {
     memset(facts, 0, sizeof(*facts));
     int out[2];
     if (pipe2(out, O_CLOEXEC) != 0) return false;
@@ -884,7 +890,7 @@ static bool simulate(char *const argv[], const char *target, bool removing, stru
     ssize_t length;
     bool sound = records != NULL;
     while (records && (length = getline(&line, &capacity, records)) >= 0)
-        if (store_plan_record(line) && !plan_record(facts, &sum, line, (size_t)length, target, removing)) sound = false;
+        if (store_plan_record(line) && !plan_record(facts, &sum, line, (size_t)length, targets, removing)) sound = false;
     sound = sound && !ferror(records);
     free(line);
     if (records) fclose(records);
@@ -900,9 +906,9 @@ static bool reviewed(const struct plan_facts *facts, const char *digest) {
     return !strcmp(facts->digest, digest);
 }
 
-// The command for one package, a simulation until "-s" is made "-y". `again`
+// The command for named packages, a simulation until "-s" is made "-y". `again`
 // lets it install a version that is there already.
-static void package_command(char *argv[PLAN_ARGV], const char *action, bool no_remove, bool again, char *subject) {
+static void package_command(char *argv[PLAN_ARGV], const char *action, bool no_remove, bool again, char *const targets[]) {
     char *base[] = {
         "/usr/bin/apt-get", "-s", "--no-show-upgraded",
         "-o", "APT::Get::AllowUnauthenticated=false",
@@ -916,7 +922,7 @@ static void package_command(char *argv[PLAN_ARGV], const char *action, bool no_r
     if (!strcmp(action, "upgrade-pkg")) argv[i++] = "--only-upgrade";
     argv[i++] = !strcmp(action, "remove-pkg") ? "remove" : "install";
     argv[i++] = "--";
-    argv[i++] = subject;
+    for (size_t n = 0; targets[n]; n++) argv[i++] = targets[n];
     argv[i] = NULL;
 }
 
@@ -1007,7 +1013,7 @@ static int broken_packages(char names[REPAIR_NAMES][136]) {
 
 // The command that carries out the reviewed plan, as a simulation until "-s"
 // is made "-y". False if what it would do is not what was reviewed.
-// For one package, or one local file:
+// For named packages, or one local file:
 // 1. Simulate the request as Store did. Its records must have the reviewed
 //    digest. From them, and not from the caller, come the version to pin and
 //    whether anything is removed.
@@ -1021,8 +1027,7 @@ static int broken_packages(char names[REPAIR_NAMES][136]) {
 // what else is broken is left to APT. It may install and remove,
 // so it is reviewed like any change and must have the reviewed digest. A plan
 // that would only set packages up again is no repair and is refused.
-static bool reviewed_command(char *argv[PLAN_ARGV], char pinned[PATH_MAX], const char *action, char *target,
-                             const char *digest) {
+static bool reviewed_command(char *argv[PLAN_ARGV], const char *action, char *const targets[], const char *digest) {
     struct plan_facts asked, constrained;
     if (!strcmp(action, "repair")) {
         static char names[REPAIR_NAMES][136];
@@ -1065,13 +1070,22 @@ static bool reviewed_command(char *argv[PLAN_ARGV], char pinned[PATH_MAX], const
         int count = broken_packages(names);
         for (int n = 0; n < count; n++) again |= names[n][strlen(names[n]) - 1] != '-';
     }
-    package_command(argv, action, false, again, target);
-    if (!simulate(argv, local ? NULL : target, remove, &asked) || !reviewed(&asked, digest) ||
-        (!local && asked.hits != 1)) return false;
+    package_command(argv, action, false, again, targets);
+    if (!simulate(argv, local ? NULL : targets, remove, &asked) || !reviewed(&asked, digest)) return false;
+    // Every name must occur exactly once in the requested direction. Pin
+    // each install to the version seen here. argv outlives this function.
+    static char versions[STORE_BATCH_LIMIT][128 + 1 + 256];
+    char *pinned[STORE_BATCH_LIMIT + 1] = { NULL };
     bool pin = !local && !remove;
-    if (pin && snprintf(pinned, PATH_MAX, "%s=%s", target, asked.version) >= PATH_MAX) return false;
+    for (size_t n = 0; !local && targets[n]; n++) {
+        if (asked.targets[n].hits != 1) return false;
+        if (!pin) continue;
+        pinned[n] = versions[n];
+        int length = snprintf(pinned[n], sizeof(versions[n]), "%s=%s", targets[n], asked.targets[n].version);
+        if (length < 0 || (size_t)length >= sizeof(versions[n])) return false;
+    }
     if (pin || !asked.removals) {
-        package_command(argv, action, !asked.removals, again, pin ? pinned : target);
+        package_command(argv, action, !asked.removals, again, pin ? pinned : targets);
         if (!simulate(argv, NULL, false, &constrained) || !reviewed(&constrained, digest)) return false;
     }
     return true;
@@ -1129,7 +1143,7 @@ static int hold_package_system(void) {
 // that one, and a script that read from it would wait until the run is ended.
 // False if another program had a lock, which means: wait again. Otherwise
 // *status is how the attempt ended.
-static bool attempt(const char *action, char *target, const char *digest, int *status) {
+static bool attempt(const char *action, char *const targets[], const char *digest, int *status) {
     int began[2], progress[2];
     *status = 127;
     if (pipe2(began, O_CLOEXEC) != 0) return true;
@@ -1175,8 +1189,7 @@ static bool attempt(const char *action, char *target, const char *digest, int *s
             _exit(STORE_UNFINISHED);
         }
         char *argv[PLAN_ARGV];
-        char pinned[PATH_MAX];
-        if (!finishing && !reviewed_command(argv, pinned, action, target, digest)) _exit(stale());
+        if (!finishing && !reviewed_command(argv, action, targets, digest)) _exit(stale());
 #ifdef STORE_TEST_PAUSE_MS  // and time to see that nobody can
         usleep(STORE_TEST_PAUSE_MS * 1000);
 #endif
@@ -1204,15 +1217,15 @@ static bool attempt(const char *action, char *target, const char *digest, int *s
     return said != 'R';
 }
 
-// A reviewed package change: one package, one local file, every update or a
+// A reviewed package change: named packages, one local file, every update or a
 // repair. Or "finish", which has no plan and no digest. Wait for other
 // package managers, where a cancel is honored, then attempt it, and wait
 // again if one of them took a lock in between.
-static int apply_plan(const char *action, char *target, const char *digest) {
+static int apply_plan(const char *action, char *const targets[], const char *digest) {
     if (strcmp(action, "finish") && !valid_digest(digest)) return stale();
     for (;;) {
         int status = wait_for_package_managers();
-        if (status || attempt(action, target, digest, &status)) return status;
+        if (status || attempt(action, targets, digest, &status)) return status;
     }
 }
 
@@ -1244,7 +1257,7 @@ static int cmd_install_deb(const char *raw_path, const char *digest) {
         fprintf(stderr, "File is not a valid Debian (.deb) archive.\n");
         return 2;
     }
-    return apply_plan("install-deb", resolved, digest);
+    return apply_plan("install-deb", (char *[]){ resolved, NULL }, digest);
 }
 
 static int cmd_add_repo(const char *id, const char *uri, const char *suite,
@@ -1848,9 +1861,9 @@ static int cmd_fwupd_update_all(const char *plan) {
 // would install with the authorization meant for reading package lists.
 static const struct { const char *class, *command; int argc; } COMMANDS[] = {
     { "catalog", "refresh", 3 },
-    { "packages", "install-pkg", 5 },
-    { "packages", "remove-pkg", 5 },
-    { "packages", "upgrade-pkg", 5 },
+    { "packages", "install-pkg", 0 },
+    { "packages", "remove-pkg", 0 },
+    { "packages", "upgrade-pkg", 0 },
     { "packages", "upgrade-all", 4 },
     { "packages", "finish", 3 },
     { "packages", "repair", 4 },
@@ -1865,8 +1878,16 @@ static const struct { const char *class, *command; int argc; } COMMANDS[] = {
 static bool command_in_class(int argc, char **argv) {
     if (argc < 3) return false;
     for (size_t i = 0; i < sizeof(COMMANDS) / sizeof(*COMMANDS); i++)
-        if (!strcmp(argv[1], COMMANDS[i].class) && !strcmp(argv[2], COMMANDS[i].command))
-            return argc == COMMANDS[i].argc;
+        if (!strcmp(argv[1], COMMANDS[i].class) && !strcmp(argv[2], COMMANDS[i].command)) {
+            if (COMMANDS[i].argc) return argc == COMMANDS[i].argc;
+            // Named packages only. One or more distinct names, then one digest.
+            if (argc < 5 || argc > 4 + STORE_BATCH_LIMIT) return false;
+            for (int t = 3; t < argc - 1; t++) {
+                if (!valid_pkg_name(argv[t])) return false;
+                for (int j = 3; j < t; j++) if (!strcmp(argv[t], argv[j])) return false;
+            }
+            return true;
+        }
     return false;
 }
 
@@ -1909,9 +1930,11 @@ static int run_command(int argc, char **argv) {
     }
     if ((strcmp(cmd, "install-pkg") == 0 ||
          strcmp(cmd, "remove-pkg") == 0 ||
-         strcmp(cmd, "upgrade-pkg") == 0) && argc == 4) {
-        if (!valid_pkg_name(argv[2])) return 2;
-        return apply_plan(cmd, argv[2], argv[3]);
+         strcmp(cmd, "upgrade-pkg") == 0) && argc >= 4) {
+        // command_in_class checked all names and bounded their count.
+        const char *digest = argv[argc - 1];
+        argv[argc - 1] = NULL;
+        return apply_plan(cmd, argv + 2, digest);
     }
     if ((strcmp(cmd, "upgrade-all") == 0 || strcmp(cmd, "repair") == 0) && argc == 3) {
         return apply_plan(cmd, NULL, argv[2]);
@@ -2098,11 +2121,22 @@ int main(int argc, char **argv) {
     // Package names are checked before use and are the only argument logged.
     // Update All and a repair name none: their third argument is the reviewed
     // plan's digest. Finishing has no third argument.
-    bool named = !strcmp(argv[1], "packages") && strcmp(argv[2], "upgrade-all") && strcmp(argv[2], "repair") &&
-        valid_pkg_name(argv[3]);
-    const char *subject = named ? argv[3] : "", *space = named ? " " : "";
+    bool named = !strcmp(argv[2], "install-pkg") || !strcmp(argv[2], "upgrade-pkg") || !strcmp(argv[2], "remove-pkg");
+    // command_in_class bounded and validated each name. Include all names
+    // of a shared run, leaving the trailing digest out of both audit lines.
+    char subject[STORE_BATCH_LIMIT * (128 + 1) + 1] = "";
+    if (named) {
+        size_t used = 0;
+        for (int i = 3; i < argc - 1; i++) {
+            size_t length = strlen(argv[i]);
+            if (length + 1 >= sizeof(subject) - used) return 2;
+            subject[used++] = ' ';
+            memcpy(subject + used, argv[i], length);
+            used += length;
+        }
+    }
     openlog("lumen-store-helper", LOG_PID, LOG_AUTHPRIV);
-    syslog(LOG_NOTICE, "uid %ld through %s: %s %s%s%s", who.uid, who.route, argv[1], argv[2], space, subject);
+    syslog(LOG_NOTICE, "uid %ld through %s: %s %s%s", who.uid, who.route, argv[1], argv[2], subject);
     int ended = work_behind_a_relay();
     if (ended >= 0) return ended;
     fprintf(stderr, "@@LUMEN_STORE:CALLER:%s:%ld\n", who.route, who.uid);
@@ -2115,8 +2149,8 @@ int main(int argc, char **argv) {
     }
     emit_stage("verifying");
     int rc = run_command(argc - 1, argv + 1);
-    syslog(rc ? LOG_WARNING : LOG_NOTICE, "uid %ld through %s: %s %s%s%s ended with status %d",
-           who.uid, who.route, argv[1], argv[2], space, subject, rc);
+    syslog(rc ? LOG_WARNING : LOG_NOTICE, "uid %ld through %s: %s %s%s ended with status %d",
+           who.uid, who.route, argv[1], argv[2], subject, rc);
     closelog();
     return rc;
 }

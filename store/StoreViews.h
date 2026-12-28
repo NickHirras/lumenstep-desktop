@@ -63,12 +63,20 @@
     StoreKinds *kinds;
     StoreTransactionPreview *localPreview, *pending;
 
+    // The foreground review and the submitted transaction have independent owners.
+    StorePackage *planningPackage;
+    StoreTransactionPreview *reviewPreview;
+    NSMutableArray *waitingChanges, *changeResults;
+    NSArray *runningChanges;
+    NSUInteger nextChangeID, queueCompleted, queueFailed, queueCanceled;
+    BOOL combiningChanges, queueRefresh, backgroundReload, cancelPlanning;
     LMActivity *job;
     BOOL canceling, cancelingAuth, applying, showProgress, inspecting, needsReload, recovering, quitPending;
     // The helper was asked to stop while it waited for another package manager.
     // It answers by leaving with nothing changed, or by having begun already.
     BOOL cancelingWait, cancelTooLate, txCommitted;
     StoreTxPhase txPhase;
+    StoreAuthRoute txRoute;
     NSInteger txCompleted, txTotal;
     NSString *txStep, *txLockHolder, *txLiveOutput;
     NSTimeInterval txStartedAt, txLastUpdateAt;
@@ -116,7 +124,7 @@
 - (void)finishJob;
 - (void)recordFailure:(NSString *)message details:(NSString *)details;
 - (void)startApplication;
-- (void)buildKindsPage:(BOOL)enabled;
+- (void)buildKindsPage;
 - (void)openFileInInstalledKindApp;
 - (void)reopen:(id)sender;
 - (void)appearanceChanged:(NSNotification *)note;
@@ -137,6 +145,7 @@
 - (void)checkFirmwareUpdates:(id)sender;
 - (void)updateFirmwareDevice:(id)sender;
 - (void)updateAllFirmware:(id)sender;
+- (void)layoutActivity;
 - (void)showActivity:(id)sender;
 - (void)updateStatus;
 - (void)offerLog;
@@ -210,4 +219,15 @@
 - (void)finishedFinishing:(StoreTransactionPreview *)preview status:(int)code output:(NSString *)output;
 - (BOOL)settleFinishing;
 - (void)noteUnfinished;
+@end
+
+@interface StoreAppController (Queue)
+- (BOOL)hasPackageWork;
+- (BOOL)canQueuePackage:(StorePackage *)pkg;
+- (NSString *)queuedLabelFor:(StorePackage *)pkg;
+- (void)beginPackageReview:(StorePackage *)pkg;
+- (void)endPackageReview;
+- (void)enqueueSourceChange:(NSDictionary *)apply package:(StorePackage *)pkg;
+- (void)queueChangeFinished:(BOOL)success;
+- (void)cancelQueuedChange:(id)sender;
 @end

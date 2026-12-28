@@ -49,20 +49,49 @@ int main(void) {
     // The helper's own simulation: the same digest, and what the records say.
     char *fixture[] = { "/usr/bin/printf", "%s", (char *)output, NULL };
     struct plan_facts facts;
-    assert(simulate(fixture, "app", false, &facts) && reviewed(&facts, hex));
-    assert(facts.installs && facts.removals && facts.hits == 1 && !strcmp(facts.version, "2"));
-    assert(simulate(fixture, "old", true, &facts) && facts.hits == 1);
-    assert(simulate(fixture, "ap", false, &facts) && !facts.hits);
-    assert(simulate(fixture, "app", true, &facts) && !facts.hits);
+    assert(simulate(fixture, (char *[]){ "app", NULL }, false, &facts) && reviewed(&facts, hex));
+    assert(facts.installs && facts.removals && facts.targets[0].hits == 1 && !strcmp(facts.targets[0].version, "2"));
+    assert(simulate(fixture, (char *[]){ "old", NULL }, true, &facts) && facts.targets[0].hits == 1);
+    assert(simulate(fixture, (char *[]){ "ap", NULL }, false, &facts) && !facts.targets[0].hits);
+    assert(simulate(fixture, (char *[]){ "app", NULL }, true, &facts) && !facts.targets[0].hits);
     char *failing[] = { "/usr/bin/false", NULL };
     assert(!simulate(failing, NULL, false, &facts));
     char *version[] = { "/usr/bin/printf", "%s", "Inst app [1] (2:1.0~rc1-3+b1 Debian [amd64])\n", NULL };
-    assert(simulate(version, "app", false, &facts) && !strcmp(facts.version, "2:1.0~rc1-3+b1"));
+    assert(simulate(version, (char *[]){ "app", NULL }, false, &facts) && !strcmp(facts.targets[0].version, "2:1.0~rc1-3+b1"));
     assert(batch_facts(&facts));
     char *slash[] = { "/usr/bin/printf", "%s", "Inst app (2/suite Debian [amd64])\n", NULL };
-    assert(!simulate(slash, "app", false, &facts));
+    assert(!simulate(slash, (char *[]){ "app", NULL }, false, &facts));
     char *twice[] = { "/usr/bin/printf", "%s", "Inst app (2 Debian [amd64])\nInst app (2 Debian [i386])\n", NULL };
-    assert(simulate(twice, "app", false, &facts) && facts.hits == 2);
+    assert(simulate(twice, (char *[]){ "app", NULL }, false, &facts) && facts.targets[0].hits == 2);
+
+    // Every target must be accounted for separately, including non-leading
+    // package names. The helper validates the entire list before taking locks.
+    char *multi[] = { "/usr/bin/printf", "%s", "Inst artist (2 Debian [amd64])\nInst art (3 Debian [amd64])\n", NULL };
+    char *targets[] = { "art", "artist", "absent", NULL };
+    assert(simulate(multi, targets, false, &facts));
+    assert(facts.targets[0].hits == 1 && !strcmp(facts.targets[0].version, "3"));
+    assert(facts.targets[1].hits == 1 && !strcmp(facts.targets[1].version, "2"));
+    assert(facts.targets[2].hits == 0);
+    char *call[] = { "helper", "packages", "install-pkg", "app", "extra", hex, NULL };
+    assert(command_in_class(6, call));
+    call[4] = "app";
+    assert(!command_in_class(6, call));
+    call[4] = "--allow-unauthenticated";
+    assert(!command_in_class(6, call));
+    call[4] = "extra";
+    call[1] = "catalog";
+    assert(!command_in_class(6, call));
+
+    char names[STORE_BATCH_LIMIT + 1][12];
+    char *many[STORE_BATCH_LIMIT + 6] = { "helper", "packages", "remove-pkg" };
+    for (int i = 0; i <= STORE_BATCH_LIMIT; i++) {
+        snprintf(names[i], sizeof(names[i]), "app-%d", i);
+        many[i + 3] = names[i];
+    }
+    many[STORE_BATCH_LIMIT + 4] = hex;
+    assert(!command_in_class(STORE_BATCH_LIMIT + 5, many));
+    many[STORE_BATCH_LIMIT + 3] = hex;
+    assert(command_in_class(STORE_BATCH_LIMIT + 4, many));
 
     // Update All takes installs and their configuration, and nothing else.
     char *removing[] = { "/usr/bin/printf", "%s", "Inst app [1] (2 Debian [amd64])\nRemv old [1]\n", NULL };
@@ -74,15 +103,18 @@ int main(void) {
 
     // The command that is simulated and then applied.
     char *argv[PLAN_ARGV];
-    package_command(argv, "upgrade-pkg", true, false, "app=2:1.0~rc1-3+b1");
+    package_command(argv, "upgrade-pkg", true, false, (char *[]){ "app=2:1.0~rc1-3+b1", NULL });
     assert(!strcmp(argv[1], "-s") && !strcmp(argv[9], "--no-remove") && !strcmp(argv[10], "--only-upgrade"));
     assert(!strcmp(argv[11], "install") && !strcmp(argv[12], "--") && !strcmp(argv[13], "app=2:1.0~rc1-3+b1") && !argv[14]);
-    package_command(argv, "install-pkg", false, false, "app=2");
+    package_command(argv, "install-pkg", false, false, (char *[]){ "app=2", NULL });
     assert(!strcmp(argv[9], "install") && !strcmp(argv[11], "app=2") && !argv[12]);
-    package_command(argv, "install-deb", true, true, "/tmp/app.deb");
+    package_command(argv, "install-deb", true, true, (char *[]){ "/tmp/app.deb", NULL });
     assert(!strcmp(argv[9], "--no-remove") && !strcmp(argv[10], "--reinstall") && !strcmp(argv[13], "/tmp/app.deb") && !argv[14]);
-    package_command(argv, "remove-pkg", false, false, "app");
+    package_command(argv, "remove-pkg", false, false, (char *[]){ "app", NULL });
     assert(!strcmp(argv[9], "remove") && !strcmp(argv[11], "app") && !argv[12]);
+
+    package_command(argv, "install-pkg", true, false, (char *[]){ "artist=2", "art=3", NULL });
+    assert(!strcmp(argv[12], "artist=2") && !strcmp(argv[13], "art=3") && !argv[14]);
 
     // Names from dpkg's database go to APT as they are, so only what a
     // package can be called passes.

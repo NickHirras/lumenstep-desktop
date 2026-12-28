@@ -113,6 +113,13 @@ class Demo(Handler):
         query = parse_qs(urlsplit(self.path).query).get('q', [''])[0].lower()
         if query == 'slow':
             time.sleep(3)
+        if self.path == '/v2/changes/42' and (Path.home() / 'lost-snap').exists():
+            self.reply(dict(id='different'))
+            return
+        # Keep reporting an active download until the second app is queued.
+        if self.path == '/v2/changes/42' and (Path.home() / 'hold-snap').exists():
+            self.reply(self.server.polls[0])
+            return
         try:
             if query not in 'lens':
                 self.reply([])
@@ -292,7 +299,9 @@ class SnapProvider(unittest.TestCase):
 
     def test_lost_ack_never_resubmits_and_no_false_success(self):
         self.daemon.drop_post = True
-        self.assertIn('confirm', self.call('apply', **self.install())['error'])
+        result = self.call('apply', **self.install())
+        self.assertIn('confirm', result['error'])
+        self.assertTrue(result['uncertain'])
         self.assertEqual(len(self.daemon.posts), 1)
         self.daemon.drop_post = False
         self.assertIn('confirm', self.call('apply', **self.install())['error'])

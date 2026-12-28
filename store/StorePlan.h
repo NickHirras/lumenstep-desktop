@@ -10,6 +10,8 @@ static inline int store_plan_record(const char *line) {
     return !strncmp(line, "Inst ", 5) || !strncmp(line, "Remv ", 5)
         || !strncmp(line, "Purg ", 5) || !strncmp(line, "Conf ", 5);
 }
+// Bound each helper invocation, not the number of changes Store can queue.
+#define STORE_BATCH_LIMIT 64
 #define STORE_STALE 42
 // Another package manager held its lock for the whole wait. Nothing was changed.
 #define STORE_BUSY 43

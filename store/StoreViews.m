@@ -404,7 +404,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     }
     StorePackage *pkg = [items objectAtIndex:i];
     return F(@"%@, %@, %@, %@", [pkg displayName], [pkg sourceTitle], [pkg cardSummary],
-        [pkg isUpgradable] ? @"Update available" : [pkg isInstalled] ? @"Installed" : @"Available");
+        [controller queuedLabelFor:pkg] ?: ([pkg isUpgradable] ? @"Update available" : [pkg isInstalled] ? @"Installed" : @"Available"));
 }
 - (BOOL)selectRow:(NSUInteger)i {
     if (![controller canNavigate] || (i != NSNotFound && i >= grid.count)) return NO;
@@ -694,9 +694,10 @@ static LMIcon iconForCategory(StoreCategory cat) {
             textLine([pkg cardSummary],
                 LMLogicalRect(logicalCard, NSMakeRect(NSMinX(inner) + textLead, top + nameH, textW, summaryH), rtl),
                 LMTypeLabelSize * scale, NO, LMRawColor(p.muted), rtl);
-            unsigned stateHex = [pkg isUpgradable] ? p.accentText :
+            NSString *queued = [controller queuedLabelFor:pkg];
+            unsigned stateHex = queued || [pkg isUpgradable] ? p.accentText :
                 ([pkg isInstalled] ? p.success : p.mutedStrong);
-            weightedLine([pkg cardState],
+            weightedLine(queued ?: [pkg cardState],
                 LMLogicalRect(logicalCard, NSMakeRect(NSMinX(inner) + textLead, top + nameH + summaryH, textW, metaH), rtl),
                 LMTypeMetadataSize * scale, LMTypeMetadataWeight, LMRawColor(stateHex), align);
         }
@@ -980,13 +981,15 @@ static LMIcon iconForCategory(StoreCategory cat) {
     NSString *pill = local ? @"From a file" : [pkg isUpgradable] ? @"Update available" :
         [pkg isInstalled] ? @"Installed" :
         [pkg installsSnap] ? @"From the Snap Store" : [pkg edition] ? [pkg sourceTitle] : nil;
+    NSString *queued = local ? nil : [target queuedLabelFor:pkg];
+    if (queued) pill = queued;
     replace(&heroPillText, pill);
     if (!pill) {
         heroPillRect = NSZeroRect;
         y = MAX(startY + badgeSide, ty - LMSpace2) + LMSpace4;
         return;
     }
-    unsigned role = local ? p.warning : ([pkg isUpgradable] ? p.accentText : ([pkg isInstalled] ? p.success : p.accentText));
+    unsigned role = local ? p.warning : (queued || [pkg isUpgradable] ? p.accentText : ([pkg isInstalled] ? p.success : p.accentText));
     heroPillFg = role;
     heroPillBg = LMMixHex(p.controlBg, role, p.dark ? 0.22 : 0.12);
     CGFloat pillW = MIN(textW, ceil([LMFont(LMTypeCaptionSize * scale, YES) widthOfString:pill]) + 2 * LMSpace3);
@@ -1410,10 +1413,17 @@ static LMIcon iconForCategory(StoreCategory cat) {
 
 - (void)end {
     [self flushActions];
-    for (NSString *key in controls) if (![used containsObject:key]) {
+    for (NSString *key in [controls allKeys]) if (![used containsObject:key]) {
         NSView *v = [controls objectForKey:key];
         if ([[self window] firstResponder] == v) [[self window] makeFirstResponder:self];
         [v setHidden:YES];
+        // Queue IDs never repeat. Retire their controls after the current
+        // event so an old Cancel click cannot be redirected to another app.
+        if ([key hasPrefix:@"waiting."] || [key hasPrefix:@"cancel."]) {
+            [[v retain] autorelease];
+            [v removeFromSuperview];
+            [controls removeObjectForKey:key];
+        }
     }
     [last setNextKeyView:self];
     [self setFrameSize:NSMakeSize(viewport.width, MAX(viewport.height, y + LMSpace6))];
@@ -1722,7 +1732,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     return path;
 }
 - (NSDragOperation)draggingEntered:(id <NSDraggingInfo>)sender {
-    if (![controller canNavigate]) return NSDragOperationNone;
+    if (![controller canNavigate] || [controller hasPackageWork]) return NSDragOperationNone;
     NSPasteboard *pb = [sender draggingPasteboard];
     // Wayland only delivers plain text after release. File offers are available at hover.
     BOOL textOnly = ![[pb types] containsObject:NSFilenamesPboardType] &&
@@ -1784,6 +1794,22 @@ static LMIcon iconForCategory(StoreCategory cat) {
 - (NSString *)accessibilityLabel { return @"Search for apps"; }
 @end
 
+static NSString *namesInWords(NSArray *names, NSUInteger limit, NSString *more);
+
+@interface StoreAppController (QueuePrivate)
+- (BOOL)isCatalogChange:(StoreTransactionPreview *)preview;
+- (BOOL)canReviewPreview:(StoreTransactionPreview *)preview;
+- (void)enqueuePackagePreview:(StoreTransactionPreview *)preview;
+- (void)cancelPackageReview:(id)sender;
+- (NSDictionary *)runningChangeFor:(StorePackage *)pkg;
+- (void)showQueuedActions:(StorePackage *)pkg;
+- (void)renderChangeQueue;
+- (void)renderWaitingChanges;
+- (void)skipWaitingChanges;
+- (void)queueChangeCanceled;
+- (void)refreshAfterQueue;
+@end
+
 @implementation StoreAppController
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
@@ -1806,7 +1832,8 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [detailPackage release]; [detailScreenshots release]; [screenshotStatus release];
     [startupLocalDeb release]; [startupPackage release]; [startupView release];
     [kinds cancel]; [kinds release];
-    [localPreview release]; [pending release];
+    [localPreview release]; [pending release]; [reviewPreview release];
+    [planningPackage release]; [waitingChanges release]; [runningChanges release]; [changeResults release];
     [txStep release]; [txLockHolder release]; [txLiveOutput release]; [recoveryRecord release];
     [launchCommand release]; [outcome release]; [diagnostic release]; [checkpoint release];
     [listsRefreshed release]; [refreshOutcome release]; [meantQuery release]; [sourceProblems release]; [unfinished release];
@@ -1978,7 +2005,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (sel_isEqual([item action], @selector(showActivity:)) || sel_isEqual([item action], @selector(reopen:))) return YES;
     if (![self canNavigate]) return NO;
-    if (sel_isEqual([item action], @selector(refreshCatalog:))) return !loading && !refreshing;
+    if (sel_isEqual([item action], @selector(refreshCatalog:))) return !job && !loading && !refreshing;
+    if (sel_isEqual([item action], @selector(openLocal:))) return !job;
     if (sel_isEqual([item action], @selector(checkForUpdates:))) return [self canCheckForUpdates];
     if (sel_isEqual([item action], @selector(updateAll:))) return [self canUpdateAll];
     if (sel_isEqual([item action], @selector(finishInstalling:))) return [self canFinishInstalling];
@@ -2201,7 +2229,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [self layoutMainWindow];
 }
 
-- (BOOL)canNavigate { return ![LMReview activeIn:window] && !job; }
+- (BOOL)canNavigate { return ![LMReview activeIn:window] && !planningPackage && (!job || [self hasPackageWork]); }
 - (BOOL)showPage {
     return detailPackage || [self needsSourceSetup] || (![searchQuery length] &&
         (activeCategory == StoreCategoryRepositories || activeCategory == StoreCategoryLocalDeb ||
@@ -2339,7 +2367,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [searchField setEnabled:canNav];
     [back setEnabled:canNav];
     [clear setEnabled:canNav];
-    [reload setEnabled:!loading && !refreshing && canNav];
+    [reload setEnabled:!job && !loading && !refreshing && canNav];
 
     if (integratedHeader) {
         surface->toolbarBottomY = LMSizeHeader;
@@ -2483,6 +2511,11 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [self layoutLightbox];
         return;
     }
+    if (activityWindow && [note object] == activityWindow) {
+        [self layoutActivity];
+        [self updateStatus];
+        return;
+    }
     if ([note object] != window) return;
     if ([pageTransition isRunning]) {
         [pageTransition stop];
@@ -2505,13 +2538,13 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     CGFloat settle = [pageTransition isRunning]
         ? round((1.0 - MIN(1.0, MAX(0.0, pageProgress))) * LMSpace4) : 0.0;
     [page begin:self scale:scale settle:settle rtl:rtl];
-    BOOL enabled = [self canNavigate] && !loading && !refreshing && !needsReload && !catalogError;
+    BOOL enabled = !job && [self canNavigate] && !loading && !refreshing && !needsReload && !catalogError;
     if (detailPackage) {
         StorePackage *pkg = detailPackage;
         BOOL local = [[pkg localDebPath] length] > 0;
         BOOL blocked = ![pkg edition] && [self blockedByUnfinished:local];
         [page packageHeader:pkg local:local];
-        if ([pkg edition]) enabled = [self canNavigate] && !needsReload;
+        if (!local) enabled = [self canQueuePackage:pkg];
         [self renderFinishOffer:blocked];
         if (local) {
             [page line:@"path" text:F(@"%@, in %@", [[pkg localDebPath] lastPathComponent],
@@ -2538,19 +2571,25 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
                 [page action:@"Open" selector:@selector(launch:) key:@"launch"
                         icon:LMIconForward primary:!canUpgradeOrInstall];
             }
-            if (canUpgradeOrInstall) {
+            if (planningPackage) {
+                [page action:@"Cancel Check" selector:@selector(cancelPackageReview:) key:@"cancel-check"
+                          icon:LMIconClose primary:NO];
+            } else if ([self queuedLabelFor:pkg]) {
+                [self showQueuedActions:pkg];
+            } else if (canUpgradeOrInstall) {
                 [[page action:[pkg isInstalled] ? (switchChannel ? @"Change Release…" : @"Update…") : @"Install…"
                      selector:@selector(change:) key:@"change"
                          icon:[pkg isInstalled] ? LMIconUpdates : LMIconDown
                       primary:!blocked] setEnabled:enabled && !blocked];
             }
-            if ([pkg isInstalled]) {
+            if (!planningPackage && ![self queuedLabelFor:pkg] && [pkg isInstalled]) {
                 [[page action:@"Remove…" selector:@selector(remove:) key:@"remove"
                          icon:LMIconTrash primary:NO] setEnabled:enabled && !blocked];
             }
             [page endActions];
             [self renderLiveTransactionOnPage];
         }
+        [page line:@"review-error" text:[sourceErrors objectForKey:F(@"review.%@", [pkg name])]];
         if ([issueEdition isEqual:[pkg name]] && failed && [outcome length] && !job)
             [page line:@"app-error" text:outcome];
         if ([pkg installsSnap])
@@ -2615,7 +2654,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [page line:@"meta" text:@"The places Store gets apps from. Most people never need to change these."];
         [self showSourceProblems];
         [[page action:@"Add Another Source…" selector:@selector(addSource:) key:@"add"
-                 icon:LMIconPlus primary:NO] setEnabled:enabled || (!loading && [self canNavigate])];
+                 icon:LMIconPlus primary:NO] setEnabled:!job && !loading && [self canNavigate]];
         [self renderLiveTransactionOnPage];
         [self showSourceSettings];
         [page section:@"System software"];
@@ -2643,7 +2682,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [[page action:showTechnical ? @"Hide Details" : @"Show Details" selector:@selector(togglePackageDetails:)
                       key:@"show-sources" icon:-1 primary:NO] setEnabled:[self canNavigate]];
     } else if (activeCategory == StoreCategoryOpens) {
-        [self buildKindsPage:enabled];
+        [self buildKindsPage];
     } else if (activeCategory == StoreCategoryFirmware) {
         [page line:@"title" text:@"Device Updates"];
         if (!firmwareLoaded && firmwareLoading) {
@@ -2675,7 +2714,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [page loadingLine:@"meta" text:summary
                         label:@"Looking for devices" active:firmwareLoading && firmwareProgressVisible];
 
-            BOOL fwActionEnabled = [self canNavigate] && !firmwareLoading && !needsReload;
+            BOOL fwActionEnabled = !job && [self canNavigate] && !firmwareLoading && !needsReload;
             BOOL offline = (getenv("LUMEN_STORE_OFFLINE") != NULL && strcmp(getenv("LUMEN_STORE_OFFLINE"), "1") == 0);
             [page beginActions];
             [[page action:@"Check for Device Updates…" selector:@selector(checkFirmwareUpdates:) key:@"fwupd.check"
@@ -3014,7 +3053,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 
 - (void)refreshCatalog:(id)sender {
-    if (loading || refreshing || ![self canNavigate]) return;
+    if (job || loading || refreshing || ![self canNavigate]) return;
     if (sender && needsReload) {
         recovering = YES;
         if ([[detailPackage localDebPath] length]) [self selectCategory:StoreCategoryLocalDeb];
@@ -3109,11 +3148,23 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [self noteUnfinished];
     if (detailPackage && [self canNavigate] && ![detailPackage edition] && ![[detailPackage localDebPath] length]) {
         StorePackage *updated = [packagesByName objectForKey:[detailPackage name]];
-        [self leaveDetail];
-        if (updated) [self openPackageDetail:updated fetchMedia:!localReload];
+        if (backgroundReload && updated) {
+            // Keep the current view, scroll position and keyboard focus.
+            replace(&detailPackage, updated);
+            replace(&launchCommand, launchArguments(updated));
+            [self findEditions];
+            if (![updated detailsLoaded]) [backend loadDetailsForPackageAsync:[updated name] generation:screenshotGeneration];
+        } else {
+            [self leaveDetail];
+            if (updated) [self openPackageDetail:updated fetchMedia:!localReload];
+        }
     }
+    // A new search reply will replace the rows in one step. Clearing them
+    // first loses the selection and scroll anchor while the user is browsing.
+    BOOL keepResults = backgroundReload && [matches count] && [searchQuery length];
+    backgroundReload = NO;
     [self filterSystemPackages];
-    [self publishResults:[results selected]];
+    if (!keepResults) [self publishResults:[results selected]];
     [self considerListRefresh];
     [self layoutMainWindow];
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: catalog-loaded total=%lu installed=%lu upgradable=%lu lists=%lu featured=%lu",
@@ -3132,7 +3183,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 
 - (void)backend:(StoreAPTBackend *)b didFailCatalog:(NSString *)reason {
-    loading = recovering = catalogProgressVisible = NO;
+    loading = recovering = catalogProgressVisible = backgroundReload = NO;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealCatalogProgress) object:nil];
     replace(&catalogError, @"Store can’t show apps right now. Choose Reload to try again.");
     replace(&diagnostic, reason);
@@ -3332,7 +3383,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [self stopTxPulseTimer];
         return;
     }
-    if (![pageScroll isHidden]) [self updatePage];
+    if (![pageScroll isHidden] && (![self hasPackageWork] || [self runningChangeFor:detailPackage])) [self updatePage];
     [self updateStatus];
 }
 - (void)transitionJobLabel:(NSString *)label canStop:(BOOL)safe {
@@ -3352,7 +3403,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (void)reconcileRecoveryWithCatalog {
     NSString *rawIssue = [recoveryRecord objectForKey:@"issue"] ?: outcome ?: @"";
     // "Outcome unknown" is how a record of an earlier Store says it.
-    if (![[recoveryRecord objectForKey:@"unsure"] boolValue] &&
+    if (![recoveryRecord objectForKey:@"batchTargets"] && ![[recoveryRecord objectForKey:@"unsure"] boolValue] &&
         [rawIssue rangeOfString:@"Outcome unknown"].location == NSNotFound) return;
     NSString *action = [recoveryRecord objectForKey:@"action"] ?: @"";
     NSString *target = [recoveryRecord objectForKey:@"target"] ?: @"";
@@ -3374,6 +3425,19 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             action = @"remove-pkg";
             target = [head substringFromIndex:7];
         }
+    }
+    NSArray *targets = [recoveryRecord objectForKey:@"batchTargets"];
+    if ([targets isKindOfClass:[NSArray class]] && [targets count]) {
+        NSMutableArray *states = [NSMutableArray array];
+        for (NSString *name in targets) {
+            if (![name isKindOfClass:[NSString class]] || ![StoreValidators isValidPackageName:name]) continue;
+            StorePackage *pkg = [packagesByName objectForKey:name];
+            NSString *state = [pkg isInstalled] ? F(@"Installed · %@", [pkg installedVersion]) : @"Not installed";
+            [states addObject:F(@"%@ · %@", [pkg displayName] ?: name, state)];
+        }
+        replace(&outcome, F(@"%@\n%@\nChoose Check Again in Activity to go on.", rawIssue,
+            [states componentsJoinedByString:@"\n"]));
+        return;
     }
     if (![StoreValidators isValidPackageName:target]) return;
     StorePackage *pkg = [packagesByName objectForKey:target];
@@ -3397,6 +3461,12 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 // person who asked for it. The tools' own words are under Show Details.
 - (NSString *)nameOfTarget:(StoreTransactionPreview *)preview {
     NSString *target = [preview targetName];
+    if ([[preview batchTargets] count] > 1) {
+        NSMutableArray *names = [NSMutableArray array];
+        for (NSString *name in [preview batchTargets])
+            [names addObject:[[packagesByName objectForKey:name] displayName] ?: name];
+        return namesInWords(names, 2, @"more");
+    }
     if (![target length]) return @"it";
     if ([[preview action] hasPrefix:@"fwupd-"]) return target;
     return [[packagesByName objectForKey:target] displayName] ?: [StoreValidators humanDisplayNameForPackage:target];
@@ -3412,6 +3482,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 - (NSString *)done:(StoreTransactionPreview *)preview {
     NSString *action = [preview action], *name = [self nameOfTarget:preview];
+    if ([[preview batchTargets] count] > 1)
+        return F([action isEqual:@"remove-pkg"] ? @"%@ were removed." :
+            [action isEqual:@"install-pkg"] ? @"%@ were installed." : @"%@ were updated.", name);
     if ([action isEqual:@"add-repo"]) return withNote(@"The app source was added.", [self sourceProblemNote]);
     if ([action isEqual:@"remove-repo"])
         return withNote(@"The app source was removed. Apps you already have stay.", [self sourceProblemNote]);
@@ -3422,6 +3495,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 - (NSString *)notDone:(StoreTransactionPreview *)preview {
     NSString *action = [preview action], *name = [self nameOfTarget:preview];
+    if ([[preview batchTargets] count] > 1)
+        return F([action isEqual:@"remove-pkg"] ? @"%@ weren’t removed." :
+            [action isEqual:@"install-pkg"] ? @"%@ weren’t installed." : @"%@ weren’t updated.", name);
     if ([action isEqual:@"add-repo"]) return @"The app source wasn’t added.";
     if ([action isEqual:@"remove-repo"]) return @"The app source wasn’t removed.";
     if ([action isEqual:@"fwupd-refresh"]) return @"Store couldn’t check for device updates.";
@@ -3446,7 +3522,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
 }
 - (NSString *)liveApplyingSummary {
-    if (sourceApplying) return sourceProgress ?: [job label];
+    if (sourceApplying) return sourceProgress ? F(@"%@ · %@", [job label], sourceProgress) : [job label];
     if ([self isUpdateAll:pending]) return [self updateAllSummary];
     if ([self isFinishing:pending]) return [self finishSummary];
     if (cancelingAuth || cancelingWait) return @"Canceling…";
@@ -3506,7 +3582,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if ([self isFinishing:pending]) return [self finishStages];
     NSString *action = [pending action];
     BOOL source = [action isEqual:@"add-repo"] || [action isEqual:@"remove-repo"], device = [action hasPrefix:@"fwupd-"];
-    StoreAuthRoute route = [backend authorizationRoute];
+    StoreAuthRoute route = txRoute;
     NSString *permission = txPhase == StoreTxPhaseAuthorizing ? @"●  Waiting for your password"
         : route == StoreAuthRouteSudo || route == StoreAuthRouteRoot ? @"✓  No password needed" : @"✓  Password accepted";
     if (source || device)
@@ -3524,7 +3600,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     return text;
 }
 - (void)renderLiveTransactionOnPage {
-    if (!job || !applying) return;
+    if (!job || !applying || ([self hasPackageWork] && ![self runningChangeFor:detailPackage])) return;
     [page infoCard:@"live-tx"
              title:[self liveTransactionHeading]
               body:[self liveTransactionGuidance]
@@ -3606,7 +3682,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 - (void)cancelJob:(LMActivity *)sender {
     if (sender != job || canceling || cancelingAuth || cancelingWait) return;
-    if ([requests objectForKey:@"review"]) { [self cancelSourceReview]; return; }
+    if (!planningPackage && [requests objectForKey:@"review"]) { [self cancelSourceReview]; return; }
     if (applying) {
         // Before the password, the request is withdrawn. While the helper
         // waits for another package manager, it is asked to stop and answers
@@ -3625,8 +3701,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (BOOL)discardCanceled {
     if (!canceling) return NO;
     replace(&pending, nil);
-    if (!failed) replace(&outcome, @"Canceled. Nothing was changed.");
+    replace(&outcome, @"Canceled. Nothing was changed.");
     [self finishJob];
+    [self queueChangeCanceled];
     return YES;
 }
 - (void)recordFailure:(NSString *)message details:(NSString *)details {
@@ -3645,9 +3722,11 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         if (applying) liveJobSummary = [self liveApplyingSummary];
         else if (canceling) liveJobSummary = @"Canceling…";
         else liveJobSummary = [job label];
+        if ([waitingChanges count]) liveJobSummary = F(@"%@ queued  ·  %@", N([waitingChanges count]), liveJobSummary);
         [job setStatusText:liveJobSummary];
     }
     NSString *summary = job ? liveJobSummary :
+        planningPackage ? F(@"Checking changes for %@…", [planningPackage displayName]) :
         loading ? @"Reading the list of apps…" :
         refreshing ? F(@"%@%@", listCount ? @"Checking for updates…" : @"Getting the list of apps…",
             refreshPercent > 0 ? F(@" %ld%%", (long)refreshPercent) : @"") :
@@ -3701,16 +3780,22 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     NSString *here = summary;
     for (NSString *pointer in [NSArray arrayWithObjects:kActivityHasReason, kActivityHasDetails, nil])
         here = [here stringByReplacingOccurrencesOfString:pointer withString:@""];
-    [activityPage line:@"meta" text:here];
+    if ([self hasPackageWork] && applying) {
+        here = sourceApplying ? sourceProgress : [self liveTransactionGuidance];
+    }
+    if (![actTitle isEqual:here]) [activityPage line:@"meta" text:here];
+    if ([self hasPackageWork] && applying && !sourceApplying && [txStep length] && ![txStep isEqual:here])
+        [activityPage line:@"step" text:txStep];
+    [self renderWaitingChanges];
     static NSString *said;
     if (getenv("LUMEN_STORE_TEST") && !job && ![here isEqual:said]) {
         replace(&said, here);
         NSLog(@"Store: activity says <%@>", here);
     }
     if (job) {
-        if (sourceApplying) {
+        if (sourceApplying && ![self hasPackageWork]) {
             [activityPage line:@"guidance" text:@"You can keep working. Leave the computer on until this finishes."];
-        } else if (applying) {
+        } else if (applying && ![self hasPackageWork]) {
             [activityPage infoCard:@"pipeline"
                              title:@"Progress"
                               body:[self livePipelineText]
@@ -3720,7 +3805,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
                                    (txPhase == StoreTxPhaseWaitingLock) ? @"Another program is installing software" : @"What happens now"
                               body:[self liveTransactionGuidance]
                             accent:(txPhase == StoreTxPhaseAuthorizing || txPhase == StoreTxPhaseWaitingLock)];
-        } else {
+        } else if (!applying) {
             [activityPage line:@"pending" text:canceling
                 ? @"Store is stopping. Nothing will be changed."
                 : @"Store is looking at what this needs. Nothing is changed yet."];
@@ -3786,6 +3871,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             if (showLog) [activityPage codeBlock:@"log" text:logForActivity(diagnostic)];
         }
     }
+    [self renderChangeQueue];
     [activityPage end];
 }
 
@@ -3797,6 +3883,13 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (void)toggleLog:(id)sender {
     showLog = !showLog;
     [self updateStatus];
+}
+
+- (void)layoutActivity {
+    NSRect bounds = [[activityWindow contentView] bounds];
+    [activityScroll setFrame:NSMakeRect(0, 0, NSWidth(bounds), NSHeight(bounds) - LMSizeProgressHeight - LMSpace4)];
+    [activityProgress setFrame:NSMakeRect(LMSpace6, NSHeight(bounds) - LMSizeProgressHeight - LMSpace2,
+        NSWidth(bounds) - 2 * LMSpace6, LMSizeProgressHeight)];
 }
 
 - (void)showActivity:(id)sender {
@@ -3811,15 +3904,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [activityWindow setContentView:root];
         activityPage = [[[StorePage alloc] initWithFrame:frame] autorelease];
         activityScroll = pane(root, activityPage);
-        CGFloat barBand = LMSizeProgressHeight + LMSpace4;
-        NSRect scrollRect = NSMakeRect(0, 0, NSWidth(frame), NSHeight(frame) - barBand);
-        [activityScroll setFrame:scrollRect];
-        [activityScroll setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-        activityProgress = [[[LMProgress alloc] initWithFrame:NSMakeRect(LMSpace6,
-            NSHeight(frame) - LMSizeProgressHeight - LMSpace2,
-            NSWidth(frame) - 2 * LMSpace6, LMSizeProgressHeight)] autorelease];
-        [activityProgress setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
+        activityProgress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
         [root addSubview:activityProgress];
+        [self layoutActivity];
         [activityWindow setDelegate:self];
         [activityWindow center];
     }
@@ -3838,8 +3925,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
     LMReview *review = [LMReview activeIn:owner];
     if (review) { [review cancel:self]; return NO; }
+    if (owner == window && planningPackage) [self cancelPackageReview:nil];
     if (job && owner == window) {
-        if (!applying) [self stop:nil];
+        if (!applying && ![self hasPackageWork]) [self stop:nil];
         [self showActivity:nil];
     } else if (job && owner == activityWindow && ![window isVisible]) [self reopen:nil];
     return YES;
@@ -3853,12 +3941,12 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         }
         return NSTerminateNow;
     }
-    if (applying) [self showActivity:nil];
+    if (applying || [self hasPackageWork]) [self showActivity:nil];
     else { quitPending = YES; [self stop:nil]; }
     return NSTerminateCancel;
 }
 - (void)recover:(id)sender {
-    if (loading || ![self canNavigate]) return;
+    if (job || loading || ![self canNavigate]) return;
     [self reopen:nil];
     if ([[detailPackage localDebPath] length]) [self selectCategory:StoreCategoryLocalDeb];
     recovering = YES;
@@ -3867,7 +3955,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [self refreshFirmware:nil];
 }
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
-    if (![self canNavigate] || !packageFile(filename)) return NO;
+    if (job || ![self canNavigate] || !packageFile(filename)) return NO;
     [self inspectLocalDebPath:filename];
     return YES;
 }
@@ -3882,7 +3970,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     return opened;
 }
 - (void)openLocal:(id)sender {
-    if (![self canNavigate]) return;
+    if (job || ![self canNavigate]) return;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     [panel setAllowsMultipleSelection:NO];
     [panel setCanChooseDirectories:NO];
@@ -3890,7 +3978,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if ([panel runModal] == NSOKButton) [self inspectLocalDebPath:[[panel filenames] firstObject]];
 }
 - (void)inspectLocalDebPath:(NSString *)path {
-    if (![self canNavigate]) return;
+    if (job || ![self canNavigate]) return;
     [self selectCategory:StoreCategoryLocalDeb];
     if (flatpakFile(path)) { [self inspectFlatpak:path]; return; }
     inspecting = YES;
@@ -3912,7 +4000,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: local-deb pkg=%@ ok=%d", [pkg name], [preview isOk]);
 }
 - (void)addSource:(id)sender {
-    if (![self canNavigate]) return;
+    if (job || ![self canNavigate]) return;
     [window makeFirstResponder:nil];
     editingRepo = YES;
     [self triggerPageSettle];
@@ -3927,8 +4015,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [panel setCanChooseDirectories:NO];
     if ([panel runModal] == NSOKButton) [[form fieldForKey:@"key"] setStringValue:[[panel filenames] firstObject]];
 }
-- (BOOL)canPlan { return [self canNavigate] && !loading && !refreshing && !catalogError && !needsReload && catalogLoaded; }
-- (BOOL)canPlanFirmware { return [self canNavigate] && !firmwareLoading && !needsReload && firmwareInstalled; }
+- (BOOL)canPlan { return !job && [self canNavigate] && !loading && !refreshing && !catalogError && !needsReload && catalogLoaded; }
+- (BOOL)canPlanFirmware { return !job && [self canNavigate] && !firmwareLoading && !needsReload && firmwareInstalled; }
 - (void)installFwupd:(id)sender {
     if (![self canPlan] || ![packagesByName objectForKey:@"fwupd"]) return;
     [self beginJob:@"Checking what’s needed…" canStop:YES];
@@ -3977,19 +4065,36 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if ([detailPackage edition]) {
         [self requestChange:[detailPackage isInstalled] ? @"update" : @"install"]; return;
     }
-    if (![self canPlan] || !detailPackage || [self blockedByUnfinished:localPreview != nil]) return;
+    if (!(localPreview ? [self canPlan] : [self canQueuePackage:detailPackage]) || [self blockedByUnfinished:localPreview != nil]) return;
     if (localPreview) { [self showReview:localPreview]; return; }
-    [self beginJob:F(@"Checking what %@ needs…", [detailPackage displayName]) canStop:YES];
+    [self beginPackageReview:detailPackage];
     [backend previewPackageActionAsync:[detailPackage isInstalled] ? @"upgrade-pkg" : @"install-pkg"
         packageName:[detailPackage name]];
 }
 - (void)remove:(id)sender {
     if ([detailPackage edition]) { [self requestChange:@"remove"]; return; }
-    if (![self canPlan] || ![detailPackage isInstalled] || [self blockedByUnfinished:NO]) return;
-    [self beginJob:F(@"Checking what removing %@ changes…", [detailPackage displayName]) canStop:YES];
+    if (![self canQueuePackage:detailPackage] || ![detailPackage isInstalled] || [self blockedByUnfinished:NO]) return;
+    [self beginPackageReview:detailPackage];
     [backend previewPackageActionAsync:@"remove-pkg" packageName:[detailPackage name]];
 }
 - (void)backend:(StoreAPTBackend *)b didPreparePreview:(StoreTransactionPreview *)preview {
+    if (planningPackage) {
+        BOOL discard = cancelPlanning || ![window isVisible] || ![[planningPackage name] isEqual:[preview targetName]];
+        [self endPackageReview];
+        if (discard || (!job && [self offerRepairInstead:preview])) return;
+        if (![preview isOk]) {
+            NSString *reason = F(@"%@ %@", [self notDone:preview], [preview errorMessage]);
+            if ([self hasPackageWork]) {
+                [sourceErrors setObject:reason forKey:F(@"review.%@", [preview targetName])];
+                [self updatePage];
+                LMAnnounce(status, reason);
+            } else {
+                [self recordFailure:reason details:[preview rawOutput]];
+                [self showActivity:nil];
+            }
+        } else [self showReview:preview];
+        return;
+    }
     if (!job || applying || pending || [self discardCanceled]) return;
     [self finishJob];
     if ([self explainUpdateAllStop:preview] || [self explainRepairStop:preview] ||
@@ -4007,7 +4112,6 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 // The same size and name formatting used for system updates.
 static NSString *batchEntryName(NSString *entry);
 static NSString *batchSizes(StoreTransactionPreview *preview);
-static NSString *namesInWords(NSArray *names, NSUInteger limit, NSString *more);
 
 // Keep the exact simulation available to inspect and copy. Opening the
 // disclosure never requests another plan or changes the approved target.
@@ -4052,8 +4156,7 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
 
 - (void)showReview:(StoreTransactionPreview *)preview {
     NSString *action = [preview action];
-    BOOL isFwupdAction = [action hasPrefix:@"fwupd-"];
-    if (!(isFwupdAction ? [self canPlanFirmware] : [self canPlan]) || ![preview isOk]) return;
+    if (![self canReviewPreview:preview] || ![preview isOk]) return;
     if ([action isEqual:@"add-repo"]) {
         NSString *csv = nil;
         [StoreValidators isValidComponents:[form stringForKey:@"components"] normalizedCSV:&csv];
@@ -4169,7 +4272,7 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
         if ([sizes length]) [body appendFormat:@"\n\n%@", sizes];
         details = packagePlanDetails(preview);
     }
-    replace(&pending, preview);
+    replace(&reviewPreview, preview);
     LMReview *sheet = [LMReview presentIn:window header:LMHeaderClass() ? LMSizeHeader : 0
         title:question explanation:body confirm:simulation ? nil : verb target:self action:@selector(reviewed:)];
     // Removing software or a source is the loss this sheet confirms. Installing and checking lose nothing.
@@ -4182,26 +4285,33 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
     }
     [sheet setTextScale:scale touch:touch rightToLeft:rtl];
     if (sheet) [self layoutMainWindow];
-    else replace(&pending, nil);
+    else replace(&reviewPreview, nil);
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: preview-ready action=%@ target=%@ route=%@", action,
         [preview targetName], [self authorizationRouteName]);
 }
 - (void)reviewed:(LMReview *)review {
-    BOOL isFwupdAction = [[pending action] hasPrefix:@"fwupd-"];
-    if ([review choseAlternative] && [self isUpdateAll:pending]) {
+    if ([review choseAlternative] && [self isUpdateAll:reviewPreview]) {
         // The same frozen plan, shown with more or less of its detail.
-        StoreTransactionPreview *same = [[pending retain] autorelease];
+        StoreTransactionPreview *same = [[reviewPreview retain] autorelease];
         batchExpanded = !batchExpanded;
-        replace(&pending, nil);
+        replace(&reviewPreview, nil);
         [self showReview:same];
         return;
     }
-    if (![review confirmed] || !pending || getenv("LUMEN_STORE_PREVIEW") ||
-        !(isFwupdAction ? [self canPlanFirmware] : [self canPlan])) {
-        replace(&pending, nil);
+    if (![review confirmed] || !reviewPreview || getenv("LUMEN_STORE_PREVIEW") ||
+        ![self canReviewPreview:reviewPreview]) {
+        replace(&reviewPreview, nil);
+        [self refreshAfterQueue];
         [self layoutMainWindow];
         return;
     }
+    if ([self isCatalogChange:reviewPreview]) {
+        [self enqueuePackagePreview:reviewPreview];
+        replace(&reviewPreview, nil);
+        return;
+    }
+    replace(&pending, reviewPreview);
+    replace(&reviewPreview, nil);
     [self beginJob:@"Checking once more…" canStop:YES];
     [backend checkTransactionAsync:pending];
 }
@@ -4214,6 +4324,7 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
     if ([[preview action] length]) [dict setObject:[preview action] forKey:@"action"];
     if ([[preview targetName] length]) [dict setObject:[preview targetName] forKey:@"target"];
     if ([[preview title] length]) [dict setObject:[preview title] forKey:@"title"];
+    if ([[preview batchTargets] count]) [dict setObject:[preview batchTargets] forKey:@"batchTargets"];
     if ([self isUpdateAll:preview]) [dict setObject:[self updateAllTargets:preview] forKey:@"targets"];
     if (applying == NO) [dict setObject:[NSNumber numberWithBool:YES] forKey:@"unsure"];
     replace(&recoveryRecord, dict);
@@ -4229,15 +4340,19 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
         : F(@"Store was closed before it could see how this ended: %@.", [self doing:preview]);
     if (!current || ![self saveCheckpointForPreview:preview issue:uncertain]) {
         replace(&pending, nil);
-        needsReload = YES;
+        needsReload = current || ![self hasPackageWork];
+        if (!current && [self hasPackageWork]) queueRefresh = YES;
         [self recordFailure:current ? @"Nothing was changed. Store could not write to your home folder. Free up some space, then try again." :
             @"Nothing was changed. The software lists or the file changed while you were deciding. Choose Check Again, then try again." details:nil];
-        [self showActivity:nil];
+        [self queueChangeFinished:NO];
+        if (!job && ![LMReview activeIn:window]) [self showActivity:nil];
         return;
     }
     applying = YES;
     cancelingAuth = cancelingWait = cancelTooLate = txCommitted = stopAsked = NO;
+    // A later review can discover a new policy while this job is running.
     BOOL usesPolkit = [backend requiresPolkitAuthorization];
+    txRoute = usesPolkit ? StoreAuthRoutePolkit : [backend authorizationRoute];
     txPhase = usesPolkit ? StoreTxPhaseAuthorizing : StoreTxPhaseVerifying;
     txCompleted = txTotal = 0;
     txStartedAt = txLastUpdateAt = LMMotionNow();
@@ -4287,7 +4402,7 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
     } else {
         [job setProgressCompleted:0 total:0];
     }
-    if (![pageScroll isHidden]) [self updatePage];
+    if (![pageScroll isHidden] && (![self hasPackageWork] || [self runningChangeFor:detailPackage])) [self updatePage];
     [self updateStatus];
 }
 - (void)backend:(StoreAPTBackend *)b didFinishTransaction:(StoreTransactionPreview *)preview
@@ -4296,15 +4411,17 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
     NSString *action = [preview action];
     BOOL isFwupdAction = [action hasPrefix:@"fwupd-"];
     BOOL installedFwupd = ([action isEqual:@"install-pkg"] && [[preview targetName] isEqual:@"fwupd"]);
-    if (!code && [action isEqual:@"install-pkg"] && [kinds appForPackage:[preview targetName]])
-        [kinds setInstalling:[preview targetName]];
+    if (kinds && !code && [action isEqual:@"install-pkg"]) {
+        for (NSString *name in [preview batchTargets] ?: [NSArray arrayWithObject:[preview targetName]])
+            if ([kinds appForPackage:name]) { [kinds setInstalling:name]; break; }
+    }
     BOOL stagedReboot = (!code && ([action isEqual:@"fwupd-update"] || [action isEqual:@"fwupd-update-all"]) &&
                          [preview firmwareNeedsReboot]);
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: transaction-done action=%@ status=%d", action, code);
 
     BOOL helperStarted = [backend didLastTransactionStartHelper];
     BOOL commitStarted = [backend didLastTransactionStartCommit];
-    BOOL usesPolkit = [backend requiresPolkitAuthorization];
+    BOOL usesPolkit = txRoute == StoreAuthRoutePolkit;
     NSString *lowOut = [(output ?: @"") lowercaseString];
     BOOL promptDismissed = usesPolkit && !helperStarted && code != 0 &&
         ([lowOut rangeOfString:@"dismissed"].location != NSNotFound ||
@@ -4318,10 +4435,11 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
         replace(&pending, nil);
         [self finishJob];
         LMAnnounce(status, outcome);
+        [self queueChangeCanceled];
         return;
     }
     // sudo or polkit said no before the helper ran. Ask sudo again next time: its rule may have changed.
-    BOOL viaSudo = [backend authorizationRoute] == StoreAuthRouteSudo;
+    BOOL viaSudo = txRoute == StoreAuthRouteSudo;
     if ((usesPolkit || viaSudo) && !helperStarted && code != 0) {
         [self saveCheckpointForPreview:nil issue:nil];
         failed = YES;
@@ -4334,7 +4452,8 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
         replace(&pending, nil);
         [self finishJob];
         LMAnnounce(status, outcome);
-        [self showActivity:nil];
+        [self queueChangeFinished:NO];
+        if (!job && ![LMReview activeIn:window]) [self showActivity:nil];
         return;
     }
 
@@ -4354,7 +4473,11 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
         replace(&pending, nil);
         [self finishJob];
         LMAnnounce(status, outcome);
-        if (code == STORE_BUSY) [self refreshCatalog:nil];
+        if (code == STORE_CANCELLED) [self queueChangeCanceled];
+        else {
+            [self queueChangeFinished:NO];
+            [self refreshCatalog:nil];
+        }
         return;
     }
 
@@ -4376,7 +4499,7 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
             : [self done:preview];
     }
     else if (code == STORE_STALE) {
-        message = F(@"%@ The software lists changed in the meantime. Choose Check Again, then try again.", [self notDone:preview]);
+        message = F(@"%@ The software lists changed in the meantime. Review the change again.", [self notDone:preview]);
     }
     else if (code == STORE_UNFINISHED) {
         // The helper found an earlier run cut off, and changed nothing. The catalog read below finds it too.
@@ -4405,10 +4528,12 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
     else {
         message = F(@"Store could not finish %@. %@", lowerFirst([self doing:preview]), [StoreValidators plainReason:output] ?: @"Activity has the details.");
     }
-    failed = needsReload = code != 0 && code != STORE_UNFINISHED;
-    if (![self saveCheckpointForPreview:preview issue:failed ? message : nil]) {
+    failed = code != 0 && code != STORE_UNFINISHED;
+    // A refused plan changed nothing. Other approved changes can still run.
+    needsReload = failed && !([self hasPackageWork] && !commitStarted && code == STORE_STALE);
+    if (![self saveCheckpointForPreview:preview issue:needsReload ? message : nil]) {
         message = F(@"%@ Store could not write to your home folder. Free up some space.", message);
-        failed = YES;
+        failed = needsReload = YES;
     }
     if (stagedReboot) firmwareRebootPending = YES;
     replace(&outcome, message);
@@ -4416,6 +4541,14 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
     replace(&pending, nil);
     [self finishJob];
     LMAnnounce(status, message);
+    if ([self hasPackageWork]) {
+        if (code == STORE_UNFINISHED) [self skipWaitingChanges];
+        queueRefresh = YES;
+        if (installedFwupd) [self refreshFirmware:nil];
+        [self queueChangeFinished:code == 0];
+        if (failed && !job && ![LMReview activeIn:window]) [self showActivity:nil];
+        return;
+    }
     if (failed) [self showActivity:nil];
     else {
         if ([[detailPackage localDebPath] length]) [self selectCategory:StoreCategoryInstalled];
@@ -4441,7 +4574,7 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
     if (activeCategory == StoreCategoryOpens && !detailPackage && ![pageScroll isHidden]) [self updatePage];
 }
 
-- (void)buildKindsPage:(BOOL)enabled {
+- (void)buildKindsPage {
     NSString *words = [kinds name];
     [page line:@"title" text:[words length] ? F(StoreText(@"opens.title"), words) : StoreText(@"opens.title.plain")];
     if ([kinds file]) [page line:@"meta" text:F(StoreText(@"opens.for"), [kinds fileName])];
@@ -4461,10 +4594,12 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
     NSInteger index = 0;
     for (StoreKindApp *app in [kinds apps]) {
         StorePackage *pkg = [packagesByName objectForKey:app->package];
-        NSNumber *first = [NSNumber numberWithBool:index == 0], *off = [NSNumber numberWithBool:!enabled];
+        NSNumber *first = [NSNumber numberWithBool:index == 0], *off = [NSNumber numberWithBool:![self canQueuePackage:pkg]];
         NSMutableArray *buttons = [NSMutableArray array];
         NSString *note = nil;
-        if ([pkg isInstalled] && [kinds file]) {
+        if ([self queuedLabelFor:pkg]) {
+            note = [self queuedLabelFor:pkg];
+        } else if ([pkg isInstalled] && [kinds file]) {
             [buttons addObject:[NSDictionary dictionaryWithObjectsAndKeys:
                 F(StoreText(@"opens.open"), [kinds fileName]), @"title",
                 F(StoreText(@"opens.open.name"), [kinds fileName], app->name), @"name",
@@ -4504,7 +4639,7 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
 // The app's own page, with the Store's usual review over it.
 - (void)installKindApp:(id)sender {
     StorePackage *pkg = [self kindPackageForControl:sender];
-    if (!pkg || ![self canPlan]) return;
+    if (![self canQueuePackage:pkg]) return;
     [self openPackageDetail:pkg];
     if (detailPackage == pkg) [self change:nil];
 }
@@ -4595,6 +4730,7 @@ static NSDictionary *bridgeError(NSString *text) {
 }
 @end
 
+#include "StoreQueue.inc"
 #include "StoreUpdateAll.inc"
 #include "StoreSources.inc"
 #include "StoreCatalogRefresh.inc"

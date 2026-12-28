@@ -38,6 +38,7 @@ typedef enum {
 - (void)backend:(StoreAPTBackend *)backend didFinishTransaction:(StoreTransactionPreview *)preview
          status:(int)exitCode output:(NSString *)output;
 @optional
+- (void)backend:(StoreAPTBackend *)backend combinedPackagePreview:(StoreTransactionPreview *)preview;
 - (void)backend:(StoreAPTBackend *)backend didUpdateTransaction:(StoreTransactionPreview *)preview
            info:(NSDictionary *)info;
 // A download of the package lists. Nothing is installed by it.
@@ -88,6 +89,8 @@ typedef enum {
 - (void)fetchFullScreenshotAsync:(StoreScreenshot *)shot packageName:(NSString *)pkgName;
 - (void)inspectLocalDebAsync:(NSString *)path;
 - (void)previewPackageActionAsync:(NSString *)action packageName:(NSString *)pkgName;
+// Returns nil through the delegate when the reviewed plans cannot be run as one.
+- (void)combinePackagePreviewsAsync:(NSArray *)previews;
 // Update All: one plan for every update that removes nothing.
 - (void)previewUpdateAllAsync;
 // An installation that was cut off (StoreUnfinished.inc). What dpkg's records
@@ -127,8 +130,9 @@ NSImage *StoreBoundedImage(NSData *data);
 // how often a password is asked. Nil for an action the helper does not have.
 + (NSString *)helperClassForAction:(NSString *)action;
 + (NSString *)refreshOutcomeForStatus:(int)status helperStarted:(BOOL)started output:(NSString *)output;
-// Asks sudo once, the first time it is needed, and only for an account in
-// the sudo group. Call on the main thread.
+// Ask sudo without prompting at review time. Reconsider a previous refusal.
+- (StoreAuthRoute)reviewAuthorizationRoute;
+// Use the route chosen for this review, asking only if still unknown.
 - (StoreAuthRoute)authorizationRoute;
 // The same without asking anything: unknown until a change has been reviewed.
 - (StoreAuthRoute)authorizationRouteIfKnown;

@@ -54,7 +54,7 @@ static NSTimeInterval slowStepAfter(void) {
 }
 
 - (BOOL)canFinishInstalling {
-    return unfinished && catalogLoaded && !loading && !refreshing && !catalogError && [self canNavigate];
+    return unfinished && catalogLoaded && !loading && !refreshing && !catalogError && !job && [self canNavigate];
 }
 
 - (void)reviewRepair {

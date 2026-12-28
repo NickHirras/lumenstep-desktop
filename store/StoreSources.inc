@@ -7,6 +7,13 @@ static NSArray *appProviders(void) {
 static NSMutableDictionary *appRequest(NSString *provider, NSString *op) {
     return [NSMutableDictionary dictionaryWithObjectsAndKeys:provider, @"provider", op, @"op", nil];
 }
+// Files, sources and permission changes keep their own exclusive review.
+// A queued app always comes from the reviewed request, never the open page.
+static StorePackage *sourceChangePackage(NSDictionary *request) {
+    NSString *action = [request objectForKey:@"action"];
+    if (![action isEqual:@"install"] && ![action isEqual:@"remove"] && ![action isEqual:@"update"]) return nil;
+    return [StorePackage edition:[request objectForKey:@"item"] provider:[request objectForKey:@"provider"]];
+}
 static NSString *pickerKey(LMChoice *sender) {
     return [[[sender selectedItem] representedObject] firstObject];
 }
@@ -247,18 +254,21 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
     [request setObject:icons forKey:@"icons"];
     [self runSource:request slot:@"icons"];
 }
-- (void)openEdition:(StorePackage *)pkg {
-    [[pkg retain] autorelease];
-    [self leaveDetail];
-    replace(&detailPackage, pkg);
-    replace(&launchCommand, launchArguments(pkg));
-    [self findEditions];
+- (void)readEdition:(StorePackage *)pkg {
     screenshotsFetching = YES;
     [self performSelector:@selector(revealScreenshotProgress:)
                withObject:[NSNumber numberWithInteger:screenshotGeneration] afterDelay:LMTimeActivityDelay / 1000.0];
     NSMutableDictionary *request = appRequest([pkg provider], @"detail");
     [request setObject:[pkg edition] forKey:@"item"];
     [self runSource:request slot:@"detail"];
+}
+- (void)openEdition:(StorePackage *)pkg {
+    [[pkg retain] autorelease];
+    [self leaveDetail];
+    replace(&detailPackage, pkg);
+    replace(&launchCommand, launchArguments(pkg));
+    [self findEditions];
+    [self readEdition:pkg];
     [self triggerPageSettle]; [self layoutMainWindow];
     [page scrollPoint:NSZeroPoint]; [window makeFirstResponder:page];
 }
@@ -277,6 +287,9 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
     if (![self canNavigate]) return;
     replace(&selectedChannel, pickerKey(sender));
     [self updatePage];
+}
+- (BOOL)canChangeSources {
+    return [self canNavigate] && !needsReload && ![self hasPackageWork];
 }
 - (void)showEditions {
     if ([editions count] > 1) {
@@ -322,7 +335,7 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
         LMBarButton *button = [page action:F(@"%@ %@…", title, [permission objectForKey:@"label"])
             selector:@selector(changePermission:) key:F(@"access.%@", [permission objectForKey:@"id"]) icon:-1 primary:NO];
         [button setTag:[[item objectForKey:@"access"] indexOfObjectIdenticalTo:permission]];
-        [button setEnabled:[self canNavigate]];
+        [button setEnabled:[self canChangeSources]];
     }
 }
 
@@ -348,9 +361,9 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
         [button setTag:flat]; [button setEnabled:[self canPlan]];
     } else if (flat && ![remotes count]) {
         [[page action:@"Add Flathub…" selector:@selector(addFlathub:) key:@"setup-flathub"
-            icon:LMIconPlus primary:YES] setEnabled:[self canNavigate] && !needsReload];
+            icon:LMIconPlus primary:YES] setEnabled:[self canChangeSources]];
         [[page action:@"Open a File…" selector:@selector(openLocal:) key:@"setup-file"
-            icon:LMIconFolder primary:NO] setEnabled:[self canNavigate]];
+            icon:LMIconFolder primary:NO] setEnabled:[self canChangeSources]];
     } else {
         [[page action:@"Try Again" selector:@selector(retrySource:) key:@"retry" icon:LMIconRefresh primary:YES]
             setEnabled:[self canNavigate]];
@@ -459,7 +472,7 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
 }
 
 - (void)showSourceSettings {
-    BOOL enabled = [self canNavigate] && !needsReload;
+    BOOL enabled = [self canChangeSources];
     [page section:@"Preferred source"];
     [page choice:@"preference" names:[NSArray arrayWithObjects:@"Automatic", @"System software", @"Snap Store", @"Flatpak", nil]
         keys:[NSArray arrayWithObjects:@"auto", @"apt", @"snap", @"flatpak", nil] current:preferredSource
@@ -491,11 +504,17 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
     [self offerSetupOf:@"flatpak"];
 }
 - (void)reviewSource:(NSMutableDictionary *)request {
-    if (![self canNavigate] || needsReload) return;
     [request setObject:[request objectForKey:@"op"] forKey:@"action"];
     [request setObject:@"review" forKey:@"op"];
+    StorePackage *pkg = sourceChangePackage(request);
+    if (pkg) {
+        if (![self canQueuePackage:pkg]) return;
+        [self beginPackageReview:pkg];
+    } else {
+        if (![self canChangeSources]) return;
+        [self beginJob:@"Checking what will change…" canStop:YES];
+    }
     [self runSource:request slot:@"review"];
-    [self beginJob:@"Checking what will change…" canStop:YES];
 }
 - (void)addFlathub:(id)sender {
     [self reviewSource:appRequest(@"flatpak", @"add")];
@@ -529,25 +548,32 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
 - (void)cancelSourceReview {
     [[requests objectForKey:@"review"] stopReading];
     [requests removeObjectForKey:@"review"];
+    if (planningPackage) { [self endPackageReview]; return; }
     replace(&outcome, @"Canceled. Nothing changed.");
     [self finishJob];
 }
+- (void)startSourceChange:(NSDictionary *)apply {
+    NSString *action = [apply objectForKey:@"action"];
+    NSString *app = [sourceChangePackage(apply) displayName];
+    NSString *title = [action isEqual:@"install"] ? F(@"Installing %@…", app) :
+        [action isEqual:@"update"] ? F(@"Updating %@…", app) :
+        [action isEqual:@"remove"] ? F(@"Removing %@…", app) :
+        [action isEqual:@"delete"] ? @"Removing the source…" :
+        [action isEqual:@"add"] ? @"Adding the source…" : @"Applying changes…";
+    failed = NO;
+    applying = sourceApplying = YES;
+    replace(&sourceProgress, @"Checking once more…");
+    [self beginJob:title canStop:NO];
+    [self runSource:apply slot:@"apply"];
+}
 - (void)sourceReviewed:(LMReview *)sheet {
-    if ([sheet confirmed] && sourceReview && !getenv("LUMEN_STORE_PREVIEW") && [self canNavigate] && !needsReload) {
-        NSString *action = [sourceReview objectForKey:@"action"];
-        NSString *app = [detailPackage displayName] ?: @"the app";
-        NSString *title = [action isEqual:@"install"] ? F(@"Installing %@…", app) :
-            [action isEqual:@"update"] ? F(@"Updating %@…", app) :
-            [action isEqual:@"remove"] ? F(@"Removing %@…", app) :
-            [action isEqual:@"delete"] ? @"Removing the source…" :
-            [action isEqual:@"add"] ? @"Adding the source…" : @"Applying changes…";
-        failed = NO;
-        applying = sourceApplying = YES;
-        replace(&sourceProgress, @"Checking once more…");
-        [self beginJob:title canStop:NO];
-        [self runSource:sourceReview slot:@"apply"];
+    if ([sheet confirmed] && sourceReview && !getenv("LUMEN_STORE_PREVIEW")) {
+        StorePackage *pkg = sourceChangePackage(sourceReview);
+        if (pkg) [self enqueueSourceChange:sourceReview package:pkg];
+        else if ([self canChangeSources]) [self startSourceChange:sourceReview];
     }
     replace(&sourceReview, nil);
+    [self refreshAfterQueue];
     [self layoutMainWindow];
     if (![sheet confirmed] && detailPackage) [window makeFirstResponder:page];
 }
@@ -560,7 +586,7 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
         title:[plan objectForKey:@"title"] explanation:[plan objectForKey:@"body"]
         confirm:getenv("LUMEN_STORE_PREVIEW") ? nil : confirm target:self action:@selector(sourceReviewed:)];
     if (sheet) {
-        replace(&sourceReview, apply);
+        replace(&sourceReview, [NSDictionary dictionaryWithDictionary:apply]);
         [sheet offerDetails:[plan objectForKey:@"details"]];
         [sheet setConstructive:![confirm hasPrefix:@"Remove"]];
         [sheet setTextScale:scale touch:touch rightToLeft:rtl];
@@ -580,6 +606,7 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
             double fraction = [[response objectForKey:@"fraction"] doubleValue];
             txTotal = fraction < 0 ? 0 : 100;
             txCompleted = fraction < 0 ? 0 : round(fraction * 100);
+            [job setProgressCompleted:txCompleted total:txTotal];
             [self updateStatus];
         }
         return;
@@ -587,17 +614,33 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
     [requests removeObjectForKey:slot];
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: source=%@ items=%lu error=%d", slot, (unsigned long)[apps count], !!error);
     if ([slot isEqual:@"review"]) {
-        [self finishJob];
+        StorePackage *pkg = sourceChangePackage(request);
+        if (pkg) [self endPackageReview];
+        else [self finishJob];
         if (error || ![response objectForKey:@"plan"]) {
-            if ([request objectForKey:@"item"]) replace(&issueEdition, [detailPackage name]);
-            [self recordFailure:error ?: @"Couldn’t check this change. Please try again." details:nil];
+            NSString *reason = error ?: @"Couldn’t check this change. Please try again.";
+            if (pkg && [self hasPackageWork]) {
+                // Leave the submitted job's outcome and diagnostics alone.
+                [sourceErrors setObject:reason forKey:F(@"review.%@", [pkg name])];
+                [self updatePage];
+                LMAnnounce(status, reason);
+            } else {
+                if ([request objectForKey:@"item"]) replace(&issueEdition, [detailPackage name]);
+                [self recordFailure:reason details:nil];
+            }
         } else if ([window isVisible]) [self presentSourceReview:[response objectForKey:@"plan"] request:request];
         return;
     }
     if ([slot isEqual:@"apply"]) {
+        StorePackage *pkg = sourceChangePackage(request);
         sourceApplying = NO;
+        // An abandoned worker may have submitted the change already. Check
+        // inventory before letting any further approval reach the service.
+        BOOL missingReply = !error && ![message length];
+        if (missingReply) error = @"Couldn’t confirm the change. Reload to check what’s installed.";
+        if (pkg && (missingReply || [[response objectForKey:@"uncertain"] boolValue])) needsReload = YES;
         failed = error != nil;
-        if (failed && [request objectForKey:@"item"]) replace(&issueEdition, [detailPackage name]);
+        if (failed && [request objectForKey:@"item"]) replace(&issueEdition, [pkg name] ?: [detailPackage name]);
         replace(&diagnostic, nil); replace(&outcome, error ?: message);
         replace(&sourceProgress, nil);
         [self finishJob];
@@ -606,13 +649,26 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
         // other services or discard their saved update lists and selection.
         [self runSource:appRequest(provider, @"catalog") slot:provider];
         NSString *action = [request objectForKey:@"action"];
-        BOOL removing = [action isEqual:@"remove"];
-        if (!error && removing) [self navigateBack:nil];
-        if (removing || [action isEqual:@"add"] || [action isEqual:@"delete"] || [action isEqual:@"file"]) {
+        if ([action isEqual:@"remove"]) {
+            // A search started before removal may still report it installed.
+            // Keep all other results in place while replacing that lookup.
+            NSDictionary *found = [sourceResults objectForKey:provider];
+            if ([[found objectForKey:[pkg name]] isInstalled]) {
+                NSMutableDictionary *remaining = [[found mutableCopy] autorelease];
+                [remaining removeObjectForKey:[pkg name]];
+                [sourceResults setObject:remaining forKey:provider];
+                [self searchProvider:provider];
+            } else if ([requests objectForKey:F(@"find.%@", provider)]) [self searchProvider:provider];
+        } else if ([action isEqual:@"add"] || [action isEqual:@"delete"] || [action isEqual:@"file"]) {
             [sourceResults removeObjectForKey:provider];
             [self searchProvider:provider];
         }
-        if ([detailPackage edition]) [self openEdition:detailPackage];
+        if (pkg) {
+            // Refresh in place. Opening the edition anew would steal focus,
+            // scroll to the top and replace a different app's detail request.
+            if ([[pkg name] isEqual:[detailPackage name]]) [self readEdition:detailPackage];
+            [self queueChangeFinished:!failed];
+        } else if ([detailPackage edition]) [self openEdition:detailPackage];
         return;
     }
     if ([slot isEqual:@"detail"]) {
@@ -678,10 +734,12 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
             else {
                 [inventory setObject:apps forKey:provider];
                 if ([[detailPackage provider] isEqual:provider] &&
-                    !job && ![LMReview activeIn:window]) {
+                    ![requests objectForKey:@"detail"] && [self canNavigate]) {
                     StorePackage *local = [apps objectForKey:[detailPackage name]];
-                    if ([detailPackage isInstalled] && ![local isInstalled]) [self navigateBack:nil];
-                    else if (local && ([detailPackage isInstalled] != [local isInstalled] ||
+                    if ([detailPackage isInstalled] && ![local isInstalled]) {
+                        if (reloadEdition) [self navigateBack:nil];
+                        else [self readEdition:detailPackage];
+                    } else if (local && ([detailPackage isInstalled] != [local isInstalled] ||
                              [detailPackage isUpgradable] != [local isUpgradable] ||
                              ![[detailPackage installedVersion] isEqual:[local installedVersion]] ||
                              reloadEdition)) {

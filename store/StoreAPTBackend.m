@@ -443,7 +443,7 @@ static NSDictionary *unfinishedState(void) {
         setUp, @"setUp", repair, @"repair", nil];
 }
 
-static StoreTaskResult *simulation(NSString *action, NSString *target) {
+static StoreTaskResult *simulateTargets(NSString *action, NSArray *targets) {
     NSMutableArray *args = [NSMutableArray arrayWithObjects:@"-s", @"--no-show-upgraded",
         @"-o", @"APT::Get::AllowUnauthenticated=false",
         @"-o", @"Acquire::AllowInsecureRepositories=false",
@@ -476,8 +476,12 @@ static StoreTaskResult *simulation(NSString *action, NSString *target) {
     if ([action isEqual:@"upgrade-pkg"]) [args addObject:@"--only-upgrade"];
     [args addObject:[action isEqual:@"remove-pkg"] ? @"remove" : @"install"];
     [args addObject:@"--"];
-    [args addObject:target];
+    [args addObjectsFromArray:targets];
     return [StoreTaskResult runExecutable:@"/usr/bin/apt-get" arguments:args];
+}
+
+static StoreTaskResult *simulation(NSString *action, NSString *target) {
+    return simulateTargets(action, target ? [NSArray arrayWithObject:target] : nil);
 }
 
 static NSString *planRecords(NSString *output) {
@@ -1618,6 +1622,89 @@ static BOOL requiresSnapdInString(NSString *text) {
     [NSThread detachNewThreadSelector:@selector(previewPackageWorker:) toTarget:self withObject:req];
 }
 
+static NSString *packageVerb(NSString *action) {
+    return [action isEqual:@"install-pkg"] ? @"Install" :
+        [action isEqual:@"upgrade-pkg"] ? @"Update" : [action isEqual:@"remove-pkg"] ? @"Remove" : nil;
+}
+
+// One of the preceding requests may have installed a shared dependency
+// while this one waited. Accept a missing Inst or Conf only when dpkg says
+// that exact package, version and architecture are fully installed. Never
+// discount a requested target, a removal, or any new or changed operation.
+static BOOL matchesReviewed(NSString *plan, NSMutableSet *reviewed, NSArray *targets) {
+    for (NSString *line in [plan componentsSeparatedByString:@"\n"]) {
+        if (![line length]) continue;
+        if (![reviewed containsObject:line]) return NO;
+        [reviewed removeObject:line];
+    }
+    if (![reviewed count]) return YES;
+    NSMutableSet *missing = [NSMutableSet set];
+    for (NSString *line in reviewed) {
+        if (![line hasPrefix:@"Inst "] && ![line hasPrefix:@"Conf "]) return NO;
+        NSString *entry = [line substringFromIndex:5], *name = entryName(entry);
+        if (![StoreValidators isValidPackageName:name] || [targets containsObject:name]) return NO;
+        NSRange open = [entry rangeOfString:@" ("];
+        if (open.location == NSNotFound || ![entry hasSuffix:@"])"]) return NO;
+        NSString *version = entryName([entry substringFromIndex:NSMaxRange(open)]);
+        NSString *arch = entryArchitecture(entry);
+        if (![arch length] || ![version length]) return NO;
+        [missing addObject:[NSString stringWithFormat:@"%@\t%@\t%@\tinstall ok installed", name, version, arch]];
+    }
+    StoreTaskResult *inventory = [StoreTaskResult runExecutable:@"/usr/bin/dpkg-query"
+        arguments:[NSArray arrayWithObjects:@"-W", @"-f=${Package}\t${Version}\t${Architecture}\t${Status}\n", nil]];
+    if ([inventory status]) return NO;
+    for (NSString *entry in [[inventory stdoutString] componentsSeparatedByString:@"\n"])
+        [missing removeObject:entry];
+    return ![missing count];
+}
+
+// APT can reorder operations and install a shared dependency just once.
+// Otherwise fall back to separate requests and their individual rechecks.
+static StoreTransactionPreview *combinedPreview(NSArray *previews) {
+    if ([previews count] < 2 || [previews count] > STORE_BATCH_LIMIT) return nil;
+    StoreTransactionPreview *first = [previews firstObject];
+    NSString *action = [first action], *verb = packageVerb(action);
+    if (!verb) return nil;
+    NSMutableArray *targets = [NSMutableArray array];
+    NSMutableSet *reviewed = [NSMutableSet set];
+    for (StoreTransactionPreview *one in previews) {
+        NSString *name = [one targetName];
+        if (![one isOk] || ![[one action] isEqual:action] || [one batchTargets] ||
+            ![StoreValidators isValidPackageName:name] || [targets containsObject:name]) return nil;
+        NSString *operation = [action isEqual:@"remove-pkg"] ? @"Remv" : @"Inst";
+        NSString *prefix = [NSString stringWithFormat:@"%@ %@ ", operation, name];
+        NSUInteger hits = 0;
+        for (NSString *line in [[one plan] componentsSeparatedByString:@"\n"]) {
+            if ([line hasPrefix:prefix]) hits++;
+            if ([line length]) [reviewed addObject:line];
+        }
+        if (hits != 1) return nil;
+        [targets addObject:name];
+    }
+    StoreTransactionPreview *combined = [[[StoreTransactionPreview alloc] init] autorelease];
+    parseAptSimulation(simulateTargets(action, targets), combined);
+    if (![combined isOk] || !matchesReviewed([combined plan], reviewed, targets)) return nil;
+    [combined setAction:action];
+    [combined setTargetName:[targets firstObject]];
+    [combined setBatchTargets:targets];
+    [combined setTitle:[NSString stringWithFormat:@"%@ %@", verb, [targets componentsJoinedByString:@", "]]];
+    return combined;
+}
+
+- (void)combinePackagePreviewsAsync:(NSArray *)previews {
+    [NSThread detachNewThreadSelector:@selector(combinePackageWorker:) toTarget:self
+                          withObject:[[previews copy] autorelease]];
+}
+- (void)combinePackageWorker:(NSArray *)previews {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    [self performSelectorOnMainThread:@selector(deliverCombinedPreview:) withObject:combinedPreview(previews)
+                        waitUntilDone:NO];
+    [pool drain];
+}
+- (void)deliverCombinedPreview:(StoreTransactionPreview *)preview {
+    [delegate backend:self combinedPackagePreview:preview];
+}
+
 - (void)previewPackageWorker:(NSDictionary *)req {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSString *action = [req objectForKey:@"action"];
@@ -1636,11 +1723,11 @@ static BOOL requiresSnapdInString(NSString *text) {
         return;
     }
 
-    NSString *verb = [action isEqual:@"install-pkg"] ? @"Install" :
-        [action isEqual:@"upgrade-pkg"] ? @"Update" : [action isEqual:@"remove-pkg"] ? @"Remove" : nil;
+    NSString *verb = packageVerb(action);
     if (verb) {
         [preview setTitle:[NSString stringWithFormat:@"%@ %@", verb, pkgName]];
         parseAptSimulation(simulation(action, pkgName), preview);
+        if ([preview isOk]) [self reviewAuthorizationRoute];
     } else [preview setErrorMessage:@"Store can’t make this change."];
 
     [self performSelectorOnMainThread:@selector(deliverPreview:) withObject:preview waitUntilDone:NO];
@@ -2044,6 +2131,7 @@ static BOOL requiresSnapdInString(NSString *text) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     NSString *action = [preview action];
     BOOL current = [preview isOk];
+    StoreTransactionPreview *reduced = nil;
     if ([action isEqual:@"add-repo"] || [action isEqual:@"remove-repo"]) {
         NSString *path = [action isEqual:@"add-repo"] ? [preview repoKeyringPath] : sourcePath([preview repoId]);
         current &= [[preview digest] isEqual:fileDigest(path, 1 << 20)];
@@ -2076,16 +2164,37 @@ static BOOL requiresSnapdInString(NSString *text) {
         BOOL local = [action isEqual:@"install-deb"];
         if (local) current &= [[preview digest] isEqual:fileDigest([preview targetPath], 512LL << 20)];
         if (current) {
-            StoreTaskResult *sim = simulation(action, local ? [preview targetPath] : [preview targetName]);
+            StoreTaskResult *sim = [preview batchTargets] ? simulateTargets(action, [preview batchTargets])
+                : simulation(action, local ? [preview targetPath] : [preview targetName]);
             current = ![sim status] && [[preview plan] isEqual:planRecords([sim stdoutString])];
+            if (!current && ![sim status] && packageVerb(action)) {
+                NSMutableSet *reviewed = [NSMutableSet setWithArray:[[preview plan] componentsSeparatedByString:@"\n"]];
+                [reviewed removeObject:@""];
+                NSArray *targets = [preview batchTargets] ?: [NSArray arrayWithObject:[preview targetName]];
+                reduced = [[[StoreTransactionPreview alloc] init] autorelease];
+                parseAptSimulation(sim, reduced);
+                current = [reduced isOk] && matchesReviewed([reduced plan], reviewed, targets);
+            }
         }
     }
     [self performSelectorOnMainThread:@selector(checked:) withObject:
-        [NSArray arrayWithObjects:preview, [NSNumber numberWithBool:current], nil] waitUntilDone:NO];
+        [NSArray arrayWithObjects:preview, [NSNumber numberWithBool:current], reduced, nil] waitUntilDone:NO];
     [pool drain];
 }
 - (void)checked:(NSArray *)result {
-    [delegate backend:self checked:[result firstObject] current:[[result lastObject] boolValue]];
+    StoreTransactionPreview *preview = [result firstObject];
+    BOOL current = [[result objectAtIndex:1] boolValue];
+    if (current && [result count] > 2) {
+        // Keep the object the controller owns. Only its remaining work goes
+        // to the helper, which compares the full digest under both locks.
+        StoreTransactionPreview *remaining = [result lastObject];
+        [preview setPlan:[remaining plan]];
+        [preview setPlanDigest:[remaining planDigest]];
+        [preview setToInstall:[remaining toInstall]];
+        [preview setToUpgrade:[remaining toUpgrade]];
+        [preview setToRemove:[remaining toRemove]];
+    }
+    [delegate backend:self checked:preview current:current];
 }
 
 // --- Privileged Execution (Scoped Helper Boundary with Live Telemetry) ---
@@ -2326,18 +2435,20 @@ static void consumeStreamLines(NSMutableData *pendingBytes,
 - (void)executeTransactionAsync:(StoreTransactionPreview *)preview {
     [NSThread detachNewThreadSelector:@selector(executeTransactionWorker:)
                              toTarget:self
-                           withObject:preview];
+                           withObject:[NSArray arrayWithObjects:preview, [NSNumber numberWithInt:[self authorizationRoute]], nil]];
 }
 
-- (void)executeTransactionWorker:(StoreTransactionPreview *)preview {
+- (void)executeTransactionWorker:(NSArray *)request {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    StoreTransactionPreview *preview = [request firstObject];
     NSString *action = [preview action];
     NSMutableArray *helperArgs = [NSMutableArray array];
     BOOL appendTrailingPlan = YES;
 
-    if ([action isEqual:@"install-pkg"] || [action isEqual:@"remove-pkg"] || [action isEqual:@"upgrade-pkg"]) {
+    if (packageVerb(action)) {
         [helperArgs addObject:action];
-        [helperArgs addObject:[preview targetName]];
+        if ([preview batchTargets]) [helperArgs addObjectsFromArray:[preview batchTargets]];
+        else [helperArgs addObject:[preview targetName]];
     } else if ([action isEqual:@"upgrade-all"] || [action isEqual:@"finish"] || [action isEqual:@"repair"]) {
         // "finish" has no plan and so no digest: the helper takes no argument for it.
         [helperArgs addObject:action];
@@ -2384,7 +2495,7 @@ static void consumeStreamLines(NSMutableData *pendingBytes,
     // 2. sudo's own rules let this account be root without a password: sudo -n.
     // 3. Otherwise pkexec, where polkit decides and asks when it must.
     // The helper's first argument is the class that selects the polkit action.
-    StoreAuthRoute route = [self authorizationRoute];
+    StoreAuthRoute route = [[request lastObject] intValue];
     NSString *helperClass = [StoreAPTBackend helperClassForAction:action];
     NSArray *command = nil;
     if (helperClass && [preview isOk] && [helperArgs count]) {

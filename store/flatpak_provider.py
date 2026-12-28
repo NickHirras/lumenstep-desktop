@@ -916,7 +916,7 @@ def handle(request, progress):
             if failure.matches(F.error_quark(), code):
                 return dict(error=message)
         if request.get('op') == 'apply':
-            return dict(error='Couldn’t finish. Reload to check what’s installed before trying again.')
+            return dict(error='Couldn’t finish. Reload to check what’s installed before trying again.', uncertain=True)
         return dict(error='Couldn’t read the software details. Check the source and try again.')
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
         return dict(error='Couldn’t open this app or source. Check the file and try again.')

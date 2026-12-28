@@ -247,6 +247,8 @@ def main():
     except Exception as exc:
         print(f"Store {req['provider']} {req['op']}: {type(exc).__name__}", file=sys.stderr)
         result = {'error': 'Couldn’t finish. Reload to check what’s installed, then try again.'}
+        if req['op'] == 'apply':
+            result['uncertain'] = True
     print(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(',', ':')))
 
 

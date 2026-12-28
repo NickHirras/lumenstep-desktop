@@ -1,0 +1,181 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# After bash store/run build, drive the native Store against the signed sample archive. The first helper
+# reports progress but waits before it runs, so the next reviews are deterministic.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ ${1:-} != inside ]]; then
+    image=${LUMEN_STORE_IMAGE:-localhost/lumen-store}
+    test -f build/Lumen.theme/Lumen || ./lumen build
+    mkdir -p build/store/queue
+    for appearance in ${LUMEN_TEST_APPEARANCE:-light dark}; do
+        podman run --rm --init --network=none --tmpfs /work/build/store:exec \
+            -v "$PWD/store:/work/store:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/open:/work/open:ro" \
+            -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/build/store/queue:/out" \
+            "$image" dbus-run-session -- xvfb-run -a -s '-screen 0 1440x960x24' bash store/queue-ui-test inside "$appearance"
+    done
+    exit 0
+fi
+test -f /run/.containerenv
+appearance=$2
+HOME=$(mktemp -d)
+XDG_RUNTIME_DIR=$(mktemp -d)
+export HOME XDG_RUNTIME_DIR
+export XDG_STATE_HOME=$HOME/state XDG_CACHE_HOME=$HOME/cache LUMEN_STORE_OFFLINE=1 LUMEN_STORE_TEST=1
+export DEBIAN_FRONTEND=noninteractive
+export LUMEN_STORE_APP=/work/build/store/LumenStore.app/LumenStore
+unset LUMEN_STORE_PREVIEW
+printf '%s 4263EB 1\n' "$appearance" >"$XDG_RUNTIME_DIR/lumen-appearance"
+bash store/build.sh
+bash store/sample-updates build /tmp/sample
+mv /etc/apt/sources.list.d /tmp/unused
+mkdir /etc/apt/sources.list.d
+echo 'deb [signed-by=/tmp/sample/key.gpg] file:/tmp/sample/repo trixie main' >/etc/apt/sources.list
+apt-get -qq update
+apt-get -qq -y install lumen-sample-spare lumen-sample-data >/dev/null
+for name in Atlas Studio Ledger Darkroom; do
+    printf '%s\n' --- 'Type: desktop-application' "ID: org.example.$name" "Package: lumen-sample-${name,,}" \
+        'Name:' "  C: $name" >>"/var/lib/apt/lists/sample_dep11_Components-$(dpkg --print-architecture).yml"
+done
+cat >/usr/libexec/lumen-store-helper <<'HELPER'
+#!/bin/bash
+set -eu
+echo "$*" >>/tmp/calls
+if [[ $3 == lumen-sample-atlas ]]; then
+    echo '@@LUMEN_STORE:APT_STATUS:pmstatus:lumen-sample-atlas:42:Unpacking Atlas'
+    until [[ -e /tmp/continue ]]; do sleep .1; done
+fi
+# Send one stale digest through the real final comparison.
+if [[ $3 == lumen-sample-fragile ]]; then set -- "$1" "$2" "$3" "$(printf '%064d' 0)"; fi
+exec /work/build/store/lumen-store-helper "$@"
+HELPER
+chmod +x /usr/libexec/lumen-store-helper
+log=/out/$appearance.log
+fail() {
+    echo "FAILED $*" >&2
+    tail -40 "$log" >&2
+    cat /tmp/calls >&2 || true
+    import -window root "/out/$appearance-failure.png" || true
+    exit 1
+}
+count() { grep -Fc "$1" "$log" || true; }
+await_log() {
+    for _ in {1..150}; do
+        if [[ $(count "$1") -ge ${2:-1} ]]; then return; fi
+        kill -0 "$pid" || break
+        sleep .1
+    done
+    fail "$1"
+}
+focus() {
+    win=$(timeout 10 xdotool search --sync --onlyvisible --name "^$1$" | head -1) || fail "$1"
+    xdotool windowfocus "$win" sleep .2
+}
+key() { xdotool key "$@" sleep .2; }
+# The same pointer target that starts a review must be inert once accepted.
+check_duplicate() {
+    local previews
+    previews=$(count 'preview-ready')
+    xdotool mousemove --window "$win" 340 202 sleep .1 mousedown 1 sleep .1 mouseup 1 sleep .4
+    test "$(count 'preview-ready')" = "$previews" || fail 'repeat review'
+}
+shot() { sleep .3; import -window "$win" "/out/$appearance-$1.png"; }
+search() {
+    key alt+f ctrl+a
+    xdotool type --delay 15 "$1"
+    await_log "search=<$1>"
+}
+review() {
+    search "lumen-sample-$1"
+    key Return
+    await_log "detail=lumen-sample-$1 "
+    key Tab space
+    await_log "preview-ready action=${2:-install}-pkg target=lumen-sample-$1 "
+}
+bash store/start -View 'system packages' -LumenReducedMotion YES >"$log" 2>&1 &
+pid=$!
+focus 'Lumen Store'
+await_log 'catalog-loaded total='
+await_log 'source=ids'
+review atlas
+key Tab space
+sleep .7
+shot active
+check_duplicate
+review studio
+key Tab space
+await_log 'queue-added target=lumen-sample-studio waiting=1'
+review darkroom
+key Tab space
+await_log 'queue-added target=lumen-sample-darkroom waiting=2'
+review ledger
+key Tab space
+await_log 'queue-added target=lumen-sample-ledger waiting=3'
+search sample
+shot browsing
+xdotool windowsize "$win" 360 610
+shot compact
+xdotool windowsize "$win" 1100 782
+key alt+w
+focus 'Store Activity'
+xdotool windowmove "$win" 350 40 windowsize "$win" 650 710
+shot activity
+key Tab space
+await_log 'queue-canceled target=lumen-sample-studio waiting=2'
+key alt+w
+focus 'Lumen Store'
+# Cancel a waiting change on its app page by pointer, too.
+review core
+key Tab space
+await_log 'queue-added target=lumen-sample-core waiting=3'
+shot queued
+xdotool mousemove --window "$win" 350 228 sleep .1 mousedown 1 sleep .1 mouseup 1
+await_log 'queue-canceled target=lumen-sample-core waiting=2'
+# A stale install between two removals must not stall the second one.
+review spare remove
+key Tab space
+await_log 'queue-added target=lumen-sample-spare waiting=3'
+review fragile
+key Tab space
+await_log 'queue-added target=lumen-sample-fragile waiting=4'
+review data remove
+key Tab space
+await_log 'queue-added target=lumen-sample-data waiting=5'
+# Let all accepted changes finish underneath a separate, unconfirmed review.
+review fonts
+test "$(wc -l </tmp/calls)" = 1 || fail 'parallel changes'
+touch /tmp/continue
+await_log 'queue-dispatch target=lumen-sample-darkroom count=2'
+await_log 'transaction-done action=install-pkg status=42'
+await_log 'queue-finished success=0 waiting=1'
+await_log 'transaction-done action=remove-pkg status=0' 2
+await_log 'queue-finished success=1 waiting=0'
+shot review
+key Escape
+await_log 'catalog-loaded total=' 2
+# Confirm order, batching, absence of retries and the actual installed state.
+cut -d' ' -f3- /tmp/calls | sed 's/ [a-f0-9]\{64\}$//' >/tmp/targets
+diff -u - /tmp/targets <<'TARGETS' || fail 'unexpected helper calls'
+lumen-sample-atlas
+lumen-sample-darkroom lumen-sample-ledger
+lumen-sample-spare
+lumen-sample-fragile
+lumen-sample-data
+TARGETS
+for app in atlas darkroom ledger; do
+    dpkg-query -W -f='${Status}' "lumen-sample-$app" | grep -qx 'install ok installed' || fail "$app"
+done
+for app in studio core spare fragile data fonts; do
+    if dpkg-query -W -f='${Status}' "lumen-sample-$app" 2>/dev/null | grep -qx 'install ok installed'; then fail "$app"; fi
+done
+xdotool mousemove --window "$win" 1030 752 sleep .1 mousedown 1 sleep .1 mouseup 1
+focus 'Store Activity'
+shot results
+key alt+w
+focus 'Lumen Store'
+key alt+w
+for _ in {1..40}; do kill -0 "$pid" 2>/dev/null || break; sleep .1; done
+if kill -0 "$pid" 2>/dev/null; then fail 'Store did not close'; fi
+wait "$pid"
+if grep -Ei 'exception|unrecognized selector|assertion failed' "$log"; then fail 'runtime error'; fi
+echo "Store queue in $appearance passed"

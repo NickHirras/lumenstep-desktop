@@ -48,7 +48,7 @@ static NSString *ageText(NSDate *date) {
 - (BOOL)catalogMissing { return catalogLoaded && !listCount; }
 
 - (BOOL)canCheckForUpdates {
-    return !refreshing && !loading && !needsReload && [self canNavigate] && !getenv("LUMEN_STORE_PREVIEW");
+    return !refreshing && !loading && !needsReload && !job && [self canNavigate] && !getenv("LUMEN_STORE_PREVIEW");
 }
 
 - (BOOL)showsCheckButton {
@@ -100,7 +100,8 @@ static NSString *ageText(NSDate *date) {
 
 // The first line of a review: who the change is for and what will be asked.
 - (NSString *)authorizationScopeFor:(NSString *)action {
-    switch ([backend authorizationRoute]) {
+    // Catalog previews already checked sudo on the simulation worker.
+    switch ([action hasSuffix:@"-pkg"] ? [backend authorizationRoute] : [backend reviewAuthorizationRoute]) {
         case StoreAuthRoutePreview: return @"Preview only. Nothing will be changed.";
         case StoreAuthRouteRoot: return @"For everyone on this computer.";
         case StoreAuthRouteSudo:

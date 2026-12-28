@@ -7,9 +7,11 @@ cd "$(dirname "$0")/.."
 if [[ ${1:-} != inside ]]; then
     image=${LUMEN_STORE_IMAGE:-localhost/lumen-store}
     mkdir -p build/store/sources
-    for kind in ${LUMEN_TEST_SOURCES:-snap flatpak setup reference preview bridge candidate install conflict}; do
+    for kind in ${LUMEN_TEST_SOURCES:-snap flatpak mixed mixed-lost setup reference preview bridge candidate install conflict}; do
         user=()
         if [[ $kind != snap && $kind != candidate ]]; then user=(--userns=keep-id:uid=1000,gid=1000 --user 1000); fi
+        # Let the disposable user own the stand-in socket and the Flatpak installation.
+        if [[ $kind == mixed* ]]; then user+=(--tmpfs /run:mode=1777); fi
         nice -n 15 podman run --init --rm --network=none ${user[@]+"${user[@]}"} \
             -v "$PWD/store:/work/store:ro" -v "$PWD/build/store/LumenStore.app:/opt/LumenStore.app:ro" \
             -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/build/store/sources:/out" \
@@ -25,9 +27,15 @@ export XDG_STATE_HOME=$HOME/.local/state XDG_CACHE_HOME=$HOME/.cache
 unset LUMEN_STORE_PREVIEW LUMEN_STORE_OFFLINE
 file=()
 case $kind in
-    snap)
+    snap|mixed|mixed-lost)
         echo 'dark 4263EB 1' >"$XDG_RUNTIME_DIR/lumen-appearance"
-        python3 -B store/test_snap_provider.py --serve >/out/posts.log &
+        posts=/out/posts.log
+        if [[ $kind == mixed* ]]; then
+            python3 -B store/test_flatpak_provider.py --prepare
+            touch "$HOME/hold-snap"
+            posts=/out/$kind-posts.log
+        fi
+        python3 -B store/test_snap_provider.py --serve >"$posts" &
         for i in {1..60}; do test -S /run/snapd.socket && break; sleep .1; done
         test -S /run/snapd.socket
         view="snap store" ;;
@@ -132,6 +140,51 @@ if [[ $kind == setup || $kind == reference ]]; then
     fi
     test -z "$(flatpak --user remotes --columns=name)"
     test "$(grep -c 'source=apply' "$log" || :)" = 0
+elif [[ $kind == mixed* ]]; then
+    # Confirm a Flatpak while a Snap is downloading. The input focus and
+    # query must survive both completions, with exactly one change per app.
+    await_log 'source=find.snap items=1 error=0'
+    card
+    await_log 'source=detail items=1 error=0'
+    key Tab space
+    await_log 'source=review items=0 error=0'
+    key Tab space
+    for i in {1..80}; do test -s "$posts" && break; sleep .1; done
+    grep -Fq '"action":"install"' "$posts"
+    key alt+1
+    await_log 'source=find.flatpak items=1 error=0'
+    key alt+f ctrl+a
+    xdotool type --delay 25 brush
+    await_log 'search=<brush>'
+    await_log 'source=find.flatpak items=1 error=0' 2
+    key Return
+    await_log 'source=detail items=1 error=0' 2
+    key Tab space
+    await_log 'source=review items=0 error=0' 2
+    key Tab space
+    await_log 'queue-added target=flatpak:'
+    test "$(grep -c 'source=apply' "$log" || :)" = 0
+    test -z "$(flatpak --user list --app)"
+    key alt+f ctrl+a
+    xdotool type --delay 25 third
+    await_log 'search=<third>'
+    if [[ $kind == mixed-lost ]]; then touch "$HOME/lost-snap"; fi
+    rm "$HOME/hold-snap"
+    if [[ $kind == mixed-lost ]]; then
+        # The service lost the transaction. Do not start the Flatpak or
+        # repeat the Snap. The query stays editable while Store reconciles.
+        await_log 'queue-finished success=0 waiting=0'
+        test -z "$(flatpak --user list --app)"
+        test "$(grep -Fc 'source=apply' "$log")" = 1
+    else
+        await_log 'source=apply items=0 error=0' 2
+        await_log 'queue-finished success=1 waiting=0'
+        flatpak --user info org.example.Brush >/dev/null
+        test "$(grep -Fc 'source=apply' "$log")" = 2
+    fi
+    xdotool type --delay 25 app
+    await_log 'search=<thirdapp>'
+    test "$(wc -l <"$posts")" = 1
 elif [[ $kind == conflict ]]; then
     await_log 'local-deb pkg=sample-paint ok=1'
     shot page

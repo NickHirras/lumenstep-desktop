@@ -5,8 +5,6 @@
 #import "StoreAPTBackend.h"
 #import "../kit/LumenTask.h"
 #include <errno.h>
-#include <grp.h>
-#include <math.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -36,67 +34,12 @@ static BOOL offlineMode(void) {
     return offline && !strcmp(offline, "1");
 }
 
-static BOOL inGroup(const char *name) {
-    struct group *group = getgrnam(name);
-    if (!group) return NO;
-    if (getegid() == group->gr_gid) return YES;
-    int count = getgroups(0, NULL);
-    if (count <= 0) return NO;
-    gid_t list[count];
-    count = getgroups(count, list);
-    for (int i = 0; i < count; i++) if (list[i] == group->gr_gid) return YES;
-    return NO;
-}
-
-// sudo records every refusal, and may send mail about one. A refusal is
-// therefore remembered for a day, for as long as the files that could change
-// the answer keep their dates. Only "no" is remembered: a stale "no" costs one
-// password prompt, and a "yes" is asked of sudo itself every time.
-static const NSTimeInterval kSudoRefusalKept = 24 * 3600;
-
-static NSString *sudoRefusalPath(void) {
-    NSString *state = [[[NSProcessInfo processInfo] environment] objectForKey:@"XDG_STATE_HOME"];
-    if (![state isAbsolutePath]) state = [NSHomeDirectory() stringByAppendingPathComponent:@".local/state"];
-    return [state stringByAppendingPathComponent:@"lumenstep/store/sudo-refused"];
-}
-
-static NSString *sudoRulesStamp(void) {
-    static const char *const rules[] = { "/etc/sudoers", "/etc/sudoers.d", "/etc/group", "/etc/sudo.conf", NULL };
-    NSMutableString *stamp = [NSMutableString stringWithFormat:@"uid %ld", (long)getuid()];
-    struct stat st;
-    for (int i = 0; rules[i]; i++)
-        [stamp appendFormat:@" %lld.%ld", stat(rules[i], &st) == 0 ? (long long)st.st_ctime : 0LL,
-            stat(rules[i], &st) == 0 ? (long)st.st_ctim.tv_nsec : 0L];
-    return stamp;
-}
-
-static BOOL sudoRefusedLately(void) {
-    NSString *path = sudoRefusalPath();
-    NSDate *written = [[[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL] fileModificationDate];
-    if (!written || fabs([written timeIntervalSinceNow]) > kSudoRefusalKept) return NO;
-    return [[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL]
-        isEqual:sudoRulesStamp()];
-}
-
-static void rememberSudoRefusal(BOOL refused) {
-    NSString *path = sudoRefusalPath();
-    if (!refused) {
-        [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
-        return;
-    }
-    [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
-        withIntermediateDirectories:YES
-        attributes:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0700] forKey:NSFilePosixPermissions]
-        error:NULL];
-    [sudoRulesStamp() writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-}
-
 // Run a command and read what it prints, line by line. A limit of zero waits
 // for it to end. Past the limit the wait is abandoned and the status is -1: a
 // setuid program cannot be stopped from here, and nothing is assumed about it.
 typedef void (*StoreLineHandler)(NSString *line, void *context);
 
-static int runLines(NSArray *command, NSTimeInterval limit, StoreLineHandler eachLine, void *context) {
+static int runLines(NSArray *command, NSTimeInterval limit, BOOL includeErrors, StoreLineHandler eachLine, void *context) {
     NSString *path = [command firstObject];
     if (![[NSFileManager defaultManager] isExecutableFileAtPath:path]) return 127;
     NSTask *task = [[[NSTask alloc] init] autorelease];
@@ -105,7 +48,7 @@ static int runLines(NSArray *command, NSTimeInterval limit, StoreLineHandler eac
     [task setArguments:[command subarrayWithRange:NSMakeRange(1, [command count] - 1)]];
     [task setStandardInput:[NSFileHandle fileHandleWithNullDevice]];
     [task setStandardOutput:pipe];
-    [task setStandardError:pipe];
+    [task setStandardError:includeErrors ? (id)pipe : [NSFileHandle fileHandleWithNullDevice]];
     NSMutableDictionary *env = [NSMutableDictionary dictionaryWithDictionary:[[NSProcessInfo processInfo] environment]];
     [env setObject:@"C.UTF-8" forKey:@"LC_ALL"];
     [env setObject:@"C.UTF-8" forKey:@"LANG"];
@@ -128,7 +71,8 @@ static int runLines(NSArray *command, NSTimeInterval limit, StoreLineHandler eac
             int ready = select(fd + 1, &readable, NULL, NULL, &wait);
             if (ready < 0 && errno != EINTR) break;
             if (ready > 0) {
-                ssize_t n = read(fd, chunk, sizeof(chunk));
+                ssize_t n;
+                do n = read(fd, chunk, sizeof(chunk)); while (n < 0 && errno == EINTR);
                 if (n > 0) [pending appendBytes:chunk length:(NSUInteger)n];
                 else open = NO;
             }
@@ -206,26 +150,42 @@ static void refreshLine(NSString *line, void *context) {
 - (StoreAuthRoute)authorizationRoute {
     @synchronized (self) {
         if (authRoute != StoreAuthRouteUnknown) return authRoute;
+    }
+    return [self reviewAuthorizationRoute];
+}
+
+- (BOOL)canRunHelperWithoutPassword {
+    // Ask about this exact command first. Membership of a particular
+    // group says nothing about personal rules. Listing avoids a denied
+    // command execution for accounts without access to the helper.
+    NSArray *list = [NSArray arrayWithObjects:kSudo, @"-k", @"-n", @"-l", @"--",
+        helperPath, @"check-policy", nil];
+    if (runLines(list, 3.0, NO, NULL, NULL) != 0) return NO;
+    // Listing can succeed thanks to an unrelated passwordless rule.
+    // Only a successful, read-only helper probe counts. -k ignores a
+    // terminal credential, -n never prompts. Keep sudo's diagnostics
+    // separate from the helper's single line on standard output.
+    NSMutableString *reply = [NSMutableString string];
+    int status = runLines([NSArray arrayWithObjects:kSudo, @"-k", @"-n", @"--",
+        helperPath, @"check-policy", nil], 3.0, NO, collectLine, reply);
+    NSString *expected = [NSString stringWithFormat:@"OK uid=0 euid=0 file_repos=%d caller=sudo:%ld\n",
+        allowFileRepos ? 1 : 0, (long)getuid()];
+    return status == 0 && [reply isEqual:expected];
+}
+
+- (StoreAuthRoute)reviewAuthorizationRoute {
+    @synchronized (self) {
         if (getenv("LUMEN_STORE_PREVIEW")) return authRoute = StoreAuthRoutePreview;
         if (geteuid() == 0) return authRoute = StoreAuthRouteRoot;
-        authRoute = StoreAuthRoutePolkit;
-        // sudo writes every refusal to the system log, and reports an account
-        // it does not know as an incident. So the question is put only for an
-        // account in Debian's sudo group, and only once per run.
-        if (!inGroup("sudo") || sudoRefusedLately()) return authRoute;
-        // -n never asks. -k ignores a password typed in a terminal a moment
-        // ago, so only a standing rule for this account counts. check-policy
-        // changes nothing and says which account the helper saw.
-        NSMutableString *reply = [NSMutableString string];
-        int status = runLines([NSArray arrayWithObjects:kSudo, @"-k", @"-n", @"--",
-            helperPath, @"check-policy", nil], 3.0, collectLine, reply);
-        NSString *seen = [NSString stringWithFormat:@" euid=0 file_repos=%d caller=sudo:%ld\n",
-            allowFileRepos ? 1 : 0, (long)getuid()];
-        if (status == 0 && [reply hasPrefix:@"OK uid=0"] && [reply hasSuffix:seen])
-            authRoute = StoreAuthRouteSudo;
-        // A probe that ran out of time says nothing either way.
-        if (status != -1) rememberSudoRefusal(authRoute != StoreAuthRouteSudo);
-        return authRoute;
+        // Every actual sudo command rechecks permission. A refusal, on the
+        // other hand, is good only for this review: sudoers includes and
+        // directory services can change without a visible file changing.
+        if (authRoute == StoreAuthRouteSudo) return authRoute;
+    }
+    // A slow directory service must not block progress for a running change.
+    BOOL allowed = [self canRunHelperWithoutPassword];
+    @synchronized (self) {
+        return authRoute = allowed ? StoreAuthRouteSudo : StoreAuthRoutePolkit;
     }
 }
 
@@ -343,11 +303,11 @@ static void refreshLine(NSString *line, void *context) {
         NSArray *check = [NSArray arrayWithObjects:kPkcheck, @"--action-id",
             @"org.lumenstep.store.refresh-catalog", @"--process",
             [NSString stringWithFormat:@"%d", (int)getpid()], nil];
-        if (runLines(check, 5.0, NULL, NULL) != 0) outcome = StoreRefreshSkipped;
+        if (runLines(check, 5.0, NO, NULL, NULL) != 0) outcome = StoreRefreshSkipped;
     }
     if (!outcome) {
         struct refresh_run run = { self, output, state, 0 };
-        status = runLines(command, 0, refreshLine, &run);
+        status = runLines(command, 0, YES, refreshLine, &run);
         outcome = [StoreAPTBackend refreshOutcomeForStatus:status
             helperStarted:[[state objectForKey:@"helperStarted"] boolValue] output:output];
     }
