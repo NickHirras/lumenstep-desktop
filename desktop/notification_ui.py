@@ -1354,7 +1354,14 @@ class History:
         tools.get_style_context().add_class('dnd-bar')
         dnd_label_hit = Gtk.EventBox()
         dnd_label_hit.set_visible_window(False)
-        dnd_label_hit.add(label('Do Not Disturb', 'dnd-title'))
+        dnd_text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+        dnd_text.add(label('Do Not Disturb', 'dnd-title'))
+        self.dnd_note = label('Alerts wait here, without a sound', 'muted')
+        self.dnd_note.show()
+        self.dnd_note.set_no_show_all(True)
+        self.dnd_note.set_visible(store.dnd)
+        dnd_text.add(self.dnd_note)
+        dnd_label_hit.add(dnd_text)
         self.dnd = Gtk.Switch(valign=Gtk.Align.CENTER)
         self.dnd.get_accessible().set_name('Do Not Disturb')
         self.dnd.set_active(store.dnd)
@@ -1690,9 +1697,11 @@ class History:
 
     def set_dnd(self, switch, _):
         if switch.get_active() == self.store.dnd:
+            self.dnd_note.set_visible(self.store.dnd)  # Turned on or off elsewhere.
             return
         try:
             self.store.set_preference('dnd', switch.get_active())
+            self.dnd_note.set_visible(self.store.dnd)
             self.error.hide()
             self.sync_digest(admit=True)
         except OSError:
