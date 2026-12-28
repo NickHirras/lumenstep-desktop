@@ -537,19 +537,25 @@ static BOOL WriteBytes(int fd, const char *bytes, size_t n)
 // An atomic replacement creates a new inode. Keep the original user
 // metadata and ACL, without inheriting a directory's more permissive ACL.
 // Never transfer security capabilities to newly edited contents.
-static BOOL PreserveAttributes(int source, int stage)
+static BOOL PreserveAttributes(int source, int stage, struct stat st)
 {
+    // An account or a share that keeps no groups, permissions or attributes
+    // has none to lose.
+    BOOL remote = IsRemote(stage);
+    #define KEEPS_NONE (remote && (errno == ENOSYS || errno == ENOTSUP || errno == EPERM || errno == EINVAL))
+    if (fchown(stage, -1, st.st_gid) && !KEEPS_NONE) return NO;
     const char *acl = "system.posix_acl_access";
-    if (fremovexattr(stage, acl) && errno != ENODATA && errno != ENOTSUP) return NO;
+    if (fremovexattr(stage, acl) && errno != ENODATA && errno != ENOTSUP && !KEEPS_NONE) return NO;
     char names[65536], value[65536];
     ssize_t size = flistxattr(source, names, sizeof(names));
-    if (size < 0) return errno == ENOTSUP;
+    // rclone answers this one with an input/output error.
+    if (size < 0 && errno != ENOTSUP && !remote) return NO;
     for (char *key = names; key < names + size; key += strlen(key) + 1) {
         if (strncmp(key, "user.", 5) && strcmp(key, acl)) continue;
         ssize_t length = fgetxattr(source, key, value, sizeof(value));
-        if (length < 0 || fsetxattr(stage, key, value, length, 0)) return NO;
+        if (length < 0 || (fsetxattr(stage, key, value, length, 0) && !KEEPS_NONE)) return NO;
     }
-    return YES;
+    return !fchmod(stage, st.st_mode & 0777) || KEEPS_NONE;
 }
 
 // Put a new file in place without replacing one that appeared meanwhile. NFS,
@@ -594,8 +600,7 @@ static int RenameNew(int dir, const char *stage, const char *dest)
                       ending:draft ? @"LF" : _eol error:error]) goto done;
     if (exists && !draft) {
         original = openat(dir, dest, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-        if (original < 0 || fchown(fd, -1, st.st_gid) || !PreserveAttributes(original, fd) ||
-            fchmod(fd, st.st_mode & 0777)) goto ioError;
+        if (original < 0 || !PreserveAttributes(original, fd, st)) goto ioError;
     }
     if (fsync(fd)) goto ioError;
     if (exists) {
