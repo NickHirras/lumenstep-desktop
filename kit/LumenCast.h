@@ -167,6 +167,21 @@ static inline void LMCastPopulateMenu(NSMenu *menu,
     if (!menu) return;
     static BOOL sPopulatingCastMenu = NO;
     if (sPopulatingCastMenu) return;
+
+    NSDictionary *session = LMCastActiveSession();
+    NSString *statusTitle = nil;
+    if (session) {
+        NSString *devName = [session objectForKey:@"targetName"];
+        if (![devName isKindOfClass:[NSString class]] || ![devName length]) devName = @"Device";
+        statusTitle = [[session objectForKey:@"state"] isEqual:@"casting"]
+            ? [NSString stringWithFormat:@"Casting to %@", devName]
+            : [NSString stringWithFormat:@"Connecting to %@\u2026", devName];
+    }
+    NSArray *devices = LMCastTargets(requireVideo);
+    // The menu bar asks again and again. Items that would be the same stay, so a menu that is open does too.
+    NSArray *shows = [NSArray arrayWithObjects:devices, statusTitle, nil];
+    if ([[[[menu itemArray] lastObject] representedObject] isEqual:shows]) return;
+
     sPopulatingCastMenu = YES;
     id savedDelegate = [menu delegate];
     [menu setDelegate:nil];
@@ -175,14 +190,7 @@ static inline void LMCastPopulateMenu(NSMenu *menu,
     }
     [menu setAutoenablesItems:NO];
 
-    NSDictionary *session = LMCastActiveSession();
-    if (session) {
-        NSString *devName = [session objectForKey:@"targetName"];
-        if (![devName isKindOfClass:[NSString class]] || ![devName length]) devName = @"Device";
-        NSString *st = [session objectForKey:@"state"];
-        NSString *statusTitle = [st isEqual:@"casting"]
-            ? [NSString stringWithFormat:@"Casting to %@", devName]
-            : [NSString stringWithFormat:@"Connecting to %@\u2026", devName];
+    if (statusTitle) {
         NSMenuItem *statusItem = [menu addItemWithTitle:statusTitle action:NULL keyEquivalent:@""];
         [statusItem setEnabled:NO];
         if (stopCastingAction) {
@@ -195,7 +203,6 @@ static inline void LMCastPopulateMenu(NSMenu *menu,
         [menu addItem:[NSMenuItem separatorItem]];
     }
 
-    NSArray *devices = LMCastTargets(requireVideo);
     NSUInteger onlineCount = 0;
     for (NSDictionary *dev in devices) {
         NSString *name = [dev objectForKey:@"name"] ?: @"Device";
@@ -227,6 +234,7 @@ static inline void LMCastPopulateMenu(NSMenu *menu,
                                         keyEquivalent:@""];
     [settingsItem setTarget:target];
     [settingsItem setEnabled:openSettingsAction != NULL];
+    [settingsItem setRepresentedObject:shows];
     [menu setDelegate:savedDelegate];
     sPopulatingCastMenu = NO;
 }

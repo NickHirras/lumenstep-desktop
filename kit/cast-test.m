@@ -216,6 +216,10 @@ int main(void) {
     CHECK([[[menu itemAtIndex:1] title] isEqual:@"Stop Casting"]);
     CHECK([[menu itemAtIndex:3] state] == NSOnState);
     CHECK([[[menu itemAtIndex:5] title] isEqual:@"Casting Settings\u2026"]);
+    // The menu bar asks again and again. Only news replaces the items.
+    NSMenuItem *same = [menu itemAtIndex:3];
+    LMCastPopulateMenu(menu, YES, tgt, @selector(castTo:), @selector(stopCast:), @selector(openSettings:));
+    CHECK([menu itemAtIndex:3] == same);
 
     // Start mock AF_UNIX control socket and test media start/control/stop commands.
     NSString *sockPath = castPath(@"control.sock");
