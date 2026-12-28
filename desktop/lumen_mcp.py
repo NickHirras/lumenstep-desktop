@@ -284,6 +284,13 @@ class MCPConfig:
 # MCP Tool Schemas & Consequence Tiers
 # ============================================================================
 
+# Same rule as widgets.WIDGET_ID. Said here so that an agent never has to be refused to learn it.
+_WIDGET_ID = {
+    'type': 'string', 'pattern': '^[A-Za-z0-9_-]{1,64}$',
+    'description': 'The widget_id that widgets_install returned: up to 64 letters, digits, hyphens and underscores.',
+}
+
+
 def _schema(props: dict | None = None, required: list[str] | None = None) -> dict:
     return {
         'type': 'object',
@@ -1319,7 +1326,7 @@ TOOL_DEFINITIONS: list[dict] = [
         'description': 'Update an installed Desktop Widget definition, size, or settings.',
         'inputSchema': _schema(
             {
-                'widget_id': {'type': 'string'},
+                'widget_id': _WIDGET_ID,
                 'bundle': {'type': 'object'},
                 'source_py': {'type': 'string'},
                 'size': {'type': 'string', 'enum': ['small', 'wide', 'large']},
@@ -1334,7 +1341,7 @@ TOOL_DEFINITIONS: list[dict] = [
         'description': 'Remove a placed Desktop Widget reversibly.',
         'inputSchema': _schema(
             {
-                'widget_id': {'type': 'string'},
+                'widget_id': _WIDGET_ID,
             },
             ['widget_id'],
         ),
@@ -1607,7 +1614,7 @@ def _render_widget_outcome_preview(bundle: dict, size_name: str = 'wide') -> str
         os.chmod(preview_dir, 0o700)
 
         raw_id = str(bundle.get('id') or bundle.get('widget_id') or bundle.get('name') or 'widget')
-        safe_id = re.sub(r'[^A-Za-z0-9_.-]+', '_', raw_id).strip('._')[:64] or 'widget'
+        safe_id = re.sub(r'[^A-Za-z0-9_-]+', '_', raw_id).strip('_')[:64] or 'widget'
         out_path = preview_dir / f'{safe_id}.png'
         surface.write_to_png(str(out_path))
         os.chmod(out_path, 0o600)

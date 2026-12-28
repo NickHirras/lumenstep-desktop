@@ -8,6 +8,7 @@ import mailbox
 import os
 from pathlib import Path
 import plistlib
+import re
 import sqlite3
 import stat
 import subprocess
@@ -1016,6 +1017,25 @@ class LumenMCPUnitTests(unittest.TestCase):
             outcomes_for_mcp_tool('mail_open_compose_draft', {'to': 'a@b.invalid'}, {'ok': True})[0]['label'],
             'Show Mail Draft',
         )
+
+    def test_widget_ids_are_described_as_the_desktop_checks_them(self):
+        import widgets
+        tools = {tool['name']: tool['inputSchema']['properties'] for tool in lumen_mcp.TOOL_DEFINITIONS}
+        for name in ('widgets_update', 'widgets_remove'):
+            field = tools[name]['widget_id']
+            self.assertIn('letters, digits, hyphens and underscores', field['description'])
+            for wid in ('w-1a2b3c4d', 'My_Clock', 'a' * 64, '..', 'a.b', 'a b', 'a/b', 'é', '', 'a' * 65):
+                self.assertEqual(bool(re.search(field['pattern'], wid)), bool(widgets.WIDGET_ID.fullmatch(wid)), wid)
+
+    def test_the_battery_is_never_asked_on_the_main_thread(self):
+        import power
+        import threading
+        asked = []
+        self.ctrl.set_enabled(True)
+        with patch.object(power, 'read_power_state', side_effect=lambda: asked.append(threading.current_thread()) or {}), \
+                patch.object(self.ctrl, '_call_on_main', side_effect=lambda fn, timeout=5.0: (fn(), asked.append('main'))[0]):
+            self.assertEqual(self.ctrl._tool_settings_status()['power'], {})
+            self.assertEqual(asked, [threading.current_thread(), 'main'])
 
     def test_widget_outcome_chips_and_previews(self):
         # Pure helper checks for all widget outcome actions
