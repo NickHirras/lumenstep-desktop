@@ -55,6 +55,8 @@ enum { RowText = 65536, RowWords = 4096 };
     NSTextField *heading, *hint, *empty, *countLabel;
     NSString *beforeSearch;
     BOOL turningOff, hintError;
+    NSMutableArray *facts;      // Before history is on: a title and a sentence for each fact.
+    CGFloat factsTop, factsBottom;
     LMBarButton *remove, *clear, *disable, *copyButton, *primary;
     LMBarButton *pin, *plain, *ask;     // Pin becomes Reveal on a secret.
     char mode;
@@ -62,6 +64,7 @@ enum { RowText = 65536, RowWords = 4096 };
 }
 - (void)selected;
 - (void)layoutPicker;
+- (CGFloat)height:(NSTextField *)field width:(CGFloat)width;
 - (void)invoke:(id)sender;
 - (void)commit:(id)sender;
 - (BOOL)key:(NSEvent *)event;
@@ -312,6 +315,27 @@ static NSArray *preview(NSString *s) {
     if (mode=='0' || mode=='X') {
         if (!heading) return;
         CGFloat btnW=MIN(224.0,colW);
+        if (facts) {
+            // Room for the mark, then text on one shared edge.
+            CGFloat textX=colX+LMSizeTarget+LMSpace3, textW=colRight-textX, y=inset;
+            [heading setFrame:NSMakeRect(textX,y,textW,LMTypeHeadingHeight)];
+            CGFloat hintH=[self height:hint width:textW];
+            [hint setFrame:NSMakeRect(textX,y+LMTypeHeadingHeight,textW,hintH)];
+            y+=MAX(LMSizeTarget,LMTypeHeadingHeight+hintH)+LMSpace4;
+            factsTop=y;
+            for (NSUInteger i=0;i<[facts count];i+=2) {
+                NSTextField *title=[facts objectAtIndex:i], *detail=[facts objectAtIndex:i+1];
+                CGFloat detailH=[self height:detail width:textW-LMSpace3];
+                y+=LMSpace2;
+                [title setFrame:NSMakeRect(textX,y,textW-LMSpace3,LMTypeLabelHeight)];
+                [detail setFrame:NSMakeRect(textX,y+LMTypeLabelHeight,textW-LMSpace3,detailH)];
+                y+=LMTypeLabelHeight+detailH+LMSpace2;
+            }
+            factsBottom=y;
+            [primary setFrame:NSMakeRect(colRight-btnW,y+LMSpace4,btnW,LMSizeRow)];
+            [self setNeedsDisplay:YES];
+            return;
+        }
         CGFloat headingH=LMSizeTarget;
         CGFloat hintH=120.0;
         CGFloat btnGap=LMSpace3;
@@ -391,10 +415,33 @@ static NSArray *preview(NSString *s) {
     [disable setFrame:NSMakeRect(colRight-disableW,bottomRowY,disableW,LMSizeRow)];
     [self setNeedsDisplay:YES];
 }
+- (CGFloat)height:(NSTextField *)field width:(CGFloat)width {
+    return LMTextHeight([field stringValue],[field font],width);
+}
+- (CGFloat)firstUseHeight { return NSMaxY([primary frame])+LMSpace4; }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
     [LMRawColor(p.windowBg) setFill];
     NSRectFill([self bounds]);
+    if (facts) {
+        CGFloat x=NSMinX([heading frame])-LMSizeTarget-LMSpace3, right=NSMaxX([heading frame]);
+        LMFill(NSMakeRect(x,LMSpace4,LMSizeTarget,LMSizeTarget),p.accentSoft,LMRadiusPlate);
+        LMDrawIcon(LMIconCopy,NSInsetRect(NSMakeRect(x,LMSpace4,LMSizeTarget,LMSizeTarget),6,6),
+            LMRawColor(p.accentText),NO);
+        NSRect card=NSInsetRect(NSMakeRect(x,factsTop,right-x,factsBottom-factsTop),
+            LMStrokeRule/2.0,LMStrokeRule/2.0);
+        NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:card
+            xRadius:LMRadiusPlate yRadius:LMRadiusPlate];
+        [LMRawColor(p.controlBg) setFill]; [path fill];
+        [LMRawColor(p.border) setStroke]; [path setLineWidth:LMStrokeRule]; [path stroke];
+        LMIcon icons[]={LMIconHistory,LMIconPerson,LMIconLock};
+        for (NSUInteger i=0;i*2<[facts count];i++) {
+            NSRect title=[[facts objectAtIndex:i*2] frame];
+            [LMRawColor(p.border) setFill];
+            if (i) NSRectFill(NSMakeRect(NSMinX(title),NSMinY(title)-LMSpace2,right-NSMinX(title)-LMSpace3,LMStrokeRule));
+            LMDrawIcon(icons[i],NSMakeRect(x+(LMSizeTarget-20)/2.0,NSMinY(title),20,20),LMRawColor(p.muted),NO);
+        }
+    }
     if (scroll) {
         NSRect card=NSInsetRect([scroll frame],-LMStrokeRule/2.0,-LMStrokeRule/2.0);
         NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:card
@@ -410,6 +457,8 @@ static NSArray *preview(NSString *s) {
     if (heading) [heading setTextColor:LMRawColor(p.ink)];
     if (countLabel) [countLabel setTextColor:LMRawColor(p.muted)];
     if (hint) [hint setTextColor:LMRawColor(hintError ? p.critical : p.muted)];
+    for (NSUInteger i=0;i<[facts count];i++)
+        [[facts objectAtIndex:i] setTextColor:LMRawColor(i%2 ? p.muted : p.ink)];
     if (empty) [empty setTextColor:LMRawColor(p.muted)];
     if (search) {
         [search setDrawsBackground:YES];
@@ -708,20 +757,35 @@ static NSComparisonResult pinnedThenNewest(id a, id b, void *clips) {
     }
     return NO;
 }
+- (void)fact:(NSString *)title detail:(NSString *)detail {
+    NSTextField *name=[self label:title frame:NSZeroRect heading:NO];
+    [name setFont:LMFont(LMTypeLabelSize,YES)];
+    [facts addObject:name];
+    NSTextField *text=[self label:detail frame:NSZeroRect heading:NO];
+    [text setFont:LMFont(LMTypeMetadataSize,NO)];
+    [facts addObject:text];
+}
 - (void)build:(char)state clearOnLock:(BOOL)clearOnLock persist:(BOOL)persist {
     mode=state=='T' ? '0' : state;
     if (mode=='0' || mode=='X') {
         heading=[self label:mode=='0' ? @"Reuse what you copy" : @"History is unavailable"
             frame:NSZeroRect heading:YES];
-        NSString *kinds=state=='T' ? @"text copies" : @"text and image copies";
-        NSString *offHint=persist
-            ? [NSString stringWithFormat:@"Remember up to 20 %@ across logins%@. Change this in Settings → Clipboard.\n\nCopies are saved privately in your account. Recognized keys and tokens never are, but other passwords can be.",
-                kinds, clearOnLock ? @", clearing on screen lock" : @""]
-            : [NSString stringWithFormat:@"Remember up to 20 %@ in memory %@. Change this in Settings → Clipboard.\n\nRecognized keys and tokens are forgotten after 5 minutes. Other passwords can stay in the list.",
-                kinds, clearOnLock ? @"until you lock or log out" : @"until you log out"];
-        hint=[self label:mode=='0' ? offHint
+        hint=[self label:mode=='0' ? @"Press Super+V to find something you copied earlier and paste it again."
             : @"This desktop can’t read the clipboard. You can still use Copy and Paste in your apps."
             frame:NSZeroRect heading:NO];
+        if (mode=='0') {
+            facts=[NSMutableArray new];
+            [self fact:state=='T' ? @"Your last 20 text copies" : @"Your last 20 text and image copies"
+                detail:@"It starts with the next thing you copy."];
+            [self fact:persist ? @"Saved privately in your account" : @"Kept in memory only"
+                detail:persist ? (clearOnLock ? @"The list stays when you log out. It’s cleared when the screen locks."
+                                              : @"The list is still there after you log out or restart.")
+                    : (clearOnLock ? @"The list is cleared when you lock the screen or log out."
+                                   : @"The list is cleared when you log out.")];
+            [self fact:@"Passwords can end up in the list"
+                detail:persist ? @"Recognized keys and tokens are forgotten after 5 minutes and never saved. Other passwords can be."
+                    : @"Recognized keys and tokens are forgotten after 5 minutes. Other passwords can stay."];
+        }
         primary=[self button:mode=='0' ? @"Enable Clipboard History" : @"Close"
              x:0 y:0 width:224 main:YES destructive:NO];
         [self layoutPicker];
@@ -827,8 +891,14 @@ static NSComparisonResult pinnedThenNewest(id a, id b, void *clips) {
     [[menu addItemWithTitle:@"Paste Plain" action:@selector(pastePlain:) keyEquivalent:@""] setTarget:picker];
     [[menu addItemWithTitle:@"Ask Assistant…" action:@selector(askAssistant:) keyEquivalent:@"A"] setTarget:picker];
     [[[NSApp mainMenu] itemAtIndex:0] setTitle:@"Clipboard History"];
-    [window center]; [window makeKeyAndOrderFront:nil];
     [picker build:state clearOnLock:(info[3]&1)!=0 persist:(info[3]&2)!=0];
+    if (state=='0' || state=='T') {
+        // As tall as its words need.
+        r.size.height=[picker firstUseHeight];
+        [window setContentMinSize:r.size]; [window setContentMaxSize:r.size];
+        [window setContentSize:r.size];
+    }
+    [window center]; [window makeKeyAndOrderFront:nil];
 }
 @end
 
