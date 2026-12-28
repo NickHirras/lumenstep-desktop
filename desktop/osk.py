@@ -621,6 +621,7 @@ class OSKService:
             PURPOSE_NUMBER: 'Done',
             PURPOSE_DIGITS: 'Done',
             PURPOSE_PHONE: 'Done',
+            PURPOSE_PIN: 'Done',
             PURPOSE_TERMINAL: 'Enter',
         }.get(self.ime_purpose, 'Enter')
 
@@ -1059,6 +1060,7 @@ class OSKService:
             'visible': int(self.visible),
             'tabletMode': int(self.tablet_mode),
             'hasTouch': int(self.has_touch),
+            'touch': int(self.tablet_mode or self.last_input == 'touch'),
             'floating': int(bool(self.prefs['floating'])),
             'activation': act_idx,
             'activationNames': list(ACTIVATION_LABELS),

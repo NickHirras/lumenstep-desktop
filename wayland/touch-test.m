@@ -16,8 +16,16 @@ extern const struct wl_touch_listener touch_listener;
 extern const struct wl_interface wl_seat_interface, wl_touch_interface;
 
 extern BOOL LMWaylandSecureResponder(id resp);
+extern int LMWaylandEditorPurpose(id resp);
 
 // A field of LumenKit's forms: not an NSSecureTextField, but with its cell.
+// A field that asks for the code another device shows.
+@interface CodeField : NSObject <NSTextViewDelegate>
+@end
+@implementation CodeField
+- (int)lumenTextInputPurpose { return 9; }
+@end
+
 @interface FormField : NSTextField {
 @public
   id held;
@@ -365,6 +373,12 @@ int main(void) {
   assert(!LMWaylandSecureResponder(form));
   form->held = class_createInstance([NSSecureTextFieldCell class], 0);
   assert(LMWaylandSecureResponder(form));
+  // 8 is a password in text-input-v3, 9 a PIN and 0 ordinary text.
+  assert(LMWaylandEditorPurpose(editor) == 8);
+  NSTextView *plain = [[[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)] autorelease];
+  assert(LMWaylandEditorPurpose(plain) == 0);
+  [plain setDelegate:(id)[[CodeField new] autorelease]];
+  assert(LMWaylandEditorPurpose(plain) == 9 && !LMWaylandSecureResponder(plain));
 
   [pool release];
   puts("Wayland multi-touch, double-tap, hold to drag or open a menu, two-finger tap and scroll, capability removal and password fields passed");

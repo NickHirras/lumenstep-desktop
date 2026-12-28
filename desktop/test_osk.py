@@ -111,6 +111,9 @@ class OSKUnitTests(unittest.TestCase):
         for purpose, hint, hides in ((8, 0xc0, True), (0, 0xc0, True), (9, 0, True), (0, 0x207, False)):
             svc._handle_helper_event({'type': 'ime', 'active': True, 'purpose': purpose, 'hint': hint})
             self.assertEqual((svc.hides_text(), svc._predictions_active()), (hides, not hides))
+        # A code from another device: Return says Done, and sheets know that fingers will answer them.
+        svc._handle_helper_event({'type': 'ime', 'active': True, 'purpose': osk_mod.PURPOSE_PIN, 'hint': 0xc0})
+        self.assertEqual((svc.payload()['actionLabel'], svc.snapshot()['touch']), ('Done', 1))
 
         # Terminal shows the extra keys by itself and suppresses predictions.
         svc._handle_helper_event({'type': 'ime', 'active': True, 'purpose': osk_mod.PURPOSE_TERMINAL, 'hint': 0})
@@ -310,9 +313,25 @@ def _run_shell_integration():
         pump(0.5)
         vp_button(False)
         assert len(events) == held, 'Backspace went on without a keyboard'
-        desktop.osk.dispatch_native = receive
         desktop.osk.show(manual=True)
         pump(0.6)
+
+        # A field for a code opens on its digits, and the next ordinary field on letters. The same key is tapped in each.
+        for purpose, wanted in ((osk_mod.PURPOSE_PIN, str.isdigit), (0, str.isalpha)):
+            desktop.osk._handle_helper_event({'type': 'ime', 'active': True, 'purpose': purpose, 'hint': 0xc0 if purpose else 0})
+            pump(0.5)
+            if purpose:
+                capture('osk-code-light.png')
+            events.clear()
+            vp_move(191, 709)
+            pump(0.1)
+            vp_button(True)
+            pump(0.05)
+            vp_button(False)
+            pump(0.3)
+            keys = [str(e.get('key') or '') for e in events if e.get('key')]
+            assert keys and wanted(keys[0]) and len(keys[0]) == 1, (purpose, events)
+        desktop.osk.dispatch_native = receive
 
         # 3. Emoji & Symbols picker.
         # Toolbar emoji button is 2nd icon from left inside centered 1180px grid (x0=130).

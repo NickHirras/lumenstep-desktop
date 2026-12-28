@@ -38,6 +38,11 @@
 }
 @end
 
+// What a field tells the on-screen keyboard. The Wayland backend asks.
+@interface NSObject (TextInputPurpose)
+- (int)lumenTextInputPurpose;
+@end
+
 static NSEvent *press(NSWindow *window, NSString *key, NSUInteger flags) {
     return [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:flags timestamp:0
         windowNumber:[window windowNumber] context:nil characters:key charactersIgnoringModifiers:key
@@ -191,6 +196,58 @@ static NSTextView *textIn(NSView *view) {
 }
 @end
 
+// A code from another device: digits only, never treated as ordinary text, wiped, and shown large.
+static void codes(NSWindow *win) {
+    WorkHarness *asked = [[WorkHarness new] autorelease];
+    LMFormSheet *sheet = [LMFormSheet presentFormIn:win header:0 title:@"Pair with a TV?" explanation:@"It is showing 4 digits."
+        confirm:@"Pair" target:asked action:@selector(done:)];
+    NSTextField *code = [sheet addCodeField:@"new" label:@"Code" digits:4 help:nil remedy:@"Type all 4 digits."];
+    assert([code lumenTextInputPurpose] == 9 && ![code isKindOfClass:[NSSecureTextField class]]);
+    [sheet focusFieldForKey:@"new" selectingRange:NSMakeRange(0, 0)];
+    NSTextView *editor = (NSTextView *)[win firstResponder];
+    [editor insertText:@"2a 7"];
+    assert([[sheet stringForKey:@"new"] isEqual:@"27"] && [[editor string] isEqual:@"27"]);
+    unichar arabic[] = {0x0663, 0x06F4, 0xFF15};
+    [editor insertText:[NSString stringWithCharacters:arabic length:3]];
+    assert([[sheet stringForKey:@"new"] isEqual:@"2734"]);       // of any script, and no more than asked for
+    [sheet submitSheet:nil];
+    assert(asked->answered == 1 && asked->confirmed && [asked->read isEqual:@"2734"]);
+    assert(![[code stringValue] length] && ![LMReview activeIn:win]);
+
+    // Letters stay when a device may ask for them.
+    sheet = [LMFormSheet presentFormIn:win header:0 title:@"Pair?" explanation:nil confirm:@"Pair" target:asked action:@selector(done:)];
+    code = [sheet addCodeField:@"new" label:@"Code" digits:0 help:nil remedy:@"Type it."];
+    [sheet focusFieldForKey:@"new" selectingRange:NSMakeRange(0, 0)];
+    [(NSTextView *)[win firstResponder] insertText:@"ab12"];
+    assert([[sheet stringForKey:@"new"] isEqual:@"ab12"]);
+    // The device stopped waiting: the sheet goes and nobody is told an answer.
+    [sheet withdraw];
+    assert(asked->answered == 1 && ![LMReview activeIn:win] && ![[code stringValue] length]);
+
+    // Return answers no while the keyboard is on Cancel, whatever was typed.
+    sheet = [LMFormSheet presentFormIn:win header:0 title:@"Pair?" explanation:nil confirm:@"Pair" target:asked action:@selector(done:)];
+    [sheet addCodeField:@"new" label:@"Code" digits:0 help:nil remedy:@"Type it."];
+    [sheet focusFieldForKey:@"new" selectingRange:NSMakeRange(0, 0)];
+    [(NSTextView *)[win firstResponder] insertText:@"1234"];
+    assert([sheet performKeyEquivalent:press(win, @"\t", 0)]);
+    assert([[(NSButton *)[win firstResponder] title] isEqual:@"Cancel"]);
+    assert([sheet performKeyEquivalent:press(win, @"\r", 0)]);
+    assert(asked->answered == 2 && !asked->confirmed && ![LMReview activeIn:win]);
+
+    // A code to compare is on its own plate, in what is read first, and fits at any size.
+    LMReview *compare = [LMReview presentIn:win header:0 title:@"Type this code" explanation:@"Then press Enter there."
+        confirm:nil target:asked action:@selector(done:)];
+    NSArray *before = [NSArray arrayWithArray:[compare subviews]];
+    [compare setCode:@"482 916"];
+    [compare setTextScale:2 touch:NO rightToLeft:YES];
+    assert([[compare code] isEqual:@"482 916"] && [before count]);
+    assert([[compare accessibilityHelp] rangeOfString:@"482 916"].location != NSNotFound);
+    [compare setCode:nil];
+    assert(![compare code] && [[compare accessibilityHelp] rangeOfString:@"482"].location == NSNotFound);
+    [compare withdraw];
+    assert(asked->answered == 2 && ![LMReview activeIn:win]);
+}
+
 int main(int argc, const char **argv) {
     (void)argc; (void)argv;
     setenv("LUMEN_REDUCED_MOTION", "YES", 1);
@@ -203,6 +260,7 @@ int main(int argc, const char **argv) {
     [win setTitle:@"Form sheet probe"];
     [win makeKeyAndOrderFront:nil];
 
+    codes(win);
     SheetHarness *harness = [[[SheetHarness alloc] init] autorelease];
 
     // 1. Present sheet with field + LMChoice, test invalid value rejection, then fix and submit

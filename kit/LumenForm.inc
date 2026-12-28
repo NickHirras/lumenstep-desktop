@@ -42,7 +42,8 @@
 @public
     NSString *key, *help, *remedy, *pairedWithKey;
     NSTextField *hint;
-    BOOL required, changed, invalid, secret;
+    BOOL required, changed, invalid, secret, code;
+    NSUInteger digits;
 }
 @end
 
@@ -52,6 +53,25 @@
     NSString *value = [self currentValue] ?: @"";
     return ![value length] || (!secret && ![[value stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]] length]);
+}
+// PIN in the text-input protocol. The field editor's own purpose comes from here.
+- (int)lumenTextInputPurpose { return code ? 9 : 0; }
+// The digits of any script and any spaces between them, as plain digits.
+- (void)keepDigits {
+    NSText *editor = [self currentEditor];
+    NSString *typed = editor ? [editor string] : [self stringValue];
+    NSMutableString *kept = [NSMutableString string];
+    for (NSUInteger i = 0; i < [typed length] && [kept length] < digits; i++) {
+        unichar c = [typed characterAtIndex:i];
+        for (int zero = 0; zero < 4; zero++) {
+            unichar base = (unichar[]){'0', 0x0660, 0x06F0, 0xFF10}[zero];
+            if (c >= base && c < base + 10) [kept appendFormat:@"%d", c - base];
+        }
+    }
+    if ([kept isEqualToString:typed]) return;
+    if (!editor) { [self setStringValue:kept]; return; }
+    [editor setString:kept];
+    [editor setSelectedRange:NSMakeRange([kept length], 0)];
 }
 - (void)hideTyping {
     LMSecretCell *cell = [[[LMSecretCell alloc] initTextCell:@""] autorelease];
@@ -571,6 +591,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
 @interface LMReview ()
 - (void)assignRoles;
+- (CGFloat)placeCodeAt:(CGFloat)y width:(CGFloat)width;
 + (instancetype)presentIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
     explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector
     detached:(BOOL)alone;
@@ -590,6 +611,37 @@ static void LMAnnounce(NSView *view, NSString *text) {
         xRadius:LMRadiusControl yRadius:LMRadiusControl];
     [LMRawColor(p.controlBg) setFill]; [shape fill];
     [LMRawColor(focused ? p.accentFocus : p.border) setStroke]; [shape setLineWidth:stroke]; [shape stroke];
+}
+@end
+
+// A code large enough to compare across a room. Never mirrored, never cut: it
+// takes a smaller size where the sheet is too narrow.
+@interface LMReviewCode : NSView {
+@public
+    NSString *code;
+    CGFloat textScale;
+}
+@end
+@implementation LMReviewCode
+- (void)dealloc { [code release]; [super dealloc]; }
+- (BOOL)isFlipped { return YES; }
+- (NSString *)accessibilityRole { return NSAccessibilityStaticTextRole; }
+- (NSString *)accessibilityLabel { return code; }
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSRect box = NSInsetRect([self bounds], LMStrokeRule / 2., LMStrokeRule / 2.);
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(p.surfaceAltBg) setFill]; [shape fill];
+    [LMRawColor(p.border) setStroke]; [shape setLineWidth:LMStrokeRule]; [shape stroke];
+    CGFloat size = LMTypeTitleSize * textScale;
+    NSDictionary *face;
+    NSSize taken;
+    do {
+        face = [NSDictionary dictionaryWithObjectsAndKeys:LMFontWeight(size, LMTypeTitleWeight), NSFontAttributeName,
+            LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
+        taken = LMMeasureTabularString(code, face);
+    } while (taken.width > NSWidth(box) - 2 * LMSpace3 && --size > LMTypeCaptionSize);
+    LMDrawTabularString(code, NSMakePoint(round(NSMidX(box) - taken.width / 2), round(NSMidY(box) - taken.height / 2)), face);
 }
 @end
 
@@ -685,6 +737,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     CGFloat y = LMPlaceLabel(heading, 0, 0, width, LMTypeHeadingHeight * textScale, nil);
     if ([[explanation stringValue] length])
         y = LMPlaceLabel(explanation, 0, y + LMSpace2, width, LMTypeBodyHeight * textScale, nil);
+    y = [self placeCodeAt:y width:width];
     if (reader) {
         // The text is shown whole. The sheet scrolls when it is taller than the window.
         CGFloat inner = MAX(1, width - 2 * LMSpace3);
@@ -856,6 +909,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [self refreshColors:nil];
     [self fitOwner];
     [self resizeSubviewsWithOldSize:NSZeroSize];
+    if (codeView) [[body documentView] scrollRectToVisible:[codeView frame]]; // what there is to compare or copy
 }
 
 - (void)stopMotion {
@@ -1112,6 +1166,28 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [self setTextScale:textScale touch:touch rightToLeft:rtl];
 }
 - (NSString *)document { return reader ? [[[reader string] copy] autorelease] : nil; }
+- (CGFloat)placeCodeAt:(CGFloat)y width:(CGFloat)width {
+    if (!codeView) return y;
+    ((LMReviewCode *)codeView)->textScale = textScale;
+    CGFloat h = ceil(LMTypeTitleHeight * textScale) + 2 * LMSpace3;
+    [codeView setFrame:NSMakeRect(0, y + LMSpace4, width, h)];
+    [codeView setNeedsDisplay:YES];
+    return y + LMSpace4 + h;
+}
+- (void)setCode:(NSString *)code {
+    if (dismissed || (![code length] && !codeView)) return;
+    if (![code length]) { [codeView removeFromSuperview]; codeView = nil; }
+    else {
+        if (!codeView) {
+            codeView = [[[LMReviewCode alloc] initWithFrame:NSZeroRect] autorelease];
+            [[body documentView] addSubview:codeView];
+        }
+        [((LMReviewCode *)codeView)->code autorelease];
+        ((LMReviewCode *)codeView)->code = [code copy];
+    }
+    [self setTextScale:textScale touch:touch rightToLeft:rtl];
+}
+- (NSString *)code { return codeView ? ((LMReviewCode *)codeView)->code : nil; }
 - (void)setDismissTitle:(NSString *)title {
     if (dismissed || ![title length]) return;
     [cancelButton setTitle:title];
@@ -1128,7 +1204,9 @@ static void LMAnnounce(NSView *view, NSString *text) {
 - (BOOL)confirmed { return confirmed; }
 - (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
 - (NSString *)accessibilityLabel { return [heading stringValue]; }
-- (NSString *)accessibilityHelp { return [explanation stringValue]; }
+- (NSString *)accessibilityHelp {
+    return codeView ? [NSString stringWithFormat:@"%@ %@", [explanation stringValue], [self code]] : [explanation stringValue];
+}
 - (void)drawRect:(NSRect)dirty {
     if (detached) return;
     BOOL dark = LMIsDark();
@@ -1265,7 +1343,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
         [self stopMotion];
         [self removeFromSuperview];
     } else if (!detached) [self animate:NO];
-    [NSApp sendAction:action to:target from:self];
+    if (!withdrawn) [NSApp sendAction:action to:target from:self];
     [target release];
     target = nil;
     if (detached && !closing && [owner isVisible] && ![[self class] activeIn:owner]) [owner close];
@@ -1283,6 +1361,10 @@ static void LMAnnounce(NSView *view, NSString *text) {
 - (void)ownerClosed:(NSNotification *)note { [self finish:NO closing:YES]; }
 - (void)cancelOperation:(id)sender { [self cancel:sender]; }
 - (void)cancel:(id)sender { [self finish:NO closing:NO]; }
+- (void)withdraw {
+    withdrawn = YES;
+    [self finish:NO closing:NO];
+}
 - (void)confirm:(id)sender { [self finish:YES closing:NO]; }
 @end
 
@@ -1416,6 +1498,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     if ([[explanation stringValue] length]) {
         y = LMPlaceLabel(explanation, 0, y + LMSpace2, width, LMTypeBodyHeight * textScale, nil);
     }
+    y = [self placeCodeAt:y width:width];
     if (![entries count]) return y;
     BOOL collapsed = NO;
     CGFloat minTarget = touch ? LMSizeTouchTarget : LMSizeControl;
@@ -1564,6 +1647,14 @@ static void LMAnnounce(NSView *view, NSString *text) {
     return field;
 }
 
+- (NSTextField *)addCodeField:(NSString *)key label:(NSString *)label digits:(NSUInteger)most
+                         help:(NSString *)help remedy:(NSString *)remedy {
+    LMFormInput *field = (LMFormInput *)[self addField:key label:label required:YES value:@"" help:help remedy:remedy];
+    field->code = YES;
+    field->digits = most;
+    return field;
+}
+
 - (void)addControl:(NSString *)key label:(NSString *)label control:(NSControl *)control help:(NSString *)help {
     NSParameterAssert([key length] && ![self controlForKey:key] && control != nil);
     NSView *page = [body documentView];
@@ -1617,7 +1708,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
 }
 - (void)clearSecret:(NSString *)key {
     LMFormInput *input = (LMFormInput *)[self fieldForKey:key];
-    if (input && input->secret) [input wipe];
+    if (input && (input->secret || input->code)) [input wipe];
 }
 - (void)clearSecrets {
     for (LMFormSheetRow *row in entries) if (row->textInput) [self clearSecret:row->key];
@@ -1712,6 +1803,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
     NSTextField *field = [self fieldForKey:key];
     if (!field || ![self window]) return;
     [[self window] makeFirstResponder:field];
+    // In a small window the field can start below what is seen.
+    [[body documentView] scrollRectToVisible:NSUnionRect([((LMFormInput *)field)->fieldLabel frame], [field frame])];
     LMSyncTextFieldEditor(field);
     NSText *editor = [field currentEditor];
     if (editor && range.location != NSNotFound) {
@@ -1774,6 +1867,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
 - (void)controlTextDidChange:(NSNotification *)note {
     LMFormInput *input = [note object];
     if ([input isKindOfClass:[LMFormInput class]]) {
+        if (input->digits) [input keepDigits];
         input->changed = YES;
         if (input->invalid) [self validateSheetInput:input];
     }
@@ -1861,6 +1955,9 @@ static void LMAnnounce(NSView *view, NSString *text) {
             if (alternativeButton && [[self window] firstResponder] == alternativeButton)
                 [alternativeButton performClick:self];
             else if (explicitConfirmation && [[self window] firstResponder] != confirmButton)
+                [self cancel:self];
+            // Return never answers yes while the ring is on Cancel. A second Return does not stop work under way.
+            else if ([[self window] firstResponder] == cancelButton && !working)
                 [self cancel:self];
             else [self submitSheet:self];
         }

@@ -351,6 +351,9 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
 - (void)applyLayoutSize;
 @end
 
+// content_purpose of zwp_text_input_v3: digits, number, phone and pin.
+static BOOL wantsDigits(int purpose) { return (purpose >= 2 && purpose <= 4) || purpose == 9; }
+
 @implementation OSKView
 - (id)initWithOwner:(OSKController *)controller {
     if ((self = [super initWithFrame:NSMakeRect(0, 0, 960, 260)])) {
@@ -412,6 +415,9 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
     BOOL prevMod = showModRow;
     BOOL prevFloat = floating;
     CGFloat prevH = [self preferredHeightForWidth:NSWidth([self bounds])];
+    // A field for a code, a number or a phone number starts on the digits, any other on letters.
+    BOOL digits = wantsDigits(number(msg, @"purpose"));
+    if (digits != wantsDigits(number(state, @"purpose"))) layerPage = digits ? @"sym1" : @"alpha";
     [state release];
     state = [msg retain];
     floating = number(msg, @"floating") != 0;

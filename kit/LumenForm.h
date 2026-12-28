@@ -72,7 +72,7 @@
     LMScrollView *body;
     NSTextField *heading, *explanation;
     NSButton *cancelButton, *confirmButton, *saveButton, *alternativeButton, *optionButton;
-    NSView *plate;
+    NSView *plate, *codeView;
     NSTextView *reader;
     NSString *optionalDetails;
     NSButtonCell *previousDefault;
@@ -87,7 +87,7 @@
     CGFloat departFrom;
     NSTimer *timer;
     CGFloat headerInset;
-    BOOL detached, fitting, forwardDefault;
+    BOOL detached, fitting, forwardDefault, withdrawn;
 }
 // Pass nil for the confirmation verb to show a read-only preview. Done,
 // Return and Escape dismiss it with confirmed and choseSave both false.
@@ -140,6 +140,11 @@
 // document in the action, so what is done is what was shown.
 - (void)setDocument:(NSString *)text;
 - (NSString *)document;
+// A code to compare with, or type on, another device: large, on a plate under
+// the explanation, always read from left to right, and part of what a screen
+// reader hears first. nil takes it away.
+- (void)setCode:(NSString *)code;
+- (NSString *)code;
 // The safe answer in the decision's own words, such as Don't Send, where
 // Cancel would not say what it does. It keeps focus, Return and Escape.
 - (void)setDismissTitle:(NSString *)title;
@@ -151,6 +156,9 @@
 - (BOOL)choseSave;
 - (BOOL)confirmed;
 - (void)cancel:(id)sender;
+// What the question was about is over, such as a device that stopped waiting.
+// The sheet goes without an answer: its action is not sent.
+- (void)withdraw;
 @end
 
 @class LMFormSheet;
@@ -185,10 +193,16 @@
                     value:(NSString *)value help:(NSString *)help remedy:(NSString *)remedy;
 - (NSTextField *)addSecureField:(NSString *)key label:(NSString *)label
                           help:(NSString *)help remedy:(NSString *)remedy;
+// A short code that another device shows, to type here. It stays visible, the
+// On-Screen Keyboard starts on its digits, and nothing suggests, learns or
+// takes it down by voice. With a number of digits the field takes only digits,
+// from any keyboard, and no more than those. With 0 it takes letters too.
+- (NSTextField *)addCodeField:(NSString *)key label:(NSString *)label digits:(NSUInteger)most
+                         help:(NSString *)help remedy:(NSString *)remedy;
 // One checkbox under the secure fields that shows what was typed in all of
 // them. It starts off, and nothing shown can be copied, undone or read out.
 - (NSButton *)offerReveal:(NSString *)title;
-// Empties the secure fields, or one of them, and writes over what they held.
+// Empties the secure and code fields, or one of them, and writes over what they held.
 // The sheet does it itself when it goes, after its action.
 - (void)clearSecret:(NSString *)key;
 - (void)clearSecrets;

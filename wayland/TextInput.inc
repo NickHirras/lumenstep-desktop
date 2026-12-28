@@ -3,7 +3,8 @@
 // Ordinary AppKit windows enable zwp_text_input_v3 whenever an editable
 // NSText responder (or opt-in custom view via lumenTextInputPurpose) holds
 // focus, marking a password field as PASSWORD | SENSITIVE_DATA with zero
-// surrounding text.
+// surrounding text. A field that asks for a code says so to its editor through
+// lumenTextInputPurpose and is SENSITIVE_DATA too.
 #include <AppKit/NSView.h>
 #include <AppKit/NSWindow.h>
 #include <AppKit/NSText.h>
@@ -50,6 +51,15 @@ BOOL LMWaylandSecureResponder(id resp)
   return NO;
 }
 
+// What the text in this editor is for: a password, what its field says, or anything.
+int LMWaylandEditorPurpose(id resp)
+{
+  if (LMWaylandSecureResponder(resp)) return ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD;
+  id field = [resp isKindOfClass:[NSText class]] ? [(NSText *)resp delegate] : nil;
+  int purpose = [field respondsToSelector:@selector(lumenTextInputPurpose)] ? [field lumenTextInputPurpose] : 0;
+  return MAX(purpose, ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL);
+}
+
 static id activeEditableResponder(struct window *window, uint32_t *outHint, uint32_t *outPurpose)
 {
   if (!window) return nil;
@@ -67,15 +77,13 @@ static id activeEditableResponder(struct window *window, uint32_t *outHint, uint
     }
   if ([resp isKindOfClass:[NSText class]] && [(NSText *)resp isEditable])
     {
-      BOOL secure = LMWaylandSecureResponder(resp);
+      int purpose = LMWaylandEditorPurpose(resp);
+      BOOL kept = purpose != ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD
+        && purpose != ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PIN;
       if (outHint)
-        *outHint = secure
-          ? (ZWP_TEXT_INPUT_V3_CONTENT_HINT_SENSITIVE_DATA | ZWP_TEXT_INPUT_V3_CONTENT_HINT_LATIN)
-          : ZWP_TEXT_INPUT_V3_CONTENT_HINT_NONE;
-      if (outPurpose)
-        *outPurpose = secure
-          ? ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD
-          : ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL;
+        *outHint = kept ? ZWP_TEXT_INPUT_V3_CONTENT_HINT_NONE
+          : (ZWP_TEXT_INPUT_V3_CONTENT_HINT_SENSITIVE_DATA | ZWP_TEXT_INPUT_V3_CONTENT_HINT_LATIN);
+      if (outPurpose) *outPurpose = purpose;
       return resp;
     }
   return nil;
