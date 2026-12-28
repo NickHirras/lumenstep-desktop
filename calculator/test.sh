@@ -192,7 +192,7 @@ wtype -M ctrl -k n -m ctrl '1/3' -k Return -s 80 '*3' -k Return -s 150
 expect_copy 1
 wtype '123+456' -s 300
 # Drag over 2, then extend from the moving edge through 3.
-for point in '747 383' down '779 383' up '1500 900'; do
+for point in '766 383' down '794 383' up '1500 900'; do
     echo "$point" >&3
     sleep .1
 done
