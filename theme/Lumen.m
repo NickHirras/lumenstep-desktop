@@ -4338,6 +4338,8 @@ static BOOL lmIsLumenUIFont(NSFont *font) {
     if (!font) return YES;
     NSString *name = [font fontName];
     NSString *family = [font familyName];
+    // LMFontWeight has no italics to put in its place.
+    if ([[NSFontManager sharedFontManager] traitsOfFont:font] & NSItalicFontMask) return NO;
     if ([name hasPrefix:@"GoogleSansFlex-"] || [family isEqual:@"Google Sans Flex"]) return YES;
     NSFont *sys = [NSFont systemFontOfSize:[font pointSize] > 0 ? [font pointSize] : (CGFloat)LMTypeActionSize];
     return sys && family && [family isEqual:[sys familyName]];
