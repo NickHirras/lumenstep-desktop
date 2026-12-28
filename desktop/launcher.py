@@ -34,6 +34,7 @@ from dock_stacks import (
     parse_desktop_actions,
     render_folder_stack_icon,
     scan_folder_stack,
+    unread_folder,
     transfer_files_to_folder,
 )
 from desktop_trash import (
@@ -310,6 +311,7 @@ class Launcher:
         self.recent = RecentFilesStore()
         self._folder_monitors = {}
         self._folder_snapshots = {}
+        self._reading_folders = {}
         self._dock_file_monitor = None
         self._trash_monitor = None
         self._trash_count = trash_item_count()
@@ -340,6 +342,7 @@ class Launcher:
             self.claims.refresh()
             if self.catalog.tree is not None:
                 self.catalog.tree.connect('changed', self.refresh)
+        self._file_jobs, self._stopping = [], threading.Event()
         self._setup_dock_watch()
         self._setup_trash_watch()
         self._sync_folder_monitors()
@@ -379,7 +382,9 @@ class Launcher:
                 result, errors = None, ['The files could not be handled.']
             GLib.idle_add(finished, result, errors)
 
-        threading.Thread(target=run, name='dock-files', daemon=True).start()
+        self._file_jobs = [job for job in self._file_jobs if job.is_alive()]
+        self._file_jobs.append(threading.Thread(target=run, name='dock-files', daemon=True))
+        self._file_jobs[-1].start()
 
     def trash_files(self, paths):
         paths = list(paths or ())
@@ -420,12 +425,38 @@ class Launcher:
         return [pair_key(p['id']) for p in getattr(self.pins, 'pairs', ())]
 
     def _folder_snapshot(self, key):
+        """What was last read of the folder. The Dock does not wait for a drive that answers late."""
         path = folder_path_from_key(key)
         if not path:
             return None
-        snap = scan_folder_stack(path, sort_mode=self.pins.folder_sort(path))
-        self._folder_snapshots[key] = snap
-        return snap
+        if key not in self._folder_snapshots:
+            self._folder_snapshots[key] = unread_folder(path, self.pins.folder_sort(path))
+            self._read_folder(key)
+        return self._folder_snapshots[key]
+
+    def _read_folder(self, key):
+        """Read it away from the main loop. Changes that arrive meanwhile are read together."""
+        if key in self._reading_folders:
+            self._reading_folders[key] = True
+            return
+        path = folder_path_from_key(key)
+        sort_mode = self.pins.folder_sort(path)
+        self._reading_folders[key] = False
+
+        def done(snap):
+            again = self._reading_folders.pop(key)
+            if key in self._folder_keys():
+                self._folder_snapshots[key] = snap
+                if path not in self._folder_monitors and snap.exists:
+                    self._watch_folder(path)
+                if self.desktop.layers:
+                    self.desktop.layers.launcher.refresh_stack(path)
+                self._sync_windows(rebuild=False)
+                if again:
+                    GLib.timeout_add(500, lambda: self._read_folder(key))
+
+        threading.Thread(target=lambda: GLib.idle_add(done, scan_folder_stack(path, sort_mode=sort_mode)),
+                         name='dock-folder', daemon=True).start()
 
     def _sync_folder_monitors(self):
         wanted = set(self.pins.folder_paths())
@@ -438,23 +469,19 @@ class Launcher:
                 del self._folder_monitors[existing]
                 self._folder_snapshots.pop(folder_key(existing), None)
         for path in wanted:
-            if path in self._folder_monitors:
-                continue
-            if not os.path.isdir(path):
-                continue
-            try:
-                mon = Gio.File.new_for_path(path).monitor_directory(Gio.FileMonitorFlags.NONE, None)
-                mon.connect('changed', self._on_folder_contents_changed, path)
-                self._folder_monitors[path] = mon
-            except GLib.Error:
-                pass
+            if path not in self._folder_monitors:
+                self._folder_snapshot(folder_key(path))  # Watched once it has answered.
+
+    def _watch_folder(self, path):
+        try:
+            mon = Gio.File.new_for_path(path).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+            mon.connect('changed', self._on_folder_contents_changed, path)
+            self._folder_monitors[path] = mon
+        except GLib.Error:
+            pass
 
     def _on_folder_contents_changed(self, _mon, _file, _other, _event_type, folder_path):
-        key = folder_key(folder_path)
-        self._folder_snapshot(key)
-        if self.desktop.layers:
-            self.desktop.layers.launcher.refresh_stack(folder_path)
-        self._sync_windows(rebuild=False)
+        self._read_folder(folder_key(folder_path))
 
     # A person reads what happened and what to do. The system's own words go to the log.
     def _dock_not_saved(self, error):
@@ -507,26 +534,22 @@ class Launcher:
             self._dock_not_saved(error)
             return False
         if changed:
-            self._folder_snapshot(folder_key(norm))
-            if self.desktop.layers:
-                self.desktop.layers.launcher.refresh_stack(norm)
-            self._sync_windows(rebuild=False)
+            self._read_folder(folder_key(norm))
         return changed
 
     def drop_on_folder(self, folder_path, sources, *, move=False):
-        def created():
-            self._folder_snapshot(folder_key(folder_path))
-            if self.desktop.layers:
-                self.desktop.layers.launcher.refresh_stack(folder_path)
-            self._sync_windows(rebuild=False)
-
-        self._file_job(lambda: transfer_files_to_folder(sources, folder_path, move=move), created)
+        self._file_job(lambda: transfer_files_to_folder(sources, folder_path, move=move, stop=self._stopping),
+                       lambda: self._read_folder(folder_key(folder_path)))
 
     def sync_appearance(self):
         if self.desktop.layers:
             self.desktop.layers.launcher.refresh_stack()
 
     def shutdown(self):
+        # A copy that is not finished takes back what it wrote. The original is still there.
+        self._stopping.set()
+        for job in self._file_jobs:
+            job.join(.3)
         self.desktop.layers.launcher.close_menu()
         self.desktop.layers.launcher.close_stack()
         if self._dock_file_monitor is not None:
@@ -761,13 +784,13 @@ class Launcher:
                 ]
                 return group_icon(self.desktop.switcher.resolver, group, size, scale, palette=palette)
         if is_folder_key(key):
-            snap = self._folder_snapshots.get(key) or self._folder_snapshot(key)
+            snap = self._folder_snapshot(key)
             palette = self.desktop.settings.appearance.effective_palette()
             return render_folder_stack_icon(snap, size, scale, palette)
         resolver = self.desktop.switcher.resolver
         if key == TRASH:
             palette = self.desktop.settings.appearance.effective_palette()
-            return render_trash_icon(trash_item_count() > 0, size, scale, palette)
+            return render_trash_icon(self._trash_count > 0, size, scale, palette)
         if key in (GRID, MORE, SETTINGS):
             from media_keys import _load_symbolic_surface
             ink = self.desktop.settings.appearance.effective_palette()['fg_primary']

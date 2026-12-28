@@ -14,8 +14,11 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
+import threading
 import time
 from urllib.parse import unquote, urlparse
+import uuid
 import xml.etree.ElementTree as StdET
 
 try:
@@ -48,6 +51,8 @@ POPOVER_WIDTH = 320
 MAX_XBEL_BYTES = 4 * 1024 * 1024
 MAX_PREVIEW_BYTES = 8192
 MAX_PDF_SCAN_BYTES = 256 * 1024
+MAX_IMAGE_PIXELS = 100_000_000  # as for a wallpaper
+UNFINISHED = '.lumenstep-copy-'
 SORT_MODES = ('recent', 'name')
 
 _FIELD_DROP_TOKENS = {'%f', '%F', '%u', '%U', '%d', '%D', '%n', '%N', '%v', '%m'}
@@ -222,19 +227,34 @@ class FolderSnapshot:
     exists: bool
     top_kind: str
     signature: tuple
+    unread: bool = False  # still waiting for the first look
 
     @property
     def key(self) -> str:
         return folder_key(self.path)
 
 
+def unread_folder(path: str, sort_mode: str) -> FolderSnapshot:
+    """Stands in until a folder has been read for the first time."""
+    return FolderSnapshot(path=path, title=folder_display_name(path), sort_mode=sort_mode, entries=(), total_count=0,
+                          exists=True, top_kind='file', signature=(path, sort_mode, None), unread=True)
+
+
 def folder_accessible_label(snapshot: FolderSnapshot) -> str:
+    if snapshot.unread:
+        return f'{snapshot.title} folder stack, reading'
     if not snapshot.exists:
         return f'{snapshot.title} folder stack, unavailable'
     if snapshot.total_count == 0:
         return f'{snapshot.title} folder stack, empty'
     word = 'item' if snapshot.total_count == 1 else 'items'
     return f'{snapshot.title} folder stack, {snapshot.total_count} {word}'
+
+
+def natural_key(name: str) -> tuple:
+    """Order names as a person counts: 1, 2, 10."""
+    return [(int(part), '') if part.isdecimal() else (0, part)
+            for part in re.split(r'(\d+)', name.casefold())], name
 
 
 def scan_folder_stack(
@@ -273,9 +293,9 @@ def scan_folder_stack(
         )
 
     if mode == 'name':
-        raw.sort(key=lambda item: (item[1].casefold(), -item[4]))
+        raw.sort(key=lambda item: (natural_key(item[1]), -item[4]))
     else:
-        raw.sort(key=lambda item: (-item[4], item[1].casefold()))
+        raw.sort(key=lambda item: (-item[4], natural_key(item[1])))
 
     total = len(raw)
     entries: list[StackEntry] = []
@@ -799,79 +819,100 @@ def unique_keep_both_path(dest_dir: str, name: str, *, is_dir: bool = False) -> 
         n += 1
 
 
-def _copy_file_exclusive(src: str, dest_dir: str, name: str) -> str:
-    """Atomically reserve a new file via O_CREAT|O_EXCL and copy bytes without overwriting."""
-    stem, ext = _split_keep_both_name(name, False)
-    n = 1
+class Stopped(Exception):
+    """The person is signing out."""
+
+
+def _reserve(dest_dir: str, name: str, is_dir: bool) -> str:
+    """Take an unused name, as an empty file or folder that a finished one then replaces."""
     while True:
-        target_name = name if n == 1 else f'{stem} ({n}){ext}'
-        dst = os.path.join(dest_dir, target_name)
+        path = unique_keep_both_path(dest_dir, name, is_dir=is_dir)
         try:
-            fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            if is_dir:
+                os.mkdir(path)
+            else:
+                os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            return path
         except FileExistsError:
-            n += 1
             continue
-        try:
-            with os.fdopen(fd, 'wb') as out_f, open(src, 'rb') as in_f:
-                shutil.copyfileobj(in_f, out_f, length=65536)
+
+
+def _discard(path: str) -> None:
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        Path(path).unlink(missing_ok=True)
+
+
+def _put_in_place(path: str, dest_dir: str, name: str) -> str:
+    """Rename to an unused name. Nothing that is there is replaced."""
+    is_dir = os.path.isdir(path) and not os.path.islink(path)
+    final = _reserve(dest_dir, name, is_dir)
+    try:
+        os.rename(path, final)
+    except BaseException:
+        # Still the empty one that was just made.
+        os.rmdir(final) if is_dir else os.unlink(final)
+        raise
+    return final
+
+
+def _copy_whole(src: str, dest_dir: str, name: str, move: bool, stop: threading.Event | None) -> str:
+    """Copy under a hidden name first, so a copy that is cut off never looks like the real thing."""
+    def copy(source: str, target: str) -> None:
+        if stop is not None and stop.is_set():
+            raise Stopped
+        if os.path.islink(source):
+            try:
+                os.symlink(os.readlink(source), target)
+            except OSError:
+                if move:
+                    raise  # The original would be gone. A drive that keeps no links just goes without in a copy.
+            return
+        if os.path.isdir(source):
+            os.mkdir(target)
+            for entry in os.scandir(source):
+                copy(entry.path, os.path.join(target, entry.name))
+        elif os.path.isfile(source):
+            with open(source, 'rb') as in_f, open(target, 'xb') as out_f:
+                while chunk := in_f.read(1024 * 1024):
+                    if stop is not None and stop.is_set():
+                        raise Stopped
+                    out_f.write(chunk)
                 out_f.flush()
                 os.fsync(out_f.fileno())
-            try:
-                shutil.copystat(src, dst)
-            except OSError:
-                pass
-            return dst
-        except Exception:
-            Path(dst).unlink(missing_ok=True)
-            raise
-
-
-def _mkdir_exclusive(dest_dir: str, name: str) -> str:
-    stem, ext = _split_keep_both_name(name, True)
-    n = 1
-    while True:
-        target_name = name if n == 1 else f'{stem} ({n}){ext}'
-        dst = os.path.join(dest_dir, target_name)
+        else:
+            return  # A socket or a pipe has no contents, and reading one would wait forever.
         try:
-            os.mkdir(dst)
-            return dst
-        except FileExistsError:
-            n += 1
+            shutil.copystat(source, target)
+        except OSError:
+            pass  # Some drives keep no permissions.
 
-
-def _copy_dir_exclusive(src: str, dest_dir: str, name: str) -> str:
-    dst_root = _mkdir_exclusive(dest_dir, name)
+    part = os.path.join(dest_dir, f'{UNFINISHED}{os.getpid()}-{uuid.uuid4().hex[:8]}')
     try:
-        for entry in os.scandir(src):
-            if entry.is_dir(follow_symlinks=False):
-                _copy_dir_exclusive(entry.path, dst_root, entry.name)
-            elif entry.is_file(follow_symlinks=False):
-                _copy_file_exclusive(entry.path, dst_root, entry.name)
-        return dst_root
-    except Exception:
-        shutil.rmtree(dst_root, ignore_errors=True)
+        copy(src, part)
+        return _put_in_place(part, dest_dir, name)
+    except BaseException:
+        _discard(part)
         raise
 
 
-def _move_file_exclusive(src: str, dest_dir: str, name: str) -> str:
-    stem, ext = _split_keep_both_name(name, False)
-    n = 1
-    while True:
-        target_name = name if n == 1 else f'{stem} ({n}){ext}'
-        dst = os.path.join(dest_dir, target_name)
-        try:
-            os.link(src, dst)
-        except FileExistsError:
-            n += 1
-            continue
-        except OSError as err:
-            if err.errno in (errno.EXDEV, errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP):
-                created = _copy_file_exclusive(src, dest_dir, name)
-                os.unlink(src)
-                return created
-            raise
-        os.unlink(src)
-        return dst
+def _discard_unfinished(folder: str) -> None:
+    """Remove what a copy left when its session ended in the middle."""
+    try:
+        names = [n for n in os.listdir(folder) if re.fullmatch(re.escape(UNFINISHED) + r'\d+-[0-9a-f]{8}', n)]
+    except OSError:
+        return
+    for name in names:
+        if not os.path.exists(f'/proc/{name[len(UNFINISHED):].split("-")[0]}'):
+            _discard(os.path.join(folder, name))
+
+
+def _why(error: OSError) -> str:
+    return {errno.ENOSPC: 'There is not enough space.', errno.EDQUOT: 'There is not enough space.',
+            errno.EACCES: 'You do not have permission.', errno.EPERM: 'You do not have permission.',
+            errno.EROFS: 'That folder cannot be changed.',
+            errno.EFBIG: 'It is too large for that drive.'}.get(error.errno, 'It could not be read or written.')
 
 
 def transfer_files_to_folder(
@@ -879,15 +920,18 @@ def transfer_files_to_folder(
     dest_folder: str,
     *,
     move: bool = False,
+    stop: threading.Event | None = None,
 ) -> tuple[list[str], list[str]]:
     """Copy or move local paths into dest_folder using safe Keep Both numbering.
 
-    Returns (created_paths, error_messages). Never overwrites existing files.
+    Returns (created_paths, error_messages). Never overwrites existing files, and
+    never shows an unfinished one, also when the session ends in the middle.
     """
     dest = normalize_folder_path(dest_folder)
     if not dest or not os.path.isdir(dest) or not os.access(dest, os.W_OK | os.X_OK):
         return [], [f'Destination folder is not writable: {dest_folder}']
     dest_real = os.path.realpath(dest)
+    _discard_unfinished(dest_real)
     created: list[str] = []
     errors: list[str] = []
     for raw in sources:
@@ -904,17 +948,21 @@ def transfer_files_to_folder(
         try:
             if move and os.path.dirname(src_real) == dest_real:
                 continue
-            if is_dir:
-                dst = _copy_dir_exclusive(src_real, dest_real, name)
+            try:
+                if not move:
+                    raise OSError(errno.EXDEV, 'a copy')
+                created.append(_put_in_place(src_real, dest_real, name))
+            except OSError as err:
+                if err.errno != errno.EXDEV:
+                    raise
+                created.append(_copy_whole(src_real, dest_real, name, move, stop))
                 if move:
-                    shutil.rmtree(src_real)
-            elif move:
-                dst = _move_file_exclusive(src_real, dest_real, name)
-            else:
-                dst = _copy_file_exclusive(src_real, dest_real, name)
-            created.append(dst)
+                    shutil.rmtree(src_real) if is_dir else os.unlink(src_real)
+        except Stopped:
+            break
         except OSError as err:
-            errors.append(f'{name}: {err.strerror or err}')
+            print(f'Not {"moved" if move else "copied"}:', err, file=sys.stderr, flush=True)
+            errors.append(f'“{name}” was not {"moved" if move else "copied"}. {_why(err)}')
     return created, errors
 
 
@@ -955,6 +1003,8 @@ def build_quick_look_payload(path: str) -> dict:
             gi.require_version('GdkPixbuf', '2.0')
             from gi.repository import GdkPixbuf
             fmt, orig_w, orig_h = GdkPixbuf.Pixbuf.get_file_info(norm)
+            if not fmt or orig_w * orig_h > MAX_IMAGE_PIXELS:  # Decoding takes four bytes for each.
+                raise ValueError('no picture, or too large')
             pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(norm, 288, 196, True)
             ok, png_bytes = pb.save_to_bufferv('png', [], [])
             if ok and png_bytes:

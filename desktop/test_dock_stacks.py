@@ -2,16 +2,22 @@
 """Unit and headless Wayland tests for Pinned Dock Folder Stacks, Desktop Actions & Recent Files."""
 from __future__ import annotations
 
+from contextlib import redirect_stderr
 from datetime import datetime, timezone
+import errno
+from io import StringIO
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
+import zlib
 
 import cairo
 
@@ -149,6 +155,82 @@ class DockStacksUnitTests(unittest.TestCase):
         bad, bad_errs = transfer_files_to_folder([str(dl)], str(dl), move=False)
         self.assertEqual(bad, [])
         self.assertTrue(bad_errs)
+
+    def test_a_folder_moves_whole_and_a_failed_copy_leaves_nothing(self):
+        dl, src = self.root / 'Downloads', self.root / 'Trip'
+        dl.mkdir()
+        (src / 'Day 1').mkdir(parents=True)
+        (src / 'Day 1/notes.txt').write_text('notes')
+        (src / 'latest').symlink_to('Day 1/notes.txt')
+        os.mkfifo(src / 'pipe')  # Reading it would wait forever.
+        copied, errors = transfer_files_to_folder([str(src)], str(dl))
+        self.assertEqual((copied, errors), ([str(dl / 'Trip')], []))
+        self.assertEqual((dl / 'Trip/latest').read_text(), 'notes')
+        self.assertFalse((dl / 'Trip/pipe').exists())
+        # To another drive, where a rename does not reach.
+        rename = os.rename
+        def other_drive(source, target):
+            if os.path.dirname(source) != os.path.dirname(target):
+                raise OSError(errno.EXDEV, 'other drive')
+            rename(source, target)
+        with patch('dock_stacks.os.rename', other_drive):
+            moved, errors = transfer_files_to_folder([str(src)], str(dl), move=True)
+        self.assertEqual((moved, errors), ([str(dl / 'Trip (2)')], []))
+        self.assertTrue((dl / 'Trip (2)/latest').is_symlink())
+        self.assertFalse(src.exists())
+
+        film = self.root / 'film.mkv'
+        film.write_bytes(bytes(3 << 20))
+        with patch('dock_stacks.os.fsync', side_effect=OSError(errno.ENOSPC, 'full')), redirect_stderr(StringIO()):
+            made, errors = transfer_files_to_folder([str(film)], str(dl), move=False)
+        self.assertEqual((made, errors), ([], ['“film.mkv” was not copied. There is not enough space.']))
+        self.assertEqual(sorted(os.listdir(dl)), ['Trip', 'Trip (2)'])
+
+    def test_a_session_that_ends_in_a_copy_leaves_no_half_file(self):
+        dl, film = self.root / 'Downloads', self.root / 'film.mkv'
+        dl.mkdir()
+        film.write_bytes(bytes(3 << 20))
+        # Stopped in time: what was written is gone at once.
+        stop = threading.Event()
+        def during(*_args):
+            self.assertEqual([n for n in os.listdir(dl) if not n.startswith('.')], [])
+            stop.set()
+        with patch('dock_stacks.os.path.isfile', side_effect=lambda path: during() or True):
+            self.assertEqual(transfer_files_to_folder([str(film)], str(dl), stop=stop), ([], []))
+        self.assertEqual(os.listdir(dl), [])
+        # Killed: nothing has the film's name, and the next copy clears what is left.
+        child = subprocess.run([sys.executable, '-Bc', 'import os, sys, dock_stacks\n'
+                                'dock_stacks.os.fsync = lambda _fd: os._exit(9)\n'
+                                'dock_stacks.transfer_files_to_folder([sys.argv[1]], sys.argv[2])', str(film), str(dl)],
+                               cwd=os.path.dirname(os.path.abspath(__file__)), timeout=30)
+        self.assertEqual(child.returncode, 9)
+        left = os.listdir(dl)
+        self.assertEqual((len(left), left[0].startswith('.')), (1, True))
+        transfer_files_to_folder([str(film)], str(dl))
+        self.assertEqual(os.listdir(dl), ['film.mkv'])
+        self.assertEqual((dl / 'film.mkv').stat().st_size, 3 << 20)
+
+    def test_names_with_numbers_are_in_counting_order(self):
+        names = ['Scan 1.pdf', 'Scan 2.pdf', 'Scan 10.pdf', 'Scan 11.pdf', 'summary.txt', '7.txt', '2024 Taxes.pdf']
+        for name in names:
+            (self.root / name).write_text('x')
+            os.utime(self.root / name, (1000, 1000))
+        wanted = ['7.txt', '2024 Taxes.pdf', *names[:5]]
+        for mode in ('name', 'recent'):
+            self.assertEqual([e.name for e in scan_folder_stack(str(self.root), sort_mode=mode).entries], wanted)
+
+    def test_a_picture_too_large_to_decode_has_a_stand_in(self):
+        picture = self.root / 'poster.png'
+        chunks = [(b'IHDR', struct.pack('>IIBBBBB', 12000, 12000, 1, 0, 0, 0, 0)),
+                  (b'IDAT', zlib.compress(bytes(12000 * 1501))), (b'IEND', b'')]
+        picture.write_bytes(b'\x89PNG\r\n\x1a\n' + b''.join(
+            struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data)) for kind, data in chunks))
+        from gi.repository import GdkPixbuf
+        self.assertEqual(GdkPixbuf.Pixbuf.get_file_info(str(picture))[1:], (12000, 12000))
+        with patch.object(GdkPixbuf.Pixbuf, 'new_from_file_at_scale') as decode:
+            shown = build_quick_look_payload(str(picture))
+        decode.assert_not_called()
+        self.assertEqual((shown['image_png_b64'], shown['lines']), ('', ['Preview unavailable for this image format']))
 
     def test_desktop_actions_and_xbel_security(self):
         self.assertEqual(

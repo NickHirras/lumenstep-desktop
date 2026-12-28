@@ -28,11 +28,11 @@ from launcher_search import (
     search_settings,
 )
 from dock_stacks import (
-    MAX_STACK_ITEMS,
     POPOVER_WIDTH,
     build_quick_look_payload,
     folder_accessible_label,
     folder_path_from_key,
+    folder_key,
     is_folder_key,
     open_folder_in_files,
     open_item_default,
@@ -436,6 +436,7 @@ class NativeLauncher:
         self.layers = layers
         self.desktop = layers.desktop
         self.signature = self.search = self.context = self.stack = None
+        self.look = None, None  # the last quick look: what it is of, and what it shows
         self.actions = []
         self.generation = 0
         self.stack_serial = 0
@@ -480,10 +481,14 @@ class NativeLauncher:
         path = folder_path_from_key(key)
         return scan_folder_stack(path) if path else None
 
+    def _trash_count(self):
+        count = getattr(self.apps, '_trash_count', None)  # Kept up to date by a watch on the folder.
+        return count if isinstance(count, int) else trash_item_count()
+
     def tile(self, key):
         scale = max(self.layers.scales.values(), default=1)
         if key == TRASH:
-            identity = (key, scale, trash_item_count() > 0)
+            identity = (key, scale, self._trash_count() > 0)
             if identity not in self.images:
                 if len(self.images) >= 128:
                     self.images.clear()
@@ -561,7 +566,7 @@ class NativeLauncher:
             (key, s['show_badge'], s['badge'], s['percent'], s['accessible'])
             for key, s in sorted(act_summaries.items())
         )
-        trash_count = trash_item_count()
+        trash_count = self._trash_count()
         signature = (tuple(self.layers.sizes.items()), tuple(self.layers.scales.items()), tuple(pins),
                      tuple(transient), pair_sigs, folder_sigs, status, act_sig, trash_count,
                      d.preferences.size, d.preferences.dodge,
@@ -630,6 +635,9 @@ class NativeLauncher:
             quickLook=False,
         )
         self._send_stack(present=True)
+        read = getattr(self.apps, '_read_folder', None)
+        if read:
+            read(key)  # How long ago each file changed is as of now.
 
     def refresh_stack(self, folder_path=None):
         if self.stack is None:
@@ -638,14 +646,30 @@ class NativeLauncher:
             return
         self._send_stack(present=True)
 
+    def _quick_look(self, item, signature):
+        """The preview, or just the name while a large photo or a slow drive is read."""
+        wanted = item['path'], signature
+        if self.look[0] != wanted:
+            self.look = wanted, dict(path=item['path'], name=item['name'], kind=item['kind'], subtitle=item['meta'],
+                                     lines=[], image_png_b64='', image_width=0, image_height=0)
+
+            def done(payload):
+                if self.look[0] == wanted:
+                    self.look = wanted, payload
+                    if self.stack is not None and self.stack.get('quickLook'):
+                        self._send_stack()
+
+            threading.Thread(target=lambda: GLib.idle_add(done, build_quick_look_payload(item['path'])),
+                             name='dock-preview', daemon=True).start()
+        return self.look[1]
+
     def _send_stack(self, present=True):
         if self.stack is None:
             self.layers.send('dockStack', present=False, serial=self.stack_serial)
             return
         st = self.stack
         path = st['path']
-        sort_mode = self.apps.pins.folder_sort(path) if hasattr(self.apps, 'pins') else 'recent'
-        snap = scan_folder_stack(path, sort_mode=sort_mode, limit=MAX_STACK_ITEMS)
+        snap = self._folder_snapshot(folder_key(path)) or scan_folder_stack(path)
         items = [
             dict(path=e.path, name=e.name, kind=e.kind, meta=e.meta, accessible=e.accessible, isDir=e.is_dir)
             for e in snap.entries
@@ -654,7 +678,7 @@ class NativeLauncher:
         st['selected'] = sel
         ql_payload = None
         if st.get('quickLook') and 0 <= sel < len(items):
-            ql_payload = build_quick_look_payload(items[sel]['path'])
+            ql_payload = self._quick_look(items[sel], snap.signature)
         else:
             st['quickLook'] = False
         palette = self.desktop.settings.appearance.effective_palette()
@@ -670,6 +694,7 @@ class NativeLauncher:
             sortMode=snap.sort_mode,
             totalCount=snap.total_count,
             exists=snap.exists,
+            reading=snap.unread,
             accessibleLabel=folder_accessible_label(snap),
             items=items,
             selectedIndex=sel,

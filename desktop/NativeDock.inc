@@ -1498,7 +1498,7 @@ static LMIcon dockIconForPath(NSString *path) {
     int total = number(state, @"totalCount");
     NSArray *items = [self items];
     NSString *subtitle = !number(state, @"exists") ? @"Unavailable" :
-        (total == 0 ? @"Empty" : [NSString stringWithFormat:@"%d item%@", total, total == 1 ? @"" : @"s"]);
+        (number(state, @"reading") ? @"" : total == 0 ? @"Empty" : [NSString stringWithFormat:@"%d item%@", total, total == 1 ? @"" : @"s"]);
     shellText(title, NSMakeRect(NSMinX(card) + 12, NSMinY(card) + 8, NSWidth(card) - 144, 20),
               shellFont(14, YES, [ink colorWithAlphaComponent:alpha]));
     shellText(subtitle, NSMakeRect(NSMinX(card) + 12, NSMinY(card) + 27, NSWidth(card) - 144, 16),
@@ -1529,7 +1529,7 @@ static LMIcon dockIconForPath(NSString *path) {
 
     // Items list or empty message.
     if (![items count]) {
-        NSString *msg = number(state, @"exists") ? @"This folder is empty" : @"Folder is unavailable";
+        NSString *msg = number(state, @"reading") ? @"Reading folder…" : number(state, @"exists") ? @"This folder is empty" : @"Folder is unavailable";
         NSDictionary *f = shellFont(13, NO, [muted colorWithAlphaComponent:alpha]);
         CGFloat tw = [msg sizeWithAttributes:f].width;
         shellText(msg, NSMakeRect(round(NSMidX(card) - tw * 0.5), NSMinY(card) + 64, tw + 4, 28), f);

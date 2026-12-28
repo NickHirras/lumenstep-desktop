@@ -318,6 +318,49 @@ assert Pins(['first.desktop']).order == ['first.desktop']
         for text in said + errors:
             self.assertNotRegex(text, r'Errno|/usr|/home')
 
+    def test_a_folder_that_answers_late_does_not_hold_up_the_dock(self):
+        sys.path.insert(0, str(HERE))
+        self.addCleanup(sys.path.remove, str(HERE))
+        import threading
+        from unittest.mock import Mock, patch
+        import gi
+        gi.require_version('GtkLayerShell', '0.1')
+        from gi.repository import GLib
+        import launcher
+        from dock_stacks import folder_accessible_label, folder_key
+        with TemporaryDirectory() as tmp:
+            Path(tmp, 'Letter.txt').write_text('sample')
+            key, answers, scans = folder_key(tmp), threading.Event(), []
+
+            def slow(path, **how):
+                scans.append(path)
+                answers.wait(10)
+                return scan(path, **how)
+
+            scan = launcher.scan_folder_stack
+            app = launcher.Launcher.__new__(launcher.Launcher)
+            app.desktop, app.pins, app._sync_windows, app._watch_folder = Mock(), Mock(), Mock(), Mock()
+            app.pins.folder_sort.return_value = 'recent'
+            app.pins.folder_paths.return_value = [tmp]
+            app._folder_snapshots, app._reading_folders, app._folder_monitors = {}, {}, {}
+            with patch.object(launcher, 'scan_folder_stack', slow):
+                began = time.monotonic()
+                app._sync_folder_monitors()
+                first = app._folder_snapshot(key)
+                app._read_folder(key)  # Two changes while it is being read
+                app._read_folder(key)  # are one more look.
+                self.assertLess(time.monotonic() - began, .5)
+                self.assertTrue(first.unread)
+                self.assertNotIn('empty', folder_accessible_label(first))
+                answers.set()
+                until = time.monotonic() + 10
+                while (len(scans) < 2 or app._reading_folders) and time.monotonic() < until:
+                    GLib.MainContext.default().iteration(False)
+                    time.sleep(.005)
+            self.assertEqual([e.name for e in app._folder_snapshot(key).entries], ['Letter.txt'])
+            self.assertEqual(scans, [tmp, tmp])
+            app._watch_folder.assert_called_with(tmp)
+
     def test_window_groups_and_named_choices(self):
         sys.path.insert(0, str(HERE))
         try:
