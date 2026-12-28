@@ -76,7 +76,7 @@ static const SettingsPage settingsPages[] = {
      @"bluetooth headphones earbuds mouse keyboard pair connect battery speaker wireless audio adapter discoverable"},
     {16, Hardware, @"Continuity", @"Share files, hand off work and connect your phone",
      @"continuity phone quick share nearby send device pair hotspot handoff storage pixel android files visibility everyone drop ocr transcribe"},
-    {20, Hardware, @"Casting", @"Stream your screen, audio or media to Google Cast, AirPlay 2 and Miracast TVs",
+    {20, Hardware, @"Casting", @"Show your screen or play sound on a TV or speaker nearby",
      @"cast casting chromecast google tv sony bravia airplay airplay 2 apple tv miracast wireless display screen mirroring wifi direct mice raop speaker tv"},
     {1, Hardware, @"Sound", @"Choose default audio and webcam devices and adjust levels",
      @"audio media volume mute unmute speakers input output device level microphone mic headphones webcam camera video"},
@@ -139,9 +139,9 @@ static const Destination destinations[]={
     {16,@"continuity.visibility",@"Visible to",@"continuity quick share nearby everyone hidden paired devices 10 minutes countdown"},
     {16,@"continuity.paired",@"Paired continuity devices",@"continuity phone storage mount hotspot pixel android unpair battery"},
     {16,@"continuity.nearby",@"Nearby continuity devices",@"continuity pair quick share discover scan nearby"},
-    {20,@"casting.defaultSource",@"Default cast source",@"cast casting screen window audio mirror google tv sony airplay miracast"},
+    {20,@"casting.defaultSource",@"What to cast first",@"default cast source cast casting screen window audio mirror google tv sony airplay miracast"},
     {20,@"casting.includeAudio",@"Include computer audio",@"cast casting audio sound tv speaker airplay chromecast"},
-    {20,@"casting.quality",@"Stream quality",@"cast casting 1080p 720p 60fps 30fps vaapi encoder"},
+    {20,@"casting.quality",@"Picture quality when casting",@"stream quality video cast casting 1080p 720p 60fps 30fps vaapi encoder"},
     {20,@"casting.scan",@"Search for TVs",@"scan for tvs cast casting discover find google tv sony airplay 2 apple tv miracast"},
     {20,@"casting.addAddress",@"Add TV by address",@"cast casting ip address host chromecast airplay miracast manual"},
     {1,@"sink.device",@"Output device",@"audio speakers headphones"},
@@ -7446,22 +7446,13 @@ static BOOL wholeState(id message) {
         sr->gap=LMSpace4; sr->hugControls=YES;
     }
 
-    [self heading:@"Defaults"];
-    [self choice:@"Default source" key:@"casting.defaultSource"
-           items:words(@"Screen|Window|Audio") index:number(info,@"defaultSourceIndex")];
-    [self check:@"Include computer audio" key:@"casting.includeAudio" on:number(info,@"includeAudio")];
-    [self check:@"Mute local speakers while casting" key:@"casting.muteLocal" on:number(info,@"muteLocal")];
-    [self choice:@"Stream quality" key:@"casting.quality"
-           items:words(@"1080p · 60 fps|1080p · 30 fps|720p · 30 fps") index:number(info,@"qualityIndex")];
-    if ([text(info,@"encoder") length]) [self row:@"Video encoder" detail:text(info,@"encoder")];
-
-    [self heading:@"Available Devices"];
+    [self heading:@"TVs and Speakers"];
     NSButton *scanBtn=[self button:scanning ? @"Searching…" : @"Search for TVs" key:@"casting.scan"];
     [scanBtn setEnabled:enabled && !scanning];
     [self buttons:[NSArray arrayWithObject:scanBtn]];
     NSArray *devs=field(info,@"devices");
     if (![devs count]) {
-        [self help:scanning ? @"Looking for Google Cast, AirPlay 2 and Miracast TVs…" : @"Make sure your TV is turned on and connected to the same Wi-Fi network."];
+        [self help:scanning ? @"Looking for TVs and speakers…" : @"Turn on your TV and connect it to the same Wi-Fi as this computer. It needs Google Cast, AirPlay 2 or Miracast built in."];
     } else {
         for (NSDictionary *dev in devs) {
             NSString *tid=text(dev,@"id");
@@ -7506,15 +7497,24 @@ static BOOL wholeState(id message) {
         }
     }
 
-    [self heading:@"Add TV by Address"];
+    [self heading:@"When You Cast"];
+    [self choice:@"Start with" key:@"casting.defaultSource"
+           items:words(@"Screen|Window|Audio") index:number(info,@"defaultSourceIndex")];
+    [self check:@"Include computer audio" detail:@"What you hear on this computer plays on the TV too."
+            key:@"casting.includeAudio" on:number(info,@"includeAudio")];
+    [self check:@"Mute this computer while casting" key:@"casting.muteLocal" on:number(info,@"muteLocal")];
+    [self choice:@"Picture quality" detail:@"Choose a lower one if the picture stutters." key:@"casting.quality"
+           items:words(@"Smoothest (1080p, 60 fps)|Standard (1080p, 30 fps)|For slower Wi-Fi (720p, 30 fps)") index:number(info,@"qualityIndex")];
+
+    [self heading:@"TV Not Listed?"];
     NSTextField *addrField=[self input:text(draft,@"castAddress") key:@"casting.address"];
     [(LMLabeledField *)addrField setLeadingIcon:LMIconCast];
-    [[addrField cell] setPlaceholderString:@"192.168.1.45 or living-room.local"];
+    [[addrField cell] setPlaceholderString:@"192.168.1.45"];
     NSButton *addBtn=[self button:@"Add" key:@"casting.addAddress"];
     [addBtn setEnabled:enabled];
     LMPreferenceRow *arow=[form addRow:@"TV address" controls:[NSArray arrayWithObjects:addrField,addBtn,nil]];
+    [arow setDetail:@"The IP address in the TV’s own network settings."];
     arow->gap=LMSpace4;
-    [self help:@"Checks Google Cast (port 8009), AirPlay 2 (port 7000) and Miracast over LAN (port 7250)."];
 }
 - (void)continuityPage {
     NSDictionary *cont=field(state,@"continuity");
