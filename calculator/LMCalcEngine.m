@@ -92,6 +92,7 @@ typedef struct {
     double lastAnswer;
     BOOL hasAnswer;
     EMResponder *responder;
+    BOOL percent; // the last term was a plain percentage, as in 200 + 10%
     NSString *error;
     NSRange fault;
 } CalcParser;
@@ -111,8 +112,8 @@ static BOOL parserSetError(CalcParser *p, NSString *msg) {
 }
 
 static BOOL parserCheckFinite(CalcParser *p, double v, double *out) {
-    if (isnan(v)) return parserSetError(p, @"Undefined result");
-    if (isinf(v)) return parserSetError(p, @"Result overflow");
+    if (isnan(v)) return parserSetError(p, @"This has no result");
+    if (isinf(v)) return parserSetError(p, @"The result is too large");
     *out = (v == 0.0) ? 0.0 : v;
     return YES;
 }
@@ -155,15 +156,26 @@ static BOOL parseExpr(CalcParser *p, double *out) {
             double rhs = 0.0;
             if (!parseTerm(p, &rhs)) { p->depth--; return NO; }
             p->fault = NSMakeRange(op, 1);
+            // 200 + 10% adds a tenth of the 200, as on every pocket calculator.
+            if (p->percent) rhs *= lhs;
             double v = (c == '+') ? (lhs + rhs) : (lhs - rhs);
+            // What is left of 0.1 + 0.2 − 0.3 is only the rounding of its parts.
+            if (fabs(v) <= 4 * DBL_EPSILON * MAX(fabs(lhs), fabs(rhs))) v = 0;
             if (!parserCheckFinite(p, v, &lhs)) { p->depth--; return NO; }
         } else {
             break;
         }
     }
     p->depth--;
+    p->percent = NO;
     *out = lhs;
     return YES;
+}
+
+// The rest of 0.3 ÷ 0.1 is nothing, though neither has an exact binary form.
+static double restOf(double x, double y) {
+    double rest = fmod(x, y), slack = 4 * DBL_EPSILON * MAX(fabs(x), fabs(y));
+    return fabs(rest) <= slack || fabs(y) - fabs(rest) <= slack ? 0 : rest;
 }
 
 static BOOL parseTerm(CalcParser *p, double *out) {
@@ -174,6 +186,8 @@ static BOOL parseTerm(CalcParser *p, double *out) {
         parserSkipWS(p);
         if (p->pos >= p->len) break;
         char c = p->src[p->pos];
+        BOOL percent = p->percent;
+        p->percent = NO;
         if (c == '*') {
             size_t op = p->pos++;
             double rhs = 0.0;
@@ -185,7 +199,7 @@ static BOOL parseTerm(CalcParser *p, double *out) {
             double rhs = 0.0;
             if (!parseUnary(p, &rhs)) return NO;
             p->fault = NSMakeRange(op, 1);
-            if (rhs == 0.0) return parserSetError(p, @"Division by zero");
+            if (rhs == 0.0) return parserSetError(p, @"Can’t divide by zero");
             if (!parserCheckFinite(p, lhs / rhs, &lhs)) return NO;
         } else if (p->pos + 3 <= p->len &&
                    strncasecmp(p->src + p->pos, "mod", 3) == 0 &&
@@ -195,15 +209,17 @@ static BOOL parseTerm(CalcParser *p, double *out) {
             double rhs = 0.0;
             if (!parseUnary(p, &rhs)) return NO;
             p->fault = NSMakeRange(op, 3);
-            if (rhs == 0.0) return parserSetError(p, @"Modulo by zero");
-            if (!parserCheckFinite(p, fmod(lhs, rhs), &lhs)) return NO;
+            if (rhs == 0.0) return parserSetError(p, @"Can’t divide by zero");
+            if (!parserCheckFinite(p, restOf(lhs, rhs), &lhs)) return NO;
         } else if (startsImplicitFactor(p)) {
             double rhs = 0.0;
             if (!parsePower(p, &rhs)) return NO;
             if (!parserCheckFinite(p, lhs * rhs, &lhs)) return NO;
         } else {
+            p->percent = percent;
             break;
         }
+        p->percent = NO;
     }
     *out = lhs;
     return YES;
@@ -237,9 +253,10 @@ static BOOL parsePower(CalcParser *p, double *out) {
         if (!parseUnary(p, &expVal)) return NO;
         p->fault = NSMakeRange(op, 1);
         if (base < 0.0 && floor(expVal) != expVal) {
-            return parserSetError(p, @"Domain error: negative base with fractional exponent");
+            return parserSetError(p, @"A negative number has no such power");
         }
         double res = pow(base, expVal);
+        p->percent = NO;
         return parserCheckFinite(p, res, out);
     }
     *out = base;
@@ -249,6 +266,7 @@ static BOOL parsePower(CalcParser *p, double *out) {
 static BOOL parsePostfix(CalcParser *p, double *out) {
     double v = 0.0;
     if (!parsePrimary(p, &v)) return NO;
+    p->percent = NO;
 
     for (;;) {
         parserSkipWS(p);
@@ -262,9 +280,11 @@ static BOOL parsePostfix(CalcParser *p, double *out) {
                 return parserSetError(p, err ?: @"Factorial error");
             }
             v = res;
+            p->percent = NO;
         } else if (p->src[p->pos] == '%') {
             p->pos++;
-            if (!parserCheckFinite(p, v * 0.01, &v)) return NO;
+            if (!parserCheckFinite(p, v / 100, &v)) return NO;
+            p->percent = YES;
         } else {
             break;
         }
@@ -276,7 +296,7 @@ static BOOL parsePostfix(CalcParser *p, double *out) {
 static BOOL parseFuncCall(CalcParser *p, const char *name, NSRange nameRange, double *out) {
     parserSkipWS(p);
     if (p->pos >= p->len || p->src[p->pos] != '(') {
-        return parserSetError(p, [NSString stringWithFormat:@"Expected '(' after %s", name]);
+        return parserSetError(p, [NSString stringWithFormat:@"Put a bracket after %s", name]);
     }
     p->pos++; // consume '('
     double args[2] = {0.0, 0.0};
@@ -288,7 +308,7 @@ static BOOL parseFuncCall(CalcParser *p, const char *name, NSRange nameRange, do
     } else {
         for (;;) {
             if (argc >= 2) {
-                return parserSetError(p, [NSString stringWithFormat:@"Too many arguments to %s()", name]);
+                return parserSetError(p, [NSString stringWithFormat:@"%s takes fewer numbers", name]);
             }
             if (!parseExpr(p, &args[argc])) return NO;
             argc++;
@@ -301,7 +321,7 @@ static BOOL parseFuncCall(CalcParser *p, const char *name, NSRange nameRange, do
                 p->pos++;
                 break;
             }
-            return parserSetError(p, @"Mismatched parentheses");
+            return parserSetError(p, @"A bracket is missing");
         }
     }
 
@@ -310,48 +330,48 @@ static BOOL parseFuncCall(CalcParser *p, const char *name, NSRange nameRange, do
 
     p->fault = nameRange;
     if (strcasecmp(name, "rand") == 0) {
-        if (argc != 0) return parserSetError(p, @"rand() takes no arguments");
+        if (argc != 0) return parserSetError(p, @"rand() takes no number");
         *out = [p->responder generate_random_num];
         return YES;
     }
 
     // Two-argument functions
     if (strcasecmp(name, "npr") == 0) {
-        if (argc != 2) return parserSetError(p, @"nPr(n, r) requires 2 arguments");
+        if (argc != 2) return parserSetError(p, @"nPr needs two numbers, as in nPr(5, 2)");
         if (![EMResponder safePermutation:args[0] r:args[1] result:&res error:&err])
             return parserSetError(p, err);
         *out = res;
         return YES;
     }
     if (strcasecmp(name, "ncr") == 0) {
-        if (argc != 2) return parserSetError(p, @"nCr(n, r) requires 2 arguments");
+        if (argc != 2) return parserSetError(p, @"nCr needs two numbers, as in nCr(5, 2)");
         if (![EMResponder safeCombination:args[0] r:args[1] result:&res error:&err])
             return parserSetError(p, err);
         *out = res;
         return YES;
     }
     if (strcasecmp(name, "xroot") == 0) {
-        if (argc != 2) return parserSetError(p, @"xroot(x, y) requires 2 arguments");
+        if (argc != 2) return parserSetError(p, @"xroot needs two numbers, as in xroot(8, 3)");
         if (![EMResponder safeXRoot:args[0] degree:args[1] result:&res error:&err])
             return parserSetError(p, err);
         *out = res;
         return YES;
     }
     if (strcasecmp(name, "pow") == 0) {
-        if (argc != 2) return parserSetError(p, @"pow(x, y) requires 2 arguments");
+        if (argc != 2) return parserSetError(p, @"pow needs two numbers, as in pow(2, 3)");
         if (args[0] < 0.0 && floor(args[1]) != args[1])
-            return parserSetError(p, @"Domain error: negative base with fractional exponent");
+            return parserSetError(p, @"A negative number has no such power");
         return parserCheckFinite(p, pow(args[0], args[1]), out);
     }
     if (strcasecmp(name, "mod") == 0) {
-        if (argc != 2) return parserSetError(p, @"mod(x, y) requires 2 arguments");
-        if (args[1] == 0.0) return parserSetError(p, @"Modulo by zero");
-        return parserCheckFinite(p, fmod(args[0], args[1]), out);
+        if (argc != 2) return parserSetError(p, @"mod needs two numbers, as in mod(7, 3)");
+        if (args[1] == 0.0) return parserSetError(p, @"Can’t divide by zero");
+        return parserCheckFinite(p, restOf(args[0], args[1]), out);
     }
 
     // One-argument functions
     if (argc != 1) {
-        return parserSetError(p, [NSString stringWithFormat:@"%s() requires 1 argument", name]);
+        return parserSetError(p, [NSString stringWithFormat:@"%s needs one number", name]);
     }
     double x = args[0];
 
@@ -383,21 +403,21 @@ static BOOL parseFuncCall(CalcParser *p, const char *name, NSRange nameRange, do
     if (strcasecmp(name, "cosh") == 0) return parserCheckFinite(p, cosh(x), out);
     if (strcasecmp(name, "tanh") == 0) return parserCheckFinite(p, tanh(x), out);
     if (strcasecmp(name, "ln") == 0) {
-        if (x <= 0.0) return parserSetError(p, @"Domain error: ln requires positive input");
+        if (x <= 0.0) return parserSetError(p, @"ln needs a number above 0");
         return parserCheckFinite(p, log(x), out);
     }
     if (strcasecmp(name, "log") == 0 || strcasecmp(name, "log10") == 0) {
-        if (x <= 0.0) return parserSetError(p, @"Domain error: log requires positive input");
+        if (x <= 0.0) return parserSetError(p, @"log needs a number above 0");
         return parserCheckFinite(p, log10(x), out);
     }
     if (strcasecmp(name, "log2") == 0) {
-        if (x <= 0.0) return parserSetError(p, @"Domain error: log2 requires positive input");
+        if (x <= 0.0) return parserSetError(p, @"log2 needs a number above 0");
         return parserCheckFinite(p, log2(x), out);
     }
     if (strcasecmp(name, "exp") == 0) return parserCheckFinite(p, exp(x), out);
     if (strcasecmp(name, "pow10") == 0) return parserCheckFinite(p, pow(10.0, x), out);
     if (strcasecmp(name, "sqrt") == 0) {
-        if (x < 0.0) return parserSetError(p, @"Domain error: square root of negative number");
+        if (x < 0.0) return parserSetError(p, @"A negative number has no square root");
         return parserCheckFinite(p, sqrt(x), out);
     }
     if (strcasecmp(name, "cbrt") == 0) return parserCheckFinite(p, cbrt(x), out);
@@ -405,7 +425,7 @@ static BOOL parseFuncCall(CalcParser *p, const char *name, NSRange nameRange, do
     if (strcasecmp(name, "sq") == 0) return parserCheckFinite(p, x * x, out);
     if (strcasecmp(name, "cube") == 0) return parserCheckFinite(p, x * x * x, out);
     if (strcasecmp(name, "inv") == 0) {
-        if (x == 0.0) return parserSetError(p, @"Division by zero");
+        if (x == 0.0) return parserSetError(p, @"Can’t divide by zero");
         return parserCheckFinite(p, 1.0 / x, out);
     }
     if (strcasecmp(name, "fact") == 0) {
@@ -416,12 +436,12 @@ static BOOL parseFuncCall(CalcParser *p, const char *name, NSRange nameRange, do
     if (strcasecmp(name, "ceil") == 0) return parserCheckFinite(p, ceil(x), out);
     if (strcasecmp(name, "round") == 0) return parserCheckFinite(p, round(x), out);
 
-    return parserSetError(p, [NSString stringWithFormat:@"Unknown function '%s'", name]);
+    return parserSetError(p, [NSString stringWithFormat:@"Calculator does not know “%s”", name]);
 }
 
 static BOOL parsePrimary(CalcParser *p, double *out) {
     parserSkipWS(p);
-    if (p->pos >= p->len) return parserSetError(p, @"Unexpected end of expression");
+    if (p->pos >= p->len) return parserSetError(p, @"Something is missing at the end");
 
     unsigned char c = (unsigned char)p->src[p->pos];
 
@@ -432,7 +452,7 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
         if (!parseExpr(p, &v)) return NO;
         parserSkipWS(p);
         if (p->pos >= p->len || p->src[p->pos] != ')') {
-            return parserSetError(p, @"Mismatched parentheses");
+            return parserSetError(p, @"A bracket is missing");
         }
         p->pos++;
         *out = v;
@@ -444,7 +464,7 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
         const char *start = p->src + p->pos;
         char *end = NULL;
         double v = strtod(start, &end);
-        if (end == start) return parserSetError(p, @"Invalid number");
+        if (end == start) return parserSetError(p, @"This is not a number");
         p->fault = NSMakeRange(p->pos, end - start);
         p->pos = (size_t)(end - p->src);
         return parserCheckFinite(p, v, out);
@@ -459,7 +479,7 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
         size_t nlen = p->pos - start;
         if (nlen >= 32) {
             p->fault = NSMakeRange(start, nlen);
-            return parserSetError(p, @"Identifier too long");
+            return parserSetError(p, @"Calculator does not know this word");
         }
         char ident[32];
         memcpy(ident, p->src + start, nlen);
@@ -478,10 +498,10 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
             *out = p->hasAnswer ? p->lastAnswer : 0.0;
             return YES;
         }
-        return parserSetError(p, [NSString stringWithFormat:@"Unknown symbol '%s'", ident]);
+        return parserSetError(p, [NSString stringWithFormat:@"Calculator does not know “%s”", ident]);
     }
 
-    return parserSetError(p, [NSString stringWithFormat:@"Unexpected character '%c'", c]);
+    return parserSetError(p, [NSString stringWithFormat:@"“%c” does not fit here", c]);
 }
 
 // ============================================================================
@@ -592,12 +612,12 @@ static NSString *prepareInput(NSString *expr, BOOL paste, CalcInput *input, NSRa
         }
         if (!token) {
             if (fault) *fault = [expr rangeOfComposedCharacterSequenceAtIndex:i];
-            return @"Unsupported character";
+            return @"Calculator can’t use this character";
         }
         while (*token) {
             if (input->length == LMCalcExpressionLimit) {
                 if (fault) *fault = NSMakeRange(i, [expr length] - i);
-                return @"Expression too long";
+                return @"This calculation is too long";
             }
             input->offsets[input->length] = i;
             input->bytes[input->length++] = *token++;
@@ -623,7 +643,9 @@ static NSString *prepareInput(NSString *expr, BOOL paste, CalcInput *input, NSRa
 
     double mag = fabs(value);
     char buf[64];
-    if (mag >= 1e12 || mag < 1e-7) {
+    if (mag >= 1e12 && mag < 1e15 && value == round(value)) {
+        snprintf(buf, sizeof(buf), "%.0f", value); // every digit is known
+    } else if (mag >= 1e12 || mag < 1e-7) {
         snprintf(buf, sizeof(buf), "%.10g", value);
     } else {
         // Snap near-integers within 1e-12 to clean integers (e.g., sin(30)*2 = 1)
@@ -672,7 +694,7 @@ static NSString *prepareInput(NSString *expr, BOOL paste, CalcInput *input, NSRa
     NSString *trimmed = [expr stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (![trimmed length]) {
         errorRange = NSMakeRange([expr length], 0);
-        if (outError) *outError = @"Enter an expression";
+        if (outError) *outError = @"Enter a calculation";
         return NO;
     }
 
@@ -686,11 +708,11 @@ static NSString *prepareInput(NSString *expr, BOOL paste, CalcInput *input, NSRa
 
     double val = 0.0;
     if (!parseExpr(&p, &val)) {
-        if (!p.error) parserSetError(&p, @"Invalid expression");
+        if (!p.error) parserSetError(&p, @"Calculator does not understand this");
     } else {
         parserSkipWS(&p);
         if (p.pos < p.len)
-            parserSetError(&p, [NSString stringWithFormat:@"Unexpected token near '%s'", p.src + p.pos]);
+            parserSetError(&p, [NSString stringWithFormat:@"This does not fit here: %s", p.src + p.pos]);
     }
     if (p.error) {
         NSRange span = p.fault;

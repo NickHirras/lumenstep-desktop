@@ -941,8 +941,8 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
         return;
     }
     if (error) {
-        NSString *remedy = @"Use a nonzero divisor";
-        if ([error isEqual:@"Division by zero"] && NSWidth(line) > LMLayoutDetailMin*textScale)
+        NSString *remedy = @"Divide by another number";
+        if ([error isEqual:@"Can’t divide by zero"] && NSWidth(line) > LMLayoutDetailMin*textScale)
             label(remedy, line, LMTypeLabelSize*textScale, NO, p.mutedStrong, NSLeftTextAlignment);
         label(error, line, LMTypeLabelSize*textScale, YES, danger, NSRightTextAlignment);
     }
@@ -1469,7 +1469,7 @@ static NSString *chainAnswer(double value, NSString *op) {
             text = chainAnswer([engine lastAnswer],text);
     }
     if (length-r.length+[text length] > LMCalcExpressionLimit) {
-        [self flashToast:@"Expression too long"];
+        [self flashToast:@"This calculation is too long"];
         return NO;
     }
     if (!type || !typing || r.length || typingEnd != r.location)
@@ -1574,7 +1574,7 @@ static NSString *chainAnswer(double value, NSString *op) {
         [surface showValue];
         [surface announce:fmt];
     } else {
-        [self setError:err ?: @"Invalid expression"];
+        [self setError:err ?: @"Calculator does not understand this"];
         problem = [engine errorRange];
         if (problem.location != NSNotFound) {
             problem.location = MIN(problem.location,[expression length]);
@@ -1731,13 +1731,13 @@ static NSString *chainAnswer(double value, NSString *op) {
 - (void)changeMemory:(BOOL)add {
     double value;
     if (![self currentValueForMemory:&value]) {
-        [self setError:@"Complete the expression first"];
+        [self setError:@"Complete the calculation first"];
         [surface refresh];
         return;
     }
     double next = [engine memoryValue] + (add ? value : -value);
     if (!isfinite(next)) {
-        [self setError:@"Memory overflow"];
+        [self setError:@"The result is too large"];
         [surface refresh];
         return;
     }

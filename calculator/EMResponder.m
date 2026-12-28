@@ -34,11 +34,11 @@ static double halfTurn(AngleType type) {
 
 static BOOL checkFinite(double v, double *out, NSString **err) {
     if (isnan(v)) {
-        if (err) *err = @"Undefined result";
+        if (err) *err = @"This has no result";
         return NO;
     }
     if (isinf(v)) {
-        if (err) *err = @"Result overflow";
+        if (err) *err = @"The result is too large";
         return NO;
     }
     if (out) *out = (v == 0.0) ? 0.0 : v;
@@ -98,7 +98,7 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
 
 - (void)setCurrentValue:(double)num {
     if (isnan(num) || isinf(num)) {
-        [self setErrorMessage:@"Invalid number"];
+        [self setErrorMessage:@"This is not a number"];
         return;
     }
     [self clearError];
@@ -220,7 +220,7 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
             break;
         case DIVIDE_OP:
             if (current_value == 0.0) {
-                err = @"Division by zero";
+                err = @"Can’t divide by zero";
                 ok = NO;
             } else {
                 ok = checkFinite(previous_value / current_value, &res, &err);
@@ -228,7 +228,7 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
             break;
         case EXPONENT_OP:
             if (previous_value < 0.0 && floor(current_value) != current_value) {
-                err = @"Domain error: negative base with fractional exponent";
+                err = @"A negative number has no such power";
                 ok = NO;
             } else {
                 ok = checkFinite(pow(previous_value, current_value), &res, &err);
@@ -239,7 +239,7 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
             break;
         case MOD_OP:
             if (current_value == 0.0) {
-                err = @"Modulo by zero";
+                err = @"Can’t divide by zero";
                 ok = NO;
             } else {
                 ok = checkFinite(fmod(previous_value, current_value), &res, &err);
@@ -304,7 +304,7 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
 - (void)square_root {
     [self clearError];
     if (current_value < 0.0) {
-        [self setErrorMessage:@"Domain error: square root of negative number"];
+        [self setErrorMessage:@"A negative number has no square root"];
     } else {
         current_value = sqrt(current_value);
     }
@@ -320,7 +320,7 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
 - (void)ln {
     [self clearError];
     if (current_value <= 0.0) {
-        [self setErrorMessage:@"Domain error: ln requires positive input"];
+        [self setErrorMessage:@"ln needs a number above 0"];
     } else {
         current_value = log(current_value);
     }
@@ -330,7 +330,7 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
 - (void)logarithm {
     [self clearError];
     if (current_value <= 0.0) {
-        [self setErrorMessage:@"Domain error: log requires positive input"];
+        [self setErrorMessage:@"log needs a number above 0"];
     } else {
         current_value = log10(current_value);
     }
@@ -377,7 +377,7 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
 - (void)inverse {
     [self clearError];
     if (current_value == 0.0) {
-        [self setErrorMessage:@"Division by zero"];
+        [self setErrorMessage:@"Can’t divide by zero"];
     } else {
         double res = 0.0;
         NSString *err = nil;
@@ -497,15 +497,15 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
 
 + (BOOL)safeFactorial:(double)n result:(double *)outVal error:(NSString **)err {
     if (isnan(n) || isinf(n)) {
-        if (err) *err = @"Invalid factorial argument";
+        if (err) *err = @"This has no factorial";
         return NO;
     }
     if (n > 170.0) {
-        if (err) *err = @"Factorial overflow (max 170!)";
+        if (err) *err = @"The result is too large (170! is the limit)";
         return NO;
     }
     if (n < 0.0 && fabs(n - round(n)) < 1e-12) {
-        if (err) *err = @"Domain error: factorial of negative integer";
+        if (err) *err = @"A negative number has no factorial";
         return NO;
     }
     if (n >= 0.0 && fabs(n - round(n)) < 1e-12) {
@@ -522,11 +522,11 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
 + (BOOL)safePermutation:(double)n r:(double)r result:(double *)outVal error:(NSString **)err {
     if (isnan(n) || isnan(r) || n < 0.0 || r < 0.0 || r > n ||
         fabs(n - round(n)) > 1e-12 || fabs(r - round(r)) > 1e-12) {
-        if (err) *err = @"Domain error: nPr requires integers 0 ≤ r ≤ n";
+        if (err) *err = @"nPr needs whole numbers, the larger first";
         return NO;
     }
     if (n > 1000000.0) {
-        if (err) *err = @"Result overflow";
+        if (err) *err = @"The result is too large";
         return NO;
     }
     long long ni = llround(n);
@@ -535,7 +535,7 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
     for (long long i = 0; i < ri; i++) {
         acc *= (double)(ni - i);
         if (isinf(acc)) {
-            if (err) *err = @"Result overflow";
+            if (err) *err = @"The result is too large";
             return NO;
         }
     }
@@ -545,11 +545,11 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
 + (BOOL)safeCombination:(double)n r:(double)r result:(double *)outVal error:(NSString **)err {
     if (isnan(n) || isnan(r) || n < 0.0 || r < 0.0 || r > n ||
         fabs(n - round(n)) > 1e-12 || fabs(r - round(r)) > 1e-12) {
-        if (err) *err = @"Domain error: nCr requires integers 0 ≤ r ≤ n";
+        if (err) *err = @"nCr needs whole numbers, the larger first";
         return NO;
     }
     if (n > 1000000.0) {
-        if (err) *err = @"Result overflow";
+        if (err) *err = @"The result is too large";
         return NO;
     }
     long long ni = llround(n);
@@ -559,7 +559,7 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
     for (long long i = 1; i <= ri; i++) {
         acc = (acc * (double)(ni - ri + i)) / (double)i;
         if (isinf(acc)) {
-            if (err) *err = @"Result overflow";
+            if (err) *err = @"The result is too large";
             return NO;
         }
     }
@@ -568,14 +568,14 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
 
 + (BOOL)safeXRoot:(double)x degree:(double)y result:(double *)outVal error:(NSString **)err {
     if (y == 0.0) {
-        if (err) *err = @"Domain error: zeroth root is undefined";
+        if (err) *err = @"There is no root of degree 0";
         return NO;
     }
     if (x < 0.0) {
         if (fabs(y - round(y)) < 1e-12 && (llabs(llround(y)) % 2 == 1)) {
             return checkFinite(-pow(-x, 1.0 / y), outVal, err);
         }
-        if (err) *err = @"Domain error: even root of negative number";
+        if (err) *err = @"A negative number has no such root";
         return NO;
     }
     return checkFinite(pow(x, 1.0 / y), outVal, err);
@@ -607,7 +607,7 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
     double r = [self toRadians:x angleType:aType];
     double c = cos(r);
     if (fabs(remainder(x,halfTurn(aType))) == halfTurn(aType)/2 || c == 0) {
-        if (err) *err = @"Domain error: tangent undefined";
+        if (err) *err = @"The tangent has no value here";
         return NO;
     }
     return checkFinite(fmod(x,halfTurn(aType)) == 0 ? 0 : sin(r)/c, outVal, err);
@@ -615,7 +615,7 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
 
 + (BOOL)safeArcsine:(double)x angleType:(AngleType)aType result:(double *)outVal error:(NSString **)err {
     if (x < -1.0 || x > 1.0) {
-        if (err) *err = @"Domain error: asin input must be in [-1, 1]";
+        if (err) *err = @"asin needs a number from −1 to 1";
         return NO;
     }
     return checkFinite([self fromRadians:asin(x) angleType:aType], outVal, err);
@@ -623,7 +623,7 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
 
 + (BOOL)safeArccosine:(double)x angleType:(AngleType)aType result:(double *)outVal error:(NSString **)err {
     if (x < -1.0 || x > 1.0) {
-        if (err) *err = @"Domain error: acos input must be in [-1, 1]";
+        if (err) *err = @"acos needs a number from −1 to 1";
         return NO;
     }
     return checkFinite([self fromRadians:acos(x) angleType:aType], outVal, err);

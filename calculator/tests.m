@@ -208,7 +208,23 @@ int main(void) {
     checkEval(eng, @"3(4+5)", 27.0, 1e-12, "implicit multiplication 3(4+5) = 27");
     checkEval(eng, @"sin(30) + sqrt(16) × 3", 12.5, 1e-12, "unicode mul + trig + sqrt");
     checkEval(eng, @"ans * 2", 25.0, 1e-12, "ans reference = 25");
-    checkEval(eng, @"5! + 10%", 120.1, 1e-12, "postfix factorial and percent");
+    checkEval(eng, @"5! + 10%", 132, 1e-12, "postfix factorial and percent");
+    // A percentage that is added or taken away is a part of what is there.
+    checkEval(eng, @"200+10%", 220, 0, "a tenth more");
+    checkEval(eng, @"80-25%", 60, 0, "a quarter less");
+    checkEval(eng, @"100+10%+10%", 121, 1e-12, "percentages follow each other");
+    checkEval(eng, @"200*10%", 20, 0, "ten percent of 200");
+    checkEval(eng, @"50+10%*2", 50.2, 1e-12, "a percentage in a product stays a number");
+    checkEval(eng, @"50+(10%)", 50.1, 1e-12, "a percentage in brackets stays a number");
+    checkEval(eng, @"10%+5", 5.1, 1e-12, "a percentage first");
+    checkEval(eng, @"7%", 0.07, 0, "a percentage alone is exact");
+    // The rounding of the parts must not show in the result.
+    checkEval(eng, @"0.1+0.2-0.3", 0, 0, "nothing is left of tenths");
+    checkEval(eng, @"1-0.9-0.1", 0, 0, "nothing is left of one");
+    checkEval(eng, @"0.3 mod 0.1", 0, 0, "no rest among tenths");
+    checkEval(eng, @"1e-20+1e-21", 1.1e-20, 1e-30, "tiny sums stay");
+    checkBool([[LMCalcEngine formatNumber:123456789000001.0] isEqual:@"123456789000001"], "large whole numbers keep their digits");
+    checkBool([[LMCalcEngine formatNumber:1e15] isEqual:@"1e+15"], "very large numbers use powers of ten");
     checkEval(eng, @"nCr(10, 3)", 120.0, 1e-12, "nCr(10, 3) = 120");
     checkEval(eng, @"nPr(6, 3)", 120.0, 1e-12, "nPr(6, 3) = 120");
     checkEval(eng, @"xroot(-27, 3)", -3.0, 1e-12, "odd xroot(-27, 3) = -3");
