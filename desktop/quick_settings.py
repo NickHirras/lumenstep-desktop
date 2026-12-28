@@ -493,7 +493,7 @@ class QuickSettingsControls:
         focus = focus_ctrl.status() if focus_ctrl is not None else {
             'active': False, 'paused': False, 'label': 'Focus', 'remaining_seconds': 0,
         }
-        sharing = bool(getattr(notices, 'sharing_privacy', False)) if notices is not None else False
+        sharing = bool(notices.private()) if notices is not None else False
         return {
             'dnd': dnd,
             'dndIndefinite': bool(dnd and rem == 0 and getattr(notices, '_dnd', False)),

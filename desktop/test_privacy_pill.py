@@ -575,6 +575,20 @@ def _run_integration(shell_ui: str) -> None:
         send_dbus_notification('Confidential message during share')
         pump(0.6)
         assert desktop.notifications.cue is None, f'Notification cue must be suppressed during sharing: {desktop.notifications.cue}'
+        # Continuity follows the same answer: what a phone sends now shows nowhere until sharing ends.
+        phone = desktop.continuity
+        assert phone.sharing_privacy is True, 'Continuity must follow screen sharing'
+        photo = phone.downloads_dir / 'Holiday.png'
+        photo.parent.mkdir(parents=True, exist_ok=True)
+        photo.write_bytes(b'\x89PNG\r\n\x1a\n')
+        phone.enabled = True
+        phone._paired_peers['pixel'] = {'id': 'pixel', 'name': 'Pixel 9', 'source': 'fixture'}
+        phone.receive_file('pixel', photo.as_uri())
+        pump(0.4)
+        assert desktop.notifications.cue is None and phone.snapshot()['latestDrop'] is None
+        waiting = [e for e in desktop.notifications.entries.values() if e.summary == 'Received Holiday.png']
+        assert len(waiting) == 1 and not waiting[0].seen, waiting
+        assert desktop.settings.quick_settings._modes_state()['sharingPrivacy'] is True
         print(f'[{shell_ui}] 3. Simultaneous Mic+Camera+Screen and automatic sharing DND verified')
 
         # 3. Capture Light & Dark screenshots of Privacy Pill + open Privacy Popover
@@ -602,6 +616,15 @@ def _run_integration(shell_ui: str) -> None:
         desktop.privacy.stop_sharing()
         pump(3.0, lambda: 'screen' not in desktop.privacy.snapshot()['active_caps'])
         assert desktop.notifications.sharing_privacy is False, 'Sharing privacy must clear once screen share ends'
+        assert phone.sharing_privacy is False and phone.snapshot()['latestDrop']['filename'] == 'Holiday.png'
+        # A recording of our own counts as well, paused too, and a presentation.
+        for state in ('recording', 'paused', 'idle'):
+            desktop.capture._set_state(state)
+            assert phone.sharing_privacy is (state != 'idle'), state
+        (runtime / 'presenting').touch()
+        pump(2.0, lambda: phone.sharing_privacy)
+        (runtime / 'presenting').unlink()
+        pump(2.0, lambda: not phone.sharing_privacy)
         print(f'[{shell_ui}] 5. Stop Sharing cleared screen share and sharing DND')
 
         # 5. End remaining Mic + Camera streams -> verify 5-second Recent-access linger then hidden

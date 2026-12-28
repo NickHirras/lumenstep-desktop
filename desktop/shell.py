@@ -359,6 +359,7 @@ class Desktop:
             on_pairing=self._on_continuity_pairing,
         )
         self.settings.attach_continuity(self.continuity)
+        self.continuity.set_sharing_privacy(self.notifications.private())
         self.casting = CastingService(
             enabled=PERSONAL,
             desktop=self,

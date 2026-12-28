@@ -43,6 +43,9 @@ class _FakeNotices:
         self.history = None
         self.calls = []
 
+    def private(self):
+        return self.sharing_privacy
+
     def set_preference(self, key, value):
         self.calls.append(('pref', key, value))
         if key == 'dnd':

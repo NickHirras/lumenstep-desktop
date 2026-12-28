@@ -323,6 +323,18 @@ class ContinuityUnitTests(unittest.TestCase):
         svc.set_enabled(False)
         self.assertEqual((svc.snapshot()['nearbyDevices'], svc.snapshot()['service']), ([], ''))
 
+    def test_a_file_that_comes_while_the_screen_is_shared_waits(self):
+        kde, svc = self._paired()
+        photo = self.downloads / 'Holiday.png'
+        photo.write_bytes(self._minimal_png())
+        svc.set_sharing_privacy(True)
+        svc.receive_file('pixel', photo.as_uri())
+        self.assertIsNone(svc.snapshot()['latestDrop'])
+        # Notifications keeps it, and shows nothing until sharing ends.
+        self.assertEqual([n['summary'] for n in self.desktop.notifications.notices.values()], ['Received Holiday.png'])
+        svc.set_sharing_privacy(False)
+        self.assertEqual(svc.snapshot()['latestDrop']['filename'], 'Holiday.png')
+
     def test_files_go_through_kde_connect_and_a_failure_is_said(self):
         kde, svc = self._paired()
         photo, plan = self.base / 'My photo.jpg', self.base / 'Plan.txt'

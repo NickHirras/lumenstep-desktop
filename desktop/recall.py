@@ -408,7 +408,8 @@ class RecallIndex:
     """Incremental FTS5 index over local notes, PDFs and first-party app stores."""
 
     def __init__(self, *, home_dir: Path | None = None, runtime_dir: Path | None = None,
-                 state_dir: Path | None = None, personal: bool = False):
+                 state_dir: Path | None = None, personal: bool = False, private=None):
+        self.private = private      # says whether the screen is shared; other programs only see the markers
         self.home_dir = Path(home_dir if home_dir is not None else Path.home()).resolve()
         self.runtime_dir = Path(runtime_dir) if runtime_dir is not None else lumen_mcp.default_runtime_dir()
         self.lock_path = self.runtime_dir / 'locked'
@@ -541,7 +542,8 @@ class RecallIndex:
     def _check_unlocked(self) -> None:
         if self.lock_path.exists():
             raise PermissionError('Desktop session is locked')
-        if (self.runtime_dir / 'sharing').exists() or (self.runtime_dir / 'presenting').exists():
+        if ((self.runtime_dir / 'sharing').exists() or (self.runtime_dir / 'presenting').exists()
+                or (self.private is not None and self.private())):
             raise PermissionError('Desktop content is private')
 
     # Sources

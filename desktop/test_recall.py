@@ -58,6 +58,17 @@ class RecallFixture(unittest.TestCase):
         self.addCleanup(index.close)
         return index
 
+    def test_nothing_is_found_while_the_shell_says_the_screen_is_shared(self):
+        # A browser that shares the screen leaves no marker. Only the shell sees it.
+        self.write('LumenStep/Documents/Plan.txt', 'the harbor plan')
+        shared = []
+        index = RecallIndex(home_dir=self.home, runtime_dir=self.run_dir, personal=True, private=lambda: bool(shared))
+        self.addCleanup(index.close)
+        self.assertTrue(self.fill(index).search('harbor'))
+        shared.append(1)
+        with self.assertRaisesRegex(PermissionError, 'private'):
+            index.search('harbor')
+
     def fill(self, index):
         for _ in range(200):
             if index.refresh()['complete']:

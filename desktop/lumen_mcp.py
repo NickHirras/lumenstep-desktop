@@ -6886,8 +6886,10 @@ class MCPController:
         raw_limit = args.get('limit')
         with self._recall_lock:
             if self._recall is None:
+                notices = getattr(self.desktop, 'notifications', None)
                 self._recall = recall.RecallIndex(
-                    home_dir=self.home_dir, runtime_dir=self.runtime_dir, personal=self.personal)
+                    home_dir=self.home_dir, runtime_dir=self.runtime_dir, personal=self.personal,
+                    private=notices.private if notices is not None else None)
         results = self._recall.search(
             query,
             kinds=kinds,

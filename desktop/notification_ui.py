@@ -299,6 +299,7 @@ class Notifications(Store):
                 or bool(getattr(self, 'sharing_privacy', False)))
 
     def private(self):
+        """Is the screen shared, cast, presented or recorded? The one answer that all of the shell follows."""
         return self.external_sharing() or self.desktop.capture.state != 'idle'
 
     def hidden(self, surface):
@@ -308,6 +309,9 @@ class Notifications(Store):
         return self.private() and (not demo or surface not in demo.visible())
 
     def sync_presentation(self):
+        continuity = getattr(self.desktop, 'continuity', None)
+        if continuity is not None:
+            continuity.set_sharing_privacy(self.private())
         # Keep private() asserted for automation, IPC, jobs and background
         # work. Only named views consume the temporary presentation choices.
         demo = getattr(self.desktop.capture, 'demo', None)

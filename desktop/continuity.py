@@ -584,8 +584,9 @@ class ContinuityService:
             self.on_change()
 
     def _post_drop_completed_notice(self, rec: dict) -> None:
-        if self.locked or self.sharing_privacy:
+        if self.locked:
             return
+        # While the screen is shared, Notifications shows no banner and hides its list. The file waits there.
         host = getattr(self.desktop, 'notifications', None) if self.desktop is not None else None
         if host is None:
             return
