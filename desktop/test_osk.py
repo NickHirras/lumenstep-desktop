@@ -107,6 +107,11 @@ class OSKUnitTests(unittest.TestCase):
         svc.handle_swipe(svc.engine.ideal_swipe_path('hello'))
         self.assertEqual(sent, [])
 
+        # As real fields report themselves (measured): GTK and WebKit, Qt, and Qt's many-line text.
+        for purpose, hint, hides in ((8, 0xc0, True), (0, 0xc0, True), (9, 0, True), (0, 0x207, False)):
+            svc._handle_helper_event({'type': 'ime', 'active': True, 'purpose': purpose, 'hint': hint})
+            self.assertEqual((svc.hides_text(), svc._predictions_active()), (hides, not hides))
+
         # Terminal auto-shows Linux modifier row and suppresses predictions.
         svc._handle_helper_event({'type': 'ime', 'active': True, 'purpose': osk_mod.PURPOSE_TERMINAL, 'hint': 0})
         self.assertTrue(svc._show_modifiers())

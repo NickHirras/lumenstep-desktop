@@ -555,6 +555,7 @@ class DictationUnitTests(unittest.TestCase):
             ctrl._last_stream_at = 0
             ctrl._last_decoded_bytes = 0
             ctrl._session_seq = 1
+            ctrl._field_known = True
             ctrl._active_utterance_text = 'Once upon a time'
             ctrl._unsealed_context_raw = ''
             ctrl.state = 'listening'
@@ -693,6 +694,58 @@ class DictationUnitTests(unittest.TestCase):
             ])
         finally:
             srv_doc.close()
+
+    def test_an_app_that_does_not_answer_is_not_typed_into(self):
+        # It is one of ours, so it would have said whether the field is private.
+        pid = os.getpid()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+            listener.bind(f'\0lumen-dictation-{pid}'.encode('ascii'))
+            listener.listen(1)
+            self.assertEqual(dictation._NativeDictationTarget.connect(pid), (None, 'silent'))
+            self.assertEqual(dictation._NativeDictationTarget.connect_focused(pid), (None, 'silent'))
+
+    def test_password_fields_of_other_apps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            windows = [{'id': 1, 'pid': os.getpid(), 'app_id': 'browser', 'focused': True}]
+            desktop = MagicMock(layers=None, privacy=None, activities=None)
+            desktop.switcher.live_windows = windows
+            desktop.osk.hides_text.return_value = True
+            ready = {'backend': 'whisper_cpu', 'label': 'Small', 'ready': True, 'selected_ready': True,
+                     'model': 'small.en', 'config': {}}
+            with patch.object(dictation, 'discover_backend', return_value=ready), \
+                    patch.object(dictation, 'test_mode_enabled', return_value=False), \
+                    patch.object(dictation, 'probe_default_source', return_value=('mic', False, True)), \
+                    patch.object(dictation.focused_field, 'hides_text', return_value=False) as bus:
+                ctrl = dictation.DictationController(
+                    desktop, out_dir=Path(tmp), runtime_dir=Path(tmp), pref_path=Path(tmp) / 'prefs.json',
+                    whisper_dir=Path(tmp) / 'whisper', personal=False)
+                ctrl.config.enabled = True
+                ctrl.recorder.start = MagicMock(return_value=None)
+
+                # The input method says so: the microphone is never opened.
+                self.assertFalse(ctrl.start())
+                ctrl.recorder.start.assert_not_called()
+                self.assertIn('password', ctrl.snapshot()['note'])
+
+                # Only the accessibility bus knows: nothing is typed before its answer, and then it stops.
+                desktop.osk.hides_text.return_value = False
+                bus.return_value = True
+                self.assertTrue(ctrl.start())
+                self.assertFalse(ctrl._field_known)
+                for _ in range(100):
+                    if ctrl.state == 'idle':
+                        break
+                    time.sleep(.01)
+                    ctrl._on_active_tick()
+                self.assertEqual(ctrl.state, 'idle')
+                self.assertIn('password', ctrl.snapshot()['note'])
+
+                # The keyboard moves to a password field of the same window.
+                bus.return_value = None
+                self.assertTrue(ctrl.start())
+                ctrl.on_private_field()
+                self.assertEqual(ctrl.state, 'idle')
+                self.assertIn('password', ctrl.snapshot()['note'])
 
     def test_opt_in_default_and_command_privacy(self):
         with tempfile.TemporaryDirectory() as tmp:

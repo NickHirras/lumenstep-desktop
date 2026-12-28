@@ -30,18 +30,17 @@ TERMINAL_APPS = frozenset({
     'LumenTerminal', 'lumen-terminal', 'foot', 'xterm', 'kitty', 'alacritty',
     'org.gnome.Terminal', 'ProjectCenter', 'lumen-projectcenter',
 })
-# zwp_text_input_v3 content purpose enums
-PURPOSE_PASSWORD = 9
-PURPOSE_PIN = 10
-PURPOSE_TERMINAL = 12
-PURPOSE_NUMBER = 2
-PURPOSE_DIGITS = 3
+# content_purpose and content_hint of zwp_text_input_v3, as the protocol numbers them
+PURPOSE_DIGITS = 2
+PURPOSE_NUMBER = 3
 PURPOSE_PHONE = 4
-PURPOSE_EMAIL = 6
 PURPOSE_URL = 5
-HINT_SENSITIVE_DATA = 0x200
-HINT_AUTO_CAPITALIZATION = 0x4
-HINT_SPELLCHECK = 0x1
+PURPOSE_EMAIL = 6
+PURPOSE_PASSWORD = 8
+PURPOSE_PIN = 9
+PURPOSE_TERMINAL = 13
+HINT_HIDDEN_TEXT = 0x40
+HINT_SENSITIVE_DATA = 0x80
 
 KEYSYM_MAP: dict[str, str] = {
     'Escape': 'Escape',
@@ -275,12 +274,15 @@ class OSKService:
     def _is_terminal_focus(self) -> bool:
         return self.ime_purpose == PURPOSE_TERMINAL or self.active_app in TERMINAL_APPS
 
-    def _is_sensitive_focus(self) -> bool:
+    def hides_text(self) -> bool:
+        """The focused field hides or must not keep what is typed. Qt and web pages only give the hint."""
         return (
             self.ime_purpose in (PURPOSE_PASSWORD, PURPOSE_PIN)
-            or bool(self.ime_hint & HINT_SENSITIVE_DATA)
-            or self.locked
+            or bool(self.ime_hint & (HINT_HIDDEN_TEXT | HINT_SENSITIVE_DATA))
         )
+
+    def _is_sensitive_focus(self) -> bool:
+        return self.hides_text() or self.locked
 
     def _show_modifiers(self) -> bool:
         if self.modifiers_override is not None:
@@ -477,6 +479,10 @@ class OSKService:
         if self.ime_active != was_active:
             self.manual_hidden_for_focus = False
             self._reset_word_buffer()
+        if self.hides_text():
+            dictation = getattr(self.desktop, 'dictation', None)
+            if dictation is not None:
+                dictation.on_private_field()
         self._sync_candidates()
         self._evaluate_visibility()
         if self.visible:
@@ -533,7 +539,7 @@ class OSKService:
         if not self.output:
             return
         self.visible = True
-        if self.ime_purpose in (PURPOSE_PASSWORD, PURPOSE_PIN, PURPOSE_TERMINAL):
+        if self.hides_text() or self.ime_purpose == PURPOSE_TERMINAL:
             self.shift_state = 0
         elif self.prefs.get('auto_capitalize', True) and not self.current_word and not self.prev_word:
             self.shift_state = 1

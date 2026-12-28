@@ -27,6 +27,8 @@ import unicodedata
 import urllib.request
 import wave
 
+import focused_field
+
 try:
     import gi
     gi.require_version('Gdk', '3.0')
@@ -1876,6 +1878,10 @@ class ModelInstaller:
 # PulseAudio / PipeWire Live Capture into 0600 WAV + Mute Probe
 # ---------------------------------------------------------------------------
 
+PRIVATE_FIELD_NOTE = 'Voice Dictation is disabled in password fields.'
+FIELD_SECONDS = .5  # how often the field is looked at again while dictating
+
+
 class LatestProbe:
     """Asks the sound system on a thread of its own. The shell's main thread takes the newest answer."""
 
@@ -2229,7 +2235,7 @@ class _NativeDictationTarget:
         has_window_list: bool = False,
         discover_fn=None,
         cmdline_reader=None,
-    ) -> tuple['_NativeDictationTarget | None', bool]:
+    ) -> tuple['_NativeDictationTarget | None', bool | str]:
         """Connect safely to the focused native GNUstep app without ever hijacking background windows."""
         # Tier 1: Authoritative compositor PID (`labwc` `session_windows`).
         # Only connect to `preferred_pid` — if it is a non-GNUstep app (e.g. terminal/browser), fall back to wtype.
@@ -2252,7 +2258,7 @@ class _NativeDictationTarget:
                 if blocked:
                     if app_matched is not None:
                         app_matched.close()
-                    return None, True
+                    return None, blocked
                 if target is None:
                     continue
                 if getattr(target, 'seat_focused', False):
@@ -2272,7 +2278,7 @@ class _NativeDictationTarget:
             if blocked:
                 for prev in fallback_targets:
                     prev.close()
-                return None, True
+                return None, blocked
             if target is None:
                 continue
             if getattr(target, 'seat_focused', False):
@@ -2287,8 +2293,8 @@ class _NativeDictationTarget:
         return None, False
 
     @classmethod
-    def connect(cls, pid: int, *, require_focused_if_blocked: bool = False) -> tuple['_NativeDictationTarget | None', bool]:
-        """Return (target_or_none, blocked_by_private_field)."""
+    def connect(cls, pid: int, *, require_focused_if_blocked: bool = False) -> tuple['_NativeDictationTarget | None', bool | str]:
+        """Return (target_or_none, blocked). Blocked is True in a private field, 'silent' when the app does not answer."""
         if not isinstance(pid, int) or pid <= 1:
             return None, False
         s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -2300,7 +2306,11 @@ class _NativeDictationTarget:
             if peer_uid != os.getuid() or peer_pid != pid:
                 s.close()
                 return None, False
-            hello = s.recv(4096)
+            try:
+                hello = s.recv(4096)
+            except TimeoutError:
+                s.close()
+                return None, 'silent'  # One of ours, and it cannot say whether the field is private.
             if not hello:
                 s.close()
                 return None, False
@@ -2594,6 +2604,7 @@ class DictationController:
             on_update=self._emit_settings_change,
         )
         self._source_watch = LatestProbe(self._source_status)
+        self._field_watch, self._field_known, self._field_asked_at = None, True, 0.0
         # A recording is deleted as soon as its words are out. One is left only if the shell was cut off.
         for left in (self.runtime_dir / WAV_DIR_NAME).glob('dictation-*.wav'):
             cleanup_wav(left)
@@ -2822,6 +2833,27 @@ class DictationController:
         if nt is not None:
             nt.close()
 
+    def on_private_field(self) -> None:
+        """The keyboard went to a field that hides what is typed: stop, and type nothing there."""
+        if self.state != 'idle' and self._native_target is None:
+            self.abort(reason='private')
+            self._last_note = PRIVATE_FIELD_NOTE
+            self._emit_settings_change()
+
+    def _look_at_field(self) -> bool:
+        """Take the newest answer about the field. True when it is safe to type."""
+        now = time.monotonic()
+        if self._field_watch is None or (self._field_known and now - self._field_asked_at < FIELD_SECONDS):
+            return self._field_known
+        self._field_asked_at = now
+        answer = self._field_watch.take()
+        if answer is not None:
+            self._field_known = True
+            if answer[0]:
+                self.on_private_field()
+                return False
+        return self._field_known
+
     def on_focus_changed(self, new_window_id) -> None:
         """Immediately abort active capture if keyboard focus moves to another window."""
         if self.state == 'idle':
@@ -3027,11 +3059,19 @@ class DictationController:
             focused_app_id=focused_app_id,
             has_window_list=has_window_list,
         )
-        if blocked_private:
+        osk = getattr(self.desktop, 'osk', None)
+        if blocked_private or (native_target is None and osk is not None and osk.hides_text()):
             self._last_error = ''
-            self._last_note = 'Voice Dictation is disabled in password fields.'
+            self._last_note = ('This app is not answering. Wait until it does, then dictate again.'
+                               if blocked_private == 'silent' else PRIVATE_FIELD_NOTE)
             self._emit_settings_change()
             return False
+        # The input method does not hear about every password field, so the accessibility bus is asked
+        # too, now and while dictating. Nothing is typed before its first answer.
+        self._field_watch = (LatestProbe(lambda: (focused_field.hides_text(focused_pid),))
+                             if native_target is None and focused_pid > 1 and not test_mode_enabled() else None)
+        self._field_known, self._field_asked_at = self._field_watch is None, 0.0
+        self._look_at_field()
         self._cancel_idle_unload()
         self._last_error = ''
         self._last_note = ''
@@ -3247,7 +3287,7 @@ class DictationController:
         self._refresh_pill()
 
     def _maybe_schedule_stream_decode(self) -> None:
-        if self._stream_busy or not self._stream_supported or self.state != 'listening':
+        if self._stream_busy or not self._stream_supported or self.state != 'listening' or not self._field_known:
             return
         now = time.monotonic()
         if now - self._last_stream_at < 0.28:
@@ -3383,6 +3423,9 @@ class DictationController:
         now_mono = time.monotonic()
         self.elapsed = max(0.0, now_mono - self.started_at)
         self._phase += 0.08
+        self._look_at_field()
+        if self.state == 'idle':
+            return False
         if (
             self.state in ('listening', 'muted')
             and not getattr(self.recorder, '_replaying', False)
@@ -3508,6 +3551,10 @@ class DictationController:
                 if self.is_locked():
                     self.abort(reason='locked')
                     return False
+                if not self._look_at_field():
+                    if self.state != 'idle' and GLib is not None:  # Still asking. It always answers.
+                        GLib.timeout_add(80, finalize_delivery, final_prose)
+                    return False
                 self._stop_tick()
                 plain_return = self._focused_prefers_plain_return()
                 target_win = self._focused_window_id
@@ -3527,7 +3574,11 @@ class DictationController:
                 def _complete_delivery():
                     if self._stopped or self.is_locked():
                         return False
-                    if err:
+                    osk = getattr(self.desktop, 'osk', None)
+                    private = self._native_target is None and osk is not None and osk.hides_text()
+                    if private:
+                        self._last_note = PRIVATE_FIELD_NOTE
+                    elif err:
                         self._close_native_target()
                         self._last_error = err
                     elif self._native_target is not None:
