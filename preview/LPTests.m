@@ -348,6 +348,21 @@ int main(int argc, const char *argv[]) {
     arrow->colorHex = 0xef4444;
     [pdf addAnnotation:arrow];
 
+    // Previous releases stored bare points. Verify an old mark beside a new
+    // pressure stroke, both in vector export and after reopening a draft.
+    LPAnnotation *legacy = [LPAnnotation annotationWithTool:LPToolFreehand page:0];
+    [legacy->points addObject:[NSValue valueWithPoint:NSMakePoint(80, 160)]];
+    [legacy->points addObject:[NSValue valueWithPoint:NSMakePoint(160, 160)]];
+    [pdf addAnnotation:legacy];
+    LPAnnotation *ink = [LPAnnotation annotationWithTool:LPToolFreehand page:0];
+    ink->strokeWidth = 18;
+    ink->colorHex = 0xff0000;
+    [ink addInkPoint:NSMakePoint(80, 315) pressure:0.05];
+    [ink addInkPoint:NSMakePoint(420, 315) pressure:1];
+    [pdf addAnnotation:ink];
+    CHECK([ink inkTouches:NSMakePoint(180, 315)] && ![ink inkTouches:NSMakePoint(180, 255)],
+          "Eraser follows an ink segment between distant samples");
+
     NSString *cairoSavedPDF = [outDir stringByAppendingPathComponent:@"saved-cropped-rotated.pdf"];
     err = nil;
     CHECK([pdf saveAsPDFToPath:cairoSavedPDF error:&err] && err == nil, "Export cropped+rotated+annotated PDF via Cairo");
@@ -363,11 +378,21 @@ int main(int argc, const char *argv[]) {
     NSString *pdfPagePng = [outDir stringByAppendingPathComponent:@"pdf-page0.png"];
     err = nil;
     CHECK([pdf exportPage:0 toImagePath:pdfPagePng format:LPExportFormatPNG quality:0.9f error:&err], "Export PDF page 0 to PNG");
+    NSBitmapImageRep *paper = [NSBitmapImageRep imageRepWithContentsOfFile:pdfPagePng];
+    NSColor *thin = [[paper colorAtX:120 y:562] colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+    NSColor *thick = [[paper colorAtX:720 y:562] colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+    CHECK(thin && thick && [thin greenComponent] > 0.5 && [thick redComponent] > 0.8
+          && [thick greenComponent] < 0.2, "Exported ink spans more pixels at high pressure");
     CHECK([[pdf outlineItems] count]==3, "Three navigable outline entries");
     LPDocument *recovered = [[LPDocument alloc] initWithFilePath:pdfPath password:nil error:&err];
     CHECK([recovered restoreDraft:[pdf draft]], "Restore PDF edits");
     CHECK([recovered totalAnnotationCount]==[pdf totalAnnotationCount] &&
           NSEqualSizes([recovered displaySizeForPage:0],[pdf displaySizeForPage:0]), "Draft restores marks and geometry");
+    NSArray *marks = [recovered annotationsForPage:0];
+    LPAnnotation *newMark = [marks lastObject], *oldMark = [marks objectAtIndex:[marks count]-2];
+    CHECK([newMark->pressures isEqual:ink->pressures] && [newMark->points isEqual:ink->points]
+          && !oldMark->pressures && [oldMark->points isEqual:legacy->points],
+          "Restore pressure samples while preserving old constant-width annotations");
     [recovered release];
     [pdf release];
 

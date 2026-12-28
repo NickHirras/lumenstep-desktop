@@ -76,11 +76,11 @@ class RecentSettingsTest(unittest.TestCase):
         self.addCleanup(control.shutdown)
         self.view.dispatch(object(), ['ambient.enabled', 1])
         self.assertFalse(control.snapshot()['managed'])
-        for key in ('enabled', 'documents', 'writing', 'background'):
+        for key in ('enabled', 'documents', 'notes', 'writing', 'background'):
             self.view.dispatch(self.view.channel, ['ambient.' + key, 1])
             self.assertEqual(self.view.note_page, settings.PAGES['actions'])
             self.assertTrue(control.snapshot()[key])
-        self.assertEqual(self.view.desktop.ambient_changed.call_count, 4)
+        self.assertEqual(self.view.desktop.ambient_changed.call_count, 5)
         control.lock.touch()
         self.view.dispatch(self.view.channel, ['ambient.mail', 1])
         self.assertFalse(control.snapshot()['mail'])

@@ -90,7 +90,7 @@ class Catalog:
             self.groups = {}
             for key, (name, _) in fixtures.items():
                 category = ('Development' if name in ('ProjectCenter', 'Interface Builder', 'Gorm', 'Terminal', 'Controls')
-                            else 'Office' if name in ('Editor', 'Calendar', 'Contacts', 'Mail', 'Reader')
+                            else 'Office' if name in ('Editor', 'Notes', 'Calendar', 'Contacts', 'Mail', 'Reader')
                             else 'Utilities')
                 self.groups.setdefault(category, set()).add(key)
             return

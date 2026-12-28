@@ -144,6 +144,9 @@
     <windowRule identifier="LumenCalculator" title="Calculator">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
+    <windowRule identifier="LumenNotes" title="Notes">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
     <windowRule identifier="LumenInstaller" title="Install LumenStep">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>

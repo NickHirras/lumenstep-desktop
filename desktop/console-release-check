@@ -4,17 +4,16 @@
 set -euo pipefail
 usage='Usage: bash desktop/console-release-check [lumenstep-shell_VERSION_ARCH.deb]'
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then echo "$usage"; exit 0; fi
-mounts=()
 if (( $# )); then
     if (( $# != 1 )) || [[ ! -f $1 ]]; then echo "$usage" >&2; exit 2; fi
-    mounts+=(-v "$(realpath -- "$1"):/shell.deb:ro")
+    set -- -v "$(realpath -- "$1"):/shell.deb:ro"
 fi
 cd "$(dirname "$0")/.."
 exec nice -n 15 podman run --rm -i --pull=never --network=none --cpus=2 \
     -v "$PWD/desktop:/source/desktop:ro" -v "$PWD/login/package:/source/login/package:ro" \
     -v "$PWD/login/local_install.py:/source/login/local_install.py:ro" \
     -v "$PWD/login/dependencies:/source/login/dependencies:ro" \
-    -v "$PWD/docs/hig/tokens.json:/source/docs/hig/tokens.json:ro" -w /source "${mounts[@]}" \
+    -v "$PWD/docs/hig/tokens.json:/source/docs/hig/tokens.json:ro" -w /source "$@" \
     "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" nice -n 15 bash -seuo pipefail <<'CONTAINER'
 export dest=/tmp/package root=/tmp/package/usr/lib/lumenstep
 modules=/usr/lib/lumenstep/desktop
@@ -44,7 +43,7 @@ import sys
 
 desktop = Path('desktop')
 modules = Path('/usr/lib/lumenstep/desktop')
-shared = 'capture_cli capture demo_mode lumen_mcp project_studio system_mcp terminal_mcp camera_mcp preview_ocr listen_mcp reference_mcp vm_mcp assistant_checkpoints assistant_git assistant_streams assistant_playbooks assistant_mentions local_models local_backends local_ryzen local_metrics local_policy local_runtime local_agent local_context local_summarize recall ambient recall_concepts recent_history focus_session captions clock_calendar clock_format media appearance session_restore tile_pairs preferences catalog dock_stacks'
+shared = 'capture_cli capture demo_mode lumen_mcp project_studio system_mcp terminal_mcp camera_mcp preview_ocr listen_mcp reference_mcp vm_mcp notes_mcp assistant_checkpoints assistant_git assistant_streams assistant_playbooks assistant_mentions local_models local_backends local_ryzen local_metrics local_policy local_runtime local_agent local_context local_summarize recall ambient recall_concepts recent_history focus_session captions clock_calendar clock_format media appearance session_restore tile_pairs preferences catalog dock_stacks'
 expected = {modules / path.name: path for path in desktop.glob('console_*.py')}
 expected.update({modules / f'{name}.py': desktop / f'{name}.py' for name in shared.split()})
 expected.update({
@@ -70,7 +69,7 @@ IMAGE
 fi
 
 # Compare against this checkout before exposing anything from the package.
-for file in login/local_install.py desktop/console_*.py desktop/{clock_calendar,clock_format,capture_cli,capture,demo_mode,media,lumen_mcp,project_studio,system_mcp,terminal_mcp,camera_mcp,preview_ocr,listen_mcp,reference_mcp,vm_mcp,assistant_checkpoints,assistant_git,assistant_streams,assistant_playbooks,assistant_mentions,local_models,local_backends,local_ryzen,local_metrics,local_policy,local_runtime,local_agent,local_context,local_summarize,recall,ambient,recall_concepts,recent_history,focus_session,captions,assistant_drivers,assistant_broker}.py \
+for file in login/local_install.py desktop/console_*.py desktop/{clock_calendar,clock_format,capture_cli,capture,demo_mode,media,lumen_mcp,project_studio,system_mcp,terminal_mcp,camera_mcp,preview_ocr,listen_mcp,reference_mcp,vm_mcp,notes_mcp,assistant_checkpoints,assistant_git,assistant_streams,assistant_playbooks,assistant_mentions,local_models,local_backends,local_ryzen,local_metrics,local_policy,local_runtime,local_agent,local_context,local_summarize,recall,ambient,recall_concepts,recent_history,focus_session,captions,assistant_drivers,assistant_broker}.py \
             desktop/{settings,privacy,status_controls,bluetooth}.py; do
     cmp "$file" "$dest$modules/${file##*/}"
 done

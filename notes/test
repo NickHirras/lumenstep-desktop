@@ -1,0 +1,30 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ -z ${LUMEN_TEST_IMAGE:-} ]]; then
+    bash desktop/run build
+    export LUMEN_TEST_IMAGE=localhost/lumen-desktop
+fi
+mkdir -p build/notes
+podman run --rm --init --network none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/session -e LUMEN_NOTES_PROFILE \
+    -v "$PWD:/source:ro" -v "$PWD/build/notes:/source/build/notes" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -w /source "$LUMEN_TEST_IMAGE" bash -ec '
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        bash notes/build.sh
+        compile() {
+            name=$1; shift
+            gcc $(gnustep-config --objc-flags) -std=gnu11 -Werror -O2 -o "/tmp/$name" \
+                "notes/$name-test.m" "$@" $(gnustep-config --gui-libs) $(pkg-config --cflags --libs cairo)
+        }
+        compile library notes/LN{Library,Store}.m -lsqlite3
+        compile control notes/LNControl.m
+        compile export notes/LNExport.m
+        compile canvas notes/LN{Canvas,Export}.m
+        /tmp/library
+        /tmp/control
+        /tmp/export
+        xvfb-run -a /tmp/canvas -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES
+        python3 -B -m unittest notes/test_ask.py desktop/test_notes_mcp.py'
+bash notes/integration-test

@@ -44,6 +44,8 @@
 #include "wayland/xdg-shell-client-protocol.h"
 #include "wayland/wlr-layer-shell-client-protocol.h"
 
+@class NSView;
+
 /* One wl_pointer frame. Axis, discrete and value120 describe the same
    motion, so the normalizer reads only one of them per axis. */
 struct scroll_frame
@@ -154,12 +156,20 @@ typedef struct _WaylandConfig
   struct xdg_activation_v1 *activation;
   struct zwp_keyboard_shortcuts_inhibit_manager_v1 *shortcutsInhibitManager;
 
+// tablet-v2, for applications with pen views
+  uint32_t tablet_manager_name;
+  struct zwp_tablet_manager_v2 *tablet_manager;
+  struct zwp_tablet_seat_v2 *tablet_seat;
+  struct wl_list pen_tools;
+  struct wl_list tablets;
+
 // touch
   struct wl_touch *touch;
   struct touch_slot {
     BOOL active;
     int32_t id;
     struct window *window;
+    NSView *target;  // retained while this finger belongs to an opt-in view
     float x, y;
     float start_x, start_y;
     uint32_t time;
@@ -223,6 +233,9 @@ BOOL WLPressSerial(WaylandConfig *config, struct window *window, uint32_t *seria
 void WLTouchDragStarted(WaylandConfig *config);
 /* Forget the fingers that rest on a window about to go away. */
 void WLTouchForgetWindow(WaylandConfig *config, struct window *window);
+void WLPenConnect(WaylandConfig *config);
+void WLPenDisconnect(WaylandConfig *config);
+void WLPenForgetWindow(WaylandConfig *config, struct window *window);
 /* Stop momentum and forget the finger samples. */
 void WLScrollCancel(WaylandConfig *config);
 /* Feed a single-finger touch scroll delta into the seat scroll/momentum bridge. */

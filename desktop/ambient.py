@@ -16,7 +16,8 @@ import recent_history
 SOURCES = {'documents': ('note', 'pdf'), 'recording': ('recording',), 'article': ('article',),
            'event': ('event',), 'contact': ('contact',), 'mail': ('mail',)}
 FEATURES = ('notifications', 'writing', 'meetings')
-SWITCHES = ('enabled', 'paused', 'background', *SOURCES, *FEATURES)
+# Shared Notes are queried live. Toggling them never schedules or clears an index.
+SWITCHES = ('enabled', 'paused', 'background', 'notes', *SOURCES, *FEATURES)
 OFF = dict.fromkeys((*SWITCHES, 'cleanup'), False)
 
 
@@ -25,8 +26,10 @@ def preferences(directory):
     try:
         raw = recent_history.read_bounded(directory / 'ambient.json', 4096, private=True)
         data = json.loads(raw)
-        if isinstance(data, dict) and data.keys() == OFF.keys() and all(type(v) is bool for v in data.values()):
-            return data
+        if isinstance(data, dict):
+            data.setdefault('notes', False)  # Existing installations keep their other grants.
+            if data.keys() == OFF.keys() and all(type(v) is bool for v in data.values()):
+                return data
     except FileNotFoundError:
         return None
     except (ValueError, OSError, RecursionError):

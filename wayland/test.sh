@@ -23,8 +23,10 @@ mkdir -m700 "$XDG_RUNTIME_DIR"
         -o /tmp/cursor-test /tests/cursor-test.m Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
         $(gnustep-config --gui-libs) -lwayland-client -lwayland-server
     /tmp/cursor-test
-    gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -IHeaders -I. $(pkg-config --cflags cairo) \
-        -o /tmp/touch-test /tests/touch-test.m Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
+    xml=/usr/share/wayland-protocols/stable/tablet/tablet-v2.xml
+    wayland-scanner server-header "$xml" /tmp/tablet-server.h
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -IHeaders -I. -I/tmp $(pkg-config --cflags cairo) \
+        -o /tmp/touch-test /tests/touch-test.m Source/wayland/tablet-code.c Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
         $(gnustep-config --gui-libs) -lwayland-client -lwayland-server
     /tmp/touch-test
     xml=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml

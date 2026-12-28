@@ -1,0 +1,17 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+cd "$(dirname "$0")/.."
+app=build/notes/LumenNotes.app
+mkdir -p "$app/Resources"
+cat > "$app/Resources/Info-gnustep.plist" <<'PLIST'
+{
+    NSExecutable = LumenNotes;
+    NSPrincipalClass = NSApplication;
+    ApplicationName = "Notes";
+    ApplicationDescription = "Write, sketch and connect ideas";
+}
+PLIST
+gcc $(gnustep-config --objc-flags) -std=gnu11 -O2 -Wall $(pkg-config --cflags cairo) \
+    -o "$app/LumenNotes" notes/main.m notes/LN{Library,Store,Control,Canvas,Export,Jobs,Workspace}.m \
+    $(gnustep-config --gui-libs) $(pkg-config --libs cairo) -lsqlite3

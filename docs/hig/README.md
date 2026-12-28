@@ -13,7 +13,7 @@ This is the target for new and existing native apps, the compositor and the shel
 * [Native app architecture and quality](native-apps.md) · [LumenKit](native-apps.md#what-lumenkit-must-provide) · [ProjectCenter](native-apps.md#what-projectcenter-must-make-easy) · [Quality tiers](native-apps.md#quality-tiers) · [Performance checks](native-apps.md#performance-checks)
 * [LumenStep Actions](actions.md) · [Assistant & Desktop MCP](assistant.md) · [Desktop Widgets](widgets.md) · [Bundled widgets](#bundled-desktop-widgets) · [Selection services](actions.md#selection-services) · [Optional intelligence](actions.md#optional-intelligence) · [Open Beside](#open-beside) · [Wide windows](#wide-windows) · [Device continuity](workflows.md#continue-on-another-device)
 
-* [Controls and navigation](controls.md) · [Forms](controls.md#forms-and-records) · [Collection selection](controls.md#collection-selection) · [Tabs](controls.md#tabs-and-navigation) · [Conversations](controls.md#live-conversations-and-feeds) · [Media](controls.md#playback-and-precision-editing)
+* [Controls and navigation](controls.md) · [Adaptive sidebars](#adaptive-sidebars) · [Writing and drawing with a pen](pen.md) · [Forms](controls.md#forms-and-records) · [Collection selection](controls.md#collection-selection) · [Tabs](controls.md#tabs-and-navigation) · [Conversations](controls.md#live-conversations-and-feeds) · [Media](controls.md#playback-and-precision-editing)
 * [Protect the work](safety.md) · [Undo](safety.md#undo-and-redo) · [Trash](safety.md#trash-and-permanent-loss) · [Version history](safety.md#version-history) · [Offline edits](safety.md#working-through-an-outage) · [Retries](safety.md#respect-the-service)
 * [Shared workflows](workflows.md) · [Jobs and retries](workflows.md#jobs-and-partial-completion) · [File commands](workflows.md#open-save-and-export) · [A file with no app](workflows.md#a-file-with-no-app) · [Archives](workflows.md#archives) · [Disk images](workflows.md#disk-images) · [Format a drive](workflows.md#format-a-drive) · [Print](workflows.md#print) · [Wireless casting](workflows.md#wireless-casting) · [Permissions](workflows.md#accounts-and-permissions) · [Outbox](workflows.md#outbox-and-delivery)
 
@@ -578,6 +578,17 @@ Use [standard controls](controls.md#standard-controls) and [collection navigatio
 | Following a live discussion | Channels → [conversation](controls.md#live-conversations-and-feeds) → optional thread | Keep the composer tied to its destination. Use Back to leave a compact thread |
 | Editing time-based media | Canvas above a [timeline](controls.md#playback-and-precision-editing) with optional inspector | Preserve the selected occurrence across zoom, scrubbing and pane changes |
 | One focused operation | Single work surface | Calculator, capture controls. No placeholder columns |
+
+### Adaptive sidebars
+
+Give the work the space it needs. A two- or three-pane layout must remain usable with the keyboard folded away. Use [LumenKit pane geometry and dividers](../../kit/README.md#lay-out-panes) with the live content bounds. A narrow tile, a resized window and a rotated display follow the same rules.
+
+* Keep a leading sidebar button by the work title. Give it a visible state or a name that describes the next action. Pair it with **View → Toggle Sidebar** and **Ctrl+B** where available. Keep Focus separate, with an obvious exit.
+* Make a divider draggable by pointer, touch and pen. Use the shared grip and resize cursor. Fold when dragged a touch target past minimum width. A small grip at the leading edge restores a manually folded pane when space permits. Mirror the interaction in RTL. Let the user reverse direction during the drag. Provide a keyboard reset.
+* Shrink navigation to its minimum, then fold it before taking space from the work. When list and detail no longer fit, show one destination and a named Back button. In a portrait writing surface, prefer a full-width page even if a second column technically fits. Put filing and infrequent actions behind a reachable details control. Keep the pen tools visible and easy to tap.
+* Preserve the active item, editing state, scroll position, selection and paper anchor. Store only intentional width and visibility changes. Restore them when space returns. Reflow directly on resize or rotation. Keep keyboard focus in a visible pane and remove hidden controls from traversal.
+
+**Acceptance.** In Notes, size both panes, drag one closed, reverse the drag and restore it. Repeat using the button and keyboard. Rotate a maximized landscape window to 900 × 1440, open a different note, return to it through Collections and rotate back. Check the chosen widths. Fold the sidebar intentionally, rotate twice and verify it stays folded. Repeat with enlarged text, a narrow tile, RTL and reduced motion. No handle may capture a stroke that began on paper.
 
 ### Wide windows
 

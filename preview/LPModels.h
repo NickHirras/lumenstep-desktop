@@ -67,6 +67,7 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
     NSPoint startPoint;     // For arrow/line
     NSPoint endPoint;
     NSMutableArray *points; // NSValue(NSPoint) for freehand
+    NSMutableArray *pressures; // 0…1 per sample, absent for older fixed-width marks
     NSString *text;         // For text box / sticky note
     int colorHex;
     CGFloat strokeWidth;
@@ -76,6 +77,9 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
 + (LPAnnotation *)annotationWithTool:(LPAnnotationTool)tool page:(NSUInteger)page;
 - (NSString *)toolDisplayName;
 - (NSRect)boundingRect;
+- (void)addInkPoint:(NSPoint)point pressure:(CGFloat)pressure;
+- (NSBezierPath *)inkOutline;
+- (BOOL)inkTouches:(NSPoint)point;
 @end
 
 @interface LPOutlineItem : NSObject {

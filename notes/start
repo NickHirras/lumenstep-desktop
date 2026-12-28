@@ -1,0 +1,14 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+export LUMEN_PEN=1
+app=/opt/LumenNotes.app/LumenNotes
+if [[ ! -x $app ]]; then app=/work/build/notes/LumenNotes.app/LumenNotes; fi
+theme=/work/build/Lumen.theme
+if [[ ! -d $theme ]]; then theme=/theme/Lumen.theme; fi
+args=()
+if [[ -n ${LUMEN_NATIVE:-} || ( -n ${WAYLAND_DISPLAY:-} && -z ${DISPLAY:-} ) ]]; then
+    args=(-GSBackend libgnustep-wayland)
+fi
+exec "$app" "$@" "${args[@]}" -GSTheme "$theme" -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle

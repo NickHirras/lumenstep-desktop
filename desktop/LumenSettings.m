@@ -275,7 +275,7 @@ static const Destination destinations[]={
     {6,@"sleepDelay",@"Suspend after",@"put computer to sleep after automatic idle battery plugged in"},
     {6,@"lidAction",@"When laptop lid closes",@"suspend sleep clamshell docked cover external monitor"},
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never manual"},
-    {17,@"ambient.enabled",@"On-Device Assistance",@"ambient semantic recall natural language launcher writing notification summaries meeting transcript organization classification indexing pause",3},
+    {17,@"ambient.enabled",@"On-Device Assistance",@"ambient semantic recall natural language launcher writing notification summaries meeting transcript organization classification indexing pause shared notes",3},
     {17,@"launcher.webSuggestions",@"Web search suggestions in All Apps",@"launcher super web search autocomplete google duckduckgo browser suggestions online",3},
     {17,@"ambient.clear",@"Clear Recall Index…",@"delete local search data",3},
     {17,@"assistant.models",@"Local Models",@"on device download offline local qwen gemma smolvlm pictures vision ai inference llama gguf unload gpu npu openvino ryzen xdna fastflowlm qualcomm snapdragon hexagon adreno opencl",2},
@@ -7457,6 +7457,9 @@ static BOOL wholeState(id message) {
                 key:@"ambient.paused" on:number(info,@"paused")];
         [self heading:@"Recall Sources"];
         [self help:@"Choose what Recall can search locally. Manage excluded folders in Privacy."];
+        [self check:@"Shared notes in Notes"
+             detail:@"Actions (Super+/) searches notes you share with agents. Recall keeps no copy."
+                key:@"ambient.notes" on:number(info,@"notes")];
         NSArray *keys=words(@"documents|recording|article|event|contact|mail");
         NSArray *names=words(@"Notes and PDFs in Documents|Recorder transcripts|Saved Reader articles|Calendar events|Contacts|Mail and drafts");
         for (NSUInteger i=0;i<[keys count];i++) {

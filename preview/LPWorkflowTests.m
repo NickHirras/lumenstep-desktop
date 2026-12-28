@@ -244,6 +244,45 @@ static void checkEndlessPages(LPWindowController *owner) {
     fprintf(stderr, "Preview went on through a page that never ends\n");
 }
 
+static void testPen(LPWindowController *owner) {
+    LPDocumentCanvasView *view = [owner canvasView];
+    LPDocument *doc = [owner document];
+    NSUInteger count = [doc totalAnnotationCount];
+    LPAnnotationTool previous = [owner activeTool];
+    [owner setActiveTool:LPToolFreehand];
+    assert([view lumenAcceptsPen]);
+    NSRect page = [view rectForPage:0];
+    NSPoint a = [view convertPoint:NSMakePoint(NSMidX(page), NSMidY(page)) toView:nil];
+    NSPoint b = NSMakePoint(a.x+40, a.y+20);
+    [view lumenPen:@"enter" point:a pressure:0 tilt:NSZeroPoint eraser:NO time:1];
+    [view lumenPen:@"down" point:a pressure:.25 tilt:NSZeroPoint eraser:NO time:1.1];
+    [view lumenPen:@"move" point:b pressure:.75 tilt:NSZeroPoint eraser:NO time:1.2];
+    [view displayIfNeeded];
+    assert([doc totalAnnotationCount] == count);
+    [view lumenPen:@"up" point:b pressure:0 tilt:NSZeroPoint eraser:NO time:1.3];
+    LPAnnotation *ink = [[doc annotationsForPage:0] lastObject];
+    assert([doc totalAnnotationCount] == count+1 && [ink->points count] == 2);
+    assert([[ink->pressures firstObject] doubleValue] == .25 && [[ink->pressures lastObject] doubleValue] == .75);
+    [view lumenPen:@"down" point:a pressure:1 tilt:NSZeroPoint eraser:YES time:2];
+    [view lumenPen:@"cancel" point:a pressure:0 tilt:NSZeroPoint eraser:YES time:2.1];
+    assert([doc totalAnnotationCount] == count+1);
+    [view lumenPen:@"down" point:a pressure:1 tilt:NSZeroPoint eraser:YES time:3];
+    [view lumenPen:@"up" point:a pressure:0 tilt:NSZeroPoint eraser:YES time:3.1];
+    assert([doc totalAnnotationCount] == count);
+    [owner undoAction:nil];
+    assert([doc totalAnnotationCount] == count+1);
+    [owner undoAction:nil];
+    assert([doc totalAnnotationCount] == count);
+    [view lumenPen:@"down" point:a pressure:.5 tilt:NSZeroPoint eraser:NO time:4];
+    [view lumenPen:@"up" point:a pressure:0 tilt:NSZeroPoint eraser:NO time:4.1];
+    [view lumenPen:@"leave" point:a pressure:0 tilt:NSZeroPoint eraser:NO time:4.2];
+    ink = [[doc annotationsForPage:0] lastObject];
+    assert([ink->points count] == 1 && !NSIsEmptyRect([[ink inkOutline] bounds]));
+    [owner undoAction:nil];
+    [owner setActiveTool:previous];
+    assert([doc totalAnnotationCount] == count && [view lumenAcceptsPen] == (previous == LPToolFreehand));
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
@@ -432,6 +471,7 @@ int main(void) {
         assert(NSMinX(settledHighlight) > NSMinX(selectMark) && NSWidth(settledHighlight) < NSWidth(stretchedMark));
     }
 
+    testPen(owner);
     // 3. Direct Markup -> Crop sub-bar exchange
     [owner toggleCropMode:nil];
     assert([owner cropBarVisible] && ![owner markupBarVisible]);

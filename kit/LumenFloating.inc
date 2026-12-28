@@ -644,12 +644,18 @@
     }
     [self setNeedsDisplay:YES];
 }
+- (void)setTouchTargets:(BOOL)flag {
+    if (touchTargets == flag) return;
+    touchTargets = flag;
+    [self layoutItems];
+}
 - (NSSize)lmMeasureChild:(NSView *)v {
     if ([v isKindOfClass:[LMFloatingBarRule class]])
         return verticalOrientation ? NSMakeSize(20.0, 1.0) : NSMakeSize(1.0, 20.0);
     if ([v isKindOfClass:[LMBarButton class]]) {
         NSSize s = [(LMBarButton *)v fittingSize];
-        return NSMakeSize(MAX((CGFloat)LMSizeTarget, s.width), (CGFloat)LMSizeTarget);
+        CGFloat target = touchTargets ? LMSizeTouchTarget : LMSizeTarget;
+        return NSMakeSize(MAX(target, s.width), target);
     }
     if ([v respondsToSelector:@selector(fittingSize)])
         return [(id)v fittingSize];

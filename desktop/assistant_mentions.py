@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """On-device composer input for Assistant: `@` context mentions and voice prompts.
 
-`MentionCatalog` lists recent files, open windows, Recorder transcripts and local
+`MentionCatalog` lists recent files, open windows, shared Notes, Recorder transcripts and local
 Calendar events for the `@` list. Listing is a local lookup that calls no model
 and sends nothing. Content is read only when the user picks a row. Preview
 sessions list open windows only, because the other sources are personal history.
@@ -35,15 +35,16 @@ from demo_mode import private_window
 
 # --- Context mentions --------------------------------------------------------
 
-KINDS = ('file', 'window', 'event', 'recording')
+KINDS = ('file', 'window', 'event', 'recording', 'note')
 MAX_RESULTS = 12
 MAX_FILES = 40
 MAX_RECORDINGS = 20
 UPCOMING_DAYS = 7
 # A bare `@` shows a few of each kind. Typing reaches the rest.
-_BARE_LIMITS = {'file': 3, 'window': 2, 'event': 2, 'recording': 1}
+_BARE_LIMITS = {'file': 3, 'window': 2, 'event': 2, 'recording': 1, 'note': 2}
 _KIND_WORDS = {
     'file': ('recent', 'file'),
+    'note': ('notes', 'note', 'canvas'),
     'window': ('window',),
     'event': ('calendar', 'event'),
     'recording': ('recorder', 'recording', 'transcript'),
@@ -186,7 +187,7 @@ class MentionCatalog:
                 now = time.monotonic()
                 if self._stored_at is None or now - self._stored_at > _CACHE_SECONDS:
                     self._stored = []
-                    for source in (self._files, self._events, self._recordings):
+                    for source in (self._files, self._events, self._recordings, self._notes):
                         try:
                             self._stored += source()
                         except Exception:  # one unreadable store must not hide the others
@@ -252,6 +253,16 @@ class MentionCatalog:
             name = ''
         return name or _one_line(app_id.rsplit('.', 1)[-1].removeprefix('Lumen'), 40)
 
+    def _notes(self) -> list[dict]:
+        import notes_mcp
+
+        if self.home != Path.home() or not notes_mcp.installed():
+            return []
+        rows = notes_mcp.dispatch('notes_list', {}, timeout=.5)['notes']
+        return [dict(id=_key('note', row['id']), kind='note', note_id=row['id'],
+                     detail=_one_line(' · '.join(['Notes', *row['collections']])),
+                     title=_one_line(row['title']), reference=_reference(row['title'])) for row in rows]
+
     def _recordings(self) -> list[dict]:
         import lumen_mcp
 
@@ -290,6 +301,16 @@ class MentionCatalog:
         return [item for _, _, item in sorted(found, key=lambda row: row[:2])]
 
     # --- Reading a picked item ---
+
+    def _read_note(self, item: dict) -> dict:
+        import notes_mcp
+
+        note = notes_mcp.dispatch('notes_read', {'id': item['note_id']})['note']
+        text = '\n'.join(notes_mcp.lines(note))
+        raw = text.encode()
+        if len(raw) > _MAX_CONTEXT_BYTES:
+            text = raw[:_MAX_CONTEXT_BYTES].decode('utf-8', 'ignore') + '\n[Note cut at 64 KB]'
+        return dict(title=item['title'], label=f"Notes · {item['title']} (text)", file_kind='note', text=text)
 
     def _read_recording(self, item: dict) -> dict:
         import lumen_mcp

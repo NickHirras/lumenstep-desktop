@@ -19,6 +19,7 @@ import console_refs
 import console_services
 import console_widgets
 import vm_mcp
+import notes_mcp
 import console_workflows as workflows
 from console_services import COMMAND_HELP, KEYS
 
@@ -81,6 +82,11 @@ HELP = {
 
 def _optional_commands():
     # A terminal may be open while the user installs or removes the app.
+    if notes_mcp.installed():
+        HELP['notes'] = ('[list|search TEXT|collections|collection NAME|show ID|open ID|draft TITLE TEXT]',
+                         'Browse Notes and prepare changes for review')
+    else:
+        HELP.pop('notes', None)
     if vm_mcp.installed():
         HELP['vm'] = ('[list|show ID|catalog|create IMAGE --name NAME|download INSTALLER-ID --name NAME]',
                       'Inspect and create Virtual Machines')
@@ -238,7 +244,7 @@ def subscribe(topic):
 
 def candidates(words, fetch=rpc, interactive=False, reference=False):
     import console_commands
-    if not words or words[0] in ('vm', 'help'):
+    if not words or words[0] in ('vm', 'notes', 'help'):
         _optional_commands()
     custom = console_commands.candidates(words, interactive)
     if not words:
@@ -271,6 +277,11 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
     if cmd == 'health' and args and (args == ['remove'] or args[0] == 'compare' and len(args) <= 2):
         import console_health
         return console_health.names()
+    if cmd == 'notes':
+        if args or not notes_mcp.installed():
+            return ()
+        commands = ('list', 'collections', 'collection', 'search', 'show', 'open', 'draft')
+        return commands if interactive else (*commands, 'propose')
     if cmd == 'vm':
         if vm_mcp.installed():
             if not args:
@@ -454,6 +465,11 @@ def usage(args):
             lines.append('Open /board NAME inside Lumen to set up a team and assign tasks.')
         if cmd == 'health':
             lines.append('Use /health inside Lumen to review changes. Shell previews leave files untouched.')
+        if cmd == 'notes':
+            lines.extend(['In /notes, type to filter, press Enter to read, then Enter to open the note.',
+                          'Pipe text to lumen notes draft TITLE --stdin to keep it out of shell history.',
+                          'Pipe a JSON array to lumen notes propose ID REVISION --stdin to preview canvas additions.',
+                          'Use lumen notes show ID --json for the current revision. Review changes in Notes.'])
         if cmd == 'vm':
             lines.extend(['Open /vm and press → for power, installer and restore point actions.',
                           'Browse verified operating system installers with /vm catalog.',
@@ -571,6 +587,9 @@ def execute(argv, *, interactive=False):
     if verb == 'board':
         import console_board
         return console_board.handle(args)
+    if verb == 'notes':
+        import console_notes
+        return console_notes.handle(args, interactive=interactive)
     if verb == 'vm':
         import console_vm
         return console_vm.handle(args)

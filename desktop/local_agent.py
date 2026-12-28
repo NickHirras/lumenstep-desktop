@@ -48,6 +48,7 @@ _TRUNCATED = ' [truncated]'
 _TOPICS = tuple((re.compile(rf'\b(?:{words})', re.I), prefixes) for words, prefixes in (
     (r'search|find\b|recall|look(?:ing)? for|where (?:is|are|did)', ('desktop_search',)),
     (r'notes?\b|editor|markdown|write\b|writing|draft', ('editor_',)),
+    (r'notes?\b|canvas|wireframe|diagram|sketch|checklist', ('notes_',)),
     (r'files?\b|folders?\b|director|archives?\b|zip\b|renam|trash|downloads?\b|documents?\b', ('files_',)),
     (r'e?-?mails?\b|inbox|repl(?:y|ies)\b|unread', ('mail_',)),
     (r'calendar|schedul|meetings?\b|events?\b|appointments?\b|agenda|free (?:slot|time)', ('calendar_',)),
@@ -82,6 +83,7 @@ _TOPICS = tuple((re.compile(rf'\b(?:{words})', re.I), prefixes) for words, prefi
 _VERBS = tuple((re.compile(rf'\b(?:{words})', re.I), frozenset(parts.split())) for words, parts in (
     (r'writ|draft|creat|compos|new\b|add\b|schedul|mak(?:e|ing)\b|send\b|book\b', 'draft compose create save new write'),
     (r'repl(?:y|ies)', 'reply'),
+    (r'draw|sketch|diagram|wireframe|propose|canvas', 'propose edits'),
     (r'delet|trash|remov|clean', 'trash remove'),
     (r'renam', 'rename'),
     (r'mov(?:e|ing)|copy|organi', 'move copy list'),
@@ -106,7 +108,7 @@ _VERBS = tuple((re.compile(rf'\b(?:{words})', re.I), frozenset(parts.split())) f
 
 # Most app IDs end in the tool prefix. These do not.
 _APPS = {'tv': 'watch', 'music': 'listen', 'videoeditor': 'clip', 'interface-builder': 'gorm',
-         'virtual-machines': 'vm', 'textedit': 'editor'}
+         'virtual-machines': 'vm', 'textedit': 'editor', 'lumennotes': 'notes'}
 _ATTACHMENT = re.compile(r'<(attached_(?:file|image|context))\b([^>]*)>.*?</\1>', re.S | re.I)
 _NAME = re.compile(r'[A-Za-z0-9_-]{1,64}')
 # The CLI permission bridge. A model must never raise its own approval request.
@@ -140,6 +142,10 @@ def _property(name: str, spec, describe: bool) -> dict:
     if isinstance(items, dict):
         out['items'] = {key: items[key] for key in ('type', 'enum') if key in items}
     detail = str(spec.get('description') or '')
+    # The compact projection drops nested properties. Preserve how to add a canvas object.
+    if name == 'objects' and detail:
+        out['description'] = _clause(detail, 48)
+        return out
     # A model cannot guess a date or time format, so that hint survives every level.
     form = re.search(r'YYYY-MM-DD|HH:MM', detail)
     if form:

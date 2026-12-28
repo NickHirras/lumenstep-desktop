@@ -53,6 +53,7 @@ import zlib
 
 import assistant_approvals
 import vm_mcp
+import notes_mcp
 
 try:
     from gi.repository import Gio, GLib
@@ -1510,6 +1511,7 @@ TOOL_DEFINITIONS: list[dict] = [
     *__import__('project_studio').GORM_STUDIO_MCP_TOOLS,
     *__import__('reference_mcp').REFERENCE_MCP_TOOLS,
     *vm_mcp.VM_MCP_TOOLS,
+    *notes_mcp.TOOLS,
     # --- Structured Clarifying Question & Claude Permission Bridges ---
     {
         'name': 'ask_question',
@@ -1678,6 +1680,15 @@ def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
             mail_outcome(msg.get('id'), msg.get('subject'), msg.get('folder'))
             for msg in (result.get('messages') or () if name == 'mail_search_messages' else opened('message_id', 'id', 'subject'))
             if msg.get('id') or msg.get('subject')])
+
+    if name in ('notes_list', 'notes_search', 'notes_read'):
+        rows = [result['note']] if 'note' in result else result.get('notes', [])
+        return _record_chips([dict(action='open_note', note_id=row['id'], icon='document',
+                                   label='Open ' + ' '.join(row['title'].split())[:40] + ' in Notes')
+                              for row in rows[:3]])
+    if name in ('notes_create_draft', 'notes_propose_edits', 'notes_open'):
+        label = 'Show Notes' if name == 'notes_open' else 'Review in Notes'
+        return [dict(label=label, action='focus_app', app='Notes', icon='document')]
 
     if name in ('editor_open_file', 'editor_new_note_draft', 'editor_edit_tab'):
         p = str(result.get('path') or args.get('path') or '').strip()
@@ -2015,7 +2026,10 @@ def public_mcp_tools(*, full_access: bool = False, include_internal: bool = Fals
     """Return MCP `tools/list` definitions filtered by session capability."""
     out = []
     vm_installed = vm_mcp.installed()
+    notes_installed = notes_mcp.installed()
     for spec in TOOL_DEFINITIONS:
+        if spec['name'].startswith('notes_') and not notes_installed:
+            continue
         if spec['name'].startswith('vm_') and not vm_installed:
             continue
         if spec['name'] == 'vm_exec' and (full_access or not include_internal):
@@ -5893,6 +5907,14 @@ class MCPController:
                 full_access=full_access,
                 allowed_folders=allowed_folders,
             )
+
+        if name.startswith('notes_'):
+            if self._stopped or self.is_locked():
+                raise PermissionError('LumenStep session is locked.')
+            result = notes_mcp.dispatch(name, args)
+            if self._stopped or self.is_locked():
+                raise PermissionError('LumenStep session is locked.')
+            return result
 
         if name.startswith('vm_'):
             if self._stopped or self.is_locked():

@@ -55,7 +55,7 @@ Install on **Ubuntu 26.04 LTS (Resolute), on amd64 or arm64,** with systemd-logi
    sudo apt update
    # On a minimal Ubuntu system, include ./lumenstep-greeter_*.deb
    # in the same command below if you need a graphical login.
-   sudo apt install ./lumenstep-{desktop,boot,branding,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,recorder,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal,welcome,inference}_*.deb
+   sudo apt install ./lumenstep-{desktop,boot,branding,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,recorder,music,tv,camera,fonts,activity,calculator,notes,dictionary,chess,terminal,welcome,inference}_*.deb
    ```
 
 3. Log out. Pick **LumenStep** in the login screen’s session selector and sign in. **LumenStep (Preview)** runs with temporary sample data. The installer leaves your existing default desktop unchanged.
@@ -166,6 +166,8 @@ The top panel follows the focused window. Try **View → As Grid** in Files, swi
 ### All Apps
 
 Tap **Super** or click the grid in the dock to open **All Apps**. In installed, nested and preview sessions, use **Ctrl+Left** and **Ctrl+Right** to switch categories. If a search finds nothing, **Show all apps** clears the search and category. In a source checkout, run the command below a screenshot to try that app. The first nine commands open a disposable native desktop. Files, Calendar and Contacts also have standalone demos.
+
+Open **All Apps → Office → Notes** to [write, sketch and link notes](notes/README.md) on the same canvas. Rotate to portrait for full-width paper. Use **Ctrl+B** to fold or restore the sidebar. Try it in a disposable desktop with `./lumen notes`. On an installed desktop, run `lumen-notes` to open your own notes.
 
 | [Preview](preview/README.md) | [Reader](reader/README.md) | [Listen](music/README.md) |
 | --- | --- | --- |

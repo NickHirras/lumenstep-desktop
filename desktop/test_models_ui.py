@@ -193,6 +193,13 @@ def check(d):
     d.goto('on-device assistance')
     d.shot('assistance')
     assert commands(d.press('Tab', 'space')) == [['ambient.paused', 1]], d.last
+    d.key('Tab')
+    d.focused('Shared notes in Notes')
+    assert commands(d.press('space')) == [['ambient.notes', 1]], d.last
+    ambient.update(notes=True)
+    push(d, extra=dict(ambient=ambient))
+    assert click(d, 'Shared notes in Notes') == [['ambient.notes', 0]], d.last
+    ambient.update(notes=False)
     d.goto('clear recall index')
     assert commands(d.press('space', 'Escape')) == []
     assert commands(d.press('space', 'Tab', 'space'))[0][0] == 'ambient.clear', d.last

@@ -8,6 +8,7 @@ Security & privacy invariants:
 - Credential paths, hidden files, binary files and encrypted PDFs never enter the index.
 - App records drop URL query strings and userinfo, so feed and meeting tokens are not stored.
 - No network, no background daemon and no model. Queries are never stored or logged.
+- Only Actions asks Notes directly for explicitly shared canvases. Never index them.
 
 Refresh on search or in explicitly enabled background passes. Each pass resumes
 where the previous one ran out of its time budget.
@@ -29,6 +30,7 @@ import unicodedata
 
 import ambient
 import lumen_mcp
+import notes_mcp
 import recall_concepts
 
 KINDS = ('note', 'pdf', 'recording', 'article', 'event', 'contact', 'mail')
@@ -798,6 +800,67 @@ class RecallIndex:
         return 1
 
     # Search
+
+    def _notes_grant(self):
+        """Bind a live Actions result to this session's current source permission."""
+        self._check_unlocked()
+        if not self.personal:
+            return None
+        revision = _signature(self.state_dir / 'ambient.json', 'policy')
+        if not revision:
+            return None
+        prefs = ambient.preferences(self.state_dir)
+        if not (prefs and prefs['notes'] and prefs['enabled']
+                and not prefs['paused'] and not prefs['cleanup']):
+            return None
+        # The native command operates on the current profile, never an alternate index.
+        state = Path(os.environ.get('XDG_STATE_HOME') or self.home_dir / '.local/state')
+        if (self.home_dir != Path.home().resolve() or self.runtime_dir != lumen_mcp.default_runtime_dir()
+                or self.state_dir != state / 'lumenstep'):
+            return None
+        data = Path(os.environ.get('XDG_DATA_HOME') or self.home_dir / '.local/share')
+        store = data / 'lumenstep/notes'
+        excluded = ambient.exclusions(self.state_dir)
+        if _is_within(store, excluded) or any(store in path.parents for path in excluded):
+            return None
+        try:
+            if not store.is_absolute() or store.resolve() != store:
+                return None
+        except (OSError, RuntimeError):
+            return None
+        return revision
+
+    def search_actions(self, query: str, *, limit: int) -> list[dict]:
+        """On the Actions worker only. Keep cached readers and desktop_search index-only."""
+        hits = self.search(query, limit=limit)
+        if limit < 1 or len(''.join(query.split())) < 3 or not _build_fts_query(query):
+            return hits
+        grant = self._notes_grant()
+        if not grant:
+            return hits
+        groups, kinds = recall_concepts.interpret(query)
+        if kinds and 'note' not in kinds:
+            return hits
+        text = ' '.join(group[0] for group in groups) if kinds else query.strip()
+        try:
+            notes = notes_mcp.dispatch('notes_search', {'query': text}, agent=True, timeout=0.1)['notes']
+        except (OSError, RuntimeError, ValueError):
+            notes = []
+        if self._notes_grant() != grant:
+            return []
+        # Leave the leading indexed match in place and make room for a live match.
+        live = []
+        for note in notes[:limit]:
+            title = _one_line(_strip_url_secrets(note['title'])) or 'Untitled'
+            live.append(dict(kind='shared_note', item_id=note['id'], path='', page=None,
+                             title=title, subtitle='Notes', snippet='', grant=grant))
+        return (hits[:1] + live[:1] + hits[1:] + live[1:])[:limit]
+
+    def open_shared_note(self, hit: dict) -> dict:
+        """Recheck Recall consent here. Notes itself rechecks sharing by ID at open."""
+        if not hit.get('grant') or self._notes_grant() != hit['grant']:
+            return {'ok': False, 'error': 'This result is no longer available. Search again in Actions.'}
+        return notes_mcp.dispatch('notes_open', {'id': hit['item_id']}, agent=True)
 
     def _cached_reader(self):
         """Use only an existing, private cache. Never initialize or repair a database."""

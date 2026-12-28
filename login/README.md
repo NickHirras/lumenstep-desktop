@@ -122,6 +122,12 @@ Terminal can keep shells alive after a window closes. **Sessions → Keep Sessio
 
 ## Launching applications
 
+Open **Notes** from **All Apps → Office** or run `lumen-notes`. The command also accepts a JSON request on standard input. To list notes you’ve shared with agents, run
+
+```sh
+printf '%s\n' '{"action":"list","agent":true}' | lumen-notes --json
+```
+
 Use **All Apps** or run `lumen-settings [page]`, `lumen-files ~/Videos`, `lumen-files --select ~/Videos/clip.mp4`, `lumen-mail mailto:alex@example.org`, `lumen-editor notes.txt draft.md` or `lumen-terminal -e btop` in an installed session. Opening a folder, file or URI while an app is already running forwards the request over `org.freedesktop.Application` and raises its window on Wayland instead of starting a duplicate instance, and the shell publishes `org.freedesktop.FileManager1` (`ShowFolders`, `ShowItems`, `ShowItemProperties`) alongside `/usr/share/applications/lumenstep-mimeapps.list` and `/usr/share/xdg-terminal-exec/lumenstep-xdg-terminals.list` for `XDG_CURRENT_DESKTOP=LumenStep` without altering other installed desktops. The session adds a private shortcut for `SystemPreferences`, an `xdg-open` wrapper, [`lumen-open`](../open/README.md) and a session-aware `xdg-terminal-exec` dispatcher to PATH. `SystemPreferences` opens System Settings, `xdg-open` hands local files to `lumen-open`, which opens them in their app or says that no app on the computer opens that kind of file and leads to the Store. Firefox and other programs that ask the system for an app instead reach the same answer through a hidden entry that `lumen-open` keeps in a folder of the session, listed last in `XDG_DATA_DIRS` (see [Programs that ask the system](../open/README.md#programs-that-ask-the-system)). `xdg-open` delegates web addresses and other links to `gio` so custom URI handlers with quoted `Exec=` paths work under `XDG_CURRENT_DESKTOP=LumenStep`, and `xdg-terminal-exec` routes `Terminal=true` console entries (such as `btop++`) to Lumen Terminal by default or to whichever terminal emulator you pick in **System Settings → Default Apps → Terminal**. Debian’s binaries in /usr/bin remain available. The launcher suppresses duplicate stock entries when the corresponding LumenStep application is available.
 
 Snap and Flatpak apps with desktop entries appear in **All Apps** and can be pinned to the Dock. The installed session adds the account’s Flatpak export folder, the system Flatpak export folder and Snap’s desktop folder to `XDG_DATA_DIRS` before the GTK portal starts. It keeps existing search paths and file associations. The same paths let an app installed while you work become available to **Open With**. Preview uses its own sample apps.
@@ -307,7 +313,7 @@ sudo apt install ./lumenstep-{session,compositor,shell,runtime,theme}_*.deb
 # Desktop with standard applications
 # On a minimal Debian system, include ./lumenstep-greeter_*.deb
 # in the same command below if you need a graphical login.
-sudo apt install ./lumenstep-{desktop,boot,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,recorder,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal,welcome,inference}_*.deb
+sudo apt install ./lumenstep-{desktop,boot,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,recorder,music,tv,camera,fonts,activity,calculator,notes,dictionary,chess,terminal,welcome,inference}_*.deb
 
 # Optional tools after installing the desktop
 sudo apt install ./lumenstep-{developer,projectcenter,interface-builder,kit-dev}_*.deb
@@ -327,6 +333,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, color emoji, pasteboard, unified headers, menus, [AT-SPI accessibility](../DESKTOP.md#native-gnustep) and Lumen |
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | Standalone first-party `LumenFiles`, `LumenCalendar`, `LumenContacts` and `LumenMail` (connected accounts and local stores/mboxes) |
 | `lumenstep-editor` | Editor for plain text, source code and Markdown |
+| `lumenstep-notes` | Notes for handwriting, sketches and typed text, with the [`lumen-notes` command](#launching-applications) |
 | `lumenstep-music` | Listen audio player, music library, podcasts, audiobooks and radio |
 | `lumenstep-tv` | Watch movie and IPTV player, XMLTV program guide and live MPEG-TS recorder |
 | `lumenstep-recorder` | Voice memos and dual-channel local meeting transcripts |

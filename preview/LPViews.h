@@ -153,7 +153,9 @@ NSString *LPTroubleHeading(NSString *trouble, CGFloat width, NSDictionary *look,
     NSUInteger dragPage;
     NSPoint dragStartDisplay;       // Page display coords (unscaled)
     NSPoint dragCurrentDisplay;
-    NSMutableArray *dragFreehandSrc;// NSValue(NSPoint) in source coords
+    LPAnnotation *dragInk;          // uncommitted source samples
+    NSUInteger inkRevision, eraseUID;
+    BOOL penNear, eraseHeld, erasing;
     // Crop selection state
     BOOL hasPendingCrop;
     NSUInteger pendingCropPage;
@@ -174,6 +176,10 @@ NSString *LPTroubleHeading(NSString *trouble, CGFloat width, NSDictionary *look,
 - (NSUInteger)selectedAnnotationUID;
 - (NSUInteger)selectedAnnotationPage;
 - (void)clearSelectedAnnotation;
+- (void)cancelInk;
+- (BOOL)lumenAcceptsPen;
+- (void)lumenPen:(NSString *)phase point:(NSPoint)windowPoint pressure:(CGFloat)pressure
+            tilt:(NSPoint)tilt eraser:(BOOL)eraser time:(NSTimeInterval)time;
 @end
 
 // Offers recognition on a scanned page, then shows its status and Cancel in the same place.

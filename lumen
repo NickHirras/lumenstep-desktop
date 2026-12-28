@@ -58,6 +58,9 @@ if [[ ${1:-} == console ]]; then
     shift
     exec desktop/lumen "$@"
 fi
+if [[ ${1:-} == notes-test ]]; then
+    exec bash notes/test
+fi
 if [[ ${1:-} == console-test ]]; then
     exec bash desktop/console-test
 fi
@@ -127,7 +130,7 @@ case $mode in
   touch-test) exec bash desktop/touch-test ;;
   recorder-test) exec bash recorder/test.sh ;;
   watch-test|tv-test) exec bash tv/run test ;;
-  preview|reader|recorder|listen|music|watch|tv|camera|fonts|activity|calculator|dictionary|chess|editor|terminal)
+  preview|reader|recorder|listen|music|watch|tv|camera|fonts|activity|calculator|notes|dictionary|chess|editor|terminal)
     export LUMEN_OPEN="${mode^}"
     if [[ $mode == music ]]; then LUMEN_OPEN=Listen; fi
     if [[ $mode == tv ]]; then LUMEN_OPEN=Watch; fi

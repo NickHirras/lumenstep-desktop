@@ -48,7 +48,7 @@ def native(*calls, text=''):
 class Selection(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with patch('lumen_mcp.vm_mcp.installed', return_value=True):
+        with patch('lumen_mcp.vm_mcp.installed', return_value=True), patch('lumen_mcp.notes_mcp.installed', return_value=True):
             cls.catalog = lumen_mcp.public_mcp_tools(full_access=True, include_internal=True)
 
     def pick(self, prompt, **options):
@@ -63,6 +63,7 @@ class Selection(unittest.TestCase):
         for prompt, wanted in (
                 ('search for the harbor budget', 'desktop_search'),
                 ('write a new note about tides', 'editor_new_note_draft'),
+                ('draw a diagram in Notes', 'notes_propose_edits'),
                 ('rename my holiday files', 'files_batch_rename'),
                 ('move old files to the trash', 'files_trash'),
                 ('reply to that email', 'mail_open_reply_draft'),

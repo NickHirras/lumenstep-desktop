@@ -119,6 +119,27 @@ In long lists such as `/apps`, click the scrollbar to jump to that part of the l
 
 Some views have single-letter shortcuts. Start with **/** in Home, projects or boards to search for a word that starts with a shortcut. Use **Ctrl+F** in Audio, Power or Jobs. In chats, **/** searches message text as well as titles. In multi-select lists, **Space** marks choices and **Enter** opens the review.
 
+## Notes
+
+With Notes installed, type `/notes` to browse your library. Type to filter by title or collection, press **Enter** to read the text and checklist, and **Enter** again to open the original canvas. **→** offers **Open in Notes** directly. **Esc** returns to the list. Use `/notes search tide` to search inside notes and `/notes collections` to choose a collection. Open the canvas for images and handwriting. Sharing or locking the screen clears this view.
+
+The same commands work from the shell in an unlocked desktop session. Replace `ID` with the identifier in the list and `REVISION` with the current revision in the response from `show`.
+
+```sh
+lumen notes list --json
+lumen notes collection "Field work"
+lumen notes search tide
+lumen notes show ID --json
+lumen notes open ID
+git log -5 --oneline | lumen notes draft "Changes this week" --stdin
+printf '%s\n' '[{"type":"check","x":80,"y":150,"w":240,"h":36,"text":"Check tides"}]' |
+    lumen notes propose ID REVISION --stdin
+```
+
+Use standard input for private draft text to keep it out of shell history. Both draft commands open a review in Notes. If the note changed, read it again before preparing a new proposal. A successful command means the request reached Notes. Only accepting it in the app saves the changes.
+
+The console can read your own library. Agent sessions use the [Notes tools](hig/assistant.md#desktop-mcp-lumen-mcp-consequence-tiers) with a separate, explicitly shared set of notes.
+
 ## Virtual Machines
 
 Follow the [Virtual Machines installation instructions](https://lumenstep.org/apps/virtual-machines/#install) for the current release or a matching [local build](../virtual-machines/README.md#install). Lumen adds **/vm** when it finds the app. The console works on its own without the package or QEMU.

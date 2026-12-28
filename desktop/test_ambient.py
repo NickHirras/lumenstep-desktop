@@ -43,6 +43,74 @@ class AmbientTests(RecallFixture):
     def cached_text(self):
         return b''.join(p.read_bytes() for p in self.settings.parent.glob('recall.sqlite3*'))
 
+    def test_shared_notes_require_an_independent_grant_and_never_enter_the_index(self):
+        def search():
+            return self.reader.search_actions('turbine', limit=3)
+
+        result = dict(notes=[dict(id='drawing', title='Private sketch')])
+        with patch.object(recall.notes_mcp, 'dispatch', return_value=result) as call:
+            self.assertFalse(search())  # Legacy keyword Recall.
+            self.enable('documents')
+            old = json.loads(self.settings.read_text())
+            del old['notes']
+            self.settings.write_text(json.dumps(old))
+            prefs = ambient.preferences(self.settings.parent)
+            self.assertTrue(prefs['documents'])
+            self.assertFalse(prefs['notes'])
+            self.assertFalse(search())
+            self.control.change('notes', True)
+            self.assertFalse(self.control.snapshot()['cleanup'])
+            self.assertFalse(self.index(personal=False).search_actions('turbine', limit=3))
+            self.assertFalse(self.reader.search_actions('find mail about turbine', limit=3))
+            self.assertFalse(self.reader.search('turbine', cached_only=True))
+            self.assertFalse(self.reader.search('turbine', semantic=False))
+            self.fill(self.reader)
+            call.assert_not_called()
+            hit, = search()
+            self.assertEqual(hit['title'], 'Private sketch')
+            call.assert_called_once_with('notes_search', {'query': 'turbine'}, agent=True, timeout=0.1)
+            call.reset_mock()
+            for marker in ('locked', 'sharing', 'presenting'):
+                flag = self.run_dir / marker
+                flag.touch()
+                with self.assertRaises(PermissionError):
+                    search()
+                with self.assertRaises(PermissionError):
+                    self.reader.open_shared_note(hit)
+                flag.unlink()
+            self.control.change('paused', True)
+            self.assertFalse(search())
+            self.assertFalse(self.reader.open_shared_note(hit)['ok'])
+            self.control.change('paused', False)
+            self.assertFalse(self.reader.open_shared_note(hit)['ok'])
+            self.control.change('notes', False)
+            self.assertFalse(search())
+            call.assert_not_called()
+            self.assertNotIn(b'Private sketch', self.cached_text())
+
+    def test_live_notes_exclusions_revocation_and_failure(self):
+        self.write('Documents/a.md', 'turbine')
+        self.enable('documents', 'notes')
+
+        def revoke(*args, **kw):
+            self.control.change('notes', False)
+            return dict(notes=[dict(id='drawing', title='Revoked')])
+
+        with patch.object(recall.notes_mcp, 'dispatch', side_effect=revoke):
+            self.assertFalse(self.reader.search_actions('turbine', limit=3))
+        self.control.change('notes', True)
+        with patch.object(recall.notes_mcp, 'dispatch', side_effect=RuntimeError('timeout')) as call:
+            hit, = self.reader.search_actions('turbine', limit=3)
+            self.assertEqual(hit['title'], 'a.md')
+            call.assert_called_once()
+            call.reset_mock()
+            folder = self.home / '.local/share/lumenstep/notes'
+            folder.mkdir(parents=True)
+            self.assertTrue(recent_history.set_recent_preferences(
+                dict(recent_history.recent_preferences(), excluded=[str(folder)])))
+            self.assertEqual(self.reader.search_actions('turbine', limit=3), [hit])
+            call.assert_not_called()
+
     def test_consent_and_erasure_across_live_readers_and_restart(self):
         self.write('Documents/journey.md', 'Hotel and airline tickets for Sequoia.')
         self.write_recording()

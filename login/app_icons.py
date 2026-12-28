@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Scalable launcher art. Paths use a 32-unit square with a six-unit inset."""
+"""Launcher art. Generated paths use a 32-unit square with a six-unit inset."""
+from pathlib import Path
+import shutil
+
 ART = {
     'files': ('54caff', '006bd9', 'M6 23V9h8l2 3h10v11z M6 15h20'),
     'calendar': ('ff8072', 'c62e50', 'M7 10h18v15H7z M7 14h18 M11 7v4 M21 7v4 M12 18h1m5 0h1m-7 3h1'),
@@ -40,3 +43,15 @@ def svg(package):
 <rect x="1" y="1" width="30" height="30" rx="7" fill="url(#g)"/>
 <path d="{path}" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
 </svg>'''
+
+
+def install_icons(package, dest):
+    """Use hand-drawn hicolor sizes when supplied, including the scalable master."""
+    target = dest / 'usr/share/icons/hicolor'
+    artwork = Path(__file__).parent / 'icons' / package
+    if artwork.is_dir():
+        shutil.copytree(artwork, target, dirs_exist_ok=True)
+        return
+    image = target / 'scalable/apps' / f'org.lumenstep.{package}.svg'
+    image.parent.mkdir(parents=True, exist_ok=True)
+    image.write_text(svg(package))

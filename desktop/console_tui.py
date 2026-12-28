@@ -28,6 +28,7 @@ import console_navigation
 import console_sidebar
 import console_today
 import console_inbox
+import console_notes
 import console_failures
 import console_readiness
 import console_pins
@@ -72,12 +73,12 @@ from console_art import FRAME_MS, WIDE_COLUMNS, PICTURE_WIDTH, Light, Palette, g
 ERRORS = (OSError, RuntimeError, ValueError)
 DEV_PANELS = (console_developer.Developer, console_git.Git, console_delivery.Delivery, console_queue.Queue,
               console_failures.Failures, console_readiness.Readiness)
-PERSONAL_PANELS = (console_today.Today, console_inbox.Inbox, console_pins.Pins,
+PERSONAL_PANELS = (console_today.Today, console_inbox.Inbox, console_notes.Notes, console_pins.Pins,
                    console_models.Models, console_builder.Builder, console_selection_context.Selection)
 PRIVATE_PANELS = PERSONAL_PANELS + (console_archives.Archives, console_tabs.Check, console_requests.Request, console_followup.Review,
                   console_desk.Desk, console_activity.Activity, console_explorer.Explorer,
                   console_troubleshoot.Troubleshoot)
-PRIVATE = ('chat', 'ask', 'notify', 'logs', 'assistant', 'files', 'network', 'bluetooth')
+PRIVATE = ('notes', 'chat', 'ask', 'notify', 'logs', 'assistant', 'files', 'network', 'bluetooth')
 
 
 DASHBOARDS = ('status', 'audio', 'windows', 'workspace', 'jobs', 'network', 'power')
@@ -1303,7 +1304,7 @@ class Console:
         panels = {'ambient': Ambient, 'selection': console_selection_context.Selection, 'automate': console_builder.Builder,
                   'models': console_models.Models, 'ai': console_models.Models,
                   'center': console_center.Center, 'today': console_today.Today,
-                  'inbox': console_inbox.Inbox, 'context': console_pins.Pins}
+                  'inbox': console_inbox.Inbox, 'notes': console_notes.Notes, 'context': console_pins.Pins}
         if verb in panels or verb == 'dev' and (not args or args[0] in console_developer.TOOLS):
             if self.record:
                 raise ValueError('Finish recording before opening this view.')

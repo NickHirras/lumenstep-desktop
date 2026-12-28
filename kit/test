@@ -11,7 +11,7 @@ compile() {
     # shellcheck disable=SC2046
     gcc $(gnustep-config --objc-flags) -std=gnu11 -Werror -I"$stage" "$@" $(gnustep-config --gui-libs)
 }
-unit_tests=(date formats people selection preferences row-list table-columns progress chart versions transport comparison segments tab-sidebar tab-strip bar-group floating typography lifetime-activities form-sheet archive print widget-pin cast recents setup option-sheet time-zone formats-follow account setup-step camera question photo disk load task)
+unit_tests=(date formats people selection preferences row-list table-columns progress chart ink versions transport comparison segments tab-sidebar tab-strip bar-group floating typography lifetime-activities form-sheet archive print widget-pin cast recents setup option-sheet time-zone formats-follow account setup-step camera question photo disk load task)
 compile_workers=${LUMEN_JOBS:-4}
 compile_logs=$(mktemp -d)
 declare -a compile_pids=()
@@ -90,9 +90,11 @@ awk -v error="$(measure invalid 270x16+16+154 'mean.r-mean.g')" \
 if grep -Eiq 'exception|unrecognized selector' "$out/reading.log"; then cat "$out/reading.log"; exit 1; fi
 echo "LumenKit template interaction and live appearance passed"
 
+# uutils tail cannot watch the container device /dev/null on every host.
+: >"$stage/empty"
 close_client() {
     xdotool key "$1"
-    timeout 5 tail --pid="$pid" -f /dev/null
+    timeout 5 tail --pid="$pid" -f "$stage/empty"
     wait "$pid"
 }
 close_client alt+w
@@ -162,7 +164,7 @@ xdotool mousemove --window "$win" 222 196 sleep .1 mousedown 1 sleep .1 mouseup 
 shot review-keep-both
 # Return accepts the safe default. Escape cancels a second identical review.
 xdotool key Return sleep .4 key Escape
-timeout 4 tail --pid="$pid" -f /dev/null || { cat "$out/review.log"; exit 1; }
+timeout 4 tail --pid="$pid" -f "$stage/empty" || { cat "$out/review.log"; exit 1; }
 wait "$pid" || { cat "$out/review.log"; exit 1; }
 awk -v header="$(measure review 80x36+570+8 'mean')" \
     -v dim="$(measure review 80x36+570+310 'mean')" \
@@ -193,6 +195,6 @@ xdotool mousemove --window "$win" 497 40 mousedown 1 sleep .1 mousemove --window
 xdotool key shift+Right mousemove --window "$win" 424 40 click 3
 shot expression-menu
 xdotool key c o Return
-timeout 4 tail --pid="$pid" -f /dev/null || { cat "$out/expression.log"; exit 1; }
+timeout 4 tail --pid="$pid" -f "$stage/empty" || { cat "$out/expression.log"; exit 1; }
 wait "$pid" || { cat "$out/expression.log"; exit 1; }
 echo 'LumenKit expression pointer, keyboard and menu passed'

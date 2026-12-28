@@ -20,6 +20,7 @@ testenv.isolate()
 
 from actions_broker import (
     ActionsBroker,
+    NOTES_DRAFT,
     ProviderRegistry,
     apply_deterministic_format,
     build_ai_transform_prompt,
@@ -667,7 +668,7 @@ class ActionsBrokerUnitTests(unittest.TestCase):
 
 
 class ReferenceRowTests(unittest.TestCase):
-    """Words from a selection or a `define` query become one reference row."""
+    """Local handoffs from selections and dictionary queries."""
 
     WORD = {'op': 'selection_meta', 'types': ['word', 'text'], 'count': 1, 'editable': True, 'revision': 1}
 
@@ -719,6 +720,45 @@ class ReferenceRowTests(unittest.TestCase):
         return next((row for row in self.sent[-1]['selection_actions']
                      if row['id'] == 'org.lumenstep.dictionary:lookup'), None)
 
+    @patch('notes_mcp.installed', return_value=True)
+    @patch('notes_mcp.dispatch')
+    def test_add_to_notes(self, dispatch, installed):
+        text = '🔎 Read this\n  Preserve indentation.\n'
+        meta = dict(self.WORD, types=['text'], editable=False, char_count=len(text.encode('utf-16-le')) // 2)
+        invoke = dict(op='invoke_selection', action_id=NOTES_DRAFT, revision=1, text=text)
+
+        def offer(**changes):
+            self.broker._handle_message({**meta, **changes})
+            return next((r for r in self.sent[-1]['selection_actions'] if r['id'] == NOTES_DRAFT), None)
+
+        installed.return_value = False
+        self.assertIsNone(offer())
+        installed.return_value = True
+        for changes in ({'protected': True}, {'types': ['caret']}, {'count': 2}, {'char_count': 16385}):
+            self.assertIsNone(offer(**changes))
+            self.broker._handle_message(invoke)
+        row = offer()
+        self.assertEqual((row['label'], row['location'], row['effect'], row['is_ai'], row['requires_review']),
+                         ('Add to Notes…', 'local', 'draft', False, False))
+        self.broker._handle_message(dict(invoke, revision=2))
+        self.broker._handle_message(dict(invoke, text='different'))
+        self.broker.lock_path.touch()
+        self.broker._handle_message(invoke)
+        self.broker.lock_path.unlink()
+        self.broker.registry.set_enabled(NOTES_DRAFT, False)
+        self.broker._handle_message(invoke)
+        self.assertIsNone(offer())
+        self.settle()
+        dispatch.assert_not_called()
+        self.broker.registry.set_enabled(NOTES_DRAFT, True)
+        self.assertIsNotNone(offer(editable=True))
+        self.broker._handle_message(invoke)
+        self.settle()
+        dispatch.assert_called_once_with('notes_create_draft', {'title': '🔎 Read this', 'text': text}, agent=False)
+        self.assertEqual(self.opened, [])
+        self.assertEqual(self.failed, [])
+        self.assertFalse((self.run_dir / 'drafts').exists())
+
     def test_selected_word_shows_its_definition(self):
         row = self.lookup_row(word='harbors')
         self.assertEqual((row['label'], row['provider'], row['group']),
@@ -759,7 +799,7 @@ class ReferenceRowTests(unittest.TestCase):
 
     def test_define_leaves_room_for_recall(self):
         broker = self.new_broker(personal=True)
-        broker._recall_index = SimpleNamespace(search=lambda _q, limit: [
+        broker._recall_index = SimpleNamespace(search_actions=lambda _q, limit: [
             {'kind': 'note', 'path': f'/{n}', 'item_id': '', 'title': str(n), 'page': 0, 'snippet': '', 'subtitle': 'Editor'}
             for n in range(9)][:limit], close=lambda: None)
         self.assertEqual([row['label'] for row in broker.recall_actions('define harbor')],

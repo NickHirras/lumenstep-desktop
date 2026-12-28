@@ -25,6 +25,7 @@ import uuid
 
 import assistant_drivers
 import clock_format
+import notes_mcp
 from opening import Opening
 import recall
 import reference_mcp
@@ -57,6 +58,7 @@ MIN_RECALL_CHARS = 3
 MAX_RECALL_ITEMS = 3
 RECALL_PREFIX = 'org.lumenstep.recall:'
 DICTIONARY_LOOKUP = 'org.lumenstep.dictionary:lookup'
+NOTES_DRAFT = 'org.lumenstep.notes:add-selection'
 
 CONFIG_FILE_NAME = 'lumenstep-actions.json'
 PROVIDERS_DIR_NAME = 'lumenstep-actions/providers'
@@ -996,6 +998,18 @@ def _builtin_providers() -> list[dict]:
             'default_enabled': True,
         },
         {
+            'id': NOTES_DRAFT,
+            'label': 'Add to Notes…',
+            'provider': 'Notes',
+            'types': ['text'],
+            'effect': 'draft',
+            'location': 'local',
+            'requires_editable': False,
+            'requires_review': False,
+            'is_ai': False,
+            'default_enabled': True,
+        },
+        {
             'id': 'org.lumenstep.editor:new-note',
             'label': 'New Note with Selection…',
             'provider': 'Editor',
@@ -1199,6 +1213,9 @@ class ProviderRegistry:
             if is_inline_ai and provider is None:
                 continue
             if not types.intersection(decl['types']):
+                continue
+            if did == NOTES_DRAFT and (count != 1 or not 0 < meta.get('char_count', 0) <= 16384
+                                       or not notes_mcp.installed()):
                 continue
             if decl.get('requires_editable') and not editable:
                 continue
@@ -1614,6 +1631,8 @@ class ActionsBroker:
             pid = decl['id']
             if pid.startswith('com.example.') or pid in _CONTEXT_ACTIONS:
                 continue
+            if pid == NOTES_DRAFT and not notes_mcp.installed():
+                continue
             enabled = self.registry.is_enabled(pid)
             prov_name = decl['provider']
             loc = decl['location']
@@ -1850,14 +1869,16 @@ class ActionsBroker:
             return rows, targets
         try:
             if self._recall_index is None:
-                self._recall_index = recall.RecallIndex(runtime_dir=self.runtime, personal=True)
-            hits = self._recall_index.search(query, limit=MAX_RECALL_ITEMS - len(rows))
+                self._recall_index = recall.RecallIndex(runtime_dir=self.runtime, personal=True,
+                                                        private=notices.private if notices else None)
+            hits = self._recall_index.search_actions(query, limit=MAX_RECALL_ITEMS - len(rows))
         except (OSError, sqlite3.Error):
             return rows, targets
         for hit in hits:
             identity = '\0'.join(str(hit[key]) for key in ('kind', 'path', 'item_id', 'title', 'page'))
             rid = RECALL_PREFIX + hashlib.sha256(identity.encode('utf-8', 'replace')).hexdigest()[:16]
-            targets[rid] = hit
+            targets[rid] = ({key: hit[key] for key in ('kind', 'item_id', 'grant')}
+                            if hit['kind'] == 'shared_note' else hit)
             snippet = f" — {hit['snippet']}" if hit['snippet'] else ''
             if hit.get('suggestion'):
                 snippet = ' · ' + hit['suggestion'] + snippet
@@ -1884,6 +1905,8 @@ class ActionsBroker:
     def _request_recall(self, query: str, seq: int) -> None:
         """Search on a worker thread. Only the newest waiting query runs."""
         with self._recall_lock:
+            self._recall_epoch += 1
+            self.recall_targets = {}
             self._recall_next = (query, seq, self._recall_epoch)
             if self._recall_busy:
                 return
@@ -1906,7 +1929,8 @@ class ActionsBroker:
 
     def _deliver_recall(self, query, seq, epoch, rows, targets) -> bool:
         if epoch == self._recall_epoch and self.channel is not None:
-            if not self._search_allowed(query):
+            notices = getattr(self.desktop, 'notifications', None)
+            if not self._search_allowed(query) or (notices and notices.private()):
                 rows, targets = [], {}
             self.recall_targets = targets
             self._send({'op': 'recall_results', 'seq': seq, 'items': rows})
@@ -1917,6 +1941,8 @@ class ActionsBroker:
             return
         if hit['kind'] == 'definition':
             self.opening.word(hit['word'])
+        elif hit['kind'] == 'shared_note':
+            self.opening.shared_note(self._recall_index, hit)
         else:
             self.opening.hit(hit)
 
@@ -2638,6 +2664,20 @@ class ActionsBroker:
                 GLib.idle_add(lambda: (self.opening.word(term), False)[1])
             else:
                 self.opening.word(term)
+            return
+
+        if action_id == NOTES_DRAFT:
+            # The native source consumed the single-use selection. Recheck its
+            # revision and NSString length before opening a private draft.
+            if (self.lock_path.exists() or not notes_mcp.installed() or not text.strip()
+                    or rev <= 0 or rev != self.selection_meta.get('revision')
+                    or not any(row['id'] == NOTES_DRAFT for row in self.current_selection_actions)
+                    or len(text.encode('utf-16-le')) != 2 * self.selection_meta['char_count']):
+                self._send({'op': 'done', 'ok': False})
+                return
+            self._send({'op': 'done', 'ok': True})
+            self.dismiss()
+            self.opening.note_draft(text)
             return
 
         if action_id == 'org.lumenstep.editor:new-note':

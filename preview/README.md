@@ -27,6 +27,7 @@ Preview uses the unified 48-unit header, `LPPillButton` squircle press morphing 
   - Multi-step Undo stack (`Ctrl+Z`)
 - **Markup & Annotations**:
   - Toggleable Markup toolbar (`Ctrl+Shift+A`) with **Select**, **Highlight**, **Box**, **Oval**, **Arrow**, **Text**, **Note** and **Pen** (which also signs), color swatches and line thickness
+  - **Pen** accepts [stylus input](../docs/hig/pen.md) with pressure on compatible Wayland devices. Tap for a dot or draw a stroke. With Pen selected, use the pen's eraser end or hold its second side button to highlight an editable ink stroke and lift to erase it. **Undo** restores the stroke. You can also use **Select** and Delete. A mouse gives fixed pressure. New marks use the same [LumenKit outline](../kit/README.md#ink-on-a-canvas) while writing, after draft recovery and on export. Existing fixed-width marks and embedded PDF annotations retain their original rendering.
   - Imports existing PDF annotations and saves native Poppler annotations or vector Cairo PDF exports
 - **File Information (`Ctrl+I`)**:
   - Displays real file info, geometry, image color space/DPI/bit depth, PDF metadata (Title, Author, Subject, Creator, Producer, PDF Version, Creation Date, Encryption), and page annotations list

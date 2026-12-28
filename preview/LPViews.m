@@ -1202,14 +1202,13 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     if (self) {
         controller = ctrl;
         pageRects = [[NSMutableArray alloc] init];
-        dragFreehandSrc = [[NSMutableArray alloc] init];
     }
     return self;
 }
 
 - (void)dealloc {
     [pageRects release];
-    [dragFreehandSrc release];
+    [dragInk release];
     [super dealloc];
 }
 
@@ -1302,6 +1301,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 }
 
 - (void)clearSelectedAnnotation {
+    [self cancelInk];
     selectedAnnotUID = 0;
     [self setNeedsDisplay:YES];
 }
@@ -1448,10 +1448,11 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
             }
         }
 
-        // Selected annotation bounding highlight
-        if (selectedAnnotUID > 0 && selectedAnnotPage == i) {
+        // A pending eraser previews its one target without changing selection.
+        NSUInteger highlight = eraseUID ? eraseUID : selectedAnnotUID;
+        if (highlight && (eraseUID ? dragPage : selectedAnnotPage) == i) {
             for (LPAnnotation *a in [doc annotationsForPage:i]) {
-                if (a->uid == selectedAnnotUID) {
+                if (a->uid == highlight) {
                     NSRect dr = [doc displayRectFromSourceRect:[a boundingRect] onPage:i];
                     NSRect ar = NSMakeRect(pr.origin.x + dr.origin.x * scale,
                                            pr.origin.y + dr.origin.y * scale,
@@ -1466,6 +1467,20 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
         // Pending crop overlay
         if (hasPendingCrop && pendingCropPage == i) {
             [self drawCropOverlayInPageRect:pr cropDisplayRect:pendingCropDisplayRect scale:scale];
+        }
+
+        if (dragInk && !erasing && dragPage == i) {
+            // Transform the source outline once. Cropping, rotation and flips
+            // then agree with the Cairo export even at a very small zoom.
+            NSPoint o = [doc displayPointFromSourcePoint:NSZeroPoint onPage:i];
+            NSPoint x = [doc displayPointFromSourcePoint:NSMakePoint(1, 0) onPage:i];
+            NSPoint y = [doc displayPointFromSourcePoint:NSMakePoint(0, 1) onPage:i];
+            NSAffineTransform *transform = [NSAffineTransform transform];
+            [transform setTransformStruct:(NSAffineTransformStruct){
+                (x.x-o.x)*scale, (x.y-o.y)*scale, (y.x-o.x)*scale, (y.y-o.y)*scale,
+                pr.origin.x+o.x*scale, pr.origin.y+o.y*scale}];
+            [[LMRawColor(dragInk->colorHex) colorWithAlphaComponent:0.95] setFill];
+            [[transform transformBezierPath:[dragInk inkOutline]] fill];
         }
 
         // Live drag preview
@@ -1505,27 +1520,109 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
                     NSPoint p2 = NSMakePoint(pr.origin.x + dragCurrentDisplay.x * scale,
                                              pr.origin.y + dragCurrentDisplay.y * scale);
                     LMLine(p1.x, p1.y, p2.x, p2.y, hex, sw);
-                } else if (tool == LPToolFreehand && [dragFreehandSrc count] >= 2) {
-                    NSBezierPath *fp = [NSBezierPath bezierPath];
-                    [fp setLineWidth:sw];
-                    [fp setLineCapStyle:NSRoundLineCapStyle];
-                    [fp setLineJoinStyle:NSRoundLineJoinStyle];
-                    for (NSUInteger k = 0; k < [dragFreehandSrc count]; k++) {
-                        NSPoint sp = [[dragFreehandSrc objectAtIndex:k] pointValue];
-                        NSPoint dp = [doc displayPointFromSourcePoint:sp onPage:i];
-                        NSPoint cp = NSMakePoint(pr.origin.x + dp.x * scale, pr.origin.y + dp.y * scale);
-                        if (k == 0) [fp moveToPoint:cp];
-                        else [fp lineToPoint:cp];
-                    }
-                    [col setStroke];
-                    [fp stroke];
                 }
             }
         }
     }
 }
 
+- (BOOL)lumenAcceptsPen {
+    return [controller activeTool] == LPToolFreehand && [controller document]
+        && ![[controller document] isLocked];
+}
+
+- (void)cancelInk {
+    if (!dragInk) return;
+    [dragInk release];
+    dragInk = nil;
+    erasing = NO;
+    eraseUID = 0;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)sampleInk:(NSPoint)windowPoint pressure:(CGFloat)pressure {
+    LPDocument *doc = [controller document];
+    if (!dragInk) return;
+    if (![self lumenAcceptsPen] || [doc revision] != inkRevision) {
+        [self cancelInk];
+        return;
+    }
+    NSPoint cp = [self convertPoint:windowPoint fromView:nil];
+    NSRect pr = [self rectForPage:dragPage];
+    NSSize size = [doc displaySizeForPage:dragPage];
+    CGFloat scale = [controller zoomScale];
+    NSPoint display = NSMakePoint(MAX(0, MIN(size.width, (cp.x-NSMinX(pr))/scale)),
+                                  MAX(0, MIN(size.height, (cp.y-NSMinY(pr))/scale)));
+    NSPoint pt = [doc sourcePointFromDisplayPoint:display onPage:dragPage];
+    if (erasing) {
+        if (eraseUID) return;
+        for (LPAnnotation *a in [[doc annotationsForPage:dragPage] reverseObjectEnumerator])
+            if ([a inkTouches:pt]) { eraseUID = a->uid; break; }
+    } else {
+        [dragInk addInkPoint:pt pressure:pressure];
+    }
+    [self setNeedsDisplay:YES];
+}
+
+- (void)startInk:(NSPoint)windowPoint pressure:(CGFloat)pressure erase:(BOOL)erase {
+    [self cancelInk];
+    if (![self lumenAcceptsPen]) return;
+    [[self window] makeFirstResponder:self];
+    NSInteger page = [self pageIndexContainingCanvasPoint:[self convertPoint:windowPoint fromView:nil]];
+    if (page < 0) return;
+    dragPage = page;
+    inkRevision = [[controller document] revision];
+    erasing = erase;
+    dragInk = [[LPAnnotation annotationWithTool:LPToolFreehand page:page] retain];
+    dragInk->colorHex = [controller activeColorHex];
+    dragInk->strokeWidth = [controller activeStrokeWidth];
+    [self sampleInk:windowPoint pressure:pressure];
+}
+
+- (void)finishInk {
+    if (!dragInk) return;
+    LPDocument *doc = [controller document];
+    BOOL changed = NO;
+    if ([self lumenAcceptsPen] && [doc revision] == inkRevision) {
+        if (erasing) {
+            changed = eraseUID && [doc removeAnnotationWithUID:eraseUID onPage:dragPage];
+            if (changed && selectedAnnotUID == eraseUID) selectedAnnotUID = 0;
+        } else {
+            LPAnnotation *added = [doc addAnnotation:dragInk];
+            if (added) {
+                selectedAnnotUID = added->uid;
+                selectedAnnotPage = dragPage;
+                changed = YES;
+            }
+        }
+    }
+    [self cancelInk];
+    if (changed) [controller refreshDocumentViews];
+}
+
+- (void)lumenPenButton:(NSInteger)button pressed:(BOOL)pressed point:(NSPoint)point {
+    if (button == 2) eraseHeld = pressed;
+}
+
+- (void)lumenPen:(NSString *)phase point:(NSPoint)point pressure:(CGFloat)p
+            tilt:(NSPoint)tilt eraser:(BOOL)eraser time:(NSTimeInterval)time {
+    if ([phase isEqual:@"leave"] || [phase isEqual:@"cancel"]) {
+        [self cancelInk];
+        penNear = eraseHeld = NO;
+        return;
+    }
+    if (!penNear) [self cancelInk];
+    penNear = YES;
+    if ([phase isEqual:@"down"]) [self startInk:point pressure:p erase:eraser || eraseHeld];
+    else if ([phase isEqual:@"move"]) [self sampleInk:point pressure:p];
+    else if ([phase isEqual:@"up"]) [self finishInk];
+}
+
 - (void)mouseDown:(NSEvent *)event {
+    if ([controller activeTool] == LPToolFreehand) {
+        if (!penNear) [self startInk:[event locationInWindow] pressure:1 erase:NO];
+        return;
+    }
     [[self window] makeFirstResponder:self];
     LPDocument *doc = [controller document];
     if (!doc) return;
@@ -1592,11 +1689,6 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     dragPage = page;
     dragStartDisplay = dispPt;
     dragCurrentDisplay = dispPt;
-    [dragFreehandSrc removeAllObjects];
-    if (tool == LPToolFreehand) {
-        NSPoint srcPt = [doc sourcePointFromDisplayPoint:dispPt onPage:page];
-        [dragFreehandSrc addObject:[NSValue valueWithPoint:srcPt]];
-    }
     if (tool == LPToolCrop) {
         hasPendingCrop = NO;
     }
@@ -1604,6 +1696,10 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 }
 
 - (void)mouseDragged:(NSEvent *)event {
+    if (dragInk) {
+        if (!penNear) [self sampleInk:[event locationInWindow] pressure:1];
+        return;
+    }
     if (panning) {
         NSPoint now = [event locationInWindow];
         [self scrollPoint:NSMakePoint(panOrigin.x+panStart.x-now.x,panOrigin.y+now.y-panStart.y)];
@@ -1620,14 +1716,14 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     CGFloat dy = MAX(0.0, MIN(dsize.height, (cp.y - pr.origin.y) / scale));
     dragCurrentDisplay = NSMakePoint(dx, dy);
 
-    if ([controller activeTool] == LPToolFreehand) {
-        NSPoint srcPt = [doc sourcePointFromDisplayPoint:dragCurrentDisplay onPage:dragPage];
-        [dragFreehandSrc addObject:[NSValue valueWithPoint:srcPt]];
-    }
     [self setNeedsDisplay:YES];
 }
 
 - (void)mouseUp:(NSEvent *)event {
+    if (dragInk) {
+        if (!penNear) [self finishInk];
+        return;
+    }
     panning = NO;
     if (!dragging) return;
     dragging = NO;
@@ -1649,20 +1745,6 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
             [[self superview] setNeedsDisplay:YES];
         }
         [self setNeedsDisplay:YES];
-        return;
-    }
-
-    if (tool == LPToolFreehand) {
-        if ([dragFreehandSrc count] >= 2) {
-            LPAnnotation *a = [LPAnnotation annotationWithTool:LPToolFreehand page:dragPage];
-            a->colorHex = [controller activeColorHex];
-            a->strokeWidth = [controller activeStrokeWidth];
-            [a->points setArray:dragFreehandSrc];
-            LPAnnotation *added = [doc addAnnotation:a];
-            if (added) { selectedAnnotUID = added->uid; selectedAnnotPage = dragPage; }
-            [controller refreshDocumentViews];
-        }
-        [dragFreehandSrc removeAllObjects];
         return;
     }
 
@@ -4186,6 +4268,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
 }
 
 - (void)toggleMarkupBar:(id)sender {
+    [canvasView cancelInk];
     if (!document) return;
     markupBarVisible = !markupBarVisible;
     if (markupBarVisible && activeTool == LPToolCrop) {
@@ -4205,6 +4288,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
 }
 
 - (void)setActiveTool:(LPAnnotationTool)tool {
+    [canvasView cancelInk];
     activeTool = tool;
     if (tool != LPToolCrop) [canvasView clearPendingCrop];
     [window makeFirstResponder:canvasView];
@@ -4306,6 +4390,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
 }
 
 - (void)toggleCropMode:(id)sender {
+    [canvasView cancelInk];
     if (!document) return;
     if (activeTool == LPToolCrop) {
         [self cancelCropAction:nil];

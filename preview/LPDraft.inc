@@ -22,7 +22,8 @@
                 [NSNumber numberWithInteger:a->tool], @"tool", NSStringFromRect(a->rect), @"rect",
                 NSStringFromPoint(a->startPoint), @"start", NSStringFromPoint(a->endPoint), @"end",
                 points, @"points", a->text ?: @"", @"text", [NSNumber numberWithInt:a->colorHex], @"ink",
-                [NSNumber numberWithDouble:a->strokeWidth], @"width", [NSNumber numberWithDouble:a->opacity], @"opacity", nil]];
+                [NSNumber numberWithDouble:a->strokeWidth], @"width", [NSNumber numberWithDouble:a->opacity], @"opacity",
+                a->pressures, @"pressure", nil]];
         }
         if ([marks count] || page->rotationDegrees || page->hasCrop || page->flipVertical || page->flipHorizontal)
             [pages addObject:[NSDictionary dictionaryWithObjectsAndKeys:
@@ -77,6 +78,15 @@
                 a->endPoint = NSPointFromString([mark objectForKey:@"end"]);
                 for (NSString *point in [mark objectForKey:@"points"])
                     [a->points addObject:[NSValue valueWithPoint:NSPointFromString(point)]];
+                NSArray *pressure = [mark objectForKey:@"pressure"];
+                if (pressure) {
+                    if (t != LPToolFreehand || ![pressure isKindOfClass:[NSArray class]]
+                        || ![pressure count] || [pressure count] != [a->points count]) return NO;
+                    for (NSNumber *value in pressure)
+                        if (![value isKindOfClass:[NSNumber class]] || !isfinite([value doubleValue])
+                            || [value doubleValue] < 0 || [value doubleValue] > 1) return NO;
+                    a->pressures = [pressure mutableCopy];
+                }
                 if (![[mark objectForKey:@"text"] isKindOfClass:[NSString class]]) return NO;
                 [a->text release];
                 a->text = [[mark objectForKey:@"text"] copy];

@@ -57,7 +57,7 @@ The code-built and visual starters have distinct sources. Interface Builder edit
 | Owner-bound Print sheet and spooler | [LumenPrint.h](LumenPrint.h) and [LumenPrint.inc](LumenPrint.inc) · `LMPrintSheet`, `LMTextPrintSource`, `LMImagePrintSource`, `LMPrintToast` | Supply a frozen `LMPrintSource` snapshot (`LMTextPrintSource`, `LMImagePrintSource`, or custom `drawPrintPage:inRect:settings:` / `printPDFDataForPages:settings:error:`). Presents a two-column owner sheet with **Save as PDF**, CUPS discovery, live sheet preview, range validation, `LMActivity` spooling, `"Queued on …"` toast, and **Check Queue** recovery on uncertain acknowledgement. Cancel active print sheets in `windowShouldClose:` via `[LMPrintSheet cancelActiveIn:window]`. |
 | Archive indexing, virtual paths, creation and smart extraction | [LumenArchive.h](LumenArchive.h) and [LumenArchive.inc](LumenArchive.inc) · `LMArchiveFormat`, `LMArchiveEntry`, `LMArchiveIndex`, `LMArchiveCreate`, `LMArchiveExtract` | Recognize archive filenames and compound extensions (`.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`), parse virtual browse paths, index entries with synthesized intermediate folders, read bounded preview bytes, create streaming `.zip` / `.tar.*` / `.7z` archives and extract atomically with smart root-folder wrapping and traversal/symlink/space protection. Link `-larchive` when importing `LumenArchive.inc`. |
 | Utility with a trailing pane | [LumenLayout.h](LumenLayout.h) · `LMUtilityCanDock`, `LMUtilitySplit` | Supply expanded minimum, pane preference and progress. Use the compact flag to fold controls once as space decreases. |
-| Pane geometry and inspector mode | [LumenLayout.h](LumenLayout.h) · `LMColumns`, `LMPageInset` | Supply measured minima, compact depth and preferred widths. Implement the visible navigation, keyboard commands, dividers and return path. |
+| Pane geometry, dividers and inspector mode | [LumenLayout.h](LumenLayout.h) · `LMColumns`, `LMAdaptiveColumns`, `LMPageInset`, [LMPaneDivider](LumenPaneDivider.inc) | Supply measured minima, compact depth and preferred widths. Implement the visible navigation, keyboard commands and return path. |
 | Labeled text entry and consistent validation | [LumenForm.h](LumenForm.h) and [LumenForm.inc](LumenForm.inc) · `LMForm` | Provide field definitions, synchronous validation and a single submit command. Supply text scale and coarse input with `setTextScale:touch:`. |
 | One question per page: first run and install | [LumenSetup.h](LumenSetup.h) and [LumenSetup.inc](LumenSetup.inc) · `LMSetupFlow`, `LMSetupPage`, `LMOptionList`, `LMOptionGrid`, `LMOptionPicker`, `LMSetupEmblem`, `LMSetupCarried`, and the page bodies `LMSetupChooser`, `LMSetupGallery`, `LMSetupDocument`, `LMSetupNote`, `LMSetupWaiting`, `LMSetupPane` | [Build each page](#build-a-setup-flow) from your model, decide the order and what Back means, and write the copy. Keep every answer in the app so a page can be rebuilt on return. Do the irreversible work only after the consequence page. |
 | Dates, times and numbers as the place writes them | [LumenFormats.h](LumenFormats.h) with the generated [LumenFormatsTable.h](LumenFormatsTable.h) · `LMFormatDate`, `LMFormatTime`, `LMFormatDateTime`, `LMFormatClock`, `LMFormatHour`, `LMFormatFigures`, `LMFormatInteger`, `LMFormatNumber`, `LMParseDateParts`, `LMParseClock`, `LMParseNumber`, `LMClock24`, `LMWeekStart`, `LMWeekColumn`, `LMUnitsUS`, `LMPaperLetter` | Foundation only, and nothing to link. Write every date, time and grouped number a person reads with these, and read what they type with the matching `LMParse…`. Never use `NSDateFormatter`, `NSNumberFormatter`, `NSCalendar`'s first weekday or a pattern of your own for that: Foundation follows the language alone, and the panel would show something else. Prefer words (`LMFormatDate`) to figures. Offer hours as `LMClock24()` says, and start a week at `LMWeekStart()`. A date for a machine keeps its fixed form. Follow [Dates, times and numbers](../docs/hig/workflows.md#dates-times-and-numbers). The account's own choice of country (System Settings, Formats) comes before the session's variables and is read again when it changes; the theme then draws every window again and posts `LMFormatsDidChangeNotification` for text an app wrote earlier. `LMFormatsPreview` writes in another place's formats until `LMFormatsEndPreview`, for an example before a choice is made. Follow [Formats](../docs/hig/workflows.md#formats). |
@@ -82,6 +82,7 @@ The code-built and visual starters have distinct sources. Interface Builder edit
 | Drawn, single-selection lists | [LMRowList](LumenRowList.h) | Publish stable row keys. Supply names, frames, selection and activation. Enable `setTracksHoveredRow:YES` for built-in spring hover washes. The kit handles keyboard movement, focus and accessibility. |
 | Photo grids and filmstrips | [LMImageCollection](LumenImageCollection.h) | One ordered selection, shared geometry, virtual items and activation. |
 | Transfer feedback | [LMTransferStatus](LumenProgress.h) | Reserve a status line next to progress and recovery controls. |
+| Pressure-sensitive ink | [LumenInk.h](LumenInk.h) · `LMInkSample`, `LMInkOutline`, `LMInkDistanceToSegment` | Keep the original samples and [fill a derived path](#ink-on-a-canvas). |
 | Live measurements | [LumenChart.h](LumenChart.h) · `LMChartMeasure`, `LMChartPoint`, `LMChartDraw` | Supply a fixed number of time slots in a flipped view. Send samples oldest first with `NAN` for missing observations. Keep the sampling interval, visible units and accessible summary in the app. See the [Activity Monitor example](../activity/README.md#using-the-chart-in-another-view). |
 | Short unquantified waits (`< 5 s`) | [LMLoadingIndicator](LumenProgress.h) | Expressive 7-shape morphing busy indicator (`setContained:NO` inline or `setContained:YES` tonal circle). Pair with a concise verb label and gate behind `setWorkingDelayed:YES`. |
 | Measured and sustained work | [LMProgress](LumenProgress.h) | Linear (`LMProgressStyleLinear`) or circular (`LMProgressStyleCircular`), wavy (`setWavy:YES`) or flat (`setWavy:NO`), confirmed units, traveling wave and accessible counts. The owner supplies the operation, result and recovery. |
@@ -183,6 +184,20 @@ For configurable lists, import `LumenTableColumns.inc` once. Initialize `LMTable
 Import `LumenSelection.inc` and `LumenImageCollection.inc` once. Subclass `LMImageCollection` as a scroll view's document. Override the image drawing, label and activation hooks. Bind a published `LMSelection` with `useSelection:` and call `layoutInViewport:filmstrip:minWidth:captionHeight:` with the clip size on redraw or reflow. The grid uses 3∶2 wells with room for captions. The horizontal filmstrip omits captions. Override `selectionChanged` to update the preview and command state, then call super to reveal focus and notify AT-SPI. See [Camera](../camera/LCViews.m).
 
 Use `[button setPrimary:YES]` for the committing `LMBarButton`. Import `LumenProgress.inc` once for both the progress bar and `LMTransferStatus`. On the main thread send `setOperation:completed:total:` to the status view for verified counts and `setMessage:error:` for outcomes. Large batches announce quarter milestones while retaining exact counts as accessible help. Keep item reasons, the retry set and cancellation state in the owner.
+
+## Ink on a canvas
+
+Use the [pen and touch callbacks](../wayland/README.md#pens-and-touch-canvases) in an opt-in canvas. Preserve raw points and normalized pressure in document space. Use pressure 1 for a fixed-width pen. Keep a gesture private until lift, then publish a single edit. On cancellation discard the preview.
+
+```objc
+#import <LumenStep/LumenKit.h>
+#import <LumenStep/LumenInk.h>
+LMInkSample stroke[] = {{{12, 18}, .3}, {{24, 19}, .9}, {{36, 26}, .4}};
+[LMColorInk() setFill];
+[LMInkOutline(stroke, 3, 3.0) fill];
+```
+
+Fill once so a translucent marker has even opacity. For PDF or SVG export using Cairo, import [LumenInkCairo.h](LumenInkCairo.h), call `LMInkAppendPath(cr, path)` and fill. See [Notes](../notes/LNCanvas.m) for anchored zoom and pen selection and [the test](ink-test.m) for dots, pressure and reversals.
 
 ## Canvas zoom
 
@@ -535,6 +550,26 @@ if (!NSIsEmptyRect(layout.detail)) [reader setFrame:layout.detail];
 ```
 
 Use inner content bounds after permanent chrome. Set `page` to the current compact destination. Zero-valued width preferences choose defaults. Omit the list for Files, or both side panes for a document. Apply the returned rectangles to the existing views. The owner supplies a Folders button or Back command, and Close or Escape for overlays. Grow `navigationMin`, `listMin` and `detailMin` for measured text. Persist only user adjustments. Resizing the window must never change selection or replace a preferred width.
+
+Use `LMAdaptiveColumns` to separate deliberate folds from temporary ones. The last argument opts a writing surface into a one-page stack in portrait. Keep the current compact destination in the owner, and use `[bar setTouchTargets:YES]` before measuring a portrait `LMFloatingBar`. Restore standard targets when space is constrained and move secondary actions to overflow. See [Adaptive sidebars](../docs/hig/README.md#adaptive-sidebars).
+
+For adjustable panes, import `LumenPaneDivider.inc` in the owner's implementation. Create each divider after adding the pane views. It adds itself above them and draws the grip. Keep the one-unit rule inside the preceding pane.
+
+```objc
+// In init, after adding the list and detail.
+divider = [[[LMPaneDivider alloc] initWithOwner:self pane:LMList] autorelease];
+
+// In layout, use the physical trailing edge of the list.
+LMLayout panes = LMAdaptiveColumns(bounds, options, preferences, YES);
+if (preferences.listHidden && !LMSinglePage(bounds, options, YES))
+    [divider placeFoldedInBounds:bounds rtl:options.rtl];
+else
+    [divider placeAt:options.rtl ? NSMinX(panes.list) : NSMaxX(panes.list)
+            inBounds:bounds rtl:options.rtl
+             visible:!NSIsEmptyRect(panes.list) && !NSIsEmptyRect(panes.detail)];
+```
+
+Implement `- (void)resizePane:(LMPane)pane by:(CGFloat)delta finished:(BOOL)finished` on the owner. On the first call, snapshot the preferences, displayed width and limits. Pass those same values and each new delta to `LMResizePane`. The divider handles direction and measures movement from the original press even when the strip moves or folds. A zero delta restores the starting state, including on cancellation. Save changes only on the final call. Keep a keyboard command for adjusting or restoring the panes. See [Notes](../notes/LNWorkspace.m) for a three-pane example.
 
 ## Test and adopt incrementally
 

@@ -43,6 +43,18 @@ touchViewAcceptsMulti(NSView *view)
     && [view lumenAcceptsMultiTouch];
 }
 
+// hitTest: takes a point in the superview. A flipped content view, for
+// instance, must not flip the point both here and inside hitTest:.
+static NSView *
+touchHitView(NSView *content, NSPoint pt)
+{
+  if (![content isKindOfClass:[NSView class]]) return nil;
+  NSView *parent = [content superview];
+  return [content hitTest:parent ? [parent convertPoint:pt fromView:nil] : pt];
+}
+
+static BOOL penCoversView(WaylandConfig *cfg, NSView *view);
+
 static BOOL
 touchLongPressEnabled(void)
 {
@@ -90,7 +102,8 @@ touchWindowHasFinger(WaylandConfig *cfg, struct window *win)
 {
   int i;
   for (i = 0; i < 10; i++)
-    if (cfg->touch_slots[i].active && cfg->touch_slots[i].window == win) return YES;
+    if (cfg->touch_slots[i].active && !cfg->touch_slots[i].target
+        && cfg->touch_slots[i].window == win) return YES;
   return NO;
 }
 
@@ -330,12 +343,34 @@ WLPressSerial(WaylandConfig *cfg, struct window *win, uint32_t *serial)
   return NO;
 }
 
+// Forget every finger in this gesture before calling out to a view that
+// might itself close the window. Other views can still own active fingers.
+static void
+touchCancelTarget(WaylandConfig *cfg, NSView *target)
+{
+  [target retain];
+  int i;
+  for (i = 0; i < 10; i++)
+    if (cfg->touch_slots[i].target == target)
+      {
+        cfg->touch_slots[i] = (struct touch_slot){0};
+        [target release];
+      }
+  if ([target respondsToSelector:@selector(lumenTouchCancelled)])
+    [target lumenTouchCancelled];
+  [target release];
+}
+
 void
 WLTouchForgetWindow(WaylandConfig *cfg, struct window *win)
 {
   int i;
   for (i = 0; i < 10; i++)
-    if (cfg->touch_slots[i].window == win) cfg->touch_slots[i] = (struct touch_slot){0};
+    if (cfg->touch_slots[i].window == win)
+      {
+        if (cfg->touch_slots[i].target) touchCancelTarget(cfg, cfg->touch_slots[i].target);
+        else cfg->touch_slots[i] = (struct touch_slot){0};
+      }
   if (cfg->touch_primary_win == win) touchResetPrimaryState(cfg);
 }
 
@@ -355,25 +390,14 @@ WLTouchClear(WaylandConfig *cfg)
 {
   int i;
   touchCancelTimers(cfg);
-  NSMutableSet *notified = nil;
   for (i = 0; i < 10; i++)
     {
       if (!cfg->touch_slots[i].active) continue;
       struct window *win = cfg->touch_slots[i].window;
       if (win)
         {
-          NSView *content = [GSWindowWithNumber(win->window_id) contentView];
-          if (touchViewAcceptsMulti(content))
-            {
-              NSNumber *key = [NSNumber numberWithInt:win->window_id];
-              if (!notified) notified = [NSMutableSet set];
-              if (![notified containsObject:key])
-                {
-                  [notified addObject:key];
-                  if ([content respondsToSelector:@selector(lumenTouchCancelled)])
-                    [content lumenTouchCancelled];
-                }
-            }
+          if (cfg->touch_slots[i].target)
+            touchCancelTarget(cfg, cfg->touch_slots[i].target);
           else if (cfg->touch_slots[i].id == cfg->primary_touch_id)
             {
               if (cfg->touch_scrolling)
@@ -419,10 +443,20 @@ touch_handle_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
   slot->time = time;
 
   NSView *content = [GSWindowWithNumber(win->window_id) contentView];
-  if (touchViewAcceptsMulti(content))
+  NSPoint point = NSMakePoint(sx, win->height - sy);
+  NSView *target = touchViewAcceptsMulti(content) ? content : touchHitView(content, point);
+  if (penCoversView(cfg, target))
     {
-      NSPoint pt = [content convertPoint:NSMakePoint(sx, win->height - sy) fromView:nil];
-      [content lumenTouchDown:touchId point:pt time:(NSTimeInterval)time / 1000.0];
+      // The whole contact is ignored, even if it lifts after proximity-out.
+      // A palm must never become a second gesture or a synthesized mouse click.
+      *slot = (struct touch_slot){0};
+      return;
+    }
+  if (touchViewAcceptsMulti(target))
+    {
+      slot->target = [target retain];
+      NSPoint pt = [target convertPoint:point fromView:nil];
+      [target lumenTouchDown:touchId point:pt time:(NSTimeInterval)time / 1000.0];
       return;
     }
 
@@ -531,11 +565,13 @@ touch_handle_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
   slot->active = NO;
   slot->window = NULL;
 
-  NSView *content = win ? [GSWindowWithNumber(win->window_id) contentView] : nil;
-  if (touchViewAcceptsMulti(content))
+  NSView *target = slot->target;
+  if (target)
     {
-      NSPoint pt = [content convertPoint:NSMakePoint(sx, win->height - sy) fromView:nil];
-      [content lumenTouchUp:touchId point:pt time:(NSTimeInterval)time / 1000.0];
+      slot->target = nil;
+      NSPoint pt = [target convertPoint:NSMakePoint(sx, win->height - sy) fromView:nil];
+      [target lumenTouchUp:touchId point:pt time:(NSTimeInterval)time / 1000.0];
+      [target release];
       return;
     }
 
@@ -591,11 +627,11 @@ touch_handle_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
   slot->time = time;
 
   struct window *win = slot->window;
-  NSView *content = [GSWindowWithNumber(win->window_id) contentView];
-  if (touchViewAcceptsMulti(content))
+  NSView *target = slot->target;
+  if (target)
     {
-      NSPoint pt = [content convertPoint:NSMakePoint(sx, win->height - sy) fromView:nil];
-      [content lumenTouchMoved:touchId point:pt time:(NSTimeInterval)time / 1000.0];
+      NSPoint pt = [target convertPoint:NSMakePoint(sx, win->height - sy) fromView:nil];
+      [target lumenTouchMoved:touchId point:pt time:(NSTimeInterval)time / 1000.0];
       return;
     }
 

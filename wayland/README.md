@@ -18,6 +18,42 @@ Native apps and the shell draw on the CPU with Cairo into a picture of their own
 
 A window that another covers whole now leaves its screens, since the one on top says it is opaque: its frames stop and `LumenWindowDidLeaveScreens` is posted, as for a minimized window.
 
+## Pens and touch canvases
+
+For a native drawing app, set `LUMEN_PEN=1` before creating the application.
+[WaylandPen.inc](WaylandPen.inc) subscribes to tablet-v2 on the selected seat.
+Other apps keep compositor pointer emulation. Without tablet-v2 the app should
+still handle ordinary mouse input. No application opens an input device.
+
+A canvas implements the following selectors. Hit testing finds the actual view
+under the tip. A regular control receives a mouse click instead. Only the
+button callback is optional for a pen view.
+
+```objc
+- (BOOL)lumenAcceptsPen;
+- (void)lumenPen:(NSString *)phase point:(NSPoint)windowPoint pressure:(CGFloat)pressure
+            tilt:(NSPoint)tilt eraser:(BOOL)eraser time:(NSTimeInterval)time;
+- (void)lumenPenButton:(NSInteger)button pressed:(BOOL)pressed point:(NSPoint)windowPoint;
+```
+
+Use `[self convertPoint:windowPoint fromView:nil]`. Each tablet frame gathers
+the changed axes before dispatch. Pressure is 0–1, or 1 during contact if the
+device lacks pressure. Tilt is in protocol degrees and time in seconds on the
+Wayland event clock. Buttons 1 and 2 are the stylus side buttons. Expect
+`enter`, `hover`, `down`, `move`, `up` and `leave`. A `cancel` during contact
+ends both the stroke and proximity without committing. Release any temporary
+tool on cancellation or departure.
+
+A view that returns YES from `lumenAcceptsMultiTouch` receives
+`lumenTouchDown:point:time:`, `lumenTouchMoved:point:time:`,
+`lumenTouchUp:point:time:` and `lumenTouchCancelled`. The first argument is
+an integer finger ID. Unlike the pen callbacks, touch points are already
+local to that view. Each finger stays with the original target until lift
+or cancellation. See the [pen HIG](../docs/hig/pen.md) and the
+[tablet protocol test](pen-test.inc). With Notes and the desktop built,
+`bash notes/pen-test` drives the app under headless labwc with a synthetic
+tablet and touchscreen. It checks rendered widths, saved pressure and Undo.
+
 ## Keyboard input and seats
 
 The backend uses the XKB compose table for the current character locale. Focus and keymap changes cancel composition. Escape and Backspace cancel a pending sequence without dismissing the overlay or deleting earlier text.

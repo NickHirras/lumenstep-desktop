@@ -1,0 +1,35 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# After building Notes and the desktop, use a headless labwc with a tablet
+# and touchscreen. Like desktop/touch-test, this needs the labwc toolchain.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+toolchain=${LUMEN_TOOLCHAIN_IMAGE:-localhost/lumen-labwc-toolchain}
+out=$PWD/build/notes-pen
+test -x build/notes/LumenNotes.app/LumenNotes && test -d build/Lumen.theme || {
+    echo 'Build Notes and the theme first.' >&2
+    exit 1
+}
+mkdir -p "$out"
+podman run --rm --network=none -v "$PWD/desktop:/desktop:ro" -v "$out:/out" "$toolchain" bash -ec '
+    gcc -shared -fPIC -O2 -Wall -Wextra -DWLR_USE_UNSTABLE -o /out/test-touch.so /desktop/test-touch.c \
+        $(pkg-config --cflags wlroots-0.18 wayland-server) -ldl'
+podman run --rm --network=none --init --security-opt mask=/usr/bin/Xwayland \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e XDG_DATA_HOME=/tmp/data \
+    -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
+    -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 -e LUMEN_NATIVE=1 -e LUMEN_TEST_TABLET=1 \
+    -v "$PWD/desktop:/desktop:ro" -v "$PWD/notes:/notes:ro" -v "$out:/out" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$PWD/build/notes/LumenNotes.app:/opt/LumenNotes.app:ro" "$image" bash -ec '
+        export PATH=/opt/lumen:$PATH LD_LIBRARY_PATH=/opt/lumen
+        mkdir -pm 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        timeout 40 dbus-run-session -- env LD_PRELOAD=/out/test-touch.so labwc-native -C /tmp/config \
+            -S "bash -c \"gpbs --no-fork >/tmp/gpbs.log 2>&1 & wlr-randr --output HEADLESS-1 --custom-mode 1600x1000 &&
+                python3 -Bu /notes/pen-session.py && touch /tmp/passed; labwc-native --exit\"" \
+            2>/out/session.log || true
+        test -f /tmp/passed || { tail -20 /out/session.log; exit 1; }
+    '

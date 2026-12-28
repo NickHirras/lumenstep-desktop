@@ -176,6 +176,13 @@ assert Pins(['first.desktop']).order == ['first.desktop']
         self.assertEqual(default_pins([*dock, 'Install LumenStep'], package, 'firefox-esr.desktop'),
                          ['org.lumenstep.installer.desktop', ids[0], 'firefox-esr.desktop', *ids[1:]])
 
+    def test_notes_in_offline_office_menu(self):
+        from catalog import Catalog
+        key = 'org.lumenstep.notes.desktop'
+        self.assertIn('Notes', (HERE / 'applications').read_text().splitlines())
+        catalog = Catalog({key: ('Notes', 'LumenNotes')})
+        self.assertEqual(catalog.search('notes', 'Office'), [key])
+
     def test_package_entries(self):
         sys.path.insert(0, str(LOGIN))
         try:
@@ -212,6 +219,13 @@ assert Pins(['first.desktop']).order == ['first.desktop']
                     self.assertEqual(os.readlink(root / 'usr/bin/lumen-watch'), os.readlink(root / 'usr/bin/lumen-tv'))
                 if package == 'installer':
                     self.assertIn('Name=Install LumenStep\n', entry.read_text())
+                if package == 'notes':
+                    self.assertIn('Name=Notes\n', entry.read_text())
+                    self.assertIn('StartupWMClass=LumenNotes\n', entry.read_text())
+                    self.assertIn('Categories=Office;\n', entry.read_text())
+                    for size in (16, 24):
+                        art = root / 'usr/share/icons/hicolor' / f'{size}x{size}/apps' / (name + '.svg')
+                        self.assertEqual(ET.parse(art).getroot().get('width'), str(size))
                 if package == 'virtual-machines':
                     self.assertIn('Name=Virtual Machines\n', entry.read_text())
                     self.assertIn('application/x-cd-image;', entry.read_text())

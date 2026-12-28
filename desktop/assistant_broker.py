@@ -457,6 +457,9 @@ def starter_prompts_for_thread(
     atts = thread.get('attachments') if isinstance(thread, dict) else None
     folders = [str(f).strip() for f in (thread.get('attached_folders') or ()) if str(f).strip()] if isinstance(thread, dict) else []
 
+    if atts and isinstance(atts[0], dict) and atts[0].get('file_kind') == 'note':
+        return ['Summarize this note', 'List the unfinished tasks', 'What questions are still open?']
+
     if isinstance(thread, dict) and thread.get('provider') in INFERENCE_PROVIDERS:
         if (meeting_help and thread.get('provider') == 'local'
                 and any(a.get('file_kind') in ('recording', 'transcript') or a.get('kind') == 'transcript'
@@ -2873,7 +2876,7 @@ class AssistantBroker(CheckpointActions):
                 full_prompt_parts.append('Review the attached image text and help with what it says.')
             elif image_paths:
                 full_prompt_parts.append('Inspect the attached image and help with what is shown.')
-            elif any(isinstance(a, dict) and a.get('file_kind') in ('window', 'event', 'recording')
+            elif any(isinstance(a, dict) and a.get('file_kind') in ('window', 'event', 'recording', 'note')
                      for a in attachments):
                 full_prompt_parts.append('Review the attached context and help with what it contains.')
             elif any(isinstance(a, dict) and a.get('kind') == 'file' for a in attachments):
@@ -3259,6 +3262,7 @@ class AssistantBroker(CheckpointActions):
                     str(
                         outcome.get('article_id')
                         or outcome.get('recording_id')
+                        or outcome.get('note_id')
                         or outcome.get('event_id')
                         or outcome.get('contact_id')
                         or outcome.get('message_id')
@@ -3280,6 +3284,7 @@ class AssistantBroker(CheckpointActions):
                         str(
                             x.get('article_id')
                             or x.get('recording_id')
+                            or x.get('note_id')
                             or x.get('event_id')
                             or x.get('contact_id')
                             or x.get('message_id')
@@ -3367,6 +3372,13 @@ class AssistantBroker(CheckpointActions):
                 return {'ok': True, 'action': action, 'path': raw_path}
             self._run_on_desktop_main(lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Files', args=['--select', raw_path]))
             return {'ok': True, 'action': action, 'path': raw_path}
+
+        if action == 'open_note':
+            import notes_mcp
+            try:
+                return notes_mcp.dispatch('notes_open', {'id': outcome.get('note_id')})
+            except (OSError, RuntimeError, ValueError) as error:
+                return {'ok': False, 'error': str(error)}
 
         if action == 'open_activity':
             q = str(outcome.get('query') or '').strip()
@@ -3630,6 +3642,7 @@ class AssistantBroker(CheckpointActions):
             app_name = str(outcome.get('app') or '').strip()
             allowed_apps = {
                 'Editor': ('LumenEditor', 'org.lumenstep.editor'),
+                'Notes': ('LumenNotes', 'org.lumenstep.notes'),
                 'Files': ('LumenFiles', 'org.lumenstep.files'),
                 'Mail': ('LumenMail', 'org.lumenstep.mail'),
                 'Calendar': ('LumenCalendar', 'org.lumenstep.calendar'),

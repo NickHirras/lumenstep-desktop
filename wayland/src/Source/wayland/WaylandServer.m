@@ -58,6 +58,7 @@
 #include "DesktopLayers.inc"
 #include "TextInput.inc"
 #include "WaylandTouch.inc"
+#include "WaylandPen.inc"
 #include "Beside.inc"
 #include "Activation.inc"
 #include "ShortcutsInhibit.inc"
@@ -102,6 +103,11 @@ handle_global(void *data, struct wl_registry *registry, uint32_t name,
     wlconfig->data_manager = wl_registry_bind(registry, name, &wl_data_device_manager_interface, 3);
   else if (!strcmp(interface, zwp_text_input_manager_v3_interface.name))
     wlconfig->textManager = wl_registry_bind(registry, name, &zwp_text_input_manager_v3_interface, 1);
+  else if (!strcmp(interface, zwp_tablet_manager_v2_interface.name))
+    {
+      wlconfig->tablet_manager_name = name;
+      WLPenConnect(wlconfig);
+    }
   else if (getenv("LUMEN_DESKTOP") && strcmp(interface, lumen_beside_v1_interface.name) == 0)
     wlconfig->beside_name = name;
   else if (strcmp(interface, xdg_activation_v1_interface.name) == 0)
@@ -178,6 +184,7 @@ handle_global(void *data, struct wl_registry *registry, uint32_t name,
       wlconfig->seat_version = wl_seat_get_version(wlconfig->seat);
       NSDebugLog(@"wayland: found seat interface");
       wl_seat_add_listener(wlconfig->seat, &seat_listener, wlconfig);
+      WLPenConnect(wlconfig);
     }
 }
 
@@ -186,6 +193,11 @@ static void handle_global_remove(void *data, struct wl_registry *registry,
 {
   WaylandConfig *config = data;
   if (name == config->beside_name) config->beside_name = 0;
+  if (name == config->tablet_manager_name)
+    {
+      config->tablet_manager_name = 0;
+      WLPenDisconnect(config);
+    }
   struct output *output;
   wl_list_for_each(output, &config->output_list, link)
     if (output->server_output_id == name && output->connector)
@@ -426,6 +438,7 @@ NSToWayland(struct window *window, int ns_y)
 - (void)dealloc
 {
   WLStopKeyRepeat(wlconfig);
+  WLPenDisconnect(wlconfig);
   WLTouchClear(wlconfig);
   [wlconfig->frameTimer invalidate];
   wlconfig->frameTimer = nil;
@@ -1423,6 +1436,7 @@ WaylandServer (SurfaceRoles)
   window->opaque_told = NO;
   [window->wlconfig->drag forgetWindow:window->window_id];
   WLTouchForgetWindow(window->wlconfig, window);
+  WLPenForgetWindow(window->wlconfig, window);
   if (window->wlconfig->pointer.focus == window)
     {
       window->wlconfig->pointer.focus = NULL;

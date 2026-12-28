@@ -170,6 +170,7 @@ class TestSwitcherHelpers(unittest.TestCase):
             ),
             'org.lumenstep.files.desktop': FakeDesktopApp('Files', '/usr/lib/lumenstep/launch/files'),
             'org.lumenstep.calculator.desktop': FakeDesktopApp('Calculator', '/usr/lib/lumenstep/launch/calculator'),
+            'org.lumenstep.notes.desktop': FakeDesktopApp('Notes', '/usr/lib/lumenstep/launch/notes'),
             'org.xfce.mousepad.desktop': FakeDesktopApp('Mousepad', '/usr/bin/mousepad'),
         }
 
@@ -184,6 +185,7 @@ class TestSwitcherHelpers(unittest.TestCase):
         # Built-in LumenStep apps map directly to their installed desktop entries.
         self.assertEqual(resolver.resolve_desktop_entry('GWorkspace')[0], 'org.lumenstep.files.desktop')
         self.assertEqual(resolver.resolve_desktop_entry('LumenCalculator')[0], 'org.lumenstep.calculator.desktop')
+        self.assertEqual(resolver.resolve_desktop_entry('LumenNotes')[0], 'org.lumenstep.notes.desktop')
         self.assertEqual(resolver.resolve_desktop_entry('LumenSettings')[0], 'org.lumenstep.settings.desktop')
         self.assertEqual(resolver.resolve_desktop_entry('mousepad')[0], 'org.xfce.mousepad.desktop')
 
@@ -205,7 +207,8 @@ class TestSwitcherHelpers(unittest.TestCase):
         self.assertEqual(resolver.resolve_desktop_entry('chrome-docs.example.com__-Default')[0], docs_key)
 
     def test_builtin_ssd_filter_and_key_sanitizer(self):
-        for builtin in ('LumenSettings', 'GWorkspace', 'LumenEditor', 'org.lumenstep.calculator'):
+        for builtin in ('LumenSettings', 'GWorkspace', 'LumenEditor', 'org.lumenstep.calculator',
+                        'LumenNotes', 'org.lumenstep.notes'):
             self.assertTrue(switcher.is_builtin_ssd_app(builtin), builtin)
         for thirdparty in ('firefox', 'Google-chrome', 'featherpad', 'org.xfce.mousepad', 'com.obsproject.Studio'):
             self.assertFalse(switcher.is_builtin_ssd_app(thirdparty), thirdparty)

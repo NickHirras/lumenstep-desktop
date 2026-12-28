@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LPModels.h"
 #import "../kit/LumenFormats.h"
+#import "../kit/LumenInkCairo.h"
 #import "../kit/LumenMotion.h"
 #import "../kit/LumenPhoto.h"
 #import "../kit/LumenWaiting.h"
@@ -275,6 +276,7 @@ static BOOL LPWriteDataAtomically(NSData *data, NSString *destPath, NSError **ou
 
 - (void)dealloc {
     [points release];
+    [pressures release];
     [text release];
     [super dealloc];
 }
@@ -289,6 +291,7 @@ static BOOL LPWriteDataAtomically(NSData *data, NSString *destPath, NSError **ou
     c->endPoint = endPoint;
     [c->points release];
     c->points = [points mutableCopyWithZone:zone];
+    c->pressures = [pressures mutableCopyWithZone:zone];
     [c->text release];
     c->text = [text copyWithZone:zone];
     c->colorHex = colorHex;
@@ -296,6 +299,37 @@ static BOOL LPWriteDataAtomically(NSData *data, NSString *destPath, NSError **ou
     c->opacity = opacity;
     c->fromSourcePDF = fromSourcePDF;
     return c;
+}
+
+- (void)addInkPoint:(NSPoint)point pressure:(CGFloat)pressure {
+    if (!pressures) pressures = [NSMutableArray new];
+    [points addObject:[NSValue valueWithPoint:point]];
+    [pressures addObject:[NSNumber numberWithDouble:pressure]];
+}
+
+- (NSBezierPath *)inkOutline {
+    NSUInteger count = [points count];
+    if (!count || count != [pressures count]) return nil;
+    LMInkSample *samples = calloc(count, sizeof(*samples));
+    if (!samples) return nil;
+    for (NSUInteger i = 0; i < count; i++) {
+        samples[i].point = [[points objectAtIndex:i] pointValue];
+        samples[i].pressure = [[pressures objectAtIndex:i] doubleValue];
+    }
+    NSBezierPath *path = LMInkOutline(samples, count, MAX(1.0, strokeWidth));
+    free(samples);
+    return path;
+}
+
+- (BOOL)inkTouches:(NSPoint)point {
+    if (tool != LPToolFreehand || fromSourcePDF || ![points count]) return NO;
+    NSPoint previous = [[points firstObject] pointValue];
+    for (NSValue *value in points) {
+        NSPoint sample = [value pointValue];
+        if (LMInkDistanceToSegment(point, previous, sample) <= MAX(strokeWidth, 3.0)) return YES;
+        previous = sample;
+    }
+    return NO;
 }
 
 - (NSString *)toolDisplayName {
@@ -553,8 +587,12 @@ static void drawAnnotationCairo(cairo_t *cr, LPAnnotation *a) {
             break;
         }
         case LPToolFreehand: {
-            if ([a->points count] >= 2) {
-                cairo_set_source_rgba(cr, r, g, b, 0.95);
+            cairo_set_source_rgba(cr, r, g, b, 0.95);
+            if (a->pressures) {
+                LMInkAppendPath(cr, [a inkOutline]);
+                cairo_fill(cr);
+            } else if ([a->points count] >= 2) {
+                // Drafts saved by previous releases keep their exact geometry.
                 cairo_set_line_width(cr, sw);
                 NSPoint p0 = [[a->points objectAtIndex:0] pointValue];
                 cairo_move_to(cr, p0.x, p0.y);

@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
 testenv.isolate()
 
+import ambient
 from actions_broker import ActionsBroker, RECALL_PREFIX
 from assistant_broker import AssistantBroker
 import lumen_mcp
@@ -462,6 +463,53 @@ class RecallActionsTests(RecallFixture):
         broker._handle_message({'op': 'invoke_command', 'id': RECALL_PREFIX + 'unknown', 'group': 'Recall'})
         self.assertEqual(len(self.opened), 3)
 
+    def test_live_notes_run_on_workers_and_recheck_sharing_at_open(self):
+        self.enterContext(patch.dict(os.environ, XDG_DATA_HOME=str(self.home / 'data')))
+        settings = self.write('.local/state/lumenstep/ambient.json',
+                              json.dumps(dict(ambient.OFF, enabled=True, notes=True)))
+        settings.chmod(0o600)
+        broker = self.broker()
+        errors, requests = [], []
+        broker.desktop.settings = SimpleNamespace(error=errors.append)
+        shared = [dict(id='canvas-1', title='Turbine\nhttps://example.org/a?token=secret',
+                       revision='v1', collections=['Private collection'])]
+
+        def request(argv, *, input, timeout, **kwargs):
+            payload = json.loads(input)
+            requests.append((payload, threading.current_thread(), timeout))
+            if payload['action'] == 'search':
+                data = dict(ok=True, notes=shared)
+            else:
+                data = dict(ok=True) if shared else dict(ok=False, error='Sharing stopped.')
+            return SimpleNamespace(returncode=0, stdout=json.dumps(data).encode())
+
+        self.enterContext(patch.object(recall.notes_mcp, 'installed', return_value=True))
+        self.enterContext(patch('notes_mcp.subprocess.run', side_effect=request))
+        for revoke in (False, True):
+            ours, theirs = socket.socketpair()
+            self.addCleanup(theirs.close)
+            theirs.settimeout(5)
+            broker.channel = ours
+            broker._handle_message(dict(op='recall_query', query='find my notes about turbine', seq=1))
+            with theirs.makefile() as stream:
+                row, = json.loads(stream.readline())['items']
+            self.assertEqual((row['label'], row['provider']),
+                             ('Open “Turbine https://example.org/a”', 'Recall · Notes'))
+            self.assertNotIn('Turbine', str(broker.recall_targets))
+            self.assertNotIn('canvas-1', str(row))
+            if revoke:
+                shared.clear()
+            broker._handle_message(dict(op='invoke_command', id=row['id'], group='Recall'))
+            self.settle(broker)
+            self.assertEqual(errors, ['Sharing stopped.'] if revoke else [])
+            self.assertEqual(broker.recall_targets, {})
+        self.assertEqual([p for p, _, _ in requests], [
+            dict(action='search', query='turbine', agent=True), dict(action='open', id='canvas-1', agent=True)] * 2)
+        self.assertTrue(all(worker != threading.current_thread() for _, worker, _ in requests))
+        self.assertLessEqual(requests[0][2], 0.1)
+        self.assertFalse(broker.recall_actions('turbine'))
+        self.assertFalse(self.opened or broker._recall_index.db_path.exists())
+
     def seed_records(self):
         self.write('GNUstep/Library/LumenCalendar/Stores/Work.ics',
                    'BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ev-1\nSUMMARY:Turbine review\n'
@@ -546,6 +594,13 @@ class RecallActionsTests(RecallFixture):
         reply = json.loads(theirs.makefile().readline())
         self.assertEqual((reply['op'], reply['seq'], len(reply['items'])), ('recall_results', 4, 1))
         self.assertIn(reply['items'][0]['id'], broker.recall_targets)
+        stale = broker._recall_epoch
+        broker._handle_message({'op': 'recall_query', 'query': 'unmatched', 'seq': 5})
+        broker._deliver_recall('turbine', 4, stale, reply['items'], {'x': {}})
+        self.assertEqual(broker.recall_targets, {})
+        with theirs.makefile() as stream:
+            current = json.loads(stream.readline())
+        self.assertEqual((current['seq'], current['items']), (5, []))
         stale = broker._recall_epoch
         broker.dismiss()
         broker._deliver_recall('turbine', 5, stale, reply['items'], {'x': {}})

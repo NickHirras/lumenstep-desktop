@@ -4,6 +4,7 @@
 // delivery, seat capability removal cleanup and what counts as a password field,
 // without physical touch hardware.
 #import <AppKit/AppKit.h>
+#include "tablet-server.h"
 #import "wayland/WaylandServer.h"
 #include <assert.h>
 #include <objc/runtime.h>
@@ -138,6 +139,7 @@ static void bindSeat(struct wl_client *c, void *d, uint32_t v, uint32_t id) {
 static void global(void *data, struct wl_registry *reg, uint32_t id, const char *name, uint32_t ver) {
   (void)ver;
   WaylandConfig *cfg = data;
+  if (!strcmp(name, "zwp_tablet_manager_v2")) cfg->tablet_manager_name = id;
   if (!strcmp(name, "wl_seat")) {
     cfg->seat = wl_registry_bind(reg, id, &wl_seat_interface, 5);
     wl_seat_add_listener(cfg->seat, &seat_listener, cfg);
@@ -148,9 +150,11 @@ static const struct wl_registry_listener regEvents = { global, removed };
 
 extern const struct wl_interface wl_compositor_interface, wl_surface_interface;
 static struct wl_compositor *comp;
+static struct wl_resource *serverSurface;
 static void mk_surf(struct wl_client *c, struct wl_resource *r, uint32_t id) {
   (void)r;
-  wl_resource_set_implementation(wl_resource_create(c, &wl_surface_interface, 3, id), NULL, NULL, NULL);
+  serverSurface = wl_resource_create(c, &wl_surface_interface, 3, id);
+  wl_resource_set_implementation(serverSurface, NULL, NULL, NULL);
 }
 static const struct {
   void (*create_surface)(struct wl_client *, struct wl_resource *, uint32_t);
@@ -179,6 +183,8 @@ static void spinRunLoop(NSTimeInterval secs) {
   [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:secs]];
 }
 
+#include "pen-test.inc"
+
 int main(void) {
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
   mouseEvents = [NSMutableArray new];
@@ -197,6 +203,7 @@ int main(void) {
   assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends));
   server = wl_display_create();
   assert(wl_global_create(server, &wl_seat_interface, 5, NULL, bindSeat));
+  assert(wl_global_create(server, &zwp_tablet_manager_v2_interface, 1, NULL, bindPenManager));
   assert(wl_client_create(server, ends[0]));
 
   WaylandConfig cfg = {
@@ -205,7 +212,8 @@ int main(void) {
     .primary_touch_id = -1,
     .mouse_scroll_multiplier = 1.0f,
   };
-  wl_registry_add_listener(wl_display_get_registry(cfg.display), &regEvents, &cfg);
+  cfg.registry = wl_display_get_registry(cfg.display);
+  wl_registry_add_listener(cfg.registry, &regEvents, &cfg);
   serve(&cfg);
   assert(wl_display_dispatch(cfg.display) >= 0);
   serve(&cfg);
@@ -369,6 +377,8 @@ int main(void) {
   serve(&cfg);
   assert(!cfg.touch && touches == 0);
   assert([[multiEvents lastObject] isEqual:@"cancel"]);
+
+  testPen(&cfg, &win, surface);
 
   // 7. The on-screen keyboard is told about every kind of password field, so that
   // it neither suggests nor learns what is typed there. Nothing is drawn here,

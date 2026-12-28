@@ -3,6 +3,7 @@
 # Launch Lumen Preview (supports -GSBackend libgnustep-wayland and document paths).
 set -euo pipefail
 export LUMEN_APP_ID="${LUMEN_APP_ID:-org.lumenstep.preview}"
+export LUMEN_PEN=1
 if [[ -n "${LUMEN_APP_ID:-}" && -z "${LUMEN_NO_FORWARD:-}" && -x /opt/lumen/lumen-open-dispatch ]]; then
     if /opt/lumen/lumen-open-dispatch "$LUMEN_APP_ID" "$@"; then exit 0; fi
 fi

@@ -57,10 +57,12 @@
 @interface LMFloatingBar : NSView {
     NSMutableArray *entries;
     NSString *barLabel;
+    BOOL touchTargets;
     BOOL verticalOrientation;
     BOOL vibrantStyle;
 }
 - (id)initWithFrame:(NSRect)frame;
+- (void)setTouchTargets:(BOOL)flag;
 - (void)setVertical:(BOOL)flag;
 - (BOOL)isVertical;
 - (void)setVibrant:(BOOL)flag;

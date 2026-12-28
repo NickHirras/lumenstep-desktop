@@ -183,6 +183,14 @@ static void testFloatingBarAndExpressiveForm(NSWindow *win, NSView *ltrHost, NSV
     assert(NSHeight([bar frame]) == LMSizeFloatingBar);
     assert(NSMinX([b0 frame]) < NSMinX([b1 frame]) && NSMinX([b1 frame]) < NSMinX([b2 frame]));
 
+    [bar setTouchTargets:YES];
+    [bar placeInBounds:stage inset:LMSpace4];
+    assert(NSHeight([b0 frame]) == LMSizeTouchTarget && NSWidth([b2 frame]) >= LMSizeTouchTarget);
+    assert(NSMaxX([b2 frame]) <= NSWidth([bar bounds]));
+    [bar setTouchTargets:NO];
+    [bar placeInBounds:stage inset:LMSpace4];
+    assert(NSHeight([b2 frame]) == LMSizeTarget);
+
     // Toggle item latches on press; keyboard arrows traverse toolbar items.
     target->barCalls = 0;
     assert(![b1 accessibilitySelected]);

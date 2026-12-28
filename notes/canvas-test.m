@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import "LNCanvas.h"
+#import "LNGeometry.h"
+#include <assert.h>
+#include <time.h>
+
+@interface LNCanvas (Input)
+- (void)lumenPen:(NSString *)phase point:(NSPoint)point pressure:(CGFloat)pressure tilt:(NSPoint)tilt
+          eraser:(BOOL)eraser time:(NSTimeInterval)time;
+- (void)lumenTouchDown:(int)tid point:(NSPoint)p time:(NSTimeInterval)t;
+- (void)lumenTouchMoved:(int)tid point:(NSPoint)p time:(NSTimeInterval)t;
+- (void)lumenTouchUp:(int)tid point:(NSPoint)p time:(NSTimeInterval)t;
+@end
+
+@interface Sink : NSObject <LNCanvasDelegate> {
+@public
+    NSArray *items;
+    NSUInteger changes;
+}
+@end
+@implementation Sink
+- (void)canvas:(LNCanvas *)canvas replaceObjects:(NSArray *)objects {
+    [items release]; items = [objects copy]; changes++;
+}
+- (void)dealloc { [items release]; [super dealloc]; }
+@end
+
+static void pen(LNCanvas *v, NSString *phase, CGFloat x, CGFloat y, CGFloat pressure) {
+    [v lumenPen:phase point:[v convertPoint:NSMakePoint(x,y) toView:nil]
+       pressure:pressure tilt:NSZeroPoint eraser:NO time:1];
+}
+static void stroke(LNCanvas *v, NSString *tool, CGFloat x, CGFloat y, CGFloat dx, CGFloat dy) {
+    [v setTool:tool];
+    pen(v,@"down",x,y,1); pen(v,@"move",x+dx,y+dy,1); pen(v,@"up",x+dx,y+dy,0);
+}
+static double clockMS(void) {
+    struct timespec tv;
+    clock_gettime(CLOCK_MONOTONIC,&tv);
+    return tv.tv_sec*1000.0 + tv.tv_nsec/1e6;
+}
+// Optional repeatable software redraw measurement. Include the one-time
+// overview render separately from the steady-state navigation cost. This
+// does not time the digitizer, compositor presentation or application I/O.
+static void profile(LNCanvas *v) {
+    NSMutableArray *list = [NSMutableArray array];
+    for (int i=0; i<10000; ++i) {
+        CGFloat x = (i%100)*75, y = (i/100)*36;
+        NSMutableArray *points = [NSMutableArray array];
+        for (int j=0;j<22;++j) [points addObject:[NSArray arrayWithObjects:
+            [NSNumber numberWithDouble:x+j*2],[NSNumber numberWithDouble:y+8*sin(j*.7)],
+            [NSNumber numberWithDouble:.5+.25*cos(j*.3)],nil]];
+        NSMutableDictionary *o = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+            [NSString stringWithFormat:@"item%d",i],@"id",@"ink",@"type",points,@"points",
+            [NSNumber numberWithDouble:2.5],@"width",nil];
+        LNSetFrame(o, NSMakeRect(x,y-8,42,16));
+        [list addObject:o];
+    }
+    NSWindow *win=[v window];
+    [win setContentSize:NSMakeSize(1000,650)];
+    [v resetViewport]; [v showObjects:list paper:@"dots"]; [win display];
+    double begin=clockMS();
+    for (int i=0; i<50; i++) {
+        NSAutoreleasePool *inner=[NSAutoreleasePool new];
+        if (i%2) [v zoomOut:nil]; else [v zoomIn:nil];
+        [v display];
+        [inner drain];
+    }
+    fprintf(stderr,"10,000 x 22: %.2f ms per redraw at normal zoom\n",(clockMS()-begin)/50);
+    begin=clockMS();
+    [v zoomToFit:nil]; [v display];
+    fprintf(stderr,"10,000 x 22: %.2f ms first fit\n",clockMS()-begin);
+    begin=clockMS();
+    for (int i=0; i<30; ++i) [v display];
+    fprintf(stderr,"10,000 x 22: %.2f ms per redraw at fit\n",(clockMS()-begin)/30);
+}
+
+int main(void) {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    [NSApplication sharedApplication];
+    NSRect frame = NSMakeRect(0,0,600,420);
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:frame styleMask:NSTitledWindowMask
+        backing:NSBackingStoreBuffered defer:NO];
+    LNCanvas *v = [[LNCanvas alloc] initWithFrame:frame];
+    Sink *sink = [Sink new];
+    [v setDelegate:sink]; [window setContentView:v]; [window makeKeyAndOrderFront:nil];
+    [v showObjects:nil paper:@"dots"];
+    pen(v,@"down",20,30,.2); pen(v,@"move",40,31,.7);
+    [v lumenTouchDown:10 point:NSZeroPoint time:1];
+    [v lumenTouchMoved:10 point:NSMakePoint(112,22) time:2];
+    pen(v,@"up",80,30,.9);
+    assert(NSEqualRects(frame,[v visiblePaperRect]));
+    assert(sink->changes == 1 && [sink->items count] == 1);
+    NSArray *points = [[sink->items lastObject] objectForKey:@"points"];
+    assert([points count] == 3 && [[[points objectAtIndex:1] lastObject] doubleValue] == .7);
+    pen(v,@"down",100,100,1); pen(v,@"cancel",101,101,1);
+    assert(sink->changes == 1);
+    [v selectAll:nil]; [v refineSelection:nil];
+    assert([[[sink->items lastObject] objectForKey:@"points"] count] == 2);
+
+    stroke(v,@"rect",100,100,90,50);
+    stroke(v,@"ellipse",300,100,70,50);
+    stroke(v,@"arrow",320,120,-210,0);
+    NSDictionary *arrow = [sink->items lastObject];
+    assert([[arrow objectForKey:@"w"] doubleValue] < 0 && [arrow objectForKey:@"to"]);
+    [v setTool:@"select"];
+    pen(v,@"down",80,80,1); pen(v,@"move",200,80,1); pen(v,@"move",200,165,1);
+    pen(v,@"move",80,165,1); pen(v,@"up",80,80,1);
+    assert([[v selectedIDs] count] == 1);
+    stroke(v,@"select",125,110,20,10);
+    assert([[[sink->items objectAtIndex:1] objectForKey:@"x"] doubleValue] == 120);
+    assert(![[[sink->items lastObject] objectForKey:@"w"] isEqual:[arrow objectForKey:@"w"]]);
+    stroke(v,@"select",214,164,15,10);
+    assert([[[sink->items objectAtIndex:1] objectForKey:@"w"] doubleValue] == 105);
+    NSDictionary *proposedText = [NSDictionary dictionaryWithObjectsAndKeys:@"text",@"type",
+        @"Buy milk",@"text",[NSNumber numberWithInt:460],@"w",[NSNumber numberWithInt:320],@"h",nil];
+    NSDictionary *label = [[v sizedAdditions:[NSArray arrayWithObject:proposedText]] lastObject];
+    assert(NSWidth(LNFrame(label)) < 460 && NSHeight(LNFrame(label)) >= 20 && NSHeight(LNFrame(label)) < 60);
+    NSMutableDictionary *remote = [NSMutableDictionary dictionaryWithDictionary:arrow];
+    [remote setObject:[NSNumber numberWithDouble:5100] forKey:@"x"];
+    [v showProposedObjects:[NSArray arrayWithObject:remote]];
+    [v showProposalBounds]; [window display];
+    assert(NSMinX([v visiblePaperRect]) > 4500 && [[v lumenAccessibilityItemIDs] count] == 4);
+    [v showProposedObjects:nil];
+    assert(NSEqualRects(frame,[v visiblePaperRect]));
+    [v showProposedObjects:[NSArray arrayWithObject:remote]];
+    [v showProposalBounds]; [v zoomIn:nil];
+    NSRect manual = [v visiblePaperRect];
+    [v showProposedObjects:nil];
+    assert(NSEqualRects(manual,[v visiblePaperRect]));
+    [v resetViewport];
+    stroke(v,@"eraser",180,115,0,0);
+    assert([sink->items count] == 3 && ![[sink->items lastObject] objectForKey:@"to"]);
+
+    [v setTool:@"check"];
+    pen(v,@"down",100,202,1);
+    NSTextView *editor = [[v subviews] lastObject];
+    assert([editor isKindOfClass:[NSTextView class]]);
+    [editor setString:@"Review the drawing"]; [v finishEditing];
+    assert([[[sink->items lastObject] objectForKey:@"text"] isEqual:@"Review the drawing"]);
+    assert([v lumenAccessibilityActivateAtIndex:3]);
+    assert([[[sink->items lastObject] objectForKey:@"checked"] boolValue]);
+    [v setTool:@"text"]; pen(v,@"down",154,210,1);
+    [[[v subviews] lastObject] setString:@"Review the final drawing"]; [v finishEditing];
+    assert([sink->items count] == 4 && [[[sink->items lastObject] objectForKey:@"checked"] boolValue]);
+    [v selectAll:nil]; [v copy:nil]; [v paste:nil];
+    assert([sink->items count] == 8 && [[v selectedIDs] count] == 4);
+    [v delete:nil]; assert([sink->items count] == 4);
+    // Simulate another client owning a screenshot. It must paste as exactly
+    // one image, rather than resurrecting our local editable selection.
+    NSPasteboard *board = [NSPasteboard generalPasteboard];
+    NSData *png = [[board dataForType:@"image/png"] copy];
+    assert([png length]);
+    [board declareTypes:[NSArray arrayWithObject:@"image/png"] owner:nil];
+    assert([board setData:png forType:@"image/png"]); [png release];
+    [v paste:nil]; [window display];
+    assert([sink->items count] == 5 && [LNKind([sink->items lastObject]) isEqual:@"image"]);
+    [v setTool:@"pen"];
+    pen(v,@"down",298,210,.2); pen(v,@"move",298,210,.95); pen(v,@"up",298,210,0);
+    assert([[[sink->items lastObject] objectForKey:@"points"] count] == 2);
+    stroke(v,@"eraser",298,210,18,4);
+    assert([sink->items count] == 5 && [LNKind([sink->items lastObject]) isEqual:@"image"]);
+    [v selectIDs:[NSArray arrayWithObject:LNKey([sink->items lastObject])]];
+    [v delete:nil]; assert([sink->items count] == 4);
+
+    pen(v,@"leave",0,0,0);
+    [v lumenTouchDown:1 point:NSMakePoint(20,100) time:1];
+    [v lumenTouchDown:2 point:NSMakePoint(100,100) time:1];
+    [v lumenTouchMoved:2 point:NSMakePoint(180,100) time:2];
+    [v lumenTouchUp:1 point:NSMakePoint(20,100) time:3];
+    [v lumenTouchUp:2 point:NSMakePoint(180,100) time:3];
+    NSRect viewport = [v visiblePaperRect];
+    assert(NSWidth(viewport) == 300 && NSMinX(viewport) == 10);
+    [v zoomToFit:nil]; [window display]; [v resetViewport];
+    [v setFingerDrawing:YES]; [v setTool:@"pen"];
+    [v lumenTouchDown:1 point:NSMakePoint(30,110) time:4];
+    [v lumenTouchUp:1 point:NSMakePoint(40,120) time:5];
+    assert([sink->items count] == 5);
+    [window display];
+    [v setInkWidth:5]; [v setTool:@"fineliner"];
+    pen(v,@"down",20,35,.15); pen(v,@"move",160,35,1); pen(v,@"up",160,35,0);
+    NSDictionary *fine = [sink->items lastObject];
+    assert([[fine objectForKey:@"brush"] isEqual:@"fineliner"] && LNValue(fine,@"width") == 5);
+    assert([[[[fine objectForKey:@"points"] firstObject] objectAtIndex:2] doubleValue] == .15);
+    [v setTool:@"pencil"];
+    [v lumenPen:@"down" point:[v convertPoint:NSMakePoint(20,70) toView:nil]
+       pressure:.4 tilt:NSMakePoint(55,-15) eraser:NO time:1];
+    pen(v,@"move",160,70,1); [window display]; pen(v,@"up",160,70,0);
+    [window display];
+    stroke(v,@"select",70,70,10,5);
+    NSDictionary *pencil = [sink->items lastObject];
+    assert([[pencil objectForKey:@"brush"] isEqual:@"pencil"] && LNValue(pencil,@"x") == 30);
+    NSArray *first = [[pencil objectForKey:@"points"] firstObject];
+    assert([first count] == 5 && [[first objectAtIndex:3] doubleValue] == 55 &&
+           [[first objectAtIndex:4] doubleValue] == -15);
+    [window display];
+    if (getenv("LUMEN_NOTES_PROFILE")) profile(v);
+    [v setDelegate:nil]; [sink release]; [v release]; [window close];
+    puts("Notes ink, palm suppression, lasso, connectors, text, checks, copy, pinch and cancellation passed");
+    [pool drain];
+    return 0;
+}

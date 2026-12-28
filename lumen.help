@@ -56,6 +56,7 @@ camera :: Open Camera, for browsing and importing photos.
 fonts :: Open Fonts, for specimens, glyphs and collections.
 activity :: Open Activity Monitor, for processes, CPU and memory.
 calculator :: Open Calculator.
+notes :: Open Notes to write, type and sketch on one canvas.
 dictionary :: Open Dictionary, with offline WordNet and GCIDE.
 chess :: Open Chess.
 editor :: Open Editor, for plain text and Markdown.
@@ -116,6 +117,7 @@ wayland-test :: Test the GNUstep Wayland backend with Gallery under Weston.
 
 == Test the apps
 -- Runs on a private display, with disposable data.
+notes-test :: Build Notes and test the canvas, linked notes, storage, exports and agent review in disposable containers.
 files-test :: Test Files. Captures go to build/files.
 calendar-test :: Test Calendar. Captures go to build/calendar.
 contacts-test :: Test Contacts. Captures go to build/contacts.

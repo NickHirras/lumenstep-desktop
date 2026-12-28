@@ -20,6 +20,8 @@ static inline int lm_str_contains_ci(const char *haystack, const char *needle) {
     return 0;
 }
 
+static const char lm_notes_icon[] = "M23 11V8H7v17h16v-3 M11 6v4 M18 6v4 M7 13h11 M15 22l1-4 8-8 3 3-8 8z";
+
 static inline const char *lm_match_app_icon_path(const char *ident) {
     if (!ident || !*ident) return NULL;
     static const struct {
@@ -45,6 +47,7 @@ static inline const char *lm_match_app_icon_path(const char *ident) {
         { "mousepad", "M7 8h18M7 13h11M7 18h7M7 23h5 M19 15h6m-3 0v10m-3 0h6" },
         { "featherpad", "M7 8h18M7 13h11M7 18h7M7 23h5 M19 15h6m-3 0v10m-3 0h6" },
         { "terminal", "M8 10l6 6-6 6m8 0h8" },
+        { "notes", lm_notes_icon },
         { "calculator", "M8 7h16v18H8zM8 13h16 M12 17h1m6 0h1m-8 4h1m6 0h1" },
         { "installer", "M16 6v12 M11 13l5 5 5-5 M7 20v5h18v-5" },
         { "virtualmachines", "M6 7h20v14H6z M12 25h8 M16 21v4 M11 11h10v6H11z" },
@@ -141,6 +144,8 @@ static inline const char *lm_match_builtin_ssd_icon_path(const char *app_id) {
         { "lumenclipboard", "M11 9H8v17h16V9h-3 M12 6h8v5h-8z M12 16h8 M12 21h5" },
         { "lumenterminal", "M8 10l6 6-6 6m8 0h8" },
         { "org.lumenstep.terminal", "M8 10l6 6-6 6m8 0h8" },
+        { "lumennotes", lm_notes_icon },
+        { "org.lumenstep.notes", lm_notes_icon },
         { "lumencalculator", "M8 7h16v18H8zM8 13h16 M12 17h1m6 0h1m-8 4h1m6 0h1" },
         { "org.lumenstep.calculator", "M8 7h16v18H8zM8 13h16 M12 17h1m6 0h1m-8 4h1m6 0h1" },
         { "lumeninstaller", "M16 6v12 M11 13l5 5 5-5 M7 20v5h18v-5" },

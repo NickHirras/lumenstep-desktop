@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from gi.repository import GLib
 
 import lumen_mcp
+import notes_mcp
 import recall
 import reference_mcp
 
@@ -37,6 +38,15 @@ class Opening:
         _context, perform = lumen_mcp.asks(getattr(self.desktop, 'mcp', None))
         self._start('Dictionary', lambda launch: reference_mcp.activate_reference_outcome(
             reference_mcp.dictionary_outcome(word), perform=perform, launch=launch, is_locked=self.locked))
+
+    def shared_note(self, index: recall.RecallIndex, hit: dict) -> None:
+        self._start('Notes', lambda _launch: index.open_shared_note(hit))
+
+    def note_draft(self, text: str) -> None:
+        """A deliberate local handoff. Notes owns review and the decision to save."""
+        title = text.strip().splitlines()[0][:72].rstrip()
+        self._start('Notes', lambda _launch: notes_mcp.dispatch(
+            'notes_create_draft', {'title': title, 'text': text}, agent=False))
 
     def hit(self, hit: dict) -> None:
         """Open the exact record that a Recall row names."""

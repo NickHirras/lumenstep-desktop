@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Compile with LNExport.m, gnustep-config --gui-libs and pkg-config --cflags --libs cairo.
+// No graphics session, network, or external test files.
+#import "LNExport.h"
+#include <cairo.h>
+
+#define CHECK(...) do { if (!(__VA_ARGS__)) { \
+    fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #__VA_ARGS__); exit(1); } } while (0)
+
+static NSMutableDictionary *sample(NSString *json) {
+    NSData *bytes = [json dataUsingEncoding:NSUTF8StringEncoding];
+    id result = [NSJSONSerialization JSONObjectWithData:bytes options:NSJSONReadingMutableContainers error:NULL];
+    CHECK(result);
+    return result;
+}
+
+static NSData *exportNote(NSDictionary *note, NSString *format) {
+    NSError *error = nil;
+    NSData *data = LNExport(note, format, &error);
+    if (!data) NSLog(@"%@ failed: %@", format, error);
+    CHECK([data length] && !error);
+    return data;
+}
+
+static NSString *utf8(NSData *data) {
+    return [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
+}
+
+static cairo_status_t readPNG(void *context, unsigned char *data, unsigned length) {
+    NSMutableData *bytes = context;
+    if (length > [bytes length]) return CAIRO_STATUS_READ_ERROR;
+    [bytes getBytes:data length:length];
+    [bytes replaceBytesInRange:NSMakeRange(0, length) withBytes:NULL length:0];
+    return CAIRO_STATUS_SUCCESS;
+}
+
+static cairo_surface_t *picture(NSDictionary *note) {
+    NSMutableData *bytes = [NSMutableData dataWithData:exportNote(note, @"png")];
+    cairo_surface_t *image = cairo_image_surface_create_from_png_stream(readPNG, bytes);
+    CHECK(!cairo_surface_status(image));
+    return image;
+}
+
+static unsigned pixel(cairo_surface_t *image, int x, int y) {
+    CHECK(x < cairo_image_surface_get_width(image) && y < cairo_image_surface_get_height(image));
+    unsigned char *row = cairo_image_surface_get_data(image) + y * cairo_image_surface_get_stride(image);
+    return ((uint32_t *)row)[x] & 0xffffff;
+}
+
+int main(void) {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    NSDictionary *arrow = sample(@"{\"objects\":[{\"type\":\"arrow\",\"x\":-5000,\"y\":-9000,"
+        "\"w\":-100,\"h\":0,\"width\":4,\"color\":\"#ea3010\"}]}");
+    cairo_surface_t *image = picture(arrow);
+    CHECK(cairo_image_surface_get_width(image) == 128);
+    int center = cairo_image_surface_get_height(image) / 2;
+    CHECK(pixel(image, 64, center) == 0xea3010);
+    CHECK(pixel(image, 25, center - 6) == 0xea3010);
+    CHECK(pixel(image, 104, center - 6) == 0xffffff);
+    cairo_surface_destroy(image);
+
+    NSMutableDictionary *note = sample(@"{\"title\":\"Planning\",\"revision\":\"85462B67-195B-41ED-B9D8-2B36B2DF935C\",\"collections\":[\"Home\"],"
+        "\"paper\":\"plain\",\"objects\":["
+        "{\"type\":\"image\",\"x\":0,\"y\":90,\"w\":128,\"h\":40},"
+        "{\"type\":\"text\",\"text\":\"Café & <img src='file:///private'>\\nNext line\",\"w\":420},"
+        "{\"type\":\"check\",\"y\":54,\"text\":\"Send sketch\",\"checked\":true},"
+        "{\"type\":\"check\",\"x\":190,\"y\":54,\"text\":\"Print\"},"
+        "{\"type\":\"rect\",\"x\":140,\"y\":90,\"w\":90,\"h\":40},"
+        "{\"type\":\"ellipse\",\"x\":240,\"y\":90,\"w\":100,\"h\":40},"
+        "{\"type\":\"ink\",\"points\":[[10,160,0],[80,146,0.5],[160,160,1]],\"width\":16,"
+        "\"marker\":true,\"color\":\"#0066cc\"}]}");
+    NSMutableDictionary *photo = [[note objectForKey:@"objects"] objectAtIndex:0];
+    [photo setObject:[exportNote(arrow, @"png") base64EncodedStringWithOptions:0] forKey:@"png"];
+    NSDictionary *roundTrip = [NSJSONSerialization JSONObjectWithData:exportNote(note, @"json")
+                                                           options:0 error:NULL];
+    CHECK([roundTrip isEqual:note]);
+    NSString *md = utf8(exportNote(note, @"md"));
+    CHECK([md hasPrefix:@"# Planning\n\nCafé"]);
+    CHECK([md containsString:@"- [x] Send sketch\n- [ ] Print"]);
+    CHECK([md containsString:@"![Canvas](data:image/png;base64,"]);
+    CHECK([md containsString:@"\\<img"]);
+    NSData *svg = exportNote(note, @"svg");
+    CHECK([[[[NSXMLParser alloc] initWithData:svg] autorelease] parse]);
+    CHECK([utf8(svg) containsString:@"<path"] && [utf8(svg) containsString:@"data:image/png"]);
+    CHECK(![utf8(svg) containsString:@"file:///"]);
+    NSData *pdf = exportNote(note, @"pdf");
+    CHECK([pdf length] > 500 && !memcmp([pdf bytes], "%PDF-", 5));
+    CHECK([note isEqual:roundTrip]);
+    [note setObject:@"Private source" forKey:@"source"];
+    [note setObject:[NSNumber numberWithBool:YES] forKey:@"shared"];
+    [photo setObject:@"file:///local" forKey:@"path"];
+    CHECK([[NSJSONSerialization JSONObjectWithData:exportNote(note, @"json") options:0 error:NULL] isEqual:roundTrip]);
+
+    image = picture(sample(@"{\"objects\":[{\"type\":\"ink\",\"width\":20,\"marker\":true,"
+        "\"color\":\"#000000\",\"points\":[[0,0,0],[50,0,1],[100,0,1]]}]}"));
+    center = cairo_image_surface_get_height(image)/2;
+    CHECK(pixel(image, 18, center+6) == 0xffffff);
+    unsigned shade = pixel(image, 90, center+6) & 255;
+    CHECK(shade > 100 && shade < 220);
+    cairo_surface_destroy(image);
+
+    // Fineliner ignores pressure when drawing but the editable copy retains it.
+    NSDictionary *fine = sample(@"{\"objects\":[{\"type\":\"ink\",\"width\":16,\"brush\":\"fineliner\","
+        "\"color\":\"#000000\",\"points\":[[0,0,0],[50,0,0.5],[100,0,1]]}]}");
+    image = picture(fine);
+    center = cairo_image_surface_get_height(image)/2;
+    CHECK(pixel(image, 25, center+6) == 0 && pixel(image, 95, center+6) == 0);
+    CHECK(pixel(image, 25, center+9) == 0xffffff && pixel(image, 95, center+9) == 0xffffff);
+    cairo_surface_destroy(image);
+    CHECK([[NSJSONSerialization JSONObjectWithData:exportNote(fine, @"json") options:0 error:NULL] isEqual:fine]);
+
+    // At equal pressure the side of the pencil casts a wider, textured mark.
+    NSDictionary *pencil = sample(@"{\"objects\":[{\"type\":\"ink\",\"width\":8,\"brush\":\"pencil\","
+        "\"color\":\"#000000\",\"points\":[[0,0,1,0,0],[30,0,1,0,0],[70,0,1,65,0],[100,0,1,65,0]]}]}");
+    image = picture(pencil);
+    center = cairo_image_surface_get_height(image)/2;
+    CHECK(pixel(image, 23, center+6) == 0xffffff && pixel(image, 100, center+6) != 0xffffff);
+    unsigned light = 0, dark = 255;
+    for (int x=22; x<114; ++x) for (int y=center-3; y<center+3; ++y) {
+        unsigned value = pixel(image,x,y) & 255;
+        light = MAX(light,value); dark = MIN(dark,value);
+    }
+    CHECK(light < 200 && dark > 0 && light-dark > 32);
+    cairo_surface_destroy(image);
+    CHECK([exportNote(pencil, @"png") isEqual:exportNote(pencil, @"png")]);
+    CHECK([[NSJSONSerialization JSONObjectWithData:exportNote(pencil, @"json") options:0 error:NULL] isEqual:pencil]);
+    CHECK([utf8(exportNote(pencil, @"svg")) containsString:@"<path"]);
+    CHECK(!LNExport(sample(@"{\"objects\":[{\"type\":\"ink\",\"brush\":\"pencil\","
+        "\"points\":[[0,0,1,99,0]]}]}"), @"json", NULL));
+
+    // Recreate a huge IHDR and a corrupt payload without allocating a large bitmap.
+    NSMutableData *huge = [[[NSMutableData alloc] initWithBase64EncodedString:[photo objectForKey:@"png"]
+                                                                     options:0] autorelease];
+    memset((char *)[huge mutableBytes] + 16, 0xff, 8);
+    [photo setObject:[huge base64EncodedStringWithOptions:0] forKey:@"png"];
+    CHECK(!LNExport(note, @"png", NULL));
+    [photo setObject:@"iVBORw0KGgo=" forKey:@"png"];
+    CHECK(!LNExport(note, @"md", NULL));
+    [photo setObject:@"file:///not-a-picture" forKey:@"png"];
+    NSError *error = nil;
+    CHECK(!LNExport(note, @"svg", &error) && error);
+    CHECK(!LNExport(arrow, @"html", NULL));
+    CHECK(!LNExport(sample(@"{\"objects\":[{\"type\":\"ink\",\"points\":[[]]}]}"), @"png", NULL));
+    CHECK(!LNExport(sample(@"{\"objects\":[{\"type\":\"rect\",\"w\":1e25}]}"), @"pdf", NULL));
+    image = picture(sample(@"{\"objects\":[{\"type\":\"rect\",\"w\":100000,\"h\":500}]}"));
+    CHECK(cairo_image_surface_get_width(image) <= 8192);
+    cairo_surface_destroy(image);
+    NSMutableDictionary *paper = sample(@"{\"objects\":[{\"type\":\"rect\",\"x\":0,\"y\":0,\"w\":60,\"h\":60}]}");
+    for (NSString *style in [NSArray arrayWithObjects:@"grid", @"ruled", @"dots", nil]) {
+        [paper setObject:style forKey:@"paper"];
+        image = picture(paper);
+        CHECK(pixel(image, 37, 37) != 0xffffff);
+        CHECK((pixel(image, 37, 42) != 0xffffff) == [style isEqual:@"grid"]);
+        CHECK((pixel(image, 42, 37) == 0xffffff) == [style isEqual:@"dots"]);
+        cairo_surface_destroy(image);
+    }
+    NSDictionary *words = sample(@"{\"objects\":[{\"type\":\"text\",\"w\":48,\"text\":\"unbreakableword\"}]}");
+    image = picture(words);
+    CHECK(cairo_image_surface_get_width(image) <= 74 && cairo_image_surface_get_height(image) > 70);
+    cairo_surface_destroy(image);
+    CHECK([utf8(exportNote(words, @"md")) isEqual:@"unbreakableword\n\n"]);
+    CHECK(!LNExport(sample(@"{\"objects\":[{}]}"), @"png", NULL));
+    CHECK(!LNExport(sample(@"{\"objects\":[{\"type\":\"image\",\"png\":null}]}"), @"png", NULL));
+    CHECK(!LNExport(sample(@"{\"objects\":[{\"type\":\"text\",\"text\":42}]}"), @"md", NULL));
+    CHECK(!LNExport(sample(@"{\"objects\":[],\"title\":[]}"), @"md", NULL));
+    NSDictionary *selection = sample(@"{\"objects\":[{\"type\":\"rect\",\"id\":\"visible\"},"
+        "{\"type\":\"arrow\",\"from\":\"visible\",\"to\":\"hidden\"}]}");
+    NSDictionary *exported = [NSJSONSerialization JSONObjectWithData:exportNote(selection, @"json") options:0 error:NULL];
+    NSDictionary *line = [[exported objectForKey:@"objects"] lastObject];
+    CHECK([[line objectForKey:@"from"] isEqual:@"visible"] && ![line objectForKey:@"to"]);
+    [pool drain];
+    puts("Notes export passed");
+    return 0;
+}

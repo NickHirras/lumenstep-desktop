@@ -2,7 +2,7 @@
 """Install desktop metadata and a private executable into each app's own package."""
 from pathlib import Path
 import sys
-from app_icons import svg
+from app_icons import install_icons
 
 # Package, title, category, search keywords, accepted MIME types / URI schemes.
 APPS = {
@@ -46,6 +46,7 @@ APPS = {
     'fonts': ('Fonts', 'Utility', 'typefaces', 'font/ttf;font/otf'),
     'activity': ('Activity Monitor', 'System;Monitor', 'processes;CPU', ''),
     'calculator': ('Calculator', 'Utility;Calculator', 'math', ''),
+    'notes': ('Notes', 'Office', 'notebook;handwriting;pen;stylus;ink;sketch;drawing;canvas', ''),
     'installer': ('Install LumenStep', 'System', 'install;setup;drive', ''),
     'virtual-machines': ('Virtual Machines', 'System;Emulator', 'VM;QEMU;KVM;ISO;disk image;virtualization',
                          'application/x-cd-image;application/x-iso9660-image;application/x-qemu-disk;application/x-raw-disk-image'),
@@ -75,6 +76,7 @@ WM_CLASSES = {
     'fonts': 'LumenFonts',
     'activity': 'LumenActivity',
     'calculator': 'LumenCalculator',
+    'notes': 'LumenNotes',
     'installer': 'LumenInstaller',
     'virtual-machines': 'LumenVirtualMachines',
     'restore': 'LumenRestore',
@@ -163,9 +165,7 @@ exec {command} "$@"
     elif package == 'interface-builder':
         (commands / 'lumen-gorm').symlink_to(executable)
     icon = f'org.lumenstep.{package}'
-    image = dest / 'usr/share/icons/hicolor/scalable/apps' / (icon + '.svg')
-    image.parent.mkdir(parents=True, exist_ok=True)
-    image.write_text(svg(package))
+    install_icons(package, dest)
     entry = dest / 'usr/share/applications' / f'org.lumenstep.{package}.desktop'
     entry.parent.mkdir(parents=True, exist_ok=True)
     args = EXEC_FIELD_CODES.get(package, ' %f' if types else '')

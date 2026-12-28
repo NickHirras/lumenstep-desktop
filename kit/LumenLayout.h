@@ -135,6 +135,51 @@ static inline LMLayout LMColumns(NSRect bounds, LMColumnOptions options) {
     return result;
 }
 
+// Deliberate folds survive a resize. Temporary folds are computed from the
+// available rectangle each time. Only the owner stores these preferences.
+typedef struct {
+    CGFloat navigationWidth, listWidth;
+    BOOL navigationHidden, listHidden;
+} LMPanePreferences;
+
+static inline BOOL LMSinglePage(NSRect bounds, LMColumnOptions o, BOOL portraitPage) {
+    CGFloat sidebar = o.hasList ? MAX(o.listMin,LMLayoutListMin) :
+        o.hasNavigation ? MAX(o.navigationMin,LMLayoutNavigationMin) : 0;
+    return (portraitPage && NSHeight(bounds)>NSWidth(bounds)) ||
+           NSWidth(bounds)<sidebar+MAX(o.detailMin,LMLayoutDetailMin);
+}
+
+// Opt-in alternative for a two- or three-pane workspace. On a page stack
+// all destinations are reachable, including a deliberately folded sidebar.
+static inline LMLayout LMAdaptiveColumns(NSRect bounds, LMColumnOptions o,
+                                         LMPanePreferences prefs, BOOL portraitPage) {
+    if (LMSinglePage(bounds,o,portraitPage)) {
+        o.detailMin = MAX(o.detailMin,NSWidth(bounds));
+    } else {
+        if (o.hasList && prefs.listHidden) o.hasNavigation = o.hasList = NO;
+        if (prefs.navigationHidden) o.hasNavigation = NO;
+    }
+    if (prefs.navigationWidth>0) o.navigationWidth = prefs.navigationWidth;
+    if (prefs.listWidth>0) o.listWidth = prefs.listWidth;
+    return LMColumns(bounds,o);
+}
+
+// Always start from the snapshot taken on press, including when reversing
+// through the fold point. A cancelled drag delivers a zero final delta.
+static inline LMPanePreferences LMResizePane(LMPanePreferences original, LMPane pane,
+        CGFloat startWidth, CGFloat delta, CGFloat minimum, CGFloat maximum) {
+    if (!delta || pane==LMDetail) return original;
+    CGFloat wanted = startWidth+delta;
+    BOOL folded = startWidth>0 ? wanted<minimum-LMSizeTouchTarget : wanted<LMSizeTouchTarget;
+    BOOL nav = pane==LMNavigation;
+    if (nav) original.navigationHidden=folded; else original.listHidden=folded;
+    if (!folded && (startWidth>0 || wanted>=minimum)) {
+        CGFloat width = MIN(MAX(minimum,maximum),MAX(minimum,round(wanted)));
+        if (nav) original.navigationWidth=width; else original.listWidth=width;
+    }
+    return original;
+}
+
 // Limit the content after reserving margins. The initial window size is
 // independent of this measure.
 static inline CGFloat LMFormWidth(CGFloat available, CGFloat inset) {
