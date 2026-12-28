@@ -34,9 +34,9 @@ test "$diff" -gt 1000
 click() {
     xdotool mousemove --window "$win" "$1" "$2" sleep .1 mousedown 1 sleep .1 mouseup 1 sleep .45
 }
-click 1142 73
+click 1249 73
 import -window "$win" flagged.png
-click 1142 73
+click 1249 73
 click 383 124
 xdotool type --delay 70 'palette'
 xdotool key Return sleep .4

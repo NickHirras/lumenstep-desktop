@@ -3,6 +3,8 @@
 #import "LMailCore.h"
 #include <stdio.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <time.h>
 #include <unistd.h>
 
 static int failures;
@@ -10,7 +12,8 @@ static int failures;
 
 int main(void) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-    NSString *problem = nil, *to = nil, *subject = nil, *body = nil;
+    NSString *problem = nil, *body = nil;
+    NSDictionary *ready = nil;
 
     CHECK([LMailRecipient(@"maya@example.invalid", &problem) isEqual:@"maya@example.invalid"]);
     CHECK([LMailRecipient(@"  Maya Brooks <maya@example.invalid> ", &problem) isEqual:@"maya@example.invalid"]);
@@ -25,13 +28,43 @@ int main(void) {
     CHECK(!LMailRecipient(@"a@.invalid", &problem));
     CHECK(!LMailRecipient(@"a b@example.invalid>", &problem));
 
-    CHECK(!LMailPrepareSend(@"a@example.invalid", @"Hi\nthere", @"Line\r\nTwo\x01", &to, &subject, &body));
-    CHECK([subject isEqual:@"Hi there"] && [body isEqual:@"Line\nTwo"] && [to isEqual:@"a@example.invalid"]);
-    CHECK(LMailPrepareSend(@"a@example.invalid", @"Subject", @"  \n ", &to, &subject, &body));
+    CHECK(!LMailPrepareSend(@"a@example.invalid", nil, nil, @"Hi\nthere", @"Line\r\nTwo\x01", &ready));
+    CHECK([[ready objectForKey:@"subject"] isEqual:@"Hi there"] && [[ready objectForKey:@"body"] isEqual:@"Line\nTwo"] &&
+          [[ready objectForKey:@"to"] isEqual:@"a@example.invalid"]);
+    CHECK(LMailPrepareSend(@"a@example.invalid", nil, nil, @"Subject", @"  \n ", &ready));
+    CHECK(!LMailPrepareSend(@"a@example.invalid", nil, nil, @"Party 🎉", @"See you 👋🏽\n\tsoon", &ready));
+    CHECK([[ready objectForKey:@"subject"] isEqual:@"Party 🎉"] && [[ready objectForKey:@"body"] isEqual:@"See you 👋🏽\n\tsoon"]);
+    CHECK([LMailCollapse(@"Bring  cake 🎂 ") isEqual:@"Bring cake 🎂"]);
+
+    // Several people, in the order they were written and each once.
+    CHECK([LMailRecipients(@"\"Reed, Maya\" <maya@example.invalid>; b@example.invalid,, B@example.invalid,", &problem)
+        isEqual:[NSArray arrayWithObjects:@"maya@example.invalid", @"b@example.invalid", nil]]);
+    CHECK([LMailRecipients(@"  ", &problem) count] == 0 && LMailRecipients(@"  ", &problem));
+    CHECK(!LMailRecipients(@"a@example.invalid, nobody", &problem) && [problem length]);
+    CHECK([LMailRecipients(@"a@example.invalid, nobody", NULL) count] == 1);
+    CHECK(!LMailRecipients(@"a@example.invalid b@example.invalid", &problem));
+    CHECK(!LMailPrepareSend(@"a@example.invalid, b@example.invalid", @"c@example.invalid", @"d@example.invalid", @"S", @"x", &ready));
+    CHECK([[ready objectForKey:@"to"] isEqual:@"a@example.invalid, b@example.invalid"] &&
+          [[ready objectForKey:@"cc"] isEqual:@"c@example.invalid"] && [[ready objectForKey:@"bcc"] isEqual:@"d@example.invalid"]);
+    CHECK(LMailPrepareSend(@"", @"c@example.invalid", nil, @"S", @"x", &ready));
+    CHECK(LMailPrepareSend(@"a@example.invalid", @"nobody", nil, @"S", @"x", &ready));
+    NSMutableArray *crowd = [NSMutableArray array];
+    for (int i = 0; i < 20; i++) [crowd addObject:[NSString stringWithFormat:@"p%d@example.invalid", i]];
+    CHECK(!LMailPrepareSend([crowd componentsJoinedByString:@","], nil, nil, @"S", @"x", &ready));
+    CHECK(LMailPrepareSend([crowd componentsJoinedByString:@","], @"c@example.invalid", nil, @"S", @"x", &ready));
+
+    // A name cannot turn its ending around, and fits on disk whatever it is written in.
+    CHECK([LMailSafeFilename(@"invoice\u202efdp.exe") isEqual:@"invoicefdp.exe"]);
+    CHECK([LMailSafeFilename(@"a\u200b\u2066b\u2069.txt") isEqual:@"ab.txt"]);
+    NSString *tall = LMailSafeFilename([[@"" stringByPaddingToLength:300 withString:@"報告書" startingAtIndex:0] stringByAppendingString:@".pdf"]);
+    CHECK([tall hasSuffix:@".pdf"] && [tall lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= 220 && [tall length] > 60);
+    NSString *faces = LMailSafeFilename([@"x" stringByAppendingString:[@"" stringByPaddingToLength:400 withString:@"😀" startingAtIndex:0]]);
+    CHECK([faces lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 100 && [faces lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= 220);
+    CHECK([LMailSafeFilename(@"plan.txt") isEqual:@"plan.txt"] && [LMailSafeFilename(@"\u202e") isEqual:@"attachment"]);
     NSMutableString *big = [NSMutableString string];
     for (int i = 0; i < 3300; i++) [big appendString:@"0123456789"];
-    CHECK(LMailPrepareSend(@"a@example.invalid", @"S", big, &to, &subject, &body));
-    CHECK(LMailPrepareSend(@"a@example.invalid", [big substringToIndex:600], @"x", &to, &subject, &body));
+    CHECK(LMailPrepareSend(@"a@example.invalid", nil, nil, @"S", big, &ready));
+    CHECK(LMailPrepareSend(@"a@example.invalid", nil, nil, [big substringToIndex:600], @"x", &ready));
 
     CHECK([LMailDisplayName(@"Maya Brooks <maya@example.invalid>") isEqual:@"Maya Brooks"]);
     CHECK([LMailDisplayName(@"\"Brooks, Maya\" <maya@example.invalid>") isEqual:@"Brooks, Maya"]);
@@ -158,6 +191,19 @@ int main(void) {
     CHECK(![blocked saveDraft:large]);
     CHECK(![blocked removeDraftWithIdentifier:identifier]);
     [blocked release];
+    // A discarded draft leaves the list, comes back whole and goes for good after 30 days.
+    NSDictionary *entry = nil;
+    CHECK([store saveDraft:large entry:&entry] && [entry isEqual:[[store allDrafts] firstObject]]);
+    CHECK([store discardDraftWithIdentifier:identifier]);
+    CHECK([[store allDrafts] count] == 0 && [[store discardedIdentifiers] isEqual:[NSArray arrayWithObject:identifier]]);
+    CHECK([store restoreDraftWithIdentifier:identifier] && [entry isEqual:[[store allDrafts] firstObject]]);
+    CHECK([[store discardedIdentifiers] count] == 0 && ![store restoreDraftWithIdentifier:identifier]);
+    CHECK([store discardDraftWithIdentifier:identifier]);
+    struct timespec old[2] = {{time(NULL) - 31*24*3600, 0}, {time(NULL) - 31*24*3600, 0}};
+    NSString *gone = [[store directory] stringByAppendingPathComponent:[NSString stringWithFormat:@"discarded-%@.json", identifier]];
+    CHECK(!utimensat(AT_FDCWD, [gone fileSystemRepresentation], old, 0));
+    CHECK([[store discardedIdentifiers] count] == 0 && access([gone fileSystemRepresentation], F_OK));
+    CHECK([store saveDraft:large]);
     [store saveDraft:[NSDictionary dictionaryWithObjectsAndKeys:identifier, @"id", @"", @"to", @"", @"subject", @"  ", @"body", nil]];
     CHECK([[store allDrafts] count] == 0);
     [store release];
@@ -225,6 +271,37 @@ int main(void) {
     NSData *attData = [mbox attachmentDataForSource:@"mbox:Inbox" id:[firstMsg objectForKey:@"id"] part:@"p0" name:&attName];
     CHECK([attName isEqual:@"notes.txt"]);
     CHECK([[[[NSString alloc] initWithData:attData encoding:NSUTF8StringEncoding] autorelease] isEqual:@"Hello world"]);
+
+    // Damaged mail: cut short, without a boundary, and written in other alphabets.
+    NSMutableData *torn = [NSMutableData data];
+    #define ADD(t) [torn appendData:[t dataUsingEncoding:NSUTF8StringEncoding]]
+    ADD(@"From a@example.com Mon Dec 14 10:00:00 2026\nSubject: Cut\nContent-Type: multipart/mixed; boundary=B\n\n"
+        "--B\nContent-Type: text/plain\n\nThe first part.\n--B\nContent-Type: application/pdf; name=\"Budget; final.pdf\"\n"
+        "Content-Transfer-Encoding: base64\n\nSGVsbG8=\n");
+    ADD(@"From a@example.com Mon Dec 14 11:00:00 2026\nSubject: Only\nContent-Type: multipart/mixed; boundary=B\n\n"
+        "--B\nContent-Type: text/plain\n\nNo closing line");
+    ADD(@"\nFrom a@example.com Mon Dec 14 12:00:00 2026\nSubject: Undivided\nContent-Type: multipart/mixed\n\nStill readable.\n");
+    ADD(@"From a@example.com Mon Dec 14 13:00:00 2026\nSubject: Money\nContent-Type: text/plain; charset=iso-8859-15\n\n");
+    [torn appendBytes:"\xa4 5\n" length:4];
+    ADD(@"From a@example.com Mon Dec 14 14:00:00 2026\nSubject: Letters\nContent-Type: text/plain; charset=KOI8-R\n\n");
+    [torn appendBytes:"\xf0\xd2\xc9\n" length:4];
+    CHECK([torn writeToFile:[mboxDir stringByAppendingPathComponent:@"Torn"] atomically:YES]);
+    NSMutableDictionary *found = [NSMutableDictionary dictionary];
+    for (NSDictionary *row in [[mbox listFolder:@"Torn" query:nil offset:0 limit:50] objectForKey:@"rows"])
+        [found setObject:row forKey:[row objectForKey:@"title"]];
+    CHECK([[[found objectForKey:@"Cut"] objectForKey:@"detail"] isEqual:@"The first part."]);
+    NSDictionary *budget = [[[found objectForKey:@"Cut"] objectForKey:@"attachments"] firstObject];
+    CHECK([[budget objectForKey:@"name"] isEqual:@"Budget; final.pdf"] && [[budget objectForKey:@"size"] intValue] == 5);
+    CHECK([[mbox attachmentDataForSource:@"mbox:Torn" id:[[found objectForKey:@"Cut"] objectForKey:@"id"] part:@"p0" name:NULL]
+        isEqual:[@"Hello" dataUsingEncoding:NSUTF8StringEncoding]]);
+    CHECK([[[found objectForKey:@"Only"] objectForKey:@"detail"] hasPrefix:@"No closing line"]);
+    CHECK([[[found objectForKey:@"Undivided"] objectForKey:@"detail"] hasPrefix:@"Still readable."]);
+    CHECK([[[found objectForKey:@"Money"] objectForKey:@"detail"] hasPrefix:@"€ 5"]);
+    CHECK([[[found objectForKey:@"Letters"] objectForKey:@"detail"] hasPrefix:@"При"]);
+    // A mailbox that changed under the list never hands over some other file.
+    [[torn subdataWithRange:NSMakeRange(40, [torn length] - 40)] writeToFile:[mboxDir stringByAppendingPathComponent:@"Torn"] atomically:YES];
+    CHECK(![mbox attachmentDataForSource:@"mbox:Torn" id:[[found objectForKey:@"Cut"] objectForKey:@"id"] part:@"p0" name:NULL]);
+    CHECK([[NSFileManager defaultManager] removeItemAtPath:[mboxDir stringByAppendingPathComponent:@"Torn"] error:NULL]);
 
     // Citations: a row id, a Message-ID, a moved row and a subject alone.
     NSString *letters = @"From a@example.com Mon Dec 14 10:00:00 2026\nMessage-ID: <one@example.com>\nSubject: Lunch\n\nNoon.\n"

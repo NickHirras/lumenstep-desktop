@@ -100,7 +100,7 @@ run_session() {
     if tail -n +"$((MARK+1))" "$LOG" | grep -q 'Mail reader: showing text'; then exit 1; fi
     sleep .3
     expect_writes read 0
-    mark; click 1028 77
+    mark; click 1207 77
     expect 'Mail write: read ok'
     expect_writes read 1
     shot 02-message
@@ -126,19 +126,22 @@ run_session() {
     expect 'Mail attachment: saved hanging-plan.txt'
     grep -q 'Synthetic attachment' "$HOME/Downloads/hanging-plan.txt"
     shot 03-attachment
+    # Chosen again it opens the saved copy instead of saving another. No app here can.
     mark; click 770 230
-    expect 'Mail attachment: saved hanging-plan \(2\).txt'
-    click 1228 802
+    expect 'Mail attachment: open hanging-plan.txt'
+    [[ $(ls "$HOME/Downloads") = hanging-plan.txt ]]
+    sleep .5; xdotool key Escape; sleep .3
+    dismiss
 
     # ---- 4. Star and unread from the toolbar ----------------------------------
-    mark; click 1142 77
+    mark; click 1249 77
     expect 'Mail write: star ok'
     shot 04-starred
-    mark; click 1142 77
+    mark; click 1249 77
     expect 'Mail write: unstar ok'
-    mark; click 1028 77
+    mark; click 1207 77
     expect 'Mail write: unread ok'
-    mark; click 1028 77
+    mark; click 1207 77
     expect 'Mail write: read ok'
 
     # ---- 5. Keyboard: j/k move, s stars, u toggles ----------------------------
@@ -198,7 +201,8 @@ run_session() {
 
 composer() { CW=$(timeout 10 xdotool search --sync --onlyvisible --name '^New message' | tail -1); xdotool windowfocus "$CW"; sleep .4; }
 drafts_count() { find "$LUMEN_MAIL_DATA_DIR/drafts" -name 'draft-*.json' 2>/dev/null | wc -l; }
-discard_composer() { click 446 568 "$CW"; sleep .2; xdotool key Tab space; }
+discarded_count() { find "$LUMEN_MAIL_DATA_DIR/drafts" -name 'discarded-*.json' 2>/dev/null | wc -l; }
+discard_composer() { click 446 568 "$CW"; }
 
 compose_session() {
     # ---- 10. New message: validation, duplicate click during delivery, accepted send ------------
@@ -237,9 +241,9 @@ compose_session() {
     expect 'Mail send: failed'
     sleep .3; shot 15-compose-refused "$CW"
     [[ $(drafts_count) = 1 ]]
-    click 446 568 "$CW"; sleep .25; shot 15b-discard-review "$CW"; xdotool key Tab space   # Discard reviews via LMReview
-    sleep .6
-    [[ $(drafts_count) = 0 ]]
+    discard_composer               # at once, with Undo in the main window
+    sleep .6; shot 15b-discarded
+    [[ $(drafts_count) = 0 && $(discarded_count) = 1 ]]
 
     # ---- 12. Reply and forward prefill ------------------------------------------------
     click 100 110; sleep .5
@@ -295,6 +299,14 @@ recovery_session() {
     mark; click 440 194; expect 'Mail selected'
     mark; click 748 77; expect 'Mail view: Unsent Drafts rows=0'
     [[ $(drafts_count) = 0 ]]
+    # A discarded draft outlives the app, out of the way until Undo asks for it.
+    quit_app
+    launch
+    expect 'drafts=0'
+    mark; click 105 545; expect 'Mail view: Unsent Drafts rows=0'
+    mark; xdotool key ctrl+z; expect 'Mail view: Unsent Drafts rows=1'
+    mark; click 440 194; expect 'Mail selected'
+    mark; click 748 77; expect 'Mail view: Unsent Drafts rows=0'
     # Sidebar footer: Local Mail launches the original launcher, Accounts opens Settings.
     rm -f /tmp/local-mail-started "$LUMEN_RUN/out/show-settings"
     mark; click 60 758
@@ -327,11 +339,74 @@ layout_session() {
     mark; click 100 110; expect 'Mail view: Inbox rows=50'   # the last mailbox is remembered across launches
 }
 
+people_session() {
+    # ---- Reply All reaches everybody, Forward takes the files, copies can be added -----
+    local before
+    launch
+    mark; click 105 110; click 440 194; expect 'Mail body: loaded attachments=2'; sleep .5
+    before=$(writes send)
+    mark; xdotool key alt+shift+r; expect 'Mail compose: open reply-all'
+    composer
+    shot people-reply-all "$CW"
+    xdotool key ctrl+Return
+    expect 'Mail send: accepted'
+    expect_writes send "$((before+1))"
+    tail -1 "$OUT/writes.jsonl" >"$OUT/reply-all.json"
+    python3 -I - "$OUT/reply-all.json" <<'PY'
+import json, sys
+sent = json.load(open(sys.argv[1]))
+assert sent["values"][0] == "gallery@example.invalid", sent
+# Everybody else once, and none of this person's own addresses.
+assert sent["cc"] == "ada.moore@example.invalid, lucas.chen@example.invalid", sent
+assert sent["inReplyTo"] == "<north-shore@example.invalid>", sent
+PY
+    dismiss; xdotool windowfocus "$WIN"; sleep .3
+
+    mark; xdotool key f; expect 'Mail compose: open forward'
+    composer
+    expect 'Mail compose: attachments=2'
+    sleep .4; shot people-forward "$CW"
+    type_text 'ada@example.invalid, "Chen, Lucas" <lucas.chen@example.invalid>'
+    click 625 74 "$CW"; sleep .3            # Cc/Bcc
+    type_text 'nobody'
+    mark; xdotool key ctrl+Return; expect 'Mail send: invalid'
+    xdotool key ctrl+a; type_text 'nina.young@example.invalid'
+    xdotool key Tab; type_text 'studio@example.invalid'
+    sleep .4; shot people-copies "$CW"
+    mark; xdotool key ctrl+Return; expect 'Mail send: accepted'
+    tail -1 "$OUT/writes.jsonl" >"$OUT/forward.json"
+    python3 -I - "$OUT/forward.json" <<'PY'
+import json, sys
+sent = json.load(open(sys.argv[1]))
+assert sent["values"][0] == "ada@example.invalid, lucas.chen@example.invalid", sent
+assert (sent["cc"], sent["bcc"]) == ("nina.young@example.invalid", "studio@example.invalid"), sent
+assert [f["name"] for f in sent["files"]] == ["hanging-plan.txt", "lake-study.png"], sent
+assert all(f["data"] for f in sent["files"])
+PY
+    dismiss; xdotool windowfocus "$WIN"; sleep .3
+    quit_app
+}
+
 states_session() {
     # ---- No accounts, service errors and an unavailable session ---------------------
     fake '{"op":"test-empty","value":true}' >/dev/null
     mark; changed; expect 'Mail sources: 0 accounts'
     sleep .3; shot 28-no-accounts
+    # A message can be written before there is an account, and sent once there is one.
+    rm -f "$LUMEN_RUN/out/show-settings"
+    mark; xdotool key c; expect 'Mail compose: open new'
+    composer
+    type_text 'ada@example.invalid'; xdotool key Tab; type_text 'First'; xdotool key Tab; type_text 'Hello'
+    sleep 1.2; shot no-account-compose "$CW"
+    mark; click 585 568 "$CW"; expect 'Mail settings: opened'
+    [[ $(drafts_count) = 1 ]]
+    fake '{"op":"test-empty","value":false}' >/dev/null
+    mark; changed; expect 'Mail sources: 2 accounts'
+    sleep .4; shot account-arrived "$CW"
+    mark; click 585 568 "$CW"; expect 'Mail send: accepted'
+    dismiss
+    fake '{"op":"test-empty","value":true}' >/dev/null
+    mark; changed; expect 'Mail sources: 0 accounts'
     rm -f "$LUMEN_RUN/out/show-settings"
     click 384 464; sleep .5
     [[ -e $LUMEN_RUN/out/show-settings ]]
@@ -348,7 +423,7 @@ states_session() {
     launch
     sleep .8; shot 30-unavailable
     rm -f /tmp/local-mail-started
-    click 384 483
+    click 384 461
     for _ in {1..40}; do [[ -e /tmp/local-mail-started ]] && break; sleep .1; done
     [[ -e /tmp/local-mail-started ]]
     quit_app
@@ -564,11 +639,11 @@ outgoing_files_session() {
     panel=$(timeout 12 xdotool search --sync --onlyvisible --name '^Attach Files$' | tail -1)
     sleep .5
     xdotool windowfocus "$panel"
-    xdotool mousemove 620 649 click 1
+    xdotool mousemove 620 667 click 1
     type_text "/tmp/mail-proof/hanging-plan.txt"
     xdotool key Return
     sleep .4
-    xdotool mousemove 913 316 click 1 sleep .3 mousemove 998 680 click 1
+    xdotool mousemove 790 297 click 1 sleep .5 mousemove 1089 699 click 1
     expect 'Mail compose: attachments=1'
     xdotool windowfocus "$CW"
     shot attached "$CW"
@@ -624,6 +699,8 @@ recovery_session
 echo "Recovery passed"
 layout_session
 echo "Layout passed"
+people_session
+echo "Reply All, Forward with files and copies passed"
 states_session
 echo "States passed"
 dark_session

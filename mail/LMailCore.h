@@ -13,10 +13,13 @@ NSString *LMailDisplayName(NSString *sender);
 // Bare address from "Name <a@b.example>" or "a@b.example", nil when invalid or
 // when the field holds more than one recipient. *problem receives a sentence.
 NSString *LMailRecipient(NSString *field, NSString **problem);
+// Every address in a field, without repeats. Nil when one of them is wrong, or
+// without the wrong ones when nobody asks about a problem.
+NSArray *LMailRecipients(NSString *field, NSString **problem);
 // Same rules as google/model.py. Returns nil when the message may be sent,
-// else a human sentence. Cleaned text is returned through the out parameters.
-NSString *LMailPrepareSend(NSString *to, NSString *subject, NSString *body,
-                           NSString **address, NSString **cleanSubject, NSString **cleanBody);
+// else a human sentence. *message receives "to", "cc", "bcc", "subject" and "body".
+NSString *LMailPrepareSend(NSString *to, NSString *cc, NSString *bcc, NSString *subject, NSString *body,
+                           NSDictionary **message);
 NSString *LMailSize(long long bytes);
 NSString *LMailReplySubject(NSString *subject);
 NSString *LMailForwardSubject(NSString *subject);
@@ -56,6 +59,12 @@ NSString *LMailDraftURL(NSString *url);
 // Newest first. Each draft: id, source, from, to, subject, body, updated.
 - (NSArray *)allDrafts;
 - (BOOL)saveDraft:(NSDictionary *)draft;
+// The entry as written, so a caller need not read every draft again.
+- (BOOL)saveDraft:(NSDictionary *)draft entry:(NSDictionary **)entry;
+// A discarded draft stays on disk for 30 days, out of allDrafts. Newest first.
+- (BOOL)discardDraftWithIdentifier:(NSString *)identifier;
+- (BOOL)restoreDraftWithIdentifier:(NSString *)identifier;
+- (NSArray *)discardedIdentifiers;
 - (BOOL)removeDraftWithIdentifier:(NSString *)identifier;
 @end
 
@@ -65,7 +74,7 @@ NSString *LMailDraftURL(NSString *url);
     NSString *accountName;
     NSMutableDictionary *flagsByFolder;
     NSMutableDictionary *folderCache;
-    NSMutableDictionary *attachmentCache;
+    NSMutableDictionary *partRanges;
 }
 + (NSArray *)standardFolderNames;
 + (BOOL)prepareDirectory:(NSString *)dir seedDirectory:(NSString *)seedDir;

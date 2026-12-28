@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LMailCore.h"
+#import <GNUstepBase/GSMime.h>
 #import "../kit/LumenFormats.h"
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +12,8 @@
 
 static const NSUInteger LMailBodyLimit = 32000;
 static const NSUInteger LMailFieldLimit = 512;
+static const NSUInteger LMailRecipientLimit = 20;
+static const NSTimeInterval LMailDiscardedAge = 30*24*3600;
 
 NSString *LMailString(id value) {
     if ([value isKindOfClass:[NSString class]]) return value;
@@ -71,18 +74,42 @@ NSString *LMailRecipient(NSString *field, NSString **problem) {
         if (![s hasSuffix:@">"]) { if (problem) *problem = @"Check the recipient address."; return nil; }
         candidate = [s substringWithRange:NSMakeRange(lt.location + 1, [s length] - lt.location - 2)];
         NSString *name = [s substringToIndex:lt.location];
-        if ([name rangeOfString:@","].location != NSNotFound || [name rangeOfString:@";"].location != NSNotFound) {
-            if (problem) *problem = @"Send to one recipient at a time.";
+        BOOL quoted = [trim(name) length] > 1 && [trim(name) hasPrefix:@"\""] && [trim(name) hasSuffix:@"\""];
+        if (!quoted && ([name rangeOfString:@","].location != NSNotFound || [name rangeOfString:@";"].location != NSNotFound)) {
+            if (problem) *problem = @"Check the recipient address.";
             return nil;
         }
     } else if ([s rangeOfString:@","].location != NSNotFound || [s rangeOfString:@";"].location != NSNotFound ||
                [s rangeOfString:@" "].location != NSNotFound) {
-        if (problem) *problem = @"Send to one recipient at a time.";
+        if (problem) *problem = @"Put a comma between recipients.";
         return nil;
     }
     candidate = trim(candidate);
     if (!validAddress(candidate)) { if (problem) *problem = @"That doesn’t look like an email address."; return nil; }
     return candidate;
+}
+
+NSArray *LMailRecipients(NSString *field, NSString **problem) {
+    NSMutableArray *found = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    NSUInteger start = 0, n = [field length];
+    BOOL quoted = NO;
+    // A name can hold a comma: "Reed, Maya" <maya@example.invalid>.
+    for (NSUInteger i = 0; i <= n; i++) {
+        unichar c = i < n ? [field characterAtIndex:i] : ',';
+        if (i < n && c == '"') quoted = !quoted;
+        if ((c != ',' && c != ';' && c != '\n') || (quoted && i < n)) continue;
+        NSString *part = trim([field substringWithRange:NSMakeRange(start, i - start)]);
+        start = i + 1;
+        if (![part length]) continue;
+        NSString *address = LMailRecipient(part, problem);
+        if (!address && !problem) continue;
+        if (!address) return nil;
+        if ([seen containsObject:[address lowercaseString]]) continue;
+        [seen addObject:[address lowercaseString]];
+        [found addObject:address];
+    }
+    return found;
 }
 
 static NSString *cleanText(NSString *text, BOOL multiline) {
@@ -91,26 +118,32 @@ static NSString *cleanText(NSString *text, BOOL multiline) {
         stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
     for (NSUInteger i = 0; i < [norm length]; i++) {
         unichar c = [norm characterAtIndex:i];
-        if (c == '\n' || c == '\t') [out appendString:multiline ? [NSString stringWithCharacters:&c length:1] : @" "];
-        else if (c < 32 || c == 127) continue;
-        else [out appendString:[NSString stringWithCharacters:&c length:1]];
+        BOOL space = c == '\n' || c == '\t';
+        if (space && !multiline) c = ' ';
+        else if (!space && (c < 32 || c == 127)) continue;
+        [out appendFormat:@"%C", c];
     }
     return out;
 }
 
-NSString *LMailPrepareSend(NSString *to, NSString *subject, NSString *body,
-                           NSString **address, NSString **cleanSubject, NSString **cleanBody) {
+NSString *LMailPrepareSend(NSString *to, NSString *cc, NSString *bcc, NSString *subject, NSString *body,
+                           NSDictionary **message) {
     NSString *problem = nil;
-    NSString *a = LMailRecipient(to, &problem);
-    if (!a) return problem;
+    NSArray *people = LMailRecipients(to ?: @"", &problem);
+    NSArray *copies = people ? LMailRecipients(cc ?: @"", &problem) : nil;
+    NSArray *blind = copies ? LMailRecipients(bcc ?: @"", &problem) : nil;
+    if (!blind) return problem;
+    if (![people count]) return @"Add a recipient.";
+    if ([people count] + [copies count] + [blind count] > LMailRecipientLimit)
+        return @"Send to 20 people or fewer at a time.";
     NSString *s = trim(cleanText(subject ?: @"", NO));
     if ([s length] > LMailFieldLimit) return @"The subject is too long.";
     NSString *b = cleanText(body ?: @"", YES);
     if (![trim(b) length]) return @"Write a message before sending.";
     if ([b length] > LMailBodyLimit) return @"The message is too long to send (limit 32,000 characters).";
-    if (address) *address = a;
-    if (cleanSubject) *cleanSubject = s;
-    if (cleanBody) *cleanBody = b;
+    if (message) *message = [NSDictionary dictionaryWithObjectsAndKeys:[people componentsJoinedByString:@", "], @"to",
+        [copies componentsJoinedByString:@", "], @"cc", [blind componentsJoinedByString:@", "], @"bcc",
+        s, @"subject", b, @"body", nil];
     return nil;
 }
 
@@ -168,7 +201,7 @@ NSString *LMailCollapse(NSString *text) {
             if (!space) [out appendString:@" "];
             space = YES;
         } else {
-            [out appendString:[NSString stringWithCharacters:&c length:1]];
+            [out appendFormat:@"%C", c];
             space = NO;
         }
     }
@@ -199,25 +232,38 @@ NSDictionary *LMailDesktopFields(NSDictionary *row, NSString *mailboxPath) {
         mailboxPath ?: @"", @"mailbox_path", clipped(body, 280), @"snippet", nil];
 }
 
+static BOOL endsInPair(NSString *s) {
+    return [s length] > 1 && ([s characterAtIndex:[s length] - 1] & 0xfc00) == 0xdc00;
+}
+
 NSString *LMailSafeFilename(NSString *name) {
     NSString *base = LMailString(name);
     NSRange slash = [base rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/\\"]
                                           options:NSBackwardsSearch];
     if (slash.location != NSNotFound) base = [base substringFromIndex:slash.location + 1];
+    if ([base length] > 1000) {
+        base = [base substringFromIndex:[base length] - 1000];
+        if (([base characterAtIndex:0] & 0xfc00) == 0xdc00) base = [base substringFromIndex:1];
+    }
     NSMutableString *out = [NSMutableString string];
     for (NSUInteger i = 0; i < [base length]; i++) {
         unichar c = [base characterAtIndex:i];
-        if (c < 32 || c == 127 || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
-        [out appendString:[NSString stringWithCharacters:&c length:1]];
+        // Marks that turn text around let "invoice\u202efdp.exe" read as a PDF.
+        if (c == 0x061c || c == 0x200b || c == 0x200e || c == 0x200f || (c >= 0x2028 && c <= 0x202e) ||
+            (c >= 0x2060 && c <= 0x2069) || c == 0xfeff) continue;
+        if (c < 32 || (c >= 127 && c < 160) || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
+        [out appendFormat:@"%C", c];
     }
     NSString *s = trim(out);
     while ([s hasPrefix:@"."]) s = [s substringFromIndex:1];
-    if ([s length] > 120) {
-        NSString *ext = [s pathExtension];
-        if ([ext length] > 12) ext = @"";
-        NSString *stem = [[s stringByDeletingPathExtension] substringToIndex:MIN(100, [[s stringByDeletingPathExtension] length])];
-        s = [ext length] ? [stem stringByAppendingPathExtension:ext] : stem;
-    }
+    // A name may take 255 bytes on disk, and a number is added when it is taken.
+    NSString *ext = [s pathExtension];
+    if ([ext length] > 12) ext = @"";
+    NSString *stem = [ext length] ? [s stringByDeletingPathExtension] : s;
+    NSUInteger tail = [ext length] ? [ext lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1 : 0, whole = [stem length];
+    while ([stem length] + tail > 120 || [stem lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + tail > 220)
+        stem = [stem substringToIndex:[stem length] - (endsInPair(stem) ? 2 : 1)];
+    if ([stem length] < whole) s = [ext length] ? [stem stringByAppendingPathExtension:ext] : stem;
     return [s length] ? s : @"attachment";
 }
 
@@ -367,7 +413,7 @@ static NSString *stripHeaderControls(NSString *text) {
     for (NSUInteger i = 0; i < [text length]; i++) {
         unichar c = [text characterAtIndex:i];
         if (c < 32 || c == 127) continue;
-        [out appendString:[NSString stringWithCharacters:&c length:1]];
+        [out appendFormat:@"%C", c];
     }
     return out;
 }
@@ -384,7 +430,7 @@ static void appendMailtoRecipients(NSMutableArray *list, NSString *decoded) {
     for (NSUInteger i = 0; i < [decoded length]; i++) {
         unichar c = [decoded characterAtIndex:i];
         if (escaped) {
-            [cur appendString:[NSString stringWithCharacters:&c length:1]];
+            [cur appendFormat:@"%C", c];
             escaped = NO;
             continue;
         }
@@ -404,7 +450,7 @@ static void appendMailtoRecipients(NSMutableArray *list, NSString *decoded) {
             [cur setString:@""];
             continue;
         }
-        [cur appendString:[NSString stringWithCharacters:&c length:1]];
+        [cur appendFormat:@"%C", c];
     }
     NSString *last = trim(stripHeaderControls(cur));
     if ([last length]) [list addObject:last];
@@ -521,7 +567,9 @@ static NSInteger newestFirst(id a, id b, void *context) {
     return drafts;
 }
 
-- (BOOL)saveDraft:(NSDictionary *)draft {
+- (BOOL)saveDraft:(NSDictionary *)draft { return [self saveDraft:draft entry:NULL]; }
+
+- (BOOL)saveDraft:(NSDictionary *)draft entry:(NSDictionary **)saved {
     NSString *identifier = [draft objectForKey:@"id"];
     if (!validIdentifier(identifier)) return NO;
     NSArray *files = [draft objectForKey:@"files"];
@@ -539,7 +587,7 @@ static NSInteger newestFirst(id a, id b, void *context) {
         NSString *v = LMailString([draft objectForKey:key]);
         [entry setObject:v forKey:key];
     }
-    for (NSString *key in [NSArray arrayWithObjects:@"cc", @"bcc", nil]) {
+    for (NSString *key in [NSArray arrayWithObjects:@"cc", @"bcc", @"inReplyTo", nil]) {
         NSString *v = LMailString([draft objectForKey:key]);
         if ([v length]) [entry setObject:v forKey:key];
     }
@@ -556,7 +604,44 @@ static NSInteger newestFirst(id a, id b, void *context) {
         unlink([temp fileSystemRepresentation]);
         return NO;
     }
+    if (saved) *saved = entry;
     return YES;
+}
+
+- (NSString *)discardedPathFor:(NSString *)identifier {
+    return [directory stringByAppendingPathComponent:[NSString stringWithFormat:@"discarded-%@.json", identifier]];
+}
+
+- (BOOL)discardDraftWithIdentifier:(NSString *)identifier {
+    if (!validIdentifier(identifier)) return NO;
+    const char *from = [[self pathFor:identifier] fileSystemRepresentation];
+    const char *to = [[self discardedPathFor:identifier] fileSystemRepresentation];
+    // Its age counts from now, not from the last time it was written in.
+    if (utimensat(AT_FDCWD, from, NULL, AT_SYMLINK_NOFOLLOW) && errno == ENOENT) return YES;
+    return !rename(from, to);
+}
+
+- (BOOL)restoreDraftWithIdentifier:(NSString *)identifier {
+    if (!validIdentifier(identifier)) return NO;
+    const char *from = [[self discardedPathFor:identifier] fileSystemRepresentation];
+    const char *to = [[self pathFor:identifier] fileSystemRepresentation];
+    return !link(from, to) && !unlink(from);
+}
+
+- (NSArray *)discardedIdentifiers {
+    NSMutableArray *found = [NSMutableArray array];
+    for (NSString *file in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:directory error:NULL]) {
+        if (![file hasPrefix:@"discarded-"] || ![file hasSuffix:@".json"]) continue;
+        NSString *identifier = [[file substringFromIndex:10] stringByDeletingPathExtension];
+        const char *path = [[directory stringByAppendingPathComponent:file] fileSystemRepresentation];
+        struct stat info;
+        if (!validIdentifier(identifier) || lstat(path, &info) || !S_ISREG(info.st_mode)) continue;
+        if (time(NULL) - info.st_mtime > LMailDiscardedAge) { unlink(path); continue; }
+        [found addObject:[NSDictionary dictionaryWithObjectsAndKeys:identifier, @"id",
+            [NSNumber numberWithDouble:info.st_mtim.tv_sec + info.st_mtim.tv_nsec/1e9], @"updated", nil]];
+    }
+    [found sortUsingFunction:newestFirst context:NULL];
+    return [found valueForKey:@"id"];
 }
 
 - (BOOL)removeDraftWithIdentifier:(NSString *)identifier {
@@ -584,8 +669,8 @@ static NSStringEncoding encodingForCharset(NSString *charset) {
     if ([c isEqual:@"us-ascii"] || [c isEqual:@"ascii"]) return NSASCIIStringEncoding;
     if ([c isEqual:@"iso-8859-1"] || [c isEqual:@"latin1"] || [c isEqual:@"iso_8859-1"]) return NSISOLatin1StringEncoding;
     if ([c isEqual:@"windows-1252"] || [c isEqual:@"cp1252"]) return NSWindowsCP1252StringEncoding;
-    if ([c isEqual:@"iso-8859-15"] || [c isEqual:@"latin9"]) return NSISOLatin2StringEncoding;
-    return NSUTF8StringEncoding;
+    NSStringEncoding named = [GSMimeDocument encodingFromCharset:c];
+    return named ? named : NSUTF8StringEncoding;
 }
 
 static NSString *stringFromDataCharset(NSData *data, NSString *charset) {
@@ -674,7 +759,17 @@ static NSString *decodeRFC2047(NSString *input) {
 static NSString *headerParameter(NSString *headerValue, NSString *paramName) {
     if (![headerValue length] || ![paramName length]) return nil;
     NSString *target = [paramName lowercaseString];
-    NSArray *parts = [headerValue componentsSeparatedByString:@";"];
+    // A quoted value can hold the separator: filename="Budget; final.pdf".
+    NSMutableArray *parts = [NSMutableArray array];
+    NSUInteger from = 0, n = [headerValue length];
+    BOOL quoted = NO;
+    for (NSUInteger i = 0; i <= n; i++) {
+        unichar c = i < n ? [headerValue characterAtIndex:i] : ';';
+        if (c == '"') quoted = !quoted;
+        if (i < n && (c != ';' || quoted)) continue;
+        [parts addObject:[headerValue substringWithRange:NSMakeRange(from, i - from)]];
+        from = i + 1;
+    }
     for (NSUInteger i = 1; i < [parts count]; i++) {
         NSString *part = trim([parts objectAtIndex:i]);
         NSRange eq = [part rangeOfString:@"="];
@@ -781,7 +876,7 @@ static NSString *stripHTMLToPlainText(NSString *html) {
             continue;
         }
         if (c == '>') { inTag = NO; continue; }
-        if (!inTag && !skipBody) [out appendString:[NSString stringWithCharacters:&c length:1]];
+        if (!inTag && !skipBody) [out appendFormat:@"%C", c];
     }
     NSString *s = [[[[[out stringByReplacingOccurrencesOfString:@"&nbsp;" withString:@" "]
         stringByReplacingOccurrencesOfString:@"&amp;" withString:@"&"]
@@ -856,6 +951,12 @@ static void splitHeaderAndBody(const unsigned char *bytes, NSUInteger len,
     *outBodyStart = len;
 }
 
+// Parts nobody can tell apart are shown as they came, never as an empty message.
+static void showUndivided(const unsigned char *bytes, NSUInteger len, NSMutableString *plainOut) {
+    if (![plainOut length])
+        [plainOut setString:stringFromDataCharset([NSData dataWithBytes:bytes length:len], @"utf-8")];
+}
+
 static void collectMimeParts(const unsigned char *bytes, NSUInteger len,
                              NSDictionary *headers,
                              NSMutableString *plainOut, NSMutableString *htmlOut,
@@ -869,11 +970,11 @@ static void collectMimeParts(const unsigned char *bytes, NSUInteger len,
 
     if ([media hasPrefix:@"multipart/"]) {
         NSString *boundary = headerParameter(ctHeader, @"boundary");
-        if (![boundary length]) return;
+        if (![boundary length]) { showUndivided(bytes, len, plainOut); return; }
         NSData *markerData = [[@"--" stringByAppendingString:boundary] dataUsingEncoding:NSISOLatin1StringEncoding];
         const unsigned char *marker = (const unsigned char *)[markerData bytes];
         NSUInteger mLen = [markerData length];
-        if (!mLen || len < mLen) return;
+        if (!mLen || len < mLen) { showUndivided(bytes, len, plainOut); return; }
 
         NSMutableArray *offsets = [NSMutableArray array];
         NSUInteger pos = 0;
@@ -887,6 +988,9 @@ static void collectMimeParts(const unsigned char *bytes, NSUInteger len,
             }
             pos = idx + mLen;
         }
+        if (![offsets count]) { showUndivided(bytes, len, plainOut); return; }
+        // A message cut short has no closing line. Its last part runs to the end.
+        [offsets addObject:[NSNumber numberWithUnsignedInteger:len]];
         for (NSUInteger i = 0; i + 1 < [offsets count]; i++) {
             NSUInteger bStart = [[offsets objectAtIndex:i] unsignedIntegerValue];
             NSUInteger after = bStart + mLen;
@@ -894,7 +998,7 @@ static void collectMimeParts(const unsigned char *bytes, NSUInteger len,
             while (after < len && bytes[after] != '\n') after++;
             if (after < len && bytes[after] == '\n') after++;
             NSUInteger nextStart = [[offsets objectAtIndex:i + 1] unsignedIntegerValue];
-            if (nextStart > after && bytes[nextStart - 1] == '\n') nextStart--;
+            if (nextStart > after && nextStart < len && bytes[nextStart - 1] == '\n') nextStart--;
             if (nextStart > after && bytes[nextStart - 1] == '\r') nextStart--;
             if (nextStart <= after) continue;
             NSUInteger hEnd = 0, bOff = 0;
@@ -986,7 +1090,7 @@ static void collectMimeParts(const unsigned char *bytes, NSUInteger len,
     accountName = [account length] ? [account copy] : [@"Local" copy];
     flagsByFolder = [[NSMutableDictionary alloc] init];
     folderCache = [[NSMutableDictionary alloc] init];
-    attachmentCache = [[NSMutableDictionary alloc] init];
+    partRanges = [[NSMutableDictionary alloc] init];
     [self reload];
     return self;
 }
@@ -996,7 +1100,7 @@ static void collectMimeParts(const unsigned char *bytes, NSUInteger len,
     [accountName release];
     [flagsByFolder release];
     [folderCache release];
-    [attachmentCache release];
+    [partRanges release];
     [super dealloc];
 }
 
@@ -1027,7 +1131,7 @@ static void collectMimeParts(const unsigned char *bytes, NSUInteger len,
 
 - (void)reload {
     [folderCache removeAllObjects];
-    [attachmentCache removeAllObjects];
+    [partRanges removeAllObjects];
     [self loadFlags];
 }
 
@@ -1119,7 +1223,10 @@ static NSInteger mboxNewestFirst(id a, id b, void *context) {
     NSDictionary *folderFlags = [flagsByFolder objectForKey:folderName];
     NSString *sourceId = [LMMboxSourcePrefix stringByAppendingString:folderName];
 
+    NSAutoreleasePool *pool = nil;
     for (NSUInteger idx = 0; idx < [sepOffsets count]; idx++) {
+        [pool drain];
+        pool = [NSAutoreleasePool new];
         NSUInteger sepStart = [[sepOffsets objectAtIndex:idx] unsignedIntegerValue];
         NSUInteger msgEnd = (idx + 1 < [sepOffsets count])
             ? [[sepOffsets objectAtIndex:idx + 1] unsignedIntegerValue] : len;
@@ -1173,7 +1280,9 @@ static NSInteger mboxNewestFirst(id a, id b, void *context) {
         }
 
         NSString *rid = [NSString stringWithFormat:@"mbox:%@:%lu", folderName, (unsigned long)idx];
-        if ([attBytes count]) [attachmentCache setObject:attBytes forKey:rid];
+        // Files and pictures stay in the mailbox until somebody opens one.
+        if ([attBytes count] || [inlines count])
+            [partRanges setObject:[NSValue valueWithRange:NSMakeRange(msgStart, msgEnd - msgStart)] forKey:rid];
 
         NSString *who = sentLike && [to length] ? to : from;
         NSString *addr = extractEmailAddress(who);
@@ -1181,6 +1290,9 @@ static NSInteger mboxNewestFirst(id a, id b, void *context) {
             rid, @"id",
             flagKey, @"flagKey",
             sourceId, @"source",
+            to, @"to",
+            decodeRFC2047([headers objectForKey:@"cc"] ?: @""), @"cc",
+            decodeRFC2047([headers objectForKey:@"reply-to"] ?: @""), @"replyTo",
             [subject length] ? subject : @"(No subject)", @"title",
             [who length] ? who : @"Unknown", @"subtitle",
             addr ?: @"", @"address",
@@ -1195,10 +1307,10 @@ static NSInteger mboxNewestFirst(id a, id b, void *context) {
             [NSNumber numberWithBool:[html length] > 0], @"hasHTML",
             nil];
         if ([html length]) [row setObject:[[html copy] autorelease] forKey:@"markup"];
-        if ([inlines count]) [row setObject:inlines forKey:@"inlineImages"];
         if ([attachments count]) [row setObject:attachments forKey:@"attachments"];
         [parsed addObject:row];
     }
+    [pool drain];
 
     [parsed sortUsingFunction:mboxNewestFirst context:NULL];
 
@@ -1253,15 +1365,32 @@ static NSInteger mboxNewestFirst(id a, id b, void *context) {
         nil];
 }
 
+- (void)readPartsOf:(NSString *)msgId folder:(NSString *)folderName pictures:(NSMutableDictionary *)pictures
+              files:(NSMutableDictionary *)files names:(NSMutableArray *)names {
+    NSValue *place = [partRanges objectForKey:msgId];
+    NSFileHandle *file = place ? [NSFileHandle fileHandleForReadingAtPath:[directory stringByAppendingPathComponent:folderName]] : nil;
+    if (!file || [file seekToEndOfFile] < NSMaxRange([place rangeValue])) return;
+    [file seekToFileOffset:[place rangeValue].location];
+    NSData *message = [file readDataOfLength:[place rangeValue].length];
+    const unsigned char *bytes = [message bytes];
+    NSUInteger end = 0, start = 0;
+    splitHeaderAndBody(bytes, [message length], &end, &start);
+    collectMimeParts(bytes + start, [message length] - start, parseHeadersBlock(bytes, end), [NSMutableString string],
+        [NSMutableString string], pictures ?: [NSMutableDictionary dictionary], names ?: [NSMutableArray array],
+        files ?: [NSMutableDictionary dictionary], 0);
+}
+
 - (NSDictionary *)messageWithSource:(NSString *)sourceId id:(NSString *)msgId format:(NSString *)format {
     NSString *folderName = [self folderNameFromSource:sourceId];
     NSArray *all = [self parseFolderNamed:folderName];
     for (NSMutableDictionary *row in all) {
         if ([[row objectForKey:@"id"] isEqual:msgId]) {
             NSMutableDictionary *copy = [NSMutableDictionary dictionaryWithDictionary:row];
-            if ([format isEqual:@"text"]) {
-                [copy removeObjectForKey:@"markup"];
-                [copy removeObjectForKey:@"inlineImages"];
+            if ([format isEqual:@"text"]) [copy removeObjectForKey:@"markup"];
+            else if ([copy objectForKey:@"markup"]) {
+                NSMutableDictionary *pictures = [NSMutableDictionary dictionary];
+                [self readPartsOf:msgId folder:folderName pictures:pictures files:nil names:nil];
+                if ([pictures count]) [copy setObject:pictures forKey:@"inlineImages"];
             }
             return [NSDictionary dictionaryWithObject:copy forKey:@"row"];
         }
@@ -1357,7 +1486,11 @@ static NSInteger mboxNewestFirst(id a, id b, void *context) {
                 if ([[att objectForKey:@"id"] isEqual:partId]) { *outName = [att objectForKey:@"name"]; break; }
             }
         }
-        return [[attachmentCache objectForKey:msgId] objectForKey:partId];
+        NSMutableDictionary *data = [NSMutableDictionary dictionary];
+        NSMutableArray *names = [NSMutableArray array];
+        [self readPartsOf:msgId folder:folderName pictures:nil files:data names:names];
+        // Another program may have changed the mailbox since it was listed.
+        return [names isEqual:[row objectForKey:@"attachments"]] ? [data objectForKey:partId] : nil;
     }
     return nil;
 }

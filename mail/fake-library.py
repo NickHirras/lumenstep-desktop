@@ -131,6 +131,9 @@ def build():
                      "the pixel landscapes opposite them. Can you bring the first print of Afterglow to the studio on Friday?\n\n"
                      "On Oct 12, Alex wrote:\n> Do we know the opening date yet?\n> I can start framing next week.\n\nSee you there,\nMaya")
     first["preview"] = "Hi Alex, The gallery confirmed our dates for the North Shore exhibition."
+    first["people"] = {"toAddresses": ["alex@example.invalid", "ada.moore@example.invalid"],
+                       "cc": "lucas.chen@example.invalid, studio@example.invalid",
+                       "replyTo": "gallery@example.invalid", "messageId": "<north-shore@example.invalid>"}
     STATE["attachments"]["m0"] = [("hanging-plan.txt", "a1"), ("lake-study.png", "a2")]
     inbox[1]["body"] = ("Line one of a long message.\n" + "A paragraph that keeps going so the reading pane has to scroll. " * 40 + "\n") * 6
     inbox[4]["title"] = "Résumé · Montréal ✓"
@@ -167,8 +170,9 @@ def row(source, ident, subject, sender, date, unread, star, body):
 
 
 def public(r, full):
-    out = {k: v for k, v in r.items() if k != "body"}
+    out = {k: v for k, v in r.items() if k not in ("body", "people")}
     if full:
+        out.update(r.get("people", {}))
         out["detail"] = r["body"]
         out["attachments"] = [{"name": n, "size": len(make_attachment_bytes(n)), "id": a}
                               for n, a in STATE["attachments"].get(r["id"], [])]
@@ -244,13 +248,16 @@ def handle(req):
         return {"ready": True} if STATE.get("ready") else {"offline": True}
     if op == "write":
         action = req.get("action")
-        log({"action": action, "source": source, "id": req.get("id"), "values": req.get("values"), "files": req.get("files", [])})
+        log({"action": action, "source": source, "id": req.get("id"), "values": req.get("values"), "files": req.get("files", []),
+             **{k: req[k] for k in ("cc", "bcc", "inReplyTo") if k in req}})
         if action == "send":
             values = req.get("values") or []
             if len(values) != 3:
                 return {"error": "The message could not be checked."}
             if "BOUNCE" in values[1]:
                 return {"error": "The mail service refused this message."}
+            if "NO COPY" in values[1]:
+                return {"status": "Message sent to " + values[0], "note": "A copy couldn’t be saved in Sent."}
             if "REJECT" in values[1]:
                 return {"status": "rejected"}
             if req.get("composerSend") is not True:
