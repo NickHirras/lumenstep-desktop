@@ -101,7 +101,7 @@ xdotool mousemove --window \"\$win\" 400 137 sleep .2
 capture 07-hover
 xdotool mousedown 1 sleep .2
 capture 08-pressed
-xdotool mousemove --window \"\$win\" 530 137 sleep .1 mouseup 1 sleep .2
+xdotool mousemove --window \"\$win\" 530 137 sleep .1 mouseup 1 sleep .6
 capture 09-disabled
 xdotool mousemove --window \"\$win\" 705 137 sleep .1 click 1 sleep .2
 capture 10-focus

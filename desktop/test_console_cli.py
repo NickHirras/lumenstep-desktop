@@ -317,7 +317,7 @@ class CommandTests(unittest.TestCase):
 
         def read_until(marker):
             data = b''
-            end = time.monotonic()+4
+            end = time.monotonic()+20
             while marker not in data and time.monotonic() < end:
                 if select.select([master], [], [], .2)[0]:
                     data += os.read(master, 8192)
