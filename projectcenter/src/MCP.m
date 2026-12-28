@@ -601,6 +601,8 @@ void LPCStartMCP(void) {
         g_dbus_connection_flush_sync(mcpBus, NULL, NULL);
     }
 
+    // The menu bridge hands on what arrives for GLib as it arrives.
+    if (NSClassFromString(@"LumenMenus")) return;
     mcpPumpTimer = [[NSTimer timerWithTimeInterval:0.04
                                             target:[LPCMCPPump class]
                                           selector:@selector(tick:)
