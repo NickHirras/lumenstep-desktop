@@ -417,7 +417,7 @@ def check_casting(d):
     # Forgetting a device says what it will take to cast to it again.
     known = [dict(devices[1], paired=True), dict(devices[0], id='cast:den', name='Den TV', protocol='googlecast', manual=True)]
     page.show(casting=dict(casting, devices=known))
-    for tid, name, again in (('airplay:1', 'Living Room TV', 'type the code it shows'), ('cast:den', 'Den TV', 'enter its address')):
+    for tid, name, again in (('airplay:1', 'Living Room TV', 'type its code or password'), ('cast:den', 'Den TV', 'enter its address')):
         assert d.click('casting.forget.' + tid) == [], d.last
         words = ' '.join(str(name) for name in d.names())
         assert f'Forget “{name}”?' in words and f'To cast to it again, you will have to {again}.' in words, words
@@ -438,6 +438,18 @@ def check_casting(d):
     assert not d.press('Tab')
     page.shot('casting-code-cancel')
     expect(d.press('Return'), 'casting.pairing.reply', [5, False, ''])
+    # A speaker's password is asked for in the same sheet, hidden, and once more when it was not right.
+    for number, wrong in ((6, False), (7, True)):
+        page.show(casting=dict(casting, devices=devices, pairingRequest=dict(
+            id=number, source='casting', kind='password', deviceName='Kitchen HomePod', wrong=wrong)))
+        asked = d.node('“Kitchen HomePod” asks for a password')
+        assert ('That is not its password.' in asked.get_description()) == wrong, asked.get_description()
+        d.focused('Password')
+        assert not [message for message in d.press('Return') or () if message[0] == 'casting.pairing.reply']    # nothing typed yet
+        d.type('sesame 7')
+        page.shot('casting-password-wrong' if wrong else 'casting-password')
+        assert not any('sesame' in str(name) for name in d.names())
+        expect(d.press('Return'), 'casting.pairing.reply', [number, True, 'sesame 7'])
     page.show(casting=dict(casting, devices=devices), bluetooth=dict(
         pairingRequest=dict(id=4, source='bluetooth', kind='confirm', deviceName='Sample Phone', displayCode='482 913')))
     asked = d.node('Pair with “Sample Phone”?')

@@ -2144,7 +2144,6 @@ class CastingUnitTests(unittest.TestCase):
 
             def typed(code: str, accepted: bool = True) -> None:
                 request = svc.snapshot()['pairingRequest']
-                self.assertEqual(request['prompt'], 'Enter the 4-digit AirPlay code shown on Living Room TV.')
                 self.assertEqual((request['kind'], request['deviceName']), ('pin', 'Living Room TV'))
                 svc.reply_pairing(request['id'], accepted, code)
 
@@ -2729,7 +2728,6 @@ def _run_settings_ui(app: str, theme: str, out: str):
         pin_req = {
             'id': 11, 'source': 'casting', 'kind': 'pin',
             'deviceName': 'Living Room Apple TV',
-            'prompt': 'Enter the 4-digit AirPlay code shown on Living Room Apple TV.',
         }
         d.send(base(_sample_casting_state(pairingRequest=pin_req)))
         d.messages(0.2)
@@ -2747,6 +2745,18 @@ def _run_settings_ui(app: str, theme: str, out: str):
         msgs = d.messages(0.7)
         rep = expect(msgs, 'casting.pairing.reply')
         assert rep[1] == [12, True, '4829'], rep
+
+        # The same sheet for a password, which stays hidden.
+        for number, (mode, wrong) in enumerate((('light', False), ('dark', False), ('light', True), ('dark', True)), 13):
+            d.appearance(mode)
+            d.send(base(_sample_casting_state(pairingRequest={
+                'id': number, 'source': 'casting', 'kind': 'password', 'deviceName': 'Kitchen HomePod', 'wrong': wrong})))
+            d.messages(0.6)
+            d.type('sesame 7')
+            d.shot(f'settings-casting-password-{"wrong-" if wrong else ""}{mode}')
+            d.key('Return')
+            rep = expect(d.messages(0.7), 'casting.pairing.reply')
+            assert rep[1] == [number, True, 'sesame 7'], rep
 
         # 5. Dark Casting page with active session
         active_devs = list(_sample_casting_state()['devices'])

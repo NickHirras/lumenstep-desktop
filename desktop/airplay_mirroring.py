@@ -68,6 +68,7 @@ import json
 import math
 import os
 import plistlib
+import re
 import secrets
 import selectors
 import signal
@@ -113,6 +114,8 @@ PLAYOUT_DELAY_MS = 90                   # what an iPhone asks for
 # offers by the sender's version.
 TV_USER_AGENT = 'AirPlay/935.7.1'
 TV_SOURCE_VERSION = '980.71.1'
+PAIRING_BACK_OFF, PAIRING_MAX_TRIES = 3, 5      # HomeKit's numbers for `not yet` and `not any more`
+PAIRING_PATIENCE = 6                    # how many seconds a receiver may put pairing off in all
 TV_PAIRING_KIND = '3'                   # X-Apple-HKP: the pairing other makers' receivers take
 # How far ahead of its capture a frame is stamped for a television, and how
 # long after it was heard a sample is played there, in milliseconds. Over a
@@ -207,10 +210,16 @@ class NotAccepted(AirPlayMirroringError):
     """The person at the receiver did not let this computer cast to it."""
 
 
+class PasswordNeeded(AirPlayMirroringError):
+    """The receiver is protected by a password, and none was given or not the one it has."""
+
+
 class Refused(AirPlayMirroringError):
-    def __init__(self, method: str, code: int):
+    def __init__(self, method: str, code: int, *, error: int = 0, wait: int = 0):
         super().__init__(f'The TV refused to set up mirroring ({method} answered {code}).')
         self.code = code
+        self.error = error                      # why it does not pair, as HomeKit numbers it
+        self.wait = wait                        # and for how many seconds
 
 
 # --- Wire formats ---
@@ -550,15 +559,62 @@ class Sealed:
 
 # --- The control connection ---
 
+class Password:
+    """A receiver's password: what was typed here, and what is kept from an
+    earlier time in its place. A receiver of Apple's has it proved when it is
+    paired with, and knows this computer by its identity from then on
+    (_pair_with_password). Others ask before they answer anything, as a web site
+    does (RFC 2617), and for those a digest of it is kept."""
+
+    def __init__(self, typed: str = '', digest: dict | None = None):
+        self.typed = typed
+        self.digest = digest
+        self.identity: dict | None = None       # what came of pairing with it
+
+    def digests(self, realm: str) -> list[dict]:
+        """What to answer a challenge with, one after the other. The first AirPort Express has a form of its own."""
+        if not self.typed:
+            return [self.digest] if self.digest and self.digest.get('realm') == realm else []
+        return [{'user': user, 'realm': realm, 'capitals': capitals,
+                 'digest': _md5(f'{user}:{realm}:{self.typed}', capitals)}
+                for user, capitals in (('', False), ('iTunes', True))]
+
+    def learned(self) -> dict:
+        """What to keep of a password that was typed and turned out to be right."""
+        found = {'identity': self.identity, 'digest': self.digest}
+        return {what: value for what, value in found.items() if value} if self.typed else {}
+
+    def tell(self, emit) -> None:
+        """Said before anything else is, also where the cast fails after all: it was right."""
+        if self.learned():
+            emit({'event': 'known', **self.learned()})
+
+
+def _md5(text: str, capitals: bool) -> str:
+    digest = hashlib.md5(text.encode(), usedforsecurity=False).hexdigest()
+    return digest.upper() if capitals else digest
+
+
+def _authorization(proof: tuple[dict, str], method: str, path: str) -> str:
+    known, nonce = proof
+    asked = _md5(f'{method}:{path}', known['capitals'])
+    answer = _md5(f'{known["digest"]}:{nonce}:{asked}', known['capitals'])
+    return (f'Authorization: Digest username="{known["user"]}", realm="{known["realm"]}", nonce="{nonce}", '
+            f'uri="{path}", response="{answer}"')
+
+
 class Control:
     """RTSP requests to the receiver, one at a time."""
 
-    def __init__(self, host: str, port: int, *, device_id: str, timeout: float = SETUP_TIMEOUT):
+    def __init__(self, host: str, port: int, *, device_id: str, timeout: float = SETUP_TIMEOUT,
+                 password: Password | None = None):
         self.sock = socket.create_connection((host, port), timeout=timeout)
         self.local_ip = self.sock.getsockname()[0]
         self.cseq = 0
         self.sealed: Sealed | None = None       # set once a television has been paired with
         self.answered: dict[str, str] = {}      # the headers of the last answer
+        self.password = password or Password()
+        self._proof: tuple[dict, str] | None = None     # a digest and the nonce to answer it with, once asked
         self.headers = [
             f'User-Agent: {USER_AGENT}',
             f'X-Apple-Device-ID: 0x{device_id.replace(":", "").lower()}',
@@ -573,6 +629,8 @@ class Control:
                  f'Content-Length: {len(body)}']
         if content_type:
             lines.append(f'Content-Type: {content_type}')
+        if self._proof:
+            lines.append(_authorization(self._proof, method, path))
         data = ('\r\n'.join(lines) + '\r\n\r\n').encode('latin-1') + body
         self.sock.sendall(self.sealed.seal(data) if self.sealed else data)
 
@@ -586,8 +644,33 @@ class Control:
             if data:
                 return data
 
+    def _challenge(self) -> tuple[str, str] | None:
+        """The realm and the nonce of a receiver that wants its password before it answers."""
+        kind, _, asked = self.answered.get('www-authenticate', '').partition(' ')
+        found = dict(re.findall(r'(\w+)="([^"\r\n]*)"', asked))
+        return (found.get('realm', ''), found['nonce']) if kind.lower() == 'digest' and 'nonce' in found else None
+
     def request(self, method: str, path: str, body: bytes = b'', content_type: str = '',
                 extra: tuple[str, ...] = ()) -> tuple[int, bytes]:
+        """Its status and what it carried. PasswordNeeded when the receiver
+        wants a password for it and the one there is, if any, is not right."""
+        asked = method, path, body, content_type, extra
+        answer = self._exchange(*asked)
+        challenge = self._challenge() if answer[0] == 401 else None
+        if challenge is None:
+            return answer
+        for digest in self.password.digests(challenge[0]):
+            self._proof = digest, challenge[1]
+            answer = self._exchange(*asked)
+            challenge = self._challenge() if answer[0] == 401 else None
+            if challenge is None:
+                self.password.digest = digest
+                return answer
+        self._proof = self.password.digest = None
+        raise PasswordNeeded('The TV asks for a password.')
+
+    def _exchange(self, method: str, path: str, body: bytes, content_type: str,
+                  extra: tuple[str, ...]) -> tuple[int, bytes]:
         self.send(method, path, body, content_type, extra)
         # Limited in size and in all the time it takes: a code is paired in the shell's own process.
         # The time runs from its first bytes. Before those a person may have to be asked, and the
@@ -867,6 +950,8 @@ def read_info(control: Control) -> dict:
     control.sock.settimeout(INFO_TIMEOUT)
     try:
         code, body = control.request('GET', '/info')
+    except PasswordNeeded:
+        raise
     except (OSError, AirPlayMirroringError):
         raise MirroringUnavailable('The TV did not describe itself.') from None
     control.sock.settimeout(SETUP_TIMEOUT)
@@ -889,8 +974,6 @@ def check_receiver(info: dict) -> str:
         raise MirroringUnavailable('The TV did not describe itself.') from None
     if not features & FEATURE_SCREEN:
         raise MirroringUnavailable('The TV does not take a mirrored screen.')
-    if status & STATUS_PASSWORD_REQUIRED:
-        raise MirroringUnavailable('The TV asks for a password.')
     if is_television(features):
         return 'television'
     if status & STATUS_PIN_REQUIRED:
@@ -941,13 +1024,31 @@ def _pairing_step(control: Control, path: str, items: list[tuple[int, bytes]], h
     except ValueError:
         raise AirPlayMirroringError('The TV answered with something unexpected.') from None
     if crypto.TLV_ERROR in reply:
-        raise Refused('pairing', 470)
+        raise Refused('pairing', 470, error=int.from_bytes(reply[crypto.TLV_ERROR], 'little'),
+                      wait=int.from_bytes(reply.get(crypto.TLV_RETRY_DELAY, b''), 'little'))
     return reply
 
 
 def new_identity() -> dict:
     private, public = crypto.ed25519_keypair()
     return {'client_id': str(uuid.uuid4()), 'client_ltsk': private.hex(), 'client_ltpk': public.hex()}
+
+
+def _begin_pairing(control: Control, first: list[tuple[int, bytes]]) -> dict:
+    """The first step. After a wrong code or password a receiver takes no other
+    for a while, a Mac for a second at first, so what is typed next may be right
+    and has to wait."""
+    patience = PAIRING_PATIENCE
+    while True:
+        try:
+            return _pairing_step(control, '/pair-setup', first, _TV_PAIRING)
+        except Refused as err:
+            if err.error not in (PAIRING_BACK_OFF, PAIRING_MAX_TRIES):
+                raise
+            patience -= max(1, err.wait)
+            if patience < 0 or err.error == PAIRING_MAX_TRIES:
+                raise AirPlayMirroringError('Too many wrong tries. Wait a few minutes, then try again.') from None
+            time.sleep(max(1, err.wait))
 
 
 def _pair_setup(control: Control, code: str | None) -> dict:
@@ -959,7 +1060,7 @@ def _pair_setup(control: Control, code: str | None) -> dict:
     first = [(crypto.TLV_METHOD, b'\x00'), (crypto.TLV_STATE, b'\x01')]
     if code is None:
         first.append((crypto.TLV_FLAGS, struct.pack('<I', crypto.HAP_FLAG_TRANSIENT)))
-    reply = _pairing_step(control, '/pair-setup', first, _TV_PAIRING)
+    reply = _begin_pairing(control, first)
     srp = crypto.HAPSRPClient('Pair-Setup', code or '')
     try:
         proof = srp.process_challenge(reply[crypto.TLV_SALT], reply[crypto.TLV_PUBLIC_KEY])
@@ -1165,9 +1266,34 @@ def start_session(control: Control, url: str, session: dict, info: dict, waiting
     return reply
 
 
+def wants_password(info: dict) -> bool:
+    return bool(int(info.get('statusFlags') or 0) & STATUS_PASSWORD_REQUIRED)
+
+
+def pair_with_password(control: Control, identity: dict | None) -> bytes:
+    """The session's secret, from a receiver that is paired with by its
+    password as others are by a code. One that no longer takes the identity
+    kept for it may have a new password, so that is asked for."""
+    password = control.password
+    if not password.typed:
+        try:
+            if identity:
+                return verify_identity(control, identity)
+        except Refused:
+            pass
+        raise PasswordNeeded('The TV asks for a password.')
+    try:
+        password.identity = _pair_setup(control, password.typed)
+    except Refused:
+        raise PasswordNeeded('The TV has another password.') from None
+    return verify_identity(control, password.identity)
+
+
 def pair_television(control: Control, info: dict, identity: dict | None) -> bytes:
     """The session's secret, from the identity kept for this receiver or, for
     one that asks for no code, from a pairing that lasts the session."""
+    if wants_password(info):
+        return pair_with_password(control, identity)
     television = bool(int(info.get('features') or 0) & FEATURE_TELEVISION)
     asks = bool(int(info.get('statusFlags') or 0) & (STATUS_PIN_REQUIRED | STATUS_PAIR_ONCE))
     if identity:
@@ -1568,13 +1694,13 @@ def _open_television(host: str, port: int, opening: _Opening, info: dict, device
 
 
 def open_link(host: str, port: int, *, name: str = 'LumenStep', identity: dict | None = None,
-              sound: bool = False, waiting=None) -> Link:
+              sound: bool = False, waiting=None, password: Password | None = None) -> Link:
     """Pair, agree on the picture's key and open the connection frames go down.
     With `sound`, the link carries what plays on this computer too, where the
     receiver takes it (Link.sound). `waiting` is called when the receiver asks
     the person at it whether to allow this."""
     device_id = sender_id()
-    opening = _Opening(Control(host, port, device_id=device_id))
+    opening = _Opening(Control(host, port, device_id=device_id, password=password))
     try:
         info = read_info(opening.control)
         if check_receiver(info) == 'television':
@@ -2012,25 +2138,23 @@ def main() -> int:
         sys.stdout.write(json.dumps(event, separators=(',', ':')) + '\n')
         sys.stdout.flush()
 
-    identity = config.get('identity')
+    identity, digest = config.get('identity'), config.get('digest')
+    password = Password(str(config.get('password') or ''), digest if isinstance(digest, dict) else None)
     try:
         link = open_link(config['host'], int(config['port']), name=str(config.get('name') or 'LumenStep'),
                          identity=identity if isinstance(identity, dict) else None,
                          sound=bool(config.get('soundCommand')),
-                         waiting=lambda: emit({'event': 'waiting', 'seconds': PERMISSION_TIMEOUT}))
-    except MirroringUnavailable as err:
-        emit({'event': 'error', 'code': 'unavailable', 'message': str(err)})
-        return 2
-    except PairingNeeded as err:
-        emit({'event': 'error', 'code': 'pairing', 'message': str(err)})
-        return 3
-    except NotAccepted as err:
-        emit({'event': 'error', 'code': 'declined', 'message': str(err)})
-        return 4
+                         waiting=lambda: emit({'event': 'waiting', 'seconds': PERMISSION_TIMEOUT}),
+                         password=password)
     except (AirPlayMirroringError, OSError) as err:
+        password.tell(emit)
+        reasons = {PasswordNeeded: ('password', 5), MirroringUnavailable: ('unavailable', 2),
+                   PairingNeeded: ('pairing', 3), NotAccepted: ('declined', 4)}
+        code, status = reasons.get(type(err), ('', 1))
         message = str(err) if isinstance(err, AirPlayMirroringError) else 'The TV did not answer.'
-        emit({'event': 'error', 'message': message})
-        return 1
+        emit({'event': 'error', **({'code': code} if code else {}), 'message': message})
+        return status
+    password.tell(emit)
     session = MirroringSession(
         link, video_command=list(config['videoCommand']),
         width=int(config['width']), height=int(config['height']),

@@ -322,20 +322,71 @@ class SpeakerTests(unittest.TestCase):
         self.played_whole(classic, self.player(both, classic, source=str(path)), source)
         self.assertEqual(self.player(both, source=str(path)).finish()['code'], 'unavailable')
 
+    def test_a_password_is_asked_for_once(self):
+        path = self.folder / 'tone.wav'
+        source = tone(path, 0.5)
+        homepod = self.speaker(code='open sesame')
+        mac = self.speaker(features=MAC_FEATURES, code='open sesame', password='open sesame')   # asks both ways
+        homepod.status = mac.status = 0x284
+        speakers = {
+            'HomePod': homepod,
+            'Mac': mac,
+            'asked once paired': self.speaker(features=SONOS_FEATURES, password='open sesame'),
+            'classic': self.speaker(StandInClassic, password='open sesame'),
+            'the first AirPort Express': self.speaker(StandInClassic, password='open sesame', capitals=True),
+        }
+
+        def player(speaker, **more) -> Player:
+            return self.player(**{'classic' if isinstance(speaker, StandInClassic) else 'speaker': speaker},
+                               source=str(path), **more)
+        for name, speaker in speakers.items():
+            with self.subTest(name):
+                for more in ({}, {'password': 'open says me'}):
+                    turned_away = player(speaker, **more)
+                    self.assertEqual(turned_away.finish()['code'], 'password')
+                    self.assertEqual(turned_away.named('known'), [])
+                right = player(speaker, password='open sesame')
+                self.played_whole(speaker, right, source)
+                self.assertNotIn('sesame', str(right.events))
+                known = {what: right.named('known')[0].get(what) for what in ('identity', 'digest')}
+                self.assertEqual([what for what, value in known.items() if value],
+                                 ['identity'] if speaker is homepod else ['identity', 'digest'] if speaker is mac else ['digest'])
+                speaker.sound_packets.clear()
+                speaker._sound_heard.clear()
+                later = player(speaker, **known)
+                self.assertEqual(later.finish(), {'event': 'ended'})
+                self.assertEqual(self.heard(speaker)[:len(source)], source)
+                self.assertEqual(later.named('known'), [])
+                if speaker is homepod:                              # and no longer the one it had
+                    speaker.code = 'another'
+                    speaker.controllers.clear()
+                else:
+                    speaker.password = 'another'
+                    if speaker is mac:
+                        speaker.cast_allowed = False                # nobody is asked before it is right
+                self.assertEqual(player(speaker, **known).finish()['code'], 'password')
+
+    def test_a_password_is_kept_though_the_cast_was_not_accepted(self):
+        mac = self.speaker(features=MAC_FEATURES, code='open sesame', password='open sesame')
+        mac.status, mac.cast_allowed = 0x284, None
+        threading.Timer(am.PERMISSION_AFTER + 0.7, setattr, (mac, 'cast_allowed', False)).start()
+        path = self.folder / 'tone.wav'
+        tone(path, 0.5)
+        player = self.player(mac, source=str(path), password='open sesame')
+        self.assertEqual(player.finish()['code'], 'declined')
+        self.assertEqual([event['event'] for event in player.events], ['waiting', 'known', 'error'])
+
     def test_reasons(self):
         path = self.folder / 'tone.wav'
         tone(path, 0.5)
-        guarded = self.speaker()
-        guarded.status = 0x84
         shut = self.speaker()
         shut._pair_setup = lambda body: (470, b'', '')
         no_classic = self.speaker(StandInClassic, answers={'ANNOUNCE': 406})
         cases = [(self.player(classic=self.speaker(StandInClassic, answers={method: answer}), source=str(path)), code)
-                 for method, answer, code in (('ANNOUNCE', 401, 'password'), ('ANNOUNCE', 453, 'busy'),
+                 for method, answer, code in (('ANNOUNCE', 401, 'unavailable'), ('ANNOUNCE', 453, 'busy'),
                                               ('SETUP', 453, 'busy'), ('RECORD', 403, 'declined'),
                                               ('ANNOUNCE', 406, 'unavailable'))]
-        cases += [(self.player(guarded, source=str(path)), 'password'),
-                  (self.player(shut, source=str(path)), 'home'),
+        cases += [(self.player(shut, source=str(path)), 'home'),
                   (self.player(shut, no_classic, source=str(path)), 'home')]
         for player, code in cases:
             said = player.finish()
@@ -363,6 +414,7 @@ class ServiceTests(SpeakerTests):
     def setUp(self):
         super().setUp()
         self.service = casting.CastingService(enabled=True, runtime_dir=self.folder / 'cast', start_socket=False)
+        self.service.pairings = casting.PairingStore(self.folder / 'pairings.json')     # and nobody's own
         self.addCleanup(self.service.shutdown)
         process = proto.MirroringProcess
 
@@ -437,9 +489,47 @@ class ServiceTests(SpeakerTests):
         self.assertLess(time.monotonic() - began, 2.0)
         self.assertEqual(self.service.error, '')
 
+    def test_a_password_is_typed_here(self):
+        homepod = self.speaker(code='open sesame')
+        homepod.status = 0x84
+        for speaker in (homepod, self.speaker(StandInClassic, password='open sesame')):
+            self.add(speaker)
+            self.service.pairings.delete('speaker-1')
+
+            def asked() -> dict:
+                self.wait(lambda: self.service.snapshot()['pairingRequest'] or self.service.error)
+                self.assertEqual(self.service.error, '')
+                self.assertEqual(self.service.snapshot()['session']['status'], 'Waiting for its password')
+                return self.service.snapshot()['pairingRequest']
+
+            self.service.start_screen_cast('speaker-1', source_mode='audio')
+            request = asked()
+            self.assertEqual((request['kind'], request['deviceName'], request['wrong']), ('password', 'Kitchen', False))
+            self.service.reply_pairing(request['id'], True, 'open says me')
+            self.wait(lambda: (self.service.snapshot()['pairingRequest'] or request)['id'] != request['id'])
+            request = asked()
+            self.assertTrue(request['wrong'])
+            self.service.reply_pairing(request['id'], False)
+            self.wait(lambda: self.state() == 'idle')
+            self.assertEqual((self.service.error, self.service.pairings.paired_ids()), ('', set()))
+
+            self.service.start_screen_cast('speaker-1', source_mode='audio')
+            self.service.reply_pairing(asked()['id'], True, 'open sesame')
+            self.wait(lambda: self.state() == 'casting')
+            self.wait(lambda: len(speaker.sound_packets) > 10)
+            self.assertEqual(self.service.pairings.paired_ids(), {'speaker-1'})
+            kept = self.folder / 'pairings.json'
+            self.assertEqual((kept.stat().st_mode & 0o777, 'sesame' in kept.read_text()), (0o600, False))
+            self.service.stop()
+            self.assertTrue(speaker.torn_down.wait(3.0))
+            self.service.start_screen_cast('speaker-1', source_mode='audio')    # which it gives way to from now on
+            self.wait(lambda: self.state() == 'casting')
+            self.assertIsNone(self.service.snapshot()['pairingRequest'])
+            self.service.stop()
+            self.wait(lambda: self.state() == 'idle')
+
     def test_what_is_said_when_it_does_not_play(self):
-        for answer, words in ((401, 'asks for a password'), (453, 'is playing something else'),
-                              (406, 'does not take sound from this computer')):
+        for answer, words in ((453, 'is playing something else'), (406, 'does not take sound from this computer')):
             self.add(self.speaker(StandInClassic, answers={'ANNOUNCE': answer}))
             self.service.start_screen_cast('speaker-1', source_mode='audio')
             self.wait(lambda: self.service.error)
@@ -458,6 +548,7 @@ def shairport_check(kind: str) -> None:
     played aloud: every sample, two seconds behind, and nothing twice. `kind` is
     `plain` or `sealed` for Ubuntu's classic build and `airplay2` for the other,
     which keeps time by PTP alone, so it pairs and is then asked as a classic one.
+    The last two are protected by a password, which is proved once and then kept.
     Then pause, go elsewhere and play again."""
     folder = Path(tempfile.mkdtemp())
     source = tone(folder / 'tone.wav', 4.0)
@@ -466,7 +557,9 @@ def shairport_check(kind: str) -> None:
     subprocess.run(['avahi-daemon', '-D', '--no-drop-root', '--no-chroot'], check=True)
     newer = kind == 'airplay2'
     running = [subprocess.Popen(['nqptp'])] if newer else []
-    (folder / 'config').write_text('general = { ignore_volume_control = "yes"; '
+    guarded = kind != 'plain'
+    (folder / 'config').write_text('general = { ' + ('password = "open sesame"; ' if guarded else '') +
+                                   'ignore_volume_control = "yes"; '
                                    'audio_backend_buffer_desired_length_in_seconds = 0.15; };')
     log = open(folder / 'log', 'w')
     speaker = subprocess.Popen(['shairport-sync-airplay2' if newer else 'shairport-sync', '-c', str(folder / 'config'),
@@ -500,8 +593,14 @@ def shairport_check(kind: str) -> None:
         wait(listening)                         # which takes ten seconds without a network
         where = {'port': port if newer else 0, 'classicPort': port, 'source': str(folder / 'tone.wav'),
                  'txt': {'et': '1' if kind == 'sealed' else '0,1'}}
-        player = Player(**where)
+        if guarded:
+            for more in ({}, {'password': 'sesame'}):
+                player = Player(**where, **more)
+                assert player.finish(15.0)['code'] == 'password', player.events
+        player = Player(**where, password='open sesame' if guarded else '')
         assert player.finish(15.0) == {'event': 'ended'}, player.events
+        if guarded:
+            where['digest'] = player.named('known')[0]['digest']
         time.sleep(0.5)
         # It starts to play silence when the first packet comes, then the file, in one piece. Of its own
         # accord it mutes the first nine packets it plays.

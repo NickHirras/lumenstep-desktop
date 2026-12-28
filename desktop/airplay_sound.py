@@ -84,10 +84,6 @@ class SoundUnavailable(am.MirroringUnavailable):
     """This speaker takes sound in neither of the ways it is offered here."""
 
 
-class PasswordNeeded(am.AirPlayMirroringError):
-    """The speaker is protected by a password."""
-
-
 class SpeakerBusy(am.AirPlayMirroringError):
     """The speaker plays something else and does not let go of it."""
 
@@ -146,8 +142,8 @@ def pair_speaker(control: am.Control, info: dict, identity: dict | None) -> byte
     says it wants one is asked all the same."""
     if am.shows_pictures(int(info.get('features') or 0)):
         return am.pair_television(control, info, identity)
-    if int(info.get('statusFlags') or 0) & am.STATUS_PASSWORD_REQUIRED:
-        raise PasswordNeeded('The speaker asks for a password.')
+    if am.wants_password(info):
+        return am.pair_with_password(control, identity)
     return am._pair_in_passing(control)
 
 
@@ -252,8 +248,6 @@ def _transport(headers: dict[str, str]) -> dict[str, int]:
 
 
 def _refused(code: int) -> am.AirPlayMirroringError:
-    if code == 401:
-        return PasswordNeeded('The speaker asks for a password.')
     if code in (403, 470):
         return am.NotAccepted('This computer was not accepted on the speaker.')
     if code == 453:
@@ -276,7 +270,7 @@ def _open_classic(host: str, opening: am._Opening, txt: dict) -> Speaker:
     for sealed in offers:
         key = (secrets.token_bytes(16), secrets.token_bytes(16)) if sealed else None
         code, _ = control.request('ANNOUNCE', url, describe(session, ours, host, key), 'application/sdp')
-        if code == 200 or code in (401, 453):
+        if code in (200, 453):
             break
     if code != 200:
         raise _refused(code)
@@ -303,7 +297,7 @@ def _open_classic(host: str, opening: am._Opening, txt: dict) -> Speaker:
 
 
 def open_speaker(host: str, port: int = 0, *, classic_port: int = 0, txt: dict | None = None, name: str = 'LumenStep',
-                 identity: dict | None = None, waiting=None) -> Speaker:
+                 identity: dict | None = None, waiting=None, password: am.Password | None = None) -> Speaker:
     """Agree with a speaker on how it is sent sound. `port` is where it takes
     AirPlay 2 and `classic_port` where it takes the classic kind, which `txt`
     is what it announces about. `waiting` is called when it asks the person at
@@ -312,7 +306,7 @@ def open_speaker(host: str, port: int = 0, *, classic_port: int = 0, txt: dict |
     for kind, at in (('airplay2', port), ('classic', classic_port)):
         if not at:
             continue
-        opening = am._Opening(am.Control(host, at, device_id=am.sender_id()))
+        opening = am._Opening(am.Control(host, at, device_id=am.sender_id(), password=password))
         try:
             if kind == 'airplay2':
                 return _open_airplay2(host, at, opening, name, identity, waiting)
@@ -657,7 +651,7 @@ class SpeakerSession:
 
 REASONS = (
     (NotShared, 'home'), (am.MirroringUnavailable, 'unavailable'), (am.PairingNeeded, 'pairing'), (am.NotAccepted, 'declined'),
-    (PasswordNeeded, 'password'), (SpeakerBusy, 'busy'),
+    (am.PasswordNeeded, 'password'), (SpeakerBusy, 'busy'),
 )
 
 
@@ -675,16 +669,19 @@ def main() -> int:
         emit({'event': 'error', 'code': code, 'message': message})
         return 1
 
-    identity, txt = config.get('identity'), config.get('txt')
+    identity, txt, digest = config.get('identity'), config.get('txt'), config.get('digest')
+    password = am.Password(str(config.get('password') or ''), digest if isinstance(digest, dict) else None)
     source = str(config.get('source') or '')
     try:
         speaker = open_speaker(
             config['host'], int(config.get('port') or 0), classic_port=int(config.get('classicPort') or 0),
             txt=txt if isinstance(txt, dict) else None, name=str(config.get('name') or 'LumenStep'),
             identity=identity if isinstance(identity, dict) else None,
-            waiting=lambda: emit({'event': 'waiting', 'seconds': am.PERMISSION_TIMEOUT}))
+            waiting=lambda: emit({'event': 'waiting', 'seconds': am.PERMISSION_TIMEOUT}), password=password)
     except (am.AirPlayMirroringError, OSError, ValueError) as err:
+        password.tell(emit)
         return fail(err)
+    password.tell(emit)
     live = list(config.get('soundCommand') or ()) or am.sound_capture_command()
     session = SpeakerSession(speaker, (lambda start: file_command(source, start)) if source else (lambda start: live),
                              live=not source, start=float(config.get('start') or 0.0), emit=emit)

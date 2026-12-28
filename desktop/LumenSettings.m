@@ -3834,7 +3834,8 @@ static NSArray *bundledProfileAvatars(void) {
 }
 @end
 
-// Owner-bound Confirm Pairing Code / PIN sheet for BlueZ Agent1 requests.
+// Owner-bound sheet for what pairing with a device asks: a code to confirm or to
+// type, or the password of a device that is cast to.
 @interface BluetoothPairingSheet : NSView <NSTextFieldDelegate> {
     SettingsView *owner;
     NSDictionary *request;
@@ -3876,10 +3877,16 @@ static NSArray *bundledProfileAvatars(void) {
 }
 - (BOOL)needsInput {
     NSString *kind=text(request,@"kind");
-    return [kind isEqual:@"pin"] || [kind isEqual:@"passkey"];
+    return [kind isEqual:@"pin"] || [kind isEqual:@"passkey"] || [self asksPassword];
 }
-- (NSString *)question { return [NSString stringWithFormat:@"Pair with “%@”?",text(request,@"deviceName")]; }
+- (BOOL)asksPassword { return [text(request,@"kind") isEqual:@"password"]; }
+- (NSString *)question {
+    if ([self asksPassword]) return [NSString stringWithFormat:@"“%@” asks for a password",text(request,@"deviceName")];
+    return [NSString stringWithFormat:@"Pair with “%@”?",text(request,@"deviceName")];
+}
 - (NSString *)explanation {
+    if ([self asksPassword]) return number(request,@"wrong") ? @"That is not its password. Check it, then type it again."
+        : @"Type its AirPlay password. This computer won’t ask again unless it changes.";
     if ([text(request,@"source") isEqual:@"casting"])
         return @"It is showing 4 digits. Type them here.";
     return [self needsInput] ? @"Enter the pairing code shown on the device."
@@ -3926,14 +3933,15 @@ static NSArray *bundledProfileAvatars(void) {
     pairBtn=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
     [cancelBtn setTitle:@"Cancel"];
     BOOL displayOnly=[text(req,@"kind") isEqual:@"display"];
-    [pairBtn setTitle:displayOnly ? @"Done" : @"Pair"];
+    [pairBtn setTitle:displayOnly ? @"Done" : [self asksPassword] ? @"Connect" : @"Pair"];
     [cancelBtn setTarget:self]; [cancelBtn setAction:@selector(resolve:)];
     [pairBtn setTarget:self]; [pairBtn setAction:@selector(resolve:)];
     [self addSubview:cancelBtn];
     if (!displayOnly) [self addSubview:pairBtn];
     if ([self needsInput]) {
-        pinField=[[LMLabeledField alloc] initWithFrame:NSMakeRect(0,0,200,32)];
-        [[pinField cell] setPlaceholderString:[text(req,@"source") isEqual:@"casting"] ? @"4 digits" : ([text(req,@"kind") isEqual:@"passkey"] ? @"6-digit passkey" : @"PIN code")];
+        pinField=[[([self asksPassword] ? [NSSecureTextField class] : [LMLabeledField class]) alloc]
+            initWithFrame:NSMakeRect(0,0,200,32)];
+        [[pinField cell] setPlaceholderString:[self asksPassword] ? @"Password" :[text(req,@"source") isEqual:@"casting"] ? @"4 digits" : ([text(req,@"kind") isEqual:@"passkey"] ? @"6-digit passkey" : @"PIN code")];
         [pinField setDelegate:self];
         [pinField setTarget:self];
         [pinField setAction:@selector(submitPin:)];
@@ -3971,6 +3979,11 @@ static NSArray *bundledProfileAvatars(void) {
         NSText *ed=[[self window] fieldEditor:NO forObject:pinField];
         if (ed && [[self window] firstResponder]==ed) secret=[[[ed string] copy] autorelease] ?: @"";
         else secret=[pinField stringValue] ?: @"";
+        if ([self asksPassword] && ![secret length]) {
+            resolved=NO;
+            [[self window] makeFirstResponder:pinField];
+            return;
+        }
     }
     [[self window] makeFirstResponder:nil];
     if (pinField) [pinField setStringValue:@""];
@@ -4067,7 +4080,8 @@ static NSArray *bundledProfileAvatars(void) {
     int catIcon=[text(request,@"source") isEqual:@"casting"] ? 20 : ([text(request,@"source") isEqual:@"continuity"] ? 16 : 15);
     drawCategory(catIcon,x,y+2,p.accentText);
     LMLabel([self question],x+30,y,inner-30,16,YES,p.ink);
-    aboutDrawWrapped([self explanation],NSMakeRect(x+30,y+26,inner-30,36),LMFont(12,NO),LMRawColor(p.muted),NSLeftTextAlignment);
+    aboutDrawWrapped([self explanation],NSMakeRect(x+30,y+26,inner-30,36),LMFont(12,NO),
+        LMRawColor(number(request,@"wrong") ? p.critical : p.muted),NSLeftTextAlignment);
 
     NSString *code=text(request,@"displayCode");
     if ([code length] && ![self needsInput]) {
@@ -5213,7 +5227,7 @@ static BOOL wholeState(id message) {
             if ([text(dev,@"id") isEqual:tid]) { found=dev; break; }
         NSMutableArray *again=[NSMutableArray array];
         if (number(found,@"manual")) [again addObject:@"enter its address"];
-        if (number(found,@"paired")) [again addObject:@"type the code it shows"];
+        if (number(found,@"paired")) [again addObject:@"type its code or password"];
         [self review:[NSString stringWithFormat:@"Forget “%@”?",found ? text(found,@"name") : @"This TV"]
               reason:[again count] ? [NSString stringWithFormat:@"To cast to it again, you will have to %@.",
                                                                 [again componentsJoinedByString:@" and "]]

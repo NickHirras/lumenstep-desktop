@@ -64,10 +64,17 @@ class StandInReceiver:
 
     It takes the sound on two UDP ports, unless `sound` is False, and opens
     each packet as it was told to. The packets numbered in `lose` do not arrive
-    the first time, and it asks for each again."""
+    the first time, and it asks for each again.
+
+    One with a `password` answers nothing before it is proved, request by
+    request, in `capitals` as the first AirPort Express has it."""
 
     def __init__(self, *, features: int = PAIRING_FEATURES, status: int = 0, pairs: bool = True,
-                 checks_key: bool = False, reads: bool = True, sound: bool = True, lose: tuple[int, ...] = ()):
+                 checks_key: bool = False, reads: bool = True, sound: bool = True, lose: tuple[int, ...] = (),
+                 password: str = '', capitals: bool = False):
+        self.password, self.capitals = password, capitals
+        self._nonce = ''
+        self.turned_away: list[str] = []                # what was asked without the password
         self.takes_sound = sound
         self.lose = set(lose)
         self.sound: dict = {}                           # the stream as the sender described it
@@ -155,8 +162,24 @@ class StandInReceiver:
             self._sealed = self._seal_next = None
             self._serve_one(conn)
 
+    def _guards(self) -> bool:
+        return bool(self.password)
+
+    def _proved(self, method: str, path: str) -> bool:
+        said = dict(re.findall(r'(\w+)="([^"]*)"', self.headers.get('authorization', '')))
+
+        def md5(text: str) -> str:
+            digest = hashlib.md5(text.encode()).hexdigest()
+            return digest.upper() if self.capitals else digest
+        if not self._nonce or said.get('nonce') != self._nonce or said['uri'] != path:
+            return False
+        known = md5(f'{said["username"]}:the one here:{self.password}')
+        return ((said['username'] == 'iTunes') == self.capitals
+                and said['response'] == md5(f'{known}:{self._nonce}:{md5(f"{method}:{path}")}'))
+
     def _serve_one(self, conn: socket.socket) -> None:
         self._conn = conn
+        self._nonce = ''
         buf = b''
 
         def more() -> bytes:
@@ -191,7 +214,13 @@ class StandInReceiver:
             self.requests.append(f'{method} {path if path.startswith("/") else "session"}')
             self.headers = headers
             self.more_headers: list[str] = []
-            code, reply, kind = self._answer(method, path, body)
+            if self._guards() and not self._proved(method, path):
+                self._nonce = os.urandom(8).hex()
+                self.more_headers = [f'WWW-Authenticate: Digest realm="the one here", nonce="{self._nonce}"']
+                code, reply, kind = 401, b'', ''
+                self.turned_away.append(path)
+            else:
+                code, reply, kind = self._answer(method, path, body)
             if code is None:
                 conn.close()
                 return
@@ -444,7 +473,10 @@ class StandInTelevision(StandInReceiver):
     same, as the description numbers it. `record_last` makes one that is started only
     after its streams. `volume` is what it reports, None for one that has none
     to report. `plays` makes one with a player for videos, which is told things
-    with `player` and says things through report()."""
+    with `player` and says things through report().
+
+    One of Apple's with a password is paired with by it as by a code (`code`
+    and a status of 0x84). `password` makes one that asks for it once paired."""
 
     def __init__(self, *, code: str | None = None, order: str = 'session', connections: bool = False,
                  clock: str = 'NTP', features: int = TV_FEATURES, sound_formats: int | None = None,
@@ -468,6 +500,8 @@ class StandInTelevision(StandInReceiver):
         self.volume = volume
         self.volume_requests: list[str] = []
         self.showing_code = False
+        self.wait_after_wrong = 1                       # seconds, as a Mac has it at first
+        self._not_before = 0.0
         self.controllers: dict[bytes, bytes] = {}       # who has paired: name to key
         self.name = b'AA:BB:CC:00:11:22'
         self.session: dict = {}
@@ -495,6 +529,9 @@ class StandInTelevision(StandInReceiver):
             if sock is not None:
                 sock.close()
 
+    def _guards(self) -> bool:
+        return super()._guards() and self._sealed is not None
+
     def knows(self, identity: dict) -> None:
         self.controllers[identity['client_id'].encode()] = bytes.fromhex(identity['client_ltpk'])
 
@@ -512,6 +549,9 @@ class StandInTelevision(StandInReceiver):
         step = crypto.tlv8_decode(body)
         state = step[crypto.TLV_STATE][0]
         refused = (crypto.TLV_ERROR, b'\x02')
+        put_off = (crypto.TLV_RETRY_DELAY, bytes([self.wait_after_wrong]))
+        if state == 1 and time.monotonic() < self._not_before:
+            return self._steps(2, (crypto.TLV_ERROR, b'\x03'), put_off)
         if state == 1:
             flag = step.get(crypto.TLV_FLAGS, b'')
             passing = int.from_bytes(flag, 'little') == crypto.HAP_FLAG_TRANSIENT
@@ -529,7 +569,8 @@ class StandInTelevision(StandInReceiver):
             try:
                 proof = self._srp.verify_client(step[crypto.TLV_PUBLIC_KEY], step[crypto.TLV_PROOF])
             except ValueError:
-                return self._steps(4, refused)
+                self._not_before = time.monotonic() + self.wait_after_wrong
+                return self._steps(4, refused, put_off)
             if self._in_passing:                        # one of Apple's own: this is all, and lasts the session
                 self.paired = True
                 self._begin(self._srp.session_key)
@@ -906,7 +947,7 @@ class Sender:
     """The sender as the casting service runs it: a program fed one line of JSON."""
 
     def __init__(self, port: int, command: list[str], *, bitrate: int = 4000000, identity: dict | None = None,
-                 sound: list[str] | None = None):
+                 sound: list[str] | None = None, **more):
         self.events: list[dict] = []
         self.proc = subprocess.Popen(
             [sys.executable, '-B', str(Path(__file__).with_name('airplay_mirroring.py'))],
@@ -914,7 +955,7 @@ class Sender:
         )
         self.proc.stdin.write(json.dumps({'host': '127.0.0.1', 'port': port, 'videoCommand': command,
                                           'width': 1280, 'height': 720, 'bitrate': bitrate,
-                                          'identity': identity, 'soundCommand': sound}) + '\n')
+                                          'identity': identity, 'soundCommand': sound, **more}) + '\n')
         self.proc.stdin.flush()
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
@@ -1037,8 +1078,7 @@ class WireFormatTests(unittest.TestCase):
             self.assertEqual(am.check_receiver({'features': features}), 'television')
         for features in (UXPLAY_FEATURES, TV_FEATURES & ~am.FEATURE_SCREEN):
             self.assertFalse(am.is_television(features), hex(features))
-        for info in ({'features': 0}, {'features': UXPLAY_FEATURES, 'statusFlags': 8},
-                     {'features': TV_FEATURES, 'statusFlags': 0x80}, {'features': 'many'}):
+        for info in ({'features': 0}, {'features': UXPLAY_FEATURES, 'statusFlags': 8}, {'features': 'many'}):
             with self.assertRaises(am.MirroringUnavailable, msg=info):
                 am.check_receiver(info)
 
@@ -1406,8 +1446,8 @@ class TelevisionTests(unittest.TestCase):
         return television
 
     def sender(self, television: StandInTelevision, identity: dict | None = None, *,
-               sound: list[str] | None = None) -> Sender:
-        sender = Sender(television.port, capture_command(self.log), identity=identity, sound=sound)
+               sound: list[str] | None = None, **more) -> Sender:
+        sender = Sender(television.port, capture_command(self.log), identity=identity, sound=sound, **more)
         self.addCleanup(sender.stop)
         return sender
 
@@ -1506,6 +1546,62 @@ class TelevisionTests(unittest.TestCase):
         self.assertEqual(receiver.requests[:4], ['GET /info', 'POST /pair-setup', 'POST /pair-setup', 'SETUP session'])
         self.assertEqual(receiver.session['deviceID'], am.sender_id())
         self.assertEqual(sender.stop(), 0)
+
+    def test_a_password_is_proved_once_and_the_television_then_knows_this_computer(self):
+        receiver = self.television(code='open sesame', features=APPLE_TV_FEATURES)
+        receiver.status = 0x84
+        for more in ({}, {'password': 'open says me'}):
+            sender = self.sender(receiver, **more)
+            self.assertEqual((sender.wait_for('error') or {}).get('code'), 'password', sender.events)
+            self.assertEqual(sender.named('known'), [])
+            sender.stop()
+        self.assertNotIn('POST /pair-pin-start', receiver.requests)
+        receiver.wait_after_wrong, receiver._not_before = 60, time.monotonic() + 60     # after many wrong ones
+        sender = self.sender(receiver, password='open sesame')
+        self.assertIn('Too many wrong tries.', (sender.wait_for('error') or {}).get('message'))
+        sender.stop()
+        receiver.wait_after_wrong, receiver._not_before = 1, time.monotonic() + 1       # after the last one
+        sender = self.sender(receiver, password='open sesame')
+        self.assert_mirrors(receiver, sender)
+        known = sender.named('known')[0]
+        self.assertEqual(sender.stop(), 0)
+        self.assertNotIn('digest', known)
+        self.assertNotIn('sesame', str(known))
+        receiver.frames.clear()
+        receiver.configs.clear()
+        sender = self.sender(receiver, known['identity'])
+        self.assertIsNotNone(sender.wait_for('playing'), sender.events)
+        self.assertEqual(sender.named('known'), [])
+        sender.stop()
+        receiver.controllers.clear()                        # as when it has a new password
+        sender = self.sender(receiver, known['identity'])
+        self.assertEqual((sender.wait_for('error') or {}).get('code'), 'password', sender.events)
+
+    def test_a_password_that_is_asked_for_as_a_web_site_does(self):
+        kinds = (lambda: self.television(password='geheim: ü'),
+                 lambda: self.television(password='geheim: ü', features=MAC_FEATURES), None)
+        for kind in kinds:
+            if kind is None:
+                receiver = StandInReceiver(password='geheim: ü')
+                self.addCleanup(receiver.close)
+            else:
+                receiver = kind()
+            sender = self.sender(receiver, password='geheim')
+            self.assertEqual((sender.wait_for('error') or {}).get('code'), 'password', sender.events)
+            receiver.requests.clear()
+            receiver.turned_away.clear()
+            sender = self.sender(receiver, password='geheim: ü')
+            self.assertIsNotNone(sender.wait_for('playing'), sender.events)
+            self.assertTrue(receiver.wait_for(lambda: 'POST /feedback' in receiver.requests))
+            self.assertEqual(len(receiver.turned_away), 1)      # the first question, and no other
+            digest = sender.named('known')[0]['digest']
+            self.assertNotIn('geheim', str(sender.events))
+            sender.stop()
+            sender = self.sender(receiver, digest=digest)
+            self.assertIsNotNone(sender.wait_for('playing'), sender.events)
+            sender.stop()
+            sender = self.sender(receiver, digest={**digest, 'digest': '0' * 32})
+            self.assertEqual((sender.wait_for('error') or {}).get('code'), 'password', sender.events)
 
     def test_a_mac_shows_its_code_once_though_it_does_not_say_that_it_wants_one(self):
         def mac():
@@ -1891,7 +1987,7 @@ def uxplay_check(out: Path) -> None:
     uxplay = subprocess.Popen(['uxplay', '-n', 'StandIn', '-p', '7000', '-vs', 'fakesink', '-as',
                                f'audioconvert ! audio/x-raw,format=S16LE,channels=2,rate={am.SOUND_RATE} ! '
                                f'filesink location={heard} append=true',
-                               '-vdmp', str(work / 'received'), '-d'], cwd=work, stdout=log, stderr=log)
+                               '-vdmp', str(work / 'received'), '-pw', 'open sesame', '-d'], cwd=work, stdout=log, stderr=log)
     try:
         end = time.monotonic() + 10
         while True:
@@ -1902,10 +1998,14 @@ def uxplay_check(out: Path) -> None:
                 if time.monotonic() > end:
                     raise SystemExit('UxPlay did not start: see uxplay.log')
                 time.sleep(0.2)
-        sender = Sender(7001, capture_command(work / 'commands.log', source=str(video)), sound=tone_command())
+        turned_away = Sender(7001, capture_command(work / 'commands.log', source=str(video)), password='sesame')
+        assert (turned_away.wait_for('error') or {}).get('code') == 'password', turned_away.events
+        turned_away.stop()
+        sender = Sender(7001, capture_command(work / 'commands.log', source=str(video)), sound=tone_command(),
+                        password='open sesame')
         try:
             assert sender.wait_for('playing') == {'event': 'playing', 'sound': True}, sender.events
-            time.sleep(7.0)
+            time.sleep(4 * am.STATS_INTERVAL + 0.3)     # until its fourth report, which counts the last frames
             code = sender.stop()
         finally:
             sender.stop()
@@ -1948,7 +2048,7 @@ def uxplay_check(out: Path) -> None:
     seconds = len(samples) / 2 / am.SOUND_RATE
     peak = max(abs(value) for value in samples)
     loud = (sum(value * value for value in samples) / len(samples)) ** 0.5
-    assert 6.0 < seconds < 7.5, seconds
+    assert 7.0 < seconds < 4 * am.STATS_INTERVAL + 1.5, seconds
     assert abs(peak - TONE_PEAK) <= 2 and abs(loud - TONE_PEAK / 2 ** 0.5) < 15, (peak, loud)
     # Each packet reached it ahead of the moment it is to be played, 85 ms after it was heard.
     early = sorted(-float(value) for value in re.findall(r'audio: .*latency = +(-?[0-9.]+)', text))
@@ -2202,7 +2302,7 @@ class HostileReceiverTests(unittest.TestCase):
         self.addCleanup(there.close)
         here.settimeout(1.0)
         control = am.Control.__new__(am.Control)
-        control.sock, control.cseq, control.sealed, control.headers = here, 0, None, []
+        control.sock, control.cseq, control.sealed, control.headers, control._proof = here, 0, None, [], None
         there.sendall(b'RTSP/1.0 200 OK\r\nContent-Length: 999999999\r\n\r\n')
         with self.assertRaisesRegex(am.AirPlayMirroringError, 'unexpected'):
             control.request('GET', '/info')

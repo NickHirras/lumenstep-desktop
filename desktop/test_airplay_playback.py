@@ -179,6 +179,7 @@ class ServiceTests(PlaybackTests):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.service = casting.CastingService(enabled=True, runtime_dir=self.folder / 'cast', start_socket=False)
+        self.service.pairings = casting.PairingStore(self.folder / 'pairings.json')     # and nobody's own
         self.addCleanup(self.service.shutdown)
 
     def mac(self, *, paired: bool = True, features: int = MAC_FEATURES, **options) -> StandInTelevision:
@@ -196,6 +197,23 @@ class ServiceTests(PlaybackTests):
 
     def asked_for(self, receiver) -> str:
         return next(said['item']['Content-Location'] for said in receiver.player if said['type'] == 'insertPlayQueueItem')
+
+    def test_a_file_is_played_once_the_password_is_typed(self):
+        film = self.folder / 'film.mp4'
+        film.write_bytes(bytes(256))
+        receiver = self.mac(paired=False, code='open sesame')
+        receiver.status = 0x84
+        self.service.start_media_cast('mac-1', str(film), content_type='video/mp4')
+        self.wait(lambda: self.service.snapshot()['pairingRequest'] or self.service.error)
+        request = self.service.snapshot()['pairingRequest']
+        self.assertEqual(request['kind'], 'password')
+        self.service.reply_pairing(request['id'], True, 'open sesame')
+        self.wait(lambda: self.state() == 'casting', 10.0)
+        self.assertTrue(self.asked_for(receiver))
+        self.service.stop()
+        self.service.start_media_cast('mac-1', str(film), content_type='video/mp4')
+        self.wait(lambda: self.state() == 'casting', 10.0)
+        self.assertIsNone(self.service.snapshot()['pairingRequest'])
 
     def test_a_file_is_played_once_the_code_is_typed_and_ends_by_itself(self):
         film = self.folder / 'film.mp4'

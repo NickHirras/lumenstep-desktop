@@ -84,6 +84,10 @@ class SoundUnavailableError(RuntimeError):
     """This AirPlay device takes no sound the way a speaker does."""
 
 
+class PasswordRequiredError(RuntimeError):
+    """The device wants its AirPlay password, or another than the one it was given."""
+
+
 class PairingRequiredError(RuntimeError):
     """Raised when an AirPlay 2 receiver requires a 4-digit PIN pairing flow."""
 
@@ -1270,8 +1274,10 @@ class AirPlay2Session:
         on_save_pairing: Callable[[dict], None] | None = None,
         on_event: Callable[[dict], None] | None = None,
         on_waiting: Callable[[], None] | None = None,
+        password: airplay_mirroring.Password | None = None,
     ):
         self.target = target
+        self.password = password
         self.on_waiting = on_waiting            # the receiver asks the person at it whether to allow this
         self.features = target.features
         self._player: airplay_playback.Playback | None = None
@@ -1414,10 +1420,13 @@ class AirPlay2Session:
         self._hang_up()                         # it has a connection of its own
         player = airplay_playback.Playback(
             self.target.host, self.target.port, self.pairing_creds, name=socket.gethostname() or 'LumenStep',
-            on_event=self.on_event, waiting=self.on_waiting)
+            on_event=self.on_event, waiting=self.on_waiting, password=self.password)
         self._player = player
         try:
             player.open()
+        except airplay_mirroring.PasswordNeeded:
+            self._player = None
+            raise PasswordRequiredError(f'{self.target.name} asks for its AirPlay password.') from None
         except (airplay_playback.PlaybackUnavailable, airplay_mirroring.MirroringUnavailable):
             self._player = None
             return False
@@ -1728,10 +1737,12 @@ class AirPlaySpeaker:
     airplay_sound.py in a program of its own."""
 
     def __init__(self, target: CastTarget, *, source: str = '', start_seconds: float = 0.0,
-                 identity: dict | None = None, on_event: Callable[[dict], None] | None = None,
+                 identity: dict | None = None, password: str = '', digest: dict | None = None,
+                 on_event: Callable[[dict], None] | None = None, on_known: Callable[[dict], None] | None = None,
                  on_waiting: Callable[[], None] | None = None):
         self.target = target
         self.on_event = on_event
+        self.on_known = on_known                # what to keep of a password that was right
         self.on_waiting = on_waiting
         self.ended = False
         self.volume: dict = {}                  # what the speaker is set to, once it plays
@@ -1744,6 +1755,8 @@ class AirPlaySpeaker:
             'txt': target.speaker_txt,
             'name': socket.gethostname() or 'LumenStep',
             'identity': identity,
+            'password': password,
+            'digest': digest,
             'source': source,
             'start': start_seconds,
         }, program='airplay_sound.py', on_event=self._heard)
@@ -1763,8 +1776,7 @@ class AirPlaySpeaker:
         if code == 'declined':
             raise airplay_mirroring.NotAccepted(words)
         if code == 'password':
-            raise RuntimeError(f'{name} asks for a password, which casting cannot give yet. '
-                               'Turn its AirPlay password off, then try again.')
+            raise PasswordRequiredError(f'{name} asks for its AirPlay password.')
         if code == 'home':
             raise RuntimeError(f'{name} plays only for people in its home. In the Home app on an iPhone, '
                                'let anyone on the same network play on it, then try again.')
@@ -1777,6 +1789,9 @@ class AirPlaySpeaker:
         if kind == 'waiting':
             if self.on_waiting:
                 self.on_waiting()
+        elif kind == 'known':
+            if self.on_known:
+                self.on_known(event)
         elif kind == 'volume':
             self.volume = {'volume': event['volume'], 'muted': event['muted']}
         elif kind == 'media':

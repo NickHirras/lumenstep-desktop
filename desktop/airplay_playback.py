@@ -62,9 +62,11 @@ class Playback:
     when the receiver asks the person at it whether to allow this."""
 
     def __init__(self, host: str, port: int, identity: dict | None = None, *, name: str = 'LumenStep',
+                 password: am.Password | None = None,
                  on_event: Callable[[dict], None] | None = None, waiting: Callable[[], None] | None = None):
         self.address = host, port
         self.identity = identity
+        self.password = password
         self.name = name
         self.on_event = on_event
         self.waiting = waiting
@@ -94,7 +96,7 @@ class Playback:
 
     def _open(self, host: str, port: int) -> None:
         device_id = am.sender_id()
-        self._control = control = am.Control(host, port, device_id=device_id)
+        self._control = control = am.Control(host, port, device_id=device_id, password=self.password)
         control.headers = [f'User-Agent: {am.TV_USER_AGENT}']
         if self._stopped.is_set():
             raise am.AirPlayMirroringError('Playback was stopped.')

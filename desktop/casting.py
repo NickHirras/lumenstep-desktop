@@ -50,6 +50,7 @@ from casting_protocols import (
     MiracastSession,
     AirPlaySpeaker,
     PairingRequiredError,
+    PasswordRequiredError,
     SoundUnavailableError,
     announced_target,
     discover_wifi_p2p_sinks,
@@ -175,7 +176,10 @@ class CastIndicator:
 
 
 class PairingStore:
-    """Stores AirPlay 2 long-term Ed25519 pairing credentials in secret storage or 0600 JSON."""
+    """What is kept of each AirPlay device that was paired with or gave way to
+    its password, in a file only its owner reads: the identity it knows this
+    computer by, and for one that asks for its password every time a digest of
+    it. The password itself is kept nowhere."""
 
     def __init__(self, path: Path | None = None, *, isolated: bool = False):
         self.path = path or casting_pairings_path()
@@ -189,8 +193,19 @@ class PairingStore:
 
     def get(self, target_id: str) -> dict | None:
         with self._lock:
-            val = self._memory.get(target_id)
-            return dict(val) if isinstance(val, dict) else None
+            identity = {k: v for k, v in self._memory.get(target_id, {}).items() if k != 'digest'}
+            return identity or None
+
+    def digest(self, target_id: str) -> dict | None:
+        with self._lock:
+            digest = self._memory.get(target_id, {}).get('digest')
+            return dict(digest) if isinstance(digest, dict) else None
+
+    def learn(self, target_id: str, learned: dict) -> None:
+        """Keep what airplay_mirroring.Password learned."""
+        identity, digest = learned.get('identity'), learned.get('digest')
+        if identity or digest:
+            self.set(target_id, {**(identity or self.get(target_id) or {}), **({'digest': digest} if digest else {})})
 
     def set(self, target_id: str, creds: dict) -> None:
         with self._lock:
@@ -859,8 +874,10 @@ class CastingService:
     def _open_airplay(self, target: CastTarget, params: dict) -> AirPlay2Session:
         """A session that plays videos and photos. The first time, the device
         shows its code, and the cast goes on once that is typed."""
+        password = airplay_mirroring.Password(params.get('password', ''), self.pairings.digest(target.id))
         sess = AirPlay2Session(
             target,
+            password=password,
             pairing_creds=self.pairings.get(target.id),
             on_save_pairing=lambda creds: self.pairings.set(target.id, creds),
             on_waiting=lambda: self._say_accept(target),
@@ -871,9 +888,15 @@ class CastingService:
             sess.connect(timeout=8.0)
         except PairingRequiredError:
             self._opening = None            # from here on, canceling the code ends it
+        except PasswordRequiredError:
+            self._opening = None
+            sess.stop()
+            self._ask_for_password(target, params)
         else:
             self._started_still(params)
             return sess
+        finally:
+            self.pairings.learn(target.id, password.learned())      # it was right, whatever came after
         self._ask_for_code(self._new_pairing(target, params), sess)
         raise _CastStopped()
 
@@ -1005,6 +1028,9 @@ class CastingService:
             source=source,
             start_seconds=params.get('start_seconds', 0.0),
             identity=self.pairings.get(target.id),
+            password=params.get('password', ''),
+            digest=self.pairings.digest(target.id),
+            on_known=lambda learned: self.pairings.learn(target.id, learned),
             on_event=lambda ev: self._on_session_event(ev, session=speaker),
             on_waiting=lambda: self._say_accept(target),
         )
@@ -1021,6 +1047,9 @@ class CastingService:
                     raise RuntimeError(forgotten_reason(target)) from None
                 raise RuntimeError(no_code_reason(target, err.status)) from None
             raise _CastStopped() from None
+        except PasswordRequiredError:
+            self._opening = None
+            self._ask_for_password(target, params)
         except SoundUnavailableError:
             self._opening = None
             self._started_still(params)
@@ -1100,21 +1129,27 @@ class CastingService:
             if params is not None:
                 params['attempt'].update(state='connecting', status='Connecting…', hint='')
             raise
+        self._ask_here(pairing, 'pin', 'Waiting for its code')
+
+    def _ask_for_password(self, target: CastTarget, params: dict) -> None:
+        """The cast ends here and starts again once the device's password is
+        typed. Always raises _CastStopped."""
+        self._ask_here(self._new_pairing(target, params), 'password', 'Waiting for its password',
+                       wrong=bool(params.pop('password', '')))
+        raise _CastStopped()
+
+    def _ask_here(self, pairing: _Pairing, kind: str, status: str, **more) -> None:
         with self._lock:
             current = self._pairing is pairing
             if current:
                 self._pair_seq += 1
-                pairing.request = {
-                    'id': self._pair_seq,
-                    'source': 'casting',
-                    'kind': 'pin',
-                    'deviceName': target.name,
-                    'prompt': f'Enter the 4-digit AirPlay code shown on {target.name}.',
-                }
-                if params is not None:
-                    params['attempt'].update(status='Waiting for its code', hint='')
+                pairing.request = {'id': self._pair_seq, 'source': 'casting', 'kind': kind,
+                                   'deviceName': pairing.target.name, **more}
+                if pairing.params is not None:
+                    pairing.params['attempt'].update(state='pairing', status=status, hint='')
         if not current:
-            sess.stop()
+            if pairing.session is not None:
+                pairing.session.stop()
             raise _CastStopped()
         self.note = ''
         self._emit_change()
@@ -1162,6 +1197,8 @@ class CastingService:
             'port': target.port,
             'name': socket.gethostname() or 'LumenStep',
             'identity': self.pairings.get(target.id),
+            'password': params.get('password', ''),
+            'digest': self.pairings.digest(target.id),
             'videoCommand': command,
             'soundCommand': airplay_mirroring.sound_capture_command() if sound else None,
             'width': found[0],
@@ -1179,6 +1216,8 @@ class CastingService:
             raise _CastStopped()
         if proc.code == 'unavailable':
             return None
+        if proc.code == 'password':
+            self._ask_for_password(target, params)
         if proc.code == 'pairing':
             try:
                 self._ask_for_code(self._new_pairing(target, params), self._code_pairing(target))
@@ -1225,8 +1264,11 @@ class CastingService:
         if proc is not self._mirroring:
             return
         kind = ev.get('event')
-        if ev.get('code') in ('unavailable', 'pairing'):
-            return                               # not an error: the screen goes as a video, or after the code
+        if ev.get('code') in ('unavailable', 'pairing', 'password'):
+            return                               # not an error: the screen goes as a video, or after what is typed here
+        if kind == 'known' and target is not None:
+            self.pairings.learn(target.id, ev)
+            return
         if kind == 'waiting' and target is not None:
             self._say_accept(target)
             return
@@ -1359,6 +1401,10 @@ class CastingService:
         if params is not None:
             params['attempt'].update(state='connecting', status='Connecting…')
         self._emit_change()
+        if sess is None:                        # a password, which the cast itself takes along
+            params['password'] = pin
+            self._pool.submit(self._run_start, target, params)
+            return
 
         def worker():
             try:
