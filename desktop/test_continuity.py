@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
-testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] not in ([], ['unit']))
+testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] not in ([], ['unit'], ['kdeconnectd']))
 
 import continuity as C
 from gi.repository import Gio, GLib
@@ -47,6 +47,7 @@ DAEMON_XML = """<node><interface name="org.kde.kdeconnect.daemon">
   <method name="devices"><arg type="b" direction="in"/><arg type="b" direction="in"/><arg type="as" direction="out"/></method>
   <method name="forceOnNetworkChange"/>
 </interface></node>"""
+PROGRAM_XML = """<node><interface name="org.qtproject.Qt.QCoreApplication"><method name="quit"/></interface></node>"""
 
 
 class StandInKDEConnect:
@@ -69,6 +70,7 @@ class StandInKDEConnect:
             os.environ['DBUS_SESSION_BUS_ADDRESS'],
             Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
         self._serve(C.KDECONNECT_DAEMON_PATH, DAEMON_XML, self._daemon)
+        self._serve('/MainApplication', PROGRAM_XML, self._quit)
         self._name('RequestName', GLib.Variant('(su)', (C.KDECONNECT_BUS_NAME, 0)))
         self.loop = GLib.MainLoop.new(context, False)
         ready.set()
@@ -139,6 +141,12 @@ class StandInKDEConnect:
         self.on_thread(serve)
         self.news()
 
+    def _quit(self, _c, _s, _p, _i, _method, _params, inv):
+        self.calls.append(('daemon', 'quit'))
+        inv.return_value(None)
+        self._name('ReleaseName', GLib.Variant('(s)', (C.KDECONNECT_BUS_NAME,)))
+        self.loop.quit()
+
     def _daemon(self, _c, _s, _p, _i, method, _params, inv):
         self.calls.append(('daemon', method))
         inv.return_value(GLib.Variant('(as)', (list(self.phones),)) if method == 'devices' else None)
@@ -207,11 +215,11 @@ class ContinuityUnitTests(unittest.TestCase):
         self.addCleanup(self.kde.stop)
         return self.kde
 
-    def _service(self, *, enable=True):
+    def _service(self, *, enable=True, bus=None):
         self.desktop = _FakeDesktop()
         self.asked = []
         self.svc = C.ContinuityService(self.desktop, personal=True, runtime_dir=self.base / 'run/lumenstep-continuity',
-                                       downloads_dir=self.downloads, on_pairing=self.asked.append)
+                                       downloads_dir=self.downloads, bus=bus, on_pairing=self.asked.append)
         self.addCleanup(self.svc.shutdown)
         if enable:
             self.svc.set_enabled(True)
@@ -322,6 +330,75 @@ class ContinuityUnitTests(unittest.TestCase):
         # Turned off, it asks nothing and knows nothing.
         svc.set_enabled(False)
         self.assertEqual((svc.snapshot()['nearbyDevices'], svc.snapshot()['service']), ([], ''))
+
+    def _activatable(self):
+        """A bus that starts a stand-in, as the real one is started from its service file."""
+        folder = self.base / 'services'
+        folder.mkdir()
+        (folder / f'{C.KDECONNECT_BUS_NAME}.service').write_text(
+            f'[D-BUS Service]\nName={C.KDECONNECT_BUS_NAME}\n'
+            f'Exec={sys.executable} -B {Path(__file__).resolve()} kdeconnectd\n')
+        config = self.base / 'bus.conf'
+        config.write_text(f"""<busconfig><type>session</type><listen>unix:dir={self.base}</listen>
+            <servicedir>{folder}</servicedir><policy context="default"><allow send_destination="*" eavesdrop="true"/>
+            <allow eavesdrop="true"/><allow own="*"/></policy></busconfig>""")
+        daemon = subprocess.Popen(['dbus-daemon', f'--config-file={config}', '--nofork', '--print-address'],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(daemon.stdout.close)
+        self.addCleanup(daemon.wait)
+        self.addCleanup(daemon.terminate)
+        address = daemon.stdout.readline().strip()
+        flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+        bus = Gio.DBusConnection.new_for_address_sync(address, flags, None, None)
+        self.addCleanup(bus.close_sync, None)
+        return bus
+
+    def test_turned_off_it_quits_the_kde_connect_it_started(self):
+        bus = self._activatable()
+        svc = self._service(bus=bus)
+        self._until(lambda: svc.snapshot()['service'] == 'running', 'KDE Connect')
+        self.assertTrue(svc._kdeconnect.owner())
+        # The shell can have started again meanwhile.
+        svc.shutdown()
+        svc = self._service(enable=False, bus=bus)
+        self._until(lambda: svc.snapshot()['service'] == 'running', 'KDE Connect again')
+        svc.set_enabled(False)
+        self._until(lambda: not svc._kdeconnect.owner(), 'the end of KDE Connect')
+        self.assertEqual((svc.snapshot()['service'], svc.error), ('', ''))
+        # Off and on again in one breath, it runs.
+        svc.set_enabled(True)
+        self._until(lambda: svc.snapshot()['service'] == 'running', 'the new start')
+        svc.set_enabled(False)
+        svc.set_enabled(True)
+        time.sleep(.4)
+        self._until(lambda: svc.snapshot()['service'] == 'running' and svc._kdeconnect.owner(), 'the start after both')
+        svc.set_enabled(False)
+        self._until(lambda: not svc._kdeconnect.owner(), 'the last end')
+
+    def test_the_kde_connect_of_another_desktop_is_left_and_named(self):
+        kde, svc = self._paired()
+        svc.set_enabled(False)
+        self._until(lambda: svc.snapshot()['service'] == 'kept', 'the state')
+        self.assertNotIn(('daemon', 'quit'), kde.calls)
+        self.assertTrue(kde.phones['pixel']['isPaired'])
+        # Still so after a restart of the shell, and gone from the page once it is gone.
+        svc.shutdown()
+        svc = self._service(enable=False)
+        self._until(lambda: svc.snapshot()['service'] == 'kept', 'the state after a restart')
+        svc.stop_kde_connect()
+        self._until(lambda: svc.snapshot()['service'] == '', 'the end the person asked for')
+        self.assertIn(('daemon', 'quit'), kde.calls)
+        self.assertEqual(svc.error, '')
+
+    def test_kde_connect_is_not_touched_when_continuity_was_never_on(self):
+        kde = self._kde()
+        svc = self._service(enable=False)
+        with patch.object(svc._kdeconnect, '_call') as asked:
+            svc.refresh()
+            time.sleep(.2)
+            GLib.MainContext.default().iteration(False)
+        self.assertLessEqual({c.args[2] for c in asked.call_args_list}, {'GetNameOwner'})
+        self.assertEqual(kde.calls, [])
 
     def test_a_file_that_comes_while_the_screen_is_shared_waits(self):
         kde, svc = self._paired()
@@ -823,7 +900,8 @@ def _run_settings_ui(app: str, theme: str, out: str):
                          ('empty', _sample_continuity_state(latestDrop=None, pairedDevices=[], nearbyDevices=[])),
                          ('missing', _sample_continuity_state(service='missing')),
                          ('silent', _sample_continuity_state(service='silent')),
-                         ('off', _sample_continuity_state(enabled=False))):
+                         ('kept', _sample_continuity_state(enabled=False, service='kept')),
+                         ('off', _sample_continuity_state(enabled=False, service=''))):
             for mode in ('light', 'dark'):
                 d.appearance(mode)
                 d.send(base(st))
@@ -840,6 +918,16 @@ def _run_settings_ui(app: str, theme: str, out: str):
                 break
         else:
             raise AssertionError('Open in Store cannot be reached with the keyboard')
+
+        d.send(base(_sample_continuity_state(enabled=False, service='kept')))
+        d.messages(0.3)
+        for _ in range(12):
+            d.key('Tab')
+            d.key('Return')
+            if any(m[0] == 'continuity.stopKDEConnect' for m in d.messages(0.15)):
+                break
+        else:
+            raise AssertionError('Stop KDE Connect cannot be reached with the keyboard')
 
         # 6. Compact 320px width check
         d.appearance('light')
@@ -1074,7 +1162,10 @@ if __name__ == '__main__':
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(ContinuityUnitTests)
         res = unittest.TextTestRunner(verbosity=2).run(suite)
         raise SystemExit(0 if res.wasSuccessful() else 1)
-    if mode == 'settings':
+    if mode == 'kdeconnectd':       # what the bus starts in a unit test
+        os.environ['DBUS_SESSION_BUS_ADDRESS'] = os.environ['DBUS_STARTER_ADDRESS']
+        StandInKDEConnect(Path('/nowhere')).thread.join()
+    elif mode == 'settings':
         _run_settings_ui(sys.argv[2], sys.argv[3], sys.argv[4])
     elif mode == 'shell':
         _run_shell_integration(sys.argv[2])

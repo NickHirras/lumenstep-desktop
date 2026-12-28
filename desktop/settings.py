@@ -2888,6 +2888,8 @@ class Settings:
                     svc.pair_nearby_device(value)
                 elif key == 'continuity.pair.cancel' and isinstance(value, str):
                     svc.cancel_pairing(value)
+                elif key == 'continuity.stopKDEConnect':
+                    svc.stop_kde_connect()
                 elif key == 'continuity.install':
                     self.desktop.open('Store', args=['-Package', 'kdeconnect'])
                 elif key == 'continuity.pairing.reply' and isinstance(value, list) and len(value) >= 2:

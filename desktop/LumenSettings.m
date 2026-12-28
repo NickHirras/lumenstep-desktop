@@ -5258,7 +5258,7 @@ static BOOL wholeState(id message) {
         [self send:key value:[NSNumber numberWithBool:YES]];
         return;
     }
-    if ([key isEqual:@"continuity.install"]) {
+    if ([key isEqual:@"continuity.install"] || [key isEqual:@"continuity.stopKDEConnect"]) {
         [self send:key value:nil];
         return;
     }
@@ -7549,9 +7549,13 @@ static BOOL wholeState(id message) {
          detail:number(cont,@"isolated") ? @"Preview and demo sessions keep Continuity away from personal devices."
                          : @"Send files to an Android phone or tablet, browse the files on it and see its battery. Uses KDE Connect on both."
             key:@"continuity.enabled" on:enabled];
+    NSString *service=text(cont,@"service");
+    if (!enabled && !number(cont,@"isolated") && [service isEqual:@"kept"]) {
+        [self help:@"KDE Connect is still running because another app or desktop started it. Paired phones can still share the clipboard and control music here."];
+        [self buttons:[NSArray arrayWithObject:[self button:@"Stop KDE Connect" key:@"continuity.stopKDEConnect"]]];
+    }
     if (!enabled || number(cont,@"isolated")) return;
 
-    NSString *service=text(cont,@"service");
     if ([service isEqual:@"missing"]) {
         [self help:@"KDE Connect isn’t installed on this computer. Install it from Store, and the KDE Connect app on your phone."];
         [self buttons:[NSArray arrayWithObject:[self button:@"Open in Store" key:@"continuity.install"]]];

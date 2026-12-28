@@ -289,9 +289,10 @@ _DEVICE_ID_RE = re.compile(r'^[A-Za-z0-9_]{1,128}$')   # it is part of an object
 class KDEConnectAdapter:
     """What KDE Connect says and does. Every call waits for its answer, so the service makes them from a thread."""
 
-    def __init__(self, *, bus=None):
+    def __init__(self, *, bus=None, started: Path | None = None):
         self._bus = bus
         self._watches: list[int] = []
+        self._started = started     # names the KDE Connect that was started from here, also after a restart of the shell
 
     def _get_bus(self):
         if self._bus is None and Gio is not None:
@@ -322,10 +323,11 @@ class KDEConnectAdapter:
             raise ValueError('Not a KDE Connect device')
         return f'{KDECONNECT_DAEMON_PATH}/devices/{dev_id}'
 
-    def listen(self, changed, received) -> None:
-        """Say when KDE Connect comes, goes, or has news, and which file it saved."""
+    def listen(self, changed, received=None) -> None:
+        """Say when KDE Connect comes or goes. With received, also when it has news, and which file it saved."""
+        self.quiet()
         bus = self._get_bus()
-        if bus is None or self._watches:
+        if bus is None:
             return
 
         def news(_bus, _sender, path, iface, member, params, *_extra):
@@ -342,10 +344,11 @@ class KDEConnectAdapter:
 
         none = Gio.DBusSignalFlags.NONE
         self._watches = [
-            bus.signal_subscribe(KDECONNECT_BUS_NAME, None, None, None, None, none, news),
             bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', None, '/org/freedesktop/DBus',
                                  None, none, bus_news),
         ]
+        if received is not None:
+            self._watches.append(bus.signal_subscribe(KDECONNECT_BUS_NAME, None, None, None, None, none, news))
 
     def quiet(self) -> None:
         for watch in self._watches:
@@ -362,10 +365,49 @@ class KDEConnectAdapter:
                 return 'running'
             if KDECONNECT_BUS_NAME not in bus_call('ListActivatableNames'):
                 return 'missing'
-            bus_call('StartServiceByName', GLib.Variant('(su)', (KDECONNECT_BUS_NAME, 0)), 10000)
+            if bus_call('StartServiceByName', GLib.Variant('(su)', (KDECONNECT_BUS_NAME, 0)), 10000) == 1:
+                self._remember(self.owner())
             return 'running'
         except (GLib.Error, OSError):
             return 'silent'
+
+    def owner(self) -> str:
+        """The connection that is KDE Connect now, or nothing when it does not run."""
+        try:
+            return self._call('/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetNameOwner',
+                              GLib.Variant('(s)', (KDECONNECT_BUS_NAME,)), name='org.freedesktop.DBus')[0]
+        except (GLib.Error, OSError):
+            return ''
+
+    def _remember(self, owner: str) -> None:
+        if self._started is not None and owner:
+            try:
+                self._started.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write_json(self._started, [self._bus.get_guid(), owner])
+            except OSError:
+                pass
+
+    def _started_here(self, owner: str) -> bool:
+        try:
+            return json.loads(self._started.read_text(encoding='utf-8')) == [self._bus.get_guid(), owner]
+        except (AttributeError, OSError, ValueError):
+            return False
+
+    def stop(self, *, whoever: bool = False) -> bool:
+        """Quit KDE Connect if it was started from here, or whoever started it. False while it still runs.
+
+        Its settings and pairings stay as they are, for the next time and for other desktops.
+        """
+        owner = self.owner()
+        if owner and (whoever or self._started_here(owner)):
+            try:
+                self._call('/MainApplication', 'org.qtproject.Qt.QCoreApplication', 'quit', name=owner)
+            except (GLib.Error, OSError):
+                pass    # it can be gone before it answers
+            end = time.monotonic() + 3
+            while self.owner() == owner and time.monotonic() < end:
+                time.sleep(.05)
+        return not self.owner()
 
     def read(self) -> tuple[str, dict[str, dict]]:
         """How KDE Connect is, and the phones and tablets it knows."""
@@ -497,7 +539,10 @@ class ContinuityService:
         self.note = ''
         self.error = ''
 
-        self._service = ''              # 'running', 'missing' or 'silent', once KDE Connect was asked
+        # 'running', 'missing' or 'silent', once KDE Connect was asked. While Continuity is off, 'kept' when it
+        # runs on because another app or desktop started it.
+        self._service = ''
+        self._turned_off = False        # by the person, unlike never turned on
         self._paired_peers: dict[str, dict] = {}
         self._nearby_peers: dict[str, dict] = {}
         self._asked: dict[str, bool] = {}       # phones asked to pair, and whether the question has gone out
@@ -510,7 +555,7 @@ class ContinuityService:
         self._reading = self._read_again = False
         self._refresh_timer = 0
 
-        self._kdeconnect = KDEConnectAdapter(bus=bus)
+        self._kdeconnect = KDEConnectAdapter(bus=bus, started=self.runtime_dir / 'kdeconnect-started.json')
         self._control_sock: socket.socket | None = None
         self._control_watch = 0
         self._tick_timer = 0
@@ -522,6 +567,8 @@ class ContinuityService:
             self._start_control_socket()
         if self.enabled:
             self._listen()
+        elif self._turned_off:
+            self._end_kde_connect()
         if GLib is not None and desktop is not None:
             self._tick_timer = GLib.timeout_add_seconds(1, self._on_tick)
 
@@ -535,6 +582,7 @@ class ContinuityService:
         except (OSError, ValueError):
             return
         self.enabled = isinstance(raw, dict) and raw.get('enabled') is True
+        self._turned_off = isinstance(raw, dict) and raw.get('enabled') is False
 
     def _save_persisted_state(self) -> None:
         if not self.personal:
@@ -660,14 +708,42 @@ class ContinuityService:
         if want:
             self._listen()
         else:
-            self._kdeconnect.quiet()
             mounted = [p['id'] for p in self._paired_peers.values()
                        if p.get('storageMounted') and p.get('source') == 'kdeconnect']
-            if mounted:
-                self._in_background(lambda: [self._kdeconnect.unmount(i) for i in mounted])
             self._forget_devices()
+            self._end_kde_connect(mounted)
         self._save_persisted_state()
         self._emit_change()
+
+    def _end_kde_connect(self, mounted=()) -> None:
+        """Off means that a phone reaches nothing here: KDE Connect also shares the clipboard and controls players."""
+        if self._no_kde_connect():
+            return
+        self._kdeconnect.listen(self._news)
+
+        def end():
+            for dev_id in mounted:
+                self._kdeconnect.unmount(dev_id)
+            return self.enabled or self._kdeconnect.stop()
+        self._in_background(end, self._ended)
+
+    def _ended(self, gone: bool) -> None:
+        service = '' if gone else 'kept'
+        if not self.enabled and service != self._service:
+            self._service = service
+            self._emit_change()
+
+    def stop_kde_connect(self) -> None:
+        """The person asks to stop the one that another app started."""
+        if self.enabled or self._no_kde_connect():
+            return
+
+        def done(gone):
+            self._ended(gone)
+            if not gone and not self.enabled:
+                self._could_not('KDE Connect is still running', 'Close the app that uses it, or sign out and back in.')
+        self.error = ''
+        self._in_background(lambda: self._kdeconnect.stop(whoever=True), done)
 
     def _forget_devices(self) -> None:
         self._paired_peers.clear()
@@ -748,8 +824,11 @@ class ContinuityService:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def _no_kde_connect(self) -> bool:
+        return self.isolated or Gio is None or os.getenv('LUMEN_CONTINUITY_TEST') == '1'
+
     def _listen(self) -> None:
-        if self.isolated or Gio is None or os.getenv('LUMEN_CONTINUITY_TEST') == '1':
+        if self._no_kde_connect():
             return
         self._kdeconnect.listen(self._news, self.receive_file)
         self.refresh()
@@ -765,7 +844,10 @@ class ContinuityService:
         return False
 
     def refresh(self) -> None:
-        if self._stopped or not self.enabled:
+        if self._stopped:
+            return
+        if not self.enabled:
+            self._in_background(lambda: not self._kdeconnect.owner(), self._ended)
             return
         if self._reading:
             self._read_again = True
