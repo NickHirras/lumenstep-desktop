@@ -2805,11 +2805,11 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     NSArray *peers = lumenContinuityPeers();
     if (![peers count]) {
         lumenContinuityOpenSettings();
-        [self showStatus:@"Open System Settings → Continuity to pair a device"];
+        [self showStatus:@"Open Continuity in System Settings to pair a device"];
         return;
     }
     lumenContinuityOpenSettings();
-    [self showStatus:@"Choose a nearby device in System Settings → Continuity"];
+    [self showStatus:@"Choose a nearby device under Continuity in System Settings"];
 }
 
 - (void)checkDrives:(NSTimer *)timer
@@ -4686,7 +4686,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             LMDrawLabel(emptyTitle, NSMakeRect(colX + 14, rowYStart + 10, colW - 28, 18),
                         LMFont(12, YES), LMRawColor(p.mutedStrong));
             if (phase == LMWaitSilent || phase == LMWaitFailed)
-                LMDrawLabel(phase == LMWaitSilent ? @"Files is still trying" : @"Go → Retry Opening Folder",
+                LMDrawLabel(phase == LMWaitSilent ? @"Files is still trying" : @"Retry from the Go menu",
                             NSMakeRect(colX + 14, rowYStart + 32, colW - 28, 18), LMFont(12, NO), LMRawColor(p.muted));
             if (searching) {
                 LMDrawLabel(@"Esc clears the search", NSMakeRect(colX + 14, rowYStart + 32, colW - 28, 18),
@@ -4831,7 +4831,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         if ([self inRecents]) {
             emptyHeading = !recentRecords ? @"Loading recent files…" : !recentEnabled ? @"File history is off"
                 : searching ? @"No matching files" : @"No recent files";
-            hint = !recentRecords ? @"" : !recentEnabled ? @"Turn it on in System Settings → Privacy."
+            hint = !recentRecords ? @"" : !recentEnabled ? @"Turn it on under Privacy in System Settings."
                 : searching ? @"Try another name or folder." : @"Files you open or save will appear here.";
         }
         LMDrawLabel(emptyHeading, NSMakeRect(left + 54, y - 2, MAX(80, w - 100), 22),
@@ -5249,7 +5249,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         rightText = statusMessage;
         rightHex = p.accentText;
     } else if (failedPath) {
-        rightText = @"Folder unavailable · Go → Retry Opening Folder";
+        rightText = @"Folder unavailable · Choose Retry Opening Folder in the Go menu";
         rightHex = p.critical;
     } else if (openingShown && opening) {
         rightText = [NSString stringWithFormat:@"Opening %@…", displayPathName([opening path])];
@@ -7941,8 +7941,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
                                         subtitle:@"Rich Text"];
     } else {
         NSData *raw = [NSData dataWithContentsOfFile:path];
-        NSString *text = raw ? [[[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding] autorelease] : nil;
-        if (!text && raw) text = [[[NSString alloc] initWithData:raw encoding:NSISOLatin1StringEncoding] autorelease];
+        NSString *text = filesTextIn(raw);
         if (!text) {
             [self showStatus:@"Could not read text file for printing."];
             return;

@@ -483,7 +483,7 @@ static void filesTreeProgress(void *context)
 - (NSString *)displayLabel
 {
     if (operation == FilesCompress && [archiveSources count] > 1) {
-        return [NSString stringWithFormat:@"%lu items → %@",
+        return [NSString stringWithFormat:@"%lu items in %@",
             (unsigned long)[archiveSources count], [target lastPathComponent]];
     }
     if (operation == FilesExtract && [archiveEntryPath length]) {

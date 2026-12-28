@@ -388,6 +388,44 @@ static NSImage *readNodePicture(FSNode *node, unsigned long long maxBytes)
     return picture;
 }
 
+// The text in a file, or nil when it holds something else. Notes from an older
+// Windows are not UTF-8: Notepad saved UTF-16 with its mark, or one byte a letter.
+static NSString *filesTextIn(NSData *data)
+{
+    const unsigned char *bytes = [data bytes];
+    NSUInteger length = [data length];
+    if (length >= 2 && !(length % 2) && ((bytes[0] == 0xff && bytes[1] == 0xfe) || (bytes[0] == 0xfe && bytes[1] == 0xff))) {
+        NSStringEncoding order = bytes[0] == 0xff ? NSUTF16LittleEndianStringEncoding : NSUTF16BigEndianStringEncoding;
+        return [[[NSString alloc] initWithData:[data subdataWithRange:NSMakeRange(2, length - 2)] encoding:order] autorelease];
+    }
+    if (!data || memchr(bytes, '\0', length)) return nil;
+    NSString *text = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
+    if (text) return text;
+    for (NSUInteger i = 0; i < length; i++) if (bytes[i] < 32 && !strchr("\t\n\r\f\v\033", bytes[i])) return nil;
+    return [[[NSString alloc] initWithData:data encoding:NSWindowsCP1252StringEncoding] autorelease]
+        ?: [[[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding] autorelease];
+}
+
+// How many lines a text has, without counting empty ones at its end, and where
+// line `limit` ends. The two characters that end a Windows line are one ending.
+static NSUInteger filesLineCount(NSString *text, NSUInteger limit, NSUInteger *end)
+{
+    unichar part[1024], before = 0;
+    NSUInteger length = [text length], breaks = 0, last = 0;
+    if (end) *end = length;
+    for (NSUInteger at = 0; at < length; at += 1024) {
+        NSUInteger n = MIN((NSUInteger)1024, length - at);
+        [text getCharacters:part range:NSMakeRange(at, n)];
+        for (NSUInteger i = 0; i < n; before = part[i++]) {
+            unichar c = part[i];
+            if (c == '\n' && before == '\r') continue;
+            if (c != '\n' && c != '\r' && c != 0x2028 && c != 0x2029) last = breaks + 1;
+            else if (++breaks == limit && end) *end = at + i;
+        }
+    }
+    return last;
+}
+
 static NSString *extractTextPreview(FSNode *node, NSUInteger *outLineCount)
 {
     if (outLineCount) *outLineCount = 0;
@@ -402,17 +440,14 @@ static NSString *extractTextPreview(FSNode *node, NSUInteger *outLineCount)
         NSAttributedString *attr = [[[NSAttributedString alloc] initWithRTF:data documentAttributes:NULL] autorelease];
         plain = [attr string];
     } else {
-        if (memchr([data bytes], '\0', [data length]) != NULL) return nil;
-        plain = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
+        plain = filesTextIn(data);
     }
     if (![plain length]) return nil;
-    if (outLineCount) {
-        NSArray *lines = [plain componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
-        NSUInteger count = [lines count];
-        while (count > 0 && ![[lines objectAtIndex:count - 1] length]) count--;
-        *outLineCount = MAX(1, count);
-    }
-    return plain;
+    // The Preview pane shows its beginning, and lays that out each time it draws.
+    NSUInteger end = 0, lines = filesLineCount(plain, 40, &end);
+    if (outLineCount) *outLineCount = MAX((NSUInteger)1, lines);
+    if (end > 4000) end = [plain rangeOfComposedCharacterSequenceAtIndex:4000].location;
+    return [plain substringToIndex:end];
 }
 
 typedef struct {

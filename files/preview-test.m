@@ -83,6 +83,24 @@ int main(int argc, char **argv)
     assert(![[LMDisk shared] known:@"data" path:note] && ![[LMDisk shared] known:@"data" path:last]);
     assert([@"other\n" writeToFile:note atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     assert([extractTextPreview([LMFSNode nodeWithPath:note],NULL) isEqual:@"other\n"]);
+
+    // Text of any age is read, and something that is not text is not shown as such.
+    #define TEXT(bytes) filesTextIn([NSData dataWithBytes:bytes length:sizeof(bytes) - 1])
+    assert([TEXT("Gr\xc3\xbc\xc3\x9f" "e") isEqual:@"Grüße"] && [TEXT("Gr\xfc\xdf" "e 20 \x80") isEqual:@"Grüße 20 €"]);
+    assert([TEXT("\xff\xfeG\0\xfc\0") isEqual:@"Gü"] && [TEXT("\xfe\xff\0G\0\xfc") isEqual:@"Gü"]);
+    assert(!TEXT("\1\2\xfc") && !TEXT("a\0b") && !filesTextIn(nil));
+    NSUInteger end = 0;
+    assert(filesLineCount(@"one\r\ntwo\r\n",0,NULL) == 2 && filesLineCount(@"one\n\nthree",0,NULL) == 3 && !filesLineCount(@"\n\n",0,NULL));
+    // A line ending that falls across two parts of the text is still one.
+    NSString *across = [[@"" stringByPaddingToLength:1023 withString:@"x" startingAtIndex:0] stringByAppendingString:@"\r\nend\nmore"];
+    assert(filesLineCount(across,2,&end) == 3 && end == 1028);
+    // The pane gets the beginning of a long text, and the count of all of it.
+    NSMutableString *many = [NSMutableString string];
+    for (int i = 0; i < 100000; i++) [many appendString:@"7\n"];
+    NSString *log = [note stringByAppendingPathExtension:@"txt"];
+    assert([many writeToFile:log atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
+    assert([extractTextPreview([LMFSNode nodeWithPath:log],&end) length] < 100 && end == 100000);
+    assert(!unlink([log fileSystemRepresentation]));
     puts("Photos stay small in memory, come back at once and follow their files");
     [pool drain];
     return 0;

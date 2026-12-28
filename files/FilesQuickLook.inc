@@ -2,6 +2,10 @@
 // Interactive Quick Look preview window (images, text/RTF/Markdown, folders, packages, video & audio)
 // for the Lumen Files viewer.
 
+// Each line of a text costs the window time before it can answer again. A log of
+// a megabyte would hold it for over a second, and a file of short lines for good.
+enum { FilesQuickLookLines = 3000 };
+
 @interface NSObject (LumenQuickLookHost)
 - (void)moveSelectionBy:(NSInteger)delta;
 - (void)quickLookClose;
@@ -801,10 +805,10 @@ static void lumenCleanupQuickLookTempDir(void)
     LMLine(0, fy + 0.5, w, fy + 0.5, p.border, 1);
     LMLabel(@"Space or Esc to close", 16, fy + 8, 180, 11, NO, p.mutedStrong);
     NSString *navHint = isMediaMode
-        ? @"P Play/Pause  ·  M Mute  ·  ← → Browse"
+        ? @"P to play or pause  ·  M to mute  ·  Arrow keys to browse"
         : ((node && [node isArchive])
-            ? @"Return to browse  ·  ← → Browse"
-            : ((node && [node isDirectory]) ? @"Return to open  ·  ← → Browse" : @"← → Browse items"));
+            ? @"Return to look inside  ·  Arrow keys to browse"
+            : ((node && [node isDirectory]) ? @"Return to open  ·  Arrow keys to browse" : @"Arrow keys to browse"));
     CGFloat navW = [navHint sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11, NO) forKey:NSFontAttributeName]].width + 6;
     LMLabel(navHint, w - 14 - navW, fy + 8, navW, 11, NO, p.mutedStrong);
 
@@ -1109,9 +1113,11 @@ static void lumenCleanupQuickLookTempDir(void)
         if ([ext isEqual:@"rtf"] && data) {
             textMode = YES;
             rtfMode = YES;
+            NSAttributedString *rich = [[[NSAttributedString alloc] initWithRTF:data documentAttributes:NULL] autorelease];
+            NSUInteger end = 0, lines = filesLineCount([rich string], FilesQuickLookLines, &end);
             [textView setString:@""];
             [textView setFont:LMFont(14, NO)];
-            [textView replaceCharactersInRange:NSMakeRange(0, 0) withRTF:data];
+            if (rich) [[textView textStorage] setAttributedString:[rich attributedSubstringFromRange:NSMakeRange(0, end)]];
             // Pin uncolored and \cf0 (dynamic textColor) RTF runs to fixed dark ink
             // so they remain legible on white paper in Dark Mode and across live switches.
             NSTextStorage *s = [textView textStorage];
@@ -1130,11 +1136,14 @@ static void lumenCleanupQuickLookTempDir(void)
                 }
                 i = next;
             }
-            meta = [NSString stringWithFormat:@"Rich text  ·  %@", sizeDesc];
+            meta = lines > FilesQuickLookLines ? [NSString stringWithFormat:@"Rich text  ·  first %@ of %@ lines  ·  %@",
+                LMFormatInteger(FilesQuickLookLines), LMFormatInteger(lines), sizeDesc] : [NSString stringWithFormat:@"Rich text  ·  %@", sizeDesc];
             [textScroll setHidden:NO];
-        } else if (data && (isTextExtension(ext) || memchr([data bytes], '\0', [data length]) == NULL)) {
-            NSString *plain = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
+        } else if (data) {
+            NSString *plain = filesTextIn(data);
+            NSUInteger end = 0, lines = filesLineCount(plain, FilesQuickLookLines, &end);
             if (plain) {
+                plain = [plain substringToIndex:end];
                 textMode = YES;
                 rtfMode = NO;
                 NSFont *font = isCodeExtension(ext)
@@ -1147,10 +1156,10 @@ static void lumenCleanupQuickLookTempDir(void)
                 // Replace the storage so no layout carries over from a formatted document.
                 [[textView textStorage] setAttributedString:[[[NSAttributedString alloc] initWithString:plain
                     attributes:[NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName]] autorelease]];
-                NSString *trimmed = [plain hasSuffix:@"\n"] ? [plain substringToIndex:[plain length] - 1] : plain;
-                NSUInteger lines = [trimmed length] ? [[trimmed componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] count] : 0;
-                meta = [NSString stringWithFormat:@"%@  ·  %lu lines  ·  %@",
-                    kind(node), (unsigned long)lines, sizeDesc];
+                NSString *much = lines > FilesQuickLookLines
+                    ? [NSString stringWithFormat:@"first %@ of %@ lines", LMFormatInteger(FilesQuickLookLines), LMFormatInteger(lines)]
+                    : [NSString stringWithFormat:@"%@ line%s", LMFormatInteger(lines), lines == 1 ? "" : "s"];
+                meta = [NSString stringWithFormat:@"%@  ·  %@  ·  %@", kind(node), much, sizeDesc];
                 [textScroll setHidden:NO];
             } else {
                 meta = [NSString stringWithFormat:@"%@  ·  %@", kind(node), sizeDesc];
