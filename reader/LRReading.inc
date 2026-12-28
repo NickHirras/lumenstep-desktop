@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 - (BOOL)isScopeFetching {
+    if (opening) return YES;
     if (selectedFeedId) return [[store feedWithId:selectedFeedId] isFetching];
     if (folder) {
         for (LRFeed *f in [store feedsInFolder:folder]) if ([f isFetching]) return YES;
@@ -13,6 +14,7 @@
     if ([self isScopeFetching]) {
         if (canceling) return @"Stopping refresh…";
         if ([searchQuery length]) return @"Searching incoming articles…";
+    if (opening) return @"Opening your feeds…";
         if (selectedFeedId)
             return [NSString stringWithFormat:@"Loading %@…", [[store feedWithId:selectedFeedId] title] ?: @"feed"];
         if (folder) return [NSString stringWithFormat:@"Updating %@…", folder];
@@ -45,6 +47,9 @@
     } else if ([self isScopeFetching]) {
         headline = canceling ? @"Stopping refresh…" :
             (selectedFeedId || folder ? [NSString stringWithFormat:@"Loading %@…", [self scopeTitle]]
+    } else if (opening) {
+        headline = @"Opening your feeds…";
+        byline = @"A large library takes a moment.";
                                       : @"Updating subscriptions…");
         byline = @"The articles come as soon as the site answers.";
     } else if (selectedFeedId && [[feed lastError] length]) {
@@ -445,7 +450,7 @@ static NSAttributedString *lrBuildPrintableArticle(LRArticle *a, LRFeed *feed, B
         return NO;
     }
     if (sel_isEqual(action,@selector(refreshSelectedFeed:))) return selectedFeedId && ![fetcher isBusy];
-    if (sel_isEqual(action,@selector(refreshAllFeeds:))) return ![fetcher isBusy];
+    if (sel_isEqual(action,@selector(refreshAllFeeds:))) return ![fetcher isBusy] && !opening;
     if (sel_isEqual(action,@selector(cancelRefresh:))) return [fetcher isBusy] && !canceling;
     if (sel_isEqual(action,@selector(unsubscribeSelectedFeed:)) ||
         sel_isEqual(action,@selector(showFeedSettingsPanel:)))

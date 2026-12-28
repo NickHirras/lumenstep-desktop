@@ -17,9 +17,43 @@
 @end
 @interface LRReaderController (Tests)
 - (void)exercise:(NSString *)base;
++ (void)exerciseLargeLibrary;
 @end
 
 @implementation LRReaderController (Tests)
+// The window comes at once, says what it waits for, and nothing is written until it is read.
++ (void)exerciseLargeLibrary {
+    NSString *folder = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+    NSString *path = [folder stringByAppendingPathComponent:@"Library.plist"];
+    setenv("LUMEN_READER_DATA_DIR",[folder fileSystemRepresentation],1);
+    NSString *text = [@"" stringByPaddingToLength:45000 withString:@"The tide came in over the flats. " startingAtIndex:0];
+    LRStore *large = [[[LRStore alloc] initWithStoragePath:path] autorelease];
+    LRFeed *feed = [large addFeedWithURL:@"https://large.example.org/feed" title:@"Large" folder:nil];
+    NSMutableArray *articles = [NSMutableArray array];
+    for (int i=0;i<300;i++) [articles addObject:[[[LRArticle alloc] initWithId:[NSString stringWithFormat:@"a%d",i] feedId:[feed feedId]
+        title:@"Low water" link:nil author:nil summary:nil contentHTML:text
+        publishedAt:[NSDate dateWithTimeIntervalSince1970:1700000000+i]] autorelease]];
+    [feed mergeArticles:articles];
+    [feed setFeedURL:@"http://127.0.0.1:9/feed"];
+    check([large saveToDisk:NULL] && [large takesLongToRead],@"A large library is recognized");
+    NSData *before = [NSData dataWithContentsOfFile:path];
+    LRReaderController *reader = [[LRReaderController new] autorelease];
+    [reader startApplication];
+    check([[reader window] isVisible] && ![[reader visibleArticles] count] &&
+        [[reader emptyListMessage] hasPrefix:@"Opening"],@"The window is there while a large library is read");
+    check(![reader available:@selector(showSubscribePanel:)] && ![reader available:@selector(refreshAllFeeds:)] && ![reader saveLibrary] &&
+        [before isEqual:[NSData dataWithContentsOfFile:path]],@"Nothing is written before the library was read");
+    [reader openOPMLFile:@"reader/fixtures/sample-opml.opml"];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:15];
+    while ([[[reader store] feeds] count] < 3 && [deadline timeIntervalSinceNow] > 0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.025]];
+    check([[reader store] totalArticleCount] == 250 && [reader selectedArticle],@"The articles follow when they were read");
+    check([[[reader store] feeds] count] == 3,@"A feed list chosen meanwhile is imported afterwards");
+    LRStore *restart = [[[LRStore alloc] initWithStoragePath:path] autorelease];
+    check([restart loadOrSeedDemo] && [[restart feeds] count] == 3 && [restart totalArticleCount] == 250,@"A large library is saved whole");
+    [[reader window] close];
+    [[NSFileManager defaultManager] removeItemAtPath:folder error:NULL];
+}
 - (void)drainLayout {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:1.8];
     while ([self isAnimatingLayout] && [deadline timeIntervalSinceNow] > 0)

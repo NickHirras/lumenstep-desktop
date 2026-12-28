@@ -539,6 +539,16 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
     return YES;
 }
 - (BOOL)libraryUnreadable { return libraryUnreadable; }
+- (BOOL)takesLongToRead {
+    struct stat info;
+    return !stat([storagePath fileSystemRepresentation], &info) && info.st_size > (8 << 20);
+}
+- (void)beginReading { libraryUnreadable = YES; }
+- (void)adoptLibrary:(LRStore *)other {
+    [feeds setArray:other->feeds];
+    [removed setArray:other->removed];
+    libraryUnreadable = other->libraryUnreadable;
+}
 - (BOOL)decodeFeeds:(NSArray *)rows into:(NSMutableArray *)target {
     if (![rows isKindOfClass:[NSArray class]]) return NO;
     NSMutableSet *ids = [NSMutableSet set];

@@ -555,6 +555,7 @@ int main(int argc, const char *argv[]) {
             LRReaderController *reader = [LRReaderController new];
             [reader exercise:base];
             [reader exerciseSummaries];
+            [LRReaderController exerciseLargeLibrary];
             [[NSFileManager defaultManager] removeItemAtPath:profile error:NULL];
         }
     }

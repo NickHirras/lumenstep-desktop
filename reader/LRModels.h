@@ -164,6 +164,11 @@ typedef enum {
 - (NSArray *)removedFeeds;
 - (BOOL)restoreFeed:(LRFeed *)feed;
 - (BOOL)libraryUnreadable;
+// YES when reading the file would keep a window waiting. -beginReading then keeps it from
+// being written until the store that read it on another thread is adopted.
+- (BOOL)takesLongToRead;
+- (void)beginReading;
+- (void)adoptLibrary:(LRStore *)other;
 - (NSArray *)folderNames;
 - (NSArray *)feedsInFolder:(NSString *)folder;
 - (LRFeed *)feedWithId:(NSString *)fid;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 - (BOOL)saveLibrary {
+    if (opening) return NO;
     // A write that is under way holds an older library. It must not land on this one.
     [saveLock lock];
     saveCount++;
@@ -61,10 +62,11 @@
         failure = feed;
         if ([[feed feedId] isEqual:selectedFeedId]) break;
     }
-    BOOL busy = [fetcher isBusy], error = saveFailed || failure || bannerIsError || [store libraryUnreadable];
+    BOOL busy = [fetcher isBusy], error = saveFailed || failure || bannerIsError || (!opening && [store libraryUnreadable]);
     NSString *message = bannerText, *action = nil;
     SEL selector = @selector(retry:);
-    if ([store libraryUnreadable]) message = @"Your feeds could not be read, so Reader leaves them as they are. Restore the file “Library.plist” from a backup, then open Reader again.";
+    if (opening) message = @"Opening your feeds…";
+    else if ([store libraryUnreadable]) message = @"Your feeds could not be read, so Reader leaves them as they are. Restore the file “Library.plist” from a backup, then open Reader again.";
     else if (saveFailed) { message = @"Your changes could not be saved. Check that there is space left, then try again."; action = @"Retry"; }
     else if (busy) {
         if (canceling) message = @"Canceling refresh…";
@@ -121,7 +123,7 @@
         [progress setCompleted:completed total:denom label:@"Refreshing feeds"];
         [progress setWorking:!canceling];
     }
-    [refresh setEnabled:!busy];
+    [refresh setEnabled:!busy && !opening];
 }
 - (void)setBanner:(NSString *)text isError:(BOOL)error {
     if (bannerIsError && !error && text) return;

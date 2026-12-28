@@ -65,12 +65,14 @@ typedef enum {
     NSArray *renderedSource;
     NSString *renderedKey, *bannerText, *pendingLink;
     NSArray *visibleArticles;
+    NSMutableArray *waitingLists; // chosen before the library was read
     LRArticleFilter activeFilter;
     LRReaderTheme readerTheme;
     CGFloat readerFontSize, scale, barHeight, target, lastFilterStripWidth;
     double readingProgress, formProgress;
     NSLock *saveLock;
     NSUInteger saveCount; // under saveLock
+    BOOL opening; // a large library is being read on another thread
     BOOL saveSoon, saveRunning, reloadDue;
     BOOL readingMode, readerUseSerif, rtl, touch, bannerIsError, saveFailed;
     BOOL canceling, quitting, layingOut, animatingFilter;

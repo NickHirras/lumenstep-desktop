@@ -27,6 +27,8 @@
 - (BOOL)saveLibrary;
 - (void)saveLibrarySoon;
 - (void)prepareText;
+- (void)openStartupItems;
+- (BOOL)hasNothingYet;
 - (BOOL)available:(SEL)action;
 - (void)reload;
 - (void)updateStatus;
@@ -1058,7 +1060,7 @@ static NSString *lrFullDateString(NSDate *date) {
     [selectedFeedId release]; [folder release]; [selectedArticleId release]; [searchQuery release];
     [editingFeedId release];
     [visibleArticles release]; [renderedKey release]; [renderedSource release];
-    [positions release]; [visits release]; [bannerText release]; [pendingLink release];
+    [positions release]; [visits release]; [bannerText release]; [pendingLink release]; [waitingLists release];
     [super dealloc];
 }
 - (LRBarButton *)buttonIn:(NSView *)host title:(NSString *)title action:(SEL)action {
@@ -1087,8 +1089,14 @@ static NSString *lrFullDateString(NSDate *date) {
         return;
     }
     saveLock = [NSLock new];
-    [store loadOrSeedDemo];
-    [self performSelector:@selector(prepareText) withObject:nil afterDelay:1];
+    opening = [store takesLongToRead];
+    if (opening) {
+        [store beginReading];
+        [NSThread detachNewThreadSelector:@selector(readLibrary:) toTarget:self withObject:[store storagePath]];
+    } else {
+        [store loadOrSeedDemo];
+        [self performSelector:@selector(prepareText) withObject:nil afterDelay:1];
+    }
     fetcher = [[LRFeedFetcher alloc] initWithDelegate:self];
     visits = [NSMutableDictionary new]; positions = [NSMutableDictionary new];
     history = [NSUndoManager new];
@@ -1209,7 +1217,26 @@ static NSString *lrFullDateString(NSDate *date) {
     [self performSelector:@selector(openStartupItems) withObject:nil afterDelay:0];
 }
 - (void)openStartupItems {
-    if (![window isVisible]) return;
+    if (opening || ![window isVisible]) return;
+- (void)readLibrary:(NSString *)path {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    LRStore *reader = [[[LRStore alloc] initWithStoragePath:path] autorelease];
+    [reader loadOrSeedDemo];
+    [self performSelectorOnMainThread:@selector(readLibraryFrom:) withObject:reader waitUntilDone:NO];
+    [pool drain];
+}
+- (void)readLibraryFrom:(LRStore *)reader {
+    opening = NO;
+    [store adoptLibrary:reader];
+    [self reload];
+    NSString *article = [[NSUserDefaults standardUserDefaults] stringForKey:@"SelectArticle"];
+    if ([article length]) [self selectArticleMatching:article];
+    [self performSelector:@selector(prepareText) withObject:nil afterDelay:1];
+    [self openStartupItems];
+    NSArray *lists = [waitingLists autorelease];
+    waitingLists = nil;
+    for (NSString *path in lists) [self openOPMLFile:path];
+}
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSString *path = [ud stringForKey:@"ImportOPML"], *url = [ud stringForKey:@"SubscribeURL"];
     NSString *selArt = [ud stringForKey:@"SelectArticle"];
@@ -1275,6 +1302,10 @@ static NSString *lrFullDateString(NSDate *date) {
 - (void)openOPMLFile:(NSString *)path {
     if ([store libraryUnreadable] || ![path length]) return;
     [LMLoad open:path work:LMLoadBytes context:[NSNumber numberWithUnsignedLongLong:64ULL << 20] in:window
+    if (opening && [path length]) {
+        if (!waitingLists) waitingLists = [NSMutableArray new];
+        [waitingLists addObject:path];
+    }
           target:self action:@selector(opmlFileRead:)];
 }
 

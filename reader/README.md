@@ -25,7 +25,7 @@ Enter the address of a site or of its feed. When a page names a feed, Reader sub
 
 ## Local storage
 
-Reader keeps a private, unencrypted XML property list at `~/GNUstep/Library/LumenReader/Library.plist`. It includes cached content, markers, unsubscribed feeds and feed addresses. Treat the library and OPML exports as private, especially for feeds with secret query parameters. One writer locks the profile. Reading along and incoming feeds are written together within half a second on another thread, and closing writes what is left. Saves use a private staged file and sync the file and directory. A damaged or newer library stays untouched. Check the file and restore a backup before reopening. Each active feed retains up to 250 recent articles, keeping favorites even beyond that limit.
+Reader keeps a private, unencrypted XML property list at `~/GNUstep/Library/LumenReader/Library.plist`. It includes cached content, markers, unsubscribed feeds and feed addresses. Treat the library and OPML exports as private, especially for feeds with secret query parameters. One writer locks the profile. Reading along and incoming feeds are written together within half a second on another thread, and closing writes what is left. A library over 8 MB is read on another thread too: the window is there at once and says that it opens your feeds. Saves use a private staged file and sync the file and directory. A damaged or newer library stays untouched. Check the file and restore a backup before reopening. Each active feed retains up to 250 recent articles, keeping favorites even beyond that limit.
 
 ## Security Hardening
 
