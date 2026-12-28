@@ -7456,7 +7456,7 @@ static BOOL wholeState(id message) {
                 sBtn=[self button:@"Cancel" key:@"casting.pairCancel"];
             } else if (paired || number(dev,@"manual")) {
                 sBtn=[self button:@"Forget…" key:[@"casting.forget." stringByAppendingString:tid]];
-            } else if (isAirPlay && online && !active) {
+            } else if (isAirPlay && online && !active && number(dev,@"requiresPin")) {
                 sBtn=[self button:@"Pair" key:[@"casting.pair." stringByAppendingString:tid]];
             }
             NSString *rowKey=[@"cast.row." stringByAppendingString:tid];

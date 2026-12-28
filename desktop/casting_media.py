@@ -667,6 +667,18 @@ class ScreenCastPipeline:
             shutil.rmtree(self.hls_dir, ignore_errors=True)
 
 
+def still_video(photo: Path, video: Path) -> None:
+    """A photo as a few seconds of video, for a player that takes nothing else and is paused on it."""
+    made = subprocess.run(
+        ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-framerate', '5', '-i', str(photo),
+         '-vf', 'scale=w=min(iw\\,1920):h=min(ih\\,1080):force_original_aspect_ratio=decrease:force_divisible_by=2'
+                ':out_range=tv,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=4',
+         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-movflags', '+faststart', str(video)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30.0)
+    if made.returncode:
+        raise RuntimeError('That photo could not be read.')
+
+
 class MirroringProcess:
     """A mirroring sender in a process of its own: the media half of a Cast
     Streaming session (cast_streaming.py), which sends a burst of packets every

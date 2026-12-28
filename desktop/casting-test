@@ -63,6 +63,7 @@ podman run --rm --init --network=none --cpus=4 \
             python3 -B test_casting.py unit
             python3 -B -m unittest test_cast_streaming.py
             python3 -B -m unittest test_airplay_mirroring.py
+            python3 -B -m unittest test_airplay_playback.py
             python3 -B -m unittest test_runtime_isolation.py
         "
     '

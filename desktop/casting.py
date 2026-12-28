@@ -40,6 +40,7 @@ from casting_media import (
     route_local_ip,
     screencast_command,
     screencast_encoder_label,
+    still_video,
 )
 from casting_protocols import (
     PROTOCOL_LABELS,
@@ -845,6 +846,7 @@ class CastingService:
                 return
             if getattr(sess, 'gone', False) is True:
                 raise ConnectionError('The receiver left while the cast started')
+            self._accepted(target)
             params['attempt'].update(state='casting', status='Casting')
             if params['kind'] == 'screen':
                 if params['source_mode'] in ('screen', 'window'):
@@ -852,10 +854,14 @@ class CastingService:
                 if params['include_audio']:
                     self._apply_local_mute()
             self._emit_change()
+            if getattr(sess, 'ended', False):
+                self._on_session_event({'event': 'closed'}, session=sess)      # before anyone was listening
         except _CastStopped:
             pass
         except Exception as err:
             if self._session_info is params['attempt']:
+                if isinstance(err, airplay_mirroring.NotAccepted):
+                    err = self._not_accepted(target)
                 self._fail(target, err)
                 self.stop(quiet=True)
 
@@ -866,8 +872,9 @@ class CastingService:
             target,
             pairing_creds=self.pairings.get(target.id),
             on_save_pairing=lambda creds: self.pairings.set(target.id, creds),
-            on_event=self._on_session_event,
+            on_waiting=lambda: self._say_accept(target),
         )
+        sess.on_event = lambda ev: self._on_session_event(ev, session=sess)
         with _closed_on_failure(sess):
             try:
                 sess.connect(timeout=8.0)
@@ -1250,12 +1257,25 @@ class CastingService:
         if sess is None:
             sess = self._open_airplay(target, params)
         with _closed_on_failure(sess):
+            if image_bytes is not None and not sess.takes_photos:
+                url = self._serve_still(target, src_path)
+                sess.load_media(url)
+                sess.pause()
+                return sess
             sess.load_media(
                 url, ctype,
                 start_seconds=params['start_seconds'],
                 image_bytes=image_bytes,
             )
         return sess
+
+    def _serve_still(self, target: CastTarget, photo: Path) -> str:
+        folder = self.runtime_dir / f'still-{int(time.time() * 1000)}'
+        folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+        self._hls_dir = folder                  # goes when the cast does
+        still_video(photo, folder / 'photo.mp4')
+        self._media_server = CastMediaServer(local_ip=route_local_ip(target.host), allowed_peer_ip=target.host)
+        return self._media_server.register_file(folder / 'photo.mp4', content_type='video/mp4')
 
     def _call_on_pairing(self, req: dict | None) -> bool:
         if not self._stopped and self.on_pairing:
@@ -1394,6 +1414,9 @@ class CastingService:
                 self._session_info['position'] = ev['position']
             self._emit_change()
         elif kind == 'closed':
+            target = self._find_target(str(self._session_info.get('targetId') or ''))
+            if ev.get('failed') and target is not None:
+                self._fail(target, RuntimeError(f'{target.name} could not play this.'))
             self.stop(quiet=True)
 
     def stop(self, *, quiet: bool = False) -> None:

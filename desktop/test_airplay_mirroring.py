@@ -443,17 +443,21 @@ class StandInTelevision(StandInReceiver):
     AAC-ELD as televisions do. `refuses_sound` is a form it refuses all the
     same, as the description numbers it. `record_last` makes one that is started only
     after its streams. `volume` is what it reports, None for one that has none
-    to report."""
+    to report. `plays` makes one with a player for videos, which is told things
+    with `player` and says things through report()."""
 
     def __init__(self, *, code: str | None = None, order: str = 'session', connections: bool = False,
                  clock: str = 'NTP', features: int = TV_FEATURES, sound_formats: int | None = None,
                  refuses_sound: int = 0, record_last: bool = False, volume: float | None = -22.5,
-                 **options):
+                 plays: bool = False, **options):
         self.code = code
         self.asked, self.allowed = threading.Event(), threading.Event()
         self.allowed.set()                              # cleared, it waits for the person at it before it shows a code
         self.cast_allowed: bool | None = True           # None until the person at it has said whether this cast may start
         self.asked_to_cast = threading.Event()
+        self.plays = plays
+        self.player: list[dict] = []                    # what its player was told
+        self.reports: am.Sealed | None = None
         self.record_last = record_last
         self.recorded_before: list[str] = []            # the streams not yet set up when it was started
         self.refuses_sound = refuses_sound
@@ -512,13 +516,19 @@ class StandInTelevision(StandInReceiver):
             passing = step.get(crypto.TLV_FLAGS) == struct.pack('<I', crypto.HAP_FLAG_TRANSIENT)
             if passing and self.code:
                 return self._steps(2, refused)          # a code is not got round by asking for none
-            self._srp = crypto.HAPSRPServer('Pair-Setup', self.code if not passing else '')
+            self._in_passing = passing and not self.features & am.FEATURE_TELEVISION
+            if self._in_passing != (self.headers.get('x-apple-hkp') == '4'):
+                return 470, b'', ''
+            self._srp = crypto.HAPSRPServer('Pair-Setup', '3939' if self._in_passing else self.code or '')
             return self._steps(2, (crypto.TLV_SALT, self._srp.salt), (crypto.TLV_PUBLIC_KEY, self._srp.public_key))
         if state == 3:
             try:
                 proof = self._srp.verify_client(step[crypto.TLV_PUBLIC_KEY], step[crypto.TLV_PROOF])
             except ValueError:
                 return self._steps(4, refused)
+            if self._in_passing:                        # one of Apple's own: this is all, and lasts the session
+                self.paired = True
+                self._begin(self._srp.session_key)
             return self._steps(4, (crypto.TLV_PROOF, proof))
         key = self._srp.session_key
 
@@ -561,10 +571,13 @@ class StandInTelevision(StandInReceiver):
         if known is None or not crypto.ed25519_verify(known, their_x + name + our_x, theirs[crypto.TLV_SIGNATURE]):
             return self._steps(4, (crypto.TLV_ERROR, b'\x02'))
         self.paired = True
+        self._begin(secret)
+        return self._steps(4)
+
+    def _begin(self, secret: bytes) -> None:
         self._secret = secret
         ours = am.Sealed.control(secret)                # the sender's two keys, the other way round
         self._seal_next = am.Sealed(ours.read_key, ours.write_key)
-        return self._steps(4)
 
     # The session
 
@@ -637,6 +650,11 @@ class StandInTelevision(StandInReceiver):
                     self._threads.append(thread)
                     thread.start()
                     reply['streams'] = [{'type': 110, 'dataPort': self._data_listener.getsockname()[1]}]
+                elif stream['type'] == 130:
+                    if not self.plays or not self.record:
+                        return 501, b'', ''
+                    self.stream = stream
+                    reply['streams'] = [{'type': 130, 'streamID': 7}]
             return answer(reply)
         if method == 'RECORD':
             if not self.session or (self.record_last and not self.picture):
@@ -650,6 +668,10 @@ class StandInTelevision(StandInReceiver):
                                                                    'text/parameters')
         elif (method, path) == ('POST', '/feedback'):
             self.feedback += 1
+        elif (method, path) == ('POST', '/command'):
+            if self.headers.get('x-apple-streamid') != '7':
+                return 500, b'', ''
+            self.player.append(plistlib.loads(plistlib.loads(body)['params']['data']))
         elif method == 'TEARDOWN':
             self.torn_down.set()
         return 200, b'', ''
@@ -683,6 +705,12 @@ class StandInTelevision(StandInReceiver):
             self.clock_questions.append(question)
             self._clock_sock.sendto(b'\x80\xd3' + question[2:8] + question[24:32] + bytes(16), address)
 
+    def report(self, **what) -> None:
+        """Something its player says, on the connection it asks its questions on."""
+        body = plistlib.dumps({'params': {'data': plistlib.dumps(what, fmt=plistlib.FMT_BINARY)}}, fmt=plistlib.FMT_BINARY)
+        self._events_conn.sendall(self.reports.seal(
+            f'POST /command RTSP/1.0\r\nCSeq: 8\r\nContent-Length: {len(body)}\r\n\r\n'.encode() + body))
+
     def _send_an_event(self) -> None:
         """Ask the sender something on the connection it opens for that, as a
         television does about its clock and volume."""
@@ -706,6 +734,7 @@ class StandInTelevision(StandInReceiver):
             self.event_answers.append(answer.decode('latin-1'))
         except (OSError, am.AirPlayMirroringError):
             pass
+        self.reports = sealed
         self._events_conn = conn                        # held open, as a television holds it
 
 
@@ -1453,6 +1482,14 @@ class TelevisionTests(unittest.TestCase):
             self.assertEqual(later.requests[:3], ['GET /info', 'POST /pair-verify', 'POST /pair-verify'])
             self.assertEqual(sender.stop(), 0)
 
+    def test_a_mac_takes_a_cast_without_a_code(self):
+        receiver = self.television(features=MAC_FEATURES)
+        sender = self.sender(receiver)
+        self.assert_mirrors(receiver, sender)
+        self.assertEqual(receiver.requests[:4], ['GET /info', 'POST /pair-setup', 'POST /pair-setup', 'SETUP session'])
+        self.assertEqual(receiver.session['deviceID'], am.sender_id())
+        self.assertEqual(sender.stop(), 0)
+
     def test_a_mac_shows_its_code_once_though_it_does_not_say_that_it_wants_one(self):
         def mac():
             receiver = self.television(code='4826', features=MAC_FEATURES)
@@ -1462,7 +1499,7 @@ class TelevisionTests(unittest.TestCase):
         sender = self.sender(receiver)
         error = sender.wait_for('error')
         self.assertEqual((error or {}).get('code'), 'pairing', sender.events)
-        self.assertEqual(receiver.requests, ['GET /info'])              # going without would count as a wrong code
+        self.assertEqual(receiver.requests, ['GET /info', 'POST /pair-setup'])
         identity = asked_for_code('127.0.0.1', receiver.port).complete_pin_pairing('4826')
         later = mac()
         later._ed_private, later._ed_public = receiver._ed_private, receiver._ed_public
@@ -1537,7 +1574,6 @@ class TelevisionTests(unittest.TestCase):
         self.assertNotIn('waiting', [event.get('event') for event in sender.events])
         self.assertEqual(receiver.session['deviceID'], first)
         self.assertEqual(sender.stop(), 0)
-        self.assertNotEqual(am.device_id_of(am.new_identity()), first)
 
     def test_a_receiver_that_shows_no_code_says_with_what_it_answered(self):
         with self.assertRaises(am.CodeNotShown) as caught:

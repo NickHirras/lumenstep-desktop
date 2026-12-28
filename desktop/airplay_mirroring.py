@@ -35,9 +35,11 @@ of the sender's clock, and it plays each sample a fixed moment after that, so
 sound and picture stay together. It asks again for a packet that did not
 arrive.
 
-Apple's own receivers pair and take the picture as a television does. Tried on
-a Mac, which wants its code the first time whatever it announces, and which
-answers nobody but its owner's devices until its settings say otherwise.
+Apple's own receivers take the picture as a television does. Tried on a Mac,
+which answers nobody but its owner's devices until its settings say otherwise.
+From then on it pairs for one session without a code and asks the person at it
+whether to allow the cast instead. One that says it wants a code, or refuses to
+go without, shows it once as a television does.
 
 What a receiver announces does not say for certain what it takes, so it is
 asked. One that refuses a step on the way is left to the caller, who plays the
@@ -61,6 +63,7 @@ from collections import deque
 import ctypes
 import fcntl
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -581,13 +584,16 @@ class Control:
                 extra: tuple[str, ...] = ()) -> tuple[int, bytes]:
         self.send(method, path, body, content_type, extra)
         # Limited in size and in all the time it takes: a code is paired in the shell's own process.
-        deadline = time.monotonic() + SETUP_TIMEOUT * 2
+        # The time runs from its first bytes. Before those a person may have to be asked, and the
+        # socket's own timeout limits that.
+        deadline = None
         buf = b''
         while b'\r\n\r\n' not in buf:
             chunk = self.receive()
             if not chunk:
                 raise AirPlayMirroringError('The TV closed the connection.')
             buf += chunk
+            deadline = deadline or time.monotonic() + SETUP_TIMEOUT * 2
             if len(buf) > crypto.MAX_HEAD + crypto.MAX_BODY or time.monotonic() > deadline:
                 raise AirPlayMirroringError('The TV answered with something unexpected.')
         head, body = buf.split(b'\r\n\r\n', 1)
@@ -883,6 +889,7 @@ def pair(control: Control, *, required: bool) -> bytes | None:
 # --- Pairing with a television ---
 
 _TV_PAIRING = (f'X-Apple-HKP: {TV_PAIRING_KIND}',)
+_PAIRING_IN_PASSING = ('X-Apple-HKP: 4',)      # for one session, as Apple's own take it
 # X-Apple-PD: the picture's key comes from this exchange's secret.
 _TV_VERIFY = (*_TV_PAIRING, 'X-Apple-PD: 1')
 
@@ -1070,11 +1077,14 @@ def verify_identity(control: Control, identity: dict) -> bytes:
     return secret
 
 
-def device_id_of(identity: dict | None) -> str:
-    """The address a session goes by. It stays the same for one pairing: a Mac
-    that just accepted a cast does not ask again for the next few minutes."""
-    kept = (identity or {}).get('client_id')
-    raw = hashlib.sha256(str(kept).encode()).digest() if kept else secrets.token_bytes(6)
+def sender_id() -> str:
+    """The address this computer goes by, the same one each time: a Mac that
+    just accepted a cast does not ask again for the next few minutes."""
+    try:
+        with open('/etc/machine-id', 'rb') as file:
+            raw = hmac.digest(file.read().strip(), f'org.lumenstep.casting {os.getuid()}'.encode(), 'sha256')
+    except OSError:
+        raw = secrets.token_bytes(6)
     return ':'.join(f'{b:02X}' for b in bytes([raw[0] & 0xFE | 0x02]) + raw[1:6])
 
 
@@ -1108,23 +1118,46 @@ def start_session(control: Control, url: str, session: dict, info: dict, waiting
 
 
 def pair_television(control: Control, info: dict, identity: dict | None) -> bytes:
-    """The session's secret, from the identity kept for this television or, for
-    one that asks for no code, from one made on the spot."""
-    # Apple's own want a code the first time also when they do not say so, as a Mac open to anyone
-    # on its network, and count going without one as a wrong code.
-    wants_code = (bool(int(info.get('statusFlags') or 0) & (STATUS_PIN_REQUIRED | STATUS_PAIR_ONCE))
-                  or not int(info.get('features') or 0) & FEATURE_TELEVISION)
+    """The session's secret, from the identity kept for this receiver or, for
+    one that asks for no code, from a pairing that lasts the session."""
+    television = bool(int(info.get('features') or 0) & FEATURE_TELEVISION)
+    asks = bool(int(info.get('statusFlags') or 0) & (STATUS_PIN_REQUIRED | STATUS_PAIR_ONCE))
     if identity:
         try:
             return verify_identity(control, identity)
         except Refused:
             raise PairingNeeded('The TV no longer knows this computer.') from None
-    if wants_code:
+    if asks:
         raise PairingNeeded('The TV shows a code the first time.')
+    if not television:
+        try:
+            return _pair_in_passing(control)
+        except Refused:
+            raise PairingNeeded('The TV shows a code the first time.') from None
     try:
         return verify_identity(control, _pair_setup(control, None))
     except Refused as err:
         raise MirroringUnavailable(str(err)) from None
+
+
+def _pair_in_passing(control: Control) -> bytes:
+    """Pair with one of Apple's own for this session alone, with the password
+    they all have for that. Who may cast is asked at the receiver, not here."""
+    reply = _pairing_step(control, '/pair-setup', [
+        (crypto.TLV_METHOD, b'\x00'), (crypto.TLV_STATE, b'\x01'),
+        (crypto.TLV_FLAGS, struct.pack('<I', crypto.HAP_FLAG_TRANSIENT)),
+    ], _PAIRING_IN_PASSING)
+    srp = crypto.HAPSRPClient('Pair-Setup', '3939')
+    try:
+        proof = srp.process_challenge(reply[crypto.TLV_SALT], reply[crypto.TLV_PUBLIC_KEY])
+    except (KeyError, ValueError):
+        raise AirPlayMirroringError('The TV answered with something unexpected.') from None
+    reply = _pairing_step(control, '/pair-setup', [
+        (crypto.TLV_STATE, b'\x03'), (crypto.TLV_PUBLIC_KEY, srp.public_key), (crypto.TLV_PROOF, proof),
+    ], _PAIRING_IN_PASSING)
+    if not srp.verify_server(reply.get(crypto.TLV_PROOF, b'')):
+        raise AirPlayMirroringError('The TV answered with something unexpected.')
+    return srp.session_key
 
 
 def send_key(control: Control) -> None:
@@ -1484,7 +1517,7 @@ def open_link(host: str, port: int, *, name: str = 'LumenStep', identity: dict |
     With `sound`, the link carries what plays on this computer too, where the
     receiver takes it (Link.sound). `waiting` is called when the receiver asks
     the person at it whether to allow this."""
-    device_id = device_id_of(identity)
+    device_id = sender_id()
     opening = _Opening(Control(host, port, device_id=device_id))
     try:
         info = read_info(opening.control)

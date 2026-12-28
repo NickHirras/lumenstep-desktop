@@ -875,6 +875,30 @@ class HostileDeviceTests(unittest.TestCase):
         threading.Thread(target=serve, daemon=True).start()
         return server.getsockname()[1]
 
+    def test_a_person_who_is_asked_may_take_longer_than_an_answer_may(self):
+        server = socket.create_server(('127.0.0.1', 0))
+        self.addCleanup(server.close)
+
+        def accept_late():
+            for _ in range(2):
+                conn, _ = server.accept()
+                with conn:
+                    conn.recv(4096)
+                    time.sleep(0.6)
+                    for piece in (b'RTSP/1.0 200 OK\r\n', b'Content-Length: 2\r\n\r\nok'):
+                        conn.sendall(piece)
+                        time.sleep(0.05)
+
+        threading.Thread(target=accept_late, daemon=True).start()
+        mirroring = airplay_receiver.am
+        with patch.object(proto, 'HTTP_SECONDS', 0.2), patch.object(mirroring, 'SETUP_TIMEOUT', 0.1):
+            with socket.create_connection(server.getsockname(), timeout=5.0) as sock:
+                code, _, body = proto._http_request(sock, 'POST', '/pair-pin-start')
+            self.assertEqual((code, body), (200, b'ok'))
+            control = mirroring.Control(*server.getsockname(), device_id='02:00:00:00:00:01', timeout=5.0)
+            self.addCleanup(control.sock.close)
+            self.assertEqual(control.request('POST', '/pair-pin-start'), (200, b'ok'))
+
     def test_an_airplay_answer_that_makes_no_sense_is_no_answer(self):
         for reply in (b'HTTP/1.1\r\n\r\n', b'HTTP/1.1 200 OK\r\nContent-Length: many\r\n\r\n',
                       b'HTTP/1.1 200 OK\r\nContent-Length: 999999999\r\n\r\n', b'x' * 200000):
@@ -998,9 +1022,10 @@ class HostileDeviceTests(unittest.TestCase):
         target = proto.CastTarget(id='cast:x', name='Den TV', protocol='googlecast', host='127.0.0.1',
                                   port=8009, transport='lan', category='tv')
         params = dict(source='http://192.0.2.1/a.mp4', content_type='video/mp4', title='a', subtitle='',
-                      is_live=False, start_seconds=0.0)
+                      is_live=False, start_seconds=0.0, kind='media', attempt={'state': 'connecting'})
+        svc._session_info = params['attempt']
         with patch.object(casting, 'GoogleCastSession', Leaves):
-            svc._run_start_media(target, params)
+            svc._run_start(target, params)
         self.assertEqual(ended, [True])
         self.assertEqual(svc.error, 'Den TV stopped answering. Check that it is on and on the same network, '
                                     'then try again.')
@@ -1696,6 +1721,7 @@ class CastingUnitTests(unittest.TestCase):
             typed('4826')
             self.assertTrue(television.wait_for(lambda: svc.pairings.paired_ids() == {'tv-1'}))
             self.assertTrue(television.wait_for(lambda: svc.snapshot()['note'] == 'Paired with Living Room TV.'))
+            svc._pool.shutdown(wait=True)           # it writes its state to the folder that goes now
 
     def test_a_mac_that_asks_its_owner_is_waited_for_until_somebody_gives_up(self):
         with tempfile.TemporaryDirectory() as tmp:

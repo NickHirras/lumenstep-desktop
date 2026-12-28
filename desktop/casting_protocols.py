@@ -24,6 +24,7 @@ from urllib.parse import quote, urlsplit
 import uuid
 
 import airplay_mirroring
+import airplay_playback
 import cast_streaming
 import casting_crypto as crypto
 from casting_media import QUALITY_PRESETS, ScreenCastPipeline, route_local_ip
@@ -1163,13 +1164,19 @@ def _http_request(
         return code, resp_hdrs, resp_body
     assert isinstance(sock, socket.socket)
     # The answer's size and the whole time it may take are limited: a device can
-    # send without end, or a byte at a time so that no single wait runs out.
-    deadline = time.monotonic() + HTTP_SECONDS
+    # send without end, or a byte at a time so that no single wait runs out. The
+    # time runs from its first bytes: before those a person may have to be asked,
+    # and the socket's own timeout is what limits that.
+    deadline = None
 
     def more(limit: int) -> bytes:
-        if time.monotonic() > deadline:
+        nonlocal deadline
+        if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError('The answer took too long')
-        return sock.recv(limit)
+        chunk = sock.recv(limit)
+        if deadline is None:
+            deadline = time.monotonic() + HTTP_SECONDS
+        return chunk
 
     buf = bytearray()
     while b'\r\n\r\n' not in buf:
@@ -1222,8 +1229,12 @@ class AirPlay2Session:
         pairing_creds: dict | None = None,
         on_save_pairing: Callable[[dict], None] | None = None,
         on_event: Callable[[dict], None] | None = None,
+        on_waiting: Callable[[], None] | None = None,
     ):
         self.target = target
+        self.on_waiting = on_waiting            # the receiver asks the person at it whether to allow this
+        self.features = target.features
+        self._player: airplay_playback.Playback | None = None
         self.pairing_creds = dict(pairing_creds) if pairing_creds else None
         self.on_save_pairing = on_save_pairing
         self.on_event = on_event
@@ -1270,6 +1281,12 @@ class AirPlay2Session:
         except Exception:
             info = None
 
+        self.features = _number(info, 'features') or self.features
+        if airplay_mirroring.is_television(self.features):
+            if self._open_player():
+                return
+            self._raw_sock = socket.create_connection((self.target.host, self.target.port), timeout=timeout)
+
         flags = _number(info, 'statusFlags')
         requires_pin = self.target.requires_pin or bool(flags & AIRPLAY_CODE_FLAGS)
 
@@ -1292,6 +1309,35 @@ class AirPlay2Session:
         except Exception:
             # Receiver declined transient pairing: it wants the code on its screen.
             raise PairingRequiredError(f'Enter the 4-digit AirPlay code shown on {self.target.name}.')
+
+    def _open_player(self) -> bool:
+        """Open a session of the kind a mirrored screen has, in which videos
+        play. False where the receiver takes none, and POST /play is what is left."""
+        if self._stopped:
+            raise ConnectionError('AirPlay playback was stopped')
+        self._hang_up()                         # it has a connection of its own
+        player = airplay_playback.Playback(
+            self.target.host, self.target.port, self.pairing_creds, name=socket.gethostname() or 'LumenStep',
+            on_event=self.on_event, waiting=self.on_waiting)
+        self._player = player
+        try:
+            player.open()
+        except (airplay_playback.PlaybackUnavailable, airplay_mirroring.MirroringUnavailable):
+            self._player = None
+            return False
+        except airplay_mirroring.PairingNeeded:
+            self._player = None
+            raise PairingRequiredError(f'Enter the 4-digit AirPlay code shown on {self.target.name}.') from None
+        self._active = True
+        return True
+
+    @property
+    def ended(self) -> bool:
+        return self._player is not None and self._player.ended
+
+    @property
+    def takes_photos(self) -> bool:
+        return self._player is None
 
     def begin_pin_pairing(self) -> None:
         """Have the receiver show its code, which may first ask the person at it
@@ -1391,6 +1437,10 @@ class AirPlay2Session:
         self.pairing_creds = creds
         if self.on_save_pairing:
             self.on_save_pairing(creds)
+        if airplay_mirroring.is_television(self.features):
+            if self._open_player():
+                return creds
+            self._raw_sock = socket.create_connection((self.target.host, self.target.port), timeout=5.0)
         self._pair_verify(creds)
         self._open_reverse()
         self._active = True
@@ -1402,7 +1452,8 @@ class AirPlay2Session:
             (crypto.TLV_STATE, b'\x01'),
             (crypto.TLV_FLAGS, bytes([crypto.HAP_FLAG_TRANSIENT])),
         ])
-        code, _, body = self._req('POST', '/pair-setup', headers={'Content-Type': 'application/octet-stream'}, body=m1)
+        kind = {'Content-Type': 'application/octet-stream', 'X-Apple-HKP': '4'}     # pairing for one session
+        code, _, body = self._req('POST', '/pair-setup', headers=kind, body=m1)
         if code != 200:
             raise RuntimeError(f'Transient pair-setup failed (HTTP {code})')
         m2 = crypto.tlv8_decode(body)
@@ -1415,7 +1466,7 @@ class AirPlay2Session:
             (crypto.TLV_PUBLIC_KEY, srp.public_key),
             (crypto.TLV_PROOF, m1_proof),
         ])
-        code, _, body = self._req('POST', '/pair-setup', headers={'Content-Type': 'application/octet-stream'}, body=m3)
+        code, _, body = self._req('POST', '/pair-setup', headers=kind, body=m3)
         if code != 200:
             raise RuntimeError(f'Transient pair-setup M3 failed (HTTP {code})')
         m4 = crypto.tlv8_decode(body)
@@ -1481,6 +1532,9 @@ class AirPlay2Session:
                    start_seconds: float = 0.0, image_bytes: bytes | None = None, **_) -> None:
         if self.target.transport == 'raop':
             return
+        if self._player is not None:
+            self._player.play(url, start_seconds)
+            return
         if image_bytes is not None:
             code, _, _ = self._req('PUT', '/photo', headers={'Content-Type': content_type}, body=image_bytes)
             if code >= 400:
@@ -1499,18 +1553,26 @@ class AirPlay2Session:
             raise RuntimeError(f'AirPlay play failed (HTTP {code})')
 
     def play(self) -> None:
-        if self._active and self.target.transport != 'raop':
+        if self._player is not None:
+            self._player.set_rate(1.0)
+        elif self._active and self.target.transport != 'raop':
             self._req('POST', '/rate?value=1.000000')
 
     def pause(self) -> None:
-        if self._active and self.target.transport != 'raop':
+        if self._player is not None:
+            self._player.set_rate(0.0)
+        elif self._active and self.target.transport != 'raop':
             self._req('POST', '/rate?value=0.000000')
 
     def seek(self, seconds: float) -> None:
-        if self._active and self.target.transport != 'raop':
+        if self._player is not None:
+            self._player.seek(seconds)
+        elif self._active and self.target.transport != 'raop':
             self._req('POST', f'/scrub?position={max(0.0, float(seconds)):.6f}')
 
     def poll_position(self) -> float | None:
+        if self._player is not None:
+            return self._player.position()
         if not self._active or self.target.transport == 'raop':
             return None
         try:
@@ -1528,7 +1590,10 @@ class AirPlay2Session:
             return
         vol_db = -144.0 if (muted or level_pct <= 0) else (-30.0 + (float(level_pct) / 100.0) * 30.0)
         try:
-            self._req('POST', f'/volume?volume={vol_db:.2f}')
+            if self._player is not None:
+                self._player.set_volume(vol_db, bool(muted or level_pct <= 0))
+            else:
+                self._req('POST', f'/volume?volume={vol_db:.2f}')
         except Exception:
             pass
 
@@ -1540,13 +1605,18 @@ class AirPlay2Session:
             except OSError:
                 pass
             self._raop_module_id = None
-        if self._active and self.target.transport != 'raop':
+        self._stopped = True
+        if self._player is not None:
+            self._player.stop()
+        elif self._active and self.target.transport != 'raop':
             try:
                 self._req('POST', '/stop')
             except Exception:
                 pass
         self._active = False
-        self._stopped = True
+        self._hang_up()
+
+    def _hang_up(self) -> None:
         if self._raw_sock is not None:
             airplay_mirroring.hang_up(self._raw_sock)       # another thread may be waiting on it
         for attr in ('_enc_sock', '_raw_sock', '_rev_sock'):

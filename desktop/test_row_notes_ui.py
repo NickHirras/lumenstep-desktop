@@ -334,7 +334,7 @@ def check_casting(d):
     page.strip()
     page.shot('casting')
     # A device that would not be paired with says why under itself, and what is about no device stays in the strip.
-    devices = [dict(id=f'airplay:{n}', name=name, protocol='airplay2', protocolLabel='AirPlay 2', online=True)
+    devices = [dict(id=f'airplay:{n}', name=name, protocol='airplay2', protocolLabel='AirPlay 2', online=True, requiresPin=True)
                for n, name in enumerate(('Sample’s MacBook Pro', 'Living Room TV'))]
     refused = 'Sample’s MacBook Pro only accepts its owner’s Apple devices.'
     page.show(casting=dict(casting, devices=devices))
