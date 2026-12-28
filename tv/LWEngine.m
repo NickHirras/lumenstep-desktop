@@ -1722,6 +1722,8 @@ static double gLWStallSeconds = 12.0;
 static double gLWConnectSeconds = 25.0;
 static double gLWRetrySeconds = 1.0;
 
+NSString * const LWEngineWillBeginNotification = @"LWEngineWillBegin";
+
 @implementation LWStreamEngine
 
 + (void)setStallSeconds:(double)stall connectSeconds:(double)connect retrySeconds:(double)retry
@@ -2295,6 +2297,7 @@ static double gLWRetrySeconds = 1.0;
 
 - (BOOL)openNormalizedURI:(NSString *)normalizedURI autoPlay:(BOOL)autoPlay
 {
+    [[NSNotificationCenter defaultCenter] postNotificationName:LWEngineWillBeginNotification object:self];
     int queued = 0, busy = 0, stuck = 0, active = 0;
     lwQueryTeardownStats(&queued, &busy, &stuck, &active);
 
@@ -2329,6 +2332,7 @@ static double gLWRetrySeconds = 1.0;
 
 - (void)play
 {
+    [[NSNotificationCenter defaultCenter] postNotificationName:LWEngineWillBeginNotification object:self];
     if (hasDeferredOpen) {
         deferredAutoPlay = YES;
         state = LWPlayerConnecting;

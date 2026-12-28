@@ -4,6 +4,9 @@
 #import <AppKit/AppKit.h>
 #import "LWModels.h"
 
+// Something is about to play. Poll often from here on.
+extern NSString * const LWEngineWillBeginNotification;
+
 typedef enum {
     LWPlayerStopped = 0,
     LWPlayerConnecting = 1,

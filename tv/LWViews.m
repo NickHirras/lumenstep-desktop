@@ -4096,18 +4096,26 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [self seedDefaultSourceIfNeeded];
 }
 
-// Thirty times a second while there is a picture to keep up with. Otherwise often enough for the media keys.
+// Thirty times a second while there is a picture to keep up with, ten while something plays or records out of sight.
+// With nothing on, the engine says when it begins.
 #define LW_POLL_SHOWING 0.033
 #define LW_POLL_RESTING 0.1
+#define LW_POLL_IDLE 1.0
 
 - (void)startPlaybackServices {
     if (pollTimer) return;
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     [center addObserver:self selector:@selector(appearanceDidChange:) name:LMAppearanceDidChangeNotification object:nil];
     [center addObserver:self selector:@selector(appearanceDidChange:) name:GSThemeDidActivateNotification object:nil];
+    [center addObserver:self selector:@selector(playbackBegins:) name:LWEngineWillBeginNotification object:engine];
     [[LMLifetime shared] handleTerminationOnMainThread];
     mprisSession = LWStartMediaSession(self);
     [self pollEvery:LW_POLL_SHOWING];
+}
+
+- (void)playbackBegins:(NSNotification *)note {
+    (void)note;
+    if (pollTimer) [self pollEvery:LW_POLL_SHOWING];
 }
 
 - (void)pollEvery:(NSTimeInterval)seconds {
@@ -5304,6 +5312,7 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
         [self showToast:err ?: @"Could not start recording"];
         return;
     }
+    [self pollEvery:LW_POLL_RESTING];
     [library addOrUpdateRecording:rec];
     [self showToast:[NSString stringWithFormat:@"Recording %@", [channel name] ?: @"channel"]];
     [self reloadAllData];
@@ -5413,7 +5422,9 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     [self updateMoviePlayback];
     BOOL shown = [self isPictureShown];
     [engine setVideoHidden:!shown];
-    [self pollEvery:(shown && ([engine isPlaying] || [self isPlaybackConnecting])) ? LW_POLL_SHOWING : LW_POLL_RESTING];
+    BOOL on = [engine isPlaying] || [self isPlaybackConnecting];
+    [self pollEvery:on && shown ? LW_POLL_SHOWING
+        : on || [engine isPaused] || [recorder isRecording] ? LW_POLL_RESTING : LW_POLL_IDLE];
     BOOL recChanged = [recorder poll];
     LWRootView *root = [self rootView];
 
