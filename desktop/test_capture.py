@@ -832,6 +832,95 @@ class CaptureUnitTests(unittest.TestCase):
             self.assertIn('Low disk space', svc._low_disk_notice)
             svc.stop_recording.assert_called_once_with(interrupted=False)
 
+    def _finish(self, tmp, segments, *, state='recording', interrupted=False, usable=True, joined=True):
+        svc = capture.Capture.__new__(capture.Capture)
+        svc.state, svc.desktop, svc._resume_prompt_mode = state, None, None
+        svc.screencopy_proc = svc.ffmpeg_proc = None if state == 'paused' else Mock(poll=Mock(return_value=0), returncode=0)
+        svc._pause_done, svc._pause_ok = None, True
+        svc.active_record_path, svc._record_segments = segments[0], segments
+        svc._low_disk_notice = ''
+        svc._saved, svc._failed, svc._set_state = Mock(), Mock(), Mock()
+        svc._dismiss_resume_prompt = svc._stop_audio_output_follower = svc._sync_live_previews = Mock()
+        told = threading.Event()
+        with patch.object(capture, 'usable_recording', return_value=usable), \
+                patch.object(capture, 'concat_recording_segments',
+                             side_effect=lambda parts, out: joined or len(parts) == 1), \
+                patch.object(capture.GLib, 'idle_add', side_effect=lambda fn, *a: (fn(*a), told.set())):
+            svc.stop_recording(interrupted=interrupted)
+            self.assertTrue(told.wait(3))
+        return svc
+
+    def test_a_recording_that_cannot_be_joined_is_not_left_hidden(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parts = [Path(tmp, 'Screencast.mp4'), Path(tmp, '.Screencast.part001.mp4'), Path(tmp, '.Screencast.part002.mp4')]
+            for part in parts:
+                part.write_bytes(b'footage')
+            Path(tmp, 'Screencast (part 2).mp4').write_bytes(b'mine')
+            svc = self._finish(tmp, parts, state='paused', joined=False)
+            svc._failed.assert_not_called()
+            self.assertIn('3 parts', svc._saved.call_args.kwargs['detail'])
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), [
+                'Screencast (part 2).mp4', 'Screencast (part 3).mp4', 'Screencast (part 4).mp4', 'Screencast.mp4'])
+            self.assertEqual(Path(tmp, 'Screencast (part 2).mp4').read_bytes(), b'mine')
+
+    def test_an_interrupted_recording_is_saved_when_it_can_be_played(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            part = Path(tmp, 'Screencast.mp4')
+            part.write_bytes(b'footage')
+            svc = self._finish(tmp, [part], interrupted=True)
+            svc._saved.assert_called_once()
+            svc = self._finish(tmp, [part], interrupted=True, usable=False)
+            svc._saved.assert_not_called()
+            svc._failed.assert_called_once()
+
+    def test_the_recorder_stops_with_the_shell(self):
+        # A shell that dies has no stop button left, and the microphone would stay on.
+        code = ('import subprocess, sys; sys.path.insert(0, sys.argv[1]); import capture; '
+                'p = subprocess.Popen(["sleep", "30"], preexec_fn=capture._end_with_shell); '
+                'print(p.pid, flush=True); sys.stdin.read()')
+        shell = subprocess.Popen([sys.executable, '-B', '-c', code, str(Path(__file__).parent)],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        pid = int(shell.stdout.readline())
+        self.assertTrue(Path(f'/proc/{pid}').exists())
+        shell.kill()
+        shell.communicate()
+        deadline = time.monotonic() + 3
+        while Path(f'/proc/{pid}').exists() and Path(f'/proc/{pid}/stat').read_text().split()[2] != 'Z':
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
+
+    def test_locking_during_inspect_neither_sticks_nor_copies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = capture.Capture.__new__(capture.Capture)
+            svc.runtime, svc.stopped, svc.state = Path(tmp), False, 'idle'
+            svc._inspect_gen = svc._inspect_running = svc.inspect_seq = 0
+            svc.last_inspect = svc.last_inspect_png = svc.channel = svc.preparing = svc.pending_timer = svc.overlay = None
+            svc.desktop = None
+            svc._starting_capture = False
+            svc._scroll_abort_event = svc._scroll_stop_event = threading.Event()
+            svc._helper_binary = lambda: Path('/none')
+            svc._set_state = lambda state, *a: setattr(svc, 'state', state)
+            svc.restore_privacy = svc._dismiss_resume_prompt = svc._sync_live_previews = Mock()
+            jobs = []
+            svc.pool = Mock(submit=lambda work: Mock(add_done_callback=lambda done: jobs.append((work, done))))
+            answer = Mock()
+            svc.run_cli_inspect(mode='screen', region=None, output_name=None, outputs=[], copy=True, on_done=answer)
+            self.assertEqual(svc.state, 'capturing')
+            (svc.runtime / 'locked').touch()
+            with patch.dict(os.environ, {'LUMEN_RUN': tmp}), \
+                    patch.object(capture.GLib, 'idle_add', side_effect=lambda fn, *a: fn(*a)), \
+                    patch.object(capture, 'capture_inspect_png'), \
+                    patch.object(capture, 'inspect_image', return_value=dict(
+                        text='secret', codes=[], dominant_hex='#000', width=1, height=1)), \
+                    patch.object(capture, 'copy_text_to_clipboard') as copy:
+                svc._lock_changed(None, None, None, capture.Gio.FileMonitorEvent.CREATED)
+                self.assertEqual(svc.state, 'idle')
+                work, done = jobs[0]
+                reply = work()
+                done(Mock(exception=lambda: None, result=lambda: reply))
+                copy.assert_not_called()
+            self.assertIn('locked', answer.call_args.args[0]['error'])
+
     def test_pause_resume_state_machine_and_elapsed_clock(self):
         with tempfile.TemporaryDirectory() as tmp:
             out_path = Path(tmp) / 'demo.mp4'

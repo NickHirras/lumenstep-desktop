@@ -2469,6 +2469,39 @@ def concat_recording_segments(
             merged_tmp.unlink(missing_ok=True)
 
 
+def reveal_recording_segments(segments: list[Path], out_path: Path) -> list[Path]:
+    """Give the parts of a recording that could not be joined names a person can find.
+
+    Joining needs as much room again as the recording. When the disk is what ran out,
+    the parts stay where they are and only stop being hidden files.
+    """
+    kept = []
+    for segment in segments:
+        if not segment.is_file() or segment.stat().st_size == 0:
+            continue
+        if segment != out_path:
+            number = len(kept) + 1
+            target = out_path.with_name(f'{out_path.stem} (part {number}).mp4')
+            while os.path.lexists(target):
+                number += 1
+                target = out_path.with_name(f'{out_path.stem} (part {number}).mp4')
+            try:
+                segment.rename(target)
+            except OSError:
+                continue
+            segment = target
+        kept.append(segment)
+    return kept
+
+
+_LIBC = ctypes.CDLL(None, use_errno=True)
+
+
+def _end_with_shell():
+    """Runs in the recorder before it starts. It must not outlive the shell and its stop button."""
+    _LIBC.prctl(1, signal.SIGINT)   # PR_SET_PDEATHSIG
+
+
 WEBCAM_PRESET_WIDTHS = (176, 240, 336)
 WEBCAM_MIN_WIDTH = 128
 WEBCAM_MAX_WIDTH = 480
@@ -3360,6 +3393,7 @@ class Capture:
         self.last_inspect_png: bytes | None = None
         self.inspect_seq = 0
         self._inspect_gen = 0
+        self._inspect_running = 0
         self.copy_error = ''
 
         self._starting_capture = False
@@ -3452,7 +3486,7 @@ class Capture:
             elif self.state == 'scrolling':
                 self.status_note = ''
                 self.error = False
-            elif self.state == 'inspecting':
+            elif self.state == 'inspecting' or (self.state == 'capturing' and self._inspect_running):
                 self.status_note = ''
                 self.error = False
                 self._set_state('idle')
@@ -5003,6 +5037,9 @@ class Capture:
                     final_img.save(out_stream, format='PNG')
                 if not tmp_path.is_file() or tmp_path.stat().st_size == 0:
                     raise RuntimeError('Empty stitched screenshot')
+                if abort_ev.is_set() or self.locked() or self.stopped:
+                    tmp_path.unlink(missing_ok=True)
+                    return None
                 publish_screenshot(tmp_path, out_path)
                 if shutter_wav:
                     play_shutter_sound(shutter_wav)
@@ -5539,7 +5576,7 @@ class Capture:
 
     def _run_inspect(self, region, output_name):
         gen = self._inspect_gen + 1
-        self._inspect_gen = gen
+        self._inspect_gen = self._inspect_running = gen
         mode = self.prefs['mode']
         outputs = list(self.outputs)
         helper = self._helper_binary()
@@ -5572,7 +5609,7 @@ class Capture:
                 result = inspect_image(tmp_path)
                 copied_note = ''
                 copy_failed = False
-                if auto_copy and result.get('text'):
+                if auto_copy and result.get('text') and gen == self._inspect_gen and not self.locked():
                     if copy_text_to_clipboard(result['text']):
                         copied_note = ' · Text copied.'
                     else:
@@ -5583,6 +5620,8 @@ class Capture:
                 tmp_path.unlink(missing_ok=True)
 
         def done(future):
+            if self._inspect_running == gen:
+                self._inspect_running = 0
             if gen != self._inspect_gen or self.stopped:
                 return
             if self.locked():
@@ -5620,7 +5659,7 @@ class Capture:
             if Gdk is not None and Gdk.Display.get_default() is not None:
                 Gdk.Display.get_default().sync()
         gen = self._inspect_gen + 1
-        self._inspect_gen = gen
+        self._inspect_gen = self._inspect_running = gen
         helper = self._helper_binary()
         self._set_state('capturing')
 
@@ -5652,6 +5691,8 @@ class Capture:
                 }
                 if copy:
                     to_copy = result['text'] or (result['codes'][0]['data'] if result['codes'] else result['dominant_hex'])
+                    if gen != self._inspect_gen or self.locked():
+                        return {'error': 'Session locked. Unlock before using capture.'}
                     if to_copy and not copy_text_to_clipboard(to_copy):
                         reply['error'] = 'Inspected, but could not copy to clipboard.'
                 return reply
@@ -5659,13 +5700,15 @@ class Capture:
                 tmp_path.unlink(missing_ok=True)
 
         def done(future):
-            if gen != self._inspect_gen:
-                return
-            self._set_state('idle')
-            if self.locked():
+            if self._inspect_running == gen:
+                self._inspect_running = 0
+            if gen == self._inspect_gen:
+                self._set_state('idle')
+            if gen != self._inspect_gen or self.locked():
                 on_done({'error': 'Session locked. Unlock before using capture.'})
             elif future.exception():
-                on_done({'error': f'Inspect failed. {future.exception()}'})
+                print('Inspect failed:', future.exception(), file=sys.stderr, flush=True)
+                on_done({'error': 'Inspect failed. Check the target and try again.'})
             else:
                 on_done(future.result())
 
@@ -5744,7 +5787,7 @@ class Capture:
         try:
             log_file = log_path.open('a' if append_log else 'w')
             self.screencopy_proc = subprocess.Popen(
-                sc_cmd, stdout=subprocess.PIPE, stderr=log_file
+                sc_cmd, stdout=subprocess.PIPE, stderr=log_file, preexec_fn=_end_with_shell
             )
             self.ffmpeg_proc = subprocess.Popen(
                 ff_cmd, stdin=self.screencopy_proc.stdout,
@@ -6226,7 +6269,7 @@ class Capture:
         self._sync_live_previews()
 
         def finalize():
-            saved = None
+            saved, note = None, ''
             try:
                 if was_paused:
                     if pause_ev is not None:
@@ -6252,32 +6295,35 @@ class Capture:
                                 ff.kill()
                                 ff.wait()
                     seg_ok = bool(not interrupted and ff and ff.returncode == 0 and sc and sc.returncode == 0)
-                salvaged = False
                 if seg_ok and out_path:
                     if len(segments) <= 1:
                         if usable_recording(out_path):
                             saved = out_path
                     elif concat_recording_segments(segments, out_path):
                         saved = out_path
-                elif out_path and len(segments) > 1:
+                    elif parts := reveal_recording_segments(segments, out_path):
+                        saved = parts[0]
+                        note = f'in {len(parts)} parts, which could not be joined'
+                elif out_path and segments:
                     # If a later resumed segment was interrupted, salvage earlier completed
                     # segments cleanly into out_path and drop any empty trailing fragment.
                     valid_segs = [s for s in segments if usable_recording(s)]
                     for s in segments:
                         if s not in valid_segs and s != out_path:
                             s.unlink(missing_ok=True)
+                    note = 'interrupted — saved completed portion'
                     if valid_segs and concat_recording_segments(valid_segs, out_path):
                         saved = out_path
-                        salvaged = True
-            except Exception:
+                    elif parts := reveal_recording_segments(valid_segs, out_path):
+                        saved = parts[0]
+            except Exception as exc:
+                print('Could not finish the recording:', exc, file=sys.stderr, flush=True)
                 saved = None
-                salvaged = False
-            GLib.idle_add(done, saved, salvaged)
+            GLib.idle_add(done, saved, note)
 
-        def done(saved, salvaged=False):
+        def done(saved, note):
             if saved:
-                detail = 'interrupted — saved completed portion' if salvaged else ''
-                self._saved(saved, detail=detail)
+                self._saved(saved, detail=note)
             else:
                 self._low_disk_notice = ''
                 self._failed('Recording incomplete. Check the save folder for a recoverable file.')
@@ -6306,6 +6352,10 @@ class Capture:
             self.overlay._finish(None)
         self._dismiss_resume_prompt()
         self._cleanup_recording_procs()
+        if self.active_record_path and len(self._record_segments) > 1:
+            # There is no time to join them while the session ends.
+            reveal_recording_segments(self._record_segments, self.active_record_path)
+            self._record_segments = []
         self._starting_capture = False
         self._stop_mic_monitor()
         if self.webcam_stage is not None:

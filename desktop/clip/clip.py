@@ -2,6 +2,8 @@
 """One cancellable local media request. stdout carries newline-delimited JSON."""
 import base64
 from contextlib import contextmanager
+import ctypes
+import errno
 import json
 import math
 import os
@@ -173,13 +175,26 @@ def save(source, fd, token, media, start, end, crop):
             suffix = "" if n == 1 else f" {n}"
             target = source.with_name(f"{source.stem} - Clip{suffix}.mp4")
             try:
-                os.link(output, target)
+                publish(output, target)
             except FileExistsError:
                 continue
-            output.unlink()
             send(saved=str(target), token=identity(target.stat()))
             return
         raise ClipError("Too many copies. Move older clips and try again.")
+
+
+def publish(source, target):
+    """Give the finished copy its name, never in place of a file that has it.
+
+    A USB stick or a memory card often cannot hold two names for one file.
+    """
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename and rename(-100, os.fsencode(source), -100, os.fsencode(target), 1) == 0:  # RENAME_NOREPLACE
+        return
+    if rename and ctypes.get_errno() == errno.EEXIST:
+        raise FileExistsError(target)
+    os.link(source, target)
+    source.unlink()
 
 
 def fixture():

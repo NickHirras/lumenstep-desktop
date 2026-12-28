@@ -244,6 +244,17 @@ pathlib.Path(value("-of") + ".json").write_text(json.dumps(dict(transcription=[
         self.assertEqual(sorted(p.name for p in self.source.parent.iterdir()), ["Sample #1.mp4", "Sample #1.vtt"])
 
     @unittest.skipUnless(os.environ.get("LUMEN_CLIP_TEST_DEVICE"), "set a VA-API encoder node")
+    def test_publishing_never_replaces_and_needs_no_hard_links(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(os, "link", side_effect=PermissionError):
+            source, target = Path(tmp, "part"), Path(tmp, "Clip.mp4")
+            source.write_bytes(b"new")
+            clip.publish(source, target)
+            self.assertEqual((target.read_bytes(), source.exists()), (b"new", False))
+            source.write_bytes(b"newer")
+            with self.assertRaises(FileExistsError):
+                clip.publish(source, target)
+            self.assertEqual(target.read_bytes(), b"new")
+
     def test_render(self):
         self.enterContext(patch.dict(os.environ, LUMEN_CLIP_REQUIRE_VAAPI="1"))
         device = os.environ["LUMEN_CLIP_TEST_DEVICE"]
