@@ -184,7 +184,8 @@ def main():
     # Read the actual Terminal pane, including the confirmation boundaries.
     time.sleep(.6)
     type_in(' lumen && touch /tmp/console-exited', 'Return')
-    time.sleep(.5)
+    # Let the light cross the wordmark first.
+    time.sleep(1.5)
     shot('home')
     # Check the actual prompt. The transcript also contains the commands.
     def prompt():

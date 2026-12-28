@@ -187,6 +187,12 @@ class GlassTests(unittest.TestCase):
         self.assertIn('a', out)
         self.assertNotIn('b', out)
 
+    def test_artwork_never_shows_without_its_color(self):
+        # curses would draw these first, in the terminal's own ink, wherever the terminal shows both writes.
+        out = self.frame((2, 3, '▄', Tint(0, 0x1020FF, 0x203040)), (3, 0, '日', Tint(0, 0x1020FF)))
+        self.assertIn('▄', out)
+        self.assertEqual([c.args[2] for c in self.screen.addstr.call_args_list], ['\xa0', '\xa0\xa0'])
+
     def test_wide_and_combining_characters_keep_their_columns(self):
         out = self.frame((0, 0, '日本e\u0301x', Tint(0, 0xFFFFFF)))
         places = re.findall(r'\x1b\[1;(\d+)H', out)

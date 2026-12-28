@@ -1021,8 +1021,9 @@ class Glass:
     """The curses screen with exact color on top.
 
     Tinted text goes to curses first, in the nearest pair, so curses always knows which glyph is where and
-    clears it when it goes. A picture owns its rectangle: curses holds no-break spaces there, which it never
-    clears with the rest of a line, and draws the whole screen once when the picture leaves."""
+    clears it when it goes. A tint without a pair, such as the wordmark's, would show for a moment without its
+    color, so curses holds no-break spaces there, which it never clears with the rest of a line. A picture owns
+    its rectangle in the same way, and curses draws the whole screen once when the picture leaves."""
     def __init__(self, screen, write=None, true=None):
         self.screen = screen
         self.true = true_color() if true is None else true
@@ -1064,7 +1065,7 @@ class Glass:
     def addstr(self, y, x, text, attr=0):
         if self.waiting:
             self.settle()
-        self.screen.addstr(y, x, text, attr)
+        self.screen.addstr(y, x, '\xa0'*width(text) if isinstance(attr, Tint) and not attr else text, attr)
         self.lines.setdefault(y, []).append((x, text, int(attr)))
         row = self.tints.get(y)
         # A palette of 256 already has the exact color of a pair, chosen for contrast.
