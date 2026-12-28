@@ -234,6 +234,17 @@ int main(void) {
     assert([@"Broken PDF" writeToFile:broken atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     assert(![owner openDocumentAtPath:broken] && !isRecent(broken));
     assert([owner document]==doc);
+    // What happened and what to do are told apart, and a long name gives way in the middle.
+    NSDictionary *look = [NSDictionary dictionaryWithObject:LMFont(18, YES) forKey:NSFontAttributeName];
+    NSString *advice = nil;
+    assert([owner bannerIsError] && [LPTroubleHeading([owner bannerText], 400, look, &advice)
+        isEqual:@"“broken.pdf” could not be opened"] && [advice hasPrefix:@"The PDF is damaged"]);
+    assert([LPTroubleHeading(@"“a. b.pdf” could not be opened. It is damaged. Try again.", 400, look, &advice)
+        isEqual:@"“a. b.pdf” could not be opened"] && [advice isEqual:@"It is damaged. Try again."]);
+    NSString *longName = [@"" stringByPaddingToLength:200 withString:@"Harbor 🛶 " startingAtIndex:0];
+    NSString *heading = LPTroubleHeading([NSString stringWithFormat:@"“%@.pdf” could not be opened. Try again.", longName], 400, look, &advice);
+    assert([heading hasPrefix:@"“Harbor"] && [heading hasSuffix:@".pdf” could not be opened"] && [heading UTF8String] &&
+        [heading sizeWithAttributes:look].width <= 400);
     NSString *out = [fixtures stringByAppendingPathComponent:@"replace.png"];
     NSData *sentinel = [@"previous" dataUsingEncoding:NSUTF8StringEncoding];
     assert([sentinel writeToFile:out atomically:YES]);

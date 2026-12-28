@@ -65,6 +65,8 @@ typedef enum {
     LPBtnDanger
 } LPButtonKind;
 
+NSString *LPTroubleHeading(NSString *trouble, CGFloat width, NSDictionary *look, NSString **advice);
+
 @interface LPPillButton : LMBarButton {
     LPButtonKind kind;
     LPGlyph glyph;

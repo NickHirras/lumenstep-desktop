@@ -652,6 +652,24 @@ static LPPillButton *makePillBtn(NSView *parent, NSString *title, NSRect frame,
 
 // --- LPSurfaceView ---
 
+// “Budget.pdf” could not be opened, and what to do about it apart. A long name
+// gives way in the middle. What happened to it does not.
+NSString *LPTroubleHeading(NSString *trouble, CGFloat width, NSDictionary *look, NSString **advice) {
+    NSUInteger name = NSMaxRange([trouble rangeOfString:@"”"]);
+    if ([trouble rangeOfString:@"”"].location == NSNotFound) name = 0;
+    NSRange stop = [trouble rangeOfString:@". " options:0 range:NSMakeRange(name, [trouble length] - name)];
+    NSString *heading = stop.location == NSNotFound ? trouble : [trouble substringToIndex:stop.location];
+    *advice = stop.location == NSNotFound ? nil : [trouble substringFromIndex:NSMaxRange(stop)];
+    NSString *said = [heading substringFromIndex:name];
+    for (NSUInteger half = name / 2; half > 4 && [heading sizeWithAttributes:look].width > width; half--) {
+        NSUInteger head = NSMaxRange([trouble rangeOfComposedCharacterSequenceAtIndex:half - 1]);
+        NSUInteger tail = [trouble rangeOfComposedCharacterSequenceAtIndex:name - half].location;
+        if (head < tail) heading = [NSString stringWithFormat:@"%@…%@%@", [trouble substringToIndex:head],
+            [trouble substringWithRange:NSMakeRange(tail, name - tail)], said];
+    }
+    return heading;
+}
+
 @implementation LPSurfaceView
 
 - (id)initWithFrame:(NSRect)frame controller:(LPWindowController *)ctrl {
@@ -750,7 +768,9 @@ static LPPillButton *makePillBtn(NSView *parent, NSString *title, NSRect frame,
         // Calm surface while document decode is in flight — never flash empty card
         paint(NSMakeRect(0, y, w, bodyH), kCanvasBg, 0);
     } else {
-        // Welcome empty canvas
+        // Welcome empty canvas. A file that could not be opened says so here,
+        // where it was expected, and not at the foot of the window.
+        NSString *trouble = !dragHover && [controller bannerIsError] ? [controller bannerText] : nil;
         paint(NSMakeRect(0, y, w, bodyH), kCanvasBg, 0);
         CGFloat cardW = MIN(460,w-24), cardH = 260;
         NSRect card = NSMakeRect(floor((w - cardW) * 0.5), y + floor((bodyH - cardH) * 0.5) - 10, cardW, cardH);
@@ -759,23 +779,25 @@ static LPPillButton *makePillBtn(NSView *parent, NSString *title, NSRect frame,
 
         NSRect badge = NSMakeRect(NSMidX(card) - 28, NSMinY(card) + 28, 56, 56);
         paint(badge, kAccentSoft, 14);
-        drawLPGlyph(LPGlyphOpen, NSMidX(card) - 8, NSMinY(card) + 48, kAccent, 1.8);
+        if (trouble) LMDrawIcon(LMIconWarning, NSMakeRect(NSMidX(card) - 12, NSMinY(card) + 44, 24, 24), LMRawColor(kDanger), rtl);
+        else drawLPGlyph(LPGlyphOpen, NSMidX(card) - 8, NSMinY(card) + 48, kAccent, 1.8);
 
         NSDictionary *tAttr = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(18, YES), NSFontAttributeName, LMRawColor(kInk), NSForegroundColorAttributeName, nil];
-        NSString *heading = dragHover ? @"Drop Document to Open" : @"Lumen Preview";
+        NSString *heading = dragHover ? @"Drop Document to Open" : @"Lumen Preview", *advice = nil;
+        if (trouble) heading = LMFit(LPTroubleHeading(trouble, cardW - 48, tAttr, &advice), cardW - 48, tAttr);
         NSSize hs = [heading sizeWithAttributes:tAttr];
         [heading drawAtPoint:NSMakePoint(NSMidX(card) - hs.width * 0.5, NSMinY(card) + 98) withAttributes:tAttr];
 
         NSDictionary *sAttr = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(12.5, NO), NSFontAttributeName, LMRawColor(kMuted), NSForegroundColorAttributeName, nil];
-        NSString *sub = @"Open an image or PDF to get started.";
-        NSSize ss = [sub sizeWithAttributes:sAttr];
-        [sub drawAtPoint:NSMakePoint(NSMidX(card) - ss.width * 0.5, NSMinY(card) + 128) withAttributes:sAttr];
-
-        NSString *fmts = @"Or drop a file here.";
-        NSSize fs = [fmts sizeWithAttributes:sAttr];
-        [fmts drawAtPoint:NSMakePoint(NSMidX(card) - fs.width * 0.5, NSMinY(card) + 150) withAttributes:sAttr];
+        NSMutableParagraphStyle *middle = [[NSMutableParagraphStyle new] autorelease];
+        [middle setAlignment:NSCenterTextAlignment];
+        [middle setMinimumLineHeight:22];
+        NSMutableDictionary *lines = [NSMutableDictionary dictionaryWithDictionary:sAttr];
+        [lines setObject:middle forKey:NSParagraphStyleAttributeName];
+        [(trouble ? advice : @"Open an image or PDF to get started.\nOr drop a file here.")
+            drawInRect:NSMakeRect(NSMinX(card) + 24, NSMinY(card) + 126, cardW - 48, 66) withAttributes:lines];
     }
 
     // Footer status bar
@@ -785,6 +807,7 @@ static LPPillButton *makePillBtn(NSView *parent, NSString *title, NSRect frame,
     BOOL progressShown = ![[controller progressIndicator] isHidden];
     CGFloat textOffsetY = progressShown ? 6 : 11;
 
+    if ([[controller bannerText] length] && !hasDoc && [controller bannerIsError]) return;
     if ([[controller bannerText] length]) {
         NSRect msgBox = LMLogicalRect(b, NSMakeRect(14, fy + textOffsetY, MAX(32, w - 116), 18), rtl);
         LMLabel([controller bannerText], msgBox.origin.x, msgBox.origin.y, msgBox.size.width,
@@ -3877,7 +3900,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         y += cropClipH;
     }
 
-    [bannerDismissBtn setHidden:![bannerText length]];
+    [bannerDismissBtn setHidden:![bannerText length] || (bannerIsError && !hasDoc)];
     [bannerDismissBtn setFrame:LMLogicalRect(b, NSMakeRect(w - 96, h - kFooterH + 4, 88, 32), rtl)];
     [progress setFrame:LMLogicalRect(b, NSMakeRect(12, h - LMSizeProgressHeight - 2, MAX(48, w - 124), LMSizeProgressHeight), rtl)];
 
@@ -4044,7 +4067,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     BOOL nav = ![text length] && [document pageCount]>1;
     [prevPageBtn setHidden:!nav];
     [nextPageBtn setHidden:!nav];
-    [bannerDismissBtn setHidden:![text length]];
+    [bannerDismissBtn setHidden:![text length] || (isError && !document)];
     [bannerDismissBtn setToolTip:operation ? @"Cancel export" : @"Dismiss"];
     [bannerDismissBtn setTitle:operation ? @"Cancel" : @"Dismiss"];
     if (text) NSAccessibilityPostNotificationWithUserInfo(surface,NSAccessibilityAnnouncementRequestedNotification,
