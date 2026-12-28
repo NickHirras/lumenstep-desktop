@@ -224,6 +224,17 @@ int main(void) {
     // 2. Start real interactive shell
     [view startShell];
     pumpRunLoopMs(350);
+    // Under Wayland the window stays key when a person goes to another app. Only the theme says that the keyboard left.
+    [win makeFirstResponder:view];
+    [[view valueForKey:@"session"] feedOutputBytes:"\033[?12h" length:6];
+    [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidBecomeKeyNotification object:win];
+    LT_ASSERT([view valueForKey:@"blinkTimer"] != nil, "The cursor blinks where the keyboard is");
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"LumenKeyboardFocus" object:[NSNumber numberWithInt:0]];
+    LT_ASSERT([view valueForKey:@"blinkTimer"] == nil && ![[view valueForKey:@"windowKey"] boolValue],
+              "The cursor rests when the keyboard is in another app");
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"LumenKeyboardFocus"
+                                                        object:[NSNumber numberWithInteger:[win windowNumber]]];
+    LT_ASSERT([view valueForKey:@"blinkTimer"] != nil, "The cursor blinks again when the keyboard is back");
     LT_ASSERT([view isElevated] == (geteuid() == 0),
               "Expected isElevated=%d matching euid=%u", (geteuid() == 0), (unsigned)geteuid());
 
@@ -744,7 +755,7 @@ int main(void) {
     [win release];
 
     printf("LTTerminalView tests complete: %d passed, %d failed\n", gPassed, gFailed);
-    [[NSFileManager defaultManager] removeItemAtPath:@(home) error:NULL];
+    [[NSFileManager defaultManager] removeItemAtPath:[NSString stringWithUTF8String:home] error:NULL];
     [pool release];
     return (gFailed == 0) ? 0 : 1;
 }

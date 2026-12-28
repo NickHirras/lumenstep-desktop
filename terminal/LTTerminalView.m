@@ -441,6 +441,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 - (void)_copyFlashTick;
 - (void)_windowDidBecomeKey:(NSNotification *)note;
 - (void)_windowDidResignKey:(NSNotification *)note;
+- (void)_keyboardMoved:(NSNotification *)note;
 - (void)_syncFocusSpringsAnimated:(BOOL)animated;
 - (NSUInteger)_topVisibleVirtualRow;
 - (void)_clampScrollOffset;
@@ -1405,6 +1406,7 @@ static BOOL persistentSessions;
         [[NSNotificationCenter defaultCenter] removeObserver:self
                                                         name:NSWindowDidResignKeyNotification
                                                       object:oldWin];
+        [[NSNotificationCenter defaultCenter] removeObserver:self name:@"LumenKeyboardFocus" object:nil];
     }
     [super viewWillMoveToWindow:newWindow];
 }
@@ -1422,6 +1424,10 @@ static BOOL persistentSessions;
                                                  selector:@selector(_windowDidResignKey:)
                                                      name:NSWindowDidResignKeyNotification
                                                    object:win];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(_keyboardMoved:)
+                                                     name:@"LumenKeyboardFocus"
+                                                   object:nil];
     }
     [self _updateGridSizeForBounds:[self bounds]];
     [self _syncFocusSpringsAnimated:NO];
@@ -1452,6 +1458,14 @@ static BOOL persistentSessions;
     [self _syncFocusSpringsAnimated:[[self window] isVisible]];
     [self _updateBlinkTimer];
     [self setNeedsDisplay:YES];
+}
+
+// The theme says which window has the keyboard, 0 for none of ours. AppKit keeps its key window when a person
+// goes to another app or minimizes this one, so the cursor went on blinking and no command counted as in the background.
+- (void)_keyboardMoved:(NSNotification *)note {
+    NSInteger number = [[note object] integerValue];
+    if (!number && windowKey) [self _windowDidResignKey:note];
+    else if (number && !windowKey && [[self window] isKeyWindow]) [self _windowDidBecomeKey:note];
 }
 
 - (BOOL)acceptsFirstResponder {
