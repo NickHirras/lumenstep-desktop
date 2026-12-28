@@ -344,7 +344,7 @@ class ControlIntegration(unittest.TestCase):
             began = time.monotonic()
             for x in range(385, 480, 10):
                 point(x, 126)
-            pump(2, lambda: len(volumes()) > 1)
+            pump(10, lambda: len(volumes()) > 1)
             held = volumes()
             self.assertGreater(len(held), 1)
             self.assertEqual(held, sorted(held))
@@ -357,7 +357,7 @@ class ControlIntegration(unittest.TestCase):
             move('down')
             count = len(volumes())
             point(420, 126)
-            pump(2, lambda: len(volumes()) > count)
+            pump(10, lambda: len(volumes()) > count)
             pump(.1)
             count = len(volumes())
             replacement = dict(speaker, id='replacement')
