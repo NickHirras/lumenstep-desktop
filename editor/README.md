@@ -6,7 +6,7 @@ Open **All Apps → Editor** or run `lumen-editor` with one or more existing fil
 
 Editor integrates adaptive horizontal tabs (`LMTabScrollView`, `LMTabItemButton`, `LMTabCloseButton`, `LMTabOverflowButton`, and `LMPillMark`) directly into the unified 48-unit header—promoting cleanly to a dedicated full-width row when tabs outgrow the header and scrolling horizontally with edge fades and an `All Tabs` count pill on overflow—alongside `LEBarButton` vector-icon toolbar controls (`LMControlMotion`), a `Formatted ↔ Source` traveling segment track, velocity-preserving `LMDisclosure` Find/Replace/Go-to-Line bars, `LEComparisonView` Version History, and calm delayed `LMLoadingIndicator` search feedback.
 
-Open **Editor → Settings** for application preferences. **File → Close Tab** removes the current view from the session, asking before discarding unsaved edits or scratch notes. Closing the Editor window or choosing **Editor → Quit Editor** exits immediately and keeps the open documents and their drafts for next time. The window remembers its size and maximized state. The compositor chooses where it opens.
+Open **Editor → Settings** for application preferences. **File → Close Tab** removes the current view from the session, asking before discarding unsaved edits or scratch notes. Closing the Editor window or choosing **Editor → Quit Editor** exits immediately and keeps the open documents and their drafts for next time. So does the system when it asks Editor to end. A question that is open then is canceled, and a search is finished first. The window remembers its size and maximized state. The compositor chooses where it opens.
 
 ## Working with text
 

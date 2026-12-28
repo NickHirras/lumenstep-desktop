@@ -220,7 +220,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 
 - Welcome, First Start and the installer do not follow the large text setting.
 - Moving a virtual machine to Trash needs a little free space, and its settings still use words such as UEFI.
-- Editor and Mail do not use `LMLifetime` to end when the system asks them to. In the tests' X session Editor once hung there. A LumenStep session does not have that handler.
+- Mail does not use `LMLifetime` to end when the system asks it to.
 - Virtual Machines selects the first machine when the selected one goes away by itself (`receivedLibrary:` in `virtual-machines/main.m`). The other lists that act at once now select nothing.
 - Reader can pause for about a second when a search starts moments after a library of 20,000 articles opens.
 - When a full-screen program runs in Terminal and the window is made shorter, a few wrong lines can end up in the scrollback.

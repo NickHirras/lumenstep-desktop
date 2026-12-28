@@ -124,7 +124,26 @@ wait "$pid"
 pid=
 has_draft 'scratch recovered'
 has_draft 'unsaved file plus unsaved edit!'
-echo 'Editor crash recovery, silent window-close persistence, shortcuts, save and file forwarding passed'
+# The system asks Editor to end: at once after typing, and while a question is open.
+start_editor
+xdotool type '?'
+kill -TERM "$pid"
+wait_exit
+wait "$pid"
+pid=
+has_draft 'unsaved file plus unsaved edit!?'
+start_editor
+xdotool type ' kept'
+xdotool key ctrl+w
+sleep .5
+kill -TERM "$pid"
+wait_exit
+wait "$pid"
+pid=
+[[ $(cat "$tmp/notes.txt") == 'unsaved file' ]]
+has_draft 'scratch recovered'
+has_draft 'unsaved file plus unsaved edit!? kept'
+echo 'Editor crash recovery, ending when the system asks, silent window-close persistence, shortcuts, save and file forwarding passed'
 
 # GNUstep's argument domain overrides the saved preference for this launch.
 for policy in 'After Delay' 'On Focus Change' 'On Window Blur / Close'; do

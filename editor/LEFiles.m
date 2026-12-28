@@ -258,6 +258,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
                                    selector:@selector(tick:)
                                    userInfo:nil
                                     repeats:YES];
+    [[LMLifetime shared] handleTerminationOnMainThread];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     @try {
@@ -1006,8 +1007,18 @@ static NSString *LEBeside(NSString *path) {
 - (NSApplicationTerminateReply)applicationShouldTerminate:(id)sender {
     if (!front || discardRecovery) return NSTerminateNow;
     if (quitting) return NSTerminateCancel;
-    for (LEEditor *peer in windows)
-        if (peer->saving || [LMReview activeIn:peer->window] || [LMPrintSheet activeIn:peer->window] || peer->busy) return NSTerminateCancel;
+    [NSObject cancelPreviousPerformRequestsWithTarget:NSApp selector:@selector(terminate:) object:nil];
+    BOOL working = NO;
+    for (LEEditor *peer in windows) {
+        // Quitting keeps every text, so a question that is open needs no answer.
+        [LMReview cancelActiveIn:peer->window];
+        [LMPrintSheet cancelActiveIn:peer->window];
+        working = working || peer->saving || peer->busy;
+    }
+    if (working) {
+        [NSApp performSelector:@selector(terminate:) withObject:nil afterDelay:0.2];
+        return NSTerminateCancel;
+    }
     if (front->comparison) [front endHistory];
     [Preferences setObject:[(LEWindow *)front->window utilityGeometry] forKey:@"EditorWindow"];
     quitting = YES;
