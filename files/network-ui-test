@@ -180,7 +180,9 @@ xdotool type 'sftp://me:excluded@localhost/'
 xdotool key Return
 shot invalid
 xdotool key Escape sleep .4 key ctrl+w
-timeout 8 tail --pid="$app" -f /dev/null
+# tail --pid would do, but the one of Ubuntu 26.04 may not watch /dev/null here.
+for _ in {1..80}; do kill -0 "$app" 2>/dev/null || break; sleep .1; done
+if kill -0 "$app" 2>/dev/null; then echo 'Files is still running' >&2; exit 1; fi
 if grep -Eiq 'uncaught|exception|samplepass|excluded' /out/files.log ||
    grep -rqE 'samplepass|excluded' /root/GNUstep/Defaults; then exit 1; fi
 echo "Network folders passed in $LUMEN_TEST_APPEARANCE"
