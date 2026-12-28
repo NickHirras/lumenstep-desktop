@@ -170,7 +170,7 @@ ctrl w
 sleep .5
 python3 /work/music/paused_video.py &
 video=$!
-sleep .6
+for _ in {1..50}; do wlrctl toplevel list state:active | grep -q 'Paused Video' && break; sleep .2; done
 wlrctl toplevel list state:active | grep 'Paused Video'
 dbus-monitor --session "type='method_call',interface='org.mpris.MediaPlayer2.Player',member='Pause'" >"$OUT/keys.log" &
 watch=$!
