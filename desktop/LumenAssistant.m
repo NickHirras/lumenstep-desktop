@@ -8,6 +8,7 @@
 #import "../kit/LumenBeside.inc"
 #import "../kit/LumenChoice.h"
 #import "../kit/LumenMenu.h"
+#import "../kit/LumenPhoto.h"
 #import "../kit/LumenClipboard.h"
 #import "../kit/LumenMarkdown.inc"
 #import "../kit/LumenSelection.inc"
@@ -677,7 +678,7 @@ static NSDictionary *assistantSuggestion(NSString *key, NSString *name, NSString
     NSString *encoded = dictStr(item, @"preview_png");
     if ([encoded length] && [encoded length] <= 2 * 1024 * 1024) {
         NSData *data = [[[NSData alloc] initWithBase64EncodedString:encoded options:0] autorelease];
-        NSImage *image = data ? [[[NSImage alloc] initWithData:data] autorelease] : nil;
+        NSImage *image = LMPhotoMake(data, 1024, NULL);
         if ([image isValid] && [image size].width > 0 && [image size].height > 0) {
             thumbnail = [[[NSImageView alloc] initWithFrame:NSZeroRect] autorelease];
             [thumbnail setImage:image];
@@ -812,8 +813,18 @@ static void assistantSendWidgetBrokerOp(NSDictionary *opDict, NSString *fallback
     }
 }
 
+// Names one version of a file, so a picture made again is read again. nil when it is no file.
+static NSString *assistantPictureKey(NSString *path) {
+    struct stat info;
+    if (![path length] || stat([path fileSystemRepresentation], &info) != 0 || !S_ISREG(info.st_mode)
+        || info.st_size > 64 * 1024 * 1024) return nil;
+    return [NSString stringWithFormat:@"%lld.%ld:%lld:%@", (long long)info.st_mtim.tv_sec, (long)info.st_mtim.tv_nsec,
+        (long long)info.st_size, path];
+}
+
 @interface AssistantWidgetPreviewView : NSImageView {
 @public
+    NSString *pictureKey;
     NSColor *borderColor;
     NSColor *bgColor;
 }
@@ -821,6 +832,7 @@ static void assistantSendWidgetBrokerOp(NSDictionary *opDict, NSString *fallback
 
 @implementation AssistantWidgetPreviewView
 - (void)dealloc {
+    [pictureKey release];
     [borderColor release];
     [bgColor release];
     [super dealloc];
@@ -2085,6 +2097,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSMutableArray *outcomeButtons;
     NSMutableArray *branchButtons;
     NSMutableArray *previewViews;
+    NSMutableDictionary *outcomePictures;   // By file and version: an image, or NSNull while it is read or when it is none.
     LMBarButton *questionSkipBtn;
     NSArray *providerIDs;
     NSArray *modelIDs;
@@ -2546,6 +2559,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [outcomeButtons release];
     [branchButtons release];
     [previewViews release];
+    [outcomePictures release];
     for (AssistantCheckpointCard *card in [checkpointCards allValues]) card->owner = nil;
     [checkpointCards release];
     [revertMessageID release];
@@ -3806,6 +3820,45 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     }
 }
 
+// The size of a picture an action made, from its header, so its place in the
+// feed is right before the picture is there. Zero when it is no picture.
+- (NSSize)outcomePictureSize:(NSString *)path {
+    if (!assistantPictureKey(path)) return NSZeroSize;
+    NSData *file = [NSData dataWithContentsOfMappedFile:path];
+    LMPhotoFacts facts = LMPhotoLook(file);
+    if (![file length] || facts.broken || LMPhotoTooLarge(facts)) return NSZeroSize;
+    return NSMakeSize(facts.wide, facts.high);
+}
+// The picture itself is read and made smaller on a thread of its own. The feed
+// is laid out again for every word of an answer, and each time asks for it.
+- (NSImage *)outcomePicture:(NSString *)path {
+    NSString *key = assistantPictureKey(path);
+    if (!key) return nil;
+    id made = [outcomePictures objectForKey:key];
+    if (made) return [made isKindOfClass:[NSImage class]] ? made : nil;
+    if (!outcomePictures) outcomePictures = [NSMutableDictionary new];
+    if ([outcomePictures count] >= 32) [outcomePictures removeAllObjects];
+    [outcomePictures setObject:[NSNull null] forKey:key];
+    [NSThread detachNewThreadSelector:@selector(makeOutcomePicture:) toTarget:self
+        withObject:[NSArray arrayWithObjects:path, key, nil]];
+    return nil;
+}
+- (void)makeOutcomePicture:(NSArray *)request {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    // Twice the size it is shown at, for a dense display.
+    NSImage *image = LMPhotoMake([NSData dataWithContentsOfFile:[request objectAtIndex:0]], 640, NULL);
+    if (image) [self performSelectorOnMainThread:@selector(showOutcomePicture:)
+        withObject:[NSArray arrayWithObjects:[request objectAtIndex:1], image, nil] waitUntilDone:NO];
+    [pool drain];
+}
+- (void)showOutcomePicture:(NSArray *)made {
+    [outcomePictures setObject:[made objectAtIndex:1] forKey:[made objectAtIndex:0]];
+    for (id view in previewViews)
+        if ([view isKindOfClass:[AssistantWidgetPreviewView class]]
+            && [((AssistantWidgetPreviewView *)view)->pictureKey isEqual:[made objectAtIndex:0]])
+            [view setImage:[made objectAtIndex:1]];
+}
+
 - (void)buildFeedFromThread:(NSDictionary *)t {
     LMPalette p = LMPaletteCurrent();
     NSRange prevSelection = feedDoc->selRange;
@@ -4105,15 +4158,14 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
                         NSString *cand = dictStr(oc, @"preview_image");
                         if ([cand length] &&
                             [[[cand pathExtension] lowercaseString] isEqualToString:@"png"] &&
-                            [[NSFileManager defaultManager] isReadableFileAtPath:cand]) {
+                            [self outcomePictureSize:cand].width > 0) {
                             previewPath = cand;
                             break;
                         }
                     }
                     if ([previewPath length]) {
-                        NSImage *img = [[[NSImage alloc] initWithContentsOfFile:previewPath] autorelease];
-                        NSSize isz = img ? [img size] : NSZeroSize;
-                        if (img && isz.width > 0.0 && isz.height > 0.0) {
+                        NSSize isz = [self outcomePictureSize:previewPath];
+                        if (isz.width > 0.0 && isz.height > 0.0) {
                             CGFloat maxW = MIN(320.0, laneW);
                             CGFloat maxH = 180.0;
                             CGFloat scale = MIN(1.0, MIN(maxW / isz.width, maxH / isz.height));
@@ -4122,7 +4174,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
                             y += 8.0;
                             AssistantWidgetPreviewView *pv = [[[AssistantWidgetPreviewView alloc]
                                 initWithFrame:NSMakeRect(laneX, y, pw, ph)] autorelease];
-                            [pv setImage:img];
+                            pv->pictureKey = [assistantPictureKey(previewPath) copy];
+                            [pv setImage:[self outcomePicture:previewPath]];
                             [pv setImageScaling:NSImageScaleProportionallyUpOrDown];
                             pv->bgColor = [LMRawColor(p.surfaceAltBg) retain];
                             pv->borderColor = [LMRawColor(p.border) retain];
