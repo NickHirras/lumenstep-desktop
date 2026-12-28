@@ -70,8 +70,9 @@ Treat these **initial design budgets** as targets. Publish actual measurements s
 | Input | From a key or pointer event to the first visible acknowledgement. Keep the [next-frame rule](README.md#motion-has-a-destination) | 95th percentile at most 100 ms, including while a service takes 10 seconds |
 | Cached navigation | From selecting a local or cached item to useful content for that exact item | 95th percentile at most 500 ms. Report remote completion separately |
 | Retained memory | Sum proportional set size after five warm-up cycles. Repeat the same open, edit and close sequence 20 more times and compare at the same idle state | Growth at most the greater of 8 MiB or 10% of the warmed baseline. Investigate steady growth even below that limit |
+| Rest | Wakeups of the app and what it started, over 30 seconds in which nothing happens, in front and minimized | At most 20 a second in front and 12 minimized. Wait for an event instead of asking. Stop what only shows when the keyboard is in another app |
 
-Use the [app walkthroughs](README.md#app-walkthroughs) and [connected app fixtures](../connected-apps.md). Include a small local document for launch and a 10× increase in collection size for scrolling. Record peak memory and frame times. Verify that offscreen content does not allocate one view per item. Test with a slow provider while typing and switching windows. A fast empty shell with unusable content fails the navigation check.
+Use the [app walkthroughs](README.md#app-walkthroughs) and [connected app fixtures](../connected-apps.md). Include a small local document for launch and a 10× increase in collection size for scrolling. Record peak memory and frame times. Verify that offscreen content does not allocate one view per item. Test with a slow provider while typing and switching windows. A fast empty shell with unusable content fails the navigation check. `bash desktop/profile-apps` measures launch and rest for [every app](../app-performance.md).
 
 **Rejected** — A screenshot and a successful build cannot establish whether an app preserves work or handles a busy desktop. A tier requires reproducible behavior.
 

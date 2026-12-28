@@ -1,0 +1,46 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Time how long each app takes to open, or what it costs when nothing happens, in a disposable session.
+#   bash desktop/profile-apps open|idle [App,App|all] [runs|seconds]
+# LUMEN_TEST_IMAGE picks another desktop image, LUMEN_TEST_BUILD the folder with its Lumen.theme and Gallery.app. Results and pictures are in build/app-profile/.
+set -euo pipefail
+if [[ $0 == /desktop/profile-apps ]]; then
+    trap '/opt/lumen/labwc-native --exit' EXIT
+    source /desktop/toolkit-env
+    export PATH="/opt/lumen:$PATH" LUMEN_RUN="$XDG_RUNTIME_DIR" LUMEN_OUT=/tmp/out
+    mkdir -p "$LUMEN_OUT"
+    /opt/lumen/gpbs --no-fork >/dev/null 2>&1 &
+    wlr-randr --output HEADLESS-1 --custom-mode 1440x900
+    cd /work
+    python3 -Bu /desktop/profile_apps.py
+    exit
+fi
+cd "$(dirname "$0")/.."
+kind=${1:-open} apps=${2:-all} count=${3:-}
+[[ $kind == open || $kind == idle ]] || { sed -n '4,5s/^# *//p' "$0"; exit 2; }
+if [[ -z $count ]]; then [[ $kind == open ]] && count=5 || count=30; fi
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+built=${LUMEN_TEST_BUILD:-$PWD/build}
+out=$PWD/build/app-profile
+name=$kind-${apps//[ ,]/_}
+mkdir -p "$out"
+rm -f "${out:?}/${name:?}.json"
+podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    --security-opt label=disable --security-opt mask=/usr/bin/Xwayland \
+    -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro" \
+    -v "$built/Lumen.theme:/work/build/Lumen.theme:ro" -v "$built/Gallery.app:/work/build/Gallery.app:ro" \
+    -v "$out:/out" -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e GDK_BACKEND=wayland \
+    -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
+    -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 -e LUMEN_NATIVE=1 -e LUMEN_SHELL_RESTART=1 \
+    -e LUMEN_PROFILE_KIND="$kind" -e LUMEN_PROFILE_APPS="$apps" -e LUMEN_PROFILE_COUNT="$count" \
+    -e LUMEN_PROFILE_NAME="$name" "$image" bash -ec '
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        mkdir -p "$HOME/GNUstep/Library" "$HOME/.config"
+        cp /seed/FieldNotes.rtf /desktop/FieldNotes.md /tmp
+        python3 -B /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        LD_LIBRARY_PATH=/opt/lumen dbus-run-session -- /opt/lumen/labwc-native \
+            -C /tmp/config -S "bash /desktop/profile-apps" 2>"/out/$LUMEN_PROFILE_NAME.log"
+    '
+test -s "$out/$name.json" || { tail -n 30 "$out/$name.log"; exit 1; }
+python3 -c 'import json, sys; sys.exit(bool(json.load(open(sys.argv[1])).get("failed")))' "$out/$name.json"
