@@ -428,6 +428,20 @@ static LMIcon launcherIcon(NSString *name) {
         [self request];
     }
 }
+// Whole lines of tiles fit the card, so nothing else shows that there are more.
+- (void)drawScrollerIn:(NSRect)card {
+    int columns = [self columns], total = number(state, @"total");
+    int lines = (total+columns-1)/columns, shown = [self capacity]/columns;
+    if (lines <= shown) return;
+    NSRect track = NSMakeRect(NSMaxX(card)-9, NSMinY(card)+68+ExtraRowPitch*[self answerCount],
+                              4, TilePitch*shown-8);
+    CGFloat length = MAX(24, NSHeight(track)*shown/lines);
+    int first = MIN(start/columns, lines-shown);
+    track.origin.y += round((NSHeight(track)-length)*first/(lines-shown));
+    track.size.height = length;
+    [[LMRawColor(LMPaletteCurrent().scrollerKnob) colorWithAlphaComponent:1] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:track xRadius:2 yRadius:2] fill];
+}
 - (void)scrollWheel:(NSEvent *)event {
     if ([event deltaY]) [self move:[event deltaY] < 0 ? [self columns] : -[self columns]];
 }
@@ -738,6 +752,7 @@ static LMIcon launcherIcon(NSString *name) {
             : [NSString stringWithFormat:@"Arrows  Select     %@     Esc  Close", enter];
         shellText(hint,NSMakeRect(NSMinX(card)+16,NSMaxY(card)-46,NSWidth(card)-190,32),shellFont(12,NO,muted));
     }
+    if (!context) [self drawScrollerIn:card];
     if (LMSpringAdvance(&tilePress, LMMotionNow())) LMRequestFrame(self, &frameRequest);
     for (int i=0; i<[self visibleCount]; i++) {
         NSRect r = [self row:i];
