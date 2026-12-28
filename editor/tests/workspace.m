@@ -36,6 +36,67 @@ static BOOL followed(LEEditor *app) { return [app->tab->doc->buffer isEqual:@"Fr
 static BOOL noticed(LEEditor *app) { return app->tab->doc->saveError != nil; }
 static BOOL recovered(LEEditor *app) { return !app->root->recoveryError && !app->tab->doc->changed; }
 
+@interface LEEditor (Comparison)
+- (NSString *)comparisonText:(NSString *)identifier;
+@end
+static NSButton *buttonIn(NSView *view, NSString *title) {
+    if ([view isKindOfClass:[NSButton class]] && [[(NSButton *)view title] isEqual:title] && ![view isHidden]) return (NSButton *)view;
+    for (NSView *child in [view subviews]) {
+        NSButton *found = buttonIn(child, title);
+        if (found) return found;
+    }
+    return nil;
+}
+static void answer(LEEditor *app, NSString *title) {
+    LMReview *sheet = [LMReview activeIn:app->window];
+    assert(sheet);
+    if (!title) [sheet cancel:nil];
+    else { NSButton *button = buttonIn(sheet, title); assert(button); [button performClick:nil]; }
+    assert(![LMReview activeIn:app->window]);
+}
+static BOOL reads(NSString *path, NSString *value) { return [[LEBuffer openPath:path error:NULL] isEqual:value]; }
+
+// Another app changed the file while there was unsaved text here. Both are kept until the person chooses.
+static void checkBothChanged(LEEditor *app, NSString *dir) {
+    NSString *path = [dir stringByAppendingPathComponent:@"Trip.txt"], *beside = [dir stringByAppendingPathComponent:@"Trip (2).txt"];
+    NSString *third = [dir stringByAppendingPathComponent:@"Trip (3).txt"];
+    assert([@"Start\n" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    [app open:path];
+    LEDocument *doc = app->tab->doc;
+    [doc->history setGroupsByEvent:NO];
+    replace(app, NSMakeRange(0,0), @"Mine ");
+    assert([@"Theirs\n" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    // Said as soon as the window is used again, and never saved by itself.
+    [app checkDisk];
+    assert(until(noticed, app) && [doc->saveError isEqual:LEChangedOnDisk]);
+    assert(![app autoSave:app->tab] && reads(path, @"Theirs\n") && ![LMReview activeIn:app->window]);
+    // Cancel leaves everything as it was.
+    [app command:@"Save"];
+    answer(app, nil);
+    assert(doc->dirty && reads(path, @"Theirs\n") && [doc->buffer isEqual:@"Mine Start\n"]);
+    // Review Changes shows the other text beside this one.
+    [app command:@"Save"];
+    answer(app, @"Review Changes");
+    assert(app->comparison && [[[app->reviewed firstObject] objectForKey:@"reason"] isEqual:@"From another app"]);
+    assert([[app comparisonText:[[app->reviewed firstObject] objectForKey:@"id"]] isEqual:@"Theirs\n"]);
+    [app endHistory];
+    // Keep Both never takes a name that is in use, even one taken while the question was open.
+    [app command:@"Save"];
+    assert([@"Someone else" writeToFile:beside atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    answer(app, @"Keep Both");
+    assert(!doc->dirty && !doc->saveError && [doc->path isEqual:third]);
+    assert(reads(path, @"Theirs\n") && reads(third, @"Mine Start\n") && reads(beside, @"Someone else"));
+    // Replace puts this text in the file, and the other one stays in the history.
+    replace(app, NSMakeRange(0,0), @"Still ");
+    assert([@"Theirs again\n" writeToFile:third atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    [app command:@"Save"];
+    answer(app, @"Replace");
+    assert(!doc->dirty && reads(third, @"Still Mine Start\n"));
+    NSString *newest = [[[app->root->versions versionsFor:doc->versionKey error:NULL] firstObject] objectForKey:@"id"];
+    assert([[app comparisonText:newest] isEqual:@"Theirs again\n"]);
+    [app closeTab];
+}
+
 // The file changes, goes away or cannot be recorded while the person is elsewhere.
 static void checkOthers(LEEditor *app, NSString *dir) {
     NSString *path = [dir stringByAppendingPathComponent:@"Shared.txt"];
@@ -56,7 +117,7 @@ static void checkOthers(LEEditor *app, NSString *dir) {
     replace(app, NSMakeRange(0,0), @"And ");
     assert([@"Again\n" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     [app checkDisk];
-    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.2]];
+    assert(until(noticed, app) && [doc->saveError isEqual:LEChangedOnDisk]);
     assert([doc->buffer isEqual:@"And Now From elsewhere\n"]);
     NSString *error = nil;
     assert(![app prepareSave:app->tab file:path chosen:NO automatic:NO error:&error] && [error isEqual:LEChangedOnDisk]);
@@ -66,6 +127,8 @@ static void checkOthers(LEEditor *app, NSString *dir) {
     assert([[LEBuffer openPath:path error:NULL] isEqual:doc->buffer]);
     assert([[[[app->root->versions versionsFor:key error:NULL] firstObject] objectForKey:@"reason"] isEqual:@"Before Save"]);
     doc->dirty = doc->changed = NO;
+    [doc->saveError release];
+    doc->saveError = nil;
 
     // Removed: this window has the only copy left, so closing it asks.
     assert(!unlink([path fileSystemRepresentation]));
@@ -219,6 +282,7 @@ int main(void) {
     assert(peer->tab == second);
     app->front = peer;
     checkOthers(peer, dir);
+    checkBothChanged(peer, dir);
     assert(peer->tab == second);
     // A changed file must never get a previous object's history or its draft.
     assert([@"other" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);

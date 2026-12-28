@@ -12,8 +12,8 @@
 #include <unistd.h>
 
 enum { PieceSize = 16384 };
-NSString *const LEChangedOnDisk = @"Another app changed this file. Save a copy to keep both.";
-NSString *const LEMissingOnDisk = @"This file was moved or deleted. Save a copy to keep your text.";
+NSString *const LEChangedOnDisk = @"Another app changed this file too.";
+NSString *const LEMissingOnDisk = @"This file was moved or deleted.";
 typedef struct { NSUInteger chars, breaks; } Prefix;
 
 @interface LEPiece : NSObject

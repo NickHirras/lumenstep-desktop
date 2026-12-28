@@ -9,6 +9,11 @@ static NSString *const LEDraftsUnavailable = @"Editor can’t keep drafts right 
 - (void)openWaiting:(NSString *)path recordRecent:(BOOL)recordRecent;
 - (void)removeTabs:(NSArray *)targets;
 - (void)checkDisk;
+- (BOOL)save:(LETab *)target as:(BOOL)saveAs into:(NSString *)chosen automatic:(BOOL)automatic;
+- (void)askWhatToKeep:(LETab *)target;
+@end
+@interface LEEditor (VersionsReview)
+- (void)reviewOtherVersion;
 @end
 
 // Everything that touches the file, on a reader thread. A document may be on
@@ -595,10 +600,11 @@ static BOOL LEHasSessionContent(NSArray *items) {
 }
 // The person is back in this window. Another app may have changed or removed
 // the document meanwhile. Text without changes of its own follows the file, so
-// nobody goes on writing in yesterday's version. Text that has some is kept.
+// nobody goes on writing in yesterday's version. Text that has some is kept, and
+// the person hears of the other version now and not only when they save.
 - (void)checkDisk {
     LEDocument *doc = tab ? tab->doc : nil;
-    if (!doc->path || doc->dirty || doc->pendingBinding || saving || quitting) return;
+    if (!doc->path || doc->saveError || saving || quitting) return;
     [[LMDisk shared] carryOut:LEReadStamp path:doc->path context:doc->identity target:self then:@selector(diskChecked:)];
 }
 - (LEDocument *)documentAt:(NSString *)path identity:(NSString *)identity {
@@ -609,11 +615,13 @@ static BOOL LEHasSessionContent(NSArray *items) {
 - (void)diskChecked:(LMDiskAsk *)ask {
     NSString *stamp = [ask answer];
     LEDocument *doc = [self documentAt:[ask path] identity:ask->context];
-    if (!stamp || !doc || doc->dirty || doc->saveError || [stamp isEqual:doc->buffer.fingerprint]) return;
-    if (![stamp length]) {
-        // The window now holds the only copy. Closing asks, and a draft is kept.
+    if (!stamp || !doc || saving || doc->saveError || [stamp isEqual:doc->buffer.fingerprint]) return;
+    if (![stamp length] || doc->dirty) {
+        // The window now holds the only copy of its text. Closing asks, and a draft is kept.
         doc->dirty = doc->changed = YES;
-        doc->saveError = [LEMissingOnDisk copy];
+        doc->saveError = [([stamp length] ? LEChangedOnDisk : LEMissingOnDisk) copy];
+        [doc->timer invalidate];
+        doc->timer = nil;
         pending = YES;
         for (LEEditor *peer in root->windows) [peer updateChrome];
         return;
@@ -649,7 +657,12 @@ static BOOL LEHasSessionContent(NSArray *items) {
     [self refreshPeers:doc];
 }
 - (BOOL)save:(LETab *)target as:(BOOL)saveAs automatic:(BOOL)automatic {
+    return [self save:target as:saveAs into:nil automatic:automatic];
+}
+// into: the file the person chose without a panel. It counts as chosen there.
+- (BOOL)save:(LETab *)target as:(BOOL)saveAs into:(NSString *)chosen automatic:(BOOL)automatic {
     if (saving) return NO;
+    if (chosen) saveAs = YES;
     LEDocument *doc = target->doc;
     if (!saveAs && doc->pendingBinding) {
         if (![root->versions bindKey:doc->versionKey toPath:doc->path fingerprint:doc->buffer.fingerprint error:NULL])
@@ -667,7 +680,8 @@ static BOOL LEHasSessionContent(NSArray *items) {
     saving = YES;
     @try {
         NSString *file = target->doc->path, *requestedPath = file, *error = nil;
-        if (saveAs || !file || [[[file pathExtension] lowercaseString] isEqual:@"rtf"]) {
+        if (chosen) requestedPath = file = chosen;
+        else if (saveAs || !file || [[[file pathExtension] lowercaseString] isEqual:@"rtf"]) {
             NSSavePanel *panel = [NSSavePanel savePanel];
             NSString *scratchLang = target->language;
             if (!scratchLang && ![Preferences boolForKey:@"NoFormatting"] &&
@@ -737,6 +751,54 @@ static BOOL LEHasSessionContent(NSArray *items) {
 }
 - (BOOL)save:(LETab *)target as:(BOOL)saveAs {
     return [self save:target as:saveAs automatic:NO];
+}
+- (BOOL)savePressed:(LETab *)target {
+    if ([self save:target as:NO]) return YES;
+    NSString *problem = target->doc->saveError;
+    if ([problem isEqual:LEMissingOnDisk]) return [self save:target as:YES];
+    if ([problem isEqual:LEChangedOnDisk]) [self askWhatToKeep:target];
+    return NO;
+}
+// The first free name beside a file: “Notes (2).txt”.
+static NSString *LEBeside(NSString *path) {
+    NSString *stem = [path stringByDeletingPathExtension], *extension = [path pathExtension];
+    for (int i=2; i<1000; i++) {
+        NSString *name = F(@"%@ (%d)",stem,i);
+        if ([extension length]) name = [name stringByAppendingPathExtension:extension];
+        if (![[NSFileManager defaultManager] fileExistsAtPath:name]) return name;
+    }
+    return nil;
+}
+// The person's text is in the window and the other one is in the file. Neither
+// is touched until they have chosen.
+- (void)askWhatToKeep:(LETab *)target {
+    NSString *path = target->doc->path, *beside = LEBeside(path);
+    if (!beside || busy || comparison || LMWindowHasActiveSheet(window) || ![tabs containsObject:target]) return;
+    if (target != tab) [self activate:target];
+    BOOL kept = root->versions != nil;
+    LMReview *sheet = [LMReview presentIn:window header:LMHeaderClass() ? LMSizeHeader : 0
+        title:F(@"Another app also changed “%@”",[path lastPathComponent])
+        explanation:F(@"Keep Both saves your text beside it as “%@”. Replace puts your text in the file%@.",
+            [beside lastPathComponent],kept ? @" and keeps the other text in File → Version History" : @" and the other text is lost")
+        confirm:@"Replace" target:self action:@selector(whatToKeepChosen:)];
+    if (!sheet) return;
+    [sheet offerSafeDefault:@"Keep Both"];
+    if (kept) [sheet offerAlternative:@"Review Changes"];
+    [contested release];
+    contested = [[NSDictionary alloc] initWithObjectsAndKeys:target->viewID,@"view",path,@"path",nil];
+}
+- (void)whatToKeepChosen:(LMReview *)sheet {
+    NSDictionary *asked = [contested autorelease];
+    contested = nil;
+    NSString *path = [asked objectForKey:@"path"];
+    if (!tab || ![tab->viewID isEqual:[asked objectForKey:@"view"]] || ![tab->doc->path isEqual:path]) return;
+    if ([sheet choseAlternative]) [self reviewOtherVersion];
+    else if ([sheet choseSave]) {
+        // Another file may have taken the name while the question was open.
+        NSString *beside = LEBeside(path);
+        if (beside && [self save:tab as:YES into:beside automatic:NO])
+            [self message:F(@"Saved as “%@”. The other text is in “%@”.",[beside lastPathComponent],[path lastPathComponent])];
+    } else if ([sheet confirmed]) [self save:tab as:YES into:path automatic:NO];
 }
 - (BOOL)autoSave:(LETab *)item {
     if (item->doc->requiresSave || !item->doc->dirty) return NO;
@@ -816,6 +878,11 @@ static BOOL LEHasSessionContent(NSArray *items) {
                                        forKey:item->doc->identity];
     return state;
 }
+// What could not be saved in its place goes to another one.
+- (BOOL)saveClosing:(LETab *)item {
+    if (!item->doc->saveError || [item->doc->saveError isEqual:LEChangedOnDisk]) return [self savePressed:item];
+    return [self save:item as:YES];
+}
 - (void)closeDecision:(LMReview *)sheet {
     NSArray *targets = [closingTabs autorelease];
     closingTabs = nil;
@@ -829,8 +896,8 @@ static BOOL LEHasSessionContent(NSArray *items) {
     }
     for (LETab *item in [self lastViews:targets]) {
         if (![tabs containsObject:item]) return;
-        if ([sheet choseSave] && item->doc->dirty && ![self save:item as:item->doc->saveError != nil]) {
-            [self activate:item];
+        if ([sheet choseSave] && item->doc->dirty && ![self saveClosing:item]) {
+            if (!LMWindowHasActiveSheet(window)) [self activate:item];
             return;
         }
     }

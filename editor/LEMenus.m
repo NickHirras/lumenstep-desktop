@@ -394,7 +394,8 @@ static NSArray *LERecentPaths(void) {
         return;
     }
     if (Is("Save") || Is("Save As…")) {
-        [self save:tab as:Is("Save As…")];
+        if (Is("Save")) [self savePressed:tab];
+        else [self save:tab as:YES];
         return;
     }
     if (Is("Close Window")) { [self closeWindow]; return; }

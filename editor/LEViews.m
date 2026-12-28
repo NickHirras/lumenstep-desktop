@@ -835,16 +835,19 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
     NSRect bounds = [self bounds];
     CGFloat y = (LMSizeRow-LMSizeTarget)/2;
     if (c->root->recoveryError || c->historyError || t->doc->saveError) {
-        BOOL copy = !c->root->recoveryError && !t->doc->pendingBinding;
-        LEBarButton *retryBtn = [self add:@"Retry" label:@"Retry" x:w-72 y:y width:64 on:NO];
+        NSString *problem = c->root->recoveryError ?: c->historyError ?: t->doc->saveError;
+        // Trying again cannot help here. The same button leads to the choice.
+        BOOL changed = [problem isEqual:LEChangedOnDisk], missing = [problem isEqual:LEMissingOnDisk];
+        BOOL copy = !c->root->recoveryError && !t->doc->pendingBinding && !changed && !missing;
+        LEBarButton *retryBtn = [self add:@"Retry" label:changed ? @"Choose…" : missing ? @"Save As…" : @"Retry"
+            x:w-92 y:y width:84 on:NO];
         [retryBtn setPrimary:YES];
         if (copy) [self add:@"Save a Copy…" label:w < LMLayoutDetailMin ? @"Copy…" : @"Save a Copy…"
-            x:w-72-(w < LMLayoutDetailMin ? 72 : 120) y:y width:w < LMLayoutDetailMin ? 72 : 120 on:NO];
-        NSString *problem = c->root->recoveryError ?: c->historyError ?: t->doc->saveError;
+            x:w-92-(w < LMLayoutDetailMin ? 72 : 120) y:y width:w < LMLayoutDetailMin ? 72 : 120 on:NO];
         info = [problem copy];
         [self setToolTip:problem];
         caption = LMLogicalRect(bounds,
-            NSMakeRect(12, y, w-92-(copy ? (w < LMLayoutDetailMin ? 72 : 120) : 0), LMSizeTarget), rtl);
+            NSMakeRect(12, y, w-112-(copy ? (w < LMLayoutDetailMin ? 72 : 120) : 0), LMSizeTarget), rtl);
         return;
     }
     if ([self toolTip]) [self setToolTip:nil];

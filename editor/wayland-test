@@ -260,7 +260,8 @@ wtype -k End " at sunrise" -s 200
 printf "External revision" >/tmp/survey.txt
 wtype -M ctrl -k s -m ctrl -s 250
 grim -g "640,244 320x560" conflict.png
-wtype -M ctrl -k n -m ctrl "A second draft" -s 250
+grep -Fxq "External revision" /tmp/survey.txt # saving asks what to keep
+wtype -k Escape -s 350 -M ctrl -k n -m ctrl "A second draft" -s 250
 wlrctl toplevel close app_id:LumenEditor
 finish
 grep -Fxq "External revision" /tmp/survey.txt

@@ -115,6 +115,7 @@ typedef enum {
     BOOL inResize, suppressMotion, searchPending, showSearchProgress;
     NSDictionary *closingRevisions;
     NSArray *closingTabs;
+    NSDictionary *contested;
     NSString *recoveryError, *historyError;
     BOOL detached, jumping, loading, showFind, quitting, pending, busy, saving;
     BOOL discardTerminates, discardRecovery;
@@ -192,6 +193,9 @@ typedef enum {
 - (void)start;
 - (void)printDocument;
 - (BOOL)save:(LETab *)target as:(BOOL)saveAs;
+// Save, asked for by the person. A file that another app changed or removed
+// meanwhile leads to the question of what to keep.
+- (BOOL)savePressed:(LETab *)target;
 - (BOOL)checkpoint;
 - (void)enqueueCheckpoint;
 - (void)checkDisk;

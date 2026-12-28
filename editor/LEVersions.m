@@ -199,6 +199,18 @@ static NSDictionary *Payload(LEBuffer *buffer) {
     [comparison configureTitle:[tab title] current:Contents(tab->doc->buffer) versions:entries target:self];
     [comparison focusSelection];
 }
+// The version in the file goes into the history, and the history opens on it:
+// what differs, the whole of either text, Restore and Save a Copy are there.
+- (void)reviewOtherVersion {
+    LEDocument *document = tab->doc;
+    NSString *error = nil, *key = [self historyKey:document error:&error];
+    LEBuffer *other = key ? [LEBuffer openPath:document->path encoding:document->diskEncoding error:&error] : nil;
+    if (!other || ![root->versions preserve:Payload(other) forKey:key reason:@"From another app" automatic:NO error:&error]) {
+        [self historyFailure:error];
+        return;
+    }
+    [self showHistory];
+}
 - (void)endHistory {
     if (!comparison) return;
     [window makeFirstResponder:nil];
