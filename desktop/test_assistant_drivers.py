@@ -1577,6 +1577,9 @@ for line in sys.stdin:
             self.assertFalse(thread['running'])
             self.assertEqual(message['error'], '')
             self.assertNotIn('tool_call', message['text'])
+            # Stop answers at once, and the turn takes its access away as it ends.
+            while desk.mcp._resolve_session(token) and time.monotonic() < deadline:
+                time.sleep(.01)
             self.assertIsNone(desk.mcp._resolve_session(token))
             return message, len(shown)
 

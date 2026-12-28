@@ -185,13 +185,13 @@ assert not has(memory, State.ENABLED)
 Atspi.Action.do_action(memory, 0)
 assert Text.get_text(expression, 0, -1) == '7'
 keys('-k', 'Tab')
-scientific = find(calculator, name='Scientific (Ctrl+2)')
-wait_for(lambda: has(scientific, State.FOCUSED) and observed('object:state-changed:focused', scientific))
-assert has(scientific, State.SELECTED)
+standard = find(calculator, name='Standard (Ctrl+1)')
+wait_for(lambda: has(standard, State.FOCUSED) and observed('object:state-changed:focused', standard))
+assert has(standard, State.SELECTED)
 time.sleep(.2)  # Let Orca process the event before moving focus again.
 capture('calculator')
 assert Atspi.Component.grab_focus(seven)
-wait_for(lambda: has(seven, State.FOCUSED) and not has(scientific, State.FOCUSED))
+wait_for(lambda: has(seven, State.FOCUSED) and not has(standard, State.FOCUSED))
 print('Calculator hierarchy, press, disabled command, selected state and Tab focus passed')
 
 sample = runtime / 'Sample.txt'

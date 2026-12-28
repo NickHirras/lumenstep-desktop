@@ -56,7 +56,7 @@ grep -q "Locus of focus is .*Café" /tmp/orca-debug
 grep -q "Changing locus of focus .*to .list item: 'Sample B'" /tmp/orca-debug
 grep -q "Changing locus of focus .*to .icon: 'Sample C'" /tmp/orca-debug
 grep -q "Changing locus of focus .*to .table row: 'Zürich'" /tmp/orca-debug
-grep -q "Changing locus of focus .*to .button: 'Scientific" /tmp/orca-debug
+grep -q "Changing locus of focus .*to .button: 'Standard" /tmp/orca-debug
 grep -q "Changing locus of focus .*to .menu item: 'Review'" /tmp/orca-debug
 grep -q "Changing locus of focus .*to .menu item: 'Cherry'" /tmp/orca-debug
 grep -q "Changing locus of focus .*to .menu item: 'Save Copy…'" /tmp/orca-debug

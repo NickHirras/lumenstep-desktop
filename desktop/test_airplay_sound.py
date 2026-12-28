@@ -391,7 +391,13 @@ class SpeakerTests(unittest.TestCase):
     def test_a_password_is_kept_though_the_cast_was_not_accepted(self):
         mac = self.speaker(features=MAC_FEATURES, code='open sesame', password='open sesame')
         mac.status, mac.cast_allowed = 0x284, None
-        threading.Timer(am.PERMISSION_AFTER + 0.7, setattr, (mac, 'cast_allowed', False)).start()
+
+        def say_no():
+            # The person is asked once the password was right, however long that took.
+            mac.asked_to_cast.wait(20)
+            time.sleep(am.PERMISSION_AFTER + 0.7)
+            mac.cast_allowed = False
+        threading.Thread(target=say_no, daemon=True).start()
         path = self.folder / 'tone.wav'
         tone(path, 0.5)
         player = self.player(mac, source=str(path), password='open sesame')
