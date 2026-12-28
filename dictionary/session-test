@@ -23,7 +23,7 @@ click() {
     wlrctl pointer click
     sleep .35
 }
-key() { wtype -k "$1"; sleep .22; }
+key() { wtype -s 60 -k "$1"; sleep .22; }
 ctrl() { wtype -M ctrl -s 60 -k "$1" -m ctrl; sleep .28; }
 shot() { sleep .25; grim "/out/$1.png"; }
 dump() { python3 /work/dictionary/access_tree.py >"/out/$1.txt"; }
@@ -60,7 +60,7 @@ if [[ ${SAMPLE:-} == yes ]]; then
     mkdir -p "$HOME/.local/share/dictd"
     printf "missing\tA\tF\n" > "$HOME/.local/share/dictd/broken.index"
     launch -LumenTextScale 2 -LumenReducedMotion YES
-    wtype solstice -k Return
+    wtype -s 60 solstice -k Return
     sleep .5
     dump sample
     shot sample
@@ -88,7 +88,7 @@ fi
 launch
 shot luminous
 dump luminous
-wtype -d 10 algorithm -k Return
+wtype -s 60 -d 10 algorithm -k Return
 sleep .5
 ctrl d
 ctrl c
@@ -133,11 +133,16 @@ click 402 349
 shot filter
 dump filtered
 ctrl f
-wtype -d 1 "zzzzzzxx" -k Return
+wtype -s 60 -d 1 "zzzzzzxx" -k Return
 sleep .4
 dump empty
 ctrl l
-wtype set -k Return
+wtype -s 60 "recieve" -k Return
+sleep .5
+dump misspelled
+shot misspelled
+ctrl l
+wtype -s 60 set -k Return
 sleep .55
 dump set
 exec 3> >(python3 /desktop/pointer.py)
@@ -209,6 +214,8 @@ for f in followed keyboard pointer forward; do grep -qx 'algorithmic rule' "$f.t
 grep -qx algorithm back.txt
 grep -q 'combo box WordNet' filtered.txt
 grep -q 'No matches' empty.txt
+grep -q 'Did you mean one of these' misspelled.txt
+grep -q 'receive' misspelled.txt
 ! grep -q '^list item' empty.txt || exit 1
 grep -q 'list item set, WN  selected' compact.txt
 grep -Eq 'character = <\*I[1-9]' state

@@ -32,7 +32,7 @@ typedef enum { Search, History, Favorites, Links } LMDictTab;
     LMTextAnchor anchor;
     LMDictTab tab, previousTab;
     LMPane page;
-    BOOL submitted, closing, compact, discard, editingQuery;
+    BOOL submitted, closing, compact, discard, editingQuery, suggesting;
     BOOL animatingTab, progressVisible, progressScheduled, resizingSurface;
 }
 - (NSDictionary *)lumenMCPContext;

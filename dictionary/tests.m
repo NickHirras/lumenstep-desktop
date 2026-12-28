@@ -111,6 +111,15 @@ int main(void) {
     check([[store bestHeadwordFor:@"cafe\u0301s" filterDictId:@"wn"] length] > 0, "Nor does a combining accent or a plural");
     check([[store searchQuery:@"na\u00efve" filterDictId:@"wn" limit:10] count] > 0, "Search finds an accented word");
     check([[store searchQuery:@"cat\u2019s cradle" filterDictId:@"wn" limit:10] count] > 0, "Search takes a curly apostrophe");
+    NSArray *close = [store wordsCloseTo:@"recieve" filterDictId:@"all" limit:8];
+    check([[[close firstObject] headword] isEqual:@"receive"] && [close count] <= 8, "Swapped letters lead to the word");
+    check([[[[store wordsCloseTo:@"representtion" filterDictId:@"all" limit:8] firstObject] headword] isEqual:@"representation"],
+        "A missing letter leads to the word");
+    check([[[[store wordsCloseTo:@"mountains" filterDictId:@"wn" limit:8] firstObject] headword] isEqual:@"mountain"], "A plural leads to its base form");
+    check(![[store wordsCloseTo:@"zzzzzzxx" filterDictId:@"all" limit:8] count], "Nothing is close to noise");
+    NSDate *started = [NSDate date];
+    [store wordsCloseTo:@"definatelly" filterDictId:@"all" limit:8];
+    check(-[started timeIntervalSinceNow] < 1, "Close words are found while a person waits");
     check([store totalEntryCount] > 300000, "Indexed > 300,000 real offline entries");
 
     // Exact multi-dictionary lookup

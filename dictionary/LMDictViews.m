@@ -707,15 +707,16 @@ static NSString *headword(id item) {
     if (!line && !store) line = @"Opening offline dictionaries…";
     if (!line && tab == Search && request) line = @"Searching…";
     if (!line && tab == Search && ![hits count]) line = @"No matches. Try another spelling or dictionary.";
+    if (!line && tab == Search && suggesting) line = @"No matches. Did you mean one of these?";
     if (!line && tab == History && ![[history recentWords] count]) line = @"No recent lookups";
     if (!line && tab == Favorites && ![[history favorites] count]) line = @"Use Save to add a favorite.";
-    if (!line && tab == Links && ![links count]) line = @"No cross-references in this entry";
+    if (!line && tab == Links && ![links count]) line = @"This entry links to no other word.";
     if (!line && [store usingFallbackOnly]) line = [NSString stringWithFormat:@"Sample glossary · %lu offline entries",
         (unsigned long)[store totalEntryCount]];
     if (!line && [[store unavailable] count]) line = [NSString stringWithFormat:@"Unavailable dictionaries · %@",
         [[store unavailable] componentsJoinedByString:@", "]];
     if (!line) {
-        line = [NSString stringWithFormat:@"Offline · %@ entries",LMFormatInteger([store totalEntryCount])];
+        line = [NSString stringWithFormat:@"%@ entries, all on this computer",LMFormatInteger([store totalEntryCount])];
     }
     if (![line isEqual:[status stringValue]]) [status setMessage:line error:error];
 }
@@ -803,8 +804,12 @@ static NSString *headword(id item) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     NSString *key = [job objectForKey:@"query"], *filter = [job objectForKey:@"source"];
     NSArray *results;
-    if ([key length]) results = [store searchQuery:key filterDictId:filter limit:80];
-    else {
+    BOOL near = NO;
+    if ([key length]) {
+        results = [store searchQuery:key filterDictId:filter limit:80];
+        near = ![results count];
+        if (near) results = [store wordsCloseTo:key filterDictId:filter limit:8];
+    } else {
         NSMutableArray *featured = [NSMutableArray array];
         for (NSString *name in [store featuredWords]) {
             NSMutableArray *badges = [NSMutableArray array];
@@ -814,7 +819,7 @@ static NSString *headword(id item) {
         }
         results = featured;
     }
-    [self performSelectorOnMainThread:@selector(found:) withObject:[NSArray arrayWithObjects:job,results,nil] waitUntilDone:NO];
+    [self performSelectorOnMainThread:@selector(found:) withObject:[NSArray arrayWithObjects:job,results,[NSNumber numberWithBool:near],nil] waitUntilDone:NO];
     [pool drain];
 }
 - (void)search {
@@ -822,7 +827,7 @@ static NSString *headword(id item) {
     [worker cancelAllOperations];
     [request release];
     request = [[NSDictionary alloc] initWithObjectsAndKeys:query,@"query",source,@"source",nil];
-    [hits release]; hits = nil;
+    [hits release]; hits = nil; suggesting = NO;
     [self syncLoadingProgress:submitted];
     [worker addOperation:[[[NSInvocationOperation alloc] initWithTarget:self selector:@selector(find:) object:request] autorelease]];
     if (tab == Search) [self publish];
@@ -831,7 +836,8 @@ static NSString *headword(id item) {
     if (closing || request != [reply firstObject]) return;
     [request release]; request = nil;
     [self syncLoadingProgress:NO];
-    hits = [[reply lastObject] retain];
+    hits = [[reply objectAtIndex:1] retain];
+    suggesting = [[reply lastObject] boolValue] && [hits count];
     if (tab == Search) [self publish];
     if (submitted && tab == Search && [hits count]) [self open:headword([hits firstObject])];
     submitted = NO;
@@ -1040,7 +1046,7 @@ static NSString *headword(id item) {
     return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES],@"running",
         [NSNumber numberWithBool:store == nil],@"loading",
         [titles[tab] lowercaseString],@"tab",source,@"dictionary",[scope title] ?: @"",@"dictionary_name",
-        query,@"query",[NSNumber numberWithUnsignedInteger:[hits count]],@"match_count",
+        query,@"query",[NSNumber numberWithUnsignedInteger:suggesting ? 0 : [hits count]],@"match_count",
         word ?: @"",@"headword",shown,@"definition",
         [NSNumber numberWithBool:[shown length] < [plain length]],@"truncated",nil];
 }

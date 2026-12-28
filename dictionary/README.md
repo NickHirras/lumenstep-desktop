@@ -8,7 +8,7 @@ Dictionary uses the unified 48-unit header, an `LMRowList` sidebar with hover/pr
 
 ## Look up a word
 
-Press **Ctrl+F** or **Ctrl+L** to search. Choose a dictionary below the field to restrict both matches and definitions. The index loads in the background. Search merges duplicate headwords across sources, ranks exact and prefix matches first and includes substring matches for longer queries with few prefixes. Each row names its sources. Down moves into the results and Return reads a definition. Escape clears the search.
+Press **Ctrl+F** or **Ctrl+L** to search. Choose a dictionary below the field to restrict both matches and definitions. The index loads in the background. Search merges duplicate headwords across sources, ranks exact and prefix matches first and includes substring matches for longer queries with few prefixes. Each row names its sources. Down moves into the results and Return reads a definition. When nothing matches, the list offers the base form of a plural and the words closest in spelling, and Return opens the first. Escape clears the search.
 
 Use **Ctrl+1** for Search, **Ctrl+2** for History and **Ctrl+3** for Favorites. **Ctrl+D** adds or removes the current word and **Ctrl+R** picks a random word. On narrow screens, Browse and Read switch between the list and the definition. **F6** moves between panes.
 

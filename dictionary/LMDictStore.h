@@ -71,6 +71,8 @@
 - (NSArray *)searchPrefix:(NSString *)prefix limit:(NSUInteger)limit;
 - (NSArray *)searchSubstring:(NSString *)needle limit:(NSUInteger)limit;
 - (NSString *)randomHeadword;
+// Adds single words within a slip or two of `word`, under the score of each. Lower is closer.
+- (void)addWordsCloseTo:(NSString *)word to:(NSMutableDictionary *)scores;
 
 @end
 
@@ -94,6 +96,8 @@
 // The headword to show for a word: as written, or the base form of a plural or verb form.
 - (NSString *)bestHeadwordFor:(NSString *)word filterDictId:(NSString *)dictId;
 - (NSArray *)searchQuery:(NSString *)query filterDictId:(NSString *)dictId limit:(NSUInteger)limit;
+// For a search that found nothing: the base form, then the words closest in spelling.
+- (NSArray *)wordsCloseTo:(NSString *)query filterDictId:(NSString *)dictId limit:(NSUInteger)limit;
 - (NSString *)randomWordFromDictId:(NSString *)dictId;
 - (NSArray *)featuredWords;
 

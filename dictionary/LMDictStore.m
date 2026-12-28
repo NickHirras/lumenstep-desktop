@@ -575,6 +575,44 @@ static uint16_t readLE16(const uint8_t *p) {
     return out;
 }
 
+// Letters to change, add, drop or swap with a neighbor, or limit+1 when there are more.
+static int slips(const char *a, int an, const char *b, int bn, int limit) {
+    int rows[3][32], *before = rows[0], *last = rows[1], *now = rows[2];
+    if (an > 30 || bn > 30 || abs(an-bn) > limit) return limit+1;
+    for (int j = 0; j <= bn; j++) last[j] = j;
+    for (int i = 1; i <= an; i++) {
+        int best = now[0] = i;
+        for (int j = 1; j <= bn; j++) {
+            int same = tolower((unsigned char)a[i-1]) == tolower((unsigned char)b[j-1]);
+            now[j] = MIN(MIN(last[j], now[j-1])+1, last[j-1]+!same);
+            if (i > 1 && j > 1 && tolower((unsigned char)a[i-1]) == tolower((unsigned char)b[j-2]) &&
+                tolower((unsigned char)a[i-2]) == tolower((unsigned char)b[j-1])) now[j] = MIN(now[j], before[j-2]+1);
+            best = MIN(best, now[j]);
+        }
+        if (best > limit) return limit+1;
+        int *spare = before; before = last; last = now; now = spare;
+    }
+    return last[bn];
+}
+
+- (void)addWordsCloseTo:(NSString *)word to:(NSMutableDictionary *)scores {
+    const char *utf8 = [word UTF8String];
+    int len = utf8 ? (int)strlen(utf8) : 0, limit = len < 6 ? 1 : 2;
+    if (len < 4) return;
+    LMDictEntry *arr = (LMDictEntry *)entries;
+    for (size_t i = 0; i < entryCount; i++) {
+        const char *entry = indexBuf + arr[i].wordOff;
+        if (arr[i].flags || abs((int)arr[i].wordLen-len) > limit || memchr(entry,' ',arr[i].wordLen)) continue;
+        int count = slips(utf8, len, entry, arr[i].wordLen, limit);
+        if (count > limit) continue;
+        // The first letter is seldom the wrong one.
+        int score = count*4 + (tolower((unsigned char)*entry) == tolower((unsigned char)*utf8) ? 0 : 3);
+        NSString *hw = [[[[NSString alloc] initWithBytes:entry length:arr[i].wordLen
+            encoding:NSUTF8StringEncoding] autorelease] lowercaseString];
+        if (hw) [scores setObject:[NSNumber numberWithInt:score] forKey:hw];
+    }
+}
+
 - (NSString *)randomHeadword {
     if (entryCount == 0) return nil;
     LMDictEntry *arr = (LMDictEntry *)entries;
@@ -772,6 +810,11 @@ static NSString *unaccented(NSString *word) {
     return plain;
 }
 
+static NSInteger closerFirst(id a, id b, void *scores) {
+    NSComparisonResult order = [[(id)scores objectForKey:a] compare:[(id)scores objectForKey:b]];
+    return order ?: [a compare:b];
+}
+
 - (NSString *)bestHeadwordFor:(NSString *)word filterDictId:(NSString *)dictId {
     NSString *plain = [word stringByReplacingOccurrencesOfString:@"\u2019" withString:@"'"];
     if ([plain hasPrefix:@"00-"]) return nil;
@@ -829,6 +872,32 @@ static NSString *unaccented(NSString *word) {
     for (NSString *key in order) {
         [results addObject:[LMDictSearchHit hitWithHeadword:[displayWord objectForKey:key]
                                                      badges:[badgeMap objectForKey:key]]];
+    }
+    return results;
+}
+
+- (NSArray *)wordsCloseTo:(NSString *)query filterDictId:(NSString *)dictId limit:(NSUInteger)limit {
+    NSString *trimmed = [unaccented([query stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]])
+        stringByReplacingOccurrencesOfString:@"\u2019" withString:@"'"];
+    NSMutableDictionary *scores = [NSMutableDictionary dictionary];
+    for (LMDictDatabase *db in databases) {
+        if ([dictId length] && ![dictId isEqual:@"all"] && ![[db dictId] isEqual:dictId]) continue;
+        [db addWordsCloseTo:trimmed to:scores];
+    }
+    // “mountains” is not a spelling slip.
+    NSString *base = [[self bestHeadwordFor:trimmed filterDictId:dictId] lowercaseString];
+    if (base) [scores setObject:[NSNumber numberWithInt:0] forKey:base];
+    NSArray *close = [[scores allKeys] sortedArrayUsingFunction:closerFirst context:scores];
+    NSMutableArray *results = [NSMutableArray array];
+    for (NSString *key in close) {
+        if ([results count] >= limit) break;
+        NSMutableArray *badges = [NSMutableArray array];
+        NSString *shown = key;
+        for (LMDictDefinition *found in [self lookupWord:key filterDictId:dictId]) {
+            if (![badges count]) shown = [found headword];
+            if (![badges containsObject:[found shortBadge]]) [badges addObject:[found shortBadge]];
+        }
+        if ([badges count]) [results addObject:[LMDictSearchHit hitWithHeadword:shown badges:badges]];
     }
     return results;
 }
