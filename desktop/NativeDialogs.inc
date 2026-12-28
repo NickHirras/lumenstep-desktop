@@ -970,14 +970,14 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
     }
     CGFloat tx = NSMinX(box) + 39.0, tw = MAX(40.0, NSWidth(box) - 50.0);
     NSDictionary *tAttrs = [self attributes:inkCol size:12.5 bold:YES];
-    NSString *titleText = LMFit([item objectForKey:@"title"] ?: @"", tw, tAttrs);
-    [titleText drawAtPoint:NSMakePoint(tx, footY + 2.0) withAttributes:tAttrs];
-
-    NSString *subText = [item objectForKey:@"app_name"] ?: @"";
-    if (number(item, @"cross_workspace"))
-        subText = [NSString stringWithFormat:@"%@ · %@", subText, [item objectForKey:@"workspace_name"] ?: @""];
-    else if ([[item objectForKey:@"subtitle"] length])
-        subText = [NSString stringWithFormat:@"%@ · %@", subText, [item objectForKey:@"subtitle"]];
+    // What is in the window, then the app, each said once.
+    NSString *app = [item objectForKey:@"app_name"] ?: @"", *inside = [item objectForKey:@"subtitle"] ?: @"";
+    NSMutableArray *under = [NSMutableArray array];
+    if ([inside length]) [under addObject:app];
+    if (number(item, @"cross_workspace")) [under addObject:[item objectForKey:@"workspace_name"] ?: @""];
+    NSString *subText = [under componentsJoinedByString:@" · "];
+    [LMFit([inside length] ? inside : app, tw, tAttrs)
+        drawAtPoint:NSMakePoint(tx, footY + ([subText length] ? 2.0 : 8.0)) withAttributes:tAttrs];
     NSDictionary *sAttrs = [self attributes:mutedCol size:11.0 bold:NO];
     [LMFit(subText, tw, sAttrs) drawAtPoint:NSMakePoint(tx, footY + 19.0) withAttributes:sAttrs];
 }
@@ -1050,7 +1050,7 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
                         isNewDrop ? [accent colorWithAlphaComponent:0.98 * alpha]
                                   : [border colorWithAlphaComponent:(newPillEnabled ? 0.85 : 0.40) * alpha],
                         isNewDrop ? 2.2 : 1.0);
-    [self label:NSWidth(newRect) >= 122.0 ? @"+ New Workspace" : @"+ Desk"
+    [self label:NSWidth(newRect) >= 122.0 ? @"+ New Workspace" : @"+ New"
             box:newRect
           color:[(isNewDrop ? ink : muted) colorWithAlphaComponent:(newPillEnabled ? 0.95 : 0.45) * alpha]
            size:12.0 bold:YES];
@@ -1068,7 +1068,7 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
     NSRect textBox = NSMakeRect(NSMinX(search)+36, NSMinY(search),
                                 NSWidth(search)-(hasQ ? 120 : 50), NSHeight(search));
     if (hasQ) drawSearchText(query, preedit, textBox, qAttrs);
-    else shellText(@"Type to filter windows across workspaces…", textBox, qAttrs);
+    else shellText(@"Search open windows", textBox, qAttrs);
     if (hasQ) {
         NSString *cnt = [NSString stringWithFormat:@"%d %@", (int)[cards count],
                          [cards count] == 1 ? @"match" : @"matches"];
@@ -1128,7 +1128,7 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
     }
 
     // 5. Calm keyboard hint pill positioned cleanly above the dock
-    NSString *hint = @"Arrows / Tab  Navigate    Enter  Switch    Type  Filter    Drag to desk  Move    Delete  Close    Esc  Cancel";
+    NSString *hint = @"Enter  Open    Delete  Close window    Drag  Move to a workspace    Esc  Back";
     NSDictionary *hAttrs = [self attributes:[muted colorWithAlphaComponent:0.94 * alpha] size:11.5 bold:NO];
     NSSize hSz = [hint sizeWithAttributes:hAttrs];
     CGFloat hpW = ceil(hSz.width) + 28.0, hpH = 28.0;

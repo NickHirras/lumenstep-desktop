@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import threading
 import time
 from urllib.error import URLError
@@ -70,7 +71,9 @@ def search_settings(query: str, *, limit: int = 4) -> list[dict[str, str]]:
     for entry in SETTINGS_DESTINATIONS:
         title_l = entry['title'].casefold()
         hay = f"{title_l} {entry['page']} {entry['keywords']}"
-        if not all(t in hay for t in tokens):
+        # A name is typed from the start of a word: “cal” is not in the middle of “scale”.
+        words = hay.split() + re.findall(r'[^\W_]+', hay)
+        if not all(any(word.startswith(t) for word in words) for t in tokens):
             continue
         score = 0
         if title_l.startswith(tokens[0]):
@@ -327,17 +330,17 @@ def search_in_apps_rows(query: str, apps: dict | None = None) -> list[dict[str, 
     shown = q if len(q) <= 44 else q[:43].rstrip() + '…'
     known = set(apps or ())
     rows = [
-        {'id': 'web', 'title': f'Search “{shown}” on the Web', 'detail': 'Open in default browser', 'icon': 'globe'},
-        {'id': 'settings', 'title': f'Search “{shown}” in Settings', 'detail': 'System Settings', 'icon': 'sliders'},
+        {'id': 'web', 'title': f'Search “{shown}” on the Web', 'detail': 'Opens your browser', 'icon': 'globe'},
+        {'id': 'settings', 'title': f'Search “{shown}” in Settings', 'detail': '', 'icon': 'sliders'},
     ]
     optional = [
-        ('files', 'org.lumenstep.files.desktop', f'Search “{shown}” in Files', 'Files', 'folder'),
-        ('contacts', 'org.lumenstep.contacts.desktop', f'Search “{shown}” in Contacts', 'Contacts', 'person'),
-        ('mail', 'org.lumenstep.mail.desktop', f'Search “{shown}” in Mail', 'Mail', 'document'),
-        ('store', 'org.lumenstep.store.desktop', f'Search “{shown}” in Store', 'App Store', 'list'),
-        ('dictionary', 'org.lumenstep.dictionary.desktop', f'Look up “{shown}” in Dictionary', 'Dictionary', 'document'),
+        ('files', 'org.lumenstep.files.desktop', f'Search “{shown}” in Files', 'folder'),
+        ('contacts', 'org.lumenstep.contacts.desktop', f'Search “{shown}” in Contacts', 'person'),
+        ('mail', 'org.lumenstep.mail.desktop', f'Search “{shown}” in Mail', 'document'),
+        ('store', 'org.lumenstep.store.desktop', f'Search “{shown}” in Store', 'list'),
+        ('dictionary', 'org.lumenstep.dictionary.desktop', f'Look up “{shown}” in Dictionary', 'document'),
     ]
-    for rid, did, title, detail, icon in optional:
+    for rid, did, title, icon in optional:
         if not known or did in known:
-            rows.append({'id': rid, 'title': title, 'detail': detail, 'icon': icon})
+            rows.append({'id': rid, 'title': title, 'detail': '', 'icon': icon})
     return rows

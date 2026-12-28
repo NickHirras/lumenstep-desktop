@@ -266,6 +266,11 @@ class HomeScreenTests(unittest.TestCase):
         self.assertTrue(hits and hits[0]['page'] == 'bluetooth')
         self.assertTrue(any(h['key'] == 'launcher.webSuggestions' for h in launcher_search.search_settings('web suggestions')))
 
+        # A name is typed from the start of a word: “cal” means a calendar, not the end of “scale”.
+        self.assertEqual({h['page'] for h in launcher_search.search_settings('cal')}, {'accounts'})
+        self.assertEqual(launcher_search.search_settings('wi-fi')[0]['page'], 'network')
+        self.assertEqual(launcher_search.search_settings('fi')[0]['page'], 'network')
+
         # Filename search honors excluded folders and ignores dotfiles.
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)
@@ -291,6 +296,8 @@ class HomeScreenTests(unittest.TestCase):
         self.assertIn('settings', ids)
         self.assertIn('files', ids)
         self.assertNotIn('mail', ids)
+        # The title already says where a search goes.
+        self.assertFalse([r for r in srows if r['id'] != 'web' and r['detail']])
 
 
 if __name__ == '__main__':

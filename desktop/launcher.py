@@ -963,12 +963,12 @@ class Launcher:
             if partner is not None:
                 choices.append((
                     'tile-pair-beside',
-                    f'Pair Beside Active Window ({partner["app_name"]})',
+                    f'Open Beside {partner["app_name"]}',
                     lambda k=key, p=partner: tp.pair_beside_active(k, p),
                 ))
-            choices.append(('tile-left', 'Open Tiled · Left Half',
+            choices.append(('tile-left', 'Open on the Left Half',
                             lambda k=key: tp.open_app_tiled(k, LAYOUT_PAIR, 0)))
-            choices.append(('tile-right', 'Open Tiled · Right Half',
+            choices.append(('tile-right', 'Open on the Right Half',
                             lambda k=key: tp.open_app_tiled(k, LAYOUT_PAIR, 1)))
             pin_cand = tp.pin_candidate_for_app(key)
             if pin_cand is not None:

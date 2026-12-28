@@ -700,15 +700,11 @@ static LMIcon launcherIcon(NSString *name) {
         int footer = [self footer], vis = [self visibleCount];
         NSDictionary *current = selected >= 0 && selected < vis ? [self item:selected] : nil;
         if (![[state objectForKey:@"rows"] count]) {
-            // An answer needs no apology. Otherwise say why only the other rows are here.
-            CGFloat top = vis ? NSMaxY([self row:vis-1]) : NSMidY(card)-51;
-            CGFloat space = vis ? NSMaxY(card)-52-top : 64;
-            if (![self answerCount] && space >= 32) {
-                NSDictionary *font = shellFont(16, NO, muted);
-                NSString *none = @"No matching apps";
-                shellText(none, NSMakeRect(round(NSMidX(card)-[none sizeWithAttributes:font].width/2),
-                    top+round(space/2)-16, 160, 32), font);
-            }
+            // An answer needs no apology. Otherwise say so where the last result ends.
+            NSRect last = vis ? [self row:vis-1] : NSMakeRect(NSMinX(card)+16, NSMidY(card)-24, NSWidth(card)-32, 0);
+            if (![self answerCount] && NSMaxY(card)-52-NSMaxY(last) >= 32)
+                shellText(@"No matching apps", NSMakeRect(NSMinX(last)+44, NSMaxY(last)+8, NSWidth(last)-60, 24),
+                          shellFont(LMTypeLabelSize, NO, muted));
         }
         BOOL pinFixed = footer == FooterPin && number(current, @"fixed");
         LMControlUpdate(&pinMotion, self, footer && !pinFixed, hoverPin, pressedPin && !pinFixed, NO);
