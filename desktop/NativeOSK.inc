@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Native LumenKit On-Screen Keyboard (ChromeOS desktop/portrait + Gboard compact
-// & floating mini-keyboard, Linux modifier/nav row, glide swipe trail, long-press
+// & floating mini-keyboard, a row of extra keys, glide swipe trail, long-press
 // digits/accents, spacebar cursor slide, Emoji picker, and Voice Dictation pill).
 
 @interface NSView (LumenOSKTouch)
@@ -483,7 +483,7 @@ static void oskDrawReturnIcon(NSRect r, NSColor *color) {
     CGFloat tbH = LMSizeOskToolbar - 6.0;
     CGFloat btnW = compact ? 34.0 : 38.0;
     CGFloat lx = x0;
-    [self addToolbarId:@"tb:mods" label:@"Linux modifier keys"
+    [self addToolbarId:@"tb:mods" label:@"Extra keys"
                   rect:NSMakeRect(lx, y, btnW, tbH) active:showModRow];
     lx += btnW + 4.0;
     [self addToolbarId:@"tb:emoji" label:[layerPage isEqual:@"emoji"] ? @"Letters" : @"Emoji and symbols"

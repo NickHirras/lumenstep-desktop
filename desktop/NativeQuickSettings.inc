@@ -1177,7 +1177,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                    payload:[NSDictionary dictionaryWithObject:@"toggleOsk" forKey:@"sub"]
                   disabled:NO selected:number(sub, @"oskVisible") != 0 inScroll:YES];
             by += 44.0;
-            [self addHitId:@"kb:mods" label:@"Linux modifier row"
+            [self addHitId:@"kb:mods" label:@"Extra keys"
                       rect:NSMakeRect(left, by, inner, 42.0)
                     action:@"keyboardAction" kind:@"switchRow"
                    payload:[NSDictionary dictionaryWithObject:@"toggleModifiers" forKey:@"sub"]
@@ -2704,7 +2704,7 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                 connDrawSwitch(NSMakeRect(left + inner - 38.0, by + 11.0, 38.0, 20.0), oskOn ? 1.0 : 0.0, YES, [focusId isEqual:@"kb:osk"], &pal, vAlpha);
                 by += 44.0;
                 BOOL modsOn = number(sub, @"oskModifiers") != 0;
-                shellText(@"Linux modifier row", NSMakeRect(left, by + 4.0, inner - 52.0, 18.0), shellFont(12.5, YES, ink));
+                shellText(@"Extra keys", NSMakeRect(left, by + 4.0, inner - 52.0, 18.0), shellFont(12.5, YES, ink));
                 shellText(@"Super, Ctrl, Alt, Esc, and arrows",
                           NSMakeRect(left, by + 22.0, inner - 52.0, 16.0), shellFont(11, NO, muted));
                 connDrawSwitch(NSMakeRect(left + inner - 38.0, by + 11.0, 38.0, 20.0), modsOn ? 1.0 : 0.0, YES, [focusId isEqual:@"kb:mods"], &pal, vAlpha);

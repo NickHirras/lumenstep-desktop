@@ -757,7 +757,7 @@ enum {
     [(LMLevelSlider *)rows[kMediaRowInputLevel] setMaximumLevel:150];
     [(NSButton *)rows[kMediaRowNowPlaying] setTitle:@"Now Playing"];
     [(NSButton *)rows[kMediaRowSettings] setTitle:@"Settings…"];
-    [(NSButton *)rows[kMediaRowInputAutoLevel] setTitle:@"Auto-level"];
+    [(NSButton *)rows[kMediaRowInputAutoLevel] setTitle:@"Adjust for me"];
     [(NSButton *)rows[kMediaRowCaptions] setTitle:@"Live Captions"];
     [(NSButton *)rows[kMediaRowCaptions] setAlternateTitle:@"Off · Super+Shift+C"];
     [rows[kMediaRowOutputTest] setHidden:YES];
@@ -971,15 +971,15 @@ enum {
             BOOL autoLeveling = testing && number(group,@"autoLeveling");
             BOOL canTest = number(group,@"canTest");
             [rows[kMediaRowInputTest] setHidden:!canTest];
-            [rows[kMediaRowInputTest] setToolTip:autoLeveling ? @"Speak normally to calibrate microphone input gain" :
+            [rows[kMediaRowInputTest] setToolTip:autoLeveling ? @"Speak as you normally do" :
                 (testing ? @"Microphone test running" : @"Measures signal for up to 9 seconds. Nothing is saved, played, or adjusted.")];
             [rows[kMediaRowInputTest] setEnabled:testing || (enabled && !muted)];
             [(NSButton *)rows[kMediaRowInputTest] setTitle:autoLeveling ? @"Stop · Speak…" :
                 (testing ? @"Stop test" : @"Test microphone")];
             [rows[kMediaRowInputAutoLevel] setHidden:!canTest || testing];
-            [rows[kMediaRowInputAutoLevel] setToolTip:@"Speak normally to calibrate microphone input gain automatically."];
+            [rows[kMediaRowInputAutoLevel] setToolTip:@"Speak as you normally do, and the microphone is set to suit your voice."];
             [rows[kMediaRowInputAutoLevel] setEnabled:enabled && !muted];
-            [(NSButton *)rows[kMediaRowInputAutoLevel] setTitle:@"Auto-level"];
+            [(NSButton *)rows[kMediaRowInputAutoLevel] setTitle:@"Adjust for me"];
             if (!testing) [meter reset];
             [meter setHidden:!testing];
         }

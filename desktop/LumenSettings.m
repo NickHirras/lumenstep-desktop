@@ -170,10 +170,10 @@ static const Destination destinations[]={
     {1,@"source.volume",@"Input gain",@"input level gain boost microphone mic volume"},
     {1,@"source.mute",@"Mute microphone",@"mic input"},
     {1,@"source.test",@"Test microphone",@"test microphone mic signal meter level"},
-    {1,@"source.autoLevel",@"Auto-level microphone",@"auto level calibrate microphone mic gain boost"},
+    {1,@"source.autoLevel",@"Adjust microphone for me",@"auto-level auto level calibrate microphone mic gain boost"},
     {1,@"webcam.device",@"Webcam",@"camera video"},
     {3,@"display.select",@"Monitor",@"screen arrange"},
-    {3,@"display.mode",@"Resolution and rate",@"refresh hz"},
+    {3,@"display.mode",@"Resolution",@"refresh rate hz picture sharp smooth"},
     {3,@"display.scale",@"Scale",@"scaling zoom"},
     {3,@"display.transform",@"Orientation",@"rotation rotate portrait landscape"},
     {3,@"autorotate.enabled",@"Automatic screen rotation",@"auto rotate portrait landscape sensor tablet convertible orientation"},
@@ -205,7 +205,7 @@ static const Destination destinations[]={
     {10,@"osk.panelButton",@"Keyboard button in top panel",@"on-screen keyboard toolbar panel touch",0},
     {10,@"osk.swipe",@"Glide typing",@"swipe typing on-screen keyboard gesture",0},
     {10,@"osk.predictions",@"Word suggestions",@"autocorrect prediction on-screen keyboard",0},
-    {10,@"osk.modifierRow",@"Linux modifier row",@"super ctrl alt esc arrows terminal on-screen keyboard",0},
+    {10,@"osk.modifierRow",@"Extra keys",@"linux modifier row super ctrl alt esc arrows terminal on-screen keyboard",0},
     {10,@"input.touch.enabled",@"Touchscreen",@"touch screen enable disable tablet convertible finger",5},
     {10,@"input.touch.output",@"Touch display",@"touchscreen monitor mapping calibration rotate",5},
     {10,@"input.touch.longPress",@"Press and hold for secondary click",@"touchscreen context menu right click long press drag drop two finger tap",5},
@@ -5973,7 +5973,7 @@ static BOOL wholeState(id message) {
     [self check:@"Word suggestions and auto-correction" key:@"osk.predictions" on:number(osk,@"predictions")];
     NSArray *modNames=field(osk,@"modifierRowNames");
     if ([modNames count])
-        [self choice:@"Linux modifier row (Super, Ctrl, Alt, Esc)" key:@"osk.modifierRow"
+        [self choice:@"Extra keys" detail:@"A row with Super, Ctrl, Alt, Esc and arrows." key:@"osk.modifierRow"
                items:modNames index:number(osk,@"modifierRow")];
     NSString *toggleTitle=number(osk,@"visible") ? @"Hide On-Screen Keyboard" : @"Show On-Screen Keyboard";
     [self buttons:[NSArray arrayWithObjects:
@@ -6261,8 +6261,8 @@ static BOOL wholeState(id message) {
         [testBtn setEnabled:testing || canRun];
         if (!testing) {
             [sourceMeter reset];
-            NSButton *autoBtn=[self button:@"Auto-level" key:@"source.autoLevel"];
-            [autoBtn setToolTip:@"Speak normally to calibrate microphone input gain automatically."];
+            NSButton *autoBtn=[self button:@"Adjust for me" key:@"source.autoLevel"];
+            [autoBtn setToolTip:@"Speak as you normally do, and the microphone is set to suit your voice."];
             [autoBtn setEnabled:canRun];
             [self buttons:[NSArray arrayWithObjects:testBtn,autoBtn,nil]];
         } else {
@@ -6312,7 +6312,7 @@ static BOOL wholeState(id message) {
     [[self choice:@"Monitor" key:@"display.select" items:monitors index:number(d,@"selected")] setEnabled:live];
     [[self check:@"Use this display" key:@"display.enable" on:number(d,@"enabled")] setEnabled:live];
     if (number(d,@"enabled")) {
-        [[self choice:@"Resolution and rate" key:@"display.mode" items:field(d,@"modes") index:number(d,@"mode")] setEnabled:live];
+        [[self choice:@"Resolution" detail:@"More dots are sharper. More Hz is smoother." key:@"display.mode" items:field(d,@"modes") index:number(d,@"mode")] setEnabled:live];
         NSArray *scales=field(d,@"scale_labels");
         if (!scales) {
             NSMutableArray *fallback=[NSMutableArray array];

@@ -503,7 +503,7 @@ class ControlIntegration(unittest.TestCase):
                 pump(0.15)
                 self.assertEqual(media.audio_devices('source')['selected']['volume'], 85)
 
-                # 2. Auto-level boosts quiet_mic past 100% into 120..150% and finishes automatically.
+                # 2. Adjust for me boosts quiet_mic past 100% into 120..150% and finishes automatically.
                 svc.auto_level_microphone()
                 self.assertTrue(pump(6.0, lambda: svc.mic_test is None))
                 pump(0.25)

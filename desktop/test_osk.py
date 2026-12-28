@@ -112,7 +112,7 @@ class OSKUnitTests(unittest.TestCase):
             svc._handle_helper_event({'type': 'ime', 'active': True, 'purpose': purpose, 'hint': hint})
             self.assertEqual((svc.hides_text(), svc._predictions_active()), (hides, not hides))
 
-        # Terminal auto-shows Linux modifier row and suppresses predictions.
+        # Terminal shows the extra keys by itself and suppresses predictions.
         svc._handle_helper_event({'type': 'ime', 'active': True, 'purpose': osk_mod.PURPOSE_TERMINAL, 'hint': 0})
         self.assertTrue(svc._show_modifiers())
         self.assertFalse(svc._predictions_active())
@@ -333,7 +333,7 @@ def _run_shell_integration():
     finally:
         vp_sock.close()
 
-    # 4. Linux modifier & navigation row in Dark appearance.
+    # 4. The row of extra keys in Dark appearance.
     desktop.osk.modifiers_override = True
     desktop.osk.ctrl_state = 1
     desktop.osk.push_state()

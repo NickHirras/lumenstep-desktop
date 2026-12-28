@@ -329,7 +329,7 @@ class MicAutoLeveler:
         if self.total_voiced < 4:
             revert = self.initial_volume if self.current_volume != self.initial_volume else None
             self.current_volume = self.initial_volume
-            return revert, 'No speech detected · Speak to auto-level'
+            return revert, 'No voice heard · Speak and try again'
         return None, ''
 
 

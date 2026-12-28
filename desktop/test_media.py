@@ -224,14 +224,14 @@ class MediaLogicTests(unittest.TestCase):
             raw = 140 if idx == 40 else 3  # isolated 1-frame click amidst -38 dBFS room hiss
             self.assertIsNone(silent.observe(raw, t))
         self.assertFalse(silent.done)
-        self.assertEqual(silent.finish_on_timeout(), (None, 'No speech detected · Speak to auto-level'))
+        self.assertEqual(silent.finish_on_timeout(), (None, 'No voice heard · Speak and try again'))
 
         # 2. Starting at 0% seeds 80% to listen, but reverts to 0% if no speech occurs.
         zero_start = media.MicAutoLeveler(0)
         self.assertEqual(zero_start.seed_volume(0.0), 80)
         for idx in range(60):
             self.assertIsNone(zero_start.observe(2, 0.3 + idx * 0.033))
-        self.assertEqual(zero_start.finish_on_timeout(), (0, 'No speech detected · Speak to auto-level'))
+        self.assertEqual(zero_start.finish_on_timeout(), (0, 'No voice heard · Speak and try again'))
 
         # 3. Quiet voice (raw hardware peak 0.22 at 100% unity) boosts into 125..150% range.
         quiet = media.MicAutoLeveler(90)

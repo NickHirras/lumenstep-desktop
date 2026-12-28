@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Headless Wayland verification for the On-Screen Keyboard, convertible tablet
-# mode, Linux modifier row, floating mode, and automatic screen rotation.
+# mode, the extra keys, floating mode, and automatic screen rotation.
 set -euo pipefail
 
 if [[ ${1:-} == session ]]; then

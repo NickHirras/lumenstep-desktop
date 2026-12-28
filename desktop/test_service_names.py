@@ -32,7 +32,7 @@ SERVICES = re.compile(
 PACKAGE = re.compile(r'(?<![\w/.~_-])(?:[a-z][a-z0-9]+(?:-[a-z0-9]+)+|cups)(?![\w/_-])')
 WORDS = {'built-in', 'sign-in', 'on-device', 'read-only', 'plug-in', 'full-screen', 'right-click', 'two-finger',
          'one-time', 'pop-up', 'in-app', 'on-screen', 'e-mail', 'wi-fi', 'third-party', 'hands-free', 'opt-in',
-         'top-level', 'auto-level', 'well-known', 'long-press', 'drag-and-drop', 'up-to-date', 'out-of-date'}
+         'top-level', 'well-known', 'long-press', 'drag-and-drop', 'up-to-date', 'out-of-date'}
 
 
 def spoken(text):
@@ -121,6 +121,16 @@ class ServiceNames(unittest.TestCase):
             self.assertNotIn('sleep', name.lower())
             self.assertIn('sleep', words, key)
             self.assertIn('suspend', words, key)
+
+    def test_sound_displays_and_keyboard_use_everyday_words(self):
+        """The old names are still found by a search, and none of them is on a page or in the panel."""
+        shown, searched = self.settings_words()
+        for name in ('NativeControls.inc', 'NativeQuickSettings.inc', 'NativeOSK.inc'):
+            shown += NATIVE.findall((ROOT / 'desktop' / name).read_text(encoding='utf-8'))
+        shown += [name for name, _ in searched.values()]
+        self.assertEqual([text for text in shown if re.search(r'linux modifier|modifier row|auto-level|calibrate|\band rate\b', text, re.I)], [])
+        for key, old in (('osk.modifierRow', 'linux modifier row'), ('source.autoLevel', 'auto-level'), ('display.mode', 'refresh rate')):
+            self.assertIn(old, searched[key][1])
 
     def test_a_switch_is_named_for_what_it_turns_on(self):
         """“Enable Wi-Fi” reads as an order. The switch already says on or off, so its label is the thing."""

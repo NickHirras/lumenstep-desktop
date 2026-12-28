@@ -27,7 +27,7 @@ import gi
 gi.require_version('Atspi', '2.0')
 from gi.repository import Atspi  # noqa: E402
 
-PAGES = dict(network=0, lock=2, appearance=4, typography=5, power=6, desktop=7, input=10, users=11, about=14,
+PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6, desktop=7, input=10, users=11, about=14,
              actions=17, printers=18, privacy=19, casting=20)
 PREVIEW = 'Preview changes last for this session.'
 LABEL_SIZE = 13    # LMTypeLabelSize, the text size at which nothing is scaled
@@ -253,6 +253,25 @@ def check_power(d):
                            f'{OUT}/power-settled.png', 'null:'], capture_output=True, text=True).stderr
     assert float(same.split()[0]) < 40, same
     print(f'Power: {len(during)} brightness changes while the button was down, ending at {levels[-1]}')
+
+
+def check_sound_and_displays(d):
+    """The words for what the microphone and a display can do, and the old ones where a search still finds them."""
+    mic = dict(id='mic', label='Built-in Microphone', volume=80, mute=False, available=True)
+    out = dict(id='out', label='Speakers', volume=40, mute=False, available=True)
+    page = Page(d, 'sound', source=dict(devices=[mic], selected=mic, can_test=True), sink=dict(devices=[out], selected=out, can_test=True))
+    expect(d.click('source.autoLevel'), 'source.autoLevel')
+    assert {'Test microphone', 'Adjust for me'} <= set(d.names()), d.names()
+    page.shot()
+    page = Page(d, 'displays', screens=dict(
+        names=['Built-in Display'], selected=0, enabled=True, positions=[], modes=['2560 × 1600   60.00 Hz', '1920 × 1200   60.00 Hz'],
+        mode=0, scales=[1, 2], scale_labels=['100%', '200%'], scale=1, transforms=['Normal', 'Left'], transform=0))
+    assert 'Resolution' in d.names(), d.names()
+    page.shot()
+    for old, key in (('auto-level', 'Adjust microphone for me, Sound'), ('refresh rate', 'Resolution, Displays')):
+        d.goto(old)
+        assert key in d.names(), (old, d.names())
+    print('Sound and Displays: everyday words, still found by the old ones')
 
 
 def check_input(d):
@@ -621,7 +640,7 @@ def check_stopping(d):
     print('Asked to stop while it draws a page, Settings stops, fifteen times of fifteen')
 
 
-CHECKS = [check_desktop, check_wallpaper, check_appearance, check_typography, check_lock, check_power, check_input, check_about,
+CHECKS = [check_desktop, check_wallpaper, check_appearance, check_typography, check_lock, check_power, check_sound_and_displays, check_input, check_about,
           check_privacy, check_users, check_printers, check_casting, check_actions, check_actions_tabs,
           check_network, check_preview,
           check_stopping]
