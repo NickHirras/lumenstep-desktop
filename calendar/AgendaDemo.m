@@ -861,7 +861,7 @@ static BOOL reviewCancelled(NSDictionary *reply) {
     NSArray *list=[reply objectForKey:@"sources"];
     if ([failure isKindOfClass:[NSString class]] || ![list isKindOfClass:[NSArray class]]) {
         [sourcesError release];
-        sourcesError=[([failure isKindOfClass:[NSString class]]?failure:@"Online Accounts returned an unexpected answer.") copy];
+        sourcesError=[([failure isKindOfClass:[NSString class]]?failure:@"Couldn’t read your calendars from Online Accounts. Try again in a moment.") copy];
         CalendarLog(@"Calendar sources error: %@",sourcesError);
         [delegate onlineChanged];
         return;
@@ -939,7 +939,7 @@ static BOOL reviewCancelled(NSDictionary *reply) {
     if ([failure isKindOfClass:[NSString class]] || ![rows isKindOfClass:[NSArray class]]) {
         calendar->loading=NO;
         [calendar->error release];
-        calendar->error=[([failure isKindOfClass:[NSString class]]?failure:@"The calendar returned an unexpected answer.") copy];
+        calendar->error=[([failure isKindOfClass:[NSString class]]?failure:@"Couldn’t read this calendar. Try again in a moment.") copy];
         [calendar->pending release]; calendar->pending=nil;
         CalendarLog(@"Calendar load failed: %@ — %@",calendar->name,calendar->error);
         [delegate onlineChanged];

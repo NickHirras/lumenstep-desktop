@@ -6,6 +6,8 @@
 #include <unistd.h>
 
 @protocol LMAccountObserver
+// A reply is always a dictionary. A write that failed has an `error` and, where the client itself
+// has to say so, `uncertain` when it may have been made, or `unsent` when it cannot have been.
 - (void)accountReply:(NSDictionary *)reply tag:(NSString *)tag;
 - (void)accountsChanged;
 @end
@@ -82,7 +84,10 @@
     [revision release]; [directory release]; [serviceName release];
     [operations release]; [current release]; [pending release]; [super dealloc];
 }
-- (NSDictionary *)exchange:(NSDictionary *)request {
+// `reached` says whether any of the request left this computer's app. Until then nothing
+// can have come of it.
+- (NSDictionary *)exchange:(NSDictionary *)request reached:(BOOL *)reached {
+    *reached=NO;
     NSMutableData *outgoing=[NSMutableData dataWithData:[NSJSONSerialization dataWithJSONObject:request options:0 error:NULL]];
     if (!directory || ![outgoing length]) return nil;
     [outgoing appendBytes:"\n" length:1];
@@ -101,7 +106,7 @@
     while (ok && sent<[outgoing length]) {
         ssize_t n=send(fd,(const char *)[outgoing bytes]+sent,[outgoing length]-sent,MSG_NOSIGNAL);
         if (n<=0) ok=NO;
-        else sent+=n;
+        else { sent+=n; *reached=YES; }
     }
     while (ok) {
         char buf[32768];
@@ -126,10 +131,17 @@
 - (void)performRequest:(NSArray *)job {
     NSAutoreleasePool *pool=[[NSAutoreleasePool alloc] init];
     id key=[job objectAtIndex:1];
-    NSDictionary *reply=[self exchange:[job objectAtIndex:2]];
-    if (!reply) reply=[NSDictionary dictionaryWithObject:key==[NSNull null] ?
-        @"Could not confirm the change. Check the account before trying again." :
-        @"Online Accounts is unavailable. Check System Settings." forKey:@"error"];
+    BOOL reached;
+    NSDictionary *reply=[self exchange:[job objectAtIndex:2] reached:&reached];
+    if (!reply && key!=[NSNull null])
+        reply=[NSDictionary dictionaryWithObject:@"Online Accounts is unavailable. Check System Settings." forKey:@"error"];
+    else if (!reply && reached)
+        reply=[NSDictionary dictionaryWithObjectsAndKeys:@"Could not confirm the change. Check the account before trying again.",
+            @"error",[NSNumber numberWithBool:YES],@"uncertain",nil];
+    else if (!reply)
+        reply=[NSDictionary dictionaryWithObjectsAndKeys:
+            @"Couldn’t reach Online Accounts, so nothing was changed. Try again in a moment.",@"error",
+            [NSNumber numberWithBool:YES],@"unsent",nil];
     [self performSelectorOnMainThread:@selector(deliver:) withObject:
         [NSArray arrayWithObjects:[job objectAtIndex:0],key,reply,nil] waitUntilDone:NO];
     [pool drain];

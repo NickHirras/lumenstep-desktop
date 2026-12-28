@@ -604,6 +604,28 @@ outbox_session() {
     quit_app
 }
 
+unreached_session() {
+    local before
+    before=$(writes send)
+    launch
+    mark; xdotool key c; expect 'Mail compose: open new'
+    composer
+    type_text 'ada@example.invalid'
+    xdotool key Tab; type_text 'No service'
+    xdotool key Tab; type_text 'Synthetic delivery'
+    sleep .5
+    # The account service is gone before a word of the message has left Mail.
+    kill -KILL "$fake_pid"; wait "$fake_pid" 2>/dev/null || true
+    mark; click 585 568 "$CW"; expect 'Mail send: failed'
+    shot send-unreached "$CW"
+    grep -q '"failed"' "$LUMEN_MAIL_DATA_DIR"/drafts/draft-*.json
+    grep -q 'Nothing was sent' "$LUMEN_MAIL_DATA_DIR"/drafts/draft-*.json
+    rm -f "$SOCK"; start_fake
+    mark; click 585 568 "$CW"; expect 'Mail send: accepted'
+    expect_writes send "$((before+1))"
+    quit_app
+}
+
 attachment_close_session() {
     launch
     # Check Sent above persists the last mailbox.
@@ -711,6 +733,8 @@ progressive_session
 echo "Progressive HTML passed"
 outbox_session
 echo "Paused Outbox, lost acknowledgement and Check Sent passed"
+unreached_session
+echo "Message that never left passed"
 attachment_close_session
 echo "Attachment completion after last window closed passed"
 outgoing_files_session

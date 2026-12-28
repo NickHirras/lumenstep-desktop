@@ -1511,7 +1511,7 @@ class Mailbox:
         except MailError as error:
             return {"error": str(error)}
         except Exception:
-            return {"error": "Mail could not be loaded because of an unexpected error.", "uncertain": True}
+            return {"error": "Something went wrong with this mailbox. Try again in a moment.", "uncertain": True}
 
     # ---------------------------------------------------------------------- list
     def _list(self, folder, source, req):

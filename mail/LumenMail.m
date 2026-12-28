@@ -3022,7 +3022,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     switch (phase) {
         case LMPhaseLoading: return @"";
         case LMPhaseNoAccounts: return @"Add an account in Settings to read and send mail here.";
-        case LMPhaseError: return [phaseText length] ? phaseText : @"The accounts service didn’t answer.";
+        case LMPhaseError: return [phaseText length] ? phaseText : @"Online Accounts didn’t answer. Try again in a moment.";
         case LMPhaseUnavailable: return @"Online mail works in your personal LumenStep session. Local Mail is still available.";
         default: break;
     }
@@ -3846,7 +3846,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     NSArray *list = [reply objectForKey:@"sources"];
     if (err || ![list isKindOfClass:[NSArray class]]) {
         if ([self isDraftView]) { [self showBanner:err ?: @"Accounts unavailable." kind:1]; return; }
-        if (phase != LMPhaseReady || !wasRefresh) { phase = LMPhaseError; [phaseText release]; phaseText = [(err ?: @"The accounts service sent an unexpected reply.") copy]; }
+        if (phase != LMPhaseReady || !wasRefresh) { phase = LMPhaseError; [phaseText release]; phaseText = [(err ?: @"Couldn’t read your messages from Online Accounts. Try again in a moment.") copy]; }
         else [self setBannerText:err ?: @"Couldn’t refresh your accounts." kind:1 actionTitle:@"Retry" action:@selector(refreshMail:)];
         [self layoutAll];
         return;
@@ -3908,7 +3908,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     NSArray *list = [reply objectForKey:@"rows"];
     if (err || ![list isKindOfClass:[NSArray class]]) {
         [listError release];
-        listError = [(err ?: @"The mail service sent an unexpected reply.") copy];
+        listError = [(err ?: @"Couldn’t load more messages. Try again in a moment.") copy];
         if (keepScroll && [rows count]) { [self setBannerText:listError kind:1 actionTitle:@"Retry" action:@selector(refreshMail:)]; [listError release]; listError = nil; }
         else [rows removeAllObjects];
         [self layoutAll];
@@ -4022,7 +4022,6 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (void)accountReply:(NSDictionary *)reply tag:(NSString *)tag {
-    if (![reply isKindOfClass:[NSDictionary class]]) reply = [NSDictionary dictionaryWithObject:@"The accounts service sent an unreadable reply." forKey:@"error"];
     if ([self isDraftView] && ([tag isEqual:@"list"] || [tag isEqual:@"get"])) return;
     if (![self selectedSourceId] && ([tag isEqual:@"list"] || [tag isEqual:@"more"])) return;
     if ([tag isEqual:@"get"] && !selectedId) return;
@@ -4674,6 +4673,10 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         if (!accepted) {
             BOOL refused = !LMailBool([reply objectForKey:@"uncertain"]) &&
                 ([status isEqual:@"rejected"] || [err hasSuffix:@"Nothing was sent."]);
+            if (LMailBool([reply objectForKey:@"unsent"])) {
+                refused = YES;
+                err = @"Couldn’t reach Online Accounts. Nothing was sent. Try again in a moment.";
+            }
             NSString *msg = refused ? (err ?: @"The server rejected this message.") :
                 @"Delivery unknown. Check Sent before writing another message.";
             LMTrace(@"Mail send: failed");
