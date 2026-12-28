@@ -212,6 +212,8 @@ static NSString *displayFolderLabel(NSString *path) {
     if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
     sockFD = fd;
     [rxBuf setLength:0];
+    // Messages that have not changed are left out of the next states. See stateWithKeptMessages:.
+    [self sendOp:[NSDictionary dictionaryWithObject:@"keeps_messages" forKey:@"op"]];
     return YES;
 }
 - (void)sendOp:(NSDictionary *)payload {
@@ -239,6 +241,28 @@ static NSString *displayFolderLabel(NSString *path) {
             return;
         }
     }
+}
+// Put back the messages the broker left out because this window has them.
+- (NSDictionary *)stateWithKeptMessages:(NSDictionary *)msg {
+    NSMutableArray *threads = nil;
+    NSArray *incoming = dictArr(msg, @"threads");
+    for (NSUInteger i = 0; i < [incoming count]; i++) {
+        NSDictionary *t = [incoming objectAtIndex:i];
+        if (!dictBool(t, @"messages_kept")) continue;
+        NSString *tid = dictStr(t, @"id");
+        for (NSDictionary *old in dictArr(state, @"threads")) {
+            if (![dictStr(old, @"id") isEqualToString:tid]) continue;
+            NSMutableDictionary *whole = [NSMutableDictionary dictionaryWithDictionary:t];
+            [whole setObject:dictArr(old, @"messages") forKey:@"messages"];
+            if (!threads) threads = [NSMutableArray arrayWithArray:incoming];
+            [threads replaceObjectAtIndex:i withObject:whole];
+            break;
+        }
+    }
+    if (!threads) return msg;
+    NSMutableDictionary *whole = [NSMutableDictionary dictionaryWithDictionary:msg];
+    [whole setObject:threads forKey:@"threads"];
+    return whole;
 }
 - (void)pollIncoming {
     if (![self ensureConnected]) return;
@@ -269,6 +293,7 @@ static NSString *displayFolderLabel(NSString *path) {
         if ([obj isKindOfClass:[NSDictionary class]]) {
             NSDictionary *msg = (NSDictionary *)obj;
             if ([dictStr(msg, @"op") isEqualToString:@"state"]) {
+                msg = [self stateWithKeptMessages:msg];
                 [state release];
                 state = [msg retain];
                 BOOL shouldRaise = dictBool(msg, @"raise_window");

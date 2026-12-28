@@ -412,6 +412,20 @@ class ConsoleChatTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.broker.console_request(req)
 
+    def test_permission_shows_each_line_and_sends_a_cut_one_to_assistant(self):
+        import assistant_approvals
+        self.request_permission('Command: ls -la\nDescription: List the folder')
+        chat = self.chat()
+        chat.control('\x10')
+        rows = list(chat.rows())
+        self.assertIn(('text', '│ Command: ls -la │'), rows)
+        self.assertIn(('text', '│ Description: List the folder │'), rows)
+        cut = assistant_approvals.describe({'path': 'a.txt', 'content': 'x' * 9000})
+        for detail in (cut, 'Command: ls\n\u202eexe', 'one\r\ntwo'):
+            with patch.dict(self.thread['pending_approval'], detail=detail), \
+                    self.assertRaisesRegex(ValueError, 'Review this request in Assistant'):
+                self.broker._console_permission_locked(self.thread, self.thread['pending_approval']['id'])
+
     def test_permission_cannot_fall_back_or_replace_an_answer(self):
         b = self.broker
         worker, result = self.request_permission()

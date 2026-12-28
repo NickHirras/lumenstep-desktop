@@ -250,11 +250,12 @@ class Chat:
         elif action == 'answer':
             p = self.permission
             # Keep every cell visible even when a wide character would cross a wrap.
-            name, title, detail = (v if v.isascii() else ascii(v)
-                                   for v in (p['tool_name'], p['title'], p['detail']))
+            name, title, *lines = (v if v.isascii() else ascii(v)
+                                   for v in (p['tool_name'].split(' ')[0], p['title'], *p['detail'].split('\n')))
             yield 'warning', 'Permission requested   ·   ' + name
             yield 'title', title
-            yield 'text', '│ ' + detail + ' │'
+            for line in lines:
+                yield 'text', '│ ' + line + ' │'
             yield 'muted', 'Applies to this request only. Esc leaves it pending.'
 
     def rows(self, *, motion=False, cells=None):

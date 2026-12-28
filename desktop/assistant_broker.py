@@ -15,6 +15,7 @@ Owns:
 """
 from __future__ import annotations
 
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import base64
@@ -42,6 +43,7 @@ except ImportError:  # pragma: no cover
     Gio = None
     GLib = None
 
+import assistant_approvals
 import assistant_drivers
 from assistant_drivers import (
     BUILTIN_PROVIDERS,
@@ -65,6 +67,7 @@ from assistant_playbooks import PlaybookCatalog, default_playbooks_dir
 CONFIG_FILENAME = 'lumenstep-assistant.json'
 THREADS_REL_PATH = 'lumenstep/assistant/threads.json'
 SOCKET_FILENAME = 'lumen-assistant.sock'
+MAX_REPLY_CHARS = 2_000_000  # about a thousand pages
 # The quiet line under a reply made while the person keeps desktop tools off.
 TOOLS_OFF_LINE = 'Looking things up in your apps is turned off. Turn it on in System Settings → Actions & AI.'
 TRIGGER_FILENAME = 'show-assistant'
@@ -828,6 +831,106 @@ class _AssistantActivitiesBridge:
             self._close_locked()
 
 
+
+class _WindowFeed:
+    """Sends one connected window what it should show, on a thread of its own.
+
+    A window that has stopped reading holds up only itself: the shell's main thread and the
+    agents' threads leave a note here and go on. A window that is behind gets the newest state,
+    not each one it missed.
+    """
+
+    PAUSE = 0.05  # a reply that streams is drawn about this often
+    MOST_REPLIES = 256
+
+    def __init__(self, broker, conn: socket.socket):
+        self.broker = broker
+        self.conn = conn
+        self.keeps_messages = False  # the window said it can go on showing messages it already has
+        self._sent: dict[str, bytes] = {}
+        self._replies: deque[bytes] = deque()
+        self._due = True
+        self._raise = False
+        self._closed = False
+        self._wake = threading.Condition()
+        threading.Thread(target=self._run, name='assistant-window', daemon=True).start()
+
+    def show(self, *, raise_window: bool = False) -> None:
+        with self._wake:
+            self._due = True
+            self._raise |= raise_window
+            self._wake.notify()
+
+    def reply(self, payload: dict) -> None:
+        raw = _wire(payload)
+        with self._wake:
+            self._replies.append(raw)
+            behind = len(self._replies) > self.MOST_REPLIES
+            self._wake.notify()
+        if behind:
+            self.close()
+
+    def close(self) -> None:
+        with self._wake:
+            self._closed = True
+            self._wake.notify()
+        try:
+            self.conn.shutdown(socket.SHUT_RDWR)  # also ends a send that is stuck
+        except OSError:
+            pass
+
+    def _state(self, raise_window: bool) -> bytes | None:
+        state = self.broker.ui_state_payload(raise_window=raise_window)
+        sent = {}
+        for thread in state['threads']:
+            digest = hashlib.sha256(_wire(thread['messages'])).digest()
+            if self.keeps_messages and self._sent.get(thread['id']) == digest:
+                thread.pop('messages')
+                thread['messages_kept'] = True
+            sent[thread['id']] = digest
+        raw = _wire(state)
+        # This snapshot may have been built before Restore Privacy.
+        if state['hide_conversations'] != self.broker._presentation_hidden:
+            return None
+        self._sent = sent
+        return raw
+
+    def _run(self) -> None:
+        pause = 0.0
+        try:
+            while True:
+                with self._wake:
+                    self._wake.wait_for(lambda: self._closed or self._replies or self._due)
+                    if self._closed:
+                        return
+                    replies, self._replies = self._replies, deque()
+                    due, raising = self._due, self._raise
+                    self._due = self._raise = False
+                for raw in replies:
+                    self.conn.sendall(raw)
+                if due:
+                    started = time.monotonic()
+                    try:
+                        raw = self._state(raising)
+                    except (RuntimeError, ValueError):  # a reply grew while it was written out
+                        raw = None
+                    if raw is None:
+                        time.sleep(0.02)
+                        self.show(raise_window=raising)
+                        continue
+                    self.conn.sendall(raw)
+                    # Long conversations take longer to write out. Leave most of the time free.
+                    pause = max(self.PAUSE, 3 * (time.monotonic() - started))
+                    with self._wake:
+                        self._wake.wait_for(lambda: self._closed or self._replies, timeout=min(pause, 1.0))
+        except OSError:
+            self.close()
+
+
+def _wire(payload) -> bytes:
+    return (json.dumps(payload, separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8', 'replace')
+
+
 class AssistantBroker(CheckpointActions):
     """Desktop service managing `LumenAssistant.app`, agent turns, and Settings state."""
 
@@ -863,15 +966,15 @@ class AssistantBroker(CheckpointActions):
         self.lock_path = self.runtime_dir / 'locked'
 
         self._lock = threading.RLock()
+        self._asked = threading.Condition(self._lock)  # an approval or a question was settled
         self.threads: list[dict] = []
         self.active_thread_id: str = ''
         self._turn_handles: dict[str, BaseTurnHandle] = {}
         self._approval_waiters: dict[str, tuple[threading.Event, dict]] = {}
         self._question_waiters: dict[str, tuple[threading.Event, dict]] = {}
         self._mcp_tokens: dict[str, str] = {}
-        self._clients: set[socket.socket] = set()
+        self._clients: dict[socket.socket, _WindowFeed] = {}
         self._presentation_hidden = False
-        self._send_lock = threading.Lock()  # one message at a time on each client socket
         self.mentions = MentionCatalog(
             home_dir=self.home_dir, runtime_dir=self.runtime_dir, personal=self.personal, desktop=desktop)
         self.voice = VoicePrompt(
@@ -1957,7 +2060,7 @@ class AssistantBroker(CheckpointActions):
         if not self.personal:
             return
         serializable = []
-        for t in self.threads[:40]:
+        for t in self.threads:
             copy_t = {
                 k: v
                 for k, v in t.items()
@@ -2365,11 +2468,12 @@ class AssistantBroker(CheckpointActions):
         scope = self._console_scope_locked(thread)
         if scope['problem']:
             raise ValueError('Review this request in Assistant with Ctrl+O.')
-        # Drivers may cap serialized arguments upstream. Never offer to approve a
-        # clipped JSON object or text whose controls would disappear on screen.
+        # Never offer to approve a clipped request or text whose controls would disappear on
+        # screen. A line break is fine: the console gives each line a row of its own.
         detail = pending['detail']
-        fields = [pending['title'], pending['tool_name'], detail]
-        if not detail.strip() or any(not value.isprintable() or len(value) > 1024 for value in fields):
+        fields = [pending['title'], pending['tool_name'], *detail.split('\n')]
+        if (not detail.strip() or len(detail) > 4096 or assistant_approvals.HIDDEN in detail
+                or any(not value.isprintable() or len(value) > 1024 for value in fields)):
             raise ValueError('Review this request in Assistant with Ctrl+O.')
         if detail.lstrip().startswith(('{', '[')):
             try:
@@ -2682,18 +2786,15 @@ class AssistantBroker(CheckpointActions):
                     ocr_txt = str(att.get('text') or '').strip()
                     if ocr_txt:
                         body_lines.append(f'Recognized OCR text:\n{ocr_txt}')
-                    full_prompt_parts.append(
-                        f'<attached_image path="{img_path}" width="{w}" height="{h}">\n'
-                        + '\n'.join(body_lines)
-                        + '\n</attached_image>'
-                    )
+                    full_prompt_parts.append(_tagged(
+                        'attached_image', '\n'.join(body_lines), path=img_path, width=str(w), height=str(h)))
                 elif att_kind == 'file':
                     full_prompt_parts.append(_tagged(
                         'attached_file', self._read_staged_text(att),
                         name=str(att.get('title') or 'File'), kind=str(att.get('file_kind') or 'text')))
                 elif att.get('text'):
                     label = str(att.get('title') or att.get('kind') or 'Context')
-                    full_prompt_parts.append(f'<attached_context title="{label}">\n{att["text"]}\n</attached_context>')
+                    full_prompt_parts.append(_tagged('attached_context', str(att['text']), title=label))
             if asked:
                 full_prompt_parts.append(_plain_mentions(clean_prompt, attachments))
             elif inference and pixels:
@@ -2888,20 +2989,31 @@ class AssistantBroker(CheckpointActions):
                 return roots
         return []
 
-    def _request_thread_permission(self, thread_id: str, title: str, detail: str = '',
-                                   tool_name: str = '', *, turn: BaseTurnHandle) -> bool:
-        with self._lock:
+    def _wait_to_ask_locked(self, thread_id: str, turn: BaseTurnHandle) -> dict | None:
+        """The conversation once nothing else is being asked in it, or None when the turn is over.
+
+        An agent may ask for several things at once. Each question waits for the one before it.
+        """
+        while True:
             t = self._find_thread_locked(thread_id)
             if (t is None or not t.get('running') or turn is not self._turn_handles.get(thread_id)
                     or turn._cancel_event.is_set()):
+                return None
+            if not t.get('pending_approval') and not t.get('pending_question'):
+                return t
+            self._asked.wait(0.5)  # also notices a turn that was stopped
+
+    def _request_thread_permission(self, thread_id: str, title: str, detail: str = '',
+                                   tool_name: str = '', *, turn: BaseTurnHandle) -> bool:
+        with self._lock:
+            t = self._wait_to_ask_locked(thread_id, turn)
+            if t is None:
                 return False
             if t.get('mode') == 'full_access':
                 return True
             allowed_tools: set[str] = t.setdefault('_thread_allowed_tools', set())
             if tool_name and tool_name in allowed_tools:
                 return True
-            if t.get('pending_approval'):
-                return False
             req_id = f'perm-{uuid.uuid4().hex}'
             ev = threading.Event()
             box = dict(turn=turn, expires=time.monotonic() + 300)
@@ -2931,6 +3043,7 @@ class AssistantBroker(CheckpointActions):
 
         with self._lock:
             self._approval_waiters.pop(req_id, None)
+            self._asked.notify_all()
             t3 = self._find_thread_locked(thread_id)
             if t3 is not None and (t3.get('pending_approval') or {}).get('id') == req_id:
                 t3['pending_approval'] = None
@@ -2968,9 +3081,8 @@ class AssistantBroker(CheckpointActions):
         if not clean_q or len(clean_opts) < 2:
             return {'answered': False, 'cancelled': True}
         with self._lock:
-            t = self._find_thread_locked(thread_id)
-            if (t is None or not t.get('running') or turn is not self._turn_handles.get(thread_id)
-                    or turn._cancel_event.is_set() or t.get('pending_approval') or t.get('pending_question')):
+            t = self._wait_to_ask_locked(thread_id, turn)
+            if t is None:
                 return {'answered': False, 'cancelled': True}
             q_id = f'ask-{uuid.uuid4().hex}'
             ev = threading.Event()
@@ -3006,6 +3118,7 @@ class AssistantBroker(CheckpointActions):
 
         with self._lock:
             self._question_waiters.pop(q_id, None)
+            self._asked.notify_all()
             t3 = self._find_thread_locked(thread_id)
             if t3 is not None and (t3.get('pending_question') or {}).get('id') == q_id:
                 t3['pending_question'] = None
@@ -3615,6 +3728,8 @@ class AssistantBroker(CheckpointActions):
                 return False
             tid = t['id']
             handle = self._turn_handles.get(tid)
+            if handle is not None:
+                handle._cancel_event.set()  # first, so a question that waits its turn is not asked now
             pending = t.get('pending_approval')
             if isinstance(pending, dict):
                 waiter = self._approval_waiters.get(pending.get('id', ''))
@@ -3703,6 +3818,7 @@ class AssistantBroker(CheckpointActions):
     ) -> None:
         prov_name = prov_spec.get('name', 'Assistant')
         last_bcast = [0.0]
+        written = [0]
 
         def _maybe_bcast(force: bool = False):
             now = time.monotonic()
@@ -3710,7 +3826,14 @@ class AssistantBroker(CheckpointActions):
                 last_bcast[0] = now
                 self._broadcast_state()
 
+        def count(delta: str) -> None:
+            written[0] += len(delta)
+            if written[0] > MAX_REPLY_CHARS:
+                raise RuntimeError(f'{prov_name} kept writing without an end, so Assistant stopped it. '
+                                   'What it wrote is kept.')
+
         def on_text(delta: str):
+            count(delta)
             with self._lock:
                 t = self._find_thread_locked(thread_id)
                 if t is None:
@@ -3723,6 +3846,7 @@ class AssistantBroker(CheckpointActions):
             _maybe_bcast()
 
         def on_think(delta: str):
+            count(delta)
             with self._lock:
                 t = self._find_thread_locked(thread_id)
                 if t is None:
@@ -4142,34 +4266,16 @@ class AssistantBroker(CheckpointActions):
     def _reply(self, conn: socket.socket | None, payload: dict) -> None:
         """Answer the one client that asked."""
         if conn is not None:
-            with self._send_lock:
-                conn.sendall((json.dumps(payload, separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8'))
+            with self._lock:
+                feed = self._clients.get(conn)
+            if feed is not None:
+                feed.reply(payload)
 
     def _broadcast_state(self, *, raise_window: bool = False) -> None:
         with self._lock:
-            clients = list(self._clients)
-        if not clients:
-            return
-        state = self.ui_state_payload(raise_window=raise_window)
-        raw = (json.dumps(state, separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8')
-        dead = []
-        for c in clients:
-            try:
-                with self._send_lock:
-                    # A worker may have built this snapshot before Restore Privacy.
-                    if state['hide_conversations'] != self._presentation_hidden:
-                        break
-                    c.sendall(raw)
-            except OSError:
-                dead.append(c)
-        if dead:
-            with self._lock:
-                for d in dead:
-                    self._clients.discard(d)
-                    try:
-                        d.close()
-                    except OSError:
-                        pass
+            feeds = list(self._clients.values())
+        for feed in feeds:
+            feed.show(raise_window=raise_window)
 
     def _start_socket(self) -> None:
         try:
@@ -4231,13 +4337,8 @@ class AssistantBroker(CheckpointActions):
     def _handle_ui_client(self, conn: socket.socket) -> None:
         conn.setblocking(True)
         with self._lock:
-            self._clients.add(conn)
+            self._clients[conn] = feed = _WindowFeed(self, conn)  # sends the first state by itself
         try:
-            initial = self.ui_state_payload()
-            init_raw = (json.dumps(initial, separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8')
-            with self._send_lock:
-                if initial['hide_conversations'] == self._presentation_hidden:
-                    conn.sendall(init_raw)
             buf = b''
             while not self._stopped:
                 chunk = conn.recv(16384)
@@ -4258,8 +4359,9 @@ class AssistantBroker(CheckpointActions):
             pass
         finally:
             with self._lock:
-                self._clients.discard(conn)
+                self._clients.pop(conn, None)
                 unattended = not self._clients
+            feed.close()
             try:
                 conn.close()
             except OSError:
@@ -4287,7 +4389,12 @@ class AssistantBroker(CheckpointActions):
         op = str(msg.get('op') or '')
         tid = str(msg.get('thread_id') or self.active_thread_id)
 
-        if op == 'new_thread':
+        if op == 'keeps_messages':
+            with self._lock:
+                feed = self._clients.get(conn)
+            if feed is not None:
+                feed.keeps_messages = True
+        elif op == 'new_thread':
             with self._lock:
                 self._create_thread_locked(provider=str(msg.get('provider') or '') or None)
             self._broadcast_state()
@@ -4515,6 +4622,7 @@ class AssistantBroker(CheckpointActions):
         self.voice.cancel()
         with self._lock:
             running_ids = list(self._turn_handles.keys())
+            feeds = list(self._clients.values())
         for tid in running_ids:
             self.stop_turn(tid)
         if self._auth_refresh_timer and GLib is not None:
@@ -4542,5 +4650,7 @@ class AssistantBroker(CheckpointActions):
             self.socket_path.unlink(missing_ok=True)
         except OSError:
             pass
+        for feed in feeds:
+            feed.close()
         self.activities.close()
         self._pool.shutdown(wait=False)
