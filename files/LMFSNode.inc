@@ -6,9 +6,11 @@
 #import "../kit/LumenFormats.h"
 #import "../kit/LumenDisk.inc"
 #import "../kit/LumenWaiting.h"
+#import "../kit/LumenNames.h"
 #import "../kit/LumenPhoto.h"
 #include <dirent.h>
 #include <errno.h>
+#include <glib.h>
 #include <grp.h>
 #include <pthread.h>
 #include <pwd.h>
@@ -108,6 +110,41 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
 {
     if (!date) return @"—";
     return LMFormatDateTime(date, nil, LMDateYear);
+}
+
+// Spaces enough to push an ending out of sight are drawn together.
+static NSString *lmFSShownName(NSString *name)
+{
+    NSString *plain = LMNameWithoutMarks(name);
+    NSRange gap;
+    while ((gap = [plain rangeOfString:@"    "]).length) {
+        while (NSMaxRange(gap) < [plain length] && [plain characterAtIndex:NSMaxRange(gap)] == ' ') gap.length++;
+        plain = [plain stringByReplacingCharactersInRange:gap withString:@" … "];
+    }
+    return plain;
+}
+
+// A program that is named like a document, or a name that hides its ending.
+// Marks that only keep an Arabic or Hebrew name in order are no trick.
+static BOOL lmFSNameMisleads(NSString *name, NSString *shown)
+{
+    static NSSet *programs, *documents;
+    if (!documents) {
+        programs = [[NSSet alloc] initWithObjects:@"desktop",@"sh",@"run",@"bin",@"appimage",@"deb",@"rpm",@"py",@"pl",@"js",@"jar",
+            @"exe",@"msi",@"com",@"scr",@"pif",@"bat",@"cmd",@"vbs",@"ps1",@"hta",@"lnk",nil];
+        documents = [[NSSet alloc] initWithObjects:@"jpg",@"jpeg",@"png",@"gif",@"heic",@"webp",@"tif",@"tiff",@"bmp",@"svg",@"pdf",@"txt",@"rtf",
+            @"doc",@"docx",@"odt",@"xls",@"xlsx",@"ods",@"ppt",@"pptx",@"odp",@"csv",@"mp3",@"m4a",@"wav",@"flac",@"ogg",
+            @"mp4",@"mov",@"avi",@"mkv",@"webm",@"zip",nil];
+    }
+    if (![shown isEqualToString:name]) {
+        if ([shown rangeOfString:@" … "].length && ![name rangeOfString:@" … "].length) return YES;
+        for (NSUInteger i = 0; i < [name length]; i++) {
+            unichar c = [name characterAtIndex:i];
+            if (LMNameMarkHides(c) && c != 0x061c && c != 0x200e && c != 0x200f) return YES;
+        }
+    }
+    return [programs containsObject:[[shown pathExtension] lowercaseString]] &&
+        [documents containsObject:[[[shown stringByDeletingPathExtension] pathExtension] lowercaseString]];
 }
 
 @implementation LMFSNode
@@ -277,6 +314,7 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
 {
     [path release];
     [name release];
+    [shownName release];
     [parentPath release];
     [virtualArchiveFile release];
     [virtualArchiveInner release];
@@ -291,6 +329,15 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
 
 - (NSString *)path { return path; }
 - (NSString *)name { return name; }
+- (NSString *)shownName
+{
+    if (!shownName) {
+        NSString *made = [lmFSShownName(name) copy];
+        if (!__sync_bool_compare_and_swap(&shownName, nil, made)) [made release];
+    }
+    return shownName;
+}
+- (BOOL)nameMisleads { return ![self isDirectory] && lmFSNameMisleads(name, [self shownName]); }
 - (NSString *)lastPathComponent { return name; }
 - (NSString *)parentPath { return parentPath; }
 - (NSString *)fileExtension { return [name pathExtension]; }
@@ -547,8 +594,31 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
 
 @end
 
+// The parts that are text stay as they are. The other bytes are read as an
+// older Windows wrote them, which is where most such names come from.
+NSString *LMFSReadableName(const char *raw)
+{
+    NSMutableString *name = [NSMutableString string];
+    const char *rest = raw, *end;
+    while (*rest) {
+        BOOL valid = g_utf8_validate(rest, -1, &end);
+        if (end > rest) {
+            NSString *text = [[NSString alloc] initWithBytes:rest length:(NSUInteger)(end - rest) encoding:NSUTF8StringEncoding];
+            [name appendString:text ?: @"_"];
+            [text release];
+        }
+        if (valid) break;
+        NSString *letter = [[NSString alloc] initWithBytes:end length:1 encoding:NSWindowsCP1252StringEncoding];
+        unichar c = [letter length] ? [letter characterAtIndex:0] : 0;
+        [name appendString:c < 160 && c >= 127 ? @"_" : c ? letter : @"_"];
+        [letter release];
+        rest = end + 1;
+    }
+    return name;
+}
+
 @implementation LMFSListing
-- (void)dealloc { [nodes release]; [byName release]; [super dealloc]; }
+- (void)dealloc { [nodes release]; [byName release]; [unreadable release]; [super dealloc]; }
 // Main thread only.
 - (LMFSNode *)nodeNamed:(NSString *)entry
 {
@@ -640,7 +710,7 @@ static id lmFSListWork(NSString *path, id context, LMDiskAsk *ask)
     DIR *dir = cpath ? opendir(cpath) : NULL;
     if (!dir) { [ask fail:(cpath ? errno : EINVAL) reason:nil]; return nil; }
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSMutableArray *nodes = [NSMutableArray array];
+    NSMutableArray *nodes = [NSMutableArray array], *unreadable = [NSMutableArray array];
     size_t room = 256, count = 0;
     char **names = malloc(room * sizeof *names);
     struct dirent *ent;
@@ -648,7 +718,12 @@ static id lmFSListWork(NSString *path, id context, LMDiskAsk *ask)
     while ((ent = readdir(dir)) != NULL) {
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
         NSString *entry = [fm stringWithFileSystemRepresentation:ent->d_name length:strlen(ent->d_name)];
-        if (![entry length]) continue;
+        if (![entry length]) {
+            // A path is text everywhere else, so nothing could open this one.
+            [unreadable addObject:LMFSReadableName(ent->d_name)];
+            errno = 0;
+            continue;
+        }
         if (count == room) names = realloc(names, (room *= 2) * sizeof *names);
         names[count++] = strdup(ent->d_name);
         [nodes addObject:[[[LMFSNode alloc] initInFolder:path name:entry type:ent->d_type] autorelease]];
@@ -716,7 +791,9 @@ static id lmFSListWork(NSString *path, id context, LMDiskAsk *ask)
     free(names); free(job.stats); free(job.results);
     closedir(dir);
     if (refused) { [ask fail:refused reason:nil]; return nil; }
-    return [LMFSListing listing:all complete:YES];
+    LMFSListing *listing = [LMFSListing listing:all complete:YES];
+    listing->unreadable = [unreadable copy];
+    return listing;
 }
 
 static id lmFSRealWork(NSString *path, id context, LMDiskAsk *ask)
@@ -787,18 +864,25 @@ static LMFSNode *lmFSNodeFromListing(NSString *clean)
 
 + (LMFSFolderState)stateOfFolder:(NSString *)folder
 {
-    LMFSFolderState state = { NO, NO, NO, 0, 0, 0 };
+    LMFSFolderState state = { NO, NO, NO, 0, 0, 0, 0 };
     if (![folder length]) return state;
     LMDiskAsk *ask = [[LMDisk shared] known:@"list" path:[folder stringByStandardizingPath]];
     if (!ask) return state;
     LMFSListing *listing = [ask answer];
     state.arrived = listing ? [listing->nodes count] : 0;
+    state.unreadable = listing ? [listing->unreadable count] : 0;
     state.loading = ![ask isFinished];
     state.refreshing = [ask isRefreshing];
     state.failure = [ask isFinished] ? [ask failureCode] : 0;
     state.waited = [ask waited];
     state.silent = state.loading && state.waited >= LMDiskSilence;
     return state;
+}
+
++ (NSArray *)unreadableInFolder:(NSString *)folder
+{
+    LMFSListing *listing = [[[LMDisk shared] known:@"list" path:[folder stringByStandardizingPath]] answer];
+    return listing ? listing->unreadable : nil;
 }
 @end
 

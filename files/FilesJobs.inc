@@ -669,9 +669,14 @@ static id filesMakeWork(NSString *path, id context, LMDiskAsk *ask)
 - (void)reviewDeletionOf:(NSArray *)batch named:(NSArray *)names
 {
     if (reviewedDeletion || LMWindowHasActiveSheet([self window])) return;
-    NSUInteger machines = 0, count = [batch count];
+    NSUInteger machines = 0, hidden = 0, holding = 0, count = [batch count];
     unsigned long long inside = 0;
-    for (FilesTransfer *item in batch) { if (item->machineFiles) machines++; inside += item->heldItems; }
+    for (FilesTransfer *item in batch) {
+        if (item->machineFiles) machines++;
+        inside += item->heldItems;
+        if (item->heldItems) holding++;
+        if (!showHidden && [[item->source lastPathComponent] hasPrefix:@"."]) hidden++;
+    }
     NSString *title = count == 1 ? [NSString stringWithFormat:@"Delete “%@” permanently?",[names objectAtIndex:0]]
         : [NSString stringWithFormat:@"Delete %lu items permanently?",(unsigned long)count];
     NSMutableString *message = [NSMutableString string];
@@ -679,7 +684,10 @@ static id filesMakeWork(NSString *path, id context, LMDiskAsk *ask)
     else if (machines) [message appendFormat:@"This deletes %lu virtual machines, everything on their disks and all their restore points.",(unsigned long)machines];
     // What is in the folders goes too, so it is counted here.
     if (inside) [message appendFormat:@"%@%@ %llu %@ inside.",machines ? @" " : @"",
-        count == 1 ? @"This folder has" : @"The folders have",inside,inside == 1 ? @"item" : @"items"];
+        count == 1 ? @"This folder has" : holding == 1 ? @"One folder has" : @"The folders have",inside,inside == 1 ? @"item" : @"items"];
+    if (hidden) [message appendFormat:@"%@%@",[message length] ? @" " : @"",
+        count == 1 ? @"This is a hidden item." : hidden == count ? @"All of them are hidden." : hidden == 1 ? @"One of them is hidden."
+            : [NSString stringWithFormat:@"%lu of them are hidden.",(unsigned long)hidden]];
     [message appendFormat:@"%@You can’t undo this.",[message length] ? @" " : @""];
     if (machines) [message appendString:machines == 1 ? @" Your original image will stay where it is."
         : @" Your original images will stay where they are."];
@@ -696,5 +704,54 @@ static id filesMakeWork(NSString *path, id context, LMDiskAsk *ask)
 - (void)deleteSelectedPermanently:(id)sender { if (![self inRecents]) [self reviewDeletion:[self selectedNodes]]; }
 - (void)emptyTrash:(id)sender
 {
-    if (isTrashDirectory([self currentPath])) [self reviewDeletion:[self sortedSubnodesOfPath:[self currentPath]]];
+    if (isTrashDirectory([self currentPath])) [self reviewDeletion:[self everythingInTrash:[self currentPath]]];
+}
+- (BOOL)trashHoldsAnything:(NSString *)trash { return [[LMFSNode nodesInFolder:resolveBrowsePath(trash)] count] > 0; }
+// The items that are shown, then the hidden ones and the links.
+- (NSArray *)everythingInTrash:(NSString *)trash
+{
+    NSMutableArray *all = [NSMutableArray arrayWithArray:[self sortedSubnodesOfPath:trash]];
+    NSSet *shown = [NSSet setWithArray:[all valueForKey:@"path"]];
+    for (FSNode *node in [LMFSNode nodesInFolder:resolveBrowsePath(trash)])
+        if (![shown containsObject:[node path]]) [all addObject:node];
+    return all;
+}
+
+- (void)showUnreadable:(id)sender
+{
+    NSString *folder = resolveBrowsePath([self currentPath]);
+    NSArray *names = [LMFSNode unreadableInFolder:folder];
+    NSUInteger count = [names count];
+    if (!count || [self inRecents] || LMWindowHasActiveSheet([self window])) return;
+    NSString *title = count == 1 ? @"Show 1 item with an unreadable name?"
+        : [NSString stringWithFormat:@"Show %lu items with unreadable names?", (unsigned long)count];
+    NSString *what = [NSString stringWithFormat:count == 1
+        ? @"Another system wrote its name in a way that apps here can’t read. Files will rename it to “%@”. What is in it stays the same."
+        : @"Another system wrote their names in a way that apps here can’t read. Files will rename them, one of them to “%@”. What is in them stays the same.",
+        [names objectAtIndex:0]];
+    [unreadableFolder release];
+    unreadableFolder = [folder copy];
+    [[LMReview presentIn:[self window] header:[self reviewHeaderHeight] title:title explanation:what
+        confirm:count == 1 ? @"Rename and Show" : @"Rename and Show All" target:self action:@selector(unreadableReviewed:)]
+        setConstructive:YES];
+}
+- (void)unreadableReviewed:(LMReview *)sheet
+{
+    if ([sheet confirmed] && unreadableFolder)
+        [[LMDisk shared] carryOut:filesReadableWork path:unreadableFolder context:nil target:self then:@selector(unreadableRenamed:)];
+    [unreadableFolder release];
+    unreadableFolder = nil;
+}
+- (void)unreadableRenamed:(LMDiskAsk *)ask
+{
+    NSArray *renamed = [[ask answer] objectAtIndex:0];
+    int refused = [ask failureCode] ?: [[[ask answer] objectAtIndex:1] intValue];
+    [[LMDisk shared] outdate:[ask path]];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"FilesMutationFinished" object:self];
+    if ([renamed count] && resolveBrowsePath([self currentPath]) && [resolveBrowsePath([self currentPath]) isEqual:[ask path]])
+        [self revealWhenListed:[[ask path] stringByAppendingPathComponent:[renamed objectAtIndex:0]]];
+    [self showStatus:refused ? filesTrouble(refused, NO, nil, LMWaitNameOf([ask path]))
+        : [renamed count] == 1 ? [NSString stringWithFormat:@"Renamed to “%@”", [renamed objectAtIndex:0]]
+        : [NSString stringWithFormat:@"%lu items renamed", (unsigned long)[renamed count]]];
+    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesReadable: %@", [renamed componentsJoinedByString:@", "]);
 }

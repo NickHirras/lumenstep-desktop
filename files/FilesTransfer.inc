@@ -19,6 +19,12 @@ static NSString *fileStamp(NSString *path, BOOL identityOnly)
         st.st_mtim.tv_sec,st.st_mtim.tv_nsec,st.st_ctim.tv_sec,st.st_ctim.tv_nsec];
 }
 
+static BOOL isLinkItself(NSString *path)
+{
+    struct stat st;
+    return !lstat([path fileSystemRepresentation],&st) && S_ISLNK(st.st_mode);
+}
+
 static BOOL plainPath(NSString *path)
 {
     if (![path isAbsolutePath] || ![[path stringByStandardizingPath] isEqual:path]) return NO;
@@ -378,7 +384,9 @@ static void filesTreeProgress(void *context)
     }
     item->protectedSource = kind != FilesCopy && kind != FilesRestore &&
                             kind != FilesCompress && kind != FilesExtract &&
-                            isProtectedItemPath(path);
+                            (kind == FilesDelete && isLinkItself(path)
+                                ? ![[LMFSNode nodeWithPath:[path stringByDeletingLastPathComponent]] isWritable]
+                                : isProtectedItemPath(path));
     item->cloud = driveRoot(path) || (destination && driveRoot(destination));
     item->cancel = g_cancellable_new();
     return item;
@@ -940,7 +948,10 @@ static void filesTreeProgress(void *context)
     if (operation == FilesFormatDrive) return [self executeFormat];
     if (committed) return [self removeOriginal];
     NSString *name = [source lastPathComponent];
-    if (![revision isEqual:fileStamp(source,NO)] || !plainPath(source))
+    // A link in Trash is deleted itself, never what it leads to.
+    BOOL plain = operation == FilesDelete && isLinkItself(source)
+        ? plainPath([source stringByDeletingLastPathComponent]) : plainPath(source);
+    if (![revision isEqual:fileStamp(source,NO)] || !plain)
         return [NSString stringWithFormat:@"“%@” has changed or is no longer there. Select it again.",name];
     if (protectedSource)
         return [NSString stringWithFormat:@"“%@” belongs where it is, or its folder can’t be changed.",name];
@@ -1063,4 +1074,42 @@ static id filesRenameWork(NSString *oldPath, id context, LMDiskAsk *ask)
     }
     return [NSArray arrayWithObjects:fileStamp(newPath, NO) ?: @"",
         fileStamp([newPath stringByDeletingLastPathComponent], YES) ?: @"", nil];
+}
+
+// A name that is not text cannot be passed to an app, a transfer or a menu, so
+// such an item stays out of the folder until it is renamed. Only its name changes.
+static id filesReadableWork(NSString *folder, id context, LMDiskAsk *ask)
+{
+    int dir = open([folder fileSystemRepresentation], O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    size_t count = 0;
+    char **names = dir < 0 ? NULL : treeNames(dir, &count);
+    if (!names) { [ask fail:errno reason:nil]; if (dir >= 0) close(dir); return nil; }
+    int info = isTrashDirectory(folder) ? openat(dir, "../info", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) : -1;
+    int refused = 0;
+    NSMutableArray *renamed = [NSMutableArray array];
+    for (size_t i = 0; i < count; i++) {
+        if (g_utf8_validate(names[i], -1, NULL)) continue;
+        NSString *name = [uniqueDestinationPath(folder, LMFSReadableName(names[i])) lastPathComponent];
+        struct stat st;
+        int code = 0;
+        if (renameat2(dir, names[i], dir, [name fileSystemRepresentation], RENAME_NOREPLACE)) {
+            code = errno;
+            if ((code == EINVAL || code == ENOSYS || code == EOPNOTSUPP) &&
+                fstatat(dir, [name fileSystemRepresentation], &st, AT_SYMLINK_NOFOLLOW) && errno == ENOENT)
+                code = renameat(dir, names[i], dir, [name fileSystemRepresentation]) ? errno : 0;
+        }
+        if (code) { refused = code; continue; }
+        [renamed addObject:name];
+        if (info >= 0) {
+            // What Trash knows about it goes by the same name.
+            char old[NAME_MAX + 16];
+            snprintf(old, sizeof old, "%s.trashinfo", names[i]);
+            renameat2(info, old, info, [[name stringByAppendingString:@".trashinfo"] fileSystemRepresentation], RENAME_NOREPLACE);
+        }
+    }
+    treeForget(names, count);
+    if (info >= 0) close(info);
+    close(dir);
+    if (refused && ![renamed count]) { [ask fail:refused reason:nil]; return nil; }
+    return [NSArray arrayWithObjects:renamed, [NSNumber numberWithInt:refused], nil];
 }

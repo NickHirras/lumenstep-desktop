@@ -1,0 +1,92 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# What a folder holds and does not show: hidden items in Trash, names that are
+# not text, and names that pass for something else. Made-up files only.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode=${LUMEN_TEST_APPEARANCE:-light}
+case $mode in light) out=build/files-names ;; dark) out=build/files-names-dark ;; *) exit 2 ;; esac
+mkdir -p "$out"
+podman run -e LUMEN_TEST_APPEARANCE="$mode" --init -i --rm --network=none -v "$PWD:/source:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+ -v "$PWD/$out:/out" "${LUMEN_TEST_IMAGE:-localhost/lumen-files}" xvfb-run -a -s '-screen 0 1440x960x24' bash -e <<'TEST'
+rm -f /out/*
+sed -i 's#:/root:#:/home/sam:#' /etc/passwd     # where this account's Home is
+cd /work
+cp -r /source/{files,kit} .
+bash files/compile 2>/out/compile.log || { cat /out/compile.log; exit 1; }
+cp -r build/files/LumenFiles.app /opt/
+export LUMEN_FILES_TEST=1 LUMEN_DESKTOP=1 LUMEN_INSTALLED=1 LUMEN_PERSONAL=1 LUMEN_RUN=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) HOME=/home/sam
+echo "$LUMEN_TEST_APPEARANCE 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
+export XDG_DATA_HOME=$HOME/.local/share
+export LUMEN_TRASH=$XDG_DATA_HOME/Trash/files
+mkdir -p "$HOME"/{Pictures,Documents} "$LUMEN_TRASH" "$XDG_DATA_HOME/Trash/info" "$HOME/keep"
+cd "$HOME"
+echo mine > keep/file
+trap 'echo "Files names check failed on line $LINENO" >&2; tail -20 /out/files.log >&2; import -window root /out/failure.png' ERR
+shot() { import -window root "/out/$1.png"; }
+key() { xdotool key --clearmodifiers "$@" sleep .4; }
+said() { for _ in {1..60}; do if grep -Fq "$1" /out/files.log; then return 0; fi; sleep .1; done; echo "never said: $1" >&2; return 1; }
+go() { key ctrl+l; xdotool type --delay 8 "$1"; key Return; sleep .5; }
+
+echo a > Documents/a.txt
+echo x > Documents/photo.jpg.desktop
+echo x > Documents/"$(printf 'invoice\xe2\x80\xaefdp.exe')"
+echo x > Documents/'holiday.jpg                                                                      .exe'
+echo menu > Documents/"$(printf 'Caf\xe9 menu.txt')"
+echo plan > Documents/"$(printf 'Stra\xdfe.txt')"
+mkdir "$LUMEN_TRASH/.cache"
+echo x > "$LUMEN_TRASH/.cache/in"
+echo x > "$LUMEN_TRASH/.draft"
+ln -s "$HOME/keep" "$LUMEN_TRASH/shortcut"
+bash /work/files/start >/out/files.log 2>&1 &
+win=$(timeout 15 xdotool search --sync --onlyvisible --name '^Files' | head -1)
+xdotool windowfocus "$win" sleep .8
+
+go "$HOME/Documents"
+said 'Files: Documents, 4 items'
+shot names
+# The menu of the empty part of the folder offers to rename them.
+key ctrl+2; shot names-grid; key ctrl+1
+eval "$(xdotool getwindowgeometry --shell "$win")"
+xdotool mousemove $((X + WIDTH / 2 - 60)) $((Y + HEIGHT - 90)) click 3 sleep .5
+shot names-menu
+key Escape
+xdotool mousemove $((X + WIDTH - 40)) $((Y + HEIGHT - 14)) click 1 sleep .6
+shot names-review
+# Renaming waits for its own button: Return on what opens is Cancel.
+test -e "$(printf 'Documents/Caf\xe9 menu.txt')"
+key Tab; key space
+said 'FilesReadable: '
+sleep .6
+shot names-after
+test "$(cat 'Documents/Café menu.txt')" = menu
+test "$(cat 'Documents/Straße.txt')" = plan
+said 'Files: Documents, 6 items'
+
+# Nothing shows in Trash, and it is not empty.
+go "$LUMEN_TRASH"
+shot trash-hidden
+xdotool mousemove $((X + WIDTH / 2 - 60)) $((Y + HEIGHT - 90)) click 3 sleep .5
+shot trash-menu
+key Escape
+# The sidebar offers the same, without going there.
+go "$HOME/Documents"
+xdotool mousemove $((X + 60)) $((Y + 321)) click 3 sleep .5
+key Down Down Down Down Return
+said 'FilesReview: Delete 3 items permanently?'
+sleep .5
+shot trash-review
+key Escape
+go "$LUMEN_TRASH"
+test -n "$(ls -A "$LUMEN_TRASH")"
+xdotool mousemove $((X + WIDTH / 2 - 60)) $((Y + HEIGHT - 90)) click 3 sleep .5
+key Down Return
+sleep .5
+key Tab; key space
+for _ in {1..50}; do [[ -n $(ls -A "$LUMEN_TRASH") ]] || break; sleep .1; done
+test -z "$(ls -A "$LUMEN_TRASH")"
+test "$(cat keep/file)" = mine      # what a link in Trash points at
+sleep .8
+shot trash-empty
+TEST
+echo "Screenshots: $out"

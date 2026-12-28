@@ -479,7 +479,7 @@
             [emptyTrashButton setHidden:!showTrashBtns];
             [restoreTrashButton setHidden:!showTrashBtns];
             if (showTrashBtns) {
-                [emptyTrashButton setEnabled:[items count] > 0];
+                [emptyTrashButton setEnabled:[self trashHoldsAnything:[self currentPath]]];
                 [restoreTrashButton setEnabled:selection != nil];
                 [emptyTrashButton configure:@"Empty Trash" label:@"Empty Trash…" selected:NO palette:p];
                 [restoreTrashButton configure:@"Restore Selected from Trash" label:@"Restore" selected:NO palette:p];

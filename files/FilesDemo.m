@@ -1090,7 +1090,8 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 
     LMProgress *directoryProgress;
     LMProgress *transferProgress;
-    NSRect transferStatusRect;
+    NSString *unreadableFolder;
+    NSRect transferStatusRect, unreadableRect;
     LMBarButton *footerCancelButton;
 
     NSScroller *sidebarScroller;
@@ -1224,6 +1225,9 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (void)trashSelected:(id)sender;
 - (void)restoreSelectedFromTrash:(id)sender;
 - (void)emptyTrash:(id)sender;
+- (NSArray *)everythingInTrash:(NSString *)trash;
+- (BOOL)trashHoldsAnything:(NSString *)trash;
+- (void)showUnreadable:(id)sender;
 - (void)reviewDeletion:(NSArray *)nodes;
 - (void)reviewDeletionOf:(NSArray *)batch named:(NSArray *)names;
 - (void)make:(NSDictionary *)what at:(NSString *)path;
@@ -2504,6 +2508,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [dragCandidatePath release];
     [dropTargetPath release]; [dropHint release]; [favoriteDropHeading release];
     [hoverFolder release]; [springKey release]; [springPaths release];
+    [unreadableFolder release];
     [renamingPath release];
     [reviewedDeletion release]; [renameStamp release];
     [contextTargetPath release];
@@ -4839,7 +4844,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         CGFloat left = itemStartX + 26, y = top + 34;
         [LMRawColor(p.accentSoft) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(left, y, 40, 40) xRadius:12 yRadius:12] fill];
-        LMIcon emptyIcon = searching ? LMIconSearch : [self inRecents] ? LMIconHistory : (browsingArc ? LMIconArchive : LMIconFolder);
+        LMIcon emptyIcon = searching ? LMIconSearch : [self inRecents] ? LMIconHistory : (browsingArc ? LMIconArchive : isTrashDirectory([self currentPath]) ? LMIconTrash : LMIconFolder);
         if (folderPhase == LMWaitArriving && ![self inRecents] && !searching) waiting = YES;
         LMDrawIcon(emptyIcon, NSMakeRect(left + 10, y + 10, 20, 20),
                    LMRawColor(p.accentText), rtl);
@@ -4852,6 +4857,12 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                        : ((remoteRoot([self currentPath]) || (tab && tab->searchRecursive))
                             ? @"Try a shorter search, or press Esc to clear."
                             : @"Try Subfolders, or press Esc to clear.");
+        if (!waiting && !searching && isTrashDirectory([self currentPath])) {
+            BOOL hidden = [self trashHoldsAnything:[self currentPath]];
+            emptyHeading = hidden ? @"Only hidden items are left in Trash" : @"Trash is empty";
+            hint = hidden ? @"Empty Trash deletes them too. Press Ctrl+H to see them."
+                          : @"What you move to Trash stays here until you empty it.";
+        }
         if ([self inRecents]) {
             emptyHeading = !recentRecords ? @"Loading recent files…" : !recentEnabled ? @"File history is off"
                 : searching ? @"No matching files" : @"No recent files";
@@ -5303,6 +5314,17 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         }
     }
 
+    // What is here and not shown is said, and a click on it shows what can be done.
+    unreadableRect = NSZeroRect;
+    NSUInteger unreadable = 0, apart = [self isBrowsingArchive] || [self inRecents] || hint || hasLiveJob || [statusMessage length] ? 1 : 0;
+    if (!apart && folderPhase == LMWaitReady && ![[collection selectedKeys] count] && !selection) {
+        unreadable = [LMFSNode stateOfFolder:resolveBrowsePath([self currentPath])].unreadable;
+        NSUInteger hidden = isTrashDirectory([self currentPath]) && ![[searchField stringValue] length]
+            ? [[self everythingInTrash:[self currentPath]] count] - [items count] : 0;
+        if (hidden) rightText = [rightText stringByAppendingFormat:@"  ·  %lu hidden", (unsigned long)hidden];
+        if (unreadable) rightText = [rightText stringByAppendingFormat:@"  ·  %lu can’t be shown", (unsigned long)unreadable];
+    }
+
     BOOL boldStatus = (hint != nil) || hasLiveJob || ([statusMessage length] > 0);
     CGFloat rightW = ceil([rightText sizeWithAttributes:
         [NSDictionary dictionaryWithObject:LMFont(11, boldStatus) forKey:NSFontAttributeName]].width) + 6;
@@ -5324,6 +5346,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         NSMakeRect(NSMaxX(footerBand) - trailControlsW - rightW, y + 7, rightW, 18), rtl);
     LMDrawLabel(rightText, textBox, LMFont(11, boldStatus), LMRawColor(rightHex));
     // The job's name and bar open File Activity.
+    if (unreadable) unreadableRect = textBox;
     transferStatusRect = hasLiveJob && !hint ? NSUnionRect(textBox, [transferProgress frame]) : NSZeroRect;
 }
 
@@ -5538,6 +5561,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             [self showActivity:self];
             return;
         }
+        if (NSPointInRect(p, unreadableRect)) { [self showUnreadable:self]; return; }
         NSArray *segs = [self breadcrumbSegmentsForWidth:w height:h];
         for (NSDictionary *seg in segs) {
             if ([[seg objectForKey:@"ellipsis"] boolValue]) continue;
@@ -5755,7 +5779,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             if (isTrashDirectory(path)) {
                 [self addContextSeparatorTo:entries];
                 [self addContextItemTo:entries title:@"Empty Trash…" shortcut:@"" action:@selector(emptyContextTrash:)
-                    enabled:[[self sortedSubnodesOfPath:path] count] > 0 checked:NO destructive:NO];
+                    enabled:[self trashHoldsAnything:path] checked:NO destructive:NO];
             } else if (![path isEqual:FilesRecents]) {
                 NSString *real = LMFSReal(path);
                 BOOL folder = NO;
@@ -6034,8 +6058,10 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 [self addContextItemTo:entries title:@"New Folder" shortcut:@"Ctrl+Shift+N" action:@selector(createNewFolder:) enabled:writableDir checked:NO destructive:NO];
                 [self addContextItemTo:entries title:@"Paste" shortcut:@"Ctrl+V" action:@selector(paste:) enabled:(canPaste && writableDir) checked:NO destructive:NO];
             } else {
-                [self addContextItemTo:entries title:@"Empty Trash…" shortcut:@"" action:@selector(emptyTrash:) enabled:([items count] > 0) checked:NO destructive:NO];
+                [self addContextItemTo:entries title:@"Empty Trash…" shortcut:@"" action:@selector(emptyTrash:) enabled:[self trashHoldsAnything:[self currentPath]] checked:NO destructive:NO];
             }
+            if ([LMFSNode stateOfFolder:resolveBrowsePath([self currentPath])].unreadable)
+                [self addContextItemTo:entries title:@"Show Items with Unreadable Names…" shortcut:@"" action:@selector(showUnreadable:) enabled:writableDir checked:NO destructive:NO];
         }
         [self addContextSeparatorTo:entries];
         [self addContextItemTo:entries title:@"Refresh" shortcut:@"Ctrl+R" action:@selector(reloadFolder:) enabled:YES checked:NO destructive:NO];
@@ -7867,7 +7893,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 {
     (void)sender;
     if (contextTargetPath && isTrashDirectory(contextTargetPath))
-        [self reviewDeletion:[self sortedSubnodesOfPath:contextTargetPath]];
+        [self reviewDeletion:[self everythingInTrash:contextTargetPath]];
 }
 
 - (void)duplicateSelected:(id)sender
@@ -8034,7 +8060,9 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
     if (sel_isEqual(action,@selector(retryFailed:))) return [[FilesActivity shared] canRetry];
     if (sel_isEqual(action,@selector(openBeside:))) return [[collection selectedKeys] count] == 1;
     if (sel_isEqual(action,@selector(restoreSelectedFromTrash:))) return isTrashDirectory([self currentPath]) && selection;
-    if (sel_isEqual(action,@selector(emptyTrash:))) return isTrashDirectory([self currentPath]) && [items count];
+    if (sel_isEqual(action,@selector(emptyTrash:))) return isTrashDirectory([self currentPath]) && [self trashHoldsAnything:[self currentPath]];
+    if (sel_isEqual(action,@selector(showUnreadable:)))
+        return ![self inRecents] && [LMFSNode stateOfFolder:resolveBrowsePath([self currentPath])].unreadable > 0;
     FilesTab *tab = [self activeTab];
     NSArray *sel = [self selectedNodes];
     BOOL hasSel = [sel count] > 0;
@@ -8252,6 +8280,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             [menu addItemWithTitle:@"Restore from Trash" action:@selector(restoreSelectedFromTrash:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Empty Trash…" action:@selector(emptyTrash:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Delete Permanently…" action:@selector(deleteSelectedPermanently:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Show Items with Unreadable Names…" action:@selector(showUnreadable:) keyEquivalent:@""];
             [menu addItem:[NSMenuItem separatorItem]];
             [menu addItemWithTitle:@"Add to Favorites" action:@selector(togglePinFavorite:) keyEquivalent:@"d"];
             [menu addItemWithTitle:@"Pin to Dock" action:@selector(togglePinDock:) keyEquivalent:@""];

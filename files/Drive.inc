@@ -156,7 +156,7 @@ static NSString *displayPathName(NSString *path)
 
 static NSString *displayNodeName(FSNode *item)
 {
-    return [driveNames objectForKey:[item path]] ?: [item name];
+    return [driveNames objectForKey:[item path]] ?: [item shownName];
 }
 
 // rclone exports native Google documents as Internet shortcuts. Only open

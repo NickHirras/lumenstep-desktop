@@ -18,6 +18,7 @@
 @private
     NSString *path;
     NSString *name;
+    NSString *shownName;
     NSString *parentPath;
     BOOL valid;
     BOOL virtualArchiveNode;
@@ -50,6 +51,11 @@
 - (NSString *)path;
 - (NSString *)name;
 - (NSString *)lastPathComponent;
+// The name as it is shown: without marks that turn it around, and with its
+// ending in sight. The same as -name for nearly every file.
+- (NSString *)shownName;
+// Whether the name itself tries to look like another one.
+- (BOOL)nameMisleads;
 - (NSString *)parentPath;
 - (NSString *)fileExtension;
 
@@ -120,6 +126,7 @@
     NSArray *nodes;     // LMFSNode, in the order the disk gave them
     BOOL complete;      // every entry is there with its details
     NSDictionary *byName;
+    NSArray *unreadable; // names that are not text, as they could be written
 }
 - (LMFSNode *)nodeNamed:(NSString *)entry;
 @end
@@ -132,6 +139,7 @@ typedef struct {
     int failure;        // errno when the place refused, else 0.
     NSTimeInterval waited;
     NSUInteger arrived; // Entries known so far.
+    NSUInteger unreadable; // Entries whose names are not text, which are not shown.
 } LMFSFolderState;
 
 @interface LMFSNode (Folders)
@@ -141,6 +149,8 @@ typedef struct {
 // The same, never answered from what is remembered. For Refresh.
 + (NSArray *)nodesInFolderAgain:(NSString *)path;
 + (LMFSFolderState)stateOfFolder:(NSString *)path;
+// What the names that are not text could be, in no order.
++ (NSArray *)unreadableInFolder:(NSString *)path;
 @end
 
 // Main-thread stand-ins for calls that read the disk. Each answers at once:
@@ -161,3 +171,6 @@ void LMFSPreparePicture(NSString *path, unsigned long long limit);
 LMArchiveIndex *LMFSArchive(NSString *path, NSString **error, BOOL *pending);
 
 @compatibility_alias FSNode LMFSNode;
+
+// A name that is not text, from an older system, as text.
+NSString *LMFSReadableName(const char *raw);

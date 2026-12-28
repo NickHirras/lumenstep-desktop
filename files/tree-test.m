@@ -93,6 +93,48 @@ static void testLeftBehind(void)
     close(busy);
 }
 
+// Names from an older system, and names that pretend to be something else.
+static LMFSNode *named(NSString *name) { return [[[LMFSNode alloc] initInFolder:base name:name type:DT_REG] autorelease]; }
+static void testStrangeNames(void)
+{
+    assert([LMFSReadableName("Caf\xe9.txt") isEqual:@"Café.txt"] && [LMFSReadableName("\xc3\xa9\xe9\x81.txt") isEqual:@"éé_.txt"]);
+    sh(@"mkdir odd; cd odd; echo menu > \"$(printf 'Caf\\351.txt')\"; echo other > Café.txt; mkdir \"$(printf '\\377dir')\"; echo in > \"$(printf '\\377dir')/a\"");
+    LMDiskAsk *ask = [[LMDiskAsk new] autorelease];
+    LMFSListing *listing = lmFSListWork(at(@"odd"),nil,ask);
+    assert([listing->nodes count] == 1 && [listing->unreadable count] == 2 && [listing->unreadable containsObject:@"Café.txt"]);
+    // They are renamed, each to a name of its own, and nothing else changes.
+    NSArray *renamed = [filesReadableWork(at(@"odd"),nil,ask) objectAtIndex:0];
+    assert([renamed count] == 2);
+    listing = lmFSListWork(at(@"odd"),nil,ask);
+    assert([listing->nodes count] == 3 && ![listing->unreadable count]);
+    sh(@"cd odd; test \"$(cat Café.txt)\" = other; test \"$(cat 'Café copy.txt')\" = menu; test \"$(cat ÿdir/a)\" = in");
+    // In Trash, where it came from goes along.
+    sh(@"cd data/Trash; echo x > \"$(printf 'files/\\351')\"; printf '[Trash Info]\\nPath=/x\\n' > \"$(printf 'info/\\351.trashinfo')\"");
+    assert([[filesReadableWork(at(@"data/Trash/files"),nil,ask) objectAtIndex:0] count] == 1);
+    sh(@"cd data/Trash; test -e files/é; grep -q Path=/x info/é.trashinfo; rm files/é info/é.trashinfo");
+
+    assert([[named(@"invoice\u202efdp.exe") shownName] isEqual:@"invoicefdp.exe"] && [named(@"invoice\u202efdp.exe") nameMisleads]);
+    assert([[named(@"photo.jpg            .exe") shownName] isEqual:@"photo.jpg … .exe"] && [named(@"photo.jpg            .exe") nameMisleads]);
+    assert([named(@"photo.jpg.desktop") nameMisleads] && [[named(@"photo.jpg.desktop") shownName] isEqual:@"photo.jpg.desktop"]);
+    for (NSString *name in [NSArray arrayWithObjects:@"photo.jpg", @"backup.tar.gz", @"notes.txt.bak", @"Report v1.2.pdf", @"setup.sh",
+            @"a  b.txt", @"Wait … what.txt", @"\u200fשלום.txt", @"jpg.desktop", @"👨\u200d👩.png", nil])
+        assert(![named(name) nameMisleads]);
+}
+
+// Emptying Trash takes links and hidden items too, and never what a link leads to.
+static void testTrashLinks(void)
+{
+    sh(@"cd data/Trash/files; echo secret > .hidden; ln -s ../../../trip out; ln -s /etc etc; ln -s nowhere dead");
+    for (NSString *name in [NSArray arrayWithObjects:@".hidden", @"out", @"etc", @"dead", nil]) {
+        NSString *said = [job(FilesDelete,at([@"data/Trash/files/" stringByAppendingString:name]),nil) run];
+        if (said) puts([said UTF8String]);
+        assert(!said);
+    }
+    assert(!countIn(at(@"data/Trash/files")) && there(at(@"trip/days/one")) && there(@"/etc/passwd"));
+    // Anywhere else a link stays out of reach, as before.
+    assert([job(FilesTrash,at(@"trip/out"),nil) run] && there(at(@"trip/out")));
+}
+
 static void testMoves(void)
 {
     // A folder goes to another drive whole, and comes back with Undo.
@@ -271,6 +313,8 @@ int main(void)
     sh(@"mkdir -p data/Trash/files data/Trash/info");
     testLinks();
     testLeftBehind();
+    testStrangeNames();
+    testTrashLinks();
     testMoves();
     testRoom();
     testStops();

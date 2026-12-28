@@ -200,7 +200,7 @@ static BOOL isCodeExtension(NSString *ext)
             containsObject:ext];
 }
 
-static NSString *kind(FSNode *node)
+static NSString *plainKind(FSNode *node)
 {
     if ([node isVirtualArchiveEntry] && ![[node virtualArchiveInnerPath] length]) {
         return LMArchiveKindDescription(LMArchiveFormatForFilename([node virtualArchiveFilePath]));
@@ -292,6 +292,15 @@ static NSString *kind(FSNode *node)
     return [types objectForKey:extension(node)] ?: @"Document";
 }
 
+// A name that passes for something else is told apart where its kind is shown.
+static NSString *kind(FSNode *node)
+{
+    NSString *plain = plainKind(node);
+    if (![node nameMisleads]) return plain;
+    if ([[node shownName] isEqual:[node name]]) return [plain stringByAppendingString:@", despite its name"];
+    return [plain stringByAppendingString:@", misleading name"];
+}
+
 static Glyph nodeGlyph(FSNode *node)
 {
     if ([node isVirtualArchiveEntry] && ![[node virtualArchiveInnerPath] length]) return Archive;
@@ -308,6 +317,12 @@ static Glyph nodeGlyph(FSNode *node)
 static void nodeIcon(FSNode *node, CGFloat x, CGFloat y, CGFloat size)
 {
     LMDrawFileIcon((LMIcon)nodeGlyph(node), NSMakeRect(x,y,size,size));
+    if (![node nameMisleads]) return;
+    CGFloat badge = MAX(14, floor(size * .42));
+    NSRect r = NSMakeRect(x + size - badge * .8, y + size - badge * .8, badge, badge);
+    [LMRawColor(LMPaletteCurrent().canvas) setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(r, -1, -1)] fill];
+    LMDrawIcon(LMIconWarning, r, LMRawColor(LMPaletteCurrent().critical), NO);
 }
 
 static NSArray *listKeys(void)
