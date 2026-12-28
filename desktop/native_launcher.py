@@ -593,6 +593,8 @@ class NativeLauncher:
             for key in [GRID, *fixed, *running, *([MORE] if overflow else []), SETTINGS, TRASH]:
                 count, active = status.get(key, (0, False))
                 tile = dict(self.tile(key), count=count, active=active)
+                if key in transient and key in self.apps.catalog.apps:
+                    tile['pinnable'] = True
                 summary = act_summaries.get(key)
                 if summary is not None:
                     if summary['show_badge']:
@@ -916,7 +918,11 @@ class NativeLauncher:
         threading.Thread(target=deliver, name='lumen-launcher-ask', daemon=True).start()
 
     def change(self, key, target=None):
-        if self.apps.change(key, target) is not False and self.search:
+        if self.apps.change(key, target) is False:
+            # The dock already shows the drop. Send what is still true.
+            self.signature = None
+            self.dock()
+        elif self.search:
             self.results()
 
     def menu(self, key, message, context=True):
@@ -951,6 +957,11 @@ class NativeLauncher:
             target = message['target']
             if key in self.keys() and target in self.keys() and key != target:
                 self.change(key, target)
+        elif kind == 'launcherPinAt':
+            target = message.get('target')
+            pins = self.keys()
+            if key in self.apps.catalog.apps and key != SETTINGS and key not in pins:
+                self.change(key, target if target in pins else None)
         elif kind == 'activate':
             if key == GRID:
                 self.toggle(message['output'])

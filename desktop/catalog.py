@@ -502,10 +502,12 @@ class Pins:
         return True
 
     def change(self, key, target=None):
+        """Toggle a pin, or put `key` where the pin `target` is, pinning it if needed."""
         order = self.order.copy()
         if target is not None:
             index = order.index(target)
-            order.remove(key)
+            if key in order:
+                order.remove(key)
             order.insert(index, key)
         elif key in order:
             order.remove(key)

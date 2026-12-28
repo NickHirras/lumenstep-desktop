@@ -760,7 +760,7 @@ class Launcher:
             self.launch(key)
 
     def pin_label(self, key):
-        return 'Remove from Dock' if key in self.pins.order else 'Pin to Dock'
+        return 'Unpin from Dock' if key in self.pins.order else 'Pin to Dock'
 
     def change(self, key, target=None):
         try:
@@ -977,7 +977,7 @@ class Launcher:
                  lambda p=path: self.set_folder_sort(p, 'recent')),
                 ('stack-sort-name', ('✓   ' if sort_mode == 'name' else '    ') + 'Sort by Name',
                  lambda p=path: self.set_folder_sort(p, 'name')),
-                ('stack-remove', 'Remove from Dock', lambda p=path: self.unpin_folder(p)),
+                ('stack-remove', 'Unpin from Dock', lambda p=path: self.unpin_folder(p)),
             ]
         choices = self._handoff_menu_entries(key)
         choices.extend(self.window_items(key))

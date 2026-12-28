@@ -720,7 +720,7 @@ static LMIcon launcherIcon(NSString *name) {
         if (footer) {
             NSRect button = [self pinRect];
             NSString *label = footer == FooterShowAll ? @"Show all apps" : pinFixed ? @"On Dock" :
-                number(current, @"pinned") ? @"Remove from Dock" : @"Pin to Dock";
+                number(current, @"pinned") ? @"Unpin from Dock" : @"Pin to Dock";
             CGFloat pinPress = (!pinFixed && pressedPin && LMReducedMotion())
                 ? 1.0 : MIN(1.25, MAX(0.0, pinMotion.press.value));
             CGFloat pinR = LMInterpolateRadius(NSHeight(button) * 0.5, LMRadiusControl, pinPress);

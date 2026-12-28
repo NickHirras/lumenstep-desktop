@@ -180,7 +180,8 @@ typedef struct {
         [data release];
     }
     focus = hover = pressed = gapIndex = -1;
-    motion = calloc(count, sizeof(DockMotion));
+    // One more than the slots: the last entry moves the divider.
+    motion = calloc(count + 1, sizeof(DockMotion));
     for (int i = 0; i < count; i++) {
         CGFloat pillW = [self pillTargetAt:i];
         motion[i].wash = (LMSpring){.spec = LMSpringEffectsFast, .quantum = 0.002};
@@ -196,6 +197,13 @@ typedef struct {
     return self;
 }
 - (BOOL)dodge { return number(state, @"dodge") != 0; }
+- (CGFloat)pinnedX:(int)i { return LMSizeDockInset + i * pitch; }
+- (BOOL)isPinnableAt:(int)i {
+    return i >= pinned && i < (int)[images count] &&
+        number([[state objectForKey:@"tiles"] objectAtIndex:i], @"pinnable");
+}
+// A running app without a pin is dragged across the divider to pin it.
+- (BOOL)isPinning { return dragging && pressed >= pinned; }
 - (NSRect)slot:(int)i {
     return NSMakeRect(LMSizeDockInset+i*pitch+(separated && i>=pinned ? 12 : 0), LMSizeDockInset, pitch, pitch);
 }
@@ -429,7 +437,7 @@ typedef struct {
     double dt = MAX(0.0, now - lastFrame), decay = exp(-32 * dt);
     lastFrame = now;
     BOOL moving = NO;
-    for (int i=1; i<pinned; i++) {
+    for (int i=1; i<=(int)[images count]; i++) {
         if (dragging && i == pressed) continue;
         DockMotion *m = &motion[i];
         double x = m->x - m->target;
@@ -459,7 +467,7 @@ typedef struct {
 }
 - (void)animate {
     if (![self motionsEnabled]) {
-        for (int i=1; i<pinned; i++) {
+        for (int i=1; i<=(int)[images count]; i++) {
             if (!dragging || i != pressed) {
                 motion[i].x = motion[i].target;
                 motion[i].velocity = 0;
@@ -494,6 +502,8 @@ typedef struct {
         LMSpringAdvance(&other->motion[j].pill, now);
     }
     BOOL canAnimate = [self motionsEnabled];
+    BOOL sameTiles = count == otherCount && other->size == size;
+    BOOL samePins = other->pinned == pinned && other->size == size;
     for (int i = 0; i < count; i++) {
         BOOL matched = NO;
         for (int j = 0; j < otherCount; j++) {
@@ -506,22 +516,28 @@ typedef struct {
                 break;
             }
         }
+        if (!matched) sameTiles = NO;
         if (!matched && canAnimate) {
             motion[i].pill.value = 0.0;
             motion[i].pill.destination = 0.0;
         }
     }
-    if (other->pinned == pinned && other->size == size) {
-        for (int i=1; i<pinned; i++) {
-            for (int j=1; j<pinned; j++) {
-                if ([[self keyAt:i] isEqual:[other keyAt:j]]) {
-                    motion[i].x = other->motion[j].x + (j-i)*pitch;
-                    motion[i].velocity = other->motion[j].velocity;
-                    if (motion[i].x || motion[i].velocity) [self animate];
-                    break;
-                }
+    // Pinning and unpinning a running app moves the same tiles across the divider.
+    int last = sameTiles ? count : samePins ? pinned : 0;
+    for (int i=1; i<last; i++) {
+        for (int j=1; j<last; j++) {
+            if ([[self keyAt:i] isEqual:[other keyAt:j]]) {
+                motion[i].x = other->motion[j].x + NSMinX([other slot:j]) - NSMinX([self slot:i]);
+                motion[i].velocity = other->motion[j].velocity;
+                if (motion[i].x || motion[i].velocity) [self animate];
+                break;
             }
         }
+    }
+    if (sameTiles && separated && other->separated) {
+        motion[count].x = other->motion[count].x + (other->pinned - pinned) * pitch;
+        motion[count].velocity = other->motion[count].velocity;
+        if (motion[count].x || motion[count].velocity) [self animate];
     }
     [self syncSlotSprings:!canAnimate];
 }
@@ -552,8 +568,18 @@ typedef struct {
         [NSNumber numberWithDouble:NSHeight([self bounds])+16], @"bottom", nil]);
 }
 - (void)rightMouseDown:(NSEvent *)event { [self invoke:[self hit:event] context:YES]; }
+- (int)pinTarget:(NSPoint)p {
+    if (p.y < 0 || p.y > NSHeight([self bounds]) || p.x < 0) return -1;
+    CGFloat center = NSMidX([self slot:pressed]) + p.x - start.x;
+    // Pin once the icon reaches the divider. Let go of the gap a little later than it opened.
+    if (center > [self pinnedX:pinned] + pitch * (gapIndex < 0 ? .35 : .5)) return -1;
+    CGFloat slot = (center - LMSizeDockInset) / pitch - .5;
+    if (gapIndex >= 0 && fabs(slot-gapIndex) < .55) return gapIndex;
+    return MIN(pinned, MAX(1, (int)round(slot)));
+}
 - (int)target:(NSEvent *)event {
     NSPoint p = [event locationInWindow];
+    if ([self isPinning]) return [self pinTarget:p];
     int lastIdx = (int)[images count] - 1;
     if (lastIdx >= 0 && [self isTrashAt:lastIdx] && NSPointInRect(p, [self slot:lastIdx])) return lastIdx;
     if (p.y < 0 || p.y > NSHeight([self bounds]) ||
@@ -566,18 +592,29 @@ typedef struct {
 - (void)moveGap:(int)index {
     gapIndex = index;
     int to = index < 0 ? pressed : index;
-    for (int i=1; i<pinned; i++) {
-        int shift = (to <= i && i < pressed) - (pressed < i && i <= to);
+    int count = (int)[images count];
+    for (int i=1; i<count; i++) {
+        int shift = (to <= i && i < pressed) - (pressed < i && i < pinned && i <= to);
         motion[i].target = pitch * shift;
     }
+    motion[count].target = pressed >= pinned && index >= 0 ? pitch : 0;
     [self animate];
 }
 - (void)mouseDragged:(NSEvent *)event {
     if (pressed < 1 || pressed >= (int)[images count]) return;
     NSPoint p = [event locationInWindow];
+    BOOL movable = pressed < pinned || [self isPinnableAt:pressed];
     if (tileDragging) {
-        [self sendTileDrag:@"move" point:p];
-        return;
+        int last = (int)[images count] - 1;
+        if (!movable || !NSPointInRect(p, [self bounds]) ||
+            ([self isTrashAt:last] && p.x >= NSMinX([self slot:last]))) {
+            [self sendTileDrag:@"move" point:p];
+            return;
+        }
+        // Back over the dock, the same drag finds a place among the pins again.
+        [self sendTileDrag:@"cancel" point:p];
+        tileDragging = NO;
+        dragging = YES;
     }
     if ([self isTileDraggableAt:pressed] && p.y > NSHeight([self bounds]) + 14.0 &&
         hypot(p.x - start.x, p.y - start.y) >= 8.0) {
@@ -592,7 +629,7 @@ typedef struct {
         [self syncSlotSprings:NO];
         return;
     }
-    if (pressed >= pinned) return;
+    if (!movable) return;
     if (!dragging) {
         if (hypot(p.x-start.x, p.y-start.y) < 5) return;
         dragging = YES;
@@ -600,13 +637,17 @@ typedef struct {
         [(LayerWindow *)[self window] setKeyboardActive:YES];
         [self syncSlotSprings:NO];
     }
-    motion[pressed].x = MIN((pinned-1-pressed)*pitch, MAX((1-pressed)*pitch, p.x-start.x));
+    // A pin stays among the pins. An app without one only goes left, toward them.
+    CGFloat home = NSMinX([self slot:pressed]);
+    CGFloat right = pressed < pinned ? [self pinnedX:pinned-1] - home : 0;
+    motion[pressed].x = MIN(right, MAX([self pinnedX:1] - home, p.x-start.x));
     motion[pressed].velocity = 0;
     int target = [self target:event];
     if (target != gapIndex) [self moveGap:target];
     [self setNeedsDisplay:YES];
 }
 - (void)finishDrag:(int)target {
+    BOOL pinning = [self isPinning];
     BOOL droppedOnTrash = (target >= 0 && [self isTrashAt:target]);
     dragging = NO;
     [(LayerWindow *)[self window] setKeyboardActive:NO];
@@ -615,6 +656,11 @@ typedef struct {
         sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
             @"launcherUnpinItem", @"kind",
             [self keyAt:pressed], @"key", nil]);
+    } else if (pinning && target >= 0) {
+        motion[pressed].target = [self pinnedX:target] - NSMinX([self slot:pressed]);
+        // No target puts it after the last pin.
+        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"launcherPinAt", @"kind",
+            [self keyAt:pressed], @"key", target < pinned ? [self keyAt:target] : @"", @"target", nil]);
     } else if (target >= 0 && target != pressed) {
         motion[pressed].target = (target-pressed)*pitch;
         sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"reorder", @"kind",
@@ -668,10 +714,12 @@ typedef struct {
         [self syncSlotSprings:NO];
         return;
     }
+    BOOL dropped = dragging;
     if (dragging) [self finishDrag:[self target:event]];
     else if (pressed >= 0 && pressed == [self hit:event]) [self invoke:pressed context:NO];
     pressed = -1;
-    hover = [self hit:event];
+    // The tiles are still moving after a drop. The next movement finds the one under the pointer.
+    hover = dropped ? -1 : [self hit:event];
     [self syncSlotSprings:NO];
 }
 - (void)lumenAccessibilityPanel {}
@@ -730,13 +778,15 @@ typedef struct {
     [rgba([state objectForKey:@"border"]) setStroke];
     [plate stroke];
     if (separated) {
-        CGFloat x = NSMinX([self slot:pinned])-6.5;
+        CGFloat x = NSMinX([self slot:pinned])-6.5 + round(motion[[images count]].x);
         [[rgba([state objectForKey:@"ink"]) colorWithAlphaComponent:.24] setStroke];
         [NSBezierPath strokeLineFromPoint:NSMakePoint(x,16) toPoint:NSMakePoint(x,size+8)];
     }
     if (dragging && gapIndex >= 0) {
-        [[NSColor colorWithCalibratedWhite:1 alpha:.16] setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:[self slot:gapIndex] xRadius:13 yRadius:13] fill];
+        [[rgba([state objectForKey:@"ink"]) colorWithAlphaComponent:.12] setFill];
+        NSRect gap = [self slot:gapIndex];
+        if ([self isPinning]) gap.origin.x = [self pinnedX:gapIndex];
+        [[NSBezierPath bezierPathWithRoundedRect:gap xRadius:13 yRadius:13] fill];
     }
     if (dropPinZone || dropPinHighlight) {
         int lastIdx = MAX(0, (int)[images count] - 1);

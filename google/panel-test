@@ -376,7 +376,7 @@ def check():
             subprocess.run(['wtype', '-s', '100', '-k', 'Escape', '-s', '100', '-k', 'Shift_L'], check=True)
             wait_until(lambda: not ui_call(menu_visible), state='Escape to close the Dock menu')
             assert not dock_visible(), 'Dock did not hide after Escape dismissed context menu'
-            # Re-open the context menu, move pointer above the dock, and keyboard-select Remove from Dock.
+            # Re-open the context menu, move pointer above the dock, and keyboard-select Unpin from Dock.
             move('800 999')
             assert dock_visible()
             move(f'{px} 960')
@@ -396,7 +396,7 @@ def check():
             subprocess.run(wcmd, check=True)
             wait_until(lambda: ui_call(lambda: not menu_visible() and pin_key not in desktop.launcher.pins.order),
                        state='End and Return to remove the app and close the Dock menu')
-            assert not dock_visible(), 'Dock did not hide after keyboard-activating Remove from Dock'
+            assert not dock_visible(), 'Dock did not hide after keyboard-activating Unpin from Dock'
             GLib.idle_add(desktop.preferences.update, 'dodge', 0)
             assert dock_visible()
             print('Verified dock dodge, bottom-edge reveal, context menu hold/keyboard nav and return to always visible')

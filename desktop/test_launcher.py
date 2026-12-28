@@ -116,6 +116,9 @@ p = Pins(['first.desktop'])
 p.change('second.desktop')
 p.change('second.desktop', 'first.desktop')
 assert Pins([]).order == ['second.desktop', 'first.desktop']
+p.change('other.desktop', 'first.desktop')  # Not pinned yet: goes before the target.
+assert Pins([]).order == ['second.desktop', 'other.desktop', 'first.desktop']
+p.change('other.desktop')
 p.change('second.desktop')
 p.change('first.desktop')
 assert Pins(['first.desktop']).order == []

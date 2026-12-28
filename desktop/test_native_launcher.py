@@ -81,6 +81,28 @@ class NativeLauncherTest(unittest.TestCase):
         self.apps.activate_app.assert_called_once_with(self.keys[1])
         self.assertIsNone(self.launcher.search)
 
+    def test_a_running_app_is_pinned_where_it_is_dropped(self):
+        pins, running = self.keys[:3], self.keys[5]
+        drop = lambda key, target: self.launcher.dispatch(dict(kind='launcherPinAt', key=key, target=target))
+        drop(running, pins[1])
+        self.apps.change.assert_called_with(running, pins[1])
+        # Past the last pin, or beside one that went away during the drag.
+        for target in ('', self.keys[9]):
+            drop(running, target)
+            self.apps.change.assert_called_with(running, None)
+        self.apps.change.reset_mock()
+        # Never toggle a pin off, and never pin what has no app entry.
+        for key in (pins[0], SETTINGS, 'app:unlisted'):
+            drop(key, pins[1])
+        self.apps.change.assert_not_called()
+        # The dock shows the drop at once, so a pin that was not saved is taken back.
+        self.launcher.signature = 'sent'
+        self.apps.change.return_value = False
+        self.launcher.dock.reset_mock()
+        drop(running, pins[1])
+        self.assertIsNone(self.launcher.signature)
+        self.launcher.dock.assert_called_once_with()
+
     def test_overflow_folder_keeps_the_invoking_output_and_anchor(self):
         from dock_stacks import folder_key
         from launcher import Launcher, MORE

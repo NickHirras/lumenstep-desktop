@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Headless verification for Pinned Dock Folder Stacks, Desktop Actions & Recent Files (W5.1):
 #   - Compiles Lumen.theme, LumenShell.app, and LumenAccessibility.bundle into build/dock-stacks/ (no podman build)
+#   - Drags running apps among the pins with a virtual pointer (test_dock_pins.py)
 #   - Runs unit tests + launcher/panel/restart regressions
 #   - Writes Light & Dark PNG screenshots under build/dock-stacks/
 set -euo pipefail
@@ -21,6 +22,7 @@ if [[ ${1:-} == session ]]; then
     /opt/lumen/gpbs --no-fork >"$out/pasteboard.log" 2>&1 &
     wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
     python3 -Bu /desktop/test_dock_stacks.py shell "$shell_ui" | tee "$out/dock-stacks.log"
+    python3 -Bu /desktop/test_dock_pins.py | tee "$out/dock-pins.log"
     touch "$out/passed"
     exit 0
 fi
@@ -91,10 +93,10 @@ podman run --rm --init --network=none --cpus=4 \
         mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
         python3 /desktop/decorations.py
         cp -r /desktop/config /tmp/config
-        LD_LIBRARY_PATH=/opt/lumen timeout 160 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+        LD_LIBRARY_PATH=/opt/lumen timeout 260 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
             -S "bash /desktop/dock-stacks-test session '"$shell_ui"'" 2>/out/labwc.log
     '
-test -f "$out/passed" || { cat "$out/dock-stacks.log" 2>/dev/null || true; tail -40 "$out/labwc.log"; exit 1; }
+test -f "$out/passed" || { cat "$out/dock-stacks.log" "$out/dock-pins.log" 2>/dev/null || true; tail -40 "$out/labwc.log"; exit 1; }
 echo "=== Wayland shell ($shell_ui) PASSED ==="
 
 ls -la "$root_out"/*.png

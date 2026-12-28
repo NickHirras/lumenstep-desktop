@@ -5723,7 +5723,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             NSString *dockP = [self dockPinnableFolderPath:path];
             if (dockP) {
                 BOOL dockPinned = lumenIsFolderPinnedToDock(dockP);
-                [self addContextItemTo:entries title:(dockPinned ? @"Remove from Dock" : @"Pin to Dock")
+                [self addContextItemTo:entries title:(dockPinned ? @"Unpin from Dock" : @"Pin to Dock")
                               shortcut:@"" action:@selector(toggleContextPinDock:) enabled:YES checked:NO destructive:NO];
             }
             if ([self keepableDesktopPath:path]) {
@@ -5934,7 +5934,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             NSString *dockP = [self dockPinnableFolderPath:(lead ? [lead path] : nil)];
             if (dockP && singleDir && !inTrash) {
                 BOOL dockPinned = lumenIsFolderPinnedToDock(dockP);
-                [self addContextItemTo:entries title:(dockPinned ? @"Remove from Dock" : @"Pin to Dock")
+                [self addContextItemTo:entries title:(dockPinned ? @"Unpin from Dock" : @"Pin to Dock")
                               shortcut:@"" action:@selector(toggleContextPinDock:) enabled:YES checked:NO destructive:NO];
             }
             if (lead && !inTrash && [self keepableDesktopPath:[lead path]]) {
@@ -7345,7 +7345,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         return;
     }
     NSString *name = [self favoriteName:path];
-    [self showStatus:[NSString stringWithFormat:pinnedNow ? @"Pinned %@ to Dock" : @"Removed %@ from Dock", name]];
+    [self showStatus:[NSString stringWithFormat:pinnedNow ? @"Pinned %@ to Dock" : @"Unpinned %@ from Dock", name]];
     if (getenv("LUMEN_FILES_TEST")) {
         NSLog(@"FilesDockPin: %@ %@", pinnedNow ? @"pinned" : @"unpinned", path);
     }
@@ -8108,7 +8108,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
     if (sel_isEqual(action, @selector(togglePinDock:))) {
         NSString *p = [self dockPinnableFolderPath:[self pinnableFolderPath]];
         BOOL pinned = p && lumenIsFolderPinnedToDock(p);
-        [item setTitle:pinned ? @"Remove from Dock" : @"Pin to Dock"];
+        [item setTitle:pinned ? @"Unpin from Dock" : @"Pin to Dock"];
         return p != nil;
     }
     if (sel_isEqual(action, @selector(keepOnDesktop:))) return !inArchive && [self selectedDesktopPath] != nil;
