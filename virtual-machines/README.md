@@ -81,7 +81,7 @@ Shut down the guest. Choose **Restore Points → Create Restore Point…** and g
 
 * **Restore…** returns the disk, firmware, attached disc, memory and processor settings to that moment. The machine keeps its current name and network setting. Virtual Machines first keeps your current state as **Before restore**. Select that point to go back again.
 * **New Machine from Point…** makes an independent copy and leaves the original alone. For a copy of the current state, choose **Machine → Duplicate…** instead. Copies start shut down, offline, with no restore points. Files and accounts inside the guest are copied too.
-* **Delete Point…** permanently removes just that point after review. A machine can hold up to 64 points. When it is full, choose which point to remove before saving or restoring another one.
+* **Delete Point…** permanently removes just that point after review. It works on a full disk too, and frees the point’s space at once. A machine can hold up to 64 points. When it is full, choose which point to remove before saving or restoring another one.
 
 **Virtual capacity** is the disk size the guest sees. **On this computer** includes the space allocated to the disk, installer copy, settings and all restore points. A nearly empty 64 GiB disk can use very little space. This measurement cannot tell how much free space the guest sees inside its own filesystem.
 

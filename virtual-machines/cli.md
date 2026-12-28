@@ -120,7 +120,7 @@ Use the full machine ID and the reviewed revision. The machine must be shut down
 | `save-point ID --name NAME --if-revision REV` | Save disk, UEFI state, disc attachment, CPU count, memory and firmware selection |
 | `duplicate ID --name NAME [--point POINT_ID] --if-revision REV` | Copy the current state or a restore point to a new, independent, shut-down, offline machine without history |
 | `restore-point ID --point POINT_ID --yes --if-revision REV` | Retain the current state as an automatic point, then restore without changing the machine’s name or network setting |
-| `delete-point ID --point POINT_ID --yes --if-revision REV` | Permanently remove the reviewed point only |
+| `delete-point ID --point POINT_ID --yes --if-revision REV` | Permanently remove the reviewed point only. Needs no free space, so it works on a full disk |
 
 `--yes` and `--if-revision` are required for restore and permanent deletion. `save-point`, `duplicate` and `restore-point` accept `--progress` and SIGTERM cancellation like `create`. A success reported after a late cancellation means publication already started. Keep up to 64 points per machine, including automatic points. No point is evicted automatically.
 

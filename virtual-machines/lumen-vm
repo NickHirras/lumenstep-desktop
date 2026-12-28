@@ -844,6 +844,9 @@ def start(folder, config):
 # point. Existing machines use "base" and need no migration or disk rewrite.
 MAX_POINTS = 64
 MAX_CONFIG = 256 * 1024
+# A restore point's disk, once deleting it has begun.
+RETIRING = ".deleting-"
+RETIRED = re.compile(r"\.deleting-(base|[a-f0-9]{32})")
 POINT_SETTINGS = ("memory", "cpus", "firmware", "media")
 COPY_COMMANDS = ("clone", "create", "download", "duplicate", "sandbox", "save-point", "restore-point")
 
@@ -971,9 +974,7 @@ def point_action(folder, config, args):
         require(args.yes and args.if_revision,
                 "Review the restore point first. Use --yes and --if-revision to confirm.")
     if verb == "delete-point":
-        updated = dict(config, points=[p for p in points if p["id"] != point["id"]])
-        commit_slot(folder, updated, source, files)
-        return record(folder, updated, "stopped")
+        return record(folder, retire_slot(folder, config, source, files), "stopped")
 
     if verb in ("duplicate", "sandbox"):
         # Never copy a running session, network permission, controls or history.
@@ -1010,7 +1011,7 @@ def point_action(folder, config, args):
         copy_slot(folder, config, source, stage, new_slot, False, files, args.progress)
         require(contents(folder, config) == files, "This machine changed. Review it again.")
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        commit_slot(folder, updated, new_slot, files, stage)
+        commit_slot(folder, updated, new_slot, stage)
     return record(folder, updated, "stopped")
 
 
@@ -1045,20 +1046,58 @@ def finish_slot(folder, config):
     sync(folder)
 
 
-def commit_slot(folder, updated, slot, files, stage=None):
-    # The manifest is the commit point for creation, restore and deletion.
-    # Flush new names before it. Old files are retired only after it.
-    origin = stage or folder
-    names = [name for name in slot_files(slot) if os.path.lexists(origin / name)]
-    require(slot_files(slot)[0] in names and (stage or all(
-        source_id((folder / name).lstat()) == files.get(name) for name in names)),
+def retire_slot(folder, config, slot, files):
+    # A full disk is when a restore point is deleted, so nothing may be written
+    # until its space is free. The new name of its disk says that it is being
+    # deleted, and a rename needs no space. From there it is only ever finished.
+    names = [name for name in slot_files(slot) if os.path.lexists(folder / name)]
+    require(slot_files(slot)[0] in names and all(
+        source_id((folder / name).lstat()) == files.get(name) for name in names),
         "The virtual disk changed. Review the machine again.")
-    write_json(folder, ".point-transaction", dict(slot=slot, **{n: slot_identity(origin / n) for n in names}))
+    move_exclusive(folder / slot_files(slot)[0], folder / (RETIRING + slot))
+    sync(folder)
+    return finish_retired(folder, config)
+
+
+def finish_retired(folder, config):
+    for name in sorted(os.listdir(folder)):
+        if not RETIRED.fullmatch(name):
+            continue
+        path, slot = folder / name, name[len(RETIRING):]
+        _, variables = slot_files(slot)
+        require(slot != config.get("active", "base"), "This virtual machine needs repair.")
+        regular(path)
+        # Emptied but not removed: the name must outlive the machine's list.
+        with open(path, "r+b", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW)) as disk:
+            disk.truncate(0)
+            os.fsync(disk.fileno())
+        (folder / variables).unlink(missing_ok=True)
+        points = config.get("points", [])
+        if any(point["slot"] == slot for point in points):
+            config = dict(config, points=[point for point in points if point["slot"] != slot])
+            try:
+                save(folder, config)
+            except OSError as error:
+                # Something else took the space at once. The point is gone all
+                # the same, and the list is written the next time it is read.
+                if error.errno not in (errno.ENOSPC, errno.EDQUOT):
+                    raise
+                continue
+        path.unlink()
+        sync(folder)
+    return config
+
+
+def commit_slot(folder, updated, slot, stage):
+    # The manifest is the commit point for creation and restore. Flush new
+    # names before it.
+    names = [name for name in slot_files(slot) if os.path.lexists(stage / name)]
+    require(slot_files(slot)[0] in names, "The virtual disk changed. Review the machine again.")
+    write_json(folder, ".point-transaction", dict(slot=slot, **{n: slot_identity(stage / n) for n in names}))
     try:
-        if stage:
-            for name in names:
-                move_exclusive(stage / name, folder / name)
-            sync(folder)
+        for name in names:
+            move_exclusive(stage / name, folder / name)
+        sync(folder)
         save(folder, updated)
     finally:
         finish_slot(folder, read_config(folder))
@@ -1201,7 +1240,7 @@ def contents(folder, config):
     stamps = {}
     with os.scandir(folder) as entries:
         for child in entries:
-            require(child.name in allowed, "Unexpected files in this machine. Check its folder in Files.")
+            require(child.name in allowed or RETIRED.fullmatch(child.name), "Unexpected files in this machine. Check its folder in Files.")
             path = folder / child.name
             regular(path)
             stamps[child.name] = source_id(path.lstat())
@@ -1429,6 +1468,7 @@ def locked_machine(folder, wait=True):
         lock_folder(stack, folder, wait)
         config = read_config(folder)
         require(config.get("id", folder.name) == folder.name, "The machine’s identity changed.")
+        config = finish_retired(folder, config)
         finish_slot(folder, config)
         lease = stack.enter_context(open(folder / "lease", "a", opener=lambda p, flags:
                                          os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)))
@@ -1786,7 +1826,8 @@ if __name__ == "__main__":
         if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError):
             error = str(exc)
         elif isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
-            error = "Free some disk space and try again. The source file was left alone."
+            error = ("There isn’t enough free space on this computer. Delete restore points or files you don’t need, "
+                     "then try again.")
         elif isinstance(exc, FileNotFoundError):
             error = "A required file is missing. Check the image and your Virtual Machines installation."
         elif isinstance(exc, PermissionError):

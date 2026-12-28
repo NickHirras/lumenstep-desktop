@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import platform
 import runpy
+import shutil
 import signal
 import socket
 import struct
@@ -346,6 +347,67 @@ class Machines(unittest.TestCase):
         self.assertTrue((folder / ".point-transaction").exists())
         self.assertEqual(len(self.vm("show", ident)["points"]), 2)
         self.assertFalse((folder / ".point-transaction").exists())
+
+    def test_delete_point_on_a_full_disk(self):
+        # A real, small file system, filled to its last byte.
+        room = shutil.disk_usage("/dev/shm")
+        if room.total > 256 << 20 or room.free < 16 << 20:
+            self.skipTest("needs a small /dev/shm")
+        with self.img.open("ab") as image:
+            image.write(b"X" * (4 << 20))
+        ident = self.vm("create", self.img)["id"]
+        self.vm("save-point", ident, "--name", "Before the update")
+        small = tempfile.TemporaryDirectory(prefix="vm-full-", dir="/dev/shm")
+        self.addCleanup(small.cleanup)
+        shutil.copytree(self.home / "data", small.name, dirs_exist_ok=True)
+        self.env["XDG_DATA_HOME"] = small.name
+        self.library = Path(small.name) / "lumenstep/virtual-machines"
+        saved = self.vm("show", ident)
+        filler = Path(small.name) / "photos"
+        with filler.open("wb", buffering=0) as out, contextlib.suppress(OSError):
+            while out.write(b"X" * (1 << 20)):
+                pass
+        self.assertEqual(shutil.disk_usage(small.name).free, 0)
+        self.vm("configure", ident, "--name", "No room", rejected=True)
+        point, = saved["points"]
+        after = self.vm("delete-point", ident, "--point", point["id"], "--yes", "--if-revision", saved["revision"])
+        self.assertEqual(after["points"], [])
+        self.assertGreaterEqual(shutil.disk_usage(small.name).free, 3 << 20)
+        self.assertEqual({path.name for path in (self.library / ident).iterdir()}, {"machine.json", "lease", "disk"})
+        self.assertEqual(self.vm("configure", ident, "--name", "Room again")["name"], "Room again")
+
+    def test_interrupted_point_deletion(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        with patch.dict(os.environ, self.env):
+            engine = runpy.run_path(str(CLI))
+        ident = self.vm("create", self.img)["id"]
+        folder = self.library / ident
+        (folder / "variables").write_bytes(b"UEFI")
+        self.vm("save-point", ident, "--name", "Kept")
+
+        def stopped(*_):
+            raise KeyboardInterrupt
+        def full(*_):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        # Stopped right after it began, after the space was freed, and with the space taken again at once.
+        for name, stand_in in (("finish_retired", stopped), ("save", stopped), ("save", full)):
+            saved = self.vm("save-point", ident, "--name", "Unneeded")
+            config = json.loads((folder / "machine.json").read_bytes())
+            args = SimpleNamespace(command="delete-point", point=saved["points"][0]["id"], yes=True,
+                                   if_revision=saved["revision"])
+            with patch.dict(engine["point_action"].__globals__, {name: stand_in}):
+                if stand_in is full:
+                    self.assertEqual([p["name"] for p in engine["point_action"](folder, config, args)["points"]], ["Kept"])
+                else:
+                    with self.assertRaises(KeyboardInterrupt):
+                        engine["point_action"](folder, config, args)
+            self.assertEqual(len(list(folder.glob(".deleting-*"))), 1)
+            self.assertEqual([p["name"] for p in self.vm("show", ident)["points"]], ["Kept"])
+            self.assertEqual(list(folder.glob(".deleting-*")), [])
+            self.assertEqual(len(list(folder.glob("disk*"))), 2)
+            self.assertEqual(len(list(folder.glob("variables*"))), 2)
+        self.assertEqual((folder / "disk").read_bytes(), guest())
 
     def test_point_cancel_and_tampering(self):
         with self.img.open("ab") as src:
