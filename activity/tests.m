@@ -109,6 +109,43 @@ static void testCommandsThatAreNotUTF8(void) {
     }
 }
 
+// The kernel cuts a name at 15 bytes, and rows keep their places for a person
+// who is about to choose one.
+static void testWholeNamesAndSteadyRows(void) {
+    assert(!symlink("/bin/sh","/tmp/lumen-a-rather-long-name"));
+    int gate[2];
+    assert(!pipe(gate));
+    pid_t child = fork();
+    if (!child) {
+        dup2(gate[0],0);
+        close(gate[1]);
+        execl("/tmp/lumen-a-rather-long-name","/tmp/lumen-a-rather-long-name","-c","read x",(char *)NULL);
+        _exit(1);
+    }
+    close(gate[0]);
+    LAProcSampler *sample = [[[LAProcSampler alloc] init] autorelease];
+    for (int i=0; i<50 && ![[find(sample,child) name] hasPrefix:@"lumen-a-"]; i++) sample = advance(sample);
+    assert([[find(sample,child) name] isEqual:@"lumen-a-rather-long-name"]);
+    LAProcSampler *next = advance(sample);
+    assert([[find(next,child) name] isEqual:@"lumen-a-rather-long-name"]);
+    // It is still the process that Quit would ask about.
+    assert([find(next,child) stillMatches]);
+
+    LAProcessEntry *me = find(sample,getpid()), *other = find(sample,child);
+    LAProcessEntry *meNow = find(next,getpid()), *otherNow = find(next,child);
+    NSArray *shown = [NSArray arrayWithObjects:me,other,nil];
+    NSArray *swapped = [NSArray arrayWithObjects:otherNow,meNow,nil];
+    NSArray *steady = [NSArray arrayWithObjects:meNow,otherNow,nil];
+    assert([LAKeepingOrder(shown,swapped) isEqual:steady]);
+    // One that ended goes, and a new one comes last.
+    assert([LAKeepingOrder([NSArray arrayWithObject:other],[NSArray arrayWithObject:meNow]) isEqual:[NSArray arrayWithObject:meNow]]);
+    assert([LAKeepingOrder([NSArray arrayWithObject:other],[NSArray arrayWithObjects:meNow,otherNow,nil]) isEqual:swapped]);
+    close(gate[1]);
+    kill(child,SIGKILL);
+    waitpid(child,NULL,0);
+    unlink("/tmp/lumen-a-rather-long-name");
+}
+
 static void testGPUs(void) {
     unsetenv("LUMEN_ACTIVITY_SYS_ROOT");
     unsetenv("LUMEN_ACTIVITY_PROC_ROOT");
@@ -544,6 +581,7 @@ int main(void) {
 
     testBecomesAnotherProgram();
     testCommandsThatAreNotUTF8();
+    testWholeNamesAndSteadyRows();
     testGPUs();
     testTelemetryAndSensors();
     testTreeGroupServicesAndControls();

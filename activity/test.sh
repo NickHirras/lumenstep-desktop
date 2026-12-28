@@ -225,6 +225,38 @@ probe tree-processes-filter
 grep -q "^list item .* PID $dummy, " tree-processes-filter
 test "$(grep -c '^list item ' tree-processes-filter)" -eq 1
 wtype -k Escape -s 300
+# Two programs take turns at being the busiest. Their rows trade places, but
+# not while the pointer moves over the list towards one of them.
+printf '%s\n' '#!/usr/bin/python3 -S' 'import sys, time' 'end = time.time() + 40' 'while time.time() < end:' \
+    '    if int(time.time() / 1.2) % 2 != int(sys.argv[1]): time.sleep(.02)' >/tmp/seesaw
+chmod +x /tmp/seesaw
+ln -sf seesaw /tmp/seesaw-left
+ln -sf seesaw /tmp/seesaw-right
+/tmp/seesaw-left 0 &
+left=$!
+/tmp/seesaw-right 1 &
+right=$!
+shortcut f
+wtype seesaw -s 500
+order() { probe tree-order; sed -n 's/^list item seesaw-\([a-z]*\),.*/\1/p' tree-order | paste -sd' '; }
+for x in 400 404 408; do echo "$x 350" >&3; sleep .1; done
+held=$(order)
+[[ $held == 'left right' || $held == 'right left' ]]
+for i in {1..14}; do
+    echo "$((400 + i % 2 * 6)) 350" >&3
+    sleep .2
+    now=$(order)
+    [[ $now == "$held" ]] || { echo "Rows moved under the pointer: $held, then $now" >&2; exit 1; }
+done
+echo "900 220" >&3
+for i in {1..30}; do
+    [[ $(order) == "$held" ]] || break
+    sleep .15
+done
+[[ $(order) != "$held" || $i -lt 30 ]] || { echo 'The list no longer sorts itself' >&2; exit 1; }
+kill "$left" "$right"
+shortcut f
+wtype -k Escape -s 300
 # Keep a menu open through multiple live updates. No process row may
 # paint over the choices. Exercise both keyboard selection and Clear.
 click 790 274 .4

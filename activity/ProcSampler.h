@@ -170,6 +170,9 @@ typedef struct {
 - (const double *)historyTemp;
 @end
 
+// The same processes as in "fresh", in the order they are shown in. New ones come last.
+NSArray *LAKeepingOrder(NSArray *shown, NSArray *fresh);
+
 @interface LAProcSampler : NSObject {
     BOOL hasPreviousSample, available;
     LACpuTicks prevTotalTicks;

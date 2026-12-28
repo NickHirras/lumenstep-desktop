@@ -164,6 +164,7 @@ enum { ColumnCount = 8 };
     BOOL filtered, twoLines;
     LAProcessDisplayMode displayMode;
     NSUInteger hoveredRow, activeRow;
+    NSTimeInterval pointed;   // When the pointer last moved over a row.
     LMControlMotion rowMotion;
     NSTrackingRectTag hoverTracking;
 }
@@ -175,6 +176,9 @@ enum { ColumnCount = 8 };
 - (void)layout:(LABarButton **)buttons scale:(CGFloat)size target:(CGFloat)target
           sort:(LASortColumn)column ascending:(BOOL)asc rtl:(BOOL)rtl;
 @end
+
+// Seconds without a movement of the pointer until the list sorts itself again.
+static const NSTimeInterval kPointerRest = 4;
 
 @implementation LAProcessList
 - (id)initWithOwner:(LAMonitor *)monitor {
@@ -238,6 +242,7 @@ enum { ColumnCount = 8 };
     NSInteger idx = floor(p.y / rowHeight);
     NSUInteger next = (idx >= 0 && (NSUInteger)idx < [rows count] &&
         NSPointInRect(p, [self rectForRow:(NSUInteger)idx])) ? (NSUInteger)idx : NSNotFound;
+    if (next != NSNotFound) pointed = [NSDate timeIntervalSinceReferenceDate];
     if (next == hoveredRow) return;
     hoveredRow = next;
     if (hoveredRow != NSNotFound && hoveredRow != activeRow) {
@@ -312,6 +317,10 @@ enum { ColumnCount = 8 };
     NSUInteger first = follow ? focus : (rowHeight ? floor(y/rowHeight) : 0);
     NSString *anchor = first<[rows count] ? [[rows objectAtIndex:first] identity] : nil;
     CGFloat offset = y-first*rowHeight;
+    // A person is reaching for a row. The numbers go on, and the rows trade
+    // places once the pointer has rested. A tree keeps its own order.
+    if (!reset && narrowed == filtered && hoveredRow != NSNotFound && displayMode != LAProcessListTree &&
+        [NSDate timeIntervalSinceReferenceDate]-pointed < kPointerRest) results = LAKeepingOrder(rows,results);
     if (narrowed && !filtered) {
         saved = [rowSelection copy];
         savedAnchor = [anchor copy];

@@ -92,8 +92,29 @@ static NSString *readableText(const char *start, size_t length, BOOL cut) {
     return [[[NSString alloc] initWithData:utf8 encoding:NSUTF8StringEncoding] autorelease];
 }
 
+NSArray *LAKeepingOrder(NSArray *shown, NSArray *fresh) {
+    NSMutableDictionary *byKey = [NSMutableDictionary dictionaryWithCapacity:[fresh count]];
+    for (LAProcessEntry *entry in fresh) [byKey setObject:entry forKey:[entry identity]];
+    NSMutableArray *kept = [NSMutableArray arrayWithCapacity:[fresh count]];
+    for (LAProcessEntry *entry in shown) {
+        LAProcessEntry *now = [byKey objectForKey:[entry identity]];
+        if (!now) continue;
+        [kept addObject:now];
+        [byKey removeObjectForKey:[entry identity]];
+    }
+    for (LAProcessEntry *entry in fresh)
+        if ([byKey objectForKey:[entry identity]]) [kept addObject:entry];
+    return kept;
+}
+
 static NSString *processName(const char *start, size_t length) {
     return displayName(readableText(start,length,length >= 15));
+}
+
+// Whether a process shown under this name is the one the kernel gives this name
+// of "length" bytes. The kernel keeps 15 of them.
+static BOOL sameName(NSString *shown, NSString *kernel, size_t length) {
+    return length >= 15 ? [shown hasPrefix:kernel] : [shown isEqual:kernel];
 }
 
 // The process at the other end of this session's display socket.
@@ -174,7 +195,7 @@ static NSString *plainError(int code) {
     buffer[n] = 0;
     char *start = strchr(buffer,'('), *end = strrchr(buffer,')');
     if (!start || !end || end <= start || end[1] != ' ' || end[2] == 'Z' || end[2] == 'X' ||
-        ![processName(start+1,end-start-1) isEqual:name]) return NO;
+        !sameName(name,processName(start+1,end-start-1),end-start-1)) return NO;
     // Field 3 follows the closing parenthesis. Field 22 is starttime.
     char *token = end+2;
     for (int field = 3; field < 22; field++) {
@@ -1133,6 +1154,7 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
         if (!openP || !closeP || closeP <= openP) continue;
 
         NSString *comm = processName(openP+1,closeP-openP-1);
+        BOOL shortened = closeP-openP-1 >= 15;
 
         char state = '?';
         int ppid = 0, pgrp = 0, session = 0, ttyNr = 0, tpgid = 0;
@@ -1169,7 +1191,8 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
         // What a process was started as stays the same, unless it becomes another
         // program or moves to another unit. It is read again every eighth time.
         LAProcessEntry *known = [before objectForKey:procKey];
-        BOOL again = !known || (sampleCount + (NSUInteger)pid) % 8 == 0 || ![[known name] isEqual:comm];
+        BOOL again = !known || (sampleCount + (NSUInteger)pid) % 8 == 0 ||
+            !sameName([known name],comm,closeP-openP-1);
 
         // NUL-separated
         NSString *cmdLine = again ? nil : [known commandLine];
@@ -1179,6 +1202,17 @@ static NSString *deriveAppGroup(NSString *cgroupUnit, NSString *procName) {
         if (cn > 0) {
             BOOL cut = cn == (ssize_t)sizeof(cbuf)-1;
             while (cn > 0 && cbuf[cn - 1] == '\0') cn--;
+            cbuf[cn] = '\0';
+            // The whole of a name that was cut is in the program it was started
+            // as, or in the script that program reads.
+            char *program = cbuf, *script = cbuf+strlen(cbuf)+1;
+            for (int n=0; shortened && n<2; n++) {
+                char *word = n ? script : program;
+                if (word >= cbuf+cn) break;
+                char *slash = strrchr(word,'/');
+                NSString *whole = processName(slash ? slash+1 : word,strlen(slash ? slash+1 : word));
+                if ([whole length] <= 64 && [whole hasPrefix:comm]) { comm = whole; break; }
+            }
             for (ssize_t i = 0; i < cn; i++) if (cbuf[i] == '\0') cbuf[i] = ' ';
             cbuf[cn] = '\0';
             cmdLine = readableText(cbuf,(size_t)cn,cut);
