@@ -958,7 +958,7 @@ static BOOL lmOccurrenceCoversDay(NSCalendarDate *occDay, NSCalendarDate *startD
     [title release];
     [location release];
     [text release];
-    [sdate release];
+    [sdate release]; [seenZone release];
     [rrule release];
     [alarms release];
     [super dealloc];
@@ -1024,11 +1024,12 @@ static BOOL lmOccurrenceCoversDay(NSCalendarDate *occDay, NSCalendarDate *startD
     [next retain]; [title release]; title = [next copy]; [next release];
 }
 - (LMCalDate *)startDate { return sdate; }
-- (void)setStartDate:(LMCalDate *)date { [date retain]; [sdate release]; sdate = date; }
+- (void)forgetDays { memset(seen, 0, sizeof(seen)); firstDay = 0; }
+- (void)setStartDate:(LMCalDate *)date { [date retain]; [sdate release]; sdate = date; [self forgetDays]; }
 - (int)duration { return duration; }
-- (void)setDuration:(int)minutes { duration = MAX(0, minutes); }
+- (void)setDuration:(int)minutes { duration = MAX(0, minutes); [self forgetDays]; }
 - (BOOL)allDay { return allDay; }
-- (void)setAllDay:(BOOL)isAllDay { allDay = isAllDay; }
+- (void)setAllDay:(BOOL)isAllDay { allDay = isAllDay; [self forgetDays]; }
 - (NSString *)location { return location; }
 - (void)setLocation:(NSString *)loc {
     NSString *next = loc ?: @"";
@@ -1037,7 +1038,7 @@ static BOOL lmOccurrenceCoversDay(NSCalendarDate *occDay, NSCalendarDate *startD
 - (id)text { return text; }
 - (void)setText:(id)aText { [aText retain]; [text release]; text = aText; }
 - (LMCalRecurrenceRule *)rrule { return rrule; }
-- (void)setRRule:(LMCalRecurrenceRule *)rule { [rule retain]; [rrule release]; rrule = rule; }
+- (void)setRRule:(LMCalRecurrenceRule *)rule { [rule retain]; [rrule release]; rrule = rule; [self forgetDays]; }
 - (id)store { return store; }
 - (void)setStore:(id)aStore { store = aStore; }
 
@@ -1064,8 +1065,7 @@ static BOOL lmOccurrenceCoversDay(NSCalendarDate *occDay, NSCalendarDate *startD
     [alarms removeObjectIdenticalTo:alarm];
 }
 
-- (BOOL)occursOnDay:(NSCalendarDate *)day {
-    if (!day || !sdate || ![sdate calendarDate]) return NO;
+- (BOOL)coversDay:(NSCalendarDate *)day {
     NSCalendarDate *begin = [sdate calendarDate];
     if (rrule) {
         return [rrule occursOnDay:day fromStart:begin durationMinutes:duration allDay:allDay];
@@ -1080,6 +1080,29 @@ static BOOL lmOccurrenceCoversDay(NSCalendarDate *occDay, NSCalendarDate *startD
     NSCalendarDate *finish = [begin dateByAddingYears:0 months:0 days:0 hours:0 minutes:duration seconds:0];
     return [begin compare:next] == NSOrderedAscending &&
            ([finish compare:first] == NSOrderedDescending || [begin dayOfCommonEra] == [day dayOfCommonEra]);
+}
+
+- (BOOL)occursOnDay:(NSCalendarDate *)day {
+    if (!day || !sdate || ![sdate calendarDate]) return NO;
+    NSTimeZone *zone = [day timeZone];
+    if (zone != seenZone) {
+        if (![zone isEqual:seenZone]) [self forgetDays];
+        [zone retain]; [seenZone release]; seenZone = zone;
+    }
+    NSInteger serial = [day dayOfCommonEra], run = serial / 64;
+    if (!firstDay) firstDay = [[sdate calendarDate] dayOfCommonEra];
+    // Its own time zone may be a day away from this one.
+    if (serial < firstDay - 1 || (!rrule && serial > firstDay + duration / 1440 + 2)) return NO;
+    uint64_t bit = 1ULL << (serial % 64);
+    if (seen[run % 4].run != run) {
+        seen[run % 4].run = run;
+        seen[run % 4].known = seen[run % 4].yes = 0;
+    }
+    if (!(seen[run % 4].known & bit)) {
+        if ([self coversDay:day]) seen[run % 4].yes |= bit;
+        seen[run % 4].known |= bit;
+    }
+    return (seen[run % 4].yes & bit) != 0;
 }
 @end
 

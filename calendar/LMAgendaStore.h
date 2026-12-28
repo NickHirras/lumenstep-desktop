@@ -79,6 +79,11 @@
     LMCalRecurrenceRule *rrule;
     NSMutableArray *alarms;
     id store;
+    // What occursOnDay: has worked out, for runs of 64 days in one time zone. A redraw asks
+    // every event about each of 42 days.
+    struct { NSInteger run; uint64_t known, yes; } seen[4];
+    NSTimeZone *seenZone;
+    NSInteger firstDay;
 }
 - (id)initWithStartDate:(LMCalDate *)date duration:(int)minutes title:(NSString *)aTitle;
 - (NSString *)UID;
