@@ -342,13 +342,13 @@ class HomeScreenTests(unittest.TestCase):
             self.assertEqual(launcher_search.fetch_web_suggestions('lumen'), ['lumen linux', 'lumen desktop', 'lumenstep os'])
             self.assertEqual(launcher_search.fetch_web_suggestions('l'), [])
 
-        # Search in Apps returns Web + Settings + optional known apps.
-        srows = launcher_search.search_in_apps_rows('turbine', {'org.lumenstep.files.desktop'})
-        ids = [r['id'] for r in srows]
-        self.assertIn('web', ids)
-        self.assertIn('settings', ids)
-        self.assertIn('files', ids)
-        self.assertNotIn('mail', ids)
+        # Only what can be opened on this search is offered.
+        def places(apps, **more):
+            return [r['id'] for r in launcher_search.search_in_apps_rows('turbine', apps, **more)]
+        self.assertEqual(places({'org.lumenstep.files.desktop'}), ['web'])
+        self.assertEqual(places({'org.lumenstep.dictionary.desktop'}), ['web', 'dictionary'])
+        self.assertEqual(places({'org.lumenstep.dictionary.desktop'}, browser=False), ['dictionary'])
+        srows = launcher_search.search_in_apps_rows('turbine')
         # The title already says where a search goes.
         self.assertFalse([r for r in srows if r['id'] != 'web' and r['detail']])
 

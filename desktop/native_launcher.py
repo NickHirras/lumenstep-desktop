@@ -43,6 +43,10 @@ from opening import Opening
 from tile_pairs import is_pair_key, pair_accessible_label, pair_id_from_key
 
 
+def _browser():
+    return Gio.AppInfo.get_default_for_uri_scheme('https')
+
+
 def _activities_controller(desktop):
     act = getattr(desktop, 'activities', None)
     return act if getattr(act, '_is_activities_controller', False) is True else None
@@ -824,7 +828,7 @@ class NativeLauncher:
                 add('web', skey, sug, 'Web suggestion', 'globe', 'Tab  Fill',
                     lambda s=sug: self._open_web_search(s), fillQuery=sug)
         if universal and not answer:
-            for srow in search_in_apps_rows(query, self.apps.catalog.apps)[:4]:
+            for srow in search_in_apps_rows(query, self.apps.catalog.apps, browser=_browser() is not None):
                 add('search_app', f"extra:search_app:{srow['id']}", srow['title'], srow['detail'],
                     srow['icon'], 'Enter  Open',
                     lambda rid=srow['id'], q=query: self._search_in_app(rid, q))
@@ -834,27 +838,14 @@ class NativeLauncher:
         return rows
 
     def _open_web_search(self, query):
-        url = f'https://duckduckgo.com/?q={quote(query, safe="")}'
         try:
-            Gio.AppInfo.launch_default_for_uri(url, None)
-            return
-        except Exception:
-            pass
-        self.opening.launch('web', [url])
+            Gio.AppInfo.launch_default_for_uri(f'https://duckduckgo.com/?q={quote(query, safe="")}', None)
+        except GLib.Error:
+            self.desktop.settings.error('Could not open your web browser. Open it from Applications and try again.')
 
     def _search_in_app(self, target_id, query):
         if target_id == 'web':
             self._open_web_search(query)
-        elif target_id == 'settings':
-            self.desktop.settings.show(0)
-        elif target_id == 'files':
-            self.opening.launch('files', [])
-        elif target_id == 'contacts':
-            self.opening.launch('contacts', [])
-        elif target_id == 'mail':
-            self.opening.launch('mail', [])
-        elif target_id == 'store':
-            self.opening.launch('store', [])
         elif target_id == 'dictionary':
             self.opening.word(query)
 

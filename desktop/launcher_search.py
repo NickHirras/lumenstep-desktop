@@ -322,25 +322,20 @@ class WebSuggestSearch:
             GLib.idle_add(self.deliver, query)
 
 
-def search_in_apps_rows(query: str, apps: dict | None = None) -> list[dict[str, str]]:
-    """Return targeted 'Search in…' deep-link rows for the current launcher query."""
+def search_in_apps_rows(query: str, apps: dict | None = None, *, browser: bool = True) -> list[dict[str, str]]:
+    """Return the places that can take this search as it is typed.
+
+    Files, Settings, Contacts, Mail and Store have no way to be opened on a search, so they are not offered.
+    What the launcher finds of theirs is already in the list.
+    """
     q = (query or '').strip()
     if not q:
         return []
     shown = q if len(q) <= 44 else q[:43].rstrip() + '…'
-    known = set(apps or ())
-    rows = [
-        {'id': 'web', 'title': f'Search “{shown}” on the Web', 'detail': 'Opens your browser', 'icon': 'globe'},
-        {'id': 'settings', 'title': f'Search “{shown}” in Settings', 'detail': '', 'icon': 'sliders'},
-    ]
-    optional = [
-        ('files', 'org.lumenstep.files.desktop', f'Search “{shown}” in Files', 'folder'),
-        ('contacts', 'org.lumenstep.contacts.desktop', f'Search “{shown}” in Contacts', 'person'),
-        ('mail', 'org.lumenstep.mail.desktop', f'Search “{shown}” in Mail', 'document'),
-        ('store', 'org.lumenstep.store.desktop', f'Search “{shown}” in Store', 'list'),
-        ('dictionary', 'org.lumenstep.dictionary.desktop', f'Look up “{shown}” in Dictionary', 'document'),
-    ]
-    for rid, did, title, icon in optional:
-        if not known or did in known:
-            rows.append({'id': rid, 'title': title, 'detail': '', 'icon': icon})
+    rows = []
+    if browser:
+        rows.append({'id': 'web', 'title': f'Search “{shown}” on the Web', 'detail': 'Opens your browser', 'icon': 'globe'})
+    words = len(q.split()) <= 3 and any(c.isalpha() for c in q)
+    if words and (not apps or 'org.lumenstep.dictionary.desktop' in apps):
+        rows.append({'id': 'dictionary', 'title': f'Look up “{shown}” in Dictionary', 'detail': '', 'icon': 'document'})
     return rows
