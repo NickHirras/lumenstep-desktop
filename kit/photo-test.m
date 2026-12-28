@@ -58,6 +58,21 @@ int main(void)
     LMPhotoFacts bomb;
     assert(!LMPhotoMake([NSData dataWithBytes:png length:33], 100, &bomb) && LMPhotoTooLarge(bomb) && bomb.wide == 65535);
     assert(!LMPhotoTooLarge((LMPhotoFacts){ 12000, 9000, 1 }));
+    // GNUstep would crash on a GIF without colors, or with an empty note before its picture.
+    uint8_t gif[] = "GIF89a\2\0\2\0\0\0\0,\0\0\0\0\2\0\2\0\0\2\2\204Q\0;";
+    uint8_t note[] = "GIF89a\2\0\2\0\200\0\0\0\0\0\377\377\377!\371\0,\0\0\0\0\2\0\2\0\0\2\2\204Q\0;";
+    uint8_t good[] = "GIF89a\2\0\2\0\200\0\0\0\0\0\377\377\377!\371\4\0\0\0\0\0,\0\0\0\0\2\0\2\0\0\2\2\204Q\0;";
+    uint8_t nothing[] = "GIF89a\2\0\2\0\0\0\0;             ";
+    assert(!LMPhotoMake([NSData dataWithBytes:gif length:sizeof gif - 1], 100, NULL));
+    assert(!LMPhotoMake([NSData dataWithBytes:note length:sizeof note - 1], 100, NULL));
+    assert(!LMPhotoMake([NSData dataWithBytes:note length:22], 100, NULL));     // cut off in it
+    note[3] = 'x';      // Its reader looks at three letters only.
+    assert(!LMPhotoMake([NSData dataWithBytes:note length:sizeof note - 1], 100, NULL));
+    good[6] = 0;
+    assert(!LMPhotoMake([NSData dataWithBytes:good length:sizeof good - 1], 100, NULL));
+    good[6] = 2;
+    assert(!LMPhotoMake([NSData dataWithBytes:nothing length:sizeof nothing - 1], 100, NULL));
+    assert([LMPhotoMake([NSData dataWithBytes:good length:sizeof good - 1], 100, NULL) size].width == 2);
     // A large photo is kept small and says how large it is. Clear stays clear.
     NSBitmapImageRep *large = bitmap(3000, 1000, 4);
     memset([large bitmapData], 0, 3000 * 4 * 500);

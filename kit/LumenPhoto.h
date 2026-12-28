@@ -5,7 +5,7 @@
 // not read. And a photo that takes 4 MB on the disk takes 40 once decoded.
 //
 //     LMPhotoFacts facts = LMPhotoLook(data);          // from the header, decodes nothing
-//     if (LMPhotoTooLarge(facts)) ...                  // a file made to fill the memory, or a poster
+//     if (facts.broken || LMPhotoTooLarge(facts)) ...  // a file made to fill the memory, or a poster
 //     NSImage *image = LMPhotoMake(data, 2048, &facts); // off the main thread
 //
 // The image has the size in pixels of the whole picture, upright, whatever it
@@ -18,6 +18,7 @@
 typedef struct {
     long wide, high;   // in pixels, as a person sees it. 0 when the header does not say.
     int turn;          // EXIF orientation, 1 to 8. 1 is upright.
+    BOOL broken;       // must not be given to GNUstep, which would crash
 } LMPhotoFacts;
 
 // The most pixels worth decoding: a phone's 108 megapixels, with some to spare.
@@ -33,8 +34,8 @@ static inline uint32_t lmPhotoNumber(const uint8_t *p, int bytes, BOOL little)
 // The first directory of a TIFF file, which is also what EXIF is.
 static inline void lmPhotoDirectory(const uint8_t *p, size_t length, LMPhotoFacts *facts, BOOL sizes)
 {
-    if (length < 8 || (memcmp(p, "II*\0", 4) && memcmp(p, "MM\0*", 4))) return;
-    BOOL little = p[0] == 'I';
+    if (length < 8 || (memcmp(p, "II*\0", 4) && memcmp(p, "EP*\0", 4) && memcmp(p, "MM\0*", 4))) return;
+    BOOL little = p[0] != 'M';
     size_t at = lmPhotoNumber(p + 4, 4, little);
     if (at > length - 2) return;
     unsigned entries = lmPhotoNumber(p + at, 2, little);
@@ -73,22 +74,45 @@ static inline void lmPhotoLookInJPEG(const uint8_t *p, size_t length, LMPhotoFac
     }
 }
 
+// Whether what comes before the first frame is there. GNUstep takes it for
+// granted that the picture has a size, that a frame has colors and that a note
+// on how to show it is not empty.
+static inline BOOL lmPhotoGIFIsSound(const uint8_t *p, size_t length)
+{
+    if (!lmPhotoNumber(p + 6, 2, YES) || !lmPhotoNumber(p + 8, 2, YES)) return NO;
+    BOOL colors = (p[10] & 0x80) != 0;
+    size_t at = 13 + (colors ? (size_t)6 << (p[10] & 7) : 0);
+    while (at < length && p[at] == 0x21) {
+        if (at + 2 >= length || (p[at + 1] == 0xf9 && p[at + 2] < 4)) return NO;
+        for (at += 2; at < length && p[at]; at += p[at] + 1);
+        at++;
+    }
+    if (at >= length) return NO;
+    return colors || (p[at] == 0x2c && at + 9 < length && (p[at + 9] & 0x80));
+}
+
 static inline LMPhotoFacts LMPhotoLook(NSData *data)
 {
-    LMPhotoFacts facts = { 0, 0, 1 };
+    LMPhotoFacts facts = { 0, 0, 1, NO };
     const uint8_t *p = [data bytes];
     size_t length = [data length];
-    if (length < 26) return facts;
+    if (length < 26) {
+        facts.broken = YES;     // No picture is this small.
+        return facts;
+    }
     if (p[0] == 0xff && p[1] == 0xd8) lmPhotoLookInJPEG(p, length, &facts);
     else if (!memcmp(p, "\x89PNG\r\n\x1a\n", 8)) {
         facts.wide = lmPhotoNumber(p + 16, 4, NO);
         facts.high = lmPhotoNumber(p + 20, 4, NO);
-    } else if (!memcmp(p, "GIF8", 4)) {
+    } else if (!memcmp(p, "GIF", 3)) {
         facts.wide = lmPhotoNumber(p + 6, 2, YES);
         facts.high = lmPhotoNumber(p + 8, 2, YES);
+        facts.broken = !lmPhotoGIFIsSound(p, length);
     } else if (!memcmp(p, "BM", 2)) {
         facts.wide = labs((long)(int32_t)lmPhotoNumber(p + 18, 4, YES));
         facts.high = labs((long)(int32_t)lmPhotoNumber(p + 22, 4, YES));
+    } else if ((p[0] == 'I' && p[1] == 'I' && p[2] == 43) || (p[0] == 'M' && p[1] == 'M' && p[3] == 43)) {
+        facts.broken = YES;     // A TIFF for more than 4 GB. Its sizes are not read here, so nothing vouches for them.
     } else lmPhotoDirectory(p, length, &facts, YES);
     if (facts.turn >= 5) { long wide = facts.wide; facts.wide = facts.high; facts.high = wide; }
     return facts;
@@ -178,7 +202,7 @@ static inline NSImage *LMPhotoMake(NSData *data, long edge, LMPhotoFacts *said)
 {
     LMPhotoFacts facts = LMPhotoLook(data);
     if (said) *said = facts;
-    if (![data length] || LMPhotoTooLarge(facts)) return nil;
+    if (![data length] || facts.broken || LMPhotoTooLarge(facts)) return nil;
     NSImage *image = [[[NSImage alloc] initWithData:data] autorelease];
     NSImageRep *rep = nil;
     for (NSImageRep *each in [image representations])
