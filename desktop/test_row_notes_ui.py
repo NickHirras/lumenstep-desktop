@@ -96,14 +96,15 @@ def check_desktop(d):
     page.shot('desktop-dock')
     page.answer('My place is Lisbon, Portugal.', 'place.set', placeLabel='Lisbon, Portugal')
     page.under('place.name', 'My place is Lisbon, Portugal.')
-    # Remove My Place goes when the place does. What it did is said where a place is set.
-    expect(d.click('place.clear'), 'place.clear')
-    page.answer('My place was removed.', 'place.clear', placeLabel='')
-    page.under('place.name', 'My place was removed.')
-    page.strip()
     # Every row kept its room: nothing above moved, and what is below the time zone only went down.
     assert d.frame('dodge') == still, (still, d.frame('dodge'))
     assert d.frame('place.name')[1] >= below, (below, d.frame('place.name'))
+    # Remove My Place goes when the place does. What it did is said where a place is set.
+    # It can be below the window by now, so the keyboard goes to it, which brings it into view.
+    expect(d.press('Tab', 'Tab', 'space'), 'place.clear')
+    page.answer('My place was removed.', 'place.clear', placeLabel='')
+    page.under('place.name', 'My place was removed.')
+    page.strip()
     print('Desktop & Dock: the dock hint, the time zone and My place speak under their own rows')
 
 
