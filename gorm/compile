@@ -26,6 +26,9 @@ sed -i -e 's/NSExecutable = Gorm;/NSExecutable = InterfaceBuilder;/' \
     -e 's/ApplicationName = Gorm;/ApplicationName = "Interface Builder";\n    NSApplicationName = "Interface Builder";/' \
     -e 's/ApplicationDescription = "\[GNUstep | Graphical\] Object Relationship Modeller";/ApplicationDescription = "Interface Builder for LumenStep (GNUstep Gorm 1.5.0)";/' \
     "$plist"
+# On a mounted folder sed can leave its new file readable by its owner alone. Without this
+# list the app has no class, and opens to an empty alert.
+chmod 644 "$plist"
 
 mkdir -p /out/root/usr/local/share/doc/lumen-interface-builder
 cp debian/copyright /out/root/usr/local/share/doc/lumen-interface-builder/
