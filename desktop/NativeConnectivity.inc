@@ -1218,6 +1218,17 @@ static void connDrawCastGlyph(CGFloat cx, CGFloat cy, CGFloat size, NSColor *col
 }
 @end
 
+// Why a device could not be cast to says what to do about it, so it wraps and is never cut short.
+static CGFloat castErrorHeight(NSString *words, CGFloat width) {
+    return ceil(NSHeight([words boundingRectWithSize:NSMakeSize(width, CGFLOAT_MAX)
+        options:NSStringDrawingUsesLineFragmentOrigin
+        attributes:shellFont(LMTypeCaptionSize, NO, [NSColor blackColor])]));
+}
+static void castDrawError(NSString *words, CGFloat x, CGFloat y, CGFloat width, NSColor *ink) {
+    if ([words length]) [words drawWithRect:NSMakeRect(x, y, width, castErrorHeight(words, width))
+        options:NSStringDrawingUsesLineFragmentOrigin attributes:shellFont(LMTypeCaptionSize, NO, ink)];
+}
+
 @implementation CastCard
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -1299,7 +1310,8 @@ static void connDrawCastGlyph(CGFloat cx, CGFloat cy, CGFloat size, NSColor *col
         top += 48;
     }
     if (!rowCount) top += 32;
-    if ([[state objectForKey:@"error"] length]) top += 22;
+    NSString *error = [state objectForKey:@"error"];
+    if ([error length]) top += castErrorHeight(error, inner) + LMSpace2;
     top += 1 + 8;
     footerRect = NSMakeRect(left, top, inner, 32);
     top += 32 + 12;
@@ -1600,10 +1612,7 @@ static void connDrawCastGlyph(CGFloat cx, CGFloat cy, CGFloat size, NSColor *col
         top += 32;
     }
 
-    NSString *err = [state objectForKey:@"error"];
-    if ([err length]) {
-        shellText(err, NSMakeRect(left, top, inner, 18), shellFont(11, NO, [LMRawColor(pal.critical) colorWithAlphaComponent:alpha]));
-    }
+    castDrawError([state objectForKey:@"error"], left, top, inner, [LMRawColor(pal.critical) colorWithAlphaComponent:alpha]);
     [[LMRawColor(pal.border) colorWithAlphaComponent:alpha] setFill];
     NSRectFill(NSMakeRect(left, NSMinY(footerRect) - 9, inner, 1));
 

@@ -333,7 +333,19 @@ def check_casting(d):
     page.under('casting.address', 'Enter a TV IP address or hostname.', error=True)
     page.strip()
     page.shot('casting')
-    print('Casting: an empty address is refused under the address field')
+    # A device that would not be paired with says why under itself, and what is about no device stays in the strip.
+    devices = [dict(id=f'airplay:{n}', name=name, protocol='airplay2', protocolLabel='AirPlay 2', online=True)
+               for n, name in enumerate(('Sample’s MacBook Pro', 'Living Room TV'))]
+    refused = 'Sample’s MacBook Pro only accepts its owner’s Apple devices.'
+    page.show(casting=dict(casting, devices=devices))
+    expect(d.click('casting.pair.airplay:0'), 'casting.pair', 'airplay:0')
+    page.show(casting=dict(casting, devices=devices, error=refused, errorTarget='airplay:0'))
+    page.under('cast.row.airplay:0', refused, error=True)
+    page.strip()
+    page.shot('casting-refused')
+    page.show(casting=dict(casting, devices=devices, error='Selected TV is no longer available.', errorTarget=''))
+    page.strip('Selected TV is no longer available.')
+    print('Casting: an empty address is refused under the address field, and a device speaks under its own row')
 
 
 def check_actions(d):

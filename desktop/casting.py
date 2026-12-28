@@ -52,6 +52,7 @@ from casting_protocols import (
     probe_address,
     query_mdns_services,
     validate_cast_address,
+    without_twins,
 )
 
 SOURCE_MODES = ('screen', 'window', 'audio')
@@ -266,8 +267,6 @@ def _avahi_cached_targets() -> list[CastTarget]:
                 )
             elif stype == '_raop._tcp':
                 dev_id = name.split('@', 1)[0] if '@' in name else f'{ip}:{port}'
-                if f'airplay:{dev_id}' in targets:
-                    continue
                 short = name.split('@', 1)[1] if '@' in name else name
                 targets[f'raop:{dev_id}'] = CastTarget(
                     id=f'raop:{dev_id}', name=short, protocol='airplay2', host=ip, port=port,
@@ -537,6 +536,7 @@ class CastingService:
                     t.manual = t.manual or old.manual
                 t.online = True
                 self._targets[t.id] = t
+            self._targets = without_twins(self._targets)
         self._emit_change()
 
     def scan(self, *, timeout: float = 1.2) -> None:
@@ -588,9 +588,8 @@ class CastingService:
                     return
                 with self._lock:
                     target.manual = True
-                    target.online = True
                     self.manual_targets[target.id] = target
-                    self._targets[target.id] = target
+                self.register_targets([target])
                 self._save_config()
                 self.note = f'Added {target.name} ({PROTOCOL_LABELS.get(target.protocol, target.protocol)}).'
                 self.error = ''
@@ -761,6 +760,19 @@ class CastingService:
         self._pool.submit(self._run_start_media, target, params)
         return True
 
+    @property
+    def error(self) -> str:
+        return self._error
+
+    @error.setter
+    def error(self, words: str) -> None:
+        self._error, self.error_target = words, ''
+
+    def _fail(self, target: CastTarget, err: Exception) -> None:
+        """Something asked of one device failed, so it is said where that device is."""
+        self.error = str(err)
+        self.error_target = target.id
+
     def _run_start_screen(self, target: CastTarget, params: dict, existing_session=None) -> None:
         sess = existing_session
         if isinstance(sess, airplay_mirroring.CodePairing):
@@ -858,7 +870,7 @@ class CastingService:
         except _CastStopped:
             pass
         except Exception as err:
-            self.error = str(err)
+            self._fail(target, err)
             self.stop(quiet=True)
 
     def _start_mirroring(self, target: CastTarget, params: dict) -> GoogleCastSession | None:
@@ -1081,7 +1093,7 @@ class CastingService:
                 else:
                     self.on_pairing(dict(self._pending_pair_request))
         except Exception as err:
-            self.error = str(err)
+            self._fail(target, err)
             self.stop(quiet=True)
 
     def _call_on_pairing(self, req: dict | None) -> bool:
@@ -1093,6 +1105,10 @@ class CastingService:
         target = self._find_target(target_id)
         if target is None or target.protocol != 'airplay2':
             return
+        self.error = ''
+        self.note = f'Asking {target.name} for a code…'
+        self._emit_change()
+
         def worker():
             try:
                 if airplay_mirroring.is_television(target.features):
@@ -1105,6 +1121,7 @@ class CastingService:
                         on_event=self._on_session_event,
                     )
                     sess.begin_pin_pairing()
+                self.note = ''
                 self._pending_pair_target = target
                 self._pending_pair_session = sess
                 self._pending_cast_params = None
@@ -1123,7 +1140,8 @@ class CastingService:
                     else:
                         self.on_pairing(dict(self._pending_pair_request))
             except Exception as err:
-                self.error = str(err)
+                self.note = ''
+                self._fail(target, err)
                 self._emit_change()
         self._pool.submit(worker)
 
@@ -1163,7 +1181,7 @@ class CastingService:
                     self._run_start_media(target, params, existing_session=sess)
             except Exception as err:
                 sess.stop()
-                self.error = str(err)
+                self._fail(target, err)
                 self.stop(quiet=True)
 
         self._pool.submit(worker)
@@ -1286,6 +1304,7 @@ class CastingService:
             'session': session_copy,
             'pairingRequest': dict(self._pending_pair_request) if self._pending_pair_request else None,
             'error': self.error,
+            'errorTarget': self.error_target,
             'note': self.note,
         }
 

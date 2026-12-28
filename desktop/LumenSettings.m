@@ -8440,6 +8440,12 @@ static NSString *const DODGE_HINT=@"Move the pointer to the bottom edge to revea
             error:replied && number(said,@"error") under:@"accounts.consent" now:now];
         [self say:text(said,@"text") error:number(said,@"error") under:[service isEqual:@"add"] ? @"accounts.submit" :
             [service isEqual:@"remove"] ? [@"accounts.remove." stringByAppendingString:text(said,@"id")] : nil now:now];
+    } else if (page==20) {
+        // Why a device could not be paired with or cast to, under that device.
+        NSDictionary *casting=field(state,@"casting");
+        NSString *device=text(casting,@"errorTarget");
+        if ([device length]) [self say:text(casting,@"error") error:YES
+            under:[@"cast.row." stringByAppendingString:device] now:now];
     } else if (page==11) {
         NSDictionary *profile=field(state,@"profile");
         [self say:text(profile,@"status") error:number(profile,@"statusError")

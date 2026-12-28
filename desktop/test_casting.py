@@ -287,8 +287,9 @@ class MockGoogleTVServer:
 # ---------------------------------------------------------------------------
 
 class MockAppleTVServer:
-    def __init__(self, *, require_pin: bool = False, pin: str = '4829'):
+    def __init__(self, *, require_pin: bool = False, pin: str = '4829', code_status: int = 200):
         self.require_pin = require_pin
+        self.code_status = code_status          # what it answers when asked to show its code
         self.pin = pin
         self.acc_ltsk, self.acc_ltpk = crypto.ed25519_keypair()
         self.acc_id = b'AA:BB:CC:DD:EE:01'
@@ -391,8 +392,8 @@ class MockAppleTVServer:
                     conn.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: PTTH/1.0\r\nConnection: Upgrade\r\n\r\n')
                     return
                 elif method == 'POST' and path == '/pair-pin-start':
-                    self.pin_started = True
-                    self._send_http(out_sock, 200, 'OK')
+                    self.pin_started = self.code_status == 200
+                    self._send_http(out_sock, self.code_status, 'OK' if self.pin_started else 'Refused')
                 elif method == 'POST' and path == '/pair-setup':
                     tlv = crypto.tlv8_decode(body)
                     st = tlv.get(crypto.TLV_STATE, b'')
@@ -1007,6 +1008,70 @@ class CastingUnitTests(unittest.TestCase):
         self.addCleanup(s2.stop)
         s2.connect(timeout=4.0)
         self.assertIn('/pair-verify', [p for _, p, _ in mock_pin.requests])
+
+    def test_an_airplay_device_that_announces_itself_twice_is_listed_once(self):
+        # A Mac, as one announced itself: colons in one address and none in the other.
+        def announced(service, instance, txt):
+            return proto.parse_mdns_records(proto.decode_dns_packet(proto.encode_dns_service_response(
+                f'{service}._tcp.local.', instance, 'mac.local.', '192.0.2.6', 7000, txt)))
+        screen = announced('_airplay', 'Sample’s MacBook Pro', {
+            'deviceid': 'AA:BB:CC:DD:EE:02', 'model': 'MacBookPro18,1', 'flags': '0x204', 'act': '2',
+            'features': '0x4A7FCFD5,0x38174FDE'})
+        speaker = announced('_raop', 'AABBCCDDEE02@Sample’s MacBook Pro', {'am': 'MacBookPro18,1'})
+        other = announced('_raop', 'AABBCCDDEE03@Kitchen', {'am': 'Speaker1,1'})
+        self.assertEqual([len(screen), len(speaker), len(other)], [1, 1, 1])
+        with tempfile.TemporaryDirectory() as tmp:
+            # In either order, also when the two are heard in different scans.
+            for order in ([screen + speaker + other], [speaker + other + screen],
+                          [speaker, other, screen], [screen, other, speaker]):
+                svc = casting.CastingService(enabled=True, runtime_dir=Path(tmp) / 'cast', start_socket=False)
+                self.addCleanup(svc.shutdown)
+                for heard in order:
+                    svc.register_targets(heard)
+                self.assertEqual({d['id'] for d in svc.snapshot()['devices']},
+                                 {'airplay:AA:BB:CC:DD:EE:02', 'raop:AABBCCDDEE03'})
+
+    def test_no_code_is_asked_for_when_an_airplay_device_shows_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            asked = []
+            svc = casting.CastingService(enabled=True, runtime_dir=Path(tmp) / 'cast', start_socket=False)
+            svc.on_pairing = asked.append
+            self.addCleanup(svc.shutdown)
+
+            def refused(model, status, act):
+                mock = MockAppleTVServer(require_pin=True, code_status=status)
+                self.addCleanup(mock.stop)
+                svc.register_targets([proto.CastTarget(
+                    id='airplay:1', name='Sample', protocol='airplay2', host='127.0.0.1', port=mock.port,
+                    model=model, requires_pin=True)])
+                act('airplay:1')
+                deadline = time.monotonic() + 8.0
+                while time.monotonic() < deadline and not svc.error:
+                    time.sleep(0.02)
+                self._wait_state(svc, 'idle')
+                snap = svc.snapshot()
+                self.assertIsNone(snap['pairingRequest'])
+                self.assertEqual(snap['errorTarget'], 'airplay:1')
+                self.assertEqual(snap['note'], '')
+                self.assertIn('/pair-pin-start', [path for _, path, _ in mock.requests])
+                return snap['error']
+
+            # A Mac that takes only its owner's devices, from Pair and from Cast.
+            photo = Path(tmp) / 'photo.jpg'
+            photo.write_bytes(b'JPEG')
+            for act in (svc.pair_target, lambda tid: svc.start_media_cast(tid, str(photo), content_type='image/jpeg')):
+                self.assertIn('set “Allow AirPlay for” to “Anyone on the Same Network”',
+                              refused('MacBookPro18,1', 403, act))
+            self.assertIn('AirPlay settings', refused('AppleTV14,1', 403, svc.pair_target))
+            # One that says it takes others is not told to.
+            self.assertNotIn('Same Network', proto.no_code_reason(proto.CastTarget(
+                id='airplay:2', name='Sample', protocol='airplay2', host='', port=0, model='MacBookPro18,1',
+                txt={'act': '0'}), 403))
+            self.assertEqual(refused('AppleTV14,1', 500, svc.pair_target), 'Sample did not show a code. Try again.')
+            self.assertEqual(asked, [])
+            # The next thing said is not about that device.
+            svc.error = 'Could not resolve that TV address.'
+            self.assertEqual(svc.snapshot()['errorTarget'], '')
 
     def test_miracast_mice_rtsp_rtp_and_wifi_p2p(self):
         mock = MockMiracastSink()
@@ -1739,6 +1804,17 @@ def _run_settings_ui(app: str, theme: str, out: str):
         d.messages(0.3)
         d.shot('settings-casting-dark')
 
+        # A device that would not be paired with says why under its own row.
+        refusal = proto.no_code_reason(proto.CastTarget(
+            id='mac-1', name='Sample’s MacBook Pro', protocol='airplay2', host='', port=0, model='MacBookPro18,1'), 403)
+        mac = dict(_sample_casting_state()['devices'][1], id='mac-1', name='Sample’s MacBook Pro', model='MacBookPro18,1')
+        for mode in ('dark', 'light'):
+            d.appearance(mode)
+            d.send(base(_sample_casting_state(devices=[mac, *_sample_casting_state()['devices']],
+                                              error=refusal, errorTarget='mac-1')))
+            d.messages(0.3)
+            d.shot(f'settings-casting-refused-{mode}')
+
         # 6. Compact 320px width check
         d.appearance('light')
         d.send(base(_sample_casting_state()))
@@ -1823,6 +1899,30 @@ def _run_shell_integration(shell_ui: str):
         pump(0.7, lambda: desktop.settings.casting_controls.is_open())
         pump(0.45)
         capture('tour-casting.png')
+
+        # A device that refuses says what to do about it, whole.
+        svc._fail(svc._find_target('atv-1'), RuntimeError(proto.no_code_reason(proto.CastTarget(
+            id='atv-1', name='Sample’s MacBook Pro', protocol='airplay2', host='', port=0, model='MacBookPro18,1'), 403)))
+        svc._emit_change()
+        pump(0.5)
+        capture('casting-popover-refused.png')
+        words = svc.error
+        # The same list in Quick Settings, in both appearances.
+        qs = desktop.settings.quick_settings
+        qs.toggle_native(desktop.layers, out_name, panel_w - 135, view='cast')
+        pump(1.5, lambda: qs.is_open() and not svc.scanning)
+        for look in ('light', 'dark'):
+            svc.error = words
+            svc._emit_change()
+            pump(0.6)
+            capture(f'casting-quick-settings-refused-{look}.png')
+            desktop.toggle_scheme()
+            pump(0.4)
+        qs.hide()
+        svc.error = ''
+        svc._emit_change()
+        desktop.settings.casting_controls.toggle_native(desktop.layers, out_name, panel_w - 260)
+        pump(0.7, lambda: desktop.settings.casting_controls.is_open())
 
         # 2. Escape dismiss
         subprocess.Popen(['wtype', '-s', '60', '-k', 'Escape'])

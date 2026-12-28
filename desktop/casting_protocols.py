@@ -69,6 +69,8 @@ PROTOCOL_LABELS = {
 
 
 AIRPLAY_CODE_FLAGS = 0x08 | 0x200      # a code every time, or the first time
+AIRPLAY_CODE_SHOWN = (200, 453)        # 453: it will show the code in a moment
+AIRPLAY_REFUSALS = (401, 403, 470)
 
 
 class CastAppUnavailableError(RuntimeError):
@@ -126,6 +128,29 @@ def _clean_label(raw: object, fallback: str = 'TV', limit: int = 80) -> str:
     text = str(raw or '')
     cleaned = ' '.join(''.join(ch for ch in text if ch.isprintable()).split())
     return cleaned[:limit] or fallback
+
+
+def without_twins(targets: dict[str, CastTarget]) -> dict[str, CastTarget]:
+    """One entry for each AirPlay device. A device announces itself as a screen
+    (_airplay._tcp) and again as a speaker (_raop._tcp), and writes its address
+    with colons in the first and without them in the second."""
+    def device(target_id: str) -> str:
+        return target_id.partition(':')[2].replace(':', '').upper()
+    whole = {device(tid) for tid in targets if tid.startswith('airplay:')}
+    return {tid: t for tid, t in targets.items() if not (tid.startswith('raop:') and device(tid) in whole)}
+
+
+def no_code_reason(target: CastTarget, code: int) -> str:
+    """What to tell a person whose AirPlay device answered a request to show its
+    code with this HTTP status instead."""
+    if code not in AIRPLAY_REFUSALS:
+        return f'{target.name} did not show a code. Try again.'
+    # A Mac announces act=2 while it takes only devices signed in to its owner's Apple Account.
+    # One added by address has announced nothing, and that is how a Mac starts out.
+    if 'mac' in target.model.lower() and target.txt.get('act', '2') == '2':
+        return (f'{target.name} only accepts its owner’s Apple devices. On that Mac, search System Settings for '
+                '“AirPlay Receiver” and set “Allow AirPlay for” to “Anyone on the Same Network”. Then try again.')
+    return f'{target.name} does not accept this computer. Allow it in that device’s AirPlay settings, then try again.'
 
 
 # --- Pure-stdlib mDNS / DNS-SD codec ---
@@ -369,8 +394,6 @@ def parse_mdns_records(records: list[dict]) -> list[CastTarget]:
             elif svc_type.startswith('_raop._tcp'):
                 dev_id = short.split('@', 1)[0] if '@' in short else f'{ip}:{port}'
                 raop_name = short.split('@', 1)[1] if '@' in short else short
-                if f'airplay:{dev_id}' in targets:
-                    continue
                 tid = f'raop:{dev_id}'
                 targets[tid] = CastTarget(
                     id=tid,
@@ -1115,7 +1138,6 @@ class AirPlay2Session:
         self._session_id = str(uuid.uuid4())
         self._client_id = str(uuid.uuid4())
         self._active = False
-        self._pending_srp: crypto.HAPSRPClient | None = None
 
     def _conn(self) -> tuple[socket.socket | crypto.HAPEncryptedSocket, bool]:
         if self._enc_sock is not None:
@@ -1167,21 +1189,24 @@ class AirPlay2Session:
             self._pair_setup_transient()
             self._open_reverse()
             self._active = True
-        except PairingRequiredError:
-            raise
         except Exception:
             # Receiver declined transient pairing; initiate on-screen PIN pairing.
             self.begin_pin_pairing()
             raise PairingRequiredError(f'Enter the 4-digit AirPlay code shown on {self.target.name}.')
 
     def begin_pin_pairing(self) -> None:
-        if self._raw_sock is None:
-            self._raw_sock = socket.create_connection((self.target.host, self.target.port), timeout=5.0)
+        """Have the receiver show its code. Raises with what to tell the person
+        when it does not, so nobody is asked for a code that is not there."""
         try:
-            self._req('POST', '/pair-pin-start')
-        except Exception:
-            pass
-        self._pending_srp = None
+            if self._raw_sock is None:
+                self._raw_sock = socket.create_connection((self.target.host, self.target.port), timeout=5.0)
+            code, _, _ = self._req('POST', '/pair-pin-start')
+        except (OSError, EOFError, ValueError, IndexError):
+            self.stop()
+            raise RuntimeError(f'{self.target.name} did not answer.') from None
+        if code not in AIRPLAY_CODE_SHOWN:
+            self.stop()
+            raise RuntimeError(no_code_reason(self.target, code))
 
     def complete_pin_pairing(self, pin: str) -> dict:
         clean_pin = (pin or '').strip()
@@ -1266,13 +1291,11 @@ class AirPlay2Session:
             (crypto.TLV_FLAGS, bytes([crypto.HAP_FLAG_TRANSIENT])),
         ])
         code, _, body = self._req('POST', '/pair-setup', headers={'Content-Type': 'application/octet-stream'}, body=m1)
-        if code in (401, 403, 470):
-            raise PairingRequiredError('PIN required')
         if code != 200:
             raise RuntimeError(f'Transient pair-setup failed (HTTP {code})')
         m2 = crypto.tlv8_decode(body)
         if crypto.TLV_ERROR in m2:
-            raise PairingRequiredError('PIN required')
+            raise RuntimeError('Transient pair-setup was refused')
         srp = crypto.HAPSRPClient('Pair-Setup', '3939')
         m1_proof = srp.process_challenge(m2[crypto.TLV_SALT], m2[crypto.TLV_PUBLIC_KEY])
         m3 = crypto.tlv8_encode([

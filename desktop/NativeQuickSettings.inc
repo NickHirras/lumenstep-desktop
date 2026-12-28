@@ -742,7 +742,8 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
         if ([sst isEqual:@"connecting"] || [sst isEqual:@"pairing"] || [sst isEqual:@"casting"]) cy += 52.0;
         NSArray *devs = [sub objectForKey:@"devices"];
         cy += 22.0 + ([devs count] ? [devs count] * 46.0 : 32.0);
-        if ([[sub objectForKey:@"error"] length]) cy += 22.0;
+        NSString *error = [sub objectForKey:@"error"];
+        if ([error length]) cy += castErrorHeight(error, inner) + LMSpace2;
     } else if ([view isEqual:@"power"]) {
         cy += 58.0; // source + summary + bar
         cy += 22.0 + 38.0; // stay awake label + segments
@@ -2481,8 +2482,12 @@ static void qsDrawWrappedCenterText(NSString *text, NSRect box, NSDictionary *at
                 shellText(isAct ? @"Stop" : @"Cast", NSMakeRect(NSMaxX(rr) - 48.0, NSMinY(rr), 40.0, 42.0), shellFont(11.5, YES, online || isAct ? accentText : muted));
                 by += 46.0;
             }
-            if (![devs count]) shellText(number(sub, @"enabled") ? @"No receivers found nearby." : @"Casting is unavailable in Preview.",
-                                         NSMakeRect(left, by + 4.0, inner, 20.0), shellFont(12, NO, muted));
+            if (![devs count]) {
+                shellText(number(sub, @"enabled") ? @"No receivers found nearby." : @"Casting is unavailable in Preview.",
+                          NSMakeRect(left, by + 4.0, inner, 20.0), shellFont(12, NO, muted));
+                by += 32.0;
+            }
+            castDrawError([sub objectForKey:@"error"], left, by, inner, [LMRawColor(pal.critical) colorWithAlphaComponent:vAlpha]);
         } else if ([view isEqual:@"power"]) {
             shellText([sub objectForKey:@"source"] ?: @"Power", NSMakeRect(left, by, inner, 18.0), shellFont(12, NO, muted));
             shellText([sub objectForKey:@"summary"] ?: @"", NSMakeRect(left, by + 18.0, inner, 24.0), shellFont(16, YES, ink));
