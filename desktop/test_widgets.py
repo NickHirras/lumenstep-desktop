@@ -1380,7 +1380,7 @@ def load(ctx):
             today = datetime.now().date()
             history = {'by_day': {(today - timedelta(days=n)).isoformat(): n + 1 for n in range(3)}}
             broker._placed[wid].state = history
-            snapshot = {'windows': [{'app_id': 'LumenEditor'}], 'workspace_name': 'Desk 2', 'saved_label': 'Saved 09:12'}
+            snapshot = {'windows': [{'app_id': 'LumenEditor'}], 'workspace_name': 'Workspace 2', 'saved_label': 'Saved 09:12'}
             broker._placed[saved].state = {'snapshot': snapshot}
             before = broker._placed[wid].to_record()
             for target in (wid, saved):
@@ -1392,7 +1392,7 @@ def load(ctx):
             (root / 'run/locked').unlink()     # A refused undo stays available.
             self.assertEqual(broker.undo_remove_widget()['widget_id'], saved)
             self.assertEqual(broker._placed[saved].state['snapshot'], snapshot)
-            self.assertIn('Desk 2', broker._placed[saved].last_good_data['summary'])
+            self.assertIn('Workspace 2', broker._placed[saved].last_good_data['summary'])
             self.assertEqual(broker.undo_remove_widget()['widget_id'], wid)
             self.assertEqual(broker._placed[wid].to_record(), before)
             self.assertEqual(broker._placed[wid].last_good_data['streak'], '3-day streak')
@@ -4362,6 +4362,9 @@ def load(ctx):
 
         plugin = widgets.PLUGIN_REGISTRY.get('ask-gemini')
         self.assertIsNotNone(plugin)
+        # It only gives examples so far. It is not offered, though one on a desktop still works.
+        self.assertFalse(plugin.available)
+        self.assertNotIn('ask-gemini', {item['template_id'] for item in widgets.builtin_catalog()})
         manifest = json.loads((plugin.bundle_dir / 'widget.json').read_text(encoding='utf-8'))
 
         # Unconfigured broker falls back to offline stub synchronously with 0 idle timers.

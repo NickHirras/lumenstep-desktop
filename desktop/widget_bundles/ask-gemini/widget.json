@@ -5,6 +5,7 @@
   "description": "A place to write questions to Gemini. It is not connected yet and only gives examples.",
   "category": "utilities_ai",
   "order": 16,
+  "available": false,
   "keywords": ["gemini", "ai", "assistant", "prompt", "ask", "summarize", "draft", "explain", "code"],
   "prompt_card": "Ask Gemini from the desktop with quick-action chips, response preview, and prompt history",
   "sizes": ["medium", "wide"],

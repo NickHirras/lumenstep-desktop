@@ -98,6 +98,7 @@ import widget_producers
 import widget_registry
 import widget_secrets
 import widget_weather
+from workspace_names import default_name
 
 
 WIDGET_SCHEMA_VERSION = 1
@@ -3924,7 +3925,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 },
                 'sample': {
                     'note': 'Checking March totals & release notes',
-                    'summary': '2 windows · Desk 1',
+                    'summary': '2 windows · Workspace 1',
                     'saved_at': 'Saved today',
                 },
                 'empty': 'No saved workspace snapshot yet',
@@ -4595,7 +4596,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
     ]
 
     plugin_entries = PLUGIN_REGISTRY.entries()
-    plugin_items = [entry.to_catalog_item() for entry in plugin_entries]
+    plugin_items = [entry.to_catalog_item() for entry in plugin_entries if entry.available]
     plugin_ids = {item['template_id'] for item in plugin_items}
     lead_plugins = [item for item in plugin_items if int(item.get('order', 100)) < 100]
     tail_plugins = [item for item in plugin_items if int(item.get('order', 100)) >= 100]
@@ -7929,7 +7930,7 @@ class WidgetBroker:
         snap = w.state.get('snapshot') if isinstance(w.state.get('snapshot'), dict) else {}
         wins = snap.get('windows') if isinstance(snap.get('windows'), list) else []
         files = snap.get('files') if isinstance(snap.get('files'), list) else []
-        ws_name = str(snap.get('workspace_name') or 'Desk 1')
+        ws_name = str(snap.get('workspace_name') or default_name(0))
         parts = [f'{len(wins)} {"window" if len(wins) == 1 else "windows"}']
         if files:
             parts.append(f'{len(files)} {"file" if len(files) == 1 else "files"}')
@@ -8563,10 +8564,10 @@ class WidgetBroker:
         ws_ctrl = getattr(self.desktop, 'workspaces', None) if self.desktop is not None else None
         if ws_ctrl is not None and getattr(ws_ctrl, 'workspaces', None):
             return [
-                {'index': i, 'name': str(d.get('name') or f'Desk {i + 1}')}
+                {'index': i, 'name': str(d.get('name') or default_name(i))}
                 for i, d in enumerate(ws_ctrl.workspaces)
             ]
-        return [{'index': 0, 'name': 'Desk 1'}]
+        return [{'index': 0, 'name': default_name(0)}]
 
     def _workspaces_overlap(self, ws_a: int, ws_b: int) -> bool:
         return ws_a == ws_b or ws_a == -1 or ws_b == -1
@@ -9988,13 +9989,13 @@ class WidgetBroker:
     def _capture_live_workspace_snapshot(self) -> dict[str, Any]:
         wins = []
         ws_idx = 0
-        ws_name = 'Desk 1'
+        ws_name = default_name(0)
         if self.desktop is not None:
             if getattr(self.desktop, 'workspaces', None) is not None:
                 ws_idx = int(self.desktop.workspaces.active)
                 desks = getattr(self.desktop.workspaces, 'workspaces', ()) or ()
                 if 0 <= ws_idx < len(desks):
-                    ws_name = str(desks[ws_idx].get('name') or f'Desk {ws_idx + 1}')
+                    ws_name = str(desks[ws_idx].get('name') or default_name(ws_idx))
             if getattr(self.desktop, 'switcher', None) is not None:
                 for win in getattr(self.desktop.switcher, 'live_windows', ()) or ():
                     if win.get('transient') or (win.get('app_id') or '') == 'LumenWidgets':

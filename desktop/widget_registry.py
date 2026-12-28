@@ -8,7 +8,9 @@ trusted `plugin.py` modules are loaded ONLY from bundled system/tree paths.
 
 Each bundle folder contains:
 - `widget.json` (required): standard widget manifest plus optional catalog keys
-  (`id`, `category`, `prompt_card`, `keywords`, `order`).
+  (`id`, `category`, `prompt_card`, `keywords`, `order`, and `available`: false
+  for a widget that cannot do its work yet. It is not offered, and one that is
+  on a desktop already keeps working).
 - `plugin.py` (optional, trusted bundled dirs only):
     - `SOURCE_TYPES: tuple[str, ...]`
     - `PRIVATE_SOURCE: bool` (optional, default False)
@@ -37,7 +39,7 @@ from typing import Any
 
 BUNDLED_DIRNAME = 'widget_bundles'
 SYSTEM_BUNDLES_DIR = Path('/usr/share/lumenstep/widget_bundles')
-CATALOG_META_KEYS = frozenset({'id', 'category', 'prompt_card', 'keywords', 'order'})
+CATALOG_META_KEYS = frozenset({'id', 'category', 'prompt_card', 'keywords', 'order', 'available'})
 
 
 @dataclass
@@ -49,6 +51,7 @@ class WidgetPluginEntry:
     prompt_card: str
     keywords: list[str] = field(default_factory=list)
     order: int = 100
+    available: bool = True
     source_py: str | None = None
     trusted: bool = False
     module: ModuleType | None = None
@@ -209,6 +212,7 @@ class WidgetRegistry:
                     prompt_card=prompt_card,
                     keywords=keywords,
                     order=order,
+                    available=raw.get('available') is not False,
                     source_py=source_py,
                     trusted=trusted,
                     module=module,
