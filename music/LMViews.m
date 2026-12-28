@@ -169,12 +169,6 @@ typedef enum {
     MGPlay, MGHome, MGPodcast, MGRadio, MGDownload, MGBook, MGServices,
 } MusicGlyph;
 
-// LMLine takes the light palette's colors and finds the dark ones itself. The ink here is already the one to use.
-static void drawLine(CGFloat x, CGFloat y, CGFloat x2, CGFloat y2, int hex, CGFloat width) {
-    NSBezierPath *line=[NSBezierPath bezierPath];
-    [line moveToPoint:NSMakePoint(x,y)]; [line lineToPoint:NSMakePoint(x2,y2)];
-    strokePath(line,hex,width);
-}
 static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
     CGFloat cx = NSMidX(r), cy = NSMidY(r);
     CGFloat s = MIN(NSWidth(r), NSHeight(r));
@@ -189,16 +183,16 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
             return;
         case MGBook:
             for (int i=-1;i<=1;i+=2) {
-                drawLine(cx,cy+6,cx+7*i,cy+4,hex,1.6);
-                drawLine(cx+7*i,cy+4,cx+7*i,cy-6,hex,1.6);
-                drawLine(cx+7*i,cy-6,cx,cy-4,hex,1.6);
+                LMLine(cx,cy+6,cx+7*i,cy+4,hex,1.6);
+                LMLine(cx+7*i,cy+4,cx+7*i,cy-6,hex,1.6);
+                LMLine(cx+7*i,cy-6,cx,cy-4,hex,1.6);
             }
-            drawLine(cx,cy-4,cx,cy+6,hex,1.6);
+            LMLine(cx,cy-4,cx,cy+6,hex,1.6);
             return;
         case MGHome:
             for (int i=-2;i<=2;i++) {
                 CGFloat h=3+(i==0?4:i==-1?2:0);
-                drawLine(cx+i*3,cy-h,cx+i*3,cy+h,hex,1.8);
+                LMLine(cx+i*3,cy-h,cx+i*3,cy+h,hex,1.8);
             }
             return;
         case MGPodcast:
@@ -215,12 +209,12 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
                     strokePath(arc,hex,1.5);
                 }
             }
-            drawLine(cx,cy-1,cx,cy+(g==MGPodcast?7:1),hex,2.5);
+            LMLine(cx,cy-1,cx,cy+(g==MGPodcast?7:1),hex,2.5);
             return;
         case MGDownload:
-            drawLine(cx,cy-7,cx,cy+3,hex,1.6);
-            drawLine(cx-4,cy-1,cx,cy+3,hex,1.6); drawLine(cx+4,cy-1,cx,cy+3,hex,1.6);
-            drawLine(cx-6,cy+6,cx+6,cy+6,hex,1.6);
+            LMLine(cx,cy-7,cx,cy+3,hex,1.6);
+            LMLine(cx-4,cy-1,cx,cy+3,hex,1.6); LMLine(cx+4,cy-1,cx,cy+3,hex,1.6);
+            LMLine(cx-6,cy+6,cx+6,cy+6,hex,1.6);
             return;
         case MGPlay: {
             [p moveToPoint:NSMakePoint(cx - s * 0.26, cy - s * 0.34)];
@@ -262,7 +256,7 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
         case MGQueue:
         case MGPlaylist: {
             for (int i = -1; i <= 1; i++) {
-                drawLine(cx - 6, cy + i * 4.0, cx + 6, cy + i * 4.0, hex, 1.6);
+                LMLine(cx - 6, cy + i * 4.0, cx + 6, cy + i * 4.0, hex, 1.6);
             }
             return;
         }
