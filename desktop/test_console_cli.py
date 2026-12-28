@@ -37,6 +37,13 @@ class CommandTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, HOME=self.home, XDG_RUNTIME_DIR=self.home,
                                      WAYLAND_DISPLAY='fixture', XDG_CONFIG_HOME=self.home, TERM='xterm-256color'))
 
+    def test_open_worktrees_uses_one_explicit_path(self):
+        root = Path(self.home) / 'Project with spaces'
+        with patch.object(sys.stdin, 'isatty', return_value=True), patch.object(sys.stdout, 'isatty', return_value=True), \
+                patch.object(tui, 'run', return_value=0) as run:
+            self.assertEqual(cli.main(['dev', 'git', 'worktrees', str(root)]), 0)
+            run.assert_called_once_with(worktrees=root)
+
     def test_help_offline_and_json_errors(self):
         for cmd in cli.HELP:
             self.assertTrue(cli.usage([cmd])['lines'])

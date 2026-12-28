@@ -229,6 +229,23 @@ class GitTests(unittest.TestCase):
         self.assertRaisesRegex(ValueError, 'filters', self.panel)
         self.assertFalse((self.home/'ran').exists())
 
+    def test_assistant_opens_worktree_panel_in_chosen_checkout(self):
+        import console_tui as tui
+
+        def verify():
+            self.assertEqual(view.panel.mode, 'worktrees')
+            self.assertEqual(view.panel.repo.root, self.root.resolve())
+            self.assertIn(str(self.root.resolve()), [item.id.path for item in view.panel.page.items])
+
+        view = Mock(workspace=None)
+        view.loop.side_effect = verify
+        with patch.object(tui.curses, 'wrapper', side_effect=lambda start: start(None)), \
+                patch.object(tui.curses, 'set_escdelay'), patch.object(tui.curses, 'mousemask'), \
+                patch.object(tui, 'paste'), patch.object(tui, 'Console', return_value=view):
+            tui.run(worktrees=self.root)
+        view.loop.assert_called_once()
+        view.stop.assert_called_once()
+
     def test_worktree_add_lock_and_collision(self):
         p = self.panel('worktrees')
         self.key('a')

@@ -694,6 +694,11 @@ def main(args):
         args = args.copy()
         args.remove('--json')
     try:
+        if len(args) == 4 and args[:3] == ['dev', 'git', 'worktrees'] and not as_json:
+            if not (sys.stdin.isatty() and sys.stdout.isatty() and Path(args[3]).is_absolute()):
+                raise ValueError('Open Worktrees in an interactive terminal with an absolute project path.')
+            from console_tui import run
+            return run(worktrees=Path(args[3]))
         if args[:1] == ['ambient'] and not as_json:
             if args[1:] in (['--help'], ['-h']):
                 print('lumen ambient', *INTERACTIVE['ambient'], sep=' ')

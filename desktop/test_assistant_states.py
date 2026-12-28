@@ -179,6 +179,47 @@ def main(out: Path) -> None:
     show(old)
     show(thread(id='t-2', numeric_id=2), old)
     frame('Summarize my open Editor notes')
+    # Archive and restore the inactive chat by identity, then review a coding turn.
+    blank = thread(id='t-2', numeric_id=2)
+    click('Archive Tidy the notes in my project')
+    assert heard[-1] == {'op': 'set_archived', 'thread_id': old['id'], 'archived': True}, heard[-1]
+    show(blank, old | {'archived': True})
+    click('Show Archived (1)')
+    click('Restore Tidy the notes in my project')
+    assert heard[-1] == {'op': 'set_archived', 'thread_id': old['id'], 'archived': False}, heard[-1]
+    folder = '/home/lumen/Projects/Fieldnotes'
+    actions = [{'label': label, 'state': state} for label, state in (
+        ('Read project files', 'done'), ('Check references', 'done'),
+        ('Run tests', 'error'), ('Run tests again', 'done'))]
+    project = thread(title='Review project changes', model='sonnet', effort='high', attached_folders=[folder], messages=[
+        {'id': 'q', 'role': 'user', 'text': 'What changed in the sidebar?'},
+        {'id': 'r', 'role': 'assistant', 'provider': 'claude', 'model_label': 'Sonnet', 'effort': 'high',
+         'tools': actions, 'text': 'The sidebar now keeps finished conversations under **Archived**.\n\n'
+         'The first test failed on an empty list. I fixed the selection and reran the test successfully.'}])
+    model = CLAUDE | {'models': [{'id': 'sonnet', 'label': 'Sonnet', 'efforts': ['low', 'medium', 'high']}]}
+    saved = blank | {'archived': True, 'title': 'Calendar layout'}
+    show(project, saved, provider=model)
+    frame('Hide Archived (1)')
+    both('project')
+    click('4 actions · 1 failed. Show tool details.')
+    frame('4 actions · 1 failed. Hide tool details.')
+    screen('tool-details')
+    click('4 actions · 1 failed. Hide tool details.')
+    click('Git & Worktrees')
+    query = heard[-1]
+    assert query['op'] == 'git_status' and query['path'] == folder and query['thread_id'] == 't-1', query
+    reply = dict(query, ok=True, branch='sidebar', changed=dict(staged=2, modified=3, untracked=1),
+                 upstream=dict(ahead=1, behind=0), worktrees=[
+                     dict(branch='main'), dict(branch='sidebar', current=True), dict(branch='calendar', locked=True)])
+    broker.sendall(json.dumps(reply).encode() + b'\n')
+    frame('Done')
+    point('1300 740')
+    both('git')
+    click('Manage in Terminal')
+    assert heard[-1] == dict(op='open_worktrees', thread_id='t-1', path=folder), heard[-1]
+    subprocess.run(['wtype', '-M', 'ctrl', '-M', 'shift', '-k', 'y', '-m', 'shift', '-m', 'ctrl'], check=True)
+    time.sleep(.4)
+    assert heard[-1] == dict(op='set_archived', thread_id='t-1', archived=True), heard[-1]
     assert app.poll() is None, 'Assistant quit'
     print('First use, questions, a failure, kept messages and a new tab')
 

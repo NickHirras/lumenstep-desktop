@@ -115,6 +115,8 @@
         [pane setBorderType:NSNoBorder]; [pane setDrawsBackground:NO];
         [pane setHasVerticalScroller:YES]; [pane setAutohidesScrollers:YES];
         list = [[[LMTabList alloc] initWithFrame:NSZeroRect] autorelease];
+        if ([owner respondsToSelector:@selector(isArchivedTabID:)] && [owner respondsToSelector:@selector(canArchiveTabID:)])
+            archiveHeading = [self buttonIn:list action:@selector(toggleArchive:)];
         [pane setDocumentView:list]; [self addSubview:pane];
         mark = [[[LMVerticalPillMark alloc] initWithFrame:NSZeroRect] autorelease];
         [list addSubview:mark positioned:NSWindowBelow relativeTo:nil];
@@ -194,11 +196,21 @@
     [pane setFrame:NSMakeRect(0,top,w,MAX(0,h-top-2*LMSizeHeader))];
     BOOL details = searching && [owner respondsToSelector:@selector(tabDetailForID:)];
     CGFloat rowHeight = details ? LMSizeHeader : LMSizeRow;
-    CGFloat height = (searching ? [matches count] : [keys count])*rowHeight;
+    NSUInteger archived = [keys count] - openCount;
+    BOOL group = archived && !searching;
+    [archiveHeading setHidden:!group];
+    CGFloat height = (searching ? [matches count] : openCount + (showingArchive ? archived : 0) + group)*rowHeight;
     [list setFrameSize:NSMakeSize(w,height)];
     CGFloat width = [pane contentSize].width;
     [list setFrameSize:NSMakeSize(width,height)];
     [mark setFrame:[list bounds]];
+    if (group) {
+        NSString *label = [NSString stringWithFormat:@"Archived (%lu)", (unsigned long)archived];
+        [archiveHeading setFrame:NSMakeRect(inset,openCount*rowHeight,width-2*inset,rowHeight)];
+        [archiveHeading setIcon:wide ? (showingArchive ? LMIconChevronDown : LMIconChevron) : LMIconArchive];
+        [archiveHeading configure:[(showingArchive ? @"Hide " : @"Show ") stringByAppendingString:label]
+                             label:wide ? label : @"" selected:showingArchive palette:p];
+    }
     BOOL modeChanged = (searching != lmTabLastSearch);
     lmTabLastSearch = searching;
     NSInteger activeKey = NSNotFound;
@@ -209,20 +221,22 @@
         NSString *title = [titles objectAtIndex:i];
         LMTabItem *b = [buttons objectForKey:key];
         LMBarButton *x = [closers objectForKey:key];
-        BOOL hidden = searching && ![matches containsObject:key];
+        BOOL saved = i >= openCount;
+        BOOL hidden = searching ? ![matches containsObject:key] : saved && !showingArchive;
         [b setHidden:hidden];
-        [x setHidden:!wide || searching];
+        [x setHidden:!wide || searching || saved];
         if (hidden) continue;
-        CGFloat y = visible++*rowHeight, gap = MIN(inset,MAX(0,(width-size)/2));
+        CGFloat y = (visible++ + (group && saved))*rowHeight, gap = MIN(inset,MAX(0,(width-size)/2));
         NSRect row = NSMakeRect(gap,y,width-2*gap,rowHeight);
         NSRect main = row;
-        if (wide && !searching) {
+        if (wide && !searching && !saved) {
             main.size.width -= size;
             if (rtl) main.origin.x += size;
         }
         [b setFrame:main];
         NSString *number = [NSString stringWithFormat:@"%lu",(unsigned long)i+1];
         NSString *name = [NSString stringWithFormat:@"%@, %@ of %lu",title,number,(unsigned long)[keys count]];
+        if (saved) name = [@"Restore " stringByAppendingString:name];
         BOOL active = searching ? [candidate isEqual:key] : selected == [key integerValue];
         NSString *detail = details ? [self detail:key] : nil;
         if ([detail length]) name = [NSString stringWithFormat:@"%@, %@",name,detail];
@@ -231,10 +245,12 @@
         [b setImage:icon ? [owner tabIconForID:[key integerValue]] : nil];
         NSString *label = icon || [detail length] ? @"" : (wide ? title : number);
         [b configure:name label:label selected:active palette:p];
-        if (wide && !searching) {
+        if (wide && !searching && !saved) {
             [x setFrame:NSMakeRect(rtl ? gap : NSMaxX(row)-size,y,size,LMSizeRow)];
-            [x setIcon:LMIconClose];
-            [x configure:[@"Close " stringByAppendingString:name] label:@"" selected:NO palette:p];
+            [x setIcon:archiveHeading ? LMIconArchive : LMIconClose];
+            [x configure:[(archiveHeading ? @"Archive " : @"Close ") stringByAppendingString:name]
+                   label:@"" selected:NO palette:p];
+            if (archiveHeading) [x setEnabled:[owner canArchiveTabID:[key integerValue]]];
         }
         if (active) {
             activeKey = [key integerValue];
@@ -278,6 +294,10 @@
         [buttons setObject:b forKey:item]; [closers setObject:x forKey:item];
     }
     [keys release]; keys = [ids copy]; [titles release]; titles = [names copy];
+    openCount = [keys count];
+    while (archiveHeading && openCount && [owner isArchivedTabID:[[keys objectAtIndex:openCount-1] integerValue]])
+        --openCount;
+    if (openCount == [keys count]) showingArchive = NO;
     selected = key;
     if (searching) {
         NSArray *previous = [matches retain];
@@ -417,9 +437,16 @@
     [owner selectTabID:key];
     [self revealSelection];
 }
+- (void)toggleArchive:(id)sender {
+    showingArchive = !showingArchive;
+    [self arrange];
+    NSRect reveal = [archiveHeading frame];
+    if (showingArchive) reveal.size.height += LMSizeRow;
+    [list scrollRectToVisible:reveal];
+}
 - (void)close:(id)sender { [owner closeTabID:[sender tag]]; }
 - (void)step:(NSInteger)delta {
-    NSInteger count = [keys count];
+    NSInteger count = openCount;
     if (!count) return;
     NSInteger pos = [keys indexOfObject:[NSNumber numberWithInteger:selected]];
     [owner selectTabID:[[keys objectAtIndex:(pos+delta+count)%count] integerValue]];

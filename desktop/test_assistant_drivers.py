@@ -2939,6 +2939,7 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         assert ctx0.get('app') == 'LumenAssistant', f'Expected LumenAssistant MCP bridge, got {ctx0}'
         assert ctx0.get('mode') == 'safe'
         assert ctx0.get('model') == 'claude-opus-5-5', f'Expected default model claude-opus-5-5, got {ctx0}'
+        assert ctx0['effort_enabled']
         assert ctx0.get('effort') == 'high', f'Expected default effort high, got {ctx0}'
         assert ctx0.get('disabled_model_headers') == 4, (
             f'Expected 4 disabled model family headers (Opus/Fable/Sonnet/Haiku), got {ctx0}'
@@ -3055,6 +3056,7 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
 
         harness.wait(lambda: assistant_ui_ctx().get('has_pending_approval') is True, timeout=8)
         harness.pump(0.35)
+        assert not assistant_ui_ctx()['effort_enabled'], 'The Level selector stayed enabled during approval'
         save_shot('assistant-tiled-inline-approval-light')
         desktop.settings.appearance.set_mode('dark')
         harness.pump(0.45)

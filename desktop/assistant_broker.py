@@ -976,6 +976,7 @@ class AssistantBroker(CheckpointActions):
         self._mcp_tokens: dict[str, str] = {}
         self._clients: dict[socket.socket, _WindowFeed] = {}
         self._presentation_hidden = False
+        self._git_slots = threading.BoundedSemaphore(2)
         self.mentions = MentionCatalog(
             home_dir=self.home_dir, runtime_dir=self.runtime_dir, personal=self.personal, desktop=desktop)
         self.voice = VoicePrompt(
@@ -1006,7 +1007,7 @@ class AssistantBroker(CheckpointActions):
             home_dir=self.home_dir, runtime_dir=self.runtime_dir, personal=self.personal,
             exclude=(self.home_dir / 'LumenStep/Assistant', self.threads_path, self.pref_path))
         self.checkpoints.retain_threads(t['id'] for t in self.threads)
-        if not self.threads:
+        if not self.active_thread_id:
             self._create_thread_locked()
         self._ensure_thread_models_locked()
         self._start_socket()
@@ -1677,6 +1678,8 @@ class AssistantBroker(CheckpointActions):
         thread = self._find_thread_locked(thread_id or self.active_thread_id)
         if thread is None:
             raise ValueError('Conversation closed.')
+        if thread.get('archived'):
+            raise ValueError('Restore this conversation before adding an attachment.')
         attachments = thread.setdefault('attachments', [])
         if len(attachments) >= MAX_ATTACHMENTS:
             raise ValueError(f'A message can carry up to {MAX_ATTACHMENTS} attachments.')
@@ -1864,6 +1867,8 @@ class AssistantBroker(CheckpointActions):
             target_t = None
             if thread_id:
                 target_t = self._find_thread_locked(thread_id)
+                if target_t and target_t.get('archived'):
+                    raise ValueError('Restore this conversation before adding a screenshot.')
             if target_t is None:
                 if new_thread or (self.threads and (self.threads[0]['messages'] or self.threads[0].get('running'))):
                     target_t = self._create_thread_locked()
@@ -1975,6 +1980,7 @@ class AssistantBroker(CheckpointActions):
         scratch: bool = False,
         initial: dict | None = None,
         tools: bool = False,
+        persist: bool = True,
     ) -> dict:
         """Add a thread. A `scratch` thread starts outside the Assistant window.
 
@@ -2010,6 +2016,7 @@ class AssistantBroker(CheckpointActions):
             'pending_approval': None,
             'pending_question': None,
             'running': False,
+            'archived': False,
             'status': '',
             'draft_text': '',
             'updated_at': time.time(),
@@ -2023,7 +2030,8 @@ class AssistantBroker(CheckpointActions):
         self.threads.insert(0, t)
         if not scratch:
             self.active_thread_id = tid
-        self._save_threads_locked()
+        if persist:
+            self._save_threads_locked()
         return t
 
     def _load_threads(self) -> None:
@@ -2036,7 +2044,7 @@ class AssistantBroker(CheckpointActions):
         if not isinstance(data, dict) or not isinstance(data.get('threads'), list):
             return
         loaded = []
-        for idx, raw in enumerate(data['threads'][:40]):
+        for idx, raw in enumerate(data['threads']):
             if not isinstance(raw, dict) or not raw.get('id'):
                 continue
             item = dict(raw)
@@ -2048,6 +2056,7 @@ class AssistantBroker(CheckpointActions):
             item.setdefault('attached_folders', [])
             item.setdefault('attachments', [])
             item.setdefault('messages', [])
+            item['archived'] = bool(item.get('archived', False))
             if raw.get('running') and item['messages'] and item['messages'][-1].get('role') == 'assistant':
                 item['messages'][-1]['stopped'] = True
             item.setdefault('mode', 'safe')
@@ -2055,7 +2064,9 @@ class AssistantBroker(CheckpointActions):
         if loaded:
             self.threads = loaded
             saved_active = str(data.get('active_thread_id') or '')
-            self.active_thread_id = saved_active if any(t['id'] == saved_active for t in loaded) else loaded[0]['id']
+            active = next((t for t in loaded if t['id'] == saved_active and not t['archived']), None)
+            active = active or next((t for t in loaded if not t['archived']), None)
+            self.active_thread_id = active['id'] if active else ''
 
     def _save_threads_locked(self) -> bool | None:
         if not self.personal:
@@ -2084,6 +2095,43 @@ class AssistantBroker(CheckpointActions):
             if t['id'] == thread_id or str(t.get('numeric_id')) == str(thread_id):
                 return t
         return None
+
+    def open_thread_count(self) -> int:
+        return sum(not t.get('archived') for t in self.threads)
+
+    def _thread_busy_locked(self, thread: dict) -> bool:
+        tid = str(thread.get('id') or '')
+        voice = self.voice.snapshot(refresh=False)
+        return bool(thread.get('running') or tid in self._turn_handles or thread.get('_recognizing')
+                    or thread.get('pending_question') or thread.get('pending_approval')
+                    or (voice.get('thread_id') == tid and voice.get('state') in ('recording', 'transcribing')))
+
+    def _remove_thread_locked(self, thread: dict) -> None:
+        previous_active = self.active_thread_id
+        index = self.threads.index(thread)
+        self.threads.pop(index)
+        replacement = None
+        if thread['id'] == previous_active:
+            active = next((t for t in self.threads if not t.get('archived')), None)
+            if active:
+                self.active_thread_id = active['id']
+            else:
+                replacement = self._create_thread_locked(persist=False)
+        if self._save_threads_locked() is False:
+            if replacement:
+                self.threads.remove(replacement)
+            self.threads.insert(index, thread)
+            self.active_thread_id = previous_active
+            thread['status'] = 'Could not delete this conversation. Check available space.'
+            return
+        # Remove private copies only after the new conversation list is durable.
+        for attachment in thread.get('attachments') or ():
+            if isinstance(attachment, dict):
+                self._unlink_staged_attachment_locked(attachment)
+        if thread.get('_retry_draft'):
+            for attachment in thread['_retry_draft'][1]:
+                self._unlink_staged_attachment_locked(attachment)
+        self.checkpoints.forget_thread(thread['id'])
 
     def active_turn_count(self) -> int:
         with self._lock:
@@ -2133,9 +2181,8 @@ class AssistantBroker(CheckpointActions):
                 raise ValueError('That message is no longer in this conversation.')
             if source.get('running') and end >= len(messages) - 2:
                 raise ValueError('Wait for the current reply before branching.')
-            # Only the 40 newest threads are saved. Never evict another one silently.
-            if self.personal and len(self.threads) >= 40:
-                raise ValueError('Close an unused conversation before branching.')
+            if self.personal and self.open_thread_count() >= 40:
+                raise ValueError('Archive an unused conversation before branching.')
             copied = []
             for message in messages[:end + 1]:
                 item = {k: message[k] for k in (
@@ -2305,7 +2352,9 @@ class AssistantBroker(CheckpointActions):
         mcp = getattr(self.desktop, 'mcp', None)
         messages = thread['messages']
         problem = ''
-        if local_only and not managed:
+        if thread.get('archived'):
+            problem = 'Restore this conversation in Assistant before sending here.'
+        elif local_only and not managed:
             problem = console_policy.BLOCKED
         elif thread.get('mode') != 'safe':
             problem = 'Full Access thread. Switch to Safe Mode in Assistant before sending here.'
@@ -2698,6 +2747,8 @@ class AssistantBroker(CheckpointActions):
         recognized = self._recognize_images(thread_id, target) if console_revision is None else {}
         with self._lock:
             thread = self._find_thread_locked(thread_id)
+            if thread is not None and thread.get('archived'):
+                raise ValueError('Restore this conversation before sending a message.')
             if console_revision is not None:
                 if thread is None or thread['id'] != thread_id:
                     raise ValueError('Conversation closed. Nothing sent.')
@@ -4018,6 +4069,8 @@ class AssistantBroker(CheckpointActions):
             if thread_id:
                 t = self._find_thread_locked(thread_id)
                 if t is not None:
+                    if t.get('archived'):
+                        return False
                     self.active_thread_id = t['id']
                     target_tid = t['id']
             if not target_tid:
@@ -4203,7 +4256,13 @@ class AssistantBroker(CheckpointActions):
         with self._lock:
             threads_out = []
             for t in self.threads:
+                # Only the sidebar needs archived threads. Restore sends the full history again.
+                if t.get('archived'):
+                    threads_out.append(dict(id=t['id'], numeric_id=t['numeric_id'], title=t.get('title', ''),
+                                            archived=True, messages=[]))
+                    continue
                 pub_t = {k: v for k, v in t.items() if not str(k).startswith('_')}
+                pub_t['busy'] = self._thread_busy_locked(t)
                 if t.get('_recognizing'):
                     pub_t['draft_text'] = ''  # already sent, so the emptied composer must not refill
                 if t.get('provider') == 'local':
@@ -4224,7 +4283,8 @@ class AssistantBroker(CheckpointActions):
                 pub_t['external_mcp_count'] = len(names)
                 pub_t['external_mcp_names'] = names
                 threads_out.append(pub_t)
-            active_id = self.active_thread_id or (threads_out[0]['id'] if threads_out else '')
+            active_id = self.active_thread_id or next(
+                (t['id'] for t in threads_out if not t.get('archived')), '')
         return {
             'op': 'state',
             'raise_window': bool(raise_window),
@@ -4401,6 +4461,45 @@ class AssistantBroker(CheckpointActions):
             return False
         return True
 
+    def _git_folder_allowed(self, tid: str, path: str) -> bool:
+        from lumen_mcp import is_protected_credential_path
+        with self._lock:
+            thread = self._find_thread_locked(tid)
+            if (not thread or thread.get('archived') or self._presentation_hidden
+                    or self.lock_path.exists() or path not in thread.get('attached_folders', ())):
+                return False
+        return not is_protected_credential_path(path, self.home_dir) and str(Path(path).resolve(strict=True)) == path
+
+    def _inspect_git(self, conn, tid: str, path: str, request: int) -> None:
+        """Only report the requested checkout to its window, never to a provider."""
+        refused = dict(ok=False, error='Choose an attached Git project folder.')
+        result = refused
+        try:
+            from assistant_git import inspect_repository
+            if self._git_folder_allowed(tid, path):
+                snapshot = inspect_repository(path)
+                if self._git_folder_allowed(tid, path):
+                    result = snapshot
+        except (OSError, RuntimeError, ValueError, ImportError):
+            pass
+        finally:
+            self._git_slots.release()
+        self._reply(conn, dict(op='git_status', request=request, thread_id=tid, path=path, **result))
+
+    def _open_worktrees(self, tid: str, path: str) -> None:
+        if not self._git_folder_allowed(tid, path) or self.desktop is None:
+            raise ValueError('Choose an attached Git project folder.')
+        # Use a fixed argument vector. The console rechecks the checkout before every operation.
+        def launch():
+            with self._lock:
+                thread = self._find_thread_locked(tid)
+                if (self._presentation_hidden or self.lock_path.exists() or not thread
+                        or thread.get('archived') or path not in thread.get('attached_folders', ())):
+                    return
+            self._report_failure(tid, lambda: self.desktop.open(
+                'Terminal', args=['-e', '/usr/bin/lumen', 'dev', 'git', 'worktrees', path]))
+        self._run_on_desktop_main(launch)
+
     def _dispatch_ui_op(self, msg: dict, conn: socket.socket | None = None) -> None:
         op = str(msg.get('op') or '')
         tid = str(msg.get('thread_id') or self.active_thread_id)
@@ -4417,38 +4516,58 @@ class AssistantBroker(CheckpointActions):
         elif op == 'select_thread':
             with self._lock:
                 t = self._find_thread_locked(tid)
-                if t is not None:
+                if t is not None and not t.get('archived'):
                     self.active_thread_id = t['id']
                     self._save_threads_locked()
             self._broadcast_state()
-        elif op == 'close_thread':
-            self.stop_turn(tid)
+        elif op == 'set_archived':
+            archived = msg.get('archived')
             with self._lock:
-                closing = [t for t in self.threads if t['id'] == tid or str(t.get('numeric_id')) == tid]
-                for ct in closing:
-                    # Sending clears this list, so anything left was never sent.
-                    for att in ct.get('attachments') or ():
-                        if isinstance(att, dict):
-                            self._unlink_staged_attachment_locked(att)
-                    if ct.get('_retry_draft'):
-                        for att in ct['_retry_draft'][1]:
-                            self._unlink_staged_attachment_locked(att)
-                    self.checkpoints.forget_thread(ct['id'])
-                self.threads = [t for t in self.threads if t['id'] != tid and str(t.get('numeric_id')) != tid]
-                if not self.threads:
-                    self._create_thread_locked()
-                elif not any(t['id'] == self.active_thread_id for t in self.threads):
-                    self.active_thread_id = self.threads[0]['id']
-                self._save_threads_locked()
-            if any(ct['id'] == self.voice.snapshot(refresh=False)['thread_id'] for ct in closing):
-                self.voice.cancel()
-            self.activities.remove(tid)
+                t = self._find_thread_locked(tid)
+                if t is not None and isinstance(archived, bool) and bool(t.get('archived')) != archived:
+                    if not self._thread_busy_locked(t):
+                        previous_active = self.active_thread_id
+                        created = None
+                        t['archived'] = archived
+                        if archived and self.active_thread_id == t['id']:
+                            next_active = next((other for other in self.threads
+                                                if other is not t and not other.get('archived')), None)
+                            if next_active:
+                                self.active_thread_id = next_active['id']
+                            else:
+                                self.active_thread_id = ''
+                                created = self._create_thread_locked(persist=False)
+                        elif not archived:
+                            self.active_thread_id = t['id']
+                        save_failed = self.personal and self._save_threads_locked() is False
+                        if save_failed:
+                            if created is not None:
+                                self.threads.remove(created)
+                            t['archived'] = not archived
+                            self.active_thread_id = previous_active
+                            t['status'] = 'Could not save this conversation change.'
+            self._broadcast_state()
+        elif op == 'close_thread':
+            idle_only = msg.get('idle_only') is True
+            if not idle_only:
+                self.stop_turn(tid)
+            with self._lock:
+                t = self._find_thread_locked(tid)
+                if t is not None and idle_only and self._thread_busy_locked(t):
+                    t['status'] = 'Wait for this conversation to finish before deleting it.'
+                    t = None
+                if t is not None:
+                    self._remove_thread_locked(t)
+            if t is not None:
+                if t['id'] == self.voice.snapshot(refresh=False)['thread_id']:
+                    self.voice.cancel()
+                self.activities.remove(t['id'])
             self._broadcast_state()
         elif op == 'set_provider':
             prov = str(msg.get('provider') or '')
             with self._lock:
                 t = self._find_thread_locked(tid)
-                if t is not None and prov:
+                if t is not None and prov and not self._thread_busy_locked(t):
                     try:
                         self._choose_provider_locked(t, prov)
                         self._save_threads_locked()
@@ -4459,7 +4578,7 @@ class AssistantBroker(CheckpointActions):
             model_req = str(msg.get('model') or '')
             with self._lock:
                 t = self._find_thread_locked(tid)
-                if t is not None and model_req:
+                if t is not None and model_req and not self._thread_busy_locked(t):
                     mid, mlabel, eff = self._resolve_model_and_effort_locked(
                         str(t.get('provider') or 'claude'),
                         model_req,
@@ -4474,7 +4593,7 @@ class AssistantBroker(CheckpointActions):
             eff_req = str(msg.get('effort') or '').strip().lower()
             with self._lock:
                 t = self._find_thread_locked(tid)
-                if t is not None:
+                if t is not None and not self._thread_busy_locked(t):
                     mid, mlabel, eff = self._resolve_model_and_effort_locked(
                         str(t.get('provider') or 'claude'),
                         str(t.get('model') or ''),
@@ -4493,6 +4612,20 @@ class AssistantBroker(CheckpointActions):
                     t['mode'] = mode
                     self._save_threads_locked()
             self._broadcast_state()
+        elif op == 'open_worktrees':
+            path = str(msg.get('path') or '')
+            self._open_for(tid, 'Terminal', lambda: self._open_worktrees(tid, path))
+        elif op == 'git_status':
+            path = str(msg.get('path') or '')
+            request = msg.get('request')
+            if not isinstance(request, int):
+                return
+            if self._git_slots.acquire(blocking=False):
+                threading.Thread(target=self._inspect_git, args=(conn, tid, path, request),
+                                 daemon=True, name='assistant-git').start()
+            else:
+                self._reply(conn, dict(op=op, request=request, thread_id=tid, path=path,
+                                       ok=False, error='Still checking other folders. Try again in a moment.'))
         elif op == 'attach_folder':
             folder = str(msg.get('path') or '').strip()
             if folder:
@@ -4515,8 +4648,8 @@ class AssistantBroker(CheckpointActions):
                 t = self._find_thread_locked(tid)
                 if t is not None and folder in t['attached_folders']:
                     t['attached_folders'].remove(folder)
-                    if not t['attached_folders']:
-                        t['cwd'] = str(self._scratch_root() / t['id'])
+                    if t.get('cwd') == folder or not t['attached_folders']:
+                        t['cwd'] = next(iter(t['attached_folders']), str(self._scratch_root() / t['id']))
                     self._save_threads_locked()
             self._broadcast_state()
         elif op in ('removeAttachment', 'remove_attachment', 'clear_attachment'):

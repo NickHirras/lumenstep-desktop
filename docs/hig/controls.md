@@ -323,6 +323,10 @@ Use `setSegment:hidden:` on `LMSegments`. The other choices keep their index, an
 
 A vertical strip may stand in for the horizontal strip. Leave one short, stable target per occurrence in the collapsed strip. Use site icons in a browser and a document symbol for missing icons. Preserve the accessible title, position and total. Keep New Tab and the pin command reachable without hover. Show each full title, position and Close action when expanded. Use a distinct underline on the selected tab.
 
+For persistent conversations, replace the close button with **Archive**. Disable it while the item is busy. Follow the open rows with a single **Archived** disclosure and count. Keep saved rows out of ordinary arrow navigation. Include them in search with an explicit restore label.
+
+**Acceptance.** Archive an item while a second item is selected. The selection stays put. Find the saved item by title with the group collapsed. Only activating the result restores it. Other vertical tab strips retain Close.
+
 Pause over the strip for 180 ms to reveal names over the page. Hold it open while focus or the pointer is inside, then dismiss after 300 ms. Escape dismisses a temporary reveal. Pinning reserves space only when the remaining page meets its minimum. Preserve the preference across compact layouts. Use the shared popover motion and respect reduced motion.
 
 Keep New Tab, Search Tabs and the pin command outside the scrolling rows. Reveal the active row on selection and resize. **Ctrl+Shift+A** opens Search Tabs for this window. Match titles and available context such as addresses. Show a count or a no-match message. Moving through matches leaves the page in place until Enter or a click. Escape restores the unfiltered list and prior scroll position.

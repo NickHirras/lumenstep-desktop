@@ -78,6 +78,8 @@ def _snapshot(broker, topic, query):
     rows = []
     # Keep the 40 most relevant matches within the same-user socket budget.
     for thread in sorted(broker.threads, key=lambda t: t.get('updated_at', 0), reverse=True):
+        if thread.get('archived'):
+            continue
         state = _state(broker, thread)
         if topic == 'agents' and state in ('New', 'Branch'):
             continue
@@ -151,8 +153,8 @@ def request(broker, args):
             if value not in ('on', 'off'):
                 raise ValueError('Choose on or off.')
             value = value == 'on'
-        if broker.personal and thread not in broker.threads[:40]:
-            raise ValueError('Outside the saved conversation limit. Close unused threads in Assistant.')
+        if thread.get('archived'):
+            raise ValueError('Restore this conversation in Assistant first.')
         previous = thread.get(key)
         thread[key] = value
         if broker._save_threads_locked() is False:

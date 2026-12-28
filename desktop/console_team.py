@@ -116,8 +116,8 @@ def _followup(broker, catalog, token, question, flat_refs):
     compare._check_question(question)
     refs = [flat_refs[i:i+2] for i in range(0, len(flat_refs), 2)]
     previous, threads = resolve(broker, 'team', refs)
-    if broker.personal and len(broker.threads) + len(threads) > 40:
-        raise ValueError('Close unused conversations in Assistant to make room for this round.')
+    if broker.personal and broker.open_thread_count() + len(threads) > 40:
+        raise ValueError('Archive unused conversations in Assistant to make room for this round.')
     sources = [_source(broker, catalog, thread) for thread in threads]
     selected, roles, prompts = [], [], []
     for thread, (option, reply, _) in zip(threads, sources):
@@ -140,8 +140,8 @@ def _followup(broker, catalog, token, question, flat_refs):
 def _synthesis(broker, catalog, token, flat_refs):
     from console_comparisons import resolve
 
-    if broker.personal and len(broker.threads) >= 40:
-        raise ValueError('Close an unused conversation in Assistant to make room for the synthesis.')
+    if broker.personal and broker.open_thread_count() >= 40:
+        raise ValueError('Archive an unused conversation in Assistant to make room for the synthesis.')
     refs = [flat_refs[i:i+2] for i in range(0, len(flat_refs), 2)]
     question, threads = resolve(broker, 'team', refs)
     sources = [_source(broker, catalog, thread) for thread in threads]

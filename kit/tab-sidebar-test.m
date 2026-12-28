@@ -14,6 +14,12 @@
 - (void)tabSidebarLayoutChanged:(LMTabSidebar *)sidebar {}
 @end
 
+@interface ArchiveHost : Host @end
+@implementation ArchiveHost
+- (BOOL)isArchivedTabID:(NSInteger)key { return key == 42; }
+- (BOOL)canArchiveTabID:(NSInteger)key { return NO; }
+@end
+
 @interface IconHost : Host @end
 @implementation IconHost
 - (NSImage *)tabIconForID:(NSInteger)key {
@@ -26,8 +32,25 @@
 
 @interface TestSidebar : LMTabSidebar
 - (void)checkOverflowAndSearch;
+- (void)checkArchive;
 @end
 @implementation TestSidebar
+- (void)checkArchive {
+    [self togglePin:nil];
+    [self layoutIn:NSMakeRect(0,0,900,500) minimumPage:400];
+    LMBarButton *saved = [buttons objectForKey:[NSNumber numberWithInt:42]];
+    assert([archiveHeading superview] == list && ![archiveHeading isHidden]);
+    assert([saved isHidden] && ![[closers objectForKey:[NSNumber numberWithInt:81]] isEnabled]);
+    [self step:1];
+    assert(((Host *)owner)->chosen == 81);
+    [archiveHeading performClick:nil];
+    assert(![saved isHidden] && [[saved accessibilityLabel] hasPrefix:@"Restore "]);
+    [archiveHeading performClick:nil];
+    [self searchTabs:nil];
+    assert([archiveHeading isHidden] && ![saved isHidden]);
+    [saved performClick:nil];
+    assert(((Host *)owner)->chosen == 42);
+}
 - (void)checkOverflowAndSearch {
     NSMutableArray *ids = [NSMutableArray array], *names = [NSMutableArray array];
     for (int i=1; i<=40; ++i) {
@@ -93,6 +116,12 @@ int main(void) {
     assert(![tabs isExpanded]);
     assert([LMReview cancelActiveIn:win]);
     [tabs removeFromSuperview]; [tabs release]; [host release];
+    ArchiveHost *history = [ArchiveHost new];
+    TestSidebar *archive = [[TestSidebar alloc] initWithOwner:history];
+    [[win contentView] addSubview:archive];
+    [archive setIDs:keys titles:[NSArray arrayWithObjects:@"Open",@"Saved",nil] selected:81];
+    [archive checkArchive];
+    [archive removeFromSuperview]; [archive release]; [history release];
     IconHost *icons = [IconHost new];
     TestSidebar *many = [[TestSidebar alloc] initWithOwner:icons];
     [[win contentView] addSubview:many];

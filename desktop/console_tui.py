@@ -2523,7 +2523,7 @@ def paste(enabled):
     sys.stdout.flush()
 
 
-def run(thread=None, *, request=None, sample=None, ambient=None):
+def run(thread=None, *, request=None, sample=None, ambient=None, worktrees=None):
     def start(screen):
         curses.set_escdelay(45)
         curses.mousemask(curses.ALL_MOUSE_EVENTS)
@@ -2540,6 +2540,9 @@ def run(thread=None, *, request=None, sample=None, ambient=None):
                 if request:
                     console_requests.plan(view, request)
             try:
+                if worktrees is not None:
+                    view.project_root = worktrees
+                    view.panel = console_git.Git(view, ['worktrees'])
                 return view.loop()
             finally:
                 (view.workspace or view).stop()

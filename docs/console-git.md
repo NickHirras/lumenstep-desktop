@@ -31,6 +31,8 @@ For help with wording, press **a** instead of **m**. Check the exact prompt and 
 
 ## Manage worktrees
 
+In [Assistant](hig/assistant.md#git-and-worktrees), attach a checkout root, choose **Git**, then **Manage in Terminal**. This opens the Worktrees list in a separate interactive console with the chosen project. The equivalent command is `lumen dev git worktrees "/absolute/project path"`. It starts in the same place as `/dev git worktrees` after choosing the project. Press **Esc** to return to Changes. This requires the optional Git client.
+
 Press **a** in Worktrees and enter a new branch name such as `sidebar`. Review the starting commit and sibling folder, for example `Studio-sidebar` beside `Studio`. An existing branch or destination stops creation. The new checkout starts from the current commit and leaves uncommitted edits in the original folder.
 
 Open a linked worktree and press **k** to review locking or unlocking its registration. A lock protects the registration from pruning while a folder is temporarily unavailable. It does not prevent file edits. The panel never removes a worktree, prunes registrations, deletes branches or pushes.

@@ -161,5 +161,5 @@ class BranchTests(unittest.TestCase):
 
     def test_does_not_evict_an_existing_thread(self):
         self.broker.threads.extend(dict(id=f'older-{i}') for i in range(39))
-        with self.assertRaisesRegex(ValueError, 'Close an unused'):
+        with self.assertRaisesRegex(ValueError, 'Archive an unused'):
             branch.choices(*self.args)

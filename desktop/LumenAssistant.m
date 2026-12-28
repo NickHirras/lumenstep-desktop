@@ -894,6 +894,7 @@ static CGFloat assistantTextHeight(NSString *text, NSFont *font, CGFloat width) 
     BOOL isApproval;
     BOOL isQuestion;
     BOOL isOnboarding;
+    BOOL toolActivityCollapsed;
     BOOL selectableBody;
     CGFloat errorHeight;
     NSRect frame;
@@ -909,6 +910,7 @@ static CGFloat assistantTextHeight(NSString *text, NSFont *font, CGFloat width) 
     NSString *note; // one quiet line between the body and the buttons
     NSString *badge;
     NSArray *tools;
+    NSString *toolActivitySummary;
     NSTextStorage *bodyStorage;
     NSLayoutManager *bodyLayout;
     NSTextContainer *bodyContainer;
@@ -926,6 +928,7 @@ static CGFloat assistantTextHeight(NSString *text, NSFont *font, CGFloat width) 
     [note release];
     [badge release];
     [tools release];
+    [toolActivitySummary release];
     [bodyStorage release];
     [bodyLayout release];
     [bodyContainer release];
@@ -1620,13 +1623,17 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
                 }
                 y += 24.0 + c->captionHeight;
             }
-            for (NSDictionary *tl in c->tools) {
+            if ([c->toolActivitySummary length]) y += 36.0;
+            NSArray *visibleTools = c->toolActivityCollapsed ? nil : c->tools;
+            for (NSDictionary *tl in visibleTools) {
                 NSString *tLabel = dictStr(tl, @"label");
                 NSString *tState = dictStr(tl, @"state");
                 if (![tLabel length]) tLabel = @"Tool";
                 tLabel = toolChipWords(tLabel);
-                NSString *glyph = [tState isEqualToString:@"running"] ? @"● " : ([tState isEqualToString:@"error"] ? @"× " : @"✓ ");
-                unsigned gHex = [tState isEqualToString:@"running"] ? p.accentText : ([tState isEqualToString:@"error"] ? p.critical : p.success);
+                BOOL failed = [tState isEqual:@"error"] || [tState isEqual:@"failed"];
+                BOOL stopped = [tState isEqual:@"cancelled"];
+                NSString *glyph = [tState isEqual:@"running"] ? @"● " : failed ? @"× " : stopped ? @"– " : @"✓ ";
+                unsigned gHex = [tState isEqual:@"running"] ? p.accentText : failed ? p.critical : stopped ? p.mutedStrong : p.success;
                 NSString *pillStr = [glyph stringByAppendingString:tLabel];
                 NSDictionary *pAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
                     LMFont(LMTypeCaptionSize, YES), NSFontAttributeName,
@@ -2083,7 +2090,10 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     AssistantSuggestionList *suggestionList;
     LMBarButton *voiceBtn;
     LMBarButton *sendStopBtn;
-    LMBarButton *mcpStatusBtn;
+    LMBarButton *mcpStatusBtn, *gitButton;
+    NSInteger gitRequest;
+    LMReview *gitSheet;
+    NSString *gitPath;
     LMBarButton *modeBtn;
     NSMutableArray *folderButtons;
     NSMutableArray *attachmentButtons;
@@ -2095,6 +2105,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSMutableArray *starterButtons;
     NSMutableArray *questionButtons;
     NSMutableArray *outcomeButtons;
+    NSMutableArray *toolActivityButtons;
+    NSMutableSet *expandedToolActivityIDs;
     NSMutableArray *branchButtons;
     NSMutableArray *previewViews;
     NSMutableDictionary *outcomePictures;   // By file and version: an image, or NSNull while it is read or when it is none.
@@ -2103,6 +2115,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSArray *modelIDs;
     NSArray *effortIDs;
     NSString *selectedThreadID;
+    NSString *restoringThreadID, *deletingThreadID;
+    NSDictionary *tabsByNumber;
     NSArray *tabsBeforeNew; // after New Tab, the conversations there were, until the new one arrives
     NSString *lastSyncedDraftThreadID;
     NSString *noticeText;
@@ -2157,6 +2171,10 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 - (void)updateVoiceButton;
 - (NSString *)voiceNotice;
 - (NSDictionary *)voiceState;
+- (BOOL)voiceIsActive;
+- (void)archiveThread:(id)sender;
+- (void)showGit:(id)sender;
+- (void)deleteThread:(id)sender;
 - (void)layoutVoiceButton;
 - (void)removeReference:(NSString *)ref;
 - (void)pickMention:(NSDictionary *)item;
@@ -2165,6 +2183,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 - (void)sendOrStop:(id)sender;
 - (void)previewContextAttachment:(AssistantPayloadButton *)sender;
 - (void)openBeside:(id)sender;
+- (void)toggleToolActivity:(AssistantPayloadButton *)sender;
 @end
 
 @interface AssistantWindowController (Checkpoints) <AssistantCheckpointOwner>
@@ -2210,11 +2229,14 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [[m addItemWithTitle:@"New Thread" action:@selector(newTab:) keyEquivalent:@""] setTarget:ctrl];
     [[m addItemWithTitle:@"Attach File…" action:@selector(attachFileDialog:) keyEquivalent:@""] setTarget:ctrl];
     [[m addItemWithTitle:@"Attach Folder…" action:@selector(attachFolderDialog:) keyEquivalent:@""] setTarget:ctrl];
+    [[m addItemWithTitle:@"Git & Worktrees…" action:@selector(showGit:) keyEquivalent:@""] setTarget:ctrl];
     [[m addItemWithTitle:@"Dictate Prompt" action:@selector(dictatePrompt:) keyEquivalent:@""] setTarget:ctrl];
     [[m addItemWithTitle:@"Open Beside" action:@selector(openBeside:) keyEquivalent:@""] setTarget:ctrl];
     [m addItem:[NSMenuItem separatorItem]];
     [[m addItemWithTitle:@"Branch Conversation" action:@selector(branchConversation:) keyEquivalent:@""] setTarget:ctrl];
     [[m addItemWithTitle:@"Export Markdown…" action:@selector(exportMarkdown:) keyEquivalent:@""] setTarget:ctrl];
+    [[m addItemWithTitle:@"Archive Thread" action:@selector(archiveThread:) keyEquivalent:@""] setTarget:ctrl];
+    [[m addItemWithTitle:@"Delete Thread…" action:@selector(deleteThread:) keyEquivalent:@""] setTarget:ctrl];
     [m addItem:[NSMenuItem separatorItem]];
     [[m addItemWithTitle:@"Actions & AI Settings…" action:@selector(openSettingsActions:) keyEquivalent:@""]
         setTarget:[NSApp delegate]];
@@ -2293,13 +2315,16 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
             [ctrl->sidebar searchTabs:nil];
             return YES;
         }
+        if ([s isEqual:@"g"] && shift) {
+            [ctrl showGit:nil];
+            return YES;
+        }
+        if ([s isEqual:@"y"] && shift) {
+            [ctrl archiveThread:nil];
+            return YES;
+        }
         if ([s isEqual:@"w"]) {
-            if (shift) {
-                [self performClose:nil];
-            } else {
-                NSDictionary *t = [ctrl currentThread];
-                if (t) [ctrl closeTabID:dictInt(t, @"numeric_id")];
-            }
+            [self performClose:nil];
             return YES;
         }
         if ([s isEqual:@","]) {
@@ -2345,6 +2370,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         starterButtons = [NSMutableArray new];
         questionButtons = [NSMutableArray new];
         outcomeButtons = [NSMutableArray new];
+        toolActivityButtons = [NSMutableArray new];
+        expandedToolActivityIDs = [NSMutableSet new];
         branchButtons = [NSMutableArray new];
         previewViews = [NSMutableArray new];
         stickToBottom = YES;
@@ -2396,6 +2423,12 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         [mcpStatusBtn setTarget:self];
         [mcpStatusBtn setAction:@selector(mcpChipClicked:)];
         [scopeBar addSubview:mcpStatusBtn];
+
+        gitButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [gitButton setTarget:self];
+        [gitButton setAction:@selector(showGit:)];
+        [gitButton setOutlined:YES];
+        [scopeBar addSubview:gitButton];
 
         modeBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [modeBtn setTarget:self];
@@ -2557,6 +2590,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [starterButtons release];
     [questionButtons release];
     [outcomeButtons release];
+    [toolActivityButtons release];
+    [expandedToolActivityIDs release];
     [branchButtons release];
     [previewViews release];
     [outcomePictures release];
@@ -2571,6 +2606,10 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [providerIDs release];
     [modelIDs release];
     [effortIDs release];
+    [restoringThreadID release];
+    [deletingThreadID release];
+    [gitPath release];
+    [tabsByNumber release];
     [selectedThreadID release];
     [tabsBeforeNew release];
     [lastSyncedDraftThreadID release];
@@ -2589,16 +2628,17 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSArray *threads = dictArr(st, @"threads");
     if ([selectedThreadID length]) {
         for (NSDictionary *t in threads) {
-            if ([dictStr(t, @"id") isEqualToString:selectedThreadID]) return t;
+            if (!dictBool(t, @"archived") && [dictStr(t, @"id") isEqualToString:selectedThreadID]) return t;
         }
     }
     NSString *activeID = dictStr(st, @"active_thread_id");
     if ([activeID length]) {
         for (NSDictionary *t in threads) {
-            if ([dictStr(t, @"id") isEqualToString:activeID]) return t;
+            if (!dictBool(t, @"archived") && [dictStr(t, @"id") isEqualToString:activeID]) return t;
         }
     }
-    return [threads count] ? [threads objectAtIndex:0] : nil;
+    for (NSDictionary *t in threads) if (!dictBool(t, @"archived")) return t;
+    return nil;
 }
 
 - (NSDictionary *)providerForID:(NSString *)pid {
@@ -2648,6 +2688,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 
 - (void)newTab:(id)sender {
     if ([LMReview activeIn:window]) return;
+    [restoringThreadID release]; restoringThreadID = nil;
     [selectedThreadID release];
     selectedThreadID = nil;
     [tabsBeforeNew release];
@@ -2661,6 +2702,13 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     for (NSDictionary *t in threads) {
         if (dictInt(t, @"numeric_id") == key) {
             NSString *tid = dictStr(t, @"id");
+            [restoringThreadID release]; restoringThreadID = nil;
+            if (dictBool(t, @"archived")) {
+                restoringThreadID = [tid copy];
+                [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+                    @"set_archived", @"op", tid, @"thread_id", [NSNumber numberWithBool:NO], @"archived", nil]];
+                return;
+            }
             [selectedThreadID release];
             selectedThreadID = [tid copy];
             [tabsBeforeNew release]; tabsBeforeNew = nil;
@@ -2673,11 +2721,44 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     }
 }
 
+- (BOOL)isArchivedTabID:(NSInteger)key {
+    return dictBool([tabsByNumber objectForKey:[NSNumber numberWithInteger:key]], @"archived");
+}
+
+- (BOOL)canArchiveTabID:(NSInteger)key {
+    NSDictionary *t = [tabsByNumber objectForKey:[NSNumber numberWithInteger:key]];
+    return t && !dictBool(t, @"archived") && !dictBool(t, @"busy") && !dictBool(t, @"running")
+        && !dictSub(t, @"pending_approval") && !dictSub(t, @"pending_question")
+        && !([self voiceIsActive] && [dictStr([self voiceState], @"thread_id") isEqual:dictStr(t, @"id")]);
+}
+
 - (void)closeTabID:(NSInteger)key {
-    if ([LMReview activeIn:window]) return;
+    if ([LMReview activeIn:window] || ![privacyLabel isHidden] || ![self canArchiveTabID:key]) return;
+    NSDictionary *t = [tabsByNumber objectForKey:[NSNumber numberWithInteger:key]];
     [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
-        @"close_thread", @"op",
-        [NSString stringWithFormat:@"%ld", (long)key], @"thread_id", nil]];
+        @"set_archived", @"op", dictStr(t, @"id"), @"thread_id", [NSNumber numberWithBool:YES], @"archived", nil]];
+}
+
+- (void)archiveThread:(id)sender {
+    [self closeTabID:dictInt([self currentThread], @"numeric_id")];
+}
+
+- (void)deleteThread:(id)sender {
+    NSDictionary *t = [self currentThread];
+    if ([LMReview activeIn:window] || ![privacyLabel isHidden] || ![self canArchiveTabID:dictInt(t, @"numeric_id")]) return;
+    [deletingThreadID release]; deletingThreadID = [dictStr(t, @"id") copy];
+    [LMReview presentIn:window header:[self headerInset] title:@"Delete this conversation?"
+        explanation:@"This permanently removes the messages, draft, staged attachments and checkpoints. Archive the conversation instead to keep them."
+        confirm:@"Delete" target:self action:@selector(finishDeleteThread:)];
+}
+
+- (void)finishDeleteThread:(LMReview *)sheet {
+    NSDictionary *t = [self currentThread];
+    if ([sheet confirmed] && [privacyLabel isHidden] && [deletingThreadID isEqual:dictStr(t, @"id")]
+        && [self canArchiveTabID:dictInt(t, @"numeric_id")])
+        [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"close_thread", @"op", deletingThreadID, @"thread_id", [NSNumber numberWithBool:YES], @"idle_only", nil]];
+    [deletingThreadID release]; deletingThreadID = nil;
 }
 
 - (void)tabSidebarLayoutChanged:(LMTabSidebar *)sb {
@@ -2688,6 +2769,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSArray *threads = dictArr([AssistantBrokerClient shared]->state, @"threads");
     for (NSDictionary *t in threads) {
         if (dictInt(t, @"numeric_id") == key) {
+            if (dictBool(t, @"archived")) return @"Archived · Restore thread";
             if (dictSub(t, @"pending_approval")) return @"Needs approval";
             if (dictSub(t, @"pending_question")) return @"Needs answer";
             if (dictBool(t, @"running")) {
@@ -2792,6 +2874,74 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         }
         [self acceptDroppedFolders:paths];
     }
+}
+
+- (void)inspectFolder:(id)sender {
+    NSString *path = [sender representedObject];
+    NSDictionary *thread = [self currentThread];
+    if (![dictArr(thread, @"attached_folders") containsObject:path] || ![privacyLabel isHidden]) return;
+    static NSInteger serial;
+    gitRequest = ++serial;
+    [gitPath release]; gitPath = [path copy];
+    [self setNotice:@"Checking Git on this computer…"];
+    [self layoutInterface];
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"git_status", @"op", dictStr(thread, @"id"), @"thread_id", path, @"path",
+        [NSNumber numberWithInteger:gitRequest], @"request", nil]];
+}
+
+- (void)showGit:(id)sender {
+    if ([LMReview activeIn:window] || ![privacyLabel isHidden]) return;
+    NSArray *folders = dictArr([self currentThread], @"attached_folders");
+    if (![folders count]) { [self setNotice:@"Attach a Git project folder first."]; [self layoutInterface]; return; }
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Git & Worktrees"] autorelease];
+    for (NSString *path in folders) {
+        NSMenuItem *item = [menu addItemWithTitle:path action:@selector(inspectFolder:) keyEquivalent:@""];
+        [item setRepresentedObject:path];
+        [item setTarget:self];
+    }
+    if ([folders count] == 1) [self inspectFolder:[menu itemAtIndex:0]];
+    else [([gitButton isHidden] ? attachBtn : gitButton) showMenu:menu];
+}
+
+- (void)gitDismissed:(LMReview *)sheet {
+    gitSheet = nil;
+    if ([sheet confirmed] && [privacyLabel isHidden] &&
+        [dictArr([self currentThread], @"attached_folders") containsObject:gitPath])
+        [self sendThreadOp:@"open_worktrees" value:gitPath forKey:@"path"];
+}
+
+- (void)showGitReply:(NSDictionary *)reply {
+    if (!gitRequest || gitRequest != dictInt(reply, @"request")) return;
+    gitRequest = 0;
+    NSDictionary *thread = [self currentThread];
+    if (![privacyLabel isHidden] || ![dictStr(thread, @"id") isEqual:dictStr(reply, @"thread_id")]
+        || ![gitPath isEqual:dictStr(reply, @"path")] || ![dictArr(thread, @"attached_folders") containsObject:gitPath]) return;
+    [self setNotice:dictBool(reply, @"ok") ? nil : dictStr(reply, @"error")];
+    [self layoutInterface];
+    if ([LMReview activeIn:window] || !dictBool(reply, @"ok")) return;
+    NSString *branch = dictBool(reply, @"detached")
+        ? [@"Detached at " stringByAppendingString:dictStr(reply, @"head")] : dictStr(reply, @"branch");
+    NSMutableString *details = [NSMutableString stringWithFormat:@"%@   ·   %@", displayFolderLabel(gitPath), branch];
+    NSDictionary *upstream = dictSub(reply, @"upstream");
+    if (upstream) [details appendFormat:@"\n%ld ahead  ·  %ld behind the last fetched upstream",
+        (long)dictInt(upstream, @"ahead"), (long)dictInt(upstream, @"behind")];
+    NSDictionary *counts = dictSub(reply, @"changed");
+    [details appendFormat:@"\n%ld staged  ·  %ld unstaged  ·  %ld untracked",
+        (long)dictInt(counts, @"staged"), (long)dictInt(counts, @"modified"), (long)dictInt(counts, @"untracked")];
+    if (dictInt(counts, @"conflicts"))
+        [details appendFormat:@"\nFiles with conflicts: %ld", (long)dictInt(counts, @"conflicts")];
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSDictionary *tree in dictArr(reply, @"worktrees")) {
+        NSString *name = dictStr(tree, @"branch");
+        [rows addObject:[NSString stringWithFormat:@"%@%@%@", [name length] ? name : @"Detached HEAD",
+            dictBool(tree, @"current") ? @"  ·  This folder" : @"", dictBool(tree, @"locked") ? @"  ·  Locked" : @""]];
+    }
+    gitSheet = [LMReview presentIn:window header:[self headerInset] title:@"Git & Worktrees"
+        explanation:details confirm:@"Manage in Terminal" target:self action:@selector(gitDismissed:)];
+    [gitSheet setConstructive:YES];
+    [gitSheet setDismissTitle:@"Done"];
+    [gitSheet setDocument:[rows componentsJoinedByString:@"\n"]];
 }
 
 - (void)removeAttachedFolder:(LMBarButton *)sender {
@@ -2941,7 +3091,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 // --- Provider, Composer, Approvals & Copy Actions ---
 
 - (void)providerSelectionChanged:(id)sender {
-    if (syncingUI) return;
+    if (syncingUI || ![providerChoice isEnabled]) return;
     NSInteger idx = [providerChoice indexOfSelectedItem];
     if (idx < 0 || idx >= (NSInteger)[providerIDs count]) return;
     NSString *pid = [providerIDs objectAtIndex:(NSUInteger)idx];
@@ -2954,7 +3104,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 }
 
 - (void)modelSelectionChanged:(id)sender {
-    if (syncingUI) return;
+    if (syncingUI || ![modelChoice isEnabled]) return;
     NSInteger idx = [modelChoice indexOfSelectedItem];
     if (idx < 0 || idx >= (NSInteger)[modelIDs count]) return;
     NSString *mid = [modelIDs objectAtIndex:(NSUInteger)idx];
@@ -2968,7 +3118,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 }
 
 - (void)effortSelectionChanged:(id)sender {
-    if (syncingUI) return;
+    if (syncingUI || ![effortChoice isEnabled]) return;
     NSInteger idx = [effortChoice indexOfSelectedItem];
     if (idx < 0 || idx >= (NSInteger)[effortIDs count]) return;
     NSString *eff = [effortIDs objectAtIndex:(NSUInteger)idx];
@@ -3234,6 +3384,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 }
 
 - (void)brokerDidReply:(NSDictionary *)reply {
+    if ([dictStr(reply, @"op") isEqual:@"git_status"]) { [self showGitReply:reply]; return; }
     if ([self checkpointReply:reply]) return;
     NSInteger request = dictInt(reply, @"request");
     if ([dictStr(reply, @"op") isEqualToString:@"mentions"]) {
@@ -3344,6 +3495,9 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (![privacyLabel isHidden]) return NO;
     NSDictionary *t = [self currentThread];
+    if (sel_isEqual([item action], @selector(showGit:))) return [dictArr(t, @"attached_folders") count] > 0;
+    if (sel_isEqual([item action], @selector(archiveThread:)) || sel_isEqual([item action], @selector(deleteThread:)))
+        return [self canArchiveTabID:dictInt(t, @"numeric_id")];
     if (sel_isEqual([item action], @selector(branchConversation:)))
         return [dictArr(t, @"messages") count] > 0 && !dictBool(t, @"running");
     if (sel_isEqual([item action], @selector(exportMarkdown:))) return [dictArr(t, @"messages") count] > 0;
@@ -3656,6 +3810,14 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [mcpStatusBtn setFrame:NSMakeRect(leftX, 5.0, mcpW, 32.0)];
     leftX += mcpW + 6.0;
 
+    CGFloat gitWidth = [gitButton fittingSize].width;
+    BOOL showGit = !hidden && [dictArr([self currentThread], @"attached_folders") count] &&
+        leftX + gitWidth + LMSpace2 <= rightX;
+    [gitButton setHidden:!showGit];
+    if (showGit) {
+        [gitButton setFrame:NSMakeRect(leftX, 5.0, gitWidth, 32.0)];
+        leftX += gitWidth + 6.0;
+    }
     for (LMBarButton *fb in folderButtons) {
         CGFloat fw = MIN(156.0, [fb fittingSize].width);
         if (hidden || leftX + fw > rightX - 8.0) {
@@ -3820,6 +3982,32 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     }
 }
 
+- (void)toggleToolActivity:(AssistantPayloadButton *)sender {
+    NSString *activityID = [[dictStr(sender->payload, @"activity_id") copy] autorelease];
+    if (![activityID length] || !expandedToolActivityIDs) return;
+    NSClipView *clip = [feedScroll contentView];
+    CGFloat scrollY = NSMinY([clip bounds]);
+    if ([expandedToolActivityIDs containsObject:activityID])
+        [expandedToolActivityIDs removeObject:activityID];
+    else
+        [expandedToolActivityIDs addObject:activityID];
+
+    // Keep the disclosure in place while the card changes height.
+    stickToBottom = NO;
+    [self rebuildFeedFromThread:[self currentThread]];
+    CGFloat maxY = MAX(0.0, NSHeight([feedDoc frame]) - NSHeight([clip bounds]));
+    [clip scrollToPoint:NSMakePoint(0.0, MIN(scrollY, maxY))];
+    [feedScroll reflectScrolledClipView:clip];
+    stickToBottom = NO;
+
+    for (AssistantPayloadButton *button in toolActivityButtons) {
+        if ([dictStr(button->payload, @"activity_id") isEqualToString:activityID]) {
+            [window makeFirstResponder:button];
+            break;
+        }
+    }
+}
+
 // The size of a picture an action made, from its header, so its place in the
 // feed is right before the picture is there. Zero when it is no picture.
 - (NSSize)outcomePictureSize:(NSString *)path {
@@ -3865,6 +4053,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSString *curThreadID = dictStr(t, @"id");
     for (NSButton *b in feedButtons) [b removeFromSuperview];
     [feedButtons removeAllObjects];
+    [toolActivityButtons removeAllObjects];
     for (NSView *pv in previewViews) [pv removeFromSuperview];
     [previewViews removeAllObjects];
     [starterButtons removeAllObjects];
@@ -4105,7 +4294,46 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 
                 CGFloat cardTop = y;
                 card->captionHeight = [self placeProvenance:m at:NSMakePoint(laneX, y + 22.0) width:laneW];
-                CGFloat bodyTopOffset = 24.0 + card->captionHeight + (CGFloat)[tools count] * 28.0;
+                NSString *messageID = dictStr(m, @"id");
+                NSString *activityID = ([messageID length] && [curThreadID length])
+                    ? [NSString stringWithFormat:@"%@/%@", curThreadID, messageID] : nil;
+                NSUInteger failedTools = 0, runningTools = 0;
+                for (NSDictionary *tool in tools) {
+                    NSString *state = dictStr(tool, @"state");
+                    if ([state isEqualToString:@"error"] || [state isEqualToString:@"failed"])
+                        failedTools++;
+                    else if ([state isEqualToString:@"running"])
+                        runningTools++;
+                }
+                if ([tools count] >= 4 && [activityID length]) {
+                    NSMutableArray *parts = [NSMutableArray arrayWithObject:
+                        [NSString stringWithFormat:@"%lu actions", (unsigned long)[tools count]]];
+                    if (failedTools) [parts addObject:[NSString stringWithFormat:@"%lu failed", (unsigned long)failedTools]];
+                    if (runningTools) [parts addObject:[NSString stringWithFormat:@"%lu running", (unsigned long)runningTools]];
+                    card->toolActivitySummary = [[parts componentsJoinedByString:@" · "] copy];
+                    card->toolActivityCollapsed = ![expandedToolActivityIDs containsObject:activityID];
+
+                    AssistantPayloadButton *activity = [[[AssistantPayloadButton alloc] initWithFrame:NSZeroRect] autorelease];
+                    activity->payload = [[NSDictionary alloc] initWithObjectsAndKeys:activityID, @"activity_id", nil];
+                    [activity setOutlined:YES];
+                    [activity setTonal:YES];
+                    [activity setTarget:self];
+                    [activity setAction:@selector(toggleToolActivity:)];
+                    NSString *verb = card->toolActivityCollapsed ? @"Show" : @"Hide";
+                    NSString *spoken = [NSString stringWithFormat:@"%@. %@ tool details.", card->toolActivitySummary, verb];
+                    [activity setToolTip:spoken];
+                    NSString *visible = [NSString stringWithFormat:@"%@ · %@ details", card->toolActivitySummary, verb];
+                    [activity configure:spoken label:visible selected:!card->toolActivityCollapsed palette:p];
+                    CGFloat activityW = MIN(laneW, MAX(120.0, [activity fittingSize].width));
+                    [activity setFrame:NSMakeRect(laneX, y + 24.0 + card->captionHeight, activityW, 30.0)];
+                    [feedDoc addSubview:activity];
+                    [feedButtons addObject:activity];
+                    [toolActivityButtons addObject:activity];
+                }
+                CGFloat toolActivityHeaderHeight = ([card->toolActivitySummary length] ? 36.0 : 0.0);
+                NSUInteger visibleToolCount = card->toolActivityCollapsed ? 0 : [tools count];
+                CGFloat bodyTopOffset = 24.0 + card->captionHeight + toolActivityHeaderHeight +
+                    (CGFloat)visibleToolCount * 28.0;
                 CGFloat innerH = bodyTopOffset;
                 if ([txt length]) {
                     NSSize bodySz = [card layoutBody:txt width:laneW markdown:YES caption:NO];
@@ -4485,6 +4713,19 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSMutableArray *ids = [NSMutableArray arrayWithCapacity:[threads count]];
     NSMutableArray *titles = [NSMutableArray arrayWithCapacity:[threads count]];
 
+    NSMutableDictionary *index = [NSMutableDictionary dictionaryWithCapacity:[threads count]];
+    NSMutableArray *ordered = [NSMutableArray array], *archived = [NSMutableArray array];
+    for (NSDictionary *t in threads) {
+        [index setObject:t forKey:[NSNumber numberWithInteger:dictInt(t, @"numeric_id")]];
+        [(dictBool(t, @"archived") ? archived : ordered) addObject:t];
+        if ([restoringThreadID isEqual:dictStr(t, @"id")] && !dictBool(t, @"archived")) {
+            [selectedThreadID release]; selectedThreadID = restoringThreadID; restoringThreadID = nil;
+            stickToBottom = YES;
+            restoreComposerFocus = YES;
+        }
+    }
+    [tabsByNumber release]; tabsByNumber = [index retain];
+    [ordered addObjectsFromArray:archived];
     NSDictionary *cur = [self currentThread];
     NSString *curID = dictStr(cur, @"id");
     // News from before New Tab was heard may still arrive. Settling on its conversation would hide the new one.
@@ -4497,7 +4738,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     }
     NSInteger selectedNum = cur ? dictInt(cur, @"numeric_id") : 0;
 
-    for (NSDictionary *t in threads) {
+    for (NSDictionary *t in ordered) {
         NSInteger num = dictInt(t, @"numeric_id");
         NSString *baseTitle = dictStr(t, @"title");
         if (![baseTitle length]) baseTitle = @"New Thread";
@@ -4616,8 +4857,10 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         selMenuIdx = [mIDs count];
         [mIDs addObject:@""];
     }
-    [providerChoice setEnabled:!dictBool(cur, @"running")];
-    [modelChoice setEnabled:!dictBool(cur, @"running")];
+    BOOL canChoose = cur && !dictBool(cur, @"busy") && !dictBool(cur, @"running") && !dictSub(cur, @"pending_approval") && !dictSub(cur, @"pending_question");
+    [providerChoice setEnabled:canChoose];
+    [modelChoice setEnabled:canChoose];
+    [effortChoice setEnabled:canChoose];
     [modelIDs release];
     modelIDs = [mIDs retain];
     if (selMenuIdx >= 0 && selMenuIdx < [modelChoice numberOfItems]) {
@@ -4678,6 +4921,12 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
                  label:fullAcc ? @"Full Access · Lock" : @"Safe Mode"
               selected:fullAcc
                palette:p];
+
+    [gitButton configure:@"Git & Worktrees" label:@"Git" selected:NO palette:p];
+    if (hidden || ![curID isEqual:lastSyncedDraftThreadID] || ![dictArr(cur, @"attached_folders") containsObject:gitPath ?: @""]) {
+        gitRequest = 0;
+        if (gitSheet && gitSheet == [LMReview activeIn:window]) [gitSheet cancel:self];
+    }
 
     // Update Attached Folder Chips
     for (NSButton *b in folderButtons) [b removeFromSuperview];
@@ -4934,7 +5183,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [fileMenu addItem:[NSMenuItem separatorItem]];
     [fileMenu addItemWithTitle:@"Export Markdown…" action:@selector(exportMarkdown:) keyEquivalent:@"E"];
     [fileMenu addItem:[NSMenuItem separatorItem]];
-    [fileMenu addItemWithTitle:@"Close Thread" action:@selector(closeActiveThreadMenu:) keyEquivalent:@"w"];
+    [fileMenu addItemWithTitle:@"Close Window" action:@selector(performClose:) keyEquivalent:@"w"];
 
     NSMenu *editMenu = LMSubmenu(bar, @"Edit");
     [editMenu addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
@@ -4950,6 +5199,9 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSMenu *threadMenu = LMSubmenu(bar, @"Thread");
     [threadMenu addItemWithTitle:@"Send / Stop" action:@selector(sendOrStop:) keyEquivalent:@""];
     [threadMenu addItemWithTitle:@"Dictate Prompt" action:@selector(dictatePrompt:) keyEquivalent:@"D"];
+    [threadMenu addItemWithTitle:@"Git & Worktrees…" action:@selector(showGit:) keyEquivalent:@"G"];
+    [threadMenu addItemWithTitle:@"Archive Thread" action:@selector(archiveThread:) keyEquivalent:@"Y"];
+    [threadMenu addItemWithTitle:@"Delete Thread…" action:@selector(deleteThread:) keyEquivalent:@""];
     [threadMenu addItemWithTitle:@"Branch Conversation" action:@selector(branchConversation:) keyEquivalent:@"B"];
     [threadMenu addItemWithTitle:@"Toggle Full Access…" action:@selector(toggleSafetyMode:) keyEquivalent:@""];
 
@@ -5079,12 +5331,6 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"open_settings" forKey:@"op"]];
 }
 
-- (void)closeActiveThreadMenu:(id)sender {
-    AssistantWindowController *c = [self primaryController];
-    NSDictionary *t = c ? [c currentThread] : nil;
-    if (c && t) [c closeTabID:dictInt(t, @"numeric_id")];
-}
-
 - (void)searchThreadsMenu:(id)sender {
     AssistantWindowController *c = [self primaryController];
     if (c && c->sidebar) [c->sidebar searchTabs:sender];
@@ -5191,6 +5437,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         dictStr(t, @"model"), @"model",
         dictStr(t, @"model_label"), @"model_label",
         dictStr(t, @"effort"), @"effort",
+        [NSNumber numberWithBool:c && [c->effortChoice isEnabled]], @"effort_enabled",
         dictStr(t, @"mode"), @"mode",
         dictStr(t, @"status"), @"status_text",
         [NSNumber numberWithBool:dictBool(t, @"running")], @"running",

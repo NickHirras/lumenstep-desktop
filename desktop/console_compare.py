@@ -68,8 +68,8 @@ def _selected(broker, catalog, question, indexes):
     _check_question(question)
     if len(indexes) not in (2, 3):
         raise ValueError('Choose two or three models.')
-    if broker.personal and len(broker.threads) + len(indexes) > 40:
-        raise ValueError('Close unused conversations in Assistant to make room for this comparison.')
+    if broker.personal and broker.open_thread_count() + len(indexes) > 40:
+        raise ValueError('Archive unused conversations in Assistant to make room for this comparison.')
     options = {str(i): row for i, row in enumerate(catalog['options'])}
     if any(i not in options for i in indexes):
         raise ValueError(_CHANGED)

@@ -1,0 +1,216 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Persistent, reversible Assistant thread archiving and busy-setting guards."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import testenv
+testenv.isolate()
+
+from assistant_broker import AssistantBroker
+from assistant_drivers import BaseTurnHandle
+
+
+class AssistantArchiveTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.home = self.root / 'home'
+        self.runtime = self.root / 'run'
+        self.home.mkdir()
+        self.runtime.mkdir(mode=0o700)
+        self.threads_path = self.home / 'threads.json'
+        self.enterContext(patch.dict(os.environ, {'HOME': str(self.home), 'LUMEN_ASSISTANT_TEST': '1'}))
+
+    def broker(self, *, existing: dict | None = None) -> AssistantBroker:
+        if existing is not None:
+            self.threads_path.write_text(json.dumps(existing), encoding='utf-8')
+        broker = AssistantBroker(
+            runtime_dir=self.runtime, out_dir=self.runtime, home_dir=self.home, personal=True,
+            pref_path=self.home / 'prefs.json', threads_path=self.threads_path,
+        )
+        self.addCleanup(broker.shutdown)
+        return broker
+
+    def test_archive_restore_persists_drafts_history_and_selection(self):
+        broker = self.broker()
+        first = broker._find_thread_locked(broker.active_thread_id)
+        first.update(title='Saved work', draft_text='keep this draft', messages=[
+            {'id': 'm1', 'role': 'user', 'text': 'keep this history'},
+        ], remote_session_id='provider-session', attached_folders=[str(self.home)])
+        broker._create_thread_locked(title='Next')
+        next_id = broker.active_thread_id
+
+        broker._dispatch_ui_op({'op': 'set_archived', 'thread_id': next_id, 'archived': True})
+        self.assertEqual(broker.active_thread_id, first['id'])
+        state = broker.ui_state_payload()
+        self.assertEqual(len(state['threads']), 2)
+        self.assertTrue(next(t for t in state['threads'] if t['id'] == next_id)['archived'])
+        with self.assertRaisesRegex(ValueError, 'Restore this conversation'):
+            broker.send_prompt(next_id, 'continue', console_revision='stale')
+        self.assertEqual(json.loads(self.threads_path.read_text())['active_thread_id'], first['id'])
+
+        broker._dispatch_ui_op({'op': 'set_archived', 'thread_id': first['id'], 'archived': True})
+        replacement_id = broker.active_thread_id
+        self.assertNotIn(replacement_id, (first['id'], next_id))
+        self.assertEqual(broker.ui_state_payload()['active_thread_id'], replacement_id)
+        self.assertEqual(len(broker.threads), 3)
+        broker.shutdown()
+        restarted = self.broker()
+        self.assertEqual(restarted.active_thread_id, replacement_id)
+        self.assertEqual(sum(bool(t['archived']) for t in restarted.threads), 2)
+        restored = next(t for t in restarted.threads if t['id'] == first['id'])
+        self.assertEqual((restored['draft_text'], restored['messages'][0]['text']),
+                         ('keep this draft', 'keep this history'))
+        self.assertEqual((restored['remote_session_id'], restored['attached_folders']),
+                         ('provider-session', [str(self.home)]))
+
+        restarted._dispatch_ui_op({'op': 'set_archived', 'thread_id': first['id'], 'archived': False})
+        self.assertEqual(restarted.active_thread_id, first['id'])
+        self.assertFalse(next(t for t in restarted.ui_state_payload()['threads'] if t['id'] == first['id'])['archived'])
+
+    def test_startup_falls_back_to_first_unarchived_and_legacy_defaults_active(self):
+        saved = {'active_thread_id': 'old', 'threads': [
+            {'id': 'old', 'archived': True, 'messages': []},
+            {'id': 'open', 'messages': []},
+        ]}
+        broker = self.broker(existing=saved)
+        self.assertEqual(broker.active_thread_id, 'open')
+        self.assertEqual([t['archived'] for t in broker.threads], [True, False])
+        broker.shutdown()
+
+        all_archived = self.broker(existing={'active_thread_id': 'old', 'threads': [
+            {'id': 'old', 'archived': True, 'messages': []},
+        ]})
+        self.assertEqual(len(all_archived.threads), 2)
+        self.assertFalse(all_archived._find_thread_locked(all_archived.active_thread_id)['archived'])
+
+    def test_archive_and_select_reject_busy_threads(self):
+        broker = self.broker()
+        thread = broker._find_thread_locked(broker.active_thread_id)
+        tid = thread['id']
+        broker._turn_handles[tid] = BaseTurnHandle()  # pending before worker state changes
+        broker._dispatch_ui_op({'op': 'set_archived', 'thread_id': tid, 'archived': True})
+        self.assertFalse(thread['archived'])
+        broker._turn_handles.clear()
+        thread['running'] = False
+        thread['_recognizing'] = True
+        broker._dispatch_ui_op({'op': 'set_archived', 'thread_id': tid, 'archived': True})
+        self.assertFalse(thread['archived'])
+        thread.pop('_recognizing')
+        thread['running'] = True
+        broker._dispatch_ui_op({'op': 'close_thread', 'thread_id': tid, 'idle_only': True})
+        self.assertIsNotNone(broker._find_thread_locked(tid))
+        thread['running'] = False
+        with patch.object(broker.voice, 'snapshot', return_value={'thread_id': tid, 'state': 'recording'}):
+            broker._dispatch_ui_op({'op': 'set_archived', 'thread_id': tid, 'archived': True})
+        self.assertFalse(thread['archived'])
+        broker._turn_handles.clear()
+        thread['running'] = True
+        broker._dispatch_ui_op({'op': 'set_archived', 'thread_id': tid, 'archived': True})
+        self.assertFalse(thread['archived'])
+        broker._turn_handles.clear()
+        thread['running'] = False
+        broker._dispatch_ui_op({'op': 'close_thread', 'thread_id': tid, 'idle_only': True})
+        self.assertIsNone(broker._find_thread_locked(tid))
+        self.assertNotEqual(broker.active_thread_id, tid)
+        saved = json.loads(self.threads_path.read_text())
+        self.assertEqual(saved['active_thread_id'], broker.active_thread_id)
+
+    def test_provider_model_and_effort_are_unchanged_while_handle_is_pending(self):
+        broker = self.broker()
+        thread = broker._find_thread_locked(broker.active_thread_id)
+        tid = thread['id']
+        initial = (thread['provider'], thread['model'], thread['effort'])
+        broker._turn_handles[tid] = BaseTurnHandle()
+        with patch.object(broker, '_choose_provider_locked') as choose, \
+                patch.object(broker, '_resolve_model_and_effort_locked', side_effect=AssertionError('changed')):
+            broker._dispatch_ui_op({'op': 'set_provider', 'thread_id': tid, 'provider': 'codex'})
+            broker._dispatch_ui_op({'op': 'set_model', 'thread_id': tid, 'model': 'different'})
+            broker._dispatch_ui_op({'op': 'set_effort', 'thread_id': tid, 'effort': 'high'})
+        choose.assert_not_called()
+        self.assertEqual((thread['provider'], thread['model'], thread['effort']), initial)
+
+    def test_failed_save_rolls_back_archiving_and_personal_off_is_not_persisted(self):
+        broker = self.broker()
+        tid = broker.active_thread_id
+        with patch.object(broker, '_save_threads_locked', return_value=False):
+            broker._dispatch_ui_op({'op': 'set_archived', 'thread_id': tid, 'archived': True})
+        self.assertFalse(broker._find_thread_locked(tid)['archived'])
+        self.assertEqual(broker.active_thread_id, tid)
+
+        preview = AssistantBroker(
+            runtime_dir=self.runtime / 'preview', out_dir=self.runtime / 'preview', home_dir=self.home,
+            personal=False, pref_path=self.home / 'preview-prefs.json',
+            threads_path=self.home / 'preview-threads.json',
+        )
+        self.addCleanup(preview.shutdown)
+        preview_id = preview.active_thread_id
+        preview._dispatch_ui_op({'op': 'set_archived', 'thread_id': preview_id, 'archived': True})
+        self.assertTrue(preview._find_thread_locked(preview_id)['archived'])
+        self.assertFalse((self.home / 'preview-threads.json').exists())
+
+    def test_git_scope_rechecked_on_reply_and_terminal_handoff(self):
+        broker = self.broker()
+        tid = broker.active_thread_id
+        thread = broker._find_thread_locked(tid)
+        first = self.home / 'first'
+        second = self.home / 'Project $(sample)'
+        first.mkdir()
+        second.mkdir()
+        for folder in (first, second):
+            broker._dispatch_ui_op(dict(op='attach_folder', thread_id=tid, path=str(folder)))
+        self.assertEqual(thread['cwd'], str(first))
+
+        def revoke(path):
+            broker._dispatch_ui_op(dict(op='remove_folder', thread_id=tid, path=path))
+            return dict(ok=True, branch='private')
+
+        with patch.object(broker, '_reply') as reply, patch('assistant_git.inspect_repository', side_effect=revoke):
+            broker._git_slots.acquire()
+            broker._inspect_git(None, tid, str(first), 1)
+            self.assertFalse(reply.call_args.args[1]['ok'])
+            self.assertNotIn('private', repr(reply.call_args))
+        self.assertNotIn(str(first), broker._get_thread_allowed_folders(tid))
+        self.assertEqual(thread['cwd'], str(second))
+        with patch.object(broker, 'desktop', Mock()) as desktop:
+            with self.assertRaises(ValueError):
+                broker._open_worktrees(tid, str(first))
+            desktop.open.assert_not_called()
+            broker._open_worktrees(tid, str(second))
+            desktop.open.assert_called_once_with('Terminal', args=[
+                '-e', '/usr/bin/lumen', 'dev', 'git', 'worktrees', str(second)])
+            broker.set_presentation_hidden(True)
+            with self.assertRaises(ValueError):
+                broker._open_worktrees(tid, str(second))
+
+    def test_delete_is_separate_and_failed_save_preserves_checkpoint(self):
+        broker = self.broker()
+        tid = broker.active_thread_id
+        with patch.object(broker.checkpoints, 'forget_thread') as forget:
+            with patch.object(broker, '_save_threads_locked', return_value=False):
+                broker._dispatch_ui_op(dict(op='close_thread', thread_id=tid, idle_only=True))
+            self.assertEqual(tid, broker.active_thread_id)
+            forget.assert_not_called()
+            broker._dispatch_ui_op(dict(op='close_thread', thread_id=tid, idle_only=True))
+            forget.assert_called_once_with(tid)
+            self.assertNotEqual(tid, broker.active_thread_id)
+
+    def test_reopen_keeps_all_saved_threads(self):
+        saved_threads = [{'id': f't-{n}', 'archived': n < 40, 'messages': []} for n in range(41)]
+        broker = self.broker(existing={'active_thread_id': 't-40', 'threads': saved_threads})
+        self.assertEqual(len(broker.threads), 41)
+        self.assertEqual(broker.open_thread_count(), 1)
+        self.assertEqual(broker.active_thread_id, 't-40')
+
+
+if __name__ == '__main__':
+    unittest.main()

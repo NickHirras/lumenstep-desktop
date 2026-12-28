@@ -10,6 +10,10 @@
 - (void)closeTabID:(NSInteger)key;
 - (void)tabSidebarLayoutChanged:(LMTabSidebar *)sidebar;
 @optional
+// Opt in to reversible close. Archived tabs follow open tabs in setIDs:.
+// Choosing one restores it through selectTabID:. Search includes both groups.
+- (BOOL)canArchiveTabID:(NSInteger)key;
+- (BOOL)isArchivedTabID:(NSInteger)key;
 // Implement for icon-based collapsed tabs. A nil result shows the document symbol.
 - (NSImage *)tabIconForID:(NSInteger)key;
 // Additional searchable context, such as a URL or file path.
@@ -19,7 +23,9 @@
 // The owner supplies unique integer occurrence IDs, independent of URLs or titles.
 @interface LMTabSidebar : NSView <LMTransitionLayout, NSTextFieldDelegate> {
     id<LMTabSidebarDelegate> owner;
-    LMBarButton *pin, *create, *find;
+    LMBarButton *pin, *create, *find, *archiveHeading;
+    NSUInteger openCount;
+    BOOL showingArchive;
     LMBarField *query;
     NSTextField *summary;
     NSArray *matches;

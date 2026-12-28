@@ -25,9 +25,8 @@ def _source(broker, tid, revision):
         raise ValueError(scope['problem'])
     if scope['revision'] != revision:
         raise ValueError(_CHANGED)
-    # The broker persists the 40 newest threads. Never silently evict another one.
-    if broker.personal and len(broker.threads) >= 40:
-        raise ValueError('Close an unused conversation in Assistant before branching.')
+    if broker.personal and broker.open_thread_count() >= 40:
+        raise ValueError('Archive an unused conversation in Assistant before branching.')
     return thread, scope
 
 
