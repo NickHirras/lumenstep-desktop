@@ -29,7 +29,7 @@ opts=(--rm --init --network=none
 if [[ $mode == test ]]; then
     for suite in test test-local-recovery; do
         podman run "${opts[@]}" -v "$PWD/build/contacts:/out" "$image" \
-            xvfb-run -a -s '-screen 0 1440x960x24' bash "/demo/$suite"
+            xvfb-run -a -s '-noreset -screen 0 1440x960x24' bash "/demo/$suite"
     done
     exit 0
 fi

@@ -7,6 +7,7 @@ cd /out
 convert -size 160x160 radial-gradient:'#4a90e2-#1e3a6d' \
     -fill '#ffffff' -draw 'circle 80,62 80,36' \
     -fill '#ffffff' -draw 'ellipse 80,140 46,38 0,360' \
+    -resize 4000x4000 -depth 8 \
     /tmp/sample-avatar.png
 
 cat >/tmp/clara.vcf <<'EOF'
@@ -116,11 +117,14 @@ grep -q 'Contacts view: 3 visible' run.log
 import -window "$win" favorites.png
 click 83 136
 
+used() { awk '/^VmRSS/ {print $2}' "/proc/$pid/status"; }
+before=$(used)
 # Edit Alex Parker: assign Family group + attach custom photo avatar
 click 1038 114
 click 540 628
 click 1028 114
 panel_open 'Choose Contact Photo' '/tmp/sample-avatar.png'
+for _ in {1..50}; do grep -q 'Contact photo staged: /tmp/sample-avatar.png' run.log && break; sleep .1; done
 grep -q 'Contact photo staged: /tmp/sample-avatar.png' run.log
 click 1020 696
 grep -q 'Contact saved: Alex Parker' run.log
@@ -178,6 +182,11 @@ pid=$!
 win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Contacts$' | head -1)
 grep -q 'Contacts view: 14 visible' restart.log
 xdotool windowfocus "$win" sleep .35
+import -window "$win" restart.png
+# Alex's 4000 × 4000 photo is 64 MB decoded. Only what is drawn of it is kept.
+after=$(used)
+echo "Memory without and with a large photo in the list: $before kB, $after kB"
+((after - before < 24000)) || { echo 'Contacts kept the whole photo in memory' >&2; exit 1; }
 # Verify Clara Lind survived via quick search
 click 317 50
 xdotool type --delay 55 'clara'

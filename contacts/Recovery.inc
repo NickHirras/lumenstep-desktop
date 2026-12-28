@@ -324,7 +324,7 @@
         if ([photo isKindOfClass:[NSData class]]) {
             pendingPhotoData = [photo copy];
             pendingPhotoType = [jsonString(draft,@"type") copy];
-            pendingPhotoImage = [[NSImage alloc] initWithData:photo];
+            pendingPhotoImage = [avatarPhoto(photo) retain];
         }
     }
     uncertain = jsonBool(draft,@"unknown");
