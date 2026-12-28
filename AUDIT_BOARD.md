@@ -9,8 +9,8 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 | Wave | Slice | Covers | Status |
 | --- | --- | --- | --- |
 | 1A | Foundation | `kit`, `theme`, `wayland`, `gallery` | Merged |
-| 1B | Settings and hardware state | System Settings, Quick Settings, power, sound, network, displays, media keys | In progress |
-| 2A | Shell | Dock, launcher, panel, notifications, switcher, widgets, capture, clipboard, session, greeter | Waiting for 1B |
+| 1B | Settings and hardware state | System Settings, Quick Settings, power, sound, network, displays, media keys | Merged |
+| 2A | Shell | Dock, launcher, panel, notifications, switcher, widgets, capture, clipboard, session, greeter | In progress |
 | 2B | Assistant and automation | Assistant, actions, MCP, console, dictation, captions | In progress |
 | 2C | Files and Preview | `files`, `open`, `preview`, `restore` | In progress |
 | 2D | People and accounts | `mail`, `contacts`, `calendar`, `google` | In progress |
@@ -36,12 +36,26 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Menus** left a surface behind each time they opened, and one that the desktop dismissed could take the app down. Covered by `wayland/popup-test.m`.
 - **Choosing a large photo in an Open panel** stopped the app for a third of a second, and the panel kept every photo it had shown in memory. Covered by `theme/tests/panel.sh` and `kit/disk-test.m`.
 
+### Settings and hardware state (1B)
+
+- **The brightness slider** jumped to the new value, back to the old one, then forward again. One rule in `desktop/live_values.py` now decides what the panel, Quick Settings, System Settings and the keys show for brightness, volume, mute, sound device, Wi-Fi, Bluetooth and power mode, so they also agree with each other. Covered by `desktop/test_live_values.py` and `desktop/level-test.m`.
+- **Dragging a slider** changed nothing until the hand let go. It is now heard and seen at once, every 40 ms, and always ends where it was let go.
+- **A session helper that hangs** made each step of a slider wait a quarter of a second and opened an error window for each. There is now one plain message and the slider returns to the true level.
+- **One failed reading** stopped the panel's status for the rest of the session. The next reading now follows.
+- **The Auto-rotate tile** also started Dictation, and the Dictation tile did nothing.
+- The panel no longer waits for the battery service on its main loop.
+
 ## Redesigned
 
-Nothing merged yet.
+- **Settings → Network** was a menu of percentages and security codes beside a password field that was always there. It now looks for networks by itself, and each has its own row with **Connect**, **Join…** or **Forget…**. The password is asked for under the network it belongs to.
+- **Settings → Power** groups its settings by purpose, in plain words, and Quick Settings uses the same words. Searching for the old names still finds them.
 
 ## Open
 
 - Files keeps the contents and full-size pictures of what it has shown in memory (2C has it).
 - The theme checks a few files four times a second in every app. It is cheap, but could wait for a change instead.
 - The print notice redraws ten times a second even when its window is behind others.
+
+- Applying a display layout, two clipboard buttons and switching auto-rotate still work on the panel's main loop, each with a short limit.
+- "Managed by TLP" is still shown on the Power page of a computer that uses it.
+- The Power page says both "Suspend" and "Sleep" for the same thing.
