@@ -3878,11 +3878,24 @@ static NSArray *bundledProfileAvatars(void) {
     NSString *kind=text(request,@"kind");
     return [kind isEqual:@"pin"] || [kind isEqual:@"passkey"];
 }
+- (NSString *)question { return [NSString stringWithFormat:@"Pair with “%@”?",text(request,@"deviceName")]; }
+- (NSString *)explanation {
+    if ([text(request,@"source") isEqual:@"casting"])
+        return @"It is showing 4 digits. Type them here.";
+    return [self needsInput] ? @"Enter the pairing code shown on the device."
+        : @"Confirm that this code matches the one displayed on your device.";
+}
+// The words and the code are drawn, so this is how a screen reader comes by them.
+- (NSString *)accessibilityLabel { return [self question]; }
+- (NSString *)accessibilityHelp {
+    NSString *code=[self needsInput] ? @"" : text(request,@"displayCode");
+    return [code length] ? [NSString stringWithFormat:@"%@ %@",[self explanation],code] : [self explanation];
+}
 - (NSRect)cardRect {
     CGFloat w=MIN(420,MAX(280,NSWidth([self bounds])-32));
     CGFloat x=floor((NSWidth([self bounds])-w)/2);
     BOOL hasCode=[text(request,@"displayCode") length]>0;
-    CGFloat h=([self needsInput] ? 218 : (hasCode ? 232 : 176));
+    CGFloat h=([self needsInput] ? 192 : (hasCode ? 232 : 176));
     return NSMakeRect(x,offset,w,h);
 }
 - (void)positionControls {
@@ -3894,7 +3907,7 @@ static NSArray *bundledProfileAvatars(void) {
     [cancelBtn setFrame:NSMakeRect(NSMinX(box)+pad,by,btnW,34)];
     [pairBtn setFrame:NSMakeRect(NSMinX(box)+pad+btnW+10,by,btnW,34)];
     if (pinField) {
-        [pinField setFrame:NSMakeRect(NSMinX(box)+pad,NSMinY(box)+122,inner,32)];
+        [pinField setFrame:NSMakeRect(NSMinX(box)+pad,NSMinY(box)+94,inner,32)];
     }
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
@@ -3920,12 +3933,13 @@ static NSArray *bundledProfileAvatars(void) {
     if (!displayOnly) [self addSubview:pairBtn];
     if ([self needsInput]) {
         pinField=[[LMLabeledField alloc] initWithFrame:NSMakeRect(0,0,200,32)];
-        [[pinField cell] setPlaceholderString:[text(req,@"source") isEqual:@"casting"] ? @"4-digit AirPlay code" : ([text(req,@"kind") isEqual:@"passkey"] ? @"6-digit passkey" : @"PIN code")];
+        [[pinField cell] setPlaceholderString:[text(req,@"source") isEqual:@"casting"] ? @"4 digits" : ([text(req,@"kind") isEqual:@"passkey"] ? @"6-digit passkey" : @"PIN code")];
         [pinField setDelegate:self];
         [pinField setTarget:self];
         [pinField setAction:@selector(submitPin:)];
         [self addSubview:pinField];
         pairFocused=YES;
+        [pairBtn setKeyEquivalent:@"\r"];
         [[self window] makeFirstResponder:pinField];
     } else {
         // Safe default on passkey confirmation: Cancel holds focus first.
@@ -3985,6 +3999,7 @@ static NSArray *bundledProfileAvatars(void) {
     if (ch=='\t' || ch==NSBackTabCharacter) {
         pairFocused=!pairFocused;
         if ([self needsInput] && pinField) {
+            [pairBtn setKeyEquivalent:pairFocused ? @"\r" : @""];
             [[self window] makeFirstResponder:pairFocused ? (NSView *)pinField : self];
         }
         [self setNeedsDisplay:YES];
@@ -4005,6 +4020,7 @@ static NSArray *bundledProfileAvatars(void) {
         }
         if (![[[self window] firstResponder] isKindOfClass:[NSText class]]) {
             pairFocused=YES;
+            [pairBtn setKeyEquivalent:@"\r"];
             [[self window] makeFirstResponder:pinField];
             [self setNeedsDisplay:YES];
         }
@@ -4050,12 +4066,8 @@ static NSArray *bundledProfileAvatars(void) {
     CGFloat x=NSMinX(box)+pad, inner=NSWidth(box)-pad*2, y=NSMinY(box)+pad;
     int catIcon=[text(request,@"source") isEqual:@"casting"] ? 20 : ([text(request,@"source") isEqual:@"continuity"] ? 16 : 15);
     drawCategory(catIcon,x,y+2,p.accentText);
-    NSString *title=[NSString stringWithFormat:@"Pair with “%@”?",text(request,@"deviceName")];
-    LMLabel(title,x+30,y,inner-30,16,YES,p.ink);
-    NSString *desc=[self needsInput] ?
-        @"Enter the pairing code shown on the device." :
-        @"Confirm that this code matches the one displayed on your device.";
-    aboutDrawWrapped(desc,NSMakeRect(x+30,y+26,inner-30,36),LMFont(12,NO),LMRawColor(p.muted),NSLeftTextAlignment);
+    LMLabel([self question],x+30,y,inner-30,16,YES,p.ink);
+    aboutDrawWrapped([self explanation],NSMakeRect(x+30,y+26,inner-30,36),LMFont(12,NO),LMRawColor(p.muted),NSLeftTextAlignment);
 
     NSString *code=text(request,@"displayCode");
     if ([code length] && ![self needsInput]) {
@@ -4072,7 +4084,8 @@ static NSArray *bundledProfileAvatars(void) {
         LMDrawTabularString(code,NSMakePoint(round(NSMidX(codePlate)-sz.width/2),round(NSMidY(codePlate)-sz.height/2)),attrs);
     }
 
-    NSButton *focusedBtn=pairFocused ? pairBtn : cancelBtn;
+    // Where a code is typed, the field has the keyboard and shows it itself. Return there is Pair.
+    NSButton *focusedBtn=!pairFocused ? cancelBtn : ([self needsInput] ? nil : pairBtn);
     if (focusedBtn && [focusedBtn superview]) {
         [LMColorAccent() setStroke];
         NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect([focusedBtn frame],-2,-2) xRadius:9 yRadius:9];

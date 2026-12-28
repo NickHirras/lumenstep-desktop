@@ -423,6 +423,26 @@ def check_casting(d):
         assert f'Forget “{name}”?' in words and f'To cast to it again, you will have to {again}.' in words, words
         page.shot('casting-forget')
         d.key('Escape')
+    # The code a device shows is asked for in a sheet, whose words are drawn. A screen reader hears them too.
+    page.show(casting=dict(casting, devices=devices, pairingRequest=dict(id=3, source='casting', kind='pin', deviceName='Living Room TV')))
+    asked = d.node('Pair with “Living Room TV”?')
+    assert asked.get_role() == Atspi.Role.DIALOG, asked.get_role_name()
+    assert asked.get_description() == 'It is showing 4 digits. Type them here.', asked.get_description()
+    d.focused('4 digits')
+    page.shot('casting-code')
+    d.type('4829')
+    expect(d.press('Return'), 'casting.pairing.reply', [3, True, '4829'])
+    # Return answers with the button that has the ring: Pair from the field, Cancel after Tab.
+    page.show(casting=dict(casting, devices=devices, pairingRequest=dict(id=5, source='casting', kind='pin', deviceName='Living Room TV')))
+    d.type('48')
+    assert not d.press('Tab')
+    page.shot('casting-code-cancel')
+    expect(d.press('Return'), 'casting.pairing.reply', [5, False, ''])
+    page.show(casting=dict(casting, devices=devices), bluetooth=dict(
+        pairingRequest=dict(id=4, source='bluetooth', kind='confirm', deviceName='Sample Phone', displayCode='482 913')))
+    asked = d.node('Pair with “Sample Phone”?')
+    assert asked.get_description().endswith(' 482 913'), asked.get_description()
+    page.show(bluetooth={})
     # Each device is pictured as what it is.
     page.show(casting=dict(casting, devices=[
         dict(devices[1], kind='tv', active=True), dict(devices[0], kind='computer'),
