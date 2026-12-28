@@ -36,6 +36,21 @@ class StoreDispatch(unittest.TestCase):
             self.service.handle.assert_not_called()
             self.assertFalse(self.marker.exists())
 
+    def test_apps_are_told_from_parts_and_named(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name, text in {
+                    'browser': '[Desktop Entry]\nType=Application\nName=Web\u202e Browser\n[Desktop Action new]\nName=New Window\n',
+                    'hidden': '[Desktop Entry]\nType=Application\nName=Helper\nNoDisplay=true\n',
+                    'one': '[Desktop Entry]\nType=Application\nName=Writer\n',
+                    'two': '[Desktop Entry]\nType=Application\nName=Calc\n'}.items():
+                Path(folder, name + '.desktop').write_text(text, encoding='utf-8')
+            found = providers.launchers(folder, f'browser-stable:amd64: {folder}/browser.desktop\n'
+                                                f'libhelper: {folder}/hidden.desktop\noffice: {folder}/one.desktop\n'
+                                                f'office: {folder}/two.desktop\ngone: {folder}/gone.desktop\n'
+                                                f'elsewhere: /etc/passwd\n')
+        names = providers.app_names([dict(package='paint', name='Paint')], found)
+        self.assertEqual(names, {'paint': 'Paint', 'browser-stable': 'Web Browser', 'office': ''})
+
     def test_offline_reads_inventory_only(self):
         with patch.object(providers, 'OFFLINE', True):
             self.assertEqual(self.call('catalog'), {'items': []})

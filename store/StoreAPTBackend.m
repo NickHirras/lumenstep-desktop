@@ -557,13 +557,17 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     [preview setDiskSummary:diskLine];
     [preview setRawOutput:output];
     if ([result status] || [errors count]) {
-        if (![errors count]) [errors addObject:[output length] ? output : @"APT could not calculate a plan. Reload the catalog."];
+        if (![errors count]) [errors addObject:[output length] ? output : @"Store could not work out what needs to change."];
     } else if (!([installs count] + [removes count] + [upgrades count])) {
-        [errors addObject:@"APT proposed no package changes. Reload the catalog and check the installed version."];
+        [errors addObject:@"Nothing needs to change. It may already be installed."];
     }
     [preview setOk:![errors count]];
     if ([errors count]) {
-        [preview setErrorMessage:[errors componentsJoinedByString:@"\n"]];
+        // What APT printed stays in rawOutput, for Show Details.
+        NSString *said = [errors componentsJoinedByString:@"\n"];
+        BOOL own = ![said hasPrefix:@"E: "] && ![said hasPrefix:@"Err:"] && ![said isEqual:output];
+        [preview setErrorMessage:[StoreValidators plainReason:output] ?: [StoreValidators plainReason:said] ?:
+            own ? said : @"Store could not work out what needs to change."];
     }
 }
 
@@ -1132,9 +1136,9 @@ static BOOL requiresSnapdInString(NSString *text) {
     } else if (devCode != 0 && devCode != 2 && devCode != 3) {
         NSString *out = trimWhitespace([devRes combinedOutput]);
         if (isBenignFwupdEnvironmentOutput(out)) {
-            statusMsg = @"The fwupd service is unavailable or no firmware-capable hardware is exposed in this environment.";
+            statusMsg = @"Store could not reach the service that updates devices. Restart the computer, then check again.";
         } else {
-            errorMsg = [out length] ? out : @"Could not query firmware devices from fwupd.";
+            errorMsg = @"Store could not read this computer’s devices. Restart the computer, then check again.";
         }
     }
 
@@ -1177,7 +1181,7 @@ static BOOL requiresSnapdInString(NSString *text) {
             NSString *out = trimWhitespace([upRes combinedOutput]);
             if (isBenignFwupdEnvironmentOutput(out)) {
                 if (![byId count]) {
-                    statusMsg = @"No updatable firmware devices were reported by fwupd.";
+                    statusMsg = @"Nothing in this computer gets its updates this way.";
                 }
             } else {
                 errorMsg = [out length] ? out : @"Could not inspect available firmware updates.";
@@ -1196,7 +1200,7 @@ static BOOL requiresSnapdInString(NSString *text) {
     [devices sortUsingFunction:compareFirmwareForDisplay context:NULL];
 
     if (offline && !statusMsg && !errorMsg) {
-        statusMsg = @"Offline mode: showing cached local firmware status. Online LVFS checks are disabled.";
+        statusMsg = @"You’re offline. This is what Store knew when it last checked.";
     }
 
     NSMutableDictionary *payload = [NSMutableDictionary dictionaryWithObjectsAndKeys:
@@ -1570,7 +1574,7 @@ static BOOL requiresSnapdInString(NSString *text) {
     // Run read-only apt-get -s install simulation for real dependency preview
     StoreTransactionPreview *preview = [[[StoreTransactionPreview alloc] init] autorelease];
     [preview setAction:@"install-deb"];
-    [preview setTitle:[NSString stringWithFormat:@"Install local package %@", [pkg name]]];
+    [preview setTitle:[NSString stringWithFormat:@"Install %@", [pkg name]]];
     [preview setTargetName:[pkg name]];
     [preview setTargetPath:realPath];
 
@@ -1578,7 +1582,7 @@ static BOOL requiresSnapdInString(NSString *text) {
     parseAptSimulation(simulation([preview action], realPath), preview);
     if (![digest isEqual:fileDigest(realPath, 512LL << 20)]) {
         [preview setOk:NO];
-        [preview setErrorMessage:@"The archive changed during inspection. Open the file again."];
+        [preview setErrorMessage:@"The file changed while Store was checking it. Open it again."];
     }
 
     [payload setObject:pkg forKey:@"package"];
@@ -1616,7 +1620,7 @@ static BOOL requiresSnapdInString(NSString *text) {
     if (![StoreValidators isValidPackageName:pkgName]) {
         [preview setTitle:@"Invalid package name"];
         [preview setOk:NO];
-        [preview setErrorMessage:@"That is not a valid package name."];
+        [preview setErrorMessage:@"Store doesn’t know an app by that name."];
         [self performSelectorOnMainThread:@selector(deliverPreview:) withObject:preview waitUntilDone:NO];
         [pool drain];
         return;
@@ -1627,7 +1631,7 @@ static BOOL requiresSnapdInString(NSString *text) {
     if (verb) {
         [preview setTitle:[NSString stringWithFormat:@"%@ %@", verb, pkgName]];
         parseAptSimulation(simulation(action, pkgName), preview);
-    } else [preview setErrorMessage:@"Unsupported package action."];
+    } else [preview setErrorMessage:@"Store can’t make this change."];
 
     [self performSelectorOnMainThread:@selector(deliverPreview:) withObject:preview waitUntilDone:NO];
     [pool drain];
@@ -1715,7 +1719,7 @@ static BOOL requiresSnapdInString(NSString *text) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     StoreTransactionPreview *preview = [[[StoreTransactionPreview alloc] init] autorelease];
     [preview setAction:@"upgrade-all"];
-    [preview setTitle:@"Update System Packages"];
+    [preview setTitle:@"Update System Software"];
     StoreTaskResult *result = simulation(@"upgrade-all", nil);
     parseAptSimulation(result, preview);
     // Kept back because the update would remove something. A package an
@@ -1795,7 +1799,7 @@ static BOOL requiresSnapdInString(NSString *text) {
 
     StoreTransactionPreview *preview = [[[StoreTransactionPreview alloc] init] autorelease];
     [preview setAction:@"add-repo"];
-    [preview setTitle:[NSString stringWithFormat:@"Add signed repository %@", repoId]];
+    [preview setTitle:[NSString stringWithFormat:@"Add the app source %@", repoId]];
     [preview setRepoId:repoId];
     [preview setRepoURI:uri];
     [preview setRepoSuite:suite];
@@ -1805,21 +1809,21 @@ static BOOL requiresSnapdInString(NSString *text) {
     NSString *digest = fileDigest(keyring, 1 << 20);
     if (![StoreValidators isValidRepoId:repoId]) {
         [preview setOk:NO];
-        [preview setErrorMessage:@"Repository ID must be 2–48 lowercase letters, digits, or hyphens."];
+        [preview setErrorMessage:@"The short name can have 2 to 48 lowercase letters, numbers and hyphens."];
     } else if (![StoreValidators isValidRepoURI:uri allowFile:allowFileRepos]) {
         [preview setOk:NO];
         [preview setErrorMessage:allowFileRepos
-            ? @"Repository URI must use https:// (or file:/// in this disposable test sandbox)."
-            : @"Repository URI must use https:// with no whitespace or special characters."];
+            ? @"The address must start with https:// (or file:/// in this test)."
+            : @"The address must start with https:// and have no spaces."];
     } else if (![StoreValidators isValidSuite:suite]) {
         [preview setOk:NO];
-        [preview setErrorMessage:@"Suite must be a valid suite name, such as stable."];
+        [preview setErrorMessage:@"Enter the release as its publisher writes it, such as stable."];
     } else if (![StoreValidators isValidComponents:components normalizedCSV:&normCSV]) {
         [preview setOk:NO];
-        [preview setErrorMessage:@"Specify one or more valid components (e.g. main or main contrib)."];
+        [preview setErrorMessage:@"Enter at least one section, such as main."];
     } else if (!digest) {
         [preview setOk:NO];
-        [preview setErrorMessage:@"An OpenPGP signing key file (.gpg or .asc) is required. Unauthenticated repositories are not permitted."];
+        [preview setErrorMessage:@"Choose the publisher’s key file (.gpg or .asc). Store needs it to check that downloads are genuine."];
     } else {
         [preview setDigest:digest];
         [preview setRepoComponents:normCSV];
@@ -1827,7 +1831,7 @@ static BOOL requiresSnapdInString(NSString *text) {
             arguments:[NSArray arrayWithObjects:@"--batch", @"--no-tty", @"--show-keys", @"--with-fingerprint", keyring, nil]];
         if (![[preview digest] isEqual:fileDigest(keyring, 1 << 20)] || [gpgRes status] != 0 || [[gpgRes stdoutString] rangeOfString:@"pub "].location == NSNotFound) {
             [preview setOk:NO];
-            [preview setErrorMessage:@"The selected signing key file does not contain a valid OpenPGP public key."];
+            [preview setErrorMessage:@"This file isn’t a key Store can use. Get the publisher’s key again."];
         } else {
             [preview setKeySummary:trimWhitespace([gpgRes stdoutString])];
             [preview setRawOutput:[NSString stringWithFormat:
@@ -1856,7 +1860,7 @@ static BOOL requiresSnapdInString(NSString *text) {
     StoreTransactionPreview *preview = [[[StoreTransactionPreview alloc] init] autorelease];
     [preview setAction:@"remove-repo"];
     [preview setRepoId:repoId];
-    [preview setTitle:[NSString stringWithFormat:@"Remove repository %@", repoId]];
+    [preview setTitle:[NSString stringWithFormat:@"Remove the app source %@", repoId]];
     if ([StoreValidators isValidRepoId:repoId])
         [preview setDigest:fileDigest(sourcePath(repoId), 1 << 20)];
     if ([preview digest]) {
@@ -1864,12 +1868,12 @@ static BOOL requiresSnapdInString(NSString *text) {
             encoding:NSUTF8StringEncoding error:NULL];
         [preview setRepoURI:source];
         [preview setOk:[source length] && [[preview digest] isEqual:fileDigest(sourcePath(repoId), 1 << 20)]];
-        if (![preview isOk]) [preview setErrorMessage:@"Source changed. Reload the catalog."];
+        if (![preview isOk]) [preview setErrorMessage:@"This source has changed. Reload, then try again."];
         [preview setRawOutput:[NSString stringWithFormat:
             @"Will remove /etc/apt/sources.list.d/lumen-store-%@.sources and its signing key, then refresh APT.", repoId]];
     } else {
         [preview setOk:NO];
-        [preview setErrorMessage:@"Invalid repository identifier."];
+        [preview setErrorMessage:@"Store can’t remove this source."];
     }
     [self performSelectorOnMainThread:@selector(deliverPreview:) withObject:preview waitUntilDone:NO];
     [pool drain];
@@ -1883,15 +1887,15 @@ static BOOL requiresSnapdInString(NSString *text) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     StoreTransactionPreview *preview = [[[StoreTransactionPreview alloc] init] autorelease];
     [preview setAction:@"fwupd-refresh"];
-    [preview setTitle:@"Check for firmware updates"];
-    [preview setTargetName:@"LVFS firmware metadata"];
+    [preview setTitle:@"Check for device updates"];
+    [preview setTargetName:@"the list of device updates"];
     BOOL offline = (getenv("LUMEN_STORE_OFFLINE") != NULL && strcmp(getenv("LUMEN_STORE_OFFLINE"), "1") == 0);
     if (![self isFwupdInstalled]) {
         [preview setOk:NO];
-        [preview setErrorMessage:@"fwupd is not installed. Install fwupd first to check for firmware updates."];
+        [preview setErrorMessage:@"Set up device updates first."];
     } else if (offline) {
         [preview setOk:NO];
-        [preview setErrorMessage:@"Offline mode is active. Reconnect to download fresh LVFS firmware metadata."];
+        [preview setErrorMessage:@"You’re offline. Connect, then check again."];
     } else {
         [preview setOk:YES];
         [preview setRawOutput:@"Will download signed firmware metadata from configured fwupd remotes (LVFS) via fwupdmgr refresh --force."];
@@ -1911,12 +1915,12 @@ static BOOL requiresSnapdInString(NSString *text) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     StoreTransactionPreview *preview = [[[StoreTransactionPreview alloc] init] autorelease];
     [preview setAction:@"fwupd-update"];
-    [preview setTitle:@"Update device firmware"];
+    [preview setTitle:@"Update a device"];
     [preview setFirmwareDeviceId:deviceId];
 
     if (![StoreValidators isValidFirmwareDeviceId:deviceId]) {
         [preview setOk:NO];
-        [preview setErrorMessage:@"Firmware device identifier failed validation."];
+        [preview setErrorMessage:@"Store can’t update this device."];
         [self performSelectorOnMainThread:@selector(deliverPreview:) withObject:preview waitUntilDone:NO];
         [pool drain];
         return;
@@ -1925,7 +1929,7 @@ static BOOL requiresSnapdInString(NSString *text) {
     NSDictionary *snap = [self queryFirmwareSnapshot];
     if (![[snap objectForKey:@"installed"] boolValue]) {
         [preview setOk:NO];
-        [preview setErrorMessage:@"fwupd is not installed."];
+        [preview setErrorMessage:@"Set up device updates first."];
     } else if ([[snap objectForKey:@"error"] length]) {
         [preview setOk:NO];
         [preview setErrorMessage:[snap objectForKey:@"error"]];
@@ -1936,13 +1940,13 @@ static BOOL requiresSnapdInString(NSString *text) {
         }
         if (!matched || ![matched hasUpdate]) {
             [preview setOk:NO];
-            [preview setErrorMessage:@"This firmware update is no longer available. Reload to check current device versions."];
+            [preview setErrorMessage:@"This update is no longer offered. Check for device updates again."];
         } else if (![StoreValidators isValidFirmwareVersion:[matched currentVersion]] ||
                    ![StoreValidators isValidFirmwareVersion:[matched updateVersion]]) {
             [preview setOk:NO];
-            [preview setErrorMessage:@"Firmware version metadata failed strict validation."];
+            [preview setErrorMessage:@"The details of this update don’t look right, so Store will not use it."];
         } else {
-            [preview setTitle:[NSString stringWithFormat:@"Update firmware for %@", [matched name]]];
+            [preview setTitle:[NSString stringWithFormat:@"Update %@", [matched name]]];
             [preview setTargetName:[matched name]];
             [preview setFirmwareDeviceId:[matched deviceId]];
             [preview setFirmwareVendor:[matched vendor]];
@@ -1973,12 +1977,12 @@ static BOOL requiresSnapdInString(NSString *text) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     StoreTransactionPreview *preview = [[[StoreTransactionPreview alloc] init] autorelease];
     [preview setAction:@"fwupd-update-all"];
-    [preview setTitle:@"Update all device firmware"];
+    [preview setTitle:@"Update all devices"];
 
     NSDictionary *snap = [self queryFirmwareSnapshot];
     if (![[snap objectForKey:@"installed"] boolValue]) {
         [preview setOk:NO];
-        [preview setErrorMessage:@"fwupd is not installed."];
+        [preview setErrorMessage:@"Set up device updates first."];
     } else if ([[snap objectForKey:@"error"] length]) {
         [preview setOk:NO];
         [preview setErrorMessage:[snap objectForKey:@"error"]];
@@ -2003,9 +2007,9 @@ static BOOL requiresSnapdInString(NSString *text) {
         NSString *plan = canonicalFirmwarePlan(updatable);
         if (![updatable count] || ![plan length]) {
             [preview setOk:NO];
-            [preview setErrorMessage:@"No firmware updates are currently available."];
+            [preview setErrorMessage:@"There are no device updates right now."];
         } else {
-            [preview setTitle:[NSString stringWithFormat:@"Update firmware for %lu devices",
+            [preview setTitle:[NSString stringWithFormat:@"Update %lu devices",
                 (unsigned long)[updatable count]]];
             [preview setTargetName:[NSString stringWithFormat:@"%lu devices", (unsigned long)[updatable count]]];
             [preview setFirmwareUpdateCount:[updatable count]];
@@ -2095,7 +2099,7 @@ static double monotonicSecondsNow(void) {
             NSString *stage = [payload substringFromIndex:6];
             if ([stage isEqual:@"verifying"]) {
                 [state setObject:[NSNumber numberWithInt:StoreTxPhaseVerifying] forKey:@"phase"];
-                [state setObject:@"Rechecking reviewed package plan…" forKey:@"step"];
+                [state setObject:@"Checking once more…" forKey:@"step"];
                 [state removeObjectForKey:@"lockHolder"];
             } else if ([stage isEqual:@"committing"]) {
                 [state setObject:[NSNumber numberWithBool:YES] forKey:@"committed"];
@@ -2105,13 +2109,13 @@ static double monotonicSecondsNow(void) {
                     [state setObject:[NSNumber numberWithInt:StoreTxPhaseApplying] forKey:@"phase"];
                 }
                 if (![[state objectForKey:@"step"] length] ||
-                    [[state objectForKey:@"step"] hasPrefix:@"Rechecking"]) {
-                    [state setObject:@"Starting package manager…" forKey:@"step"];
+                    [[state objectForKey:@"step"] hasPrefix:@"Checking once"]) {
+                    [state setObject:@"Starting…" forKey:@"step"];
                 }
             } else if ([stage isEqual:@"refreshing"]) {
                 [state setObject:[NSNumber numberWithBool:YES] forKey:@"committed"];
                 [state setObject:[NSNumber numberWithInt:StoreTxPhaseDownloading] forKey:@"phase"];
-                [state setObject:@"Refreshing signed APT package indexes…" forKey:@"step"];
+                [state setObject:@"Reading the software lists…" forKey:@"step"];
                 [state removeObjectForKey:@"lockHolder"];
             }
             return YES;
@@ -2131,7 +2135,7 @@ static double monotonicSecondsNow(void) {
                 : ([comm length] ? comm : @"another package manager");
             [state setObject:holder forKey:@"lockHolder"];
             [state setObject:[NSNumber numberWithInt:StoreTxPhaseWaitingLock] forKey:@"phase"];
-            [state setObject:[NSString stringWithFormat:@"Waiting for package lock held by %@", holder]
+            [state setObject:@"Waiting for another program to finish"
                       forKey:@"step"];
             return YES;
         }
@@ -2223,7 +2227,7 @@ static double monotonicSecondsNow(void) {
         }
         [state setObject:holder forKey:@"lockHolder"];
         [state setObject:[NSNumber numberWithInt:StoreTxPhaseWaitingLock] forKey:@"phase"];
-        [state setObject:[NSString stringWithFormat:@"Waiting for package lock held by %@", holder]
+        [state setObject:@"Waiting for another program to finish"
                   forKey:@"step"];
         return NO;
     }
@@ -2430,7 +2434,7 @@ static void consumeStreamLines(NSMutableData *pendingBytes,
             [NSNumber numberWithBool:NO], @"committed",
             [NSNumber numberWithInteger:0], @"completed",
             [NSNumber numberWithInteger:0], @"total",
-            usesPolkit ? @"Waiting for administrator password…" : @"Verifying reviewed package plan…", @"step",
+            usesPolkit ? @"Waiting for administrator password…" : @"Checking once more…", @"step",
             nil];
         NSMutableData *outPending = [NSMutableData data];
         NSMutableData *errPending = [NSMutableData data];

@@ -689,7 +689,7 @@ def _add_source(db, data, approved, progress, *, official=False, app=''):
         raise Problem('This source address is not supported.')
     if any(name == r.get_name() or url.rstrip('/') == (r.get_url() or '').rstrip('/')
            for r in db.list_remotes()):
-        raise Problem('A source with this name or address already exists. Check Repositories.')
+        raise Problem('A source with this name or address already exists. Check App Sources.')
     # Only accept the destination and signing key, never filesystem filters,
     # suggested dependency remotes or instructions from a downloaded file.
     remote = F.Remote.new(name)
@@ -717,7 +717,7 @@ def _add_source(db, data, approved, progress, *, official=False, app=''):
     db.drop_caches()
     added = db.get_remote_by_name(name)
     if added.get_url() != url or not added.get_gpg_verify():
-        raise Problem('Check Repositories to confirm the source was added.')
+        raise Problem('Check App Sources to confirm the source was added.')
     progress('Getting apps from ' + label + '…')
     try:
         db.update_appstream_sync(name, ARCH, None, None)
@@ -743,7 +743,7 @@ def _delete_source(db, item, approved):
     db.remove_remote(name)
     db.drop_caches()
     if any(r.get_name() == name for r in db.list_remotes()):
-        raise Problem('Couldn’t confirm the removal. Check Repositories.')
+        raise Problem('Couldn’t confirm the removal. Check App Sources.')
     return dict(message='Source removed.')
 
 
@@ -824,7 +824,7 @@ def _bundle(db, stream, approved, progress):
                          ' (' + GLib.format_size(found.get_download_size()) + ').']
                 break
             else:
-                raise Problem('A component is missing. Add the app’s source in Repositories and try again.')
+                raise Problem('A component is missing. Add the app’s source in App Sources and try again.')
         plan = _plan(f'Install {bundle.get_name()}?', '\n'.join(body), 'Install', target)
         if approved is None:
             return dict(plan=plan)

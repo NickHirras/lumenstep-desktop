@@ -39,7 +39,7 @@
 - (NSString *)packageID { return [edition objectForKey:@"name"] ?: name; }
 - (NSString *)provider { return [edition objectForKey:@"provider"] ?: @"apt"; }
 - (NSString *)sourceTitle {
-    if (!edition) return [self installsSnap] ? @"Snap via system packages" : @"System packages";
+    if (!edition) return [self installsSnap] ? @"System software from the Snap Store" : @"System software";
     if ([[self provider] isEqual:@"snap"]) return @"Snap Store";
     return [NSString stringWithFormat:@"%@ · Flatpak", [edition objectForKey:@"origin"] ?: @"Local"];
 }
@@ -77,11 +77,12 @@
 }
 - (NSString *)cardState {
     NSString *state = nil;
-    if (upgradable) state = [NSString stringWithFormat:@"Update  %@ → %@", [self installedVersion], [self version]];
-    else if (installed) state = [NSString stringWithFormat:@"Installed  %@", [self installedVersion]];
-    NSString *source = edition ? [self sourceTitle] : [self installsSnap] ? @"Installs via Snap" : nil;
+    if (upgradable) state = @"Update available";
+    else if (installed) state = @"Installed";
+    NSString *source = edition ? [self sourceTitle] : [self installsSnap] ? @"From the Snap Store" :
+        component ? @"System component" : nil;
     if (state) return source ? [NSString stringWithFormat:@"%@ · %@", source, state] : state;
-    if (source) return edition ? source : [NSString stringWithFormat:@"%@ · %@", source, [self categoryTitle]];
+    if (source) return edition || component ? source : [NSString stringWithFormat:@"%@ · %@", source, [self categoryTitle]];
     if ([self isPackageGroup] || !installedSizeKB) return [self categoryTitle];
     return [NSString stringWithFormat:@"%@   ·   %@", [self categoryTitle], [self formattedInstalledSize]];
 }
@@ -91,12 +92,20 @@
     [name release]; [displayName release]; [summary release]; [fullDescription release];
     [version release]; [installedVersion release]; [section release]; [architecture release];
     [maintainer release]; [homepage release]; [depends release]; [localDebPath release];
-    [debContents release]; [edition release]; [artwork release];
+    [debContents release]; [edition release]; [artwork release]; [appName release];
     [super dealloc];
 }
 - (NSString *)name { return name ?: @""; }
 - (void)setName:(NSString *)v { SET_COPY(name, v); }
-- (NSString *)displayName { return displayName ?: [self name]; }
+- (NSString *)displayName {
+    NSString *own = __atomic_load_n(&appName, __ATOMIC_ACQUIRE);
+    return own ?: displayName ?: [self name];
+}
+- (void)adoptAppName:(NSString *)v {
+    if (!appName && [v length]) __atomic_store_n(&appName, [v copy], __ATOMIC_RELEASE);
+}
+- (BOOL)isComponent { return component; }
+- (void)setComponent:(BOOL)v { component = v; }
 - (void)setDisplayName:(NSString *)v { SET_COPY(displayName, v); }
 - (NSString *)summary { return summary ?: @""; }
 - (void)setSummary:(NSString *)v { SET_COPY(summary, v); }
@@ -523,15 +532,57 @@
         case StoreCategorySystem: return @"System & Utilities";
         case StoreCategoryInstalled: return @"Installed";
         case StoreCategoryUpdates: return @"Updates";
-        case StoreCategoryRepositories: return @"Repositories";
-        case StoreCategoryLocalDeb: return @"Local Package";
-        case StoreCategoryAPT: return @"System Packages";
+        case StoreCategoryRepositories: return @"App Sources";
+        case StoreCategoryLocalDeb: return @"Open a File";
+        case StoreCategoryAPT: return @"System Software";
         case StoreCategorySnap: return @"Snap Store";
         case StoreCategoryFlatpak: return @"Flatpak";
-        case StoreCategoryFirmware: return @"Firmware";
+        case StoreCategoryFirmware: return @"Devices";
         case StoreCategoryOpens: return @"Apps for a File";
     }
     return @"Discover";
+}
+
++ (NSString *)nameForCategory:(StoreCategory)cat {
+    switch (cat) {
+        case StoreCategoryRepositories: return @"Repositories";
+        case StoreCategoryLocalDeb: return @"Local Package";
+        case StoreCategoryAPT: return @"System Packages";
+        case StoreCategoryFirmware: return @"Firmware";
+        default: return [self titleForCategory:cat];
+    }
+}
+
++ (NSString *)plainReason:(NSString *)output {
+    static NSString *const reasons[][2] = {
+        { @"No space left on device", @"There isn’t enough free space on this computer. Free up some space, then try again." },
+        { @"enough free space", @"There isn’t enough free space on this computer. Free up some space, then try again." },
+        { @"dpkg was interrupted", @"An earlier installation didn’t finish. Open Updates and choose Finish Installing first." },
+        { @"Could not get lock", @"Another program is installing software right now. Wait for it to finish, then try again." },
+        { @"Unable to lock", @"Another program is installing software right now. Wait for it to finish, then try again." },
+        { @"Unable to acquire the dpkg", @"Another program is installing software right now. Wait for it to finish, then try again." },
+        { @"does not match system", @"It was made for a different kind of computer." },
+        { @"Hash Sum mismatch", @"What was downloaded isn’t what the source promised, so it was not used. Check for updates, then try again." },
+        { @"NO_PUBKEY", @"The source couldn’t prove who it is, so it was not used." },
+        { @"is not signed", @"The source couldn’t prove who it is, so it was not used." },
+        { @"Temporary failure resolving", @"The download didn’t work. Check your internet connection, then try again." },
+        { @"Could not resolve", @"The download didn’t work. Check your internet connection, then try again." },
+        { @"Could not connect", @"The download didn’t work. Check your internet connection, then try again." },
+        { @"Unable to connect", @"The download didn’t work. Check your internet connection, then try again." },
+        { @"Network is unreachable", @"The download didn’t work. Check your internet connection, then try again." },
+        { @"Connection timed out", @"The download didn’t work. Check your internet connection, then try again." },
+        { @"Failed to fetch", @"The download didn’t work. Check your internet connection, then try again." },
+        { @"nmet dependencies", @"It needs other software that none of your app sources has." },
+        { @"held broken packages", @"It needs other software that none of your app sources has." },
+        { @"dependency problems", @"It needs other software that isn’t on this computer." },
+        { @"Unable to locate package", @"None of your app sources has it any more. Check for updates, then try again." },
+        { @"has no installation candidate", @"None of your app sources has it any more. Check for updates, then try again." },
+        { @"error processing", @"One of its own setup steps failed." },
+    };
+    if (![output length]) return nil;
+    for (NSUInteger i = 0; i < sizeof(reasons) / sizeof(*reasons); i++)
+        if ([output rangeOfString:reasons[i][0]].location != NSNotFound) return reasons[i][1];
+    return nil;
 }
 
 + (NSString *)humanDisplayNameForPackage:(NSString *)name {

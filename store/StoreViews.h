@@ -35,7 +35,7 @@
     StoreCategory activeCategory;
     NSArray *allPackages, *featuredPackages, *repositories;
     NSDictionary *packagesByName;
-    NSUInteger installedCount, upgradableCount;
+    NSUInteger installedCount, upgradableCount, appInstalledCount, shownComponents;
     NSArray *firmwareDevices;
     NSUInteger firmwareUpdateCount;
     NSString *firmwareStatus, *firmwareError;
@@ -47,10 +47,10 @@
 
     NSOperationQueue *workers;
     NSMutableDictionary *requests, *inventory, *sourceErrors, *sourceResults;
-    NSDictionary *appIDs, *sourceReview, *iconPaths, *iconBatch;
+    NSDictionary *appIDs, *appNames, *sourceReview, *iconPaths, *iconBatch;
     NSArray *remotes, *editions, *matches;
     NSString *preferredSource, *selectedChannel, *sourceProgress, *issueEdition;
-    BOOL submitAfterSearch, sourceApplying, showTechnical, showChannels, localReload, reloadEdition;
+    BOOL submitAfterSearch, sourceApplying, showTechnical, showLog, appsKnown, showChannels, localReload, reloadEdition;
     StorePackage *detailPackage;
     NSArray *detailScreenshots;
     NSString *screenshotStatus;
@@ -136,6 +136,8 @@
 - (void)updateAllFirmware:(id)sender;
 - (void)showActivity:(id)sender;
 - (void)updateStatus;
+- (void)offerLog;
+- (NSString *)countHint;
 - (void)updatePage;
 - (void)renderLiveTransactionOnPage;
 - (void)reconcileRecoveryWithCatalog;

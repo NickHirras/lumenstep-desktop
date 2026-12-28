@@ -181,7 +181,7 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
 }
 - (void)mergeApps:(NSMutableArray *)rows {
     NSDictionary *apps = [self availableApps];
-    NSUInteger installed = installedCount, updates = upgradableCount;
+    NSUInteger installed = appsKnown ? appInstalledCount : installedCount, updates = upgradableCount;
     NSMutableDictionary *groups = [NSMutableDictionary dictionary];
     BOOL searching = [searchQuery length] > 0;
     NSInteger mode = [filter selectedIndex];
@@ -350,7 +350,7 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
     } else if (flat && ![remotes count]) {
         [[page action:@"Add Flathub…" selector:@selector(addFlathub:) key:@"setup-flathub"
             icon:LMIconPlus primary:YES] setEnabled:[self canNavigate] && !needsReload];
-        [[page action:@"Open Source File…" selector:@selector(openLocal:) key:@"setup-file"
+        [[page action:@"Open a File…" selector:@selector(openLocal:) key:@"setup-file"
             icon:LMIconFolder primary:NO] setEnabled:[self canNavigate]];
     } else {
         [[page action:@"Try Again" selector:@selector(retrySource:) key:@"retry" icon:LMIconRefresh primary:YES]
@@ -378,31 +378,31 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
 - (void)showSourceSettings {
     BOOL enabled = [self canNavigate] && !needsReload;
     [page section:@"Preferred source"];
-    [page choice:@"preference" names:[NSArray arrayWithObjects:@"Automatic", @"System packages", @"Snap Store", @"Flatpak", nil]
+    [page choice:@"preference" names:[NSArray arrayWithObjects:@"Automatic", @"System software", @"Snap Store", @"Flatpak", nil]
         keys:[NSArray arrayWithObjects:@"auto", @"apt", @"snap", @"flatpak", nil] current:preferredSource
         selector:@selector(choosePreference:) enabled:enabled];
-    [page line:@"preference-note" text:@"When more than one source offers an app, Store shows the installed edition first. Changing this choice never replaces your apps."];
+    [page line:@"preference-note" text:@"When more than one source has an app, Store shows this one first, unless you already have the app. Changing it never replaces your apps."];
     [page section:@"Snap Store"];
     [page line:@"snap-status" text:[sourceErrors objectForKey:@"snap"] ?:
-        @"Search looks online for Snaps. Installed Snaps normally update automatically."];
+        @"Apps from here usually update by themselves."];
     [page section:@"Flatpak"];
     BOOL flathub = NO;
     for (NSDictionary *source in remotes) {
         if ([[source objectForKey:@"title"] isEqual:@"Flathub"]) flathub = YES;
         [page line:F(@"remote.%@", [source objectForKey:@"id"]) text:F(@"%@ · %@%@\n%@",
             [source objectForKey:@"title"], appScope(source),
-            [source objectForKey:@"enabled"] && ![[source objectForKey:@"enabled"] boolValue] ? @" · Disabled" : @"",
+            [source objectForKey:@"enabled"] && ![[source objectForKey:@"enabled"] boolValue] ? @" · Off" : @"",
             [source objectForKey:@"url"])];
         LMBarButton *button = [page action:@"Remove Source…" selector:@selector(deleteRemote:)
             key:F(@"forget.%@", [source objectForKey:@"id"]) icon:LMIconTrash primary:NO];
         [button setTag:[remotes indexOfObjectIdenticalTo:source]]; [button setEnabled:enabled];
     }
     [page line:@"flatpak-status" text:[sourceErrors objectForKey:@"flatpak"] ?:
-        @"Add Flathub for your account or open a .flatpakrepo file from a source you trust."];
+        @"Flathub has thousands of apps for Linux. You can also open a .flatpakrepo file from a source you trust."];
     [page beginActions];
     if (!flathub) [[page action:@"Add Flathub…" selector:@selector(addFlathub:) key:@"add-flathub"
         icon:LMIconPlus primary:NO] setEnabled:enabled];
-    [[page action:@"Open Source File…" selector:@selector(openLocal:) key:@"file-source" icon:LMIconFolder primary:NO]
+    [[page action:@"Open a File…" selector:@selector(openLocal:) key:@"file-source" icon:LMIconFolder primary:NO]
         setEnabled:enabled];
     [page endActions];
     for (NSString *provider in appProviders()) {
@@ -468,7 +468,7 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
             [action isEqual:@"add"] ? @"Adding the source…" : @"Applying changes…";
         failed = NO;
         applying = sourceApplying = YES;
-        replace(&sourceProgress, @"Checking the reviewed changes…");
+        replace(&sourceProgress, @"Checking once more…");
         [self beginJob:title canStop:NO];
         [self runSource:sourceReview slot:@"apply"];
     }
@@ -585,6 +585,10 @@ static NSComparisonResult compareEditions(StorePackage *a, StorePackage *b, void
     if ([slot isEqual:@"matches"]) replace(&matches, [reply objectForKey:@"rows"]);
     else if ([slot isEqual:@"ids"]) {
         replace(&appIDs, [response objectForKey:@"ids"]);
+        replace(&appNames, [response objectForKey:@"names"]);
+        [self markApps];
+        // An app may now be found by the name it gives itself.
+        [self filterSystemPackages];
         replace(&iconPaths, [response objectForKey:@"paths"]);
     }
     else {

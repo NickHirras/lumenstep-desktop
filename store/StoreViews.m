@@ -93,6 +93,38 @@ static void textLine(NSString *s, NSRect rect, CGFloat size, BOOL bold, NSColor 
 
 // Use Debian's installed file list and let GIO interpret desktop Exec field codes.
 // Never execute package names or catalog strings as commands.
+// The sites an app source is read from, without the parts of the address
+// only APT needs.
+static NSString *hostsOf(NSString *addresses) {
+    NSMutableArray *hosts = [NSMutableArray array];
+    for (NSString *word in [addresses componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]) {
+        NSString *host = [[NSURL URLWithString:word] host] ?: ([word hasPrefix:@"file:"] ? @"A folder on this computer" : nil);
+        if ([host length] && ![hosts containsObject:host]) [hosts addObject:host];
+    }
+    return [hosts count] ? [hosts componentsJoinedByString:@", "] : @"This source";
+}
+
+// "\n\nFingerprint  ABCD …" from what gpg says about a key file. Every key in
+// the file is trusted, so every one is shown.
+static NSString *keyFingerprint(NSString *summary) {
+    NSMutableString *text = [NSMutableString string];
+    BOOL primary = NO;
+    for (NSString *raw in [summary componentsSeparatedByString:@"\n"]) {
+        NSString *line = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if ([line hasPrefix:@"pub"]) primary = YES;
+        else if (primary && [line length] >= 40) {
+            NSRange equals = [line rangeOfString:@"= "];
+            [text appendFormat:@"\n\nFingerprint  %@", equals.location == NSNotFound ? line : [line substringFromIndex:NSMaxRange(equals)]];
+            primary = NO;
+        }
+    }
+    return text;
+}
+
+static NSString *lowerFirst(NSString *text) {
+    return [text length] ? [[[text substringToIndex:1] lowercaseString] stringByAppendingString:[text substringFromIndex:1]] : text;
+}
+
 static BOOL flatpakFile(NSString *path) {
     NSString *type = [[path pathExtension] lowercaseString];
     return [type isEqual:@"flatpak"] || [type isEqual:@"flatpakrepo"] || [type isEqual:@"flatpakref"];
@@ -356,7 +388,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     if (sidebar) r.origin.y += (i >= kSidebarCategoriesIndex ? LMSpace7 : 0) + (i >= kSidebarSourcesIndex ? LMSpace7 : 0);
     return r;
 }
-- (NSString *)accessibilityLabel { return sidebar ? @"Store sections" : @"Packages"; }
+- (NSString *)accessibilityLabel { return sidebar ? @"Store sections" : @"Apps"; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i >= [items count]) return nil;
     if (sidebar) {
@@ -928,12 +960,13 @@ static LMIcon iconForCategory(StoreCategory cat) {
     if (![[titleField stringValue] isEqual:[pkg displayName]]) [titleField setStringValue:[pkg displayName]];
     CGFloat ty = LMPlaceLabel(titleField, textX, startY, textW, LMTypeTitleHeight * scale, nil) + 2;
 
-    NSString *metaText = F(@"%@  ·  %@  ·  %@  ·  %@", [pkg name], [pkg version], [pkg architecture],
-                           local ? @"Local file" : [pkg categoryTitle]);
+    // The package's own name, version and architecture are under Show Details.
+    NSString *metaText = local ? @"A file on this computer" : [pkg isComponent] ? @"System component" : [pkg categoryTitle];
+    if ([pkg installedSizeKB] > 0 && ![pkg isPackageGroup])
+        metaText = F(@"%@  ·  %@", metaText, [pkg formattedInstalledSize]);
     if ([pkg edition]) {
         NSString *who = [[pkg maintainer] length] ? [pkg maintainer] : [pkg packageID];
-        metaText = F(@"%@%@  ·  %@", who, [[[pkg edition] objectForKey:@"verified"] boolValue] ?
-            @" (verified publisher)" : @"", [pkg version]);
+        metaText = F(@"%@%@", who, [[[pkg edition] objectForKey:@"verified"] boolValue] ? @" (verified publisher)" : @"");
     }
     NSTextField *metaField = [self labelForKey:@"meta"];
     [metaField setFont:LMFont(LMTypeLabelSize * scale, NO)];
@@ -941,11 +974,15 @@ static LMIcon iconForCategory(StoreCategory cat) {
     if (![[metaField stringValue] isEqual:metaText]) [metaField setStringValue:metaText];
     ty = LMPlaceLabel(metaField, textX, ty, textW, LMTypeLabelHeight * scale, nil) + LMSpace2;
 
-    NSString *pill = local ? @"Local .deb package" :
-        [pkg isUpgradable] ? F(@"Update  %@ → %@", [pkg installedVersion], [pkg version]) :
-        [pkg isInstalled] ? F(@"Installed  %@", [pkg installedVersion]) :
-        [pkg installsSnap] ? @"Installs via Snap" : [pkg edition] ? [pkg sourceTitle] : @"System package";
+    NSString *pill = local ? @"From a file" : [pkg isUpgradable] ? @"Update available" :
+        [pkg isInstalled] ? @"Installed" :
+        [pkg installsSnap] ? @"From the Snap Store" : [pkg edition] ? [pkg sourceTitle] : nil;
     replace(&heroPillText, pill);
+    if (!pill) {
+        heroPillRect = NSZeroRect;
+        y = MAX(startY + badgeSide, ty - LMSpace2) + LMSpace4;
+        return;
+    }
     unsigned role = local ? p.warning : ([pkg isUpgradable] ? p.accentText : ([pkg isInstalled] ? p.success : p.accentText));
     heroPillFg = role;
     heroPillBg = LMMixHex(p.controlBg, role, p.dark ? 0.22 : 0.12);
@@ -970,7 +1007,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
         }
         CGFloat iconSide = round(28.0 * scale);
         [inlineLoader setContained:NO];
-        [inlineLoader setLabel:@"Inspecting local package"];
+        [inlineLoader setLabel:@"Checking the file"];
         [inlineLoader setFrame:NSMakeRect(round(NSMidX(dropCardRect) - iconSide / 2.0),
                                           NSMinY(dropCardRect) + LMSpace4, iconSide, iconSide)];
         [inlineLoader setWorking:YES];
@@ -1028,8 +1065,9 @@ static LMIcon iconForCategory(StoreCategory cat) {
 
     NSMutableArray *metaParts = [NSMutableArray array];
     if ([[dev vendor] length]) [metaParts addObject:[dev vendor]];
-    if ([[dev currentVersion] length]) [metaParts addObject:F(@"Version %@", [dev currentVersion])];
-    if ([[dev plugin] length]) [metaParts addObject:[dev plugin]];
+    if ([[dev currentVersion] length]) [metaParts addObject:[dev hasUpdate]
+        ? F(@"Version %@, can be updated to %@", [dev currentVersion], [dev updateVersion])
+        : F(@"Version %@", [dev currentVersion])];
     if ([metaParts count]) {
         NSString *metaText = [metaParts componentsJoinedByString:@"  ·  "];
         NSTextField *metaField = [self labelForKey:F(@"%@.meta", keyBase)];
@@ -1039,9 +1077,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
         cy = LMPlaceLabel(metaField, innerX, cy, innerW, LMTypeLabelHeight * scale, nil) + LMSpace2;
     }
 
-    NSString *pillText = [dev hasUpdate]
-        ? F(@"Update  %@ → %@", [dev currentVersion], [dev updateVersion])
-        : @"Up to date";
+    NSString *pillText = [dev hasUpdate] ? @"Update available" : @"Up to date";
     unsigned pillFg = [dev hasUpdate] ? p.accentText : p.success;
     unsigned pillBg = LMMixHex(p.controlBg, pillFg, p.dark ? 0.22 : 0.12);
     CGFloat pillW = MIN(innerW, ceil([LMFont(LMTypeCaptionSize * scale, YES) widthOfString:pillText]) + 2 * LMSpace3);
@@ -1056,10 +1092,10 @@ static LMIcon iconForCategory(StoreCategory cat) {
     cy = NSMaxY(pillRect) + LMSpace2;
 
     NSMutableArray *reqs = [NSMutableArray array];
-    if ([dev isACPowerMissing]) [reqs addObject:@"Plug in AC power before updating"];
-    else if ([dev requiresAC]) [reqs addObject:@"AC power required"];
-    if ([dev needsShutdown]) [reqs addObject:@"Shutdown required to apply"];
-    else if ([dev needsReboot]) [reqs addObject:@"Reboot required to apply"];
+    if ([dev isACPowerMissing]) [reqs addObject:@"Plug in the power adapter before updating"];
+    else if ([dev requiresAC]) [reqs addObject:@"Needs the power adapter"];
+    if ([dev needsShutdown]) [reqs addObject:@"Shuts down to finish"];
+    else if ([dev needsReboot]) [reqs addObject:@"Restarts to finish"];
     if ([[dev formattedUpdateSize] length]) [reqs addObject:F(@"Download %@", [dev formattedUpdateSize])];
     if ([reqs count]) {
         NSString *reqText = [reqs componentsJoinedByString:@"  ·  "];
@@ -1083,8 +1119,8 @@ static LMIcon iconForCategory(StoreCategory cat) {
 
     if ([dev hasUpdate]) {
         NSString *btnKey = F(@"%@.update", keyBase);
-        NSString *btnLabel = @"Review Firmware Update…";
-        NSString *accName = F(@"Review Firmware Update for %@", [dev name]);
+        NSString *btnLabel = @"Update…";
+        NSString *accName = F(@"Update %@", [dev name]);
         LMBarButton *b = [controls objectForKey:btnKey];
         if (!b || ![b isKindOfClass:[LMBarButton class]]) {
             b = barButton(self, accName, btnLabel, LMIconUpdates, NO, target, @selector(updateFirmwareDevice:));
@@ -1690,7 +1726,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
         ![[pb types] containsObject:NSURLPboardType];
     NSString *path = textOnly ? nil : [self extractDebPathFromPasteboard:pb];
     if (!textOnly && !path) return NSDragOperationNone;
-    NSString *name = path ? [path lastPathComponent] : @"a package file";
+    NSString *name = path ? [path lastPathComponent] : @"a file";
     [self setDragHover:YES hint:[NSString stringWithFormat:@"Drop %@ to inspect", name]];
     return NSDragOperationCopy;
 }
@@ -1742,7 +1778,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
 @interface StoreSearch : LMBarField
 @end
 @implementation StoreSearch
-- (NSString *)accessibilityLabel { return @"Search apps and packages"; }
+- (NSString *)accessibilityLabel { return @"Search for apps"; }
 @end
 
 @implementation StoreAppController
@@ -1758,7 +1794,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [window setDelegate:nil]; [activityWindow setDelegate:nil];
     [window release]; [activityWindow release]; [lightboxWindow release];
     [workers release]; [requests release]; [inventory release]; [sourceErrors release];
-    [sourceResults release]; [iconPaths release]; [iconBatch release]; [appIDs release]; [sourceReview release];
+    [sourceResults release]; [iconPaths release]; [iconBatch release]; [appIDs release]; [appNames release]; [sourceReview release];
     [matches release]; [remotes release]; [editions release]; [preferredSource release]; [selectedChannel release]; [sourceProgress release]; [issueEdition release];
     [lumenTheme release]; [backend release];
     [allPackages release]; [featuredPackages release]; [repositories release]; [packagesByName release];
@@ -1917,12 +1953,12 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (void)installMainMenu {
     NSMenu *browse = LMUtilityMenu(@"Store", @"Browse", YES);
     NSMenu *edit = [[[NSApp mainMenu] itemAtIndex:1] submenu];
-    [[edit addItemWithTitle:@"Find Packages" action:@selector(focusSearch:) keyEquivalent:@"f"] setTarget:self];
+    [[edit addItemWithTitle:@"Find" action:@selector(focusSearch:) keyEquivalent:@"f"] setTarget:self];
     [[browse addItemWithTitle:@"Back" action:@selector(navigateBack:) keyEquivalent:@"["] setTarget:self];
-    [[browse addItemWithTitle:@"Open Local Package…" action:@selector(openLocal:) keyEquivalent:@"o"] setTarget:self];
-    [[browse addItemWithTitle:@"Reload Catalog" action:@selector(refreshCatalog:) keyEquivalent:@"r"] setTarget:self];
+    [[browse addItemWithTitle:@"Open a File…" action:@selector(openLocal:) keyEquivalent:@"o"] setTarget:self];
+    [[browse addItemWithTitle:@"Reload" action:@selector(refreshCatalog:) keyEquivalent:@"r"] setTarget:self];
     [[browse addItemWithTitle:@"Check for Updates" action:@selector(checkForUpdates:) keyEquivalent:@"R"] setTarget:self];
-    [[browse addItemWithTitle:@"Update System Packages…" action:@selector(updateAll:) keyEquivalent:@"U"] setTarget:self];
+    [[browse addItemWithTitle:@"Update System Software…" action:@selector(updateAll:) keyEquivalent:@"U"] setTarget:self];
     [[browse addItemWithTitle:@"Finish Installing" action:@selector(finishInstalling:) keyEquivalent:@"F"] setTarget:self];
     [browse addItem:[NSMenuItem separatorItem]];
     for (NSUInteger i = 0; i < categoryCount; i++) {
@@ -1954,20 +1990,20 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 
 - (void)buildForm {
-    form = [[[LMForm alloc] initWithFrame:[surface bounds] title:@"Add repository"
-        action:@"Review Source…" resultExample:@"Check the signing key and try again." delegate:self] autorelease];
+    form = [[[LMForm alloc] initWithFrame:[surface bounds] title:@"Add an App Source"
+        action:@"Continue…" resultExample:@"Check the key file and try again." delegate:self] autorelease];
     [surface addSubview:form];
-    [form addField:@"id" label:@"Repository ID" required:YES value:@"" help:@"Use lowercase letters, numbers or hyphens."
-        remedy:@"Enter a unique ID of 2 to 48 characters."];
-    [form addField:@"uri" label:@"Repository URL" required:YES value:@"" help:@"Use HTTPS, for example https://packages.example.org/debian"
-        remedy:@"Enter a valid HTTPS repository address."];
-    [form addField:@"suite" label:@"Suite" required:YES value:@"" help:@"Use the publisher’s suite, such as stable."
-        remedy:@"Enter a valid suite."];
-    [form addField:@"components" label:@"Components" required:YES value:@"main" help:@"Separate components with spaces."
-        remedy:@"Enter one or more valid components."];
-    [form addField:@"key" label:@"Signing key" required:YES value:@"" help:@"Choose a .gpg or .asc file. Check its fingerprint independently."
-        remedy:@"Enter an absolute path to a public key."];
-    [form addAction:@"Choose Key…" target:self selector:@selector(chooseKey:)];
+    [form addField:@"id" label:@"Short name" required:YES value:@"" help:@"Your own name for it, in lowercase letters, numbers or hyphens."
+        remedy:@"Enter a name of 2 to 48 characters."];
+    [form addField:@"uri" label:@"Address" required:YES value:@"" help:@"From the publisher’s instructions, for example https://packages.example.org/debian"
+        remedy:@"Enter an address that starts with https://."];
+    [form addField:@"suite" label:@"Release" required:YES value:@"" help:@"The word after the address in the instructions, such as stable. Also called the suite."
+        remedy:@"Enter the release, such as stable."];
+    [form addField:@"components" label:@"Sections" required:YES value:@"main" help:@"Usually main. Separate several with spaces. Also called components."
+        remedy:@"Enter at least one section, such as main."];
+    [form addField:@"key" label:@"Key file" required:YES value:@"" help:@"A .gpg or .asc file from the publisher. It proves that downloads are genuine."
+        remedy:@"Choose the publisher’s key file."];
+    [form addAction:@"Choose Key File…" target:self selector:@selector(chooseKey:)];
     [form addAction:@"Cancel" target:self selector:@selector(navigateBack:)];
 }
 - (BOOL)form:(LMForm *)f acceptsValue:(NSString *)v forKey:(NSString *)key {
@@ -2024,14 +2060,14 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [searchField setSearchMode:YES];
     [surface addSubview:searchField];
     [searchField setDelegate:self]; [searchField setTarget:self]; [searchField setAction:@selector(searchSubmitted:)];
-    [[searchField cell] setPlaceholderString:@"Search apps and packages"];
-    [searchField setToolTip:@"Search apps and packages (Ctrl+F)"];
+    [[searchField cell] setPlaceholderString:@"Search for apps"];
+    [searchField setToolTip:@"Search for apps (Ctrl+F)"];
 
     back = barButton(surface, @"Browse", @"Browse", LMIconSidebarTrailing, YES, self, @selector(navigateBack:));
     clear = barButton(surface, @"Clear search", @"Clear", LMIconClose, YES, self, @selector(clearSearch:));
     reload = barButton(surface, @"Read this computer’s software lists again without going online (Ctrl+R)", @"Reload", LMIconRefresh, YES, self, @selector(refreshCatalog:));
     checkButton = barButton(surface, @"Download the latest software lists (Ctrl+Shift+R)", @"Check for Updates", LMIconUpdates, YES, self, @selector(checkForUpdates:));
-    updateAllButton = barButton(surface, @"Review system package updates (Ctrl+Shift+U)", @"Update System Packages…", LMIconUpdates, NO, self, @selector(updateAll:));
+    updateAllButton = barButton(surface, @"See what will be updated, then update (Ctrl+Shift+U)", @"Update System Software…", LMIconUpdates, NO, self, @selector(updateAll:));
     [updateAllButton setPrimary:YES];
     finishButton = barButton(surface, @"Finish the installation that was cut off (Ctrl+Shift+F)", @"Finish Installing", LMIconForward, NO, self, @selector(finishInstalling:));
     [finishButton setPrimary:YES];
@@ -2082,7 +2118,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [NSApp activateIgnoringOtherApps:YES];
     for (NSUInteger i = 0; i < categoryCount; i++) {
         StoreCategory cat = categories[i];
-        if ([[startupView lowercaseString] isEqual:[[StoreValidators titleForCategory:cat] lowercaseString]]) activeCategory = cat;
+        if (startupView && ([startupView caseInsensitiveCompare:[StoreValidators nameForCategory:cat]] == NSOrderedSame ||
+            [startupView caseInsensitiveCompare:[StoreValidators titleForCategory:cat]] == NSOrderedSame)) activeCategory = cat;
     }
     if ([[startupView lowercaseString] isEqual:@"localdeb"]) activeCategory = StoreCategoryLocalDeb;
     if (kinds) activeCategory = StoreCategoryOpens;
@@ -2172,31 +2209,31 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         (refreshing && [self catalogMissing]);
 }
 - (NSString *)emptyCatalogHeading {
-    if (!catalogLoaded && ![catalogError length]) return @"Loading software catalog…";
-    if (loading) return @"Reading software lists…";
+    if (!catalogLoaded && ![catalogError length]) return @"Getting the list of apps…";
+    if (loading) return @"Reading the list of apps…";
     if ([self sourceHint]) return [self sourceHint];
-    if (searchTimer != nil) return @"Searching packages…";
-    if ([catalogError length]) return @"Catalog unavailable";
+    if (searchTimer != nil) return @"Searching…";
+    if ([catalogError length]) return @"Store can’t show apps right now";
     if ([self missingCatalogHeading]) return [self missingCatalogHeading];
-    if ([searchQuery length]) return @"No matching packages";
+    if ([searchQuery length]) return @"Nothing found";
     // No update can be planned around a package that is half-way, so none is known.
     if (activeCategory == StoreCategoryUpdates && unfinished) return @"Finish the installation first";
     if (activeCategory == StoreCategoryUpdates) return @"No updates listed";
-    return @"No packages in this section";
+    return @"Nothing here";
 }
 - (NSString *)emptyCatalogDetail {
     if ((!catalogLoaded && ![catalogError length]) || loading)
-        return @"Reading software lists saved on this computer.";
+        return @"This can take a moment.";
     if ([self sourceHint]) return activeCategory == StoreCategoryFlatpak && ![remotes count] ?
-        @"Open Repositories to add Flathub or another source." : @"";
-    if (searchTimer != nil) return @"Matching names, descriptions, and sections…";
-    if ([catalogError length]) return catalogError;
+        @"Open App Sources to add Flathub or another source." : @"";
+    if (searchTimer != nil) return @"";
+    if ([catalogError length]) return @"Choose Reload to try again. Activity has the details.";
     if ([self missingCatalogHeading]) return [self missingCatalogDetail];
-    if ([searchQuery length]) return @"Press Escape to clear search or try another filter.";
+    if ([searchQuery length]) return @"Check the spelling, or try a shorter word.";
     if (activeCategory == StoreCategoryUpdates && unfinished) return @"Updates are shown here once it is finished.";
     if (activeCategory == StoreCategoryUpdates) return getenv("LUMEN_STORE_PREVIEW")
         ? @"The preview does not look for newer versions." : @"Choose Check for Updates to look for newer versions.";
-    return @"Choose another category or adjust the status filter.";
+    return @"Choose another section, or show All.";
 }
 
 - (void)layoutMainWindow {
@@ -2291,7 +2328,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     BOOL canNav = [self canNavigate];
     NSString *placeholder = activeCategory == StoreCategorySnap ? @"Search the Snap Store" :
         activeCategory == StoreCategoryFlatpak ? @"Search Flatpak apps" :
-        activeCategory == StoreCategoryAPT ? @"Search system packages" : @"Search apps and packages";
+        activeCategory == StoreCategoryAPT ? @"Search system software" : @"Search for apps";
     if (![[[searchField cell] placeholderString] isEqual:placeholder]) [[searchField cell] setPlaceholderString:placeholder];
     [searchField setEnabled:canNav];
     [back setEnabled:canNav];
@@ -2348,17 +2385,17 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         if ([self sourceHint]) {
             hint = [self sourceHint];
         } else if (!catalogLoaded) {
-            hint = catalogError ?: @"Reading software lists…";
+            hint = catalogError ? @"Store can’t show apps right now." : @"Reading the list of apps…";
         } else if (loading && !results->grid.count) {
-            hint = @"Reading software lists…";
+            hint = @"Reading the list of apps…";
         } else if ([self showsFinishOffer]) {
             hint = kUnfinishedOffer;
         } else if ([self listsHint]) {
             hint = [self listsHint];
         } else if (searchTimer != nil && !results->grid.count) {
-            hint = @"Searching packages…";
+            hint = @"Searching…";
         } else if (searching && !results->grid.count) {
-            hint = @"No matches. Clear the filter or try another name.";
+            hint = @"Nothing found. Try another name.";
         } else if (activeCategory == StoreCategoryUpdates && !results->grid.count && !searching) {
             hint = @"Everything is up to date.";
         } else if (!searching && activeCategory == StoreCategoryDiscover && ![filter selectedIndex]) {
@@ -2366,7 +2403,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         } else if (activeCategory == StoreCategoryUpdates && !searching) {
             hint = results->grid.count == 1 ? @"1 update is ready" : F(@"%@ updates are ready", N(results->grid.count));
         } else {
-            hint = results->grid.count == 1 ? @"1 result" : F(@"%@ results", N(results->grid.count));
+            hint = [self countHint];
         }
         [subtitle setStringValue:hint];
         CGFloat start = y;
@@ -2451,10 +2488,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (pkg == detailPackage && ![pkg isInstalled] && ![pkg localDebPath]) {
         for (StorePackage *other in editions) {
             if ([other isInstalled] && [[other provider] isEqual:@"snap"])
-                return F(@"%@ is already installed from the Snap Store. You can use it without adding this system package.", [pkg displayName]);
+                return F(@"%@ is already installed from the Snap Store. You don’t need this copy too.", [pkg displayName]);
         }
     }
-    return F(@"%@ comes from the Snap Store for everyone on this computer. Its download is separate from the system packages.", [pkg displayName]);
+    return F(@"%@ comes from the Snap Store, for everyone on this computer. It downloads separately.", [pkg displayName]);
 }
 
 - (void)updatePage {
@@ -2470,8 +2507,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         if ([pkg edition]) enabled = [self canNavigate] && !needsReload;
         [self renderFinishOffer:blocked];
         if (local) {
-            [page line:@"path" text:[pkg localDebPath]];
-            [page line:@"trust" text:@"Local files can run administrator scripts. Verify the source and checksum before installing."];
+            [page line:@"path" text:F(@"%@, in %@", [[pkg localDebPath] lastPathComponent],
+                [[[pkg localDebPath] stringByDeletingLastPathComponent] lastPathComponent])];
+            [page line:@"trust" text:@"Only install files from people and websites you trust. An app from a file can change anything on this computer, and may not get updates."];
             if (![localPreview isOk]) [page line:@"error" text:[localPreview errorMessage]];
             [page beginActions];
             if ([localPreview isOk]) {
@@ -2510,14 +2548,14 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [page line:@"app-error" text:outcome];
         if ([pkg installsSnap])
             [page line:@"snap-bridge" text:[pkg isInstalled] ?
-                @"Removing this system package may leave the Snap installed. Check Installed to manage the app." :
+                @"Removing this may leave the app itself installed. Look for it in Installed." :
                 [self snapNoticeForPackage:pkg]];
         if (!local) [self showEditions];
         NSString *about = [pkg fullDescription];
         if (!local && [pkg isPackageGroup] && [about isEqual:[pkg summary]])
             about = [pkg installsSnap] ? nil : [pkg cardSummary];
         if ([about length]) {
-            [page section:local ? @"About this package" : @"About"];
+            [page section:@"About"];
             [page line:@"description" text:about];
         }
         if ([pkg edition]) {
@@ -2525,7 +2563,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             else if (screenshotsFetching && screenshotProgressVisible)
                 [page loadingLine:@"details" text:@"Getting app details…" label:@"Getting app details" active:YES];
             if ([screenshotStatus length]) [page line:@"source-note" text:screenshotStatus];
-            [page line:@"identifier" text:F(@"%@  ·  %@", [pkg sourceTitle], [pkg packageID])];
+            [page line:@"identifier" text:[[pkg version] length] ? F(@"%@  ·  %@  ·  Version %@", [pkg sourceTitle], [pkg packageID], [pkg version])
+                : F(@"%@  ·  %@", [pkg sourceTitle], [pkg packageID])];
             [page end];
             return;
         }
@@ -2540,112 +2579,117 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
                            active:screenshotsFetching && screenshotProgressVisible];
             }
         }
-        [page section:@"Package details"];
+        [page section:@"Information"];
         if (![pkg isPackageGroup]) {
-            if ([pkg installedSizeKB] > 0) [page line:@"size" text:F(@"Installed size   %@", [pkg formattedInstalledSize])];
-            if ([pkg downloadSizeBytes]) [page line:@"download" text:F(@"Package download   %.1f MB", [pkg downloadSizeBytes] / 1e6)];
+            if ([pkg downloadSizeBytes]) [page line:@"download" text:F(@"Download   %.1f MB", [pkg downloadSizeBytes] / 1e6)];
+            if ([pkg installedSizeKB] > 0) [page line:@"size" text:F(@"Space on this computer   %@", [pkg formattedInstalledSize])];
         }
-        [page line:@"maintainer" text:[pkg maintainer]];
         [page line:@"homepage" text:[pkg homepage]];
-        if (local || [[pkg depends] length]) {
-            NSString *label = local ? (showTechnical ? @"Hide Details" : @"Show Details")
-                                    : (showTechnical ? @"Hide Dependencies" : @"Show Dependencies");
-            [[page action:label selector:@selector(togglePackageDetails:) key:@"show-deps" icon:-1 primary:NO]
-                setEnabled:[self canNavigate]];
-            if (showTechnical && [[pkg depends] length]) [page line:@"depends" text:[pkg depends]];
+        [[page action:showTechnical ? @"Hide Details" : @"Show Details" selector:@selector(togglePackageDetails:)
+                  key:@"show-deps" icon:-1 primary:NO] setEnabled:[self canNavigate]];
+        if (showTechnical) {
+            NSString *kept = [[pkg installedVersion] length] && ![[pkg installedVersion] isEqual:[pkg version]]
+                ? F(@"\nInstalled version   %@", [pkg installedVersion]) : @"";
+            [page line:@"package" text:F(@"Package   %@\nVersion   %@%@\nMade for   %@", [pkg name], [pkg version], kept, [pkg architecture])];
+            [page line:@"maintainer" text:[[pkg maintainer] length] ? F(@"Looked after by   %@", [pkg maintainer]) : nil];
+            if ([[pkg depends] length]) [page line:@"depends" text:F(@"Needs   %@", [pkg depends])];
         }
         if (local && showTechnical) {
-            [page section:@"APT simulation"];
+            [page line:@"fullpath" text:[pkg localDebPath]];
+            [page section:@"What would change"];
             [page codeBlock:@"apt" text:[localPreview rawOutput]];
-            [page section:@"Archive contents · first 30 entries"];
+            [page section:@"What is inside · first 30 files"];
             [page codeBlock:@"contents" text:[pkg debContents]];
         }
     } else if ([self needsSourceSetup]) {
         [self showSourceSetup];
     } else if (activeCategory == StoreCategoryRepositories) {
-        [page line:@"title" text:@"Repositories"];
-        [page line:@"meta" text:@"Choose where to get apps. You’ll review any changes before they happen."];
-        [[page action:@"Add System Repository…" selector:@selector(addSource:) key:@"add"
-                 icon:LMIconPlus primary:YES] setEnabled:enabled || (!loading && [self canNavigate])];
+        [page line:@"title" text:@"App Sources"];
+        [page line:@"meta" text:@"The places Store gets apps from. Most people never need to change these."];
+        [[page action:@"Add Another Source…" selector:@selector(addSource:) key:@"add"
+                 icon:LMIconPlus primary:NO] setEnabled:enabled || (!loading && [self canNavigate])];
         [self renderLiveTransactionOnPage];
         [self showSourceSettings];
-        [page section:@"System package sources"];
+        [page section:@"System software"];
         for (StoreRepository *repo in repositories) {
             NSString *rid = [repo repoId];
             NSUInteger index = [repositories indexOfObjectIdenticalTo:repo];
             NSString *name = [rid length] ? rid : [repo suites];
             [page line:F(@"section.repo.%lu", (unsigned long)index)
-                  text:F(@"%@  ·  %@", name, [repo isEnabled] ? @"Enabled" : @"Disabled")];
-            [page codeBlock:F(@"repo.%lu", (unsigned long)index) text:F(@"%@\n%@   %@\n%@\n%@",
+                  text:F(@"%@  ·  %@", name, [repo isEnabled] ? @"On" : @"Off")];
+            [page line:F(@"repo.where.%lu", (unsigned long)index) text:hostsOf([repo uris])];
+            if (showTechnical) [page codeBlock:F(@"repo.%lu", (unsigned long)index) text:F(@"%@\n%@   %@\n%@\n%@",
                 [repo uris], [repo suites], [repo components], [repo filePath],
-                [[repo signedBy] length] ? [repo signedBy] : @"No explicit signing key shown")];
+                [[repo signedBy] length] ? F(@"Key  %@", [repo signedBy]) : @"No key of its own")];
             if ([repo isManagedByStore]) {
-                LMBarButton *b = [page action:@"Review Removal…" selector:@selector(removeSource:)
+                LMBarButton *b = [page action:@"Remove…" selector:@selector(removeSource:)
                                           key:F(@"remove.%@", rid) icon:LMIconTrash primary:NO];
                 [b setTag:[repositories indexOfObjectIdenticalTo:repo]];
                 [b setEnabled:enabled];
             }
         }
+        if ([repositories count])
+            [[page action:showTechnical ? @"Hide Details" : @"Show Details" selector:@selector(togglePackageDetails:)
+                      key:@"show-sources" icon:-1 primary:NO] setEnabled:[self canNavigate]];
     } else if (activeCategory == StoreCategoryOpens) {
         [self buildKindsPage:enabled];
     } else if (activeCategory == StoreCategoryFirmware) {
-        [page line:@"title" text:@"Firmware Updates"];
+        [page line:@"title" text:@"Device Updates"];
         if (!firmwareLoaded && firmwareLoading) {
-            [page loadingLine:@"meta" text:@"Checking firmware service and detected devices…"
-                        label:@"Checking firmware devices" active:firmwareProgressVisible];
+            [page loadingLine:@"meta" text:@"Looking for devices…"
+                        label:@"Looking for devices" active:firmwareProgressVisible];
         } else if (!firmwareInstalled) {
-            [page line:@"meta" text:@"Lumen Store checks for and installs signed firmware updates for this computer’s devices, using fwupd and the Linux Vendor Firmware Service (LVFS)."];
+            [page line:@"meta" text:@"The computer itself, docks, keyboards and other devices have built-in software of their own. Their makers send updates that fix problems and keep them safe."];
             [page infoCard:@"fwupd-optional"
-                     title:@"Firmware updates need fwupd"
-                      body:@"fwupd is not installed on this computer. With it, Store finds the devices whose firmware can be updated and shows each signed update for review before it is applied. Ubuntu also delivers Secure Boot certificates and revocations this way, so a computer that starts with Secure Boot should have it."
+                     title:@"Set up device updates"
+                      body:@"This computer can’t look for them yet. Setting it up adds a small free helper called fwupd. You choose each update before it is installed. Ubuntu also uses it to keep the computer’s startup secure, so it is worth having."
                     accent:YES];
             BOOL canInstallFwupd = [self canPlan] && [packagesByName objectForKey:@"fwupd"] != nil;
             [page beginActions];
-            [[page action:@"Review Install fwupd…" selector:@selector(installFwupd:) key:@"fwupd.install"
+            [[page action:@"Set Up Device Updates…" selector:@selector(installFwupd:) key:@"fwupd.install"
                      icon:LMIconDown primary:YES] setEnabled:canInstallFwupd];
             [page endActions];
             [self renderLiveTransactionOnPage];
             if (catalogLoaded && ![packagesByName objectForKey:@"fwupd"]) {
-                [page line:@"meta" text:@"The fwupd package was not found in the local APT catalog. Reload or check Repositories."];
+                [page line:@"meta" text:@"Store can’t find the helper yet. Open Updates, choose Check for Updates, then come back."];
             }
         } else {
             NSUInteger devCount = [firmwareDevices count];
-            NSString *summary = firmwareLoading ? @"Refreshing detected firmware devices…" :
-                firmwareUpdateCount > 0 ? F(@"%lu firmware %@ available across %lu detected %@.",
-                    (unsigned long)firmwareUpdateCount, firmwareUpdateCount == 1 ? @"update" : @"updates",
+            NSString *summary = firmwareLoading ? @"Looking for devices…" :
+                firmwareUpdateCount > 0 ? F(@"%lu of your %lu %@ can be updated.", (unsigned long)firmwareUpdateCount,
                     (unsigned long)devCount, devCount == 1 ? @"device" : @"devices") :
-                devCount > 0 ? F(@"All %lu detected firmware-capable %@ up to date.",
-                    (unsigned long)devCount, devCount == 1 ? @"device is" : @"devices are") :
-                @"No firmware-capable devices were detected on this system.";
+                devCount > 0 ? (devCount == 1 ? @"Your device is up to date." :
+                    F(@"All %lu devices are up to date.", (unsigned long)devCount)) :
+                @"Nothing on this computer gets updates this way.";
             [page loadingLine:@"meta" text:summary
-                        label:@"Checking firmware devices" active:firmwareLoading && firmwareProgressVisible];
+                        label:@"Looking for devices" active:firmwareLoading && firmwareProgressVisible];
 
             BOOL fwActionEnabled = [self canNavigate] && !firmwareLoading && !needsReload;
             BOOL offline = (getenv("LUMEN_STORE_OFFLINE") != NULL && strcmp(getenv("LUMEN_STORE_OFFLINE"), "1") == 0);
             [page beginActions];
-            [[page action:@"Check for Firmware Updates…" selector:@selector(checkFirmwareUpdates:) key:@"fwupd.check"
+            [[page action:@"Check for Device Updates…" selector:@selector(checkFirmwareUpdates:) key:@"fwupd.check"
                      icon:LMIconRefresh primary:(firmwareUpdateCount == 0 && fwActionEnabled && !offline)]
                 setEnabled:fwActionEnabled && !offline];
             if (firmwareUpdateCount > 1) {
-                [[page action:@"Update All Firmware…" selector:@selector(updateAllFirmware:) key:@"fwupd.updateall"
+                [[page action:@"Update All Devices…" selector:@selector(updateAllFirmware:) key:@"fwupd.updateall"
                          icon:LMIconUp primary:YES] setEnabled:fwActionEnabled];
             }
             [page endActions];
             [self renderLiveTransactionOnPage];
 
             if (firmwareRebootPending) {
-                [page line:@"trust" text:@"A firmware update was staged. Restart your computer on AC power to finish applying it."];
+                [page line:@"trust" text:@"An update is ready to finish. Plug in the power adapter, then restart the computer."];
             }
             if ([firmwareStatus length]) {
-                [page infoCard:@"fwupd-status" title:@"Firmware service status" body:firmwareStatus accent:NO];
+                [page line:@"fwupd-status" text:firmwareStatus];
             }
             if ([firmwareError length]) {
                 [page line:@"error" text:firmwareError];
             }
             if (!devCount && !firmwareLoading && ![firmwareError length]) {
                 [page infoCard:@"fwupd-empty"
-                         title:@"No updatable hardware detected"
-                          body:@"Virtual machines, containers, and systems without LVFS-supported controllers do not expose updatable firmware. Plug in a supported device and reload to check again."
+                         title:@"No devices to update"
+                          body:@"Many devices never need this. If you have a dock or another accessory, plug it in and choose Check for Device Updates."
                         accent:NO];
             }
             for (NSUInteger i = 0; i < devCount; i++) {
@@ -2653,14 +2697,14 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             }
         }
     } else {
-        [page line:@"title" text:@"Open a software package"];
-        [page line:@"meta" text:@"Choose a .deb, .flatpak, .flatpakref or .flatpakrepo file to review it."];
-        [page dropWellTitle:inspecting ? @"Inspecting local package…" : @"Drop a package file anywhere in Store"
-                   subtitle:inspecting ? @"Checking the file and what it needs…"
-                                       : @"Inspection is read-only and never installs or executes package scripts."
+        [page line:@"title" text:@"Open a File"];
+        [page line:@"meta" text:@"If you downloaded an app as a file, open it here to install it. Look for a file ending in .deb, .flatpak, .flatpakref or .flatpakrepo."];
+        [page dropWellTitle:inspecting ? @"Checking the file…" : @"Drop the file here"
+                   subtitle:inspecting ? @"Looking at what it needs…"
+                                       : @"Nothing is installed until you say so."
                        busy:inspecting
                  showLoader:inspecting && showProgress];
-        [[page action:@"Open Package…" selector:@selector(openLocal:) key:@"local"
+        [[page action:@"Choose File…" selector:@selector(openLocal:) key:@"local"
                  icon:LMIconFolder primary:YES] setEnabled:!job];
         if (failed) [page line:@"error" text:outcome];
     }
@@ -2681,11 +2725,56 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [NSTask launchedTaskWithLaunchPath:[args firstObject] arguments:
             [args subarrayWithRange:NSMakeRange(1, [args count] - 1)]];
     } @catch (NSException *error) {
-        replace(&outcome, @"Could not open the application. Check the installed files.");
+        replace(&outcome, @"This app didn’t open. Try removing it and installing it again.");
         replace(&diagnostic, [error reason]);
         failed = YES;
         [self updateStatus];
     }
+}
+
+// Most of what a computer has are parts that apps need. An app is what the
+// catalog calls one, what Store suggests, what another store offers and what
+// put an entry in the launcher. Known once the app catalog has been read.
+- (void)markApps {
+    if (![appIDs count] && ![appNames count]) return;
+    NSMutableSet *apps = [NSMutableSet setWithArray:[appIDs allValues] ?: [NSArray array]];
+    [apps addObjectsFromArray:[appNames allKeys]];
+    [apps addObjectsFromArray:[StoreValidators featuredPackageNames]];
+    appInstalledCount = 0;
+    for (StorePackage *pkg in allPackages) {
+        BOOL app = [apps containsObject:[pkg name]] || [pkg installsSnap];
+        [pkg setComponent:!app];
+        if (!app) continue;
+        // Names Store has shortened itself, such as GIMP, stay as they are.
+        if ([[pkg displayName] isEqual:[pkg name]])
+            [pkg adoptAppName:[appNames objectForKey:[pkg name]]];
+        if ([pkg isInstalled]) appInstalledCount++;
+    }
+    appsKnown = YES;
+}
+// Apps come first and keep their order, and every part stays reachable
+// after them. What was typed in full stays at the top, whatever it is.
+- (void)putAppsFirst:(NSMutableArray *)rows {
+    shownComponents = 0;
+    if (!appsKnown) return;
+    NSMutableArray *first = [NSMutableArray array], *apps = [NSMutableArray array], *parts = [NSMutableArray array];
+    for (StorePackage *pkg in rows) {
+        if ([searchQuery length] && ([[pkg name] isEqual:searchQuery] ||
+            [[pkg displayName] caseInsensitiveCompare:searchQuery] == NSOrderedSame)) [first addObject:pkg];
+        else [[pkg isComponent] ? parts : apps addObject:pkg];
+        if ([pkg isComponent]) shownComponents++;
+    }
+    [first addObjectsFromArray:apps];
+    [first addObjectsFromArray:parts];
+    [rows setArray:first];
+}
+- (NSString *)countHint {
+    NSUInteger total = results->grid.count, parts = MIN(shownComponents, total), apps = total - parts;
+    if (!appsKnown) return total == 1 ? @"1 result" : F(@"%@ results", N(total));
+    NSString *some = apps == 1 ? @"1 app" : F(@"%@ apps", N(apps));
+    if (!parts) return some;
+    NSString *rest = parts == 1 ? @"1 system component" : F(@"%@ system components", N(parts));
+    return apps ? F(@"%@, then %@", some, rest) : rest;
 }
 
 - (void)publishResults:(NSString *)selected {
@@ -2719,6 +2808,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         }
     }
     [self mergeApps:rows];
+    [self putAppsFirst:rows];
     [results display:rows selected:selected];
     [self loadIcons];
     NSMutableArray *titles = [NSMutableArray array];
@@ -2772,7 +2862,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [page scrollPoint:NSZeroPoint];
     [window makeFirstResponder:[self showPage] ? (NSView *)page : results];
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: view=%@ count=%lu",
-        [StoreValidators titleForCategory:cat], (unsigned long)results->grid.count);
+        [StoreValidators nameForCategory:cat], (unsigned long)results->grid.count);
 }
 
 - (void)openPackageDetail:(StorePackage *)pkg fetchMedia:(BOOL)fetch {
@@ -2992,6 +3082,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         for (StorePackage *pkg in allPackages)
             if (![pkg isInstalled] && [featured count] < 8) [featured addObject:pkg];
     replace(&featuredPackages, featured);
+    [self markApps];
     if ([self settleUpdateAll] || [self settleFinishing]) {
         recovering = NO;
     } else if (recovering) {
@@ -2999,8 +3090,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         if ([self saveIssue:nil]) {
             needsReload = failed = NO;
             replace(&recoveryRecord, nil);
-            replace(&outcome, @"Catalog reloaded. Check installed versions before requesting another review.");
-        } else [self recordFailure:@"Could not update recovery state. Check free space and reload." details:nil];
+            replace(&outcome, @"Store is up to date with what is installed. You can go on.");
+        } else [self recordFailure:@"Store could not write to your home folder. Free up some space, then choose Check Again." details:nil];
     } else if (needsReload && failed) {
         [self reconcileRecoveryWithCatalog];
     }
@@ -3032,7 +3123,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (void)backend:(StoreAPTBackend *)b didFailCatalog:(NSString *)reason {
     loading = recovering = catalogProgressVisible = NO;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealCatalogProgress) object:nil];
-    replace(&catalogError, F(@"%@ Choose Reload to try again.", reason));
+    replace(&catalogError, @"Store can’t show apps right now. Choose Reload to try again.");
+    replace(&diagnostic, reason);
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: catalog-failed %@", reason);
     [results setNeedsDisplay:YES];
     [self layoutMainWindow];
@@ -3248,7 +3340,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 - (void)reconcileRecoveryWithCatalog {
     NSString *rawIssue = [recoveryRecord objectForKey:@"issue"] ?: outcome ?: @"";
-    if ([rawIssue rangeOfString:@"Outcome unknown"].location == NSNotFound) return;
+    // "Outcome unknown" is how a record of an earlier Store says it.
+    if (![[recoveryRecord objectForKey:@"unsure"] boolValue] &&
+        [rawIssue rangeOfString:@"Outcome unknown"].location == NSNotFound) return;
     NSString *action = [recoveryRecord objectForKey:@"action"] ?: @"";
     NSString *target = [recoveryRecord objectForKey:@"target"] ?: @"";
     NSString *title = [recoveryRecord objectForKey:@"title"] ?: @"";
@@ -3272,108 +3366,99 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
     if (![StoreValidators isValidPackageName:target]) return;
     StorePackage *pkg = [packagesByName objectForKey:target];
-    NSString *label = [title length] ? title : F(@"Change %@", target);
+    NSString *app = [pkg displayName] ?: [StoreValidators humanDisplayNameForPackage:target];
+    NSString *next = @"Choose Check Again in Activity to go on.";
     if ([action isEqual:@"remove-pkg"]) {
         if (!pkg || ![pkg isInstalled]) {
-            replace(&outcome, F(@"%@ · Verified removed in dpkg. Click Reload Catalog to clear and continue.", label));
+            replace(&outcome, F(@"%@ was removed. %@", app, next));
         } else {
-            replace(&outcome, F(@"%@ · %@ (%@) is still installed. Click Reload Catalog to clear and continue.",
-                                label, target, [pkg installedVersion]));
+            replace(&outcome, F(@"%@ is still installed. %@", app, next));
         }
     } else {
         if (pkg && [pkg isInstalled]) {
-            replace(&outcome, F(@"%@ · Verified installed (%@) in dpkg. Click Reload Catalog to clear and continue.",
-                                label, [pkg installedVersion]));
+            replace(&outcome, F(@"%@ is installed. %@", app, next));
         } else {
-            replace(&outcome, F(@"%@ · %@ is not installed in dpkg. Click Reload Catalog to clear and continue.",
-                                label, target));
+            replace(&outcome, F(@"%@ isn’t installed. %@", app, next));
         }
     }
 }
+// What a change is doing, how it ended and how it did not, in words for the
+// person who asked for it. The tools' own words are under Show Details.
+- (NSString *)nameOfTarget:(StoreTransactionPreview *)preview {
+    NSString *target = [preview targetName];
+    if (![target length]) return @"it";
+    if ([[preview action] hasPrefix:@"fwupd-"]) return target;
+    return [[packagesByName objectForKey:target] displayName] ?: [StoreValidators humanDisplayNameForPackage:target];
+}
+- (NSString *)doing:(StoreTransactionPreview *)preview {
+    NSString *action = [preview action], *name = [self nameOfTarget:preview];
+    if ([action isEqual:@"add-repo"]) return @"Adding the app source";
+    if ([action isEqual:@"remove-repo"]) return @"Removing the app source";
+    if ([action isEqual:@"fwupd-refresh"]) return @"Checking for device updates";
+    if ([action isEqual:@"remove-pkg"]) return F(@"Removing %@", name);
+    if ([action isEqual:@"upgrade-pkg"] || [action hasPrefix:@"fwupd-"]) return F(@"Updating %@", name);
+    return F(@"Installing %@", name);
+}
+- (NSString *)done:(StoreTransactionPreview *)preview {
+    NSString *action = [preview action], *name = [self nameOfTarget:preview];
+    if ([action isEqual:@"add-repo"]) return @"The app source was added.";
+    if ([action isEqual:@"remove-repo"]) return @"The app source was removed. Apps you already have stay.";
+    if ([action isEqual:@"fwupd-refresh"]) return @"Checked for device updates just now.";
+    if ([action isEqual:@"fwupd-update-all"]) return @"Your devices were updated.";
+    return F([action isEqual:@"remove-pkg"] ? @"%@ was removed." :
+        [action isEqual:@"install-pkg"] || [action isEqual:@"install-deb"] ? @"%@ was installed." : @"%@ was updated.", name);
+}
+- (NSString *)notDone:(StoreTransactionPreview *)preview {
+    NSString *action = [preview action], *name = [self nameOfTarget:preview];
+    if ([action isEqual:@"add-repo"]) return @"The app source wasn’t added.";
+    if ([action isEqual:@"remove-repo"]) return @"The app source wasn’t removed.";
+    if ([action isEqual:@"fwupd-refresh"]) return @"Store couldn’t check for device updates.";
+    if ([action isEqual:@"fwupd-update-all"]) return @"Your devices weren’t updated.";
+    return F([action isEqual:@"remove-pkg"] ? @"%@ wasn’t removed." :
+        [action isEqual:@"install-pkg"] || [action isEqual:@"install-deb"] ? @"%@ wasn’t installed." : @"%@ wasn’t updated.", name);
+}
 - (NSString *)liveTransactionHeading {
     if (sourceApplying) return [job label];
-    NSTimeInterval now = LMMotionNow();
-    NSString *clock = formatElapsedClock(txStartedAt > 0 ? (now - txStartedAt) : 0);
-    BOOL fwJob = [[pending action] hasPrefix:@"fwupd-"];
     if ([self isUpdateAll:pending]) return [self updateAllHeading];
     if ([self isFinishing:pending]) return [self finishHeading];
-    if (cancelingAuth) return F(@"Canceling authorization · %@", clock);
-    if (cancelingWait) return F(@"Canceling · %@", clock);
+    if (cancelingAuth || cancelingWait) return @"Canceling…";
     switch (txPhase) {
-        case StoreTxPhaseAuthorizing:
-            return F(@"Waiting for administrator password · %@", clock);
-        case StoreTxPhaseWaitingLock:
-            return F(@"Waiting for another installation to finish · %@", clock);
-        case StoreTxPhaseVerifying:
-            return F(@"Verifying reviewed plan · %@", clock);
-        case StoreTxPhaseDownloading:
-            if (txTotal > 0) return F(@"Downloading packages · %ld%% (%@)", (long)txCompleted, clock);
-            return F(@"Downloading packages · %@", clock);
-        case StoreTxPhaseApplying:
-        default:
-            if (fwJob) {
-                if (txTotal > 1) return F(@"Updating device firmware · %ld of %ld (%@)",
-                                          (long)txCompleted, (long)txTotal, clock);
-                return F(@"Updating device firmware · %@", clock);
-            }
-            if (txTotal > 0) return F(@"Applying changes in APT · %ld%% (%@)", (long)txCompleted, clock);
-            return F(@"Applying changes in APT · %@", clock);
+        case StoreTxPhaseAuthorizing: return @"Waiting for your password";
+        case StoreTxPhaseWaitingLock: return @"Waiting for another installation to finish";
+        default: {
+            NSString *title = [self doing:pending];
+            if ([[pending action] hasPrefix:@"fwupd-"])
+                return txTotal > 1 ? F(@"%@ · %ld of %ld", title, (long)txCompleted, (long)txTotal) : title;
+            return txTotal > 0 ? F(@"%@ · %ld%%", title, (long)txCompleted) : title;
+        }
     }
 }
 - (NSString *)liveApplyingSummary {
     if (sourceApplying) return sourceProgress ?: [job label];
     if ([self isUpdateAll:pending]) return [self updateAllSummary];
     if ([self isFinishing:pending]) return [self finishSummary];
-    NSString *title = [pending title] ?: @"Transaction";
+    if (cancelingAuth || cancelingWait) return @"Canceling…";
+    NSString *title = [self doing:pending];
     if (cancelTooLate) title = F(@"%@ · %@", title, kCancelTooLate);
-    NSTimeInterval now = LMMotionNow();
-    NSTimeInterval elapsed = txStartedAt > 0 ? MAX(0.0, now - txStartedAt) : 0.0;
-    NSTimeInterval quiet = txLastUpdateAt > 0 ? MAX(0.0, now - txLastUpdateAt) : elapsed;
-    NSString *clock = formatElapsedClock(elapsed);
-    BOOL fwJob = [[pending action] hasPrefix:@"fwupd-"];
-    if (cancelingAuth) return F(@"%@ · Canceling authorization…", title);
-    if (cancelingWait) return F(@"%@ · Canceling…", title);
+    NSTimeInterval elapsed = txStartedAt > 0 ? MAX(0.0, LMMotionNow() - txStartedAt) : 0.0;
     switch (txPhase) {
         case StoreTxPhaseAuthorizing:
-            if (elapsed >= 12.0) {
-                return F(@"%@ · Waiting for password dialog (%@) — check behind windows or Cancel", title, clock);
-            }
-            return F(@"%@ · Waiting for administrator password… (%@)", title, clock);
-        case StoreTxPhaseWaitingLock:
-            return F(@"%@ · Waiting for another installation to finish… (%@)", title, clock);
-        case StoreTxPhaseVerifying:
-            return F(@"%@ · Authorized — verifying reviewed plan…", title);
+            return elapsed >= 12.0 ? F(@"%@ · Waiting for your password. The question may be behind another window.", title)
+                                   : F(@"%@ · Waiting for your password…", title);
+        case StoreTxPhaseWaitingLock: return F(@"%@ · Waiting for another installation to finish…", title);
+        case StoreTxPhaseVerifying: return F(@"%@ · Getting ready…", title);
         case StoreTxPhaseDownloading:
-            if (txTotal > 0 && [txStep length]) {
-                return F(@"%@ · Downloading %ld%% — %@", title, (long)txCompleted, txStep);
-            }
-            return F(@"%@ · Downloading packages… (%@)", title, clock);
-        case StoreTxPhaseApplying:
-        default: {
-            NSString *core = nil;
-            if (fwJob) {
-                core = [txStep length] ? F(@"%@ · %@", title, txStep)
-                                       : F(@"%@ · Writing firmware…", title);
-            } else if (txTotal > 0 && [txStep length]) {
-                core = F(@"%@ · %ld%% — %@", title, (long)txCompleted, txStep);
-            } else if ([txStep length]) {
-                core = F(@"%@ · %@", title, txStep);
-            } else {
-                core = F(@"%@ · Applying changes in APT…", title);
-            }
-            if (quiet >= 15.0) {
-                return F(@"%@ (%@ — open Activity for live log)", core, clock);
-            }
-            return core;
-        }
+            return txTotal > 0 ? F(@"%@ · Downloading, %ld%%", title, (long)txCompleted) : F(@"%@ · Downloading…", title);
+        default:
+            return txTotal > 1 && ![[pending action] hasPrefix:@"fwupd-"] ? F(@"%@ · %ld%%", title, (long)txCompleted)
+                                                                          : F(@"%@…", title);
     }
 }
 // While another package manager is at work. Before the helper has begun it
 // waits up to ten minutes and can be told to stop. Once it has begun, APT
 // itself waits for a lock taken in between.
 - (NSString *)lockWaitGuidance:(NSString *)goesOn {
-    NSString *first = F(@"Another program is installing software right now (%@). That is usually this computer’s own automatic updates. %@ by itself when it finishes.",
-        [txLockHolder length] ? txLockHolder : @"a package manager", goesOn);
+    NSString *first = F(@"Another program is installing software right now, usually this computer’s own automatic updates. %@ by itself when that finishes.", goesOn);
     if (txCommitted) return first;
     return F(@"%@ Nothing has been changed yet%@. If it is still busy after ten minutes, Store stops without changing anything.",
         first, [job canStop] ? @", and Cancel stops here" : @"");
@@ -3389,80 +3474,42 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     NSTimeInterval now = LMMotionNow();
     NSTimeInterval elapsed = txStartedAt > 0 ? MAX(0.0, now - txStartedAt) : 0.0;
     NSTimeInterval quiet = txLastUpdateAt > 0 ? MAX(0.0, now - txLastUpdateAt) : elapsed;
-    BOOL fwJob = [[pending action] hasPrefix:@"fwupd-"];
-    if (cancelingAuth) {
-        return @"Stopping the pending authorization request before any privileged command runs.";
-    }
-    if (cancelingWait) return @"Stopping before anything is changed.";
+    if (cancelingAuth || cancelingWait) return @"Stopping before anything is changed.";
     switch (txPhase) {
         case StoreTxPhaseAuthorizing:
             return elapsed >= 12.0
-                ? @"No response from the Polkit authentication dialog yet. Look behind open windows for the password prompt, or click Cancel to abort safely — no changes have started."
-                : @"Enter your administrator password in the system authentication dialog. Nothing has been modified yet; you can click Cancel while at the prompt.";
-        case StoreTxPhaseWaitingLock:
-            return [self lockWaitGuidance:@"Store goes on"];
-        case StoreTxPhaseVerifying:
-            return F(@"%@Re-verifying the exact reviewed package versions and checksums under a clean root environment before committing.",
-                     [backend authorizationRoute] == StoreAuthRoutePolkit ? @"Administrator authorization succeeded. " : @"");
-        case StoreTxPhaseDownloading:
-            return F(@"%@\nOpen Activity to follow live APT download lines.",
-                     [txStep length] ? txStep : @"Downloading signed packages from your configured repositories.");
-        case StoreTxPhaseApplying:
+                ? @"Look for the password question behind your other windows. Nothing has been changed yet, and Cancel stops here."
+                : @"Type an administrator’s password in the window that opened. Nothing has been changed yet, and Cancel stops here.";
+        case StoreTxPhaseWaitingLock: return [self lockWaitGuidance:@"Store goes on"];
+        case StoreTxPhaseVerifying: return @"Store is checking that this is still exactly what you agreed to.";
+        case StoreTxPhaseDownloading: return @"You can keep using the computer. Keep it connected to the internet until this finishes.";
         default:
-            if (fwJob) {
-                return F(@"%@\nDo not turn off or unplug your computer while device firmware is being written.",
-                         [txStep length] ? txStep : @"Applying reviewed firmware update via fwupdmgr.");
-            }
-            if (quiet >= 15.0) {
-                return F(@"%@\nNo new output for %@ (system triggers such as man-db, initramfs, or DKMS can take a moment). Open Live Output or Activity Monitor to inspect apt-get / dpkg.",
-                         [txStep length] ? F(@"Current step: %@", txStep) : @"APT is running package scripts.",
-                         formatElapsedClock(quiet));
-            }
-            return F(@"%@%@\nLet dpkg finish so system package state stays consistent. Open Live Output to watch every step.",
-                     [self cancelTooLateNote],
-                     [txStep length] ? F(@"Current step: %@", txStep) : @"Unpacking and configuring packages with dpkg.");
+            if ([[pending action] hasPrefix:@"fwupd-"])
+                return @"Don’t turn off or unplug the computer or the device until this finishes.";
+            return F(@"%@%@You can keep using the computer. Don’t turn it off until this finishes.", [self cancelTooLateNote],
+                quiet >= 15.0 ? @"This step is taking a while. That is normal for some apps. " : @"");
     }
 }
 - (NSString *)livePipelineText {
     if ([self isFinishing:pending]) return [self finishStages];
-    BOOL fwJob = [[pending action] hasPrefix:@"fwupd-"];
-    BOOL repoJob = [[pending action] isEqual:@"add-repo"] || [[pending action] isEqual:@"remove-repo"];
+    NSString *action = [pending action];
+    BOOL source = [action isEqual:@"add-repo"] || [action isEqual:@"remove-repo"], device = [action hasPrefix:@"fwupd-"];
     StoreAuthRoute route = [backend authorizationRoute];
-    NSString *s2 = (txPhase == StoreTxPhaseAuthorizing)
-        ? @"●  2. Administrator authorization (waiting for Polkit password)"
-        : route == StoreAuthRouteSudo ? @"✓  2. No password needed: sudo lets this account make system changes"
-        : route == StoreAuthRouteRoot ? @"✓  2. Running as root"
-        : @"✓  2. Administrator authorization confirmed";
-    if (fwJob) {
-        NSString *s3 = (txPhase < StoreTxPhaseApplying)
-            ? @"○  3. Write signed firmware via fwupdmgr"
-            : F(@"●  3. %@", [txStep length] ? txStep : @"Writing firmware via fwupdmgr");
-        return F(@"✓  1. Reviewed firmware plan verified\n%@\n%@", s2, s3);
-    }
-    if (repoJob) {
-        NSString *s3 = (txPhase < StoreTxPhaseDownloading)
-            ? @"○  3. Update signing key, source file & refresh APT indexes"
-            : F(@"●  3. %@", [txStep length] ? txStep : @"Refreshing signed APT indexes");
-        return F(@"✓  1. Reviewed repository & OpenPGP key verified\n%@\n%@", s2, s3);
-    }
-    NSString *s3 = nil;
-    NSString *s4 = nil;
-    if (txPhase == StoreTxPhaseAuthorizing || txPhase == StoreTxPhaseVerifying) {
-        s3 = @"○  3. Download & verify package archives";
-        s4 = @"○  4. Unpack & configure packages (dpkg)";
-    } else if (txPhase == StoreTxPhaseWaitingLock) {
-        s3 = F(@"●  3. Waiting for package lock (%@)", [txLockHolder length] ? txLockHolder : @"apt/dpkg");
-        s4 = @"○  4. Unpack & configure packages (dpkg)";
-    } else if (txPhase == StoreTxPhaseDownloading) {
-        s3 = txTotal > 0 ? F(@"●  3. Downloading packages (%ld%% · %@)", (long)txCompleted, txStep ?: @"active")
-                         : F(@"●  3. %@", [txStep length] ? txStep : @"Downloading packages");
-        s4 = @"○  4. Unpack & configure packages (dpkg)";
-    } else {
-        s3 = @"✓  3. Package archives verified";
-        s4 = txTotal > 0 ? F(@"●  4. %@ (%ld%%)", [txStep length] ? txStep : @"Configuring packages", (long)txCompleted)
-                         : F(@"●  4. %@", [txStep length] ? txStep : @"Unpacking & configuring packages");
-    }
-    return F(@"✓  1. Reviewed APT plan verified\n%@\n%@\n%@", s2, s3, s4);
+    NSString *permission = txPhase == StoreTxPhaseAuthorizing ? @"●  Waiting for your password"
+        : route == StoreAuthRouteSudo || route == StoreAuthRouteRoot ? @"✓  No password needed" : @"✓  Password accepted";
+    if (source || device)
+        return F(@"%@\n%@  %@", permission, txPhase < (device ? StoreTxPhaseApplying : StoreTxPhaseDownloading) ? @"○" : @"●",
+            [self doing:pending]);
+    BOOL waiting = txPhase == StoreTxPhaseWaitingLock, loading_ = txPhase == StoreTxPhaseDownloading,
+        putting = txPhase == StoreTxPhaseApplying;
+    NSMutableString *text = [NSMutableString stringWithString:permission];
+    if (waiting) [text appendString:@"\n●  Waiting for another installation to finish"];
+    if (![action isEqual:@"remove-pkg"] && ![[pending targetPath] length])
+        [text appendFormat:@"\n%@  Download%@", putting ? @"✓" : loading_ ? @"●" : @"○",
+            loading_ && txTotal > 0 ? F(@" · %ld%%", (long)txCompleted) : @""];
+    [text appendFormat:@"\n%@  %@%@", putting ? @"●" : @"○", [self doing:pending],
+        putting && txTotal > 0 ? F(@" · %ld%%", (long)txCompleted) : @""];
+    return text;
 }
 - (void)renderLiveTransactionOnPage {
     if (!job || !applying) return;
@@ -3471,7 +3518,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
               body:[self liveTransactionGuidance]
             accent:YES];
     [page beginActions];
-    [page action:sourceApplying ? @"Show Activity" : @"View Live Output…" selector:@selector(showActivity:) key:@"live.activity"
+    [page action:@"Show Activity" selector:@selector(showActivity:) key:@"live.activity"
             icon:LMIconDocument primary:NO];
     if ([job canStop]) {
         [page action:@"Cancel" selector:@selector(stop:) key:@"live.cancel"
@@ -3506,7 +3553,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
     [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
     [pb setString:text forType:NSStringPboardType];
-    LMAnnounce(status, @"Copied transaction log to clipboard.");
+    LMAnnounce(status, @"Copied the log.");
 }
 - (void)revealProgress:(LMActivity *)activity {
     if (activity != job) return;
@@ -3566,7 +3613,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (BOOL)discardCanceled {
     if (!canceling) return NO;
     replace(&pending, nil);
-    if (!failed) replace(&outcome, @"Canceled. No changes were sent.");
+    if (!failed) replace(&outcome, @"Canceled. Nothing was changed.");
     [self finishJob];
     return YES;
 }
@@ -3589,10 +3636,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [job setStatusText:liveJobSummary];
     }
     NSString *summary = job ? liveJobSummary :
-        loading ? @"Reading software lists…" :
-        refreshing ? F(@"%@%@", listCount ? @"Checking for updates…" : @"Downloading the software catalog…",
+        loading ? @"Reading the list of apps…" :
+        refreshing ? F(@"%@%@", listCount ? @"Checking for updates…" : @"Getting the list of apps…",
             refreshPercent > 0 ? F(@" %ld%%", (long)refreshPercent) : @"") :
-        (firmwareLoading && activeCategory == StoreCategoryFirmware) ? @"Checking firmware devices…" :
+        (firmwareLoading && activeCategory == StoreCategoryFirmware) ? @"Looking for devices…" :
         catalogError ?: outcome ?: [self idleStatus];
     BOOL warnIdleAuth = (job && applying && txPhase == StoreTxPhaseAuthorizing &&
                          txStartedAt > 0 && (LMMotionNow() - txStartedAt) >= 12.0);
@@ -3633,9 +3680,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [activityPage begin:self scale:scale settle:0.0 rtl:rtl];
     NSString *actTitle = @"Store activity";
     if (job) {
-        actTitle = applying ? [self liveTransactionHeading] : (canceling ? @"Canceling check" : @"Checking package plan");
+        actTitle = applying ? [self liveTransactionHeading] : (canceling ? @"Canceling…" : @"Checking what will change");
     } else if (failed || catalogError) {
-        actTitle = @"Needs attention";
+        actTitle = @"Something needs your attention";
     }
     [activityPage line:@"title" text:actTitle];
     // "Activity has the reason." sends a person here from the main window. Here it is left out.
@@ -3653,18 +3700,18 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [activityPage line:@"guidance" text:@"You can keep working. Leave the computer on until this finishes."];
         } else if (applying) {
             [activityPage infoCard:@"pipeline"
-                             title:@"Transaction stages"
+                             title:@"Progress"
                               body:[self livePipelineText]
                             accent:YES];
             [activityPage infoCard:@"guidance"
                              title:(txPhase == StoreTxPhaseAuthorizing) ? @"Action needed" :
-                                   (txPhase == StoreTxPhaseWaitingLock) ? @"Another program is installing software" : @"What is happening"
+                                   (txPhase == StoreTxPhaseWaitingLock) ? @"Another program is installing software" : @"What happens now"
                               body:[self liveTransactionGuidance]
                             accent:(txPhase == StoreTxPhaseAuthorizing || txPhase == StoreTxPhaseWaitingLock)];
         } else {
             [activityPage line:@"pending" text:canceling
-                ? @"Waiting for the read-only check to finish so no changes are sent."
-                : @"Running a read-only dependency and signature check."];
+                ? @"Store is stopping. Nothing will be changed."
+                : @"Store is looking at what this needs. Nothing is changed yet."];
         }
         [activityPage beginActions];
         if ([job canStop]) {
@@ -3676,7 +3723,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
                             icon:LMIconClose primary:NO];
         }
         if (applying && [txLiveOutput length]) {
-            [activityPage action:@"Copy Live Log" selector:@selector(copyTransactionLog:) key:@"copylog"
+            [activityPage action:@"Copy Log" selector:@selector(copyTransactionLog:) key:@"copylog"
                             icon:LMIconCopy primary:NO];
         }
         if (applying && [activityMonitorLaunchArguments() count]) {
@@ -3686,12 +3733,12 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [activityPage action:@"Show Store" selector:@selector(reopen:) key:@"return"
                         icon:-1 primary:NO];
         [activityPage endActions];
-        if (applying && !sourceApplying) {
-            [activityPage section:@"Live output"];
+        if (applying && !sourceApplying) [self offerLog];
+        if (applying && !sourceApplying && showLog) {
             [activityPage codeBlock:@"log" text:[txLiveOutput length] ? txLiveOutput :
                 (txPhase == StoreTxPhaseAuthorizing
-                    ? @"Waiting for Polkit authentication before starting lumen-store-helper…"
-                    : @"Waiting for output from lumen-store-helper…")];
+                    ? @"Nothing yet. The password comes first."
+                    : @"Nothing yet.")];
         }
     } else {
         if (catalogError && outcome) [activityPage line:@"issue" text:outcome];
@@ -3699,7 +3746,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         // Store has already read what is installed after trying to finish an
         // installation. What is left to do there is to pass the log on.
         if ((failed || catalogError) && !finishLeft) {
-            [[activityPage action:@"Reload Catalog" selector:@selector(recover:) key:@"recover"
+            [[activityPage action:@"Check Again" selector:@selector(recover:) key:@"recover"
                              icon:-1 primary:YES] setEnabled:!loading];
         }
         if ([diagnostic length]) {
@@ -3715,19 +3762,29 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [activityPage endActions];
         if (failed || catalogError) {
             [activityPage line:@"help" text:finishLeft ?
-                @"What could be finished is finished. The details below say what stopped the rest." :
+                @"What could be finished is finished. The details say what stopped the rest." :
                 batchUnfinished ?
-                @"Updates that were installed stay installed. The details below say what stopped the others. When that is put right, choose Update System Packages again." :
+                @"Updates that were installed stay installed. The details say what stopped the others. When that is put right, choose Update System Software again." :
                 needsReload ?
-                @"Store could not tell how this ended. Reload Catalog reads what is installed now, and Installed shows it. Then review the change again: Store checks a plan once more before it changes anything." :
-                @"No packages were modified. Check the details below, then return to Store when ready."];
+                @"Choose Check Again. Store then looks at what is installed now, and you can try again." :
+                @"Nothing was changed."];
         }
         if ([diagnostic length]) {
-            [activityPage section:@"Details"];
-            [activityPage codeBlock:@"log" text:logForActivity(diagnostic)];
+            [self offerLog];
+            if (showLog) [activityPage codeBlock:@"log" text:logForActivity(diagnostic)];
         }
     }
     [activityPage end];
+}
+
+// What the package tools printed, for whoever wants it or helps with it.
+- (void)offerLog {
+    [activityPage action:showLog ? @"Hide Details" : @"Show Details" selector:@selector(toggleLog:) key:@"showlog"
+                    icon:-1 primary:NO];
+}
+- (void)toggleLog:(id)sender {
+    showLog = !showLog;
+    [self updateStatus];
 }
 
 - (void)showActivity:(id)sender {
@@ -3817,7 +3874,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     [panel setAllowsMultipleSelection:NO];
     [panel setCanChooseDirectories:NO];
-    [panel setTitle:@"Open a software package"];
+    [panel setTitle:@"Open a File"];
     if ([panel runModal] == NSOKButton) [self inspectLocalDebPath:[[panel filenames] firstObject]];
 }
 - (void)inspectLocalDebPath:(NSString *)path {
@@ -3825,7 +3882,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [self selectCategory:StoreCategoryLocalDeb];
     if (flatpakFile(path)) { [self inspectFlatpak:path]; return; }
     inspecting = YES;
-    [self beginJob:@"Inspecting local package…" canStop:YES];
+    [self beginJob:@"Checking the file…" canStop:YES];
     [backend inspectLocalDebAsync:path];
 }
 - (void)backend:(StoreAPTBackend *)b didInspectLocalDeb:(StorePackage *)pkg
@@ -3839,7 +3896,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [self layoutMainWindow];
         [page scrollPoint:NSZeroPoint];
         [window makeFirstResponder:page];
-    } else [self recordFailure:error ?: @"Cannot read the package. Choose another file." details:nil];
+    } else [self recordFailure:error ?: @"Store can’t read this file. It may be damaged. Download it again, or choose another file." details:nil];
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: local-deb pkg=%@ ok=%d", [pkg name], [preview isOk]);
 }
 - (void)addSource:(id)sender {
@@ -3862,18 +3919,18 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (BOOL)canPlanFirmware { return [self canNavigate] && !firmwareLoading && !needsReload && firmwareInstalled; }
 - (void)installFwupd:(id)sender {
     if (![self canPlan] || ![packagesByName objectForKey:@"fwupd"]) return;
-    [self beginJob:@"Checking dependencies for fwupd…" canStop:YES];
+    [self beginJob:@"Checking what’s needed…" canStop:YES];
     [backend previewPackageActionAsync:@"install-pkg" packageName:@"fwupd"];
 }
 - (void)checkFirmwareUpdates:(id)sender {
     if (![self canPlanFirmware]) return;
     BOOL offline = (getenv("LUMEN_STORE_OFFLINE") != NULL && strcmp(getenv("LUMEN_STORE_OFFLINE"), "1") == 0);
     if (offline) {
-        replace(&firmwareStatus, @"Offline mode: showing cached local firmware metadata. Reconnect to refresh from LVFS.");
+        replace(&firmwareStatus, @"You’re offline. These are the updates found last time.");
         [self refreshFirmware:nil];
         return;
     }
-    [self beginJob:@"Preparing firmware metadata check…" canStop:YES];
+    [self beginJob:@"Getting ready to look for device updates…" canStop:YES];
     [backend previewFirmwareRefreshAsync];
 }
 - (void)updateFirmwareDevice:(id)sender {
@@ -3882,17 +3939,17 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (idx < 0 || idx >= (NSInteger)[firmwareDevices count]) return;
     StoreFirmwareDevice *dev = [firmwareDevices objectAtIndex:(NSUInteger)idx];
     if (![dev hasUpdate]) return;
-    [self beginJob:F(@"Checking firmware update for %@…", [dev name]) canStop:YES];
+    [self beginJob:F(@"Checking the update for %@…", [dev name]) canStop:YES];
     [backend previewFirmwareUpdateAsync:dev];
 }
 - (void)updateAllFirmware:(id)sender {
     if (![self canPlanFirmware] || firmwareUpdateCount == 0) return;
-    [self beginJob:@"Checking all available firmware updates…" canStop:YES];
+    [self beginJob:@"Checking the device updates…" canStop:YES];
     [backend previewFirmwareUpdateAllAsync:firmwareDevices];
 }
 - (void)submitForm:(LMForm *)sender {
-    if (![self canPlan] || !editingRepo) { [form showResult:@"Check Activity before submitting."]; return; }
-    [self beginJob:@"Checking the signing key…" canStop:YES];
+    if (![self canPlan] || !editingRepo) { [form showResult:@"Store is busy. Look in Activity, then try again."]; return; }
+    [self beginJob:@"Checking the key file…" canStop:YES];
     [backend previewAddRepoAsync:[form stringForKey:@"id"] uri:[form stringForKey:@"uri"]
         suite:[form stringForKey:@"suite"] components:[form stringForKey:@"components"]
         keyringPath:[form stringForKey:@"key"]];
@@ -3901,7 +3958,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (![self canPlan] || [sender tag] < 0 || [sender tag] >= (NSInteger)[repositories count]) return;
     StoreRepository *r = [repositories objectAtIndex:[sender tag]];
     if (![r isManagedByStore]) return;
-    [self beginJob:@"Checking repository…" canStop:YES];
+    [self beginJob:@"Checking the source…" canStop:YES];
     [backend previewRemoveRepoAsync:[r repoId]];
 }
 - (void)change:(id)sender {
@@ -3910,14 +3967,14 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
     if (![self canPlan] || !detailPackage || [self blockedByUnfinished:localPreview != nil]) return;
     if (localPreview) { [self showReview:localPreview]; return; }
-    [self beginJob:F(@"Checking dependencies for %@…", [detailPackage name]) canStop:YES];
+    [self beginJob:F(@"Checking what %@ needs…", [detailPackage displayName]) canStop:YES];
     [backend previewPackageActionAsync:[detailPackage isInstalled] ? @"upgrade-pkg" : @"install-pkg"
         packageName:[detailPackage name]];
 }
 - (void)remove:(id)sender {
     if ([detailPackage edition]) { [self requestChange:@"remove"]; return; }
     if (![self canPlan] || ![detailPackage isInstalled] || [self blockedByUnfinished:NO]) return;
-    [self beginJob:F(@"Checking removal of %@…", [detailPackage name]) canStop:YES];
+    [self beginJob:F(@"Checking what removing %@ changes…", [detailPackage displayName]) canStop:YES];
     [backend previewPackageActionAsync:@"remove-pkg" packageName:[detailPackage name]];
 }
 - (void)backend:(StoreAPTBackend *)b didPreparePreview:(StoreTransactionPreview *)preview {
@@ -3927,7 +3984,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [self offerRepairInstead:preview]) return;
     if (![preview isOk]) {
         if (editingRepo) [form showResult:[preview errorMessage]];
-        [self recordFailure:[preview errorMessage] details:[preview rawOutput]];
+        NSString *why = [preview errorMessage];
+        if ([[preview action] hasSuffix:@"-pkg"]) why = F(@"%@ %@", [self notDone:preview], why);
+        [self recordFailure:why details:[preview rawOutput]];
         [self showActivity:nil];
         return;
     }
@@ -3960,10 +4019,10 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
         if ([others count]) [dependencies appendFormat:@"\n\nAlso %@\n%@",
             [[titles objectAtIndex:i] lowercaseString], [others componentsJoinedByString:@"\n"]];
     }
-    [body appendString:@"\n\nPackage scripts can run as administrator and restart services."];
+    [body appendString:@"\n\nParts of an installation run as administrator and can restart services."];
     if ([[preview targetPath] length])
-        [body appendFormat:@"\n\nUnverified local file\n%@\nSHA-256  %@", [preview targetPath], [preview digest]];
-    else [body appendString:@"\n\nAPT uses the configured repositories and their trust settings."];
+        [body appendFormat:@"\n\nFile from outside your app sources\n%@\nSHA-256  %@", [preview targetPath], [preview digest]];
+    else [body appendString:@"\n\nEverything comes from your app sources and is checked against their keys."];
     [body appendString:dependencies];
     NSMutableArray *configure = [NSMutableArray array];
     for (NSString *line in [[preview plan] componentsSeparatedByString:@"\n"]) {
@@ -3972,8 +4031,8 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
         if (![configured containsObject:[[entry componentsSeparatedByString:@" "] firstObject]])
             [configure addObject:entry];
     }
-    if ([configured count]) [body appendString:@"\n\nAPT also configures the installed and updated packages."];
-    if ([configure count]) [body appendFormat:@"\n\nAlso configure\n%@", [configure componentsJoinedByString:@"\n"]];
+    if ([configured count]) [body appendString:@"\n\nWhat is installed and updated is also set up."];
+    if ([configure count]) [body appendFormat:@"\n\nAlso set up\n%@", [configure componentsJoinedByString:@"\n"]];
     for (NSString *info in [NSArray arrayWithObjects:[preview downloadSummary], [preview diskSummary], nil])
         if ([info length]) [body appendFormat:@"\n%@", info];
     return body;
@@ -3991,12 +4050,12 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
             ![[preview repoSuite] isEqual:[form stringForKey:@"suite"]] ||
             ![[preview repoComponents] isEqual:csv] ||
             ![[preview repoKeyringPath] isEqual:[form stringForKey:@"key"]]) {
-            [form showResult:@"The source changed. Review the new values."];
+            [form showResult:@"The form changed while Store was checking. Choose Continue again."];
             return;
         }
     }
     BOOL simulation = getenv("LUMEN_STORE_PREVIEW") != NULL;
-    NSString *question = [self isUpdateAll:preview] ? @"Update System Packages?" : [preview title];
+    NSString *question = [self isUpdateAll:preview] ? @"Update System Software?" : F(@"%@?", [preview title]);
     NSString *details = nil;
     NSString *scope = [self authorizationScopeFor:action];
     NSString *verb = @"Install";
@@ -4016,57 +4075,58 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
         }
     }
     if ([action isEqual:@"remove-pkg"] && [[packagesByName objectForKey:[preview targetName]] installsSnap])
-        [body appendString:@"\n\nRemoving this system package may leave the Snap installed."];
+        [body appendString:@"\n\nThe app itself may stay installed. Look for it in Installed."];
     if ([action isEqual:@"add-repo"]) {
         verb = @"Add Source";
-        [body appendFormat:@"\n\nTrust this key for packages from %@ and refresh all APT sources. These packages can replace system software. Verify the fingerprint independently.\n\n%@",
-            [preview repoURI], [preview rawOutput]];
+        [body appendFormat:@"\n\n%@ will be able to install and replace any software on this computer. Only add it if you trust its publisher, and if the fingerprint of its key matches the one they publish.%@",
+            hostsOf([preview repoURI]), keyFingerprint([preview keySummary])];
+        details = F(@"%@\n\n%@", [preview repoURI], [preview rawOutput]);
     } else if ([action isEqual:@"remove-repo"]) {
         verb = @"Remove Source";
-        [body appendFormat:@"\n\nDelete this source and its key, then refresh APT. Installed software stays but may stop receiving updates.\n\n%@\n%@",
-            [preview repoURI], [preview rawOutput]];
+        [body appendString:@"\n\nApps you installed from it stay, but may stop getting updates."];
+        details = F(@"%@\n%@", [preview repoURI], [preview rawOutput]);
     } else if ([action isEqual:@"fwupd-refresh"]) {
         verb = @"Check Now";
-        [body appendString:@"\n\nDownload the latest signed firmware metadata from the Linux Vendor Firmware Service (LVFS) via fwupd and check all detected devices for updates.\n\nNo device firmware will be written during this check."];
+        [body appendString:@"\n\nStore gets the current list of updates and compares it with your devices. Nothing is updated yet."];
+        details = @"Downloads signed metadata from the Linux Vendor Firmware Service (LVFS) with fwupdmgr refresh.";
     } else if ([action isEqual:@"fwupd-update"]) {
-        verb = @"Install Firmware";
+        verb = @"Update";
         NSString *vendor = [[preview firmwareVendor] length] ? F(@" (%@)", [preview firmwareVendor]) : @"";
-        [body appendFormat:@"\n\nDevice: %@%@\nDevice ID: %@\nCurrent version: %@\nTarget version: %@",
-            [preview targetName], vendor, [preview firmwareDeviceId],
-            [preview firmwareCurrentVersion], [preview firmwareTargetVersion]];
-        if ([[preview downloadSummary] length]) [body appendFormat:@"\nDownload size: %@", [preview downloadSummary]];
-        if ([[preview firmwareRemote] length]) [body appendFormat:@"\nFirmware source: %@", [preview firmwareRemote]];
-        [body appendString:@"\n\nDo not turn off, unplug, or interrupt your computer while firmware is being written. Interrupting a firmware update can damage hardware."];
+        [body appendFormat:@"\n\n%@%@ goes from version %@ to %@.",
+            [preview targetName], vendor, [preview firmwareCurrentVersion], [preview firmwareTargetVersion]];
+        if ([[preview downloadSummary] length]) [body appendFormat:@" The download is %@.", [preview downloadSummary]];
+        details = F(@"Device  %@%@", [preview firmwareDeviceId],
+            [[preview firmwareRemote] length] ? F(@"\nSource  %@", [preview firmwareRemote]) : @"");
+        [body appendString:@"\n\nDon’t turn off or unplug the computer or the device until this finishes. Stopping part-way can damage it."];
         if ([preview firmwareNeedsShutdown]) {
-            [body appendString:@"\n\nShutdown required: Your computer must shut down to finish applying this firmware update."];
+            [body appendString:@"\n\nThe computer must shut down to finish the update."];
         } else if ([preview firmwareNeedsReboot]) {
-            [body appendString:@"\n\nReboot required: This update will be staged and applied the next time you restart your computer."];
+            [body appendString:@"\n\nThe update finishes the next time you restart the computer."];
         }
         if ([preview firmwareACMissing]) {
-            [body appendString:@"\n\nWarning: AC power is currently reported missing. Connect mains power before continuing."];
+            [body appendString:@"\n\nThe power adapter isn’t connected. Plug it in first."];
         } else if ([preview firmwareRequiresAC]) {
-            [body appendString:@"\n\nAC power required: Keep your computer connected to mains power during the update."];
+            [body appendString:@"\n\nKeep the power adapter plugged in."];
         }
         if ([[preview firmwareUpdateSummary] length]) {
-            [body appendFormat:@"\n\nRelease notes\n%@", [preview firmwareUpdateSummary]];
+            [body appendFormat:@"\n\nWhat is new\n%@", [preview firmwareUpdateSummary]];
         }
     } else if ([action isEqual:@"fwupd-update-all"]) {
-        verb = @"Install All Firmware";
-        [body appendFormat:@"\n\nInstall signed firmware updates for %lu reviewed devices:",
-            (unsigned long)[preview firmwareUpdateCount]];
-        for (NSString *item in [preview firmwarePlanItems]) {
-            [body appendFormat:@"\n\n%@", item];
-        }
-        [body appendString:@"\n\nDo not turn off, unplug, or interrupt your computer while firmware is being written. Interrupting a firmware update can damage hardware."];
+        verb = @"Update All";
+        [body appendString:@"\n"];
+        for (NSString *item in [preview firmwarePlanItems])
+            [body appendFormat:@"\n%@", [[item componentsSeparatedByString:@"\n"] firstObject]];
+        details = [[preview firmwarePlanItems] componentsJoinedByString:@"\n\n"];
+        [body appendString:@"\n\nDon’t turn off or unplug the computer or the device until this finishes. Stopping part-way can damage it."];
         if ([preview firmwareNeedsShutdown]) {
-            [body appendString:@"\n\nShutdown required: Your computer must shut down to finish applying one or more updates."];
+            [body appendString:@"\n\nThe computer must shut down to finish."];
         } else if ([preview firmwareNeedsReboot]) {
-            [body appendString:@"\n\nReboot required: One or more updates will be staged and applied on your next restart."];
+            [body appendString:@"\n\nThe updates finish the next time you restart the computer."];
         }
         if ([preview firmwareACMissing]) {
-            [body appendString:@"\n\nWarning: AC power is currently reported missing for at least one device. Connect mains power before continuing."];
+            [body appendString:@"\n\nThe power adapter isn’t connected. Plug it in first."];
         } else if ([preview firmwareRequiresAC]) {
-            [body appendString:@"\n\nAC power required: Keep your computer connected to mains power during the updates."];
+            [body appendString:@"\n\nKeep the power adapter plugged in."];
         }
     } else if ([self isUpdateAll:preview]) {
         verb = @"Update";
@@ -4078,13 +4138,11 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
         if ([action isEqual:@"remove-pkg"]) verb = @"Remove";
         if ([action isEqual:@"upgrade-pkg"]) verb = @"Update";
         NSString *target = [preview targetName];
-        NSString *name = [StoreValidators humanDisplayNameForPackage:target];
+        NSString *name = [self nameOfTarget:preview];
         question = F(@"%@ %@?", verb, name);
         BOOL file = [[preview targetPath] length] > 0;
         if (file) {
-            [body appendFormat:@"\n\n%@\nOnly install this file if you trust its source. It can make changes as an administrator.", [preview targetPath]];
-        } else if (![[packagesByName objectForKey:target] installsSnap] && ![action isEqual:@"remove-pkg"]) {
-            [body insertString:@"From System Packages\n\n" atIndex:0];
+            [body appendFormat:@"\n\nFrom the file “%@”. Only go on if you trust whoever made it. It can change anything on this computer.", [[preview targetPath] lastPathComponent]];
         }
         // A removal is a consequence, even when APT calls it a dependency.
         NSMutableArray *removed = [NSMutableArray array];
@@ -4132,7 +4190,7 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
         [self layoutMainWindow];
         return;
     }
-    [self beginJob:@"Rechecking the reviewed changes…" canStop:YES];
+    [self beginJob:@"Checking once more…" canStop:YES];
     [backend checkTransactionAsync:pending];
 }
 - (BOOL)saveCheckpointForPreview:(StoreTransactionPreview *)preview issue:(NSString *)issue {
@@ -4145,6 +4203,7 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
     if ([[preview targetName] length]) [dict setObject:[preview targetName] forKey:@"target"];
     if ([[preview title] length]) [dict setObject:[preview title] forKey:@"title"];
     if ([self isUpdateAll:preview]) [dict setObject:[self updateAllTargets:preview] forKey:@"targets"];
+    if (applying == NO) [dict setObject:[NSNumber numberWithBool:YES] forKey:@"unsure"];
     replace(&recoveryRecord, dict);
     return [checkpoint flush:dict];
 }
@@ -4155,12 +4214,12 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
     if (pending != preview || !job || applying || [self discardCanceled]) return;
     [self finishJob];
     NSString *uncertain = [self isFinishing:preview] ? @"Store was closed before the installation was finished."
-        : F(@"%@ · Outcome unknown. Verify the system before starting a new review.", [preview title]);
+        : F(@"Store was closed before it could see how this ended: %@.", [self doing:preview]);
     if (!current || ![self saveCheckpointForPreview:preview issue:uncertain]) {
         replace(&pending, nil);
         needsReload = YES;
-        [self recordFailure:current ? @"Could not save recovery state. Check free space and reload. Nothing was sent." :
-            @"The plan or file changed. Reload and review again. Nothing was sent." details:nil];
+        [self recordFailure:current ? @"Nothing was changed. Store could not write to your home folder. Free up some space, then try again." :
+            @"Nothing was changed. The software lists or the file changed while you were deciding. Choose Check Again, then try again." details:nil];
         [self showActivity:nil];
         return;
     }
@@ -4170,7 +4229,7 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
     txPhase = usesPolkit ? StoreTxPhaseAuthorizing : StoreTxPhaseVerifying;
     txCompleted = txTotal = 0;
     txStartedAt = txLastUpdateAt = LMMotionNow();
-    replace(&txStep, usesPolkit ? @"Waiting for administrator password…" : @"Verifying reviewed package plan…");
+    replace(&txStep, usesPolkit ? @"Waiting for your password…" : @"Checking once more…");
     replace(&txLockHolder, nil);
     replace(&txLiveOutput, nil);
     [self startTxPulseTimer];
@@ -4242,7 +4301,7 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
     if ((cancelingAuth && !helperStarted) || [backend wasLastTransactionCanceledBeforeAuth] || promptDismissed) {
         [self saveCheckpointForPreview:nil issue:nil];
         failed = needsReload = NO;
-        replace(&outcome, @"Canceled before authorization. No system changes were made.");
+        replace(&outcome, @"Canceled. Nothing was changed.");
         replace(&diagnostic, output);
         replace(&pending, nil);
         [self finishJob];
@@ -4257,8 +4316,8 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
         needsReload = NO;
         if (viaSudo) [backend forgetAuthorizationRoute];
         replace(&outcome, viaSudo
-            ? @"sudo no longer lets this account make changes without a password. No changes were made. Review again to authorize with a password."
-            : @"Administrator authorization failed or no authentication agent responded. No changes were made.");
+            ? @"Nothing was changed. This account now needs a password for that. Try again and type it."
+            : @"Nothing was changed, because an administrator’s password was not given.");
         replace(&diagnostic, output);
         replace(&pending, nil);
         [self finishJob];
@@ -4275,10 +4334,10 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
         [self saveCheckpointForPreview:nil issue:nil];
         failed = needsReload = NO;
         replace(&outcome, code == STORE_CANCELLED
-            ? (batch ? @"Update System Packages was canceled while it waited. Nothing was changed, and the updates are still here."
-                     : F(@"%@ · Canceled while it waited. Nothing was changed.", [preview title]))
-            : (batch ? @"Another program was still installing software after ten minutes, so nothing was updated. Choose Update System Packages again when it has finished."
-                     : F(@"%@ · Another program was still installing software after ten minutes, so nothing was changed. Try again when it has finished.", [preview title])));
+            ? (batch ? @"Update System Software was canceled while it waited. Nothing was changed, and the updates are still here."
+                     : F(@"Canceled while it waited. %@", [self notDone:preview]))
+            : (batch ? @"Another program was still installing software after ten minutes, so nothing was updated. Choose Update System Software again when it has finished."
+                     : F(@"%@ Another program was still installing software after ten minutes. Try again when it has finished.", [self notDone:preview])));
         replace(&diagnostic, output);
         replace(&pending, nil);
         [self finishJob];
@@ -4299,34 +4358,34 @@ static NSString *packagePlanDetails(StoreTransactionPreview *preview) {
     NSString *message = nil;
     if (!code) {
         message = stagedReboot
-            ? F(@"%@ · Completed (restart required to finish applying firmware)", [preview title])
-            : F(@"%@ · Completed", [preview title]);
+            ? @"Almost done. Restart the computer to finish the update."
+            : [self done:preview];
     }
     else if (code == STORE_STALE) {
-        message = @"The reviewed plan changed before changes were applied. Reload Catalog and review again.";
+        message = F(@"%@ The software lists changed in the meantime. Choose Check Again, then try again.", [self notDone:preview]);
     }
     else if (code == STORE_UNFINISHED) {
         // The helper found an earlier run cut off, and changed nothing. The catalog read below finds it too.
         message = kUnfinishedOffer;
     }
     else if (code == 126 && geteuid() != 0) {
-        message = @"Authorization canceled or unavailable. Check the log, then reload.";
+        message = @"Nothing was changed, because an administrator’s password was not given.";
     }
     else if ([output length] && [output rangeOfString:@"Removed repository lumen-store-"].location != NSNotFound) {
-        message = @"Repository removed. Reading the software lists afterwards failed. Choose Check for Updates to try again.";
+        message = @"The app source was removed, but Store could not read the others afterwards. Choose Check for Updates to try again.";
     }
     else if ([lowOut rangeOfString:@"could not get lock"].location != NSNotFound) {
-        message = F(@"%@ · Package database remained locked by another process. Let it finish, then Reload Catalog.", [preview title]);
+        message = F(@"%@ %@", [self notDone:preview], [StoreValidators plainReason:@"Could not get lock"]);
     }
     else if (helperStarted && !commitStarted) {
-        message = F(@"%@ · Stopped during verification before APT made changes. Check Details and Reload Catalog.", [preview title]);
+        message = F(@"%@ %@", [self notDone:preview], [StoreValidators plainReason:output] ?: @"It stopped before anything was changed.");
     }
     else {
-        message = F(@"%@ · Failed or interrupted. Check Details and installed state before continuing.", [preview title]);
+        message = F(@"Store could not finish %@. %@", lowerFirst([self doing:preview]), [StoreValidators plainReason:output] ?: @"Activity has the details.");
     }
     failed = needsReload = code != 0 && code != STORE_UNFINISHED;
     if (![self saveCheckpointForPreview:preview issue:failed ? message : nil]) {
-        message = F(@"%@ Recovery status could not be saved.", message);
+        message = F(@"%@ Store could not write to your home folder. Free up some space.", message);
         failed = YES;
     }
     if (stagedReboot) firmwareRebootPending = YES;
@@ -4463,7 +4522,7 @@ static NSDictionary *bridgeError(NSString *text) {
 - (NSDictionary *)bridgeContext {
     return [NSDictionary dictionaryWithObjectsAndKeys:
         [NSNumber numberWithBool:YES], @"ok", @"LumenStore", @"app",
-        [StoreValidators titleForCategory:activeCategory], @"active_section",
+        [StoreValidators nameForCategory:activeCategory], @"active_section",
         searchQuery ?: @"", @"search_query",
         [detailPackage name] ?: startupPackage ?: @"", @"selected_package",
         [NSNumber numberWithBool:catalogLoaded && !loading], @"catalog_ready",
@@ -4477,7 +4536,7 @@ static NSDictionary *bridgeError(NSString *text) {
     BOOL kind = [op isEqual:@"open_kind"];
     if (!search && !open && !kind && ![op isEqual:@"open_firmware"])
         return bridgeError(@"Store does not support this operation. Package changes need the user in Store.");
-    if (![self canNavigate]) return bridgeError(@"Store is busy with a review or a package check.");
+    if (![self canNavigate]) return bridgeError(@"Store is busy with a review or a check.");
     if (search) {
         NSString *query = [args objectForKey:@"query"];
         if (![query isKindOfClass:[NSString class]] || [query length] > 255)

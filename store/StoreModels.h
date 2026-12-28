@@ -44,6 +44,8 @@ typedef enum {
     BOOL heldBack;
     BOOL featured;
     BOOL detailsLoaded;
+    BOOL component;
+    NSString *appName;
     StoreCategory category;
 }
 + (StorePackage *)edition:(NSDictionary *)data provider:(NSString *)provider;
@@ -63,6 +65,13 @@ typedef enum {
 - (void)setName:(NSString *)v;
 - (NSString *)displayName;
 - (void)setDisplayName:(NSString *)v;
+// The name the app gives itself, from its catalog entry. Kept from the first
+// time it is known, because a search reads names on another thread.
+- (void)adoptAppName:(NSString *)v;
+// Whether this is an app a person opens, or a part other software needs.
+// Unknown until the app catalog has been read.
+- (BOOL)isComponent;
+- (void)setComponent:(BOOL)v;
 - (NSString *)summary;
 - (void)setSummary:(NSString *)v;
 - (NSString *)fullDescription;
@@ -334,7 +343,14 @@ typedef enum {
 + (BOOL)isValidFirmwareDeviceId:(NSString *)deviceId;
 + (BOOL)isValidFirmwareVersion:(NSString *)version;
 + (StoreCategory)categoryForSection:(NSString *)section packageName:(NSString *)name;
+// What the sidebar calls a page, and the name -View, the log and the
+// assistant's bridge use for it. The second does not change with the wording.
 + (NSString *)titleForCategory:(StoreCategory)cat;
++ (NSString *)nameForCategory:(StoreCategory)cat;
+// Why a package tool stopped, in words for whoever uses this computer. Nil
+// when what it printed says nothing Store knows. The output itself belongs
+// behind Show Details.
++ (NSString *)plainReason:(NSString *)output;
 + (NSString *)humanDisplayNameForPackage:(NSString *)name;
 + (NSArray *)featuredPackageNames;
 @end

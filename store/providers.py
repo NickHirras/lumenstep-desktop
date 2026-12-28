@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import time
+import unicodedata
 from urllib.parse import urlsplit
 
 # The installed app launches with -I. Import only siblings of this script.
@@ -114,13 +115,65 @@ def state_file(provider):
     return root/'lumenstep/store'/f'{provider}.pending'
 
 
+def launchers(folder='/usr/share/applications', owners=None):
+    """{package: [names]} of installed packages with an entry in the launcher.
+
+    An app from a source without a catalog, such as a browser from its own
+    publisher, is known by this alone.
+    """
+    from app_kinds import languages
+    if owners is None:
+        try:
+            owners = subprocess.run(['/usr/bin/dpkg-query', '-S', f'{folder}/*.desktop'], stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=10, env={'LC_ALL': 'C.UTF-8'}).stdout.decode()
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+            return {}
+    found = {}
+    for line in owners.splitlines():
+        packages, _, path = line.partition(': ')
+        if not path.startswith(folder + '/') or packages.startswith('diversion '):
+            continue
+        try:
+            with open(path, encoding='utf-8') as source:
+                text = source.read(256 * 1024)
+        except (OSError, ValueError):
+            continue
+        entry = {}
+        for row in text.partition('[Desktop Entry]')[2].partition('\n[')[0].splitlines():
+            key, equals, value = row.partition('=')
+            if equals:
+                entry.setdefault(key.strip(), value.strip())
+        if entry.get('Type') != 'Application' or 'true' in (entry.get('NoDisplay'), entry.get('Hidden')):
+            continue
+        name = next((entry[f'Name[{tag}]'] for tag in languages() if f'Name[{tag}]' in entry), entry.get('Name', ''))
+        for package in packages.split(', '):
+            found.setdefault(package.partition(':')[0], []).append(name)
+    return found
+
+
+def app_names(apps, installed):
+    """{package: name}. Empty where a package holds several apps and no one name is right."""
+    names = {}
+    for app in apps:
+        names.setdefault(app['package'], set()).add(app['name'])
+    for package, own in installed.items():
+        names.setdefault(package, set(own))
+    clean = {}
+    for package, own in names.items():
+        name = own.pop() if len(own) == 1 else ''
+        # A name is one line of text. Nothing in it may move or hide the rest.
+        clean[package] = ''.join(c for c in ' '.join(name.split())
+                                 if not unicodedata.category(c).startswith('C'))[:80]
+    return clean
+
+
 def dispatch(req, progress):
     provider, op = req['provider'], req['op']
     if provider == 'apt':
         from app_kinds import load_catalog, find_icons
         apps, _ = load_catalog(all_apps=True, cache=Path.home()/'.cache/lumenstep/store/editions')
         return {'ids': {a['id'].removesuffix('.desktop'): a['package'] for a in apps},
-                'paths': find_icons(apps)}
+                'names': app_names(apps, launchers()), 'paths': find_icons(apps)}
     if provider not in ('snap', 'flatpak'):
         raise ValueError('Unknown source')
     if op == 'icons':
@@ -189,7 +242,7 @@ def main():
     try:
         result = dispatch(req, progress)
     except ImportError:
-        result = {'error': 'Support for this source isn’t installed. Open Repositories to set it up.',
+        result = {'error': 'Support for this source isn’t installed. Open App Sources to set it up.',
                   'missing': True}
     except Exception as exc:
         print(f"Store {req['provider']} {req['op']}: {type(exc).__name__}", file=sys.stderr)

@@ -183,10 +183,10 @@
 - (void)deliverRemovingPlan:(id)unused {
     StoreTransactionPreview *preview = [[[StoreTransactionPreview alloc] init] autorelease];
     [preview setAction:@"upgrade-all"];
-    [preview setTitle:@"Update System Packages"];
+    [preview setTitle:@"Update System Software"];
     [preview setToRemove:[NSArray arrayWithObject:@"lumen-sample-plugin [1.0]"]];
     [preview setBatch:[NSDictionary dictionaryWithObject:[NSArray arrayWithObject:@"lumen-sample-plugin"] forKey:@"blocked"]];
-    [preview setErrorMessage:@"Updating everything at once would remove lumen-sample-plugin. Update System Packages never removes software, so nothing was changed. Update apps one at a time to decide."];
+    [preview setErrorMessage:@"Updating everything at once would remove lumen-sample-plugin. Update System Software never removes software, so nothing was changed. Update apps one at a time to decide."];
     [delegate backend:self didPreparePreview:preview];
 }
 - (void)previewUpdateAllAsync {
@@ -328,7 +328,7 @@
 
     NSCAssert([[navigation lumenAccessibilityItemIDs] count]==categoryCount,@"Navigation snapshot");
     NSCAssert([[navigation lumenAccessibilityLabelAtIndex:1] hasPrefix:@"Installed"],@"Installed name");
-    NSCAssert([[navigation lumenAccessibilityLabelAtIndex:3] hasPrefix:@"Firmware"],@"Firmware name");
+    NSCAssert([[navigation lumenAccessibilityLabelAtIndex:3] hasPrefix:@"Devices"],@"Device updates name");
     NSCAssert(LMHeaderLeadingInset() == 48 && (LMHeaderControlsInset() + LMSizeDragMin) == 164, @"48-unit header reservations");
     NSCAssert([back isOutlined] && [reload isOutlined] && [activityButton isOutlined] &&
               [cancel isOutlined] && ![cancel isDestructive], @"Cancel stops a check and is never red");
@@ -545,7 +545,7 @@ static void checkPackagePresentation(void) {
     [pkg setSummary:@"Snap support for Paint"];
     NSCAssert(![pkg installsSnap] && [[pkg cardState] hasSuffix:@"58 KB"], @"Small size and snapd are insufficient");
     [pkg setSummary:@"Transitional package - paint -> paint snap"];
-    NSCAssert([pkg installsSnap] && [[pkg cardState] hasPrefix:@"Installs via Snap"] &&
+    NSCAssert([pkg installsSnap] && [[pkg cardState] hasPrefix:@"From the Snap Store"] &&
               [[pkg provider] isEqual:@"apt"], @"Show the destination without redirecting a system transaction");
     [pkg setRequiresSnapd:NO];
     NSCAssert(![pkg installsSnap], @"Do not infer a direct install from a related package's summary");
@@ -553,11 +553,30 @@ static void checkPackagePresentation(void) {
     [pkg setRequiresSnapd:YES];
     [pkg setInstalled:YES];
     [pkg setInstalledVersion:@"1"];
-    NSCAssert([[pkg cardState] isEqual:@"Installs via Snap · Installed  1"], @"Keep installed state visible");
+    NSCAssert([[pkg cardState] isEqual:@"From the Snap Store · Installed"], @"Keep installed state visible");
     StorePackage *direct = [StorePackage edition:[NSDictionary dictionaryWithObjectsAndKeys:
         @"paint", @"name", @"paint", @"id", nil] provider:@"snap"];
     [direct setInstalled:YES];
     NSCAssert(compareEditions(direct, pkg, NULL) == NSOrderedAscending, @"Prefer the direct installed Snap");
+}
+
+// Words for what went wrong, and an app told from a part.
+static void checkWords(void) {
+    NSCAssert([[StoreValidators plainReason:@"E: Write error - write (28: No space left on device)"] hasPrefix:@"There isn’t enough free space"],
+              @"A full disk is said as one");
+    NSCAssert([[StoreValidators plainReason:@"W: x\nE: Failed to fetch http://a.invalid  Temporary failure resolving 'a.invalid'"]
+              rangeOfString:@"internet connection"].location != NSNotFound, @"No network is said as that");
+    NSCAssert(![StoreValidators plainReason:@"E: Something new"] && ![StoreValidators plainReason:nil], @"No guess about what is not known");
+    StorePackage *pkg = [[[StorePackage alloc] init] autorelease];
+    [pkg setName:@"libpaint1"];
+    [pkg setComponent:YES];
+    NSCAssert([[pkg cardState] isEqual:@"System component"], @"A part says that it is one");
+    [pkg setInstalled:YES];
+    NSCAssert([[pkg cardState] isEqual:@"System component · Installed"], @"An installed part too");
+    [pkg adoptAppName:@"Paint"];
+    [pkg adoptAppName:@"Other"];
+    NSCAssert([[pkg displayName] isEqual:@"Paint"], @"The first name is kept");
+    NSCAssert([[StoreValidators nameForCategory:StoreCategoryFirmware] isEqual:@"Firmware"], @"-View and the bridge keep their names");
 }
 
 static void checkEditionOrder(void) {
@@ -584,6 +603,7 @@ int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
     checkPackagePresentation();
+    checkWords();
     checkEditionOrder();
     ProbeController *probe = [ProbeController new];
     [NSApp setDelegate:probe];

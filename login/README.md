@@ -128,7 +128,7 @@ Snap and Flatpak apps with desktop entries appear in **All Apps** and can be pin
 
 Open a `.deb`, `.flatpak`, `.flatpakref` or `.flatpakrepo` from Files to review it in [Store](../store/README.md), including when Store is already open. Opening a file alone never installs software or adds a source. Snap apps are installed for the computer. Flatpak supports both personal and system installations. Each service applies its own authorization policy.
 
-On a lean installation made with `--no-install-recommends`, open **Repositories** in Store and choose **Set Up Snap Store…** or **Set Up Flatpak…**. Store includes the Flatpak library bindings so adding the one package is enough. Choose **Add Flathub…** to use that catalog for your account. Without `fwupd`, Store’s **Firmware** page says so and offers **Review Install fwupd…**.
+On a lean installation made with `--no-install-recommends`, open **App Sources** in Store and choose **Set Up Snap Store…** or **Set Up Flatpak…**. Store includes the Flatpak library bindings so adding the one package is enough. Choose **Add Flathub…** to use that catalog for your account. Without `fwupd`, Store’s **Devices** page says so and offers **Set Up Device Updates…**.
 
 For other installed GNUstep applications try `lumen-gnustep ApplicationName` to request the Wayland backend. AddressManager, GNUMail, Gorm, GWorkspace, Preview, ProjectCenter, SimpleAgenda and SystemPreferences opened in a headless launch check. ViewPDF and Zipper needed a document, for example `lumen-gnustep ViewPDF manual.pdf`. These checks cover initial windows only. Cynthiune failed to load its interface. The launcher omits these last three standalone entries.
 
@@ -253,7 +253,7 @@ With APT’s default settings the [recommendations](recommends) also cover the f
 | Group | Packages and services |
 | --- | --- |
 | Network, web and authentication | NetworkManager, Wi-Fi support, BlueZ Bluetooth support and GNOME Web (unless Firefox, Chromium or another web browser is already installed) |
-| Store | Snap (`snapd`) and Flatpak (`flatpak`). Adding Flathub is a separate choice. `fwupd` for the **Firmware** page, which is also how Ubuntu delivers Secure Boot certificates and revocations |
+| Store | Snap (`snapd`) and Flatpak (`flatpak`). Adding Flathub is a separate choice. `fwupd` for the **Devices** page, which is also how Ubuntu delivers Secure Boot certificates and revocations |
 | Audio | PipeWire audio or PulseAudio, WirePlumber, RTKit, ALSA utilities and volume controls |
 | Printing and discovery | CUPS, IPP over USB, the CUPS bindings and polkit helper behind **System Settings → Printers**, a **PDF** printer that saves to `~/PDF`, Debian’s printer drivers for older models, Avahi and mDNS |
 | Storage | UDisks, udiskie, GVfs backends, FUSE, xorriso for writing discs, and dosfstools and wimtools for USB drives that install Windows |

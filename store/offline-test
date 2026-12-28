@@ -237,7 +237,7 @@ snap sheet
 cp /tmp/fieldwork.deb /tmp/copy.deb
 printf 'changed' >>/tmp/fieldwork.deb
 key Tab space
-await_log 'plan or file changed'
+await_log 'changed while you were deciding'
 focus 'Store Activity'
 snap stale
 key alt+w
@@ -249,7 +249,7 @@ mv /tmp/copy.deb /tmp/fieldwork.deb
 probe cancel -LocalDeb /tmp/fieldwork.deb
 review
 key Tab space
-await_log 'Rechecking'
+await_log 'Checking once more'
 click 934 753
 await_log 'probe canceled'
 key alt+w
@@ -270,7 +270,7 @@ await_log 'probe canceled'
 snap wait-canceled
 click 1024 752
 focus 'Store Activity'
-await_log 'activity says <Install local package lumen-fieldwork · Canceled while it waited. Nothing was changed.>'
+await_log 'activity says <Canceled while it waited. lumen-fieldwork wasn’t installed.>'
 snap wait-canceled-activity
 key alt+w
 focus 'Lumen Store'
@@ -288,7 +288,7 @@ snap wait-activity
 key Tab space
 await_log 'cancel asked auth=0 wait=1'
 await_log 'transaction-done action=install-deb status=44'
-await_log 'activity says <Install local package lumen-fieldwork · Canceled while it waited. Nothing was changed.>'
+await_log 'activity says <Canceled while it waited. lumen-fieldwork wasn’t installed.>'
 snap wait-activity-canceled
 key alt+w
 focus 'Lumen Store'
@@ -345,7 +345,7 @@ await_log 'firmware-loaded installed=1 devices=3 updates=2'
 key Tab Tab space
 await_log 'preview-ready action=fwupd-update'
 key Tab space
-await_log 'Rechecking'
+await_log 'Checking once more'
 click 934 753
 await_log 'probe canceled'
 key alt+w
@@ -523,7 +523,7 @@ await_log 'probe canceled'
 snap update-all-wait-canceled
 click 1024 752
 focus 'Store Activity'
-await_log 'activity says <Update System Packages was canceled while it waited. Nothing was changed, and the updates are still here.>'
+await_log 'activity says <Update System Software was canceled while it waited. Nothing was changed, and the updates are still here.>'
 snap update-all-wait-canceled-activity
 key alt+w
 focus 'Lumen Store'

@@ -60,21 +60,21 @@ static NSString *ageText(NSDate *date) {
 
 - (NSString *)missingCatalogHeading {
     if (![self catalogMissing] || (activeCategory == StoreCategoryInstalled && ![searchQuery length])) return nil;
-    return refreshing ? @"Getting the software catalog…" : @"The software catalog isn’t here yet";
+    return refreshing ? @"Getting the list of apps…" : @"Store doesn’t have its list of apps yet";
 }
 
 - (NSString *)missingCatalogDetail {
-    if (refreshing) return @"Installed shows what is on this computer meanwhile.";
+    if (refreshing) return @"Meanwhile, Installed shows what is on this computer.";
     if (getenv("LUMEN_STORE_PREVIEW")) return @"This preview has no list of available software.";
     if ([refreshOutcome isEqual:StoreRefreshOffline])
         return @"This computer is offline. Connect, then Check for Updates.";
     if ([refreshOutcome isEqual:StoreRefreshBusy])
         return @"Another program is updating the lists. Reload in a moment.";
     if ([refreshOutcome isEqual:StoreRefreshFailed] || [refreshOutcome isEqual:StoreRefreshPartial])
-        return @"The software sources could not be read. See Activity.";
+        return @"Store could not reach its app sources. Activity has the details.";
     if ([refreshOutcome isEqual:StoreRefreshOK])
-        return @"None of this computer’s software sources offers a catalog. See Repositories.";
-    return @"Choose Check for Updates to download it.";
+        return @"None of your app sources has a list. Look in App Sources.";
+    return @"Choose Check for Updates to get it.";
 }
 
 // The line under a list's heading, when the lists themselves are the news.
@@ -82,13 +82,13 @@ static NSString *ageText(NSDate *date) {
     if (!catalogLoaded || loading) return nil;
     BOOL searching = [searchQuery length] > 0;
     if (activeCategory == StoreCategorySnap || activeCategory == StoreCategoryFlatpak) return nil;
-    if (refreshing) return listCount ? @"Checking for updates…" : @"Downloading the list of available software…";
+    if (refreshing) return listCount ? @"Checking for updates…" : @"Getting the list of apps…";
     if ([self catalogMissing]) {
         if (activeCategory == StoreCategoryInstalled && !searching) return nil;
         if ([[inventory objectForKey:@"flatpak"] count] || [[sourceResults objectForKey:@"snap"] count])
-            return @"Some system packages are missing. Choose Check for Updates to get the list.";
-        return results->grid.count ? @"Only installed software is listed until the catalog is downloaded."
-                                   : @"No list of available software on this computer yet";
+            return @"Some apps are missing. Choose Check for Updates to get the full list.";
+        return results->grid.count ? @"Only what is installed is listed until Store has its list of apps."
+                                   : @"Store doesn’t have its list of apps yet";
     }
     if (searching || activeCategory != StoreCategoryUpdates) return nil;
     NSString *count = !navigation->updates ? @"No listed updates" :
@@ -102,7 +102,7 @@ static NSString *ageText(NSDate *date) {
 - (NSString *)authorizationScopeFor:(NSString *)action {
     switch ([backend authorizationRoute]) {
         case StoreAuthRoutePreview: return @"Preview only. Nothing will be changed.";
-        case StoreAuthRouteRoot: return @"Running as root. This changes the entire current system.";
+        case StoreAuthRouteRoot: return @"For everyone on this computer.";
         case StoreAuthRouteSudo:
             return @"For everyone on this computer. Your account can make this change without a password.";
         default: break;
@@ -116,11 +116,11 @@ static NSString *ageText(NSDate *date) {
 
 - (NSString *)idleStatus {
     switch ([backend authorizationRouteIfKnown]) {
-        case StoreAuthRoutePreview: return @"Preview only · No system changes";
-        case StoreAuthRouteRoot: return @"Running as root · Changes apply here";
-        case StoreAuthRouteSudo: return @"System packages · No password needed for this account";
-        case StoreAuthRoutePolkit: return @"System packages · Administrator approval required";
-        default: return @"System packages · Every change is reviewed first";
+        case StoreAuthRoutePreview: return @"Preview only. Nothing will be changed.";
+        case StoreAuthRouteRoot: return @"You decide before anything is changed";
+        case StoreAuthRouteSudo: return @"You decide before anything is changed";
+        case StoreAuthRoutePolkit: return @"You decide before anything is changed";
+        default: return @"You decide before anything is changed";
     }
 }
 
@@ -209,7 +209,7 @@ static NSString *ageText(NSDate *date) {
     } else if ([kind isEqual:StoreRefreshOffline]) {
         message = listCount && listsRefreshed
             ? F(@"Offline. Showing the software lists from %@.", ageText(listsRefreshed))
-            : @"Offline. Connect, then choose Check for Updates to download the software catalog.";
+            : @"Offline. Connect, then choose Check for Updates to get the list of apps.";
     } else if ([kind isEqual:StoreRefreshBusy]) {
         message = @"Another program is updating the software lists. Choose Reload when it has finished.";
     } else if ([kind isEqual:StoreRefreshDenied]) {

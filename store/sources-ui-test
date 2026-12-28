@@ -160,7 +160,7 @@ elif [[ $kind == install ]]; then
     test "$(grep -c 'preview-ready' "$log")" = 1
     test "$(grep -c 'source=apply' "$log" || :)" = 0
 elif [[ $kind == candidate ]]; then
-    await_log 'detail=lumen-paint version=1 source=System packages'
+    await_log 'detail=lumen-paint version=1 source=System software'
     shot detail
 elif [[ $kind == bridge ]]; then
     # Ubuntu 26.04 carries a system package which installs the Firefox Snap.
@@ -171,7 +171,7 @@ elif [[ $kind == bridge ]]; then
     await_log 'source=matches'
     shot results
     key Return
-    await_log 'source=Snap via system packages'
+    await_log 'source=System software from the Snap Store'
     shot detail
     key Tab Tab space
     shot picker
@@ -188,7 +188,7 @@ elif [[ $kind == bridge ]]; then
     await_log 'search=<chromium-browser>'
     await_log 'source=matches' 2
     key Return
-    await_log 'source=Snap via system packages' 2
+    await_log 'source=System software from the Snap Store' 2
     shot chromium
     key Tab space
     await_log 'preview-ready action=install-pkg target=chromium-browser'

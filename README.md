@@ -430,7 +430,7 @@ The disposable demo uses its cached system catalog and sample apps. Personal ses
 | --- | --- |
 | [![Discover software](docs/screenshots/store.png)](docs/screenshots/store.png) | [![GIMP with Debian screenshots](docs/screenshots/store-detail.png)](docs/screenshots/store-detail.png) |
 
-On the installed desktop, **Store makes real changes** after review. Check whether the change affects your account or everyone. Some changes require an administrator’s password. Only use packages and repositories you trust. Open **Firmware** (**Ctrl+U**) for optional device firmware updates via Ubuntu’s `fwupd` (LVFS) service, with guided one-click `fwupd` installation when absent and explicit device/version/power/reboot review before applying updates. Nested demos and Preview show simulations. `./lumen store-sandbox` runs transactions in a disposable rootless Podman container. See [Store setup and verification](store/README.md).
+On the installed desktop, **Store makes real changes** after review. Check whether the change affects your account or everyone. Some changes require an administrator’s password. Only use apps and sources you trust. Open **Devices** (**Ctrl+U**) for optional device firmware updates via Ubuntu’s `fwupd` (LVFS) service, with guided one-click `fwupd` installation when absent and explicit device/version/power/reboot review before applying updates. Nested demos and Preview show simulations. `./lumen store-sandbox` runs transactions in a disposable rootless Podman container. See [Store setup and verification](store/README.md).
 
 ## Offline Mail demo
 
