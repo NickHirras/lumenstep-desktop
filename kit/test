@@ -134,7 +134,11 @@ LM_REVIEW_PROBE=1 "$out/probe" "${opts[@]}" >"$out/review.log" 2>&1 &
 pid=$!
 win=$(timeout 8 xdotool search --sync --onlyvisible --name '^Review probe$' | head -1)
 xdotool windowfocus "$win"
-shot review
+# A busy computer can still be dimming the window behind the review.
+for _ in {1..12}; do
+    shot review
+    awk -v dim="$(measure review 80x36+570+310 'mean')" 'BEGIN {exit !(dim < .84)}' && break
+done
 xdotool mousemove --window "$win" 50 255 click 1 key Tab
 shot review-tab
 xdotool key Return
