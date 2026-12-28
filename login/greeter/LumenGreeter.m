@@ -868,7 +868,7 @@ static void drawFieldChrome(NSTextField *field) {
         [layouts objectAtIndex:i], i == 0 ? (getenv("LUMEN_SYSTEM_VARIANT") ?: "") : ""];
     int pid = atoi(getenv("LABWC_PID") ?: "0");
     if (pid <= 1 || ![data writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]
-        || kill(pid, SIGHUP)) [self warn:@"Unable to change the keyboard layout."];
+        || kill(pid, SIGHUP)) [self warn:@"Couldn’t change the keyboard layout."];
     else [self message:@"Keyboard changed for sign-in only."];
     [self extendPrompt];
     [self arrange];
@@ -888,7 +888,7 @@ static void drawFieldChrome(NSTextField *field) {
     pendingPower = action;
     confirmBy = 0;
     [self enableForm:NO];
-    [self message:checkingPower ? @"Checking active sessions…" : @"Waiting for approval…"];
+    [self message:checkingPower ? @"Checking who is signed in…" : @"Waiting for approval…"];
     @try {
         powerTask = [[NSTask launchedTaskWithLaunchPath:@"/usr/bin/python3"
             arguments:[NSArray arrayWithObjects:@"-IB", @"/usr/lib/lumenstep/greeter/power.py",
@@ -918,7 +918,8 @@ static void drawFieldChrome(NSTextField *field) {
         else [self message:reboot ? @"Click Restart again to confirm." : @"Click Shut Down again to confirm."];
     } else {
         pendingPower = nil;
-        if (result) [self warn:@"Request denied, blocked or canceled. Sign in to check permissions and active sessions."];
+        if (result) [self warn:reboot ? @"The computer didn’t restart. Sign in and try from there." :
+                                        @"The computer didn’t shut down. Sign in and try from there."];
         else [self message:reboot ? @"Restarting…" : @"Shutting down…"];
     }
 }
