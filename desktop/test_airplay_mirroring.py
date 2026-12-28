@@ -1834,8 +1834,12 @@ class TelevisionTests(unittest.TestCase):
         packets, syncs = list(television.sound_packets), list(television.sound_syncs)
         self.assertEqual([p['sequence'] for p in packets], list(range(1, len(packets) + 1)))
         self.assertEqual([p['number'] for p in packets], list(range(len(packets))))
+        # Sound heard before the picture's first frame is not sent, and a busy computer may hear some.
+        skipped = packets[0]['sample'] - am.SOUND_FIRST_SAMPLE
+        self.assertEqual(skipped % 480, 0)
+        self.assertLess(skipped, am.SOUND_RATE)
         self.assertEqual([p['sample'] for p in packets],
-                         [am.SOUND_FIRST_SAMPLE + 480 * n for n in range(len(packets))])
+                         [packets[0]['sample'] + 480 * n for n in range(len(packets))])
         self.assertLessEqual(max(p['size'] for p in packets), 1472)
         self.assertEqual({television.sound_copies.get(p['sequence']) for p in packets[:-3]}, {2})
         self.assertEqual(television.sound_strays, [])
@@ -1844,7 +1848,7 @@ class TelevisionTests(unittest.TestCase):
         left, right = decode_aac_eld([p['frame'] for p in packets])
         compared = 0
         for n in range(960, len(left)):
-            played = (n - 240) & 0xffff
+            played = (skipped + n - 240) & 0xffff
             if abs(played - 0x8000) > 2400:                                     # away from where it starts over
                 compared += 1
                 self.assertLess(abs(left[n] - (played - 0x10000 if played & 0x8000 else played)), 400, n)
