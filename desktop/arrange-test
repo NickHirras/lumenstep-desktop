@@ -18,7 +18,7 @@ for mode in native xwayland; do
     flags=()
     if [[ $mode == native ]]; then flags+=(--security-opt mask=/usr/bin/Xwayland); fi
     podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
-        "${flags[@]}" -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+        ${flags[@]+"${flags[@]}"} -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
         -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=2 \
         -e COMPOSITOR=/opt/lumen/labwc-$mode -e LUMEN_SESSION=1 -e NO_AT_BRIDGE=1 \
         -v "$PWD/desktop:/desktop:ro" -v "$out:/out" "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '

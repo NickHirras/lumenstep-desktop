@@ -1,16 +1,23 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Only the disposable compositor has access to the test's output-management requests.
+# Everything runs in the container, so any computer with Podman and the desktop image will do.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-python3 -B login/test_seat_power.py
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 mkdir -p build/layers
-podman run --rm --network none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 -v "$PWD/desktop:/desktop:ro" \
-    -v "$PWD/build/layers:/out" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+if [[ ! -d build/Lumen.theme ]]; then
+    podman run --rm --init --network none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -v "$PWD:/work" -w /work "$image" make -s build/Lumen.theme/Lumen
+fi
+# GTK decodes icons in a sandbox of its own, which SELinux refuses to a labeled container.
+podman run --rm --init --network none --security-opt label=disable --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -v "$PWD/desktop:/desktop:ro" -v "$PWD/login:/login:ro" -v "$PWD/build/layers:/out" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
     -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=2 -e WLR_RENDERER=pixman \
     -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=1 \
-    -e LUMEN_SESSION=1 -e LUMEN_PODMAN_INTEGRATION=1 "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" dbus-run-session -- bash -ec '
+    -e LUMEN_SESSION=1 -e LUMEN_PODMAN_INTEGRATION=1 "$image" dbus-run-session -- bash -ec '
     mkdir -m700 "$XDG_RUNTIME_DIR"
+    python3 -B /login/test_seat_power.py
     LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /desktop/config >/tmp/display-test.log 2>&1 &
     pid=$!
     trap "kill $pid || true" EXIT
