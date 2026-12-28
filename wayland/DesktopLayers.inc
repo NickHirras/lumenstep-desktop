@@ -73,11 +73,8 @@ static const struct wl_surface_listener desktopSurfaceListener = {
   struct window *window = get_window_with_id(wlconfig, win);
   if (!window || !window->layer_surface || !window->surface) return 1;
   int scale = wl_surface_get_version(window->surface) >= 3
-    ? MAX(1, MIN(4, window->output->scale)) : 1;
-  while (scale > 1 && (size.width * scale > 16384 || size.height * scale > 16384 ||
-                       size.width * size.height * scale * scale > 40000000))
-    scale--;
-  window->desktop_scale = scale;
+    ? WLLimitScale(window->output->scale, size.width, size.height) : 1;
+  [self lumenSetScale:scale forWindow:window];
   return scale;
 }
 

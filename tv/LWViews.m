@@ -236,9 +236,15 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     LMBarButton *watchLiveBtn;
     LMBarButton *retryBtn;
     LMBarButton *nextBtn;
+    // The compositor shows the film under the window (LumenPicture.h): where, and of what size.
+    BOOL pictureShown;
+    NSRect pictureRect;
+    int pictureWidth, pictureHeight;
 }
 - (void)syncControls;
 - (NSRect)stageCardRect;
+- (BOOL)showNextPicture;
+- (void)hidePicture;
 @end
 
 // ---- Transport Bar ----
@@ -1428,6 +1434,27 @@ static const CGFloat kLWChannelRowHeight = 52.0;
                       round(drawW), round(drawH));
 }
 
+// The next picture of the film, when nothing else on the stage has changed: the compositor is given it
+// and nothing is drawn. NO when the stage draws the film itself, or has to be drawn again.
+- (BOOL)showNextPicture {
+    LWStreamEngine *engine = controller ? controller->engine : nil;
+    if (!pictureShown || [engine frameWidth] != pictureWidth || [engine frameHeight] != pictureHeight) return NO;
+    pictureShown = LMPictureShow(self, pictureRect, [engine framePixels], pictureWidth, pictureHeight,
+                                 pictureWidth * 4, [engine frameSerial]);
+    return pictureShown;
+}
+
+- (void)hidePicture {
+    if (!pictureShown) return;
+    pictureShown = NO;
+    LMPictureHide([self window]);
+}
+
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    [self hidePicture];
+    [super viewWillMoveToWindow:newWindow];
+}
+
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     NSRect b = [self bounds];
@@ -1439,21 +1466,32 @@ static const CGFloat kLWChannelRowHeight = 52.0;
 
     LWStreamEngine *engine = controller->engine;
     LWPlayerState st = [engine state];
-    NSBitmapImageRep *frame = [engine currentFrame];
+    int frameWidth = [engine frameWidth], frameHeight = [engine frameHeight];
+    BOOL pictured = NO;
 
-    if (frame && (st == LWPlayerPlaying || st == LWPlayerPaused || [engine isReconnecting])) {
-        NSSize imgSz = NSMakeSize([frame pixelsWide], [frame pixelsHigh]);
-        if (imgSz.width <= 0.0) imgSz = [frame size];
-        NSRect dst = [self fittedVideoRectForImageSize:imgSz inBounds:b aspect:movieSurface ? LWAspectFit : controller->aspectMode];
+    if (frameWidth > 0 && (st == LWPlayerPlaying || st == LWPlayerPaused || [engine isReconnecting])) {
+        NSRect dst = [self fittedVideoRectForImageSize:NSMakeSize(frameWidth, frameHeight) inBounds:b
+                                                aspect:movieSurface ? LWAspectFit : controller->aspectMode];
         if (!NSIsEmptyRect(dst)) {
-            [NSGraphicsContext saveGraphicsState];
-            NSRectClip(b);
-            NSAffineTransform *xf = [NSAffineTransform transform];
-            [xf translateXBy:0.0 yBy:NSMinY(dst) + NSMaxY(dst)];
-            [xf scaleXBy:1.0 yBy:-1.0];
-            [xf concat];
-            [frame drawInRect:dst];
-            [NSGraphicsContext restoreGraphicsState];
+            // The compositor shows the film under the window where it can, and the stage is left clear
+            // there. Otherwise it is drawn here.
+            pictured = LMPictureShow(self, dst, [engine framePixels], frameWidth, frameHeight, frameWidth * 4,
+                                     [engine frameSerial]);
+            pictureRect = dst;
+            pictureWidth = frameWidth;
+            pictureHeight = frameHeight;
+            if (pictured) {
+                LMPictureClear(self, dst);
+            } else {
+                [NSGraphicsContext saveGraphicsState];
+                NSRectClip(b);
+                NSAffineTransform *xf = [NSAffineTransform transform];
+                [xf translateXBy:0.0 yBy:NSMinY(dst) + NSMaxY(dst)];
+                [xf scaleXBy:1.0 yBy:-1.0];
+                [xf concat];
+                [[engine currentFrame] drawInRect:dst];
+                [NSGraphicsContext restoreGraphicsState];
+            }
         }
     } else if ([controller isPlaybackConnecting] || (!movieSurface && [controller isLoadingFirstChannels])) {
         // The words are drawn below, over whatever is here.
@@ -1497,6 +1535,9 @@ static const CGFloat kLWChannelRowHeight = 52.0;
             [self drawNotice:title advice:hint];
         }
     }
+
+    if (pictured) pictureShown = YES;
+    else [self hidePicture];
 
     if ([controller isPlaybackConnecting] || [engine isWaiting] || (!movieSurface && [controller isLoadingFirstChannels])) {
         [self drawBusyText];
@@ -5359,13 +5400,27 @@ static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
     BOOL recChanged = [recorder poll];
     LWRootView *root = [self rootView];
 
+    if (root && root->videoStage && [root->videoStage isHidden]) [root->videoStage hidePicture];
     if (ev & LWEnginePollFrame) {
-        if ([self isMovieWindowVisible]) [movieWindow->movieView->stage setNeedsDisplay:YES];
+        // A new picture alone goes to the compositor and the stage is not drawn. New words over it, a new
+        // state and a recording's time are drawn, and so is the whole stage once a second, for whatever
+        // else it shows. A stage that draws the film itself draws the newest picture when the compositor
+        // has shown the last one, so none is drawn that nobody sees.
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        BOOL redraw = (ev & (LWEnginePollState | LWEnginePollCaption)) || recChanged || now - stageDrawnAt >= 1.0;
+        if (redraw) stageDrawnAt = now;
+        if ([self isMovieWindowVisible]) {
+            LWVideoStageView *stage = movieWindow->movieView->stage;
+            if (redraw) [stage setNeedsDisplay:YES];
+            else if (![stage showNextPicture]) LMRedrawAtFrame(stage);
+        }
         if (root && [mainWindow isVisible] && root->videoStage && ![root->videoStage isHidden]) {
-            [root->videoStage setNeedsDisplay:YES];
+            if (redraw) [root->videoStage setNeedsDisplay:YES];
+            else if (![root->videoStage showNextPicture]) LMRedrawAtFrame(root->videoStage);
         }
         if (pipMode && [pipWindow isVisible]) {
-            [[pipWindow contentView] setNeedsDisplay:YES];
+            if (redraw) [[pipWindow contentView] setNeedsDisplay:YES];
+            else LMRedrawAtFrame([pipWindow contentView]);
         }
     }
 

@@ -25,7 +25,7 @@ COPY wayland/src/ /tmp/gnustep-back-0.32.0/
 COPY kit/LumenTokens.h kit/LumenFling.h /tmp/gnustep-back-0.32.0/Headers/wayland/
 COPY wayland/WaylandSeat.h wayland/WaylandFileList.h wayland/WaylandRead.h wayland/WaylandDrag.inc \
      wayland/DesktopLayers.inc wayland/TextInput.inc wayland/WaylandTouch.inc wayland/Activation.inc wayland/Beside.inc \
-     wayland/ShortcutsInhibit.inc \
+     wayland/ShortcutsInhibit.inc wayland/Frames.inc wayland/Scale.inc wayland/Pictures.inc \
      /tmp/gnustep-back-0.32.0/Source/wayland/
 COPY wayland/clip.patch wayland/glyphs.patch /tmp/
 RUN cd /tmp/gnustep-back-0.32.0 && \
@@ -47,6 +47,9 @@ RUN cd /tmp/gnustep-back-0.32.0 && \
     inhibit=/usr/share/wayland-protocols/unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1.xml && \
     wayland-scanner client-header "$inhibit" Source/wayland/shortcuts-inhibit-client.h && \
     wayland-scanner private-code "$inhibit" Source/wayland/shortcuts-inhibit-code.c && \
+    viewporter=/usr/share/wayland-protocols/stable/viewporter/viewporter.xml && \
+    wayland-scanner client-header "$viewporter" Source/wayland/viewporter-client.h && \
+    wayland-scanner private-code "$viewporter" Source/wayland/viewporter-code.c && \
     layer=Source/wayland/protocols/wlr-layer-shell-unstable-v1.xml && \
     wayland-scanner client-header "$layer" Headers/wayland/wlr-layer-shell-client-protocol.h && \
     wayland-scanner private-code "$layer" Source/wayland/wlr-layer-shell-protocol.c && \

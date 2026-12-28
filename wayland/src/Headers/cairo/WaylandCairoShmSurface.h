@@ -41,6 +41,7 @@ struct pool_buffer
   size_t	      size;
   bool		      busy;
   bool		      owned;
+  cairo_region_t     *stale; // pixels that are older than the window's drawing
 };
 
 struct pool_buffer *
@@ -48,12 +49,23 @@ createShmBuffer(int width, int height, struct wl_shm *shm);
 
 void releaseCursorBuffer(struct pool_buffer *buf);
 
+/* A file of a size to share pixels with the compositor, or -1. */
+int createPoolFile(off_t size);
+
 @interface WaylandCairoShmSurface : CairoSurface
 {
     struct pool_buffer *buffers[2];
-    int next_buffer;
+    int last_buffer;	    // the one sent last, and the first to be tried again
+    struct pool_buffer *shown; // the buffer the compositor has, when it is one of these
+    int spare_unused;	    // commits since the other one was needed
+    int scale;		    // buffer pixels to a unit of the surface
+    cairo_region_t *queued; // drawn since the last commit, in buffer pixels
+    cairo_region_t *claimed; // what could hide the windows behind, in surface units
+    BOOL solid;		    // and every pixel of it does
 }
 - (void)destroySurface;
+/* Send what was drawn since the last commit. NO if there was nothing to send. */
+- (BOOL)present;
 @end
 
 #endif

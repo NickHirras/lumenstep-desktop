@@ -75,6 +75,40 @@ A second pass counted how often an idle session wakes up, from the voluntary con
 
 To measure again, start a session as above, wait 20 seconds, then compare the `voluntary_ctxt_switches` of `/proc/PID/task/*/status` over 20 seconds.
 
+## Drawing
+
+A third pass looked at what a native app sends the compositor for a frame, after the backend learned to send only what changed, once for each frame shown, at the display's scale, and to hand a film's pictures over as they are. [Drawing](../wayland/README.md#drawing) describes the mechanisms. The numbers come from `WAYLAND_DEBUG=client` traces of single runs in a headless container, where the compositor renders in software and the host was busy with other builds. Read them as orders of magnitude, and the frame rates as what that machine managed.
+
+| Editor, one pixel to a unit | Before | After |
+| --- | ---: | ---: |
+| Typing a sentence, pixels reported for a commit | 643,200 | 5,800 |
+| Idle with a blinking caret, pixels for a commit | 643,200 | 20 |
+
+Before, every commit reported the whole 960 × 670 window. A redraw that changes nothing now sends no commit. At two pixels to a unit the window's buffer is 1920 × 1340 for the same 960 × 670 units, where the compositor used to enlarge a 960 × 670 one. The same typing and the same caret then report four times the pixels, 80 for the caret.
+
+| Watch, 8 s of a 1280 × 720 film at 30 pictures a second | Before | Drawn by Watch | Shown by the compositor |
+| --- | ---: | ---: | ---: |
+| Full screen: Watch's main thread for a picture | 28 ms | 32 ms | 2 ms |
+| Full screen: Watch, all threads | 6.3 s | 7.2 s | 2.9 s |
+| Full screen: compositor | 0.6 s | 0.2 s | 1.1 s |
+| Full screen: pictures a second | 16 | 18 | 30 |
+| Main window: Watch, all threads | 6.7 s | 7.3 s | 2.6 s |
+| Main window: compositor | 0.7 s | 0.1 s | 0.2 s |
+| Main window: commits of the window a second | 20 | 27 | 1 |
+| Main window: pixels of the window reported for a commit | 873,200 | 166,000 | 240 |
+| Minimized: Watch, all threads | 7.0 s | 3.0 s | 2.6 s |
+| Minimized: buffers a second | 21 | 2 | 4 |
+
+- The times are processor time in the 8 seconds. Watch's includes decoding, which is the same in every column. The three runs were minutes apart on a machine whose other work came and went, which shows in the pictures a second of the first two columns: drawing a picture cost the main thread the same before and after, and the machine had less to give those runs.
+- Comparing what the compositor has with what was drawn, copying it and reading it for holes takes under 1 ms for a 1440 × 900 window.
+- Before, a minimized Watch drew and sent every picture it could.
+- A film in a window, where the picture reaches the rounded corners, and Picture in Picture are still drawn by Watch, once for each frame shown. Full screen, maximized and the main window's stage are shown by the compositor.
+- The compositor's 1.1 s is the software renderer scaling each picture to the screen. With a graphics card it uploads the picture and scales it there.
+
+To measure again, run an app with `WAYLAND_DEBUG=client` in a headless session, and count the `attach` requests and add up the `damage_buffer` rectangles of each surface between two moments. Processor time for a thread is in `/proc/PID/task/TID/schedstat`, with the time it waited for a processor beside it: on a busy machine a frame rate says more about the machine than the app.
+
+None of this was measured on a graphics card, on a display that refreshes faster than 60 times a second or on battery. The film's pictures still cross to the compositor as shared memory, so a decoder that works on the graphics card copies each one back first.
+
 ## Renderer recovery and next measurements
 
 The service now [restarts LumenShell](../DESKTOP.md#appkit-shell-migration) with rate limiting. It no longer constructs a second set of shell surfaces or hidden indicator widgets. Tray menus use DBusMenu GLib. GTK remains in the process for notification history, activity cards and other shared integrations. Moving history to AppKit would require separate checks for accessibility, input, lock redaction and mixed scales.

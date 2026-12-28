@@ -42,7 +42,8 @@ typedef enum {
     LWEnginePollNone     = 0,
     LWEnginePollFrame    = (1 << 0),
     LWEnginePollPosition = (1 << 1),
-    LWEnginePollState    = (1 << 2)
+    LWEnginePollState    = (1 << 2),
+    LWEnginePollCaption  = (1 << 3)  // with LWEnginePollFrame: the words over the picture changed
 } LWEnginePollFlags;
 
 @interface LWTrackInfo : NSObject {
@@ -86,7 +87,12 @@ NSString *LWRedactStreamURL(NSString *input);
     int videoWidth;
     int videoHeight;
     unsigned long long framesRendered;
-    NSBitmapImageRep *currentFrame;
+    NSBitmapImageRep *currentFrame;   // made from framePixels when someone asks for it
+    unsigned char *framePixels;       // the newest picture as the decoder made it
+    size_t frameCapacity;
+    int frameWidth;
+    int frameHeight;
+    unsigned long long frameSerial;
     NSString *currentSubtitleText;
     NSString *errorMessage;
     NSString *videoCodec;
@@ -163,6 +169,13 @@ NSString *LWRedactStreamURL(NSString *input);
 - (int)videoHeight;
 - (unsigned long long)framesRendered;
 - (NSBitmapImageRep *)currentFrame;
+// The same picture for the compositor to show (kit/LumenPicture.h): rows from the top of blue, green,
+// red and a byte that is not read, four times frameWidth to a row. NULL when there is none. The serial
+// changes with every picture.
+- (const unsigned char *)framePixels;
+- (int)frameWidth;
+- (int)frameHeight;
+- (unsigned long long)frameSerial;
 - (NSString *)currentSubtitleText;
 // Set in LWPlayerError. errorMessage is the advice for problem.
 - (LWProblem)problem;

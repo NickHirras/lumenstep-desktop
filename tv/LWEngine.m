@@ -388,7 +388,7 @@ static GstElement *lwCreateAudioBin(GstElement **outAudioGate, GstElement **outA
 typedef struct {
     pthread_mutex_t lock;
     BOOL active;
-    unsigned char *rgb;
+    unsigned char *rgb; // rows of blue, green, red and a byte that is not read
     size_t capacity;
     int width;
     int height;
@@ -629,7 +629,7 @@ static void lwFrameBufferCaptureSample(LWFrameBuffer *fb, GstSample *sample)
 
     const unsigned char *src = (const unsigned char *)GST_VIDEO_FRAME_PLANE_DATA(&vframe, 0);
     int stride = GST_VIDEO_FRAME_COMP_STRIDE(&vframe, 0);
-    size_t rowBytes = (size_t)w * 3;
+    size_t rowBytes = (size_t)w * 4;
     size_t needed = rowBytes * (size_t)h;
 
     pthread_mutex_lock(&fb->lock);
@@ -717,7 +717,8 @@ static GstElement *lwCreateVideoBin(LWEngineInternalState *st, int maxW, int max
         g_object_set(scaleCapsf, "caps-change-mode", (gint)1, NULL);
     }
 
-    GstCaps *rgbCaps = gst_caps_from_string("video/x-raw,format=RGB");
+    // The compositor takes these bytes as they are: see kit/LumenPicture.h.
+    GstCaps *rgbCaps = gst_caps_from_string("video/x-raw,format=BGRx");
     g_object_set(rgbCapsf, "caps", rgbCaps, NULL);
     gst_caps_unref(rgbCaps);
 
@@ -996,9 +997,9 @@ static void lwClearTextBuffer(LWTextBuffer *tb)
     pthread_mutex_unlock(&tb->lock);
 }
 
-static NSBitmapImageRep *lwBitmapRepFromRGBCopy(const unsigned char *rgb, int width, int height)
+static NSBitmapImageRep *lwBitmapRepFromFrame(const unsigned char *frame, int width, int height)
 {
-    if (!rgb || width <= 0 || height <= 0) return nil;
+    if (!frame || width <= 0 || height <= 0) return nil;
     size_t rowBytes = (size_t)width * 3;
     NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc]
         initWithBitmapDataPlanes:NULL
@@ -1014,7 +1015,12 @@ static NSBitmapImageRep *lwBitmapRepFromRGBCopy(const unsigned char *rgb, int wi
     if (!rep) return nil;
     unsigned char *dst = [rep bitmapData];
     if (!dst) return nil;
-    memcpy(dst, rgb, rowBytes * (size_t)height);
+    size_t count = (size_t)width * (size_t)height;
+    for (size_t i = 0; i < count; i++, frame += 4, dst += 3) {
+        dst[0] = frame[2];
+        dst[1] = frame[1];
+        dst[2] = frame[0];
+    }
     return rep;
 }
 
@@ -1703,6 +1709,7 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
 // ---- LWStreamEngine ----
 
 @interface LWStreamEngine ()
+- (void)forgetFrame;
 - (void)teardownPipeline;
 - (BOOL)openNormalizedURI:(NSString *)normalizedURI autoPlay:(BOOL)autoPlay;
 - (void)lostWith:(LWProblem)what detail:(NSString *)detail;
@@ -1855,7 +1862,7 @@ static double gLWRetrySeconds = 1.0;
     waiting = NO;
     reopenOnPlay = NO;
     reconnectAt = 0.0;
-    [currentFrame release]; currentFrame = nil;
+    [self forgetFrame];
     [errorMessage release];
     errorMessage = [LWProblemAdvice(what, liveStream) copy];
 }
@@ -1954,9 +1961,17 @@ static double gLWRetrySeconds = 1.0;
     lwEnqueueBackgroundTeardown(st);
 }
 
+// The picture is no longer the film's. Its memory stays for the next one.
+- (void)forgetFrame
+{
+    [currentFrame release];
+    currentFrame = nil;
+    frameWidth = frameHeight = 0;
+}
+
 - (void)resetMediaState
 {
-    [currentFrame release]; currentFrame = nil;
+    [self forgetFrame];
     [currentSubtitleText release]; currentSubtitleText = nil;
     [errorMessage release]; errorMessage = nil;
     [videoCodec release]; videoCodec = nil;
@@ -1985,6 +2000,7 @@ static double gLWRetrySeconds = 1.0;
     [userAgent release];
     [httpReferrer release];
     [currentFrame release];
+    free(framePixels);
     [currentSubtitleText release];
     [errorMessage release];
     [videoCodec release];
@@ -2727,9 +2743,8 @@ static double gLWRetrySeconds = 1.0;
         }
     }
 
-    // Drain video RGB frame buffer
+    // Take the newest picture. The decoder's thread gets the old one's memory to fill next.
     {
-        NSBitmapImageRep *rep = nil;
         int w = 0, h = 0, natW = 0, natH = 0;
         uint64_t total = 0;
 
@@ -2740,14 +2755,22 @@ static double gLWRetrySeconds = 1.0;
             natW = (st->frameBuf.nativeWidth > 0) ? st->frameBuf.nativeWidth : w;
             natH = (st->frameBuf.nativeHeight > 0) ? st->frameBuf.nativeHeight : h;
             total = st->frameBuf.framesReceived;
-            rep = lwBitmapRepFromRGBCopy(st->frameBuf.rgb, w, h);
+            unsigned char *taken = st->frameBuf.rgb;
+            size_t capacity = st->frameBuf.capacity;
+            st->frameBuf.rgb = framePixels;
+            st->frameBuf.capacity = frameCapacity;
+            framePixels = taken;
+            frameCapacity = capacity;
             st->frameBuf.dirty = NO;
         }
         pthread_mutex_unlock(&st->frameBuf.lock);
 
-        if (rep) {
+        if (w > 0) {
             [currentFrame release];
-            currentFrame = [rep retain];
+            currentFrame = nil;
+            frameWidth = w;
+            frameHeight = h;
+            frameSerial++;
             if (natW != videoWidth || natH != videoHeight) {
                 videoWidth = natW;
                 videoHeight = natH;
@@ -2789,12 +2812,12 @@ static double gLWRetrySeconds = 1.0;
             if (currentSubtitleText != nil) {
                 [currentSubtitleText release];
                 currentSubtitleText = nil;
-                flags |= LWEnginePollFrame;
+                flags |= LWEnginePollFrame | LWEnginePollCaption;
             }
         } else if (subUpdate && !lwStringEqualsOrNil(nextSub, currentSubtitleText)) {
             [currentSubtitleText release];
             currentSubtitleText = [nextSub copy];
-            flags |= LWEnginePollFrame;
+            flags |= LWEnginePollFrame | LWEnginePollCaption;
         }
     }
 
@@ -2853,7 +2876,15 @@ static double gLWRetrySeconds = 1.0;
 - (int)videoWidth { return videoWidth; }
 - (int)videoHeight { return videoHeight; }
 - (unsigned long long)framesRendered { return framesRendered; }
-- (NSBitmapImageRep *)currentFrame { return currentFrame; }
+- (NSBitmapImageRep *)currentFrame
+{
+    if (!currentFrame && frameWidth > 0) currentFrame = [lwBitmapRepFromFrame(framePixels, frameWidth, frameHeight) retain];
+    return currentFrame;
+}
+- (const unsigned char *)framePixels { return frameWidth > 0 ? framePixels : NULL; }
+- (int)frameWidth { return frameWidth; }
+- (int)frameHeight { return frameHeight; }
+- (unsigned long long)frameSerial { return frameSerial; }
 - (NSString *)currentSubtitleText { return currentSubtitleText; }
 - (LWProblem)problem { return problem; }
 - (NSString *)errorMessage { return errorMessage; }

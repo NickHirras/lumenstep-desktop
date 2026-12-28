@@ -20,6 +20,7 @@
 #import "../kit/LumenScroll.h"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenClipboard.h"
+#import "../kit/LumenPicture.h"
 #import "LWModels.h"
 #import "LWEngine.h"
 
@@ -59,6 +60,7 @@ extern NSString *const LWMoviePresentationDidChangeNotification;
     BOOL moviePresentation;
     BOOL fullScreenMode;
     BOOL pipMode;
+    NSTimeInterval stageDrawnAt; // when the stage was last drawn whole while the film played
     BOOL prefersSidebar;
     LMPane compactPane;
     CGFloat savedNavWidth;

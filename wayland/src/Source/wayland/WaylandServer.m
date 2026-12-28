@@ -54,12 +54,15 @@
 #include "decoration-client.h"
 #include "decoration-code.c"
 #include "WaylandDrag.inc"
+#include "Scale.inc"
 #include "DesktopLayers.inc"
 #include "TextInput.inc"
 #include "WaylandTouch.inc"
 #include "Beside.inc"
 #include "Activation.inc"
 #include "ShortcutsInhibit.inc"
+#include "Frames.inc"
+#include "Pictures.inc"
 
 // Labwc honors server-side mode in the nested desktop.
 static void decoration_mode(void *data, struct zxdg_toplevel_decoration_v1 *decoration,
@@ -129,10 +132,13 @@ handle_global(void *data, struct wl_registry *registry, uint32_t name,
   else if (strcmp(interface, wl_compositor_interface.name) == 0)
     {
       wlconfig->compositor
-	= wl_registry_bind(registry, name, &wl_compositor_interface,
-                           getenv("LUMEN_LAYER_CLIENT") ? MIN(version, 3) : 1);
+	= wl_registry_bind(registry, name, &wl_compositor_interface, MIN(version, 4));
       NSDebugLog(@"wayland: found compositor interface");
     }
+  else if (strcmp(interface, wl_subcompositor_interface.name) == 0)
+    wlconfig->subcompositor = wl_registry_bind(registry, name, &wl_subcompositor_interface, 1);
+  else if (strcmp(interface, wp_viewporter_interface.name) == 0)
+    wlconfig->viewporter = wl_registry_bind(registry, name, &wp_viewporter_interface, 1);
   else if (strcmp(interface, wl_shm_interface.name) == 0)
     {
       wlconfig->shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
@@ -190,6 +196,7 @@ static void handle_global_remove(void *data, struct wl_registry *registry,
         free(output->connector);
         output->connector = NULL;
         [[NSNotificationCenter defaultCenter] postNotificationName:@"GSDesktopOutputsChanged" object:nil];
+        WLRescaleAll(config);
         break;
       }
 }
@@ -207,12 +214,14 @@ toplevel_surface_enter(void *data, struct wl_surface *surface, struct wl_output 
 {
   struct window *window = data;
   window->shown++;
+  WLOutputEntered(window, output);
 }
 
 static void
 toplevel_surface_leave(void *data, struct wl_surface *surface, struct wl_output *output)
 {
   struct window *window = data;
+  WLOutputLeft(window, output);
   if (window->shown > 0 && --window->shown == 0)
     [window->instance performSelector:@selector(toplevelLeftScreens:)
                            withObject:[NSNumber numberWithInt:window->window_id]
@@ -418,6 +427,8 @@ NSToWayland(struct window *window, int ns_y)
 {
   WLStopKeyRepeat(wlconfig);
   WLTouchClear(wlconfig);
+  [wlconfig->frameTimer invalidate];
+  wlconfig->frameTimer = nil;
   [[NSNotificationCenter defaultCenter] removeObserver:self];
   if (wlconfig->touch) wl_touch_destroy(wlconfig->touch);
   clearTransaction(wlconfig);
@@ -622,6 +633,12 @@ WaylandServer (WindowOps)
   window->wlconfig = wlconfig;
   window->instance = self;
   window->is_out = 0;
+  window->scale = 1;
+  // A picture kept off screen (NSCachedImageRep) has one pixel to a unit, and
+  // the shell says what its own layers get.
+  if (type == NSBackingStoreBuffered && !(style & NSUnscaledWindowMask)
+      && !getenv("LUMEN_LAYER_CLIENT"))
+    window->scale = WLStartScale(wlconfig, NSWidth(frame), NSHeight(frame));
   window->width = width = NSWidth(frame);
   window->height = height = NSHeight(frame);
   window->pos_x = frame.origin.x;
@@ -789,8 +806,8 @@ WaylandServer (WindowOps)
 	{
 	  if (window->configured)
 	    {
-	      NSRect rect = NSMakeRect(0, 0, window->width, window->height);
-	      [window->instance flushwindowrect:rect:window->window_id];
+	      // Whatever the compositor lacks: all of it for a new role.
+	      [window->instance flushwindowrect:NSZeroRect:window->window_id];
 	    }
 	  else
 	    {
@@ -1152,6 +1169,7 @@ WaylandServer (SurfaceRoles)
     }
 
   window->shown = 0;
+  window->on_count = 0;
   wl_surface_add_listener(window->surface, &toplevel_surface_listener, window);
   if (window->xdg_surface == NULL)
     {
@@ -1347,7 +1365,8 @@ WaylandServer (SurfaceRoles)
     }
 
   child->surface = wl_compositor_create_surface(wlconfig->compositor);
-  wl_surface_set_user_data(child->surface, child);
+  child->on_count = 0;
+  wl_surface_add_listener(child->surface, &scaleSurfaceListener, child);
 
   NSWindow *nswin = (GSWindowWithNumber(child->window_id));
   CGFloat   x = nswin.frame.origin.x;
@@ -1399,6 +1418,9 @@ WaylandServer (SurfaceRoles)
     {
       return;
     }
+  WLPictureForget(window);
+  WLFrameForget(window);
+  window->opaque_told = NO;
   [window->wlconfig->drag forgetWindow:window->window_id];
   WLTouchForgetWindow(window->wlconfig, window);
   if (window->wlconfig->pointer.focus == window)

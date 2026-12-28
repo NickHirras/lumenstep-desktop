@@ -66,6 +66,27 @@ static BOOL alike(NSString *one, NSString *other, NSString *face)
     return [[drawn(one,face,1) TIFFRepresentation] isEqual:[drawn(other,face,1) TIFFRepresentation]];
 }
 
+// The last inked column of text drawn at two pixels to a unit, as a window on a dense display draws it.
+static NSInteger lastInk(NSString *text, CGFloat x, NSFont *face)
+{
+    NSImage *image = [[[NSImage alloc] initWithSize:NSMakeSize(900,40)] autorelease];
+    [image lockFocus];
+    [[NSColor whiteColor] setFill];
+    NSRectFill(NSMakeRect(0,0,900,40));
+    NSAffineTransform *twice = [NSAffineTransform transform];
+    [twice scaleBy:2];
+    [twice concat];
+    [text drawAtPoint:NSMakePoint(x,2) withAttributes:[NSDictionary dictionaryWithObjectsAndKeys:
+        face, NSFontAttributeName, [NSColor blackColor], NSForegroundColorAttributeName, nil]];
+    [image unlockFocus];
+    NSBitmapImageRep *bitmap = [NSBitmapImageRep imageRepWithData:[image TIFFRepresentation]];
+    for (NSInteger column = [bitmap pixelsWide] - 1; column >= 0; column--)
+        for (NSInteger row = 0; row < [bitmap pixelsHigh]; row++)
+            if ([[[bitmap colorAtX:column y:row] colorUsingColorSpaceName:NSDeviceRGBColorSpace] redComponent] < .5)
+                return column;
+    return -1;
+}
+
 int main(int argc, char **argv)
 {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
@@ -154,6 +175,20 @@ int main(int argc, char **argv)
     CGFloat flags = width();
     [storage deleteCharactersInRange:NSMakeRange(0,4)];
     CHECK(fabs(width() - (flags - one)) < 1.5);
+
+    // Text keeps its layout at twice the scale. The layout counts advances in whole pixels at one to a unit.
+    // Drawn larger the font is hinted again, and a letter that followed its neighbors' new advances would
+    // drift from where it was laid out: the fortieth is where it would be alone.
+    NSString *bars = [@"" stringByPaddingToLength:40 withString:@"|" startingAtIndex:0];
+    NSString *spaced[] = { @"GeistMono-Regular", @"GoogleSansFlex-Regular" };
+    for (int f = 0; f < 2; f++) for (CGFloat size = 12; size <= 15; size++) {
+        NSFont *face = font(spaced[f],size);
+        NSInteger together = lastInk(bars,4,face), alone = lastInk(@"|",4 + 39 * [face advancementForGlyph:'|'].width,face);
+        if (together < 0 || together != alone) {
+            NSLog(@"%@ %g: the fortieth letter ends at %ld, not %ld",spaced[f],size,(long)together,(long)alone);
+            return 1;
+        }
+    }
 
     // Long runs are generated in pieces.
     NSMutableString *many = [NSMutableString string];

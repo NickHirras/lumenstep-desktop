@@ -121,6 +121,8 @@ typedef struct _WaylandConfig
   struct wl_keyboard	     *keyboard;
   struct xdg_wm_base	     *wm_base;
   struct zwlr_layer_shell_v1 *layer_shell;
+  struct wl_subcompositor *subcompositor;
+  struct wp_viewporter *viewporter;
   int seat_version;
   uint32_t preferred_seat;
 
@@ -210,6 +212,8 @@ typedef struct _WaylandConfig
   uint32_t repeatKey;
   int32_t repeatRate, repeatDelay;
 
+  NSTimer *frameTimer; // runs while a window waits for a frame that is late
+
 } WaylandConfig;
 
 void WLStopKeyRepeat(WaylandConfig *config);
@@ -297,10 +301,39 @@ struct window
   struct zwlr_layer_surface_v1 *layer_surface;
   struct output		*output;
   CairoSurface		       *wcs;
-  int desktop_scale; // nonzero only on explicit shell layer surfaces
+  int scale; // buffer pixels to a unit of the surface, never less than 1
+  struct output *on[4]; // the screens that show it, as the compositor says
+  int on_count;
+  BOOL rescale_asked;
+  BOOL opaque_told; // the compositor has been given an opaque region
+
+  /* The frame the compositor was last sent. Until it says that it has shown
+     it, what is drawn waits. See Frames.inc. */
+  struct wl_callback *frame;
+  double frame_since;	// when it was asked for, in monotonic seconds
+  BOOL frame_queued;	// something was drawn since
+  BOOL frame_asked;	// a commit that only asks for a frame is on its way
+  BOOL presented;	// this role has been given a buffer
+  NSMutableArray *frame_views; // views that draw their next step at the frame
+  struct picture *picture;     // a moving picture shown under the window: Pictures.inc
 };
 
 struct window *get_window_with_id(WaylandConfig *wlconfig, int winid);
+
+/* A screen was given another scale, or went away. */
+void WLRescaleAll(WaylandConfig *config);
+/* Ask to hear when the compositor has shown the commit about to be made. */
+void WLFrameRequest(struct window *window);
+/* Something waits for the frame. Count it as shown if the compositor, which
+   says nothing about a window nobody can see, does not answer in time. */
+void WLFrameWait(struct window *window);
+/* The surface or its role is going away, and its frame with it. */
+void WLFrameForget(struct window *window);
+/* A moving picture under a window: Pictures.inc. */
+void WLPictureCommitted(struct window *window);
+void WLPictureFlush(struct window *window);
+void WLPictureForget(struct window *window);
+BOOL WLPictureHole(struct window *window, int *x, int *y, int *width, int *height);
 
 @interface WaylandServer : GSDisplayServer
 {

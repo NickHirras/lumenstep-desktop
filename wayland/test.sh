@@ -34,6 +34,14 @@ mkdir -m700 "$XDG_RUNTIME_DIR"
         -o /tmp/popup-test /tests/popup-test.m /tmp/xdg-shell-code.c Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
         $(gnustep-config --gui-libs) -lwayland-client -lwayland-server
     /tmp/popup-test
+    xml=/usr/share/wayland-protocols/stable/viewporter/viewporter.xml
+    wayland-scanner client-header "$xml" /tmp/viewporter-client.h
+    wayland-scanner server-header "$xml" /tmp/viewporter-server.h
+    wayland-scanner private-code "$xml" /tmp/viewporter-code.c
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -IHeaders -I. -I/tmp $(pkg-config --cflags cairo) \
+        -o /tmp/frame-test /tests/frame-test.m /tmp/viewporter-code.c Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
+        $(gnustep-config --gui-libs) $(pkg-config --libs cairo) -lwayland-client -lwayland-server
+    /tmp/frame-test
     gcc $(gnustep-config --objc-flags) -ITools /tests/test-pasteboard.m -o /tmp/test-pasteboard \
         $(gnustep-config --gui-libs) -lwayland-client
     /tmp/test-pasteboard

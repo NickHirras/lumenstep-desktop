@@ -56,7 +56,7 @@ The desktop test exercises GNUstep, GTK and Qt actions, live Editor checkmarks a
 
 ### Hardware and accessibility checks
 
-The [layer backend](wayland/DesktopLayers.inc) uses each output’s integer buffer scale and lets the compositor downsample for fractional scales. It caps extra pixels on large outputs. The AppKit shell uses unrounded font metrics to keep adjacent runs aligned.
+The [layer backend](wayland/DesktopLayers.inc) uses each output’s integer buffer scale and lets the compositor downsample for fractional scales. It caps extra pixels on large outputs. App windows do the same with the densest screen they are on: see [Drawing](wayland/README.md#drawing) for scale, damage, frame pacing, opaque regions and moving pictures. The AppKit shell uses unrounded font metrics to keep adjacent runs aligned.
 
 * **Screen readers.** Run `bash desktop/accessibility-test` with the current Wayland image. The test activates Sound through AT-SPI, moves focus in All Apps, enters an accented query and activates the matching result. Verify speech, focus order and dismissal on the other layer surfaces with Orca.
 * **Text input.** The [Wayland backend](wayland/README.md) supports XKB Compose and dead keys. All Apps and Spatial Overview also accept Wayland text-input-v3. With a compatible input method, check that provisional text is underlined and only the commit changes the results. Cancel a composition, close the overlay and reopen it. Check candidate placement with a long query at each display scale. For Simplified Chinese, search can also use Debian’s `fonts-droid-fallback`. Install fonts for the scripts in use, for example `fonts-noto-cjk` for Chinese, Japanese and Korean.

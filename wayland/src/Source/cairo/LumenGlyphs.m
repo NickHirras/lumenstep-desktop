@@ -186,6 +186,25 @@ static void drawCluster(CairoFontInfo *font, NSGlyph glyph, cairo_t *ct)
     cairo_move_to(ct, x + [font advancementForGlyph:glyph].width, y);
 }
 
+void LumenShowText(CairoFontInfo *font, const char *text, cairo_t *ct)
+{
+    double x = 0, y = 0;
+    cairo_glyph_t *glyphs = NULL;
+    int count = 0;
+    cairo_text_extents_t extents;
+
+    if (cairo_has_current_point(ct)) cairo_get_current_point(ct, &x, &y);
+    if (cairo_scaled_font_text_to_glyphs(font->_scaled, x, y, text, -1, &glyphs, &count,
+                                         NULL, NULL, NULL) != CAIRO_STATUS_SUCCESS) {
+        cairo_show_text(ct, text);
+        return;
+    }
+    cairo_show_glyphs(ct, glyphs, count);
+    cairo_scaled_font_glyph_extents(font->_scaled, glyphs, count, &extents);
+    cairo_glyph_free(glyphs);
+    cairo_move_to(ct, x + extents.x_advance, y + extents.y_advance);
+}
+
 BOOL LumenDrawClusters(CairoFontInfo *font, const NSGlyph *glyphs, int length, cairo_t *ct)
 {
     int i = 0, start = 0;

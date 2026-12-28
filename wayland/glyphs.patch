@@ -49,6 +49,15 @@
    for (i = 0; i < length; i++)
      {
        ustr[i] = glyphs[i];
+@@ -556,7 +568,7 @@
+       return;
+     }
+ 
+-  cairo_show_text(ct, str);
++  LumenShowText(self, str, ct);
+   if (cairo_status(ct) != CAIRO_STATUS_SUCCESS)
+     {
+       NSLog(@"Error drawing string: '%s' for string %s", 
 --- a/Source/cairo/GNUmakefile
 +++ b/Source/cairo/GNUmakefile
 @@ -31,6 +31,7 @@

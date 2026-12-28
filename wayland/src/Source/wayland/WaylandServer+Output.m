@@ -53,6 +53,7 @@ static void
 handle_done(void *data, struct wl_output *wl_output)
 {
   NSDebugLog(@"handle_done");
+  WLRescaleAll(((struct output *)data)->wlconfig);
   if (((struct output *)data)->connector)
     [[NSNotificationCenter defaultCenter] postNotificationName:@"GSDesktopOutputsChanged" object:nil];
 }

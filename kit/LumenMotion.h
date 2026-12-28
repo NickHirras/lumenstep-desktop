@@ -2,8 +2,17 @@
 #pragma once
 #import "LumenTokens.h"
 #import <AppKit/AppKit.h>
+#import <GNUstepGUI/GSDisplayServer.h>
 #include <time.h>
 #include <math.h>
+
+// The Wayland backend redraws a view when the compositor has shown the last
+// frame of its window (wayland/Frames.inc). NO for a window not on a screen.
+// It also says whether that frame is still to be shown.
+@interface GSDisplayServer (LMFrame)
+- (BOOL)lumenRedraw:(NSView *)view atFrameOfWindow:(int)win;
+- (BOOL)lumenAwaitsFrameOfWindow:(int)win;
+@end
 
 // Keep one zero-initialized value per animated property. Change command state
 // immediately, start from the last painted value and redraw on each tick.
@@ -243,8 +252,15 @@ static inline void lmScheduleFrameTimer(NSView *view, NSRunLoop *loop, NSString 
 
 // Views request one redraw at a time. Run while AppKit tracks a press as
 // well as in the ordinary event loop. No timer runs on a resting surface.
+// On Wayland the next redraw comes when the compositor has shown this one, so
+// motion steps at the display's own rate and slows to a few steps a second
+// while nobody can see the window. Anywhere else a timer stands in.
 static inline void LMRequestFrame(NSView *view, NSTimeInterval *requested) {
     *requested = LMMotionNow();
+    GSDisplayServer *server = GSCurrentServer();
+    NSInteger number = [[view window] windowNumber];
+    if (number > 0 && [server respondsToSelector:@selector(lumenRedraw:atFrameOfWindow:)] &&
+        [server lumenRedraw:view atFrameOfWindow:(int)number]) return;
     NSRunLoop *loop = [NSRunLoop currentRunLoop];
     // GNUstep retains expired timers in dormant modes, and adding one NSTimer
     // instance to a second mode unlinks it from the first. Never touch
@@ -257,6 +273,20 @@ static inline void LMRequestFrame(NSView *view, NSTimeInterval *requested) {
     lmScheduleFrameTimer(view, loop, mode);
     if ([mode isEqual:NSEventTrackingRunLoopMode])
         lmScheduleFrameTimer(view, loop, NSDefaultRunLoopMode);
+}
+
+// For a view that has something new to show which it did not ask for: the
+// next picture of a film, a level, a reading. It is redrawn now when the
+// compositor has shown its window's last frame, and when it has otherwise.
+// Nothing is then drawn that nobody sees: two readings inside one frame are
+// drawn once, and in a window out of sight a few times a second.
+static inline void LMRedrawAtFrame(NSView *view) {
+    GSDisplayServer *server = GSCurrentServer();
+    NSInteger number = [[view window] windowNumber];
+    NSTimeInterval asked;
+    if (number > 0 && [server respondsToSelector:@selector(lumenAwaitsFrameOfWindow:)] &&
+        [server lumenAwaitsFrameOfWindow:(int)number]) LMRequestFrame(view, &asked);
+    else [view setNeedsDisplay:YES];
 }
 
 // For a custom segmented control. Draw behind the stationary glyphs. Supply
