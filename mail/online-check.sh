@@ -2,15 +2,16 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Runs inside the test container: drives LumenMail against fake-library.py under
 # Xvfb with xdotool. Uses only synthetic data, a private HOME and a private bus.
+# Every session starts with an empty home and a new stand-in service, so any of them can run alone
+# and in any order: online-check.sh [SESSION...]
 set -euo pipefail
+[[ -e /run/.containerenv ]] || { echo 'Run mail/online-test. This empties the home folder it runs in.' >&2; exit 2; }
 OUT=/out
 APP=/work/build/mail/LumenMail.app/LumenMail
 export HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/run LUMEN_RUN=/tmp/run LUMEN_INSTALLED=1 LUMEN_PERSONAL=1
 export LUMEN_MAIL_TRACE=1 LUMEN_MAIL_DATA_DIR=/tmp/maildata
-rm -rf "$HOME" "$LUMEN_MAIL_DATA_DIR" "$XDG_RUNTIME_DIR" "$OUT"/*.png "$OUT"/*.log "$OUT"/*.jsonl
-mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$OUT"
-chmod 700 "$XDG_RUNTIME_DIR"
-echo "${LUMEN_TEST_APPEARANCE:-light} 4263eb 0" >"$XDG_RUNTIME_DIR/lumen-appearance"
+mkdir -p "$OUT"
+rm -f "$OUT"/*.png "$OUT"/*.log "$OUT"/*.jsonl
 SOCK=$LUMEN_RUN/library.sock
 
 fake_pid=
@@ -30,6 +31,10 @@ s.sendall((sys.argv[2] + "\n").encode()); print(s.makefile().readline().strip())
 }
 changed() { echo "$RANDOM$RANDOM" >"$LUMEN_RUN/library.changed"; }
 
+# The start script of the mail on this computer, which only notes that it was asked for.
+printf '#!/bin/bash\ntouch /tmp/local-mail-started\n' >/tmp/local-start
+chmod +x /tmp/local-start
+export LUMEN_MAIL_START=/tmp/local-start
 APPENV=(env)
 LOG=$OUT/run.log; : >"$LOG"
 mark() { MARK=$(wc -l <"$LOG"); }
@@ -55,6 +60,7 @@ launch() {
     sleep .3
 }
 quit_app() {
+    [[ -n $app_pid ]] || return 0
     kill "$app_pid" 2>/dev/null || true
     if ! timeout 8 tail --pid="$app_pid" -s .1 -f /dev/null; then
         echo 'Mail did not exit cleanly' >&2
@@ -68,7 +74,25 @@ quit_app() {
         tail -50 "$LOG" >&2
         exit 1
     fi
+    app_pid=
 }
+stop_fake() {
+    [[ -n $fake_pid ]] || return 0
+    kill "$fake_pid" 2>/dev/null || true
+    wait "$fake_pid" 2>/dev/null || true
+    fake_pid=
+    rm -f "$SOCK"
+}
+# GNUstep keeps an account's settings in its real home, whatever HOME says.
+settings=$(getent passwd "$(id -u)" | cut -d: -f6)/GNUstep
+fresh() {
+    rm -rf "$HOME" "$settings" "$LUMEN_MAIL_DATA_DIR" "$XDG_RUNTIME_DIR" "$OUT/writes.jsonl" /tmp/mail-opened /tmp/local-mail-started
+    mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$LUMEN_RUN/out"
+    chmod 700 "$XDG_RUNTIME_DIR"
+    echo "${LUMEN_TEST_APPEARANCE:-light} 4263eb 0" >"$XDG_RUNTIME_DIR/lumen-appearance"
+    start_fake
+}
+open_inbox() { launch; expect 'Mail view: Inbox rows=50'; }
 dismiss() { click 1228 802; }
 click() { xdotool mousemove --window "${3:-$WIN}" "$1" "$2" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3; }
 shot() { sleep .25; import -window "${2:-$WIN}" "$OUT/$1.png"; }
@@ -80,8 +104,7 @@ expect_writes() {
 }
 writes() { if [[ ! -f $OUT/writes.jsonl ]]; then echo 0; return; fi; grep -c "\"action\": \"$1\"" "$OUT/writes.jsonl" || true; }
 
-run_session() {
-    start_fake
+first_session() {
     # ---- 1. Start: sources, first page, default selection -----------------
     mark
     launch
@@ -205,6 +228,7 @@ discarded_count() { find "$LUMEN_MAIL_DATA_DIR/drafts" -name 'discarded-*.json' 
 discard_composer() { click 446 568 "$CW"; }
 
 compose_session() {
+    open_inbox
     # ---- 10. New message: validation, duplicate click during delivery, accepted send ------------
     mark; click 1060 24
     expect 'Mail compose: open new'
@@ -262,13 +286,8 @@ compose_session() {
     [[ $(drafts_count) = 0 ]]
 }
 
-local_and_settings() {
-    mkdir -p "$LUMEN_RUN/out"
-    printf '#!/bin/bash\ntouch /tmp/local-mail-started\n' >/tmp/local-start; chmod +x /tmp/local-start
-    export LUMEN_MAIL_START=/tmp/local-start
-}
-
 recovery_session() {
+    open_inbox
     # ---- 13. Draft recovery after a crash ------------------------------------------
     mark; xdotool key c; expect 'Mail compose: open new'
     composer
@@ -318,7 +337,7 @@ recovery_session() {
 }
 
 layout_session() {
-    mark; click 100 110; expect 'Mail view: Inbox rows=50'
+    open_inbox
     size 872 700; shot 22-wide
     mark; size 871 700; expect 'Mail layout: medium'
     mark; click 190 194; expect 'Mail body: loaded'
@@ -342,7 +361,7 @@ layout_session() {
 people_session() {
     # ---- Reply All reaches everybody, Forward takes the files, copies can be added -----
     local before
-    launch
+    open_inbox
     mark; click 105 110; click 440 194; expect 'Mail body: loaded attachments=2'; sleep .5
     before=$(writes send)
     mark; xdotool key alt+shift+r; expect 'Mail compose: open reply-all'
@@ -388,6 +407,7 @@ PY
 }
 
 states_session() {
+    open_inbox
     # ---- No accounts, service errors and an unavailable session ---------------------
     fake '{"op":"test-empty","value":true}' >/dev/null
     mark; changed; expect 'Mail sources: 0 accounts'
@@ -413,7 +433,7 @@ states_session() {
     fake '{"op":"test-empty","value":false}' >/dev/null
     mark; changed; expect 'Mail view: Inbox rows=50'
     quit_app
-    kill "$fake_pid"; wait "$fake_pid" 2>/dev/null || true; rm -f "$SOCK"
+    stop_fake
     launch
     sleep 1.5; shot 29-service-down
     start_fake
@@ -473,9 +493,26 @@ dark_session() {
     sleep .3; shot 32-dark-compose "$CW"
     discard_composer; sleep .5
     quit_app
-    rm -f "$XDG_RUNTIME_DIR/lumen-appearance"
 }
 
+# Where a message puts its link depends on the fonts here, so the link is found by its color.
+click_link() {
+    local at
+    shot link-now
+    at=$(python3 -I - "$OUT/link-now.png" <<'PY'
+import sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert('RGB')
+found = [(x, y) for y in range(260, image.height - 40) for x in range(615, 1190)
+         if (p := image.getpixel((x, y)))[2] > 200 and max(p[:2]) < 40]
+if not found:
+    sys.exit('no link in sight')
+print(sum(x for x, _ in found) // len(found), sum(y for _, y in found) // len(found))
+PY
+    )
+    # shellcheck disable=SC2086
+    click $at
+}
 link_session() {
     : >/tmp/mail-opened
     launch
@@ -487,9 +524,9 @@ link_session() {
     shot link-ask
     xdotool key Escape; expect 'Mail link: closed'
     test ! -s /tmp/mail-opened
-    mark; click 740 713; expect 'Mail link: asking'
+    mark; click_link; expect 'Mail link: asking'
     xdotool key Return; expect 'Mail link: sent to browser'
-    mark; click 740 713; expect 'Mail link: asking'
+    mark; click_link; expect 'Mail link: asking'
     test "$(wc -l </tmp/mail-opened)" = 1
     size 320 500; shot link-small
     size 1280 820
@@ -501,19 +538,19 @@ link_session() {
     expect 'Mail view: Inbox rows=50'
     mark; click 440 194; expect 'Mail format: HTML'
     xdotool mousemove --window "$WIN" 740 700 click --repeat 8 5
-    mark; click 740 713; expect 'Mail link: sent to browser'
+    mark; click_link; expect 'Mail link: sent to browser'
     test "$(wc -l </tmp/mail-opened)" = 3
     click 908 24; shot link-settings
     click 1215 85
     touch /tmp/browser-offline
-    mark; click 740 713; expect 'Mail link: failed'
+    mark; click_link; expect 'Mail link: failed'
     shot link-error
     rm /tmp/browser-offline
     mark; xdotool key Return; expect 'Mail link: sent to browser'
     click 908 24
     mark; click 990 373; expect 'Mail links: ask'
     click 1215 85
-    mark; click 740 713; expect 'Mail link: asking'
+    mark; click_link; expect 'Mail link: asking'
     click 473 230; expect 'Mail link: closed'
     test "$(wc -l </tmp/mail-opened)" = 4
     quit_app
@@ -522,6 +559,8 @@ link_session() {
 progressive_session() {
     # Use a private copy so only this test has a delayed picture transport.
     # The real renderer, pipe, main-thread delivery and cache stay in use.
+    local APP=$APP
+    rm -rf /tmp/progressive-mail
     cp -r "$(dirname "$APP")" /tmp/progressive-mail
     APP=/tmp/progressive-mail/LumenMail
     cat >>/tmp/progressive-mail/Resources/mail_pictures.py <<'PY'
@@ -820,39 +859,35 @@ cancel_online_session() {
     quit_app
 }
 
-launcher_session
-echo "Launcher passed"
-run_session
-echo "Session 1 passed"
-local_and_settings
-compose_session
-echo "Compose passed"
-recovery_session
-echo "Recovery passed"
-layout_session
-echo "Layout passed"
-people_session
-echo "Reply All, Forward with files and copies passed"
-states_session
-echo "States passed"
-dark_session
-echo "Dark passed"
-link_session
-echo "Browser link choices passed"
-progressive_session
-echo "Progressive HTML passed"
-outbox_session
-echo "Paused Outbox, lost acknowledgement and Check Sent passed"
-damaged_pictures_session
-echo "Damaged pictures passed"
-unreached_session
-echo "Message that never left passed"
-attachment_close_session
-echo "Attachment completion after last window closed passed"
-outgoing_files_session
-echo "Attachment snapshot and one Send that waits for the server passed"
-waiting_choices_session
-activities_session
-echo "Canceling, quitting and a refusal after the wait passed"
-cancel_online_session
-echo "Compact RTL compose, 200% text and revoking a queued send passed"
+declare -A checks=(
+    [launcher]="Launcher"
+    [first]="First look"
+    [compose]="Compose"
+    [recovery]="Recovery"
+    [layout]="Layout"
+    [people]="Reply All, Forward with files and copies"
+    [states]="States"
+    [dark]="Dark"
+    [link]="Browser link choices"
+    [progressive]="Progressive HTML"
+    [outbox]="Paused Outbox, lost acknowledgement and Check Sent"
+    [damaged_pictures]="Damaged pictures"
+    [unreached]="Message that never left"
+    [attachment_close]="Attachment completion after last window closed"
+    [outgoing_files]="Attachment snapshot and one Send that waits for the server"
+    [waiting_choices]="Canceling and quitting while a message waits"
+    [activities]="A refusal after the wait"
+    [cancel_online]="Compact RTL compose, 200% text and revoking a queued send"
+)
+order=(launcher first compose recovery layout people states dark link progressive outbox damaged_pictures unreached attachment_close outgoing_files waiting_choices activities cancel_online)
+if (( $# )); then order=("$@"); fi
+for name in "${order[@]}"; do
+    [[ -n ${checks[$name]:-} ]] || { echo "No session '$name'. There are: ${!checks[*]}" >&2; exit 2; }
+done
+for name in "${order[@]}"; do
+    fresh
+    "${name}_session"
+    quit_app
+    stop_fake
+    echo "${checks[$name]} passed"
+done

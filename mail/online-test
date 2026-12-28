@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Builds LumenMail and exercises it against a synthetic account service in a
 # disposable container. Output and screenshots go to ignored build/mail-online/.
+# Name sessions of online-check.sh, such as "link states", to run only those.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 test -f build/Lumen.theme/Lumen || { echo "Build the Lumen theme first with ./lumen build" >&2; exit 1; }
@@ -17,4 +18,4 @@ podman run --pull=never --rm --init --network=none -v "$PWD/kit:/work/kit:ro" -v
     bash -ec 'gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Wno-unused -I/work/mail -o /tmp/core-test /work/mail/core-test.m /work/mail/LMailCore.m $(gnustep-config --base-libs) && /tmp/core-test &&
         gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Wno-unused -o /tmp/document-test /work/mail/LMDocumentView.m /work/mail/document-test.m $(pkg-config --cflags --libs poppler-glib cairo) $(gnustep-config --gui-libs) &&
         xvfb-run -a /tmp/document-test &&
-        xvfb-run -a -s "-screen 0 1440x960x24" bash /work/mail/online-check.sh'
+        xvfb-run -a -s "-screen 0 1440x960x24" bash /work/mail/online-check.sh "$@"' check "$@"
