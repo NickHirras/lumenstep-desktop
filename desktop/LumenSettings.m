@@ -152,7 +152,7 @@ static const Destination destinations[]={
     {15,@"bluetooth.power",@"Bluetooth",@"enable bluetooth turn on power radio adapter wireless"},
     {15,@"bluetooth.myDevices",@"Paired devices",@"bluetooth headphones earbuds mouse keyboard speaker connected battery forget disconnect"},
     {15,@"bluetooth.scan",@"Search for Bluetooth devices",@"scan for bluetooth devices pair nearby discover add"},
-    {16,@"continuity.enabled",@"Connect a phone",@"continuity phone tablet kde connect send files share"},
+    {16,@"continuity.enabled",@"Connect a phone",@"enable continuity phone tablet kde connect send files share"},
     {16,@"continuity.paired",@"Paired phones",@"continuity phone storage browse files android unpair battery"},
     {16,@"continuity.nearby",@"Nearby phones",@"continuity pair look nearby code kde connect"},
     {20,@"casting.defaultSource",@"What to cast first",@"default cast source cast casting screen window audio mirror google tv sony airplay miracast"},
