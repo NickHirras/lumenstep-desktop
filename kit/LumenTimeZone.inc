@@ -105,10 +105,12 @@ enum { LMTimeZoneLookups = 2 };
 }
 - (void)lmDescribe {
     // The zone a town keeps, in full, and the time there when it can be trusted.
+    // Without a time, a zone's own row has already said all of it.
     LMOption *option = [[searchBody picker] selectedOption];
     NSString *clock = option && [self lmClockIsSet] ? LMZoneClock(LMPlaceZone(option->key), nil, locale) : nil;
     [searchBody setCaption:clock ? [NSString stringWithFormat:[self lmWord:@"time"], option->terms, clock]
-        : option ? [NSString stringWithFormat:[self lmWord:@"zoneOnly"], option->terms] : nil attention:NO];
+        : option && ![option->terms isEqual:option->title]
+            ? [NSString stringWithFormat:[self lmWord:@"zoneOnly"], option->terms] : nil attention:NO];
 }
 - (void)lmShowEstimate {
     [clockBody setTime:[self lmClockIsSet] ? LMZoneClock(estimate, nil, locale) : nil

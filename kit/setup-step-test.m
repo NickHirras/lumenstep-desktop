@@ -495,6 +495,9 @@ static void testTimeZone(Owner *owner) {
     LMOptionPicker *picker = [chooser(flow) picker];
     NSCAssert(page->focus == [picker searchField], @"the search has the keyboard");
     NSCAssert(says(LMPlaceZone([picker selectedKey]), @"Europe/Paris"), @"one zone is the answer: %@", [picker selectedKey]);
+    // With no time to tell, the line under the list never repeats the chosen row.
+    NSCAssert(!shows(chooser(flow), [@"zoneOnly " stringByAppendingString:[picker selectedOption]->title]),
+              @"the zone is said once");
     [step perform:LMSetupActionPrimary];
     NSCAssert(says([step zone], @"Europe/Paris") && says([owner->outcomes lastObject], @"forward"), @"accepted");
 
