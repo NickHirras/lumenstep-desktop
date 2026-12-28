@@ -33,6 +33,12 @@ start_editor() {
     window=$(timeout 10 xdotool search --sync --onlyvisible --name '^Editor$' | head -1)
     xdotool windowfocus --sync "$window"
 }
+# tail --pid opens /dev/null for writing in some containers, which fails there.
+wait_exit() {
+    for ((i=0; i<100; i++)); do kill -0 "$pid" 2>/dev/null || return 0; sleep .1; done
+    echo "Editor did not quit" >&2
+    return 1
+}
 wait_for() {
     for ((i=0; i<100; i++)); do
         if "$@" 2>/dev/null; then return; fi
@@ -90,7 +96,7 @@ xdotool key ctrl+s
 wait_for grep -Fxq 'forwarded' "$tmp/second file.md"
 xdotool key ctrl+w
 xdotool key ctrl+q
-timeout 10 tail --pid="$pid" -f /dev/null
+wait_exit
 wait "$pid"
 pid=
 has_draft 'scratch recovered'
@@ -104,7 +110,7 @@ xdotool key ctrl+bracketleft
 xdotool type ' plus unsaved edit'
 [[ $(cat "$tmp/notes.txt") == 'unsaved file' ]]
 xdotool key ctrl+shift+w
-timeout 10 tail --pid="$pid" -f /dev/null
+wait_exit
 wait "$pid"
 pid=
 [[ $(cat "$tmp/notes.txt") == 'unsaved file' ]]
@@ -113,7 +119,7 @@ has_draft 'unsaved file plus unsaved edit'
 start_editor
 xdotool type '!'
 xdotool key ctrl+shift+w
-timeout 10 tail --pid="$pid" -f /dev/null
+wait_exit
 wait "$pid"
 pid=
 has_draft 'scratch recovered'
@@ -144,7 +150,7 @@ for policy in 'After Delay' 'On Focus Change' 'On Window Blur / Close'; do
         expected='on close'
     fi
     xdotool key ctrl+q
-    timeout 10 tail --pid="$pid" -f /dev/null
+    wait_exit
     wait "$pid"
     pid=
     grep -Fxq "$expected" "$file"
@@ -177,7 +183,7 @@ xdotool key ctrl+s
 wait_for grep -Fxq 'all replaced' "$file"
 test "$(cat "$file")" = 'all replaced'
 xdotool key ctrl+q
-timeout 10 tail --pid="$pid" -f /dev/null
+wait_exit
 wait "$pid"
 pid=
 echo 'Editor cross-page navigation, find, selection and replacement passed'
@@ -216,7 +222,7 @@ grep -Fq 'Office_Laser' "$spool/job-41.json"
 unset LUMEN_PRINT_FIXTURE LUMEN_REDUCED_MOTION
 sleep .15
 xdotool key ctrl+q
-timeout 10 tail --pid="$pid" -f /dev/null
+wait_exit
 wait "$pid"
 pid=
 echo 'Editor Ctrl+P Print sheet cancel and vector PDF spooling passed'

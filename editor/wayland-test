@@ -81,7 +81,10 @@ click() {
     echo up >&3
     sleep .3
 }
-finish() { timeout 6 tail --pid="$pid" -f /dev/null; wait "$pid"; }
+finish() {
+    for _ in {1..60}; do kill -0 "$pid" 2>/dev/null || break; sleep .1; done
+    wait "$pid"
+}
 state="$HOME/GNUstep/Library/ApplicationSupport/LumenEditor"
 # Preserve two disk revisions, then restore an earlier one without writing through.
 cat >/tmp/Fieldwork.md <<'TEXT'
