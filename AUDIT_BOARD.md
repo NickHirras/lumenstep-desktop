@@ -13,7 +13,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 | 2A | Shell | Dock, launcher, panel, notifications, switcher, widgets, capture, clipboard, session, greeter | In progress |
 | 2B | Assistant and automation | Assistant, actions, MCP, console, dictation, captions | Merged |
 | 2C | Files and Preview | `files`, `open`, `preview`, `restore` | In progress |
-| 2D | People and accounts | `mail`, `contacts`, `calendar`, `google` | In progress |
+| 2D | People and accounts | `mail`, `contacts`, `calendar`, `google` | Merged |
 | 2E | Media | `music`, `tv`, `camera`, `recorder`, casting | In progress |
 | 2F | Store and system | `store`, `virtual-machines`, `activity`, `installer`, `first-start`, `welcome`, `protection` | Merged |
 | 2G | Editor, Terminal, Reader and small apps | `editor`, `terminal`, `reader`, `dictionary`, `calculator`, `chess`, `fonts`, `projectcenter`, `gorm` | In progress |
@@ -70,6 +70,17 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Replace** put half of a long answer in place of the whole selection, and a note made from a selection was gone after signing out. Covered by `desktop/test_actions.py`.
 - **"Sent" and "Connected"** were said when nothing had happened. Files now go to phones through KDE Connect. Covered by `desktop/test_continuity.py`.
 
+### People and accounts (2D)
+
+- **Reminders never fired.** Nothing had turned them on. They now come when they are due, for each date of a repeating event too, and Today moves on at midnight. Covered by `calendar/test-dates`.
+- **A damaged calendar or address book** opened empty, and the next save wrote over it. The file is now set aside and named in the window. Covered by `calendar/test-dates` and `contacts/test-local-recovery`.
+- **One event that repeats every second**, in an invitation from a stranger, kept a whole online calendar from loading. Covered by `google/test_eds.py`.
+- **Emoji disappeared** from every message sent, **Reply All** answered one person, and **Forward** left the attachments behind without a word. Mail now writes to up to 20 people with Cc and Bcc. Covered by `mail/core-test.m` and `google/test_mailbox_service.py`.
+- **Sent mail** had no copy in Sent on servers that do not make one. A message that never left says "Nothing was sent.", and one that may have left is never sent again by itself. Covered by `google/test_hub.py`.
+- **Attachment names** can no longer hide their real ending, and a mail server that trickles cannot hold up a mailbox for good.
+- **Editing the notes** of a three-day event cut it to one day, and importing a calendar file dropped its repeats. Repeating events can be deleted, with Undo.
+- **A contact the service refused** could never be saved again, and one with only a phone number or an email address could not be saved at all.
+
 ## Redesigned
 
 - **Settings → Network** was a menu of percentages and security codes beside a password field that was always there. It now looks for networks by itself, and each has its own row with **Connect**, **Join…** or **Forget…**. The password is asked for under the network it belongs to.
@@ -77,6 +88,7 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - **Store** shows apps first, under their real names, and calls everything else a system component. Installed counted 474 "apps" where there were 3. A failure says what happened and what to do, with the raw output behind **Show Details**. The pages are now System Software, App Sources, Devices and Open a File.
 - **Virtual Machines and Activity Monitor** say what is wrong and what to do in plain words. Process numbers and technical names are behind **Show Details**.
 - **Assistant** starts with one step, **Install…** or **Sign In…**, in place of suggestions nothing could answer. A question is as tall as its content and says what **Allow in Thread** covers. A failed reply gives its whole reason and puts the message back in the composer.
+- **Mail** has a calmer toolbar while reading, and shows Previous and Next only when the list is hidden. **Discard** acts at once and can be undone for 30 days. Without an account, **Accounts…** stands where **Send** would be.
 
 ## Open
 
@@ -92,3 +104,5 @@ A lead from a scan becomes a finding only when it is confirmed in the code. A fi
 - Lists that act at once may move the selection to a neighbor when an item goes away, as Activity Monitor did (`LMCollectionSelection` in the kit).
 - Sending a file to another LumenStep computer only offers it. The transfer is not built yet, and the message says "Offered".
 - Paired computers are not remembered after a restart.
+- Calendar gives its reminders in its own window only. They need a desktop notification.
+- Contact photos are kept at full size in memory, and a full Trash blocks deleting a contact.
