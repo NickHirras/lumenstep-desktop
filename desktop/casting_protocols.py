@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
 import ipaddress
 import json
 import math
@@ -43,6 +44,9 @@ NS_CONNECTION = 'urn:x-cast:com.google.cast.tp.connection'
 NS_HEARTBEAT = 'urn:x-cast:com.google.cast.tp.heartbeat'
 NS_RECEIVER = 'urn:x-cast:com.google.cast.receiver'
 NS_MEDIA = 'urn:x-cast:com.google.cast.media'
+NS_DEVICE_AUTH = 'urn:x-cast:com.google.cast.tp.deviceauth'
+# How long a Google Cast device that proved who it was before has to prove it again.
+CAST_AUTH_SECONDS = 5.0
 
 # Wi-Fi Display Source Information Element (subelement 0: device info, session mgmt port 7236, max throughput).
 WFD_SOURCE_IE = bytes([0x00, 0x00, 0x06, 0x00, 0x10, 0x1C, 0x44, 0x00, 0x32])
@@ -742,6 +746,66 @@ def _pb_read_varint(data: bytes, pos: int) -> tuple[int, int]:
     raise ValueError('Truncated protobuf varint')
 
 
+def _pb_fields(data: bytes) -> dict[int, list]:
+    """The fields of one protobuf message by number: whole numbers, or bytes."""
+    fields: dict[int, list] = {}
+    pos = 0
+    while pos < len(data):
+        key, pos = _pb_read_varint(data, pos)
+        if key & 7 == 0:
+            value, pos = _pb_read_varint(data, pos)
+        elif key & 7 == 2:
+            size, pos = _pb_read_varint(data, pos)
+            if pos + size > len(data):
+                raise ValueError('Truncated protobuf field')
+            value, pos = data[pos:pos + size], pos + size
+        else:
+            raise ValueError('Unexpected protobuf field')
+        fields.setdefault(key >> 3, []).append(value)
+    return fields
+
+
+def _pb_bytes(fields: dict[int, list], number: int) -> bytes:
+    value = fields.get(number, [b''])[0]
+    if not isinstance(value, bytes):
+        raise ValueError('Not bytes')
+    return value
+
+
+def device_auth_challenge(nonce: bytes) -> bytes:
+    """A DeviceAuthMessage asking a Google Cast device to sign this connection's
+    certificate and `nonce` with the key of its own certificate, by SHA-256."""
+    challenge = b'\x12' + _pb_varint(len(nonce)) + nonce + b'\x18\x01'
+    return b'\x0a' + _pb_varint(len(challenge)) + challenge
+
+
+def device_identity(reply: bytes, tls_cert: bytes, nonce: bytes) -> str:
+    """The SHA-256 fingerprint of the certificate a Google Cast device gave for
+    itself, when its key signed `nonce` and the certificate of this very TLS
+    connection. A reply recorded elsewhere signs another connection's. '' for
+    anything else. Google's chain and the dates are not checked: certificates of
+    receivers that still work have expired (March 2025), and the TLS certificate
+    is replaced every day or two. What lasts is the device's own certificate."""
+    try:
+        response = _pb_bytes(_pb_fields(reply), 2)
+        fields = _pb_fields(response)
+        signature, cert, echoed = (_pb_bytes(fields, n) for n in (1, 2, 5))
+        sha256 = fields.get(6, [0])[0] == 1
+    except (ValueError, IndexError):
+        return ''
+    if not signature or not cert or not tls_cert or echoed not in (nonce, b''):
+        return ''                       # some receivers sign the certificate alone
+    if not crypto.certificate_signed(cert, echoed + tls_cert, signature, sha256=sha256):
+        return ''
+    return hashlib.sha256(cert).hexdigest()
+
+
+def not_the_same_device(target: CastTarget) -> str:
+    kind = 'speaker' if target.category == 'speaker' else 'TV'
+    return (f'This may not be the same {kind} as last time, so nothing was sent to it. If {target.name} '
+            f'was reset or replaced, choose Forget… for it in Settings → Casting, then cast again.')
+
+
 def encode_cast_message(
     source_id: str,
     destination_id: str,
@@ -862,9 +926,15 @@ def _finite(value: object) -> float | None:
 class GoogleCastSession:
     """Google Cast v2 TLS sender supporting Sony Google TV, Chromecast and Nest speakers."""
 
-    def __init__(self, target: CastTarget, *, on_event: Callable[[dict], None] | None = None):
+    def __init__(self, target: CastTarget, *, on_event: Callable[[dict], None] | None = None,
+                 identity: str = ''):
         self.target = target
         self.on_event = on_event
+        self.known_identity = identity      # what it proved to be the last time a cast worked
+        self.identity = ''                  # what it proves to be now
+        self._nonce = secrets.token_bytes(16)
+        self._tls_cert = b''
+        self._authed = threading.Event()
         self.source_id = 'sender-lumenstep'
         self._sock: ssl.SSLSocket | None = None
         self._send_lock = threading.Lock()
@@ -889,7 +959,7 @@ class GoogleCastSession:
         self._req_id += 1
         return self._req_id
 
-    def _send(self, dest: str, ns: str, payload: dict) -> None:
+    def _send(self, dest: str, ns: str, payload: dict | bytes) -> None:
         packet = encode_cast_message(self.source_id, dest, ns, payload)
         with self._send_lock:
             sock = self._sock
@@ -924,10 +994,17 @@ class GoogleCastSession:
         raw.settimeout(timeout)
         self._sock = ctx.wrap_socket(raw, server_hostname=self.target.host)
         self._sock.settimeout(0.5)
+        self._tls_cert = self._sock.getpeercert(binary_form=True) or b''
         if self._stop_event.is_set():
             raise ConnectionError('The cast was stopped')
         self._reader = threading.Thread(target=self._read_loop, daemon=True, name='cast-v2-reader')
         self._reader.start()
+        # Asked first, so it is answered before the app has started.
+        self._send('receiver-0', NS_DEVICE_AUTH, device_auth_challenge(self._nonce))
+        if self.known_identity:
+            self._authed.wait(CAST_AUTH_SECONDS)
+            if self.identity != self.known_identity:
+                raise RuntimeError(not_the_same_device(self.target))
         self._heartbeat = threading.Thread(target=self._heartbeat_loop, daemon=True, name='cast-v2-hb')
         self._heartbeat.start()
 
@@ -1061,6 +1138,7 @@ class GoogleCastSession:
             # However the reading ends, nobody is left believing the cast goes on.
             self._answer = None
             self._answered.set()                 # nobody waits for an answer that cannot come
+            self._authed.set()
             self._ready.set()
             if not self._stop_event.is_set():
                 self.gone = True
@@ -1093,6 +1171,10 @@ class GoogleCastSession:
             except (EOFError, OSError, ValueError):
                 break
             ns = msg['namespace']
+            if ns == NS_DEVICE_AUTH and not self._authed.is_set():
+                self.identity = device_identity(msg['payload_binary'], self._tls_cert, self._nonce)
+                self._authed.set()
+                continue
             raw = msg['payload_utf8']
             if not raw:
                 continue

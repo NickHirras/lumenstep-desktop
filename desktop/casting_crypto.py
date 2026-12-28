@@ -114,6 +114,19 @@ def _crypto():
     lib.EVP_DigestVerify.argtypes = [c_vp, c_cp, c_sz, c_cp, c_sz]
     lib.EVP_DigestVerify.restype = c_int
 
+    lib.EVP_sha1.argtypes = []
+    lib.EVP_sha1.restype = c_vp
+    lib.EVP_sha256.argtypes = []
+    lib.EVP_sha256.restype = c_vp
+    lib.d2i_X509.argtypes = [c_vp, ctypes.POINTER(c_cp), ctypes.c_long]
+    lib.d2i_X509.restype = c_vp
+    lib.X509_get_pubkey.argtypes = [c_vp]
+    lib.X509_get_pubkey.restype = c_vp
+    lib.X509_free.argtypes = [c_vp]
+    lib.X509_free.restype = None
+    lib.ERR_clear_error.argtypes = []
+    lib.ERR_clear_error.restype = None
+
     lib.EVP_chacha20_poly1305.argtypes = []
     lib.EVP_chacha20_poly1305.restype = c_vp
     lib.EVP_CIPHER_CTX_new.argtypes = []
@@ -335,6 +348,31 @@ def ed25519_verify(pub32: bytes, message: bytes, signature64: bytes) -> bool:
             lib.EVP_MD_CTX_free(ctx)
         if pkey:
             lib.EVP_PKEY_free(pkey)
+
+
+def certificate_signed(cert_der: bytes, message: bytes, signature: bytes, *, sha256: bool) -> bool:
+    """Whether the key of this X.509 certificate signed `message`. Who issued
+    the certificate, and when it expires, are not looked at."""
+    lib = _crypto()
+    data = ctypes.c_char_p(cert_der)
+    cert = lib.d2i_X509(None, ctypes.byref(data), len(cert_der))
+    pkey = lib.X509_get_pubkey(cert) if cert else None
+    ctx = lib.EVP_MD_CTX_new()
+    try:
+        if not pkey or not ctx:
+            return False
+        digest = lib.EVP_sha256() if sha256 else lib.EVP_sha1()
+        if lib.EVP_DigestVerifyInit(ctx, None, digest, None, pkey) != 1:
+            return False
+        return lib.EVP_DigestVerify(ctx, signature, len(signature), message, len(message)) == 1
+    finally:
+        if ctx:
+            lib.EVP_MD_CTX_free(ctx)
+        if pkey:
+            lib.EVP_PKEY_free(pkey)
+        if cert:
+            lib.X509_free(cert)
+        lib.ERR_clear_error()           # what failed stays out of the next TLS error
 
 
 # --- ChaCha20-Poly1305 AEAD ---

@@ -2,12 +2,14 @@
 """Unit, Settings UI, and headless Wayland shell tests for Wireless Casting."""
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import os
 from pathlib import Path
 import plistlib
 import re
+import secrets
 import socket
 import ssl
 import struct
@@ -46,15 +48,32 @@ from test_cast_streaming import CAPTURE_PROGRAM, StandInReceiver, read_frame
 # In-process Self-Signed TLS Cert Helper (uses openssl CLI inside container)
 # ---------------------------------------------------------------------------
 
-def _make_self_signed_cert(tmp_dir: Path) -> tuple[Path, Path]:
-    cert = tmp_dir / 'tv.pem'
-    key = tmp_dir / 'tv.key'
+def _make_self_signed_cert(tmp_dir: Path, name: str = 'tv', *, expired: bool = False) -> tuple[Path, Path]:
+    cert = tmp_dir / f'{name}.pem'
+    key = tmp_dir / f'{name}.key'
+    days = ['-not_before', '20150101000000Z', '-not_after', '20250309000000Z'] if expired else ['-days', '2']
     subprocess.run([
         'openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
         '-keyout', str(key), '-out', str(cert),
-        '-days', '2', '-subj', '/CN=sony-bravia-mock.local',
+        *days, '-subj', '/CN=sony-bravia-mock.local',
     ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return cert, key
+
+
+class CastDevice:
+    """The certificate a Google Cast device was made with, and its key."""
+
+    def __init__(self, tmp_dir: Path, name: str, *, expired: bool = False):
+        pem, self.key = _make_self_signed_cert(tmp_dir, name, expired=expired)
+        self.der = ssl.PEM_cert_to_DER_cert(pem.read_text())
+
+    def reply(self, nonce: bytes, tls_cert: bytes) -> bytes:
+        """Its answer to a challenge on a connection made with `tls_cert`."""
+        signature = subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(self.key)],
+                                   input=nonce + tls_cert, capture_output=True, check=True).stdout
+        def field(number, raw):
+            return bytes([number << 3 | 2]) + proto._pb_varint(len(raw)) + raw
+        return field(2, field(1, signature) + field(2, self.der) + field(5, nonce) + b'\x30\x01')
 
 
 # ---------------------------------------------------------------------------
@@ -66,14 +85,17 @@ class MockGoogleTVServer:
     has the app but refuses the offer."""
 
     def __init__(self, tmp_dir: Path, *, mdns_port: int | None = None,
-                 mirroring: bool = True, h264: bool = True):
+                 mirroring: bool = True, h264: bool = True, auth=None):
+        # `auth(nonce, tls_cert)` answers a device's challenge. Without it, there is no answer.
+        self.auth = auth
         self.mirroring = mirroring
         self.h264 = h264
         self.app_id = ''
         self.conns: list[ssl.SSLSocket] = []
         self.offer: dict = {}
         self.receiver: StandInReceiver | None = None
-        cert, key = _make_self_signed_cert(tmp_dir)
+        cert, key = _make_self_signed_cert(tmp_dir, f'tls-{secrets.token_hex(4)}')
+        self.tls_cert = ssl.PEM_cert_to_DER_cert(cert.read_text())
         self.ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.ssl_ctx.load_cert_chain(str(cert), str(key))
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -188,6 +210,14 @@ class MockGoogleTVServer:
                 try:
                     msg = proto.read_cast_frame(conn)
                 except socket.timeout:
+                    continue
+                if msg['namespace'] == proto.NS_DEVICE_AUTH:
+                    self.received_messages.append({'ns': msg['namespace'], 'payload': {'type': 'CHALLENGE'}})
+                    if self.auth is not None:
+                        challenge = proto._pb_fields(proto._pb_bytes(proto._pb_fields(msg['payload_binary']), 1))
+                        reply = self.auth(proto._pb_bytes(challenge, 2), self.tls_cert)
+                        conn.sendall(proto.encode_cast_message('receiver-0', msg['source_id'],
+                                                               proto.NS_DEVICE_AUTH, reply))
                     continue
                 payload = json.loads(msg['payload_utf8']) if msg['payload_utf8'] else {}
                 self.received_messages.append({'ns': msg['namespace'], 'dest': msg['destination_id'], 'payload': payload})
@@ -1595,6 +1625,88 @@ class AwayAndLateTests(unittest.TestCase):
                 pipeline.assert_not_called()
                 session.stop()
                 thread.join(2)
+
+
+class SameCastDeviceTests(unittest.TestCase):
+    """A Google Cast device that proved who it was when a cast to it worked must
+    prove it again, and nothing is sent to one that does not."""
+
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.home = Path(home.name)
+        for change in (patch.dict(os.environ, {'XDG_CONFIG_HOME': f'{home.name}/config',
+                                               'XDG_STATE_HOME': f'{home.name}/state'}),
+                       patch.object(casting, 'screencast_encoder_label', return_value='Software (H.264)'),
+                       patch.object(proto, 'CAST_AUTH_SECONDS', 0.5)):
+            change.start()
+            self.addCleanup(change.stop)
+        self.svc = casting.CastingService(enabled=True, runtime_dir=self.home / 'run', start_socket=False)
+        self.addCleanup(self.svc.shutdown)
+        # Its certificate expired, as those of many working receivers did in March 2025.
+        self.den = CastDevice(self.home, 'den', expired=True)
+
+    def _tv(self, auth):
+        """A receiver that answers as Den TV does, at its own address and with a TLS certificate of its own."""
+        mock = MockGoogleTVServer(self.home, auth=auth)
+        self.addCleanup(mock.stop)
+        self.target = proto.CastTarget(id='cast:den', name='Den TV', protocol='googlecast', host='127.0.0.1',
+                                       port=mock.port, transport='lan', category='tv')
+        self.svc.register_targets([self.target])
+        return mock
+
+    def _cast(self, mock) -> str:
+        """What the person is told: '' when the cast started."""
+        self.assertTrue(self.svc.start_media_cast('cast:den', 'https://example.invalid/film.mp4'))
+        deadline = time.monotonic() + 5
+        while self.svc.snapshot()['session']['state'] == 'connecting' and time.monotonic() < deadline:
+            time.sleep(0.02)
+        said, self.said_where = self.svc.error, self.svc.error_target
+        self.svc.stop()
+        settle(self.svc)
+        return said
+
+    def _kept(self):
+        return (self.svc.pairings.get('cast:den') or {}).get('castIdentity')
+
+    def _asserts_nothing_sent(self, mock, said):
+        self.assertEqual(said, 'This may not be the same TV as last time, so nothing was sent to it. If Den TV '
+                               'was reset or replaced, choose Forget… for it in Settings → Casting, then cast again.')
+        self.assertEqual(self.said_where, 'cast:den')
+        self.assertEqual([m['payload'].get('type') for m in mock.received_messages if m['ns'] != proto.NS_HEARTBEAT],
+                         ['CHALLENGE'])
+
+    def test_the_same_tv_with_a_new_tls_certificate_is_cast_to(self):
+        self.assertEqual(self._cast(self._tv(self.den.reply)), '')
+        self.assertEqual(self._kept(), hashlib.sha256(self.den.der).hexdigest())
+        again = self._tv(self.den.reply)
+        self.assertEqual(self._cast(again), '')
+        self.assertIn('LAUNCH', [m['payload'].get('type') for m in again.received_messages])
+
+    def test_another_device_under_its_name_gets_nothing(self):
+        self.assertEqual(self._cast(self._tv(self.den.reply)), '')
+        kept = self._kept()
+        other = CastDevice(self.home, 'other')
+        impostor = self._tv(other.reply)                     # proves it is another device
+        self._asserts_nothing_sent(impostor, self._cast(impostor))
+        real = self._tv(self.den.reply)                      # passes on what the real one signs for its own connection
+        relay = self._tv(lambda nonce, _tls: self.den.reply(nonce, real.tls_cert))
+        self._asserts_nothing_sent(relay, self._cast(relay))
+        silent = self._tv(None)                              # stopped answering the question
+        self._asserts_nothing_sent(silent, self._cast(silent))
+        refuses = self._tv(lambda *_: b'\x1a\x02\x08\x00')    # answers with an error
+        self._asserts_nothing_sent(refuses, self._cast(refuses))
+        self.assertEqual(self._kept(), kept)
+
+        # Forget… for it, and the next device under that name is the one known.
+        self.svc.forget_target('cast:den')
+        self.assertEqual(self._cast(self._tv(other.reply)), '')
+        self.assertEqual(self._kept(), hashlib.sha256(other.der).hexdigest())
+
+    def test_a_device_that_never_proved_who_it_is_keeps_working(self):
+        for _ in range(2):
+            self.assertEqual(self._cast(self._tv(None)), '')
+        self.assertIsNone(self.svc.pairings.get('cast:den'))
 
 
 class CastingUnitTests(unittest.TestCase):
@@ -3005,7 +3117,8 @@ if __name__ == '__main__':
     mode = sys.argv[1] if len(sys.argv) > 1 else 'unit'
     if mode == 'unit':
         suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case)
-                                   for case in (CastingUnitTests, HostileDeviceTests, AwayAndLateTests))
+                                   for case in (CastingUnitTests, HostileDeviceTests, AwayAndLateTests,
+                                                SameCastDeviceTests))
         res = unittest.TextTestRunner(verbosity=2).run(suite)
         raise SystemExit(0 if res.wasSuccessful() else 1)
     if mode == 'settings':

@@ -853,6 +853,9 @@ class CastingService:
             if getattr(sess, 'gone', False) is True:
                 raise ConnectionError('The receiver left while the cast started')
             self._accepted(target)
+            identity = getattr(sess, 'identity', '')
+            if isinstance(identity, str) and identity and self.pairings.get(target.id) is None:
+                self.pairings.set(target.id, {'castIdentity': identity})    # what it must prove next time
             params['attempt'].update(state='casting', status='Casting')
             if params['kind'] == 'screen':
                 if params['source_mode'] in ('screen', 'window'):
@@ -967,6 +970,15 @@ class CastingService:
         sess.load_media(url, 'application/vnd.apple.mpegurl')
         return sess
 
+    def _google_cast(self, target: CastTarget, params: dict) -> GoogleCastSession:
+        """A session with a Google Cast device. One that proved who it was the
+        first time a cast to it worked must prove it again before anything is sent."""
+        kept = self.pairings.get(target.id) or {}
+        sess = GoogleCastSession(target, identity=str(kept.get('castIdentity') or ''))
+        sess.on_event = lambda ev, _s=sess: self._on_session_event(ev, session=_s)
+        self._keep(params, '_opening', sess, sess.stop)
+        return sess
+
     def _start_mirroring(self, target: CastTarget, params: dict) -> GoogleCastSession | None:
         """Mirror the screen the way Chrome and Android do: the TV's mirroring
         app takes frames over UDP and shows each a fixed moment after it was
@@ -985,9 +997,7 @@ class CastingService:
             width=found[0], height=found[1], fps=video[2], bitrate=video[3],
             audio=bool(params['include_audio']) and pulse_monitor_available(),
         )
-        sess = GoogleCastSession(target)
-        sess.on_event = lambda ev, _s=sess: self._on_session_event(ev, session=_s)
-        self._keep(params, '_opening', sess, sess.stop)
+        sess = self._google_cast(target, params)
         try:
             sess.connect(timeout=8.0, app_id=cast_streaming.MIRRORING_APP_ID)
             port = sess.offer_mirroring(streams)
@@ -1247,9 +1257,7 @@ class CastingService:
         ctype = 'audio/aac' if mode == 'audio' else 'video/mp4'
         route = 'live.aac' if mode == 'audio' else 'live.mp4'
         url = srv.register_live_stream(lambda: pipe.start(stdout_pipe=True), route=route, content_type=ctype)
-        sess = GoogleCastSession(target)
-        sess.on_event = lambda ev, _s=sess: self._on_session_event(ev, session=_s)
-        self._keep(params, '_opening', sess, sess.stop)
+        sess = self._google_cast(target, params)
         sess.connect(timeout=8.0)
         sess.load_media(
             url, ctype,
@@ -1315,9 +1323,7 @@ class CastingService:
             url = params.get('url', source)
 
         if target.protocol == 'googlecast':
-            sess = GoogleCastSession(target)
-            sess.on_event = lambda ev, _s=sess: self._on_session_event(ev, session=_s)
-            self._keep(params, '_opening', sess, sess.stop)
+            sess = self._google_cast(target, params)
             sess.connect(timeout=8.0)
             self._started_still(params)
             sess.load_media(
